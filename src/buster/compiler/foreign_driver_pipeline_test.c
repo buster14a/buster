@@ -70,7 +70,7 @@ static bool foreign_driver_pipeline_compile(ForeignTestTally* tally, const char*
         snprintf(output, sizeof(output), "%s/%s.compile.out", directory, fixture->name);
         snprintf(errors, sizeof(errors), "%s/%s.compile.err", directory, fixture->name);
         char* arguments[] = {
-            (char*)"cc",
+            (char*)BUSTER_TEST_CC,
             (char*)"-c",
             source,
             (char*)"-o",

@@ -337,18 +337,19 @@ static void check_test_program_clears(CheckTest* test, const char* clang)
     check_test_program_clear_shape(test, "struct I{int v[100];};struct O{struct I in;};int read(const struct O*,int);"
                                          "int f(int n){struct O o=(struct O){(struct I){.v[3]=n}};return read(&o,n);}",
                                    "initializer-literal-in-place-nested", true, false, false, 32);
-    // A volatile object is cleared by its stores, then the literal's copy (the literal's own zeros memset's) written into it
-    // a piece at a time, as a volatile copy is.
+    // A volatile object takes the literal's copy (the literal's own zeros memset's) alone, written into it a piece at a
+    // time, as a volatile copy is: the copy writes every byte, so no clear comes first (#4283).
     check_test_program_clear_shape(test, "struct S{long a[40];int flags;};int read(const volatile struct S*,int);"
                                          "int f(int n){volatile struct S s=(struct S){.flags=n};return read(&s,n);}",
-                                   "initializer-literal-volatile-object", true, false, true, UINT32_MAX);
+                                   "initializer-literal-volatile-object", true, false, false, UINT32_MAX);
 
     // A first part that is a vector's value of the object's size writes it whole too (#2745): a struct's, a union's (by
     // any member), a nested struct's, a compound literal's and a vector object's own, of 16, 32 and 64 bytes, take no
-    // clear first. A volatile object or one with a volatile member, an object wider than the vector or a union whose
-    // other member is, and a union whose designator moves to another member after the vector's (clang drops the
-    // vector's value, so the rest is zeros) keep their clears, a store of 8 bytes for each 8 of them; so does an object
-    // whose first part is a scalar, long double's, whose store writes 10 of its 16 bytes.
+    // clear first. So do a volatile object and one with a volatile member: the vector's store is the object's only access
+    // (#4283). An object wider than the vector or a union whose other member is, and a union whose designator moves to
+    // another member after the vector's (clang drops the vector's value, so the rest is zeros) keep their clears, a store
+    // of 8 bytes for each 8 of them; so does an object whose first part is a scalar, long double's, whose store writes 10
+    // of its 16 bytes.
     static const char vectors[] = "typedef long long V __attribute__((vector_size(64)));typedef int V32 __attribute__((vector_size(32)));"
                                   "typedef float V16 __attribute__((vector_size(16)));typedef struct{V v;}S;typedef union{V v;unsigned long long q[8];}U;";
     static const struct
@@ -365,8 +366,8 @@ static void check_test_program_clears(CheckTest* test, const char* clang)
         { "initializer-vector-32", "typedef struct{V32 v;}T;void f(T*o,const V32*p){T r={*p};*o=r;}", 0 },
         { "initializer-vector-16-literal", "typedef struct{V16 v;}T;void f(T*o,const V16*p){*o=(T){*p};}", 0 },
         { "initializer-vector-object", "int read(const V*);int f(const V*p){V r=*p;return read(&r);}", 0 },
-        { "initializer-vector-volatile", "void f(S*o,const V*p){volatile S r={*p};*o=r;}", 8 },
-        { "initializer-vector-volatile-member", "typedef struct{volatile V v;}T;void f(T*o,const V*p){T r={*p};*o=r;}", 8 },
+        { "initializer-vector-volatile", "void f(S*o,const V*p){volatile S r={*p};*o=r;}", 0 },
+        { "initializer-vector-volatile-member", "typedef struct{volatile V v;}T;void f(T*o,const V*p){T r={*p};*o=r;}", 0 },
         { "initializer-vector-wider", "typedef struct{V16 v;int tail;}T;void f(T*o,const V16*p){T r={*p};*o=r;}", 4 },
         { "initializer-vector-narrower-member", "typedef union{V16 v;unsigned char c[32];}T;void f(T*o,const V16*p){T r={.v=*p};*o=r;}", 4 },
         { "initializer-vector-union-override", "void f(U*o,const V*p){U r={.v=*p,.q[1]=5};*o=r;}", 8 },

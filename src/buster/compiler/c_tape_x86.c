@@ -193,6 +193,9 @@ typedef enum TapeTypeKind
 // What a type's copy is for: a packed record's member's view (tape_cc_packed_view), whose address only a cast to an
 // integer or to a pointer to bytes or void takes without clang's -Waddress-of-packed-member (#4109).
 #define BUSTER_TAPE_MARK_PACKED_VIEW 0x01u
+// A typedef's aligned(N) below its type's alignment (tape_cc_aligned_view, #4329): the type's copy with the smaller
+// alignment, compatible with the type; an array of such copies carries the mark too.
+#define BUSTER_TAPE_MARK_ALIGNED_VIEW 0x02u
 
 // A record with a field that is const itself (#3820), or a record field that has one: as clang's RecordType's
 // hasConstFields, which makes an assignment of the record its error (an array of const elements counts, an array of
@@ -282,6 +285,11 @@ struct TapeStmtExpr
 #define BUSTER_TAPE_STMT_EXPR_OPEN 16u
 
 // A static nodebug function's body, waiting for a use (TapeCC.deferred).
+// The floating-point pragmas' state (#4248, tape_cc_pragma_fp): the immediate of the binding no identifier has, which a
+// block's pragma binds as a declaration binds a name, so that the block's end restores what its start had. Its bits are
+// BUSTER_TAPE_FP_ENV's and BUSTER_TAPE_FP_STRICT's.
+#define BUSTER_TAPE_FP_SLOT 0u
+
 typedef struct TapeDeferred TapeDeferred;
 struct TapeDeferred
 {
@@ -293,6 +301,7 @@ struct TapeDeferred
     uint32_t names_first;      // its parameters' names (TapeCC.deferred_names)
     uint32_t name_count;
     uint32_t compiled;
+    uint32_t fp;               // the floating-point pragmas' state at its definition (BUSTER_TAPE_FP_SLOT's)
 };
 
 typedef struct TapeType TapeType;
@@ -432,7 +441,7 @@ typedef enum TapeOpKind
 {
     TAPE_OP_BASE,              // an expression's bottom
     TAPE_OP_PAREN,
-    TAPE_OP_CALL,              // a: the callee's place on the value stack
+    TAPE_OP_CALL,              // a: the callee's place on the value stack; flags and token: its arguments' marks (BUSTER_TAPE_CALL_MARKS)
     TAPE_OP_INDEX,
     TAPE_OP_BINARY,            // token: the operator
     TAPE_OP_UNARY,             // token: the operator
@@ -518,6 +527,7 @@ struct TapeUndo
 {
     uint32_t ident;            // bit 31: a tag's binding
     uint32_t tag;              // the tag's binding before
+    uint32_t tag_mark;         // the tag's tag_marks entry before
     TapeValue value;           // the name's binding before
 };
 
@@ -666,6 +676,18 @@ struct TapeScan
     uint32_t depth;            // the braces open before the window
     uint32_t whole;            // nothing follows the tokens: a set-aside body's
 };
+// A #pragma weak ALIAS = TARGET (#4248): the two identifiers, and whether ALIAS's clone of TARGET's declaration is made
+// (1), a function's (2), beside a declaration of its own (4), or the declaration that binds ALIAS's name (8)
+// (tape_cc_weak_clone).
+typedef struct TapeWeakAlias TapeWeakAlias;
+struct TapeWeakAlias
+{
+    uint32_t name;
+    uint32_t target;
+    uint32_t cloned;           // 1 once cloned, 2 a function's, 4 beside a declaration of its own, 8 binding the name;
+                               // the clone's order above
+};
+
 typedef struct TapeCC TapeCC;
 struct TapeCC
 {
@@ -705,6 +727,12 @@ struct TapeCC
     // 1 while the innermost constant expression is __builtin_constant_p's argument: its commas are the answer's
     // (TapeCC.unseen), not a constant initializer's (tape_expr_comma).
     uint32_t constant_p;
+    // Nonzero while __builtin_constant_p's argument is compiled into kept code in the program's floating-point
+    // environment (#4248, tape_cc_constant_p_live): a floating operation of constants folds where its result is exact.
+    uint32_t fp_query;
+    // 1 once such an argument folded a floating operation, conversion or truth (tape_fp_exact): clang's code for it is
+    // a constrained operation, whose value isn't a constant (tape_cc_constant_p).
+    uint32_t fp_folded;
     // What the full pipeline's checks ask of an operation's place (#3820): code no path reaches is quiet where a
     // statement after a return or a jump, or a branch a constant condition never takes, is (clang's
     // DiagRuntimeBehavior); a condition's constant, for the statements' reachability (BUSTER_TAPE_CONDITION_*).
@@ -726,6 +754,7 @@ struct TapeCC
     // Bindings.
     TapeValue* bindings;       // by identifier
     uint32_t* tags;            // by identifier: a record's or enum's type, 0 for none
+    uint32_t* tag_marks;       // by identifier: the undo index of the tag's binding plus 1, 0 at file scope or none
     uint32_t* globals;         // by identifier: its object symbol at file scope, 0 for none
     uint8_t* type_classes;     // by type base index
     TapeType* types;
@@ -781,6 +810,9 @@ struct TapeCC
 
     TapeControl* controls;     // BUSTER_TAPE_CONTROL_STACK of them
     uint32_t control_count;
+    // A conditional in the return expression being read had a local's address as an arm (-Wreturn-stack-address, #4331):
+    // the join keeps no kind for the arm, so the return of a pointer refuses (tape_cc_return_value resets it).
+    bool stack_arm;
 
     TapeLabel* labels;
     uint16_t* label_indices;   // identifier -> candidate index in this function's labels
@@ -951,6 +983,12 @@ struct TapeCC
     uint32_t id_pretty_function;   // __PRETTY_FUNCTION__'s spelling, the same way (#4345)
     uint32_t id_memcpy;
     uint32_t id_memset;
+    // The typedefs a library prototype names (#4383), interned before a piped front starts: the generator reads their
+    // bindings by these ids and never looks a name up in the table the front grows.
+    uint32_t id_file;
+    uint32_t id_jmp_buf;
+    uint32_t id_sigjmp_buf;
+    uint32_t id_ucontext_t;
     uint32_t attribute_ids[128];
     uint8_t* attribute_actions;    // an identifier's attribute action + 1 (0: not an attribute's name), by its slot (#3820)
     uint32_t mode_ids[16];
@@ -965,7 +1003,27 @@ struct TapeCC
     // defined nor referred to them (tape_cc_keep_symbol); the unit's end leaves if one stayed so.
     uint32_t discarded_count;
     uint32_t discarded[BUSTER_TAPE_DISCARDED_MAX];
-    uint32_t pack;             // #pragma pack's packing from here on: 1, or 0 for none (TAPE_PRAGMA_PACK)
+    uint32_t pack;             // #pragma pack's packing from here on: 1, 2, 4, 8, 16, or 0 for none (TAPE_PRAGMA_PACK)
+    // #pragma weak (#4248, tape_cc_pragma_weak): the names it named before any file-scope declaration (made weak by their
+    // first, tape_cc_weak_declared), and ALIAS = TARGET's pairs of identifiers, bound at the unit's end (tape_cc_weak_end).
+    uint32_t weak_name_count;
+    uint32_t weak_alias_count;
+    uint32_t weak_names[16];
+    TapeWeakAlias weak_aliases[16];
+    uint32_t weak_clones;      // the clones made so far: each alias's order among them (tape_cc_weak_clone)
+    uint32_t symbol_hooks;     // nonzero once #pragma weak or GCC visibility looks at each declaration with linkage:
+                               // tape_cc_declared_first's and _again's one test
+    // The floating-point pragmas (#4248, tape_cc_pragma_fp): whether the window's first token stands at a block's start
+    // (tape_cc_refill's look back, for tape_cc_block_start's past it), and the states float_control(push) kept.
+    bool window_block_start;
+    uint32_t fp_depth;
+    uint8_t fp_stack[16];
+    bool fp_used;              // a pragma changed the state: an intrinsic header's function (TAPE_RAW_FUNC) leaves
+    bool nonnull;              // inside a #pragma clang assume_nonnull region: a function's type or a typedef leaves
+    uint8_t visibility;        // #pragma GCC visibility's pushed BUSTER_TAPE_VISIBILITY_*, 0 for none (#4248)
+    bool visibility_used;      // a visibility was pushed: tape_cc_pragma_visibility_apply looks at each declaration
+    uint32_t visibility_depth;
+    uint8_t visibility_stack[16];
     // Static nodebug functions' bodies, set aside as tokens at their definitions and compiled at the unit's end
     // where something used them (tape_cc_defer, tape_cc_deferred_run): clang's intrinsic headers define thousands.
     TapeDeferred* deferred;
@@ -1030,6 +1088,12 @@ struct TapeCC
     uint16_t* replay_files;
     struct TapeDwarf* dwarf;
 #endif
+#if BUSTER_TAPE_REPORT
+    // The reporting variant's (c_tape_report.c): what the unit has said, and whether the full expression being
+    // compiled has something to say at its end.
+    struct TapeReport* report;
+    uint32_t report_pending;
+#endif
     TapeLiteralSlot literal_sets[1u << BUSTER_TAPE_LITERAL_SET_BITS][2];
 #if !BUSTER_TAPE_DWARF
     // What a push on the full stack of open statements writes (tape_cc_control_push), which nothing reads: the unit's
@@ -1074,6 +1138,14 @@ static __attribute__((noinline, cold)) void tape_cc_bail_warning(TapeCC* cc, con
         tape_cc_bail(cc, reason);
     }
 }
+
+#if BUSTER_TAPE_REPORT
+// The reporting variant's (c_tape_report.c): the full expression being compiled has a shift to say, and what a full
+// expression says at its end.
+typedef struct TapeReport TapeReport;
+static void tape_report_pending(TapeCC* cc, uint32_t token, uint32_t left, uint32_t right);
+static void tape_report_expression(TapeCC* cc, uint32_t start, uint32_t end);
+#endif
 
 static inline uint32_t tape_cc_here(const TapeCC* cc)
 {

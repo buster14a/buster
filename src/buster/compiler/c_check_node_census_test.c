@@ -50,6 +50,7 @@ static const char node_census_test_warnings[] =
     "    x = sizeof(x++); // refuse: unevaluated-operand\n"
     "    unsigned char c = 300; // refuse: constant\n"
     "    x = arr[5]; // refuse: constant\n"
+    "    x = p[1ULL << 62]; // refuse: constant\n"
     "    x = *(int*)0; // refuse: constant\n"
     "    x = 3.7; // refuse: constant\n"
     "    x = (double)(float)i == 0.1; // refuse: constant\n"
@@ -100,6 +101,7 @@ static const char node_census_test_clean[] =
     "    x += sizeof(arr) / sizeof(arr[0]); // take\n"
     "    if ((x = i)) x = 2; // take\n"
     "    p[x] = *e; // take\n"
+    "    x = p[-1] + p[0xffffffffffffffffUL] + z[-8UL] + p[200]; // take\n"
     "    return x + uc + ud + big + (int)d; // take\n"
     "}\n"
     "__attribute__((unused)) static const char* left(int a)\n"
@@ -7395,41 +7397,41 @@ static __attribute__((noinline)) void check_test_node_census(CheckTest* test)
                       "node-census takes a system header's macros in a user's expression and counts them apart");
     // What the tests on the window count on each of the eight fixtures, which no verdict shows.
     static const NodeTestsWindowed windowed_warnings = {
-        .expressions = 50,
+        .expressions = 51,
         .trees = 4,
-        .operators = 69,
-        .sent = 26,
-        .walks = 4,
+        .operators = 72,
+        .sent = 27,
+        .walks = 5,
         .quiet = 7,
         .calls = 1,
         .calls_checked = 1,
         .casts = 1,
         .casts_left = 4,
         .asks = 1,
-        .values = 50,
-        .spared = 45,
+        .values = 53,
+        .spared = 46,
         .direct = 2,
         .apart = 3,
-        .decided = 47,
+        .decided = 48,
         .decided_refused = 1,
     };
     static const NodeTestsWindowed windowed_clean = {
-        .expressions = 23,
+        .expressions = 24,
         .trees = 1,
-        .operators = 23,
-        .sent = 10,
-        .walks = 4,
-        .quiet = 4,
+        .operators = 28,
+        .sent = 12,
+        .walks = 5,
+        .quiet = 6,
         .calls = 1,
         .calls_checked = 1,
         .casts = 1,
         .casts_left = 1,
         .asks = 1,
-        .values = 26,
-        .spared = 17,
+        .values = 32,
+        .spared = 18,
         .direct = 3,
         .apart = 2,
-        .decided = 23,
+        .decided = 24,
     };
     static const NodeTestsWindowed windowed_set = {
         .expressions = 13,
@@ -7463,14 +7465,16 @@ static __attribute__((noinline)) void check_test_node_census(CheckTest* test)
     // byte has the void pointee's bit, so each is listed and sent to the census's code, which finds no pointer to void.)
     // (-Wstring-plus-char, on by default, sends an addition with an operand that is a pointer once converted to its
     // test, so one such as `p + 1` is a listed operator rather than one left out for its constant.)
+    // (A pointer's operator whose constant operand is past 126 stays listed, #4461: five such operators are listed rather
+    // than left out for their constants, so five expressions have something listed.)
     static const NodeTestsWindowed windowed_defaults = {
         .expressions = 475,
         .trees = 29,
-        .operators = 142,
+        .operators = 147,
         .sent = 51,
         .walks = 11,
         .far = 37,
-        .quiet = 73,
+        .quiet = 68,
         .calls = 179,
         .calls_checked = 179,
         .casts = 163,
@@ -7479,7 +7483,7 @@ static __attribute__((noinline)) void check_test_node_census(CheckTest* test)
         .nulls = 8,
         .values = 254,
         .spared = 263,
-        .direct = 207,
+        .direct = 202,
         .apart = 22,
         .decided = 457,
         .decided_refused = 10,
@@ -7607,7 +7611,7 @@ static __attribute__((noinline)) void check_test_node_census(CheckTest* test)
     // The same fixtures with the census's tests at reader time, after T there: the machine's verdict before the pipeline
     // is never a take the census refuses, and every test's bit is the census's.
     check_test_expect(test, ready && node_tests_test_fixture(directory, "warnings.c", node_census_test_warnings, loud, BUSTER_ARRAY_LENGTH(loud),
-                                                             BUSTER_NODE_FRONT_AFTER, 45, 3, windowed_warnings),
+                                                             BUSTER_NODE_FRONT_AFTER, 46, 3, windowed_warnings),
                       "node-tests: at reader time the tests refuse each expression the compiler warns of, as the census does after the pipeline");
     check_test_expect(test, ready && node_tests_test_fixture(directory, "clean.c", node_census_test_clean, loud, BUSTER_ARRAY_LENGTH(loud),
                                                              BUSTER_NODE_FRONT_BEFORE, 0, 6, windowed_clean),

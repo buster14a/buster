@@ -12,6 +12,9 @@ bounds 0 0 body-upper.c
 bounds 0 0 body-lower.c
 bounds 0 0 body-store.c
 bounds 0 0 row-past.c
+bounds 0 0 pointer-upper.c
+bounds 0 0 pointer-wide.c
+bounds 0 0 pointer-incomplete.c
 packed 0 0 packed-nested.c
 packed 0 0 packed-arrow.c
 member 0 0 packed-record.c

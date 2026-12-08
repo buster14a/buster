@@ -10,9 +10,10 @@
 // SQLite 3.53.2. The shell is built four times, with the options SQLite's configure gives the shell (autosetup's
 // OPT_SHELL) and its default math functions, from both files and -lm: by clang -O0 (the reference), by this compiler's
 // Tier 0 (--no-tape), by its --tier1 and by its tape path. A command that links sends each C unit to the tape path
-// first (#3817), so that build is the same one command, which must have left sqlite3.c to no other path and linked the
-// path's objects (BUSTER_TEST_TAPE_BAILS lists each unit the path leaves, and a link of its objects that failed, after
-// which the command links as Tier 0's does); shell.c may be either's (the command says which). Each unit the path took
+// first (#3817), so that build is the same one command, which must have left neither file to another path and linked
+// the path's objects (BUSTER_TEST_TAPE_BAILS lists each unit the path leaves, and a link of its objects that failed,
+// after which the command links as Tier 0's does). (shell.c was left until its bit patterns, `zCtrlPik[0] = 0xe2`, were
+// quiet on the path as in clang.) Each unit the path took
 // is then compiled alone by `-c --tape` and by `-c --tape-pipe` (#3743), the front on a thread of its own, which must
 // write the same bytes; the line says whether that compile piped (sqlite_test_piped). Every script is read
 // first, and each must be a readable regular file. Each build then runs
@@ -307,10 +308,9 @@ static bool sqlite_test_build_piped(Arena* arena, SqliteTest* t, const char* inc
 
 // The tape path's shell (#3817): `arguments`, the command that compiles both files and links them, whose units go to
 // that path first. BUSTER_TEST_TAPE_BAILS's file has a line for each unit the path left and one for a link of its
-// objects that failed: sqlite3.c must have none, nor the link (the shell would then be the full pipeline's, which
-// Tier 0's build already is). The shell's own file may be the full pipeline's: where clang has a warning for it the
-// tape path, which prints none, leaves the unit (#3820). Each unit the path took is then compiled again on its own,
-// by --tape and --tape-pipe (sqlite_test_build_piped). Returns whether it built so.
+// objects that failed: neither file may have one, nor the link (the shell would then be the full pipeline's, which
+// Tier 0's build already is). Each unit is then compiled again on its own, by --tape and --tape-pipe
+// (sqlite_test_build_piped). Returns whether it built so.
 static bool sqlite_test_build_tape(Arena* arena, SqliteTest* t, char* const* arguments, const char* include, char sources[2][PATH_MAX])
 {
     char bails[PATH_MAX];
@@ -333,12 +333,12 @@ static bool sqlite_test_build_tape(Arena* arena, SqliteTest* t, char* const* arg
     const bool linked_again = strstr(text, "a link of the path's object") != NULL;
     if (ok)
     {
-        printf("test-sqlite: --tape's shell.c: %s\n", shell_left ? "left to the full pipeline" : "the tape path's object");
+        printf("test-sqlite: --tape's shell.c: %s\n", shell_left ? "the tape path left it (FAILED: its object is another path's)" : "the tape path's object");
         printf("test-sqlite: --tape's sqlite3.c: %s\n", amalgamation_left ? "the tape path left it (FAILED: its object is another path's)" : "the tape path's object");
         printf("test-sqlite: --tape's link: %s\n", linked_again ? "of the full pipeline's objects, after the tape path's failed to link (FAILED)" : "of its units' objects");
     }
     const bool left[2] = { shell_left, amalgamation_left };
-    return ok && !amalgamation_left && !linked_again && sqlite_test_build_piped(arena, t, include, sources, left);
+    return ok && !shell_left && !amalgamation_left && !linked_again && sqlite_test_build_piped(arena, t, include, sources, left);
 }
 
 // Builds the shell of build `b` into t->shells[b], its errors appended to t->errors. Returns whether it built.

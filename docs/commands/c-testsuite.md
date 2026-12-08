@@ -8,16 +8,19 @@ requirements. [Command index](README.md).
 
 - `src/buster/compiler/c_testsuite.c` is #145's harness: `test-c-testsuite
   [--subset FILE] [--jobs N] [--timeout SECONDS] [--compiler PATH]
-  [--clang PATH] [--id-order N] [--tier1] [--cross-check] [--code-size]
+  [--clang PATH] [--id-order N] [--tier1 [--tier1-sweeps]] [--cross-check] [--code-size]
   [--check-code-size] [--keep] DIR` compiles each of
   c-testsuite's single-exec programs by the direct path, by both paths, the
   scalar one with its identifiers' ids in another order (#153's `--id-order`),
   into the same bytes, and runs it against its expected output;
-  `--cross-check` also links its `-c` object with `cc`, and compares the
+  `--cross-check` also links its `-c` object with `clang`, and compares the
   functions and objects it defines with `clang -O0 -c`'s (#129,
   `c_lowering_symbols.c`); with `--tier1`, clang's may also have local
   functions that inlining left without code (#2541 step 2), as many as the
-  compile's `--tier1-report` counts `dead` at most. `--code-size` requires `--tier1`, implies
+  compile's `--tier1-report` counts `dead` at most. `--tier1-sweeps` (#4410)
+  compiles with `--tier1-sweeps=back` in `--verify`'s place and fails where the
+  sweeps took no function or failed on one ([tier1-sweeps](tier1-sweeps.md)).
+  `--code-size` requires `--tier1`, implies
   `--cross-check`, and compares the corpus's sum of all emitted Tier 1 function
   bytes with the matching Clang `-O0` functions' sum. `--check-code-size`
   enables that measurement and requires the first sum not to exceed the
@@ -29,7 +32,7 @@ requirements. [Command index](README.md).
   `measure-tier1-programs` measures SQLite and Lua, which the cross-check's
   object, whose callers hold their inlined callees' bodies, can't give (it
   measured 62,350 bytes against 45,748 at `d876a5e0`, 48,365 against 47,293
-  without inlining). That object must link with `cc` and run as the
+  without inlining). That object must link with `clang` and run as the
   cross-check's does; its report is read against it and the symbol
   comparison's Clang object. The cross-check's own object keeps the driver's
   inlining. Unpaired counts and bytes show the portion
@@ -75,10 +78,11 @@ through `testfixture` (below).
   Tier 0 (`--no-tape`), `--tier1` and the tape path. The tape path's build is
   the one command the others are, with `--tape` (#3817: a command that links
   compiles its units by that path and links their objects from memory). It
-  must be that path's: `BUSTER_TEST_TAPE_BAILS` must not list `sqlite3.c`, nor
-  a link of the path's objects that failed (a unit that path leaves is the
-  full pipeline's, which Tier 0's build already is; `shell.c` may be either's,
-  and the command says which). Each unit the path took is then compiled alone
+  must be that path's: `BUSTER_TEST_TAPE_BAILS` must not list `sqlite3.c` or
+  `shell.c`, nor a link of the path's objects that failed (a unit that path
+  leaves is the full pipeline's, which Tier 0's build already is; `shell.c`
+  was left until the path kept clang's quiet same-width bit patterns,
+  `zCtrlPik[0] = 0xe2`). Each unit is then compiled alone
   by `-c --tape` and by `-c --tape-pipe` (#3743, the front on a thread of its
   own), which must write the same bytes; its line says so and whether it
   piped (`--tape-pipe's sqlite3.c: --tape's object, piped (49 windows)`), and

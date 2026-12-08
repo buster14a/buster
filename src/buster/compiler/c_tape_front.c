@@ -292,6 +292,9 @@ struct FrontFile
     uint32_t line_number;
     uint32_t presumed;           // #line's name for the file: its string + 1, or 0
     uint8_t line_fixed;          // #line set the anchor: a place before it has no line
+#if BUSTER_TAPE_REPORT
+    uint32_t inclusion;          // the reporting variant's: its place among the tape's inclusions (front_report_enter)
+#endif
 #if BUSTER_TAPE_DWARF
     // -g's own anchor, which only goes forward with the text the lexer has passed (__LINE__'s may be asked for a place
     // behind it), and the file its tokens are given: the file's own, or a #line's name's.
@@ -334,6 +337,17 @@ struct FrontDependencyId
 {
     uint64_t device;
     uint64_t inode;
+};
+
+// #pragma once (#4381): the files with it, by their device and inode, an open-addressing table with linear probing. The
+// slot's info is the file's index plus one (0: empty); a table is at most half full.
+typedef struct FrontOnceSlot FrontOnceSlot;
+struct FrontOnceSlot
+{
+    uint64_t device;
+    uint64_t inode;
+    uint32_t info;
+    uint32_t pad;
 };
 
 typedef struct FrontDependency FrontDependency;
@@ -442,6 +456,8 @@ struct TapeFront
     uint32_t* word_tokens;     // the tokens of the names, in order,
     uint32_t* number_tokens;   // and of the numbers
     uint32_t word_capacity;    // the tokens a call may add that the lists have room for
+    uint32_t word_bound;       // what the lexers' one test of their room reads: word_capacity, or 0 before the first
+                               // call and once a name is poisoned (#4248), which sends each call to its rare way
     bool literal_retracted;    // the last literal took its prefix's identifier back
     uint32_t raw_pos;          // the next raw token to resolve
     uint32_t raw_start_pos;    // first raw token to resolve when direct-to-tape hit a macro mid-segment (#3743)
@@ -492,6 +508,9 @@ struct TapeFront
     bool trial;                // an expansion is being tried on its own: a failure is the trial's, not the unit's
     bool trial_failed;
     bool pragma_operator;      // the pragma being taken is a _Pragma's
+    bool nonnull_open;         // a #pragma clang assume_nonnull region is open (front_pragma_nonnull)
+    uint32_t poison_count;     // the names #pragma GCC poison poisoned (front_pragma_poison), read by front_poison_scan
+    uint32_t poison[16];
     bool planning;             // the trial is of an invocation whose arguments are its parameters' markers
     bool plan_nested;          // and it read an invocation's arguments
     uint32_t substituting;     // the macro whose body front_substitute read last
@@ -566,6 +585,10 @@ struct TapeFront
     uint32_t* once_infos;      // the files with #pragma once, by their infos' indices
     uint32_t once_count;
     uint32_t once_capacity;
+    uint32_t once_hashed;      // the once_infos entered into once_table (or passed over: their device and inode unknown)
+    uint32_t once_entries;     // the slots of once_table in use
+    uint32_t once_slots;       // once_table's slot count, a power of two (0: none yet)
+    FrontOnceSlot* once_table;
     uint64_t bytes_included;   // cumulative bytes of #include'd files, for dynamic huge-page promotion (#3743)
     bool small_base_pages;     // front_small_unit chose base pages for front_heap (do not lend a 2 MB huge-page tail)
     // -MD and its kin (#3820): the files the unit read, a record each in the order of their first reading, as the full
@@ -573,6 +596,8 @@ struct TapeFront
     bool collecting;
     FrontDependencyId* dependency_ids;
     FrontDependency* dependencies;
+    uint32_t* dependency_table;   // an open-addressing table of the records by device and inode (record + 1; 0: empty)
+    uint32_t dependency_table_capacity; // a power of two
     uint32_t dependency_count;
     uint32_t dependency_id_capacity;
     uint32_t dependency_capacity;
@@ -621,6 +646,17 @@ struct TapeFront
     uint16_t source_segment_file; // the file the raw segment's tokens came from
     uint16_t* source_file_slots;  // newest file index plus one by exact name, once #line needs a larger table
     uint32_t source_slot_count;
+#endif
+#if BUSTER_TAPE_REPORT
+    // The reporting variant's (front_report_*, #4403): the raw segment's tokens' places, beside its kinds; the raw
+    // sink's records whose tokens have theirs; the tape's tokens that have a place, or are known to have none; the
+    // inclusion the raw segment's text is; and the # of the #include whose file is being entered.
+    uint32_t* raw_places;
+    uint32_t raw_places_capacity;
+    uint32_t raw_placed;
+    uint32_t tape_placed;
+    uint32_t report_inclusion;
+    uint32_t report_include_at;
 #endif
     // The files being read, last: an empty unit reads three, and the rest of the 19 KB stack stays untouched after
     // the fields every unit writes (#3820).
@@ -1821,14 +1857,20 @@ static __attribute__((noinline)) const uint8_t* front_number(TapeFront* F, const
                 type = longs == 1 ? TAPE_NUMBER_ULONG : TAPE_NUMBER_ULLONG;
             }
         }
+        // A hexadecimal, octal or binary constant is a bit pattern (BUSTER_TAPE_NUMBER_BIT_PATTERN): an int of one at a
+        // narrower type's edge is a TAPE_INT_PATTERN, a long's or a long long's number says so. Only a signed one's mark
+        // is read, and an unsigned one keeps its spelling's offset, which a directive's evaluation reads
+        // (front_evaluate_unsigned). (A 0 is none: `p = 0L` is a null pointer constant, which no mark may make one an
+        // operation made.)
+        const bool pattern = base != 10u && value != 0 && (type == TAPE_NUMBER_INT || type == TAPE_NUMBER_LONG || type == TAPE_NUMBER_LLONG);
         if (ok && type == TAPE_NUMBER_INT)
         {
-            kind = TAPE_INT;
+            kind = pattern && BUSTER_TAPE_BIT_PATTERN_EDGE(value) ? TAPE_INT_PATTERN : TAPE_INT;
             data = (uint32_t)value;
         }
         else if (ok)
         {
-            data = front_number_add(F, value, type, (uint32_t)(q - F->text));
+            data = front_number_add(F, value, type, pattern ? BUSTER_TAPE_NUMBER_BIT_PATTERN : (uint32_t)(q - F->text));
         }
     }
     *out_kind = ok ? (uint8_t)kind : TAPE_FRONT_UNTAKEN;
@@ -2086,13 +2128,15 @@ static inline bool front_hex_int(const uint8_t* text, uint32_t length, uint32_t*
 static __attribute__((noinline)) uint8_t front_lex_number(TapeFront* F, const uint8_t* q, uint32_t length, uint32_t* data)
 {
     uint8_t kind = TAPE_INT;
-    if (!(length >= 3u && length <= 10u && q[0] == '0' && (q[1] | 0x20u) == 'x' && front_hex_int(q + 2, length - 2u, data)))
+    if (length >= 3u && length <= 10u && q[0] == '0' && (q[1] | 0x20u) == 'x' && front_hex_int(q + 2, length - 2u, data))
     {
-        if (front_number(F, q, &kind, data) != q + length)
-        {
-            kind = TAPE_FRONT_UNTAKEN;
-            *data = (uint32_t)(q - F->text);
-        }
+        // (A bit pattern at a narrower type's edge: front_number's kind for it.)
+        kind = BUSTER_TAPE_BIT_PATTERN_EDGE(*data) ? TAPE_INT_PATTERN : TAPE_INT;
+    }
+    else if (front_number(F, q, &kind, data) != q + length)
+    {
+        kind = TAPE_FRONT_UNTAKEN;
+        *data = (uint32_t)(q - F->text);
     }
     return kind;
 }
@@ -2151,6 +2195,11 @@ static __attribute__((noinline)) uint8_t front_lex_numbers(TapeFront* F, uint8_t
         hex = _mm512_maddubs_epi16(hex, _mm512_set1_epi16(0x0110));
         hex = _mm512_madd_epi16(hex, _mm512_set1_epi32(0x00010100));
         hex = _mm512_add_epi64(_mm512_slli_epi64(_mm512_and_si512(hex, _mm512_set1_epi64(0xffffffff)), 16), _mm512_srli_epi64(hex, 32));
+        // One at a narrower type's edge, 0x80 to 0xff or 0x8000 to 0xffff, is a bit pattern's TAPE_INT_PATTERN
+        // (BUSTER_TAPE_BIT_PATTERN_EDGE).
+        const __m512i hex_value = _mm512_and_si512(hex, _mm512_set1_epi64(0xffffffff));
+        const __mmask8 hex_edge = hexadecimal & (_mm512_cmpeq_epi64_mask(_mm512_srli_epi64(hex_value, 7), _mm512_set1_epi64(1)) |
+                                                 _mm512_cmpeq_epi64_mask(_mm512_srli_epi64(hex_value, 15), _mm512_set1_epi64(1)));
         const __mmask8 taken = decimal | hexadecimal;
         uint32_t values[8];
         _mm256_storeu_si256((__m256i*)values, _mm512_cvtepi64_epi32(_mm512_mask_blend_epi64(hexadecimal, value, hex)));
@@ -2159,7 +2208,7 @@ static __attribute__((noinline)) uint8_t front_lex_numbers(TapeFront* F, uint8_t
             const uint32_t index = tokens[k + j];
             if (((taken >> j) & 1u) != 0)
             {
-                kinds[index] = TAPE_INT;
+                kinds[index] = ((hex_edge >> j) & 1u) != 0 ? TAPE_INT_PATTERN : TAPE_INT;
                 data[index] = values[j];
             }
             else if (!F->bailed)
@@ -2287,6 +2336,7 @@ static bool front_words_reserve(TapeFront* F, uint32_t tokens)
         F->number_tokens = (uint32_t*)front_heap(F, (capacity + 128u) * 4u, 64);
         ok = F->name_places != NULL && F->number_places != NULL && F->word_tokens != NULL && F->name_hashes != NULL && F->number_tokens != NULL && capacity < (UINT64_C(1) << 30);
         F->word_capacity = ok ? (uint32_t)capacity : 0;
+        F->word_bound = F->word_bound != 0 ? F->word_capacity : 0u;
     }
     return ok;
 }
@@ -2678,7 +2728,7 @@ static __attribute__((noinline)) uint8_t front_lex_names_text(TapeFront* F, Fron
             const __m256i v = tape_ident_first32(text + s, l);
             const __m128i key = _mm256_castsi256_si128(v);
             tile_keys[j] = key;
-            const uint32_t h = tape_ident_hash(_mm_xor_si128(key, _mm256_extracti128_si256(v, 1)), l);
+            const uint32_t h = tape_ident_name_hash(v, text + s, l);
             tile_hashes[j] = h;
             _mm_prefetch((const char*)(slots + (h & pmask)), _MM_HINT_T0);
         }
@@ -2733,7 +2783,7 @@ static __attribute__((noinline)) void front_lex_names_line(TapeFront* F, FrontSi
         const uint8_t* const q = text + s;
         const __m256i first32 = tape_ident_first32(q, length);
         const __m128i key = _mm256_castsi256_si128(first32);
-        const uint32_t hash = tape_ident_hash(tape_ident_fold(first32), length);
+        const uint32_t hash = tape_ident_name_hash(first32, q, length);
         const TapeSlot* const pair = slots + (hash & slot_mask & ~1u);
         const uint32_t differs_first = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
         const uint32_t differs_second = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) | (pair[1].length ^ length);
@@ -3332,11 +3382,51 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
     return F->bailed ? FRONT_STOP_BAIL : stop;
 }
 
+// After a #pragma GCC poison (#4248), the names a file's text gave a sink from `first` on: one that the pragma poisoned
+// is clang's error wherever it is read from a file (code, a directive's line, a macro's body or arguments, another
+// pragma), though not where a macro defined before the pragma expands to it, whose body this doesn't read again.
+static __attribute__((noinline, cold)) void front_poison_scan(TapeFront* F, const FrontSink* sink, uint32_t first)
+{
+    for (uint32_t i = first; i < sink->count && !F->bailed; i += 1)
+    {
+        const bool name = sink->kinds[i] == TAPE_IDENT || sink->kinds[i] == TAPE_FRONT_MACRO;
+        for (uint32_t k = 0; k < F->poison_count && name; k += 1)
+        {
+            if (sink->data[i] == F->poison[k])
+            {
+                front_bail(F, "a name #pragma GCC poison poisoned, read from a file after the pragma (clang's error)");
+            }
+        }
+    }
+}
+
+// The lexers' rare way (#4248): the word lists grown to the sink's room, the step lexed by a copy of the core of its
+// own (no call back into the lexers: no recursion), and its tokens scanned where a name is poisoned. F->word_bound,
+// the lexers' one test of that room, is the lists' capacity, or 0 before the first call and once a name is poisoned,
+// so that every call comes here: no test on the common way for the poison.
+static __attribute__((noinline, cold)) FrontStop front_lex_rare(TapeFront* F, FrontSink* sink, FrontCursor* cursor, bool line_mode, uint32_t budget)
+{
+    const uint32_t first = sink->count;
+    FrontStop stop = FRONT_STOP_BAIL;
+    if (front_words_reserve(F, sink->capacity + BUSTER_FRONT_SLACK))
+    {
+        F->word_bound = F->poison_count != 0 ? 0u : F->word_capacity;
+        stop = front_lex_core(F, sink, cursor, line_mode, budget);
+    }
+    if (F->poison_count != 0)
+    {
+        front_poison_scan(F, sink, first);
+    }
+    return stop;
+}
+
 // A segment of text into an arbitrary sink (F->raw, or directly into F->tape for macro-free zero-copy segments, #3743).
+// The word lists' room is tested against F->word_bound: a call past it, or every call once a name is poisoned, takes
+// the rare way.
 static __attribute__((noinline)) FrontStop front_lex_text_into(TapeFront* F, FrontSink* sink, FrontCursor* cursor, uint32_t budget)
 {
     const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_LEX);
-    const FrontStop stop = front_words_reserve(F, sink->capacity + BUSTER_FRONT_SLACK) ? front_lex_core(F, sink, cursor, false, budget) : FRONT_STOP_BAIL;
+    const FrontStop stop = sink->capacity + BUSTER_FRONT_SLACK <= F->word_bound ? front_lex_core(F, sink, cursor, false, budget) : front_lex_rare(F, sink, cursor, false, budget);
     (void)front_clock(clock);
     return stop;
 }
@@ -3346,7 +3436,9 @@ static inline FrontStop front_lex_text(TapeFront* F, FrontCursor* cursor, uint32
     return front_lex_text_into(F, &F->raw, cursor, budget);
 }
 
-// The rest of a directive's line into the line sink (emptied first), whatever its length.
+// The rest of a directive's line into the line sink (emptied first), whatever its length. The word lists' room is
+// tested against F->word_bound, as front_lex_text_into's: a line that grows the sink grows them too, so that only a
+// first step takes the rare way where no name is poisoned.
 static __attribute__((noinline)) FrontStop front_lex_line(TapeFront* F, FrontSink* sink, FrontCursor* cursor)
 {
     FrontStop stop = FRONT_STOP_BUDGET;
@@ -3355,8 +3447,8 @@ static __attribute__((noinline)) FrontStop front_lex_line(TapeFront* F, FrontSin
     sink->hit_count = 0;
     while (stop == FRONT_STOP_BUDGET)
     {
-        stop = front_words_reserve(F, sink->capacity + BUSTER_FRONT_SLACK) ? front_lex_core(F, sink, cursor, true, sink->capacity) : FRONT_STOP_BAIL;
-        if (stop == FRONT_STOP_BUDGET && !front_sink_reserve(F, sink, sink->capacity + 1u))
+        stop = sink->capacity + BUSTER_FRONT_SLACK <= F->word_bound ? front_lex_core(F, sink, cursor, true, sink->capacity) : front_lex_rare(F, sink, cursor, true, sink->capacity);
+        if (stop == FRONT_STOP_BUDGET && !(front_sink_reserve(F, sink, sink->capacity + 1u) && front_words_reserve(F, sink->capacity + BUSTER_FRONT_SLACK)))
         {
             stop = FRONT_STOP_BAIL;
         }
@@ -3370,18 +3462,44 @@ static __attribute__((noinline)) FrontStop front_lex_line(TapeFront* F, FrontSin
     return stop;
 }
 
-// Where token `index` of a sink starts in the text. Asked in rising order mostly: the hint is the record last found.
+// The last record whose first token is at or before `index`: the hint's record or one of the two after it when the
+// ask is rising (the common case), else a binary search over the records' firsts, so a backward ask costs log n.
+static uint32_t front_record_of(const FrontSink* sink, uint32_t hint, uint32_t index)
+{
+    uint32_t lo = 0;
+    uint32_t hi = sink->record_count;
+    if (hint < sink->record_count && sink->records[hint].first > index)
+    {
+        hi = hint;
+    }
+    else if (hint < sink->record_count)
+    {
+        // A rising ask's record is the hint's or the next one: probe the next one before searching.
+        const uint32_t next = hint + 1u;
+        const bool has_next = next < sink->record_count;
+        lo = has_next && sink->records[next].first <= index ? next : hint;
+        hi = has_next && sink->records[next].first > index ? next : sink->record_count;
+    }
+    // Invariant: records[lo].first <= index (or lo is 0 with none before it) and hi is 0 or past the last such record.
+    while (hi - lo > 1u)
+    {
+        const uint32_t mid = lo + (hi - lo) / 2u;
+        if (sink->records[mid].first <= index)
+        {
+            lo = mid;
+        }
+        else
+        {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+// Where token `index` of a sink starts in the text. The hint is the record last found; a backward ask is a search.
 static uint32_t front_position(const FrontSink* sink, uint32_t* hint, uint32_t index)
 {
-    uint32_t r = *hint < sink->record_count ? *hint : 0;
-    if (sink->records[r].first > index)
-    {
-        r = 0;
-    }
-    while (r + 1u < sink->record_count && sink->records[r + 1u].first <= index)
-    {
-        r += 1;
-    }
+    const uint32_t r = front_record_of(sink, *hint, index);
     *hint = r;
     const FrontRecord* const record = sink->records + r;
     return record->text + (uint32_t)_tzcnt_u64(_pdep_u64(UINT64_C(1) << (index - record->first), record->starts));
@@ -3579,7 +3697,7 @@ static inline __attribute__((always_inline)) void front_macro_bloom_add_id(TapeF
 {
     const TapeIdents* const idents = &F->tape->idents;
     const TapeIdentMeta* const m = idents->slots + idents->slot_of[id];
-    const uint32_t h = tape_ident_hash(tape_ident_fold(tape_ident_first32(idents->bytes + m->text, m->length)), m->length);
+    const uint32_t h = tape_ident_name_hash(tape_ident_first32(idents->bytes + m->text, m->length), idents->bytes + m->text, m->length);
     front_macro_bloom_set(F, h);
 }
 
@@ -3967,7 +4085,7 @@ static void front_macro_simplify(TapeFront* F, uint32_t m)
         const uint32_t data = F->body_data[macro->body];
         const bool name = front_kind_is_name(kind);
         // Not a parenthesis or a comma: an invocation's reading counts those as written, in the raw tokens too.
-        const bool constant = kind == TAPE_INT || kind == TAPE_NUMBER || kind == TAPE_STRING ||
+        const bool constant = BUSTER_TAPE_KIND_INT(kind) || kind == TAPE_NUMBER || kind == TAPE_STRING ||
                               (kind >= TAPE_LPAREN && kind < TAPE_KW_FIRST && kind != TAPE_LPAREN && kind != TAPE_RPAREN && kind != TAPE_COMMA);
         if (constant || (name && (data == id || front_macro_of(F, data) == 0)))
         {
@@ -4950,7 +5068,7 @@ static __attribute__((noinline)) bool front_define_lazy_batch(TapeFront* F, Fron
             {
                 const __m256i v = tape_ident_first32(b_name[j], b_len[j]);
                 const __m128i k0 = _mm256_castsi256_si128(v);
-                const uint32_t h = tape_ident_hash(_mm_xor_si128(k0, _mm256_extracti128_si256(v, 1)), b_len[j]);
+                const uint32_t h = tape_ident_name_hash(v, b_name[j], b_len[j]);
                 b_key[j] = k0;
                 b_hash[j] = h;
                 _mm_prefetch((const char*)(slots + (h & pmask)), _MM_HINT_T0);
@@ -5119,6 +5237,12 @@ static __attribute__((noinline, cold)) bool front_tape_grow(TapeFront* F, uint32
         capacity = tape->capacity;
         ok = ok && front_reserve(F, &tape->line_files, &capacity, tape->count, (uint64_t)tape->count + extra, 2, BUSTER_FRONT_SLACK);
 #endif
+#if BUSTER_TAPE_REPORT
+        capacity = tape->capacity;
+        ok = ok && front_reserve(F, &tape->places, &capacity, tape->count, (uint64_t)tape->count + extra, 4, BUSTER_FRONT_SLACK);
+        capacity = tape->capacity;
+        ok = ok && front_reserve(F, &tape->origins, &capacity, tape->count, (uint64_t)tape->count + extra, 4, BUSTER_FRONT_SLACK);
+#endif
         if (ok)
         {
             tape->capacity = capacity;
@@ -5198,6 +5322,22 @@ static void front_emit(TapeFront* F, const FrontTok* tok)
     }
 }
 
+// Whether the letters at `offset` are an encoding prefix of a literal (L, u, U or u8 before a quote or an apostrophe).
+// Such a token is the literal, not a name the lexer's lookup may have replaced, whatever its kind is (#4347: a name
+// whose macro's one token is a string literal is a letter-led token too).
+static bool front_prefixed_literal(const TapeFront* F, uint32_t offset)
+{
+    const uint8_t* const q = F->text + offset;
+    uint32_t length = 1;
+    while ((F->classes[q[length]] & BUSTER_FRONT_CODE_LETTER) != 0)
+    {
+        length += 1;
+    }
+    const bool quoted = q[length] == '"' || q[length] == '\'';
+    const bool prefix = length == 1 ? (q[0] == 'L' || q[0] == 'u' || q[0] == 'U') : (length == 2 && q[0] == 'u' && q[1] == '8');
+    return quoted && prefix;
+}
+
 // Raw token `index` as the lists have tokens: a macro's name as the name, its place, the white space before it.
 static void front_raw_token(TapeFront* F, uint32_t index, FrontTok* tok)
 {
@@ -5209,7 +5349,7 @@ static void front_raw_token(TapeFront* F, uint32_t index, FrontTok* tok)
         const uint32_t m = front_macro_of(F, data);
         kind = m != 0 ? F->macros[m].saved_kind : tape_ident_kind(&F->tape->idents, data);
     }
-    else if ((F->classes[F->text[offset]] & 0xe0u) == BUSTER_FRONT_CODE_LETTER && kind != TAPE_STRING)
+    else if ((F->classes[F->text[offset]] & 0xe0u) == BUSTER_FRONT_CODE_LETTER && !front_prefixed_literal(F, offset))
     {
         // A name the lexer's lookup may have replaced by its macro's one token: in a list it is the name again, so
         // that # and ## see what was written and an expansion gives the token its body's spelling.
@@ -5233,24 +5373,40 @@ static void front_raw_token(TapeFront* F, uint32_t index, FrontTok* tok)
     *tok = (FrontTok){ .data = data, .spell = offset, .kind = (uint8_t)kind, .flags = (uint8_t)(BUSTER_FRONT_TOK_SOURCE | (front_space_before(F, offset) ? BUSTER_FRONT_TOK_SPACE : 0)) };
 }
 
-// A value's spelling written into the scratch text: its offset.
-static uint32_t front_spell_bytes(TapeFront* F, const char* bytes, uint32_t length)
+// The digits of a value in decimal, without a leading zero (zero has one digit).
+static uint32_t front_decimal_length(uint32_t value)
 {
+    uint32_t length = 1;
+    for (uint32_t rest = value; rest >= 10u; rest /= 10u)
+    {
+        length += 1u;
+    }
+    return length;
+}
+
+// The decimal digits of a value written into `at`, which holds exactly `length` bytes (see front_decimal_length).
+static void front_decimal_write(uint8_t* at, uint32_t length, uint32_t value)
+{
+    uint32_t rest = value;
+    for (uint32_t i = length; i != 0; i -= 1)
+    {
+        at[i - 1] = (uint8_t)('0' + rest % 10u);
+        rest /= 10u;
+    }
+}
+
+// An integer token whose spelling is the value's decimal digits, written into the scratch text: its offset.
+static void front_int_token(TapeFront* F, uint32_t value, uint8_t flags, FrontTok* tok)
+{
+    const uint32_t length = front_decimal_length(value);
     uint8_t* const at = front_scratch(F, length);
     uint32_t offset = 0;
     if (at != NULL)
     {
-        memcpy(at, bytes, length);
+        front_decimal_write(at, length, value);
         offset = (uint32_t)(at - F->text);
     }
-    return offset;
-}
-
-static void front_int_token(TapeFront* F, uint32_t value, uint8_t flags, FrontTok* tok)
-{
-    char digits[16];
-    const int length = snprintf(digits, sizeof(digits), "%u", value);
-    *tok = (FrontTok){ .data = value, .spell = front_spell_bytes(F, digits, (uint32_t)length), .kind = TAPE_INT, .flags = flags };
+    *tok = (FrontTok){ .data = value, .spell = offset, .kind = TAPE_INT, .flags = flags };
 }
 
 // A string literal made by the front: its entry in the string table and its spelling (quoted, with a backslash before
@@ -5840,6 +5996,7 @@ static void front_substitute(TapeFront* F, uint32_t m, const FrontTok* name, con
         const uint32_t variadic = (macro->flags & BUSTER_FRONT_MACRO_VARIADIC) != 0 ? macro->parameter_count - 1u : UINT32_MAX;
         uint32_t pastes = 0;        // ## operators read whose right operand hasn't come
         bool left_empty = false;    // the last item was an argument without tokens before a ##: it takes that ## with it
+        bool paste_left_empty = false; // the last ## had such a left operand: the item after it takes the white space it had
         for (uint32_t k = 0; ok && k < count; k += 1)
         {
             const uint8_t kind = F->body_kinds[body + k];
@@ -5849,6 +6006,7 @@ static void front_substitute(TapeFront* F, uint32_t m, const FrontTok* name, con
             if (kind == TAPE_FRONT_PASTE)
             {
                 pastes += left_empty ? 0u : 1u;
+                paste_left_empty = left_empty;
                 left_empty = false;
             }
             else if (kind < TAPE_FRONT_FIRST && pastes == 0 && !(k != 0 && F->body_kinds[body + k - 1u] == TAPE_FRONT_PASTE))
@@ -5884,6 +6042,8 @@ static void front_substitute(TapeFront* F, uint32_t m, const FrontTok* name, con
                 FrontTok single;
                 uint32_t parameter = UINT32_MAX;
                 bool absent = false;
+                const bool takes_left_space = paste_left_empty;   // a placemarker on the left: its white space is the result's
+                paste_left_empty = false;
                 if (kind == TAPE_FRONT_PARAMETER)
                 {
                     parameter = F->body_data[body + k];
@@ -5947,7 +6107,11 @@ static void front_substitute(TapeFront* F, uint32_t m, const FrontTok* name, con
                     {
                         pastes -= 1;
                     }
-                    carry_space = carry_space || (flags & BUSTER_FRONT_TOK_SPACE) != 0;
+                    // A placemarker on the right takes nothing: the left operand, which the result is, keeps its white space.
+                    if (k == 0 || F->body_kinds[body + k - 1u] != TAPE_FRONT_PASTE)
+                    {
+                        carry_space = carry_space || (flags & BUSTER_FRONT_TOK_SPACE) != 0;
+                    }
                 }
                 else if (pastes != 0)
                 {
@@ -5979,6 +6143,11 @@ static void front_substitute(TapeFront* F, uint32_t m, const FrontTok* name, con
                     {
                         // An argument's first token has the white space its parameter had in the body.
                         out[0].flags = (uint8_t)((out[0].flags & ~BUSTER_FRONT_TOK_SPACE) | (flags & BUSTER_FRONT_TOK_SPACE));
+                    }
+                    if (from == 0 && takes_left_space)
+                    {
+                        // A ## with an empty left operand: the result's white space is the placemarker's, not the right one's.
+                        out[0].flags = (uint8_t)(out[0].flags & ~BUSTER_FRONT_TOK_SPACE);
                     }
                     out[0].flags = (uint8_t)(out[0].flags | (carry_space ? BUSTER_FRONT_TOK_SPACE : 0u));
                     carry_space = false;
@@ -6794,7 +6963,9 @@ static bool front_evaluate_unsigned(const TapeFront* F, TapeNumber number)
 {
     const bool unsigned_type = number.type == TAPE_NUMBER_UINT || number.type == TAPE_NUMBER_ULONG || number.type == TAPE_NUMBER_ULLONG;
     bool result = unsigned_type;
-    if (__builtin_expect(number.type == TAPE_NUMBER_UINT && number.bits > UINT64_C(0x7fffffff) && number.text != BUSTER_TAPE_NUMBER_NULL_CHAR, 0))
+    if (__builtin_expect(number.type == TAPE_NUMBER_UINT && number.bits > UINT64_C(0x7fffffff) && number.text != BUSTER_TAPE_NUMBER_NULL_CHAR &&
+                             number.text != BUSTER_TAPE_NUMBER_BIT_PATTERN,
+                         0))
     {
         const uint8_t* const q = F->text + number.text;
         const uint8_t* const end = front_is_digit(*q) ? front_number_end(F, q) : q;
@@ -6830,7 +7001,7 @@ static bool front_evaluate(TapeFront* F, const FrontTok* toks, uint32_t count, b
         }
         else if (operand)
         {
-            if (tok.kind == TAPE_INT)
+            if (BUSTER_TAPE_KIND_INT(tok.kind))
             {
                 values[value_count] = (FrontValue){ .bits = tok.data, .is_unsigned = false };
                 value_count += 1;
@@ -7126,7 +7297,7 @@ static bool front_condition_resolve_id(TapeFront* F, uint32_t id, uint32_t spell
             {
                 const uint8_t bk = F->body_kinds[macro->body];
                 const uint32_t bd = F->body_data[macro->body];
-                if (bk == TAPE_INT || bk == TAPE_NUMBER)
+                if (BUSTER_TAPE_KIND_INT(bk) || bk == TAPE_NUMBER)
                 {
                     *tok = (FrontTok){ .data = bd, .spell = spell, .kind = bk, .flags = 0 };
                     resolving = false;
@@ -7174,7 +7345,7 @@ static inline bool front_condition_name(TapeFront* F, const uint8_t* q, const ui
         {
             FrontTok tok = { 0 };
             ok = front_condition_resolve_id(F, id, (uint32_t)(q - F->text), 0, &tok);
-            if (ok && tok.kind == TAPE_INT)
+            if (ok && BUSTER_TAPE_KIND_INT(tok.kind))
             {
                 result = (int64_t)tok.data;
             }
@@ -7400,7 +7571,7 @@ static bool front_condition_expand_name(TapeFront* F, const uint8_t* q, const ui
                     {
                         const uint8_t bk = F->body_kinds[b + k];
                         const uint32_t bd = F->body_data[b + k];
-                        if (bk == TAPE_INT || bk == TAPE_NUMBER || front_condition_kind_punct(bk))
+                        if (BUSTER_TAPE_KIND_INT(bk) || bk == TAPE_NUMBER || front_condition_kind_punct(bk))
                         {
                             toks[count] = (FrontTok){ .data = bd, .spell = spell, .kind = bk, .flags = 0 };
                             count += 1u;
@@ -7568,7 +7739,7 @@ static bool front_condition_expand_name(TapeFront* F, const uint8_t* q, const ui
                                     toks[count] = args[bd];
                                     count += 1u;
                                 }
-                                else if (bk == TAPE_INT || bk == TAPE_NUMBER || front_condition_kind_punct(bk))
+                                else if (BUSTER_TAPE_KIND_INT(bk) || bk == TAPE_NUMBER || front_condition_kind_punct(bk))
                                 {
                                     toks[count] = (FrontTok){ .data = bd, .spell = spell, .kind = bk, .flags = 0 };
                                     count += 1u;
@@ -7750,7 +7921,9 @@ static bool front_condition(TapeFront* F, FrontCursor* cursor, uint32_t directiv
 {
     const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_CONDITION);
     bool value = false;
-    if (front_condition_simple(F, cursor, &value) || F->bailed || front_condition_tokens(F, cursor, &value) || F->bailed)
+    // Once a name is poisoned the line is lexed whole, for front_poison_scan to see its names.
+    const bool fast = F->poison_count == 0;
+    if ((fast && front_condition_simple(F, cursor, &value)) || F->bailed || (fast && front_condition_tokens(F, cursor, &value)) || F->bailed)
     {
     }
     else if (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line))
@@ -8783,8 +8956,124 @@ static __attribute__((noinline)) void front_skip(TapeFront* F, FrontFile* file, 
 
 static void front_include(TapeFront* F, FrontFile* file, const uint8_t* at, bool next);
 
-// #pragma pack's forms the generator lays out: push, pop, a packing of 1 (as the packed attribute lays a record out) or
-// none. Each change is a TAPE_PRAGMA_PACK token with the packing from there on; any other form leaves the unit.
+#if BUSTER_TAPE_REPORT
+// ---------------------------------------------------------------------------------------------------------------------
+// The reporting variant (#4403): where every token of the window was written (Tape.places, Tape.origins), for what
+// the generator says of it (c_tape_report.c). As -g's lines (front_source_*): the lexer keeps a record a block, so a
+// segment's tokens' places are made from the records once it is lexed, a compress a block; a segment's resolution
+// copies the places of the tokens it copies, and every other token of the tape (a macro's expansion's, a
+// directive's, whatever else puts one there) has none, which is what makes the variant leave a unit it can't speak
+// of exactly.
+
+// A file's lines or name are not its text's own from here on (a #line, a pragma that makes it a system header's):
+// nothing is said of its tokens.
+static void front_report_inexact(TapeFront* F, const FrontFile* file)
+{
+    Tape* const tape = F->tape;
+    if (file->inclusion < tape->inclusion_count)
+    {
+        tape->inclusions[file->inclusion].exact = 0;
+    }
+}
+
+// A file is entered: its inclusion, whose parent is the file whose #include entered it (F->report_include_at, the
+// directive's #). A file the command line named is the main file where it is the first, and inexact otherwise (a
+// forced include, the predefines: clang's place for them is no file's).
+static void front_report_enter(TapeFront* F, FrontFile* file, const FrontFileInfo* info, bool synthetic)
+{
+    Tape* const tape = F->tape;
+    file->inclusion = BUSTER_TAPE_INCLUSION_NONE;
+    if (front_reserve(F, &tape->inclusions, &tape->inclusion_capacity, tape->inclusion_count, (uint64_t)tape->inclusion_count + 1u, sizeof(TapeInclusion), 0))
+    {
+        const bool included = F->report_include_at != BUSTER_TAPE_PLACE_NONE && F->file_depth != 0;
+        const uint32_t parent = included ? F->files[F->file_depth - 1u].inclusion : BUSTER_TAPE_INCLUSION_NONE;
+        tape->inclusions[tape->inclusion_count] = (TapeInclusion){
+            .text = info->text,
+            .text_length = info->text_length,
+            .path = info->path,
+            .path_length = info->path_length,
+            .parent = parent,
+            .parent_place = included ? F->report_include_at : BUSTER_TAPE_PLACE_NONE,
+            .system = info->system,
+            .exact = (uint8_t)(!synthetic && (included ? parent != BUSTER_TAPE_INCLUSION_NONE : F->file_depth == 0)),
+        };
+        file->inclusion = tape->inclusion_count;
+        tape->inclusion_count += 1;
+    }
+}
+
+// The tape's tokens that have no place yet have none.
+static void front_report_fill(TapeFront* F)
+{
+    Tape* const tape = F->tape;
+    const uint32_t from = F->tape_placed;
+    const uint32_t to = tape->count;
+    if (from < to && tape->places != NULL)
+    {
+        // (Past `to` by less than a store: the arrays have the tape's room after what they hold.)
+        const __m512i none = _mm512_set1_epi32(-1);
+        for (uint32_t i = from; i < to; i += 16)
+        {
+            _mm512_storeu_si512(tape->places + i, none);
+            _mm512_storeu_si512(tape->origins + i, none);
+        }
+        F->tape_placed = to;
+    }
+}
+
+// A run of raw tokens was copied to the tape's end (its count not yet raised): their places with them, in the
+// segment's inclusion. What came onto the tape before the run without a place has none.
+static inline void front_report_run(TapeFront* F, uint32_t raw_first, uint32_t run)
+{
+    Tape* const tape = F->tape;
+    const uint32_t at = tape->count;
+    front_report_fill(F);
+    const __m512i origin = _mm512_set1_epi32((int)F->report_inclusion);
+    for (uint32_t i = 0; i < run; i += 16)
+    {
+        _mm512_storeu_si512(tape->places + at + i, _mm512_loadu_si512(F->raw_places + raw_first + i));
+        _mm512_storeu_si512(tape->origins + at + i, origin);
+    }
+    F->tape_placed = at + run;
+}
+
+// The places of the raw segment's tokens that have none yet: the records a lexer call just added, which are of
+// `file`'s text. (The last record placed before is done again, as front_source_lines does it: a literal may have
+// taken its prefix's identifier back and stand in its place.) A record is a block of 64 bytes and the bits of the
+// tokens that start in it: their places are the block's place and the bits' indices, compressed together.
+static void front_report_places(TapeFront* F, const FrontFile* file)
+{
+    const FrontSink* const raw = &F->raw;
+    F->report_inclusion = file->inclusion;
+    if (front_reserve(F, &F->raw_places, &F->raw_places_capacity, raw->capacity < F->raw_places_capacity ? raw->capacity : F->raw_places_capacity, raw->capacity, 4, BUSTER_FRONT_SLACK))
+    {
+        const __m512i indices = _mm512_set_epi64(0x3f3e3d3c3b3a3938ll, 0x3736353433323130ll, 0x2f2e2d2c2b2a2928ll, 0x2726252423222120ll, 0x1f1e1d1c1b1a1918ll, 0x1716151413121110ll, 0x0f0e0d0c0b0a0908ll,
+                                                 0x0706050403020100ll);
+        uint32_t* const raw_places = F->raw_places;
+        const FrontRecord* const records = raw->records;
+        for (uint32_t r = F->raw_placed != 0 ? F->raw_placed - 1u : 0; r < raw->record_count; r += 1)
+        {
+            const FrontRecord* const record = records + r;
+            const uint64_t starts = record->starts;
+            __m512i offsets = _mm512_maskz_compress_epi8((__mmask64)starts, indices);
+            const __m512i base = _mm512_set1_epi32((int)record->text);
+            const uint32_t count = (uint32_t)_mm_popcnt_u64(starts);
+            uint32_t* const out = raw_places + record->first;
+            _mm512_storeu_si512(out, _mm512_add_epi32(base, _mm512_cvtepu8_epi32(_mm512_castsi512_si128(offsets))));
+            for (uint32_t i = 16; i < count; i += 16)
+            {
+                offsets = _mm512_alignr_epi32(_mm512_setzero_si512(), offsets, 4);
+                _mm512_storeu_si512(out + i, _mm512_add_epi32(base, _mm512_cvtepu8_epi32(_mm512_castsi512_si128(offsets))));
+            }
+        }
+        F->raw_placed = raw->record_count;
+    }
+}
+#endif
+
+// #pragma pack's forms the generator lays out: push, pop, a packing of 1 (as the packed attribute lays a record out), 2,
+// 4, 8 or 16 (a cap on its members' alignment, #4248), or none (0 too). Each change is a TAPE_PRAGMA_PACK token with the
+// packing from there on; any other form leaves the unit (another packing is clang's warning, which ignores it).
 static __attribute__((noinline, cold)) void front_pragma_pack(TapeFront* F, const FrontSink* sink)
 {
     const uint32_t n = sink->count;
@@ -8795,11 +9084,11 @@ static __attribute__((noinline, cold)) void front_pragma_pack(TapeFront* F, cons
     // The packing the line names: after `(`, or after `push ,`; UINT32_MAX for none named.
     uint32_t value = UINT32_MAX;
     bool ok = n >= 3 && sink->kinds[1] == TAPE_LPAREN && sink->kinds[n - 1u] == TAPE_RPAREN;
-    if (ok && n == 4 && sink->kinds[2] == TAPE_INT)
+    if (ok && n == 4 && BUSTER_TAPE_KIND_INT(sink->kinds[2]))
     {
         value = sink->data[2];
     }
-    else if (ok && n == 6 && push && sink->kinds[3] == TAPE_COMMA && sink->kinds[4] == TAPE_INT)
+    else if (ok && n == 6 && push && sink->kinds[3] == TAPE_COMMA && BUSTER_TAPE_KIND_INT(sink->kinds[4]))
     {
         value = sink->data[4];
     }
@@ -8807,10 +9096,10 @@ static __attribute__((noinline, cold)) void front_pragma_pack(TapeFront* F, cons
     {
         ok = ok && (n == 3 || (n == 4 && (push || pop)));
     }
-    ok = ok && (value == UINT32_MAX || value == 1u) && !(push && F->pack_depth >= sizeof(F->pack_stack)) && !(pop && F->pack_depth == 0);
+    ok = ok && (value == UINT32_MAX || (value <= 16u && (value & (value - 1u)) == 0)) && !(push && F->pack_depth >= sizeof(F->pack_stack)) && !(pop && F->pack_depth == 0);
     if (!ok)
     {
-        front_bail(F, "a #pragma pack the generator doesn't lay out (a packing but 1)");
+        front_bail(F, "a #pragma pack the generator doesn't lay out (a packing but 1, 2, 4, 8 or 16)");
     }
     else
     {
@@ -8833,6 +9122,317 @@ static __attribute__((noinline, cold)) void front_pragma_pack(TapeFront* F, cons
     }
 }
 
+// #pragma weak NAME and #pragma weak ALIAS = TARGET (#4248): a TAPE_PRAGMA_WEAK token with the name (the alias's),
+// and for an alias a TAPE_PRAGMA_WEAK_ALIAS token after it with the target; the generator applies them
+// (tape_cc_pragma_weak). Each name is an identifier no macro names (clang reads the line expanded): any other form
+// leaves the unit.
+static __attribute__((noinline, cold)) void front_pragma_weak(TapeFront* F, const FrontSink* sink)
+{
+    const uint32_t n = sink->count;
+    const bool name = n >= 2 && sink->kinds[1] == TAPE_IDENT && front_macro_of(F, sink->data[1]) == 0;
+    const bool alias = n == 4 && sink->kinds[2] == TAPE_ASSIGN && sink->kinds[3] == TAPE_IDENT && front_macro_of(F, sink->data[3]) == 0;
+    if (!name || !(n == 2 || alias))
+    {
+        front_bail(F, "a #pragma weak the path doesn't read");
+    }
+    else
+    {
+        const FrontTok tok = { .kind = TAPE_PRAGMA_WEAK, .data = sink->data[1] };
+        front_emit(F, &tok);
+        if (alias)
+        {
+            const FrontTok target = { .kind = TAPE_PRAGMA_WEAK_ALIAS, .data = sink->data[3] };
+            front_emit(F, &target);
+        }
+    }
+}
+
+// clang's other loop hints (#4248), as the full pipeline reads them (c_check_loop_input.c's check_input_loop_unroll):
+// `#pragma unroll` and `#pragma GCC unroll` (one hint, unroll's), `#pragma unroll_and_jam`, each with a count after
+// it, alone or in parentheses, or none (a state, enable); `#pragma nounroll` and `#pragma nounroll_and_jam` (disable).
+// A count is an int's integer literal, 0 among them, and unroll's 0 and 1 are its disable. A nounroll with tokens
+// after it, and a count in parentheses with tokens after them, are dropped as clang drops them: no hint, and clang's
+// warning (-Wignored-pragmas, on by default), so that such a unit leaves but under -w. A count with a `)` after it and
+// no `(` is the count's hint and that warning (#4248). The hints are
+// a TAPE_PRAGMA_LOOP token, as #pragma clang loop's, which the generator joins with the loop's others and checks for
+// a loop after them; any other form leaves.
+static __attribute__((noinline, cold)) void front_pragma_unroll(TapeFront* F, const FrontSink* sink, uint32_t start, bool counted, bool jam, bool disable)
+{
+    const uint32_t n = sink->count;
+    const uint32_t rest = n - start;
+    const uint32_t shift = jam ? 9u : 6u;
+    const bool parenthesized = counted && rest >= 3 && sink->kinds[start] == TAPE_LPAREN && BUSTER_TAPE_KIND_INT(sink->kinds[start + 1u]) && sink->kinds[start + 2u] == TAPE_RPAREN;
+    const bool stray = counted && rest == 2 && BUSTER_TAPE_KIND_INT(sink->kinds[start]) && sink->kinds[start + 1u] == TAPE_RPAREN;
+    const bool plain = counted && (rest == 1 || stray) && BUSTER_TAPE_KIND_INT(sink->kinds[start]);
+    const bool dropped = (!counted && rest != 0) || (parenthesized && rest > 3);
+    const bool warned = dropped || stray;
+    const uint32_t value = plain ? sink->data[start] : parenthesized ? sink->data[start + 1u] : 0u;
+    uint32_t bits = 0;
+    if (rest == 0)
+    {
+        bits = (disable ? 5u : 1u) << shift;
+    }
+    else if ((plain || parenthesized) && !dropped)
+    {
+        bits = (!jam && value <= 1u ? 5u : 2u) << shift;
+    }
+    if ((bits == 0 && !dropped) || (warned && !F->request->quiet))
+    {
+        front_bail(F, "a loop hint pragma the path doesn't read, or one clang drops with a warning");
+    }
+    else if (bits != 0)
+    {
+        const FrontTok tok = { .kind = TAPE_PRAGMA_LOOP, .data = bits };
+        front_emit(F, &tok);
+    }
+}
+
+// #pragma GCC poison NAME... (#4248), read unexpanded as clang reads it: each name a plain identifier no macro has
+// (poisoning a macro is clang's warning), kept for front_poison_scan, which leaves the unit where a file's text names
+// one again: the pragma holds F->word_bound at 0, so that the lexers take their rare ways, which scan what they read,
+// and the directives' fast paths that read names without the lexer step aside meanwhile. A keyword, a name
+// past 16 and any other token leave.
+static __attribute__((noinline, cold)) void front_pragma_poison(TapeFront* F, const FrontSink* sink)
+{
+    bool ok = sink->count > 2u;
+    for (uint32_t i = 2; i < sink->count && ok; i += 1)
+    {
+        const uint32_t id = sink->data[i];
+        ok = sink->kinds[i] == TAPE_IDENT && id != 0 && front_macro_of(F, id) == 0;
+        bool known = false;
+        for (uint32_t k = 0; k < F->poison_count && ok; k += 1)
+        {
+            known = known || F->poison[k] == id;
+        }
+        ok = ok && (known || F->poison_count < sizeof(F->poison) / sizeof(F->poison[0]));
+        if (ok && !known)
+        {
+            F->poison[F->poison_count] = id;
+            F->poison_count += 1;
+        }
+    }
+    F->word_bound = ok ? 0u : F->word_bound;
+    if (!ok)
+    {
+        front_bail(F, "a #pragma GCC poison the path doesn't take (a keyword, a macro's name, past 16 names, another token)");
+    }
+}
+
+// #pragma GCC visibility push(VISIBILITY) and pop (#4248), read unexpanded as clang reads them: default, hidden,
+// internal (hidden in the object, as clang writes it) or protected, each a TAPE_PRAGMA_VISIBILITY token whose data is
+// the pushed BUSTER_TAPE_VISIBILITY_*, 0 for a pop (tape_cc_pragma_visibility). An unknown visibility and tokens after
+// the pragma (clang's warnings, which drop it) and any other form leave.
+static __attribute__((noinline, cold)) void front_pragma_visibility(TapeFront* F, const FrontSink* sink)
+{
+    const TapeIdents* const idents = &F->tape->idents;
+    const uint32_t n = sink->count;
+    const char* const action = n >= 3 && front_kind_is_name(sink->kinds[2]) ? tape_ident_text(idents, sink->data[2]) : "";
+    const bool shaped = n == 6 && sink->kinds[3] == TAPE_LPAREN && front_kind_is_name(sink->kinds[4]) && sink->kinds[5] == TAPE_RPAREN;
+    const char* const word = shaped ? tape_ident_text(idents, sink->data[4]) : "";
+    const uint32_t hidden = (uint32_t)(strcmp(word, "hidden") == 0 || strcmp(word, "internal") == 0) * BUSTER_TAPE_VISIBILITY_HIDDEN;
+    const uint32_t visibility = strcmp(word, "default") == 0 ? BUSTER_TAPE_VISIBILITY_DEFAULT : (strcmp(word, "protected") == 0 ? BUSTER_TAPE_VISIBILITY_PROTECTED : hidden);
+    const bool push = strcmp(action, "push") == 0 && visibility != 0;
+    const bool pop = strcmp(action, "pop") == 0 && n == 3;
+    if (!(push || pop))
+    {
+        front_bail(F, "a #pragma GCC visibility the path doesn't take (an unknown visibility, tokens after it, another form)");
+    }
+    else
+    {
+        const FrontTok tok = { .kind = TAPE_PRAGMA_VISIBILITY, .data = push ? visibility : 0u };
+        front_emit(F, &tok);
+    }
+}
+
+// #pragma clang assume_nonnull begin and end (#4248): a region in which clang takes a simple pointer of a declaration
+// at file scope (an object's, a parameter's, a function's result, a member's) as _Nonnull. The full pipeline keeps
+// the region's history alone (c_check_pragma_input.c), and clang's only default warnings that read the nullability
+// are -Wnonnull's, of a null pointer constant passed as a parameter or returned as a result: the generator leaves the
+// unit at a function's type or a typedef inside a region (TapeCC.nonnull). The region is the main file's, where
+// clang checks no completeness: a region opened in another file, nested, ended where none is open, open at an
+// #include or at the file's end (clang's errors), or a form other than these two leaves. The tokens are a
+// TAPE_PRAGMA_NONNULL, its data 1 for begin.
+static __attribute__((noinline, cold)) void front_pragma_nonnull(TapeFront* F, const FrontSink* sink)
+{
+    const char* const word = sink->count == 3 && front_kind_is_name(sink->kinds[2]) ? tape_ident_text(&F->tape->idents, sink->data[2]) : "";
+    const bool begin = strcmp(word, "begin") == 0;
+    const bool end = strcmp(word, "end") == 0;
+    if (!((begin && !F->nonnull_open && F->file_depth == 1u) || (end && F->nonnull_open)))
+    {
+        front_bail(F, "a #pragma clang assume_nonnull the path doesn't take (another form, nested, unmatched, or outside the main file)");
+    }
+    else
+    {
+        F->nonnull_open = begin;
+        const FrontTok tok = { .kind = TAPE_PRAGMA_NONNULL, .data = begin ? 1u : 0u };
+        front_emit(F, &tok);
+    }
+}
+
+// The floating-point pragmas (#4248), as the full pipeline reads them (c_check_fp_input.c): `STDC FENV_ACCESS`,
+// `STDC FP_CONTRACT` and `STDC CX_LIMITED_RANGE` with ON, OFF or DEFAULT; `clang fp` with any of contract(on|off|fast),
+// exceptions(ignore|strict), reassociate(off) and reciprocal(off), each once; `float_control` with push, pop, or except
+// (on or off) or precise (on), each of those two with `, push` after it. Each is a TAPE_PRAGMA_FP token whose data says
+// what it sets (BUSTER_TAPE_FP_*); the generator checks its place and applies it (tape_cc_pragma_fp). Contraction, the
+// complex range and precise's own settings change nothing the path writes (it doesn't contract, #4451, and its complex
+// arithmetic would keep the full range, as the full pipeline's does): their token is for the place's check alone.
+// STDC's operand is read unexpanded (clang's LexOnOffSwitch), and a word other than the three, or none, drops the pragma
+// with a warning clang gives by default ("expected 'ON' or 'OFF' or 'DEFAULT'"): no token under -w, else the unit
+// leaves. clang fp's and float_control's words are read expanded, so a name a macro has leaves, but for eval_method's
+// (source, double or extended, #4248), where an object-like macro whose body is one name gives that name. So does every
+// other form: maytrap exceptions, reassociation, reciprocals, precise off, tokens after STDC's word, an option twice,
+// and what clang refuses. After an evaluation method, __FLT_EVAL_METHOD__ is a builtin whose use leaves
+// (front_flt_eval_refuse): its expansion where the method changed is clang's error.
+
+// The name a word of a pragma is once expanded: itself where no macro has it; an object-like macro's one name; 0 for
+// anything else.
+static __attribute__((noinline, cold)) uint32_t front_pragma_word(TapeFront* F, uint32_t id)
+{
+    uint32_t word = id;
+    const uint32_t m = front_macro_use(F, id);
+    if (m != 0)
+    {
+        const FrontMacro* const macro = F->macros + m;
+        const bool plain = (macro->flags & (BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_BUILTIN | BUSTER_FRONT_MACRO_LAZY)) == 0 && macro->body_count == 1u &&
+                           front_kind_is_name(F->body_kinds[macro->body]);
+        word = plain && front_macro_of(F, F->body_data[macro->body]) == 0 ? F->body_data[macro->body] : 0u;
+    }
+    return word;
+}
+
+// __FLT_EVAL_METHOD__ after #pragma clang fp eval_method: a builtin whose use leaves, as its expansion in a scope with
+// the pragma is clang's error (err_illegal_use_of_flt_eval_macro), and the full pipeline's. Wider than clang, which
+// expands it again past the end of a block that held the pragma. One the unit defined or undefined itself leaves here;
+// an earlier pragma's builtin stays.
+static __attribute__((noinline, cold)) void front_flt_eval_refuse(TapeFront* F)
+{
+    const uint32_t id = tape_intern(&F->tape->idents, "__FLT_EVAL_METHOD__", 19u);
+    const uint32_t m = id != 0 ? front_macro_of(F, id) : 0u;
+    const FrontMacro* const macro = F->macros + m;
+    const bool refused = m != 0 && macro->flags == BUSTER_FRONT_MACRO_BUILTIN && macro->body == FRONT_BUILTIN_UNSUPPORTED;
+    // Made a macro already: by a use, or by the unit's #define or #undef.
+    if (!refused && F->predef_flt_eval == UINT32_MAX &&
+        (m == 0 || (macro->flags & ~BUSTER_FRONT_MACRO_SIMPLE) != 0 || macro->body_count != 1u || F->body_kinds[macro->body] != TAPE_INT))
+    {
+        front_bail(F, "an evaluation method's #pragma after the unit defined or undefined __FLT_EVAL_METHOD__");
+    }
+    F->predef_flt_eval = UINT32_MAX;
+    if (!refused && !F->bailed && (id == 0 || !front_builtin_add(F, "__FLT_EVAL_METHOD__", FRONT_BUILTIN_UNSUPPORTED)))
+    {
+        front_bail(F, "__FLT_EVAL_METHOD__'s builtin");
+    }
+}
+
+static __attribute__((noinline, cold)) void front_pragma_fp(TapeFront* F, const FrontSink* sink, const char* first, const char* second)
+{
+    const TapeIdents* const idents = &F->tape->idents;
+    const uint32_t n = sink->count;
+    uint32_t data = 0;
+    bool ok = true;
+    bool dropped = false;
+    if (strcmp(first, "STDC") == 0)
+    {
+        const char* const word = n == 3 && front_kind_is_name(sink->kinds[2]) ? tape_ident_text(idents, sink->data[2]) : "";
+        const bool on = strcmp(word, "ON") == 0;
+        const bool off = strcmp(word, "OFF") == 0 || strcmp(word, "DEFAULT") == 0;
+        ok = n <= 3;
+        dropped = !on && !off;
+        data = strcmp(second, "FENV_ACCESS") == 0 ? BUSTER_TAPE_FP_SET_ENV | (on ? BUSTER_TAPE_FP_ENV : 0u) : 0u;
+    }
+    else if (strcmp(first, "clang") == 0)
+    {
+        // OPTION ( VALUE ) after `clang fp`, each option once.
+        uint32_t seen = 0;
+        ok = n >= 6 && (n - 2u) % 4u == 0;
+        for (uint32_t i = 2; ok && i < n; i += 4)
+        {
+            const bool shaped = front_kind_is_name(sink->kinds[i]) && sink->kinds[i + 1u] == TAPE_LPAREN && front_kind_is_name(sink->kinds[i + 2u]) &&
+                                sink->kinds[i + 3u] == TAPE_RPAREN && front_macro_of(F, sink->data[i]) == 0;
+            const char* const option = shaped ? tape_ident_text(idents, sink->data[i]) : "";
+            const bool evaluation = strcmp(option, "eval_method") == 0;
+            // (An evaluation method's word may be a macro's; any other option's leaves.)
+            const uint32_t word = !shaped ? 0u : (evaluation ? front_pragma_word(F, sink->data[i + 2u]) : (front_macro_of(F, sink->data[i + 2u]) == 0 ? sink->data[i + 2u] : 0u));
+            const char* const value = word != 0 ? tape_ident_text(idents, word) : "";
+            const bool contract = strcmp(option, "contract") == 0;
+            const bool exceptions = strcmp(option, "exceptions") == 0;
+            const bool relaxation = strcmp(option, "reassociate") == 0 || strcmp(option, "reciprocal") == 0;
+            const uint32_t bit = contract ? 1u : (exceptions ? 2u : (evaluation ? 16u : (strcmp(option, "reassociate") == 0 ? 4u : 8u)));
+            const bool strict = strcmp(value, "strict") == 0;
+            const bool wide = strcmp(value, "double") == 0;
+            const bool extended = strcmp(value, "extended") == 0;
+            ok = (contract && (strcmp(value, "on") == 0 || strcmp(value, "off") == 0 || strcmp(value, "fast") == 0)) ||
+                 (exceptions && (strict || strcmp(value, "ignore") == 0)) || (relaxation && strcmp(value, "off") == 0) ||
+                 (evaluation && (wide || extended || strcmp(value, "source") == 0));
+            ok = ok && (seen & bit) == 0;
+            seen |= bit;
+            data |= exceptions ? BUSTER_TAPE_FP_SET_STRICT | (strict ? BUSTER_TAPE_FP_STRICT : 0u) : 0u;
+            data |= evaluation ? BUSTER_TAPE_FP_SET_EVAL | (wide ? BUSTER_TAPE_FP_EVAL_DOUBLE : 0u) | (extended ? BUSTER_TAPE_FP_EVAL_EXTENDED : 0u) : 0u;
+        }
+    }
+    else
+    {
+        // float_control ( WORD [, WORD [, WORD]] ).
+        const bool shaped = (n == 4 || n == 6 || n == 8) && sink->kinds[1] == TAPE_LPAREN && sink->kinds[n - 1u] == TAPE_RPAREN;
+        const char* words[3] = { "", "", "" };
+        for (uint32_t i = 0; shaped && 2u + 2u * i < n - 1u; i += 1)
+        {
+            const uint32_t at = 2u + 2u * i;
+            const bool named = front_kind_is_name(sink->kinds[at]) && front_macro_of(F, sink->data[at]) == 0 && (i == 0 || sink->kinds[at - 1u] == TAPE_COMMA);
+            words[i] = named ? tape_ident_text(idents, sink->data[at]) : "?";
+        }
+        const bool push = strcmp(words[0], "push") == 0;
+        const bool pop = strcmp(words[0], "pop") == 0;
+        const bool except = strcmp(words[0], "except") == 0;
+        const bool precise = strcmp(words[0], "precise") == 0;
+        const bool on = n == 4 || strcmp(words[1], "on") == 0 || (n == 6 && strcmp(words[1], "push") == 0);
+        const bool off = strcmp(words[1], "off") == 0;
+        const bool pushing = (n == 6 && strcmp(words[1], "push") == 0) || (n == 8 && strcmp(words[2], "push") == 0);
+        ok = shaped && (((push || pop) && n == 4) || ((except || (precise && !off)) && (on || off) && (n != 8 || pushing)));
+        data = (except ? BUSTER_TAPE_FP_SET_STRICT | (on ? BUSTER_TAPE_FP_STRICT : 0u) : 0u) | (push || pushing ? BUSTER_TAPE_FP_PUSH : 0u) | (pop ? BUSTER_TAPE_FP_POP : 0u);
+    }
+    if (!ok)
+    {
+        front_bail(F, "a floating-point #pragma the path doesn't take (maytrap, reassociation, reciprocals, precise off, a macro's name, an option twice, or an error)");
+    }
+    else if (dropped && !F->request->quiet)
+    {
+        front_bail(F, "a STDC #pragma without ON, OFF or DEFAULT, which clang drops with a warning");
+    }
+    else if (!dropped)
+    {
+        if ((data & BUSTER_TAPE_FP_SET_EVAL) != 0)
+        {
+            front_flt_eval_refuse(F);
+        }
+        const FrontTok tok = { .kind = TAPE_PRAGMA_FP, .data = data };
+        front_emit(F, &tok);
+    }
+}
+
+// Whether a pragma is one clang and the full pipeline pass over in silence (#4248): a name no pragma handler of the
+// preprocessor's (pp_pragma_kind) or the checker's (check_input_pragma_disposition) knows, without a namespace or in GCC's
+// or clang's. -Wunknown-pragmas, which would speak of it, is off without a -W option, and a unit with one doesn't reach
+// this path. STDC's unknown ones are clang's warning on by default, and the names clang reads that the full pipeline
+// doesn't (unused, clang __debug, module, max_tokens_*) stay out: both leave.
+static __attribute__((noinline, cold)) bool front_pragma_unknown(const char* first, const char* second, bool vendor)
+{
+    static const char* const plain[] = { "once", "mark", "region", "endregion", "push_macro", "pop_macro", "message", "omp", "pack", "weak", "redefine_extname",
+                                         "ms_struct", "float_control", "unroll", "nounroll", "unroll_and_jam", "nounroll_and_jam", "acc", "align", "options",
+                                         "comment", "unused", "fenv_access", "STDC" };
+    static const char* const named[] = { "poison", "system_header", "dependency", "diagnostic", "warning", "error", "assume_nonnull", "arc_cf_code_audited",
+                                         "unsafe_buffer_usage", "fp", "deprecated", "final", "restrict_expansion", "unroll", "visibility", "loop", "section",
+                                         "optimize", "attribute", "__debug", "module", "max_tokens_here", "max_tokens_total", "riscv" };
+    const char* const name = vendor ? second : first;
+    const char* const* const list = vendor ? named : plain;
+    const uint32_t count = vendor ? (uint32_t)(sizeof(named) / sizeof(named[0])) : (uint32_t)(sizeof(plain) / sizeof(plain[0]));
+    bool known = false;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        known = known || strcmp(name, list[i]) == 0;
+    }
+    return !known;
+}
+
 // A #pragma's tokens (the line's after `pragma`, or _Pragma's string lexed): what changes no token and no meaning is
 // taken, everything else leaves the unit.
 static void front_pragma(TapeFront* F, const FrontSink* sink)
@@ -8844,7 +9444,16 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     const char* const second = n >= 2 && front_kind_is_name(sink->kinds[1]) ? tape_ident_text(idents, sink->data[1]) : "";
     const bool compiler = strcmp(first, "GCC") == 0 || strcmp(first, "clang") == 0;
     const bool push = strcmp(first, "push_macro") == 0;
-    if (strcmp(first, "once") == 0 && n == 1)
+    if (strcmp(first, "once") == 0 && n == 1 && file->info == F->files[0].info)
+    {
+        // In the main file, the bottom of the stack: -Wpragma-once-outside-header (#4333). The full pipeline marks no
+        // main file as read once, so a quiet unit marks nothing either.
+        if (!F->request->quiet)
+        {
+            front_bail(F, "#pragma once in the main file (-Wpragma-once-outside-header)");
+        }
+    }
+    else if (strcmp(first, "once") == 0 && n == 1)
     {
         if (F->infos[file->info].once == 0 && front_reserve(F, &F->once_infos, &F->once_capacity, F->once_count, (uint64_t)F->once_count + 1u, sizeof(uint32_t), 0))
         {
@@ -8858,9 +9467,16 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     {
         file->system = 1;
         F->infos[file->info].system = 1;
+#if BUSTER_TAPE_REPORT
+        // (Its tokens before the pragma were no system header's: the reporting variant says nothing of either part.)
+        front_report_inexact(F, file);
+#endif
     }
     else if (compiler && strcmp(second, "diagnostic") == 0)
     {
+#if BUSTER_TAPE_REPORT
+        F->tape->report_mapped = true;
+#endif
         // Warnings are not this path's: a well-formed one changes nothing here; any other is clang's diagnostic.
         const char* const third = n >= 3 && front_kind_is_name(sink->kinds[2]) ? tape_ident_text(idents, sink->data[2]) : "";
         // (One that makes a warning an error would make this path, which gives no warnings, take what clang refuses;
@@ -8877,29 +9493,41 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
         else if (n == 4 && level && sink->kinds[3] == TAPE_STRING && F->tape->strings[sink->data[3]].length > 2 &&
                  memcmp(F->tape->string_bytes + F->tape->strings[sink->data[3]].offset, "-W", 2) == 0)
         {
-            // A group's name isn't checked: an unknown one is clang's warning, which this path doesn't give.
+            // An unknown group is -Wunknown-warning-option's (#4333): the full pipeline's catalog answers (__has_warning's
+            // query), as pp_pragma_diagnostic reads it, -Weverything known beside it. Without the query, none is known.
+            const TapeString group = F->tape->strings[sink->data[3]];
+            const uint8_t* const name = F->tape->string_bytes + group.offset;
+            const bool everything = group.length == 12u && memcmp(name, "-Weverything", 12) == 0;
+            if (!F->request->quiet && !everything &&
+                (F->request->feature_query == NULL || F->request->feature_query(F->request->feature_context, C_TAPE_QUERY_HAS_WARNING, name, group.length) == 0))
+            {
+                front_bail(F, "a #pragma clang diagnostic of a warning group the full pipeline doesn't know (-Wunknown-warning-option)");
+            }
         }
         else
         {
             front_bail(F, "a #pragma the front doesn't take");
         }
     }
-    else if (strcmp(first, "clang") == 0 && strcmp(second, "loop") == 0 && n > 2 && (n - 2u) % 4u == 0)
+    else if (strcmp(first, "clang") == 0 && strcmp(second, "loop") == 0 && n > 2)
     {
         // Loop hints change no meaning, but clang checks them (#3820): NAME(ARGUMENT) each, a state word its category
         // takes or a positive integer literal for a count (a name there is a constant the full pipeline doesn't read),
         // no category's state or count twice, no incompatible pair; and a loop follows, which the generator checks of
-        // the TAPE_PRAGMA_LOOP token carrying the hints (one pragma's joined with the next's).
+        // the TAPE_PRAGMA_LOOP token carrying the hints (one pragma's joined with the next's). vectorize_width's count
+        // may have `, fixed` or `, scalable` after it, or be one of those words alone, a count without its number;
+        // licm takes disable (#4248), as the full pipeline's table (c_check_loop_input.c) has them.
         static const char* const hints[] = { "vectorize", "interleave", "unroll", "unroll_count", "vectorize_width", "interleave_count", "distribute", "vectorize_predicate",
-                                             "unroll_and_jam", "unroll_and_jam_count", "pipeline", "pipeline_initiation_interval" };
-        static const uint8_t categories[] = { 0, 1, 2, 2, 0, 1, 4, 5, 3, 3, 6, 6 };
-        static const uint8_t counted[] = { 0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 0, 1 };
+                                             "unroll_and_jam", "unroll_and_jam_count", "pipeline", "pipeline_initiation_interval", "licm" };
+        static const uint8_t categories[] = { 0, 1, 2, 2, 0, 1, 4, 5, 3, 3, 6, 6, 7 };
+        static const uint8_t counted[] = { 0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 0, 1, 0 };
         // The state words each state hint takes: enable 1, disable 2, assume_safety 4, full 8.
-        static const uint8_t words[] = { 7, 7, 11, 0, 0, 0, 3, 3, 11, 0, 2, 0 };
+        static const uint8_t words[] = { 7, 7, 11, 0, 0, 0, 3, 7, 11, 0, 2, 0, 2 };
         bool ok = true;
         bool refused = false;
         uint32_t mask = 0;
-        for (uint32_t i = 2; ok && i < n; i += 4)
+        uint32_t i = 2;
+        while (ok && i < n)
         {
             const char* const hint = front_kind_is_name(sink->kinds[i]) ? tape_ident_text(idents, sink->data[i]) : "";
             uint32_t found = UINT32_MAX;
@@ -8907,21 +9535,31 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
             {
                 found = strcmp(hint, hints[h]) == 0 ? h : found;
             }
-            ok = found != UINT32_MAX && sink->kinds[i + 1u] == TAPE_LPAREN && (front_kind_is_name(sink->kinds[i + 2u]) || sink->kinds[i + 2u] == TAPE_INT) && sink->kinds[i + 3u] == TAPE_RPAREN;
+            const bool width = found == 4u;
+            const bool opened = found != UINT32_MAX && i + 3u < n && sink->kinds[i + 1u] == TAPE_LPAREN;
+            const bool named = opened && front_kind_is_name(sink->kinds[i + 2u]);
+            // vectorize_width's `fixed` or `scalable`, alone or after the count: a name no macro has.
+            const uint32_t at = i + 2u + (uint32_t)(opened && BUSTER_TAPE_KIND_INT(sink->kinds[i + 2u]) && sink->kinds[i + 3u] == TAPE_COMMA) * 2u;
+            const char* const kind_word = width && at + 1u < n && front_kind_is_name(sink->kinds[at]) && front_macro_of(F, sink->data[at]) == 0 ? tape_ident_text(idents, sink->data[at]) : "";
+            const bool scalable = strcmp(kind_word, "fixed") == 0 || strcmp(kind_word, "scalable") == 0;
+            const bool paired = scalable && at != i + 2u && sink->kinds[at + 1u] == TAPE_RPAREN;
+            const uint32_t length = paired ? 6u : 4u;
+            ok = opened && (paired || ((named || BUSTER_TAPE_KIND_INT(sink->kinds[i + 2u])) && sink->kinds[i + 3u] == TAPE_RPAREN));
             if (ok)
             {
                 uint32_t word = 0;
-                if (front_kind_is_name(sink->kinds[i + 2u]))
+                if (named)
                 {
                     const char* const argument = tape_ident_text(idents, sink->data[i + 2u]);
                     word = strcmp(argument, "enable") == 0 ? 1u : (strcmp(argument, "disable") == 0 ? 2u : (strcmp(argument, "assume_safety") == 0 ? 4u : (strcmp(argument, "full") == 0 ? 8u : 0u)));
                 }
                 const uint32_t c = categories[found];
                 const bool count = counted[found] != 0;
-                ok = count ? sink->kinds[i + 2u] == TAPE_INT && sink->data[i + 2u] != 0 : (word & words[found]) != 0;
+                ok = count ? (BUSTER_TAPE_KIND_INT(sink->kinds[i + 2u]) && sink->data[i + 2u] != 0) || (named && scalable) : (word & words[found]) != 0;
                 const uint32_t bits = count ? 2u << (3u * c) : ((1u | (word == 2u ? 4u : 0u)) << (3u * c));
                 mask = tape_loop_hints_combine(mask, bits, &refused);
             }
+            i += length;
         }
         if (!ok || refused)
         {
@@ -8946,8 +9584,14 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     else if ((push || strcmp(first, "pop_macro") == 0) && n == 4 && sink->kinds[1] == TAPE_LPAREN && sink->kinds[2] == TAPE_STRING && sink->kinds[3] == TAPE_RPAREN)
     {
         const TapeString string = F->tape->strings[sink->data[2]];
-        const uint32_t id = front_intern(F, (const char*)(F->tape->string_bytes + string.offset), string.length);
-        if (id == 0)
+        const bool prefixed = string.prefix != 0 || (string.flags & BUSTER_TAPE_STRING_U8) != 0;
+        const uint32_t id = prefixed ? 0u : front_intern(F, (const char*)(F->tape->string_bytes + string.offset), string.length);
+        if (prefixed)
+        {
+            // A prefixed string is clang's error (#4332).
+            front_bail(F, "a push_macro or pop_macro of a prefixed string");
+        }
+        else if (id == 0)
         {
             front_bail(F, "the identifier table is full");
         }
@@ -8965,11 +9609,42 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
             front_macro_pop(F, id);
         }
     }
+    else if ((strcmp(first, "STDC") == 0 && (strcmp(second, "FENV_ACCESS") == 0 || strcmp(second, "FP_CONTRACT") == 0 || strcmp(second, "CX_LIMITED_RANGE") == 0)) ||
+             (strcmp(first, "clang") == 0 && strcmp(second, "fp") == 0) || strcmp(first, "float_control") == 0)
+    {
+        front_pragma_fp(F, sink, first, second);
+    }
+    else if (strcmp(first, "clang") == 0 && strcmp(second, "assume_nonnull") == 0)
+    {
+        front_pragma_nonnull(F, sink);
+    }
+    else if (strcmp(first, "GCC") == 0 && strcmp(second, "visibility") == 0)
+    {
+        front_pragma_visibility(F, sink);
+    }
+    else if (strcmp(first, "GCC") == 0 && strcmp(second, "poison") == 0)
+    {
+        front_pragma_poison(F, sink);
+    }
     else if (strcmp(first, "pack") == 0)
     {
         front_pragma_pack(F, sink);
     }
-    else if (!F->any_pragma)
+    else if (strcmp(first, "weak") == 0)
+    {
+        front_pragma_weak(F, sink);
+    }
+    else if (strcmp(first, "unroll") == 0 || strcmp(first, "nounroll") == 0 || strcmp(first, "unroll_and_jam") == 0 || strcmp(first, "nounroll_and_jam") == 0)
+    {
+        const bool jam = strcmp(first, "unroll_and_jam") == 0 || strcmp(first, "nounroll_and_jam") == 0;
+        const bool disable = first[0] == 'n';
+        front_pragma_unroll(F, sink, 1, !disable, jam, disable);
+    }
+    else if (strcmp(first, "GCC") == 0 && strcmp(second, "unroll") == 0)
+    {
+        front_pragma_unroll(F, sink, 2, true, false, false);
+    }
+    else if (!F->any_pragma && !front_pragma_unknown(first, second, compiler))
     {
         // (A test's knob passes over every other pragma.)
         front_bail(F, "a #pragma the front doesn't take");
@@ -9032,7 +9707,7 @@ static void front_directive(TapeFront* F, bool inside)
             const bool guard_start = directive == FRONT_DIRECTIVE_IFNDEF && file->guard_state == BUSTER_FRONT_GUARD_START;
             uint32_t id = 0;
             bool defined = false;
-            bool got = front_line_name_query(F, cursor, guard_start, &id, &defined);
+            bool got = F->poison_count == 0 && front_line_name_query(F, cursor, guard_start, &id, &defined);
             if (!got && front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && F->line.count == 1 && front_kind_is_name(F->line.kinds[0]))
             {
                 id = F->line.data[0];
@@ -9131,10 +9806,10 @@ static void front_directive(TapeFront* F, bool inside)
                 {
                     front_bail(F, "a #define between a macro's arguments");
                 }
-                else if (front_define_lazy_batch(F, cursor) || front_define_lazy(F, cursor))
+                else if (F->poison_count == 0 && (front_define_lazy_batch(F, cursor) || front_define_lazy(F, cursor)))
                 {
                 }
-                else if (front_define_simple(F, cursor) || (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line)))
+                else if ((F->poison_count == 0 && front_define_simple(F, cursor)) || (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line)))
                 {
                     front_define(F);
                 }
@@ -9146,14 +9821,20 @@ static void front_directive(TapeFront* F, bool inside)
         {
             uint32_t name = 0;
             bool defined = false;
-            if (!inside && front_line_name_query(F, cursor, false, &name, &defined))
+            // (`defined` is no macro's name: clang's error, #4332.)
+            if (!inside && F->poison_count == 0 && front_line_name_query(F, cursor, false, &name, &defined))
             {
-                if (name != 0)
+                if (__builtin_expect(name == F->id_defined, 0))
+                {
+                    front_bail(F, "an #undef the front doesn't take");
+                }
+                else if (name != 0)
                 {
                     front_undefine(F, name);
                 }
             }
-            else if (inside || front_lex_line(F, &F->line, cursor) != FRONT_STOP_LINE || F->line.count != 1 || !front_kind_is_name(F->line.kinds[0]))
+            else if (inside || front_lex_line(F, &F->line, cursor) != FRONT_STOP_LINE || F->line.count != 1 || !front_kind_is_name(F->line.kinds[0]) ||
+                     F->line.data[0] == F->id_defined)
             {
                 front_bail(F, "an #undef the front doesn't take");
             }
@@ -9211,6 +9892,9 @@ static void front_directive(TapeFront* F, bool inside)
                     }
 #if BUSTER_TAPE_DWARF
                     front_source_renamed(F, file, named ? toks[1].data : UINT32_MAX);
+#endif
+#if BUSTER_TAPE_REPORT
+                    front_report_inexact(F, file);
 #endif
                 }
                 else
@@ -9350,6 +10034,80 @@ static inline void front_identify(TapeFront* F, uint32_t info_index, const struc
     info->identified = 1;
 }
 
+// A file's device and inode as a hash of its record's index. Records are unique by them, so the table probes to the
+// one record or an empty slot.
+static inline uint64_t front_dependency_hash(uint64_t device, uint64_t inode)
+{
+    const uint64_t mixed = (inode ^ (device * UINT64_C(0x9e3779b97f4a7c15))) * UINT64_C(0xd6e8feb86659fd93);
+    return mixed ^ (mixed >> 32);
+}
+
+// The record (+ 1) of the file by its device and inode, or 0.
+static uint32_t front_dependency_find(TapeFront* F, uint64_t device, uint64_t inode)
+{
+    uint32_t record = 0;
+    if (F->dependency_table_capacity != 0)
+    {
+        uint32_t at = (uint32_t)front_dependency_hash(device, inode) & (F->dependency_table_capacity - 1u);
+        while (record == 0 && F->dependency_table[at] != 0)
+        {
+            const FrontDependencyId* const id = F->dependency_ids + (F->dependency_table[at] - 1u);
+            if (id->device == device && id->inode == inode)
+            {
+                record = F->dependency_table[at];
+            }
+            else
+            {
+                at = (at + 1u) & (F->dependency_table_capacity - 1u);
+            }
+        }
+    }
+    return record;
+}
+
+// Places the record `record` (+ 1) in the table, which is not yet holding it.
+static void front_dependency_table_put(TapeFront* F, uint32_t record)
+{
+    const FrontDependencyId* const id = F->dependency_ids + (record - 1u);
+    uint32_t at = (uint32_t)front_dependency_hash(id->device, id->inode) & (F->dependency_table_capacity - 1u);
+    while (F->dependency_table[at] != 0)
+    {
+        at = (at + 1u) & (F->dependency_table_capacity - 1u);
+    }
+    F->dependency_table[at] = record;
+}
+
+// Adds the record `record` (+ 1), the last one. The table keeps at most half its slots used: when it is over that,
+// it doubles and holds every record again.
+static bool front_dependency_table_add(TapeFront* F, uint32_t record)
+{
+    bool ok = true;
+    if ((uint64_t)record * 2u > F->dependency_table_capacity)
+    {
+        uint32_t capacity = F->dependency_table_capacity != 0 ? F->dependency_table_capacity : 256u;
+        while ((uint64_t)record * 2u > capacity)
+        {
+            capacity *= 2u;
+        }
+        uint32_t* const table = (uint32_t*)front_heap(F, (uint64_t)capacity * sizeof(uint32_t), 64);
+        ok = table != NULL;
+        if (ok)
+        {
+            F->dependency_table = table;
+            F->dependency_table_capacity = capacity;
+            for (uint32_t i = 1u; i <= record; i += 1)
+            {
+                front_dependency_table_put(F, i);
+            }
+        }
+    }
+    else
+    {
+        front_dependency_table_put(F, record);
+    }
+    return ok;
+}
+
 // -MD and its kin (#3820): a reading of the file `info_index`, as a system header's or not, as the full pipeline's
 // pp_dependency_observe and clang have it: a new record under this path, or the file's by its device and inode, which a
 // reading as a user file's makes a user file's. (#pragma GCC system_header marks what the file reads after it, not a
@@ -9368,18 +10126,7 @@ static __attribute__((cold, noinline)) uint32_t front_dependency_observe(TapeFro
         }
         if (info->identified != 0)
         {
-            // Four records a step, each a pair of 64-bit lanes: a record is the file where both of its lanes are.
-            const __m512i want = _mm512_set_epi64((long long)info->inode, (long long)info->device, (long long)info->inode, (long long)info->device, (long long)info->inode,
-                                                  (long long)info->device, (long long)info->inode, (long long)info->device);
-            for (uint32_t i = 0; record == 0 && i < F->dependency_count; i += 4u)
-            {
-                const uint32_t left = F->dependency_count - i;
-                const __mmask8 live = left >= 4u ? (__mmask8)0xffu : (__mmask8)((1u << (2u * left)) - 1u);
-                const __m512i ids = _mm512_maskz_loadu_epi64(live, (const void*)(F->dependency_ids + i));
-                const uint32_t same = (uint32_t)_mm512_mask_cmpeq_epi64_mask(live, ids, want);
-                const uint32_t pairs = same & (same >> 1) & 0x55u;
-                record = pairs != 0 ? i + ((uint32_t)__builtin_ctz(pairs) >> 1) + 1u : 0u;
-            }
+            record = front_dependency_find(F, info->device, info->inode);
             const uint32_t count = F->dependency_count;
             if (record == 0 && front_reserve(F, &F->dependency_ids, &F->dependency_id_capacity, count, (uint64_t)count + 1u, sizeof(FrontDependencyId), 0) &&
                 front_reserve(F, &F->dependencies, &F->dependency_capacity, count, (uint64_t)count + 1u, sizeof(FrontDependency), 0))
@@ -9388,6 +10135,7 @@ static __attribute__((cold, noinline)) uint32_t front_dependency_observe(TapeFro
                 F->dependencies[count] = (FrontDependency){ .path = info->path, .length = info->path_length, .system = 1 };
                 F->dependency_count = count + 1u;
                 record = count + 1u;
+                (void)front_dependency_table_add(F, record);
             }
         }
         info->dependency = record;
@@ -9879,6 +10627,9 @@ static void front_file_enter(TapeFront* F, uint32_t info_index, bool synthetic)
         file->source_anchor = file->cursor.start;
         file->source_line = 1;
 #endif
+#if BUSTER_TAPE_REPORT
+        front_report_enter(F, file, info, synthetic);
+#endif
         F->file_depth += 1;
         if (F->request->trigraphs && front_has_trigraph(file->cursor.start, file->cursor.end))
         {
@@ -9980,18 +10731,22 @@ static uint32_t front_include_find(TapeFront* F, const uint8_t* name, uint32_t l
         }
         else if (!angled)
         {
-            // The including file's own directory: its path up to its last slash.
+            // The including file's own directory, as clang joins it: its path up to its last slash, or "./" for a path
+            // without one (the main file named without a directory), so the name is spelled "./name" as clang and the
+            // full pipeline spell it (__FILE__, #4368).
             uint32_t directory_length = from->path_length;
             while (directory_length != 0 && F->names[from->path + directory_length - 1u] != '/')
             {
                 directory_length -= 1;
             }
-            if (directory_length + length < BUSTER_FRONT_NAME_BYTES)
+            const uint8_t* const directory_text = directory_length != 0 ? F->names + from->path : (const uint8_t*)"./";
+            const uint32_t prefix_length = directory_length != 0 ? directory_length : 2u;
+            if (prefix_length + length < BUSTER_FRONT_NAME_BYTES)
             {
-                memcpy(path, F->names + from->path, directory_length);
-                memcpy(path + directory_length, name, length);
-                path[directory_length + length] = 0;
-                found = front_info_find(F, path, directory_length + length);
+                memcpy(path, directory_text, prefix_length);
+                memcpy(path + prefix_length, name, length);
+                path[prefix_length + length] = 0;
+                found = front_info_find(F, path, prefix_length + length);
                 if (found == UINT32_MAX)
                 {
                     // By the search directory's descriptor where the including file came from one: a shorter walk.
@@ -10000,7 +10755,7 @@ static uint32_t front_include_find(TapeFront* F, const uint8_t* name, uint32_t l
                     *fd = base == -1 ? -1 : openat(base, relative, O_RDONLY | O_CLOEXEC);
                     if (*fd >= 0)
                     {
-                        found = front_info_add(F, path, directory_length + length, UINT32_MAX, directory_length, includer->system != 0);
+                        found = front_info_add(F, path, prefix_length + length, UINT32_MAX, prefix_length, includer->system != 0);
                     }
                 }
                 searching = found == UINT32_MAX;
@@ -10116,13 +10871,72 @@ static bool front_include_exists(TapeFront* F, const uint8_t* name, uint32_t len
     return exists;
 }
 
-// A file with #pragma once is one file whatever path reaches it: its device and inode identify it.
-// Uses the already-open `fd` via fstat() when available to avoid redundant path-walk stat() syscalls (#3743).
+// A file with #pragma once is one file whatever path reaches it: its device and inode identify it (#4381: they are
+// looked up in a table, not in the list of the files with #pragma once, so an include costs one probe however many).
+static inline uint32_t front_once_home(uint64_t device, uint64_t inode, uint32_t mask)
+{
+    uint64_t h = device * UINT64_C(0x9E3779B97F4A7C15) + inode;
+    h = (h ^ (h >> 29)) * UINT64_C(0xBF58476D1CE4E5B9);
+    return (uint32_t)(h >> 32) & mask;
+}
+
+// The slot of a file with this identity, or the first empty one of its probe sequence (then `*found` is false).
+static inline uint32_t front_once_find(const FrontOnceSlot* table, uint32_t mask, uint64_t device, uint64_t inode, bool* found)
+{
+    uint32_t s = front_once_home(device, inode, mask);
+    *found = false;
+    while (table[s].info != 0 && !*found)
+    {
+        *found = table[s].device == device && table[s].inode == inode;
+        s = *found ? s : (s + 1u) & mask;
+    }
+    return s;
+}
+
+// Enters the file `info` (its index plus one) under its identity, growing the table when it is half full. False when
+// the heap is spent (a bail).
+static bool front_once_enter(TapeFront* F, uint64_t device, uint64_t inode, uint32_t info)
+{
+    bool ok = true;
+    if ((uint64_t)(F->once_entries + 1u) * 2u > F->once_slots)
+    {
+        const uint32_t slots = F->once_slots == 0 ? 16u : F->once_slots * 2u;
+        FrontOnceSlot* const table = (FrontOnceSlot*)front_heap(F, (uint64_t)slots * sizeof(FrontOnceSlot), 64);
+        ok = table != NULL;
+        if (ok)
+        {
+            memset(table, 0, (uint64_t)slots * sizeof(FrontOnceSlot));
+            for (uint32_t s = 0; s < F->once_slots; s += 1)
+            {
+                const FrontOnceSlot* const old = F->once_table + s;
+                if (old->info != 0)
+                {
+                    bool found = false;
+                    const uint32_t d = front_once_find(table, slots - 1u, old->device, old->inode, &found);
+                    table[d] = *old;
+                }
+            }
+            F->once_table = table;
+            F->once_slots = slots;
+        }
+    }
+    if (ok)
+    {
+        bool found = false;
+        const uint32_t s = front_once_find(F->once_table, F->once_slots - 1u, device, inode, &found);
+        if (!found)
+        {
+            F->once_table[s] = (FrontOnceSlot){ .device = device, .inode = inode, .info = info, .pad = 0 };
+            F->once_entries += 1;
+        }
+    }
+    return ok;
+}
+
 static bool front_once_seen(TapeFront* F, uint32_t info_index, int fd, struct stat* stat_out, bool* has_stat_out)
 {
     FrontFileInfo* const info = F->infos + info_index;
     bool seen = info->once != 0;
-    *has_stat_out = false;
     if (!seen && F->any_once)
     {
         if (info->identified == 0)
@@ -10135,14 +10949,15 @@ static bool front_once_seen(TapeFront* F, uint32_t info_index, int fd, struct st
                 *has_stat_out = fd >= 0;
             }
         }
-        // (The files with #pragma once alone: all the unit's files at each #include were a loop of 7% of
-        // front_segment's cycles in raddbg_main.c, #3743.)
-        for (uint32_t j = 0; info->identified != 0 && j < F->once_count && !seen; j += 1)
+        if (info->identified != 0)
         {
-            const uint32_t i = F->once_infos[j];
-            FrontFileInfo* const other = F->infos + i;
-            if (i != info_index)
+            // The files with #pragma once are entered as they are asked about, each one stat'd by its path once (#3743's
+            // list, #4381's table): the ones not entered yet are the ones marked since the last include.
+            bool ok = true;
+            while (ok && F->once_hashed < F->once_count)
             {
+                const uint32_t i = F->once_infos[F->once_hashed];
+                FrontFileInfo* const other = F->infos + i;
                 if (other->identified == 0)
                 {
                     struct stat status;
@@ -10153,7 +10968,17 @@ static bool front_once_seen(TapeFront* F, uint32_t info_index, int fd, struct st
                         other->identified = 1;
                     }
                 }
-                seen = other->identified != 0 && other->device == info->device && other->inode == info->inode;
+                if (other->identified != 0)
+                {
+                    ok = front_once_enter(F, other->device, other->inode, i + 1u);
+                }
+                F->once_hashed += 1;
+            }
+            if (ok && F->once_slots != 0)
+            {
+                bool found = false;
+                (void)front_once_find(F->once_table, F->once_slots - 1u, info->device, info->inode, &found);
+                seen = found;
             }
         }
     }
@@ -10234,16 +11059,29 @@ static void front_include(TapeFront* F, FrontFile* file, const uint8_t* at, bool
     {
         front_bail(F, "an #include the front doesn't take");
     }
+    else if (F->nonnull_open)
+    {
+        // clang's error: no file is included inside a #pragma clang assume_nonnull region (front_pragma_nonnull).
+        front_bail(F, "an #include inside a #pragma clang assume_nonnull region");
+    }
     else
     {
         int fd = -1;
         uint32_t way = UINT32_MAX;
         const uint32_t found = front_include_find(F, name, length, angled, next, &fd, &way);
+        struct stat fd_stat;
+        bool has_fd_stat = false;
         if (__builtin_expect(F->collecting, 0) && found != UINT32_MAX && !F->bailed)
         {
             // -MD: the reading is recorded whether or not its guard or #pragma once skips it, as the full pipeline's
             // pp_enter_file observes a file before its guard: a system header's where the search directory that found
-            // it or the includer is one's.
+            // it or the includer is one's. The file's identity is the descriptor's, from the one fstat it takes here
+            // (the same fstat the load below reuses), not a second stat by its path.
+            if (fd >= 0 && F->infos[found].identified == 0 && fstat(fd, &fd_stat) == 0)
+            {
+                front_identify(F, found, &fd_stat);
+                has_fd_stat = true;
+            }
             (void)front_dependency_observe(F, found, (way != UINT32_MAX && F->directory_system[way] != 0) || file->system != 0);
         }
         if (F->bailed)
@@ -10261,8 +11099,6 @@ static void front_include(TapeFront* F, FrontFile* file, const uint8_t* at, bool
         {
             const FrontFileInfo* const info = F->infos + found;
             const bool guarded = info->guard != 0 && front_macro_of(F, info->guard) != 0;
-            struct stat fd_stat;
-            bool has_fd_stat = false;
             if (guarded || front_once_seen(F, found, fd, &fd_stat, &has_fd_stat))
             {
                 // Nothing of it would be read again.
@@ -10293,7 +11129,13 @@ static void front_include(TapeFront* F, FrontFile* file, const uint8_t* at, bool
                 }
                 else
                 {
+#if BUSTER_TAPE_REPORT
+                    F->report_include_at = (uint32_t)(at - F->text);
+#endif
                     front_file_enter(F, found, false);
+#if BUSTER_TAPE_REPORT
+                    F->report_include_at = BUSTER_TAPE_PLACE_NONE;
+#endif
                 }
             }
         }
@@ -10312,6 +11154,11 @@ static void front_file_end(TapeFront* F)
     {
         // clang says a #pragma pack(push) left open at the unit's end (-Wpragma-pack, #3820).
         front_bail(F, "a #pragma pack(push) without its pop at the unit's end");
+    }
+    else if (F->nonnull_open)
+    {
+        // clang's error: a #pragma clang assume_nonnull region not ended in its file (front_pragma_nonnull).
+        front_bail(F, "a #pragma clang assume_nonnull region open at its file's end");
     }
     else
     {
@@ -10591,17 +11438,21 @@ static bool front_raw_hex_context(const TapeFront* F, const Tape* tape, bool* ne
     {
         ok = true;
     }
-    else if ((n >= 2u && ((k[n - 1u] == TAPE_COMMA && k[n - 2u] == TAPE_INT) || (k[n - 1u] == TAPE_INT && k[n - 2u] == TAPE_COMMA))) ||
-             (n == 1u && F->in_raw_hex_init && ((F->in_raw_hex_need_comma && k[0] == TAPE_COMMA) || (!F->in_raw_hex_need_comma && k[0] == TAPE_INT))))
+    else if ((n >= 2u && ((k[n - 1u] == TAPE_COMMA && BUSTER_TAPE_KIND_INT(k[n - 2u])) || (BUSTER_TAPE_KIND_INT(k[n - 1u]) && k[n - 2u] == TAPE_COMMA))) ||
+             (n == 1u && F->in_raw_hex_init && ((F->in_raw_hex_need_comma && k[0] == TAPE_COMMA) || (!F->in_raw_hex_need_comma && BUSTER_TAPE_KIND_INT(k[0])))))
     {
-        const bool trailing_int = k[n - 1u] == TAPE_INT;
+        const bool trailing_int = BUSTER_TAPE_KIND_INT(k[n - 1u]);
         uint32_t j = trailing_int ? n - 1u : n;
+        // (Sixteen tokens at a time where they are all int and comma pairs, a bit pattern's TAPE_INT_PATTERN among
+        // the ints.)
         const __m128i pairs = _mm_set1_epi16(TAPE_INT | (TAPE_COMMA << 8));
-        while (j >= 16u && _mm_cmpeq_epi8_mask(_mm_loadu_si128((const __m128i*)(k + j - 16u)), pairs) == 0xffffu)
+        const __m128i pattern_pairs = _mm_set1_epi16(TAPE_INT_PATTERN | (TAPE_COMMA << 8));
+        while (j >= 16u && (_mm_cmpeq_epi8_mask(_mm_loadu_si128((const __m128i*)(k + j - 16u)), pairs) |
+                            _mm_cmpeq_epi8_mask(_mm_loadu_si128((const __m128i*)(k + j - 16u)), pattern_pairs)) == 0xffffu)
         {
             j -= 16u;
         }
-        while (j >= 2u && k[j - 1u] == TAPE_COMMA && k[j - 2u] == TAPE_INT)
+        while (j >= 2u && k[j - 1u] == TAPE_COMMA && BUSTER_TAPE_KIND_INT(k[j - 2u]))
         {
             j -= 2u;
         }
@@ -11393,7 +12244,7 @@ static __attribute__((noinline)) bool front_try_raw_static_fns(TapeFront* F, Fro
                     {
                         front_macro_bloom_sync(F);
                     }
-                    const uint32_t name_hash = tape_ident_hash(tape_ident_fold(tape_ident_first32(name_start, name_len)), name_len);
+                    const uint32_t name_hash = tape_ident_name_hash(tape_ident_first32(name_start, name_len), name_start, name_len);
                     bool name_ok = tape->raw_funcs_count < tape->raw_funcs_capacity;
                     if (name_ok && (F->macro_bloom == NULL || front_macro_bloom_may_have(F, name_hash)))
                     {
@@ -11607,7 +12458,9 @@ static bool front_segment(TapeFront* F, bool inside)
             bool direct_lexed = false;
             if (!raw_handled)
             {
-#if !BUSTER_TAPE_DWARF
+#if !BUSTER_TAPE_DWARF && !BUSTER_TAPE_REPORT
+                // (Tokens lexed straight into the tape have no records' pass after them: neither -g's unit nor the
+                // reporting one, which make their lines and places from the raw segment's, lexes so.)
                 if (!inside && before == 0 && F->raw_hits_prev == 0 && (uint64_t)tc + F->segment_target + 64u <= F->tape->capacity)
                 {
                     FrontSink direct = {
@@ -11670,6 +12523,9 @@ static bool front_segment(TapeFront* F, bool inside)
                 {
 #if BUSTER_TAPE_DWARF
                     front_source_lines(F, file);
+#endif
+#if BUSTER_TAPE_REPORT
+                    front_report_places(F, file);
 #endif
                     more = true;
                     looking = false;
@@ -13036,6 +13892,12 @@ static inline __attribute__((always_inline)) void front_resolve(TapeFront* F)
                 front_source_run(F, pos, run);
             }
 #endif
+#if BUSTER_TAPE_REPORT
+            if (!F->in_raw_func)
+            {
+                front_report_run(F, pos, run);
+            }
+#endif
             count += run;
             tape->count = count;
         }
@@ -13076,6 +13938,12 @@ static inline __attribute__((always_inline)) void front_resolve(TapeFront* F)
         F->raw_lined = 0;
     }
 #endif
+#if BUSTER_TAPE_REPORT
+    if (!F->in_raw_func)
+    {
+        F->raw_placed = 0;
+    }
+#endif
     F->raw.count = 0;
     F->raw.record_count = 0;
     F->raw.hit_count = 0;
@@ -13097,6 +13965,9 @@ static __attribute__((noinline)) void front_window_fill(TapeFront* F, uint32_t k
     F->tape_lined = kept;
     F->tape_filed = kept;
 #endif
+#if BUSTER_TAPE_REPORT
+    F->tape_placed = kept;
+#endif
     const uint64_t target = (uint64_t)kept + F->window_target;
     while (tape->count < target && !F->unit_done && !F->bailed)
     {
@@ -13115,6 +13986,11 @@ static __attribute__((noinline)) void front_window_fill(TapeFront* F, uint32_t k
     front_source_fill(F, F->source_last_line);
     front_source_files(F, F->source_last_file);
 #endif
+#if BUSTER_TAPE_REPORT
+    // (The names where they are now: a table that grew stands elsewhere.)
+    front_report_fill(F);
+    tape->report_names = F->names;
+#endif
     memset(tape->kinds + tape->count, TAPE_END, BUSTER_TAPE_WINDOW_PAD);
     tape->tokens += tape->count - kept;
     // Preserve verified `= { 0xHH, ...` initializer context across window boundaries (including piped mode, #3743).
@@ -13123,8 +13999,8 @@ static __attribute__((noinline)) void front_window_fill(TapeFront* F, uint32_t k
         const uint8_t lk = tape->kinds[tape->count - 1u];
         const bool may_hex_ctx = F->in_raw_hex_init || lk == TAPE_RAW_BYTES ||
                                  (tape->count >= 2u && ((lk == TAPE_LBRACE && tape->kinds[tape->count - 2u] == TAPE_ASSIGN) ||
-                                                        (lk == TAPE_COMMA && tape->kinds[tape->count - 2u] == TAPE_INT) ||
-                                                        (lk == TAPE_INT && tape->kinds[tape->count - 2u] == TAPE_COMMA)));
+                                                        (lk == TAPE_COMMA && BUSTER_TAPE_KIND_INT(tape->kinds[tape->count - 2u])) ||
+                                                        (BUSTER_TAPE_KIND_INT(tape->kinds[tape->count - 1u]) && tape->kinds[tape->count - 2u] == TAPE_COMMA)));
         if (__builtin_expect(may_hex_ctx, 0))
         {
             bool need_comma = false;
@@ -13149,8 +14025,8 @@ static uint32_t tape_refill(Tape* tape, uint32_t keep)
         const uint8_t lk = tape->kinds[from - 1u];
         const bool may_hex_ctx = F->in_raw_hex_init || lk == TAPE_RAW_BYTES ||
                                  (from >= 2u && ((lk == TAPE_LBRACE && tape->kinds[from - 2u] == TAPE_ASSIGN) ||
-                                                 (lk == TAPE_COMMA && tape->kinds[from - 2u] == TAPE_INT) ||
-                                                 (lk == TAPE_INT && tape->kinds[from - 2u] == TAPE_COMMA)));
+                                                 (lk == TAPE_COMMA && BUSTER_TAPE_KIND_INT(tape->kinds[from - 2u])) ||
+                                                 (BUSTER_TAPE_KIND_INT(tape->kinds[from - 1u]) && tape->kinds[from - 2u] == TAPE_COMMA)));
         if (__builtin_expect(may_hex_ctx, 0))
         {
             Tape prefix = *tape;
@@ -13172,6 +14048,10 @@ static uint32_t tape_refill(Tape* tape, uint32_t keep)
 #if BUSTER_TAPE_DWARF
         memmove(tape->lines, tape->lines + from, (uint64_t)kept * 4u);
         memmove(tape->line_files, tape->line_files + from, (uint64_t)kept * 2u);
+#endif
+#if BUSTER_TAPE_REPORT
+        memmove(tape->places, tape->places + from, (uint64_t)kept * 4u);
+        memmove(tape->origins, tape->origins + from, (uint64_t)kept * 4u);
 #endif
     }
     tape->count = kept;
@@ -13958,7 +14838,12 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
             F->arena = arena;
             F->request = request;
             F->text = span;
+            F->dependency_table = NULL;
+            F->dependency_table_capacity = 0;
             tape->front_text = span;
+#if BUSTER_TAPE_REPORT
+            F->report_include_at = BUSTER_TAPE_PLACE_NONE;
+#endif
             F->heap_used = ((heap_start + 63u) & ~UINT64_C(63)) + sizeof(TapeFront);
             F->heap_limit = BUSTER_FRONT_SPAN_BYTES;
             F->main_offset = (uint32_t)main_offset;
@@ -14138,7 +15023,17 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
         const char* const path = request->includes[i - 1u];
         if (path != NULL && path[0] != 0)
         {
-            ok = front_named_file(F, path, false, false);
+            // A relative forced include is named "./" + its name, as clang names it (the working directory's ".", #4368):
+            // its __FILE__ and its dependency rule spell it so. An absolute one is as written.
+            char spelled[BUSTER_FRONT_NAME_BYTES];
+            const uint64_t length = strlen(path);
+            const bool joined = path[0] != '/' && length + 3u <= sizeof(spelled);
+            if (joined)
+            {
+                memcpy(spelled, "./", 2u);
+                memcpy(spelled + 2u, path, length + 1u);
+            }
+            ok = front_named_file(F, joined ? spelled : path, false, false);
             F->files[F->file_depth - 1u].observe = (uint8_t)(F->collecting && ok);
         }
     }
@@ -14212,9 +15107,18 @@ static const CTapeDependency* tape_front_dependencies(Tape* tape, uint32_t* coun
     CTapeDependency* const files = (CTapeDependency*)front_heap(F, ((uint64_t)F->dependency_count + 1u) * sizeof(CTapeDependency), 64);
     for (uint32_t i = 0; files != NULL && i < F->dependency_count; i += 1)
     {
+        // A prerequisite drops its leading "./" components (c_dependency_driver.c's dependency_prerequisite), though the
+        // file's name keeps them for __FILE__.
+        const char* path = (const char*)(F->names + F->dependencies[i].path);
+        uint32_t length = F->dependencies[i].length;
+        while (length >= 2u && path[0] == '.' && path[1] == '/')
+        {
+            path += 2;
+            length -= 2u;
+        }
         files[i] = (CTapeDependency){
-            .path = (const char*)(F->names + F->dependencies[i].path),
-            .length = F->dependencies[i].length,
+            .path = path,
+            .length = length,
             .used = i + 1u != F->dependency_main,
             .system = F->dependencies[i].system != 0,
         };

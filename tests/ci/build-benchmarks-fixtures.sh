@@ -5,6 +5,28 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 temporary=$(mktemp -d)
 trap 'for job in $(jobs -pr); do kill -TERM "$job" 2>/dev/null || true; done; wait || true; rm -rf -- "$temporary"' EXIT
+# Name the check that stops the script; set -e alone exits silently.
+trap 'echo "build-benchmarks fixtures: line $LINENO failed: $BASH_COMMAND" >&2' ERR
+# Each probe record names one process (tests/ci/build-budget.c renames a record into place whole), and that process
+# must be gone once the command that started it has returned.
+reaped()
+{
+    local label=$1 file pid rest
+    shift
+    for file in "$@"; do
+        if ! read -r pid rest < "$file"; then echo "unreadable probe record $file" >&2; exit 1; fi
+        if kill -0 "$pid" 2>/dev/null; then echo "$label $pid ($file)" >&2; exit 1; fi
+    done
+}
+# Cleanup must leave only the repository's own worktree registered.
+one_worktree()
+{
+    if [ "$(git -C "$1" worktree list --porcelain | grep -c '^worktree ')" -ne 1 ]; then
+        echo "worktrees left registered in $1:" >&2
+        git -C "$1" worktree list >&2
+        exit 1
+    fi
+}
 cc -std=c17 -O2 -Wall -Wextra -Werror "$root/tools/ci/build-budget.c" -o "$temporary/budget"
 cc -std=c17 -O2 -Wall -Wextra -Werror "$root/tests/ci/build-budget.c" -o "$temporary/probe"
 "$temporary/probe"
@@ -29,10 +51,7 @@ status=0
 # This is bounded even on one allowed core, where it fails before the hold command is started.
 "$budget" build "$probe" --probe "$temporary/failure" fail - 7 ::: build "$probe" --probe "$temporary/failure" sibling - hold || status=$?
 [ "$status" -eq 7 ]
-for file in "$temporary/failure/"*; do
-    read -r pid rest < "$file"
-    if kill -0 "$pid" 2>/dev/null; then echo "surviving failed-build process $pid" >&2; exit 1; fi
-done
+reaped "surviving failed-build process" "$temporary/failure/"*
 mkdir "$temporary/cancel"
 "$budget" build "$probe" --probe "$temporary/cancel" parent - hold &
 supervisor=$!
@@ -42,21 +61,13 @@ kill -TERM "$supervisor"
 status=0
 wait "$supervisor" || status=$?
 [ "$status" -eq 143 ]
-for file in "$temporary/cancel/"*; do
-    read -r pid rest < "$file"
-    if kill -0 "$pid" 2>/dev/null; then echo "surviving cancelled process $pid" >&2; exit 1; fi
-done
+reaped "surviving cancelled process" "$temporary/cancel/"*
 
 mkdir "$temporary/orphan"
 status=0
 "$budget" build "$probe" --probe "$temporary/orphan" leader - orphan || status=$?
 test "$status" -eq 125
-for file in "$temporary/orphan/"*; do
-    if [ -s "$file" ]; then
-        read -r pid rest < "$file"
-        if kill -0 "$pid" 2>/dev/null; then echo "surviving orphan $pid" >&2; exit 1; fi
-    fi
-done
+reaped "surviving orphan" "$temporary/orphan/"*
 status=0
 "$budget" build /no-such-buster-build-command || status=$?
 test "$status" -eq 127
@@ -73,10 +84,7 @@ for mode in escape escape-orphan; do
     status=0
     wait "$supervisor" || status=$?
     test "$status" -eq "$expected"
-    for file in "$temporary/$mode/"*; do
-        read -r pid rest < "$file"
-        if kill -0 "$pid" 2>/dev/null; then echo "surviving nested-group process $pid" >&2; exit 1; fi
-    done
+    reaped "surviving nested-group process" "$temporary/$mode/"*
 done
 
 # Real Git worktree lifecycle, but tiny fake compiler/LLVM commands. The budget/probe remain the real C programs.
@@ -196,14 +204,11 @@ for selection in false:false true:false false:true true:true; do
     fi
     # Successful publication is a process barrier; the programs can now be measured without these processes.
     for side in head base oracle; do
-        if [ -f "$FIXTURE_LOG/$side" ]; then
-            read -r pid rest < "$FIXTURE_LOG/$side"
-            if kill -0 "$pid" 2>/dev/null; then echo "publication before build completion" >&2; exit 1; fi
-        fi
+        if [ -e "$FIXTURE_LOG/$side" ]; then reaped "publication before build completion: live process" "$FIXTURE_LOG/$side"; fi
     done
     bash "$helper" cleanup "$directory"
     bash "$helper" cleanup "$directory"
-    test "$(git -C "$repo" worktree list --porcelain | grep -c '^worktree ')" -eq 1
+    one_worktree "$repo"
 done
 
 # A new head must pair with an old base's .text placements. Once both support
@@ -272,7 +277,7 @@ for side in head base oracle; do
     test ! -s "$GITHUB_ENV"
     directory=$(sed -n 's/^directory=//p' "$GITHUB_OUTPUT")
     test ! -e "$directory"
-    test "$(git -C "$repo" worktree list --porcelain | grep -c '^worktree ')" -eq 1
+    one_worktree "$repo"
 done
 
 reset_case wrong-event
@@ -293,14 +298,12 @@ test -f "$FIXTURE_LOG/head-child"
 kill -TERM "$outer"
 status=0
 wait "$outer" || status=$?
-test "$status" -eq 143
-test ! -s "$GITHUB_ENV"
-test "$(git -C "$repo" worktree list --porcelain | grep -c '^worktree ')" -eq 1
+if [ "$status" -ne 143 ]; then echo "cancelled helper exited $status, not 143" >&2; exit 1; fi
+if [ -s "$GITHUB_ENV" ]; then echo "cancelled helper published:" >&2; cat "$GITHUB_ENV" >&2; exit 1; fi
+one_worktree "$repo"
+# A probe cancelled before it published its record never forked its held child, so only absent records are skipped.
 for side in head head-child base base-child oracle; do
-    if [ -f "$FIXTURE_LOG/$side" ]; then
-        read -r pid rest < "$FIXTURE_LOG/$side"
-        if kill -0 "$pid" 2>/dev/null; then echo "surviving helper process $pid" >&2; exit 1; fi
-    fi
+    if [ -e "$FIXTURE_LOG/$side" ]; then reaped "surviving helper process" "$FIXTURE_LOG/$side"; fi
 done
 # Requested runs execute the controller's orchestration against another reviewed source root. The source root
 # deliberately lacks the supervisor, so following its own tooling instead of the controller must fail this case.
@@ -315,5 +318,5 @@ test "$(cat "$directory/owner")" = "$source_repo"
 test "$(git -C "$directory/base" rev-parse HEAD)" = "$base_sha"
 grep -qx "BUSTER_COMPILER=$source_repo/build/compiler" "$GITHUB_ENV"
 bash "$helper" --source-root "$source_repo" cleanup "$directory"
-test "$(git -C "$source_repo" worktree list --porcelain | grep -c '^worktree ')" -eq 1
+one_worktree "$source_repo"
 echo "build budget and benchmark preparation fixtures: passed"

@@ -446,7 +446,7 @@ static bool foreign_unwind_dedup_link_test_compile(ForeignTestTally* tally, cons
         snprintf(output, sizeof(output), "%s/%s.compile.out", directory, name);
         snprintf(errors, sizeof(errors), "%s/%s.compile.err", directory, name);
         char* arguments[] = {
-            (char*)(cpp ? "g++" : "cc"),
+            (char*)(cpp ? "g++" : BUSTER_TEST_CC),
             (char*)"-c",
             (char*)"-O1",
             (char*)"-fPIC",

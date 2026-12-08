@@ -124,6 +124,10 @@
 #define BUSTER_S8_INIT(strlit) {.pointer = (char*)(strlit), .length = BUSTER_COMPILE_TIME_STRING_LENGTH(strlit)}
 #define BUSTER_S8(strlit) ((String8)BUSTER_S8_INIT(strlit))
 
+// The compiler driver the tests run as their reference: clang, which also builds this compiler, rather than the system's
+// cc, which GNU/Linux usually makes GCC. A test that would spell "cc" names this instead.
+#define BUSTER_TEST_CC "clang"
+
 // OS-dependent includes
 #include <time.h>
 #include <unistd.h>
@@ -816,6 +820,10 @@ int run_tier1_frame_benchmark(int argc, char** argv);
 #if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
 #include "buster/compiler/c_check_lower_inventory.c"
 #endif
+// #4400's measure-typed-streams: the shape of the typed streams, which #4336's sweeps are designed from.
+#if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
+#include "buster/compiler/typed_stream_measure.c"
+#endif
 // #2524's measure-node-machine: the node machine's census, what its set and silence tests would take.
 #if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
 #include "buster/compiler/c_check_node_census.c"
@@ -851,6 +859,7 @@ int run_tier1_frame_benchmark(int argc, char** argv);
 #include "buster/compiler/c_check_source_benchmark_test.c"
 #include "buster/compiler/c_lowering_source_benchmark_test.c"
 #include "buster/compiler/c_check_lower_inventory_test.c"
+#include "buster/compiler/typed_stream_measure_test.c"
 #include "buster/compiler/c_check_node_census_test.c"
 #include "buster/compiler/c_check_attested_test.c"
 #endif
@@ -996,6 +1005,8 @@ int run_tier1_frame_benchmark(int argc, char** argv);
 #include "buster/compiler/tier1_liveness_test.c"
 #endif
 #include "buster/compiler/tier1_emit.c"
+// #4410: --tier1-sweeps=back's back end, over the same plan.
+#include "buster/compiler/tier1_sweep.c"
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
 #include "buster/compiler/tier1_emit_test.c"
 #include "buster/compiler/tier1_pipeline_test.c"
@@ -2098,6 +2109,10 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER) && argc >= 2 && strcmp(argv[1], "measure-lowering-templates") == 0)
     {
         result = run_lowering_inventory(argc - 2, argv + 2);
+    }
+    else if (BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER) && argc >= 2 && strcmp(argv[1], "measure-typed-streams") == 0)
+    {
+        result = run_typed_stream_census(argc - 2, argv + 2);
     }
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)

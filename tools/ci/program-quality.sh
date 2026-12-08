@@ -90,13 +90,15 @@ case "$action" in
             '{portfolio:"generated-programs-v1",base:$base,candidate:$candidate,profile:$profile,harness_revision:$pin,capture_ceiling_ms:120000,status:"preparing"}' \
             > "$output/request.json"
         failure_reason='Compiler identity or preparation did not complete.'
+        incomparable=false
         finish()
         {
             local result=$?
             trap - EXIT
-            jq --argjson code "$result" --arg reason "$failure_reason" \
-                '.exit_status=$code | .status=(if $code == 0 then "finished" else "incomplete" end) |
-                 .reason=(if $code == 0 then "Capture finished; consult its declared case coverage." else $reason end)' \
+            jq --argjson code "$result" --arg reason "$failure_reason" --argjson incomparable "$incomparable" \
+                '.exit_status=$code |
+                 .status=(if $incomparable then "incomparable" elif $code == 0 then "finished" else "incomplete" end) |
+                 .reason=(if $incomparable or $code != 0 then $reason else "Capture finished; consult its declared case coverage." end)' \
                 "$output/request.json" > "$output/request.tmp"
             mv "$output/request.tmp" "$output/request.json"
             exit "$result"
@@ -114,9 +116,15 @@ case "$action" in
             '.compiler_build_config={main:$base,head:$head}' "$output/request.json" > "$output/request.tmp"
         mv "$output/request.tmp" "$output/request.json"
         if [ "$base_config" != "$head_config" ]; then
+            # Compilers built by different recipes are not this portfolio's comparison, and no capture says anything
+            # about the pair. A nightly pair spans a day's merges or more (#4428), and most days change a recipe: the
+            # pair is recorded as incomparable, with no capture and no verdict of either revision, and the block goes
+            # on. A failed case would fail the snapshot, which would then never become the next pair's base (#4476).
             failure_reason='The compiler build recipes are incompatible.'
-            echo 'program-quality: incompatible compiler build recipes' >&2
-            exit 1
+            incomparable=true
+            printf 'BUSTER_PROGRAM_QUALITY_INCOMPARABLE %s %s\n' "$base_config" "$head_config"
+            echo 'program-quality: incompatible compiler build recipes; the pair is recorded as incomparable' >&2
+            exit 0
         fi
         recipe=$(printf '%s\n' "$base_config" "BUSTER_EXIT_HELPER=${BUSTER_EXIT_HELPER:-auto}" | sha256sum | cut -d' ' -f1)
         if [ "$(capture_budget)" -le 60000 ]; then

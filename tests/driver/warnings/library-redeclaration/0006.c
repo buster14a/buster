@@ -1,0 +1,1 @@
+long fabs(long);

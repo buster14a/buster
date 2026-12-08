@@ -121,7 +121,11 @@ toolchain commands, paired plan, saved environment and source manifests.
 Its exact byte digest is the campaign ID. The saved environment binds the
 host fingerprint, native qualification mode, corpus and executable paths.
 Every executed case verifies the pinned input bytes before and after the
-command. Every block also verifies source contents and the directory/file/
+command. The check hashes the inputs on parallel threads, one per CPU the
+process may run on and at most 16: with a full campaign's 27 inputs (1.19 GB,
+ten of them compiler executables), a case's time outside its command on the
+9700X fell from 5.6 s, one file at a time, to 1.5 s (#2029).
+Every block also verifies source contents and the directory/file/
 symlink inventory of the source directories and external c-testsuite, SQLite
 and RAD Debugger checkouts.
 An extra file that a wildcard benchmark could read therefore invalidates
@@ -224,13 +228,15 @@ evidence chains and every attempt's accounting receipts.
 The current preparation and block matrix must still have successful results;
 old receipts cannot excuse a currently failed or cancelled hardware job.
 
-Coverage records use version 2 with `hardware_protocol=campaign`. Historical
-version 1 records remain the original single-job protocol. Campaign coverage
+Coverage records use version 3 with `hardware_protocol=campaign` and the
+measures past their band, `moves` ([CI](ci.md)); version 2 records have the
+same protocol and moved nothing. Historical version 1 records remain the
+original single-job protocol. Campaign coverage
 requires the preparation, all ten distinct declared block jobs, the hosted
 collector and the valid coverage record. Missing or extra blocks, duplicates,
 unknown protocol values and incomplete artifacts never imply completion.
 
-For a version 2 failed-job rerun, the coordinator and calendar observer use
+For a version 2 or 3 failed-job rerun, the coordinator and calendar observer use
 the latest execution of each stable job name within that same run, bounded
 by the recorded attempt. A later failure overrides an earlier success.
 The observer independently validates earlier attempts before folding them;
@@ -250,7 +256,7 @@ The command is C; shell provides Git, environment and artifact transport.
 It reuses the performance tools' JSON and SHA-256 implementation.
 
 ```sh
-cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing \
+cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -pthread \
     tools/ci/campaign.c -lm -o build/campaign
 build/campaign init CONTRACT STATE
 build/campaign begin CONTRACT STATE BLOCK ATTEMPT
@@ -272,8 +278,9 @@ interrupted budget accounting, whole-block retry, tampered logs and receipts,
 saved-source closure, preparation recovery and failed-job artifact reuse.
 The selector fixtures pin every measurement case, its original guard,
 supervision, sequential matrix and hosted collector. Nightly fixtures cover
-both record formats, all required jobs, window refusal, real hardware end
-times and rerun inheritance boundaries.
+every record format, all required jobs, window refusal, real hardware end
+times, rerun inheritance boundaries and a version 1 ledger carried forward;
+the transport fixture covers a case's move.
 
 The full Benchpress qualification accepted all ten blocks with 73 executed
 cases and five selector skips. The ledger charged 1,448.710 of 1,500 seconds.
