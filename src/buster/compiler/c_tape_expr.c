@@ -1487,24 +1487,55 @@ static const TapeFortify tape_fortify[] = {
     { "strncat", 7, BUSTER_TAPE_FORTIFY_LIMITED },
 };
 
-// A local is the rbp-based binding whose frame range holds the displacement. A binding with another base register has a
-// displacement of its own, so it is no frame object here; the first binding that holds the address is taken, and a
-// one-past-the-end address is the next object's, which this does not size (#4293).
+// The bytes left from a frame address, by the rbp-based bindings it is in. A binding with another base register has a
+// displacement of its own, so it is no frame object here. An address holds no provenance (pointer arithmetic is folded
+// into its displacement), so the objects it is inside are the ones that count, and the least of their bytes left is
+// taken (a stale binding can only lower it: more leaves, never fewer). An address inside none but ending just past an
+// object has no bytes of it, so it counts as zero; one in no binding at all is unknown and silent, as the full
+// pipeline is for a compound literal. An address that is one past one object and inside the next is the next object's
+// here: no provenance tells them apart, which is the residual of #4293.
 static bool tape_cc_fortify_local(const TapeCC* cc, int32_t disp, uint64_t* remaining)
 {
-    bool known = false;
-    for (uint32_t ident = 0; !known && ident < cc->ident_capacity; ident += 1)
+    uint64_t inside = UINT64_MAX;
+    bool past = false;
+    for (uint32_t ident = 0; ident < cc->ident_capacity; ident += 1)
     {
         const TapeValue* const binding = cc->bindings + ident;
         const uint64_t size = binding->kind == TAPE_VALUE_LOCAL && binding->reg == TAPE_RBP ? tape_cc_size(cc, binding->type) : 0;
         const int64_t offset = (int64_t)disp - (int64_t)binding->disp;
-        if (size != 0 && offset >= 0 && (uint64_t)offset < size)
+        if (size != 0 && offset >= 0 && (uint64_t)offset < size && size - (uint64_t)offset < inside)
         {
-            *remaining = size - (uint64_t)offset;
-            known = true;
+            inside = size - (uint64_t)offset;
+        }
+        past = past || (size != 0 && offset >= 0 && (uint64_t)offset == size);
+    }
+    if (inside != UINT64_MAX)
+    {
+        *remaining = inside;
+    }
+    else if (past)
+    {
+        *remaining = 0;
+    }
+    return inside != UINT64_MAX || past;
+}
+
+// The least size of an over-aligned local (its binding is an IND_SLOT: tape_cc_overaligned_local), or UINT64_MAX when there
+// is none. Its address is loaded from its slot, so it decays to a register with no object: an unknown destination may be
+// one of these (#4293).
+static uint64_t tape_cc_fortify_overaligned(const TapeCC* cc)
+{
+    uint64_t least = UINT64_MAX;
+    for (uint32_t ident = 0; ident < cc->ident_capacity; ident += 1)
+    {
+        const TapeValue* const binding = cc->bindings + ident;
+        const uint64_t size = binding->kind == TAPE_VALUE_IND_SLOT ? tape_cc_size(cc, binding->type) : 0;
+        if (size != 0 && size < least)
+        {
+            least = size;
         }
     }
-    return known;
+    return least;
 }
 
 // A global object, sized by its symbol's type even where this unit only declares it. Its displacement may reach its end,
@@ -1580,17 +1611,28 @@ static __attribute__((noinline, cold)) void tape_cc_fortify_call(TapeCC* cc, con
     }
     uint64_t remaining = 0;
     bool leave = false;
-    if (fortify != NULL && argc >= 2u && tape_cc_fortify_remaining(cc, args, &remaining))
+    if (fortify != NULL && argc >= 2u)
     {
-        const uint32_t strings = cc->compiled->section_syms[TAPE_SECTION_STRINGS];
+        // The bytes the call writes: a literal source's length to its NUL, or a constant length; none for a dynamic one.
+        uint64_t need = 0;
         if (fortify->kind == BUSTER_TAPE_FORTIFY_STRING)
         {
+            const uint32_t strings = cc->compiled->section_syms[TAPE_SECTION_STRINGS];
             const bool literal = (args[1].kind == TAPE_VALUE_GLOBAL || args[1].kind == TAPE_VALUE_ADDR_GLOBAL) && args[1].sym == strings;
-            leave = literal && tape_cc_fortify_literal(cc, args[1].disp) > remaining;
+            need = literal ? tape_cc_fortify_literal(cc, args[1].disp) : 0;
+        }
+        else if (argc >= 3u && args[2].kind == TAPE_VALUE_IMM)
+        {
+            need = (uint64_t)args[2].imm;
+        }
+        if (tape_cc_fortify_remaining(cc, args, &remaining))
+        {
+            leave = need > remaining;
         }
         else
         {
-            leave = argc >= 3u && args[2].kind == TAPE_VALUE_IMM && (uint64_t)args[2].imm > remaining;
+            // An object the path doesn't size: an over-aligned local's address, which decays from its slot, may be the destination.
+            leave = need > tape_cc_fortify_overaligned(cc);
         }
     }
     if (leave)

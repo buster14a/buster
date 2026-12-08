@@ -969,7 +969,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
   path's -S text to its -c object") holds `tests/` at 0, 625 and 1 (an inline definition beside an external
   reference of its own name: two symbols of one name, which an assembler can't make), c-testsuite's programs at 0
-  and 198 (with `-g --tape` too; 00179 leaves for `-Wformat`), musl's `src/` at 0 and 1,116 with its build's options, and SQLite's
+  and 198 (with `-g --tape` too; 00179 leaves for `-Wformat`), musl's `src/` at 0 and 1,141 with its build's options, and SQLite's
   two files at 0 and 1 (`shell.c` leaves the path) with the differential's. Lua 5.4.8's 34 files hold too (with `-g --tape` as well), out of the inventory: the
   frozen corpus doesn't have them.
 
@@ -1108,13 +1108,19 @@ is one test where the code is hot, without a branch inside, and a cold function 
   (`check_common_call_object`): a local of the frame (its binding, found through the frame register), a global (its
   symbol's size), or a global reached through its symbol's address in a register (the GOT's, for a global the unit
   doesn't bind: `IND` keeps the symbol). A constant length, or a string literal source's length to its NUL, that is
-  more than the bytes left from the destination in that object leaves. Anything else stays on the path: a destination
-  that names no object (a pointer read, a member through a pointer), a dynamic length, and a source that is not a
-  literal (not measured), as the full pipeline's check is silent for them. `tests/tape/fortify/` holds the issue's
-  units and the controls that stay on the path.
-  Known gap: the frame lookup carries no provenance, so a one-past-the-end address that lands on a neighbouring local
-  is sized as that neighbour's object. The lookup reads the frame register and each binding's own range only, which
-  keeps other base registers out; it does not prove that a binding of an earlier function cannot match.
+  more than the bytes left leaves. A destination that names no object (a pointer read, a member through a pointer), a
+  dynamic length and a source that is not a literal stay on the path. `tests/tape/fortify/` holds the issue's units
+  and the controls that stay on the path.
+  The destination's object is found as far as the path knows it: a local of the frame (its binding, through the frame
+  register: the least bytes left in the bindings it is inside, or zero when it is inside none and ends just past one),
+  a global (its symbol's size), a global reached through its symbol's address in a register (the GOT's, for a global
+  the unit doesn't bind: `IND` keeps the symbol), and an over-aligned local (`IND_SLOT`, whose address decays from its
+  slot): an unknown destination leaves when the length is more than the smallest over-aligned local's size.
+  Residual, silent where the full pipeline warns, and not in `tests/` (which compares the two): the path has no
+  provenance through pointer arithmetic. (1) An address one past an object that is followed by another object's start
+  (a local array's end where a neighbour or a parameter's slot begins) is taken as that neighbour's. (2) Arithmetic on a
+  global array's address decays to a register with no object, so `gbuf + 4` past `char gbuf[4]` stays silent. A
+  compound literal's address is unknown and silent, which the full pipeline's check is too.
 - **Precedence** (`TapeCC.last`'s shapes): `-Wparentheses`' bitwise and comparison mix and its assignment as a
   condition, `-Wshift-op-parentheses`, `-Wlogical-not-parentheses`, `-Wparentheses-equality` (unless a macro's
   body wrote the parenthesis, which the front marks) and clang 23's chained comparison error.

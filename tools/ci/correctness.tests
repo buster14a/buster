@@ -352,7 +352,7 @@ corpus=(--predefines "$BUSTER_CORPUS/provenance/gnu17-pinned-predefines.txt" --t
 "$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 198 build/c-testsuite/tests/single-exec -- "${corpus[@]}"
 "$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 198 build/c-testsuite/tests/single-exec -- -g --tape "${corpus[@]}"
 musl="$BUSTER_CORPUS/libc/musl"
-"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 1116 "$musl/src" -- -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 \
+"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 1141 "$musl/src" -- -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 \
   -I "$musl/arch/x86_64" -I "$musl/arch/generic" -I "$BUSTER_CORPUS/musl-generated/obj/src/internal" -I "$musl/src/include" -I "$musl/src/internal" \
   -I "$BUSTER_CORPUS/musl-generated/obj/include" -I "$musl/include"
 "$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 1 "$BUSTER_CORPUS/sqlite" -- "${corpus[@]}" -DSQLITE_OMIT_LOAD_EXTENSION \

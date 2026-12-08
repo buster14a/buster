@@ -465,6 +465,24 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "a memset of one byte from one past an array leaves (#4293)",
+        .source_path = "tests/tape/fortify/one-past-alone.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "a memset of five bytes into an over-aligned four-byte array leaves (#4293)",
+        .source_path = "tests/tape/fortify/over-aligned-memset.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "a strcpy of a seven-byte literal into an over-aligned four-byte array leaves (#4293)",
+        .source_path = "tests/tape/fortify/over-aligned-strcpy.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
         .name = "a syntax error",
         .source = "long run(long x)\n{\n    return x +;\n}\n",
     },
