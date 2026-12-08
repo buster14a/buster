@@ -9442,8 +9442,14 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     else if ((push || strcmp(first, "pop_macro") == 0) && n == 4 && sink->kinds[1] == TAPE_LPAREN && sink->kinds[2] == TAPE_STRING && sink->kinds[3] == TAPE_RPAREN)
     {
         const TapeString string = F->tape->strings[sink->data[2]];
-        const uint32_t id = front_intern(F, (const char*)(F->tape->string_bytes + string.offset), string.length);
-        if (id == 0)
+        const bool prefixed = string.prefix != 0 || (string.flags & BUSTER_TAPE_STRING_U8) != 0;
+        const uint32_t id = prefixed ? 0u : front_intern(F, (const char*)(F->tape->string_bytes + string.offset), string.length);
+        if (prefixed)
+        {
+            // A prefixed string is clang's error (#4332).
+            front_bail(F, "a push_macro or pop_macro of a prefixed string");
+        }
+        else if (id == 0)
         {
             front_bail(F, "the identifier table is full");
         }
@@ -9673,14 +9679,20 @@ static void front_directive(TapeFront* F, bool inside)
         {
             uint32_t name = 0;
             bool defined = false;
+            // (`defined` is no macro's name: clang's error, #4332.)
             if (!inside && F->poison_count == 0 && front_line_name_query(F, cursor, false, &name, &defined))
             {
-                if (name != 0)
+                if (__builtin_expect(name == F->id_defined, 0))
+                {
+                    front_bail(F, "an #undef the front doesn't take");
+                }
+                else if (name != 0)
                 {
                     front_undefine(F, name);
                 }
             }
-            else if (inside || front_lex_line(F, &F->line, cursor) != FRONT_STOP_LINE || F->line.count != 1 || !front_kind_is_name(F->line.kinds[0]))
+            else if (inside || front_lex_line(F, &F->line, cursor) != FRONT_STOP_LINE || F->line.count != 1 || !front_kind_is_name(F->line.kinds[0]) ||
+                     F->line.data[0] == F->id_defined)
             {
                 front_bail(F, "an #undef the front doesn't take");
             }
