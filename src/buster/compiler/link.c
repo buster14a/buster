@@ -789,8 +789,9 @@ static __m512i link_hash_batch_tail(__m512i hash, __m512i word_counts, uint64_t 
         {
             const uint32_t length = lengths[lane];
             const uint64_t remaining = length > offset ? length - offset : 0;
-            const uint64_t loaded = remaining < BUSTER_LINK_HASH_VECTOR_BYTES ? remaining : BUSTER_LINK_HASH_VECTOR_BYTES;
-            rows[lane] = loaded != 0 ? _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, (uint32_t)loaded), names[lane] + offset) : _mm512_setzero_si512();
+            rows[lane] = remaining >= BUSTER_LINK_HASH_VECTOR_BYTES ? _mm512_loadu_si512(names[lane] + offset) :
+                         remaining != 0                           ? _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, (uint32_t)remaining), names[lane] + offset) :
+                                                                    _mm512_setzero_si512();
         }
         for (uint32_t lane = batch; lane < BUSTER_LINK_HASH_BATCH; lane += 1)
         {

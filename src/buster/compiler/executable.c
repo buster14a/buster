@@ -189,8 +189,15 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
+#include <sys/statvfs.h>
 #include <sys/random.h>
 #include <sys/uio.h>
+
+#ifndef MADV_POPULATE_WRITE
+#define MADV_POPULATE_WRITE 23
+#endif
+#define BUSTER_EXECUTABLE_MAP_MIN_BYTES (4ull * 1024 * 1024)
 
 // CPU architecture dependent includes
 #include "host_isa.h"

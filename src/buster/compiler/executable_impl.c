@@ -483,6 +483,8 @@ struct ExecutableFile
     // The output's size and mode when it existed and is written in place.
     uint64_t old_size;
     uint32_t old_mode;
+    uint8_t* mapped;
+    uint64_t mapped_size;
     char path[BUSTER_EXECUTABLE_PATH_BYTES];
     char written_path[BUSTER_EXECUTABLE_PATH_BYTES + BUSTER_EXECUTABLE_TEMPORARY_NAME_BYTES];
 };
@@ -516,6 +518,8 @@ static bool executable_open(ExecutableFile* file, String8 path, bool replace, Ex
     file->descriptor = -1;
     file->write = EXECUTABLE_WRITE_NONE;
     file->temporary = false;
+    file->mapped = 0;
+    file->mapped_size = 0;
     if (!opened)
     {
         executable_fail_file(result, "the path", ENAMETOOLONG);
@@ -594,7 +598,7 @@ static bool executable_open(ExecutableFile* file, String8 path, bool replace, Ex
                     snprintf(file->written_path + directory_bytes, BUSTER_EXECUTABLE_TEMPORARY_NAME_BYTES, BUSTER_EXECUTABLE_TEMPORARY_PREFIX "%d-%016llx", (int)getpid(),
                              (unsigned long long)random);
                 }
-                file->descriptor = open(file->written_path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0777);
+                file->descriptor = open(file->written_path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0777);
                 create_error = file->descriptor < 0 ? errno : 0;
             }
             file->write = absent ? EXECUTABLE_WRITE_CREATED : EXECUTABLE_WRITE_RENAMED;
@@ -609,13 +613,19 @@ static bool executable_open(ExecutableFile* file, String8 path, bool replace, Ex
     return opened;
 }
 
-// Finishes the output: in place, its size and its mode (0777 less the umask, as a new file gets) if they changed; then
-// closes it and, for a file written beside the output, renames it over the output. If the link failed (`keep` false),
-// removes what was written instead, but for a file of another type, which was the user's. Returns whether it all
-// succeeded.
+// Finishes the output: unmaps any shared output mapping first, then in place sets its size and mode if they changed;
+// then closes it and, for a file written beside the output, renames it over the output. If the link failed (`keep`
+// false), removes what was written instead, but for a file of another type, which was the user's. Returns whether it
+// all succeeded.
 static bool executable_close(ExecutableFile* file, uint64_t size, bool keep, ExecutableResult* result)
 {
     bool kept = keep;
+    if (file->mapped != 0)
+    {
+        munmap(file->mapped, file->mapped_size);
+        file->mapped = 0;
+        file->mapped_size = 0;
+    }
     if (kept && file->write == EXECUTABLE_WRITE_IN_PLACE)
     {
         // umask can only be read by setting it, and no other thread creates files meanwhile.
@@ -2791,6 +2801,9 @@ struct ExecutableShared
     uint32_t* orders;
     // Whether the output is written in order, which lane 0 does at the end, rather than chunk by chunk.
     bool sequential;
+    // When non-null, a MAP_SHARED PROT_READ|PROT_WRITE mapping of the whole output file so multi-lane chunks write
+    // disjoint page-aligned regions directly without kernel i_rwsem contention from concurrent pwritev calls.
+    uint8_t* mapped_output;
     // For each atom of a bound section's run or a note section's, its bucket + 1 (0 for every other atom, and for the
     // whole link without a note atom or a bound run of more than one atom): the count and the placement place a marked
     // atom where its own alignment puts it inside the run, and not in the bucket its class's alone would give it
@@ -7338,7 +7351,34 @@ static int executable_write_in_order(int file, const ExecutableLayout* layout, c
     return result;
 }
 
-// Patches, hashes and writes the chunks of the parts this lane takes, each staged or not (executable_chunk).
+// Stages, patches, and hashes one chunk directly into mapped output memory without scratch buffers or pwritev calls.
+static void executable_chunk_mapped(const Link* link, ExecutableShared* shared, const ExecutableLayout* layout, const ExecutablePatch* patch, const ExecutableDebugPatch* debug,
+                                    uint64_t chunk, uint8_t* mapped, ExecutableLaneError* error)
+{
+    const uint64_t begin = shared->boundaries[chunk];
+    const uint64_t end = shared->boundaries[chunk + 1];
+    uint8_t* dest = mapped + begin;
+    const bool parts = debug->debug != 0 && begin < shared->debug_end && end > shared->debug_begin;
+    const FixupId failed = executable_stage_chunk(link, layout, patch, shared->pieces, layout->piece_count, begin, end, dest);
+    if (parts)
+    {
+        executable_debug_chunk(debug, shared->pieces, layout->piece_count, begin, end, dest, error);
+    }
+    if (failed != 0)
+    {
+        const FixupId smallest = error->error == EXECUTABLE_ERROR_FIXUP && error->fixup < failed ? error->fixup : failed;
+        *error = (ExecutableLaneError){
+            .error = EXECUTABLE_ERROR_FIXUP,
+            .fixup = smallest,
+        };
+    }
+    ExecutableHash hash;
+    executable_hash_begin(&hash);
+    executable_hash_bytes(&hash, dest, end - begin);
+    executable_hash_end(&hash, shared->hashes + BUSTER_EXECUTABLE_BUILD_ID_BYTES * chunk);
+}
+
+// Patches, hashes and writes the chunks of the parts this lane takes, directly into mapped output or via executable_chunk.
 static void executable_chunks(Link* link, ExecutableShared* shared, const ExecutableLayout* layout, const ExecutablePatch* patch, int file, const ExecutableOptions* options,
                               uint32_t lane, uint32_t lanes)
 {
@@ -7350,12 +7390,40 @@ static void executable_chunks(Link* link, ExecutableShared* shared, const Execut
         .addresses = shared->debug_addresses,
     };
     const uint64_t parts = lane_parts_by_cost(shared->boundaries + 1, layout->chunk_count, shared->part_boundaries, order);
+    uint8_t* mapped = shared->mapped_output;
+    ExecutableLaneError* error = executable_error(shared, EXECUTABLE_PHASE_CHUNKS, lane, lanes);
     for (uint64_t taken = lane_take(parts); taken < parts; taken = lane_take(parts))
     {
         const uint32_t part = order[taken];
-        for (uint64_t chunk = shared->part_boundaries[part]; chunk < shared->part_boundaries[part + 1]; chunk += 1)
+        const uint64_t first_chunk = shared->part_boundaries[part];
+        const uint64_t last_chunk = shared->part_boundaries[part + 1];
+        if (mapped != 0 && first_chunk < last_chunk)
         {
-            executable_chunk(link, shared, layout, patch, &debug, chunk, file, options, executable_error(shared, EXECUTABLE_PHASE_CHUNKS, lane, lanes));
+            const uint64_t part_begin = shared->boundaries[first_chunk];
+            const uint64_t part_end = shared->boundaries[last_chunk];
+            const uint64_t page_begin = (part_begin + 4095) & ~UINT64_C(4095);
+            const uint64_t page_end = part_end & ~UINT64_C(4095);
+            bool populated = true;
+            if (page_end > page_begin && madvise(mapped + page_begin, page_end - page_begin, MADV_POPULATE_WRITE) != 0 && errno != EINVAL)
+            {
+                executable_lane_fail_write(error, errno == ENOMEM ? ENOSPC : errno);
+                populated = false;
+            }
+            for (uint64_t chunk = first_chunk; populated && chunk < last_chunk; chunk += 1)
+            {
+                executable_chunk_mapped(link, shared, layout, patch, &debug, chunk, mapped, error);
+            }
+            if (populated && page_end > page_begin)
+            {
+                madvise(mapped + page_begin, page_end - page_begin, MADV_DONTNEED);
+            }
+        }
+        else
+        {
+            for (uint64_t chunk = first_chunk; chunk < last_chunk; chunk += 1)
+            {
+                executable_chunk(link, shared, layout, patch, &debug, chunk, file, options, error);
+            }
         }
     }
 }
@@ -8237,6 +8305,34 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         {
             executable_lane_fail(executable_error(shared, EXECUTABLE_PHASE_OPEN, lane, lanes), EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
         }
+        if (opened && copied && !shared->sequential && lanes >= 2 && layout->file_size >= BUSTER_EXECUTABLE_MAP_MIN_BYTES)
+        {
+            struct statvfs vfs;
+            const uint64_t existing = file->write == EXECUTABLE_WRITE_IN_PLACE ? file->old_size : 0;
+            const uint64_t growth = layout->file_size > existing ? layout->file_size - existing : 0;
+            const uint64_t headroom = 64ull * 1024 * 1024;
+            const bool space_ok = growth == 0 || (growth <= UINT64_MAX - headroom && fstatvfs(file->descriptor, &vfs) == 0 && vfs.f_frsize != 0 &&
+                                  (uint64_t)vfs.f_bavail >= (growth + headroom) / (uint64_t)vfs.f_frsize + 1);
+            if (space_ok)
+            {
+                const bool sized = (file->write == EXECUTABLE_WRITE_IN_PLACE && file->old_size == layout->file_size) ||
+                                   ftruncate(file->descriptor, (off_t)layout->file_size) == 0;
+                if (sized)
+                {
+                    if (file->write == EXECUTABLE_WRITE_IN_PLACE)
+                    {
+                        file->old_size = layout->file_size;
+                    }
+                    void* mapped = mmap(0, layout->file_size, PROT_READ | PROT_WRITE, MAP_SHARED, file->descriptor, 0);
+                    if (mapped != MAP_FAILED)
+                    {
+                        file->mapped = (uint8_t*)mapped;
+                        file->mapped_size = layout->file_size;
+                        shared->mapped_output = file->mapped;
+                    }
+                }
+            }
+        }
     }
     // Every lane writes its chunks to lane 0's descriptor, which is -1 if the link failed before or the output couldn't
     // be opened; but none does to an output written in order, which lane 0 writes at the end.
@@ -8346,17 +8442,24 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
             uint8_t* build_id = shared->headers.note + sizeof(Elf64_Nhdr) + 4;
             executable_hash_end(&hash, build_id);
             memcpy(result->build_id, build_id, BUSTER_EXECUTABLE_BUILD_ID_BYTES);
-            const struct iovec piece = {
-                .iov_base = build_id,
-                .iov_len = BUSTER_EXECUTABLE_BUILD_ID_BYTES,
-            };
-            // An output written in order gets every chunk now, the note's hash in place; another, the hash alone.
-            const int error = sequential ? executable_write_in_order(file->descriptor, layout, shared)
-                                         : executable_write_all(file->descriptor, &piece, 1, layout->sections[EXECUTABLE_SECTION_BUILD_ID].offset + sizeof(Elf64_Nhdr) + 4, false);
-            written = error == 0;
-            if (!written)
+            if (file->mapped != 0)
             {
-                executable_fail_file(result, sequential ? "writev" : "pwritev", error);
+                memcpy(file->mapped + layout->sections[EXECUTABLE_SECTION_BUILD_ID].offset + sizeof(Elf64_Nhdr) + 4, build_id, BUSTER_EXECUTABLE_BUILD_ID_BYTES);
+            }
+            else
+            {
+                const struct iovec piece = {
+                    .iov_base = build_id,
+                    .iov_len = BUSTER_EXECUTABLE_BUILD_ID_BYTES,
+                };
+                // An output written in order gets every chunk now, the note's hash in place; another, the hash alone.
+                const int error = sequential ? executable_write_in_order(file->descriptor, layout, shared)
+                                             : executable_write_all(file->descriptor, &piece, 1, layout->sections[EXECUTABLE_SECTION_BUILD_ID].offset + sizeof(Elf64_Nhdr) + 4, false);
+                written = error == 0;
+                if (!written)
+                {
+                    executable_fail_file(result, sequential ? "writev" : "pwritev", error);
+                }
             }
         }
         if (opened)

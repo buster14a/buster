@@ -155,16 +155,21 @@ static uint64_t foreign_debug_string_hash(const uint8_t* bytes, uint64_t length)
     {
         const __m512i secret = _mm512_set_epi64((long long)0x9e3779b97f4a7c15ull, 0x3c6ef372fe94f82bll, 0x1f83d9abfb41bd6bll, 0x5be0cd19137e2179ll, 0x243f6a8885a308d3ll,
                                                 0x13198a2e03707344ll, 0x452821e638d01377ll, 0x082efa98ec4e6c89ll);
-        for (uint64_t at = 0; at < length; at += 64)
+        __m512i acc = _mm512_xor_si512(secret, _mm512_set1_epi64((long long)length));
+        uint64_t at = 0;
+        for (; at + 64 <= length; at += 64)
         {
-            const uint64_t left = length - at;
-            const __m512i chunk = _mm512_maskz_loadu_epi8(left >= 64 ? ~0ull : _bzhi_u64(~0ull, (uint32_t)left), bytes + at);
-            const __m512i lanes = _mm512_aesenc_epi128(_mm512_aesenc_epi128(_mm512_xor_si512(chunk, secret), _mm512_setzero_si512()), secret);
-            const __m256i halves = _mm256_xor_si256(_mm512_castsi512_si256(lanes), _mm512_extracti64x4_epi64(lanes, 1));
-            const __m128i folded = _mm_xor_si128(_mm256_castsi256_si128(halves), _mm256_extracti128_si256(halves, 1));
-            state = _mm_aesenc_si128(_mm_xor_si128(state, folded), _mm512_castsi512_si128(secret));
+            acc = _mm512_aesenc_epi128(_mm512_xor_si512(acc, _mm512_loadu_si512(bytes + at)), secret);
         }
-        state = _mm_aesenc_si128(state, _mm_setzero_si128());
+        if (at < length)
+        {
+            const __m512i chunk = _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, (uint32_t)(length - at)), bytes + at);
+            acc = _mm512_aesenc_epi128(_mm512_xor_si512(acc, chunk), secret);
+        }
+        const __m256i halves = _mm256_xor_si256(_mm512_castsi512_si256(acc), _mm512_extracti64x4_epi64(acc, 1));
+        const __m128i folded = _mm_xor_si128(_mm256_castsi256_si128(halves), _mm256_extracti128_si256(halves, 1));
+        state = _mm_aesenc_si128(_mm_xor_si128(state, folded), key0);
+        state = _mm_aesenc_si128(state, key1);
     }
     return (uint64_t)_mm_cvtsi128_si64(state) ^ (uint64_t)_mm_extract_epi64(state, 1);
 }
@@ -175,13 +180,26 @@ static bool foreign_debug_string_same(const ForeignDebugStringPool* pool, const 
     const ForeignDebugStringSection* other = &pool->sections[(word >> 32) & (BUSTER_FOREIGN_DEBUG_STRING_SECTIONS - 1)];
     const uint64_t offset = word & UINT32_MAX;
     // A string that the other section has no room for isn't it, and none of its bytes past its section is read.
+    const uint64_t total = length + 1;
     bool result = other->size - offset > length;
     const uint8_t* theirs = other->bytes + offset;
-    for (uint64_t at = 0; result && at <= length; at += 64)
+    if (result && total <= 64)
     {
-        const uint64_t left = length + 1 - at;
-        const __mmask64 loaded = left >= 64 ? ~0ull : _bzhi_u64(~0ull, (uint32_t)left);
-        result = _mm512_mask_cmpneq_epi8_mask(loaded, _mm512_maskz_loadu_epi8(loaded, mine + at), _mm512_maskz_loadu_epi8(loaded, theirs + at)) == 0;
+        const __mmask64 loaded = _bzhi_u64(~0ull, (uint32_t)total);
+        result = _mm512_mask_cmpneq_epi8_mask(loaded, _mm512_maskz_loadu_epi8(loaded, mine), _mm512_maskz_loadu_epi8(loaded, theirs)) == 0;
+    }
+    else if (result)
+    {
+        uint64_t at = 0;
+        for (; result && at + 64 <= total; at += 64)
+        {
+            result = _mm512_cmpneq_epi8_mask(_mm512_loadu_si512(mine + at), _mm512_loadu_si512(theirs + at)) == 0;
+        }
+        if (result && at < total)
+        {
+            const __mmask64 loaded = _bzhi_u64(~0ull, (uint32_t)(total - at));
+            result = _mm512_mask_cmpneq_epi8_mask(loaded, _mm512_maskz_loadu_epi8(loaded, mine + at), _mm512_maskz_loadu_epi8(loaded, theirs + at)) == 0;
+        }
     }
     return result;
 }
@@ -339,23 +357,35 @@ static bool foreign_debug_string_work(ForeignDebugStringPool* pool, ForeignDebug
                     {
                         index_entries[w / 2] = found;
                     }
-                    // The starts' bytes' numbers, packed: the first eight as the strings' starts, their slots' halves
-                    // zero (eight written whatever the word has, the next word's over the rest); a word of more
-                    // (strings of under eight bytes), each from its bit.
-                    const uint32_t count = (uint32_t)__builtin_popcountll(starts);
-                    const __m512i packed = _mm512_maskz_compress_epi8(starts, numbers);
-                    const __m512i first = _mm512_add_epi64(_mm512_cvtepu8_epi64(_mm512_castsi512_si128(packed)), _mm512_set1_epi64((long long)(w * 64)));
-                    _mm512_storeu_si512(starts_out + found, _mm512_slli_epi64(first, 32));
-                    if (count > 8)
+                    // Emit starts without vpcompressb for 0 or 1 start in the 64-byte block; use vpcompressb for 2..8 and bit loop for >8.
+                    if (starts != 0)
                     {
-                        uint32_t at = found;
-                        for (uint64_t bits = starts; bits != 0; bits &= bits - 1)
+                        if ((starts & (starts - 1)) == 0)
                         {
-                            starts_out[at] = (w * 64 + (uint64_t)__builtin_ctzll(bits)) << 32;
-                            at += 1;
+                            starts_out[found] = (w * 64 + (uint64_t)__builtin_ctzll(starts)) << 32;
+                            found += 1;
+                        }
+                        else
+                        {
+                            const uint32_t count = (uint32_t)__builtin_popcountll(starts);
+                            if (count <= 8)
+                            {
+                                const __m512i packed = _mm512_maskz_compress_epi8(starts, numbers);
+                                const __m512i first = _mm512_add_epi64(_mm512_cvtepu8_epi64(_mm512_castsi512_si128(packed)), _mm512_set1_epi64((long long)(w * 64)));
+                                _mm512_storeu_si512(starts_out + found, _mm512_slli_epi64(first, 32));
+                            }
+                            else
+                            {
+                                uint32_t at = found;
+                                for (uint64_t bits = starts; bits != 0; bits &= bits - 1)
+                                {
+                                    starts_out[at] = (w * 64 + (uint64_t)__builtin_ctzll(bits)) << 32;
+                                    at += 1;
+                                }
+                            }
+                            found += count;
                         }
                     }
-                    found += count;
                 }
                 lane->carry = carry;
                 lane->found = found;

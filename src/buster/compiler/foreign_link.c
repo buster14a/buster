@@ -277,7 +277,7 @@ static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObje
         ImportResult refusal = { 0 };
         if (path == FOREIGN_PATH_VECTOR)
         {
-            vector = import_vector_sections(link, &input->elf, id, input->discarded, input->name_matches, object, 0, &refusal);
+            vector = import_vector_sections(link, &input->elf, id, input->discarded, input->name_matches, input->classed_bits, input->sections_validated, object, 0, &refusal);
             if (!vector)
             {
                 link->atoms.count = first_atom;
@@ -359,7 +359,7 @@ static __attribute__((unused)) bool foreign_link_object_vector(ForeignLink* outp
     Scratch scratch = scratch_begin(0);
     // What a pass says of what it refuses: the calling thread's read says it again.
     ImportResult refusal = { 0 };
-    bool result = import_vector_sections(link, &input->elf, id, input->discarded, input->name_matches, object, 0, &refusal);
+    bool result = import_vector_sections(link, &input->elf, id, input->discarded, input->name_matches, input->classed_bits, input->sections_validated, object, 0, &refusal);
     result = result && object->executable_stack_section == 0;
     result = result && import_vector_symbols(link, &input->elf, &symbols, id, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, true, object, scratch.arena, &refusal);
     scratch_end(scratch);
