@@ -6573,7 +6573,41 @@ static bool executable_debug_sections_valid(const ExecutableOptions* options)
             end = part->offset + part->size;
         }
     }
+    valid = valid && (debug == 0 || debug->string_count == 0 || debug->strings != 0);
+    for (uint32_t s = 0; valid && debug != 0 && s < debug->string_count; s += 1)
+    {
+        const ExecutableDebugStrings* strings = &debug->strings[s];
+        // A section's first string starts it.
+        valid = strings->size < 0xfffffff0u &&
+                (strings->size == 0 || (strings->index != 0 && strings->strings != 0 && strings->index[0] == 0 && strings->strings[0] >> 32 == 0));
+    }
     return valid;
+}
+
+// Where the output has place `at` of an input section of merged strings (ExecutableDebugStrings): its string's place
+// there plus its distance from that string's start, the last start at or before it, the section's end being its last
+// string's (where lld has a symbol there); false for a place past the section.
+static bool executable_debug_string_place(const ExecutableDebugStrings* strings, uint64_t at, uint64_t* place)
+{
+    bool result = strings->size != 0 && at <= strings->size;
+    if (result)
+    {
+        // The last string that starts at or before the place's byte, the section's last byte for its end: past its
+        // bucket's strings that do, or the one before the bucket's where none does.
+        const uint64_t byte = at < strings->size ? at : strings->size - 1;
+        const uint64_t bucket = byte / BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET;
+        const uint64_t end = strings->index[bucket + 1];
+        uint64_t ordinal = strings->index[bucket];
+        while (ordinal < end && strings->strings[ordinal] >> 32 <= byte)
+        {
+            ordinal += 1;
+        }
+        // The section's first string starts it, so one is before any byte.
+        result = ordinal != 0;
+        const uint64_t string = result ? strings->strings[ordinal - 1] : 0;
+        *place = (string & UINT32_MAX) + (at - (string >> 32));
+    }
+    return result;
 }
 
 // The value a debug section's relocation of kind `kind` (EXECUTABLE_DEBUG_ABS64 and the others) in `section` gets for
@@ -6718,6 +6752,17 @@ static bool executable_debug_exact(const ExecutableDebugPatch* patch, const Exec
         *symbol = held < patch->link->symbols.count ? (SymbolId)held : 0;
         valid = held < patch->link->symbols.count && executable_debug_symbol_value(patch->link, patch->layout, (SymbolId)held, kind, section, relocation.r_addend, &value);
     }
+    else if (valid && class == EXECUTABLE_DEBUG_STRING)
+    {
+        // The section's symbol's addend is part of the place; another symbol's is added to its own place's.
+        const bool own = (held & BUSTER_EXECUTABLE_DEBUG_STRING_OWN) != 0;
+        const uint64_t map = (held & ~BUSTER_EXECUTABLE_DEBUG_STRING_OWN) >> BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT;
+        const uint64_t at = (held & UINT32_MAX) + (own ? 0 : (uint64_t)relocation.r_addend);
+        valid = (kind == EXECUTABLE_DEBUG_ABS64 || kind == EXECUTABLE_DEBUG_ABS32) && map < patch->debug->string_count &&
+                executable_debug_string_place(&patch->debug->strings[map], at, &value);
+        value += own ? (uint64_t)relocation.r_addend : 0;
+        valid = valid && (width == 8 || value <= UINT32_MAX);
+    }
     else if (valid)
     {
         value = executable_debug_tombstone(section, kind);
@@ -6768,6 +6813,7 @@ static void executable_debug_apply(const ExecutableDebugPatch* patch, const Exec
     const __m512i meaning_count = _mm512_set1_epi64((long long)part->meaning_count);
     const __m512i symbol_count = _mm512_set1_epi64((long long)patch->link->symbols.count);
     const __m512i value_mask = _mm512_set1_epi64((long long)BUSTER_EXECUTABLE_DEBUG_VALUE_MASK);
+    const __m512i low32 = _mm512_set1_epi64(UINT32_MAX);
     bool more = true;
     for (uint64_t i = low; more && i < total; i += 8)
     {
@@ -6807,10 +6853,71 @@ static void executable_debug_apply(const ExecutableDebugPatch* patch, const Exec
         written = _mm512_mask_mov_epi64(written, (__mmask8)~named, addends);
         written = _mm512_mask_add_epi64(written, placed, held, addends);
         written = _mm512_mask_add_epi64(written, addressed, addresses, addends);
+        // A place in an input section of merged strings (ExecutableDebugStrings): the lanes whose place starts a string,
+        // as a compiler's references do, take that string's place in the output: their buckets' bounds by one gather;
+        // for each, the strings of its bucket that start before it counted, sixteen compared at once, which is where
+        // its string is among them; and those strings by another gather, each the lane's if it starts at the place.
+        // That is two reads from memory a reference, the bucket's bounds and its strings; the starts as a bit a byte
+        // with the strings before each 64 took three, and 63 MB against 36 for #4273's 333 MB of them. The section's
+        // symbol's addend is part of the place; another symbol's (BUSTER_EXECUTABLE_DEBUG_STRING_OWN) is added to the
+        // place's place. A part's references are into its own object's sections, so the batch takes the map of its
+        // first such lane; a lane of another map, a place inside a string, one past its bucket's first sixteen strings
+        // (strings of under eight bytes) and one at or past the section's end are executable_debug_exact's.
+        const __mmask8 stringed = _mm512_mask_cmpeq_epi64_mask(symbolized, classes, _mm512_set1_epi64((long long)EXECUTABLE_DEBUG_STRING));
+        __mmask8 started = 0;
+        if (stringed != 0)
+        {
+            const __m512i own_bit = _mm512_set1_epi64((long long)BUSTER_EXECUTABLE_DEBUG_STRING_OWN);
+            const __mmask8 own = _mm512_mask_test_epi64_mask(stringed, held, own_bit);
+            const __m512i map = _mm512_srli_epi64(_mm512_andnot_si512(own_bit, held), BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT);
+            uint64_t held_lanes[8];
+            _mm512_storeu_si512(held_lanes, map);
+            const uint64_t first_map = held_lanes[__builtin_ctz(stringed)];
+            if (first_map < patch->debug->string_count)
+            {
+                const ExecutableDebugStrings* strings = &patch->debug->strings[first_map];
+                const __mmask8 mapped = _mm512_mask_cmpeq_epi64_mask(stringed, map, _mm512_set1_epi64((long long)first_map));
+                const __m512i symbol_place = _mm512_and_si512(held, low32);
+                const __m512i at = _mm512_mask_add_epi64(symbol_place, (__mmask8)~own, symbol_place, addends);
+                const __mmask8 inside = _mm512_mask_cmplt_epu64_mask(mapped, at, _mm512_set1_epi64((long long)strings->size));
+                // index[bucket] and index[bucket + 1], as one quadword.
+                const __m512i bucket = _mm512_srli_epi64(at, __builtin_ctz(BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET));
+                const __m512i bounds = _mm512_mask_i64gather_epi64(_mm512_setzero_si512(), inside, bucket, strings->index, 4);
+                // A string as a number is its start and then its place, so those that start before a place are below
+                // the place as a start.
+                uint64_t bound_lanes[8];
+                uint64_t key_lanes[8];
+                __m512i candidate = _mm512_setzero_si512();
+                _mm512_storeu_si512(bound_lanes, bounds);
+                _mm512_storeu_si512(key_lanes, _mm512_slli_epi64(at, 32));
+                // Every lane, so that the loop is the same whatever the batch: a lane without a place in the section has
+                // no bounds, compares nothing and reads nothing.
+                for (uint32_t lane = 0; lane < 8; lane += 1)
+                {
+                    const uint64_t first = bound_lanes[lane] & UINT32_MAX;
+                    const uint32_t count = (uint32_t)(bound_lanes[lane] >> 32) - (uint32_t)first;
+                    const uint32_t compared = _bzhi_u32(0xffff, count);
+                    const __mmask8 low = (__mmask8)compared;
+                    const __mmask8 high = (__mmask8)(compared >> 8);
+                    const __m512i key = _mm512_set1_epi64((long long)key_lanes[lane]);
+                    const __mmask8 before_low = _mm512_mask_cmplt_epu64_mask(low, _mm512_maskz_loadu_epi64(low, strings->strings + first), key);
+                    const __mmask8 before_high = _mm512_mask_cmplt_epu64_mask(high, _mm512_maskz_loadu_epi64(high, strings->strings + first + 8), key);
+                    const uint64_t among_them = first + (uint64_t)__builtin_popcount((uint32_t)before_low | (uint32_t)before_high << 8);
+                    candidate = _mm512_mask_set1_epi64(candidate, (__mmask8)(1u << lane), (long long)among_them);
+                }
+                // A lane whose strings are all before its place has none of them: the place is inside a string.
+                const __mmask8 among = _mm512_mask_cmplt_epu64_mask(inside, candidate, _mm512_srli_epi64(bounds, 32));
+                const __m512i string = _mm512_mask_i64gather_epi64(_mm512_setzero_si512(), among, candidate, strings->strings, 8);
+                started = _mm512_mask_cmpeq_epi64_mask(among, _mm512_srli_epi64(string, 32), at);
+                written = _mm512_mask_and_epi64(written, started, string, low32);
+                written = _mm512_mask_add_epi64(written, started & own, written, addends);
+            }
+        }
         // A 4-byte field's value must fit 32 unsigned bits, but a tombstone's, which is its 32 bits.
-        const __mmask8 valued = (__mmask8)~named | placed | addressed;
+        const __mmask8 valued = (__mmask8)~named | placed | addressed | started;
         const __mmask8 unfit = _mm512_mask_cmpgt_epu64_mask(valued & absolute32, written, _mm512_set1_epi64(0xffffffff));
-        const __mmask8 taken = whole & (absolute64 | absolute32) & ((__mmask8)~named | symbolized) & (__mmask8)~(linked & (__mmask8)~addressed) & (__mmask8)~unfit;
+        const __mmask8 taken = whole & (absolute64 | absolute32) & ((__mmask8)~named | symbolized) & (__mmask8)~(linked & (__mmask8)~addressed) & (__mmask8)~unfit &
+                               (__mmask8)~(stringed & (__mmask8)~started);
         _mm512_mask_i64scatter_epi64(bytes, taken & absolute64, offsets, written, 1);
         _mm512_mask_i64scatter_epi32(bytes, taken & absolute32, offsets, _mm512_cvtepi64_epi32(written), 1);
         for (uint32_t rest = reaching & (__mmask8)~taken; rest != 0; rest &= rest - 1)

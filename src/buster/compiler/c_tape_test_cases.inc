@@ -1,4 +1,18 @@
     {
+        .name = "aligned typedefs below their types' alignment: sizes, alignments and offsets (#4329)",
+        .argument = 3,
+        .expected = INT64_C(7347426076305725444),
+        .source_path = "tests/tape/aligned-typedef/layout.c",
+        .loud = true,
+    },
+    {
+        .name = "loads and stores through aligned typedefs below their types' alignment (#4329)",
+        .argument = 3,
+        .expected = INT64_C(7505393852796898889),
+        .source_path = "tests/tape/aligned-typedef/access.c",
+        .loud = true,
+    },
+    {
         .name = "packed records with unions of unnamed bit-fields keep their layout (#4349)",
         .argument = 5,
         .expected = INT64_C(5630668941954179),
@@ -58,6 +72,12 @@
         .expected = 47,
         .source_path = "tests/tape/preprocessor-overflow/quiet-controls.c",
         .loud = true,
+    },
+    {
+        .name = "a string-literal macro expanded in an argument that another macro stringizes, and the string predefines (#4347)",
+        .argument = 5,
+        .expected = 15,
+        .source_path = "tests/tape/string-macro/stringize-through-macro.c",
     },
     {
         .name = "address spills preserve a pending condition: branches, SETcc, positive, negative and zero displacements",
@@ -3737,6 +3757,39 @@
           "}\n",
     },
     {
+        // #4248: clang's loop hints but #pragma clang loop, each before its loop, and two it drops (tokens after
+        // them), which need none.
+        .name = "#pragma unroll, nounroll, unroll_and_jam, nounroll_and_jam and GCC unroll",
+        .argument = 10,
+        .expected = 192,
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long s = 0;\n"
+          "#pragma unroll\n"
+          "    for (long i = 0; i < x; i++) s += i;\n"
+          "#pragma unroll 4\n"
+          "    for (long i = 0; i < x; i++) s += 2 * i;\n"
+          "#pragma unroll(8)\n"
+          "    while (x > 100) x -= 1;\n"
+          "#pragma nounroll\n"
+          "    for (long i = 0; i < 3; i++) s += x;\n"
+          "#pragma unroll_and_jam 2\n"
+          "    for (long i = 0; i < 2; i++) s += 1;\n"
+          "#pragma nounroll_and_jam\n"
+          "    for (long i = 0; i < 2; i++) s += 1;\n"
+          "#pragma GCC unroll 4\n"
+          "    do { s += 5; } while (0);\n"
+          "#pragma unroll 0\n"
+          "    for (long i = 0; i < 2; i++) s += 1;\n"
+          "#pragma nounroll 4\n"
+          "    s += 7;\n"
+          "#pragma unroll (4) dropped\n"
+          "    s += 9;\n"
+          "    return s;\n"
+          "}\n",
+    },
+    {
         .name = "typeof of names, aliases and a protected function",
         .argument = 5,
         .expected = 172,
@@ -6391,5 +6444,67 @@
           "    long r = __atomic_load_n(&v, 5) + __atomic_load_n(c, 5) + __atomic_fetch_add(&v, 3, 5);\n"
           "    r += (p != 0) + (p == (long*)0) * 2 + (0 == p) * 4 + (p == c) * 8;\n"
           "    return r * 100 + (long)__builtin_offsetof(struct T, d[1].c[1]) + (long)__builtin_offsetof(struct T, b[2]);\n"
+          "}\n",
+    },
+    {
+        .name = "a compare-exchange of an object with itself as the expected object: a success leaves the desired value (#4294)",
+        .argument = 5,
+        .expected = 81,
+        .source_path = "tests/tape/atomic-compare-exchange/aliased-success.c",
+    },
+    {
+        .name = "a one-byte compare-exchange of an object with itself: a success leaves the desired value (#4294)",
+        .argument = 5,
+        .expected = 81,
+        .source_path = "tests/tape/atomic-compare-exchange/aliased-success-narrow.c",
+    },
+    {
+        .name = "a 16-byte compare-exchange of an object with itself: a success leaves the desired value, through cmpxchg16b (#4294)",
+        .argument = 5,
+        .expected = 81,
+        .source_path = "tests/tape/atomic-compare-exchange/aliased-success-wide.c",
+    },
+    {
+        .name = "a failed compare-exchange writes the object's value to the expected object, and leaves the object (#4294)",
+        .argument = 5,
+        .expected = 6060,
+        .source_path = "tests/tape/atomic-compare-exchange/failure-scalar.c",
+    },
+    {
+        .name = "a 16-byte compare-exchange's failure writes the object's value to the expected object, through cmpxchg16b (#4294)",
+        .argument = 5,
+        .expected = 6060,
+        .source_path = "tests/tape/atomic-compare-exchange/failure-wide.c",
+    },
+    {
+        .name = "a 16-byte compare-exchange's success with a separate expected object leaves that object (#4294)",
+        .argument = 5,
+        .expected = 99051,
+        .source_path = "tests/tape/atomic-compare-exchange/success-distinct-wide.c",
+    },
+    {
+        .name = "a tag redeclared in nested and sibling blocks: each new definition is its block's, and a closed block's binding is restored (#4378)",
+        .argument = 3,
+        .expected = INT64_C(641814),
+        .source =
+          "struct T { int a; };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long r = (long)sizeof(struct T);\n"
+          "    {\n"
+          "        struct T { char c; };\n"
+          "        r += (long)sizeof(struct T) * 10;\n"
+          "        {\n"
+          "            struct T { long d; };\n"
+          "            r += (long)sizeof(struct T) * 100;\n"
+          "        }\n"
+          "        r += (long)sizeof(struct T) * 1000;\n"
+          "    }\n"
+          "    r += (long)sizeof(struct T) * 10000;\n"
+          "    {\n"
+          "        struct T { short s, t, u; };\n"
+          "        r += (long)sizeof(struct T) * 100000;\n"
+          "    }\n"
+          "    return r + x * 0;\n"
           "}\n",
     },

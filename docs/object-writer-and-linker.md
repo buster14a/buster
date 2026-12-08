@@ -1116,7 +1116,8 @@ and `crtn.o`. No name binds to a shared library.
   later one's atoms don't, its definitions join as references of their names,
   and a fixup of an atom that joins to one of its local symbols is an error
   (`BIND_ERROR_DISCARDED`), as GNU ld's reference to a discarded section is.
-  A member with a group to discard joins a record at a time.
+  A member with a group to discard joins as a block too, with what is
+  discarded compressed out of each table (below).
 - **What nothing defines:** `__tls_get_addr`, which the PIC members' general-
   and local-dynamic accesses call, stays undefined for the writer, whose
   relaxation to local-exec consumes the call. Any other strong reference to a
@@ -1153,8 +1154,16 @@ stands out: copying the atoms' bytes is the largest, about a fifth (the
 writer patches atoms in place, so the bytes must be the link's own). Copying
 a member's dozen small columns by masked 64-byte stores rather than calls of
 `memcpy` changed nothing. Per record, the 23 members' joins cost 15.5 TSC
-ticks against a block join's 10.8, so joining them as blocks would save
-about 5 µs: they stay the rare case, left to the exact join.
+ticks against a block join's 10.8. They join as blocks too since then, what
+they discard compressed out of each table as it is copied
+(`bind_join_kept_atoms`, `bind_join_kept_fixups`): `bind_end` went from 71.7
+to 69.8 µs (0.968 to 0.992 of it over five placements of the benchmark's
+code). A member that discards an atom in eight joins in 0.70 to 0.81 of a
+record at a time's time with four atoms or more and in the same time with
+two; with one atom, which no member of the runtime has, in 1.41 to 1.44
+times it (41 ns a member against 29). A dynamic PIE's `bind_end`, its two
+tail objects' joins, went from 2,722 to 2,766 cycles
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/bind-join-discards-3453-2026-12-08)).
 
 Against a static PIE's runtime (`runtime_import_static_pie`, with `rcrt1.o`,
 `crti.o` and `crtbeginS.o` before the program and `crtendS.o` and `crtn.o`
@@ -1235,14 +1244,19 @@ link's path.
 #### Step 5's phases, data-parallel
 
 Every phase of step 5 is designed as `c_lexer.c` and the encoder are:
-data-parallel, vectorized and branch-free first, with an exact scalar path for
-what the vector path leaves to it, which is also the oracle the tests compare
-the vector path with. A phase is never taken to be inherently sequential: the
+data-parallel, vectorized and branch-free first. Each reader had an exact
+scalar path for what its vector path left to it, which was also the oracle
+the tests compared the vector path with; the object, library and archive
+readers are now one path each (#3453), and the "Exact" column below is the
+dated measurement of the reader of a record at a time each replaced. A phase
+is never taken to be inherently sequential: the
 question is which representation and algorithm vectorize. The tools are prefix
 sums, compression and expansion in registers, permutes as table lookups,
-sorting and segmented scans, and bitsets. Gathers and scatters are left out:
-`vpgatherdd` (zmm) is 64 µops and about 12.6 cycles on Zen 5, `vpscatterdd`
-88 and 17, so the joins are scalar loads, permutes or sorted streams.
+sorting and segmented scans, and bitsets. Gathers and scatters are left out
+where they don't measure faster: `vpgatherdd` (zmm) is 64 µops and about 12.6
+cycles on Zen 5, `vpscatterdd` 88 and 17, so most joins are scalar loads,
+permutes or sorted streams. A relocation batch's targets, eight lanes into a
+`ymm`, are a gather that did.
 
 What is done, in `import.c` and `runtime.c`, with each reader's vector path
 against its exact path on the 9700X (`benchmark-import`, one CPU, medians of
@@ -1270,7 +1284,7 @@ reader](commands/import.md#the-library-reader) has it against the two paths
 it replaced). libLLVM's names are C++'s, mostly past 64 bytes, whose lengths
 and hashes are finished 64 bytes a round, out of line.
 
-- **Objects** (`import_object_vector`). Eight records at a time, one per
+- **Objects** (`import_object`). Eight records at a time, one per
   64-bit lane, written straight into the link's columns past their counts:
   - *sections:* eight headers transposed 8×8 (`link_transpose_words`), so
     that a vector holds one field of eight sections. Bounds, alignments and
@@ -1290,34 +1304,53 @@ and hashes are finished 64 bytes a round, out of line.
   - *names:* a masked 64-byte load per name gives its length (its first NUL).
     Eight at a time, a second masked load of each gives its hash
     (`link_hash_rows`, the same function as `link_hash`) and its copy, into
-    one push from the name arena per batch. The lengths are a pass of their
-    own because eight scalar stores read back as one vector can't be
-    forwarded and stall the load;
+    one push from the name arena for the object's names, of the bytes the
+    lengths sum to. The lengths are a pass of their own because eight scalar
+    stores read back as one vector can't be forwarded and stall the load;
   - *relocations:* eight entries in three vectors, the same way. Each type's
     kind and field width come from a 64-byte table in a register (`vpermb`).
     The order and overlap checks compare each field with the previous lane's
     end (`valignq`), and the side table's indices are an expand of the wide
     addends' ranks. `R_X86_64_NONE` entries are compressed away: a batch
     without them skips the compression, and one without a wide addend the side
-    table. Each target is then a scalar load per fixup, in a tight pass.
+    table. A batch's targets are one gather of its symbols' records by the
+    indices in its entries (`vpgatherqd` into a `ymm`, eight lanes, which
+    measured the same or faster than a scalar load per fixup here), and a
+    GOT kind's instruction is read from the atom's bytes into a mask of the
+    batch's lanes, which
+    blends `GOTPCREL` into the kinds before their store: neither loads what
+    the batch has just stored. An object's relocation sections are one pass
+    (`import_vector_relocation_sections`, and `foreign_link_relocations` for
+    the foreign linker's objects) that keeps the object's tables, the fixups'
+    columns and their counts in locals from one section to the next
+    (`ImportFixupPass`) and stores a section's fixups straight into the
+    columns; a section out of the ordinary is read again on its own
+    (`import_vector_relocations`).
     A section whose fields aren't in offset order is read again from a copy
     sorted by offset: a key per entry, its offset above its index, built eight
     at a time, then an LSD radix sort of the keys by as many of the offset's
     bytes as the largest offset has, which keeps equal offsets in the file's
-    order, as the exact path's merge sort does. GNU as writes a relaxed
+    order, as a merge sort would. GNU as writes a relaxed
     branch's relocation after the section's others, so a tail call's `jmp`
     to another function leaves its `.rela.text` out of order: 261 of Ubuntu
     24.04's 2,481 members of the static runtime's archives and 221 of the
-    9700X's 2,622, which the exact path took until the sort.
+    9700X's 2,622. Only the fixups are sorted: `R_X86_64_NONE` entries, at
+    any offset, are left out of the keys.
 
-  Anything out of the ordinary sends the whole object to
-  `import_object_scalar`: a malformed record, fields that overlap, two
-  relocation sections for one section, a string table without its final NUL,
-  or a table without room for every record. `import_object` then returns the
-  link's counts and the arenas to where they were before running it. On the
-  9700X the vector path takes every object above, and every crt object and
-  archive member of GCC's and glibc's, a static executable's among them, on
-  the 9700X and on Ubuntu 24.04.
+  The reader is one path (#3453; [the object
+  reader](commands/import.md#the-object-reader) has it against the two it
+  replaced). What a compiler's object never has costs the others a mask and
+  a branch a batch, and is read where it is met: a common symbol gets its
+  record with its batch and its atom after it; a string table without its
+  final NUL names what ends within it; a second relocation section of a
+  section adds its fixups after the first's, when those are the table's
+  last; and a table without room for a record of every entry takes the ones
+  that are records, the fixups by way of a scratch copy of their columns.
+  What it refuses, it reports as the reader of a record at a time did: the
+  first section or symbol in the file's order, or the first relocation of a
+  section in offset order, with the error, the place and the type, and the
+  records before it left in the link's tables. A batch's masks give the
+  lane, and the report is made out of line.
 - **Archives** (`import_archive`) have one reader (#3453). The symbol index
   lists the header
   offset of each member that defines a global symbol, in archive order. Those
@@ -1442,15 +1475,14 @@ and hashes are finished 64 bytes a round, out of line.
   groups 18 µs (medians of 21 runs of each phase, one CPU). Each import
   starts from new arenas, whose first touches are in these figures.
 
-An object's vector path is tested against its exact path on
-every input the tests have: every unit's object of test-link's programs, the
-objects made by hand, every malformed one, every page-edge
-input (each prefix and each changed byte, ending at a `PROT_NONE` page), and
-this system's runtime. The vector path may take an input only when the exact
-path reads it without an error, and must then make the same records, column
-by column. The import of an input must give the exact path's result and
-records either way. The tests also check that each well-formed input takes
-the vector path. A library has one reader, tested by what it must find (each
+An object has one reader, tested by what it must make and refuse: every
+unit's object of test-link's programs read back to the link's records, the
+objects made by hand against what each must import, every malformed one
+against the error, place and type it must report, every page-edge input
+(each prefix and each changed byte, ending at a `PROT_NONE` page), tables
+with one record less than the object needs, this system's runtime, and the
+frozen digest of 20,000 changed copies' reads, which the reader of a record
+at a time gave before it went. A library has one reader, tested by what it must find (each
 hand-made library's exports, references and errors by name and place, an
 index that agrees with a scan, and readelf's symbols of this system's
 libraries) and by the frozen digest of 20,000 changed copies' reads. An
@@ -5798,7 +5830,7 @@ Where the decisions stand:
 | Encoding instructions | dependency chains (see the encoder document) | AVX-512 (done: 0.64 ns per instruction) |
 | Patching fixups | loads and stores | scalar, 32-bit targets (done: `executable_patch_pc32` and `executable_patch_mixed`, measured above and, on a mix of kinds, in "Patching and writing": 0.97 ns against 1.72 for gathers and scatters) |
 | Writing ELF records (`Rela`, `Sym`, dynamic tables) | stores | scalar (measured: ties the `vpermt2q` transpose) |
-| Reading ELF records (objects, archives, `.dynsym`) | shuffles, compression and scalar joins | AVX-512 with an exact path (done: 2.1 against 22 ns per record; "Step 5's phases, data-parallel") |
+| Reading ELF records (objects, archives, `.dynsym`) | shuffles, compression and scalar joins | AVX-512, one reader each (done: 2.1 ns per record against 22 a record at a time; "Step 5's phases, data-parallel") |
 | Copying chunks | bandwidth | `memcpy`; the chunks stay in L2 |
 | Hashing names | arithmetic | vectorized, one name per masked load, several in flight |
 | Reading foreign objects' global symbols (the foreign path's parse) | shuffles and masked loads | AVX-512 with an exact path, eight symbols at a time with their names hashed and copied eight at a time (done: 8.3 against 13.8 ns per symbol for the synth-size link; "Steps 1 to 5, as built") |
@@ -6037,8 +6069,8 @@ and with this document updated with what was measured:
    time, it reports the work done: bytes written, fixups applied, names looked
    up, page faults and peak memory.
 
-   Done, in four parts: the runtime's files found and imported, each reader
-   with a vector path and an exact one (`import.c`, `runtime.c`,
+   Done, in four parts: the runtime's files found and imported, eight records
+   at a time (`import.c`, `runtime.c`,
    `test-import` and `benchmark-import`: "The runtime snapshot" and "Step 5's
    phases, data-parallel"); the runtime in the program's link, bound
    (`bind.c`, `test-bind` and `benchmark-bind`: "Step 5's phases,
@@ -6419,7 +6451,7 @@ Audit pin: `42630114aeb0553c3e2fabfd7fe9bc84b0ce6126`;
 | Tier 0/assembler/test records → encoding/fixup ends → `link_add_code_fixups` | Code atom bytes plus symbolic references become offset-sorted, nonoverlapping fixups. Marked-instruction order, field kind and source addend survive. Object and direct writers both consume them. |
 | Checked scalar definitions → `check_data_input`/`check_data_emit` → Link | Canonical object-to-symbol IDs, atom bytes and address fixups; current supported scalar subset only. Tests write objects and execute linked fixtures; the checker CLI dumps this output. |
 | Frontend/import/generator names → Link names → binding/object/string tables | Counted spelling, NUL for ELF, length and retained u64 `link_hash`. Names are not automatically interned; the producer supplies one ID per spelling where required. |
-| ELF bytes → `import_object`/archive/library/script readers → Runtime or Foreign | Checked section/symbol/relocation columns and input-index mappings. Eight-record vector paths decline to exact readers; archive indices support lazy member loading. |
+| ELF bytes → `import_object`/archive/library/script readers → Runtime or Foreign | Checked section/symbol/relocation columns and input-index mappings. Each reader is one path, eight records at a time, and reports what it refuses; archive indices support lazy member loading. |
 | File search/import → `runtime_import*` → snapshot → `runtime_open*` → binding | Counted runtime pieces, global-name index/filter, archive refs/COMDAT and library versions. Mapped snapshot pointers/deltas avoid rebuilding columns; directory validation precedes use, piece hashes are checked when consumed. |
 | `foreign_run` parse → exchange/resolve → archive frontier → winners/COMDAT | Stable input/member positions, hashed name partitions and selected definitions. Count/place/fill phases have collective proceed decisions; a round ends only when no new member/library reference loads. |
 | Foreign winners → `foreign_link_build*` → canonical Link/dynamic inputs | Reuses resolved names and selected members; input-local symbol maps and original input order preserve references and initialization order. No second name resolution. |

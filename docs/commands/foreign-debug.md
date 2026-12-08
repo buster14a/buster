@@ -8,9 +8,12 @@ requirements. [Command index](README.md).
 
 - `src/buster/compiler/foreign_debug.c` describes `link-foreign`'s DWARF from
   the selected objects' debug sections (#395): concatenated by name in input
-  order (strings not merged), each contribution a part that the writer reads in
+  order, each contribution a part that the writer reads in
   its input's mapping, with its relocations and what its object's symbols mean
-  to them (#4273). The conversion checks the relocations, 8 at a time with a
+  to them (#4273); `.debug_str`'s and `.debug_line_str`'s strings merged
+  (`foreign_debug_strings.c`), each distinct one once, with a map a section
+  that the writer takes the references through (a link's one such section
+  of a name is kept whole). The conversion checks the relocations, 8 at a time with a
   one-at-a-time check for the rare ones, and `executable_impl.c`'s writer
   applies them to each chunk of the output as it stages it
   (`executable_debug_apply`): references between debug sections, addresses of
@@ -26,7 +29,15 @@ requirements. [Command index](README.md).
   where a chunk boundary would cut it; and links a fixture of 340,000
   relocated fields over nine chunks, some cut by the chunks' boundaries, on 1,
   2, 3 and 8 lanes, by `--scalar` and into a FIFO, into the same bytes, each
-  field holding its value.
+  field holding its value. The strings' merge is checked against its rule a
+  string at a time on 1, 2, 3 and 8 lanes, with a table that starts at 64
+  slots and grows under the lanes, and on 80,000 strings that differ, twice;
+  through `link-foreign` on assembled sections (a string several objects
+  have, a place inside one, the section's and a string's own symbol with
+  addends, a compressed section, one that isn't to be merged, one alone,
+  and the refusals); and, with
+  `--cross-check`, against lld's sections: the same sizes and the same
+  strings, each once.
   The driver's contract ("Debug information") has the details.
 
 Every part's bytes are the input object's own through the final write, or
