@@ -5104,7 +5104,8 @@ it. It writes every kind the direct path writes: static executables (with
   bytes are read once in a link: the names lie all over an object's string
   table and miss the caches at every section, so the resolution's vector
   header pass, which reads them for the LTO sections' names, asks for them
-  32 sections ahead and keeps what each matches of the importer's patterns
+  32 sections ahead (and the next object's file header and first section
+  headers while an object is read, #4393) and keeps what each matches of the importer's patterns
   (`ImportNameMatches`, `ForeignObject.name_matches`), and the section pass
   reads those. On #4273's 129 C++ objects (357,000 sections, 3,449 atoms)
   the conversion's `sections` step went from 15.8 to 12.1 ms and the
