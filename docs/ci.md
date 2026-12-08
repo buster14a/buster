@@ -1351,7 +1351,19 @@ qualified by reuse whose measurements weren't reusable), `blocked-hosted`,
 records additionally name `hardware_protocol=campaign`: completion requires
 the preparation, all ten block jobs and the hosted collector to succeed.
 Historical version 1 records retain their single hardware job rule (or, in
-records from before #1272, a push's evidenced reuse).
+records from before #1272, a push's evidenced reuse). Version 3 records (#4428)
+add `moves`: the measures past their band, `CASE:MEASURE:VERDICT` separated by
+commas, or `-`. They are c077's instruction count on the coordinator's
+dispatches (`c077:instructions:+1.253%`), the paired SQLite checker's
+`regression` (`c050:sqlite-checker:regression`) and the generated-program
+quality's (`c078:program-quality:regression`). A move doesn't stop a run's
+completion; the ledger keeps it and the snapshot's report line names it.
+They also add `paired_base`, the revision the run's paired comparisons
+measured it against, or `-`. A `backlog` run names one only when it was
+dispatched with a base, as a probe (stage 4 of #4428); a plain backlog run
+names none, whichever paired gates its own change selected, so that the
+coordinator reads every backlog record with a base as a probe. Version 2
+records moved nothing and name no base.
 
 ### The coordinator (`.github/workflows/nightly-backfill.yml`)
 
@@ -1404,7 +1416,18 @@ that state's own. Its run name, `Nightly PURPOSE (admit|defer) of SHA
    and says so. The comprehensive run is a daily requirement: only one
    completed in this cycle meets it. An unchanged main still gets its daily
    full run and oracle audit, though an earlier cycle measured the same
-   commit.
+   commit. The comprehensive run is paired with the latest earlier state whose
+   comprehensive run completed (#4428), usually the previous cycle's snapshot,
+   so that one run compares every state between them. The dispatch passes it as
+   `paired_base` where the state's own workflow takes that input, and the worker
+   checks it is on protected main and in the snapshot's history. With no such
+   state (the first cycle), with a code state between them whose worker measures
+   no probes, where a move could never be bisected (#4476), or with a worker
+   that predates the input, the run is paired with its first parent, as its
+   record's `paired_base` says. On 9 December 2026 the latest comprehensive
+   state was a week back, 400 first-parent states before the first worker with
+   probes, so that cycle's pair starts the legacy boundary at the snapshot's
+   first parent.
 
 While exactly one admitted run is visible, the window job checks that run
 at 30 and 60 seconds during the usual 90-second wait. A confirmed terminal
@@ -1433,25 +1456,120 @@ complete or pruned for this reason. Each job rebuilds the metadata from Git,
 including after a prepare/window/continuation handoff. The worker still checks
 its window independently after taking the shared lock.
 
-States move between `not-required`, `complete`, `in-flight`, `ready`,
-`preparing` and `needs-preparation`; `blocked-hosted`, `blocked-native` and
-`failed` (three failed or interrupted measurements) are reported and skipped,
-and never block later states. A state is `blocked-hosted` when its plain rows
-fail, or after three of the coordinator's preparations of it (its `defer`
-requests) end with no plain verdict: a job the rows need failed, or they were
-cancelled or skipped. The report links the latest such preparation. Without that
-limit a state whose own revision can't run its plain rows took every
-preparation of every evening: #2308's merge fails its selector's self-test
+**Coverage by pairs (#4428).** A comprehensive run that completed paired with
+an earlier state and recorded no moves covers every state after that base, up
+to its own. Those states are `covered`: they count with the measured states,
+and no backlog run measures them alone. After the latest comprehensively
+measured state, a state that would otherwise be retryable is `awaiting-pair`.
+It gets no hosted preparation and no backlog run, because the next snapshot's
+pair either covers it or names what moved. Before any comprehensive run, every
+state is the backlog's.
+
+**Legacy states (#4428).** The first snapshot pair's base ends the per-state
+backlog. A code state at or before it that no run measured, covered or named
+in a culprit is `legacy`: counted, never retried, its branch pruned, and left
+out of the outstanding coverage, the capacity alert's oldest gap and the
+arrivals, since no cycle will measure it. That includes a state that failed or
+was blocked before then, and a run already in flight still completes its state.
+Only a snapshot's pair, a comprehensive run of the coordinator's, sets the
+boundary; a person's manual comprehensive run paired with an earlier state
+covers its span but ends no backlog.
+
+**Bisection on a move (#4428).** A pair that recorded moves covers nothing
+until probes find which states moved. A probe is a `backlog` run of a state in
+the span dispatched with `paired_base`: the worker takes the base under the
+same protected-main and ancestry checks as a snapshot's, and runs every paired
+measure against it whatever its own gates select (the paired SQLite checker,
+c077's paired count, and generated-program quality). Its record names the base
+and the measures that moved against it. The planner reads probes back from the
+ledger and narrows each moved span (base, top], seeking the measures the pair
+recorded. A comprehensive run paired with an earlier state is a probe too (a
+substitute for an ineligible snapshot, say), though the span's own pair is
+not:
+
+- `low` starts at the base, the last state known not to move; `high` at the
+  top, the earliest state known to move. A probe applies when its base is
+  `low` and its state is in (`low`, `high`]; probes apply in run order.
+- A probe that records a sought measure moves `high` to its state. One that
+  records none covers (`low`, state] and moves `low` to it; `high` then needs
+  a probe against the new `low` to confirm it.
+- The next probe is the code state nearest the middle of (`low`, `high`) that
+  can be probed, or `high` itself when it still needs confirming. The window
+  dispatches a span's probe before the backlog, and the evening prepares the
+  next probe's plain rows and those of the probes either answer would need.
+- When no state inside can be probed and `high` is confirmed (or can't be
+  probed), the culprit is (`low`, `high`]: `high` alone, or a range whose
+  inner states no probe could measure. Those inner code states are `moved`, a
+  terminal status that links the run that confirmed `high`; `high` is complete
+  by its own run. A sought measure that run didn't record is sought again in
+  (`high`, top], up to eight culprits a span. Once nothing is left to seek,
+  the span's latest probe covers the states after the last culprit.
+- A probe of `high` that records none of the sought measures means they didn't
+  reproduce, and so does a remainder where nothing after the last culprit can
+  be probed: the report says so, and the span's latest probe (or the pair)
+  covers its states after `low`.
+
+A state can be probed only when its own `tools/ci/nightly.c` declares
+`#define BUSTER_NIGHTLY_WORKER_PROBES 1`: the planner reads that line as data
+from the state's blob, as it reads the window hours (`nightly worker-window`
+prints it as `worker-probes`), and the self-test checks that a tool declaring
+it comes with the workflow lines that measure probes. Earlier workers record a
+plain backlog run's first parent as its base, so their backlog rows are never
+read as probes. Their states are never probed: a culprit range includes them,
+or a probe or a pair covers them. A span of such states alone, its top
+included, is one culprit, every inner state of which is `moved` by the pair's
+run. While a span is unresolved, its code states after `low` are `bisecting`,
+and no backlog run measures them alone.
+
+**Native correctness (#4428).** A snapshot whose native correctness failed on
+the 9700X measured nothing else, so its record moves nothing; the planner reads
+it, paired with its base, as a span that seeks `native:correctness:fail`. A
+probe whose native correctness failed records that move; one that completed is
+clean for it, whatever else it measured. A probe whose native correctness failed
+decides nothing in a span seeking any other measure, since it measured none.
+The span narrows and names its culprit as any other, but covers no state and
+marks none `moved`: the clean probes measured native correctness, not what a
+pair covers. The next snapshot pairs with the latest comprehensive run before
+the failure, so its pair covers the span or names what moved. A state whose
+native correctness failed can't be probed again, and is reported as
+`blocked-native` inside a span as outside one.
+
+A probe runs a backlog campaign, so generated-program quality (c078) compares
+the `targeted` profile, not the snapshot's `nightly` profile, which needs the
+corpus inputs only a comprehensive run prepares. A c078 regression that only
+the nightly profile's programs (SQLite, speedtest1, Lua) show is reported as
+not reproduced, and the pair covers its span.
+
+Neither the paired SQLite checker (c050) nor c078 compares a pair, or a probe,
+whose compilers' build recipes differ (`build-benchmarks.sh config-id`). Each
+records the pair as incomparable in its log (`BUSTER_PAIRED_INCOMPARABLE`,
+`BUSTER_PROGRAM_QUALITY_INCOMPARABLE`), its verdict is incomplete, and the run
+goes on (#4476). Such a pair covers its span by its other measures, c077's
+paired count among them. Recipes changed on 8 of the 14 days from 24 November
+to 7 December 2026. Were the cases to fail, the snapshot would fail and never
+become the next pair's base, and every later snapshot would pair with the same
+state.
+
+States move between `not-required`, `complete`, `covered`, `moved`,
+`in-flight`, `ready`, `preparing`, `needs-preparation`, `awaiting-pair`,
+`bisecting` and `legacy`; `blocked-hosted`,
+`blocked-native` and `failed` (three failed or interrupted measurements) are
+reported and skipped, and never block later states. A state is `blocked-hosted`
+when its plain rows fail, or after three of the coordinator's preparations of it
+(its `defer` requests) end with no plain verdict: a job the rows need failed, or
+they were cancelled or skipped. The report links the latest such preparation.
+Without that limit a state whose own revision can't run its plain rows took
+every preparation of every evening: #2308's merge fails its selector's self-test
 (`rerun --self-test`), and from 11 to 23 November the prepare job dispatched it
 every five minutes until the cycle's 40 were spent, 478 runs in all. A later
 conclusive pass of the plain rows, such as a person's `full` dispatch of that
-commit, still makes the state ready. A rerun keeps its run's ID and takes the next
-attempt. So a state's hosted and native verdicts are its latest run's latest
-attempt's, whatever order the ledger holds them in. Each failed attempt counts
-toward the three, since each one occupied the 9700X. The cycle's report counts
-each run once, by its latest attempt. Nothing depends on dates but the cycle, so
-unfinished states carry over, and a completion never moves a cursor past an
-earlier gap. Pending dispatches that aren't yet visible as runs prevent
+commit, still makes the state ready. A rerun keeps its run's ID and takes the
+next attempt. So a state's hosted and native verdicts are its latest run's
+latest attempt's, whatever order the ledger holds them in. Each failed attempt
+counts toward the three, since each one occupied the 9700X. The cycle's report
+counts each run once, by its latest attempt. Nothing depends on dates but the
+cycle, so unfinished states carry over, and a completion never moves a cursor
+past an earlier gap. Pending dispatches that aren't yet visible as runs prevent
 duplicates. A step whose run listing fails, even partly, plans nothing until a
 full listing succeeds; otherwise a run in flight it hid would be dispatched
 again. An admitted run older than two hours is cancelled.
@@ -1566,7 +1684,10 @@ and `nightly/reports/CYCLE.md`) when the `nightly-ledger` environment holds
 `BUSTER_PERFORMANCE_LEDGER_TOKEN`. That token needs contents write access to
 that repository alone, and the environment should allow main only. Each run's
 own record is the source the ledger is rebuilt from, so a lost ledger costs
-only the re-harvest.
+only the re-harvest. Its version 2 (#4428) adds each run row's moves and
+paired base as its 17th and 18th columns; a version 1 ledger is read as moving
+nothing against no recorded base and carried forward as version 2
+(`nightly ledger`).
 
 Publication is best effort. A refused token, a network error or a branch that
 moved on meanwhile gives a warning with git's reason. It changes nothing else:
@@ -1577,12 +1698,23 @@ to a branch that doesn't exist yet, never forced over one that does.
 **The report** gives each status's count; this cycle's selected, completed,
 failed and deferred runs and hosted preparations; reuse; the oldest carried-over
 state; the remaining states; and evidence links. `Carried over` names the
-retryable work. `Outstanding code coverage` also counts blocked and failed
-states and names the oldest code state still lacking a completed targeted or
-full measurement. An exhausted measurement links its latest admitted run and
-the failed/interrupted attempt count. Stopping retries does not satisfy its
-coverage obligation. The capacity alert includes these terminal gaps, even
-when no work remains retryable.
+retryable work. A separate line counts the states awaiting the next pair.
+A line counts the legacy states and names the first snapshot pair's base.
+`Moves` lists the ten newest moved pairs and failed snapshots: each span, its
+run and what moved;
+each culprit with its moves and the run that found it; a move no probe
+reproduced; and for an unresolved span what it still seeks, in which range,
+its next probe and whether that probe is ready, in flight or still preparing.
+`Outstanding code coverage` also counts those and the blocked and failed states,
+and names the oldest code state still lacking a completed targeted or full
+measurement or a pair's coverage. Covered states count with the measured ones,
+and each links its pair's run or the probe that covered it. Moved states count
+with the measured ones too, and link the run that confirmed their culprit; the
+line counts the states being bisected and those a culprit range includes that
+no probe could measure. Pending work includes the states being bisected. An exhausted measurement links its latest
+admitted run and the failed/interrupted attempt count. Stopping retries does not
+satisfy its coverage obligation. The capacity alert includes these terminal
+gaps, even when no work remains retryable.
 
 **Full snapshot measurement** separately reports the latest admitted `snapshot`
 attempt for the report's cycle: its exact target SHA, whether it is the pin or
@@ -1601,7 +1733,7 @@ not detect missing past cycles or change admission, retry or recovery policy.
 The independent calendar observer below supplies that historical observation.
 
 **Capacity.** The report compares incoming code states with distinct states
-first covered by nightly measurements over the latest seven **closed Madrid
+first measured or covered by nightly runs over the latest seven **closed Madrid
 calendar cycles**, or the shorter history since the worker's epoch. A cycle
 closes at 08:00; neither a currently open cycle nor tomorrow's pin enters the
 rate. Dates with no admissions or no surviving pin remain in the denominator
@@ -1616,21 +1748,28 @@ It includes enumerated states after the current pin: they still add future
 work. The report names the captured main head; it cannot infer arrivals beyond
 that state list. The duration follows Madrid's civil clock through DST, while
 the divisor remains the number of calendar cycles. Documentation-only states
-add no demand.
+add no demand, and neither do legacy states: the report counts those committed
+in the interval, since they are why the arrivals fall in the week after the
+first pair.
 
-The completion numerator concerns the pinned obligations. For each code SHA,
-its earliest completed targeted/full ledger row decides when coverage was
-first gained, ordered by completion timestamp rather than run creation, run ID
-or ledger order. It contributes once only if that first row is an admitted
-nightly backlog/snapshot request for a date in the closed interval. Repeated
-snapshots, repeated successful measurements and previously covered states add no throughput;
-earlier manual or other qualifying coverage also prevents counting a later
-nightly repeat. PR evidence, plain-only coverage, documentation and states
-outside the pin add no nightly completion. The request names the cycle; the
-ledger completion timestamp may be later than hardware execution because
-report publication follows it. A future timestamp is not observed yet, and an
-unknown first-completion timestamp is reported separately without adding
-capacity. This accounting changes no admission, retry or coverage policy.
+The completion numerator concerns the pinned obligations. For each code SHA, its
+earliest completed targeted/full ledger row decides when coverage was first
+gained, ordered by completion timestamp rather than run creation, run ID or
+ledger order. A snapshot pair's run with no moves first gains coverage for every
+state of its span, as well as its own. In a moved span, a state gains it at the
+run that resolved it, when that completed earlier than its own row: the probe
+that covered it, the run that confirmed its culprit, or the span's latest probe
+for the states after the last culprit. It contributes once only if that first
+row is an admitted nightly backlog/snapshot request for a date in the closed
+interval. Repeated snapshots, repeated successful measurements and previously
+covered states add no throughput; earlier manual or other qualifying coverage
+also prevents counting a later nightly repeat. PR evidence, plain-only coverage,
+documentation and states outside the pin add no nightly completion. The request
+names the cycle; the ledger completion timestamp may be later than hardware
+execution because report publication follows it. A future timestamp is not
+observed yet, and an unknown first-completion timestamp is reported separately
+without adding capacity. This accounting changes no admission, retry or coverage
+policy.
 
 The report warns when arrivals exceed observed capacity or when the oldest
 unmeasured code state, including blocked/failed states, is over three days old.

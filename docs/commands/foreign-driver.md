@@ -35,7 +35,8 @@ requirements. [Command index](README.md).
   `LLVMgold.so`, and `-plugin-opt=...`) when no input needs the plugin, and
   refuses a direct object or loaded archive member with a `.gnu.lto_*` or
   `.llvm.lto` section, or raw LLVM bitcode, by input, member and section
-  (#816). GC, literal pooling and CIE pooling are off by default. Its process
+  (#816). GC, literal pooling and CIE pooling are off by default; the debug
+  sections' strings are merged by default (`--no-merge-debug-strings`). Its process
   leaves its inputs' mappings and its arenas to its exit, with the exit helper
   where it started no lane, and takes its arenas' huge pages unadvised where
   the host gives them to every mapping (#4273; the contract's "Memory and the

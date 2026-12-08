@@ -77,6 +77,8 @@ requirements. [Command index](README.md).
   `--tier1-report` and `--tier1-refusals` say which step refused the others
   (`--tier1-work` and `--tier1-function-work` add the pipeline's instructions
   by part, [tier1-work](tier1-work.md))
+  (`--tier1-sweeps=back`, an experiment's option, compiles the functions in
+  its slice by the two-pass back end, [tier1-sweeps](tier1-sweeps.md))
   (and with `--verify`, how many functions' code its certificate proved,
   `code_certified`, or left for a shape it doesn't decode, `code_uncertified`),
   and `--tier1-no-rematerialize` compiles them without rematerialization,
@@ -846,6 +848,26 @@ relocations and symbols, below). Section by section, in the file's order:
   way;
 - `.comment` as `.ident`, and the symbols the unit names without defining them
   (`.globl`, `.weak`, their visibility and TLS type).
+
+A code section's labels are found for the whole section at once (#4429), not
+by a search for each branch. The decode makes a key for each resolved branch
+that it spells and for each switch-table entry. The key holds the place the
+branch or entry reaches above its source: the branch's record, or the entry's
+index past the records. Branches come from a mask over 64 records' states,
+entries eight at a time. A radix sort orders the keys by the place bytes that
+vary. Its counting and scatter stay a key at a time, for the reason
+`c_bindings_sort` gives (#2924). The sorted keys are merged with the records'
+offsets by four interleaved cursors, each stepping over 16 offsets with one
+compare. The merge marks each record reached as a label and stores each
+branch's and entry's record; the printer reads them. The first symbol at a
+record's start is found once, in the decode's symbol loop. The searches it
+replaces, one over the records per branch and table entry and one over the
+symbols per target, took 5.2% of `sqlite3.c`'s tape `-S` cycles with #4411's
+table (4.7% and 0.6%). The sort, merge and keys take 0.9%. On the 9700X that
+compile takes 0.945 of its time (5.8% fewer cycles) with #4411, and 0.975 on
+main without it. Lua's units take 0.988 and 0.995; musl's 1,355 small units
+don't move (0.999, 1.002). The record is buster-performance's
+`tape-s-targets-4429-2026-12-07`.
 
 What the writer can't print leaves the unit, with nothing written, to the full
 pipeline, which prints its own `-S`; `BUSTER_TEST_TAPE_BAILS` names the

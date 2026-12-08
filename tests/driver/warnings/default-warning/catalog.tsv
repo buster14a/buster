@@ -728,3 +728,5 @@ complex-component-init-pedantic	complex-component-initializers.c	3	0	0	warning-t
 complex-component-init-named	complex-component-initializers.c	2	0	0	warning-text	-Wcomplex-component-init -Wno-excess-initializers	the named extension warning is independent of excess elements
 complex-component-init-disabled	complex-component-initializers.c	1	0	0	warning-text	-pedantic -Wno-complex-component-init	the extension warning can be disabled independently
 constexpr-complex-component-init	constexpr-complex-component-init.c	0	0	0	c23	-	a C23 constexpr complex component list initializes both parts
+array-bounds-builtin-arguments-are-unchecked	array-bounds-builtin-arguments-are-unchecked.c	0	0	0	-	-	array bounds, builtin arguments clang type-checks are unchecked (#4346)
+array-bounds-builtin-arguments-still-warn	array-bounds-builtin-arguments-still-warn.c	22	0	18	-	-	array bounds still warn beside self-typed builtins (#4346)

@@ -1104,19 +1104,33 @@ and `crtn.o`. No name binds to a shared library.
   loaded are compressed onto the round's list, which is marked after the
   round, a byte per member; the marks, 64 at a time, less the members needed
   already, are the next frontier's word. A name the program defines that a
-  member defines too must not load the member: the closure compares each
-  batch's references with up to 16 such names in registers, and with more
-  leaves the walk to a queue of members (`bind_closure_queue`), each
-  reference tested against the link's symbols and the members needed so far,
-  one at a time. The generated programs define none. #2924 deleted the exact
-  twin, which took every closure through the queue
+  member defines too must not load the member. Each such name sets its byte
+  in the names' rows (`Bind.blocked`, 64 names a row, cleared only by a link
+  that has one), and the rows, every sixteenth over one another, are a
+  filter of 1,024 bits in two registers: a batch's 16 references pick their
+  words by a permute and their bits by a rotate, and a lane that passes is
+  checked against its name's byte, one load. A link without such a name
+  tests nothing: the generated programs define none, and of the 2,856 C
+  files under `tests/` that compile alone, 6 define one (`read`, `error`,
+  `select`, `_Unwind_Backtrace`) and none more. Until #3453's last piece the
+  closure compared each batch with up to 16 such names in registers, and
+  with more left the walk to a queue of members, each reference tested
+  against the link's symbols and the members needed so far, one at a time.
+  On the 9700X the filter takes 0.93 to 0.99 of that closure's time with one
+  such name, 0.62 to 0.74 with 16, 0.65 to 0.79 with 17 to 64, where the
+  queue was, and 0.83 to 0.89 with 1,024; a link with none takes 0.93 to
+  0.99
+  ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/bind-closure-blocked-3453-2026-12-08)).
+  #2924 had deleted the exact twin, which took every closure through such a
+  queue
   ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/scalar-paths-removal-2924-2026-11-17/c-linker-bind));
   the tables below that name an exact path are dated measurements of it.
 - **COMDAT groups:** the first group of each signature in link order joins. A
   later one's atoms don't, its definitions join as references of their names,
   and a fixup of an atom that joins to one of its local symbols is an error
   (`BIND_ERROR_DISCARDED`), as GNU ld's reference to a discarded section is.
-  A member with a group to discard joins a record at a time.
+  A member with a group to discard joins as a block too, with what is
+  discarded compressed out of each table (below).
 - **What nothing defines:** `__tls_get_addr`, which the PIC members' general-
   and local-dynamic accesses call, stays undefined for the writer, whose
   relaxation to local-exec consumes the call. Any other strong reference to a
@@ -1153,8 +1167,16 @@ stands out: copying the atoms' bytes is the largest, about a fifth (the
 writer patches atoms in place, so the bytes must be the link's own). Copying
 a member's dozen small columns by masked 64-byte stores rather than calls of
 `memcpy` changed nothing. Per record, the 23 members' joins cost 15.5 TSC
-ticks against a block join's 10.8, so joining them as blocks would save
-about 5 µs: they stay the rare case, left to the exact join.
+ticks against a block join's 10.8. They join as blocks too since then, what
+they discard compressed out of each table as it is copied
+(`bind_join_kept_atoms`, `bind_join_kept_fixups`): `bind_end` went from 71.7
+to 69.8 µs (0.968 to 0.992 of it over five placements of the benchmark's
+code). A member that discards an atom in eight joins in 0.70 to 0.81 of a
+record at a time's time with four atoms or more and in the same time with
+two; with one atom, which no member of the runtime has, in 1.41 to 1.44
+times it (41 ns a member against 29). A dynamic PIE's `bind_end`, its two
+tail objects' joins, went from 2,722 to 2,766 cycles
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/bind-join-discards-3453-2026-12-08)).
 
 Against a static PIE's runtime (`runtime_import_static_pie`, with `rcrt1.o`,
 `crti.o` and `crtbeginS.o` before the program and `crtendS.o` and `crtn.o`
@@ -1235,14 +1257,19 @@ link's path.
 #### Step 5's phases, data-parallel
 
 Every phase of step 5 is designed as `c_lexer.c` and the encoder are:
-data-parallel, vectorized and branch-free first, with an exact scalar path for
-what the vector path leaves to it, which is also the oracle the tests compare
-the vector path with. A phase is never taken to be inherently sequential: the
+data-parallel, vectorized and branch-free first. Each reader had an exact
+scalar path for what its vector path left to it, which was also the oracle
+the tests compared the vector path with; the object, library and archive
+readers are now one path each (#3453), and the "Exact" column below is the
+dated measurement of the reader of a record at a time each replaced. A phase
+is never taken to be inherently sequential: the
 question is which representation and algorithm vectorize. The tools are prefix
 sums, compression and expansion in registers, permutes as table lookups,
-sorting and segmented scans, and bitsets. Gathers and scatters are left out:
-`vpgatherdd` (zmm) is 64 µops and about 12.6 cycles on Zen 5, `vpscatterdd`
-88 and 17, so the joins are scalar loads, permutes or sorted streams.
+sorting and segmented scans, and bitsets. Gathers and scatters are left out
+where they don't measure faster: `vpgatherdd` (zmm) is 64 µops and about 12.6
+cycles on Zen 5, `vpscatterdd` 88 and 17, so most joins are scalar loads,
+permutes or sorted streams. A relocation batch's targets, eight lanes into a
+`ymm`, are a gather that did.
 
 What is done, in `import.c` and `runtime.c`, with each reader's vector path
 against its exact path on the 9700X (`benchmark-import`, one CPU, medians of
@@ -1270,7 +1297,7 @@ reader](commands/import.md#the-library-reader) has it against the two paths
 it replaced). libLLVM's names are C++'s, mostly past 64 bytes, whose lengths
 and hashes are finished 64 bytes a round, out of line.
 
-- **Objects** (`import_object_vector`). Eight records at a time, one per
+- **Objects** (`import_object`). Eight records at a time, one per
   64-bit lane, written straight into the link's columns past their counts:
   - *sections:* eight headers transposed 8×8 (`link_transpose_words`), so
     that a vector holds one field of eight sections. Bounds, alignments and
@@ -1290,34 +1317,53 @@ and hashes are finished 64 bytes a round, out of line.
   - *names:* a masked 64-byte load per name gives its length (its first NUL).
     Eight at a time, a second masked load of each gives its hash
     (`link_hash_rows`, the same function as `link_hash`) and its copy, into
-    one push from the name arena per batch. The lengths are a pass of their
-    own because eight scalar stores read back as one vector can't be
-    forwarded and stall the load;
+    one push from the name arena for the object's names, of the bytes the
+    lengths sum to. The lengths are a pass of their own because eight scalar
+    stores read back as one vector can't be forwarded and stall the load;
   - *relocations:* eight entries in three vectors, the same way. Each type's
     kind and field width come from a 64-byte table in a register (`vpermb`).
     The order and overlap checks compare each field with the previous lane's
     end (`valignq`), and the side table's indices are an expand of the wide
     addends' ranks. `R_X86_64_NONE` entries are compressed away: a batch
     without them skips the compression, and one without a wide addend the side
-    table. Each target is then a scalar load per fixup, in a tight pass.
+    table. A batch's targets are one gather of its symbols' records by the
+    indices in its entries (`vpgatherqd` into a `ymm`, eight lanes, which
+    measured the same or faster than a scalar load per fixup here), and a
+    GOT kind's instruction is read from the atom's bytes into a mask of the
+    batch's lanes, which
+    blends `GOTPCREL` into the kinds before their store: neither loads what
+    the batch has just stored. An object's relocation sections are one pass
+    (`import_vector_relocation_sections`, and `foreign_link_relocations` for
+    the foreign linker's objects) that keeps the object's tables, the fixups'
+    columns and their counts in locals from one section to the next
+    (`ImportFixupPass`) and stores a section's fixups straight into the
+    columns; a section out of the ordinary is read again on its own
+    (`import_vector_relocations`).
     A section whose fields aren't in offset order is read again from a copy
     sorted by offset: a key per entry, its offset above its index, built eight
     at a time, then an LSD radix sort of the keys by as many of the offset's
     bytes as the largest offset has, which keeps equal offsets in the file's
-    order, as the exact path's merge sort does. GNU as writes a relaxed
+    order, as a merge sort would. GNU as writes a relaxed
     branch's relocation after the section's others, so a tail call's `jmp`
     to another function leaves its `.rela.text` out of order: 261 of Ubuntu
     24.04's 2,481 members of the static runtime's archives and 221 of the
-    9700X's 2,622, which the exact path took until the sort.
+    9700X's 2,622. Only the fixups are sorted: `R_X86_64_NONE` entries, at
+    any offset, are left out of the keys.
 
-  Anything out of the ordinary sends the whole object to
-  `import_object_scalar`: a malformed record, fields that overlap, two
-  relocation sections for one section, a string table without its final NUL,
-  or a table without room for every record. `import_object` then returns the
-  link's counts and the arenas to where they were before running it. On the
-  9700X the vector path takes every object above, and every crt object and
-  archive member of GCC's and glibc's, a static executable's among them, on
-  the 9700X and on Ubuntu 24.04.
+  The reader is one path (#3453; [the object
+  reader](commands/import.md#the-object-reader) has it against the two it
+  replaced). What a compiler's object never has costs the others a mask and
+  a branch a batch, and is read where it is met: a common symbol gets its
+  record with its batch and its atom after it; a string table without its
+  final NUL names what ends within it; a second relocation section of a
+  section adds its fixups after the first's, when those are the table's
+  last; and a table without room for a record of every entry takes the ones
+  that are records, the fixups by way of a scratch copy of their columns.
+  What it refuses, it reports as the reader of a record at a time did: the
+  first section or symbol in the file's order, or the first relocation of a
+  section in offset order, with the error, the place and the type, and the
+  records before it left in the link's tables. A batch's masks give the
+  lane, and the report is made out of line.
 - **Archives** (`import_archive`) have one reader (#3453). The symbol index
   lists the header
   offset of each member that defines a global symbol, in archive order. Those
@@ -1442,15 +1488,14 @@ and hashes are finished 64 bytes a round, out of line.
   groups 18 µs (medians of 21 runs of each phase, one CPU). Each import
   starts from new arenas, whose first touches are in these figures.
 
-An object's vector path is tested against its exact path on
-every input the tests have: every unit's object of test-link's programs, the
-objects made by hand, every malformed one, every page-edge
-input (each prefix and each changed byte, ending at a `PROT_NONE` page), and
-this system's runtime. The vector path may take an input only when the exact
-path reads it without an error, and must then make the same records, column
-by column. The import of an input must give the exact path's result and
-records either way. The tests also check that each well-formed input takes
-the vector path. A library has one reader, tested by what it must find (each
+An object has one reader, tested by what it must make and refuse: every
+unit's object of test-link's programs read back to the link's records, the
+objects made by hand against what each must import, every malformed one
+against the error, place and type it must report, every page-edge input
+(each prefix and each changed byte, ending at a `PROT_NONE` page), tables
+with one record less than the object needs, this system's runtime, and the
+frozen digest of 20,000 changed copies' reads, which the reader of a record
+at a time gave before it went. A library has one reader, tested by what it must find (each
 hand-made library's exports, references and errors by name and place, an
 index that agrees with a scan, and readelf's symbols of this system's
 libraries) and by the frozen digest of 20,000 changed copies' reads. An
@@ -1650,20 +1695,35 @@ one lane of the 9700X; the links whose blocks are runs keep their vectors
 The count no longer saves each atom's bucket and padding for a one-lane
 static link's placement to read back: classifying the block again costs
 less than storing and loading them did.
-Then each symbol's reference, 16 at a time: a block's symbols in atoms that
-aren't thread-local gather their atoms' classes and addresses
-(`executable_resolve_plain`), and its others (undefined, thread-local, an
-IFUNC) go one at a time after them, out of line (`executable_resolve_others`,
-`executable_reference`). Until #3454 a block with one such symbol went one at a
-time whole: a static `sqlite3` shell sent 928 of its 10,873 symbols that way,
-in 58 of its 680 blocks, and now sends 123. That took the symbols' phase of
-`benchmark-executable`'s static executables of 1 to 2,000 workers from 4.2, 4.2
-and 6.0 us to 3.5, 3.6 and 5.0 on the 9700X, and that of 180,000 workers with a
-TLS probe each from 1.14 ms to 1.09; no link's rose
-([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/executable-references-3454-2026-12-06)).
-The others' loop is out of line because its calls, in the blocks' loop, cost
-that loop the registers of its vector constants: 1.2 to 1.5% of the phase for a
-shared library of 180,000 workers.
+Then each symbol's reference, 16 at a time (`executable_resolve_symbols`): a
+block of symbols in atoms that aren't thread-local, with no IFUNC, gathers its
+atoms' classes and addresses (`executable_resolve_plain`). A block with any
+other symbol gets every lane's reference by masks of what its symbols are
+(`executable_resolve_mixed`): a thread-local one's offset from the TLS block's
+end, an absolute one's value less the base, address 0 for a weak one defined
+nowhere, the stub's for an IFUNC or a preemptible definition, the sources and
+flags read for the lanes without an atom alone. What is left goes out of
+line after the block's body (`executable_resolve_rare`): one of the linker's
+20 names, found by ten compares of its first 32 bytes with two names' each
+(`executable_linker_index`), or a symbol that fails the link. Until #3454 a
+block with one such symbol went one at a time whole (a static `sqlite3` shell
+sent 928 of its 10,873 symbols that way, in 58 of its 680 blocks), and then
+its other symbols alone did (123 of them), through `executable_reference`,
+which is gone. On the 9700X (`benchmark-executable --only references`) a
+block with one thread-local symbol among 15 plain ones takes 14.2 ns for the
+loop's 19.1 and a block of 16 of them 14.5 for 45.5; with one absolute symbol
+16.3 for 19.0, one weak symbol defined nowhere 16.0 for 18.6, one IFUNC 14.2
+for 18.5, and one of the linker's names 38.5 for 57.5 (16 names: 307 for
+608); a block of plain symbols alone 11.4 for 11.7. The symbols' phase of
+`benchmark-executable`'s static executables of 1 to 2,000 workers went from
+3.5, 3.5 and 4.9 us to 3.1, 3.1 and 4.4, and that of 180,000 workers with a
+TLS probe each from 1.08 ms to 0.57; no link's rose
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/executable-references-3454-2026-12-08)).
+The blocks' loop is a function of its own, with the plain block's branch
+marked as the expected one: the plain block's instructions are the same
+wherever the loop is, but with the loop in `executable_resolve`'s body, or
+without the mark, the symbols' phase of a shared library of 180,000 workers
+read 6 to 10% above main's, and reads 0.98 of it so.
 On `benchmark-executable`'s 180,000 workers (185,457 atoms and 182,728
 symbols), linked as a dynamic PIE by `benchmark-link --functions 180000` on
 one lane, the blocks took the count from 1.51 to 1.34 ms, the layout from 0.39 to
@@ -3446,15 +3506,24 @@ Three passes (each had an exact twin until #2924 deleted them):
   fixups must all be `PC32`s of an addend in the column, and the last must end
   at the atom's end or its terminator's start. An atom laid out otherwise
   (other CIEs or fixups among its records, a CIE with a personality) goes to
-  the walk, record by record.
+  the walk, record by record, which also leaves which of the atom's fixups
+  are its FDEs' `pc_begin`s: a byte a fixup, zeroed 64 at a time before the
+  walk and set by a store an FDE.
 - **The table, once every symbol's reference is known**, in the dynamic
   phase (a static executable now has one too): each lane writes its share's
-  entries, in `.eh_frame`'s order, from the lanes' counts before it. For an
-  atom the vector path read, they come from its fixups' columns alone, 16 at
-  a time: each initial location its target's reference plus its addend, each
-  FDE its field's address less 8, both from the header, the first checked in
-  64 bits against int32's range and the two interleaved by `vpermt2d`. An
-  atom the walk read is walked again.
+  entries, in `.eh_frame`'s order, from the lanes' counts before it. Every
+  atom's come from its fixups' columns alone, 16 fixups at a time: each
+  initial location its target's reference plus its addend, each FDE its
+  field's address less 8, both from the header, the first checked in 64 bits
+  against int32's range and the two interleaved by `vpermt2d`. An atom the
+  vector path read has no other fixup; one the walk read has its
+  personality's and its LSDAs' among them, so each group's offsets, targets
+  and addends are first compressed by a mask of the walk's 16 bytes
+  (`vptestmb`, `vpcompressd`), and a wide addend among them gathered. The
+  targets' references are loaded one by one into a register's lanes
+  (`vpinsrd`), four at a time, as many fours as the group has: stored to the
+  stack a lane at a time and loaded together, the 64-byte load waited for
+  its stores to commit.
 - **The sort**, on lane 0 before it opens the output: a check that the
   entries are sorted, 16 at a time (the initial locations are the even words
   of two vectors, a `vpermt2d` away, compared with themselves shifted by one,
@@ -3491,7 +3560,31 @@ phase's, and the sorted check is in the open's):
 The passes on their own (`benchmark-executable`'s rows, one lane, over the
 180,000 workers' 180,010 FDEs in 900 atoms, which stay in L3 from one run to
 the next), per FDE: the count 0.70 ns by the vector path and 2.09 by the walk;
-the entries 1.00 and 3.14; the sorted check 0.073, and the sort 3.40.
+the entries 1.00 and 3.14; the sorted check 0.073, and the sort 3.40. Since
+#3454 the walk writes no entries: these atoms' count takes 0.64 ns and their
+entries 0.87, where main's took 0.65 and 1.00 the same day (2,000 workers:
+0.61 and 0.73, from 0.61 and 0.92).
+
+An atom that isn't one CIE and its FDEs, as a C++ object's with handlers is
+and 11 of a static hello world's 396 (`benchmark-executable --only unwind`: atoms made by
+hand in the shapes objects have, 1 to 1,024 FDEs each, five placements of the
+benchmark's code;
+[record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/executable-eh-frame-3454-2026-12-08)):
+
+- **Its entries are the vector pass's.** The count and then the entries take
+  0.60 to 0.90 of what the walk's two passes took, at every size and shape:
+  two CIEs and two FDEs an atom 18.9 → 15.3 ns an FDE, and 1,024 FDEs 3.37 →
+  2.02. An atom of one CIE and its FDEs takes 0.86 to 0.91 of main's, for the
+  references loaded into registers.
+- **Its count is still the walk's**, 12 to 13 ns an FDE at two FDEs an atom
+  and 1.35 to 1.59 at 1,024, which is 1.4 to 7.2% more than before it left
+  marks. Five vector forms of that count were measured against it. The best
+  takes 0.30 to 0.63 of the walk's time at 1,024 FDEs an atom and 1.66 to 1.87
+  times at two FDEs of two CIEs (a C++ object's atoms at `-O2` had 4 to 10):
+  it retires fewer instructions in more cycles, a small atom's read being one
+  chain from the fixups to the candidates' heads, the compares, a mask and a
+  stop at the second CIE, where the walk's is two lengths. So the walk stays
+  for the count; #4477 has what a vector form would need.
 
 - **Most of the cost is the bytes.** `.eh_frame` and its header are 10.1 MB
   of the largest program's 45.6 MB, 56 bytes a function (48 of FDE and 8 of
@@ -5798,7 +5891,7 @@ Where the decisions stand:
 | Encoding instructions | dependency chains (see the encoder document) | AVX-512 (done: 0.64 ns per instruction) |
 | Patching fixups | loads and stores | scalar, 32-bit targets (done: `executable_patch_pc32` and `executable_patch_mixed`, measured above and, on a mix of kinds, in "Patching and writing": 0.97 ns against 1.72 for gathers and scatters) |
 | Writing ELF records (`Rela`, `Sym`, dynamic tables) | stores | scalar (measured: ties the `vpermt2q` transpose) |
-| Reading ELF records (objects, archives, `.dynsym`) | shuffles, compression and scalar joins | AVX-512 with an exact path (done: 2.1 against 22 ns per record; "Step 5's phases, data-parallel") |
+| Reading ELF records (objects, archives, `.dynsym`) | shuffles, compression and scalar joins | AVX-512, one reader each (done: 2.1 ns per record against 22 a record at a time; "Step 5's phases, data-parallel") |
 | Copying chunks | bandwidth | `memcpy`; the chunks stay in L2 |
 | Hashing names | arithmetic | vectorized, one name per masked load, several in flight |
 | Reading foreign objects' global symbols (the foreign path's parse) | shuffles and masked loads | AVX-512 with an exact path, eight symbols at a time with their names hashed and copied eight at a time (done: 8.3 against 13.8 ns per symbol for the synth-size link; "Steps 1 to 5, as built") |
@@ -6037,8 +6130,8 @@ and with this document updated with what was measured:
    time, it reports the work done: bytes written, fixups applied, names looked
    up, page faults and peak memory.
 
-   Done, in four parts: the runtime's files found and imported, each reader
-   with a vector path and an exact one (`import.c`, `runtime.c`,
+   Done, in four parts: the runtime's files found and imported, eight records
+   at a time (`import.c`, `runtime.c`,
    `test-import` and `benchmark-import`: "The runtime snapshot" and "Step 5's
    phases, data-parallel"); the runtime in the program's link, bound
    (`bind.c`, `test-bind` and `benchmark-bind`: "Step 5's phases,
@@ -6419,7 +6512,7 @@ Audit pin: `42630114aeb0553c3e2fabfd7fe9bc84b0ce6126`;
 | Tier 0/assembler/test records → encoding/fixup ends → `link_add_code_fixups` | Code atom bytes plus symbolic references become offset-sorted, nonoverlapping fixups. Marked-instruction order, field kind and source addend survive. Object and direct writers both consume them. |
 | Checked scalar definitions → `check_data_input`/`check_data_emit` → Link | Canonical object-to-symbol IDs, atom bytes and address fixups; current supported scalar subset only. Tests write objects and execute linked fixtures; the checker CLI dumps this output. |
 | Frontend/import/generator names → Link names → binding/object/string tables | Counted spelling, NUL for ELF, length and retained u64 `link_hash`. Names are not automatically interned; the producer supplies one ID per spelling where required. |
-| ELF bytes → `import_object`/archive/library/script readers → Runtime or Foreign | Checked section/symbol/relocation columns and input-index mappings. Eight-record vector paths decline to exact readers; archive indices support lazy member loading. |
+| ELF bytes → `import_object`/archive/library/script readers → Runtime or Foreign | Checked section/symbol/relocation columns and input-index mappings. Each reader is one path, eight records at a time, and reports what it refuses; archive indices support lazy member loading. |
 | File search/import → `runtime_import*` → snapshot → `runtime_open*` → binding | Counted runtime pieces, global-name index/filter, archive refs/COMDAT and library versions. Mapped snapshot pointers/deltas avoid rebuilding columns; directory validation precedes use, piece hashes are checked when consumed. |
 | `foreign_run` parse → exchange/resolve → archive frontier → winners/COMDAT | Stable input/member positions, hashed name partitions and selected definitions. Count/place/fill phases have collective proceed decisions; a round ends only when no new member/library reference loads. |
 | Foreign winners → `foreign_link_build*` → canonical Link/dynamic inputs | Reuses resolved names and selected members; input-local symbol maps and original input order preserve references and initialization order. No second name resolution. |

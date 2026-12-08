@@ -246,6 +246,116 @@ static inline int64_t tape_imm_normalize(uint32_t cls, int64_t value)
     return result;
 }
 
+// Whether the floating-point operations being compiled run in the environment the program sees (#4248): under
+// FENV_ACCESS ON or strict exceptions (tape_cc_pragma_fp's state), outside a constant expression, whose operations are
+// translation time's (nearest rounding, no exceptions). There the path folds no floating operation or conversion, as
+// the full pipeline doesn't fold its environment-sensitive values (check_action_fp_environment), and an ordered
+// comparison is a signaling one (comis, fcomi), as clang's strict comparison is; a floating constant's truth leaves.
+static inline bool tape_cc_fp_runtime(const TapeCC* cc)
+{
+    return __builtin_expect((cc->bindings[BUSTER_TAPE_FP_SLOT].imm & (BUSTER_TAPE_FP_ENV | BUSTER_TAPE_FP_STRICT)) != 0, 0) && cc->constant == 0;
+}
+
+// The class #pragma clang fp eval_method evaluates a floating operation in (#4248, tape_cc_pragma_fp's state): 0 for
+// the source's (each operation in its operands' type), TAPE_CLASS_F64 for double's (a float's as a double's) or
+// TAPE_CLASS_F80 for extended's (a float's and a double's as a long double's). As clang's Sema has it, the operands of
+// an arithmetic operator, a comparison, a unary + or -, a conditional's arms and a compound assignment's right operand
+// are promoted to it, its type is the result's, and a variadic argument that is a double is then passed as a long
+// double (a float still as a double); ++, --, an assignment, a cast and a call's argument for a parameter aren't. Constant expressions too.
+static inline uint32_t tape_cc_fp_eval(const TapeCC* cc)
+{
+    const uint32_t state = (uint32_t)cc->bindings[BUSTER_TAPE_FP_SLOT].imm;
+    return (state & BUSTER_TAPE_FP_EVAL_EXTENDED) != 0 ? TAPE_CLASS_F80 : ((state & BUSTER_TAPE_FP_EVAL_DOUBLE) != 0 ? TAPE_CLASS_F64 : 0u);
+}
+
+// Where __builtin_constant_p's argument is compiled into kept code in the program's environment (#4248, TapeCC.fp_query),
+// a floating operation of two constants folds where clang's constant evaluator folds it there (ExprConstant's
+// handleFloatFloatBinOp): an ordered comparison; an operation whose result is a NaN (undefined behavior, which its fold passes);
+// one whose status is OK, an exact result in range or one an infinite operand gives, which raises no flag and no
+// rounding mode changes (checkFloatingPointResult). Exactness is read from the operation's error, not the host's flags:
+// a sum's by its two-sum, a product's and a quotient's by a fused multiply-add. A float's operands make an exact
+// double product, and the double quotient's error is never small enough to round; a double's product or quotient
+// near the subnormal range, where that error could round away, is one the path can't tell, and it leaves.
+static __attribute__((noinline, cold)) bool tape_fp_exact(TapeCC* cc, uint32_t token, uint32_t cls, double x, double y)
+{
+    const double tiny = 0x1p-900;
+    const bool f64 = cls != TAPE_CLASS_F32;
+    const double addend = token == TAPE_MINUS ? -y : y;
+    const double r = token == TAPE_STAR ? x * y : (token == TAPE_SLASH ? x / y : x + addend);
+    const bool zero_operand = token == TAPE_SLASH ? x == 0.0 : (x == 0.0 || y == 0.0);
+    bool exact = true;
+    if (token >= TAPE_LT && token <= TAPE_NE)
+    {
+        // (An unordered comparison doesn't fold where the environment is the program's.)
+        exact = x == x && y == y;
+    }
+    else if (r != r || !__builtin_isfinite(x) || !__builtin_isfinite(y))
+    {
+        exact = true;
+    }
+    else if (!__builtin_isfinite(r))
+    {
+        // (An overflow, or a division by zero.)
+        exact = false;
+    }
+    else if (token == TAPE_PLUS || token == TAPE_MINUS)
+    {
+        const double part = r - x;
+        exact = (x - (r - part)) + (addend - part) == 0.0;
+    }
+    else if (zero_operand || r == 0.0)
+    {
+        // (A zero's product or quotient is exact; any other that is zero underflowed.)
+        exact = zero_operand;
+    }
+    else if (token == TAPE_STAR)
+    {
+        if (f64 && __builtin_fabs(r) < tiny)
+        {
+            tape_cc_bail(cc, "a tiny double product in __builtin_constant_p's argument under FENV_ACCESS or strict exceptions");
+        }
+        exact = !f64 || __builtin_fma(x, y, -r) == 0.0;
+    }
+    else
+    {
+        if (f64 && (__builtin_fabs(r) < tiny || __builtin_fabs(x) < tiny))
+        {
+            tape_cc_bail(cc, "a tiny double quotient in __builtin_constant_p's argument under FENV_ACCESS or strict exceptions");
+        }
+        exact = __builtin_fma(r, y, -x) == 0.0;
+    }
+    exact = exact && (f64 || r != r || (double)(float)r == r || (token >= TAPE_LT && token <= TAPE_NE));
+    cc->fp_folded |= (uint32_t)exact;
+    return exact;
+}
+
+// A constant's conversion there (as tape_fp_exact): to an integer or a _Bool always folds (HandleFloatToIntCast checks
+// no status; a value out of range leaves, as it does elsewhere); a float's to a double, and a double's to a float that
+// holds it, a NaN or an infinity among them; an integer's whose significant bits the type's mantissa holds.
+static __attribute__((noinline, cold)) bool tape_fp_convert_exact(TapeCC* cc, int64_t imm, uint32_t from, uint32_t to)
+{
+    bool exact = true;
+    if (!tape_class_in(to, BUSTER_TAPE_CLASSES_FLOAT))
+    {
+        exact = true;
+    }
+    else if (tape_class_in(from, BUSTER_TAPE_CLASSES_FLOAT))
+    {
+        double value;
+        memcpy(&value, &imm, 8);
+        exact = to == TAPE_CLASS_F64 || value != value || (double)(float)value == value;
+    }
+    else
+    {
+        const bool from_unsigned = from == TAPE_CLASS_U64 || from == TAPE_CLASS_PTR;
+        const uint64_t magnitude = from_unsigned || imm >= 0 ? (uint64_t)imm : 0u - (uint64_t)imm;
+        const uint32_t bits = magnitude == 0 ? 0u : 64u - (uint32_t)__builtin_clzll(magnitude) - (uint32_t)__builtin_ctzll(magnitude);
+        exact = bits <= (to == TAPE_CLASS_F64 ? 53u : 24u);
+    }
+    cc->fp_folded |= (uint32_t)exact;
+    return exact;
+}
+
 static inline double tape_imm_double(int64_t bits)
 {
     double value;
@@ -258,6 +368,24 @@ static inline int64_t tape_double_imm(double value)
     int64_t bits;
     memcpy(&bits, &value, 8);
     return bits;
+}
+
+// Whether a floating constant truncates to an integer of the class without the host's conversion being undefined (#4297):
+// a NaN, an infinity or a value past the target's range is left to the full pipeline. The bounds are exact in a double:
+// 2^63 and 2^64 are representable, and no double lies between -2^63 - 1 and -2^63, so the signed low bound is -2^63
+// itself. An unsigned 64-bit target takes (-1, 2^64): a value in (-1, 0) truncates to 0.
+static inline bool tape_double_truncates(uint32_t cls, double value)
+{
+    bool fits = false;
+    if (cls == TAPE_CLASS_U64 || cls == TAPE_CLASS_PTR)
+    {
+        fits = value > -1.0 && value < 0x1p64;
+    }
+    else
+    {
+        fits = value >= -0x1p63 && value < 0x1p63;
+    }
+    return fits;
 }
 
 // The kinds an address is in where clang knows it isn't null: an object's or a function's address, an array's, or one a
@@ -636,6 +764,25 @@ static inline bool tape_cc_record_copy_compatible(const TapeCC* cc, uint32_t a, 
     return compatible;
 }
 
+// Two function types of which one (at least) has no prototype, with compatible results (C11 6.7.6.3p15, #4343): the
+// prototype isn't variadic and each of its parameters' types is its own default promotion (not _Bool, a char, a short
+// or a float), and the one without a prototype has no parameters (a definition's would be compared promoted: wider).
+static __attribute__((noinline, cold)) bool tape_cc_unprototyped_compatible(const TapeCC* cc, const TapeType* ta, const TapeType* tb)
+{
+    const bool a_old = (ta->flags & BUSTER_TAPE_TYPE_OLD_STYLE) != 0;
+    const bool b_old = (tb->flags & BUSTER_TAPE_TYPE_OLD_STYLE) != 0;
+    const TapeType* const unprototyped = a_old ? ta : tb;
+    const TapeType* const prototyped = a_old ? tb : ta;
+    bool compatible = (a_old && b_old) || (unprototyped->count == 0 && (prototyped->flags & BUSTER_TAPE_TYPE_VARIADIC) == 0);
+    const uint32_t unpromoted = BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I16) |
+                                BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U16) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_UNSUPPORTED);
+    for (uint32_t i = 0; i < prototyped->count && compatible && !(a_old && b_old); i += 1)
+    {
+        compatible = (BUSTER_TAPE_CLASS_BIT(tape_cc_class(cc, cc->params[prototyped->first + i])) & unpromoted) == 0;
+    }
+    return compatible;
+}
+
 // Whether two pointers have compatible pointees apart from their immediate qualifiers. Qualifiers farther in are
 // part of the type, and comparing an array discards its elements' qualifiers at the immediate level.
 static bool tape_cc_pointees_compatible(const TapeCC* cc, uint32_t a, uint32_t b)
@@ -693,7 +840,7 @@ static bool tape_cc_pointees_compatible(const TapeCC* cc, uint32_t a, uint32_t b
         const TapeType* const ta = cc->types + (a >> BUSTER_TAPE_TYPE_SHIFT);
         const TapeType* const tb = cc->types + (b >> BUSTER_TAPE_TYPE_SHIFT);
         compatible = ta->kind == TAPE_TYPE_FUNCTION && tb->kind == TAPE_TYPE_FUNCTION && ((ta->flags | tb->flags) & BUSTER_TAPE_TYPE_OLD_STYLE) != 0 &&
-                     tape_cc_types_compatible(cc, tape_cc_unqualified(ta->inner), tape_cc_unqualified(tb->inner));
+                     tape_cc_types_compatible(cc, tape_cc_unqualified(ta->inner), tape_cc_unqualified(tb->inner)) && tape_cc_unprototyped_compatible(cc, ta, tb);
     }
     return compatible;
 }
@@ -817,16 +964,26 @@ static void tape_cc_f80_to_flags(TapeCC* cc, TapeValue* v, uint32_t cls);
 static void tape_cc_f80_negate(TapeCC* cc, TapeValue* v);
 
 // Whether a floating constant is true: it isn't zero. A double's by its value; a long double's by its bits, a zero's
-// being all zero but the sign.
-static __attribute__((noinline, cold)) bool tape_cc_imm_truth_floating(const TapeCC* cc, const TapeValue* v, uint32_t cls)
+// being all zero but the sign. (Where the program's environment is the one, tape_cc_fp_runtime, the path leaves: the
+// test is the program's, which a subnormal under DAZ fails; in __builtin_constant_p's argument there, TapeCC.fp_query,
+// clang's evaluator folds it, HandleConversionToBool.)
+static __attribute__((noinline, cold)) bool tape_cc_imm_truth_floating(TapeCC* cc, const TapeValue* v, uint32_t cls)
 {
+    if (tape_cc_fp_runtime(cc))
+    {
+        if (cc->fp_query == 0)
+        {
+            tape_cc_bail(cc, "a floating constant's truth under FENV_ACCESS or strict exceptions");
+        }
+        cc->fp_folded = 1;
+    }
     const TapeF80* const wide = cc->f80_values + ((uint64_t)v->imm < cc->f80_count ? (uint64_t)v->imm : 0u);
     return cls == TAPE_CLASS_F80 ? (wide->significand | (wide->exponent & 0x7fffu)) != 0 : tape_imm_double(v->imm) != 0.0;
 }
 
 // Whether the constant `v` of the arithmetic or pointer class `cls` is true. (The floating ones out of line: this is
 // inlined into the expression loop, whose registers a rare case's code would cost.)
-static inline bool tape_cc_imm_truth(const TapeCC* cc, const TapeValue* v, uint32_t cls)
+static inline bool tape_cc_imm_truth(TapeCC* cc, const TapeValue* v, uint32_t cls)
 {
     return __builtin_expect(tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80)), 0) ? tape_cc_imm_truth_floating(cc, v, cls) : v->imm != 0;
 }
@@ -1947,7 +2104,10 @@ static __attribute__((noinline)) void tape_cc_convert_float(TapeCC* cc, TapeValu
 {
     const bool from_float = tape_class_in(from, BUSTER_TAPE_CLASSES_FLOAT);
     const bool to_float = tape_class_in(to, BUSTER_TAPE_CLASSES_FLOAT);
-    if (v->kind == TAPE_VALUE_IMM)
+    // (A constant converted in the program's environment is converted by its code, tape_cc_fp_runtime.)
+    // (Exact, it folds in __builtin_constant_p's argument there, tape_fp_convert_exact.)
+    const bool runtime = tape_cc_fp_runtime(cc);
+    if (v->kind == TAPE_VALUE_IMM && (!runtime || (__builtin_expect(cc->fp_query != 0, 0) && tape_fp_convert_exact(cc, v->imm, from, to))))
     {
         if (from_float && to_float)
         {
@@ -1970,7 +2130,7 @@ static __attribute__((noinline)) void tape_cc_convert_float(TapeCC* cc, TapeValu
             {
                 v->imm = value != 0.0;
             }
-            else if (!(value > -9.3e18 && value < 1.9e19))
+            else if (!tape_double_truncates(to, value))
             {
                 tape_cc_bail(cc, "a floating constant out of an integer's range");
             }
@@ -2033,6 +2193,10 @@ static __attribute__((noinline)) void tape_cc_convert_float(TapeCC* cc, TapeValu
     }
     else if (to == TAPE_CLASS_BOOL)
     {
+        if (v->kind == TAPE_VALUE_IMM)
+        {
+            tape_cc_to_xmm(cc, v, from);
+        }
         tape_cc_to_flags(cc, v, from);
     }
     else
@@ -2570,7 +2734,8 @@ static const uint8_t tape_token_swapped[TAPE_KIND_COUNT] = {
 
 static __attribute__((noinline)) void tape_cc_binary_float(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t ca, uint32_t cb)
 {
-    const uint32_t cls = ca == TAPE_CLASS_F64 || cb == TAPE_CLASS_F64 ? TAPE_CLASS_F64 : TAPE_CLASS_F32;
+    // (A double's under #pragma clang fp eval_method(double), tape_cc_fp_eval.)
+    const uint32_t cls = ca == TAPE_CLASS_F64 || cb == TAPE_CLASS_F64 || tape_cc_fp_eval(cc) != 0 ? TAPE_CLASS_F64 : TAPE_CLASS_F32;
     const uint32_t type = tape_class_types[cls];
     const bool compare = token >= TAPE_LT && token <= TAPE_NE;
     // A float compared for equality with a double constant a float can't hold exactly: always false (always true for
@@ -2592,7 +2757,10 @@ static __attribute__((noinline)) void tape_cc_binary_float(TapeCC* cc, uint32_t 
     {
         tape_cc_convert(cc, b, cb, type);
     }
-    if (a->kind == TAPE_VALUE_IMM && b->kind == TAPE_VALUE_IMM)
+    // (In __builtin_constant_p's argument in the program's environment an exact result folds, tape_fp_exact.)
+    const bool runtime = tape_cc_fp_runtime(cc);
+    if (a->kind == TAPE_VALUE_IMM && b->kind == TAPE_VALUE_IMM &&
+        (!runtime || (__builtin_expect(cc->fp_query != 0, 0) && tape_fp_exact(cc, token, cls, tape_imm_double(a->imm), tape_imm_double(b->imm)))))
     {
         const double x = tape_imm_double(a->imm);
         const double y = tape_imm_double(b->imm);
@@ -2636,12 +2804,14 @@ static __attribute__((noinline)) void tape_cc_binary_float(TapeCC* cc, uint32_t 
     {
         // ucomis sets the flags as an unsigned comparison does, and all of ZF, PF, CF where unordered: `a > b` and
         // `a >= b` read them directly; `<` and `<=` are those with the operands exchanged; == and != also test PF.
+        // An ordered comparison in the program's environment is comis, which a quiet NaN makes raise invalid too.
         const bool exchanged = token == TAPE_LT || token == TAPE_LE;
         TapeValue* const first = exchanged ? b : a;
         TapeValue* const second = exchanged ? a : b;
         tape_cc_to_xmm(cc, first, cls);
         tape_cc_ready(cc, second);
-        const uint32_t op = 0x2e | BUSTER_TAPE_X_0F | (cls == TAPE_CLASS_F64 ? BUSTER_TAPE_X_66 : 0u);
+        const uint32_t signaling = runtime && token != TAPE_EQ && token != TAPE_NE;
+        const uint32_t op = (0x2e + signaling) | BUSTER_TAPE_X_0F | (cls == TAPE_CLASS_F64 ? BUSTER_TAPE_X_66 : 0u);
         if (((BUSTER_TAPE_KINDS_MEMORY >> second->kind) & 1u) != 0)
         {
             tape_x_rm(cc, op, first->reg, second, 0);
@@ -4010,7 +4180,15 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
         }
         else if (tape_class_in(ca, BUSTER_TAPE_CLASSES_SCALAR) && tape_class_in(cb, BUSTER_TAPE_CLASSES_SCALAR))
         {
-            tape_cc_binary_float(cc, token, a, b, ca, cb);
+            // (#pragma clang fp eval_method(extended): a long double's operation, tape_cc_fp_eval.)
+            if (__builtin_expect(tape_cc_fp_eval(cc) == TAPE_CLASS_F80, 0))
+            {
+                tape_cc_binary_f80(cc, token, a, b, ca, cb);
+            }
+            else
+            {
+                tape_cc_binary_float(cc, token, a, b, ca, cb);
+            }
         }
         else if (!tape_cc_vector_binary(cc, token, a, b))
         {
@@ -4173,7 +4351,72 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
     }
 }
 
+// tape_cc_binary for a compound assignment, ++ and -- under #pragma clang fp eval_method (#4248, tape_cc_fp_eval). Clang
+// promotes only a compound assignment's right operand, where it is floating (its usual arithmetic conversions for a
+// compound assignment), and neither operand of ++ or --: the operation's left operand keeps its type, so `f += 1` adds
+// floats where `f = f + 1` adds doubles. The method is set aside for the operation, its right operand promoted first.
+static __attribute__((noinline, cold)) void tape_cc_binary_held(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b)
+{
+    TapeValue* const slot = cc->bindings + BUSTER_TAPE_FP_SLOT;
+    const int64_t state = slot->imm;
+    const uint32_t eval = tape_cc_fp_eval(cc);
+    const uint32_t cb = tape_cc_class(cc, b->type);
+    if (tape_class_in(cb, BUSTER_TAPE_CLASSES_FLOAT) && eval > cb)
+    {
+        if (b->kind == TAPE_VALUE_FLAGS)
+        {
+            tape_cc_flags_to_reg(cc, b);
+        }
+        tape_cc_convert(cc, b, cb, eval == TAPE_CLASS_F80 ? BUSTER_TAPE_T_LDOUBLE : BUSTER_TAPE_T_DOUBLE);
+    }
+    slot->imm = state & ~(int64_t)BUSTER_TAPE_FP_EVAL;
+    tape_cc_binary(cc, token, a, b);
+    slot->imm = state;
+}
+
 // A unary operator on the top value: - ~ ! +.
+// -v of a float or a double: a constant's sign changed, or the sign bit flipped by an xor with it, made in another
+// register.
+static void tape_cc_float_negate(TapeCC* cc, TapeValue* v, uint32_t cls)
+{
+    if (v->kind == TAPE_VALUE_IMM)
+    {
+        v->imm = tape_double_imm(-tape_imm_double(v->imm));
+    }
+    else
+    {
+        tape_cc_to_xmm(cc, v, cls);
+        const uint32_t sign = tape_cc_xmm_alloc(cc);
+        tape_x_mov_ri(cc, TAPE_R11, cls == TAPE_CLASS_F32 ? 0x80000000ll : INT64_MIN, true);
+        tape_x_rr(cc, 0x6e | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_66 | BUSTER_TAPE_X_W, sign, TAPE_R11);
+        tape_x_rr(cc, 0x57 | BUSTER_TAPE_X_0F, v->reg, sign);
+        cc->xmm_free |= 1u << sign;
+    }
+}
+
+// A unary operator's float or double operand that #pragma clang fp eval_method promotes (#4248, tape_cc_fp_eval): +
+// and - of the value converted to a double, or to a long double, whose type is the result's.
+static __attribute__((noinline, cold)) void tape_cc_unary_evaluated(TapeCC* cc, uint32_t token, TapeValue* v, uint32_t cls)
+{
+    const uint32_t eval = tape_cc_fp_eval(cc);
+    if (token != TAPE_MINUS && token != TAPE_PLUS)
+    {
+        tape_cc_bail(cc, "~ of a floating value");
+    }
+    else
+    {
+        tape_cc_convert(cc, v, cls, eval == TAPE_CLASS_F80 ? BUSTER_TAPE_T_LDOUBLE : BUSTER_TAPE_T_DOUBLE);
+        if (token == TAPE_MINUS && eval == TAPE_CLASS_F80)
+        {
+            tape_cc_f80_negate(cc, v);
+        }
+        else if (token == TAPE_MINUS)
+        {
+            tape_cc_float_negate(cc, v, eval);
+        }
+    }
+}
+
 static void tape_cc_unary(TapeCC* cc, uint32_t token, TapeValue* v)
 {
     const uint32_t cls = tape_cc_decay(cc, v);
@@ -4197,24 +4440,15 @@ static void tape_cc_unary(TapeCC* cc, uint32_t token, TapeValue* v)
             v->reg ^= 1u;
         }
     }
+    else if (__builtin_expect(tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT) && tape_cc_fp_eval(cc) > cls, 0))
+    {
+        tape_cc_unary_evaluated(cc, token, v, cls);
+    }
     else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT))
     {
         if (token == TAPE_MINUS)
         {
-            if (v->kind == TAPE_VALUE_IMM)
-            {
-                v->imm = tape_double_imm(-tape_imm_double(v->imm));
-            }
-            else
-            {
-                // The sign bit flipped by an xor with it, made in another register.
-                tape_cc_to_xmm(cc, v, cls);
-                const uint32_t sign = tape_cc_xmm_alloc(cc);
-                tape_x_mov_ri(cc, TAPE_R11, cls == TAPE_CLASS_F32 ? 0x80000000ll : INT64_MIN, true);
-                tape_x_rr(cc, 0x6e | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_66 | BUSTER_TAPE_X_W, sign, TAPE_R11);
-                tape_x_rr(cc, 0x57 | BUSTER_TAPE_X_0F, v->reg, sign);
-                cc->xmm_free |= 1u << sign;
-            }
+            tape_cc_float_negate(cc, v, cls);
         }
         else if (token != TAPE_PLUS)
         {
@@ -4516,9 +4750,10 @@ static void tape_cc_index(TapeCC* cc, TapeValue* a, TapeValue* i, uint32_t follo
     {
         const uint32_t element = tape_cc_pointee(cc, a->type);
         const int64_t size = tape_cc_size(cc, element);
-        if (!tape_cc_type_complete(cc, element))
+        // (A pointer to a function has no elements: clang's error, #4343.)
+        if (!tape_cc_type_complete(cc, element) || tape_cc_class(cc, element) == TAPE_CLASS_FUNCTION)
         {
-            tape_cc_bail(cc, "a subscript of a pointer to an incomplete type");
+            tape_cc_bail(cc, "a subscript of a pointer to an incomplete type or a function");
         }
         if (i->kind == TAPE_VALUE_IMM)
         {

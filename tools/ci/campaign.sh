@@ -489,11 +489,18 @@ collect)
     # A complete receipt set cannot excuse a cancelled or failed hardware job.
     if [ "${BUSTER_CAMPAIGN_PREPARE_RESULT:-success}" != success ] ||
         [ "${BUSTER_CAMPAIGN_BLOCKS_RESULT:-success}" != success ]; then complete=false; fi
+    paired_log=''
     if [ "$complete" = true ] && jq -e '.blocks[] | select(.id=="paired" and .executed_cases>0)' "$report/report.json" > /dev/null; then
         attempt=$(jq -er '.blocks[] | select(.id=="paired") | .attempt' "$report/report.json")
+        paired_log="$report/state/blocks/paired/attempts/$attempt/c050.log"
+    fi
+    # A pair of different build recipes (#4476) has no observations: its log says so instead, and the hosted record
+    # gives the paired verdict as incomplete.
+    if [ -n "$paired_log" ] && ! { [ "$(grep -c '^BUSTER_PAIRED_INCOMPARABLE ' "$paired_log")" -eq 1 ] &&
+        [ "$(grep -c '^BUSTER_PAIRED_RESOURCE ' "$paired_log")" -eq 0 ]; }; then
         artifact=$(latest_artifact "$evidence" campaign-block-paired-)
         raw="$artifact/raw/$attempt/paired-checker"
-        log="$report/state/blocks/paired/attempts/$attempt/c050.log"
+        log=$paired_log
         test "$(grep -c '^BUSTER_PAIRED_RESOURCE ' "$log")" -eq 1
         read -r tag manifest_digest observations_digest < <(grep '^BUSTER_PAIRED_RESOURCE ' "$log")
         test "$tag" = BUSTER_PAIRED_RESOURCE
@@ -518,8 +525,41 @@ collect)
             if [ "$(hash < "$raw/capture/manifest.bmf.json")" = "$manifest_digest" ]; then
                 output program_quality "$raw"
             fi
+        elif [ ! -e "$raw/capture" ] && [ -f "$log" ] && [ "$(grep -c '^BUSTER_PROGRAM_QUALITY_INCOMPARABLE ' "$log")" -eq 1 ] &&
+            jq -e '.status == "incomparable" and .exit_status == 0' "$raw/request.json" > /dev/null 2>&1; then
+            # A pair of different build recipes (#4476): its request, without a capture, gives the report its reason.
+            output program_quality "$raw"
         fi
     fi
+    # The measures past their band (#4428), which the coverage record names: each complete block's cases' verified logs'
+    # `BUSTER_MOVE CASE MEASURE VERDICT` lines, CASE the log's own, and the paired SQLite checker's regression. A move
+    # that can't be read leaves the campaign incomplete: a state can't be passed by a measure no one could read.
+    moves=()
+    while IFS=$'\t' read -r block attempt; do
+        for log in "$report/state/blocks/$block/attempts/$attempt"/c[0-9][0-9][0-9].log; do
+            case_id=$(basename "$log" .log)
+            while read -r tag id measure verdict extra; do
+                if [ "$tag" = BUSTER_MOVE ] && [ "$id" = "$case_id" ] && [ -z "$extra" ] &&
+                    [[ "$measure" =~ ^[a-z0-9-]+$ && "$verdict" =~ ^[a-z0-9.+%-]+$ ]]; then
+                    moves+=("$id:$measure:$verdict")
+                else
+                    printf 'Block %s case %s has a move that is not CASE MEASURE VERDICT of its own case.\n' "$block" "$case_id" |
+                        tee -a "$report/errors.txt" >&2
+                    complete=false
+                fi
+            done < <(grep '^BUSTER_MOVE ' "$log" || true)
+        done
+    done < <(jq -r '.blocks[] | select(.status == "complete") | [.id, .attempt] | @tsv' "$report/report.json")
+    if [ -f "$report/paired.json" ] && [ "$(jq -r .verdict "$report/paired.json")" = regression ]; then
+        moves+=(c050:sqlite-checker:regression)
+    fi
+    joined=$(IFS=,; printf '%s' "${moves[*]}")
+    if [ "${#joined}" -ge 512 ]; then
+        printf 'The moves are longer than a coverage record holds: %s\n' "$joined" | tee -a "$report/errors.txt" >&2
+        complete=false
+        joined=
+    fi
+    output moves "$joined"
     test "$complete" = true
     ;;
 *)

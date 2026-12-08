@@ -349,10 +349,21 @@ struct ExecutableDebug
 //     absolute symbol's value, or for a symbol without a definition its reference: address 0 for a weak one defined
 //     nowhere), plus the addend, as a debugger reads it from the file (a PIE's at its base of 0: no dynamic relocation
 //     reaches a section that isn't loaded); or a thread-local's offset in the TLS segment (R_X86_64_DTPOFF32, which
-//     must fit 32 signed bits, and R_X86_64_DTPOFF64) plus the addend; and EXECUTABLE_DEBUG_NOTHING, or a symbol of id
-//     0: lld's tombstone (executable_debug_tombstone).
+//     must fit 32 signed bits, and R_X86_64_DTPOFF64) plus the addend; EXECUTABLE_DEBUG_STRING, a place in an input
+//     section whose strings the producer merged (ExecutableDebugStrings): the value's bits from
+//     BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT up, below BUSTER_EXECUTABLE_DEBUG_STRING_OWN, are the section's index in
+//     `strings`, and its low 32 bits the symbol's place in that input section, at most the section's size. The
+//     section's own symbol names any place of it by the addend (ELF's rule for a section to merge): the reference's
+//     value is where the output has the symbol's place plus the addend, which is no more than the section's size. A
+//     symbol of its own (BUSTER_EXECUTABLE_DEBUG_STRING_OWN) names its string: the value is where the output has the
+//     symbol's place, plus the addend, which must fit 32 unsigned bits in a 4-byte field. The output has a place where
+//     it has the string that holds it (the section's end is its last string's), that far past the string's start. And
+//     EXECUTABLE_DEBUG_NOTHING, or a symbol of id 0: lld's tombstone (executable_debug_tombstone).
 // Each section's alignment (`alignments`, 0 or 1 for none, else a power of two to 4096), its parts' largest, places it
-// in the file and is its sh_addralign, as GNU ld and lld align an output section. `parts` holds every kind's parts,
+// in the file and is its sh_addralign, as GNU ld and lld align an output section. `strings` holds the `string_count`
+// input sections whose strings were merged, each as a map from a place in it to its string's place in the output:
+// what a part's bytes then are is the producer's own (the merged strings are a part without relocations, as any other
+// bytes). `parts` holds every kind's parts,
 // kind k's from part_begin[k] to part_begin[k + 1], in the order of their offsets, each of at least a byte (an empty
 // contribution is no part); `owner` is the producer's own, which the writer doesn't read. The parts, their bytes,
 // relocations and meanings stay alive and unchanged through executable_write; the writer takes this or
@@ -365,8 +376,29 @@ struct ExecutableDebug
 #define EXECUTABLE_DEBUG_NOTHING 0ull
 #define EXECUTABLE_DEBUG_PLACE 1ull
 #define EXECUTABLE_DEBUG_SYMBOL 2ull
-#define BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT 62
+#define EXECUTABLE_DEBUG_STRING 3ull
+#define BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT 61
 #define BUSTER_EXECUTABLE_DEBUG_VALUE_MASK ((1ull << BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT) - 1)
+#define BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT 32
+#define BUSTER_EXECUTABLE_DEBUG_STRING_OWN (1ull << 60)
+
+// An input section of strings that the producer merged with others' (SHF_MERGE | SHF_STRINGS of one-byte characters, as
+// compilers emit .debug_str and .debug_line_str), as the map a reference into it goes through: the section is `size`
+// bytes, every one of them in a string, which starts after the NUL before it (or at the section's start) and runs to
+// its own NUL. strings[i] is the i-th string, in the order of their starts: where it starts in the section in its high
+// 32 bits, and where the output section has it in its low 32, so that the strings go up as numbers. index[b] counts
+// the strings that start before byte BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET b, for each b to the first whose byte is at
+// or past the section's end, so that the strings that start in bucket b are index[b] to index[b + 1] - 1, and the last
+// entry counts the section's. A reference to a string's start, which a compiler's are, is found by two reads from
+// memory: its bucket's bounds, and the bucket's strings, eight to a cache line, compared at once.
+#define BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET 128
+typedef struct ExecutableDebugStrings ExecutableDebugStrings;
+struct ExecutableDebugStrings
+{
+    const uint32_t* index;
+    const uint64_t* strings;
+    uint64_t size;
+};
 
 typedef struct ExecutableDebugPart ExecutableDebugPart;
 struct ExecutableDebugPart
@@ -388,6 +420,8 @@ struct ExecutableDebugSections
     uint64_t alignments[BUSTER_EXECUTABLE_DEBUG_KINDS];
     const ExecutableDebugPart* parts;
     uint32_t part_begin[BUSTER_EXECUTABLE_DEBUG_KINDS + 1];
+    const ExecutableDebugStrings* strings;
+    uint32_t string_count;
 };
 
 // Optional regular symbol table, independent of DWARF. IDs are strictly increasing and remain valid through writing.

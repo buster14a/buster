@@ -2190,7 +2190,9 @@ static bool check_driver_initializer_warning_events(const Parser* parser, Prepro
                                           object_kind == BUSTER_TYPE_KIND_STRUCT ? "struct" :
                                           object_kind == BUSTER_TYPE_KIND_UNION ? "union" : "scalar";
                     const bool string = (event->payload.data & CHECK_INIT_EXCESS_STRING) != 0;
+                    const bool char_string = (event->payload.data & CHECK_INIT_EXCESS_CHAR_STRING) != 0;
                     const char* message = string ? "initializer-string for char array is too long" :
+                                          char_string ? "excess elements in char array initializer" :
                                           object != 0 ? check_warning_text(scratch, "excess elements in %s initializer", subject) :
                                           check_diagnostic_message(CHECK_WARNING_EXCESS_INITIALIZERS);
                     const PPDiagnosticRecord* previous = pp->diagnostic_last;
@@ -14911,6 +14913,9 @@ struct CheckDriverCommand
     uint32_t parse_tile_tokens;
     // --tier1-schedule=post|pre (#172): BUSTER_CHECK_TIER1_SCHEDULE_*.
     uint8_t tier1_schedule;
+    // --tier1-sweeps=back (#4410): BUSTER_CHECK_TIER1_SWEEPS_*, and back:FIRST-LAST:MASK's restriction.
+    uint8_t tier1_sweeps;
+    uint64_t tier1_sweeps_debug;
     // --tier1-passes='s turned passes (#139): BUSTER_CHECK_TIER1_PASS_*.
     uint32_t tier1_passes;
     // The report its units sum their --tier1 outcomes into, atomically; null unless an option prints it (#4228).
@@ -18392,9 +18397,13 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     const char* warm_base_pages = getenv("BUSTER_TEST_ARENA_BASE_PAGES");
     const uint32_t warm_flags = (warm_fill != NULL && strcmp(warm_fill, "1") == 0 ? BUSTER_ARENA_WARM_FILL : 0) |
                                 (warm_base_pages != NULL && strcmp(warm_base_pages, "1") == 0 ? BUSTER_ARENA_WARM_BASE_PAGES : 0);
-    // For single-TU --tape compiles, back driver option parsing and predefines with borrowed stack arenas and defer
-    // the three 64 GB reservations (and 16 TB pool setup) until the full pipeline is actually entered (#3743).
+    // For single-TU --tape compiles to an object file, back driver option parsing and predefines with borrowed stack
+    // arenas and defer the three 64 GB reservations (and 16 TB pool setup) until the full pipeline is actually entered
+    // (#3743). A link and -S keep the reservations: the path puts a link's object, and -S's copy of the object and its
+    // text, on `arena` and `scratch`, a unit's size that a stack buffer leaves to the full pipeline (#4473).
     bool tape_hint = getenv("BUSTER_TAPE") != NULL && strcmp(getenv("BUSTER_TAPE"), "0") != 0;
+    bool compile_only = false;
+    bool assembly = false;
     uint64_t arg_bytes = 0;
     for (int i = 0; i < count; i += 1)
     {
@@ -18402,9 +18411,11 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         {
             tape_hint = true;
         }
+        compile_only = compile_only || c_option_is(arguments[i], "-c");
+        assembly = assembly || c_option_is(arguments[i], "-S");
         arg_bytes += strlen(arguments[i]) + 1u;
     }
-    const bool lean_arenas = tape_hint && !BUSTER_SANITIZER_RESOURCES && (warm_directory == NULL || warm_directory[0] == 0) &&
+    const bool lean_arenas = tape_hint && compile_only && !assembly && !BUSTER_SANITIZER_RESOURCES && (warm_directory == NULL || warm_directory[0] == 0) &&
                              warm_flags == 0 && count <= 128 && arg_bytes <= 8192u && getenv("BUSTER_NO_DIRECT") == NULL;
     _Alignas(64) uint8_t lean_arena_buf[65536];
     _Alignas(64) uint8_t lean_scratch_buf[131072];
@@ -18575,6 +18586,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     bool tier1_gvn = false;
     bool tier1_schedule_seen = false;
     bool invalid_tier1_schedule = false;
+    bool tier1_sweeps_seen = false;
     bool tier1_passes_seen = false;
     bool invalid_tier1_passes = false;
     // --helper-report prints, on standard error, how many uses of each helper family the lowering took directly and how
@@ -18898,6 +18910,29 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             if (!known)
             {
                 fprintf(stderr, "error: --tier1-schedule= takes none, post or pre\n");
+            }
+            invalid_tier1_schedule |= !known;
+        }
+        else if (match.joined == C_OPTION_TIER1_SWEEPS_EQ)
+        {
+            // #4336's sweeps, a half at a time: back, the back end over today's plan (#4410); none, as without the option.
+            // back:FIRST-LAST:MASK is a prototype's aid: the sweeps for the bodies FIRST to LAST alone, with the parts
+            // of MASK (hexadecimal, tier1_sweep.c's BUSTER_TIER1_SWEEP_OFF_*) turned off, to find the body and the part
+            // behind a difference.
+            const char* variant = arguments[i] + 15;
+            unsigned first = 0;
+            unsigned last = BUSTER_CHECK_TIER1_SWEEPS_DEBUG_BODIES;
+            unsigned mask = 0;
+            const bool restricted = strncmp(variant, "back:", 5) == 0 && sscanf(variant + 5, "%u-%u:%x", &first, &last, &mask) == 3 && first <= BUSTER_CHECK_TIER1_SWEEPS_DEBUG_BODIES &&
+                                    last <= BUSTER_CHECK_TIER1_SWEEPS_DEBUG_BODIES && mask <= UINT16_MAX;
+            const bool back = strcmp(variant, "back") == 0 || restricted;
+            const bool known = strcmp(variant, "none") == 0 || back;
+            lanes->tier1_sweeps = back ? BUSTER_CHECK_TIER1_SWEEPS_BACK : BUSTER_CHECK_TIER1_SWEEPS_NONE;
+            lanes->tier1_sweeps_debug = (uint64_t)last << 40 | (uint64_t)first << 16 | mask;
+            tier1_sweeps_seen = true;
+            if (!known)
+            {
+                fprintf(stderr, "error: --tier1-sweeps= takes none or back\n");
             }
             invalid_tier1_schedule |= !known;
         }
@@ -19248,7 +19283,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // instrumentation, ABI layouts and the language/target. The Tier 1 combination check has no source dependency.
     const CheckRequestRefusal refusal = parsed ? check_request_refusal(&request, &options, request_code) : codegen;
     const bool invalid_tier1 = !lanes->tier1 && (lanes->tier1_strict || tier1_report || lanes->tier1_refusals != NULL || lanes->tier1_no_rematerialize ||
-                                               tier1_gvn || lanes->tier1_no_lifetimes || lanes->tier1_no_inline || lanes->tier1_no_hold || tier1_schedule_seen || tier1_passes_seen);
+                                               tier1_gvn || lanes->tier1_no_lifetimes || lanes->tier1_no_inline || lanes->tier1_no_hold || tier1_schedule_seen || tier1_passes_seen || tier1_sweeps_seen);
     const bool libraries_ready = !parsed || refusal.error != CHECK_REQUEST_ACCEPTED || !link || mixed_inputs || libraries.count == 0 ||
                                  worker_budget.dry_run || invalid_tier1 || check_driver_named_archives(&libraries, runtime_kind, &arena, &mixed_inputs);
     // The sources are read, standard input's to its end, only for a request accepted so far (#4223): a refusal known
@@ -19402,6 +19437,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         .window_tokens = lanes->window_tokens,
         .parse_tile_tokens = parse_tile_tokens,
         .tier1_schedule = lanes->tier1_schedule,
+        .tier1_sweeps = lanes->tier1_sweeps,
+        .tier1_sweeps_debug = lanes->tier1_sweeps_debug,
         .tier1_passes = lanes->tier1_passes,
         // Only --tier1-report and --tier1-function-sizes print the sum, so only they pay its atomic adds (#4228).
         .tier1_report = tier1_report ? &lanes->tier1_report : NULL,
@@ -19448,7 +19485,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     else if (!parsed)
     {
         fprintf(stderr, "usage: compiler [check] [--scalar] [--verify] [--check-transitions] [--node-window | --node-window-assignments | --node-window-constants] [--node-bodies] [--dump-typed] [--dump-static] [-flazy-system-headers] [--deferred-bodies | --no-deferred-bodies] [--attested=on|verify|off] [--attested-memo=DIRECTORY] [--root-image=on|off] [--lower-all] [--poison-arenas] [--shared-parts] [--units-memory=BYTES] [--lanes N] [--lane-cpus LIST] "
-                        "[--worker-budget N] [--time-stages] [--id-order N] [--tier1 [--tier1-strict] [--tier1-report] [--tier1-refusals] [--tier1-function-sizes] [--tier1-work] [--tier1-function-work] [--tier1-no-rematerialize] [--tier1-gvn] [--tier1-no-lifetimes] [--tier1-schedule=none|post|pre] [--tier1-passes=LIST]] [--helper-report] [--helper-forms=LIST] [-fsyntax-only | -c | -S] [-o file] [-lNAME] [-LDIR] [preprocessor options] file.c...\n");
+                        "[--worker-budget N] [--time-stages] [--id-order N] [--tier1 [--tier1-strict] [--tier1-report] [--tier1-refusals] [--tier1-function-sizes] [--tier1-work] [--tier1-function-work] [--tier1-no-rematerialize] [--tier1-gvn] [--tier1-no-lifetimes] [--tier1-schedule=none|post|pre] [--tier1-sweeps=none|back] [--tier1-passes=LIST]] [--helper-report] [--helper-forms=LIST] [-fsyntax-only | -c | -S] [-o file] [-lNAME] [-LDIR] [preprocessor options] file.c...\n");
         fprintf(stderr, "note: -O flags set preprocessor optimization macros but do not select Tier 1; Tier 0 is the default, and --tier1 opts into Tier 1 (with per-function Tier 0 fallback)\n");
     }
     else if (inputs_missing)
@@ -19484,7 +19521,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                                                     tier1_report ? "--tier1-report" : lanes->tier1_refusals != NULL ? "--tier1-refusals" :
                                                     lanes->tier1_no_rematerialize ? "--tier1-no-rematerialize" : tier1_gvn ? "--tier1-gvn" :
                                                     lanes->tier1_no_lifetimes ? "--tier1-no-lifetimes" : lanes->tier1_no_inline ? "--tier1-no-inline" :
-                                                    lanes->tier1_no_hold ? "--tier1-no-hold" : tier1_passes_seen ? "--tier1-passes=" : "--tier1-schedule");
+                                                    lanes->tier1_no_hold ? "--tier1-no-hold" : tier1_passes_seen ? "--tier1-passes=" : tier1_sweeps_seen ? "--tier1-sweeps=" : "--tier1-schedule");
     }
     else
     {

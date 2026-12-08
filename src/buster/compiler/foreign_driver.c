@@ -52,6 +52,8 @@ struct ForeignDriver
     uint32_t lanes;
     bool gc;
     bool merge_strings;
+    // --no-merge-debug-strings: the debug sections' strings are concatenated, not merged (foreign_debug_strings.c).
+    bool concatenate_debug_strings;
     bool dedup_unwind;
     bool strip_all;
     bool strip_debug;
@@ -89,6 +91,7 @@ static void foreign_driver_usage(void)
 {
     fprintf(stderr, "usage: link-foreign [-o OUTPUT] [-e ENTRY] [-static] [-pie|-no-pie] [-shared] [-soname NAME] [--dynamic-linker PATH]\n"
                     "                    [--no-dynamic-linker] [--gc-sections|--no-gc-sections] [--merge-strings|--no-merge-strings]\n"
+                    "                    [--merge-debug-strings|--no-merge-debug-strings]\n"
                     "                    [--dedup-unwind|--no-dedup-unwind] [--startup-applies-irelative]\n"
                     "                    [-rpath PATH] [--enable-new-dtags|--disable-new-dtags]\n"
                     "                    [-s|--strip-all] [-S|--strip-debug] [--scalar] [--lanes N] [--time] INPUT... [-L DIR] [-l LIB] [-u NAME]\n"
@@ -284,6 +287,10 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         else if (strcmp(argument, "--merge-strings") == 0 || strcmp(argument, "--no-merge-strings") == 0)
         {
             driver->merge_strings = strcmp(argument, "--merge-strings") == 0;
+        }
+        else if (strcmp(argument, "--merge-debug-strings") == 0 || strcmp(argument, "--no-merge-debug-strings") == 0)
+        {
+            driver->concatenate_debug_strings = strcmp(argument, "--no-merge-debug-strings") == 0;
         }
         else if (strcmp(argument, "--dedup-unwind") == 0 || strcmp(argument, "--no-dedup-unwind") == 0)
         {
@@ -973,6 +980,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .entry = driver.entry,
             .applies_irelative = driver.startup_irelative,
             .strip_debug = driver.strip_all || driver.strip_debug,
+            .concatenate_debug_strings = driver.concatenate_debug_strings,
         };
         ForeignLinkResult result = driver.gc ? foreign_link_build_for_gc(&converted, &foreign, &arena, &names, driver.kind, driver.interpreter, options) :
                                                foreign_link_build_kind(&converted, &foreign, &arena, &names, driver.kind, driver.interpreter, options);

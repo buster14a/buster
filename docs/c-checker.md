@@ -6382,6 +6382,14 @@ decision use the same command-line and source-pragma severity policy: global
 `-Werror` promotes excess warnings, and suppression or a scoped warning mapping
 can keep a declaration accepted where Clang accepts it.
 
+A designator after a braced string literal that filled a `char` array, as in
+`char a[8] = { "abcdef", [2] = 81 };`, is an excess element (#4365). The string
+keeps its bytes, the designated value is skipped, and the warning reads `excess
+elements in char array initializer` at the designator, as Clang's does. The
+global, local and nested forms agree, and the tape path keeps the string too.
+The fixtures are `tests/checker/designator-recovery/string-designators.c` and
+`tests/checker/programs/string-designator-excess`.
+
 The rejected-comma pass uses those completion tokens to publish all of the
 initializer's comma warnings after its conversion errors, including commas in
 accepted siblings. A compound literal's own initializer also gets this recovery.
@@ -7916,7 +7924,14 @@ record's last member whose bound, its declarator's or a typedef's, is an
 integer literal written outside a macro (`int a[2];`, not `int a[N];`), and a
 union's member of one element (`check_common_bounds_flexible`). The array is
 found through implicit conversions only, so a cast's operand isn't checked
-(`((int*)a)[4]`, which clang checks), nor is `*&a[3]`. `-Wunused-function` reports a
+(`((int*)a)[4]`, which clang checks), nor is `*&a[3]`. An argument of a builtin
+that clang type-checks itself is not checked either (#4346): `__builtin_constant_p`,
+the classification, comparison and overflow builtins, the generic bit counts,
+`__builtin_bit_cast`, and every `__atomic_`, `__sync_` and `__c11_atomic_`
+operation. Clang's CheckArrayAccess runs on a call's converted arguments, which
+these builtins never get. A prototyped builtin (`__builtin_expect`,
+`__builtin_popcount`) still checks, and so does a subscript under a comma, an
+operator or a call inside the argument. `-Wunused-function` reports a
 declaration chain once, at its definition when it has one and otherwise at its
 first declaration; a shadowing local use does not keep a file-scope variable
 used. `-Wreturn-stack-address` traces `&x[0]` and `&s.m` to their local object
