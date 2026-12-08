@@ -5746,6 +5746,19 @@ static __attribute__((noinline)) bool tape_cc_library_declaration(TapeCC* cc, ui
     return left;
 }
 
+// Whether a file-scope declaration changes its name's kind (#4332): an enumerator's name declared again, a typedef's
+// as an object or a function, or an object's or a function's as a typedef, clang's "redefinition as different kind of
+// symbol". (A builtin's name, and one not yet bound, may be declared.) A deprecated typedef's name declared again
+// as anything counts (#4252, wider: as the same typedef it stays deprecated in clang, which the new binding wouldn't
+// say).
+static inline bool tape_cc_kind_changes(TapeValueKind bound, bool is_typedef)
+{
+    const uint32_t objects = (1u << TAPE_VALUE_GLOBAL) | (1u << TAPE_VALUE_GLOBAL_GOT) | (1u << TAPE_VALUE_TLS);
+    const uint32_t always = (1u << TAPE_VALUE_IMM) | (1u << TAPE_VALUE_DEPRECATED);
+    const uint32_t changing = always | (is_typedef ? objects : 1u << TAPE_VALUE_TYPEDEF);
+    return ((changing >> bound) & 1u) != 0;
+}
+
 // A declaration with _Thread_local (or __thread): objects with linkage at file scope or a block's extern ones, and a
 // function's static ones. Each is bound as TAPE_VALUE_TLS, whose uses compute its address from the thread pointer
 // (tape_cc_operand_ident_slow).
@@ -5765,6 +5778,11 @@ static __attribute__((noinline, cold)) void tape_cc_thread_declaration(TapeCC* c
             ((declarator.attributes.mode | spec->attributes.mode) != 0) || ((declarator.attributes.flags | spec->attributes.flags) & BUSTER_TAPE_ATTR_PLACED) != 0)
         {
             tape_cc_bail(cc, "a thread-local declaration the path doesn't make");
+        }
+        else if (__builtin_expect(!local && tape_cc_kind_changes(cc->bindings[name].kind, false), 0))
+        {
+            // (As tape_cc_declaration's, #4520: an enumerator's or a typedef's name declared again as an object.)
+            tape_cc_bail(cc, "a file-scope name declared again as another kind of symbol");
         }
         else if (spec->storage != TAPE_STORAGE_STATIC && cc->globals[name] == 0 && tape_cc_library_declaration(cc, name, type, tape_cc_class(cc, type)))
         {
@@ -6554,19 +6572,6 @@ static __attribute__((noinline, cold)) void tape_cc_check_main(TapeCC* cc, uint3
     {
         tape_cc_bail_warning(cc, "a static, variadic or one-parameter main (-Wmain)");
     }
-}
-
-// Whether a file-scope declaration changes its name's kind (#4332): an enumerator's name declared again, a typedef's
-// as an object or a function, or an object's or a function's as a typedef, clang's "redefinition as different kind of
-// symbol". (A builtin's name, and one not yet bound, may be declared.) A deprecated typedef's name declared again
-// as anything counts (#4252, wider: as the same typedef it stays deprecated in clang, which the new binding wouldn't
-// say).
-static inline bool tape_cc_kind_changes(TapeValueKind bound, bool is_typedef)
-{
-    const uint32_t objects = (1u << TAPE_VALUE_GLOBAL) | (1u << TAPE_VALUE_GLOBAL_GOT) | (1u << TAPE_VALUE_TLS);
-    const uint32_t always = (1u << TAPE_VALUE_IMM) | (1u << TAPE_VALUE_DEPRECATED);
-    const uint32_t changing = always | (is_typedef ? objects : 1u << TAPE_VALUE_TYPEDEF);
-    return ((changing >> bound) & 1u) != 0;
 }
 
 // A file-scope declaration's first declarator read. Where a body follows, the tokens from the declaration's first,
