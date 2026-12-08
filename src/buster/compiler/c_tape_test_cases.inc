@@ -6836,3 +6836,10 @@
           "    return r + x * 0;\n"
           "}\n",
     },
+    {
+        .name = "attributes where clang takes them silently stay on the path (#4344)",
+        .argument = 5,
+        .expected = 10,
+        .source_path = "tests/tape/ignored-attributes/accepted.c",
+        .loud = true,
+    },
