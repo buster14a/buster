@@ -3652,7 +3652,7 @@ static __attribute__((noinline, cold)) void tape_cc_weak_end(TapeCC* cc)
         bool attributed = false;
         for (uint32_t j = 0; j < attribute_aliases; j += 1)
         {
-            attributed = attributed || compiled->aliases[j].offset == target_sym;
+            attributed = attributed || (compiled->aliases[j].offset == target_sym && compiled->aliases[j].type == 0);
         }
         const bool defined = (target_flags & BUSTER_TAPE_SYM_DEFINED) != 0 || (alias.cloned != 0 && attributed) ||
                              (target_flags & (BUSTER_TAPE_SYM_TENTATIVE | BUSTER_TAPE_SYM_FUNCTION)) == BUSTER_TAPE_SYM_TENTATIVE;
@@ -3767,6 +3767,97 @@ static __attribute__((noinline, cold)) void tape_cc_declared_first(TapeCC* cc, u
     }
 }
 
+// A weakref attribute (#4245): `static int f(int) __attribute__((weakref("g")));` makes f stand for the symbol g. The
+// object's writer resolves it by that name at the unit's end (tape_object_finish): to the symbol the unit defines
+// under it (f is then g, which is defined, local or not), else to an undefined one the unit refers to by its own
+// declaration (a global reference, as clang's), else a weak undefined symbol g, one for every weakref of that name. So
+// f's uses are an external weak name's until then: through the GOT, its address not taken for nonzero, its calls to its
+// PLT entry, which the link resolves to g's definition where the unit had one. A static object's weakref is no
+// tentative definition: the tentative mark only keeps the declaration's caller from defining it, and the writer takes
+// it away.
+//
+// Clang's errors and what the path doesn't make leave: a weakref in a block, one without a name, one of a name with
+// external linkage, a definition, a name already used, defined (a tentative object too), weak, thread-local or given
+// an asm label or a section, another attribute that changes the symbol (weak, visibility, used), a declaration of the
+// name after the weakref (tape_cc_weakref_again), and a unit compiled with -g (the debug information's entries for
+// it).
+static bool tape_cc_weakref_object_refused(TapeCC* cc, uint32_t type)
+{
+    const uint32_t cls = tape_cc_class(cc, type);
+    const bool flexible = cls == TAPE_CLASS_ARRAY && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0;
+    return cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_VOID || flexible || !tape_cc_type_complete(cc, type);
+}
+
+static __attribute__((noinline, cold)) void tape_cc_weakref(TapeCC* cc, uint32_t sym, const TapeSpec* spec, const TapeAttributes* attributes, bool is_function, bool block)
+{
+    TapeCompiled* const compiled = cc->compiled;
+    TapeObjSym* const symbol = compiled->syms + sym;
+    // (The specifiers' attributes are written first: their name is the first given.)
+    const uint32_t spec_name = spec->attributes.alias & ~BUSTER_TAPE_ALIAS_WEAKREF;
+    const uint32_t target = spec_name != 0 ? spec_name : attributes->alias & ~BUSTER_TAPE_ALIAS_WEAKREF;
+    const uint32_t flags = attributes->flags | spec->attributes.flags;
+    const uint32_t next = tape_cc_peek(cc, 0);
+    if (block)
+    {
+        tape_cc_bail(cc, "a weakref declared in a block (clang's error)");
+    }
+    else if (target == 0)
+    {
+        tape_cc_bail(cc, "a weakref without the name it stands for (clang's error)");
+    }
+    else if ((symbol->flags & BUSTER_TAPE_SYM_STATIC) == 0)
+    {
+        tape_cc_bail(cc, "a weakref of a name with external linkage (clang's error)");
+    }
+    else if (next == TAPE_ASSIGN || next == TAPE_LBRACE)
+    {
+        tape_cc_bail(cc, "a weakref's definition (clang's error)");
+    }
+    else if ((symbol->flags & (BUSTER_TAPE_SYM_REFERENCED | BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_TENTATIVE | BUSTER_TAPE_SYM_WEAK)) != 0 ||
+             symbol->name != 0 || symbol->tls != 0 || (spec->flags & BUSTER_TAPE_SPEC_THREAD) != 0 || (attributes->asm_name | spec->attributes.asm_name) != 0 ||
+             (flags & (BUSTER_TAPE_ATTR_WEAK | BUSTER_TAPE_ATTR_VISIBILITY | BUSTER_TAPE_ATTR_USED | BUSTER_TAPE_ATTR_RODATA)) != 0)
+    {
+        tape_cc_bail(cc, "a weakref of a name used, defined, weak, thread-local or named otherwise");
+    }
+    else if (!is_function && tape_cc_weakref_object_refused(cc, symbol->type))
+    {
+        // (Clang's a tentative definition still: an incomplete type is its error.)
+        tape_cc_bail(cc, "a weakref of an object of a type the path doesn't lay out (an incomplete type)");
+    }
+    else if (BUSTER_TAPE_DWARF)
+    {
+        tape_cc_bail(cc, "a weakref under -g");
+    }
+    else if (compiled->alias_count >= compiled->alias_capacity)
+    {
+        tape_cc_bail(cc, "more aliases than the path keeps");
+    }
+    else
+    {
+        symbol->flags = (uint8_t)((symbol->flags & ~BUSTER_TAPE_SYM_STATIC) | BUSTER_TAPE_SYM_WEAK | (is_function ? 0u : BUSTER_TAPE_SYM_TENTATIVE));
+        symbol->name = target;
+        compiled->aliases[compiled->alias_count] = (TapeReloc){ .offset = sym, .addend = (int32_t)target, .type = BUSTER_TAPE_ALIAS_TYPE_WEAKREF };
+        compiled->alias_count += 1;
+        compiled->weakrefs += 1;
+        cc->symbol_hooks = 1;
+    }
+}
+
+// A declaration of a weakref's name after the weakref leaves: clang checks it against the weakref's (its linkage, its
+// attributes), which the path doesn't.
+static __attribute__((noinline, cold)) void tape_cc_weakref_again(TapeCC* cc, const TapeObjSym* symbol)
+{
+    const TapeCompiled* const compiled = cc->compiled;
+    const uint32_t sym = (uint32_t)(symbol - compiled->syms);
+    for (uint32_t i = 0; i < compiled->alias_count; i += 1)
+    {
+        if (compiled->aliases[i].type == BUSTER_TAPE_ALIAS_TYPE_WEAKREF && compiled->aliases[i].offset == sym)
+        {
+            tape_cc_bail(cc, "a declaration of a weakref's name after the weakref");
+        }
+    }
+}
+
 // A later declaration of such a name: an alias's (tape_cc_weak_again), and the pushed visibility.
 static __attribute__((noinline, cold)) void tape_cc_declared_again(TapeCC* cc, uint32_t name, TapeObjSym* symbol, bool block, uint32_t flags)
 {
@@ -3777,6 +3868,10 @@ static __attribute__((noinline, cold)) void tape_cc_declared_again(TapeCC* cc, u
     if (cc->visibility_used)
     {
         tape_cc_pragma_visibility_apply(cc, symbol, block, flags);
+    }
+    if (cc->compiled->weakrefs != 0)
+    {
+        tape_cc_weakref_again(cc, symbol);
     }
 }
 
@@ -3944,10 +4039,20 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
         symbol->extra_flags |= (uint8_t)(protected_bit | BUSTER_TAPE_SYM_VISIBLE);
     }
     const uint32_t alias = attributes->alias != 0 ? attributes->alias : spec->attributes.alias;
-    if (alias != 0)
+    if (__builtin_expect(((attributes->alias | spec->attributes.alias) & BUSTER_TAPE_ALIAS_WEAKREF) != 0, 0))
+    {
+        tape_cc_weakref(cc, sym, spec, attributes, is_function, block);
+    }
+    else if (alias != 0)
     {
         // Another name of a symbol the unit defines: the object's writer finds that one by its name, at the unit's end.
-        if (compiled->alias_count >= compiled->alias_capacity)
+        // A declaration of an object that is a definition, a tentative one too, with external linkage is clang's error
+        // (handleAliasAttr's err_alias_is_definition); a static one's tentative definition is a declaration (#4245).
+        if (!is_function && spec->storage != TAPE_STORAGE_EXTERN && (symbol->flags & BUSTER_TAPE_SYM_STATIC) == 0)
+        {
+            tape_cc_bail(cc, "an alias on an object's definition with external linkage (clang's error)");
+        }
+        else if (compiled->alias_count >= compiled->alias_capacity)
         {
             tape_cc_bail(cc, "more aliases than the path keeps");
         }

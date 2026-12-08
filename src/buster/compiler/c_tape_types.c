@@ -1272,6 +1272,10 @@ _Static_assert((BUSTER_TAPE_ATTR_PACKED | BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAP
                     BUSTER_TAPE_ATTR_HOT + BUSTER_TAPE_ATTR_COLD + BUSTER_TAPE_ATTR_FUNCTION_ALONE + BUSTER_TAPE_ATTR_UNAVAILABLE + BUSTER_TAPE_ATTR_PARAMETERS),
                "each attribute flag has a bit of its own (two branches once gave two of them one)");
 
+// TapeAttributes.alias's bit for a weakref attribute (#4245): the name, the first that a weakref's or an alias's string
+// gives, is then the symbol the declared name stands for (tape_cc_weakref), not another name of a defined one.
+#define BUSTER_TAPE_ALIAS_WEAKREF 0x80000000u
+
 // TapeAttributes.mode's bits for a vector_size attribute and a transparent_union one, so that a declaration's one test
 // of its mode finds them all; a vector_size's bytes are in its bits from BUSTER_TAPE_MODE_VECTOR_SHIFT.
 #define BUSTER_TAPE_MODE_VECTOR 0x100u
@@ -1287,7 +1291,8 @@ struct TapeAttributes
     uint32_t asm_name;         // 0, or an asm label's name (TapeCompiled.names)
     uint32_t mode;             // 0, or a mode attribute's size in bytes (0xff: a mode the path has no type for), and
                                // BUSTER_TAPE_MODE_*
-    uint32_t alias;            // 0, or the symbol's name an alias attribute gives (TapeCompiled.names)
+    uint32_t alias;            // 0, or the symbol's name an alias attribute gives (TapeCompiled.names), with
+                               // BUSTER_TAPE_ALIAS_WEAKREF where a weakref attribute was read too
     uint32_t format;           // 0, or a format attribute's kind | its string's index << 8 | first data argument's << 16
                                // (0xff: none), the indices from 0 (#3820)
     uint32_t nonnull;          // the parameters a nonnull attribute names, a bit each from 0 (all: every pointer's), #3820
@@ -1341,6 +1346,7 @@ typedef enum TapeAttributeAction
     TAPE_ATTRIBUTE_SENTINEL,
     TAPE_ATTRIBUTE_NO_SANITIZE,
     TAPE_ATTRIBUTE_UNAVAILABLE,
+    TAPE_ATTRIBUTE_WEAKREF,    // weakref: TapeAttributes.alias's BUSTER_TAPE_ALIAS_WEAKREF (tape_cc_weakref, #4245)
     TAPE_ATTRIBUTE_UNKNOWN     // GCC's, which clang doesn't know: -Wunknown-attributes (access, optimize)
 } TapeAttributeAction;
 
@@ -1409,6 +1415,7 @@ static const TapeAttributeName tape_attribute_names[] = {
     { "alias", TAPE_ATTRIBUTE_ALIAS },
     { "unavailable", TAPE_ATTRIBUTE_UNAVAILABLE },
     { "cleanup", TAPE_ATTRIBUTE_CLEANUP },
+    { "weakref", TAPE_ATTRIBUTE_WEAKREF },
     { "access", TAPE_ATTRIBUTE_UNKNOWN },
     { "optimize", TAPE_ATTRIBUTE_UNKNOWN },
 };
@@ -1545,6 +1552,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_attr_lookup(const TapeCC
                 if (len == 4u && memcmp(name, "weak", 4u) == 0) { action = TAPE_ATTRIBUTE_WEAK; }
                 else if (len == 18u && memcmp(name, "warn_unused_result", 18u) == 0) { action = TAPE_ATTRIBUTE_MUST_USE; }
                 else if (len == 7u && memcmp(name, "warning", 7u) == 0) { action = TAPE_ATTRIBUTE_DIAGNOSE; }
+                else if (len == 7u && memcmp(name, "weakref", 7u) == 0) { action = TAPE_ATTRIBUTE_WEAKREF; }
                 break;
             default:
                 break;
@@ -1679,6 +1687,38 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_vector_size(TapeCC
     }
     attributes->mode = (attributes->mode & 0xffffu) | BUSTER_TAPE_MODE_VECTOR | ((uint32_t)value << BUSTER_TAPE_MODE_VECTOR_SHIFT);
     cc->vector_pending += 1;
+}
+
+// weakref, weakref() or weakref("name") (#4245): the declared name stands for the symbol of that name, or of the name
+// an alias attribute gives; the first given is the one (clang's first AliasAttr: weakref("a") adds one). Where it is
+// applied, and what the path refuses of it: tape_cc_weakref.
+static __attribute__((noinline, cold)) void tape_cc_attribute_weakref(TapeCC* cc, TapeAttributes* attributes, bool arguments)
+{
+    attributes->alias |= BUSTER_TAPE_ALIAS_WEAKREF;
+    if (arguments)
+    {
+        cc->pos += 1;
+        if (tape_cc_peek(cc, 0) == TAPE_STRING && tape_cc_peek(cc, 1) == TAPE_RPAREN)
+        {
+            const TapeString* const string = cc->tape->strings + cc->data[cc->pos];
+            const uint32_t target = string->prefix == 0 && string->length != 0 ? tape_object_name(cc->compiled, (const char*)cc->tape->string_bytes + string->offset, string->length) : 0;
+            if (target == 0)
+            {
+                tape_cc_bail(cc, "a weakref attribute the path doesn't read");
+            }
+            else
+            {
+                tape_cc_unevaluated_string(cc);
+                attributes->alias |= (attributes->alias & ~BUSTER_TAPE_ALIAS_WEAKREF) != 0 ? 0u : target;
+                cc->pos += 1;
+            }
+        }
+        else if (tape_cc_peek(cc, 0) != TAPE_RPAREN)
+        {
+            tape_cc_bail(cc, "a weakref attribute the path doesn't read");
+        }
+        tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a weakref's name");
+    }
 }
 
 // A section by name: ".rodata" alone, which changes nothing the path places: clang makes the section writable for an
@@ -2247,10 +2287,16 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                             else
                             {
                                 tape_cc_unevaluated_string(cc);
-                                attributes->alias = target;
+                                // (Beside a weakref, the first name given is the one, as clang's first AliasAttr.)
+                                const bool kept = (attributes->alias & BUSTER_TAPE_ALIAS_WEAKREF) != 0 && (attributes->alias & ~BUSTER_TAPE_ALIAS_WEAKREF) != 0;
+                                attributes->alias = kept ? attributes->alias : (attributes->alias & BUSTER_TAPE_ALIAS_WEAKREF) | target;
                                 cc->pos += 1;
                                 tape_cc_expect(cc, TAPE_RPAREN, "expected ) after an alias's name");
                             }
+                        }
+                        else if (action == TAPE_ATTRIBUTE_WEAKREF)
+                        {
+                            tape_cc_attribute_weakref(cc, attributes, arguments);
                         }
                         else if (action == TAPE_ATTRIBUTE_TARGET && arguments && tape_cc_peek(cc, 1) == TAPE_STRING && tape_cc_string_is(cc, cc->pos + 1u, "default"))
                         {
