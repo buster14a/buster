@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// The import path's benchmark: what reading files into the link representation costs on the object reader's vector
-// path and on its exact path (docs/object-writer-and-linker.md, "Step 5's phases, data-parallel"), and by the
-// libraries' one reader and the archives'.
+// The import path's benchmark: what reading files into the link representation costs by the objects' one reader
+// (docs/object-writer-and-linker.md, "Step 5's phases, data-parallel"), the libraries' and the archives'.
 //
 // Usage: build/compiler benchmark-import [--units N] [--functions N] [--seed N] [--library PATH]... [--archive PATH]...
 //        build/compiler benchmark-import --reads N [--library PATH]... [--archive PATH]...
@@ -16,13 +15,12 @@
 //   - runtime objects: this system's crt objects and libc_nonshared.a's members, as runtime_import finds them;
 //   - static runtime objects: a static executable's crt objects and its archives' members (libgcc.a, libgcc_eh.a,
 //     libatomic.a where GCC has it, and libc.a), as runtime_import_static finds them.
-// Each run imports every object of its case into a link of its own (import_object_capacity's room), the paths taking
-// turns, and checks that both make the same records: the time per object, and per record (each symbol table entry and
-// relocation). Then the files: this system's libc.so.6 and each --library, read by import_library, per export and
+// Each run imports every object of its case into a link of its own (import_object_capacity's room): the time per
+// object, and per record (each symbol table entry and relocation). Then the files: this system's libc.so.6 and each --library, read by import_library, per export and
 // reference; libc_nonshared.a and each --archive, by import_archive, per index entry (per member, of an archive
 // without an index); and for each library, the exports' index (import_library_index) against the open-addressing
 // table it replaced, built and then looked up for every export's name and every reference's; libc.so's script, which
-// only the exact path reads; runtime_import end to end, as a link without the snapshot would run it; the static
+// one reader reads a byte at a time; runtime_import end to end, as a link without the snapshot would run it; the static
 // runtime's archives, by import_archive; and runtime_import_static and runtime_import_static_pie end to end (a static
 // PIE's runtime is the static executable's archives with rcrt1.o, crtbeginS.o and crtendS.o for crt1.o, crtbeginT.o
 // and crtend.o, so the static rows above are its too). Each figure is the median of BUSTER_IMPORT_BENCHMARK_RUNS runs
@@ -31,7 +29,7 @@
 // times: one line a file of its path, a library's exports and references or an archive's members and index entries,
 // and the median run's cycles and instructions a read, for the counters and profiles of a file too small for one read
 // to time (#3453).
-// The exit status is 1 if the arguments are invalid, a case or a file can't be made or read, or the paths disagree.
+// The exit status is 1 if the arguments are invalid, or a case or a file can't be made or read.
 
 #include "host_isa.h"
 #include <stdint.h>
@@ -80,18 +78,6 @@ struct String8
 #define BUSTER_IMPORT_BENCHMARK_ARENA_BYTES (1ull << 36)
 #define BUSTER_IMPORT_BENCHMARK_MAX_FILES 16
 #define BUSTER_IMPORT_BENCHMARK_CASES 5
-
-typedef enum ImportBenchmarkPath
-{
-    IMPORT_BENCHMARK_VECTOR,
-    IMPORT_BENCHMARK_EXACT,
-    IMPORT_BENCHMARK_PATHS,
-} ImportBenchmarkPath;
-
-static const char* const import_benchmark_path_names[IMPORT_BENCHMARK_PATHS] = {
-    [IMPORT_BENCHMARK_VECTOR] = "vector",
-    [IMPORT_BENCHMARK_EXACT] = "exact",
-};
 
 // A case: its objects' bytes, and what they hold.
 typedef struct ImportBenchmarkCase ImportBenchmarkCase;
@@ -243,97 +229,55 @@ static bool import_benchmark_runtime(ImportBenchmarkCase* benchmark, Runtime* ru
 // ---------------------------------------------------------------------------------------------------------------------
 // Runs
 
-// Imports every object of the case on one path into `link`, made with the case's room from `arena`.
-static bool import_benchmark_import(const ImportBenchmarkCase* benchmark, ImportBenchmarkPath path, Link* link, Arena* arena)
+// Imports every object of the case into `link`, made with the case's room from `arena`.
+static bool import_benchmark_import(const ImportBenchmarkCase* benchmark, Link* link, Arena* arena)
 {
     bool result = link_initialize(link, arena, arena, benchmark->capacity);
     for (uint32_t i = 0; result && i < benchmark->object_count; i += 1)
     {
         ImportObject object;
-        if (path == IMPORT_BENCHMARK_VECTOR)
-        {
-            result = import_object_vector(link, benchmark->objects[i], i, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, arena, &object);
-        }
-        else
-        {
-            result = import_object_scalar(link, benchmark->objects[i], i, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, arena, &object).error == IMPORT_ERROR_NONE;
-        }
+        result = import_object(link, benchmark->objects[i], i, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, arena, &object).error == IMPORT_ERROR_NONE;
     }
     return result;
 }
 
-// Whether two links hold the same records, every column of every table.
-static bool import_benchmark_same(const Link* a, const Link* b)
-{
-    bool result = a->names.count == b->names.count && a->atoms.count == b->atoms.count && a->symbols.count == b->symbols.count && a->fixups.count == b->fixups.count &&
-                  a->fixups.wide_count == b->fixups.wide_count;
-    for (NameId name = 1; result && name < a->names.count; name += 1)
-    {
-        result = a->names.length[name] == b->names.length[name] && a->names.hash[name] == b->names.hash[name] &&
-                 memcmp(a->names.bytes[name], b->names.bytes[name], (uint64_t)a->names.length[name] + 1) == 0;
-    }
-    const uint64_t atoms = a->atoms.count;
-    const uint64_t symbols = a->symbols.count;
-    const uint64_t fixups = a->fixups.count;
-    result = result && memcmp(a->atoms.class, b->atoms.class, atoms) == 0 && memcmp(a->atoms.alignment_log2, b->atoms.alignment_log2, atoms) == 0 &&
-             memcmp(a->atoms.unit, b->atoms.unit, atoms * sizeof(uint32_t)) == 0 && memcmp(a->atoms.size, b->atoms.size, atoms * sizeof(uint64_t)) == 0 &&
-             memcmp(a->atoms.bytes, b->atoms.bytes, atoms * sizeof(uint8_t*)) == 0 && memcmp(a->atoms.fixup_begin, b->atoms.fixup_begin, atoms * sizeof(FixupId)) == 0 &&
-             memcmp(a->atoms.fixup_count, b->atoms.fixup_count, atoms * sizeof(uint32_t)) == 0;
-    result = result && memcmp(a->symbols.name, b->symbols.name, symbols * sizeof(NameId)) == 0 && memcmp(a->symbols.atom, b->symbols.atom, symbols * sizeof(AtomId)) == 0 &&
-             memcmp(a->symbols.value, b->symbols.value, symbols * sizeof(uint64_t)) == 0 && memcmp(a->symbols.size, b->symbols.size, symbols * sizeof(uint64_t)) == 0 &&
-             memcmp(a->symbols.flags, b->symbols.flags, symbols) == 0 && memcmp(a->symbols.source, b->symbols.source, symbols) == 0;
-    result = result && memcmp(a->fixups.offset, b->fixups.offset, fixups * sizeof(uint32_t)) == 0 && memcmp(a->fixups.target, b->fixups.target, fixups * sizeof(SymbolId)) == 0 &&
-             memcmp(a->fixups.addend, b->fixups.addend, fixups * sizeof(int32_t)) == 0 && memcmp(a->fixups.kind, b->fixups.kind, fixups) == 0 &&
-             memcmp(a->fixups.wide_addends, b->fixups.wide_addends, (uint64_t)a->fixups.wide_count * sizeof(int64_t)) == 0;
-    result = result && a->priorities.count == b->priorities.count && memcmp(a->priorities.atom, b->priorities.atom, a->priorities.count * sizeof(AtomId)) == 0 &&
-             memcmp(a->priorities.priority, b->priorities.priority, a->priorities.count * sizeof(uint16_t)) == 0;
-    return result;
-}
-
-// The case's runs, the paths taking turns, after a warm-up run of each that checks they agree.
+// The case's runs, after a warm-up run.
 static bool import_benchmark_case(const ImportBenchmarkCase* benchmark, Arena* arena)
 {
     const uint64_t position = arena->length;
-    Link vector;
-    Link exact;
-    bool result = import_benchmark_import(benchmark, IMPORT_BENCHMARK_VECTOR, &vector, arena) && import_benchmark_import(benchmark, IMPORT_BENCHMARK_EXACT, &exact, arena);
-    result = result && import_benchmark_same(&vector, &exact);
+    Link warm;
+    bool result = import_benchmark_import(benchmark, &warm, arena);
     arena_pop_to(arena, position);
     const int cycles_counter = import_benchmark_counter(PERF_COUNT_HW_CPU_CYCLES);
     const int instructions_counter = import_benchmark_counter(PERF_COUNT_HW_INSTRUCTIONS);
-    uint64_t nanoseconds[IMPORT_BENCHMARK_PATHS][BUSTER_IMPORT_BENCHMARK_RUNS];
-    uint64_t cycles[IMPORT_BENCHMARK_PATHS][BUSTER_IMPORT_BENCHMARK_RUNS];
-    uint64_t instructions[IMPORT_BENCHMARK_PATHS][BUSTER_IMPORT_BENCHMARK_RUNS];
+    uint64_t nanoseconds[BUSTER_IMPORT_BENCHMARK_RUNS];
+    uint64_t cycles[BUSTER_IMPORT_BENCHMARK_RUNS];
+    uint64_t instructions[BUSTER_IMPORT_BENCHMARK_RUNS];
     for (uint32_t run = 0; result && run < BUSTER_IMPORT_BENCHMARK_RUNS; run += 1)
     {
-        for (uint32_t turn = 0; result && turn < IMPORT_BENCHMARK_PATHS; turn += 1)
-        {
-            const ImportBenchmarkPath path = (ImportBenchmarkPath)((run + turn) % IMPORT_BENCHMARK_PATHS);
-            Link link;
-            const uint64_t cycles_before = import_benchmark_count(cycles_counter);
-            const uint64_t instructions_before = import_benchmark_count(instructions_counter);
-            const uint64_t start = import_benchmark_now();
-            result = import_benchmark_import(benchmark, path, &link, arena);
-            const uint64_t end = import_benchmark_now();
-            cycles[path][run] = import_benchmark_count(cycles_counter) - cycles_before;
-            instructions[path][run] = import_benchmark_count(instructions_counter) - instructions_before;
-            nanoseconds[path][run] = end - start;
-            arena_pop_to(arena, position);
-        }
+        Link link;
+        const uint64_t cycles_before = import_benchmark_count(cycles_counter);
+        const uint64_t instructions_before = import_benchmark_count(instructions_counter);
+        const uint64_t start = import_benchmark_now();
+        result = import_benchmark_import(benchmark, &link, arena);
+        const uint64_t end = import_benchmark_now();
+        cycles[run] = import_benchmark_count(cycles_counter) - cycles_before;
+        instructions[run] = import_benchmark_count(instructions_counter) - instructions_before;
+        nanoseconds[run] = end - start;
+        arena_pop_to(arena, position);
     }
     if (!result)
     {
-        printf("%s: the paths disagree or fail\n", benchmark->name);
+        printf("%s: an object can't be read\n", benchmark->name);
     }
-    for (uint32_t path = 0; result && path < IMPORT_BENCHMARK_PATHS; path += 1)
+    else
     {
-        const double time = (double)import_benchmark_median(nanoseconds[path], BUSTER_IMPORT_BENCHMARK_RUNS);
-        const double cycle_count = (double)import_benchmark_median(cycles[path], BUSTER_IMPORT_BENCHMARK_RUNS);
-        const double instruction_count = (double)import_benchmark_median(instructions[path], BUSTER_IMPORT_BENCHMARK_RUNS);
+        const double time = (double)import_benchmark_median(nanoseconds, BUSTER_IMPORT_BENCHMARK_RUNS);
+        const double cycle_count = (double)import_benchmark_median(cycles, BUSTER_IMPORT_BENCHMARK_RUNS);
+        const double instruction_count = (double)import_benchmark_median(instructions, BUSTER_IMPORT_BENCHMARK_RUNS);
         const double records = (double)benchmark->records;
-        printf("  %-6s %10.2f µs  %8.2f µs/object  %6.2f ns/record  %6.2f cycles/record  %6.2f instructions/record  IPC %4.2f\n", import_benchmark_path_names[path],
-               time / 1000.0, time / 1000.0 / benchmark->object_count, time / records, cycle_count / records, instruction_count / records,
-               cycle_count != 0 ? instruction_count / cycle_count : 0.0);
+        printf("  import_object %10.2f µs  %8.2f µs/object  %6.2f ns/record  %6.2f cycles/record  %6.2f instructions/record  IPC %4.2f\n", time / 1000.0,
+               time / 1000.0 / benchmark->object_count, time / records, cycle_count / records, instruction_count / records, cycle_count != 0.0 ? instruction_count / cycle_count : 0.0);
     }
     if (cycles_counter >= 0)
     {
@@ -577,7 +521,7 @@ static bool import_benchmark_index(const char* name, String8 bytes, int cycles_c
     return result;
 }
 
-// libc.so's script, read by import_script, which has no vector path: the whole script, per byte.
+// libc.so's script, read by import_script a byte at a time: the whole script, per byte.
 static bool import_benchmark_script(String8 path, int cycles_counter, int instructions_counter, Arena* arena)
 {
     const uint64_t position = arena->length;

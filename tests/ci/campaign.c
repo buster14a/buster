@@ -24,6 +24,7 @@ struct CampaignFixture
     char outcomes[PATH_MAX];
     char output[PATH_MAX];
     unsigned cases;
+    unsigned extra_inputs;
     bool split;
 };
 
@@ -170,6 +171,16 @@ static int campaign_test_call(CampaignFixture* fixture, const char* operation, c
     return campaign_test_wait(campaign_test_spawn(fixture, operation, block, attempt, id, mode));
 }
 
+// Extra inputs make a contract hash as many files as a real campaign does, each with its own bytes.
+static bool campaign_test_extra_input(const CampaignFixture* fixture, unsigned index, char path[PATH_MAX], char text[64])
+{
+    char name[32];
+    snprintf(name, sizeof(name), "input-%u", index);
+    snprintf(text, 64, "immutable prepared input %u\n", index);
+    bool valid = campaign_test_path(path, fixture->directory, name);
+    return valid;
+}
+
 static bool campaign_test_contract(CampaignFixture* fixture, unsigned seconds, unsigned campaign_seconds)
 {
     char digest[65];
@@ -178,8 +189,17 @@ static bool campaign_test_contract(CampaignFixture* fixture, unsigned seconds, u
     valid = file != NULL;
     if (file != NULL)
     {
-        fprintf(file, "{\"version\":1,\"request\":\"%064x\",\"source\":\"%040x\",\"base\":\"%040x\",\"harness\":\"%064x\",\"corpus\":\"%064x\",\"config\":\"%064x\",\"campaign_seconds\":%u,\"inputs\":[{\"path\":\"%s\",\"sha256\":\"%s\"}],\"blocks\":[",
+        fprintf(file, "{\"version\":1,\"request\":\"%064x\",\"source\":\"%040x\",\"base\":\"%040x\",\"harness\":\"%064x\",\"corpus\":\"%064x\",\"config\":\"%064x\",\"campaign_seconds\":%u,\"inputs\":[{\"path\":\"%s\",\"sha256\":\"%s\"}",
             1, 2, 3, 4, 5, 6, campaign_seconds, fixture->input, digest);
+        for (unsigned i = 0; valid && i < fixture->extra_inputs; i += 1)
+        {
+            char path[PATH_MAX];
+            char text[64];
+            char extra[65];
+            valid = campaign_test_extra_input(fixture, i, path, text) && perf_sha256((PerfBytes){ .data = (const unsigned char*)text, .size = strlen(text) }, extra);
+            fprintf(file, ",{\"path\":\"%s\",\"sha256\":\"%s\"}", path, extra);
+        }
+        fputs("],\"blocks\":[", file);
         const unsigned blocks = fixture->split ? 2 : 1;
         for (unsigned block = 0; block < blocks; block += 1)
         {
@@ -193,25 +213,43 @@ static bool campaign_test_contract(CampaignFixture* fixture, unsigned seconds, u
             fputs("]}", file);
         }
         fputs("]}\n", file);
-        valid = !ferror(file);
+        valid = !ferror(file) && valid;
         valid = fclose(file) == 0 && valid;
+    }
+    return valid;
+}
+
+static bool campaign_test_extra_inputs(const CampaignFixture* fixture)
+{
+    bool valid = true;
+    for (unsigned i = 0; valid && i < fixture->extra_inputs; i += 1)
+    {
+        char path[PATH_MAX];
+        char text[64];
+        valid = campaign_test_extra_input(fixture, i, path, text) && campaign_test_write(path, (PerfBytes){ .data = (const unsigned char*)text, .size = strlen(text) });
+    }
+    return valid;
+}
+
+static bool campaign_test_fixture_inputs(CampaignFixture* fixture, const char* root, const char* name, unsigned cases, bool split, unsigned seconds, unsigned total, unsigned extra_inputs)
+{
+    *fixture = (CampaignFixture){ .cases = cases, .extra_inputs = extra_inputs, .split = split };
+    bool valid = campaign_test_path(fixture->directory, root, name) && mkdir(fixture->directory, 0700) == 0 &&
+        campaign_test_path(fixture->contract, fixture->directory, "plan.json") && campaign_test_path(fixture->state, fixture->directory, "state") &&
+        campaign_test_path(fixture->input, fixture->directory, "input") && campaign_test_path(fixture->trace, fixture->directory, "executions.txt") &&
+        campaign_test_path(fixture->outcomes, fixture->directory, "outcomes.json") && campaign_test_write(fixture->input, perf_literal(campaign_test_input)) &&
+        campaign_test_extra_inputs(fixture) && campaign_test_contract(fixture, seconds, total) && campaign_test_call(fixture, "init", NULL, NULL, NULL, NULL) == 0;
+    campaign_test_expect(valid, name);
+    if (!valid)
+    {
+        fprintf(stderr, "fixture failed at %s\n", fixture->output);
     }
     return valid;
 }
 
 static bool campaign_test_fixture(CampaignFixture* fixture, const char* root, const char* name, unsigned cases, bool split, unsigned seconds, unsigned total)
 {
-    *fixture = (CampaignFixture){ .cases = cases, .split = split };
-    bool valid = campaign_test_path(fixture->directory, root, name) && mkdir(fixture->directory, 0700) == 0 &&
-        campaign_test_path(fixture->contract, fixture->directory, "plan.json") && campaign_test_path(fixture->state, fixture->directory, "state") &&
-        campaign_test_path(fixture->input, fixture->directory, "input") && campaign_test_path(fixture->trace, fixture->directory, "executions.txt") &&
-        campaign_test_path(fixture->outcomes, fixture->directory, "outcomes.json") && campaign_test_write(fixture->input, perf_literal(campaign_test_input)) &&
-        campaign_test_contract(fixture, seconds, total) && campaign_test_call(fixture, "init", NULL, NULL, NULL, NULL) == 0;
-    campaign_test_expect(valid, name);
-    if (!valid)
-    {
-        fprintf(stderr, "fixture failed at %s\n", fixture->output);
-    }
+    bool valid = campaign_test_fixture_inputs(fixture, root, name, cases, split, seconds, total, 0);
     return valid;
 }
 
@@ -446,6 +484,44 @@ static void campaign_test_identity(const char* root)
     }
 }
 
+// A real campaign verifies its inputs on several threads; every changed or missing one must still refuse the attempt.
+static void campaign_test_many_inputs(const char* root)
+{
+    CampaignFixture fixture;
+    if (campaign_test_fixture_inputs(&fixture, root, "many-inputs", 1, false, 5, 30, 40))
+    {
+        char path[PATH_MAX];
+        char text[64];
+        bool valid = campaign_test_extra_input(&fixture, 37, path, text);
+        campaign_test_expect(valid && campaign_test_write(path, perf_literal("changed late input\n")) && campaign_test_call(&fixture, "begin", "all", "changed", NULL, NULL) != 0, "a changed input among many refuses begin");
+        PerfBuffer output = { 0 };
+        valid = perf_read_file(fixture.output, &output) && memchr(output.data, 0, output.size) == NULL;
+        char* text_output = valid ? realloc(output.data, output.size + 1) : NULL;
+        if (text_output != NULL)
+        {
+            text_output[output.size] = 0;
+            output.data = (unsigned char*)text_output;
+        }
+        // Whole lines: the first input's path is a prefix of every extra one's.
+        char changed[PATH_MAX + 2];
+        char other[PATH_MAX];
+        char other_line[PATH_MAX + 2];
+        char first_line[PATH_MAX + 2];
+        char other_text[64];
+        valid = text_output != NULL && campaign_test_extra_input(&fixture, 36, other, other_text);
+        snprintf(changed, sizeof(changed), " %s\n", path);
+        snprintf(other_line, sizeof(other_line), " %s\n", other);
+        snprintf(first_line, sizeof(first_line), " %s\n", fixture.input);
+        valid = valid && strstr(text_output, changed) != NULL && strstr(text_output, other_line) == NULL && strstr(text_output, first_line) == NULL;
+        campaign_test_expect(valid, "the refusal names the changed input and no matching one");
+        free(output.data);
+        campaign_test_expect(unlink(path) == 0 && campaign_test_call(&fixture, "begin", "all", "missing", NULL, NULL) != 0, "a missing input among many refuses begin");
+        campaign_test_expect(campaign_test_write(path, (PerfBytes){ .data = (const unsigned char*)text, .size = strlen(text) }) && campaign_test_call(&fixture, "begin", "all", "restored", NULL, NULL) == 0, "restored inputs can begin");
+        campaign_test_expect(campaign_test_call(&fixture, "step", "all", "restored", "alpha", "serial") == 0, "a step verifies every input before and after its command");
+        campaign_test_expect(campaign_test_outcomes(&fixture, "success", NULL, NULL) && campaign_test_call(&fixture, "finish", "all", "restored", NULL, NULL) == 0, "a block with many verified inputs completes");
+    }
+}
+
 static void campaign_test_concurrency(const char* root)
 {
     CampaignFixture fixture;
@@ -669,6 +745,7 @@ int main(int argc, char** argv)
             campaign_test_tampering(root);
             campaign_test_identity(root);
             campaign_test_concurrency(root);
+            campaign_test_many_inputs(root);
             campaign_test_limits(root);
             campaign_test_owner_death(root);
         }

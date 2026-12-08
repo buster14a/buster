@@ -4,7 +4,7 @@
 // Binding's benchmark: what joining the C runtime to a program's link and binding its names costs
 // (docs/object-writer-and-linker.md, "Step 5's phases, data-parallel" and "Static links, as built").
 //
-// Usage: build/compiler benchmark-bind [--functions LIST] [--seed N]
+// Usage: build/compiler benchmark-bind [--functions LIST] [--discards LIST] [--blocked LIST] [--seed N]
 //
 // Run it under the 9700X's lock pinned to one CPU (taskset -c 2 ...). For each count of workers in --functions (1, 64,
 // 2000 and 102400 by default), a generated program that calls libc, of 200 workers per unit as synth's translation
@@ -21,6 +21,12 @@
 //     (bind_closure), per member found;
 //   - end: bind_end, after the program's atoms: the members joined (for a static runtime, the closure among it), every
 //     name bound, the crt objects after the program joined, and the exports found.
+// Then the joins of members made by hand that each discard a COMDAT group (bind_benchmark_discards), per member, for
+// members of 1 to 1,024 atoms (--discards takes the list of sizes). Then, for each static runtime, the closure of a
+// link of main and weak definitions of N names that members define too (bind_benchmark_blocked), per closure: none,
+// then 1 to 1,024 (--blocked takes the list of counts) of the names that the members of a link of main alone refer to,
+// whose references then load nothing, so that the closure shrinks, and of names of members that link doesn't load and
+// its members don't refer to, which leave the closure its size.
 // Cycles and instructions come from the hardware counters (zero when unavailable). The exit status is 1 if the arguments
 // are invalid, or a program can't be made or bound.
 
@@ -453,6 +459,349 @@ static bool bind_benchmark_parse_list(const char* text, uint32_t* values, uint32
     return result && n != 0;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// The joins that discard COMDAT groups
+
+#define BUSTER_BIND_BENCHMARK_DISCARD_ATOMS 4096
+#define BUSTER_BIND_BENCHMARK_DISCARD_LOCALS 3
+#define BUSTER_BIND_BENCHMARK_DISCARD_FIXUPS 12
+
+static const uint32_t bind_benchmark_discard_sizes[] = { 1, 2, 4, 8, 16, 64, 256, 1024 };
+
+// The joins of BUSTER_BIND_BENCHMARK_DISCARD_ATOMS / `count` members made by hand, of `count` atoms each, to a link
+// that has their COMDAT groups' signature already, so that each discards its group: its first atom and every eighth
+// after it (a libc member that discards one has 6 to 10 atoms and discards one). An atom has three local symbols and a
+// global definition of a name of its own, and twelve fixups, to its local symbols and to its member's global ones, one
+// in eight with a wide addend. The figure is one run's joins, per member.
+static bool bind_benchmark_discards(uint32_t count, BindBenchmarkClock* clock, Arena* arena)
+{
+    static BindBenchmarkFigure figure;
+    static uint64_t data[BUSTER_BIND_BENCHMARK_DISCARD_FIXUPS];
+    const uint64_t length = arena->length;
+    const uint32_t members = BUSTER_BIND_BENCHMARK_DISCARD_ATOMS / count;
+    const uint32_t atom_total = members * count;
+    const uint32_t piece_count = RUNTIME_OBJECTS + members;
+    const uint32_t symbols_each = BUSTER_BIND_BENCHMARK_DISCARD_LOCALS + 1;
+    const LinkCapacity capacity = {
+        .names = atom_total + 8,
+        .atoms = atom_total + 8,
+        .symbols = symbols_each * atom_total + 8,
+        .fixups = BUSTER_BIND_BENCHMARK_DISCARD_FIXUPS * atom_total + 8,
+        .wide_addends = BUSTER_BIND_BENCHMARK_DISCARD_FIXUPS * atom_total + 8,
+        .priorities = 8,
+    };
+    RuntimePiece* pieces = BUSTER_ARENA_PUSH_ARRAY(arena, RuntimePiece, piece_count);
+    RuntimeGroup* groups = BUSTER_ARENA_PUSH_ARRAY(arena, RuntimeGroup, members);
+    uint32_t* group_begin = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)piece_count + 1);
+    AtomId* group_atoms = BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, atom_total);
+    uint32_t* symbol_names = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)capacity.symbols + 1);
+    SymbolId* globals = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, count);
+    SymbolId* name_symbols = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, atom_total);
+    uint32_t* named = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, atom_total);
+    Runtime runtime = {
+        .kind = RUNTIME_KIND_STATIC,
+        .pieces = pieces,
+        .member_count = members,
+        .symbol_names = symbol_names,
+        .group_begin = group_begin,
+        .groups = groups,
+        .group_atoms = group_atoms,
+        .group_signatures = 1,
+        .global_names = { .count = atom_total },
+    };
+    Link link = { 0 };
+    // The link's tables and names start 2,112 and 1,344 bytes into their pages, the runtime's at their pages' starts: with
+    // both at the same place in a page, as two reservations of one layout are, a record's load from the runtime and the
+    // store of the record before it to the link share their addresses' low twelve bits, which a link's tables and a
+    // runtime's or a snapshot's, laid out apart, don't, and the processor takes for a store to forward from.
+    Arena tables = arena_reserve(link_capacity_bytes(capacity) + 4096);
+    Arena names = arena_reserve(1ull << 22);
+    Arena bytes = arena_reserve(1ull << 24);
+    runtime.tables = arena_reserve(link_capacity_bytes(capacity));
+    runtime.names = arena_reserve(1ull << 22);
+    bool result = pieces != 0 && groups != 0 && group_begin != 0 && group_atoms != 0 && symbol_names != 0 && globals != 0 && name_symbols != 0 && named != 0 && names.base != 0 &&
+                  bytes.base != 0 && runtime.names.base != 0 && arena_push(&tables, 2112, 64) != 0 && arena_push(&names, 1344, 64) != 0 &&
+                  link_initialize(&runtime.link, &runtime.tables, &runtime.names, capacity) && link_initialize(&link, &tables, &names, capacity);
+    if (result)
+    {
+        memset(symbol_names, 0, ((uint64_t)capacity.symbols + 1) * sizeof(uint32_t));
+        memset(group_begin, 0, ((uint64_t)RUNTIME_OBJECTS + 1) * sizeof(uint32_t));
+        for (uint32_t p = 0; p < RUNTIME_OBJECTS; p += 1)
+        {
+            pieces[p].begin = import_mark(&runtime.link, &runtime.files);
+            pieces[p].end = pieces[p].begin;
+        }
+    }
+    uint32_t grouped = 0;
+    uint32_t entry = 0;
+    for (uint32_t m = 0; result && m < members; m += 1)
+    {
+        RuntimePiece* piece = &pieces[RUNTIME_OBJECTS + m];
+        const AtomId atom_first = runtime.link.atoms.count;
+        const SymbolId symbol_first = runtime.link.symbols.count;
+        piece->begin = import_mark(&runtime.link, &runtime.files);
+        groups[m] = (RuntimeGroup){
+            .signature = 0,
+            .first = grouped,
+        };
+        for (uint32_t a = 0; result && a < count; a += 1)
+        {
+            char name[24];
+            const int name_length = snprintf(name, sizeof(name), "d%u", entry);
+            const AtomId atom = link_add_atom(&runtime.link, BUSTER_LINK_CLASS_DATA, 3, sizeof(data), (uint8_t*)data, RUNTIME_OBJECTS + m);
+            for (uint32_t l = 0; atom != 0 && l < BUSTER_BIND_BENCHMARK_DISCARD_LOCALS; l += 1)
+            {
+                link_add_symbol(&runtime.link, 0, atom, 8 * l, 8, BUSTER_LINK_SYMBOL_LOCAL | BUSTER_LINK_SYMBOL_OBJECT, BUSTER_LINK_SOURCE_RUNTIME_ARCHIVE);
+            }
+            const NameId global_name = atom != 0 ? link_add_name(&runtime.link, (const uint8_t*)name, (uint32_t)name_length) : 0;
+            globals[a] = global_name != 0 ? link_add_symbol(&runtime.link, global_name, atom, 24, 8, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_OBJECT, BUSTER_LINK_SOURCE_RUNTIME_ARCHIVE) : 0;
+            result = globals[a] != 0;
+            if (result)
+            {
+                symbol_names[globals[a]] = entry + 1;
+                entry += 1;
+            }
+            if (result && a % 8 == 0)
+            {
+                group_atoms[grouped] = atom;
+                grouped += 1;
+            }
+        }
+        for (uint32_t a = 0; result && a < count; a += 1)
+        {
+            for (uint32_t j = 0; result && j < BUSTER_BIND_BENCHMARK_DISCARD_FIXUPS; j += 1)
+            {
+                const SymbolId target = j % 4 == 3 ? globals[(a + j) % count] : symbol_first + symbols_each * a + j % 4;
+                result = link_add_fixup(&runtime.link, atom_first + a, 8 * j, BUSTER_LINK_FIXUP_ABS64, target, j % 8 == 5 ? (INT64_C(1) << 40) + j : j) != 0;
+            }
+        }
+        groups[m].count = grouped - groups[m].first;
+        group_begin[RUNTIME_OBJECTS + m + 1] = m + 1;
+        piece->end = import_mark(&runtime.link, &runtime.files);
+    }
+    uint64_t signatures[1] = { 0 };
+    Bind bind = { 0 };
+    const uint64_t name_bytes = names.length;
+    for (uint32_t run = 0; result && run < BUSTER_BIND_BENCHMARK_RUNS + 1; run += 1)
+    {
+        // The link and binding's state as they were: the link has no symbol of its own.
+        link.names.count = 1;
+        link.atoms.count = 1;
+        link.symbols.count = 1;
+        link.fixups.count = 1;
+        link.fixups.wide_count = 1;
+        link.priorities.count = 1;
+        arena_pop_to(&names, name_bytes);
+        arena_pop_to(&bytes, 0);
+        memset(name_symbols, 0, atom_total * sizeof(SymbolId));
+        signatures[0] = 1;
+        bind = (Bind){
+            .runtime = &runtime,
+            .bytes = &bytes,
+            .unit_base = 1,
+            .name_symbols = name_symbols,
+            .named = named,
+            .signatures = signatures,
+            .resolving = true,
+        };
+        bind_benchmark_start(clock);
+        for (uint32_t m = 0; m < members; m += 1)
+        {
+            bind_join(&bind, &link, RUNTIME_OBJECTS + m);
+        }
+        bind_benchmark_stop(clock, &figure, run);
+        result = bind.error == BIND_ERROR_NONE && link.error == LINK_ERROR_NONE && link.atoms.count == 1 + atom_total - grouped;
+    }
+    if (result)
+    {
+        char what[32];
+        snprintf(what, sizeof(what), "%u atoms", count);
+        bind_benchmark_print(what, &figure, members, "member");
+    }
+    arena_release(&tables);
+    arena_release(&names);
+    arena_release(&bytes);
+    arena_release(&runtime.tables);
+    arena_release(&runtime.names);
+    arena_pop_to(arena, length);
+    return result;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The closure with names that the program and a member both define
+
+#define BUSTER_BIND_BENCHMARK_BLOCKED_REPEATS 64
+#define BUSTER_BIND_BENCHMARK_BLOCKED_OWN 16
+
+static const uint32_t bind_benchmark_blocked_counts[] = { 1, 2, 4, 8, 16, 17, 24, 32, 64, 256, 1024 };
+
+// The names a row's program can define, the global names' entries: those that the members a link of main alone loads
+// refer to, in the members' order (a reference to one no longer loads its member, so the closure shrinks), and those of
+// members that link doesn't load and whose names its members don't refer to (the closure stays as it was, with more
+// names to tell its references from). No thread-local ones, which a function can't define, nor the linker's.
+typedef struct BindBenchmarkBlocked BindBenchmarkBlocked;
+struct BindBenchmarkBlocked
+{
+    uint32_t* referred;
+    uint32_t* elsewhere;
+    uint32_t referred_count;
+    uint32_t elsewhere_count;
+};
+
+// A link of main and weak definitions of the `count` names in `entries`, begun against the runtime: bind_begin's state.
+typedef struct BindBenchmarkOwn BindBenchmarkOwn;
+struct BindBenchmarkOwn
+{
+    Link link;
+    Arena tables;
+    Arena names;
+    Arena bytes;
+    Bind bind;
+};
+
+static bool bind_benchmark_own_define(BindBenchmarkOwn* own, const uint8_t* name, uint32_t length, uint8_t flags)
+{
+    uint8_t* bytes = arena_push(&own->bytes, 8, 8);
+    const NameId id = bytes != 0 ? link_add_name(&own->link, name, length) : 0;
+    const SymbolId symbol = id != 0 ? link_add_symbol(&own->link, id, 0, 0, 0, flags, BUSTER_LINK_SOURCE_PROGRAM) : 0;
+    const AtomId atom = symbol != 0 ? link_add_atom(&own->link, BUSTER_LINK_CLASS_DATA, 3, 8, bytes, 0) : 0;
+    if (bytes != 0)
+    {
+        memset(bytes, 0, 8);
+    }
+    return atom != 0 && link_define_symbol(&own->link, symbol, atom, 0, 8);
+}
+
+static bool bind_benchmark_own_begin(BindBenchmarkOwn* own, const Runtime* runtime, const uint32_t* entries, uint32_t count, Arena* arena)
+{
+    const RuntimeNames* names = &runtime->global_names;
+    uint64_t name_bytes = 0;
+    uint64_t atom_bytes = 0;
+    const LinkCapacity extra = bind_capacity(runtime, &name_bytes, &atom_bytes);
+    const uint32_t room = count + BUSTER_BIND_BENCHMARK_BLOCKED_OWN;
+    const LinkCapacity capacity = {
+        .names = extra.names + room,
+        .atoms = extra.atoms + room,
+        .symbols = extra.symbols + room,
+        .fixups = extra.fixups + room,
+        .wide_addends = extra.wide_addends + room,
+        .priorities = extra.priorities + room,
+    };
+    uint64_t own_name_bytes = 4096;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        own_name_bytes += (uint64_t)names->length[entries[i]] + 1;
+    }
+    *own = (BindBenchmarkOwn){ 0 };
+    own->tables = arena_reserve(link_capacity_bytes(capacity));
+    own->names = arena_reserve(name_bytes + own_name_bytes);
+    own->bytes = arena_reserve(atom_bytes + 8ull * room + 65536);
+    bool result = own->names.base != 0 && own->bytes.base != 0 && link_initialize(&own->link, &own->tables, &own->names, capacity) &&
+                  bind_benchmark_own_define(own, (const uint8_t*)"main", 4, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION);
+    for (uint32_t i = 0; result && i < count; i += 1)
+    {
+        result = bind_benchmark_own_define(own, runtime_global_name(names, entries[i]), names->length[entries[i]], BUSTER_LINK_SYMBOL_WEAK | BUSTER_LINK_SYMBOL_FUNCTION);
+    }
+    return result && bind_begin(&own->bind, &own->link, runtime, &own->bytes, 1, arena) && own->bind.error == BIND_ERROR_NONE;
+}
+
+static void bind_benchmark_own_end(BindBenchmarkOwn* own)
+{
+    arena_release(&own->tables);
+    arena_release(&own->names);
+    arena_release(&own->bytes);
+}
+
+static bool bind_benchmark_blocked_names(BindBenchmarkBlocked* blocked, const Runtime* runtime, Arena* arena)
+{
+    const RuntimeNames* names = &runtime->global_names;
+    *blocked = (BindBenchmarkBlocked){
+        .referred = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, names->count),
+        .elsewhere = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, names->count),
+    };
+    uint8_t* seen = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, names->count);
+    const uint64_t length = arena->length;
+    BindBenchmarkOwn own = { 0 };
+    bool result = blocked->referred != 0 && blocked->elsewhere != 0 && seen != 0 && bind_benchmark_own_begin(&own, runtime, 0, 0, arena);
+    if (result)
+    {
+        bind_closure(&own.bind, &own.link);
+        memset(seen, 0, names->count);
+        for (uint32_t m = 0; m < runtime->member_count; m += 1)
+        {
+            const uint32_t piece = RUNTIME_OBJECTS + m;
+            const bool loaded = (own.bind.members_needed[m / 64] >> (m % 64) & 1) != 0;
+            for (uint32_t r = runtime->reference_begin[piece]; loaded && r < runtime->reference_begin[piece + 1]; r += 1)
+            {
+                const uint32_t entry = runtime->references[r];
+                const SymbolId definition = names->definition[entry];
+                const bool tls = definition != 0 && (runtime->link.symbols.flags[definition] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_TLS;
+                const bool taken = names->member[entry] != 0 && !names->linker[entry] && !tls && seen[entry] == 0;
+                blocked->referred[blocked->referred_count] = entry;
+                blocked->referred_count += taken ? 1 : 0;
+                seen[entry] = 1;
+            }
+        }
+        for (uint32_t entry = 0; entry < names->count; entry += 1)
+        {
+            const uint32_t m = names->member[entry] - 1;
+            const SymbolId definition = names->definition[entry];
+            const bool tls = definition != 0 && (runtime->link.symbols.flags[definition] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_TLS;
+            const bool taken = names->member[entry] != 0 && !names->linker[entry] && !tls && seen[entry] == 0 && own.bind.name_symbols[entry] == 0 &&
+                               (own.bind.members_needed[m / 64] >> (m % 64) & 1) == 0;
+            blocked->elsewhere[blocked->elsewhere_count] = entry;
+            blocked->elsewhere_count += taken ? 1 : 0;
+        }
+    }
+    bind_benchmark_own_end(&own);
+    arena_pop_to(arena, length);
+    return result;
+}
+
+// The closure of a link of main and weak definitions of `count` of `entries`, BUSTER_BIND_BENCHMARK_BLOCKED_REPEATS
+// times a run, each from the members needed after bind_begin; the figure is per closure.
+static bool bind_benchmark_blocked(const Runtime* runtime, const uint32_t* entries, uint32_t count, const char* which, BindBenchmarkClock* clock, Arena* arena)
+{
+    static BindBenchmarkFigure figure;
+    const uint64_t length = arena->length;
+    const uint32_t words = (runtime->member_count + 63) / 64;
+    uint64_t* needed = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, words + 1);
+    BindBenchmarkOwn own = { 0 };
+    bool result = needed != 0 && bind_benchmark_own_begin(&own, runtime, entries, count, arena);
+    if (result)
+    {
+        memcpy(needed, own.bind.members_needed, words * sizeof(uint64_t));
+    }
+    for (uint32_t run = 0; result && run < BUSTER_BIND_BENCHMARK_RUNS + 1; run += 1)
+    {
+        bind_benchmark_start(clock);
+        for (uint32_t repeat = 0; repeat < BUSTER_BIND_BENCHMARK_BLOCKED_REPEATS; repeat += 1)
+        {
+            memcpy(own.bind.members_needed, needed, words * sizeof(uint64_t));
+            bind_closure(&own.bind, &own.link);
+        }
+        bind_benchmark_stop(clock, &figure, run);
+    }
+    if (result)
+    {
+        uint32_t members = 0;
+        uint32_t references = 0;
+        for (uint32_t m = 0; m < runtime->member_count; m += 1)
+        {
+            const bool loaded = (own.bind.members_needed[m / 64] >> (m % 64) & 1) != 0;
+            members += loaded ? 1 : 0;
+            references += loaded ? runtime->reference_begin[RUNTIME_OBJECTS + m + 1] - runtime->reference_begin[RUNTIME_OBJECTS + m] : 0;
+        }
+        char what[64];
+        snprintf(what, sizeof(what), "%u %s", count, which);
+        bind_benchmark_print(what, &figure, BUSTER_BIND_BENCHMARK_BLOCKED_REPEATS, "closure");
+        printf("    %u members, %u references\n", members, references);
+    }
+    bind_benchmark_own_end(&own);
+    arena_pop_to(arena, length);
+    return result;
+}
+
 int run_bind_benchmark(int argc, char** argv);
 
 int run_bind_benchmark(int argc, char** argv)
@@ -460,6 +809,12 @@ int run_bind_benchmark(int argc, char** argv)
     uint32_t functions[BUSTER_BIND_BENCHMARK_MAX_PROGRAMS];
     uint32_t program_count = BUSTER_ARRAY_LENGTH(bind_benchmark_default_functions);
     memcpy(functions, bind_benchmark_default_functions, sizeof(bind_benchmark_default_functions));
+    uint32_t discards[BUSTER_BIND_BENCHMARK_MAX_PROGRAMS];
+    uint32_t discard_count = BUSTER_ARRAY_LENGTH(bind_benchmark_discard_sizes);
+    memcpy(discards, bind_benchmark_discard_sizes, sizeof(bind_benchmark_discard_sizes));
+    uint32_t blocked[BUSTER_BIND_BENCHMARK_MAX_PROGRAMS];
+    uint32_t blocked_count = BUSTER_ARRAY_LENGTH(bind_benchmark_blocked_counts);
+    memcpy(blocked, bind_benchmark_blocked_counts, sizeof(bind_benchmark_blocked_counts));
     uint64_t seed = 1;
     bool valid = true;
     for (int i = 1; valid && i < argc; i += 1)
@@ -468,6 +823,20 @@ int run_bind_benchmark(int argc, char** argv)
         if (strcmp(argv[i], "--functions") == 0 && has_value)
         {
             valid = bind_benchmark_parse_list(argv[i + 1], functions, &program_count);
+            i += 1;
+        }
+        else if (strcmp(argv[i], "--discards") == 0 && has_value)
+        {
+            valid = bind_benchmark_parse_list(argv[i + 1], discards, &discard_count);
+            for (uint32_t d = 0; valid && d < discard_count; d += 1)
+            {
+                valid = discards[d] <= BUSTER_BIND_BENCHMARK_DISCARD_ATOMS;
+            }
+            i += 1;
+        }
+        else if (strcmp(argv[i], "--blocked") == 0 && has_value)
+        {
+            valid = bind_benchmark_parse_list(argv[i + 1], blocked, &blocked_count);
             i += 1;
         }
         else if (strcmp(argv[i], "--seed") == 0 && has_value)
@@ -493,7 +862,7 @@ int run_bind_benchmark(int argc, char** argv)
     result = result && x86_encoder_initialize();
     if (!valid)
     {
-        printf("usage: benchmark-bind [--functions LIST] [--seed N]\n");
+        printf("usage: benchmark-bind [--functions LIST] [--discards LIST] [--blocked LIST] [--seed N]\n");
     }
     else if (!result)
     {
@@ -568,6 +937,45 @@ int run_bind_benchmark(int argc, char** argv)
             link_program_release(&program);
             arena_pop_to(&arena, length);
         }
+    }
+    if (result)
+    {
+        printf("joins that discard a COMDAT group, %u atoms a row, one in eight discarded:\n", BUSTER_BIND_BENCHMARK_DISCARD_ATOMS);
+    }
+    for (uint32_t i = 0; result && i < discard_count; i += 1)
+    {
+        result = bind_benchmark_discards(discards[i], &clock, &arena);
+        if (!result)
+        {
+            printf("the members of %u atoms didn't join\n", discards[i]);
+        }
+    }
+    static const RuntimeKind static_kinds[] = { RUNTIME_KIND_STATIC, RUNTIME_KIND_STATIC_PIE };
+    for (uint32_t k = 0; result && k < BUSTER_ARRAY_LENGTH(static_kinds); k += 1)
+    {
+        const Runtime* runtime = &runtimes[static_kinds[k]];
+        const uint64_t length = arena.length;
+        BindBenchmarkBlocked names;
+        result = bind_benchmark_blocked_names(&names, runtime, &arena);
+        if (result)
+        {
+            printf("the closure of main and weak definitions of members' names, %s runtime (%u names that its members refer to, %u of other members):\n",
+                   bind_benchmark_kind_names[static_kinds[k]], names.referred_count, names.elsewhere_count);
+            result = bind_benchmark_blocked(runtime, names.referred, 0, "names", &clock, &arena);
+        }
+        for (uint32_t i = 0; result && i < blocked_count; i += 1)
+        {
+            result = blocked[i] > names.referred_count || bind_benchmark_blocked(runtime, names.referred, blocked[i], "referred to", &clock, &arena);
+        }
+        for (uint32_t i = 0; result && i < blocked_count; i += 1)
+        {
+            result = blocked[i] > names.elsewhere_count || bind_benchmark_blocked(runtime, names.elsewhere, blocked[i], "of other members", &clock, &arena);
+        }
+        if (!result)
+        {
+            printf("a closure's link couldn't be made or bound\n");
+        }
+        arena_pop_to(&arena, length);
     }
     arena_release(&arena);
     if (libm_imported)

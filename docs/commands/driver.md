@@ -75,6 +75,10 @@ requirements. [Command index](README.md).
   `--tier1-strict` fails qualification on an unsupported body rather than
   falling back, while resource and internal failures fail either mode;
   `--tier1-report` and `--tier1-refusals` say which step refused the others
+  (`--tier1-work` and `--tier1-function-work` add the pipeline's instructions
+  by part, [tier1-work](tier1-work.md))
+  (`--tier1-sweeps=back`, an experiment's option, compiles the functions in
+  its slice by the two-pass back end, [tier1-sweeps](tier1-sweeps.md))
   (and with `--verify`, how many functions' code its certificate proved,
   `code_certified`, or left for a shape it doesn't decode, `code_uncertified`),
   and `--tier1-no-rematerialize` compiles them without rematerialization,
@@ -845,6 +849,26 @@ relocations and symbols, below). Section by section, in the file's order:
 - `.comment` as `.ident`, and the symbols the unit names without defining them
   (`.globl`, `.weak`, their visibility and TLS type).
 
+A code section's labels are found for the whole section at once (#4429), not
+by a search for each branch. The decode makes a key for each resolved branch
+that it spells and for each switch-table entry. The key holds the place the
+branch or entry reaches above its source: the branch's record, or the entry's
+index past the records. Branches come from a mask over 64 records' states,
+entries eight at a time. A radix sort orders the keys by the place bytes that
+vary. Its counting and scatter stay a key at a time, for the reason
+`c_bindings_sort` gives (#2924). The sorted keys are merged with the records'
+offsets by four interleaved cursors, each stepping over 16 offsets with one
+compare. The merge marks each record reached as a label and stores each
+branch's and entry's record; the printer reads them. The first symbol at a
+record's start is found once, in the decode's symbol loop. The searches it
+replaces, one over the records per branch and table entry and one over the
+symbols per target, took 5.2% of `sqlite3.c`'s tape `-S` cycles with #4411's
+table (4.7% and 0.6%). The sort, merge and keys take 0.9%. On the 9700X that
+compile takes 0.945 of its time (5.8% fewer cycles) with #4411, and 0.975 on
+main without it. Lua's units take 0.988 and 0.995; musl's 1,355 small units
+don't move (0.999, 1.002). The record is buster-performance's
+`tape-s-targets-4429-2026-12-07`.
+
 What the writer can't print leaves the unit, with nothing written, to the full
 pipeline, which prints its own `-S`; `BUSTER_TEST_TAPE_BAILS` names the
 reason. Of `tests/`'s units one leaves: an inline definition beside an
@@ -958,11 +982,52 @@ fixup off every field) is `ASSEMBLY_INVALID`, an internal error. An arena too
 small for the text or the tables is `ASSEMBLY_FULL`; each failure leaves both
 arenas as they were.
 
-Per record and per symbol the writer is scalar: formatting is variable-length
-text, and only `-S` runs it. Data's rows of sixteen bytes, the bulk of a large
-unit's text, go through an AVX-512 VBMI kernel (`assembly_byte_row`: the
-nibbles' digits by `vpermb`, the line's 80 bytes gathered by two more). Its
-throughput has not been measured on the 9700X.
+What a record prints of its form alone comes from a table with a row per form
+(`AssemblyForm`, `assembly_form`, #4277):
+- its AT&T mnemonic for each rm (the form's own, or a name from
+  `assembly_renames`: the extension moves, the renamed mnemonics and the x87's
+  reversals) and its length;
+- the letters after it (movz's widths, the string instructions' l, a size
+  suffix), on every record or only on those with memory;
+- flags for an indirect jmp or call, `bnd`, the moves `{load}` and `{store}`
+  weigh, an immediate operand, a VEX form that yields to its EVEX siblings, and
+  an AT&T spelling;
+- its operand count.
+
+The C driver's executable has the table baked (`assembly_forms_initialize`,
+83 KB of `buster_baked`, ["Baked tables"](../compile-time.md#baked-tables-590)).
+Any other process fills a row at its form's first record, each row's state
+ordering that between threads. Neither way takes memory from the unit's arenas,
+which an explicit `--tape`'s small ones need. A register's name is an
+eight-byte token (its bytes, then its length) that the process keeps per class
+and number (`assembly_register`). A literal's length is known when compiled
+(`BUSTER_ASSEMBLY_LITERAL`). An append of up to 64 bytes is a masked load and a
+store into room the text pushes ahead on its arena (`assembly_room`,
+`assembly_bytes`). Data's rows of sixteen bytes go through an AVX-512 VBMI kernel
+(`assembly_byte_row`: the nibbles' digits by `vpermb`, the line's 80 bytes
+gathered by two more).
+
+On the 9700X, against the per-record string compares before it
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-s-forms-4277-2026-12-07)),
+the tape path's `-S` went:
+- for `sqlite3.c`, from 59.1 to 35.5 ms (951 to 542 million instructions);
+- for Lua's 33 units, from 53.9 to 42.3 ms;
+- for musl's 1,355, from 1,143 to 985 ms.
+
+The full pipeline's `-S` of `sqlite3.c` went from 163.2 to 134.7 ms. Filling
+the table in each process rather than baking it left Lua's units at 48.6 ms
+and musl's at 1,125: every unit is a process, and a row's suffix rule scans
+every form.
+
+Per record the writer stays scalar. In `sqlite3.c`'s tape `-S` the record
+printer (`assembly_instruction`, its operand loop and appends) is 17% of the
+cycles, the decimal numbers (`assembly_signed`) 5% and `memmove` 0.3%, down
+from 8.5%. Taking the digits and the other built bytes to the text from
+registers, never through a buffer that a 64-byte load reads back, moved the
+time by -0.4% (14 of 21 rounds faster) for 1.1% more instructions, so it isn't
+kept. A vector form needs many records' bytes at once: each record's length
+first, then its bytes at its length's prefix sum, which is the cut of the text
+into chunks on lanes that the sink's header leaves to a later stage.
 
 ```sh
 ./build/compiler test-assembly-output [--cross-check] [--keep]

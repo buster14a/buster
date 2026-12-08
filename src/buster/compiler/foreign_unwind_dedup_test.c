@@ -213,7 +213,7 @@ static void foreign_unwind_dedup_test_cases(ForeignTestTally* tally, Arena* aren
                     {
                         if (copied.converted.link.atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME)
                         {
-                            fdes += executable_eh_frame_walk(&copied.converted.link, atom, 0, 0, 0);
+                            fdes += foreign_test_frame_count(&copied.converted.link, atom);
                         }
                     }
                     foreign_test_expect(tally, fdes == (variant == 6 ? 7 : 3), "writer finds every FDE after backlink rewrite", detail);

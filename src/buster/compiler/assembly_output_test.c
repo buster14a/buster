@@ -1373,7 +1373,8 @@ static void assembly_test_forms(AssemblyTest* test, uint32_t variants)
                     code[atom] = (AssemblyCode){ .records = &records[i], .count = 1 };
                     atoms_records[atoms] = i;
                     atoms += 1;
-                    escaped += pass == 1 && assembly_escaped(&records[i], x86_form_description(records[i].form), false);
+                    const X86FormDescription* form = x86_form_description(records[i].form);
+                    escaped += pass == 1 && assembly_escaped(&records[i], form, assembly_form(form), false);
                 }
             }
         }
