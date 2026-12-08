@@ -63,6 +63,14 @@ static __attribute__((noinline)) void tape_cc_refill(TapeCC* cc)
     Tape* const tape = cc->tape;
     const uint32_t held = cc->hold < cc->pos ? cc->hold : cc->pos;
     const uint32_t keep = cc->seq_start < held ? cc->seq_start : held;
+    // Whether the first token kept stands at a block's start (tape_cc_block_start): the token before it a `{`, past
+    // the pragmas clang reads there; with none before, as the window's first token stood.
+    uint32_t back = keep;
+    while (back != 0 && (tape->kinds[back - 1u] == TAPE_PRAGMA_FP || tape->kinds[back - 1u] == TAPE_PRAGMA_PACK))
+    {
+        back -= 1;
+    }
+    cc->window_block_start = back != 0 ? tape->kinds[back - 1u] == TAPE_LBRACE : cc->window_block_start;
     // The braces open before the next window: before the first token this one keeps.
     cc->window_scan.depth = tape_cc_scan_depth(&cc->window_scan, tape->kinds, keep);
     if (tape->pipe != NULL)
@@ -333,6 +341,11 @@ static inline uint32_t tape_cc_qualify(TapeCC* cc, uint32_t type, uint32_t quali
 static uint32_t tape_cc_type_new(TapeCC* cc, TapeType record, uint32_t cls)
 {
     uint32_t type = BUSTER_TAPE_T_UNSUPPORTED;
+    if (__builtin_expect(cls == TAPE_CLASS_FUNCTION && cc->nonnull, 0))
+    {
+        // clang takes its simple pointers as _Nonnull: -Wnonnull's warnings read them (front_pragma_nonnull, #4248).
+        tape_cc_bail(cc, "a function's type inside a #pragma clang assume_nonnull region");
+    }
     // (Below the enums' entries, BUSTER_TAPE_ENUM_FIRST up: one compare with a constant, as the table's size was.)
     if (cc->type_count < BUSTER_TAPE_ENUM_FIRST)
     {
@@ -2278,7 +2291,16 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
             cc->pos += 1;
             break;
         case TAPE_KW_THREAD_LOCAL: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_THREAD) != 0); spec->flags |= BUSTER_TAPE_SPEC_THREAD; cc->pos += 1; break;
-        case TAPE_KW_TYPEDEF: BUSTER_TAPE_SPEC_REPEAT(spec, spec->storage != 0); spec->storage = TAPE_STORAGE_TYPEDEF; cc->pos += 1; break;
+        case TAPE_KW_TYPEDEF:
+            BUSTER_TAPE_SPEC_REPEAT(spec, spec->storage != 0);
+            spec->storage = TAPE_STORAGE_TYPEDEF;
+            if (__builtin_expect(cc->nonnull, 0))
+            {
+                // (A typedef's simple pointer: clang's rules for the uses of its name are not the path's, #4248.)
+                tape_cc_bail(cc, "a typedef inside a #pragma clang assume_nonnull region");
+            }
+            cc->pos += 1;
+            break;
         case TAPE_KW_EXTERN: BUSTER_TAPE_SPEC_REPEAT(spec, spec->storage != 0); spec->storage = TAPE_STORAGE_EXTERN; cc->pos += 1; break;
         case TAPE_KW_STATIC: BUSTER_TAPE_SPEC_REPEAT(spec, spec->storage != 0); spec->storage = TAPE_STORAGE_STATIC; cc->pos += 1; break;
         case TAPE_KW_AUTO: BUSTER_TAPE_SPEC_REPEAT(spec, spec->storage != 0); spec->storage = TAPE_STORAGE_AUTO; cc->pos += 1; break;
@@ -4713,6 +4735,7 @@ struct TapeRecordFrame
     uint32_t declared_align;   // the record's alignment attribute before the tag
     uint8_t is_union;
     uint8_t packed;
+    uint8_t max_align;         // #pragma pack's cap on its members' alignment past 1 (2 to 16), or 0 (#4248)
     uint8_t abi;
     uint8_t memory;            // it can't be passed in registers whatever its size
     uint8_t qualified;         // its const fields so far (BUSTER_TAPE_RECORD_CONST_*)
@@ -5702,6 +5725,7 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                     f->declared_align = attributes.aligned;
                     f->is_union = (uint8_t)is_union;
                     f->packed = (uint8_t)((attributes.flags & BUSTER_TAPE_ATTR_PACKED) != 0 || cc->pack == 1u);
+                    f->max_align = (uint8_t)(cc->pack > 1u ? cc->pack : 0u);
                     f->outer = spec;
                     depth += 1;
                     memset(&spec, 0, sizeof(spec));
@@ -5740,6 +5764,10 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                 }
                 if ((attributes.flags & BUSTER_TAPE_ATTR_PACKED) != 0 && !f->packed)
                 {
+                    if (f->max_align != 0)
+                    {
+                        tape_cc_bail(cc, "a packed attribute after a record's members under #pragma pack");
+                    }
                     tape_cc_record_pack_after(cc, f, stage + f->stage_base, stage_alignments + f->stage_base, staged - f->stage_base);
                 }
                 const uint32_t declared_align = attributes.aligned > f->declared_align ? attributes.aligned : f->declared_align;
@@ -5801,7 +5829,7 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                 {
                     // Memory's by a member: by a long double, perhaps, which the ABI doesn't class so, or a __float128.
                     uint8_t x87_flags = 0;
-                    record->abi = tape_cc_record_x87(cc, cc->members + record->first, record->count, f->packed != 0, &x87_flags);
+                    record->abi = tape_cc_record_x87(cc, cc->members + record->first, record->count, f->packed != 0 || f->max_align != 0, &x87_flags);
                     record->flags |= x87_flags;
                 }
                 staged = f->stage_base;
@@ -5890,6 +5918,16 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                     if (wanted > align)
                     {
                         align = wanted;
+                    }
+                    // #pragma pack(N) caps the alignment, an aligned attribute's too, as clang's MaxFieldAlignment does
+                    // (#4248); no warning reads such a member, so it keeps its type. Its bit-fields leave.
+                    if (__builtin_expect(f->max_align != 0, 0))
+                    {
+                        align = align > f->max_align ? f->max_align : align;
+                        if (tape_cc_peek(cc, 0) == TAPE_COLON)
+                        {
+                            tape_cc_bail(cc, "a bit-field in a record #pragma pack lays out with a packing but 1");
+                        }
                     }
                     // A packed member's alignment is 1, or its aligned attribute's (#3820); its slot, as a packed record's
                     // members' are, is its packed view (tape_cc_packed_view). A packed bit-field or anonymous record leaves.
@@ -6019,12 +6057,13 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                         {
                             f->align = align;
                         }
-                        // (A packed record is memory's where a member isn't at a multiple of its type's alignment,
-                        // as clang classes it; one whose members all are keeps their classes. So is one with a
-                        // member of an aligned view's type off its original's alignment, #4329. A long double makes
-                        // its record memory's here: tape_cc_record_x87 looks again at the record's end.)
+                        // (A packed record, or one #pragma pack(N) lays out, is memory's where a member isn't at a
+                        // multiple of its type's alignment, as clang classes it; one whose members all are keeps their
+                        // classes. So is one with a member of an aligned view's type off its original's alignment,
+                        // #4329. A long double makes its record memory's here: tape_cc_record_x87 looks again at the
+                        // record's end.)
                         const bool off_view = __builtin_expect(tape_cc_is_aligned_view(cc, type), 0) && (offset & (tape_cc_view_natural_align(cc, type) - 1u)) != 0;
-                        if (cls == TAPE_CLASS_UNSUPPORTED || (packed_member && (offset & (tape_cc_align(cc, type) - 1u)) != 0) || off_view || !tape_cc_abi_merge(cc, &f->abi, type, offset))
+                        if (cls == TAPE_CLASS_UNSUPPORTED || ((packed_member || f->max_align != 0) && (offset & (tape_cc_align(cc, type) - 1u)) != 0) || off_view || !tape_cc_abi_merge(cc, &f->abi, type, offset))
                         {
                             f->memory = 1;
                         }

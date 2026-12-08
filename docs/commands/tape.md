@@ -951,7 +951,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 600 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 651 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`) compiles every C file
@@ -962,7 +962,9 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 0 and 600 (567 until #3817's cleanup attribute and late builtins took 33) and c-testsuite's programs at 0 and 198: since step 1's checks (#3820) no file
+  files") holds `tests/` at 0 and 651 (567 until #3817's cleanup attribute and late builtins took 33, 600 until #4248's
+  pragmas and the fixtures merged meanwhile took 39, 639 until #4248's pack, eval_method, `__builtin_constant_p` and
+  weak alias forms took 12) and c-testsuite's programs at 0 and 198: since step 1's checks (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
   pipeline prints, and one it can't tell yet leaves to the full pipeline. A change that makes the path leave
@@ -984,9 +986,9 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
   `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
   file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
-  path's -S text to its -c object") holds `tests/` at 0, 599 and 1 (an inline definition beside an external
+  path's -S text to its -c object") holds `tests/` at 0, 650 and 1 (an inline definition beside an external
   reference of its own name: two symbols of one name, which an assembler can't make), c-testsuite's programs at 0
-  and 198 (with `-g --tape` too), musl's `src/` at 0 and 1,116 with its build's options, and SQLite's
+  and 198 (with `-g --tape` too), musl's `src/` at 0 and 1,153 with its build's options, and SQLite's
   two files at 0 and 1 (`shell.c` leaves the path) with the differential's. Lua 5.4.8's 34 files hold too (with `-g --tape` as well), out of the inventory: the
   frozen corpus doesn't have them.
 
@@ -1097,7 +1099,7 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Declarations and attributes**: `target("default")`, `diagnose_if`, `fallthrough` on a declaration, `f(...)`, a
   member after a flexible array member or of a name already taken, a qualifier in an array's brackets that isn't a
   parameter's outermost, `[*]` in a definition, a tag of another kind, an enum defined again or not yet, `restrict`
-  on anything but a pointer to an object, `main`'s parameters, `#pragma STDC FP_CONTRACT`, an attribute on a
+  on anything but a pointer to an object, `main`'s parameters, an attribute on a
   declaration after its symbol's definition (wider: even one the definition had), `weak` on a typedef, `stdcall`
   (x86-64 ignores it), a function declared without a prototype and with parameters, arguments passed to one
   without a prototype (`-Wdeprecated-non-prototype`: the call's old-style branch, the redeclaration's), a const
@@ -1171,17 +1173,112 @@ is one test where the code is hot, without a branch inside, and a cold function 
   `nounroll_and_jam` and `GCC unroll` (#4248) are the same token, as the full pipeline reads them
   (`c_check_loop_input.c`): a state, or a count alone or in parentheses (unroll's 0 and 1 are its disable). One clang
   drops (tokens after a `nounroll`, or after a count's parentheses) is no hint and clang's `-Wignored-pragmas`: it
-  leaves but under `-w`.
+  leaves but under `-w`, as does a count with a stray `)` after it (`#pragma unroll 4)`), which clang keeps as the
+  count and warns of. Since #4248 the front also reads `licm(disable)`, `assume_safety` for `vectorize_predicate`,
+  and `vectorize_width`'s `fixed` or `scalable` after its count or alone (a count without its number).
 - **`#pragma weak`** (#4248, `tape_cc_pragma_weak`): `NAME` makes the name's symbol weak from its declaration at the
   pragma or else its first later one, as clang's Sema does; `ALIAS = TARGET` also declares ALIAS as a clone of
   TARGET's declaration (at the pragma, or at TARGET's first declaration) and the unit's end makes ALIAS a weak symbol
-  at TARGET's place (the alias attribute's writer). What clang decides otherwise leaves: a name nothing declares
+  at TARGET's place (the alias attribute's writer). Where nothing declared ALIAS before its clone, the clone is its
+  declaration (`tape_cc_weak_clone` binds the name to the weak symbol, `TapeWeakAlias.cloned`'s 8), of TARGET's type
+  and kind, which later code uses and declares again as clang's does (`_Static_assert(sizeof(alias) == ...)`, a call,
+  an address, `extern` again). An own declaration of another type that nothing uses gives way to TARGET's: clang's
+  alias is TARGET's, of its type and kind. What clang decides otherwise leaves: a name nothing declares
   (its warning, nothing under `-w`), a pragma after the name's definition or use (clang passes over it, the symbol's
-  linkage fixed where it was first emitted), a static name's, one inside a function, an alias named twice, an alias
-  declared with a type other than its target's or defined, a target the unit doesn't define or names by an asm
-  label (the full pipeline looks it up by its C name), and an alias's use or declaration after a clone made beside
-  its own declaration, or a function's alias declared after its clone (an overload set to clang, a use ambiguous and a
-  declaration in conflict: the alias's binding is taken away, so the use leaves as an undeclared name's).
+  linkage fixed where it was first emitted), a static name's, one inside a function, an alias named twice by functions'
+  clones (clang's overload set) or declared after two clones (clang's error), an alias
+  declared with a type other than its target's and used (clang's calls take the alias's type), or defined, a target the
+  unit doesn't define or names by an asm label (the full pipeline looks it up by its C name) or another pragma's alias
+  (which clang passes over; a target an alias attribute defines is taken, the writer placing the attribute's alias
+  first), an alias whose name is a typedef's or an enumerator's (an ambiguous reference to clang), and an alias's use
+  or declaration after a clone made beside its own declaration (an overload set to clang, a use ambiguous and a
+  declaration in conflict: the alias's binding is taken away, so the use leaves as an undeclared name's, and
+  `tape_cc_weak_again` leaves at a declaration). test-tape's `#pragma weak clones` program runs the clone-declared
+  forms and an alias attribute's target against clang's symbols and result.
+  An alias named twice by objects' clones is the one clang emits, the clone made first (at the pragma where its
+  target was declared, or else at the target's declaration: `TapeWeakAlias.cloned` keeps the order), and the other is
+  passed over whatever its target (`CodeGenModule::EmitAliasDefinition` passes over a name already defined).
+- **Floating-point pragmas** (#4248, `front_pragma_fp`, `tape_cc_pragma_fp`): `STDC FENV_ACCESS`, `STDC FP_CONTRACT`
+  and `STDC CX_LIMITED_RANGE` (ON, OFF or DEFAULT, read unexpanded), `clang fp` (contract; exceptions ignore or strict;
+  reassociate and reciprocal off) and `float_control` (push, pop, except, precise on, each of the last two with push)
+  are a `TAPE_PRAGMA_FP` token, as the full pipeline reads them (`c_check_fp_input.c`). At file scope or a block's start
+  (after other such pragmas or a `#pragma pack`: `tape_cc_block_start` looks back from the pragma for the `{`, and
+  `TapeCC.window_block_start` keeps the answer for a window's first token, so that a `{` stores nothing), as clang has
+  them, a pragma sets the state that
+  the binding with no identifier holds (`BUSTER_TAPE_FP_SLOT`), which the block's end restores as it does a name's;
+  float_control's push and pop are file scope's. Where FENV_ACCESS is on or exceptions are strict, outside constant
+  expressions (`tape_cc_fp_runtime`: static initializers, case labels and types' constants still fold at translation
+  time), the path folds no floating operation or conversion, which then raise their flags and read the rounding mode
+  at run time, as clang's constrained operations at -O0 and the full pipeline's `BUSTER_CHECK_FP_ENVIRONMENT` do, and it
+  compares `<`, `<=`, `>` and `>=` with the signaling `comisd` and `fcomip` (`==` and `!=` stay quiet). A static
+  function deferred to the unit's end is compiled in its definition's state (`TapeDeferred.fp`). Contraction, the
+  complex range and precise on change nothing the path writes: it never contracts (#4451), and its complex arithmetic
+  keeps the full range. `clang fp eval_method` (source, double or extended; an object-like macro whose body is one of
+  those names gives it, as clang expands the word) sets the state's evaluation method (`tape_cc_fp_eval`), as clang's
+  `UsualUnaryConversions` applies it: a float operand of an arithmetic operator, a comparison, a unary `+` or `-` or a
+  conditional's arm is promoted to a double, or a float or a double to a long double, and the result has that type
+  (`tape_cc_binary_float`'s class, `tape_cc_binary_f80`, `tape_cc_unary_evaluated`, `tape_cc_arm_evaluated` and the
+  joins); constant expressions fold in it. A compound assignment promotes its right operand alone and `++` and `--`
+  neither (`tape_cc_binary_held`), so `f += 1` adds floats where `f = f + 1` adds doubles; a variadic argument that is a
+  double goes as a long double under extended (a float still as a double, clang's default argument promotion after
+  the promotion). `__builtin_constant_p` there answers as clang's evaluator and code do: an argument whose tokens are
+  constants, local arithmetic objects that are neither const nor volatile, operators but assignments, `++` and `--`,
+  casts to arithmetic types, nested queries and parentheses that aren't a call's (`tape_cc_constant_p_live`) is
+  compiled into kept code (`TapeCC.fp_query`), whose operations raise their flags at run time, and a floating operation
+  of constants folds there where clang's evaluator folds it: an exact result, an ordered comparison, a NaN's result, a
+  cast to an integer or a `_Bool`, a constant's truth (`tape_fp_exact`, `tape_fp_convert_exact`). A constant is 1; after
+  a comma's left operand that isn't one it is clang's code's constant (a literal, a nested query's answer), which the
+  path tells only where nothing in the argument folded a floating operation (`TapeCC.fp_folded`). Any other argument
+  is read into code that isn't kept as elsewhere, and leaves where it would answer 1 (its fold may not be exact).
+  After the first such pragma `__FLT_EVAL_METHOD__` is a builtin whose use leaves
+  (`front_flt_eval_refuse`): its expansion where a method holds is clang's error, and the path doesn't tell where the
+  pragma's scope ends. What leaves: such a pragma anywhere else, tokens after STDC's switch, an option named twice
+  (clang's errors); an evaluation method clang doesn't know or a macro's macro for it, after the unit defined or
+  undefined `__FLT_EVAL_METHOD__`, and a conditional of an integer arm and a floating one under extended; maytrap,
+  reassociation, reciprocals, precise off, a macro's name among clang fp's or float_control's other words; a pop with
+  nothing pushed (`-Wignored-pragmas`) and a STDC pragma without its
+  switch (clang's warning; under `-w` it is dropped), both taken under `-w`; a floating constant's truth in that state
+  outside `__builtin_constant_p`'s argument; in that argument, a double product or quotient near the subnormal range
+  (whose exactness the path doesn't read), a long double operation or conversion of constants, a constant after a
+  comma where the argument folded a floating operation, and a constant of an argument read into code that isn't kept;
+  and an intrinsic header's function in a unit where a pragma changed the state. `test-tape`'s program
+  (`tape_test_fp_pragmas`) reads the flags each operation raised and the rounding it found through a function of the
+  test's own, against clang's value; another (`tape_test_fp_constant_p`) each query's answer and the flags its argument
+  raised; a third checks each evaluation method's types, values and calls.
+- **`#pragma clang assume_nonnull`** (#4248, `front_pragma_nonnull`): a begin and its end in the main file, at file
+  scope, are a `TAPE_PRAGMA_NONNULL` token that sets `TapeCC.nonnull`. Clang makes a region's pointers `_Nonnull`, which
+  changes no code; its `-Wnonnull` then speaks of a null passed to such a function's parameter or returned from it,
+  which the full pipeline doesn't, so a function's type (a prototype, a definition, a pointer to one) or a typedef in
+  a region leaves, and objects', records' and members' pointers are taken. Clang's errors leave too: nested regions,
+  an end without a begin, a region open at its file's end or around an `#include`, and the pragma inside a function.
+- **`#pragma GCC visibility`** (#4248, `front_pragma_visibility`, `tape_cc_pragma_visibility`): a file-scope
+  `push(default|hidden|internal|protected)` and `pop` keep a stack of 16 (`TapeCC.visibility_stack`). As clang has it,
+  a global name declared first while one is pushed takes its visibility unless an attribute names one, a later
+  declaration inherits the first's, a name already defined keeps its own, a tentative definition takes the pushed one
+  and a static name stays local (`tape_cc_pragma_visibility_apply`, cold, behind `TapeCC.symbol_hooks`, the one test
+  of a global declaration that `#pragma weak` shares). What leaves: a pop with nothing pushed
+  (clang's error), an unknown visibility or tokens after it (clang's warnings, after which its pop is an error), a
+  stack deeper than 16, the pragma inside a function, and a block's declaration in a unit that pushed one. `test-tape`
+  reads each function's visibility from the object's symbols.
+- **`#pragma GCC poison`** (#4248, `front_pragma_poison`, `front_poison_scan`): the front keeps up to 16 poisoned
+  names, each a plain identifier no macro has, and after the pragma every segment and directive line it lexes from a
+  file is scanned for them: the pragma sets `TapeFront.word_bound`, which the lexers' one test of their words' room
+  reads, to 0, so that every call takes their cold way, `front_lex_rare`, which scans what it read (it has a copy of
+  the lexer's core of its own: the call graph allows no recursion). A poisoned name read from a file again
+  (code, a macro's arguments, `#if`, `#ifdef`, `#undef`, a `#define`'s line, another pragma, a `_Pragma`) is clang's
+  error and leaves, while a macro defined before the pragma still expands to it and a group a condition skips may
+  hold it, as in clang. The directives' fast paths that read a name without the lexer (`front_line_name_query`,
+  `front_define_simple`, the lazy defines, `front_condition_simple` and `front_condition_tokens`) step aside once a
+  name is poisoned (a test of `TapeFront.poison_count` before each), so that the line is the lexer's to scan. A
+  macro's name (clang's warning), a keyword, a seventeenth name and a name poisoned again leave.
+- **`#pragma pack`** (#4248, `TapeCC.pack`, `TapeRecordFrame.max_align`): a packing of 1 makes each member packed,
+  as before; 2, 4, 8 or 16 caps each member's alignment, an aligned attribute's or `_Alignas`'s too, as clang's
+  `MaxFieldAlignment` does, while the record's own aligned attribute stays whole. No default warning reads such a
+  member (clang's `-Waddress-of-packed-member` is the packed attribute's), so it keeps its type. A record with a member
+  below its type's alignment is passed in memory, as the ABI's classification of a misaligned field has it
+  (`tape_cc_abi_merge`'s caller). `pack()` and `pack(0)` remove the cap. What leaves: another packing (clang ignores it
+  with `-Wignored-pragmas`), a bit-field under a cap above 1, and a packed attribute after the members of a record
+  laid out under a cap (`tape_cc_record_pack_after` doesn't redo a capped layout).
 - **Pragmas clang passes over** (#4248, `front_pragma_unknown`): a name neither the preprocessor's pragma handlers nor
   the checker's know, without a namespace or in GCC's or clang's, is taken and changes nothing, as clang's
   `-Wunknown-pragmas` (off without a `-W` option) and the full pipeline have it. An unknown `STDC` pragma is clang's
@@ -1277,7 +1374,9 @@ is one test where the code is hot, without a branch inside, and a cold function 
   the full pipeline 0), and a constant after a comma's left operand that isn't a constant or a volatile read the
   code that isn't kept skipped (`TapeCC.unseen`: clang's fold stops there, and the full pipeline then answers 0 for
   a pointer and for an effect). In a type's constant (an array's size, an enumerator's value) it leaves with that
-  reader's reason. `-Wunsequenced` doesn't visit the argument, as clang's check doesn't (`c_tape_sequence.c`).
+  reader's reason. `-Wunsequenced` doesn't visit the argument, as clang's check doesn't (`c_tape_sequence.c`). In the
+  program's floating-point environment an argument without an effect is code that is kept (#4248, "Floating-point
+  pragmas" above).
 - **Unevaluated strings**: clang reads a `_Static_assert`'s message and an attribute's string arguments unevaluated
   (`ParseUnevaluatedStringLiteralExpression`). A numeric escape there (`\x`, octal, `\0`) is its error, and an
   encoding prefix (`L`, `u`, `U`, `u8`) its `-Winvalid-unevaluated-string`; simple escapes and universal character
