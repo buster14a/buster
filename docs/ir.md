@@ -340,20 +340,75 @@ cycles over four placements on the 9700X (#1379). The descriptors alone by those
 permutes (`ir_batch_descriptors`) took it 0.22% fewer, and are the batch's. A
 table of each constant's significant bits, one gather of them a batch in place
 of the payloads' four, took `ir_check_rows` 14% fewer cycles but the compile
-none fewer, and was left out (#1379). Calls, phis, switches and conversions use
-exact scalar handling; a failing vector batch also uses the scalar rule to
-produce the diagnostic.
+none fewer, and was left out (#1379).
 
-#3449 measured vector forms of those rules in the batch: a call's arguments and
-an indirect branch's labels 16 at a time, and the parameters', casts', fences'
-and atomic accesses' rules as masks. About half of compiled code's batches hold
-such a row, a call mostly, and the vector forms keep more of the batch's
-registers and masks live across the common path. Over sqlite3.c's, Lua's and
-musl's `--tier1` compiles on the 9700X, the best of three took `ir_check_rows`
-11% fewer ticks in functions under 32 rows and 1% to 2% more in those from 512
-to 8,192, 0.7% more over all 12.7 M rows, so the exact check stays as these
-rules' one implementation and #4317 keeps the design
+A batch leaves the rows it has no rule for (3.8% of the rows of sqlite3.c's,
+Lua's and musl's `--tier1` compiles: calls, lifetime markers, parameters, a
+float's and bits' casts, and a few rarer rules) and those whose columns it
+refuses. They are decided a chunk of 32 batches at a time, after the chunk's
+batches (`ir_check_deferred`, #3449). Each batch stores the mask of the lanes it
+left and of those whose columns it proved, and its index joins a list of the
+chunk's batches with such rows. The pass over that list decides the lifetime
+markers, the parameters (a type of the first 64 by a permute, a later one by a
+gather) and the casts 16 rows at a time, and compresses the calls' rows into a
+list. The calls are decided after the chunk's other rows, one call at a time:
+its table entry's fields as scalars and its arguments 16 at a time
+(`ir_call_proved`), against types from the 128 that end with the call. A call
+with ABI records (one that passes or returns a record by value, 0.01% of those
+compiles' rows) has its records' sizes 16 at a time too, from three loads of
+the 12-byte records and two permutes (`ir_passed_sizes`), in a form of the
+same rule out of line (`ir_call_records_proved`, #4317). These
+forms say only whether a row fails. A chunk with a failing row, or with a
+terminator out of place, is checked again row by row (`ir_check_rows_exact`),
+which names its first error, so code that verifies never runs it. The rarer
+rules' rows (hinted and indirect branches, fences, stack pointers, atomic and
+segment accesses, intrinsics) and rows whose columns
+the batch refused take the exact check, `ir_check_instruction`, in that pass:
+0.03% of those compiles' rows.
+
+#4317 measured both on the 9700X by `benchmark-ir --rows`, from 32 to 262,144
+rows
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/ir-verifier-abi-calls-4317-2026-12-08)).
+The records' form takes 0.95 to 0.97 of the exact check's time with one call
+with records in each batch of 16 rows, 0.86 to 0.88 with four and 0.80 to 0.83
+where every row is one; `ir_check_rows` over those compiles reads 0.997 of its
+time. Mask forms of the rarer rules over the rows a batch left were slower
+than the exact check with one such row a batch (4% to 11% from 512 rows, an
+indirect branch's labels 12% to 37%), which is already denser than compiled
+code's one in 234 batches, and faster from four a batch: they load the batch's
+columns again and compute every rule's mask for the one row, where the exact
+check is a switch and a few loads. Those rows stay on the exact check.
+
+#3449 first measured vector forms of those rules inside the batch: a call's
+arguments and an indirect branch's labels 16 at a time, and the parameters',
+casts', fences' and atomic accesses' rules as masks. 35% of those compiles'
+batches hold such a row, a call mostly, and the vector forms keep more of
+the batch's registers and masks live across the common path. Over sqlite3.c's,
+Lua's and musl's `--tier1` compiles on the 9700X, the best of three took
+`ir_check_rows` 11% fewer ticks in functions under 32 rows and 1% to 2% more in
+those from 512 to 8,192, 0.7% more over all 12.7 M rows
 ([the record](https://github.com/buster14a/buster-performance/tree/67f918d47/docs/measurements/ir-verifier-3449-2026-12-06)).
+Deciding the rows after their chunk's batches leaves the batch as it was and
+takes the rows' unpredictable branches out of its loop: `ir_check_rows` takes
+0.875 to 0.922 of the ticks it took with the exact check after each batch in
+every size bin of those compiles (0.901 over all), and `benchmark-ir --only
+verify` 0.938 to 0.992 of its time from 32 to 262,144 instructions
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/ir-verifier-deferred-3449-2026-12-08)).
+With no row left at all the batches alone take 0.75 to 0.76 of those ticks. A
+function's parameters begin its entry block, so those among its first 16 rows
+are decided once, beside the first batch, which then leaves them out: a
+function of a few rows whose one row left is a parameter would otherwise enter
+the pass for it alone, which took `benchmark-ir`'s 32-instruction function 1%
+longer than the exact check of that row. What the measurements ruled out: a 512-bit load of the
+batches' masks in place of the list of batches waited for the 16-bit stores that
+had just written them (2.6% of a 32-row function's verification); a gather of
+the calls' table entries, with all their arguments as one stream, lost to the
+exact check of each call in every size bin; the entry's parameters taken out of
+each batch's lanes inside the batches' loop took the rows' check 0.3% to 0.9%
+longer in functions of 128 rows and more than taken out once a chunk; and a
+masked load of no byte from the absent array of a function without parameters
+takes a microcode assist (6.5% of the rows' check in functions under 32 rows),
+so such a load reads `ir_no_types` instead.
 
 The verifier's scalar twin, `ir_verify_scalar`, which checked one instruction
 at a time, is deleted (#2924). In #2924's C9 gate on the 9700X, the area of the

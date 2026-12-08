@@ -98,16 +98,27 @@ _Static_assert(BUSTER_TAPE_LAST_MODIFIED == 1u << BUSTER_TAPE_LAST_MODIFIED_SHIF
 // or a number marked so), through parentheses and a comma's right operand but no operator: its conversion to a signed type of as many bits as it needs is quiet, as
 // clang's is (tape_cc_conversion_check).
 #define BUSTER_TAPE_LAST_BIT_PATTERN 0x800000u
+// A comma operator made the value (tape_expr_close_paren), through parentheses but no operator: clang checks a comma's
+// right operand's conversion at the comma, so it is no brace's own element (BUSTER_TAPE_LAST_LISTED).
+#define BUSTER_TAPE_LAST_COMMA 0x1000000u
+// No operation's mark: an initializer's store adds it to the shape it checks a value of (#4514) where the value is a
+// brace's own element, one whose list is written in braces (a scalar object's too). clang's isSameWidthConstantConversion
+// is quiet for a character target where the conversion's context is a `{`, which a list's element is checked in; the
+// implicit list of an elided brace starts at its first element, and a designator's sub-object's at the designator.
+#define BUSTER_TAPE_LAST_LISTED 0x2000000u
+#define BUSTER_TAPE_LISTED(braced) ((uint32_t)(braced) * BUSTER_TAPE_LAST_LISTED)
 // Whether a statement's condition (an if's, a while's, a do's, a for's) is a plain assignment, or an == in parentheses
 // whose left operand is an object: clang's -Wparentheses and -Wparentheses-equality, which leave the unit (#3820).
 #define BUSTER_TAPE_CONDITION_QUESTIONED(cc) (((cc)->last & (BUSTER_TAPE_LAST_ASSIGN | BUSTER_TAPE_LAST_PAREN_EQ)) != 0)
 #define BUSTER_TAPE_CONDITION_QUESTIONED_REASON "a condition that is an assignment, or an == in parentheses (-Wparentheses, -Wparentheses-equality)"
 
 // What parentheses keep: the effects, a constant's sign bits (unless a comma is the value inside them), its spelling as
-// a bit pattern (a comma's too: clang's check of a conversion looks at a comma's right operand), the truth.
+// a bit pattern (a comma's too: clang's check of a conversion looks at a comma's right operand), a comma's mark, the
+// truth.
 #define BUSTER_TAPE_LAST_THROUGH_PARENS (BUSTER_TAPE_LAST_EFFECT | BUSTER_TAPE_LAST_NORETURN | BUSTER_TAPE_LAST_MUST_USE | BUSTER_TAPE_LAST_SIGN_BITS | BUSTER_TAPE_LAST_TRUTH | \
                                          BUSTER_TAPE_LAST_CAST | BUSTER_TAPE_LAST_ADDRESS | BUSTER_TAPE_LAST_CONSTANT_TRUTH | BUSTER_TAPE_LAST_FROM_FLOAT | \
-                                         BUSTER_TAPE_LAST_FROM_DOUBLE | BUSTER_TAPE_LAST_MODIFIED | BUSTER_TAPE_LAST_PACKED | BUSTER_TAPE_LAST_BIT_PATTERN)
+                                         BUSTER_TAPE_LAST_FROM_DOUBLE | BUSTER_TAPE_LAST_MODIFIED | BUSTER_TAPE_LAST_PACKED | BUSTER_TAPE_LAST_BIT_PATTERN | \
+                                         BUSTER_TAPE_LAST_COMMA)
 
 // Whether a value an expression statement or a comma's left operand discards is the full pipeline's -Wunused-value (an
 // operation without an effect) or -Wunused-result (a warn_unused_result call's) where it is evaluated, which leaves
@@ -423,7 +434,24 @@ static bool tape_cc_address_known(const TapeCC* cc, const TapeValue* v)
 // pipeline, more often than it must: a floating constant that is no literal (`int i = 2.5 * 2`), a conditional's arm
 // near a width's edge (`char c = x ? 0xe2 : 0`), and an assignment's value (`char c = i = 300`). A same-width constant
 // written in hex, octal or binary (`signed char c = 0xff`), which clang keeps quiet as a bit pattern, is quiet here too
-// (BUSTER_TAPE_LAST_BIT_PATTERN).
+// (BUSTER_TAPE_LAST_BIT_PATTERN), and so is any same-width constant a brace's own plain or signed char element is given
+// (`signed char t[] = { 226 }`, BUSTER_TAPE_LAST_LISTED).
+
+// Whether `type` is a plain, signed or unsigned char, clang's isCharType: no pointer, and no enum's (an enum with a
+// fixed type has a handle of its own, BUSTER_TAPE_ENUM_HANDLE).
+static inline bool tape_cc_character_type(uint32_t type)
+{
+    return ((type >> BUSTER_TAPE_TYPE_SHIFT) - TAPE_BASIC_CHAR <= TAPE_BASIC_UCHAR - TAPE_BASIC_CHAR) & ((type & BUSTER_TAPE_TYPE_DEPTH) == 0);
+}
+
+// The class whose range (tape_conversion_low, tape_conversion_high) holds the constants an entry of `type`, of class
+// `cls`, takes quietly: a brace's own plain or signed char element (`listed`) takes unsigned char's, -128 to 255, as
+// tape_cc_conversion_check finds with BUSTER_TAPE_LAST_LISTED; any other its own class's.
+_Static_assert(TAPE_CLASS_U8 == TAPE_CLASS_I8 + 1, "an unsigned char's class follows a signed char's");
+static inline uint32_t tape_cc_entry_range(uint32_t cls, uint32_t type, bool listed)
+{
+    return cls + (uint32_t)((cls == TAPE_CLASS_I8) & listed & tape_cc_character_type(type));
+}
 
 // A conditional's constant arms, in its value's flags above DIRTY and WIDE_SIGNED. Bits 2-5, a step: up to 10, the most
 // bits a non-negative integer arm needs, by steps at the targets' widths, with its type's signedness where it fills one;
@@ -582,8 +610,12 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
 {
     const uint32_t from = tape_cc_class(cc, v->type);
     uint32_t to = tape_cc_class(cc, to_type);
-    // A bit pattern's same width is quiet but in a bit-field, whose checks are -Wbitfield-constant-conversion's.
+    // A bit pattern's same width is quiet but in a bit-field, whose checks are -Wbitfield-constant-conversion's; and so
+    // is a brace's own character element's (BUSTER_TAPE_LAST_LISTED), but one a comma made, or a bit-field's. The
+    // listed mark is no operation's: the checks below read the shape without it.
     const bool pattern = (shape & BUSTER_TAPE_LAST_BIT_PATTERN) != 0 && to != TAPE_CLASS_BITFIELD;
+    const bool listed = (shape & (BUSTER_TAPE_LAST_LISTED | BUSTER_TAPE_LAST_COMMA)) == BUSTER_TAPE_LAST_LISTED && to != TAPE_CLASS_BITFIELD && tape_cc_character_type(to_type);
+    shape &= ~BUSTER_TAPE_LAST_LISTED;
     const char* reason = NULL;
     bool gated = false;
     if (to == TAPE_CLASS_BITFIELD)
@@ -628,8 +660,9 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
             const uint32_t bits = tape_imm_bits(cc, from, v, &negative);
             const uint32_t width = tape_class_sizes[to] * 8u;
             const bool src_signed = tape_class_in(from, BUSTER_TAPE_CLASSES_SIGNED) || from == TAPE_CLASS_I128;
-            // (A bit pattern as wide as the target, `char c = 0xe2`, is quiet too: BUSTER_TAPE_NUMBER_BIT_PATTERN.)
-            const bool quiet = negative ? bits <= width : (bits < width || (bits == width && (!tape_class_in(to, BUSTER_TAPE_CLASSES_SIGNED) || !src_signed || pattern)));
+            // (A bit pattern as wide as the target, `char c = 0xe2`, is quiet too: BUSTER_TAPE_NUMBER_BIT_PATTERN; and any
+            // constant as wide as a brace's own character element, `char t[] = { 226 }`: BUSTER_TAPE_LAST_LISTED.)
+            const bool quiet = negative ? bits <= width : (bits < width || (bits == width && (!tape_class_in(to, BUSTER_TAPE_CLASSES_SIGNED) || !src_signed || pattern || listed)));
             reason = quiet ? NULL : "an integer constant an implicit conversion changes (-Wconstant-conversion)";
             gated = true;
         }
@@ -666,7 +699,9 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
         {
             const uint32_t width = tape_class_sizes[to] * 8u;
             const uint32_t most = tape_arms_step_bits[positive];
-            const bool same = !tape_class_in(to, BUSTER_TAPE_CLASSES_SIGNED) || tape_arms_step_signed[positive] == 0;
+            // (clang checks each arm in the conditional's context: a brace's own character element's arms are quiet at
+            // its width too, `char t[] = { x ? 226 : 0 }`.)
+            const bool same = !tape_class_in(to, BUSTER_TAPE_CLASSES_SIGNED) || tape_arms_step_signed[positive] == 0 || listed;
             const bool quiet = negative <= width && (most < width || (most == width && same));
             reason = quiet ? NULL : "a conditional's constant arm an implicit conversion changes (-Wconstant-conversion)";
             gated = true;
@@ -3148,8 +3183,9 @@ static __attribute__((noinline, cold)) void tape_cc_pointer_compare_check(TapeCC
     {
         tape_cc_bail_warning(cc, token == TAPE_EQ || token == TAPE_NE ? "a comparison of a pointer and an integer (-Wpointer-integer-compare)" : "an ordered comparison of a pointer and an integer");
     }
-    else if (!tape_cc_void_pointer(cc, a->type) && !tape_cc_void_pointer(cc, b->type) && !tape_cc_pointees_compatible(cc, a->type, b->type))
+    else if (!tape_cc_pointees_compatible(cc, a->type, b->type) && !((token == TAPE_EQ || token == TAPE_NE) && (tape_cc_void_pointer(cc, a->type) || tape_cc_void_pointer(cc, b->type))))
     {
+        // (The full pipeline lets a void pointer in an equality alone: its check, distinct pointers, is `!equality || !void`.)
         // (Below the pointee's own level a const makes another type: `char **` and `const char **`.)
         tape_cc_bail_warning(cc, "a comparison of pointers to distinct types (-Wcompare-distinct-pointer-types)");
     }
@@ -3377,6 +3413,12 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
         // already tells them apart: an integer on the left, here; a constant or a variable on the right, where its
         // compare is made (#4216). (Not pointers of distinct types: narrower, that test cost sqlite3.c's compile more
         // than its unit's worth, 37.6 K instructions with it.)
+        // Pointers of distinct types (-Wcompare-distinct-pointer-types, #4331): a type handle compare first, the cold check
+        // only where they differ.
+        if (__builtin_expect(ca == TAPE_CLASS_PTR && cb == TAPE_CLASS_PTR && a->type != b->type, 0))
+        {
+            tape_cc_pointer_compare_check(cc, token, a, b, ca, cb);
+        }
         if (ca != TAPE_CLASS_PTR)
         {
             tape_cc_pointer_compare_check(cc, token, a, b, ca, cb);
@@ -4733,6 +4775,8 @@ static inline __attribute__((always_inline)) void tape_cc_member(TapeCC* cc, Tap
 
 // A constant subscript's bound (c_tape_expr.c, beside the operators' flags it reads).
 static __attribute__((noinline, cold)) void tape_cc_bounds_check(TapeCC* cc, const TapeValue* array, const TapeValue* index, uint32_t follow);
+// A pointer's constant subscript past the address space (c_tape_expr.c, #4461).
+static __attribute__((noinline, cold)) void tape_cc_bounds_pointer(TapeCC* cc, const TapeValue* index, uint32_t cls, bool wide, uint64_t size);
 
 // a[i]: the element. `a` is the value below the top, `i` the top; the result replaces `a`. `follow` is the token after
 // the `]`.
@@ -4763,7 +4807,8 @@ static void tape_cc_index(TapeCC* cc, TapeValue* a, TapeValue* i, uint32_t follo
         ci = c;
     }
     // A 128-bit index, narrowed to 64 bits as clang's (#4205).
-    if (__builtin_expect(tape_class_in(ci, BUSTER_TAPE_CLASSES_WIDE128), 0) && ca == TAPE_CLASS_PTR)
+    const bool wide = tape_class_in(ci, BUSTER_TAPE_CLASSES_WIDE128);
+    if (__builtin_expect(wide, 0) && ca == TAPE_CLASS_PTR)
     {
         tape_cc_wide_index(cc, TAPE_PLUS, a, i, &ca, &ci);
     }
@@ -4785,6 +4830,14 @@ static void tape_cc_index(TapeCC* cc, TapeValue* a, TapeValue* i, uint32_t follo
         }
         if (i->kind == TAPE_VALUE_IMM)
         {
+            // The element after the indexed one past 64 bits of address (a 128-bit index's next one doesn't wrap):
+            // the cold call decides clang's -Warray-bounds of a pointer (#4461).
+            uint64_t end = 0;
+            const uint64_t next = (uint64_t)i->imm + 1u;
+            if (__builtin_expect(__builtin_mul_overflow(next, (uint64_t)size, &end) | ((next == 0) & wide & (size != 0)), 0))
+            {
+                tape_cc_bounds_pointer(cc, i, ci, wide, (uint64_t)size);
+            }
             const uint64_t offset = (uint64_t)i->imm * (uint64_t)size;
             const int64_t disp = (int64_t)((uint64_t)((a->kind == TAPE_VALUE_ADDR_LOCAL || a->kind == TAPE_VALUE_ADDR_GLOBAL || a->kind == TAPE_VALUE_REG_DISP) ? (int64_t)a->disp : 0) + offset);
             if (disp != (int64_t)(int32_t)disp)

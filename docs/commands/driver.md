@@ -256,7 +256,17 @@ A plain `-c` of one C file goes first to [the tape path](tape.md) (`c_tape.c`,
 #3743), which leaves the unit to the full pipeline, writing nothing, wherever
 its result could differ: a construct it doesn't compile, and anything the full
 pipeline would print. A compile's standard error and exit status are therefore
-the full pipeline's alone; the tape path only writes the object sooner. Any
+the full pipeline's alone; the tape path only writes the object sooner. One
+kind of warning the path says itself (#4403, #3817's step 4): a unit it left
+for `-Wshift-op-parentheses` alone is compiled again by its reporting variant
+(`c_tape_r.c`, `c_tape_try_compile_r`), which says the warning as the full
+pipeline does, byte for byte, and writes the object; the driver prints what it
+said once the unit is the path's for good, and what the variant can't say
+exactly it leaves to the full pipeline as before ([What the path
+says](tape.md#what-the-path-says-4403)). That is a plain `-c`, `-S` or link
+of one C file without `-g`, with the diagnostics' default layout (no
+`-fno-caret-diagnostics`, `-fno-diagnostics-show-line-numbers`, `-ferror-limit`
+or `-Wfatal-errors`). Any
 `-W` option but `-w` sends the unit to the full pipeline before the path reads
 it, as do the options the driver lists beside the path's call
 (`c_checker_driver.c`). `--no-tape` (and `BUSTER_NO_TAPE`) sends the unit to the
@@ -284,7 +294,7 @@ the tape path too, on the lane that takes the unit (`check_units_tape`,
 `c_checker_units.c`): the path writes the unit's object, its plain `-c`'s byte
 for byte, and makes its dependency rule there, with none of the lane's own
 setup. A unit the path leaves is compiled by the full pipeline on that lane,
-alone, as it was before; preprocessed, assembly and object inputs are the full
+alone, as it was before (the reporting variant, #4403, is a single unit's so far); preprocessed, assembly and object inputs are the full
 pipeline's as before. The command's standard error (the units' diagnostics, in
 the command line's order) and its exit status are therefore still the full
 pipeline's. The options that send a plain `-c` to the full pipeline send these

@@ -57,16 +57,35 @@ error, or none, that an independent dominance oracle gives (four per count,
 #786). The default random count is 64; `--count 1024` expands the seeded
 mutation cases. A default run folds every verdict and every use list into two
 digests, which must equal the frozen ones (#2924). Outside the digests (#3449),
-a 97-row function with each rule the 16-row batch leaves to the exact check
+a 97-row function with each rule the 16-row batch leaves
 (parameters past 64, casts, stack pointers, lifetimes, fences, atomic and
 segment accesses, calls with 20 arguments and with ABI records, hinted and
-indirect branches) must verify, and 46 broken variants must each give the exact
-check's error at the broken row. The operand types' and `ir_gather32`'s gathers
-are checked at indices on both sides of 2^31 over sparse 4 GiB and 16 GiB
-mappings. A seven-block function with a phi, calls and an unreachable block must
-verify with a dominator tree at interval scales 1 and 65,536 (packed and
-unpacked intervals), and five planted cross-block uses in its extra array must
-each be the dominance error with the tree and none without.
+indirect branches) must verify, and 104 broken variants must each give the exact
+check's error at the broken row: among them an integer passed in memory at
+each of the call with records' first 17 arguments, whose records' sizes are
+read 16 at a time (#4317), with and without the records' locations and as a
+call's last argument. Those rows are decided after each chunk of 32
+batches (`ir_check_deferred`; the parameters among a function's first 16 rows
+beside its first batch): a 1,100-row function of three chunks and three
+blocks has a group of them in each chunk, across both chunk boundaries and in
+the last, short batch (a lifetime marker, a float's and bits' casts, a fence,
+and a direct, an indirect and a 17-argument variadic call whose values are rows
+of the first 128, of the call's window and of neither), and a 1,542-row function
+of calls fills a chunk's list of calls. Both must verify, and 273 and 23 broken
+variants must each give the exact check's error at its row: each rule in each
+group, a second error or a terminator out of place before and after it in the
+same chunk, an error in each of two chunks, and breaks that stand alone in
+their chunk, where no other row sends the chunk to the exact check. The operand
+types' and `ir_gather32`'s gathers are checked at indices on both sides of 2^31
+over sparse 4 GiB and 16 GiB mappings. A seven-block function with a phi, calls
+and an unreachable block must verify with a dominator tree at interval scales 1
+and 65,536 (packed and unpacked intervals), and five planted cross-block uses in
+its extra array must each be the dominance error with the tree and none
+without. Functions of one-row
+blocks with no edges, at the 16-row batch's edges, and with one edge into or out of
+an edgeless batch (#4492), must verify and give CFG rows whose edge arrays are null
+where the function has no edges; the test checks no verdict or use list, so it stays
+outside the digests.
 
 The floating vector fixtures (#2806) check same-width signed and unsigned
 32- and 64-bit conversions, invalid lanes' transactional failure and FMA's
@@ -202,8 +221,15 @@ nanoseconds, cycles and instructions per lowered IR instruction. Run it
 under the 9700X's lock, pinned to one CPU.
 
 `./build/compiler benchmark-ir [--instructions N] [--passes N] [--only
-verify|uses|cfg]` measures the verifier and derived
-builders on small and large synthetic functions. `benchmark-ir-lowering
+verify|uses|cfg] [--rows hint|indirect|atomic|stack|fence|abi [--every N]]`
+measures the verifier and derived
+builders on small and large synthetic functions. `--rows KIND` gives the
+function one row in every N rows (16 unless given: one a batch of the
+verifier's) of a kind its batches leave to the pass after each chunk: a
+hinted or an indirect branch (each ending a block of N rows, 4 at least), an
+atomic access, a stack pointer's row, a fence, or `abi`, a call of two
+arguments with ABI records, the first a 24-byte record passed by value; only
+the verification and the derived arrays are timed for it (#4317). `benchmark-ir-lowering
 [--seed N] [--passes N] [--ordinary]` measures
 the complete available typed-stream-to-verified-IR path on generated mixed
 programs: small and larger value-only ones, and the larger shape with frame

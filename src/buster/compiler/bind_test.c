@@ -49,13 +49,13 @@
 //     that join in one round refer to names none of them defines yet (memset, __sfp_handle_exceptions, the decimal
 //     floating point's thread-local flags), which bind_merge must not take for weak references left to nothing
 //     (Bind.resolved).
-//   - With --cross-check, which needs ld.lld, ld.bfd, cc and readelf on PATH: each bound program is written as
+//   - With --cross-check, which needs ld.lld, ld.bfd, clang and readelf on PATH: each bound program is written as
 //     objects, one per unit, and linked by ld.lld and ld.bfd as a PIE with only libc.so.6 and the loader besides, in
 //     GCC's order, without errors or warnings. It must run and print what its model predicts; the atexit program must
 //     exit with its handler's status, 0, rather than main's, 3, and the libgcc program with its results' sum, 15. And
-//     the same program's own objects linked by cc with lld must have the imports at their versions, the weak
+//     the same program's own objects linked by clang with lld must have the imports at their versions, the weak
 //     references with default visibility and the exports that binding found in readelf's .dynsym, and the members that
-//     lld's --why-extract lists, of either archive. Each of the linkers' cases' own objects, linked by cc with GNU ld
+//     lld's --why-extract lists, of either archive. Each of the linkers' cases' own objects, linked by clang with GNU ld
 //     and with lld, must link, or fail to, as binding did, and run with the case's status, as the bound link must.
 // Then the same against this system's static runtime (runtime_import_static):
 //   - Static programs: test-link's two sets that call libc. The members that join must be those GNU ld's archive scan
@@ -74,9 +74,9 @@
 //     with GNU ld and lld); a reference to a name a member defines absolutely; and weak definitions of 4, 16, 17,
 //     24, 64 and 256 names the members refer to (none thread-local), and of 16 of them with 480 names of members the
 //     link doesn't load, which the closure tests each batch of references against, by its filter and the names' bytes.
-//   - With --cross-check: each static program's own objects linked by cc -static with GNU ld (its --trace given twice)
+//   - With --cross-check: each static program's own objects linked by clang -static with GNU ld (its --trace given twice)
 //     and with lld (--why-extract), which must load the members that joined and no others, and run printing what the
-//     model predicts. And five C programs that cc compiles (hello, stdio, threads, jumps and weak-puts), each
+//     model predicts. And five C programs that clang compiles (hello, stdio, threads, jumps and weak-puts), each
 //     imported as the program, bound and checked as the static programs are, and linked by both linkers, with the
 //     same members, to run with the program's status.
 // Then, against a shared library's runtime (runtime_import_shared), the programs, rules (a reference to __morestack
@@ -85,13 +85,13 @@
 // library and as a PIE, which binding must bind, morestack.o's _Unwind_Resume an import of
 // libgcc_s.so.1's, whose objects ld.lld and ld.bfd link with libgcc_s.so.1 as needed into a library that loads into a
 // harness that doesn't need it (dlopen, RTLD_NOW) and a PIE, which run; and refuse without libgcc_s.so.1, naming
-// _Unwind_Resume and libgcc.a(morestack.o); while cc's links with GNU ld and lld need libgcc_s.so.1, load into the
+// _Unwind_Resume and libgcc.a(morestack.o); while clang's links with GNU ld and lld need libgcc_s.so.1, load into the
 // harness and run; and lld's link of the library with libgcc.a and libc but not libgcc_s.so.1, which leaves the
 // unwinder to the loader, must fail to load there.
 // Then the static programs, and with --cross-check the C programs (compiled with -fPIE), against this system's static
 // PIE's runtime (runtime_import_static_pie), checked as against the static runtime: the members the oracle loads, in which rcrt1.o, which doesn't define
 // _dl_relocate_static_pie, makes libc.a's dl-reloc-static-pie.o join; _dl_relocate_static_pie that member's, its
-// _DYNAMIC the linker's, and __dso_handle crtbeginS.o's; and with --cross-check, each linked by cc -static-pie with GNU
+// _DYNAMIC the linker's, and __dso_handle crtbeginS.o's; and with --cross-check, each linked by clang -static-pie with GNU
 // ld and with lld, which must load the same members and run as the model predicts or with the program's status.
 // The objects and programs go in a new directory under $TMPDIR (or /tmp), removed at the end unless --keep. The exit
 // status is 1 if the arguments are invalid or a check fails.
@@ -2445,7 +2445,7 @@ struct BindTestAtexit
 };
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC
 // The program's symbols, then the runtime's first objects, its code, and the rest; without `bound`, only the program,
-// for a link of its own objects by cc. program->bound also needs link_check to accept the link, as the object writer
+// for a link of its own objects by clang. program->bound also needs link_check to accept the link, as the object writer
 // does of the links the cross-check writes. With `dirty`, binding's arena is dirtied that far (bind_test_dirty_arena).
 static void bind_test_atexit_dirtied(BindTestAtexit* program, const Runtime* runtime, bool bound, uint64_t dirty)
 {
@@ -2619,7 +2619,7 @@ struct BindTestLibgcc
 };
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC
 // As bind_test_atexit: the program's symbols, then the runtime's first objects, its code, and the rest; without
-// `bound`, only the program, for a link of its own objects by cc; with `dirty`, over binding's arena dirtied that far.
+// `bound`, only the program, for a link of its own objects by clang; with `dirty`, over binding's arena dirtied that far.
 static void bind_test_libgcc_dirtied(BindTestLibgcc* program, const Runtime* runtime, bool bound, uint64_t dirty)
 {
     BindTestLink* test = &program->test;
@@ -3230,7 +3230,7 @@ static bool bind_test_same_members(String8 text, const Bind* bind, const Runtime
     return result;
 }
 
-// Links the program's own objects by cc with lld, as `output` says (-pie, or -shared for a library bound against a shared
+// Links the program's own objects by clang with lld, as `output` says (-pie, or -shared for a library bound against a shared
 // library's runtime), and compares the output's .dynsym and the members lld extracts with what binding found for the
 // same program.
 static void bind_test_against_lld_as(BindTestTally* tally, const Link* own, uint32_t units, const Link* bound, const Bind* bind, const Runtime* runtime,
@@ -3262,7 +3262,7 @@ static void bind_test_against_lld_as(BindTestTally* tally, const Link* own, uint
     uint32_t count = 0;
     if (written)
     {
-        arguments[count++] = "cc";
+        arguments[count++] = BUSTER_TEST_CC;
         arguments[count++] = "-fuse-ld=lld";
         arguments[count++] = (char*)output;
         arguments[count++] = why_option;
@@ -3275,7 +3275,7 @@ static void bind_test_against_lld_as(BindTestTally* tally, const Link* own, uint
         arguments[count] = 0;
     }
     const int link_status = written ? object_test_run(arguments, output_path, error_path) : -1;
-    bind_test_expect(tally, link_status == 0, "the program's own objects linked by cc with lld", (uint64_t)link_status);
+    bind_test_expect(tally, link_status == 0, "the program's own objects linked by clang with lld", (uint64_t)link_status);
     char* readelf[] = {
         "readelf",
         "-W",
@@ -3316,7 +3316,7 @@ static void bind_test_against_lld(BindTestTally* tally, const Link* own, uint32_
 // Programs whose names bind by the rules that GNU ld and lld decide for themselves: a weak definition of the program's
 // meeting the runtime's (strong, and weak before it in link order), references with a visibility other than default to
 // a name only libc.so.6 defines, references to the names the linker defines, and to names only the loader exports,
-// which make it needed. Each must bind or fail as `links` says. With --cross-check, the program's own objects, linked by cc as a PIE
+// which make it needed. Each must bind or fail as `links` says. With --cross-check, the program's own objects, linked by clang as a PIE
 // with GNU ld and with lld, must link or fail to alike and run with `status`; lld's .dynsym and --why-extract must have
 // what binding found (bind_test_against_lld); and the bound link's objects, linked by ld.lld and ld.bfd, must run with
 // `status` too.
@@ -3659,7 +3659,7 @@ static bool bind_test_case_code(BindTestLink* test, BindTestCase which, SymbolId
 #endif
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC
 // The case's program: main and the case's symbols, then with `bound` the runtime's first objects, its code, and the
-// rest; without, only the program, for a link of its own objects by cc. program->bound also needs link_check to accept
+// rest; without, only the program, for a link of its own objects by clang. program->bound also needs link_check to accept
 // the link, which the object writer needs of the links the cross-check writes.
 static void bind_test_case_program(BindTestCaseProgram* program, const Runtime* runtime, BindTestCase which, bool bound)
 {
@@ -3718,7 +3718,7 @@ static void bind_test_case_program(BindTestCaseProgram* program, const Runtime* 
 }
 #endif
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
-// Links the case's own objects by cc as a PIE, with GNU ld and with lld: each must link or fail as the case says, and
+// Links the case's own objects by clang as a PIE, with GNU ld and with lld: each must link or fail as the case says, and
 // what links must run with its status.
 static void bind_test_case_linkers(BindTestTally* tally, BindTestCase which, const Link* own, const char* directory, bool keep, Arena* arena)
 {
@@ -3733,7 +3733,7 @@ static void bind_test_case_linkers(BindTestTally* tally, BindTestCase which, con
     char* paths[] = {
         object_path,
     };
-    snprintf(object_name, sizeof(object_name), "%s-cc", info->name);
+    snprintf(object_name, sizeof(object_name), "%s-clang", info->name);
     const bool written = bind_test_write_objects(own, 1, directory, object_name, paths, arena);
     bind_test_expect(tally, written, "the program's own objects written", which);
     for (uint32_t l = 0; written && l < BUSTER_ARRAY_LENGTH(linkers); l += 1)
@@ -3741,11 +3741,11 @@ static void bind_test_case_linkers(BindTestTally* tally, BindTestCase which, con
         char program_path[BUSTER_BIND_TEST_PATH_BYTES];
         char output_path[BUSTER_BIND_TEST_PATH_BYTES];
         char error_path[BUSTER_BIND_TEST_PATH_BYTES];
-        snprintf(program_path, sizeof(program_path), "%s/%s-cc-%s", directory, info->name, linkers[l] + 9);
+        snprintf(program_path, sizeof(program_path), "%s/%s-clang-%s", directory, info->name, linkers[l] + 9);
         snprintf(output_path, sizeof(output_path), "%s.out", program_path);
         snprintf(error_path, sizeof(error_path), "%s.err", program_path);
         char* arguments[] = {
-            "cc",
+            BUSTER_TEST_CC,
             (char*)linkers[l],
             "-pie",
             "-o",
@@ -3759,10 +3759,10 @@ static void bind_test_case_linkers(BindTestTally* tally, BindTestCase which, con
         if ((link_status == 0) != info->links)
         {
             const String8 errors = object_test_read_file(arena, error_path);
-            printf("  %s: %s by cc %s: status %d: %.*s\n", tally->check, info->name, linkers[l], link_status,
+            printf("  %s: %s by clang %s: status %d: %.*s\n", tally->check, info->name, linkers[l], link_status,
                    errors.pointer != 0 ? (int)(errors.length < 600 ? errors.length : 600) : 0, errors.pointer != 0 ? errors.pointer : "");
         }
-        bind_test_expect(tally, (link_status == 0) == info->links, info->links ? "the program's own objects linked by cc" : "the program's own objects refused by cc", l);
+        bind_test_expect(tally, (link_status == 0) == info->links, info->links ? "the program's own objects linked by clang" : "the program's own objects refused by clang", l);
         char* run[] = {
             program_path,
             0,
@@ -3770,9 +3770,9 @@ static void bind_test_case_linkers(BindTestTally* tally, BindTestCase which, con
         const int run_status = link_status == 0 ? object_test_run(run, output_path, error_path) : -1;
         if (link_status == 0 && run_status != info->status)
         {
-            printf("  %s: %s linked by cc %s: status %d\n", tally->check, info->name, linkers[l], run_status);
+            printf("  %s: %s linked by clang %s: status %d\n", tally->check, info->name, linkers[l], run_status);
         }
-        bind_test_expect(tally, link_status != 0 || run_status == info->status, "the program linked by cc runs with its status", l);
+        bind_test_expect(tally, link_status != 0 || run_status == info->status, "the program linked by clang runs with its status", l);
         arena_pop_to(arena, before);
         if (!keep)
         {
@@ -3924,7 +3924,7 @@ static bool bind_test_atexit_cross_check(const Runtime* runtime, const char* dir
 }
 
 // The libgcc program's: its bound link run by ld.lld's and ld.bfd's links, with the quotient as its status, and its own
-// objects linked by cc with lld, which extracts the same member of libgcc.a.
+// objects linked by clang with lld, which extracts the same member of libgcc.a.
 static bool bind_test_libgcc_cross_check(const Runtime* runtime, const char* directory, bool keep, Arena* arena)
 {
     BindTestTally tally = {
@@ -4321,7 +4321,7 @@ static bool bind_test_same_static_members(String8 text, const Bind* bind, const 
     return result && listed == joined;
 }
 
-// Links the objects at `paths` with `cc -static`, or against a static PIE's runtime `cc -static-pie`, by GNU ld (with
+// Links the objects at `paths` with `clang -static`, or against a static PIE's runtime `clang -static-pie`, by GNU ld (with
 // --trace twice) and by lld (with --why-extract): each must link, load the members that joined and no others, and run
 // with `status`, or print `output` if it isn't 0.
 static void bind_test_static_linkers(BindTestTally* tally, const Bind* bind, const Runtime* runtime, char** paths, uint32_t count, const char* directory, const char* name,
@@ -4344,7 +4344,7 @@ static void bind_test_static_linkers(BindTestTally* tally, const Bind* bind, con
         snprintf(err, sizeof(err), "%s.err", program);
         char* arguments[BUSTER_BIND_TEST_PATH_BYTES];
         uint32_t used = 0;
-        arguments[used++] = "cc";
+        arguments[used++] = BUSTER_TEST_CC;
         arguments[used++] = pie ? "-static-pie" : "-static";
         arguments[used++] = lld ? "-fuse-ld=lld" : "-Wl,--trace,--trace";
         arguments[used++] = lld ? option : "-o";
@@ -4484,7 +4484,7 @@ static bool bind_test_static_import(BindTestLink* test, const Runtime* runtime, 
     return result;
 }
 #endif
-// The C programs the cross-check compiles: each one's name, source, an option for cc, and the status it exits with
+// The C programs the cross-check compiles: each one's name, source, an option for clang, and the status it exits with
 // (for weak-puts, whether puts's member joined).
 typedef struct BindTestStaticSource BindTestStaticSource;
 struct BindTestStaticSource
@@ -4552,7 +4552,7 @@ static const BindTestStaticSource bind_test_static_sources[] = {
     },
 };
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
-// The C programs of bind_test_static_sources, each compiled by cc (with -fPIE for a static PIE's runtime), imported as
+// The C programs of bind_test_static_sources, each compiled by clang (with -fPIE for a static PIE's runtime), imported as
 // the program, bound against a static runtime (a static executable's or a static PIE's) and checked as
 // bind_test_static_structure does, with the members the oracle loads; then linked by GNU ld and lld with -static (or
 // -static-pie), which must load the same members and run with the program's status.
@@ -4577,18 +4577,18 @@ static bool bind_test_static_compiled(const Runtime* runtime, const char* direct
         snprintf(name, sizeof(name), "%s-%s", prefix, program->name);
         snprintf(source_path, sizeof(source_path), "%s/%s.c", directory, name);
         snprintf(object_path, sizeof(object_path), "%s/%s.o", directory, name);
-        snprintf(out, sizeof(out), "%s/%s.cc.out", directory, name);
-        snprintf(err, sizeof(err), "%s/%s.cc.err", directory, name);
+        snprintf(out, sizeof(out), "%s/%s.clang.out", directory, name);
+        snprintf(err, sizeof(err), "%s/%s.clang.err", directory, name);
         FILE* file = fopen(source_path, "w");
         const bool written = file != 0 && fputs(program->source, file) >= 0;
         if (file != 0)
         {
             fclose(file);
         }
-        // cc, -O2, -fPIE, -c, -o, the object, the source, the option and the null after them.
+        // clang, -O2, -fPIE, -c, -o, the object, the source, the option and the null after them.
         char* compile[9];
         uint32_t used = 0;
-        compile[used++] = "cc";
+        compile[used++] = BUSTER_TEST_CC;
         compile[used++] = "-O2";
         compile[used] = "-fPIE";
         used += pie ? 1 : 0;
@@ -4957,9 +4957,9 @@ static bool bind_test_static_rules(const Runtime* runtime, Arena* arena)
 //     defines stays undefined (source NONE), and a hidden one is an error naming it; definitions with default,
 //     protected and hidden visibility and a weak one, all but the hidden one exports; and references to __tls_get_addr
 //     and puts, imports of the loader's at GLIBC_2.3 and of libc.so.6's at GLIBC_2.2.5;
-//   - with --cross-check: C libraries that cc compiles with -fPIC (exports of every visibility; imports from libc.so.6
+//   - with --cross-check: C libraries that clang compiles with -fPIC (exports of every visibility; imports from libc.so.6
 //     and the loader, general-dynamic TLS, and undefined and weak references; atexit), each imported, bound and checked
-//     as the programs are, then linked by cc -shared with GNU ld, which must link it, and with lld, whose .dynsym must
+//     as the programs are, then linked by clang -shared with GNU ld, which must link it, and with lld, whose .dynsym must
 //     have the imports at their versions, the undefined and weak references and the exports binding found, and whose
 //     --why-extract the members that joined.
 
@@ -5188,7 +5188,7 @@ static bool bind_test_shared_rules(const Runtime* shared_runtime)
     return bind_test_report(&tally);
 }
 
-// The C libraries the cross-check compiles with -fPIC: each one's name, source and an option for cc.
+// The C libraries the cross-check compiles with -fPIC: each one's name, source and an option for clang.
 static const BindTestStaticSource bind_test_shared_sources[] = {
     {
         .name = "exports",
@@ -5228,13 +5228,13 @@ static const BindTestStaticSource bind_test_shared_sources[] = {
     },
 };
 
-// Links `object` by cc -shared with the linker `fuse`, into `library`, with `why` if it isn't 0: cc's status.
+// Links `object` by clang -shared with the linker `fuse`, into `library`, with `why` if it isn't 0: clang's status.
 // Force libc only when comparing against a runtime that always binds it, including weak-only references.
 static int bind_test_shared_link(const char* fuse, const char* why, const char* object, const char* library, const char* out, const char* err, bool force_libc)
 {
     char* arguments[11];
     uint32_t count = 0;
-    arguments[count++] = "cc";
+    arguments[count++] = BUSTER_TEST_CC;
     arguments[count++] = (char*)fuse;
     arguments[count++] = "-shared";
     arguments[count] = (char*)why;
@@ -5330,10 +5330,10 @@ static bool bind_test_shared_compiled(const Runtime* runtime, const char* direct
         {
             fclose(file);
         }
-        // cc, -O2, -fPIC, -c, -o, the object, the source, the option and the null after them.
+        // clang, -O2, -fPIC, -c, -o, the object, the source, the option and the null after them.
         char* compile[9];
         uint32_t used = 0;
-        compile[used++] = "cc";
+        compile[used++] = BUSTER_TEST_CC;
         compile[used++] = "-O2";
         compile[used++] = "-fPIC";
         compile[used++] = "-c";
@@ -5356,9 +5356,9 @@ static bool bind_test_shared_compiled(const Runtime* runtime, const char* direct
         {
             bind_test_shared_structure(&tally, &vector.link, &vector.bind);
             bind_test_expect(&tally, bind_test_shared_library_holds(&vector.link, &vector.bind, runtime, library->name), library->name, s);
-            bind_test_expect(&tally, bind_test_shared_link("-fuse-ld=bfd", 0, object_path, bfd_path, out, err, true) == 0, "linked by cc -shared with GNU ld", s);
+            bind_test_expect(&tally, bind_test_shared_link("-fuse-ld=bfd", 0, object_path, bfd_path, out, err, true) == 0, "linked by clang -shared with GNU ld", s);
             const int status = bind_test_shared_link("-fuse-ld=lld", why_option, object_path, lld_path, out, err, true);
-            bind_test_expect(&tally, status == 0, "linked by cc -shared with lld", (uint64_t)status);
+            bind_test_expect(&tally, status == 0, "linked by clang -shared with lld", (uint64_t)status);
             char* readelf[] = {
                 "readelf",
                 "-W",
@@ -5411,7 +5411,7 @@ static bool bind_test_shared_compiled(const Runtime* runtime, const char* direct
 //     PIE since #515, whose generic-morestack.o's general- and local-dynamic TLS accesses the writer relaxes);
 //   - binds each against the runtime without libgcc_s.so.1 (bind_test_without_gcc_s), which must
 //     refuse it as BIND_ERROR_MEMBER_UNDEFINED naming _Unwind_Resume and libgcc.a's morestack.o;
-//   - links the same objects by cc with GNU ld and with lld: each output must need libgcc_s.so.1, each library must
+//   - links the same objects by clang with GNU ld and with lld: each output must need libgcc_s.so.1, each library must
 //     load into the harness and return 0 from split_entry, and each PIE run with status 0;
 //   - and links the library by lld with libgcc.a and libc but not libgcc_s.so.1, which is what leaving the unwinder to
 //     the loader makes: the harness must fail to load it, naming an undefined symbol.
@@ -5529,7 +5529,7 @@ static bool bind_test_split_stack(const Runtime* runtime, const Runtime* shared_
     const bool written = bind_test_write_file(paths[SOURCE], bind_test_split_source, sizeof(bind_test_split_source) - 1) &&
                          bind_test_write_file(paths[HARNESS_SOURCE], bind_test_split_harness, sizeof(bind_test_split_harness) - 1);
     char* compile_library[] = {
-        "cc",
+        BUSTER_TEST_CC,
         "-O2",
         "-fcf-protection=none",
         "-fsplit-stack",
@@ -5541,7 +5541,7 @@ static bool bind_test_split_stack(const Runtime* runtime, const Runtime* shared_
         0,
     };
     char* compile_pie[] = {
-        "cc",
+        BUSTER_TEST_CC,
         "-O2",
         "-fcf-protection=none",
         "-fsplit-stack",
@@ -5554,7 +5554,7 @@ static bool bind_test_split_stack(const Runtime* runtime, const Runtime* shared_
         0,
     };
     char* compile_harness[] = {
-        "cc",
+        BUSTER_TEST_CC,
         "-O2",
         "-o",
         paths[HARNESS],
@@ -5563,10 +5563,10 @@ static bool bind_test_split_stack(const Runtime* runtime, const Runtime* shared_
     };
     const bool compiled = written && object_test_run(compile_library, paths[OUT], paths[ERR]) == 0 && object_test_run(compile_pie, paths[OUT], paths[ERR]) == 0 &&
                           object_test_run(compile_harness, paths[OUT], paths[ERR]) == 0;
-    bind_test_expect(&tally, compiled, "split.c and the harness compiled by cc", 0);
+    bind_test_expect(&tally, compiled, "split.c and the harness compiled by clang", 0);
     if (compiled)
     {
-        // On a system without libgcc_s.so.1 the runtimes are already without it: binding refuses both, and cc's links,
+        // On a system without libgcc_s.so.1 the runtimes are already without it: binding refuses both, and clang's links,
         // which need it, aren't made.
         const bool unwinder = runtime->gcc_s.exports.count != 0 && shared_runtime->gcc_s.exports.count != 0;
         if (!unwinder)
@@ -5598,16 +5598,16 @@ static bool bind_test_split_stack(const Runtime* runtime, const Runtime* shared_
             char* library = paths[f == 0 ? BFD_LIBRARY : LLD_LIBRARY];
             char* pie = paths[f == 0 ? BFD_PIE : LLD_PIE];
             const bool linked = bind_test_shared_link(fuses[f], 0, paths[LIBRARY_OBJECT], library, paths[OUT], paths[ERR], false) == 0;
-            bind_test_expect(&tally, linked && bind_test_needs_libgcc_s(library, paths[OUT], paths[ERR], arena), "cc -shared's library needs libgcc_s.so.1", f);
+            bind_test_expect(&tally, linked && bind_test_needs_libgcc_s(library, paths[OUT], paths[ERR], arena), "clang -shared's library needs libgcc_s.so.1", f);
             char* load[] = {
                 paths[HARNESS],
                 library,
                 0,
             };
             const int loaded = linked ? object_test_run(load, paths[OUT], paths[ERR]) : -1;
-            bind_test_expect(&tally, loaded == 0, "cc -shared's library loads alone and runs", (uint64_t)loaded);
+            bind_test_expect(&tally, loaded == 0, "clang -shared's library loads alone and runs", (uint64_t)loaded);
             char* link_pie[] = {
-                "cc",
+                BUSTER_TEST_CC,
                 (char*)fuses[f],
                 "-o",
                 pie,
@@ -5620,14 +5620,14 @@ static bool bind_test_split_stack(const Runtime* runtime, const Runtime* shared_
                 0,
             };
             const int ran = pie_linked ? object_test_run(run_pie, paths[OUT], paths[ERR]) : -1;
-            bind_test_expect(&tally, pie_linked && bind_test_needs_libgcc_s(pie, paths[OUT], paths[ERR], arena) && ran == 0, "cc's PIE needs libgcc_s.so.1 and runs",
+            bind_test_expect(&tally, pie_linked && bind_test_needs_libgcc_s(pie, paths[OUT], paths[ERR], arena) && ran == 0, "clang's PIE needs libgcc_s.so.1 and runs",
                              (uint64_t)ran);
         }
         // libgcc.a and libc without libgcc_s.so.1: the unwinder left to the loader.
         char libgcc[BUSTER_BIND_TEST_PATH_BYTES];
         snprintf(libgcc, sizeof(libgcc), "%.*s", (int)shared_runtime->archives[0].path.length, shared_runtime->archives[0].path.pointer);
         char* link_bare[] = {
-            "cc",
+            BUSTER_TEST_CC,
             "-fuse-ld=lld",
             "-shared",
             "-nodefaultlibs",

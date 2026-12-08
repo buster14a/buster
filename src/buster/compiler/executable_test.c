@@ -152,7 +152,8 @@ static String8 executable_test_path(const ExecutableTestDirectory* directory, co
 #endif
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC || BUSTER_UNIT == BUSTER_UNIT_BACKEND
 // Runs the executable `arguments` name first with them (a null-terminated list), in `environment`: what it writes to
-// standard output, and how it ended.
+// standard output, and how it ended. What it writes past BUSTER_EXECUTABLE_TEST_OUTPUT_BYTES is read and dropped, so
+// that it ends as it would have, not by SIGPIPE.
 static bool executable_test_run_arguments(char** arguments, char** environment, uint8_t* output, uint64_t* output_length, int* status)
 {
     int ends[2];
@@ -175,11 +176,13 @@ static bool executable_test_run_arguments(char** arguments, char** environment, 
         }
         close(ends[1]);
         result = child > 0;
+        uint8_t dropped[BUSTER_EXECUTABLE_TEST_OUTPUT_BYTES];
         ssize_t got = 1;
-        while (result && got > 0 && *output_length < BUSTER_EXECUTABLE_TEST_OUTPUT_BYTES)
+        while (result && got > 0)
         {
-            got = read(ends[0], output + *output_length, BUSTER_EXECUTABLE_TEST_OUTPUT_BYTES - *output_length);
-            *output_length += got > 0 ? (uint64_t)got : 0;
+            const bool room = *output_length < BUSTER_EXECUTABLE_TEST_OUTPUT_BYTES;
+            got = read(ends[0], room ? output + *output_length : dropped, room ? BUSTER_EXECUTABLE_TEST_OUTPUT_BYTES - *output_length : sizeof(dropped));
+            *output_length += room && got > 0 ? (uint64_t)got : 0;
         }
         close(ends[0]);
         result = result && waitpid(child, status, 0) == child;
@@ -4926,6 +4929,35 @@ static bool executable_test_bound_priorities(void)
     return executable_test_report(&tally);
 }
 
+// benchmark-executable keeps the core busy before its first row (#4481: on the 9700X a core runs a process's first
+// 0.1 to 0.8 ms at its base clock, and --only references' first row read 16.7 ns a block in 5 processes of 12, 11.4 in
+// the others). Runs `--only references` and checks that it exits with 0 and says so before its rows. Develop's and a
+// sanitizer build's executables leave executable_benchmark.c out (docs/commands/build.md, "Develop"): their stand-in
+// exits with 1 having written nothing to standard output (its refusal goes to standard error), which passes, as
+// test-preprocessor takes benchmark-preprocessor's.
+static bool executable_test_benchmark_ramp(void)
+{
+    static const char ramp[] = "Before the rows, the core ran for ";
+    static const char rows[] = " us at the end.\nSymbols' references:\n";
+    char* arguments[] = { "/proc/self/exe", "benchmark-executable", "--only", "references", 0 };
+    char* environment[] = { "BUSTER=1", 0 };
+    uint8_t output[BUSTER_EXECUTABLE_TEST_OUTPUT_BYTES + 1];
+    uint64_t length = 0;
+    int status = -1;
+    const bool ran = executable_test_run_arguments(arguments, environment, output, &length, &status);
+    output[length] = 0;
+    const char* text = (const char*)output;
+    const char* end = strstr(text, rows);
+    ExecutableTestTally tally = {
+        .check = "benchmark-executable's ramp before its first row",
+    };
+    const bool absent = ran && WIFEXITED(status) && WEXITSTATUS(status) == 1 && length == 0;
+    executable_test_expect(&tally, absent || (ran && WIFEXITED(status) && WEXITSTATUS(status) == 0), "benchmark-executable --only references exits with 0", (uint64_t)status);
+    executable_test_expect(&tally, absent || (strncmp(text, ramp, sizeof(ramp) - 1) == 0 && end != 0 && memchr(text, '\n', (uint64_t)(end - text)) == 0),
+                           "its first line, the ramp's, then its rows", length);
+    return executable_test_report(&tally);
+}
+
 static int run_executable_tests(int argc, char** argv)
 {
     uint64_t seed = 1;
@@ -5006,6 +5038,7 @@ static int run_executable_tests(int argc, char** argv)
         passed = executable_test_blocks(&directory, seed) && passed;
         passed = executable_test_kernel(seed) && passed;
         passed = executable_test_symbols(&directory) && passed;
+        passed = executable_test_benchmark_ramp() && passed;
         result = passed ? 0 : 1;
         if (keep)
         {

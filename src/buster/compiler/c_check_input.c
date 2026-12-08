@@ -161,6 +161,9 @@ typedef enum CheckInputMessage
     // Any declaration with external linkage of a custom-checked builtin's name (#1918's review, clang's
     // err_builtin_redeclare: "cannot redeclare builtin function"), with the same note.
     CHECK_INPUT_BUILTIN_REDECLARE,
+    // An object with external linkage named as a library function the unit's language and options enable (clang's
+    // LazilyCreateBuiltin creates that function's declaration first): "redefinition of 'X' as different kind of symbol".
+    CHECK_INPUT_LIBRARY_KIND_REDEFINITION,
     CHECK_INPUT_ATTRIBUTE_OUT_OF_BOUNDS,
     CHECK_INPUT_ATTRIBUTE_TYPES,
     CHECK_INPUT_ATTRIBUTE_LIST_PLACE,
@@ -4462,6 +4465,33 @@ static TypeId check_input_expression_type(CheckInputReader* reader, uint32_t tok
                                                                 type_function_abi_kind(reader->types, function), function));
     }
     return type;
+}
+
+static bool check_input_library_enabled(const BuiltinIntrinsicInfo* info, const PPOptions* options);
+
+// clang gives an identifier-list definition of an enabled library builtin no -Wdeprecated-non-prototype when the definition
+// has external linkage at file scope and merges with the builtin's implicit declaration (#4427). That declaration is the
+// visible one unless a written file-scope declaration of the name came first: an earlier call only creates it, and a
+// block-scope declaration doesn't change the file-scope binding. `external_linkage` comes from the specifiers, because
+// check_input_declaration sets the linkage bits after this definition's diagnostics.
+static bool check_input_kr_library_merge(CheckInputReader* reader, uint32_t token, bool external_linkage)
+{
+    bool merged = false;
+    if (external_linkage && reader->pp != NULL && reader->scope_count == 0)
+    {
+        const uint32_t name = reader->parser->tokens.names[token];
+        const InternSpan span = reader->pp->table->spans[name];
+        const BuiltinIntrinsicInfo* info = builtin_intrinsic_lookup((const char*)reader->pp->table->records + span.offset, span.length);
+        if (info != NULL && memchr(info->attributes, 'f', info->attributes_length) != NULL &&
+            check_input_library_enabled(info, &reader->pp->options))
+        {
+            const uint32_t visible = c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, name);
+            const uint32_t declaration = visible != 0 ? reader->bindings.declaration[visible - 1] : BUSTER_CHECK_NONE;
+            merged = visible == 0 || (reader->output->function_flags != NULL && declaration < reader->parser->tokens.count &&
+                                      (reader->output->function_flags[declaration] & CHECK_INPUT_FUNCTION_IMPLICIT_LIBRARY) != 0);
+        }
+    }
+    return merged;
 }
 
 // Only source diagnostics that cannot be carried by a retained expression need this list. Type-only queries
@@ -11785,74 +11815,12 @@ static void check_input_noreturn_member_add(CheckInputReader* reader, uint32_t i
 #include "c_check_thread_safety_input.c"
 #include "c_check_condition.c"
 
-// Whether `name` is a register's name clang's x86-64 target knows (TargetInfo::isValidGCCRegisterName, #1846): past one
-// '%' or '#', a name of GCCRegNames or AddlRegNames (but none of sil, dil, spl and bpl, or the segment registers), or
-// an index into GCCRegNames' 181 names, as getAsInteger reads it (0x, 0b and 0 prefixes).
+#include "x86_register_name.c"
+
+// Whether `name` is a register's name clang's x86-64 target knows (x86_register_name.c, #1846).
 static bool check_input_register_name_valid(String8 name)
 {
-    static const char* const names[] = {
-        "ax", "dx", "cx", "bx", "si", "di", "bp", "sp", "st", "argp", "flags", "fpcr", "fpsr", "dirflag", "frame",
-        "al", "ah", "eax", "rax", "bl", "bh", "ebx", "rbx", "cl", "ch", "ecx", "rcx", "dl", "dh", "edx", "rdx",
-        "esi", "rsi", "edi", "rdi", "esp", "rsp", "ebp", "rbp", "cr0", "cr2", "cr3", "cr4", "cr8",
-        "dr0", "dr1", "dr2", "dr3", "dr6", "dr7",
-    };
-    if (name.length != 0 && (name.pointer[0] == '%' || name.pointer[0] == '#'))
-    {
-        name.pointer += 1;
-        name.length -= 1;
-    }
-    bool valid = false;
-    for (uint32_t i = 0; !valid && i < BUSTER_ARRAY_LENGTH(names); i += 1)
-    {
-        valid = name.length == strlen(names[i]) && memcmp(name.pointer, names[i], name.length) == 0;
-    }
-    valid |= name.length == 5 && memcmp(name.pointer, "st(", 3) == 0 && name.pointer[3] >= '1' && name.pointer[3] <= '7' && name.pointer[4] == ')';
-    // A prefix and a number of no leading zero up to its limit: r8 to r31 (with a d, w or b suffix), xmm, ymm and zmm 0 to
-    // 31, mm, k and tmm 0 to 7, and bnd 0 to 3.
-    static const struct
-    {
-        const char* prefix;
-        uint32_t minimum;
-        uint32_t limit;
-        bool suffix;
-    } numbered[] = {
-        { "r", 8, 31, true }, { "xmm", 0, 31, false }, { "ymm", 0, 31, false }, { "zmm", 0, 31, false },
-        { "mm", 0, 7, false }, { "k", 0, 7, false }, { "tmm", 0, 7, false }, { "bnd", 0, 3, false },
-    };
-    for (uint32_t p = 0; !valid && p < BUSTER_ARRAY_LENGTH(numbered); p += 1)
-    {
-        const uint64_t prefix = strlen(numbered[p].prefix);
-        uint64_t end = name.length;
-        if (numbered[p].suffix && end > prefix + 1 && (name.pointer[end - 1] == 'd' || name.pointer[end - 1] == 'w' || name.pointer[end - 1] == 'b'))
-        {
-            end -= 1;
-        }
-        bool digits = end > prefix && end - prefix <= 2 && memcmp(name.pointer, numbered[p].prefix, prefix) == 0 && (end - prefix == 1 || name.pointer[prefix] != '0');
-        uint32_t number = 0;
-        for (uint64_t at = prefix; digits && at < end; at += 1)
-        {
-            digits = name.pointer[at] >= '0' && name.pointer[at] <= '9';
-            number = number * 10 + (uint32_t)(name.pointer[at] - '0');
-        }
-        valid = digits && number >= numbered[p].minimum && number <= numbered[p].limit;
-    }
-    // An index, in getAsInteger's radix: 0x hexadecimal, 0b binary, 0 octal, else decimal.
-    if (!valid && name.length != 0 && name.pointer[0] >= '0' && name.pointer[0] <= '9')
-    {
-        const bool prefixed = name.length > 2 && name.pointer[0] == '0' && (name.pointer[1] == 'x' || name.pointer[1] == 'X' || name.pointer[1] == 'b' || name.pointer[1] == 'B');
-        const uint32_t radix = prefixed ? (name.pointer[1] == 'x' || name.pointer[1] == 'X' ? 16 : 2) : name.pointer[0] == '0' && name.length > 1 ? 8 : 10;
-        uint64_t number = 0;
-        bool digits = true;
-        for (uint64_t at = prefixed ? 2 : 0; digits && at < name.length; at += 1)
-        {
-            const char c = name.pointer[at];
-            const uint32_t digit = c >= '0' && c <= '9' ? (uint32_t)(c - '0') : c >= 'a' && c <= 'f' ? (uint32_t)(c - 'a' + 10) : c >= 'A' && c <= 'F' ? (uint32_t)(c - 'A' + 10) : 99;
-            digits = digit < radix && number <= 181;
-            number = number * radix + digit;
-        }
-        valid = digits && number <= 180;
-    }
-    return valid;
+    return x86_register_name_valid(name.pointer, name.length);
 }
 
 static uint32_t check_input_type_specifier_token(const Parser* parser, uint32_t first, uint32_t name);
@@ -13320,6 +13288,71 @@ static uint32_t check_input_main(CheckInputReader* reader, TypeId type, uint32_t
     return result;
 }
 
+// The token of a declaration's static keyword, the first in [first, end) (a later declarator's array parameter's comes
+// after its specifiers'), or first where it has none.
+static uint32_t check_input_static_token(const Parser* parser, uint32_t first, uint32_t end)
+{
+    uint32_t result = BUSTER_CHECK_NONE;
+    for (uint32_t i = first; i < end && result == BUSTER_CHECK_NONE; i += 1)
+    {
+        result = parser->tokens.kinds[i] == PARSE_KIND_STORAGE && parser->tokens.names[i] == C_NAME_STATIC ? i : BUSTER_CHECK_NONE;
+    }
+    return result != BUSTER_CHECK_NONE ? result : first;
+}
+
+// The -Wmain warnings clang's Sema::CheckMain gives a hosted main's declaration, at file scope or in a block, beside
+// check_input_main's verdict, in its order: static (at the static keyword among the specifiers from first, the
+// declaration group's, underlined as the fix-it that removes it), then variadic and one parameter (both at the name).
+static void check_input_main_warnings(CheckInputReader* reader, TypeId type, uint32_t first, uint32_t name, uint32_t completion, bool is_static)
+{
+    const TypeId function = type_strip_aligned(reader->types, type);
+    uint32_t count = 0;
+    type_parameters(reader->types, function, &count);
+    const bool variadic = (reader->types->types.flags[type_index(function)] & BUSTER_TYPE_FLAG_VARIADIC) != 0;
+    if (is_static)
+    {
+        const uint32_t keyword = check_input_static_token(reader->parser, first, name);
+        const CheckWarningEvent event = {
+            .id = CHECK_WARNING_ID_MAIN_STATIC,
+            .kind = CHECK_WARNING_EVENT_MAIN_STATIC,
+            .token = keyword,
+            .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+            .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+            .completion = completion,
+            .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+            .range_begin = keyword,
+            .range_end = keyword + 1,
+        };
+        check_input_warning_event(reader, &event, NULL, 0);
+    }
+    if (variadic)
+    {
+        const CheckWarningEvent event = {
+            .id = CHECK_WARNING_ID_MAIN_VARIADIC,
+            .kind = CHECK_WARNING_EVENT_MAIN_VARIADIC,
+            .token = name,
+            .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+            .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+            .completion = completion,
+            .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+        };
+        check_input_warning_event(reader, &event, NULL, 0);
+    }
+    if (count == 1)
+    {
+        const CheckWarningEvent event = {
+            .id = CHECK_WARNING_ID_MAIN_ONE_PARAMETER,
+            .kind = CHECK_WARNING_EVENT_MAIN_ONE_PARAMETER,
+            .token = name,
+            .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+            .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+            .completion = completion,
+            .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+        };
+        check_input_warning_event(reader, &event, NULL, 0);
+    }
+}
+
 // At a completed declarator's cursor only: the parser has already limited OPEN_GROUP here to the extension after
 // attributes or an asm label. Ordinary C's `int x(3)` is still a parser error.
 static bool check_input_has_initializer(const Parser* parser, uint32_t token)
@@ -14554,7 +14587,10 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 {
                     body += 1;
                 }
-                if (body < count)
+                // A library builtin's merge silences the definition's warning (#4427). In a lane, check_input_kr_diagnostic
+                // refuses the lane, and the sequential reader decides.
+                const bool external_linkage = !is_static && check_input_attribute_of(attributes, CHECK_ATTRIBUTE_INTERNAL_LINKAGE) == NULL;
+                if (body < count && (reader->lane || !check_input_kr_library_merge(reader, name, external_linkage)))
                 {
                     check_input_kr_diagnostic(reader, name, CHECK_WARNING_KR_DEFINITION, body);
                 }
@@ -15039,6 +15075,26 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                     check_input_report(reader, failed, CHECK_INPUT_DECLARATION);
                     valid = false;
                 }
+                else if (!is_inline)
+                {
+                    check_input_main_warnings(reader, type, declaration_group, name, i, is_static);
+                }
+            }
+            else if (valid && !function && !is_typedef && ((file && !is_static) || (!file && storage == C_NAME_EXTERN)) && !reader->pp->options.freestanding &&
+                     intern_length(reader->pp->table, parser->tokens.names[name]) == 4 && memcmp(intern_bytes(reader->pp->table, parser->tokens.names[name]), "main", 4) == 0)
+            {
+                // clang's -Wmain: a variable named main with external linkage (at file scope, or extern in a block), at the
+                // declaration's first token, its group's for a later declarator.
+                const CheckWarningEvent event = {
+                    .id = CHECK_WARNING_ID_MAIN_VARIABLE,
+                    .kind = CHECK_WARNING_EVENT_MAIN_VARIABLE,
+                    .token = declaration_group,
+                    .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+                    .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+                    .completion = i,
+                    .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+                };
+                check_input_warning_event(reader, &event, NULL, 0);
             }
             if (valid)
             {
@@ -15750,6 +15806,64 @@ static bool check_input_non_prototype_merge(CheckInputReader* reader, uint32_t t
     return warned;
 }
 
+// A file- or block-scope declaration with external linkage of a library function's name, with no visible predecessor
+// (#4383): clang's LazilyCreateBuiltin declares the row's function first, where the row is enabled for the unit (#1390's
+// policy) and its prototype decodes (a row without a type, or one naming a FILE, jmp_buf, sigjmp_buf or ucontext_t the
+// unit hasn't declared at file scope yet, declares none), then merges the declaration with it. A function whose type the
+// prototype doesn't accept is clang's -Wincompatible-library-redeclaration (rows with attribute T too, once their types
+// decode), and keeps its own type; an object is an error ("redefinition as different kind of symbol").
+static __attribute__((noinline)) void check_input_library_first_declaration(CheckInputReader* reader, uint32_t token, uint32_t point, CBindingKind kind)
+{
+    const uint32_t name = reader->parser->tokens.names[token];
+    const InternSpan span = reader->pp->table->spans[name];
+    const BuiltinIntrinsicInfo* info = builtin_intrinsic_lookup((const char*)reader->pp->table->records + span.offset, span.length);
+    const bool declared = kind == C_BINDING_OBJECT || (kind == C_BINDING_FUNCTION && reader->declared_types[token] != 0);
+    const bool library = declared && info != NULL && memchr(info->attributes, 'f', info->attributes_length) != NULL &&
+                         check_input_library_enabled(info, &reader->pp->options);
+    CheckInputIntrinsicDeclaration decoded = { 0 };
+    if (library)
+    {
+        decoded = check_input_intrinsic_decode(reader, info);
+        reader->output->resource |= decoded.types.status == BUILTIN_INTRINSIC_TYPES_CAPACITY;
+    }
+    const bool builtin = library && decoded.types.status == BUILTIN_INTRINSIC_TYPES_SUCCESS;
+    if (builtin && kind == C_BINDING_OBJECT)
+    {
+        check_input_report(reader, token, CHECK_INPUT_LIBRARY_KIND_REDEFINITION);
+    }
+    else if (builtin && type_compatible(reader->types, decoded.types.function_type, reader->declared_types[token]) == TYPE_ANSWER_NO)
+    {
+        // The named types its prototype took, which the note spells by the unit's typedefs as an implicit declaration's
+        // diagnostic does (CheckInput.implicit_library_types).
+        static const char* const spellings[4] = { "FILE", "jmp_buf", "sigjmp_buf", "ucontext_t" };
+        const char* jump = memchr(info->encoding, 'J', info->encoding_length);
+        const bool signal = jump != NULL && jump != info->encoding && jump[-1] == 'S';
+        const bool taken[4] = { memchr(info->encoding, 'P', info->encoding_length) != NULL, jump != NULL && !signal, signal,
+                                memchr(info->encoding, 'K', info->encoding_length) != NULL };
+        for (uint32_t i = 0; i < 4; i += 1)
+        {
+            const TypeId named = taken[i] ? check_input_file_type(reader, spellings[i]) : 0;
+            reader->output->implicit_library_types[i] = named != 0 ? named : reader->output->implicit_library_types[i];
+        }
+        const CheckWarningEvent event = {
+            .id = CHECK_WARNING_ID_LIBRARY_REDECLARATION,
+            .kind = CHECK_WARNING_EVENT_LIBRARY_REDECLARATION,
+            .token = token,
+            .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+            .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+            .completion = point,
+            .payload = { .name = name, .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+        };
+        const CheckWarningNote note = {
+            .kind = CHECK_WARNING_NOTE_LIBRARY_BUILTIN,
+            .token = token,
+            .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+            .payload = { .name = name, .first_type = decoded.types.function_type },
+        };
+        check_input_warning_event(reader, &event, &note, 1);
+    }
+}
+
 // A declaration's binding at its point, after its checks against the visible declaration `old` (a handle, or 0) and its
 // entity's linked one.
 static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, uint32_t point, uint32_t old)
@@ -15822,6 +15936,10 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
     if (version != BUSTER_CHECK_NONE)
     {
         check_input_cpu_dispatch_redeclare(reader, token, version, point);
+    }
+    if (old == 0 && linked_library == 0 && !overload && reader->pp != NULL && check_input_linkage(reader->declaration_bits, token) == 2)
+    {
+        check_input_library_first_declaration(reader, token, point, kind);
     }
     if (old == 0 && reader->scope_count == 0)
     {

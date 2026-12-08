@@ -906,7 +906,7 @@ static void asm_test_issue_fixtures(AsmTest* test, const char* directory, bool c
         snprintf(errors, sizeof(errors), "%s/tls-alias-errors", directory);
         AsmResult result = asm_test_pair(test, (String8){ .pointer = (char*)tls_alias, .length = sizeof(tls_alias) - 1 }, 1, X86_ARCH_BASELINE);
         const Object assembled = result.error == 0 ? asm_object(&result, BUSTER_S8("tls-alias.s"), &test->vector) : (Object){ .error = OBJECT_ERROR_RANGE };
-        char* link[] = { "cc", caller_path, object_path, "-o", executable, 0 };
+        char* link[] = { BUSTER_TEST_CC, caller_path, object_path, "-o", executable, 0 };
         char* run[] = { executable, 0 };
         const bool ran = assembled.error == OBJECT_ERROR_NONE && object_write_file(object_path, assembled.bytes, assembled.size) == OBJECT_ERROR_NONE &&
                          object_write_file(caller_path, (const uint8_t*)caller, sizeof(caller) - 1) == OBJECT_ERROR_NONE && object_test_run(link, output, errors) == 0 &&

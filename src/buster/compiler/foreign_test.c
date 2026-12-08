@@ -16,11 +16,11 @@
 //     archive before the first unit, which only lld's back references load. Every name must be defined, but the
 //     linker's (runtime_linker_name), the weak references to nothing, and for the sets that call libc, libc's, which
 //     bind to libc.so.6 through the system's libc.so script, with the crt objects and libgcc as GCC's driver gives them.
-//   - Compiled programs: sources cc compiles (and g++, for COMDAT groups from inline functions and templates), in cases
+//   - Compiled programs: sources clang compiles (and g++, for COMDAT groups from inline functions and templates), in cases
 //     of commons, GNU ld's common rule, weak and strong definitions, archives (two of one name, a thin one, a whole one,
 //     -u, back references), a shared library beside an archive in each order, a duplicate, undefined names and a PIE
 //     linked with libc as GCC's driver links one: each with what its resolution must be (foreign_test_outcomes).
-//   - With --cross-check, which needs ld.bfd, ld.lld, cc and (for COMDAT groups) g++: each case linked by GNU ld and by
+//   - With --cross-check, which needs ld.bfd, ld.lld, clang and (for COMDAT groups) g++: each case linked by GNU ld and by
 //     lld, whose members (--trace twice, --why-extract), winners (the output's .symtab against the map's input
 //     sections), groups (the map) and -y lines must be the resolution's, and whose failures must be its undefined and
 //     duplicate names; a case says where a linker differs, as foreign.c documents, and those differences are counted
@@ -370,7 +370,7 @@ static uint32_t foreign_test_name(const Foreign* foreign, const char* text)
 // Files
 //
 // The test writes its inputs into a directory of its own: the generated programs' objects (the object writer's), the C
-// programs' (cc's), and archives of them, which it writes itself (foreign_test_write_archive): GNU's format, the symbol
+// programs' (clang's), and archives of them, which it writes itself (foreign_test_write_archive): GNU's format, the symbol
 // index of every member's global definitions (commons, weak and absolute ones among them) in member order, as GNU ar
 // writes it, long names in "//", and for a thin archive, the members' headers alone with their paths as names.
 
@@ -1474,8 +1474,8 @@ static bool foreign_test_programs(uint64_t seed, uint32_t functions, bool cross_
 // ---------------------------------------------------------------------------------------------------------------------
 // Compiled programs
 //
-// Small C (and, where g++ exists, C++) sources that cc compiles, each case a command line of their objects, archives of
-// them (thin ones too), shared libraries cc links from them, and -u, linked without libc (-e main) unless a case says:
+// Small C (and, where g++ exists, C++) sources that clang compiles, each case a command line of their objects, archives of
+// them (thin ones too), shared libraries clang links from them, and -u, linked without libc (-e main) unless a case says:
 //   - commons (-fcommon): common symbols of two sizes (the larger wins, its alignment the largest), a common beside a
 //     strong definition (the strong one wins) and beside a weak one (the common wins);
 //   - GNU ld's common rule: a common symbol that an archive member defines as global data loads the member, one that
@@ -1571,7 +1571,7 @@ static const char foreign_test_header_text[] =
     "template <typename T> T thrice(T v) { return v * 3; }\n"
     "template <typename T> struct Counter { static int count() { static int calls; calls += 1; return calls; } };\n";
 
-// Compiles the sources into `directory`: each one's object there, by cc or (for .cc) g++. Returns whether C and C++
+// Compiles the sources into `directory`: each one's object there, by clang or (for .cc) g++. Returns whether C and C++
 // each compiled.
 static void foreign_test_compile(const char* directory, bool* c, bool* cplusplus, Arena* arena)
 {
@@ -1595,7 +1595,7 @@ static void foreign_test_compile(const char* directory, bool* c, bool* cplusplus
         snprintf(object, sizeof(object), "%s/%.*s.o", directory, (int)(strrchr(source->name, '.') - source->name), source->name);
         // C++ at -O0, so that its inline functions stay out of line, each in its group.
         char* arguments[] = {
-            (char*)(is_cplusplus ? "g++" : "cc"),
+            (char*)(is_cplusplus ? "g++" : BUSTER_TEST_CC),
             (char*)"-c",
             (char*)(is_cplusplus ? "-O0" : "-O1"),
             include,
@@ -2118,7 +2118,7 @@ static bool foreign_test_compiled(bool cross_check, const char* directory, Forei
     foreign_test_compile(directory, &c, &cplusplus, arena);
     if (!c)
     {
-        printf("compiled: cc doesn't compile the sources, so the compiled programs aren't checked\n");
+        printf("compiled: clang doesn't compile the sources, so the compiled programs aren't checked\n");
     }
     // The archives.
     static const char* const rule[] = { "rule_data.o", "rule_function.o", "rule_weak.o", "rule_common.o" };
@@ -2165,7 +2165,7 @@ static bool foreign_test_compiled(bool cross_check, const char* directory, Forei
     snprintf(output, sizeof(output), "%s/library.out", directory);
     snprintf(errors, sizeof(errors), "%s/library.err", directory);
     char* library_arguments[] = {
-        (char*)"cc",
+        (char*)BUSTER_TEST_CC,
         (char*)"-shared",
         (char*)"-o",
         library,
@@ -2179,7 +2179,7 @@ static bool foreign_test_compiled(bool cross_check, const char* directory, Forei
     snprintf(dependency_library, sizeof(dependency_library), "%s/libdep.so", directory);
     snprintf(dependency_object, sizeof(dependency_object), "%s/dep_library.o", directory);
     char* dependency_arguments[] = {
-        (char*)"cc",
+        (char*)BUSTER_TEST_CC,
         (char*)"-shared",
         (char*)"-o",
         dependency_library,
@@ -2214,7 +2214,7 @@ static bool foreign_test_compiled(bool cross_check, const char* directory, Forei
         snprintf(library, sizeof(library), "%s/%s", directory, clash_libraries[k][0]);
         snprintf(library_object, sizeof(library_object), "%s/%s", directory, clash_libraries[k][1]);
         char* clash_arguments[] = {
-            (char*)"cc",
+            (char*)BUSTER_TEST_CC,
             (char*)"-shared",
             (char*)"-nostdlib",
             (char*)clash_libraries[k][2],
@@ -2230,7 +2230,7 @@ static bool foreign_test_compiled(bool cross_check, const char* directory, Forei
         snprintf(library, sizeof(library), "%s/%s", directory, version_libraries[v][0]);
         snprintf(library_object, sizeof(library_object), "%s/%s", directory, version_libraries[v][1]);
         char* version_arguments[] = {
-            (char*)"cc",
+            (char*)BUSTER_TEST_CC,
             (char*)"-shared",
             (char*)"-nostdlib",
             (char*)"-Wl,--no-as-needed",
@@ -2340,8 +2340,9 @@ static bool foreign_test_compiled(bool cross_check, const char* directory, Forei
 // member loads, not before), a thin archive's member missing, and a member that isn't an object; a script that doesn't
 // parse, a -l name no directory has, a missing file and an unknown option. Then page edges: each input given to the
 // resolution in memory, ending at a PROT_NONE page: every prefix of an object and of an archive, and the object with
-// each byte set to 0, 0xff and a random value, which each path must resolve alike or refuse alike, without reading
-// past the end (a read there faults).
+// each byte set to 0, 0xff and a random value, and after a whole object a --whole-archive member that is a prefix of
+// one and an object whose section table lies across or past its end (the header pass's lookahead, #4393), which each
+// path must resolve alike or refuse alike, without reading past the end (a read there faults).
 
 // Room for an input that ends at a page's end, before a PROT_NONE page.
 typedef struct ForeignTestEdge ForeignTestEdge;
@@ -2377,9 +2378,9 @@ static void foreign_test_edge_release(ForeignTestEdge* edge)
     *edge = (ForeignTestEdge){ 0 };
 }
 
-// Resolves a command line of given inputs (`count` of them, names and bytes) by both paths on one lane, and returns
+// Resolves a command line of given inputs (`count` of them, names, bytes and flags, 0 for none) by both paths on one lane, and returns
 // whether the two agree; *failure gets the exact path's failure.
-static bool foreign_test_given(const char* const* names, const String8* inputs, uint32_t count, ForeignFailure* failure, Arena* arena)
+static bool foreign_test_given(const char* const* names, const String8* inputs, const uint8_t* flags, uint32_t count, ForeignFailure* failure, Arena* arena)
 {
     const uint64_t mark = arena->length;
     ForeignArgument arguments[8];
@@ -2391,6 +2392,7 @@ static bool foreign_test_given(const char* const* names, const String8* inputs, 
     {
         arguments[i] = (ForeignArgument){
             .name = foreign_string(names[i]),
+            .flags = flags != 0 ? flags[i] : 0,
             .bytes = inputs[i],
         };
     }
@@ -2527,7 +2529,7 @@ static void foreign_test_malformed(ForeignTestTally* tally, const char* what, St
             { copy, base.length },
         };
         ForeignFailure failure;
-        const bool agree = foreign_test_given(names, inputs, 1, &failure, arena);
+        const bool agree = foreign_test_given(names, inputs, 0, 1, &failure, arena);
         char detail[256];
         snprintf(detail, sizeof(detail), "%s (%s), import error %d, section %u, symbol %u, type %u, offset %llu", foreign_test_errors[failure.error], agree ? "the paths agree" : "the paths differ",
                  failure.import.error, failure.import.section, failure.import.symbol, failure.import.type, (unsigned long long)failure.import.offset);
@@ -3321,7 +3323,7 @@ static bool foreign_test_edges(const char* directory, uint64_t seed, Arena* aren
         ForeignFailure failure;
         char detail[64];
         snprintf(detail, sizeof(detail), "a prefix of %llu bytes", (unsigned long long)length);
-        foreign_test_expect(&tally, foreign_test_given(names, inputs, 2, &failure, arena), "the paths differ", detail);
+        foreign_test_expect(&tally, foreign_test_given(names, inputs, 0, 2, &failure, arena), "the paths differ", detail);
         prefixes += 1;
     }
     for (uint64_t length = 0; mapped && length <= archive.length; length += 1)
@@ -3337,8 +3339,55 @@ static bool foreign_test_edges(const char* directory, uint64_t seed, Arena* aren
         ForeignFailure failure;
         char detail[64];
         snprintf(detail, sizeof(detail), "an archive's prefix of %llu bytes", (unsigned long long)length);
-        foreign_test_expect(&tally, foreign_test_given(names, inputs, 2, &failure, arena), "the paths differ", detail);
+        foreign_test_expect(&tally, foreign_test_given(names, inputs, 0, 2, &failure, arena), "the paths differ", detail);
         prefixes += 1;
+    }
+    uint64_t lookaheads = 0;
+    for (uint64_t length = 0; mapped && length <= sizeof(Elf64_Ehdr) + sizeof(Elf64_Shdr) && length <= object.length; length += 1)
+    {
+        // The header pass reads the next object's e_shoff and e_shnum while it reads an object (#4393): a whole object,
+        // then under --whole-archive an archive whose one member is a prefix of one that may end within its file
+        // header (a member is an object of the parse whatever its bytes, where a file that short isn't an object).
+        const uint64_t archive_bytes = 8 + BUSTER_IMPORT_ARCHIVE_HEADER_BYTES + length;
+        uint8_t* member_archive = edge.end - archive_bytes;
+        memcpy(member_archive, BUSTER_IMPORT_ARCHIVE_MAGIC, 8);
+        foreign_test_header((char*)member_archive + 8, "edge.o/", length);
+        memcpy(edge.end - length, object.pointer, length);
+        const char* names[] = { "whole.o", "edge.a" };
+        const String8 inputs[] = {
+            object,
+            { (char*)member_archive, archive_bytes },
+        };
+        const uint8_t flags[] = { 0, BUSTER_FOREIGN_INPUT_WHOLE_ARCHIVE };
+        ForeignFailure failure;
+        char detail[64];
+        snprintf(detail, sizeof(detail), "a member of %llu bytes after an object", (unsigned long long)length);
+        foreign_test_expect(&tally, foreign_test_given(names, inputs, flags, 2, &failure, arena), "the paths differ", detail);
+        lookaheads += 1;
+    }
+    // The next object's section table placed where its first batch would cross the file's end, or past it, or with
+    // e_shnum 0: the lookahead asks for no lines outside the file, and the object's own pass refuses it alike.
+    const uint64_t shoffs[] = { object.length - sizeof(Elf64_Shdr), object.length - 1, object.length, object.length + 1, UINT64_MAX - 63, UINT64_MAX };
+    const uint16_t shnums[] = { 0, 1, BUSTER_IMPORT_BATCH, UINT16_MAX };
+    for (uint32_t o = 0; mapped && object.length >= sizeof(Elf64_Ehdr) && o < BUSTER_ARRAY_LENGTH(shoffs); o += 1)
+    {
+        for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(shnums); c += 1)
+        {
+            uint8_t* next = edge.end - object.length;
+            memcpy(next, object.pointer, object.length);
+            memcpy(next + offsetof(Elf64_Ehdr, e_shoff), &shoffs[o], sizeof(shoffs[o]));
+            memcpy(next + offsetof(Elf64_Ehdr, e_shnum), &shnums[c], sizeof(shnums[c]));
+            const char* names[] = { "whole.o", "edge.o" };
+            const String8 inputs[] = {
+                object,
+                { (char*)next, object.length },
+            };
+            ForeignFailure failure;
+            char detail[96];
+            snprintf(detail, sizeof(detail), "e_shoff %llu, e_shnum %u after an object", (unsigned long long)shoffs[o], (unsigned)shnums[c]);
+            foreign_test_expect(&tally, foreign_test_given(names, inputs, 0, 2, &failure, arena), "the paths differ", detail);
+            lookaheads += 1;
+        }
     }
     for (uint64_t at = 0; mapped && at < object.length; at += 1)
     {
@@ -3354,11 +3403,11 @@ static bool foreign_test_edges(const char* directory, uint64_t seed, Arena* aren
             ForeignFailure failure;
             char detail[64];
             snprintf(detail, sizeof(detail), "byte %llu changed", (unsigned long long)at);
-            foreign_test_expect(&tally, foreign_test_given(names, inputs, 1, &failure, arena), "the paths differ", detail);
+            foreign_test_expect(&tally, foreign_test_given(names, inputs, 0, 1, &failure, arena), "the paths differ", detail);
             changes += 1;
         }
     }
-    printf("page edges: %llu prefixes, %llu changed bytes\n", (unsigned long long)prefixes, (unsigned long long)changes);
+    printf("page edges: %llu prefixes, %llu lookaheads, %llu changed bytes\n", (unsigned long long)prefixes, (unsigned long long)lookaheads, (unsigned long long)changes);
     foreign_test_edge_release(&edge);
     foreign_test_edge_release(&second);
     return foreign_test_report(&tally);

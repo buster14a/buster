@@ -1150,8 +1150,12 @@ use the declared local's type, alignment and volatile semantics. The reader's
 unused parameters and `_Bool` truncation. Ordinary units reserve none of
 this extra room. No throughput improvement is claimed by this correctness fix.
 
-Definitions and no-prototype calls carry `-Wdeprecated-non-prototype`;
-known direct calls with a wrong count have a separate arity warning.
+Definitions and no-prototype calls carry `-Wdeprecated-non-prototype`, except
+an identifier-list definition with external linkage at file scope whose name
+is an enabled library builtin, when no written file-scope declaration of the
+name precedes it: clang merges that definition with the builtin's implicit
+declaration and gives no warning (`check_input_kr_library_merge`, #4427).
+Known direct calls with a wrong count have a separate arity warning.
 Source-ordered diagnostic pragmas control them, including promotion to errors,
 and quiet mode suppresses warnings. Calls in source-only `sizeof`/`typeof`
 queries publish sparse source diagnostics; their deferred-lane path retries
@@ -7771,7 +7775,9 @@ elements costs O(N). An unmodeled write through inline
 assembly or a builtin suppresses the warning, and `-Wunused-but-set-parameter`
 keeps a separate read that is not the target of the same compound assignment or
 increment.
-`-Wformat` checks the four `printf`-family names, a declaration's
+`-Wformat` checks the four `printf`-family names and their `va_list` forms
+(`vprintf`, `vfprintf`, `vsprintf`, `vsnprintf`: the literal, as clang's builtin
+metadata gives them no data arguments, #4491), a declaration's
 `format(printf, ...)` attribute, the integer class for every length modifier
 (`long` against `long long`, `%zd`, `%jd`, `%td`, ...; the signed and unsigned
 types of one class agree), `%n`'s integer pointer by class (`signed char *`,
@@ -7941,7 +7947,8 @@ comma's right operand, either arm of `?:` (a constant condition's too) and the
 arm a `_Generic` or `__builtin_choose_expr` selects. A dereference, a
 comparison, a comma's left operand, a `?:` condition (a GNU `?:` included), a
 selection's controlling expression and its other arms consume it or don't
-return it. `-Wempty-body` leaves an `if` that has an
+return it. An integer sum or difference (`&a - &b` or `(long)&a + 1`; #4342)
+consumes it too, while `&a - 1` and `&a + 1` keep it. `-Wempty-body` leaves an `if` that has an
 `else` alone. A statement a recovery view deleted whole keeps its `;` marked
 `BUSTER_PARSE_DROPPED_STATEMENT` (#2406): one that starts at an orphan `)`, a
 stray `else`, a control keyword without its `(`, a declaration before its first

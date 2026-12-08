@@ -185,7 +185,7 @@ unused-warning fixtures also check exact scope-completion tokens.
   rejected compilation. `--format-matches-only` runs
   `c_check_format_matches_driver_test.c` (#1447): reference contracts,
   declaration visibility, body checking, malformed strings, source locations
-  and warning policy. Both use original runtime fixtures and compare complete
+  and warning policy, and the library's `va_list` printfs (#4491). Both use original runtime fixtures and compare complete
   ordered Clang diagnostics in GNU17/C23 through one and three requested lanes
   and deferred bodies.
   `--hex-escape-recovery-only` runs `c_check_hex_escape_recovery_driver_test.c`
@@ -275,7 +275,13 @@ unused-warning fixtures also check exact scope-completion tokens.
   rule the bit is derived from and each shape it rejects and over
   `tests/checker/cfg-pruning`'s units (their counts frozen), over every unit of
   `tests/driver/warnings` that compiles alone, and over generated units of
-  random conditions (`c_check_branch_truth_driver_test.c`).
+  random conditions (`c_check_branch_truth_driver_test.c`). The census also
+  asks every condition through one memo of the unobserved walks
+  (`check_cfg_try_memo`, #4414), which must answer as the plain walk does
+  (`memo` 0), and prints the memo walks' `steps`: generated chains of `&&` and
+  `||` on both sides of the 64-level depth limit, and a chain of 1,000
+  `a == K` operands that may take 32 steps an operand (about 10 now, some
+  12,000 before the memo).
   `--query-bool-only` runs the original `tests/driver/query_bool_*.c` sources for
   boolean conversions in erased query/type expressions and successful selections
   (#2899). Complete Clang diagnostics cover integer and floating conditions,
@@ -774,6 +780,16 @@ unused-warning fixtures also check exact scope-completion tokens.
   An argument of a builtin clang type-checks itself (`__builtin_constant_p(a[5])`, `__builtin_isnan`, `__builtin_add_overflow`,
   `__atomic_load_n(&a[5], 0)`) gets none, as clang's CheckArrayAccess never reaches it (`check_common_self_typed_builtin`,
   #4346); a comma under such a builtin still does.
+  A constant subscript whose base, past its casts, is no constant array (a pointer, an incomplete, variable or
+  zero-length array, a flexible array member's emulation) gets clang's unbounded `-Warray-bounds` (#4461,
+  `check_common_bounds_unbounded`): only where the element after the indexed one would end past the 64-bit address
+  space, for an unsigned or nonnegative index. A 64-bit `~0` wraps to 0 and stays quiet, a 128-bit one doesn't. Its
+  numbers carry clang 23's digit separators but the element's bits. A cast's array base (`((long *)a)[i]`), whose
+  bound clang scales, stays quiet. Its three filters let such a subscript through: the reach filter
+  (`c_check_common_reach_filter.c`) keeps a pointer's or an unbounded array's subscript whose constant index is 127 or
+  more, `check_common_candidate_bits` decides it exactly, and the node census's quiet rule keeps a pointer's operator
+  whose constant operand is past 126 listed. An index of 126 or less passes the address space only for an element of
+  2^57 bytes or more, which they leave quiet. Both cases' index ranges leave out the index's parentheses, as clang's.
   A statement expression's statements are roots of their own, ahead of its enclosing expression's in node order: the
   arithmetic scan takes each one's whole visit (`check_common_inner_roots`, a `ROOT` frame) where it enters the statement
   expression, so they warn between what the enclosing expression built before it and after it, as clang builds them, a
@@ -1565,3 +1581,35 @@ system headers, macro notes, syntax/object modes and requested lane counts, incl
 preservation of an existing output after rejection. The ordinary checker-driver
 inventory distributes the suite's individual fixtures across its test parts. Clang
 is an external oracle; no implementation or fixture was imported.
+
+## Library redeclarations and -Wmain (#4383)
+
+A file- or block-scope declaration with external linkage of a library function's name (the rows clang's library builtin
+table gives the `f` attribute, which the unit's language and options enable: `check_input_library_enabled`, #1390) with no
+visible predecessor is checked as clang's `LazilyCreateBuiltin` checks it (`check_input_library_first_declaration`, from
+`check_input_bind_checked`). Clang declares the builtin only where the row's prototype decodes: a row without a type
+(`umask`), or one naming a `FILE`, `jmp_buf`, `sigjmp_buf` or `ucontext_t` the unit hasn't declared at file scope yet,
+declares none, and the declaration is silent here (clang's `-Wbuiltin-requires-header` for such a `FILE` row isn't given
+yet). Where it decodes, a function whose type the prototype doesn't accept is `-Wincompatible-library-redeclaration`, at
+the name, with the note "'X' is a builtin with type T" (`CHECK_WARNING_NOTE_LIBRARY_BUILTIN`), T spelled from the row as
+an implicit declaration's type is (`cbuiltin_library_spell`: `__size_t`, the unit's `FILE` typedef and C99's `restrict`,
+then "(aka '...')" without them), rows with attribute `T` (setjmp and its kin) included; the declaration keeps its own
+type. An object with that name is the error "redefinition of 'X' as different kind of symbol", with clang's two notes
+at the name (`CHECK_INPUT_LIBRARY_KIND_REDEFINITION`). A `static` declaration, a typedef, a block-scope object without
+`extern`, and every library name under `-ffreestanding` or `-fno-builtin[-NAME]` are silent, as clang's are.
+
+Clang's `Sema::CheckMain` warnings for a hosted `main`, at file scope or in a block (`check_input_main_warnings`, after
+`check_input_main`'s verdict, which is unchanged): "'main' should not be declared static" at its `static`, underlined
+as the fix-it that removes it, then "'main' is not allowed to be declared variadic" and "only one parameter on 'main'
+declaration" at the name. An object named `main` with external linkage (at file scope and not static, or `extern` in a
+block) is "variable named 'main' with external linkage has undefined behavior" at its first token. All are `-Wmain`,
+default-on, and none is given under `-ffreestanding`.
+
+The default-warning driver's `tests/driver/warnings/library-redeclaration/` catalog holds one row per unit of the issue's
+table and the cases around them: block-scope declarations, declarations without a prototype (`printf()` and `sqrtf()`
+warn, `sqrt()` doesn't, C23's `()` does), a compatible definition, `jmp_buf` and `FILE` declared or not, a row
+without a type, `va_list`, a thread-local object, GNU-only rows in and out of GNU mode, typedef'd function types, a second
+declaration, and the silent ones (compatible prototypes, static and block-scope objects, typedefs, `-fno-builtin`,
+`-ffreestanding`, `main` with argc and argv or three parameters). It compiles each by `-fsyntax-only` and by `-c`, whose
+single lane is the tape path's (`tape.md`'s Strictness contract): both must print clang's diagnostics.
+`tests/tape/library-redeclaration/` holds `test-tape`'s refusals of the `-Wmain` shapes.
