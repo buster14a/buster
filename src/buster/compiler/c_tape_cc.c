@@ -4525,24 +4525,33 @@ static TapeExprState tape_cc_stmt_expr_completed(TapeCC* cc)
 }
 
 // An empty statement that follows a head's `)` (if, while, for, switch) is its body: -Wempty-body (#4331). The head
-// pushed its control record just before the `;` is dispatched (`known`); a statement expression's heads keep none, so
-// its `;` warns unless an else follows it (below). The full pipeline (check_common_empty_bodies) warns on an if without an else, a switch, and a loop only
-// where a block could take its body: the loop is followed by a `{`, or by a statement on the `;`'s line, or by one
-// indented past the loop. A loop followed by an else is quiet in both: its owner is the if, not a block. Any `;` that an
-// else follows is quiet too: an if's then-body, or a loop's whose owner is that if. A statement expression keeps no
-// control record, so its `;` (an if's, the only head it takes) is known only by that else. The path keeps no token
-// lines outside -g and no columns, so it knows the first and leaves the rest quiet, as the known gap of #4331: a loop
-// body followed by a statement on its own line, or on the same line (the full pipeline warns on the latter and on an
-// indented next line). An if whose `;` stands on its own line warns here though the full pipeline doesn't: wider, and
-// the unit leaves. A `do`'s terminator is consumed with its `)`, so it never gets here.
+// pushed its control record just before the `;` is dispatched (`known`). The full pipeline (check_common_empty_bodies)
+// warns on an if without an else, a switch, and a loop only where a block could take its body: the loop is followed by
+// a `{`, or by a statement on the `;`'s line, or by one indented past the loop. An else after the `;` makes the if's
+// then-body quiet (the full pipeline's has_else, for an if only), and a loop followed by an else is quiet too: its
+// owner is that if, not a block. A switch's `;` warns, else or not. A statement expression keeps no control record, and
+// takes only an if as a head (while, for, switch and a jump leave the path there), so its `;` is that if's: quiet when
+// an else follows, warned otherwise. The path keeps no token lines outside -g and no columns, so it knows the first and
+// leaves the rest quiet, as the known gap of #4331: a loop body followed by a statement on its own line, or on the same
+// line (the full pipeline warns on the latter and on an indented next line). An if whose `;` stands on its own line
+// warns here though the full pipeline doesn't: wider, and the unit leaves. A `do`'s terminator is consumed with its
+// `)`, so it never gets here.
 static __attribute__((noinline, cold)) void tape_cc_empty_body(TapeCC* cc, bool known)
 {
     const uint32_t after = tape_cc_peek(cc, 1);
-    bool warn = after != TAPE_KW_ELSE;
-    if (warn && known && cc->control_count != 0)
+    bool warn = true;
+    if (!known)
+    {
+        warn = after != TAPE_KW_ELSE;
+    }
+    else if (cc->control_count != 0)
     {
         const uint32_t kind = cc->controls[cc->control_count - 1u].kind;
-        if (kind == TAPE_CONTROL_WHILE || kind == TAPE_CONTROL_FOR)
+        if (kind == TAPE_CONTROL_IF)
+        {
+            warn = after != TAPE_KW_ELSE;
+        }
+        else if (kind == TAPE_CONTROL_WHILE || kind == TAPE_CONTROL_FOR)
         {
             warn = after == TAPE_LBRACE;
         }

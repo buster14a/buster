@@ -779,6 +779,12 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "a switch's empty body before an else (-Wempty-body)",
+        .source_path = "tests/tape/strictness-4331/empty-switch-body-before-else.c",
+        .reason = "-Wempty-body",
+        .loud = true,
+    },
+    {
         .name = "a statement expression's if without an else and an empty body (-Wempty-body)",
         .source_path = "tests/tape/strictness-4331/empty-if-statement-expression-body.c",
         .reason = "-Wempty-body",
