@@ -1339,7 +1339,8 @@ static __attribute__((unused)) AssemblyResult tape_assembly_print(const uint8_t*
         const Elf64_Shdr* header = assembly.headers + s;
         const char* name = tape_assembly_section_name(&assembly, s);
         const uint32_t type = header->sh_type;
-        if (type == SHT_RELA || type == SHT_SYMTAB || type == SHT_STRTAB)
+        // (An inactive header, SHT_NULL: a CET object's thread-local sections where it has no thread-local objects, #4251.)
+        if (type == SHT_RELA || type == SHT_SYMTAB || type == SHT_STRTAB || type == SHT_NULL)
         {
             continue;
         }

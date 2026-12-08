@@ -145,6 +145,8 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
     cc->pic = request != NULL && request->pic;
     compiled->common = request != NULL && request->common;
     compiled->default_visibility = request != NULL ? request->default_visibility : 0u;
+    cc->cf_branch = request != NULL && (request->cf_protection & 1u) != 0;
+    compiled->cf_protection = request != NULL ? (uint8_t)(request->cf_protection & 3u) : 0u;
     cc->unsigned_char = request != NULL && request->unsigned_char;
     cc->brace_base = NULL;
     const bool compact = compact_tokens != 0 && arena->small_base != NULL;
@@ -7294,12 +7296,14 @@ static __attribute__((noinline)) void tape_cc_switch_end(TapeCC* cc, TapeControl
         }
         tape_x_alu_ri(cc, TAPE_ALU_CMP, TAPE_RAX, (int32_t)range, wide);
         uint32_t out = tape_cc_jump_if(cc, TAPE_CC_A, 0);
-        // lea rcx, [rip + table]; movsxd rax, dword [rcx + rax * 4]; add rax, rcx; jmp rax
+        // lea rcx, [rip + table]; movsxd rax, dword [rcx + rax * 4]; add rax, rcx; jmp rax (notrack jmp rax with
+        // -fcf-protection=branch, #4251: the cases have no endbr64)
         uint8_t* const p = cc->cp;
+        const uint32_t notrack = cc->cf_branch ? 1u : 0u;
         p[0] = 0x48;
         p[1] = 0x8d;
         p[2] = 0x0d;
-        const int32_t table_rel = 4 + 3 + 2;
+        const int32_t table_rel = 4 + 3 + 2 + (int32_t)notrack;
         memcpy(p + 3, &table_rel, 4);
         p[7] = 0x48;
         p[8] = 0x63;
@@ -7308,9 +7312,10 @@ static __attribute__((noinline)) void tape_cc_switch_end(TapeCC* cc, TapeControl
         p[11] = 0x48;
         p[12] = 0x01;
         p[13] = 0xc8;
-        p[14] = 0xff;
-        p[15] = 0xe0;
-        cc->cp = p + 16;
+        p[14] = 0x3e;
+        p[14 + notrack] = 0xff;
+        p[15 + notrack] = 0xe0;
+        cc->cp = p + 16 + notrack;
         const uint32_t table = tape_cc_here(cc);
         const uint32_t entries = (uint32_t)range + 1u;
         if (cc->cp + (uint64_t)entries * 4u > cc->text_limit + BUSTER_TAPE_TEXT_MARGIN / 2u)
@@ -8764,6 +8769,8 @@ static __attribute__((noinline)) void tape_cc_census(TapeCC* cc, const TapeType*
     const uint32_t end = pos + ((scan->closers[closer] - pos) & (0u - found));
     // A body with no end (the unit's end, without its brace) or one too long has no census.
     uint32_t halt = (found ^ 1u) | (uint32_t)(end - pos >= BUSTER_TAPE_CENSUS_TOKENS);
+    // (Whether it read the body's names at all: an asm's stop, below, takes the homes away and counts on.)
+    const uint32_t unread = halt;
     // Its names and its marks: the scan's lists between its braces.
     const TapeScanBlock* const last = scan->blocks + (end >> 6);
     const uint64_t below = _bzhi_u64(~UINT64_C(0), pos & 63u);
@@ -8927,6 +8934,7 @@ static __attribute__((noinline)) void tape_cc_census(TapeCC* cc, const TapeType*
         census[param_list[i]] &= BUSTER_TAPE_CENSUS_SPECIAL;
     }
     // No homes where the body calls setjmp's family or the census stopped.
+    cc->census_twice = (special | unread) != 0;
     keys &= (uint32_t)((special | halt) != 0) - 1u;
     top = _mm512_maskz_mov_epi32(BUSTER_TAPE_CENSUS_LANES(keys), top);
     uint32_t chosen = keys;
@@ -9087,7 +9095,21 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     cc->temps = cc->locals;
     cc->frame_max = cc->locals;
     const uint32_t saves = tape_home_push_bytes[cc->home_count];
-    uint8_t* const p = cc->cp;
+    // With -fcf-protection=branch (#4251) every function begins with endbr64, as an indirect call may reach any (clang
+    // leaves it out of a static function whose address isn't taken, which the path doesn't know before the unit's end).
+    // A call of setjmp's family returns to a place an indirect branch reaches, where clang puts another: such a body
+    // leaves, as one the census couldn't read does.
+    const uint32_t entry = cc->cf_branch ? 4u : 0u;
+    if (__builtin_expect(cc->cf_branch, 0))
+    {
+        static const uint8_t endbr64[4] = { 0xf3, 0x0f, 0x1e, 0xfa };
+        memcpy(cc->cp, endbr64, 4);
+        if (cc->census_twice)
+        {
+            tape_cc_bail(cc, "a call of setjmp's family (or a body the census can't read) under -fcf-protection=branch");
+        }
+    }
+    uint8_t* const p = cc->cp + entry;
     p[0] = 0x55;
     p[1] = 0x48;
     p[2] = 0x89;
@@ -9099,8 +9121,8 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     q[2] = 0xec;
     memset(q + 3, 0, 4);
     cc->cp = q + 7;
-    cc->home_push_at = start + 4u;
-    cc->frame_patch = start + 7u + saves;
+    cc->home_push_at = start + entry + 4u;
+    cc->frame_patch = start + entry + 7u + saves;
 
     cc->pos += 1;
     cc->scope_depth = 1;

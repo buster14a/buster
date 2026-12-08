@@ -130,6 +130,9 @@ struct CTapeRequest
     uint8_t default_visibility;      // -fvisibility= (#4251): 0 default, 1 hidden (internal's too), 2 protected, as
                                      // predefines_default_visibility; a definition of external linkage without a
                                      // visibility of its own (an attribute's or a pragma's) takes it
+    uint8_t cf_protection;           // -fcf-protection (#4251): predefines_cf_protection's bits, 1 branch's (endbr64 at every
+                                     // function's entry, notrack on a switch's table jump), 2 return's; with either, the
+                                     // object's .note.gnu.property says them
     bool c23;
     bool strict_iso;                 // -std=cNN without GNU's extensions: `, ## __VA_ARGS__` and main as clang has them there
     bool no_gnu_keywords;            // asm, and typeof before C23, are identifiers (-std=cNN, -fno-gnu-keywords, -fno-asm)

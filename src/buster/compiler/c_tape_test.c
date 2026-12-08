@@ -8445,6 +8445,93 @@ static bool tape_test_layout_options(TapeTestPaths* paths, const char* tape_log)
     return ok;
 }
 
+// -fcf-protection (#4251): the path takes the command. With branch's protection every function begins with endbr64 and
+// a switch's table jump is notrack; with either the object's .note.gnu.property has GNU_PROPERTY_X86_FEATURE_1_AND with
+// the option's bits (IBT 1, SHSTK 2), and its FDEs' first advance is past endbr64. A call of setjmp's family and an
+// indirect goto leave. Each written program runs.
+static bool tape_test_cf_protection(TapeTestPaths* paths, const char* tape_log)
+{
+#define BUSTER_TAPE_TEST_SWITCH                                                                                                  \
+    "static int helper(int x) { return x + 1; }\n"                                                                              \
+    "int g(int x) { switch (x) { case 0: return 1; case 1: return 5; case 2: return 7; case 3: return 9; case 4: return 11; " \
+    "default: return helper(x); } }\n"                                                                                          \
+    "long run(long x) { return g((int)x) + g(2); }\n"
+    static const struct
+    {
+        const char* name;
+        const char* option;
+        const char* source;
+        const char* reason;    // NULL: written
+        uint8_t bits;          // the note's, 0 for none
+    } cases[] = {
+        { "-fcf-protection", "-fcf-protection", BUSTER_TAPE_TEST_SWITCH, NULL, 3 },
+        { "-fcf-protection=branch", "-fcf-protection=branch", BUSTER_TAPE_TEST_SWITCH, NULL, 1 },
+        { "-fcf-protection=return", "-fcf-protection=return", BUSTER_TAPE_TEST_SWITCH, NULL, 2 },
+        { "-fcf-protection=none", "-fcf-protection=none", BUSTER_TAPE_TEST_SWITCH, NULL, 0 },
+        { "setjmp's call", "-fcf-protection", "typedef long jmp_buf[8];\nint setjmp(jmp_buf);\njmp_buf b;\nint f(void) { return setjmp(b); }\n", "setjmp's family", 0 },
+        { "an indirect goto", "-fcf-protection=branch", "long run(long x) { void* t = x ? &&one : &&two; goto *t; one: return 1; two: return 2; }\n", "indirect goto", 0 },
+        { "the same under -fcf-protection=return", "-fcf-protection=return", "long run(long x) { void* t = x ? &&one : &&two; goto *t; one: return 7; two: return 2; }\n", NULL, 2 },
+    };
+#undef BUSTER_TAPE_TEST_SWITCH
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)cases[i].option, paths->source, (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        const int status = tape_test_write(paths->source, cases[i].source, strlen(cases[i].source)) ? tape_test_driver_quiet(arguments, 6, tape_log) : -1;
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool has_reason = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, cases[i].reason, &has_reason);
+        bool passed = cases[i].reason == NULL ? status == 0 && by_tape && lines == 0 : !by_tape && lines == 1u && has_reason;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: -fcf-protection, %s: status %d, the object %s, %u lines of the tape path's reasons%s\n", cases[i].name, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, has_reason ? "" : " (not the expected one)");
+        }
+        if (passed && cases[i].reason == NULL)
+        {
+            // The note, its bits, and endbr64 at each function's start (`run`'s and `g`'s) and notrack before the table's
+            // jump where branch's protection is asked for.
+            static const uint8_t note_head[] = { 4, 0, 0, 0, 16, 0, 0, 0, 5, 0, 0, 0, 'G', 'N', 'U', 0, 2, 0, 0, 0xc0, 4, 0, 0, 0 };
+            const uint8_t* const note = memmem(object, (size_t)size, note_head, sizeof(note_head));
+            const uint8_t bits = note != NULL && (uint64_t)(note - object) + 28u <= size ? note[24] : 0u;
+            static const uint8_t endbr64[4] = { 0xf3, 0x0f, 0x1e, 0xfa };
+            static const uint8_t notrack[3] = { 0x3e, 0xff, 0xe0 };
+            const bool branch = (cases[i].bits & 1u) != 0;
+            bool entries = true;
+            for (uint32_t f = 0; f < 2; f += 1)
+            {
+                Elf64_Sym symbol;
+                Elf64_Ehdr header;
+                memcpy(&header, object, sizeof(header));
+                Elf64_Shdr text;
+                memset(&text, 0, sizeof(text));
+                const bool found = tape_test_function_symbol(object, size, f == 0 ? "run" : "g", &symbol);
+                if (found && symbol.st_shndx < header.e_shnum)
+                {
+                    memcpy(&text, object + header.e_shoff + symbol.st_shndx * sizeof(Elf64_Shdr), sizeof(text));
+                }
+                const bool has = found && text.sh_offset + symbol.st_value + 4u <= size && memcmp(object + text.sh_offset + symbol.st_value, endbr64, 4) == 0;
+                entries = entries && (f == 1 && strstr(cases[i].source, "int g(") == NULL ? true : has == branch);
+            }
+            const bool tracked = strstr(cases[i].source, "switch") == NULL || (memmem(object, (size_t)size, notrack, sizeof(notrack)) != NULL) == branch;
+            passed = (cases[i].bits == 0 ? note == NULL : bits == cases[i].bits) && entries && tracked;
+            if (!passed)
+            {
+                fprintf(stderr, "test-tape: -fcf-protection, %s: the note's bits %u (expected %u), endbr64 %s, notrack %s\n", cases[i].name, bits, cases[i].bits,
+                        entries ? "as asked" : "not as asked", tracked ? "as asked" : "not as asked");
+            }
+            const int64_t expected = strstr(cases[i].source, "goto") != NULL ? 7 : 6 + 7;
+            passed = passed && tape_test_call(object, size, cases[i].name, 5, expected);
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    return ok;
+}
+
 // #4196: a volatile object is accessed once, at its own width, wherever its value is taken (C17 6.7.3p7): discarded,
 // narrowed, tested, passed, an operand of `!`, `?:`, `,`, `&&`, `||` or a statement expression, a member, a
 // bit-field. A program's result can't tell (a narrower read gives the same one), so the test counts its accesses.
@@ -10643,6 +10730,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_gate_options(&paths, tape_log);
         driver = driver && tape_test_standard_streams(tape_log);
         driver = driver && tape_test_layout_options(&paths, tape_log);
+        driver = driver && tape_test_cf_protection(&paths, tape_log);
         driver = driver && tape_test_dependency_rules(&paths, tape_log);
         driver = driver && tape_test_array_alignment(&paths, tape_log);
         driver = driver && tape_test_lean_outputs(&paths, tape_log);

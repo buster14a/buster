@@ -875,6 +875,8 @@ struct TapeCC
     const CTapeRequest* request;
     const char* bail;
     bool pic;
+    bool cf_branch;            // -fcf-protection=branch (#4251): endbr64 at every function's entry (CTapeRequest.cf_protection)
+    bool census_twice;         // the function's census saw setjmp's family's name, or couldn't read the body (tape_cc_census)
     bool unsigned_char;
     bool pending_function;     // a function's definition read up to its body (tape_cc_declaration)
     uint32_t pending_sym;
@@ -1603,9 +1605,14 @@ static inline void tape_cc_label_address(TapeCC* cc, uint32_t reg, TapeLabel* la
     cc->cp = p + 7;
 }
 
-// An indirect jump (`goto *expression`, GNU): jmp reg.
+// An indirect jump (`goto *expression`, GNU): jmp reg. Under -fcf-protection=branch (#4251) its targets, the labels
+// whose addresses are taken, would each need an endbr64, which the path doesn't place: the unit leaves.
 static inline void tape_cc_jump_reg(TapeCC* cc, uint32_t reg)
 {
+    if (__builtin_expect(cc->cf_branch, 0))
+    {
+        tape_cc_bail(cc, "an indirect goto under -fcf-protection=branch");
+    }
     uint8_t* p = cc->cp;
     if (reg >= 8u)
     {

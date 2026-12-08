@@ -18450,6 +18450,7 @@ static CTapeRequest check_driver_tape_request(const PPOptions* options, const PP
         .unsigned_char = options->predefines.char_unsigned,
         .common = options->predefines.common,
         .default_visibility = predefines_default_visibility(&options->predefines),
+        .cf_protection = (uint8_t)predefines_cf_protection(&options->predefines),
         .c23 = options->language.standard >= 2023,
         .strict_iso = !options->language.gnu,
         .no_gnu_keywords = !c_language_gnu_keywords(options->language),
@@ -19675,7 +19676,6 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             predefines_stack_guard(&options.predefines) == BUSTER_PREDEFINES_SSP_OFF &&
             !predefines_stack_clash(&options.predefines) &&
             options.predefines.patchable_function_entry == NULL &&
-            options.predefines.cf_protection == 0 &&
             options.language.standard >= 1999 && !predefines_gnu_inline(&options.predefines, options.language);
         // (#4251: a command reaches this only once check_request_refusal has accepted it, which refuses, wherever code is
         // emitted, the sanitizers, coverage, OpenMP, -fblocks, -ffunction-sections, -fdata-sections, -fshort-enums,

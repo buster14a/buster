@@ -200,6 +200,8 @@ struct TapeCompiled
     bool unwind_tables;
     bool common;               // CTapeRequest.common: the tentative objects that stay so are common symbols
     uint8_t default_visibility; // CTapeRequest.default_visibility, of the definitions without one of their own
+    uint8_t cf_protection;     // CTapeRequest.cf_protection: endbr64 begins every function (its FDE's first advance is
+                               // 4 bytes longer), and the object has .note.gnu.property
     const char* bail;          // the object's own reason for giving up, or NULL
     struct TapeElfImage* image; // the file, laid out by tape_object_finish
     bool tls;                  // the unit names a thread-local object: its symbols are STT_TLS, and the file has
@@ -423,10 +425,14 @@ enum
     TAPE_ELF_SECTIONS,         // the sections every object has; a unit with thread-local objects has two more
     TAPE_ELF_TDATA = TAPE_ELF_SECTIONS,
     TAPE_ELF_TBSS,
-    TAPE_ELF_SECTIONS_TLS
+    TAPE_ELF_SECTIONS_TLS,
+    // -fcf-protection's note (#4251), after the thread-local sections, which an object without thread-local objects
+    // then has as inactive (SHT_NULL) headers.
+    TAPE_ELF_NOTE_PROPERTY = TAPE_ELF_SECTIONS_TLS,
+    TAPE_ELF_SECTIONS_NOTE
 };
 
-static const TapeElfSection tape_elf_sections[TAPE_ELF_SECTIONS_TLS] = {
+static const TapeElfSection tape_elf_sections[TAPE_ELF_SECTIONS_NOTE] = {
     [TAPE_ELF_NULL] = { "", SHT_NULL, 0, 0, 0 },
     [TAPE_ELF_TEXT] = { ".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 16, 0 },
     [TAPE_ELF_RELA_TEXT] = { ".rela.text", SHT_RELA, SHF_INFO_LINK, 8, 24 },
@@ -458,6 +464,7 @@ static const TapeElfSection tape_elf_sections[TAPE_ELF_SECTIONS_TLS] = {
 #endif
     [TAPE_ELF_TDATA] = { ".tdata", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE | SHF_TLS, 16, 0 },
     [TAPE_ELF_TBSS] = { ".tbss", SHT_NOBITS, SHF_ALLOC | SHF_WRITE | SHF_TLS, 16, 0 },
+    [TAPE_ELF_NOTE_PROPERTY] = { ".note.gnu.property", SHT_NOTE, SHF_ALLOC, 8, 0 },
 };
 
 // A generator section's place in the file.
@@ -503,9 +510,9 @@ static const uint8_t tape_elf_fde_advances[6] = { 0, 0x41, 0x43, 0x45, 0x47, 0x4
 // The vectors a file's layout may take: its header, its section headers with their padding, and a piece and its
 // padding a section (-g's .debug_info and .debug_line are of four and of two pieces).
 #if BUSTER_TAPE_DWARF
-#define BUSTER_TAPE_ELF_VECTORS (2 + TAPE_ELF_SECTIONS_TLS * 2 + 4)
+#define BUSTER_TAPE_ELF_VECTORS (2 + TAPE_ELF_SECTIONS_NOTE * 2 + 4)
 #else
-#define BUSTER_TAPE_ELF_VECTORS (2 + TAPE_ELF_SECTIONS_TLS * 2)
+#define BUSTER_TAPE_ELF_VECTORS (2 + TAPE_ELF_SECTIONS_NOTE * 2)
 #endif
 
 // The file as tape_object_finish lays it out: its header, its section headers and the vectors that name every byte
@@ -514,7 +521,9 @@ typedef struct TapeElfImage TapeElfImage;
 struct TapeElfImage
 {
     Elf64_Ehdr header;
-    Elf64_Shdr headers[TAPE_ELF_SECTIONS_TLS];
+    Elf64_Shdr headers[TAPE_ELF_SECTIONS_NOTE];
+    // -fcf-protection's .note.gnu.property (#4251): one NT_GNU_PROPERTY_TYPE_0 note of GNU_PROPERTY_X86_FEATURE_1_AND.
+    uint8_t note[32];
 #if BUSTER_TAPE_DWARF
     char shstrtab[512];
 #else
@@ -883,6 +892,8 @@ static bool tape_object_finish(TapeCompiled* compiled)
                 memcpy(fde + 8, &pc_begin, 4);
                 memcpy(fde + 12, &compiled->functions[i].length, 4);
                 memcpy(fde + 16, tape_elf_fde_tail, sizeof(tape_elf_fde_tail));
+                // (Past endbr64, -fcf-protection=branch's, #4251.)
+                fde[17] = (uint8_t)(fde[17] + ((compiled->cf_protection & 1u) != 0 ? 4u : 0u));
                 fde[25] = tape_elf_fde_advances[homes];
                 memcpy(fde + 26, tape_elf_fde_homes, 16);
                 memset(fde + 26u + 2u * homes, 0, bytes - 26u - 2u * homes);
@@ -945,9 +956,14 @@ static bool tape_object_finish(TapeCompiled* compiled)
         static const uint8_t padding[64] = { 0 };
         uint32_t shstrtab_used = 0;
         Elf64_Shdr* const headers = image->headers;
-        const uint32_t section_count = compiled->tls ? (uint32_t)TAPE_ELF_SECTIONS_TLS : (uint32_t)TAPE_ELF_SECTIONS;
-        const void* contents[TAPE_ELF_SECTIONS_TLS] = { NULL };
-        uint64_t sizes[TAPE_ELF_SECTIONS_TLS] = { 0 };
+        const uint32_t section_count = compiled->cf_protection != 0 ? (uint32_t)TAPE_ELF_SECTIONS_NOTE :
+                                       compiled->tls               ? (uint32_t)TAPE_ELF_SECTIONS_TLS :
+                                                                     (uint32_t)TAPE_ELF_SECTIONS;
+        // The thread-local sections' headers of a CET object without thread-local objects are inactive.
+        const uint32_t inactive_from = compiled->tls ? UINT32_MAX : (uint32_t)TAPE_ELF_TDATA;
+        const uint32_t inactive_to = compiled->tls ? 0u : (uint32_t)TAPE_ELF_SECTIONS_TLS;
+        const void* contents[TAPE_ELF_SECTIONS_NOTE] = { NULL };
+        uint64_t sizes[TAPE_ELF_SECTIONS_NOTE] = { 0 };
         memset(headers, 0, sizeof(image->headers));
         for (uint32_t s = TAPE_SECTION_TEXT; s < TAPE_SECTION_COUNT; s += 1)
         {
@@ -990,8 +1006,23 @@ static bool tape_object_finish(TapeCompiled* compiled)
             sizes[TAPE_ELF_RELA_DEBUG_ADDR] = (uint64_t)debug->address_count * sizeof(Elf64_Rela);
         }
 #endif
+        if (compiled->cf_protection != 0)
+        {
+            // namesz 4, descsz 16, NT_GNU_PROPERTY_TYPE_0, "GNU"; GNU_PROPERTY_X86_FEATURE_1_AND, 4 bytes: IBT (1) and
+            // SHSTK (2) as -fcf-protection's bits are, then padding to 8.
+            static const uint8_t property[24] = { 4, 0, 0, 0, 16, 0, 0, 0, 5, 0, 0, 0, 'G', 'N', 'U', 0, 2, 0, 0, 0xc0, 4, 0, 0, 0 };
+            memcpy(image->note, property, sizeof(property));
+            memset(image->note + 24, 0, 8);
+            image->note[24] = compiled->cf_protection;
+            contents[TAPE_ELF_NOTE_PROPERTY] = image->note;
+            sizes[TAPE_ELF_NOTE_PROPERTY] = sizeof(image->note);
+        }
         for (uint32_t e = 0; e < section_count; e += 1)
         {
+            if (e >= inactive_from && e < inactive_to)
+            {
+                continue;
+            }
             const uint32_t length = (uint32_t)strlen(tape_elf_sections[e].name);
             headers[e].sh_name = shstrtab_used;
             memcpy(image->shstrtab + shstrtab_used, tape_elf_sections[e].name, length + 1u);
@@ -1019,6 +1050,10 @@ static bool tape_object_finish(TapeCompiled* compiled)
         uint64_t offset = sizeof(*header);
         for (uint32_t e = 1; e < section_count; e += 1)
         {
+            if (e >= inactive_from && e < inactive_to)
+            {
+                continue;
+            }
             const TapeElfSection* const section = tape_elf_sections + e;
             uint32_t align = section->align;
             for (uint32_t s = TAPE_SECTION_TEXT; s < TAPE_SECTION_COUNT; s += 1)

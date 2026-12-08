@@ -126,6 +126,15 @@ stays a GOT load, which the link relaxes. `-S` prints a common symbol as `.comm`
 `tape_test_layout_options` reads each symbol's section and visibility under six combinations and runs each program;
 its loader places common symbols and relaxes `REX_GOTPCRELX` loads, as a link does.
 
+`-fcf-protection` is the path's (#4251). With branch's protection every function begins with `endbr64` (clang leaves
+it out of a static function whose address isn't taken, which a one-pass compile doesn't know before the unit's end),
+its FDE's first advance past it, and a switch's table jump is `notrack jmp`; a body that calls setjmp's family (a
+return an indirect branch reaches, where clang puts another `endbr64`) and an indirect goto leave. With either kind
+the object has `.note.gnu.property` with `GNU_PROPERTY_X86_FEATURE_1_AND`'s IBT and SHSTK bits, after the
+thread-local sections, whose headers are inactive (`SHT_NULL`) in a unit without thread-local objects; `-S` prints the
+note and skips them. `test-tape`'s `tape_test_cf_protection` reads each object's note, entries and table jump and runs
+it.
+
 A `-c` of several inputs sends each of its C source files to the path on the
 lane that takes the unit (#3817's step 2, [the driver's
 paths](driver.md#a-plain--cs-paths-3820)): a unit's object is its plain `-c`'s,
