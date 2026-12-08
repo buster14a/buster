@@ -394,6 +394,11 @@ struct CheckInitWalker
     bool defer_constants;
     bool flexible_storage;
     bool ignore_excess;
+    // An #embed resource's byte that converts to an element other than a byte (#4374): the value of its list item's
+    // node `embed_node` while `embed_active` (check_init_constant_value), one element at a time.
+    bool embed_active;
+    uint8_t embed_byte;
+    uint32_t embed_node;
     Arena* output;
     Arena* scratch;
     CheckInitializer* result;
@@ -3821,7 +3826,7 @@ static bool check_init_walk(CheckInitWalker* walker, TypeId type, uint32_t begin
                         }
                         else
                         {
-                            const bool excess_embed = check_init_embed(walker, embed, embed_length, token);
+                            const bool excess_embed = check_init_embed(walker, embed, embed_length, token, stop, node);
                             token = excess_embed ? check_init_excess_end(walker->parser, stop, end) : stop;
                             after_value = true;
                         }
