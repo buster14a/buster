@@ -1509,7 +1509,11 @@ is one test where the code is hot, without a branch inside, and a cold function 
   look for. A deprecated or unavailable function's call (`BUSTER_TAPE_CALL_DEPRECATED`, beside the format mark's
   test), a deprecated enumerator where it is declared (wider: clang speaks where it is used), and `_Alignas` on a
   typedef or a function (the declarations' existing attribute tests), and `_Alignas` asking less than a file-scope
-  object's type's alignment (beside the weak attribute's test).
+  object's type's alignment (beside the weak attribute's test). An attribute GCC knows (a GCC spelling in clang's
+  `Attr.td`) between a function definition's declarator and its body is clang's `-Wgcc-compat`, and clang's own
+  there (`no_builtin`, `no_sanitize`, ...) aren't (#4252, `tape_cc_definition_attributes`, cold: the outermost
+  declarator holds its trailing attributes' tokens and reads their names where a `{` follows); under `-w` the path
+  takes either.
 - **Objects and builtins**: `*` of a null pointer constant where clang's run-time diagnostics speak
   (`-Wnull-dereference`: the dereference's own case for a constant, from the unary operator alone, not `->`), an
   atomic builtin that changes a const object, and a builtin function's name cast to void instead of called.
@@ -1712,7 +1716,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
   the function's target (`CTapeRequest.x86_row`, `check_driver_tape_x86_row`: the records `check_x86_lower_rule`
   makes), places each operand in a register of its own and writes the records' code (`x86_code`): the instructions
   are the full pipeline's, and the path knows none of them. A function without AVX-512F and AVX512VL, a target
-  string the driver doesn't read, an operand the row doesn't place and a row past the temporaries leave. Vectors'
+  string the driver doesn't read, an operand the row doesn't place and a row past the temporaries leave. A constant
+  operand must be an integer constant expression (clang's "must be a constant integer"): the name's call scans its
+  arguments' tokens (`tape_cc_ice_scan`, cold, the prefetch operands' list and an enumerator's name), so
+  `((*p)++, 3)` leaves though its value is known, as `sizeof` and a typedef's cast do (wider than clang). Vectors'
   operators and calls take the same rows (`x86_vector`), and a record that holds a vector passes as clang's
   X86_64ABIInfo classifies it (`tape_cc_vector_record`). Where clang may know every operand (constants, a compound
   literal's object, a const object an initializer clang knows set: `BUSTER_TAPE_VALUE_KNOWN`) a scalar read out of

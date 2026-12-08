@@ -5194,6 +5194,22 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud_too = true,
     },
     {
+        // clang's -Wgcc-compat for an attribute GCC knows; on a declaration that isn't a definition, and for clang's own
+        // attributes (no_builtin), it says nothing.
+        .name = "an attribute GCC knows between a function definition's declarator and its body (#4252)",
+        .source = "int f(int x) __attribute__((noinline));\n"
+                  "int g(int x) __attribute__((no_builtin(\"memcpy\"), no_sanitize(\"address\")))\n"
+                  "{\n"
+                  "    return x;\n"
+                  "}\n"
+                  "int f(int x) __attribute__((__no_builtin__(\"memset\"), noinline))\n"
+                  "{\n"
+                  "    return x + 1;\n"
+                  "}\n",
+        .reason = "an attribute GCC knows after a function definition's declarator (-Wgcc-compat)",
+        .loud = true,
+    },
+    {
         .name = "a call of _mm_prefetch's function, not its header's macro (#4252)",
         .source = "void _mm_prefetch(const char*, int);\n"
                   "long run(long x)\n"
@@ -7987,6 +8003,12 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
         // machine's), so the path writes it where XSAVE is on.
         { "xgetbv of a constant, which clang doesn't evaluate", "-march=znver5", true, "#include <immintrin.h>\nunsigned long long f(void) { return _xgetbv(0); }\n", NULL },
         { "the same without XSAVE", "-march=x86-64", true, "#include <immintrin.h>\nunsigned long long f(void) { return __builtin_ia32_xgetbv(0); }\n", "target features don't allow" },
+        // An x86 builtin's constant operand must be an integer constant expression, which a comma expression of a constant
+        // isn't, though its value is known (#4252).
+        { "an x86 builtin's immediate that isn't an integer constant expression", "-march=znver5", true,
+          BUSTER_TAPE_TEST_V16 "v16 f(v16 a, int* p) { return __builtin_ia32_alignd512(a, a, ((*p)++, 3)); }\n", "isn't an integer constant expression" },
+        { "the same of an enumerator and a cast", "-march=znver5", true,
+          BUSTER_TAPE_TEST_V16 "enum { SHIFT = 3 };\nv16 f(v16 a) { return __builtin_ia32_alignd512(a, a, (int)(SHIFT + 1)); }\n", NULL },
     };
 #undef BUSTER_TAPE_TEST_V8
 #undef BUSTER_TAPE_TEST_V16

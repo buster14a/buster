@@ -3212,6 +3212,44 @@ static __attribute__((noinline, cold)) void tape_cc_prefetch_scan(TapeCC* cc, Ta
     callee->flags = (uint8_t)((callee->flags & ~(BUSTER_TAPE_PREFETCH_ADDRESS_ICE | BUSTER_TAPE_PREFETCH_OPERANDS_ICE)) | BUSTER_TAPE_PREFETCH_SCANNED | bits);
 }
 
+// The integer constant expressions among an x86 builtin's arguments (#4252), found as tape_cc_prefetch_scan finds
+// __builtin_prefetch's, from `open`, its name's `(`: a bit for each argument (from bit 0) whose tokens are all an
+// integer constant expression's (tape_cc_prefetch_token's, or an enumerator's name), and BUSTER_TAPE_ICE_SCANNED. A
+// constant the path folds, `((*p)++, 3)`, is no integer constant expression, which clang wants for an immediate
+// operand (tape_cc_builtin_row). The window's end gives no bit: the path reads no further than the window.
+#define BUSTER_TAPE_ICE_SCANNED 0x80000000u
+static __attribute__((noinline, cold)) uint32_t tape_cc_ice_scan(const TapeCC* cc, uint32_t open)
+{
+    const uint8_t* const kinds = cc->kinds;
+    uint32_t ice = cc->kinds[open] == TAPE_LPAREN ? 0xffffffffu : 0u;
+    uint32_t argument = 0;
+    uint32_t depth = 0;
+    uint32_t previous = TAPE_LPAREN;
+    for (uint32_t at = open; ice != 0; at += 1u)
+    {
+        const uint32_t kind = kinds[at];
+        if (kind == TAPE_END || kind == TAPE_EOF)
+        {
+            ice = 0;
+        }
+        else if (kind == TAPE_RPAREN && depth == 1u)
+        {
+            break;
+        }
+        else if (kind == TAPE_COMMA && depth == 1u)
+        {
+            argument += 1u;
+        }
+        else if (!tape_cc_prefetch_token(kind, previous) && !(kind == TAPE_IDENT && cc->bindings[cc->data[at]].kind == TAPE_VALUE_IMM))
+        {
+            ice &= ~(argument < 31u ? 1u << argument : 0u);
+        }
+        depth += (uint32_t)(kind == TAPE_LPAREN) - (uint32_t)(kind == TAPE_RPAREN);
+        previous = kind;
+    }
+    return ice;
+}
+
 static uint32_t tape_cc_type_name(TapeCC* cc);
 
 // __builtin_bit_cast's call opens (#4252), `callee` its name's value and `name` the name's token: the type and its
@@ -4139,7 +4177,7 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
         default:
             if (builtin >= TAPE_BUILTIN_ROW)
             {
-                result = tape_cc_builtin_row(cc, builtin & TAPE_BUILTIN_ROW_INDEX, args, argc);
+                result = tape_cc_builtin_row(cc, builtin & TAPE_BUILTIN_ROW_INDEX, args, argc, callee->sym);
             }
             else if (builtin >= TAPE_BUILTIN_LEAF)
             {
@@ -7108,11 +7146,16 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                 {
                     const void* const next = operand_labels[operand_nexts[pairs[pos + 2u]]];
                     tape_expr_push_ident(cc, data[pos], true);
-                    if (__builtin_expect(cc->vtop->kind == TAPE_VALUE_BUILTIN && (uint64_t)(cc->vtop->imm - TAPE_BUILTIN_PREFETCH) < 2u, 0))
+                    if (__builtin_expect(cc->vtop->kind == TAPE_VALUE_BUILTIN && ((uint64_t)(cc->vtop->imm - TAPE_BUILTIN_PREFETCH) < 2u || cc->vtop->imm >= TAPE_BUILTIN_ROW), 0))
                     {
                         if (cc->vtop->imm == TAPE_BUILTIN_PREFETCH)
                         {
                             tape_cc_prefetch_scan(cc, cc->vtop, pos + 1u);
+                        }
+                        else if (cc->vtop->imm >= TAPE_BUILTIN_ROW)
+                        {
+                            // (A row's integer constant expressions, for its immediate operands: tape_cc_builtin_row.)
+                            cc->vtop->sym = tape_cc_ice_scan(cc, pos + 1u);
                         }
                         else
                         {

@@ -141,7 +141,7 @@ static uint32_t tape_cc_vector_make(TapeCC* cc, uint32_t element, uint32_t bytes
 static bool tape_cc_x86_bind(TapeCC* cc, TapeValue* v, uint32_t ident);
 static void tape_cc_vector_literal(TapeCC* cc, TapeValue* value);
 static void tape_cc_vector_declared(TapeCC* cc, uint32_t name, uint32_t type, bool known, bool is_static);
-static TapeValue tape_cc_builtin_row(TapeCC* cc, uint32_t index, TapeValue* args, uint32_t argc);
+static TapeValue tape_cc_builtin_row(TapeCC* cc, uint32_t index, TapeValue* args, uint32_t argc, uint32_t ice);
 static bool tape_cc_record_holds_vector_walk(const TapeCC* cc, uint32_t type);
 // How a record that holds a vector is passed and returned (tape_cc_vector_record, c_tape_vector.c): in memory, in a
 // way the path leaves, or whole in a vector register (the vector's bytes: 16, 32 or 64).

@@ -2057,7 +2057,7 @@ static inline const uint8_t* tape_cc_row_target(const TapeCC* cc, uint32_t* leng
     return target != NULL ? (const uint8_t*)cc->tape->string_bytes + target->offset : NULL;
 }
 
-static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_row(TapeCC* cc, uint32_t index, TapeValue* args, uint32_t argc)
+static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_row(TapeCC* cc, uint32_t index, TapeValue* args, uint32_t argc, uint32_t ice)
 {
     TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
     TapeX86Bound* const entry = cc->x86_bound + index;
@@ -2142,6 +2142,11 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_row(TapeCC* cc,
             if (((entry->constants >> i) & 1u) != 0 && ((constant_bits >> i) & 1u) == 0)
             {
                 tape_cc_bail(cc, "an x86 builtin's argument that isn't the integer constant its parameter wants");
+            }
+            else if (((entry->constants >> i) & 1u) != 0 && ((ice >> i) & 1u) == 0)
+            {
+                // A constant the path folds that is no integer constant expression (tape_cc_ice_scan): clang's error.
+                tape_cc_bail(cc, "an x86 builtin's constant argument that isn't an integer constant expression");
             }
         }
     }

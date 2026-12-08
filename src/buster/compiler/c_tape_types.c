@@ -4492,6 +4492,57 @@ static __attribute__((noinline, cold)) void tape_cc_param_list_check(TapeCC* cc,
 
 // Complex declarators (functions, arrays, parenthesized pointers, attributes) kept out of line so plain
 // variable/member/typedef declarators never pay for the 4 KB frames/suffixes/staged stack frame (#3743).
+// The GNU attributes between a function definition's declarator and its body, its tokens from `first` to cc->pos:
+// one GCC knows (a GCC spelling in clang's Attr.td) is clang's -Wgcc-compat there, since GCC doesn't take an attribute
+// in that place; clang's own (no_builtin, no_sanitize, ...) and the names it doesn't know say nothing (#4252). An
+// attribute's name is a token right inside its `((` or after a comma there; an asm label's string never is.
+static __attribute__((noinline, cold)) void tape_cc_definition_attributes(TapeCC* cc, uint32_t first)
+{
+    static const char* const clang_own[] = {
+        "align_value",
+        "min_vector_width",
+        "no_builtin",
+        "no_sanitize",
+        "noescape",
+        "unavailable",
+        "maybe_unused",
+        "nodiscard",
+        "access",
+        "optimize",
+    };
+    bool gcc = false;
+    uint32_t depth = 0;
+    uint32_t previous = TAPE_EOF;
+    for (uint32_t at = first; at < cc->pos && !gcc; at += 1u)
+    {
+        const uint32_t kind = cc->kinds[at];
+        if (depth == 2u && (previous == TAPE_LPAREN || previous == TAPE_COMMA) && kind != TAPE_RPAREN && kind != TAPE_COMMA)
+        {
+            gcc = true;
+            if (kind == TAPE_IDENT)
+            {
+                const char* name = tape_ident_text(cc->tape->names, cc->data[at]);
+                uint32_t length = tape_ident_length(cc->tape->names, cc->data[at]);
+                if (length > 4u && name[0] == '_' && name[1] == '_' && name[length - 2u] == '_' && name[length - 1u] == '_')
+                {
+                    name += 2u;
+                    length -= 4u;
+                }
+                for (uint32_t i = 0; i < sizeof(clang_own) / sizeof(clang_own[0]) && gcc; i += 1u)
+                {
+                    gcc = strlen(clang_own[i]) != length || memcmp(clang_own[i], name, length) != 0;
+                }
+            }
+        }
+        depth += (uint32_t)(kind == TAPE_LPAREN) - (uint32_t)(kind == TAPE_RPAREN);
+        previous = kind;
+    }
+    if (gcc)
+    {
+        tape_cc_bail_warning(cc, "an attribute GCC knows after a function definition's declarator (-Wgcc-compat)");
+    }
+}
+
 static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uint32_t base, TapeDeclarator* out)
 {
     TapeDeclaratorFrame frames[BUSTER_TAPE_DECLARATOR_FRAMES];
@@ -4870,7 +4921,16 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
             // The declarator's end: its type from the outermost level in.
             if (kind == TAPE_KW_ATTRIBUTE || kind == TAPE_KW_ASM)
             {
+                // The attributes' tokens are held, for a definition's body after them (-Wgcc-compat).
+                uint32_t start;
+                uint32_t outer;
+                BUSTER_TAPE_HOLD_BEGIN(cc, start, outer);
                 tape_cc_attributes(cc, &f->attributes);
+                if (__builtin_expect(depth == 0 && tape_cc_peek(cc, 0) == TAPE_LBRACE, 0))
+                {
+                    tape_cc_definition_attributes(cc, cc->hold + start);
+                }
+                cc->hold = (cc->hold + outer) | (0u - (uint32_t)(outer == UINT32_MAX));
             }
             if (f->level != 0)
             {
