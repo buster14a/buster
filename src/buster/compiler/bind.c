@@ -102,8 +102,9 @@
 // their targets and wide addends gathered (bind_join_kept_fixups).
 // For a static runtime, the closure in frontier rounds over a bitset of the members: each round's references 16 at a
 // time, the members they load compressed onto a list and marked a byte each after the round, and the next round's
-// members 64 at a time from the marks; past BUSTER_BIND_BLOCKED names that the program and a member both define, from
-// a queue of the members instead (bind_closure_queue).
+// members 64 at a time from the marks. The names that the program and a member both define, whose references load
+// nothing, are a filter of 1,024 bits in two registers that each batch's references are tested against, behind which
+// a byte per name says which of the lanes it passes are theirs.
 // With -l libraries whose closure follows a library's reference to another's name, the definitions that satisfy it are
 // found 16 symbols at a time against a filter of the names (bind_library_satisfied_vector).
 // An exact twin of each, a symbol or record at a time, was the vector path's oracle until #2924 deleted it; bind_test.c
@@ -122,8 +123,7 @@
 //     bind_shared_exports, BindLibraryEdges, bind_library_edges, bind_library_satisfy, bind_library_satisfied_vector,
 //     bind_library_satisfied, bind_library_versions, bind_needed_libraries,
 //     bind_keep_libraries and bind_library_exports.
-//   - The static closure: bind_symbol_defined, bind_entry_defined, bind_closure_need, bind_closure_queue,
-//     bind_closure and bind_static_members.
+//   - The static closure: bind_symbol_defined, bind_closure and bind_static_members.
 //   - Entry points: bind_capacity, bind_capacity_piece, bind_capacity_needed, bind_start, bind_begin,
 //     bind_begin_borrowed and bind_end.
 
@@ -226,13 +226,13 @@ struct Bind
     // The COMDAT signatures of the groups that have joined, a bit each: a later group of one is discarded.
     uint64_t* signatures;
     // A static runtime's closure: the members of a round, a bit each, the members its references load, compressed, and
-    // those marked a byte each in 64-byte rows that the round leaves clear; and a queue of the members, for a closure
-    // past what the rounds take (bind_closure_queue).
+    // those marked a byte each in 64-byte rows that the round leaves clear; and the names that the link and a member
+    // both define, a byte per global name in 64-byte rows, which the closure clears before it sets any.
     // Dynamic binding reuses the frontier as a summary: one bit per 64-member word with new requests.
     uint64_t* frontier;
     uint32_t* loads;
     uint8_t* marks;
-    uint32_t* queue;
+    uint8_t* blocked;
     // The link's symbols count when bind_begin began, below which every symbol is the program's (an absolute one's source
     // says only that it is absolute); and after bind_begin, from which bind_end matches those up to its own start.
     uint32_t program_symbols;
@@ -1992,65 +1992,21 @@ static bool bind_symbol_defined(const Link* link, SymbolId symbol)
     return link->symbols.atom[symbol] != 0 || (source != BUSTER_LINK_SOURCE_NONE && source != BUSTER_LINK_SOURCE_RUNTIME_SHARED);
 }
 
-// Whether the link defines the runtime's global name `entry` without the archives' members: its link symbol is a
-// definition (of the program's, a crt object's before it, or absolute), or the linker defines the name.
-static bool bind_entry_defined(const Bind* bind, const Link* link, uint32_t entry)
-{
-    const SymbolId symbol = bind->name_symbols[entry];
-    return (symbol != 0 && bind_symbol_defined(link, symbol)) || bind->runtime->global_names.linker[entry];
-}
-
-// The queue's step: a strong reference to the runtime's global name `entry` loads the member that defines it,
-// unless the link defines it or the member is loaded already; a new one goes on the queue, whose new length it returns.
-static uint32_t bind_closure_need(Bind* bind, const Link* link, uint32_t entry, uint32_t tail)
-{
-    const uint32_t member = bind->runtime->global_names.member[entry];
-    const uint32_t m = member - 1;
-    const bool loads = member != 0 && !bind_entry_defined(bind, link, entry) && (bind->members_needed[m / 64] >> (m % 64) & 1) == 0;
-    if (loads)
-    {
-        bind->members_needed[m / 64] |= 1ull << (m % 64);
-        bind->queue[tail] = m;
-    }
-    return tail + (loads ? 1 : 0);
-}
-
-// The closure past what bind_closure's rounds take (more than BUSTER_BIND_BLOCKED names that the program and a member
-// both define): the link's strong references, among the runtime's names that took a link symbol, then each loaded
-// member's, a member at a time from a queue, one reference at a time.
-static void bind_closure_queue(Bind* bind, const Link* link)
-{
-    const Runtime* runtime = bind->runtime;
-    uint32_t tail = 0;
-    for (uint32_t i = 0; i < bind->named_count; i += 1)
-    {
-        const uint32_t entry = bind->named[i];
-        const bool strong = (link->symbols.flags[bind->name_symbols[entry]] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_GLOBAL;
-        tail = strong ? bind_closure_need(bind, link, entry, tail) : tail;
-    }
-    for (uint32_t head = 0; head < tail; head += 1)
-    {
-        const uint32_t piece = RUNTIME_OBJECTS + bind->queue[head];
-        for (uint32_t r = runtime->reference_begin[piece]; r < runtime->reference_begin[piece + 1]; r += 1)
-        {
-            tail = bind_closure_need(bind, link, runtime->references[r], tail);
-        }
-    }
-}
-
-// The most names that the program defines and a member defines too (so that a reference to one doesn't load the member)
-// that the closure's rounds take; with more, bind_closure_queue runs.
-#define BUSTER_BIND_BLOCKED 16
-
 // The closure (see the orientation comment). The link's names, among the runtime's that took a link
 // symbol, give the first round: the members their strong references load unless the link defines them, and the names
 // the link defines that a member defines too, whose references don't load the member (a few hundred names, by scalar
 // loads, since the symbols' flags and sources are bytes). A round takes each member of the frontier, a bit each, and
 // its references 16 at a time, the first 16 without a branch (most members have fewer): the members they load
 // (Runtime.reference_members, a load rather than a gather of each name's member), but for those names, compressed onto
-// the round's list. The list is marked a byte per member after the round, when the stores that wrote it have left
-// the store queue: marked at once, each batch's loads would wait on its masked store. Then 64 members at a time, the
-// marked bytes as a mask, less the members loaded already, are the next frontier's word, and are cleared.
+// the round's list. Each of those names sets its byte of the names' rows, a store that waits on nothing (a bit of a
+// word would wait on the name before it in the word). The rows, 64 names as a mask each, folded sixteen rows over one
+// another, are a filter of 1,024 bits that two registers hold, a bit for the names of the same low ten bits: a batch's
+// references each pick their word of the filter by a permute and their bit by a rotate, and a lane the filter passes
+// is a name of those only if its byte says so, a scalar load a lane (a gather of the sixteen is 64 uops), which few
+// lanes need until hundreds of names fill the filter. The list is marked a byte per member after the round, when the
+// stores that wrote it have left the store queue: marked at once, each batch's loads would wait on its masked store.
+// Then 64 members at a time, the marked bytes as a mask, less the members loaded already, are the next frontier's
+// word, and are cleared.
 static void bind_closure(Bind* bind, const Link* link)
 {
     const Runtime* runtime = bind->runtime;
@@ -2058,9 +2014,10 @@ static void bind_closure(Bind* bind, const Link* link)
     const uint32_t words = (runtime->member_count + 63) / 64;
     uint32_t* loads = bind->loads;
     uint8_t* marks = bind->marks;
-    uint32_t blocked[BUSTER_BIND_BLOCKED];
-    uint32_t blocked_count = 0;
-    bool overflow = false;
+    const uint32_t rows = (names->count + 63) / 64;
+    uint8_t* set = bind->blocked;
+    _Alignas(64) uint64_t filter[16] = { 0 };
+    bool blocked = false;
     memset(bind->frontier, 0, words * sizeof(uint64_t));
     for (uint32_t i = 0; i < bind->named_count; i += 1)
     {
@@ -2070,11 +2027,14 @@ static void bind_closure(Bind* bind, const Link* link)
         const bool strong = (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_GLOBAL;
         const uint32_t load = names->linker[entry] ? 0 : names->member[entry];
         const uint32_t m = load - 1;
-        overflow = overflow || (defined && load != 0 && blocked_count == BUSTER_BIND_BLOCKED);
-        if (defined && load != 0 && blocked_count < BUSTER_BIND_BLOCKED)
+        if (defined && load != 0)
         {
-            blocked[blocked_count] = entry;
-            blocked_count += 1;
+            if (!blocked)
+            {
+                memset(set, 0, 64 * (uint64_t)rows);
+                blocked = true;
+            }
+            set[entry] = 1;
         }
         else if (!defined && strong && load != 0)
         {
@@ -2084,7 +2044,7 @@ static void bind_closure(Bind* bind, const Link* link)
     }
     // With no interposed archive definition, every dependency that the startup objects reached in the snapshot
     // is still needed. Walk only the additional roots and their dependencies.
-    if (blocked_count == 0 && runtime->batches != NULL)
+    if (!blocked && runtime->batches != NULL)
     {
         for (uint32_t w = 0; w < words; w += 1)
         {
@@ -2092,13 +2052,15 @@ static void bind_closure(Bind* bind, const Link* link)
             bind->frontier[w] &= ~runtime->batches[w].startup;
         }
     }
-    __m512i blocked_entries[BUSTER_BIND_BLOCKED];
-    for (uint32_t k = 0; k < blocked_count; k += 1)
+    for (uint32_t row = 0; blocked && row < rows; row += 1)
     {
-        blocked_entries[k] = _mm512_set1_epi32((int)blocked[k]);
+        const __m512i bytes = _mm512_load_si512(set + 64 * (uint64_t)row);
+        filter[row % 16] |= _mm512_test_epi8_mask(bytes, bytes);
     }
+    const __m512i filter_low = _mm512_load_si512(filter);
+    const __m512i filter_high = _mm512_load_si512(filter + 8);
     const __m512i one = _mm512_set1_epi32(1);
-    bool more = !overflow;
+    bool more = true;
     while (more)
     {
         uint32_t count = 0;
@@ -2114,12 +2076,16 @@ static void bind_closure(Bind* bind, const Link* link)
                     const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, end - r < 16 ? end - r : 16);
                     const __m512i load = _mm512_maskz_loadu_epi32(lanes, runtime->reference_members + r);
                     __mmask16 loading = _mm512_test_epi32_mask(load, load);
-                    if (blocked_count != 0)
+                    if (blocked)
                     {
+                        // A lane the mask leaves out reads name 0's bit, which `loading` doesn't have.
                         const __m512i entries = _mm512_maskz_loadu_epi32(lanes, runtime->references + r);
-                        for (uint32_t k = 0; k < blocked_count; k += 1)
+                        const __m512i word = _mm512_permutex2var_epi32(filter_low, _mm512_srli_epi32(entries, 5), filter_high);
+                        for (uint32_t passed = _mm512_mask_test_epi32_mask(loading, word, _mm512_rolv_epi32(one, entries)); passed != 0; passed &= passed - 1)
                         {
-                            loading &= (__mmask16)~_mm512_cmpeq_epi32_mask(entries, blocked_entries[k]);
+                            const uint32_t lane = (uint32_t)__builtin_ctz(passed);
+                            const uint32_t entry = runtime->references[r + lane];
+                            loading &= (__mmask16)~((uint32_t)set[entry] << lane);
                         }
                     }
                     _mm512_storeu_si512(loads + count, _mm512_maskz_compress_epi32(loading, _mm512_sub_epi32(load, one)));
@@ -2143,12 +2109,6 @@ static void bind_closure(Bind* bind, const Link* link)
             any |= next;
         }
         more = any != 0;
-    }
-    // Too many of the names to compare with in registers: the queue's closure, from the start.
-    if (overflow)
-    {
-        memset(bind->members_needed, 0, words * sizeof(uint64_t));
-        bind_closure_queue(bind, link);
     }
 }
 
@@ -2428,13 +2388,13 @@ static bool bind_start(Bind* bind, Link* link, const Runtime* runtime, Arena* by
     bind->frontier = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, words + 1);
     bind->loads = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)runtime->reference_begin[RUNTIME_OBJECTS + runtime->member_count] + 16);
     bind->marks = arena_push(arena, 64 * (uint64_t)words + 64, 64);
-    bind->queue = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)runtime->member_count + 1);
+    bind->blocked = arena_push(arena, 64 * (((uint64_t)runtime->global_names.count + 63) / 64) + 64, 64);
     bind->imports = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, bind->capacity);
     bind->exports = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, bind->capacity);
     bind->overrides = BUSTER_ARENA_PUSH_ARRAY(arena, BindOverride, override_room);
     const bool pushed = bind->name_symbols != 0 && bind->named != 0 && bind->overrides != 0 && bind->members_needed != 0 &&
                         bind->members_joined != 0 && bind->signatures != 0 && bind->frontier != 0 && bind->loads != 0 && bind->marks != 0 &&
-                        bind->queue != 0 && bind->imports != 0 && bind->exports != 0;
+                        bind->blocked != 0 && bind->imports != 0 && bind->exports != 0;
     if (!pushed)
     {
         bind_fail(bind, BIND_ERROR_FULL, 0);

@@ -71,9 +71,9 @@
 //     strong references to puts (the weak one binds to its member only if the closure loads it for another reason);
 //     a weak definition of __libc_start_main (crt1.o's reference takes it, and its member doesn't join); a weak
 //     absolute definition of data_start (crt1.o's, first in link order, takes its place: data_start is __data_start, as
-//     with GNU ld and lld); a reference to a name a member defines absolutely; and weak definitions of 4 and of 24 names
-//     the members refer to (none thread-local), which the closure compares with, or past
-//     BUSTER_BIND_BLOCKED leaves to its queue (bind_closure_queue).
+//     with GNU ld and lld); a reference to a name a member defines absolutely; and weak definitions of 4, 16, 17,
+//     24, 64 and 256 names the members refer to (none thread-local), and of 16 of them with 480 names of members the
+//     link doesn't load, which the closure tests each batch of references against, by its filter and the names' bytes.
 //   - With --cross-check: each static program's own objects linked by cc -static with GNU ld (its --trace given twice)
 //     and with lld (--why-extract), which must load the members that joined and no others, and run printing what the
 //     model predicts. And five C programs that cc compiles (hello, stdio, threads, jumps and weak-puts), each
@@ -713,7 +713,8 @@ struct BindTestLink
     Bind bind;
 };
 
-#define BUSTER_BIND_TEST_OWN_RECORDS 32
+// 32, and the 512 definitions the static rules' largest link may have (BUSTER_BIND_TEST_STATIC_BLOCKED_MOST).
+#define BUSTER_BIND_TEST_OWN_RECORDS 544
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC
 static bool bind_test_link_begin(BindTestLink* test, const Runtime* runtime, uint32_t symbol_room)
 {
@@ -730,7 +731,7 @@ static bool bind_test_link_begin(BindTestLink* test, const Runtime* runtime, uin
     };
     *test = (BindTestLink){ 0 };
     test->tables = arena_reserve(link_capacity_bytes(capacity));
-    test->names = arena_reserve(name_bytes + 4096);
+    test->names = arena_reserve(name_bytes + 65536);
     test->bytes = arena_reserve(atom_bytes + 65536);
     test->arena = arena_reserve(BUSTER_BIND_TEST_BIND_BYTES);
     return test->names.base != 0 && test->bytes.base != 0 && test->arena.base != 0 && link_initialize(&test->link, &test->tables, &test->names, capacity);
@@ -4662,9 +4663,11 @@ static bool bind_test_static_compiled(const Runtime* runtime, const char* direct
 //   - a weak absolute definition of data_start: crt1.o's weak one, before the program in link order, takes its place,
 //     so that data_start is __data_start, as with GNU ld and lld;
 //   - a strong reference to a name a member defines absolutely: the member joins, and the name is absolute;
-//   - weak definitions of 4 and of 24 names that the members of a link of main alone refer to (none thread-local),
-//     which the closure compares references with (BUSTER_BIND_BLOCKED) or, past 16, leaves to its queue
-//     (bind_closure_queue): GNU ld's members.
+//   - weak definitions of 4, 16, 17, 24, 64 and 256 names that the members of a link of main alone refer to (none
+//     thread-local), whose references load nothing, so that the members shrink to one with 256; and of 16 of them
+//     with 480 names of members that link doesn't load and its members don't refer to, which leave the closure its
+//     size and set near half of its filter's 1,024 bits, so that references to other names pass the filter and the
+//     names' bytes must tell them apart: GNU ld's members.
 typedef enum BindTestStaticRule
 {
     BIND_TEST_STATIC_NOWHERE,
@@ -4677,13 +4680,15 @@ typedef enum BindTestStaticRule
     BIND_TEST_STATIC_WEAK_ABSOLUTE,
     BIND_TEST_STATIC_ABSOLUTE,
     BIND_TEST_STATIC_BLOCKED,
-    BIND_TEST_STATIC_BLOCKED_MANY,
+    BIND_TEST_STATIC_BLOCKED_LAST = BIND_TEST_STATIC_BLOCKED + 6,
     BIND_TEST_STATIC_RULES,
 } BindTestStaticRule;
 
-// How many names the two rules of weak definitions define.
-#define BUSTER_BIND_TEST_STATIC_BLOCKED 4
-#define BUSTER_BIND_TEST_STATIC_BLOCKED_MANY 24
+// How many names each of the rules of weak definitions defines: of those the members refer to, and of other members';
+// and the most a rule defines.
+static const uint32_t bind_test_static_blocked_counts[BIND_TEST_STATIC_BLOCKED_LAST - BIND_TEST_STATIC_BLOCKED + 1] = { 4, 16, 17, 24, 64, 256, 16 };
+static const uint32_t bind_test_static_blocked_others[BIND_TEST_STATIC_BLOCKED_LAST - BIND_TEST_STATIC_BLOCKED + 1] = { 0, 0, 0, 0, 0, 0, 480 };
+#define BUSTER_BIND_TEST_STATIC_BLOCKED_MOST 512
 
 static const char* const bind_test_static_rule_names[BIND_TEST_STATIC_RULES] = {
     [BIND_TEST_STATIC_NOWHERE] = "a strong reference to a name nothing defines",
@@ -4696,7 +4701,12 @@ static const char* const bind_test_static_rule_names[BIND_TEST_STATIC_RULES] = {
     [BIND_TEST_STATIC_WEAK_ABSOLUTE] = "a weak absolute definition of data_start, which crt1.o defines weakly before it",
     [BIND_TEST_STATIC_ABSOLUTE] = "a strong reference to a member's absolute name",
     [BIND_TEST_STATIC_BLOCKED] = "weak definitions of 4 names that the members refer to",
-    [BIND_TEST_STATIC_BLOCKED_MANY] = "weak definitions of 24 names that the members refer to",
+    [BIND_TEST_STATIC_BLOCKED + 1] = "weak definitions of 16 names that the members refer to",
+    [BIND_TEST_STATIC_BLOCKED + 2] = "weak definitions of 17 names that the members refer to",
+    [BIND_TEST_STATIC_BLOCKED + 3] = "weak definitions of 24 names that the members refer to",
+    [BIND_TEST_STATIC_BLOCKED + 4] = "weak definitions of 64 names that the members refer to",
+    [BIND_TEST_STATIC_BLOCKED + 5] = "weak definitions of 256 names that the members refer to",
+    [BIND_TEST_STATIC_BLOCKED + 6] = "weak definitions of 16 names that the members refer to and 480 of other members",
 };
 
 // The kind's linker's names the rule refers to, a static executable's first, then a static PIE's.
@@ -4775,33 +4785,53 @@ static void bind_test_static_rule_link(BindTestLink* test, const Runtime* runtim
         symbols[0] = bind_test_symbol(test, "__libc_start_main", BUSTER_LINK_SYMBOL_WEAK | BUSTER_LINK_SYMBOL_FUNCTION, BUSTER_LINK_SOURCE_PROGRAM);
         result = symbols[0] != 0 && bind_test_define(test, symbols[0]);
     }
-    else if (result && (rule == BIND_TEST_STATIC_BLOCKED || rule == BIND_TEST_STATIC_BLOCKED_MANY))
+    else if (result && rule >= BIND_TEST_STATIC_BLOCKED && rule <= BIND_TEST_STATIC_BLOCKED_LAST)
     {
         // The names the members GNU ld loads for main alone refer to that members define, the first `count` of them, but
-        // not thread-local ones, which the program's functions can't define (__libc_errno, on the 9700X).
-        const uint32_t count = rule == BIND_TEST_STATIC_BLOCKED ? BUSTER_BIND_TEST_STATIC_BLOCKED : BUSTER_BIND_TEST_STATIC_BLOCKED_MANY;
+        // not thread-local ones, which the program's functions can't define (__libc_errno, on the 9700X). Then `others`
+        // names of members it doesn't load, which none of those it loads refers to.
+        const uint32_t count = bind_test_static_blocked_counts[rule - BIND_TEST_STATIC_BLOCKED];
+        const uint32_t others = bind_test_static_blocked_others[rule - BIND_TEST_STATIC_BLOCKED];
         const RuntimeNames* names = &runtime->global_names;
         bind_test_static_expected(runtime, &test->link, expected, arena);
-        uint32_t chosen[BUSTER_BIND_TEST_STATIC_BLOCKED_MANY];
+        const uint64_t length = arena->length;
+        uint8_t* referred = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, names->count);
+        uint32_t chosen[BUSTER_BIND_TEST_STATIC_BLOCKED_MOST];
         uint32_t chosen_count = 0;
-        for (uint32_t m = 0; chosen_count < count && m < runtime->member_count; m += 1)
+        result = referred != 0;
+        if (result)
+        {
+            memset(referred, 0, names->count);
+        }
+        for (uint32_t m = 0; result && m < runtime->member_count; m += 1)
         {
             const uint32_t piece = RUNTIME_OBJECTS + m;
-            for (uint32_t r = runtime->reference_begin[piece]; bind_test_has(expected, m) && chosen_count < count && r < runtime->reference_begin[piece + 1]; r += 1)
+            for (uint32_t r = runtime->reference_begin[piece]; bind_test_has(expected, m) && r < runtime->reference_begin[piece + 1]; r += 1)
             {
                 const uint32_t entry = runtime->references[r];
                 const SymbolId definition = names->definition[entry];
                 const bool tls = definition != 0 && (runtime->link.symbols.flags[definition] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_TLS;
-                bool skipped = names->member[entry] == 0 || names->linker[entry] || tls;
-                for (uint32_t c = 0; !skipped && c < chosen_count; c += 1)
+                if (chosen_count < count && names->member[entry] != 0 && !names->linker[entry] && !tls && referred[entry] == 0)
                 {
-                    skipped = chosen[c] == entry;
+                    chosen[chosen_count] = entry;
+                    chosen_count += 1;
                 }
-                chosen[chosen_count] = entry;
-                chosen_count += skipped ? 0 : 1;
+                referred[entry] = 1;
             }
         }
-        result = chosen_count == count;
+        result = result && chosen_count == count;
+        for (uint32_t entry = 0; result && chosen_count < count + others && entry < names->count; entry += 1)
+        {
+            const SymbolId definition = names->definition[entry];
+            const bool tls = definition != 0 && (runtime->link.symbols.flags[definition] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_TLS;
+            if (names->member[entry] != 0 && !names->linker[entry] && !tls && referred[entry] == 0 && !bind_test_has(expected, names->member[entry] - 1))
+            {
+                chosen[chosen_count] = entry;
+                chosen_count += 1;
+            }
+        }
+        arena_pop_to(arena, length);
+        result = result && chosen_count == count + others;
         for (uint32_t c = 0; result && c < chosen_count; c += 1)
         {
             char text[256];
@@ -4893,7 +4923,7 @@ static bool bind_test_static_rules(const Runtime* runtime, Arena* arena)
             holds = vector.bind.error == BIND_ERROR_NONE && members && member != 0 && !bind_test_has(vector.bind.members_joined, member - 1) &&
                     columns->source[symbol] == BUSTER_LINK_SOURCE_PROGRAM && columns->atom[symbol] != 0 && link->atoms.unit[columns->atom[symbol]] == 0;
         }
-        else if (rule == BIND_TEST_STATIC_BLOCKED || rule == BIND_TEST_STATIC_BLOCKED_MANY)
+        else if (rule >= BIND_TEST_STATIC_BLOCKED && rule <= BIND_TEST_STATIC_BLOCKED_LAST)
         {
             holds = vector.bind.error == BIND_ERROR_NONE && members && link_check(&vector.link) == LINK_ERROR_NONE;
         }

@@ -1104,12 +1104,25 @@ and `crtn.o`. No name binds to a shared library.
   loaded are compressed onto the round's list, which is marked after the
   round, a byte per member; the marks, 64 at a time, less the members needed
   already, are the next frontier's word. A name the program defines that a
-  member defines too must not load the member: the closure compares each
-  batch's references with up to 16 such names in registers, and with more
-  leaves the walk to a queue of members (`bind_closure_queue`), each
-  reference tested against the link's symbols and the members needed so far,
-  one at a time. The generated programs define none. #2924 deleted the exact
-  twin, which took every closure through the queue
+  member defines too must not load the member. Each such name sets its byte
+  in the names' rows (`Bind.blocked`, 64 names a row, cleared only by a link
+  that has one), and the rows, every sixteenth over one another, are a
+  filter of 1,024 bits in two registers: a batch's 16 references pick their
+  words by a permute and their bits by a rotate, and a lane that passes is
+  checked against its name's byte, one load. A link without such a name
+  tests nothing: the generated programs define none, and of the 2,856 C
+  files under `tests/` that compile alone, 6 define one (`read`, `error`,
+  `select`, `_Unwind_Backtrace`) and none more. Until #3453's last piece the
+  closure compared each batch with up to 16 such names in registers, and
+  with more left the walk to a queue of members, each reference tested
+  against the link's symbols and the members needed so far, one at a time.
+  On the 9700X the filter takes 0.93 to 0.99 of that closure's time with one
+  such name, 0.62 to 0.74 with 16, 0.65 to 0.79 with 17 to 64, where the
+  queue was, and 0.83 to 0.89 with 1,024; a link with none takes 0.93 to
+  0.99
+  ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/bind-closure-blocked-3453-2026-12-08)).
+  #2924 had deleted the exact twin, which took every closure through such a
+  queue
   ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/scalar-paths-removal-2924-2026-11-17/c-linker-bind));
   the tables below that name an exact path are dated measurements of it.
 - **COMDAT groups:** the first group of each signature in link order joins. A
