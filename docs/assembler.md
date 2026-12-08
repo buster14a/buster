@@ -806,6 +806,31 @@ rows parse in 0.55 to 0.73 of main's time, and no workload is slower at any
 size
 ([record](https://github.com/buster14a/buster-performance/tree/27aff5aac/docs/measurements/assembler-names-4363-3452-2026-12-07)).
 
+The parser reads its tokens as columns before it parses a statement (#3452).
+`asm_cache_registers` passes over the token records eight at a time: it writes
+each token's kind as a byte, and packs the words of eight bytes or fewer, which
+alone can name a register, into a queue. Eight queued words at a time have
+their text gathered and their registers classified
+(`asm_word_registers_vector`), so each classification works on a whole vector
+of words, whatever their share of the tokens; before, a loop copied one word's
+bytes at a time. `asm_token_marks` then reads the kinds 64 at a time and leaves
+three bits a token: a statement's end, a comma outside every operand delimiter,
+and a delimiter that fails its statement, which is one closed with none open or
+a statement's end with one still open. The depth before each token is a prefix
+sum of the block's delimiters over the depth carried in. A failing delimiter
+leaves the depth at zero, so the tokens after one are summed again from zero.
+`asm_parse` finds a statement's end, and `asm_instruction` its operands, by the
+next set bit (`asm_next_mark`), where each walked the statement's tokens. The
+ends' count bounds the instruction tables, which the lexer counted in a pass of
+its own. The operands themselves are still read a statement at a time by
+`asm_operand`'s grammar.
+On the 9700X, lexing and parsing together take 0.87 to 0.91 of main's time on
+sqlite3.c and Lua's `lvm.c` by gcc and clang `-O2` (sqlite3.c by gcc: 29.5 ms
+to 25.8 ms, and a whole assembly 75.7 ms to 71.9 ms), and 0.89 to 0.96 on
+`benchmark-assembler`'s workloads from 16 functions; a source of one function
+reads the same to the microsecond
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/assembler-token-marks-3452-2026-12-08)).
+
 The register tables use Zen 5's measured
 [`VPERMW`](https://uops.info/html-instr/VPERMW_ZMM_ZMM_ZMM.html) cost:
 one micro-op, four-cycle register latency and 0.50-cycle reciprocal throughput.
@@ -889,6 +914,13 @@ the defects of #235, and code padding of every length to 135 bytes after an
 instruction and after data, which the cross-check compares with GNU as byte
 for byte when GNU as pads as binutils 2.47 does (2.42 orders its long NOPs
 differently; the test says so and keeps its known-byte padding checks).
+The tokens' columns have fixtures of their own: made sources whose words name
+registers of every class, none, or are too long to, in every mix with
+punctuation, check each token's cached register and kind
+(`asm_test_register_cache`); and an operand with commas inside its delimiters,
+one 70 delimiters deep and the delimiters' errors, after 0 to 140 tokens of
+other statements, with made streams of kinds, nested to 512 delimiters deep,
+whose marks the maker knows (`asm_test_token_marks`).
 The cross-check compares section bytes/properties, symbols and relocations
 with GNU as using the existing object comparator, and links/runs the examples.
 Different ELF file layouts, GNU as's relocation order and automatic stack notes are normalized. Existing

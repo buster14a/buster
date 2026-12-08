@@ -452,6 +452,12 @@ struct AsmParser
     uint32_t at;
     uint32_t capacity;
     uint32_t instruction_capacity;
+    // Each token's kind in a byte (asm_cache_registers), and a bit a token (asm_token_marks): the statements' ends, the
+    // commas outside every operand delimiter, and the delimiters that fail a statement.
+    uint8_t* codes;
+    uint64_t* line_bits;
+    uint64_t* comma_bits;
+    uint64_t* fault_bits;
     uint32_t symbol_count;
     uint32_t fragment_count;
     uint32_t* fragment_order;
@@ -833,20 +839,25 @@ static void asm_lex_vector(AsmParser* parser)
     parser->tokens[parser->token_count] = (AsmToken){.start = length, .end = length, .kind = 0};
 }
 
-static void asm_lex(AsmParser* parser)
+// The first token at or after `from` and before `limit` whose bit is set in `bits`, or `limit`.
+static inline uint32_t asm_next_mark(const uint64_t* bits, uint32_t from, uint32_t limit)
 {
-    parser->instruction_capacity = 1;
-    asm_lex_vector(parser);
-    // At most one instruction per statement. Count separators in the kind column without gathers, and reserve
-    // instruction records for statements instead of all operand tokens. Only the third word of each token counts.
-    for (uint32_t at = 0; at < parser->token_count; at += 4)
+    uint32_t result = limit;
+    if (from < limit)
     {
-        const uint32_t left = parser->token_count - at;
-        const uint32_t count = left < 4 ? left : 4;
-        const __mmask16 valid = (1u << (count * 4)) - 1;
-        const __m512i records = _mm512_maskz_loadu_epi32(valid, parser->tokens + at);
-        parser->instruction_capacity += __builtin_popcount(_mm512_mask_cmpeq_epi32_mask(valid & 0x4444, records, _mm512_set1_epi32('\n')));
+        const uint32_t last = (limit - 1) >> 6;
+        uint32_t word = from >> 6;
+        uint64_t left = bits[word] & (~0ull << (from & 63));
+        while (left == 0 && word < last)
+        {
+            word += 1;
+            left = bits[word];
+        }
+        // No bit left counts 64 zeros: past the limit.
+        const uint64_t found = ((uint64_t)word << 6) + _tzcnt_u64(left);
+        result = found < limit ? (uint32_t)found : limit;
     }
+    return result;
 }
 
 static String8 asm_token_text(const AsmParser* parser, uint32_t token)
@@ -3022,11 +3033,15 @@ static void asm_instruction(AsmParser* parser, uint32_t end, uint32_t encoding)
         uint32_t begins[4];
         uint32_t ends[4];
         uint32_t first = parser->at;
-        uint32_t depth = 0;
-        for (uint32_t i = first; i <= end && parser->result.error == 0; i += 1)
+        // The operands, between the commas outside every delimiter (asm_token_marks), up to the statement's end or the
+        // first delimiter that fails it: one closed at no depth, or the end itself with one left open.
+        const uint32_t fault = asm_next_mark(parser->fault_bits, first, end + 1);
+        const uint32_t limit = fault < end ? fault : end;
+        bool split = false;
+        while (!split && parser->result.error == 0)
         {
-            const uint16_t kind = parser->tokens[i].kind;
-            if (i == end || (kind == ',' && depth == 0))
+            const uint32_t i = asm_next_mark(parser->comma_bits, first, limit);
+            if (i < limit || limit == end)
             {
                 if (i > first && instruction->request.count < 4)
                 {
@@ -3038,22 +3053,15 @@ static void asm_instruction(AsmParser* parser, uint32_t end, uint32_t encoding)
                 {
                     asm_fail(parser, location, "empty operand or too many operands");
                 }
-                first = i + 1;
             }
-            depth += kind == '[' || kind == '(' || kind == '{';
-            if (kind == ']' || kind == ')' || kind == '}')
-            {
-                if (depth == 0)
-                {
-                    asm_fail(parser, parser->tokens[i].start, "unmatched operand delimiter");
-                }
-                else
-                {
-                    depth -= 1;
-                }
-            }
+            split = i == limit;
+            first = i + 1;
         }
-        if (depth != 0)
+        if (fault < end)
+        {
+            asm_fail(parser, parser->tokens[fault].start, "unmatched operand delimiter");
+        }
+        else if (fault == end)
         {
             asm_fail(parser, location, "unclosed operand delimiter");
         }
@@ -4442,11 +4450,7 @@ static void asm_parse(AsmParser* parser)
             parser->symbols[id].fragment = asm_fragment(parser, ASM_LABEL, location);
             parser->at += 2;
         }
-        uint32_t end = parser->at;
-        while (end < parser->token_count && parser->tokens[end].kind != '\n')
-        {
-            end += 1;
-        }
+        uint32_t end = asm_next_mark(parser->line_bits, parser->at, parser->token_count);
         // GNU as applies a prefix written as a statement of its own to the instruction after it, past a semicolon or
         // lines: `lock ; cmpxchg %ecx, (%rdx)` (musl's atomics), `rep; bsr` (lzcnt, as dr_flac spells it for
         // assemblers that don't know it) and the spin hint `rep; nop`. That statement is then the instruction with its
@@ -4478,11 +4482,7 @@ static void asm_parse(AsmParser* parser)
             {
                 parser->tokens[next - 1] = parser->tokens[parser->at];
                 parser->at = next - 1;
-                end = next;
-                while (end < parser->token_count && parser->tokens[end].kind != '\n')
-                {
-                    end += 1;
-                }
+                end = asm_next_mark(parser->line_bits, next, parser->token_count);
             }
         }
         if (parser->at < end && parser->result.error == 0)
@@ -6410,7 +6410,7 @@ static void asm_lex_source(AsmParser* parser)
         }
         else
         {
-            asm_lex(parser);
+            asm_lex_vector(parser);
             // Lexing may emit one token per byte, but retain only the actual records and four lookahead sentinels.
             // Every lexer store initializes the full record. No full-source clearing or unused-token working set.
             memset(parser->tokens + parser->token_count, 0, 4 * sizeof(AsmToken));
@@ -6432,7 +6432,21 @@ static void asm_parse_source(AsmParser* parser)
     if (parser->result.error == 0)
     {
         parser->capacity = parser->token_count + 4;
+        // A byte a token and its end, in whole blocks of 64, and a bit of each.
+        const uint64_t blocks = ((uint64_t)parser->token_count + 64) >> 6;
+        parser->codes = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, blocks * 64);
+        parser->line_bits = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, blocks);
+        parser->comma_bits = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, blocks);
+        parser->fault_bits = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, blocks);
+    }
+    if (parser->result.error == 0 && (parser->codes == 0 || parser->line_bits == 0 || parser->comma_bits == 0 || parser->fault_bits == 0))
+    {
+        asm_fail(parser, 0, "arena exhausted allocating parser tables");
+    }
+    if (parser->result.error == 0)
+    {
         asm_cache_registers(parser);
+        asm_token_marks(parser);
         uint32_t slots = 16;
         while (slots < parser->capacity * 2)
         {
