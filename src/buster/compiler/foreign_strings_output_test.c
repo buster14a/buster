@@ -134,7 +134,7 @@ static bool foreign_strings_output_compile(ForeignTestTally* tally, const char* 
         snprintf(output, sizeof(output), "%s/%s.compile.out", directory, name);
         snprintf(errors, sizeof(errors), "%s/%s.compile.err", directory, name);
         char* arguments[] = {
-            (char*)"cc",
+            (char*)BUSTER_TEST_CC,
             (char*)"-c",
             input,
             (char*)"-o",

@@ -38,11 +38,11 @@
 //     (2,000 by default): each must run and write LinkProgram.output.
 //   - Compiled: test-bind's C programs (bind_test_static_sources) and this file's (static_test_sources: libgcc's decimal
 //     floating point, whose members reach their thread-local state by general-dynamic accesses, from a thread too;
-//     GCC 14's heap trampolines, whose member's accesses are local-dynamic, where cc is GCC 14 or later; prioritized
+//     GCC 14's heap trampolines, whose member's accesses are local-dynamic, where gcc is GCC 14 or later; prioritized
 //     constructors and destructors beside libgcc's cpuinfo.o's; and assembly with each general- and local-dynamic
 //     sequence through the PLT and the GOT, with a local IFUNC called, pointed to and compared, and a global one
 //     loaded through the GOT, with a weak IFUNC defined nowhere, and with absolute symbols that another object defines,
-//     combined with ld -r), compiled by cc: each must run as cc -static's link of the same object does, with the same
+//     combined with ld -r), compiled by clang: each must run as clang -static's link of the same object does, with the same
 //     status and output, both from directories of the same length (argv[0]).
 //   - Refusals: assembly with a call of __tls_get_addr outside an access (refused naming the symbol), a general-dynamic
 //     access without its prefixes (its fixup), a pointer to an absolute symbol farther than int32 from the image's
@@ -50,7 +50,7 @@
 //     fixup), each refused alike by every lane count, without an output; and a lane short of
 //     scratch memory (lane 0 of 1 and of 8 lanes, the last of 2 and of 8), with which every write that fails must fail
 //     with EXECUTABLE_ERROR_MEMORY and no output, and one with room enough must run.
-// With --cross-check, which needs cc with lld, each compiled program is linked by cc -static -fuse-ld=lld too, which
+// With --cross-check, which needs clang with lld, each compiled program is linked by clang -static -fuse-ld=lld too, which
 // must run alike and have as many IRELATIVE relocations, the same TLS segment's size and alignment, and init and fini
 // arrays of the same sizes as ours; but lld need only link the one it links wrong (StaticTestSource.lld_wrong).
 // The exit status is 1 if the arguments are invalid or a check fails.
@@ -107,7 +107,7 @@ static bool static_test_report(const StaticTestTally* tally)
 // The kinds
 //
 // Each link is written as the kind its runtime is for: a static executable (RUNTIME_KIND_STATIC) at
-// BUSTER_EXECUTABLE_BASE, or a static PIE (RUNTIME_KIND_STATIC_PIE) at 0, whose cc links take -static-pie.
+// BUSTER_EXECUTABLE_BASE, or a static PIE (RUNTIME_KIND_STATIC_PIE) at 0, whose clang links take -static-pie.
 
 static bool static_test_pie(const Runtime* runtime)
 {
@@ -1151,12 +1151,12 @@ static bool static_test_large_bss(const ExecutableTestDirectory* directory, cons
 // ---------------------------------------------------------------------------------------------------------------------
 // The compiled programs
 
-// A program that cc compiles, or assembles: its name, its source, an option for cc and for the link, a condition for
-// cc to meet, a preprocessor expression (0 for none), without which the program isn't compiled, assembly that defines
+// A program that clang compiles, or assembles: its name, its source, an option for clang and for the link, a condition for
+// clang to meet, a preprocessor expression (0 for none), without which the program isn't compiled, assembly that defines
 // absolute symbols (0 for none), which an object of its own holds (static_test_combine), and whether lld links it
 // wrong, so that the cross-check only has lld link it. As a static PIE: the status it must run with where GNU ld's
 // link runs otherwise (0 when they agree), or whether a static PIE refuses it (EXECUTABLE_ERROR_RELOCATION), as
-// cc -static-pie does.
+// clang -static-pie does.
 typedef struct StaticTestSource StaticTestSource;
 struct StaticTestSource
 {
@@ -1494,7 +1494,7 @@ static bool static_test_combine(const char* object_path, const char* definitions
     snprintf(source_path, sizeof(source_path), "%s.defs.s", object_path);
     snprintf(definitions_path, sizeof(definitions_path), "%s.defs.o", object_path);
     snprintf(combined_path, sizeof(combined_path), "%s.combined", object_path);
-    char* assemble[] = { "cc", "-c", "-o", definitions_path, source_path, 0 };
+    char* assemble[] = { BUSTER_TEST_CC, "-c", "-o", definitions_path, source_path, 0 };
     char* combine[] = { "ld", "-r", "-o", combined_path, (char*)object_path, definitions_path, 0 };
     const bool result = static_test_write_text(source_path, definitions) && object_test_run(assemble, out, err) == 0 && object_test_run(combine, out, err) == 0 &&
                         rename(combined_path, object_path) == 0;
@@ -1680,12 +1680,12 @@ static bool static_test_refuses(StaticTestTally* tally, Link* link, const Bind* 
     return result;
 }
 
-// Each source compiled by cc, imported as the program's unit and bound by the vector path, then written by
-// static_test_lanes into a/NAME and checked by static_test_structure: it must run as cc -static's link of the same
+// Each source compiled by clang, imported as the program's unit and bound by the vector path, then written by
+// static_test_lanes into a/NAME and checked by static_test_structure: it must run as clang -static's link of the same
 // object into b/NAME does, and with the cross-check as lld's into c/NAME does, which must have its shape
-// (static_test_shape); as a static PIE, into d/NAME, e/NAME and f/NAME by cc -static-pie's links, but for one that runs
+// (static_test_shape); as a static PIE, into d/NAME, e/NAME and f/NAME by clang -static-pie's links, but for one that runs
 // otherwise there with GNU ld (StaticTestSource.pie_status), and one that a static PIE refuses
-// (StaticTestSource.pie_refused), which every write must refuse, naming its first PC32, as cc -static-pie refuses it.
+// (StaticTestSource.pie_refused), which every write must refuse, naming its first PC32, as clang -static-pie refuses it.
 static bool static_test_compiled(const ExecutableTestDirectory* directory, const Runtime* runtime, bool cross_check)
 {
     const bool pie = static_test_pie(runtime);
@@ -1711,14 +1711,14 @@ static bool static_test_compiled(const ExecutableTestDirectory* directory, const
         char paths[3][2 * BUSTER_EXECUTABLE_TEST_PATH_BYTES];
         snprintf(source_path, sizeof(source_path), "%s/%s.%s", directory->path, program.name, program.assembly ? "s" : "c");
         snprintf(object_path, sizeof(object_path), "%s/%s.o", directory->path, program.name);
-        snprintf(out, sizeof(out), "%s/%s.cc.out", directory->path, program.name);
-        snprintf(err, sizeof(err), "%s/%s.cc.err", directory->path, program.name);
+        snprintf(out, sizeof(out), "%s/%s.clang.out", directory->path, program.name);
+        snprintf(err, sizeof(err), "%s/%s.clang.err", directory->path, program.name);
         for (uint32_t side = 0; side < 3; side += 1)
         {
             snprintf(paths[side], sizeof(paths[side]), "%s/%s", sides[side], program.name);
         }
         // Decimal floating point and nested functions are GCC extensions.
-        char* compiler = strcmp(program.name, "decimal") == 0 || strcmp(program.name, "nested") == 0 ? "gcc" : "cc";
+        char* compiler = strcmp(program.name, "decimal") == 0 || strcmp(program.name, "nested") == 0 ? "gcc" : BUSTER_TEST_CC;
         const bool wanted = program.condition == 0 || static_test_condition(compiler, source_path, program.condition, out, err);
         char* compile[] = { compiler, "-O2", "-c", "-o", object_path, source_path, (char*)program.option, 0 };
         const bool compiled = wanted && static_test_write_text(source_path, program.source) && object_test_run(compile, out, err) == 0 &&
@@ -1727,7 +1727,7 @@ static bool static_test_compiled(const ExecutableTestDirectory* directory, const
         const bool refusing = pie && program.pie_refused;
         char* reference[] = { compiler, flag, "-o", paths[1], object_path, (char*)program.option, 0 };
         const bool referenced = compiled && object_test_run(reference, out, err) == 0;
-        static_test_expect(&tally, !compiled || referenced != refusing, refusing ? "cc -static-pie refuses it" : pie ? "cc -static-pie links it" : "cc -static links it", s);
+        static_test_expect(&tally, !compiled || referenced != refusing, refusing ? "clang -static-pie refuses it" : pie ? "clang -static-pie links it" : "clang -static links it", s);
         Scratch scratch = scratch_begin(0);
         const String8 object = compiled ? object_test_read_file(scratch.arena, object_path) : (String8){ 0 };
         BindTestLink test = { 0 };
@@ -1752,7 +1752,7 @@ static bool static_test_compiled(const ExecutableTestDirectory* directory, const
         const bool own_status = pie && program.pie_status != 0;
         const bool runs_alike = own_status ? ours.exited && ours.status == program.pie_status : static_test_same_runs(&ours, &theirs);
         static_test_expect(&tally, !written || !referenced || runs_alike,
-                           own_status ? "runs with its status, where GNU ld's static PIE differs" : pie ? "runs as cc -static-pie's link does" : "runs as cc -static's link does", s);
+                           own_status ? "runs with its status, where GNU ld's static PIE differs" : pie ? "runs as clang -static-pie's link does" : "runs as clang -static's link does", s);
         // lld packs a static PIE's RELATIVE relocations as ours are when asked, so that their counts compare.
         ExecutableDynamic pie_dynamic = { 0 };
         ExecutableRuntime pie_inputs = { 0 };
@@ -1806,12 +1806,12 @@ static bool static_test_compiled(const ExecutableTestDirectory* directory, const
         }
         else if (refusing)
         {
-            printf("  %s: %s, as cc -static-pie refuses it\n", program.name, refused ? "refused" : "not refused");
+            printf("  %s: %s, as clang -static-pie refuses it\n", program.name, refused ? "refused" : "not refused");
         }
         else
         {
             printf("  %s: %u members joined, %u atoms, %u fixups, %llu stubs, %llu relocations (%llu RELATIVE), %llu loads and calls relaxed, %llu GOT slots, %llu bytes: "
-                   "status %d (cc's %d), %s\n",
+                   "status %d (clang's %d), %s\n",
                    program.name, joined, bound ? test.link.atoms.count - 1 : 0, bound ? test.link.fixups.count - 1 : 0, (unsigned long long)result.stubs,
                    (unsigned long long)result.relocations, (unsigned long long)result.relative_relocations, (unsigned long long)relaxed, (unsigned long long)result.got_slots,
                    (unsigned long long)result.file_size, ours.status, theirs.status, written && runs_alike ? (own_status ? "its own status" : "the same output") : "different");
@@ -1843,7 +1843,7 @@ static bool static_test_compiled(const ExecutableTestDirectory* directory, const
 // ---------------------------------------------------------------------------------------------------------------------
 // The refusals
 
-// Assembly that cc assembles and that binding binds, which a static executable or a static PIE refuses: the error, and
+// Assembly that clang assembles and that binding binds, which a static executable or a static PIE refuses: the error, and
 // the symbol it names (by name) or the fixup (the first of its kind, or of its kind to `target`); the error a static
 // PIE refuses it with, if another (`pie_error`), and whether only a static PIE refuses it; and assembly that defines
 // absolute symbols in an object of its own (static_test_combine), or 0.
@@ -1940,7 +1940,7 @@ static const StaticTestRefusal static_test_refusals[] = {
                        "    .section .note.GNU-stack,\"\",@progbits\n",
     },
     {
-        // A text relocation: -z text, which cc -static-pie passes, refuses it.
+        // A text relocation: -z text, which clang -static-pie passes, refuses it.
         .name = "a pointer to main in .rodata",
         .source = "    .section .rodata\n"
                   "    .align 8\n"
@@ -2009,9 +2009,9 @@ static bool static_test_assemble(BindTestLink* test, const ExecutableTestDirecto
     char err[BUSTER_EXECUTABLE_TEST_PATH_BYTES];
     snprintf(source_path, sizeof(source_path), "%s/%s.s", directory->path, name);
     snprintf(object_path, sizeof(object_path), "%s/%s.o", directory->path, name);
-    snprintf(out, sizeof(out), "%s/%s.cc.out", directory->path, name);
-    snprintf(err, sizeof(err), "%s/%s.cc.err", directory->path, name);
-    char* assemble[] = { "cc", "-c", "-o", object_path, source_path, 0 };
+    snprintf(out, sizeof(out), "%s/%s.clang.out", directory->path, name);
+    snprintf(err, sizeof(err), "%s/%s.clang.err", directory->path, name);
+    char* assemble[] = { BUSTER_TEST_CC, "-c", "-o", object_path, source_path, 0 };
     const bool assembled = static_test_write_text(source_path, source) && object_test_run(assemble, out, err) == 0 &&
                            (definitions == 0 || static_test_combine(object_path, definitions, out, err));
     const String8 object = assembled ? object_test_read_file(arena, object_path) : (String8){ 0 };

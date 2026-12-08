@@ -18,6 +18,8 @@
 #ifndef BUSTER_C_TAPE_ASM_C
 #define BUSTER_C_TAPE_ASM_C
 
+#include "buster/compiler/x86_register_name.c"
+
 typedef enum TapeAsmShape
 {
     TAPE_ASM_SYSCALL,          // syscall                              "=a"(ret) : "a"(n), "D", "S", "d", "r"(r10), "r"(r8), "r"(r9)
@@ -150,6 +152,20 @@ static bool tape_asm_string_is(TapeCC* cc, uint32_t ahead, const char* text)
         result = string->prefix == 0 && string->length == length && memcmp(cc->tape->string_bytes + string->offset, text, length) == 0;
     }
     return result;
+}
+
+// A clobber's string: memory, cc, unwind or a register's name clang knows (TargetInfo::isValidClobber, as the
+// checker's c_check_asm_input.c reads it). Any other is clang's "unknown register name" (#4332); a prefixed string leaves.
+static __attribute__((noinline)) void tape_cc_asm_clobber(TapeCC* cc, const TapeString* string)
+{
+    const char* const text = (const char*)cc->tape->string_bytes + string->offset;
+    const uint32_t length = string->length;
+    const bool known = (length == 6u && memcmp(text, "memory", 6u) == 0) || (length == 2u && memcmp(text, "cc", 2u) == 0) ||
+                       (length == 6u && memcmp(text, "unwind", 6u) == 0) || x86_register_name_valid(text, length);
+    if (string->prefix != 0 || !known)
+    {
+        tape_cc_bail(cc, "an asm clobber that names no register clang knows");
+    }
 }
 
 // One operand, `"constraint" ( expression )`, read and evaluated. False where the path doesn't take it (a reason is set).
@@ -410,7 +426,9 @@ static __attribute__((noinline)) void tape_cc_asm_statement(TapeCC* cc)
         {
             if (section == 2)
             {
-                // A clobber: the statement keeps nothing in a register or in the flags across itself.
+                // A clobber: the statement keeps nothing in a register or in the flags across itself. One clang
+                // doesn't know is its error (#4332).
+                tape_cc_asm_clobber(cc, cc->tape->strings + cc->data[cc->pos]);
                 cc->pos += 1;
             }
             else if ((section == 0 ? output_count : input_count) >= BUSTER_TAPE_ASM_OPERANDS)
@@ -816,7 +834,9 @@ static __attribute__((noinline, cold)) void tape_cc_asm_cpuid(TapeCC* cc)
             cc->pos += 1;
             if (section == 2u)
             {
-                // A clobber: what it names changes nothing the path keeps across a statement.
+                // A clobber: what it names changes nothing the path keeps across a statement. One clang doesn't know
+                // is its error (#4332).
+                tape_cc_asm_clobber(cc, string);
             }
             else if (counts[section] >= BUSTER_TAPE_ASM_OPERANDS || string->length >= 8u)
             {

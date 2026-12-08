@@ -70,7 +70,7 @@ and every COMDAT group's fate.
   references to nothing and, for the sets that call libc, libc's, which bind
   to `libc.so.6` through the system's `libc.so` script, with the crt objects
   and libgcc where GCC's driver puts them;
-- compiled programs: C sources `cc` compiles (and C++ that `g++` compiles at
+- compiled programs: C sources `clang` compiles (and C++ that `g++` compiles at
   `-O0`, for COMDAT groups of inline functions and templates), resolved as
   cases with what each must give (`foreign_test_outcomes`): commons of two
   sizes beside strong and weak definitions; GNU ld's common rule (a common
@@ -104,7 +104,7 @@ and every COMDAT group's fate.
   `--cross-check` compares the no-extraction output with GNU ld/lld; the
   selected-definition controls preserve Buster's existing export-by-name
   behavior, which differs from their version-sensitive export selection;
-- with `--cross-check`, which needs `ld.bfd`, `ld.lld`, `cc` and (for the C++
+- with `--cross-check`, which needs `ld.bfd`, `ld.lld`, `clang` and (for the C++
   cases) `g++`: each program and case linked by GNU ld (`--trace` twice, `-Map`
   and `-y`) and by lld (`--why-extract`, `-Map` and `-y`). The members each
   loads (GNU ld names a thin archive's by its path), each winner (its symbol's
@@ -167,7 +167,7 @@ and every COMDAT group's fate.
   defines the first strongly too, a duplicate;
 - shared libraries' versions (`foreign_versions_test.c`, #1590), with
   `ForeignCommand.library_versions` as the source driver's mixed links set
-  it: libraries `cc` builds with version scripts, libA's `foo@V1` of
+  it: libraries `clang` builds with version scripts, libA's `foo@V1` of
   `libB.so` against libBs of `foo@V1` alone and of `foo@@V2` alone, a libC of
   `foo@@V1` and 40 libraries of another name, under `--as-needed`. The
   failure (the library, its reference or need, and the provider) or the

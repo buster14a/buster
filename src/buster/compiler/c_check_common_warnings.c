@@ -5243,6 +5243,78 @@ static uint32_t check_common_bounds_base(const CheckGraph* graph, uint32_t node)
     return result;
 }
 
+// A subscript's base as clang's IgnoreParenCasts leaves it for its unbounded case (#4461): check_common_bounds_base's,
+// through explicit casts too (`((long *)p)[i]`'s `p`).
+static uint32_t check_common_bounds_stripped(const CheckGraph* graph, uint32_t node)
+{
+    uint32_t result = node;
+    for (uint32_t steps = 0; result < graph->count && (graph->ops[result] == CHECK_OP_CONVERT || graph->ops[result] == CHECK_OP_CAST) &&
+         steps < graph->count; steps += 1)
+    {
+        result = graph->operand0[result];
+    }
+    return result;
+}
+
+// An unsigned decimal spelling with clang 23's digit separators, a quote between groups of three
+// (`18'446'744'073'709'551'608`), as its -Warray-bounds of a pointer prints its numbers (#4461).
+static void check_common_grouped(char* buffer, uint64_t capacity, unsigned __int128 value)
+{
+    char digits[64];
+    uint32_t count = 0;
+    do
+    {
+        digits[count++] = (char)('0' + (uint32_t)(value % 10));
+        value /= 10;
+    }
+    while (value != 0 && count < sizeof(digits));
+    uint32_t at = 0;
+    while (count != 0 && at + 1 < capacity)
+    {
+        buffer[at++] = digits[--count];
+        if (count != 0 && count % 3 == 0 && at + 1 < capacity)
+        {
+            buffer[at++] = '\'';
+        }
+    }
+    buffer[at < capacity ? at : capacity - 1] = 0;
+}
+
+// Clang's CheckArrayAccess for a base that is no constant array, or a flexible array member's emulation (#4461): a
+// pointer, an incomplete, variable or zero-length array. It warns only where the element after the indexed one would
+// end past the 64-bit address space: a nonnegative `value` (its type's `width` bits wide) of more than 64 bits, or one
+// whose next index, in the index's width or 64 bits (a 64-bit `~0UL` wraps to 0 and stays quiet), times the element's
+// `size` passes 64 bits.
+static bool check_common_bounds_past(__int128 value, uint32_t width, bool sign, uint64_t size)
+{
+    const unsigned __int128 index = sign ? (unsigned __int128)value : (unsigned __int128)value & check_action_mask(width);
+    const unsigned __int128 next = width > 64 ? index + 1 : (unsigned __int128)(uint64_t)(index + 1);
+    const bool past = (index >> 64) != 0 || ((next * size) >> 64) != 0;
+    return size != 0 && !(sign && value < 0) && past;
+}
+
+// check_common_bounds_past's message: the index, the element's bits (an unsigned 32-bit count, as clang's argument),
+// its bytes and the most elements an array of it can have; `NULL` where it is quiet.
+static const char* check_common_bounds_unbounded(Arena* scratch, __int128 value, uint32_t width, bool sign, uint64_t size)
+{
+    const char* result = NULL;
+    const unsigned __int128 index = sign ? (unsigned __int128)value : (unsigned __int128)value & check_action_mask(width);
+    if (check_common_bounds_past(value, width, sign, size))
+    {
+        char number[64];
+        char bytes[32];
+        char most[32];
+        check_common_grouped(number, sizeof(number), index);
+        check_common_grouped(bytes, sizeof(bytes), size);
+        check_common_grouped(most, sizeof(most), ((unsigned __int128)1 << 64) / size);
+        result = check_warning_text(scratch,
+                                    "array index %s refers past the last possible element for an array in 64-bit address space containing "
+                                    "%u-bit (%s-byte) elements (max possible %s elements)",
+                                    number, (uint32_t)(size * 8), bytes, most);
+    }
+    return result;
+}
+
 // The declarator a bounds warning's note names (#4109): clang's, found from the base through its subscripts' bases to a
 // named object or a `.` or `->` member's declaration; BUSTER_CHECK_NONE for any other base (`(*p)[i]`, a string).
 static uint32_t check_common_bounds_named(const Parser* parser, const CheckInput* input, const CheckStream* stream, const TypeTable* types,
@@ -5309,6 +5381,90 @@ static bool check_common_bounds_flexible(const Parser* parser, const Preprocesso
     return single || (last && literal);
 }
 
+// Whether a builtin call is one clang type-checks itself (#4346): its arguments are converted to no parameter's type, so
+// CheckArrayAccess, which clang runs on the converted arguments of a call, never reaches them. Those are the builtins
+// without a prototype that Sema checks by hand (__builtin_constant_p, the classification and comparison builtins, the
+// overflow builtins, the generic bit counts, addressof, bit_cast and assume_aligned) and every __atomic_, __sync_ and
+// __c11_atomic_ operation (the ids from CBUILTIN_ATOMIC_LOAD to CBUILTIN_SYNC_FETCH_AND_UMAX). A prototyped builtin
+// (__builtin_expect, __builtin_object_size, __builtin_popcount, __builtin_memcpy) checks its arguments like any call.
+static bool check_common_self_typed_builtin(const CheckGraph* graph, uint32_t node)
+{
+    const CheckOp op = graph->ops[node];
+    const uint32_t id = graph->members != NULL ? graph->members[node] : 0;
+    bool result = (op == CHECK_OP_BUILTIN_QUERY || op == CHECK_OP_BUILTIN_MISC || op == CHECK_OP_BUILTIN_UNARY ||
+                   op == CHECK_OP_BUILTIN_FLOAT || op == CHECK_OP_BUILTIN_OVERFLOW || op == CHECK_OP_BUILTIN_ATOMIC ||
+                   op == CHECK_OP_BUILTIN_BIT_CAST) &&
+                  ((id >= CBUILTIN_ATOMIC_LOAD && id <= CBUILTIN_SYNC_FETCH_AND_UMAX) ||
+                   id == CBUILTIN_CONSTANT_P || id == CBUILTIN_CLASSIFY_TYPE || id == CBUILTIN_ADDRESSOF || id == CBUILTIN_BIT_CAST ||
+                   id == CBUILTIN_ASSUME_ALIGNED || id == CBUILTIN_ADD_OVERFLOW || id == CBUILTIN_SUB_OVERFLOW || id == CBUILTIN_MUL_OVERFLOW ||
+                   id == CBUILTIN_POPCOUNTG || id == CBUILTIN_CLZG || id == CBUILTIN_CTZG || id == CBUILTIN_ISNAN || id == CBUILTIN_ISINF ||
+                   id == CBUILTIN_ISINF_SIGN || id == CBUILTIN_ISFINITE || id == CBUILTIN_ISNORMAL || id == CBUILTIN_SIGNBIT ||
+                   id == CBUILTIN_FPCLASSIFY || id == CBUILTIN_ISGREATER || id == CBUILTIN_ISGREATEREQUAL || id == CBUILTIN_ISLESS ||
+                   id == CBUILTIN_ISLESSEQUAL || id == CBUILTIN_ISLESSGREATER || id == CBUILTIN_ISUNORDERED);
+    return result;
+}
+
+// Whether a subscript's operand of type `type` is a pointer or an array (#4461): what the reach filter's class of it
+// keeps (c_check_common_reach_filter.c's BUSTER_CHECK_CLASS_UNBOUNDED and BUSTER_CHECK_CLASS_ARRAY).
+static bool check_common_bounds_pointer_operand(const TypeTable* types, TypeId type)
+{
+    const TypeId stripped = type != 0 ? type_unqualified(type_strip_aligned(types, type)) : 0;
+    const uint8_t kind = stripped != 0 ? type_kind(types, stripped) : BUSTER_TYPE_KIND_VOID;
+    return kind == BUSTER_TYPE_KIND_POINTER || type_kind_is_array(kind);
+}
+
+// The size of an element a pointer's subscript reaches (#4461), 0 where clang's getTypeSizeInCharsIfKnown has none or
+// gives none: an incomplete type, or a variable array (one under constant arrays too).
+static uint64_t check_common_bounds_element_size(const TypeTable* types, TypeId element)
+{
+    TypeId type = element != 0 ? type_unqualified(type_strip_aligned(types, element)) : 0;
+    bool variable = false;
+    for (uint32_t steps = 0; type != 0 && type_kind_is_array(type_kind(types, type)) && steps < 64; steps += 1)
+    {
+        variable |= type_kind(types, type) != BUSTER_TYPE_KIND_ARRAY;
+        type = type_unqualified(type_strip_aligned(types, type_element(types, type)));
+    }
+    const uint64_t result = element != 0 && !variable && type_is_complete(types, element) ? type_size(types, element) : 0;
+    return result;
+}
+
+// Clang's -Warray-bounds of a constant subscript `node` whose base `stripped` (past its casts) is no constant array
+// (#4461, check_common_bounds_unbounded): at the base's first token, the index's range, and the note at the declaration
+// it names, through subscripts' bases, as the bounded case's.
+static void check_common_own_unbounded(CheckCommonEmission* emission, uint32_t node, uint32_t index, uint32_t stripped, __int128 value,
+                                       uint32_t width, bool sign)
+{
+    const Parser* parser = emission->parser;
+    Preprocessor* pp = emission->pp;
+    const CheckInput* input = emission->input;
+    const CheckStream* stream = emission->stream;
+    Arena* scratch = emission->scratch;
+    const CheckGraph* graph = &input->graph;
+    const uint64_t size = check_common_bounds_element_size(emission->types, check_stream_type(stream, node));
+    const char* message = check_common_bounds_unbounded(scratch, value, width, sign, size);
+    if (message != NULL)
+    {
+        CheckCommonNote note = { 0 };
+        const uint32_t declaration = check_common_bounds_named(parser, input, stream, emission->types, stripped);
+        const uint32_t name = declaration < parser->tokens.count ? parser->tokens.names[declaration] : 0;
+        if (declaration < parser->tokens.count && name != 0)
+        {
+            note.token = check_common_declaration_start(parser, declaration);
+            note.message = check_warning_text(scratch, "array '%.*s' declared here", (int)intern_length(pp->table, name), intern_bytes(pp->table, name));
+        }
+        const PPDiagnosticRecord* previous = pp->diagnostic_last;
+        check_semantic_range(parser, pp, graph->tokens[index], false);
+        check_common_report_bounds(parser, pp, input, check_common_subtree_start(parser, graph->tokens[stripped]), message,
+                                   note.message != NULL ? &note : NULL, note.message != NULL ? 1u : 0u, scratch);
+        pp_diagnostic_ranges_clear(pp);
+        check_common_queue(parser, pp, previous, graph, emission->parents, node, true);
+        if (pp->diagnostic_last != previous && check_common_brace_comma(parser, graph->tokens[node]))
+        {
+            pp_diagnostic_source_order(pp, previous);
+        }
+    }
+}
+
 // A runtime warning at a node's own root: a constant subscript past its bound.
 // A conditional has no warning of its own — its arms report at its slot instead.
 static void check_common_own(CheckCommonEmission* emission, uint32_t node)
@@ -5335,10 +5491,20 @@ static void check_common_own(CheckCommonEmission* emission, uint32_t node)
         {
             const TypeId array_type = check_stream_type(stream, root);
             TypeId type = type_unqualified(type_strip_aligned(types, array_type));
-            if (type_kind(types, type) == BUSTER_TYPE_KIND_ARRAY && types->types.extent[type_index(type)] != 0 &&
-                !check_common_bounds_flexible(parser, pp, input, stream, types, root, types->types.extent[type_index(type)]))
+            const uint64_t extent = type_kind(types, type) == BUSTER_TYPE_KIND_ARRAY ? types->types.extent[type_index(type)] : 0;
+            const bool bounded = extent != 0 && !check_common_bounds_flexible(parser, pp, input, stream, types, root, extent);
+            // Past explicit casts, clang's base: an array there is its bounded case, scaled by the cast, which the
+            // checker leaves quiet (check_common_bounds_base); any other is its unbounded case (#4461), whose element
+            // is the subscript's own type.
+            const uint32_t stripped = bounded ? root : check_common_bounds_stripped(graph, root);
+            const TypeId stripped_type = stripped < graph->count ? type_unqualified(type_strip_aligned(types, check_stream_type(stream, stripped))) : 0;
+            const uint64_t stripped_extent =
+                stripped_type != 0 && type_kind(types, stripped_type) == BUSTER_TYPE_KIND_ARRAY ? types->types.extent[type_index(stripped_type)] : 0;
+            const uint8_t base_kind = type != 0 ? type_kind(types, type) : BUSTER_TYPE_KIND_VOID;
+            const bool unbounded = !bounded && stripped < graph->count && (base_kind == BUSTER_TYPE_KIND_POINTER || type_kind_is_array(base_kind)) &&
+                                   (stripped_extent == 0 || check_common_bounds_flexible(parser, pp, input, stream, types, stripped, stripped_extent));
+            if (bounded || unbounded)
             {
-                const uint64_t extent = types->types.extent[type_index(type)];
                 uint32_t width = 0;
                 bool sign = false;
                 if (check_common_integer(types, check_stream_type(stream, index), &width, &sign))
@@ -5354,6 +5520,7 @@ static void check_common_own(CheckCommonEmission* emission, uint32_t node)
                     {
                         uint32_t at = node;
                         uint32_t parent = emission->parents[at];
+                        bool comma = false;
                         for (uint32_t steps = 0; parent < graph->count && steps < graph->count; steps += 1)
                         {
                             const CheckOp parent_op = graph->ops[parent];
@@ -5367,6 +5534,8 @@ static void check_common_own(CheckCommonEmission* emission, uint32_t node)
                             const bool value_path = (parent_op == CHECK_OP_COMMA && graph->operand1[parent] == at) ||
                                                     (parent_op == CHECK_OP_CONDITIONAL && (graph->operand1[parent] == at || graph->operand2[parent] == at)) ||
                                                     parent_op == CHECK_OP_CONVERT || statement_cast;
+                            // A comma's operand is checked whichever side it is on (#4346): a builtin above it doesn't exempt it.
+                            comma |= parent_op == CHECK_OP_COMMA;
                             if (parent_op == CHECK_OP_CONDITIONAL && graph->operand0[parent] == at)
                             {
                                 checked = false;
@@ -5383,6 +5552,28 @@ static void check_common_own(CheckCommonEmission* emission, uint32_t node)
                             }
                             at = parent;
                             parent = emission->parents[at];
+                        }
+                        // Clang never checks an argument of a builtin it type-checks itself (#4346). The loop stops at an
+                        // address-of, so climb through its operators, conversions and a conditional's arms to the builtin:
+                        // a comma or any other operator on the way stops the climb and leaves the subscript checked.
+                        uint32_t above = parent;
+                        uint32_t below = at;
+                        for (uint32_t steps = 0; above < graph->count && steps < graph->count; steps += 1)
+                        {
+                            const CheckOp above_op = graph->ops[above];
+                            const bool arm = above_op == CHECK_OP_CONDITIONAL && graph->operand0[above] != below;
+                            const bool transparent = above_op == CHECK_OP_ADDRESS || above_op == CHECK_OP_DEREFERENCE ||
+                                                     above_op == CHECK_OP_CONVERT || above_op == CHECK_OP_CAST;
+                            if (!arm && !transparent)
+                            {
+                                break;
+                            }
+                            below = above;
+                            above = emission->parents[above];
+                        }
+                        if (checked && !comma && above < graph->count && check_common_self_typed_builtin(graph, above))
+                        {
+                            checked = false;
                         }
                         if (checked && parent < graph->count && graph->ops[parent] == CHECK_OP_ADDRESS)
                         {
@@ -5401,9 +5592,13 @@ static void check_common_own(CheckCommonEmission* emission, uint32_t node)
                         }
                     }
                     checked = checked && (emission->parents == NULL || !check_common_brace_element(emission, node));
-                    const bool past = checked && value >= 0 && (relaxed ? (unsigned __int128)value > extent : (unsigned __int128)value >= extent) &&
+                    if (unbounded && checked)
+                    {
+                        check_common_own_unbounded(emission, node, index, stripped, value, width, sign);
+                    }
+                    const bool past = bounded && checked && value >= 0 && (relaxed ? (unsigned __int128)value > extent : (unsigned __int128)value >= extent) &&
                                       !check_common_bounds_system(parser, pp, graph->tokens[node], graph->tokens[index]);
-                    const bool before = checked && value < 0;
+                    const bool before = bounded && checked && value < 0;
                     if (past || before)
                     {
                         const String8 array_name = check_driver_warning_type(parser, pp, input, types, spell, scratch, array_type, 0);
@@ -5428,7 +5623,7 @@ static void check_common_own(CheckCommonEmission* emission, uint32_t node)
                             // emitted it — right after this expression's own discard warnings, as its full expression
                             // completes (#2252).
                             const PPDiagnosticRecord* previous = pp->diagnostic_last;
-                            check_semantic_range(parser, pp, graph->tokens[index], true);
+                            check_semantic_range(parser, pp, graph->tokens[index], false);
                             // At the base's first token, clang's BaseExpr->getBeginLoc() past its casts.
                             check_common_report_bounds(parser, pp, input, check_common_subtree_start(parser, graph->tokens[root]), message,
                                                        note.message != NULL ? &note : NULL,
@@ -9737,8 +9932,9 @@ static bool check_common_bitfield_assignment(const CheckGraph* graph, const Chec
 // initialization's, an assignment's, a conversion's or a call's argument's conversion may change, an integer one only where
 // its value changes (check_common_constant_changes, #1340), a floating one, or a conditional's or a comma's arms; and a truth
 // context's floating literal. The ordinary walk's (BUSTER_CHECK_REACH_TREE): a self-assignment's two names, a constant index
-// outside its array, a comma the source writes. What their tests read past them only takes warnings away, so that a node it
-// rejects can't warn, and the walks needn't visit a subtree without one.
+// outside its array or past the address space's last element (#4461), a comma the source writes. What their tests read
+// past them only takes warnings away, so that a node it rejects can't warn, and the walks needn't visit a subtree without
+// one.
 static uint8_t check_common_candidate_bits(const Parser* parser, const CheckGraph* graph, const CheckStream* stream, const TypeTable* types,
                                            uint32_t node, bool self_assign, bool enum_names, bool float_precision)
 {
@@ -9857,6 +10053,18 @@ static uint8_t check_common_candidate_bits(const Parser* parser, const CheckGrap
             TypeId index_type = 0;
             const __int128 value = check_common_integer_bits(check_common_stream_integer(stream, index, &index_type), width, sign);
             own = value < 0 || (unsigned __int128)value >= types->types.extent[type_index(type)];
+            bound = own;
+        }
+        else if (type != 0 && (type_kind(types, type) == BUSTER_TYPE_KIND_POINTER || type_kind_is_array(type_kind(types, type))) &&
+                 check_common_bounds_pointer_operand(types, check_stream_type(stream, operand)) && check_common_integer_constant(stream, index) &&
+                 check_common_integer(types, check_stream_type(stream, index), &width, &sign))
+        {
+            // A base of no constant array (#4461): a pointer, an incomplete, a variable or a zero-length array, whose
+            // index check_common_bounds_unbounded may warn of (a cast's array base too, which check_common_own decides).
+            // The operand before its conversions is one of them too, the class the reach filter reads.
+            TypeId index_type = 0;
+            const __int128 value = check_common_integer_bits(check_common_stream_integer(stream, index, &index_type), width, sign);
+            own = check_common_bounds_past(value, width, sign, check_common_bounds_element_size(types, check_stream_type(stream, node)));
             bound = own;
         }
     }
@@ -11092,9 +11300,26 @@ static void check_common_graph_warnings(const Parser* parser, Preprocessor* pp, 
 // A printf-family call's format string: its name decides the format argument, and a literal's bytes decide each
 // conversion's expected type.
 // Only infer a plain library name's format where the unit keeps it a builtin. Explicit __builtin_ spellings
-// remain builtins under the same options; dprintf, absent from the builtin catalog, needs an explicit attribute.
-static uint32_t check_common_format_index(String8 name, const PPOptions* options)
+// remain builtins under the same options; dprintf and vdprintf, absent from the builtin catalog, need an explicit
+// attribute. The v forms take a va_list (#4491, clang's 'P' builtins): their literal is checked, no argument is.
+static uint32_t check_common_format_index(String8 name, const PPOptions* options, bool* list_arguments)
 {
+    static const struct
+    {
+        const char* name;
+        uint8_t length;
+        uint8_t index;
+        bool list_arguments;
+    } formats[] = {
+        { "printf", 6, 0, false },
+        { "fprintf", 7, 1, false },
+        { "sprintf", 7, 1, false },
+        { "snprintf", 8, 2, false },
+        { "vprintf", 7, 0, true },
+        { "vfprintf", 8, 1, true },
+        { "vsprintf", 8, 1, true },
+        { "vsnprintf", 9, 2, true },
+    };
     const bool explicit_builtin = name.length > 10 && memcmp(name.pointer, "__builtin_", 10) == 0;
     if (explicit_builtin)
     {
@@ -11102,14 +11327,18 @@ static uint32_t check_common_format_index(String8 name, const PPOptions* options
         name.length -= 10;
     }
     uint32_t result = UINT32_MAX;
-    if (name.length == 6 && memcmp(name.pointer, "printf", 6) == 0) result = 0;
-    else if (name.length == 7 && memcmp(name.pointer, "fprintf", 7) == 0) result = 1;
-    else if (name.length == 7 && memcmp(name.pointer, "sprintf", 7) == 0) result = 1;
-    else if (name.length == 8 && memcmp(name.pointer, "snprintf", 8) == 0) result = 2;
+    bool takes_list = false;
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(formats); i += 1)
+    {
+        const bool named = name.length == formats[i].length && memcmp(name.pointer, formats[i].name, formats[i].length) == 0;
+        result = named ? formats[i].index : result;
+        takes_list = named ? formats[i].list_arguments : takes_list;
+    }
     if (result != UINT32_MAX && !explicit_builtin && !pp_library_builtin(options, (const uint8_t*)name.pointer, (uint32_t)name.length))
     {
         result = UINT32_MAX;
     }
+    *list_arguments = result != UINT32_MAX && takes_list;
     return result;
 }
 
@@ -11825,8 +12054,9 @@ static void check_common_format(const Parser* parser, Preprocessor* pp, const Ch
         {
             // Clang compares every format_matches reference before ordinary printf argument checking, even when
             // the format attribute was written first. After the final contract, run the existing call check once.
-            format_index = function_callee ? check_common_format_index(name, &pp->options) : UINT32_MAX;
-            first_argument = format_index != UINT32_MAX ? format_index + 1 : UINT32_MAX;
+            bool list_arguments = false;
+            format_index = function_callee ? check_common_format_index(name, &pp->options, &list_arguments) : UINT32_MAX;
+            first_argument = format_index != UINT32_MAX && !list_arguments ? format_index + 1 : UINT32_MAX;
             if (format_index == UINT32_MAX && definition < input->token_count)
             {
                 const bool found = check_common_format_attribute(parser, pp, attributes, &format_index, &first_argument, &matches, 0, false);
@@ -14063,14 +14293,28 @@ static bool check_common_discards(const CheckGraph* graph, const CheckStream* st
     return result;
 }
 
+// A pass's memo of the branch folds' walks (check_cfg_try_memo, #4414), zeroed: a byte a node, on `scratch`, or null
+// without a program or room. It is not one of the pass's counted pushes (check_common_push_array): without it each fold
+// walks as before, and the tests' failing pushes keep their indices.
+static uint8_t* check_common_branch_memo(const CheckProgram* program, uint32_t count, Arena* scratch)
+{
+    uint8_t* memo = program != NULL && count != 0 ? arena_push_array(scratch, count, sizeof(uint8_t), 64) : NULL;
+    if (memo != NULL)
+    {
+        memset(memo, 0, count);
+    }
+    return memo;
+}
+
 // The operands and arguments of `node` that its evaluation evaluates, as check_common_evaluated's reverse pass reads them:
 // an operand's or argument's bit `i`, any at 32 and past. A sizeof's or alignof's operand isn't, but a variably modified
 // type's bound; nor is a constant condition's unselected arm, nor the arm of a condition one operand of a logical
 // operator decides though the other isn't known (`x && 0`, `x || 1`, through `!` and casts), which clang's CFG builder
 // leaves unreachable for the runtime warnings (#1447, tryEvaluateBool in VisitConditionalOperator and
-// VisitLogicalOperator: check_program_branch_truth, with the unit's program).
+// VisitLogicalOperator: check_program_branch_truth, with the unit's program). `memo` keeps the branch folds' walks'
+// answers across a pass's questions (check_cfg_try_memo, #4414), null for none.
 static uint32_t check_common_operand_mask(const CheckGraph* graph, const CheckStream* stream, const TypeTable* types, const CheckProgram* program,
-                                          uint32_t node)
+                                          uint8_t* memo, uint32_t node)
 {
     const CheckOp op = graph->ops[node];
     uint32_t mask = UINT32_MAX;
@@ -14093,7 +14337,7 @@ static uint32_t check_common_operand_mask(const CheckGraph* graph, const CheckSt
         bool known = condition < graph->count && (condition_value.flags & BUSTER_CHECK_MODIFICATION) == 0 && check_action_truth(types, &condition_value, &truth);
         if (!known && program != NULL && condition < graph->count)
         {
-            known = check_program_branch_truth(program, node, condition, &truth);
+            known = check_program_branch_truth_memo(program, memo, node, condition, &truth);
         }
         if (known)
         {
@@ -14157,6 +14401,7 @@ static uint8_t* check_common_evaluated(const CheckGraph* graph, const CheckStrea
         {
             result = NULL;
         }
+        uint8_t* memo = check_common_branch_memo(program, graph->count, scratch);
         for (uint32_t node = graph->count; node-- > 0;)
         {
             const CheckOp op = graph->ops[node];
@@ -14168,7 +14413,7 @@ static uint8_t* check_common_evaluated(const CheckGraph* graph, const CheckStrea
             {
                 continue;
             }
-            const uint32_t mask = check_common_operand_mask(graph, stream, types, program, node);
+            const uint32_t mask = check_common_operand_mask(graph, stream, types, program, memo, node);
             const uint32_t operands[] = { graph->operand0[node], graph->operand1[node], graph->operand2[node] };
             for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(operands); i += 1)
             {
@@ -14481,12 +14726,13 @@ static uint8_t* check_common_evaluated_tree(const CheckGraph* graph, const Check
             result = NULL;
         }
         check_common_mark_subtrees(graph, root_bits, evaluated, 1, stack);
+        uint8_t* memo = check_common_branch_memo(program, count, scratch);
         CheckCommonScan masks = { 0 };
         for (uint32_t node = check_common_next_candidate(candidates, CHECK_COMMON_CANDIDATE_MASK, &masks); node < count;
              node = check_common_next_candidate(candidates, CHECK_COMMON_CANDIDATE_MASK, &masks))
         {
             uint32_t depth = 0;
-            const uint32_t mask = check_common_operand_mask(graph, stream, types, program, node);
+            const uint32_t mask = check_common_operand_mask(graph, stream, types, program, memo, node);
             const uint32_t slots[] = { graph->operand0[node], graph->operand1[node], graph->operand2[node] };
             for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(slots); i += 1)
             {

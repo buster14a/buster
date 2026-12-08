@@ -37,6 +37,12 @@ static uint32_t check_driver_truth_random(uint64_t* state)
 #define BUSTER_CHECK_TRUTH_LOGICAL 2u
 #define BUSTER_CHECK_TRUTH_SCALAR 3u
 #define BUSTER_CHECK_TRUTH_STACK 512u
+// The uniform chain's operands (#4414), and the memo walks' steps an operand it may take: asked from the first operator
+// up, each prefix's branches and own walk stop at the operator below, whose bits say it is undecided and keeps both
+// branches at any depth, about 10 steps an operand. With the answers alone remembered it was about 600 (two walks of 64
+// levels), and with no memo some 12,000 (64 walks of 64 levels).
+#define BUSTER_CHECK_TRUTH_UNIFORM 1000u
+#define BUSTER_CHECK_TRUTH_UNIFORM_STEPS 32u
 
 typedef struct CheckDriverTruthPiece CheckDriverTruthPiece;
 struct CheckDriverTruthPiece
@@ -173,6 +179,63 @@ static void check_driver_truth_unit(CheckDriverTruthText* text, uint64_t* state,
     }
 }
 
+// A chain unit (#4414): `functions` functions, each with left-associative chains of the rules' own operands joined by
+// `&&` and `||` at random, of lengths on either side of the walks' depth limit (BUSTER_CHECK_CFG_DEPTH, 64), as a
+// statement's condition, a do statement's, and a value, so that the census asks every prefix of each as the common
+// warnings do; and, where `uniform` isn't 0, one function whose value is a chain of `uniform` operands `a == K`.
+static void check_driver_truth_chains(CheckDriverTruthText* text, uint64_t* state, uint32_t functions, uint32_t uniform)
+{
+    static const char prelude[] = "enum E { A, B, C = 5 };\nint g(void);\n";
+    // Comparisons with constants, the rules' leaves, parenthesized ones (the evaluator's alone), a right operand that is
+    // a logical operator itself (`x == 1 && x == 2` after a `||`), and constants that decide.
+    static const char* const operands[] = {
+        "x == %u", "x != %u", "x < %u", "x >= %u", "x * 0", "x | 1", "(x & 8) == 4", "(x == %u)", "!x", "x", "1", "0", "b == 2",
+        "(x < y) == 10", "d < 1.5", "e == A", "(x == 1 && x == 2)", "x == %u && x == 1", "x > 3 && x < 1", "g()", "!x || y",
+    };
+    static const uint32_t lengths[] = { 8, 62, 63, 64, 65, 66, 127, 129, 300 };
+    static const char* const statements[][2] = {
+        { "    if (", ") r += 1;\n" },
+        { "    do { r += 2; } while (", ");\n" },
+        { "    r += ", ";\n" },
+    };
+    check_driver_truth_put(text, prelude, sizeof(prelude) - 1);
+    for (uint32_t f = 0; f < functions; f += 1)
+    {
+        char line[160];
+        int size = snprintf(line, sizeof(line), "int c%u(int x, int y, _Bool b, double d, enum E e)\n{\n    int r = 0;\n", f);
+        check_driver_truth_put(text, line, (size_t)size);
+        for (uint32_t s = 0; s < BUSTER_ARRAY_LENGTH(statements); s += 1)
+        {
+            const uint32_t length = lengths[check_driver_truth_random(state) % BUSTER_ARRAY_LENGTH(lengths)];
+            check_driver_truth_put(text, statements[s][0], strlen(statements[s][0]));
+            for (uint32_t i = 0; i < length; i += 1)
+            {
+                const uint32_t roll = check_driver_truth_random(state);
+                const char* joint = i == 0 ? "" : (roll & 3) == 0 ? " && " : " || ";
+                check_driver_truth_put(text, joint, strlen(joint));
+                size = snprintf(line, sizeof(line), operands[(roll >> 8) % BUSTER_ARRAY_LENGTH(operands)], (roll >> 20) % 16);
+                check_driver_truth_put(text, line, (size_t)size);
+            }
+            check_driver_truth_put(text, statements[s][1], strlen(statements[s][1]));
+        }
+        static const char tail[] = "    return r;\n}\n";
+        check_driver_truth_put(text, tail, sizeof(tail) - 1);
+    }
+    if (uniform != 0)
+    {
+        static const char head[] = "int uniform(int a)\n{\n    return ";
+        static const char tail[] = ";\n}\n";
+        check_driver_truth_put(text, head, sizeof(head) - 1);
+        for (uint32_t i = 0; i < uniform; i += 1)
+        {
+            char operand[32];
+            const int size = snprintf(operand, sizeof(operand), "%sa == %u", i == 0 ? "" : " || ", i);
+            check_driver_truth_put(text, operand, (size_t)size);
+        }
+        check_driver_truth_put(text, tail, sizeof(tail) - 1);
+    }
+}
+
 // A unit's census: whether the compile printed one, and its counts.
 typedef struct CheckDriverTruthCensus CheckDriverTruthCensus;
 struct CheckDriverTruthCensus
@@ -186,6 +249,8 @@ struct CheckDriverTruthCensus
     unsigned condition_decided;
     unsigned bits;
     unsigned unsound;
+    unsigned memo;
+    unsigned long long steps;
     bool printed;
 };
 
@@ -197,9 +262,10 @@ static CheckDriverTruthCensus check_driver_truth_census(const char* executable, 
     (void)check_test_driver_spawn(arguments, &text);
     const char* line = text != NULL ? strstr(text, "branch-truth-census\t") : NULL;
     census.printed = line != NULL &&
-                     sscanf(line, "branch-truth-census\tnodes\t%u\tkept\t%u\tdecided\t%u\tevents\t%u\tconditions\t%u\tkept\t%u\tdecided\t%u\tbits\t%u\tunsound\t%u\n", &census.nodes,
-                            &census.kept, &census.decided, &census.events, &census.conditions, &census.condition_kept, &census.condition_decided, &census.bits,
-                            &census.unsound) == 9;
+                     sscanf(line,
+                            "branch-truth-census\tnodes\t%u\tkept\t%u\tdecided\t%u\tevents\t%u\tconditions\t%u\tkept\t%u\tdecided\t%u\tbits\t%u\tunsound\t%u\tmemo\t%u\tsteps\t%llu\n",
+                            &census.nodes, &census.kept, &census.decided, &census.events, &census.conditions, &census.condition_kept, &census.condition_decided,
+                            &census.bits, &census.unsound, &census.memo, &census.steps) == 11;
     free(text);
     return census;
 }
@@ -228,12 +294,12 @@ static void check_test_driver_branch_truth_fixed(CheckTest* test, const char* cl
         ready = size >= 0 && (size_t)size < sizeof(path) && parse_test_write(path, inputs[0].bytes, inputs[0].length);
     }
     const CheckDriverTruthCensus census = ready ? check_driver_truth_census(executable, path) : (CheckDriverTruthCensus){ 0 };
-    const bool same = census.printed && census.bits == 1 && census.unsound == 0 && census.conditions == expected[0] &&
+    const bool same = census.printed && census.bits == 1 && census.unsound == 0 && census.memo == 0 && census.conditions == expected[0] &&
                       census.condition_kept == expected[1] && census.condition_decided == expected[2] && census.events == expected[3];
     if (!same)
     {
-        fprintf(stderr, "branch truth: %s: printed %d bits %u unsound %u conditions %u kept %u decided %u events %u\n",
-                valid ? fields[4] : inputs[1].file, census.printed, census.bits, census.unsound, census.conditions,
+        fprintf(stderr, "branch truth: %s: printed %d bits %u unsound %u memo %u conditions %u kept %u decided %u events %u\n",
+                valid ? fields[4] : inputs[1].file, census.printed, census.bits, census.unsound, census.memo, census.conditions,
                 census.condition_kept, census.condition_decided, census.events);
     }
     check_test_expect(test, same, "a branch condition's bit is sound on the frozen unit, and keeps and decides the conditions it did");
@@ -257,10 +323,10 @@ static void check_test_driver_branch_truth(CheckTest* test, const char* clang, c
         const CheckDriverTruthCensus census = check_driver_truth_census(executable, found.gl_pathv[i]);
         // (A unit with no node has no bits.)
         censused += census.printed && census.bits == 1 ? 1 : 0;
-        if (census.printed && census.unsound != 0)
+        if (census.printed && (census.unsound != 0 || census.memo != 0))
         {
             unsound += 1;
-            fprintf(stderr, "branch truth: %s: unsound %u\n", found.gl_pathv[i], census.unsound);
+            fprintf(stderr, "branch truth: %s: unsound %u memo %u\n", found.gl_pathv[i], census.unsound, census.memo);
         }
     }
     if (listed)
@@ -283,7 +349,7 @@ static void check_test_driver_branch_truth(CheckTest* test, const char* clang, c
         check_driver_truth_unit(&text, &state, 48);
         const bool written = !text.full && parse_test_write(source, text.bytes, text.length);
         const CheckDriverTruthCensus census = written ? check_driver_truth_census(executable, source) : (CheckDriverTruthCensus){ 0 };
-        sound = census.printed && census.bits == 1 && census.unsound == 0;
+        sound = census.printed && census.bits == 1 && census.unsound == 0 && census.memo == 0;
         conditions += census.conditions;
         kept += census.condition_kept;
         decided += census.condition_decided;
@@ -293,9 +359,33 @@ static void check_test_driver_branch_truth(CheckTest* test, const char* clang, c
             char kept_source[PATH_MAX];
             snprintf(kept_source, sizeof(kept_source), "%s/branch_truth_unsound.c", directory);
             (void)parse_test_write(kept_source, text.bytes, text.length);
-            fprintf(stderr, "branch truth: generated unit %u (kept as %s): printed %d bits %u unsound %u\n", unit, kept_source, census.printed, census.bits, census.unsound);
+            fprintf(stderr, "branch truth: generated unit %u (kept as %s): printed %d bits %u unsound %u memo %u\n", unit, kept_source, census.printed, census.bits,
+                    census.unsound, census.memo);
         }
     }
+    // Chains past the walks' depth (#4414): the memo's answers are the walks' own, the depth limit's unknowns included,
+    // and a chain of `a == K` costs its memo walks a bounded number of steps an operator, where every prefix's fold
+    // walked 64 levels of 64 before.
+    bool chained = text.bytes != NULL;
+    for (uint32_t unit = 0; chained && unit < 3; unit += 1)
+    {
+        const uint32_t uniform = unit == 2 ? BUSTER_CHECK_TRUTH_UNIFORM : 0u;
+        text.length = 0;
+        check_driver_truth_chains(&text, &state, unit == 2 ? 0u : 6u, uniform);
+        const bool written = !text.full && parse_test_write(source, text.bytes, text.length);
+        const CheckDriverTruthCensus census = written ? check_driver_truth_census(executable, source) : (CheckDriverTruthCensus){ 0 };
+        chained = census.printed && census.bits == 1 && census.unsound == 0 && census.memo == 0 &&
+                  (uniform == 0 || census.steps <= (unsigned long long)uniform * BUSTER_CHECK_TRUTH_UNIFORM_STEPS);
+        if (!chained)
+        {
+            char kept_source[PATH_MAX];
+            snprintf(kept_source, sizeof(kept_source), "%s/branch_truth_chains.c", directory);
+            (void)parse_test_write(kept_source, text.bytes, text.length);
+            fprintf(stderr, "branch truth: chain unit %u (kept as %s): printed %d bits %u unsound %u memo %u steps %llu\n", unit, kept_source, census.printed,
+                    census.bits, census.unsound, census.memo, census.steps);
+        }
+    }
+    check_test_expect(test, chained, "a branch condition's memo answers as its walks do past their depth, and a chain of comparisons costs it linear steps");
     free(text.bytes);
     // (The generator's conditions are mostly the rules' own shapes: most decide, and some of each kind must.)
     check_test_expect(test, sound && conditions >= 4000 && decided >= 500 && decided <= kept && kept < conditions && events >= 100,

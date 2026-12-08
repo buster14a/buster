@@ -26,7 +26,7 @@ requirements. [Command index](README.md).
   and generated programs, that lowering with the tokens changes no typed
   function, and with `--cross-check` the executable through
   `llvm-dwarfdump --verify` and gdb, and the `-c -g` object, the executable's
-  unit relocated, linked by `cc` through GNU ld and lld and by `link-foreign`,
+  unit relocated, linked by `clang` through GNU ld and lld and by `link-foreign`,
   the same way; and the unwind tables (`c_check_unwind_test.c`): a fixture's
   `backtrace()` through a variable-length array's function, a computed goto's,
   one with values live across its call, one of 128-bit integers and two in

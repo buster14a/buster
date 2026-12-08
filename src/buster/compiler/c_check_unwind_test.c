@@ -20,7 +20,7 @@
 //   -fno-asynchronous-unwind-tables alone, it stops at the first of them, and the program prints
 //   1 1 1 1 -1 1 1 1 1 6.
 // - Its object (-c) by each path, the same bytes: an .eh_frame of one CIE and an FDE per function the object defines,
-//   each a relocation; linked by cc through GNU ld and through lld, and by link-foreign from GCC's driver's line, into
+//   each a relocation; linked by clang through GNU ld and through lld, and by link-foreign from GCC's driver's line, into
 //   programs that walk alike. With -fno-asynchronous-unwind-tables, no .eh_frame.
 // - The options' rule (predefines_unwind_tables), on objects, against clang's objects of the same fixture with the same
 //   options: those above, -ffreestanding (none) and -fasynchronous-unwind-tables after it, -fexceptions, each order of
@@ -34,7 +34,7 @@
 //   backtrace's frames are the function and its callers, and the steps reach every instruction of gdb's disassembly
 //   of the function, a tail call's teardown among them.
 // - A second fixture (#523) whose SIGILL handler counts the frames from __builtin_trap()'s helper, a ud2 alone with an
-//   FDE of no transitions: by each path, the same bytes, and its object linked by cc through GNU ld, the unwinder walks
+//   FDE of no transitions: by each path, the same bytes, and its object linked by clang through GNU ld, the unwinder walks
 //   from the handler through the helper to main; without unwind tables, it still traps into the handler.
 // - A third (#177) compiled by --tier1 with --verify, every function but main by Tier 1 (none named by
 //   --tier1-refusals), whose frames are Tier 0's protocol with Tier 1's shapes: a frame of spill slots alone (`kept`),
@@ -53,7 +53,7 @@
 //   as its returns, a last row with another CFA exactly for the open frames (no epilogue's rows), the CFA rbp's in some
 //   row exactly for the frame pointers, and red_leaf's one row, its whole description. By each path (whose frames'
 //   slots may be colored apart, so not the same bytes), by --lanes 1 and 8 into the vector path's bytes, and its object
-//   linked by cc through GNU ld and lld, the unwinder walks through every function to main; without unwind tables it
+//   linked by clang through GNU ld and lld, the unwinder walks through every function to main; without unwind tables it
 //   stops at the first, and the program prints 1 1 1 1 1 1 -1 1 1 1 1 -1. And gdb, without -g, at every instruction of
 //   each of the ten from its first to its ret, the two-return functions' both returns, six's both sides of its branch
 //   and the loops' iterations among them: each backtrace's frames are the function and main.
@@ -62,7 +62,7 @@
 //   path and by --lanes 1 and 8 and --id-order into the vector path's bytes: it runs as without -g, llvm-dwarfdump
 //   --verify passes, and gdb, stopped at depth (a Tier 1 function) each of the 16 times it runs, places it at its
 //   declaration's line and its caller at the caller's: a Tier 1 caller's declaration line, main's (Tier 0's) the line of
-//   its call. And its -c -g object by each path, which llvm-dwarfdump --verify passes, linked by cc through GNU ld into
+//   its call. And its -c -g object by each path, which llvm-dwarfdump --verify passes, linked by clang through GNU ld into
 //   a program that runs, which gdb places the same way.
 
 static const char check_unwind_test_text[] =
@@ -883,7 +883,7 @@ static bool check_unwind_test_trap_run(const char* program, bool tables, Arena* 
 }
 
 // The trap fixture (check_unwind_test_trap_text, #523) by default: its executable by each path, the same bytes, and
-// its object linked by cc through GNU ld, each of whose handlers must count the frames through the trap's helper; and
+// its object linked by clang through GNU ld, each of whose handlers must count the frames through the trap's helper; and
 // its executable without unwind tables, which must still trap into the handler (check_unwind_test_trap_run). The
 // helper and its frame are the full pipeline's, so its links are --no-tape's as its object is: the tape path's trap
 // is the instruction itself (#3817).
@@ -924,9 +924,9 @@ static void check_unwind_test_trap(CheckDebugTestTally* tally, const char* direc
             // path's since #3820, whose trap is its own ud2, one frame fewer.)
             const bool made = check_unwind_test_compile("/proc/self/exe", source, object, sets[s], true, false, true);
             check_debug_test_expect(tally, made, "the driver writes the trap's object", object);
-            char* arguments[] = { (char*)"cc", (char*)"-fuse-ld=bfd", (char*)"-o", program, object, 0 };
+            char* arguments[] = { (char*)BUSTER_TEST_CC, (char*)"-fuse-ld=bfd", (char*)"-o", program, object, 0 };
             const bool linked = made && object_test_run(arguments, "/dev/null", errors) == 0;
-            check_debug_test_expect(tally, linked, "cc links the trap's object through GNU ld", errors);
+            check_debug_test_expect(tally, linked, "clang links the trap's object through GNU ld", errors);
             check_debug_test_expect(tally, linked && check_unwind_test_trap_run(program, true, arena),
                                     "the linked trap's handler walks through the trap's helper to main", program);
         }
@@ -1183,7 +1183,7 @@ static void check_unwind_test_tier1_debug(CheckDebugTestTally* tally, const char
         check_unwind_test_tier1_lines(tally, outputs[0], directory, "dbg_tier1_g", arena);
     }
     // Its -c -g object by each path (Tier 1's paths may color slots apart, so not the same bytes), which llvm-dwarfdump
-    // --verify passes; the vector path's linked by cc through GNU ld into a program that runs and that gdb places.
+    // --verify passes; the vector path's linked by clang through GNU ld into a program that runs and that gdb places.
     char objects[2][PATH_MAX + 32];
     for (uint32_t path = 0; path < 2; path += 1)
     {
@@ -1199,9 +1199,9 @@ static void check_unwind_test_tier1_debug(CheckDebugTestTally* tally, const char
     char errors[PATH_MAX + 56];
     snprintf(program, sizeof(program), "%s.bfd", objects[0]);
     snprintf(errors, sizeof(errors), "%s.err", program);
-    char* link[] = { (char*)"cc", (char*)"-fuse-ld=bfd", (char*)"-o", program, objects[0], 0 };
+    char* link[] = { (char*)BUSTER_TEST_CC, (char*)"-fuse-ld=bfd", (char*)"-o", program, objects[0], 0 };
     const bool linked = object_test_run(link, "/dev/null", errors) == 0;
-    check_debug_test_expect(tally, linked && check_unwind_test_tier1_run(program, true, arena), "cc links the Tier 1 -c -g object into a program that runs and walks",
+    check_debug_test_expect(tally, linked && check_unwind_test_tier1_run(program, true, arena), "clang links the Tier 1 -c -g object into a program that runs and walks",
                             errors);
     char* verify[] = { (char*)"llvm-dwarfdump", (char*)"--verify", program, 0 };
     check_debug_test_expect(tally, linked && object_test_run(verify, "/dev/null", "/dev/null") == 0, "llvm-dwarfdump --verify passes the linked Tier 1 object's DWARF",
@@ -1278,7 +1278,7 @@ static void check_unwind_test_tier1(CheckDebugTestTally* tally, const char* dire
     const bool bare = written && check_unwind_test_tier1_compile(source, none, false, false, false, 0);
     check_debug_test_expect(tally, bare && check_unwind_test_tier1_run(none, false, arena),
                             "without unwind tables, the unwinder stops at the Tier 1 fixture's first function", none);
-    // The object, linked by cc through GNU ld and lld.
+    // The object, linked by clang through GNU ld and lld.
     char object[PATH_MAX + 32];
     snprintf(object, sizeof(object), "%s/dbg_tier1.o", directory);
     const bool made = written && check_unwind_test_tier1_compile(source, object, true, true, false, 0);
@@ -1289,9 +1289,9 @@ static void check_unwind_test_tier1(CheckDebugTestTally* tally, const char* dire
         char errors[PATH_MAX + 56];
         snprintf(program, sizeof(program), "%s.%s", object, linker == 0 ? "bfd" : "lld");
         snprintf(errors, sizeof(errors), "%s.err", program);
-        char* arguments[] = { (char*)"cc", linker == 0 ? (char*)"-fuse-ld=bfd" : (char*)"-fuse-ld=lld", (char*)"-o", program, object, 0 };
+        char* arguments[] = { (char*)BUSTER_TEST_CC, linker == 0 ? (char*)"-fuse-ld=bfd" : (char*)"-fuse-ld=lld", (char*)"-o", program, object, 0 };
         const bool linked = object_test_run(arguments, "/dev/null", errors) == 0;
-        check_debug_test_expect(tally, linked, linker == 0 ? "cc links the Tier 1 fixture's object through GNU ld" : "cc links the Tier 1 fixture's object through lld",
+        check_debug_test_expect(tally, linked, linker == 0 ? "clang links the Tier 1 fixture's object through GNU ld" : "clang links the Tier 1 fixture's object through lld",
                                 errors);
         check_debug_test_expect(tally, linked && check_unwind_test_tier1_run(program, true, arena), "the linked Tier 1 program's unwinder walks through every frame", program);
     }
@@ -1383,7 +1383,7 @@ static void check_unwind_test_driver(CheckDebugTestTally* tally, const char* dir
                 check_debug_test_expect(tally, census && functions >= 6 && cies == 0 && fdes == 0 && relocations == 0, "without unwind tables, the object has no .eh_frame",
                                         outputs[0]);
             }
-            // The object linked by cc through GNU ld and lld, and by link-foreign.
+            // The object linked by clang through GNU ld and lld, and by link-foreign.
             for (uint32_t linker = 0; object != 0 && set->tables && census && linker < 3; linker += 1)
             {
                 static const char* const names[] = { "bfd", "lld", "foreign" };
@@ -1394,15 +1394,15 @@ static void check_unwind_test_driver(CheckDebugTestTally* tally, const char* dir
                 bool linked = false;
                 if (linker < 2)
                 {
-                    char* arguments[] = { (char*)"cc", linker == 0 ? (char*)"-fuse-ld=bfd" : (char*)"-fuse-ld=lld", (char*)"-o", program, outputs[0], 0 };
+                    char* arguments[] = { (char*)BUSTER_TEST_CC, linker == 0 ? (char*)"-fuse-ld=bfd" : (char*)"-fuse-ld=lld", (char*)"-o", program, outputs[0], 0 };
                     linked = object_test_run(arguments, "/dev/null", errors) == 0;
                 }
                 else
                 {
                     linked = check_debug_test_link_foreign(outputs[0], program, errors, arena);
                 }
-                check_debug_test_expect(tally, linked, linker == 0 ? "cc links the unwind fixture's object through GNU ld" :
-                                                   linker == 1 ? "cc links the unwind fixture's object through lld" : "link-foreign links the unwind fixture's object",
+                check_debug_test_expect(tally, linked, linker == 0 ? "clang links the unwind fixture's object through GNU ld" :
+                                                   linker == 1 ? "clang links the unwind fixture's object through lld" : "link-foreign links the unwind fixture's object",
                                         errors);
                 check_debug_test_expect(tally, linked && check_unwind_test_run(program, true, arena), "the linked program's unwinder walks through every function", program);
             }
