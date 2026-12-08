@@ -15811,7 +15811,10 @@ static bool check_input_non_prototype_merge(CheckInputReader* reader, uint32_t t
 // policy) and its prototype decodes (a row without a type, or one naming a FILE, jmp_buf, sigjmp_buf or ucontext_t the
 // unit hasn't declared at file scope yet, declares none), then merges the declaration with it. A function whose type the
 // prototype doesn't accept is clang's -Wincompatible-library-redeclaration (rows with attribute T too, once their types
-// decode), and keeps its own type; an object is an error ("redefinition as different kind of symbol").
+// decode), and keeps its own type; an object is an error ("redefinition as different kind of symbol"). A row whose prototype
+// names a FILE the unit hasn't declared, a function's or an object's, is clang's -Wbuiltin-requires-header (#4426), unless
+// the row has attribute T (allowTypeMismatch): every jmp_buf and ucontext_t row has it, so clang's
+// -Wincomplete-setjmp-declaration and its <ucontext.h> header warning can't arise, and only <stdio.h> is named.
 static __attribute__((noinline)) void check_input_library_first_declaration(CheckInputReader* reader, uint32_t token, uint32_t point, CBindingKind kind)
 {
     const uint32_t name = reader->parser->tokens.names[token];
@@ -15827,7 +15830,28 @@ static __attribute__((noinline)) void check_input_library_first_declaration(Chec
         reader->output->resource |= decoded.types.status == BUILTIN_INTRINSIC_TYPES_CAPACITY;
     }
     const bool builtin = library && decoded.types.status == BUILTIN_INTRINSIC_TYPES_SUCCESS;
-    if (builtin && kind == C_BINDING_OBJECT)
+    // The type the decoding stopped at, as an implicit declaration's header warning reads it (check_input_implicit_function),
+    // which gives an implicit declaration's own warning: this one is a written declaration's.
+    const uint8_t* flags = reader->output->function_flags;
+    const bool written = kind == C_BINDING_OBJECT || flags == NULL || (flags[token] & CHECK_INPUT_FUNCTION_IMPLICIT) == 0;
+    const bool header = library && written && memchr(info->attributes, 'T', info->attributes_length) == NULL &&
+                        decoded.types.status == BUILTIN_INTRINSIC_TYPES_UNSUPPORTED &&
+                        (decoded.types.unsupported & BUSTER_INTRINSIC_TYPE_UNSUPPORTED_CONTEXT) != 0 &&
+                        decoded.types.error_offset < info->encoding_length && info->encoding[decoded.types.error_offset] == 'P';
+    if (header && !reader->output->resource)
+    {
+        const CheckWarningEvent event = {
+            .id = CHECK_WARNING_ID_BUILTIN_HEADER,
+            .kind = CHECK_WARNING_EVENT_BUILTIN_HEADER,
+            .token = token,
+            .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+            .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+            .completion = point,
+            .payload = { .name = name, .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+        };
+        check_input_warning_event(reader, &event, NULL, 0);
+    }
+    else if (builtin && kind == C_BINDING_OBJECT)
     {
         check_input_report(reader, token, CHECK_INPUT_LIBRARY_KIND_REDEFINITION);
     }

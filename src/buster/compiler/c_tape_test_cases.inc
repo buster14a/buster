@@ -6,6 +6,18 @@
         .loud = true,
     },
     {
+        .name = "a brace-elided entry that reaches a string-initialized array zeroes its bytes, static and local (#4366)",
+        .argument = 5,
+        .expected = 52429526435709,
+        .source_path = "tests/tape/initializer-overrides/string-brace-elision.c",
+    },
+    {
+        .name = "a brace-elided entry that reaches a string array a designator partly overrode replaces it (#4366)",
+        .argument = 5,
+        .expected = -251,
+        .source_path = "tests/tape/initializer-overrides/string-designated-then-elided.c",
+    },
+    {
         .name = "503 chained assignments to array elements, the most the value stack holds (#4485)",
         .argument = 5,
         .expected = 633780,
@@ -157,6 +169,13 @@
         .argument = 7,
         .expected = 8110,
         .source_path = "tests/tape/enum-type/unsigned-long-enumerators.c",
+    },
+    {
+        .name = "conditions clang doesn't question: parenthesized, ^, a negated truth, a cast, under && (#4422)",
+        .argument = 3,
+        .expected = 733333,
+        .source_path = "tests/tape/conditional-precedence/quiet.c",
+        .loud = true,
     },
     {
         .name = "preprocessor arithmetic boundaries, unsigned wrap and dead operands stay quiet (#4307)",
