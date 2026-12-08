@@ -247,7 +247,8 @@ fully audited merely because this rule was added.
   from its entry. Where a load must follow, store whole vectors on a cache
   line's boundary: `_Alignas(64)` for a struct copied to the stack, whose
   address the kernel's stack randomization otherwise decides run by run, and
-  an arena push at 64 for a table. Keep a masked store where it saves a
+  an arena push at 64 for a table, as `bind_join`'s view and
+  `bind_join_block`'s maps have. Keep a masked store where it saves a
   tail's branch and nothing loads it at once
   ([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/store-forwarding-3453-2026-12-07)).
 - Spell out assumptions about sentinel bytes, alignment, vector widths,

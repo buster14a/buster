@@ -1116,7 +1116,8 @@ and `crtn.o`. No name binds to a shared library.
   later one's atoms don't, its definitions join as references of their names,
   and a fixup of an atom that joins to one of its local symbols is an error
   (`BIND_ERROR_DISCARDED`), as GNU ld's reference to a discarded section is.
-  A member with a group to discard joins a record at a time.
+  A member with a group to discard joins as a block too, with what is
+  discarded compressed out of each table (below).
 - **What nothing defines:** `__tls_get_addr`, which the PIC members' general-
   and local-dynamic accesses call, stays undefined for the writer, whose
   relaxation to local-exec consumes the call. Any other strong reference to a
@@ -1153,8 +1154,16 @@ stands out: copying the atoms' bytes is the largest, about a fifth (the
 writer patches atoms in place, so the bytes must be the link's own). Copying
 a member's dozen small columns by masked 64-byte stores rather than calls of
 `memcpy` changed nothing. Per record, the 23 members' joins cost 15.5 TSC
-ticks against a block join's 10.8, so joining them as blocks would save
-about 5 µs: they stay the rare case, left to the exact join.
+ticks against a block join's 10.8. They join as blocks too since then, what
+they discard compressed out of each table as it is copied
+(`bind_join_kept_atoms`, `bind_join_kept_fixups`): `bind_end` went from 71.7
+to 69.8 µs (0.968 to 0.992 of it over five placements of the benchmark's
+code). A member that discards an atom in eight joins in 0.70 to 0.81 of a
+record at a time's time with four atoms or more and in the same time with
+two; with one atom, which no member of the runtime has, in 1.41 to 1.44
+times it (41 ns a member against 29). A dynamic PIE's `bind_end`, its two
+tail objects' joins, went from 2,722 to 2,766 cycles
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/bind-join-discards-3453-2026-12-08)).
 
 Against a static PIE's runtime (`runtime_import_static_pie`, with `rcrt1.o`,
 `crti.o` and `crtbeginS.o` before the program and `crtendS.o` and `crtn.o`
