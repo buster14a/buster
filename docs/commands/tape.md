@@ -678,7 +678,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   piped compiles (above) run in the same rows.
 - **The driver's order.** Where the test runs in the compiler itself, three
   command lines by the driver, each in a child of the test's, on a unit the
-  path leaves (an asm statement whose template aligns its code, #4247): a
+  path leaves (an asm statement whose template moves to another section, #4247): a
   plain `-c` gives this path's log of reasons a line and the object is the full
   pipeline's; `--no-tape` gives the log nothing; `-MD` gives it the line and the
   full pipeline writes the rule's file; `-g` gives it nothing, and `--tape -g`
@@ -772,7 +772,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   opening, with an `#else` inside the comment that would be read), and an `R`
   before a quote (a raw string's start; the tests compile with raw strings
   on, as GNU C does). Five are where the RAD Debugger's features stop: a
-  `vector_size` on a member, an asm statement that aligns its code, a packed
+  `vector_size` on a member, an asm statement that moves to another section, a packed
   bit-field across more than eight bytes, a compound literal in a static
   object's initializer, and a `for` inside a statement expression. Seven
   are warnings that `-w` turns off, compiled without it, as no other
@@ -978,7 +978,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 767 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 769 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`) compiles every C file
@@ -989,7 +989,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write printing what the full pipeline prints; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 0 and 767 (725 until #4247's inline assembly took 41 of `tests/`'s asm units and its own
+  files") holds `tests/` at 0 and 769 (725 until #4247's inline assembly took 43 of `tests/`'s asm units and its own
   `tests/tape/inline-assembly/general.c`; 713 until #4352's unit, which joins the tests/ tree, took 1; 567 until #3817's cleanup attribute and late builtins took 33, 600 until #4248's
   pragmas and the fixtures merged meanwhile took 39, 639 until #4248's pack, eval_method, `__builtin_constant_p` and
   weak alias forms took 12, 651 before #4403's two said units, 653 until #4383, whose catalog's silent library
@@ -1023,7 +1023,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
   `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
   file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
-  path's -S text to its -c object") holds `tests/` at 0, 766 and 1 (724 until #4247's inline assembly; 705 until #4351's attribute units, 708 after them, 710 until #4345's two; an inline definition beside an external
+  path's -S text to its -c object") holds `tests/` at 0, 768 and 1 (724 until #4247's inline assembly; 705 until #4351's attribute units, 708 after them, 710 until #4345's two; an inline definition beside an external
   reference of its own name: two symbols of one name, which an assembler can't make), c-testsuite's programs at 0
   and 197 (with `-g --tape` too; 198 until #4383's `00025.c` left, as above), musl's `src/` at 0 and 1,389 with its
   build's options (1,372 until #4247's inline assembly took 17: `src/thread/__unmapself.c` and other architectures' files; 1,153 silent units and the 219 whose `-S` says what

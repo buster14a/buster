@@ -1529,7 +1529,8 @@ with asm has no homes, so the general registers are the statement's.
 3. **The template**, substituted (`tape_asm_substitute`: `%N`, `%[name]`, the modifiers `b h w k q z c n P p a V A H
    x t g`, `%l` and the labels' numbers, `%=`, `%%`, and `{att|intel}`'s first) and assembled by the driver's callback
    (`CTapeRequest.assemble`, `c_tape_assemble` in the checker's unit, `asm_assemble` with the full pipeline's index of
-   every form). A template of white space alone is no code.
+   every form), placed after `.skip` of the code's offset in `.text` modulo 4096 so that an alignment directive pads as
+   it would in place; `.text` is then aligned as far as the template asks. A template of white space alone is no code.
 4. **The code:** the saves, each flag output's slot cleared, the inputs loaded (a narrower integer zero-extended, which
    is how clang's code widens a matching input; the x87's pushed, `st(1)`'s first), the template's bytes.
 5. **After it**, on each way out: each flag output's `setcc`, each register output to its slot, the x87 stack emptied
@@ -1539,9 +1540,9 @@ with asm has no homes, so the general registers are the statement's.
    label; the template's references to a label (an undefined symbol the assembler leaves, `buster_tape_goto_N`) are
    patched to reach it.
 
-What the code may be is what the path can place among the function's bytes: one atom of `.text`, aligned to a byte,
+What the code may be is what the path can place among the function's bytes: one atom of `.text`, aligned to at most 4,096 bytes,
 whose only fixups are 32-bit PC-relative references to its asm goto labels and whose only labels are `.L` ones and
-numbers. A template that aligns its code, moves to another section, defines a label the object would name, or refers to
+numbers. A template that moves to another section, defines a label the object would name, or refers to
 any other symbol (a call, a global's address) leaves the unit, as do a constraint with alternatives or a letter not
 above (`f`, `k`, `Y`...), an operand of a type its place doesn't hold (`__int128` in `A`, a vector in `x` outside a
 blank template, a narrow integer in MMX), a register variable of a register the path doesn't place (`ah`, `mm2`,
@@ -1549,8 +1550,8 @@ blank template, a narrow integer in MMX), a register variable of a register the 
 vector, the benchmarks' barriers) is evaluated and left where it is, and its other operands need no move but a
 matching input's and the x87's, which change values as clang's code does.
 
-Against main `24439e29`, with the gate's options, the path takes 41 of the 81 `tests/` units that left at inline
-assembly, and its own `tests/tape/inline-assembly/general.c`; each of the 41 that link (one defines no `tested`)
+Against main `24439e29`, with the gate's options, the path takes 43 of the 81 `tests/` units that left at inline
+assembly, and its own `tests/tape/inline-assembly/general.c`; each of the 43 that link (one defines no `tested`)
 prints what clang's object prints over a range of arguments. Of musl's 1,355 units with its build's options it writes
 1,089 where main writes 1,088 (`src/thread/__unmapself.c`; main's table had taken the x87 and SSE math templates since
 the step's inventory), and of `src/`'s 1,524 files 1,389 where main writes 1,372 (that unit and 16 of other

@@ -1718,8 +1718,8 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "typedef int v4qi __attribute__((mode(QI), vector_size(4)));\nlong run(long x)\n{\n    return x + (long)sizeof(v4qi);\n}\n",
     },
     {
-        .name = "inline assembly that aligns its code (#4247)",
-        .source = "long run(long x)\n{\n    __asm__ __volatile__(\".p2align 4\\n\\tnop\");\n    return x;\n}\n",
+        .name = "inline assembly that moves to another section (#4247)",
+        .source = "long run(long x)\n{\n    __asm__ __volatile__(\".pushsection .rodata.tape_test\\n\\t.byte 1\\n\\t.popsection\\n\\tnop\");\n    return x;\n}\n",
         .reason = "inline assembly with directives the path doesn't place",
     },
     {
@@ -10113,12 +10113,12 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     // The driver's order (c_checker_driver.c, #3820): a plain -c goes to the path first, and a unit it reads and leaves
     // goes to the full pipeline, which writes the dependency rule where one is wanted too (the path writes one of a
     // unit it compiles); --no-tape sends it to the full pipeline alone, and so does -g, but where --tape asks (#3817's
-    // step 2). The unit is one the path leaves and the full pipeline compiles: an asm statement whose template aligns
-    // its code, which the path doesn't place (#4247).
+    // step 2). The unit is one the path leaves and the full pipeline compiles: an asm statement whose template moves to
+    // another section, which the path doesn't place (#4247).
     bool driver = false;
     if (ok && main_source_command_pooled != NULL)
     {
-        static const char source[] = "long run(long x)\n{\n    __asm__ volatile(\".p2align 4\\n\\tnop; xchg %r11, %r11; nop\");\n    return x + 1;\n}\n";
+        static const char source[] = "long run(long x)\n{\n    __asm__ volatile(\".pushsection .rodata.tape_test\\n.byte 1\\n.popsection\\n\\tnop; xchg %r11, %r11; nop\");\n    return x + 1;\n}\n";
         static const struct
         {
             const char* name;

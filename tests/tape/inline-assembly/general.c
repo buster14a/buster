@@ -188,6 +188,14 @@ static long aliases(long x)
     return first * 5 + second * 7 + flag * 13;
 }
 
+// Alignment directives: the code is padded where it is placed, and .text is aligned as far as they ask.
+static long aligned(long x)
+{
+    long first, second;
+    __asm__ volatile(".byte 0x90\n\t.p2align 6\n1:\n\tleaq 1b(%%rip), %0\n\t.byte 0x90\n\t.balign 16\n2:\n\tleaq 2b(%%rip), %1" : "=&r"(first), "=r"(second));
+    return x + ((first & 63) == 0) * 101 + ((second & 15) == 0) * 103;
+}
+
 // Dialects' alternatives: AT&T's.
 static long dialect(long x)
 {
@@ -201,8 +209,8 @@ int main(void)
     for (long x = -4; x < 12; x += 3)
     {
         long through = x * 7;
-        printf("%ld: %ld %ld %ld %ld %ld %ld %ld %ld %ld %d %d %ld %ld %ld\n", x, modifiers(x), fixed(x), variable(x), memory(x, &through), constants(x),
-               flags(x), labels(x), vectors(x), x87(x), sign((int)x), bumped((int)x), barriers(x), aliases(x), dialect(x));
+        printf("%ld: %ld %ld %ld %ld %ld %ld %ld %ld %ld %d %d %ld %ld %ld %ld\n", x, modifiers(x), fixed(x), variable(x), memory(x, &through), constants(x),
+               flags(x), labels(x), vectors(x), x87(x), sign((int)x), bumped((int)x), barriers(x), aliases(x), aligned(x), dialect(x));
     }
     return 0;
 }

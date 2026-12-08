@@ -113,9 +113,13 @@ struct CTapeAsmFixup
 // The name a template's operand substitution gives a reference to its asm goto label N: the prefix, then N.
 #define BUSTER_C_TAPE_ASM_GOTO_PREFIX "buster_tape_goto_"
 
+// `offset` is where the code goes in .text, which a template's alignment directives are laid out against; `alignment`
+// receives the alignment the code then needs of .text (1 where it has no such directive).
 typedef struct CTapeAsmCode CTapeAsmCode;
 struct CTapeAsmCode
 {
+    uint64_t offset;
+    uint32_t alignment;
     uint8_t* bytes;
     uint32_t capacity;
     uint32_t size;
@@ -215,7 +219,7 @@ struct CTapeRequest
     void* say_context;
     // Inline assembly (#4247): an asm statement's template, its operands substituted (AT&T syntax, as GNU as reads it),
     // assembled by buster's assembler into `code`. False, with `*reason` (a static string), where the assembler refuses
-    // it or its code isn't bytes of the function's own: a directive that moves to another section or aligns, data that
+    // it or its code isn't bytes of the function's own: a directive that moves to another section, data that
     // needs a relocation, a label the object would name (anything but a `.L` label or a number), or a reference to any
     // symbol but the statement's asm goto labels (BUSTER_C_TAPE_ASM_GOTO_PREFIX). NULL: a template of any instruction
     // leaves the unit. c_tape_assemble is the compiler's.

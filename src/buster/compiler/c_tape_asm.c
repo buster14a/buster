@@ -40,7 +40,7 @@
 // an MMX register's 4 or 8 bytes; the x87's float, double or long double); a constant out of its letter's range or a
 // symbol's address as one; two operands of one fixed register; a clobber of rsp or rbp; a register variable of a
 // register the path doesn't name; an asm goto under a cleanup; and every template the assembler refuses
-// or whose code isn't the function's own bytes (c_tape_assemble's reasons: sections, alignment, data relocations, named
+// or whose code isn't the function's own bytes (c_tape_assemble's reasons: sections, data relocations, named
 // labels, other symbols).
 
 #ifndef BUSTER_C_TAPE_ASM_C
@@ -1469,24 +1469,34 @@ static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
         ok = ok && cc->bail == NULL;
         uint8_t bytes[BUSTER_TAPE_ASM_TEXT];
         CTapeAsmFixup fixups[BUSTER_TAPE_ASM_LABELS * 4u];
-        CTapeAsmCode code = { .bytes = bytes, .capacity = sizeof(bytes), .fixups = fixups, .fixup_capacity = sizeof(fixups) / sizeof(fixups[0]) };
+        CTapeAsmCode code = { .alignment = 1, .bytes = bytes, .capacity = sizeof(bytes), .fixups = fixups, .fixup_capacity = sizeof(fixups) / sizeof(fixups[0]) };
         bool blank = true;
         for (uint32_t at = 0; at < length; at += 1)
         {
             blank = blank && (text[at] == ' ' || text[at] == '\t' || text[at] == '\n');
         }
+        if (ok)
+        {
+            tape_asm_before(cc, &statement);
+        }
         if (ok && !blank)
         {
+            // Assembled where it goes, after the loads: its alignment directives pad against that offset, and .text is
+            // aligned as far as they ask.
             const char* reason = "inline assembly without the assembler";
+            code.offset = (uint64_t)(cc->cp - cc->text);
             ok = cc->request->assemble != NULL && cc->request->assemble((const uint8_t*)text, length, &code, &reason);
             if (!ok)
             {
                 tape_cc_bail(cc, reason);
             }
+            else if (code.alignment > cc->compiled->section_align[TAPE_SECTION_TEXT])
+            {
+                cc->compiled->section_align[TAPE_SECTION_TEXT] = code.alignment;
+            }
         }
         if (ok)
         {
-            tape_asm_before(cc, &statement);
             uint8_t* const start = cc->cp;
             memcpy(cc->cp, bytes, code.size);
             cc->cp += code.size;
