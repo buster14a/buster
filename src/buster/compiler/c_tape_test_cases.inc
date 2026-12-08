@@ -1,4 +1,10 @@
     {
+        .name = "503 chained assignments to array elements, the most the value stack holds (#4485)",
+        .argument = 5,
+        .expected = 633780,
+        .source_path = "tests/tape/operand-overflow/chain-503.c",
+    },
+    {
         .name = "stringized arguments in a table, each asked for after a rising walk past the record boundaries (#4376)",
         .argument = 5,
         .expected = 11095,

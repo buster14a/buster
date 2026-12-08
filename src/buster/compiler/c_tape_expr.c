@@ -352,14 +352,37 @@ static inline void tape_cc_spill_before_branch(TapeCC* cc)
     }
 }
 
+// An operator that finds either stack full (#4485): the unit leaves, the operator is dropped, and so is the value
+// above the value stack's limit, which the dropped operator would have consumed. A bail doesn't stop the expression,
+// whose operands go on being pushed unchecked (tape_expr_push_ident), so this keeps the value stack at most one past
+// the limit, under the margin a reduction's scratch slots take; a dropped operand leaves no operator without its own.
+// The value is discarded, not just popped: an element's address left in a register would hold it for good, and with
+// every temporary held the allocator would hand out one a pending operand has.
+static __attribute__((noinline, cold)) void tape_cc_push_op_full(TapeCC* cc)
+{
+    TapeValue* const limit = cc->values + BUSTER_TAPE_VALUE_STACK - 8u;
+    if (cc->vtop >= limit)
+    {
+        tape_cc_bail(cc, "an expression with too many operands for the path");
+        BUSTER_TAPE_STREAM_DISCARD(cc, cc->vtop);
+        tape_cc_discard(cc, cc->vtop);
+        cc->vtop -= 1;
+    }
+    else
+    {
+        tape_cc_bail(cc, "an expression nested too deep for the path");
+    }
+}
+
 static inline void tape_cc_push_op(TapeCC* cc, TapeOp op)
 {
     // The operand after an operator, or an expression's first, starts with no operation of its own (#3820).
     cc->last = 0;
     TapeOp* const top = cc->otop + 1;
-    if (__builtin_expect(top >= cc->ops + BUSTER_TAPE_OP_STACK - 1u, 0))
+    // The operand an operator waits for comes next: the value stack must have room for it and a reduction's scratch.
+    if (__builtin_expect(top >= cc->ops + BUSTER_TAPE_OP_STACK - 1u || cc->vtop >= cc->values + BUSTER_TAPE_VALUE_STACK - 8u, 0))
     {
-        tape_cc_bail(cc, "an expression nested too deep for the path");
+        tape_cc_push_op_full(cc);
     }
     else
     {
@@ -5309,10 +5332,11 @@ static __attribute__((noinline, cold)) void tape_cc_offsetof_variable(TapeCC* cc
 // An identifier `ident` whose binding isn't a constant, a local or a global of this module. `called`: its `(` follows.
 static __attribute__((noinline)) void tape_cc_operand_ident_slow(TapeCC* cc, TapeValue* v, uint32_t ident, bool called)
 {
+    // An operand comes after an operator's push, which bounds the stack (tape_cc_push_op): `v` is at most the limit,
+    // inside the stack, and is kept, so that the operators waiting under it each still find their operands (#4485).
     if (v >= cc->values + BUSTER_TAPE_VALUE_STACK - 8u)
     {
         tape_cc_bail(cc, "an expression with too many operands for the path");
-        cc->vtop = cc->values + 8;
     }
     switch (v->kind)
     {
@@ -5430,7 +5454,11 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
     TapeValue* const v = cc->vtop + 1;
     if (v >= cc->values + BUSTER_TAPE_VALUE_STACK - 8u)
     {
+        // `v` is inside the stack (tape_cc_push_op bounds it), and the operator waiting for it still finds an operand
+        // when the expression ends here: a reduction one short would read under the stack (#4485).
         tape_cc_bail(cc, "an expression with too many operands for the path");
+        *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
+        cc->vtop = v;
         return TAPE_EXPR_END;
     }
     switch (kind)
@@ -6104,8 +6132,8 @@ static __attribute__((noinline)) void tape_cc_pairs_of(const uint8_t* kinds, uin
 static inline __attribute__((always_inline)) void tape_expr_push_ident(TapeCC* cc, uint32_t ident, bool called)
 {
     // The binding's 16 bytes moved whole: a copy by fields would store them in pieces that a later load of the
-    // payload spans, which waits for the stores to retire. The stack's depth is bounded by the operators' (every
-    // operand but a call's arguments, counted at their commas, comes after one).
+    // payload spans, which waits for the stores to retire. The stack's depth is bounded at the operators' pushes
+    // (tape_cc_push_op): every operand but a call's arguments, counted at their commas, comes after one.
     TapeValue* const v = cc->vtop + 1;
     const TapeValue* const binding = cc->bindings + ident;
     const __m128i raw = _mm_loadu_si128((const __m128i*)binding);

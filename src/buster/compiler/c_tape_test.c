@@ -3961,6 +3961,33 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a statement's value without an effect",
         .loud = true,
     },
+    // #4485: expressions whose pending operands fill the value stack leave instead of writing past it.
+    {
+        .name = "504 chained assignments to array elements, one operand past the value stack (#4485)",
+        .source_path = "tests/tape/operand-overflow/chain-504.c",
+        .reason = "an expression with too many operands for the path",
+    },
+    {
+        .name = "518 chained assignments to a global reached through the GOT, each dropped operand's register freed (#4485)",
+        .source_path = "tests/tape/operand-overflow/assign-518.c",
+        .reason = "an expression with too many operands for the path",
+        .pic = true,
+    },
+    {
+        .name = "2,000 chained assignments to a global, past both stacks (#4485)",
+        .source_path = "tests/tape/operand-overflow/assign-2000.c",
+        .reason = "an expression with too many operands for the path",
+    },
+    {
+        .name = "a sum nested 600 parentheses deep, past the operator stack (#4485)",
+        .source_path = "tests/tape/operand-overflow/sum-600.c",
+        .reason = "an expression nested too deep for the path",
+    },
+    {
+        .name = "a subscript nested 600 deep, past the value stack (#4485)",
+        .source_path = "tests/tape/operand-overflow/index-600.c",
+        .reason = "an expression with too many operands for the path",
+    },
 };
 
 // A file's bytes and a trailing NUL in fresh memory (the caller frees), NULL when it can't be read. The size excludes

@@ -163,7 +163,10 @@ into its first 16 ([why](#the-identifier-tables-hash-and-growth-3743)).
   A pair's case is a byte beside the token's kind, made for a whole window at each refill, 64 tokens a step
   (`tape_cc_pairs_of`: a permute for each of the two tables, a compare for the leads whose follower counts).
 - **A value stack and an operator stack**, 16-byte values (an immediate, a frame slot, a global, a register, the
-  flags), 32-bit type handles. Code is written as the operators reduce: no tree.
+  flags), 32-bit type handles. Code is written as the operators reduce: no tree. Both hold 512; an operand's push
+  isn't checked, so an operator's push refuses one whose operand would come within 8 values (a reduction's scratch)
+  of the value stack's end, and a refused operator takes the value above that limit with it, since a bail doesn't
+  stop the expression (#4485).
 - **Bindings by id**: a name's value is `bindings[id]`, with an undo log for scopes.
 - **Code by words.** An instruction is assembled in a register and stored as one 8-byte word; a rel32 to a static
   function not yet defined is a fixup, not a relocation.
