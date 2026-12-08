@@ -1,4 +1,16 @@
     {
+        .name = "a brace-elided entry that reaches a string-initialized array zeroes its bytes, static and local (#4366)",
+        .argument = 5,
+        .expected = 52429526435709,
+        .source_path = "tests/tape/initializer-overrides/string-brace-elision.c",
+    },
+    {
+        .name = "a brace-elided entry that reaches a string array a designator partly overrode replaces it (#4366)",
+        .argument = 5,
+        .expected = -251,
+        .source_path = "tests/tape/initializer-overrides/string-designated-then-elided.c",
+    },
+    {
         .name = "503 chained assignments to array elements, the most the value stack holds (#4485)",
         .argument = 5,
         .expected = 633780,
