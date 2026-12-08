@@ -563,8 +563,10 @@ static inline const TapeOp* tape_cc_brace_element(TapeCC* cc)
     return earlier;
 }
 
-// The top value stored into the sub-object of `type` at `offset` of the target, and popped.
-static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type, uint64_t offset, const TapeValue* constant)
+// The top value stored into the sub-object of `type` at `offset` of the target, and popped. `listed` is
+// BUSTER_TAPE_LAST_LISTED where the value is a brace's own element (its frame's list written in braces, or a scalar
+// object's braces), 0 otherwise: the conversion's check reads it with the value's shape (#4514).
+static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type, uint64_t offset, const TapeValue* constant, uint32_t listed)
 {
     const TapeValue* const value = target->is_static ? constant : cc->vtop;
     if (BUSTER_TAPE_TYPES_DIFFER(value->type, type))
@@ -584,7 +586,7 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
         {
             // A static object's initializer is checked wherever it is; a local one's where its statement is reached, as
             // clang's, which keeps a brace initializer's warning in an operand a constant skips, `0 && (char){300}`.
-            tape_cc_conversion_check(cc, value, type, cc->last, target->is_static ? BUSTER_TAPE_GATE_NONE : BUSTER_TAPE_GATE_REACHED);
+            tape_cc_conversion_check(cc, value, type, cc->last | listed, target->is_static ? BUSTER_TAPE_GATE_NONE : BUSTER_TAPE_GATE_REACHED);
         }
     }
     if (!target->is_static)
@@ -1374,7 +1376,7 @@ static bool tape_cc_init_label(TapeCC* cc, TapeInitTarget* target, uint32_t type
         cc->label_addresses = true;
         const TapeValue address = { .type = BUSTER_TAPE_T_VOID + 1u, .kind = TAPE_VALUE_ADDR_GLOBAL, .sym = cc->compiled->section_syms[TAPE_SECTION_TEXT] };
         const uint32_t relocs_before = cc->compiled->reloc_counts[TAPE_SECTION_RELRO] + cc->compiled->reloc_counts[target->section];
-        tape_cc_init_store(cc, target, type, offset, &address);
+        tape_cc_init_store(cc, target, type, offset, &address, 0u);
         // (The store may have moved a constant object to .data.rel.ro: the relocation is the last of the section it is in now.)
         const uint32_t count = cc->compiled->reloc_counts[target->section];
         if (cc->bail == NULL && cc->compiled->bail == NULL && count != 0 && cc->compiled->reloc_counts[TAPE_SECTION_RELRO] + count != relocs_before)
@@ -1395,7 +1397,9 @@ static bool tape_cc_init_label(TapeCC* cc, TapeInitTarget* target, uint32_t type
 
 // Write complete runs of 16 int/comma pairs within one static array row. Leave the first unhandled
 // group at its original token for expressions, narrowing diagnostics, designators and excess entries.
-// (An int is a TAPE_INT or a bit pattern's TAPE_INT_PATTERN, the value its data either way.)
+// (An int is a TAPE_INT or a bit pattern's TAPE_INT_PATTERN, the value its data either way.) `cls` is the class whose
+// size the entries have and whose range they are written in quietly (tape_cc_entry_range: unsigned char's for a brace's
+// own signed char element, #4514).
 static __attribute__((noinline)) bool tape_cc_init_integers(TapeCC* cc, TapeInitTarget* target, TapeInitFrame* frame, uint32_t cls, uint64_t offset)
 {
     const uint32_t capacity = frame->count - frame->index;
@@ -2444,13 +2448,13 @@ static __attribute__((noinline)) void tape_cc_init_raw_bytes(TapeCC* cc, TapeIni
                     const TapeValue constant = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = (int64_t)src[i] };
                     if (target->is_static)
                     {
-                        tape_cc_init_store(cc, target, elem_type, elem_offset, &constant);
+                        tape_cc_init_store(cc, target, elem_type, elem_offset, &constant, BUSTER_TAPE_LISTED(f->braced));
                     }
                     else
                     {
                         cc->vtop += 1;
                         *cc->vtop = constant;
-                        tape_cc_init_store(cc, target, elem_type, elem_offset, NULL);
+                        tape_cc_init_store(cc, target, elem_type, elem_offset, NULL, BUSTER_TAPE_LISTED(f->braced));
                     }
                 }
             }
@@ -2593,14 +2597,14 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
             TapeValue constant;
             if (tape_cc_constant(cc, &constant))
             {
-                tape_cc_init_store(cc, target, type, 0, &constant);
+                tape_cc_init_store(cc, target, type, 0, &constant, BUSTER_TAPE_LISTED(braced));
             }
         }
         else
         {
             tape_cc_expr(cc, BUSTER_TAPE_EXPR_NO_COMMA);
             BUSTER_TAPE_STREAM_INITIALIZE(cc, target->is_static, target->base, type);
-            tape_cc_init_store(cc, target, type, 0, NULL);
+            tape_cc_init_store(cc, target, type, 0, NULL, BUSTER_TAPE_LISTED(braced));
         }
         cc->brace_base = earlier;
         if (braced)
@@ -2810,7 +2814,9 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                             }
                             else
                             {
-                                // A scalar in braces.
+                                // A scalar in braces. (Its value is no listed one, though clang's conversion is quiet
+                                // in its braces: clang warns of the braces, -Wbraced-scalar-init, which the path doesn't
+                                // say, and a constant that needs the mark leaves with the unit, #4514.)
                                 cc->pos += 1;
                                 const TapeOp* const earlier = tape_cc_brace_element(cc);
                                 if (target->is_static)
@@ -2818,7 +2824,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                                     TapeValue constant;
                                     if (tape_cc_constant(cc, &constant))
                                     {
-                                        tape_cc_init_store(cc, target, sub_type, sub_offset, &constant);
+                                        tape_cc_init_store(cc, target, sub_type, sub_offset, &constant, 0u);
                                     }
                                 }
                                 else
@@ -2827,7 +2833,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                                     tape_cc_expr(cc, BUSTER_TAPE_EXPR_NO_COMMA);
                                     // (A value whose expression had an effect, `(f(), 1)` too: an override can't take it back.)
                                     cc->init_kept += (uint32_t)(tape_cc_init_effects(cc) != effects);
-                                    tape_cc_init_store(cc, target, sub_type, sub_offset, NULL);
+                                    tape_cc_init_store(cc, target, sub_type, sub_offset, NULL, 0u);
                                 }
                                 cc->brace_base = earlier;
                                 (void)tape_cc_accept(cc, TAPE_COMMA);
@@ -2858,7 +2864,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                         tape_cc_init_raw_bytes(cc, target, frames, &depth, sub_type, sub_class, sub_offset);
                     }
                     else if (BUSTER_TAPE_KIND_INT(token) && target->is_static && f->is_array && f->count - f->index >= 16u &&
-                             sub_class >= TAPE_CLASS_I8 && sub_class <= TAPE_CLASS_U64 && tape_cc_init_integers(cc, target, f, sub_class, sub_offset))
+                             sub_class >= TAPE_CLASS_I8 && sub_class <= TAPE_CLASS_U64 && tape_cc_init_integers(cc, target, f, tape_cc_entry_range(sub_class, sub_type, f->braced), sub_offset))
                     {
                         // The next token starts the next entry, possibly in the enclosing frame.
                     }
@@ -2871,10 +2877,11 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                         // (One unsigned compare: outside [low, high] is past high - low once low is taken away.)
                         if (__builtin_expect((uint64_t)value - (uint64_t)tape_conversion_low[sub_class] > (uint64_t)tape_conversion_high[sub_class] - (uint64_t)tape_conversion_low[sub_class], 0))
                         {
-                            // An int that may not fit the element (#3820); a bit pattern's alone is its shape.
+                            // An int that may not fit the element (#3820); a bit pattern's alone is its shape, and a
+                            // brace's own element is listed (#4514).
                             const TapeValue literal = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = value };
                             const uint32_t shape = negative ? BUSTER_TAPE_LAST_SIGN_BITS : token == TAPE_INT_PATTERN ? BUSTER_TAPE_LAST_BIT_PATTERN : 0u;
-                            tape_cc_conversion_check(cc, &literal, sub_type, shape, BUSTER_TAPE_GATE_NONE);
+                            tape_cc_conversion_check(cc, &literal, sub_type, shape | BUSTER_TAPE_LISTED(f->braced), BUSTER_TAPE_GATE_NONE);
                         }
                         const uint32_t size = tape_class_sizes[sub_class];
                         const int64_t stored = sub_class == TAPE_CLASS_BOOL ? value != 0 : value;
@@ -2950,7 +2957,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                             // with one is logged, since only a list or a value that replaces it would leave clang's
                             // object without it (one that overrides a member of it doesn't).
                             cc->init_kept += effect & (uint32_t)!whole;
-                            tape_cc_init_store(cc, target, sub_type, sub_offset, &constant);
+                            tape_cc_init_store(cc, target, sub_type, sub_offset, &constant, BUSTER_TAPE_LISTED(f->braced));
                             if (whole && effect != 0)
                             {
                                 tape_cc_init_log(cc, &track, sub_offset * 8u, (sub_offset + tape_cc_size(cc, sub_type)) * 8u, BUSTER_TAPE_INIT_RECORD);
@@ -4464,7 +4471,7 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_compound_next(TapeC
         // As an initializer's entry: a scalar with an effect is what an override can't take back, a record's value with
         // one is logged.
         cc->init_kept += effect & (uint32_t)!whole;
-        tape_cc_init_store(cc, &target, sub_type, sub_offset, &none);
+        tape_cc_init_store(cc, &target, sub_type, sub_offset, &none, BUSTER_TAPE_LISTED(f->braced));
         if (whole && effect != 0)
         {
             tape_cc_init_log(cc, &c->track, sub_offset * 8u, (sub_offset + tape_cc_size(cc, sub_type)) * 8u, BUSTER_TAPE_INIT_RECORD);

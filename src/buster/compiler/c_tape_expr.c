@@ -4643,10 +4643,11 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_close_paren
                 const uint32_t equality = ((last >> 10) | (last >> 11)) & 1u & ~(flags >> 1);
                 cc->last = (last & BUSTER_TAPE_LAST_THROUGH_PARENS & ~((flags & BUSTER_TAPE_OP_COMMA) * BUSTER_TAPE_LAST_SIGN_BITS)) | (equality * BUSTER_TAPE_LAST_PAREN_EQ);
             }
-            // A comma at their level makes the value no object (#3820).
+            // A comma at their level makes the value no object (#3820), and marks it a comma's (#4514).
             if (__builtin_expect((cc->otop->flags & BUSTER_TAPE_OP_COMMA) != 0, 0))
             {
                 tape_cc_comma_value(cc, cc->vtop);
+                cc->last |= BUSTER_TAPE_LAST_COMMA;
             }
             cc->otop -= 1;
             state = TAPE_EXPR_OPERATOR;

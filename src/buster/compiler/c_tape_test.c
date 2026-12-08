@@ -1085,8 +1085,78 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "-Wconstant-conversion",
     },
     {
-        .name = "a narrowing value inside a group of signed char initializers",
-        .source = "signed char bytes[] = { 0,1,2,3,4,5,6,7,128,9,10,11,12,13,14,15, };\n",
+        .name = "a decimal constant as wide as a signed char in a list whose braces are elided, which clang's context reads at the list's first element (#4514, -Wconstant-conversion)",
+        .source = "struct S { signed char a, b; };\nstatic struct S s[] = { 1, 226 };\nlong run(long x)\n{\n    return x + s[0].b;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char in an inner array whose braces are elided (#4514, -Wconstant-conversion)",
+        .source = "static signed char t[2][2] = { 1, 226, 3, 4 };\nlong run(long x)\n{\n    return x + t[0][1];\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char member of a member record whose braces are elided (#4514, -Wconstant-conversion)",
+        .source = "struct O { struct I { signed char a; } i; };\nstatic struct O o = { 226 };\nlong run(long x)\n{\n    return x + o.i.a;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char an anonymous record's member takes without braces (#4514, -Wconstant-conversion)",
+        .source = "struct S { struct { signed char x; }; };\nstatic struct S s = { 200 };\nlong run(long x)\n{\n    return x + s.x;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char that a designator of two steps puts in its sub-object (#4514, -Wconstant-conversion)",
+        .source = "struct S { signed char a, b; };\nstatic struct S s[2] = { [1].b = 226 };\nlong run(long x)\n{\n    return x + s[1].b;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char that a member designator gives a record without braces (#4514, -Wconstant-conversion)",
+        .source = "struct O { struct I { signed char c; } in; };\nstatic struct O o = { .in = 226 };\nlong run(long x)\n{\n    return x + o.in.c;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char, a local's element whose record's braces are elided (#4514, -Wconstant-conversion)",
+        .source = "long run(long x)\n{\n    struct S { signed char a, b; } s[] = { x, 226 };\n    return x + s[0].b;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char, a compound literal's element whose record's braces are elided (#4514, -Wconstant-conversion)",
+        .source = "struct S { signed char a, b; };\nlong run(long x)\n{\n    struct S* p = (struct S[]){ 1, 226 };\n    return x + p->b;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char that a comma makes a brace's element, which clang checks at the comma (#4514, -Wconstant-conversion)",
+        .source = "static long g(void)\n{\n    return 1;\n}\nlong run(long x)\n{\n    signed char t[] = { ((g(), 226)) };\n    return x + t[0];\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a short, a brace's own element: only a character type is quiet there (#4514, -Wconstant-conversion)",
+        .source = "static short t[] = { 1, 40000 };\nlong run(long x)\n{\n    return x + t[1];\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant wider than a brace's own signed char element (#4514, -Wconstant-conversion)",
+        .source = "long run(long x)\n{\n    signed char t[] = { 1, 256 };\n    return x + t[1];\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a negative constant wider than a brace's own signed char element (#4514, -Wconstant-conversion)",
+        .source = "static signed char t[] = { 1, -129 };\nlong run(long x)\n{\n    return x + t[1];\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char in a scalar's braces inside a list: clang's conversion is quiet there, but it warns of the braces (-Wbraced-scalar-init), which the path doesn't say (#4514)",
+        .source = "struct S { signed char a; };\nstatic struct S s = { { 200 } };\nlong run(long x)\n{\n    return x + s.a;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a narrowing value inside a group of signed char initializers (256: a brace's own element takes 255 quietly, #4514)",
+        .source = "signed char bytes[] = { 0,1,2,3,4,5,6,7,256,9,10,11,12,13,14,15, };\n",
+    },
+    {
+        .name = "a value as wide as a signed char inside a group of sixteen whose list's braces are elided (-Wconstant-conversion, #4514)",
+        .source = "signed char rows[2][16] = { 0,1,2,3,4,5,6,7,128,9,10,11,12,13,14,15, };\n",
+        .reason = "-Wconstant-conversion",
     },
     {
         .name = "a narrowing value inside a group of unsigned short initializers",
