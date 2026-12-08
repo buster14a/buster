@@ -779,6 +779,12 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "a statement expression's if without an else and an empty body (-Wempty-body)",
+        .source_path = "tests/tape/strictness-4331/empty-if-statement-expression-body.c",
+        .reason = "-Wempty-body",
+        .loud = true,
+    },
+    {
         .name = "char * compared with unsigned char * (-Wcompare-distinct-pointer-types)",
         .source_path = "tests/tape/strictness-4331/compare-distinct-pointer-types.c",
         .reason = "-Wcompare-distinct-pointer-types",
