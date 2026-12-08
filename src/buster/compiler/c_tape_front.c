@@ -8895,8 +8895,9 @@ static __attribute__((noinline)) void front_skip(TapeFront* F, FrontFile* file, 
 
 static void front_include(TapeFront* F, FrontFile* file, const uint8_t* at, bool next);
 
-// #pragma pack's forms the generator lays out: push, pop, a packing of 1 (as the packed attribute lays a record out) or
-// none. Each change is a TAPE_PRAGMA_PACK token with the packing from there on; any other form leaves the unit.
+// #pragma pack's forms the generator lays out: push, pop, a packing of 1 (as the packed attribute lays a record out), 2,
+// 4, 8 or 16 (a cap on its members' alignment, #4248), or none (0 too). Each change is a TAPE_PRAGMA_PACK token with the
+// packing from there on; any other form leaves the unit (another packing is clang's warning, which ignores it).
 static __attribute__((noinline, cold)) void front_pragma_pack(TapeFront* F, const FrontSink* sink)
 {
     const uint32_t n = sink->count;
@@ -8919,10 +8920,10 @@ static __attribute__((noinline, cold)) void front_pragma_pack(TapeFront* F, cons
     {
         ok = ok && (n == 3 || (n == 4 && (push || pop)));
     }
-    ok = ok && (value == UINT32_MAX || value == 1u) && !(push && F->pack_depth >= sizeof(F->pack_stack)) && !(pop && F->pack_depth == 0);
+    ok = ok && (value == UINT32_MAX || (value <= 16u && (value & (value - 1u)) == 0)) && !(push && F->pack_depth >= sizeof(F->pack_stack)) && !(pop && F->pack_depth == 0);
     if (!ok)
     {
-        front_bail(F, "a #pragma pack the generator doesn't lay out (a packing but 1)");
+        front_bail(F, "a #pragma pack the generator doesn't lay out (a packing but 1, 2, 4, 8 or 16)");
     }
     else
     {

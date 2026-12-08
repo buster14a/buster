@@ -1238,6 +1238,14 @@ is one test where the code is hot, without a branch inside, and a cold function 
   `front_define_simple`, the lazy defines, `front_condition_simple` and `front_condition_tokens`) step aside once a
   name is poisoned (a test of `TapeFront.poison_count` before each), so that the line is the lexer's to scan. A
   macro's name (clang's warning), a keyword, a seventeenth name and a name poisoned again leave.
+- **`#pragma pack`** (#4248, `TapeCC.pack`, `TapeRecordFrame.max_align`): a packing of 1 makes each member packed,
+  as before; 2, 4, 8 or 16 caps each member's alignment, an aligned attribute's or `_Alignas`'s too, as clang's
+  `MaxFieldAlignment` does, while the record's own aligned attribute stays whole. No default warning reads such a
+  member (clang's `-Waddress-of-packed-member` is the packed attribute's), so it keeps its type. A record with a member
+  below its type's alignment is passed in memory, as the ABI's classification of a misaligned field has it
+  (`tape_cc_abi_merge`'s caller). `pack()` and `pack(0)` remove the cap. What leaves: another packing (clang ignores it
+  with `-Wignored-pragmas`), a bit-field under a cap above 1, and a packed attribute after the members of a record
+  laid out under a cap (`tape_cc_record_pack_after` doesn't redo a capped layout).
 - **Pragmas clang passes over** (#4248, `front_pragma_unknown`): a name neither the preprocessor's pragma handlers nor
   the checker's know, without a namespace or in GCC's or clang's, is taken and changes nothing, as clang's
   `-Wunknown-pragmas` (off without a `-W` option) and the full pipeline have it. An unknown `STDC` pragma is clang's

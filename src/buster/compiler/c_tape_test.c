@@ -1495,6 +1495,24 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "pack",
     },
     {
+        // #4248: clang ignores a packing but 1, 2, 4, 8, 16 or 0 and warns (-Wignored-pragmas).
+        .name = "a #pragma pack of 3",
+        .source = "#pragma pack(3)\nstruct S { char c; long l; };\nlong run(long x)\n{\n    struct S s = { 1, x };\n    return s.l + s.c;\n}\n",
+        .reason = "a packing but 1, 2, 4, 8 or 16",
+    },
+    {
+        .name = "a bit-field in a record #pragma pack(2) lays out",
+        .source = "#pragma pack(2)\nstruct S { char c; long l : 7; };\n#pragma pack()\nlong run(long x)\n{\n    struct S s = { 1, 3 };\n    return x + s.l;\n}\n",
+        .reason = "a bit-field in a record #pragma pack lays out",
+        .loud_too = true,
+    },
+    {
+        .name = "a packed attribute after a record's members under #pragma pack(4)",
+        .source = "#pragma pack(4)\nstruct S { char c; long l; } __attribute__((packed));\n#pragma pack()\nlong run(long x)\n{\n    struct S s = { 1, x };\n    return s.l + s.c + (long)sizeof(struct S);\n}\n",
+        .reason = "a packed attribute after a record's members under #pragma pack",
+        .loud_too = true,
+    },
+    {
         .name = "a switch on a comparison (-Wswitch-bool)",
         .source = "long run(long x)\n{\n    switch (x > 2)\n    {\n        case 0:\n            return 1;\n        default:\n            return 2;\n    }\n}\n",
         .reason = "-Wswitch-bool",

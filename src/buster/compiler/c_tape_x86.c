@@ -985,7 +985,7 @@ struct TapeCC
     // defined nor referred to them (tape_cc_keep_symbol); the unit's end leaves if one stayed so.
     uint32_t discarded_count;
     uint32_t discarded[BUSTER_TAPE_DISCARDED_MAX];
-    uint32_t pack;             // #pragma pack's packing from here on: 1, or 0 for none (TAPE_PRAGMA_PACK)
+    uint32_t pack;             // #pragma pack's packing from here on: 1, 2, 4, 8, 16, or 0 for none (TAPE_PRAGMA_PACK)
     // #pragma weak (#4248, tape_cc_pragma_weak): the names it named before any file-scope declaration (made weak by their
     // first, tape_cc_weak_declared), and ALIAS = TARGET's pairs of identifiers, bound at the unit's end (tape_cc_weak_end).
     uint32_t weak_name_count;
