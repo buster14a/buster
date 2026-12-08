@@ -1150,8 +1150,12 @@ use the declared local's type, alignment and volatile semantics. The reader's
 unused parameters and `_Bool` truncation. Ordinary units reserve none of
 this extra room. No throughput improvement is claimed by this correctness fix.
 
-Definitions and no-prototype calls carry `-Wdeprecated-non-prototype`;
-known direct calls with a wrong count have a separate arity warning.
+Definitions and no-prototype calls carry `-Wdeprecated-non-prototype`, except
+an identifier-list definition with external linkage at file scope whose name
+is an enabled library builtin, when no written file-scope declaration of the
+name precedes it: clang merges that definition with the builtin's implicit
+declaration and gives no warning (`check_input_kr_library_merge`, #4427).
+Known direct calls with a wrong count have a separate arity warning.
 Source-ordered diagnostic pragmas control them, including promotion to errors,
 and quiet mode suppresses warnings. Calls in source-only `sizeof`/`typeof`
 queries publish sparse source diagnostics; their deferred-lane path retries
@@ -7570,7 +7574,19 @@ each operand of a `<<` or `>>` that is an unparenthesized `+` or `-`, the left
 one first, "operator '<<' has lower precedence than '+'; '+' will be
 evaluated first" at the `+` with its note, given as the shift is built; a `+`
 from a macro's argument shows that macro, its range being the `+`
-expression's. `-Wshift-sign-overflow` (#2264, off by default,
+expression's. The conditional-precedence warnings (#4422, on by default,
+`check_common_conditional_precedence`) are clang's
+`DiagnoseConditionalPrecedence`: a conditional whose condition is an
+unparenthesized `*`, `/`, `%`, `+`, `-`, `<<` or `>>` (`-Wparentheses`) or
+`&` or `|` (`-Wbitwise-conditional-parentheses`, in `-Wparentheses`), not
+`^`, whose right operand looks like a truth through its parentheses
+(`ExprLooksBoolean`: a comparison, a logical operator, a `!`, a `_Bool` or a
+pointer; not unary `+` or `-`, an assignment, an array or a cast to another
+type), "operator '?:' has lower precedence than '+'; '+' will be evaluated
+first" at the `?` with the condition highlighted, and two notes there
+(parentheses around the condition, and around its right operand through the
+conditional's last token), given as the conditional is built. A GNU `a ?: b`
+gives none. `-Wshift-sign-overflow` (#2264, off by default,
 `check_common_shift_sign_overflow`) is the last case of clang's
 `DiagnoseBadShiftValues`: a `<<` of a signed left operand and a count that
 both fold, the left one nonnegative and the count below the promoted type's
@@ -7943,7 +7959,8 @@ comma's right operand, either arm of `?:` (a constant condition's too) and the
 arm a `_Generic` or `__builtin_choose_expr` selects. A dereference, a
 comparison, a comma's left operand, a `?:` condition (a GNU `?:` included), a
 selection's controlling expression and its other arms consume it or don't
-return it. `-Wempty-body` leaves an `if` that has an
+return it. An integer sum or difference (`&a - &b` or `(long)&a + 1`; #4342)
+consumes it too, while `&a - 1` and `&a + 1` keep it. `-Wempty-body` leaves an `if` that has an
 `else` alone. A statement a recovery view deleted whole keeps its `;` marked
 `BUSTER_PARSE_DROPPED_STATEMENT` (#2406): one that starts at an orphan `)`, a
 stray `else`, a control keyword without its `(`, a declaration before its first

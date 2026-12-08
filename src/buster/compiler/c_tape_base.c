@@ -925,30 +925,25 @@ static __attribute__((noinline, cold)) bool tape_idents_grow(TapeIdents* idents)
                 const TapeSlot moved = block[k];
                 const uint32_t self = in_place ? base + k : UINT32_MAX;
                 uint32_t at = hashes[k] & mask & ~1u;
-                bool probing = true;
-                while (probing)
+                // Whether `at` is open, without a branch on its region (a name's region is its hash's next bit, and a
+                // branch on whether its slot was past its region's frontier mispredicted on half the names: 2.6 times
+                // the mispredictions of the copy at 80,000 names on the 9700X, #4371; a name of the first region staying
+                // in its own slot is as unpredictable). The id is read by a masked load, whose mask is off for a slot at
+                // or past the frontier (empty, its cold line not read), for the name's own slot and after a wrap: each
+                // reads as 0, open, and the probe has one branch a slot.
+                uint32_t region = at >> shift;
+                uint32_t id = (uint32_t)_mm_cvtsi128_si32(_mm_maskz_loadu_epi32((__mmask8)((at < frontier[region]) & (at != self)), &slots[at].id));
+                bool wraps = false;
+                while (id != 0)
                 {
-                    const uint32_t region = at >> shift;
-                    const uint32_t front = frontier[region];
-                    if (at >= front)
-                    {
-                        frontier[region] = at + 1u;
-                        probing = false;
-                    }
-                    else if (slots[at].id == 0 || at == self)
-                    {
-                        probing = false;
-                    }
-                    else if (at == mask)
-                    {
-                        at = UINT32_MAX;
-                        probing = false;
-                    }
-                    else
-                    {
-                        at += 1u;
-                    }
+                    wraps = at == mask;
+                    at = (at + 1u) & mask;
+                    region = at >> shift;
+                    id = (uint32_t)_mm_cvtsi128_si32(_mm_maskz_loadu_epi32((__mmask8)((at < frontier[region]) & (at != self) & !wraps), &slots[at].id));
                 }
+                const uint32_t past = at + 1u > frontier[region] ? at + 1u : frontier[region];
+                frontier[region] = wraps ? frontier[region] : past;
+                at = wraps ? UINT32_MAX : at;
                 // A name that stays isn't written: its line is left clean.
                 const bool stays = at == self;
                 _mm256_storeu_si256((__m256i*)(in_place && !stays ? slots + self : &spill), zero);

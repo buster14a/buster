@@ -4467,6 +4467,33 @@ static TypeId check_input_expression_type(CheckInputReader* reader, uint32_t tok
     return type;
 }
 
+static bool check_input_library_enabled(const BuiltinIntrinsicInfo* info, const PPOptions* options);
+
+// clang gives an identifier-list definition of an enabled library builtin no -Wdeprecated-non-prototype when the definition
+// has external linkage at file scope and merges with the builtin's implicit declaration (#4427). That declaration is the
+// visible one unless a written file-scope declaration of the name came first: an earlier call only creates it, and a
+// block-scope declaration doesn't change the file-scope binding. `external_linkage` comes from the specifiers, because
+// check_input_declaration sets the linkage bits after this definition's diagnostics.
+static bool check_input_kr_library_merge(CheckInputReader* reader, uint32_t token, bool external_linkage)
+{
+    bool merged = false;
+    if (external_linkage && reader->pp != NULL && reader->scope_count == 0)
+    {
+        const uint32_t name = reader->parser->tokens.names[token];
+        const InternSpan span = reader->pp->table->spans[name];
+        const BuiltinIntrinsicInfo* info = builtin_intrinsic_lookup((const char*)reader->pp->table->records + span.offset, span.length);
+        if (info != NULL && memchr(info->attributes, 'f', info->attributes_length) != NULL &&
+            check_input_library_enabled(info, &reader->pp->options))
+        {
+            const uint32_t visible = c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, name);
+            const uint32_t declaration = visible != 0 ? reader->bindings.declaration[visible - 1] : BUSTER_CHECK_NONE;
+            merged = visible == 0 || (reader->output->function_flags != NULL && declaration < reader->parser->tokens.count &&
+                                      (reader->output->function_flags[declaration] & CHECK_INPUT_FUNCTION_IMPLICIT_LIBRARY) != 0);
+        }
+    }
+    return merged;
+}
+
 // Only source diagnostics that cannot be carried by a retained expression need this list. Type-only queries
 // may revisit a call; adjacent repetitions coalesce here, and the report collector coalesces by source token.
 static void check_input_kr_diagnostic(CheckInputReader* reader, uint32_t token, uint32_t warning, uint32_t body)
@@ -14560,7 +14587,10 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 {
                     body += 1;
                 }
-                if (body < count)
+                // A library builtin's merge silences the definition's warning (#4427). In a lane, check_input_kr_diagnostic
+                // refuses the lane, and the sequential reader decides.
+                const bool external_linkage = !is_static && check_input_attribute_of(attributes, CHECK_ATTRIBUTE_INTERNAL_LINKAGE) == NULL;
+                if (body < count && (reader->lane || !check_input_kr_library_merge(reader, name, external_linkage)))
                 {
                     check_input_kr_diagnostic(reader, name, CHECK_WARNING_KR_DEFINITION, body);
                 }
@@ -15781,7 +15811,10 @@ static bool check_input_non_prototype_merge(CheckInputReader* reader, uint32_t t
 // policy) and its prototype decodes (a row without a type, or one naming a FILE, jmp_buf, sigjmp_buf or ucontext_t the
 // unit hasn't declared at file scope yet, declares none), then merges the declaration with it. A function whose type the
 // prototype doesn't accept is clang's -Wincompatible-library-redeclaration (rows with attribute T too, once their types
-// decode), and keeps its own type; an object is an error ("redefinition as different kind of symbol").
+// decode), and keeps its own type; an object is an error ("redefinition as different kind of symbol"). A row whose prototype
+// names a FILE the unit hasn't declared, a function's or an object's, is clang's -Wbuiltin-requires-header (#4426), unless
+// the row has attribute T (allowTypeMismatch): every jmp_buf and ucontext_t row has it, so clang's
+// -Wincomplete-setjmp-declaration and its <ucontext.h> header warning can't arise, and only <stdio.h> is named.
 static __attribute__((noinline)) void check_input_library_first_declaration(CheckInputReader* reader, uint32_t token, uint32_t point, CBindingKind kind)
 {
     const uint32_t name = reader->parser->tokens.names[token];
@@ -15797,7 +15830,28 @@ static __attribute__((noinline)) void check_input_library_first_declaration(Chec
         reader->output->resource |= decoded.types.status == BUILTIN_INTRINSIC_TYPES_CAPACITY;
     }
     const bool builtin = library && decoded.types.status == BUILTIN_INTRINSIC_TYPES_SUCCESS;
-    if (builtin && kind == C_BINDING_OBJECT)
+    // The type the decoding stopped at, as an implicit declaration's header warning reads it (check_input_implicit_function),
+    // which gives an implicit declaration's own warning: this one is a written declaration's.
+    const uint8_t* flags = reader->output->function_flags;
+    const bool written = kind == C_BINDING_OBJECT || flags == NULL || (flags[token] & CHECK_INPUT_FUNCTION_IMPLICIT) == 0;
+    const bool header = library && written && memchr(info->attributes, 'T', info->attributes_length) == NULL &&
+                        decoded.types.status == BUILTIN_INTRINSIC_TYPES_UNSUPPORTED &&
+                        (decoded.types.unsupported & BUSTER_INTRINSIC_TYPE_UNSUPPORTED_CONTEXT) != 0 &&
+                        decoded.types.error_offset < info->encoding_length && info->encoding[decoded.types.error_offset] == 'P';
+    if (header && !reader->output->resource)
+    {
+        const CheckWarningEvent event = {
+            .id = CHECK_WARNING_ID_BUILTIN_HEADER,
+            .kind = CHECK_WARNING_EVENT_BUILTIN_HEADER,
+            .token = token,
+            .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+            .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+            .completion = point,
+            .payload = { .name = name, .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+        };
+        check_input_warning_event(reader, &event, NULL, 0);
+    }
+    else if (builtin && kind == C_BINDING_OBJECT)
     {
         check_input_report(reader, token, CHECK_INPUT_LIBRARY_KIND_REDEFINITION);
     }
