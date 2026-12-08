@@ -301,6 +301,15 @@ static __attribute__((noinline, cold)) void tape_cc_hint_close(TapeCC* cc, TapeV
     {
         tape_cc_bail(cc, "__builtin_assume of a value that isn't scalar");
     }
+    // (__builtin_expect's expected value is a long too, #4332.)
+    if (expect != 0 && argc == 2u)
+    {
+        const uint32_t cls = tape_cc_decay(cc, args + 1);
+        if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR) || cls == TAPE_CLASS_PTR)
+        {
+            tape_cc_bail(cc, "__builtin_expect of a value that isn't arithmetic");
+        }
+    }
     for (uint32_t i = expect; i < argc; i += 1)
     {
         tape_cc_discard(cc, args + i);
@@ -818,13 +827,16 @@ static void tape_cc_incdec(TapeCC* cc, uint32_t token, bool postfix, bool used)
 
 #define BUSTER_TAPE_CALL_ARGS 64u
 
-// An argument's bit among its call's made zeros (TapeOp.flags, tape_cc_call): the first seven's own, the eighth the
-// rest's. Without a branch, which the compile's count would count at every argument (tools/ci/compile-count.sh).
-#define BUSTER_TAPE_ARGUMENT_BIT(i) ((i) - (((i) - 7u) & (0u - (uint32_t)((i) > 7u))))
+// An argument's bit among its call's made zeros (TapeOp.flags, and TapeOp.token above it: a call has no token of its
+// own; tape_cc_call): the first fifteen's own, the sixteenth the rest's, so the first stack arguments keep theirs too.
+// Without a branch, which the compile's count would count at every argument (tools/ci/compile-count.sh).
+#define BUSTER_TAPE_ARGUMENT_BIT(i) ((i) - (((i) - 15u) & (0u - (uint32_t)((i) > 15u))))
+// A call's marks, the 16 bits of its flags and token.
+#define BUSTER_TAPE_CALL_MARKS(op) ((uint32_t)(op)->flags | ((uint32_t)(op)->token << 8))
 // The bit is also an argument's that is a bit pattern (BUSTER_TAPE_LAST_BIT_PATTERN), never 0: argument `i`'s shape
-// for its conversion check, `v` its value. (The eighth bit is the rest's together, so a pattern there says nothing.)
+// for its conversion check, `v` its value. (The sixteenth bit is the rest's together, so a pattern there says nothing.)
 #define BUSTER_TAPE_ARGUMENT_SHAPE(made_zeros, i, v)                                                                    \
-    (((made_zeros) >> BUSTER_TAPE_ARGUMENT_BIT(i)) & 1u) * ((v)->imm == 0 ? BUSTER_TAPE_LAST_CAST : (i) < 7u ? BUSTER_TAPE_LAST_BIT_PATTERN : 0u)
+    (((made_zeros) >> BUSTER_TAPE_ARGUMENT_BIT(i)) & 1u) * ((v)->imm == 0 ? BUSTER_TAPE_LAST_CAST : (i) < 15u ? BUSTER_TAPE_LAST_BIT_PATTERN : 0u)
 // An argument's bit, for its value `v` and shape `last`: a 0 an operation made, or a bit pattern.
 #define BUSTER_TAPE_ARGUMENT_MARK(v, last) \
     ((uint32_t)((v)->kind == TAPE_VALUE_IMM) & ((((uint32_t)((v)->imm == 0) & (uint32_t)((last) != 0)) | (uint32_t)(((last) & BUSTER_TAPE_LAST_BIT_PATTERN) != 0))))
@@ -1594,9 +1606,9 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
     const uint32_t argc = (uint32_t)(cc->vtop - callee);
     // The arguments that are a 0 an operation made (`1 - 1`, a cast's): for a pointer's parameter, clang's
     // -Wnon-literal-null-conversion. The commas marked the others; the last one's shape is the current one (#3820; past
-    // the seventh, any one's mark is every constant 0's: wider).
+    // the fifteenth, any one's mark is every constant 0's: wider).
     const uint32_t last_slot = BUSTER_TAPE_ARGUMENT_BIT(argc - 1u);
-    const uint32_t made_zeros = op->flags | (((uint32_t)(argc != 0) & BUSTER_TAPE_ARGUMENT_MARK(cc->vtop, cc->last)) << last_slot);
+    const uint32_t made_zeros = BUSTER_TAPE_CALL_MARKS(op) | (((uint32_t)(argc != 0) & BUSTER_TAPE_ARGUMENT_MARK(cc->vtop, cc->last)) << last_slot);
     cc->last = (calls & (BUSTER_TAPE_CALL_PURE | BUSTER_TAPE_CALL_NORETURN | BUSTER_TAPE_CALL_MUST_USE)) ^ BUSTER_TAPE_LAST_EFFECT;
     if (argc == 3 && args[2].kind == TAPE_VALUE_IMM && args[2].imm == 0 &&
         callee->kind == TAPE_VALUE_GLOBAL &&
@@ -2960,9 +2972,10 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
             // object still holds the old (rax takes what it holds where it doesn't). The result is the old or the new.
             const uint32_t cls = argc == 3u && args[2].kind == TAPE_VALUE_IMM ? tape_cc_atomic_object(cc, args, false) : TAPE_CLASS_VOID;
             const uint32_t value_class = cls != TAPE_CLASS_VOID ? tape_cc_decay(cc, args + 1) : TAPE_CLASS_VOID;
-            if (cls == TAPE_CLASS_VOID || !tape_class_in(value_class, BUSTER_TAPE_CLASSES_INTEGER))
+            // (A bitwise operation on a pointer object is clang's error, #4332: the object is an integer.)
+            if (cls == TAPE_CLASS_VOID || !tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) || !tape_class_in(value_class, BUSTER_TAPE_CLASSES_INTEGER))
             {
-                tape_cc_bail(cc, "an atomic builtin the path doesn't make");
+                tape_cc_bail(cc, "an atomic builtin the path doesn't make, or a bitwise one on a pointer");
                 break;
             }
             static const uint8_t alus[6] = { 0x0b, 0x23, 0x33, 0x0b, 0x23, 0x33 }; // or, and, xor r, r/m
@@ -3326,8 +3339,13 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
             }
             else
             {
-                // (Its second argument was dropped where its code isn't kept, tape_cc_hint_close.)
+                // (Its second argument was dropped where its code isn't kept, tape_cc_hint_close.) A pointer, or
+                // anything but an arithmetic value, passed as its long is clang's error (#4332).
                 const uint32_t cls = tape_cc_decay(cc, args);
+                if (__builtin_expect(!tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR) || cls == TAPE_CLASS_PTR, 0))
+                {
+                    tape_cc_bail(cc, "__builtin_expect of a value that isn't arithmetic");
+                }
                 if (args->kind == TAPE_VALUE_FLAGS)
                 {
                     tape_cc_flags_to_reg(cc, args);
@@ -3792,6 +3810,18 @@ static __attribute__((noinline, cold)) void tape_cc_precedence_check(TapeCC* cc,
                                                                  ((right & BUSTER_TAPE_LAST_ADDRESS) != 0 && a->kind == TAPE_VALUE_IMM && a->imm == 0));
     // -w suppresses the precedence warnings and -Wtautological-pointer-compare, but clang rejects chained relational
     // comparisons even with -w.
+    // A shift's alone is what the reporting variant says (#4403, c_tape_report.c): there the full expression is looked
+    // at again at its end, and here the unit leaves for it (Tape.bail_reportable, where it is the first reason).
+    const bool said = shifted && !chained && !questioned && !negated && !null && !cc->request->quiet;
+#if BUSTER_TAPE_REPORT
+    if (said)
+    {
+        tape_report_pending(cc, token, left, right);
+    }
+    else
+#else
+    cc->tape->bail_reportable |= said && cc->bail == NULL;
+#endif
     if (chained || (!cc->request->quiet && (questioned || shifted || negated || null)))
     {
         tape_cc_bail(cc, null ? "an address compared with null (-Wtautological-pointer-compare)" :
@@ -4687,10 +4717,13 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeC
     if (kind == TAPE_OP_CALL)
     {
         // An argument that is a 0 an operation made (#3820, tape_cc_call): the call's flags keep it, a bit for each of the
-        // first seven and one for the rest. The next argument starts without an operation of its own.
+        // first fifteen and one for the rest, the flags' low eight and the token's high ones (BUSTER_TAPE_CALL_MARKS).
+        // The next argument starts without an operation of its own.
         const uint32_t argument = (uint32_t)(cc->vtop - cc->values) - cc->otop->a - 1u;
         const uint32_t slot = BUSTER_TAPE_ARGUMENT_BIT(argument);
-        cc->otop->flags |= (uint8_t)(BUSTER_TAPE_ARGUMENT_MARK(cc->vtop, cc->last) << slot);
+        const uint32_t mark = BUSTER_TAPE_ARGUMENT_MARK(cc->vtop, cc->last) << slot;
+        cc->otop->flags |= (uint8_t)mark;
+        cc->otop->token |= (uint8_t)(mark >> 8);
         cc->last = 0;
         // The argument's condition can't wait under the next one's code.
         if (cc->vtop->kind == TAPE_VALUE_FLAGS)

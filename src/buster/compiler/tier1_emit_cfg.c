@@ -944,6 +944,9 @@ static Tier1EmitError tier1_emit_cfg_problem(const Tier1SelectPlan* plan, const 
     uint32_t* phi_values = ok ? ir_allocate(output, (uint64_t)phi_count + 1, 4, &ok) : 0;
     uint32_t* phi_operand_offsets = ok ? ir_allocate(output, (uint64_t)phi_count + 1, 4, &ok) : 0;
     uint32_t* phi_operands = ok ? ir_allocate(output, (uint64_t)operand_count + 1, 4, &ok) : 0;
+    // The joins' position table (#4408, tier1_cfg_join_enter): an entry per IR block, cleared, and one per edge.
+    uint32_t* join_slots = ok ? ir_allocate(scratch, (uint64_t)function->block_count + 1, 4, &ok) : 0;
+    uint32_t* join_firsts = ok ? ir_allocate(scratch, (uint64_t)edges + 1, 4, &ok) : 0;
     error = ok || error != TIER1_EMIT_OK ? error : TIER1_EMIT_MEMORY;
     if (error == TIER1_EMIT_OK)
     {
@@ -1107,6 +1110,10 @@ static Tier1EmitError tier1_emit_cfg_problem(const Tier1SelectPlan* plan, const 
             const uint32_t first = b < added ? 0 : function->block_offsets[b - added];
             const uint32_t end = b < added ? 0 : function->block_offsets[b - added + 1];
             bool leading = true;
+            // The join's position table (tier1_cfg_join_enter) over its predecessors' row.
+            const uint32_t* row = predecessors + predecessor_offsets[b];
+            const uint32_t width = predecessor_offsets[b + 1] - predecessor_offsets[b];
+            tier1_cfg_join_enter(row, width, added, function->block_count, join_slots, join_firsts);
             for (uint32_t node = first; error == TIER1_EMIT_OK && node < end; node += 1)
             {
                 const bool is_phi = function->op[node] == IR_PHI;
@@ -1118,34 +1125,24 @@ static Tier1EmitError tier1_emit_cfg_problem(const Tier1SelectPlan* plan, const 
                 {
                     phi_values[phi] = node_values[node];
                     phi_operand_offsets[phi] = operand;
-                    for (uint32_t e = predecessor_offsets[b]; error == TIER1_EMIT_OK && e < predecessor_offsets[b + 1]; e += 1)
+                    // Each predecessor's pair in one pass over the phi's pairs (#4408), then its value.
+                    uint32_t* operands = phi_operands + operand;
+                    tier1_cfg_join_incoming(function->extra + function->a[node], function->b[node], function->block_count, join_slots, join_firsts, width, operands);
+                    for (uint32_t j = 0; error == TIER1_EMIT_OK && j < width; j += 1)
                     {
-                        const uint32_t source = predecessors[e] - added;
-                        uint32_t incoming = BUSTER_IR_NONE;
-                        // The last pair from `source`. Under MSan the scan stays scalar: clang's vector form (znver5's,
-                        // 16 pairs a step) gathers the matching pairs' values into a vector whose other lanes are
-                        // undefined, and MSan checks that whole vector where it takes the last matching lane, so it
-                        // reports lanes the scan never reads (tier1_cfg_ir.c's scan has the same pragma). Release
-                        // builds keep the vector form.
-#if __has_feature(memory_sanitizer)
-#pragma clang loop vectorize(disable) interleave(disable)
-#endif
-                        for (uint32_t pair = 0; pair < function->b[node]; pair += 1)
-                        {
-                            const uint32_t* entry = function->extra + function->a[node] + (uint64_t)pair * 2;
-                            incoming = entry[0] == source ? entry[1] : incoming;
-                        }
+                        const uint32_t incoming = operands[j];
                         // An undef operand is no value: the edge moves nothing for it (tier1_cfg.c), and the plan
                         // computes no undef for it (tier1_select_plan).
                         const bool undefined = incoming < count && function->op[incoming] == IR_UNDEF;
                         const uint32_t v = undefined ? BUSTER_TIER1_CFG_NONE : incoming < count ? node_values[incoming] : BUSTER_TIER1_CFG_NONE;
                         error = v != BUSTER_TIER1_CFG_NONE || undefined ? error : TIER1_EMIT_INVALID;
-                        phi_operands[operand] = v;
-                        operand += 1;
+                        operands[j] = v;
                     }
+                    operand += width;
                     phi += 1;
                 }
             }
+            tier1_cfg_join_leave(row, width, added, function->block_count, join_slots);
         }
         phi_offsets[blocks] = phi;
         phi_operand_offsets[phi] = operand;

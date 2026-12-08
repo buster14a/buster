@@ -1202,7 +1202,8 @@ static __attribute__((noinline)) uint8_t node_census_declaration_facts_make(cons
     else if (asked == BUSTER_NODE_CENSUS_DECLARATION_CALLEE_KNOWN)
     {
         const String8 spelled = { .pointer = (char*)intern_bytes(s->pp->table, name), .length = intern_length(s->pp->table, name) };
-        const bool callee = check_common_format_index(spelled, &s->pp->options) != UINT32_MAX ||
+        bool list_arguments = false;
+        const bool callee = check_common_format_index(spelled, &s->pp->options, &list_arguments) != UINT32_MAX ||
                             node_census_attributed(input, declaration, node_census_callee_kinds, BUSTER_ARRAY_LENGTH(node_census_callee_kinds)) ||
                             node_census_conditioned(input, declaration);
         facts |= callee ? BUSTER_NODE_CENSUS_DECLARATION_CALLEE : 0;

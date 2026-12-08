@@ -279,15 +279,21 @@ has its own templates, 192 of them by the function's saves and whether it
 allocates or has a frame pointer (`unwind_tail_shape`), each holding as many
 tail calls one after another as sixteen events and 64 bytes do: a step loads
 their events' ends, subtracts each one's predecessor in the register, and fills,
-compacts and stores them as one template's chunk is. Until 2026-12-06 an exact
+compacts and stores them as one template's chunk is. A frameless function's
+template is its 17-byte header alone, with no advances to compact: it is stored
+from its CIE pointer and range in one masked store, without the template's
+holes, and its tail calls follow (#4334). Until 2026-12-06 an exact
 writer appended those functions' instructions one by one in their lanes
 (`unwind_fixed_scalar`, `unwind_tails_scalar`); "Checks and measurements" has
 its gate.
 
 The capacity pass computes each FDE's compact size from its transition deltas
-before any output store. The emission pass recomputes those bounded batch
-sizes and places consecutive FDEs from them, so every published relocation and
-backward CIE pointer uses the compact layout. A function in parts has its
+before any output store. The emission pass recomputes the fixed lanes' bounded
+batch sizes and places consecutive FDEs from them, so every published
+relocation and backward CIE pointer uses the compact layout; a function in
+parts and a row program are sized once, in the capacity pass: their writers
+return the bytes they wrote, and a part's FDE stores its length last (#4334).
+A function in parts has its
 template's sizes (`unwind_prologues`, `unwind_ends`) and its tail calls'
 segments less the operand bytes its deltas don't need, counted sixteen deltas
 a comparison (`unwind_parts_bytes`). General row programs keep the row writer

@@ -1484,12 +1484,52 @@ static inline uint32_t tape_cc_attr_action(const TapeCC* cc, uint32_t ident)
     return action;
 }
 
-static __attribute__((noinline, cold)) uint8_t tape_cc_mode_size(const TapeCC* cc, uint32_t ident)
+// Whether clang knows a mode's name, without its keyword's underscores (parseModeAttrArg, as c_check_attribute.c's
+// check_input_mode_vector and check_input_mode_width read it): a vector prefix (V, a power of two, then a name of two
+// letters or more) aside, a width's letter and I, F or C, or word, byte, pointer or unwind_word. An unknown one is
+// clang's error (#4332).
+static __attribute__((noinline, cold)) bool tape_cc_mode_known(const char* name, uint32_t len)
+{
+    if (len >= 4u && name[0] == 'V')
+    {
+        uint32_t position = 1;
+        uint64_t count = 0;
+        bool overflow = false;
+        while (position + 1u <= len - 1u && name[position] >= '0' && name[position] <= '9')
+        {
+            const uint32_t digit = (uint32_t)(name[position] - '0');
+            overflow = overflow || count > (UINT64_MAX - digit) / 10u;
+            count = overflow ? 0u : count * 10u + digit;
+            position += 1;
+        }
+        if (position > 1u && !overflow && count != 0 && (count & (count - 1u)) == 0)
+        {
+            name += position;
+            len -= position;
+        }
+    }
+    bool known = false;
+    if (len == 2u)
+    {
+        const char first = name[0];
+        const char second = name[1];
+        const bool sized = first == 'Q' || first == 'H' || first == 'S' || first == 'D' || first == 'X' || first == 'T' || ((first == 'K' || first == 'I') && second != 'I');
+        known = sized && (second == 'F' || second == 'C' || second == 'I');
+    }
+    else
+    {
+        known = (len == 4u && (memcmp(name, "word", 4u) == 0 || memcmp(name, "byte", 4u) == 0)) || (len == 7u && memcmp(name, "pointer", 7u) == 0) ||
+                (len == 11u && memcmp(name, "unwind_word", 11u) == 0);
+    }
+    return known;
+}
+
+static __attribute__((noinline, cold)) uint8_t tape_cc_mode_size(TapeCC* cc, uint32_t ident)
 {
     uint8_t size = 0xffu;
     const char* name = tape_ident_text(cc->tape->names, ident);
     uint32_t len = tape_ident_length(cc->tape->names, ident);
-    if (len > 4u && name[0] == '_' && name[1] == '_' && name[len - 2u] == '_' && name[len - 1u] == '_')
+    if (len >= 4u && name[0] == '_' && name[1] == '_' && name[len - 2u] == '_' && name[len - 1u] == '_')
     {
         name += 2u;
         len -= 4u;
@@ -1500,6 +1540,10 @@ static __attribute__((noinline, cold)) uint8_t tape_cc_mode_size(const TapeCC* c
         {
             size = tape_mode_names[i].size;
         }
+    }
+    if (size == 0xffu && !tape_cc_mode_known(name, len))
+    {
+        tape_cc_bail(cc, "an unknown machine mode");
     }
     return size;
 }
@@ -4009,12 +4053,18 @@ static inline bool tape_cc_plain_declarator(TapeCC* cc, uint32_t base, uint32_t*
 // False where it left.
 static __attribute__((noinline, cold)) bool tape_cc_register_param(TapeCC* cc, const TapeSpec* spec, bool own, uint32_t index)
 {
-    const bool ok = spec->storage == TAPE_STORAGE_REGISTER && (spec->flags & (BUSTER_TAPE_SPEC_THREAD | BUSTER_TAPE_SPEC_INLINE)) == 0;
-    if (!ok)
+    // (_Alignas on a parameter is clang's error, #4332: the one test that finds a storage class finds it too.)
+    const bool aligned = (spec->attributes.flags & BUSTER_TAPE_ATTR_ALIGNAS) != 0;
+    const bool ok = (spec->storage == TAPE_STORAGE_NONE || spec->storage == TAPE_STORAGE_REGISTER) && (spec->flags & (BUSTER_TAPE_SPEC_THREAD | BUSTER_TAPE_SPEC_INLINE)) == 0 && !aligned;
+    if (aligned)
+    {
+        tape_cc_bail(cc, "_Alignas on a function parameter");
+    }
+    else if (!ok)
     {
         tape_cc_bail(cc, "a parameter with a storage class other than register, _Thread_local or inline");
     }
-    else if (own && index < 32u)
+    else if (own && index < 32u && spec->storage == TAPE_STORAGE_REGISTER)
     {
         cc->register_params |= UINT32_C(1) << index;
     }
@@ -4175,7 +4225,8 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                 {
                     tape_cc_bail(cc, "a parameter without a type (an identifier list or a syntax error)");
                 }
-                else if (__builtin_expect((spec.storage | (spec.flags & (BUSTER_TAPE_SPEC_THREAD | BUSTER_TAPE_SPEC_INLINE))) != 0, 0) && !tape_cc_register_param(cc, &spec, f->names_wanted != 0 && depth == 0, staged - f->param_base))
+                else if (__builtin_expect((uint32_t)spec.storage | (spec.flags & (BUSTER_TAPE_SPEC_THREAD | BUSTER_TAPE_SPEC_INLINE)) | (spec.attributes.flags & BUSTER_TAPE_ATTR_ALIGNAS), 0) &&
+                         !tape_cc_register_param(cc, &spec, f->names_wanted != 0 && depth == 0, staged - f->param_base))
                 {
                 }
                 else if (staged < BUSTER_TAPE_DECLARATOR_PARAMS && tape_cc_plain_declarator(cc, spec.type, &staged_types[staged], &staged_names[staged], &own_const))
@@ -5582,12 +5633,18 @@ static uint32_t tape_cc_enum_body(TapeCC* cc, bool* out_of_int)
     int64_t lowest = 0;
     int64_t greatest = 0;
     bool implicit_past = false;
+    bool any = false;
     bool running = true;
     while (running)
     {
         const uint32_t kind = tape_cc_peek(cc, 0);
         if (kind == TAPE_RBRACE)
         {
+            // An enum without an enumerator is clang's error (#4332).
+            if (__builtin_expect(!any, 0))
+            {
+                tape_cc_bail(cc, "an enum without an enumerator");
+            }
             cc->pos += 1;
             running = false;
         }
@@ -5600,6 +5657,7 @@ static uint32_t tape_cc_enum_body(TapeCC* cc, bool* out_of_int)
         {
             const uint32_t ident = cc->data[cc->pos];
             cc->pos += 1;
+            any = true;
             TapeAttributes ignored = { 0 };
             tape_cc_attributes(cc, &ignored);
             // A name a file-scope declaration already has, an enumerator's among them, or a mode on an enumerator:
@@ -6159,13 +6217,20 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                         f->has_bitfield = 1;
                         const int64_t width = tape_cc_const_int_value(cc);
                         const uint32_t unit = tape_cc_size(cc, type);
+                        // A _Bool's width is one bit (#4332).
+                        const int64_t widest = cls == TAPE_CLASS_BOOL ? 1 : (int64_t)unit * 8;
                         // (A named bit-field of no width is clang's error, #3820.)
                         // (A bit-field of an aligned view's type is laid out by the view's alignment, #4329, which the
                         // path's storage units don't take.)
-                        if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) || width < 0 || width > (int64_t)unit * 8 || (width == 0 && declarator.name != 0) ||
+                        if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) || width < 0 || width > widest || (width == 0 && declarator.name != 0) ||
                             tape_cc_is_aligned_view(cc, type))
                         {
                             tape_cc_bail(cc, "a bit-field the path doesn't lay out, a named one of no width, or one of an aligned typedef's type");
+                        }
+                        else if (((declarator.attributes.flags | spec.attributes.flags) & BUSTER_TAPE_ATTR_ALIGNAS) != 0)
+                        {
+                            // _Alignas on a bit-field is clang's error (#4332).
+                            tape_cc_bail(cc, "_Alignas on a bit-field");
                         }
                         else if (f->packed)
                         {

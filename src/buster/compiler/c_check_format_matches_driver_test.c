@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Original #1447 format contract regressions. Keep full ordered diagnostics, including source columns and notes,
-// against the pinned Clang oracle; exercise ordinary and deferred body reading with different lane counts.
+// Original #1447 format contract regressions, and #4491's library va_list printfs (library_va_list.c). Keep full
+// ordered diagnostics, including source columns and notes, against the pinned Clang oracle; exercise ordinary and
+// deferred body reading with different lane counts.
 
 static void check_test_driver_format_matches(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
@@ -23,6 +24,7 @@ static void check_test_driver_format_matches(CheckTest* test, const char* clang,
         { "closed_scopes.c", NULL, 0, 5, 5 },
         { "conversions.c", NULL, 0, 11, 10 },
         { "conversions.c", "-Wformat-signedness", 0, 13, 12 },
+        { "library_va_list.c", NULL, 0, 6, 0 },
         { "literals.c", NULL, 0, 4, 4 },
         { "malformed.c", NULL, 0, 17, 7 },
         { "multiple.c", NULL, 0, 10, 8 },
