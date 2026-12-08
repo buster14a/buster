@@ -818,13 +818,16 @@ static void tape_cc_incdec(TapeCC* cc, uint32_t token, bool postfix, bool used)
 
 #define BUSTER_TAPE_CALL_ARGS 64u
 
-// An argument's bit among its call's made zeros (TapeOp.flags, tape_cc_call): the first seven's own, the eighth the
-// rest's. Without a branch, which the compile's count would count at every argument (tools/ci/compile-count.sh).
-#define BUSTER_TAPE_ARGUMENT_BIT(i) ((i) - (((i) - 7u) & (0u - (uint32_t)((i) > 7u))))
+// An argument's bit among its call's made zeros (TapeOp.flags, and TapeOp.token above it: a call has no token of its
+// own; tape_cc_call): the first fifteen's own, the sixteenth the rest's, so the first stack arguments keep theirs too.
+// Without a branch, which the compile's count would count at every argument (tools/ci/compile-count.sh).
+#define BUSTER_TAPE_ARGUMENT_BIT(i) ((i) - (((i) - 15u) & (0u - (uint32_t)((i) > 15u))))
+// A call's marks, the 16 bits of its flags and token.
+#define BUSTER_TAPE_CALL_MARKS(op) ((uint32_t)(op)->flags | ((uint32_t)(op)->token << 8))
 // The bit is also an argument's that is a bit pattern (BUSTER_TAPE_LAST_BIT_PATTERN), never 0: argument `i`'s shape
-// for its conversion check, `v` its value. (The eighth bit is the rest's together, so a pattern there says nothing.)
+// for its conversion check, `v` its value. (The sixteenth bit is the rest's together, so a pattern there says nothing.)
 #define BUSTER_TAPE_ARGUMENT_SHAPE(made_zeros, i, v)                                                                    \
-    (((made_zeros) >> BUSTER_TAPE_ARGUMENT_BIT(i)) & 1u) * ((v)->imm == 0 ? BUSTER_TAPE_LAST_CAST : (i) < 7u ? BUSTER_TAPE_LAST_BIT_PATTERN : 0u)
+    (((made_zeros) >> BUSTER_TAPE_ARGUMENT_BIT(i)) & 1u) * ((v)->imm == 0 ? BUSTER_TAPE_LAST_CAST : (i) < 15u ? BUSTER_TAPE_LAST_BIT_PATTERN : 0u)
 // An argument's bit, for its value `v` and shape `last`: a 0 an operation made, or a bit pattern.
 #define BUSTER_TAPE_ARGUMENT_MARK(v, last) \
     ((uint32_t)((v)->kind == TAPE_VALUE_IMM) & ((((uint32_t)((v)->imm == 0) & (uint32_t)((last) != 0)) | (uint32_t)(((last) & BUSTER_TAPE_LAST_BIT_PATTERN) != 0))))
@@ -1594,9 +1597,9 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
     const uint32_t argc = (uint32_t)(cc->vtop - callee);
     // The arguments that are a 0 an operation made (`1 - 1`, a cast's): for a pointer's parameter, clang's
     // -Wnon-literal-null-conversion. The commas marked the others; the last one's shape is the current one (#3820; past
-    // the seventh, any one's mark is every constant 0's: wider).
+    // the fifteenth, any one's mark is every constant 0's: wider).
     const uint32_t last_slot = BUSTER_TAPE_ARGUMENT_BIT(argc - 1u);
-    const uint32_t made_zeros = op->flags | (((uint32_t)(argc != 0) & BUSTER_TAPE_ARGUMENT_MARK(cc->vtop, cc->last)) << last_slot);
+    const uint32_t made_zeros = BUSTER_TAPE_CALL_MARKS(op) | (((uint32_t)(argc != 0) & BUSTER_TAPE_ARGUMENT_MARK(cc->vtop, cc->last)) << last_slot);
     cc->last = (calls & (BUSTER_TAPE_CALL_PURE | BUSTER_TAPE_CALL_NORETURN | BUSTER_TAPE_CALL_MUST_USE)) ^ BUSTER_TAPE_LAST_EFFECT;
     if (argc == 3 && args[2].kind == TAPE_VALUE_IMM && args[2].imm == 0 &&
         callee->kind == TAPE_VALUE_GLOBAL &&
@@ -4686,10 +4689,13 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeC
     if (kind == TAPE_OP_CALL)
     {
         // An argument that is a 0 an operation made (#3820, tape_cc_call): the call's flags keep it, a bit for each of the
-        // first seven and one for the rest. The next argument starts without an operation of its own.
+        // first fifteen and one for the rest, the flags' low eight and the token's high ones (BUSTER_TAPE_CALL_MARKS).
+        // The next argument starts without an operation of its own.
         const uint32_t argument = (uint32_t)(cc->vtop - cc->values) - cc->otop->a - 1u;
         const uint32_t slot = BUSTER_TAPE_ARGUMENT_BIT(argument);
-        cc->otop->flags |= (uint8_t)(BUSTER_TAPE_ARGUMENT_MARK(cc->vtop, cc->last) << slot);
+        const uint32_t mark = BUSTER_TAPE_ARGUMENT_MARK(cc->vtop, cc->last) << slot;
+        cc->otop->flags |= (uint8_t)mark;
+        cc->otop->token |= (uint8_t)(mark >> 8);
         cc->last = 0;
         // The argument's condition can't wait under the next one's code.
         if (cc->vtop->kind == TAPE_VALUE_FLAGS)

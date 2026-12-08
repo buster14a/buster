@@ -6818,6 +6818,23 @@
         .loud = true,
     },
     {
+        .name = "bit patterns as stack arguments, the eighth on: as clang, quiet (-Wconstant-conversion)",
+        .argument = 1,
+        .expected = -165067,
+        .source = "static long take(long a, long b, long c, long d, long e, long f, long g, signed char h, short i, signed char j)\n"
+                  "{\n"
+                  "    return a + b + c + d + e + f + g + h * 3 + i * 5 + j * 7;\n"
+                  "}\n"
+                  "static long word(int a, int b, int c, int d, int e, int f, int g, short h)\n"
+                  "{\n"
+                  "    return a - b + c - d + e - f + g + h;\n"
+                  "}\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    return x + take(1, 2, 3, 4, 5, 6, 7, 0xe2, 0x8001, 0x90) + word(1, 2, 3, 4, 5, 6, 7, 0xffff) + take(x, 0, 0, 0, 0, 0, 0, 0x80, 0, 0377);\n"
+                  "}\n",
+    },
+    {
         .name = "bit patterns a macro gives, object-like or function-like, in parentheses or not, and in #if: as clang, quiet (-Wconstant-conversion)",
         .argument = 1,
         .expected = -32336,

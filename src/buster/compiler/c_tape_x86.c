@@ -441,7 +441,7 @@ typedef enum TapeOpKind
 {
     TAPE_OP_BASE,              // an expression's bottom
     TAPE_OP_PAREN,
-    TAPE_OP_CALL,              // a: the callee's place on the value stack
+    TAPE_OP_CALL,              // a: the callee's place on the value stack; flags and token: its arguments' marks (BUSTER_TAPE_CALL_MARKS)
     TAPE_OP_INDEX,
     TAPE_OP_BINARY,            // token: the operator
     TAPE_OP_UNARY,             // token: the operator
