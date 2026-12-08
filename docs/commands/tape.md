@@ -142,21 +142,22 @@ piped compiles alone, on stand-in sources that `#ifdef MACRO` changes.
 taskset -c 3,11 ./build/compiler -c --tape-pipe file.c -o file.o   # one core's two threads on the 9700X
 ```
 
-With `-g` (any option that asks for source lines) a compile goes to the full
-pipeline unless `--tape` asks for this path (#3817's step 2), which writes DWARF 5:
+With `-g` (any option that asks for source lines) a compile goes to this path
+too (#4262), which writes DWARF 5; `--tape`, which asked for it before, asks
+nothing now:
 
 ```sh
-./build/compiler -c -g --tape file.c -o file.o
+./build/compiler -c -g file.c -o file.o
 llvm-dwarfdump --verify file.o
 ```
 
 `-S` of one C file goes to the path too (#3817's step 2), which prints the object it made as assembly
 (`c_tape_assembly.c`, [the driver's guide](driver.md#-s-on-the-tape-path-3817)): clang assembles the text into
-the object `-c` writes. With `-g --tape` the text has the debug sections.
+the object `-c` writes. With `-g` the text has the debug sections.
 
 ```sh
 ./build/compiler -S file.c -o file.s
-./build/compiler -S -g --tape file.c -o - | less
+./build/compiler -S -g file.c -o - | less
 ```
 
 The object is the one without `-g` with `.debug_abbrev`, `.debug_info`,
@@ -672,13 +673,24 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   draw that ran it (job 145855065893) passed in 68.3 s and printed the pipe's
   line, 30,012 windows taken in place. The harnesses' and the differential's
   piped compiles (above) run in the same rows.
-- **The driver's order.** Where the test runs in the compiler itself, three
-  command lines by the driver, each in a child of the test's, on a unit the
-  path leaves (an asm statement that is no template of this path's table): a
-  plain `-c` gives this path's log of reasons a line and the object is the full
+- **The driver's order.** Where the test runs in the compiler itself, command
+  lines by the driver, each in a child of the test's, on a unit the path
+  leaves (an asm statement that is no template of this path's table): a plain
+  `-c` gives this path's log of reasons a line and the object is the full
   pipeline's; `--no-tape` gives the log nothing; `-MD` gives it the line and the
-  full pipeline writes the rule's file; `-g` gives it nothing, and `--tape -g`
-  the line.
+  full pipeline writes the rule's file; `-g`, `--tape -g` and
+  `-gline-tables-only` give it the line (#4262), and `--no-tape -g` nothing.
+- **`-g` by default** (#4262, `tape_test_debug_options`). A unit the path
+  writes, by the driver with each option that asks for source lines (`-g`,
+  `-g1`, `-g3`, `-ggdb`, `-gline-tables-only`, `-gmlt`,
+  `-gline-directives-only`, `-gdwarf-4`, `-gdwarf-5`, `-gdwarf64`,
+  `-gmodules`, and `-g` with `-gsplit-dwarf`, `-gz`, `-gz=zstd`,
+  `-gno-column-info`, `-gembed-source` or `-gstrict-dwarf`): each object is the
+  path's, plain `-g`'s byte for byte (the full pipeline also writes plain
+  `-g`'s object for each), has `.debug_info` and runs; `-g -g0` is the plain
+  object. `-S -g` prints the path's text with its debug sections, and `-c -g`
+  of two files writes each unit's object by the path with its own. The path's
+  log has no line for any of them.
 - **Target features.** Twelve units by the driver, each for its `-march`
   (`tape_test_target_features`): 32- and 64-byte vectors with and without
   the features their instructions need, a function whose `target("avx2")`
