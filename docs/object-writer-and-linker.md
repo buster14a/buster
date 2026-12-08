@@ -3491,15 +3491,24 @@ Three passes (each had an exact twin until #2924 deleted them):
   fixups must all be `PC32`s of an addend in the column, and the last must end
   at the atom's end or its terminator's start. An atom laid out otherwise
   (other CIEs or fixups among its records, a CIE with a personality) goes to
-  the walk, record by record.
+  the walk, record by record, which also leaves which of the atom's fixups
+  are its FDEs' `pc_begin`s: a byte a fixup, zeroed 64 at a time before the
+  walk and set by a store an FDE.
 - **The table, once every symbol's reference is known**, in the dynamic
   phase (a static executable now has one too): each lane writes its share's
-  entries, in `.eh_frame`'s order, from the lanes' counts before it. For an
-  atom the vector path read, they come from its fixups' columns alone, 16 at
-  a time: each initial location its target's reference plus its addend, each
-  FDE its field's address less 8, both from the header, the first checked in
-  64 bits against int32's range and the two interleaved by `vpermt2d`. An
-  atom the walk read is walked again.
+  entries, in `.eh_frame`'s order, from the lanes' counts before it. Every
+  atom's come from its fixups' columns alone, 16 fixups at a time: each
+  initial location its target's reference plus its addend, each FDE its
+  field's address less 8, both from the header, the first checked in 64 bits
+  against int32's range and the two interleaved by `vpermt2d`. An atom the
+  vector path read has no other fixup; one the walk read has its
+  personality's and its LSDAs' among them, so each group's offsets, targets
+  and addends are first compressed by a mask of the walk's 16 bytes
+  (`vptestmb`, `vpcompressd`), and a wide addend among them gathered. The
+  targets' references are loaded one by one into a register's lanes
+  (`vpinsrd`), four at a time, as many fours as the group has: stored to the
+  stack a lane at a time and loaded together, the 64-byte load waited for
+  its stores to commit.
 - **The sort**, on lane 0 before it opens the output: a check that the
   entries are sorted, 16 at a time (the initial locations are the even words
   of two vectors, a `vpermt2d` away, compared with themselves shifted by one,
@@ -3536,7 +3545,31 @@ phase's, and the sorted check is in the open's):
 The passes on their own (`benchmark-executable`'s rows, one lane, over the
 180,000 workers' 180,010 FDEs in 900 atoms, which stay in L3 from one run to
 the next), per FDE: the count 0.70 ns by the vector path and 2.09 by the walk;
-the entries 1.00 and 3.14; the sorted check 0.073, and the sort 3.40.
+the entries 1.00 and 3.14; the sorted check 0.073, and the sort 3.40. Since
+#3454 the walk writes no entries: these atoms' count takes 0.64 ns and their
+entries 0.87, where main's took 0.65 and 1.00 the same day (2,000 workers:
+0.61 and 0.73, from 0.61 and 0.92).
+
+An atom that isn't one CIE and its FDEs, as a C++ object's with handlers is
+and 11 of a static hello world's 396 (`benchmark-executable --only unwind`: atoms made by
+hand in the shapes objects have, 1 to 1,024 FDEs each, five placements of the
+benchmark's code;
+[record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/executable-eh-frame-3454-2026-12-08)):
+
+- **Its entries are the vector pass's.** The count and then the entries take
+  0.60 to 0.90 of what the walk's two passes took, at every size and shape:
+  two CIEs and two FDEs an atom 18.9 → 15.3 ns an FDE, and 1,024 FDEs 3.37 →
+  2.02. An atom of one CIE and its FDEs takes 0.86 to 0.91 of main's, for the
+  references loaded into registers.
+- **Its count is still the walk's**, 12 to 13 ns an FDE at two FDEs an atom
+  and 1.35 to 1.59 at 1,024, which is 1.4 to 7.2% more than before it left
+  marks. Five vector forms of that count were measured against it. The best
+  takes 0.30 to 0.63 of the walk's time at 1,024 FDEs an atom and 1.66 to 1.87
+  times at two FDEs of two CIEs (a C++ object's atoms at `-O2` had 4 to 10):
+  it retires fewer instructions in more cycles, a small atom's read being one
+  chain from the fixups to the candidates' heads, the compares, a mask and a
+  stop at the second CIE, where the walk's is two lengths. So the walk stays
+  for the count; #4477 has what a vector form would need.
 
 - **Most of the cost is the bytes.** `.eh_frame` and its header are 10.1 MB
   of the largest program's 45.6 MB, 56 bytes a function (48 of FDE and 8 of

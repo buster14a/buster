@@ -210,11 +210,13 @@ says to leave it:
   with an `ABS32` there, trailing bytes and one CIE past the walk's eight
   (refused); a terminator at the end or before an FDE, a second CIE, eight
   CIEs, a fixup among the instructions and a wide addend; and initial
-  locations at int32's limits from the header and one past each. The walk
-  must count the FDEs the test knows of, or refuse the atom; the vector path
-  must count the same or leave the atom to the walk, and take every atom of
-  one CIE and its FDEs; and with table entries, both must give a reference's,
-  or refuse an entry outside int32;
+  locations at int32's limits from the header and one past each. The count
+  must be the FDEs the test knows of, or refuse the atom: the vector path's
+  for every atom of one CIE and its FDEs, which must write no marks, and the
+  walk's for the others, whose marks must be 1 for the FDEs' fixups and 0 for
+  the atom's others, no byte past them written. The table entries, from every
+  fixup of the first and from the marked fixups of the others, must be a
+  reference's, or refuse an entry outside int32;
 - the sort: tables sorted with equal neighbors, sorted but for one pair,
   reversed, random, all equal, and from `INT32_MIN` to `INT32_MAX`, of every
   count to 200 and some to 5,000: the check must say whether they are sorted,
@@ -549,8 +551,14 @@ reports medians of:
   the loads and calls through the GOT from the code generator's instructions
   (put back before each run, outside the time), relaxing them over the forms
   the relaxation wrote, and without relaxing them; and the unwind tables'
-  passes: the FDEs counted by the vector path and by the walk, their table
-  entries both ways, and the table's sorted check and sort;
+  passes: the FDEs counted, their table entries, and the table's sorted check
+  and sort. `--only unwind` runs the count, and the count and then the
+  entries, as the link does, over `.eh_frame` atoms made by hand in six shapes
+  that linked objects have, of 1 to 1,024 FDEs each: a C object's CIE and its
+  FDEs, which the vector path counts; and the walk's, a C++ object's two CIEs
+  with half or a sixteenth of the FDEs with an LSDA, a library member's CIE
+  with a personality, every FDE or two in three with an LSDA's fixup, and an
+  assembly member's two CIEs;
 - the same sizes as programs that call libc, bound against the system's
   runtime and written as dynamic PIEs the same way, with their dynamic
   symbols, relocations, RELR words and stubs (`--only dynamic` runs these

@@ -3430,10 +3430,12 @@ static void executable_test_frame_tails(ExecutableTestTally* tally)
     {
         bytes = guarded + page - size;
         memset(bytes, 0, size);
-        const uint32_t count_with_zero = executable_eh_frame_walk(&link, 0, 0, 0, 0);
+        bool plain = false;
+        uint8_t marks[1];
+        const uint32_t count_with_zero = executable_eh_frame(&link, 0, marks, &plain);
         executable_test_expect(tally, count_with_zero == (size >= 4 ? 0 : UINT32_MAX), "a short unwind tail ends only with a full terminator", size);
         bytes[0] = 4;
-        executable_test_expect(tally, executable_eh_frame_walk(&link, 0, 0, 0, 0) == UINT32_MAX, "a short unwind tail cannot contain a record", size);
+        executable_test_expect(tally, executable_eh_frame(&link, 0, marks, &plain) == UINT32_MAX, "a short unwind tail cannot contain a record", size);
     }
     if (guarded != MAP_FAILED)
     {
@@ -3510,14 +3512,26 @@ static bool executable_test_frames(uint64_t seed)
                 {
                     const uint64_t header = BUSTER_EXECUTABLE_TEST_FRAMES_HEADER;
                     const uint64_t address = BUSTER_EXECUTABLE_TEST_FRAMES_ADDRESS;
-                    const uint32_t walk = executable_eh_frame_walk(&link, atom, 0, 0, 0);
-                    const uint32_t fast = executable_eh_frame_fdes(&link, atom);
-                    executable_test_expect(&tally, walk == walked, "the walk's count", round);
-                    executable_test_expect(&tally, vector ? fast == walked : fast == UINT32_MAX, vector ? "the vector path's count" : "the vector path leaves it to the walk",
-                                           round);
-                    bool walked_vector = false;
-                    const bool counted = executable_eh_frame(&link, atom, &walked_vector) == walked;
-                    executable_test_expect(&tally, counted && walked_vector == !vector, "the count, and which read it", round);
+                    bool plain = false;
+                    // The marks, dirtied first: the walk writes a byte for each of the atom's fixups and at most the one
+                    // after them, the vector path none.
+                    uint8_t marks[BUSTER_EXECUTABLE_TEST_FRAMES_FIXUPS + 2];
+                    uint8_t marked[BUSTER_EXECUTABLE_TEST_FRAMES_FIXUPS + 2];
+                    memset(marks, 0xa5, sizeof(marks));
+                    memset(marked, 0xa5, sizeof(marked));
+                    const uint32_t read = executable_eh_frame(&link, atom, marks, &plain);
+                    executable_test_expect(&tally, read == walked, "the count", round);
+                    executable_test_expect(&tally, plain == vector, vector ? "the vector path takes an atom of one CIE and its FDEs" : "the vector path leaves it to the walk", round);
+                    // The walk's marks: the FDEs' fixups and no other, and no byte past the atom's.
+                    if (walked != UINT32_MAX && !vector)
+                    {
+                        memset(marked, 0, frames->fixup_count);
+                    }
+                    for (uint32_t j = 0; walked != UINT32_MAX && !vector && j < walked; j += 1)
+                    {
+                        marked[frames->fde_fixups[j]] = 1;
+                    }
+                    executable_test_expect(&tally, walked == UINT32_MAX || memcmp(marks, marked, sizeof(marks)) == 0, vector ? "the vector path writes no marks" : "the walk's marks", round);
                     // With entries: the reference's, from the FDEs before any terminator, or refused.
                     for (uint32_t j = 0; walked != UINT32_MAX && j < walked; j += 1)
                     {
@@ -3527,14 +3541,16 @@ static bool executable_test_frames(uint64_t seed)
                     }
                     memset(walk_entries, 0x5a, 2 * BUSTER_EXECUTABLE_TEST_FRAMES_FIXUPS * sizeof(int32_t));
                     memset(vector_entries, 0x5a, 2 * BUSTER_EXECUTABLE_TEST_FRAMES_FIXUPS * sizeof(int32_t));
-                    const uint32_t walk_with = executable_eh_frame_walk(&link, atom, walk_entries, header, address);
-                    const uint32_t entries = walked != UINT32_MAX && !refused ? walked : UINT32_MAX;
-                    executable_test_expect(&tally, walk_with == entries && (entries == UINT32_MAX || memcmp(walk_entries, expected, 8 * (uint64_t)entries) == 0),
-                                           refused ? "the walk refuses an entry outside int32" : "the walk's entries", round);
-                    // The vector path's entries, from the fixups of an atom it read.
-                    const bool fits = vector && executable_eh_frame_entries(&link, atom, vector_entries, header, address);
-                    executable_test_expect(&tally, !vector || (fits == !refused && (refused || memcmp(vector_entries, expected, 8 * (uint64_t)walked) == 0)),
-                                           refused ? "the vector path refuses an entry outside int32" : "the vector path's entries", round);
+                    // A walked atom's entries, from the fixups its marks have.
+                    const bool counted = walked != UINT32_MAX && read == walked && !plain;
+                    const bool given = counted && executable_eh_frame_entries(&link, atom, walked, marks, walk_entries, header, address);
+                    executable_test_expect(&tally, !counted || (given == !refused && (refused || memcmp(walk_entries, expected, 8 * (uint64_t)walked) == 0)),
+                                           refused ? "the marks' entries refuse one outside int32" : "the marks' entries", round);
+                    // The vector path's atom's entries, from every fixup.
+                    const bool taken = walked != UINT32_MAX && plain;
+                    const bool fits = taken && executable_eh_frame_entries(&link, atom, walked, 0, vector_entries, header, address);
+                    executable_test_expect(&tally, !taken || (fits == !refused && (refused || memcmp(vector_entries, expected, 8 * (uint64_t)walked) == 0)),
+                                           refused ? "the fixups' entries refuse one outside int32" : "the fixups' entries", round);
                     vector_taken += vector ? 1 : 0;
                     walk_taken += !vector && walked != UINT32_MAX ? 1 : 0;
                 }
