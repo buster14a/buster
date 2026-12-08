@@ -72,3 +72,18 @@ buster-fixtures v2 checker-warnings
 0071	0071.c	0	0	0	-	-fno-builtin-fprintf	fprintf without FILE or its builtin
 0072	0072.c	0	0	0	-	-	static fread without FILE
 0073	0073.c	0	0	0	-	-	block-scope fscanf object without FILE
+0074	0074.c	1	0	0	-	-	K&R strlen whose promoted char * the builtin's const char * doesn't accept (#4535)
+0075	0075.c	1	0	1	-	-	K&R abs with two parameters, an incompatible redeclaration
+0076	0076.c	2	0	0	-	-	K&R strcmp warned at each promoted parameter
+0077	0077.c	1	0	0	-	-	K&R strcmp warned at its volatile parameter alone
+0078	0078.c	1	0	0	-	-	K&R sqrtf whose float promotes to double
+0079	0079.c	2	0	0	-	-	K&R sprintf against restrict and _Nonnull parameters
+0080	0080.c	1	0	0	-	-	K&R strlen whose parameter's typedef spells its promoted type
+0081	0081.c	1	1	1	-	-	K&R strlen after an implicit call of it
+0082	0082.c	1	0	1	-	-	K&R strlen of another result, an incompatible redeclaration
+0083	0083.c	1	0	0	-	-	K&R strlen warned at its register declarator on another line
+0084	0084.c	0	0	0	-	-	K&R strlen with a const parameter
+0085	0085.c	2	0	0	-	-	K&R strchr and memchr warned at their pointers
+0086	0074.c	0	1	0	-	-pedantic-errors	K&R strlen's promoted parameter as -pedantic-errors' error
+0087	0079.c	2	0	0	-	-std=c89	K&R sprintf against __restrict parameters in C89
+0088	0074.c	0	0	0	-	-Wno-knr-promoted-parameter	K&R strlen's promoted parameter, its warning off

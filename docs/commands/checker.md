@@ -1600,6 +1600,20 @@ type. An object with that name is the error "redefinition of 'X' as different ki
 at the name (`CHECK_INPUT_LIBRARY_KIND_REDEFINITION`). A `static` declaration, a typedef, a block-scope object without
 `extern`, and every library name under `-ffreestanding` or `-fno-builtin[-NAME]` are silent, as clang's are.
 
+A K&R definition the prototype doesn't accept merges with it all the same where clang's GNU rule in `MergeFunctionDecl`
+lets it (`check_input_kr_library_promoted`, #4535; from both the first-declaration path and an implicit call's linked
+one): as many parameters, compatible results, and each parameter's promoted type compatible with the builtin's
+parameter (with the qualifiers its row writes on it, `restrict` and `const`) or else its declared type compatible up to
+qualifiers at every pointer level. Each parameter of the second kind gets `-Wknr-promoted-parameter`, an extension
+warning on by default (so `-pedantic-errors` makes it an error), at its declaration list's declarator (the identifier
+list's name where none declares it): "promoted type 'char *' of K&R function parameter is not compatible with the
+parameter type 'const char *' declared in a previous prototype", the builtin's parameter spelled from its row
+(`cbuiltin_library_spell_parameter`: `restrict`, `_Nonnull` from its `N:mode:<list>` attribute, `__size_t`), the promoted
+type with its typedef's sugar where the promotion keeps it, and no note (the builtin's parameter has no location); there
+is no `-Wincompatible-library-redeclaration` then. The definition keeps its own promoted type (clang keeps the declared
+ones: a `float` parameter's ABI differs). `int abs(a, b)` (another count) and `long strlen(s)` (another result) stay
+incompatible redeclarations.
+
 Clang's `Sema::CheckMain` warnings for a hosted `main`, at file scope or in a block (`check_input_main_warnings`, after
 `check_input_main`'s verdict, which is unchanged): "'main' should not be declared static" at its `static`, underlined
 as the fix-it that removes it, then "'main' is not allowed to be declared variadic" and "only one parameter on 'main'
@@ -1613,6 +1627,9 @@ warn, `sqrt()` doesn't, C23's `()` does), a compatible definition, `jmp_buf` and
 without a type, `va_list`, a thread-local object, GNU-only rows in and out of GNU mode, typedef'd function types, a second
 declaration, and the silent ones (compatible prototypes, static and block-scope objects, typedefs, `-fno-builtin`,
 `-ffreestanding`, `main` with argc and argv or three parameters). Units 0065–0073 are #4426's: `FILE` rows declared
-without `FILE`, functions and objects, at file scope and in blocks, warned once, and their silent kin. It compiles each by `-fsyntax-only` and by `-c`, whose
+without `FILE`, functions and objects, at file scope and in blocks, warned once, and their silent kin. Units 0074–0088 are
+#4535's K&R definitions: promoted pointers and a `float`, several parameters, `restrict` and `_Nonnull` (C89's
+`__restrict` too), a typedef's sugar, a register declarator on another line, after an implicit call, under
+`-pedantic-errors` and `-Wno-knr-promoted-parameter`, and the incompatible and compatible shapes around them. It compiles each by `-fsyntax-only` and by `-c`, whose
 single lane is the tape path's (`tape.md`'s Strictness contract): both must print clang's diagnostics.
 `tests/tape/library-redeclaration/` holds `test-tape`'s refusals of the `-Wmain` shapes.
