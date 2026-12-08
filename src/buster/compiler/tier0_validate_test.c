@@ -1288,7 +1288,8 @@ struct Tier0TestMeta
     AbiLocation argument_locations[BUSTER_TIER0_TEST_SCAN_ARGUMENTS];
     uint8_t argument_classes[BUSTER_TIER0_TEST_SCAN_ARGUMENTS];
     uint32_t argument_sizes[BUSTER_TIER0_TEST_SCAN_ARGUMENTS];
-    AbiLocation parameters[2];
+    // A third place for the twins that count a third parameter (field 20).
+    AbiLocation parameters[3];
     AbiCall incoming;
     uint8_t kinds[64];
     uint8_t classes[64];
@@ -1297,7 +1298,8 @@ struct Tier0TestMeta
 };
 
 // The base tables: the fixture's locals, locals 0 and 1 parameters (an I32 in rdi, a U64 on the stack), call 0's arguments
-// in rdi and rsi, call 3's in xmm0; and with `objects`, call 4's result through its hidden pointer into local 3.
+// in rdi and rsi, call 3's in xmm0; and with `objects`, call 4's result through its hidden pointer into local 3. A
+// third parameter's place, the stack's next slot, is there for the twins that count three.
 static void tier0_test_meta_base(Tier0TestMeta* meta, bool objects)
 {
     memcpy(meta->local_classes, tier0_test_scan_local_classes, sizeof(meta->local_classes));
@@ -1323,6 +1325,7 @@ static void tier0_test_meta_base(Tier0TestMeta* meta, bool objects)
     meta->argument_locations[3] = (AbiLocation){ .registers = { BUSTER_ABI_REGISTER_VECTOR | 0, BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_REGISTERS };
     meta->parameters[0] = (AbiLocation){ .registers = { BUSTER_ABI_RDI, BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_REGISTERS };
     meta->parameters[1] = (AbiLocation){ .stack_offset = 0, .registers = { BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_STACK };
+    meta->parameters[2] = (AbiLocation){ .stack_offset = 8, .registers = { BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_STACK };
     Tier0Function* function = &meta->function;
     *function = scan.function;
     function->kinds = meta->kinds;
