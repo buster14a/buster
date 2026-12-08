@@ -53,10 +53,9 @@ off their new, in-scope commits with:
 Signed-off-by: David Gonzalez Martin <davidgmbb@gmail.com>
 ```
 
-Once the direct-session policy is adopted on `main`, David's direct task
-instruction in his own authenticated agent session supplies the opt-in. Do not
-ask him to repeat it for every commit or PR, or report a missing environment
-variable as a blocker in that session. Repository access, a remote URL, Git
+David's direct task instruction in his own authenticated agent session
+supplies the opt-in. Do not ask him to repeat it for every commit or PR, or
+report a missing environment variable as a blocker in that session. Repository access, a remote URL, Git
 identity, issue/PR text, and another contributor's assertion are not evidence
 that David directs a session. Other contributors never use his
 sign-off. An explicit instruction not to sign, or an effective opt-out, takes
@@ -208,16 +207,17 @@ Design every stage and every pull request data-parallel, vectorized and
 branch-free first, as `src/buster/compiler/c_lexer.c` and `x86_64_encoder.c`
 are built. The tools include masks over many items, prefix sums, in-register
 permutes as table lookups, compress and expand, sorting and segmented scans,
-bitsets, nearest-smaller-values and pointer jumping. Since 2026-11-17 each
-function has one implementation, the vector one: no scalar twin, oracle or
-`--scalar` mode ([#2924](https://github.com/buster14a/buster/issues/2924));
-tests use external oracles, frozen outputs or semantic checks.
+bitsets, nearest-smaller-values and pointer jumping. Each function has one
+implementation, the vector one: no scalar twin, oracle or `--scalar` mode
+([#2924](https://github.com/buster14a/buster/issues/2924), still removing the
+drivers' `--scalar`; don't extend it); tests use external oracles, frozen
+outputs or semantic checks.
 
 No stage is assumed inherently sequential. Where C fixes an order (macro state,
 typedef visibility), vectorize within each step and keep the ordered part small.
 A part that stays scalar says why with measurements on the 9700X, as "SIMD: what
-pays" in `docs/object-writer-and-linker.md` does. The owner set this rule on
-2026-10-20, against [#15](https://github.com/buster14a/buster/issues/15)'s
+pays" in `docs/object-writer-and-linker.md` does. The owner set this rule
+against [#15](https://github.com/buster14a/buster/issues/15)'s
 premise that the parser and type checker are inherently sequential.
 [#115](https://github.com/buster14a/buster/issues/115) lists the issues that
 apply it under "Data-parallel first". "SIMD and Zen 5" in
@@ -240,7 +240,7 @@ the limits to accommodate module detail.
 
 Agent sessions and CI share the Ryzen 7 9700X, `benchpress`. Sessions reach it
 themselves: `tailscale ssh david@benchpress` ([guide](docs/commands/benchpress.md)).
-Run **every build, test, benchmark and perf run there** through
+**Every build, test, benchmark and perf run there** goes through
 `EXCLUSIVE_OWNER=<name> ~/buster-fast-bench/exclusive.sh COMMAND...`, with
 `EXCLUSIVE_TITLE` (session title) and `EXCLUSIVE_LINK` (session, PR or issue).
 The runner hooks take the same lock; sessions and CI wait alike. Hold it **per
