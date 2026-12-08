@@ -74,6 +74,7 @@ typedef enum TapeBasic
     TAPE_BASIC_UNSUPPORTED,    // __float128, whose size and alignment are known but whose values leave the path
     TAPE_BASIC_INT128,
     TAPE_BASIC_UINT128,
+    TAPE_BASIC_FLOAT128,       // __float128: IEEE binary128, its values objects of 16 bytes (c_tape_f128.c, #4246)
     TAPE_BASIC_UNKNOWN_LAYOUT, // _Complex, _Atomic, _Float16 or __bf16: layout needs the full pipeline
     TAPE_BASIC_VA_TAG,         // the record of __builtin_va_list's one element
     TAPE_BASIC_VA_LIST,        // __builtin_va_list: an array of one of them
@@ -96,6 +97,7 @@ typedef enum TapeBasic
 #define BUSTER_TAPE_T_UNKNOWN_LAYOUT BUSTER_TAPE_TYPE(TAPE_BASIC_UNKNOWN_LAYOUT)
 #define BUSTER_TAPE_T_INT128 BUSTER_TAPE_TYPE(TAPE_BASIC_INT128)
 #define BUSTER_TAPE_T_UINT128 BUSTER_TAPE_TYPE(TAPE_BASIC_UINT128)
+#define BUSTER_TAPE_T_FLOAT128 BUSTER_TAPE_TYPE(TAPE_BASIC_FLOAT128)
 #define BUSTER_TAPE_CLASSES_WIDE128 (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I128) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U128))
 #define BUSTER_TAPE_T_VA_LIST BUSTER_TAPE_TYPE(TAPE_BASIC_VA_LIST)
 
@@ -123,6 +125,7 @@ typedef enum TapeClass
     TAPE_CLASS_UNSUPPORTED,
     TAPE_CLASS_I128,           // 128-bit integers: an object of 16 bytes, or a 64-bit value extended (c_tape_values.c)
     TAPE_CLASS_U128,
+    TAPE_CLASS_F128,           // __float128: an object of 16 bytes or a constant of the pool (c_tape_f128.c, #4246)
     TAPE_CLASS_COUNT
 } TapeClass;
 
@@ -136,7 +139,7 @@ typedef enum TapeClass
 // The arithmetic classes a register holds, and with long double (an object or a constant: c_tape_f80.c) and the
 // 128-bit integers (tape_cc_wide_to_flags, #3820) every class a condition tests.
 #define BUSTER_TAPE_CLASSES_ARITHMETIC (BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_FLOAT)
-#define BUSTER_TAPE_CLASSES_TRUTH (BUSTER_TAPE_CLASSES_SCALAR | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80) | BUSTER_TAPE_CLASSES_WIDE128)
+#define BUSTER_TAPE_CLASSES_TRUTH (BUSTER_TAPE_CLASSES_SCALAR | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80) | BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F128))
 #define BUSTER_TAPE_CLASSES_WIDE (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I64) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U64) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR))
 #define BUSTER_TAPE_CLASSES_SIGNED (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I16) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I64))
 #define BUSTER_TAPE_CLASSES_NARROW (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I16) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U16) | \
@@ -164,6 +167,7 @@ static const uint8_t tape_class_sizes[TAPE_CLASS_COUNT] = {
     [TAPE_CLASS_F80] = 16,
     [TAPE_CLASS_I128] = 16,
     [TAPE_CLASS_U128] = 16,
+    [TAPE_CLASS_F128] = 16,
 };
 
 typedef enum TapeTypeKind
@@ -1005,7 +1009,7 @@ struct TapeCC
     uint32_t id_pretty_function;   // __PRETTY_FUNCTION__'s spelling, the same way (#4345)
     uint32_t id_memcpy;
     uint32_t id_memset;
-    uint32_t wide_helpers[16]; // libgcc's 128-bit helpers' symbols, 0 before a call (c_tape_i128.c)
+    uint32_t wide_helpers[48]; // libgcc's 128-bit helpers' symbols, 0 before a call (c_tape_i128.c)
     // The typedefs a library prototype names (#4383), interned before a piped front starts: the generator reads their
     // bindings by these ids and never looks a name up in the table the front grows.
     uint32_t id_file;

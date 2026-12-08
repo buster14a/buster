@@ -425,12 +425,12 @@ static uint32_t tape_cc_load_copy(TapeCC* cc, TapeValue* place, TapeValue* out)
         tape_x_rm(cc, tape_x_load_ops[cls], reg, place, 0);
         *out = (TapeValue){ .type = place->type, .kind = TAPE_VALUE_XMM, .reg = (uint8_t)reg };
     }
-    else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE128) && (place->kind == TAPE_VALUE_LOCAL || place->kind == TAPE_VALUE_GLOBAL))
+    else if ((tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE128) || cls == TAPE_CLASS_F128) && (place->kind == TAPE_VALUE_LOCAL || place->kind == TAPE_VALUE_GLOBAL))
     {
         // A 128-bit object is its own value: the operators copy it before they change anything.
         *out = *place;
     }
-    else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE128))
+    else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE128) || cls == TAPE_CLASS_F128)
     {
         // One reached through registers, which the place keeps: a copy of it in the frame (#4246).
         const int32_t slot = tape_cc_temp_slot(cc, 16, 16);
@@ -761,7 +761,7 @@ static __attribute__((noinline, cold)) void tape_cc_incdec_other(TapeCC* cc, uin
 {
     TapeValue* const place = cc->vtop;
     const uint32_t cls = tape_cc_class(cc, place->type);
-    if (((BUSTER_TAPE_KINDS_MEMORY >> place->kind) & 1u) == 0 || !(cls == TAPE_CLASS_F80 || tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE128)))
+    if (((BUSTER_TAPE_KINDS_MEMORY >> place->kind) & 1u) == 0 || !(cls == TAPE_CLASS_F80 || cls == TAPE_CLASS_F128 || tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE128)))
     {
         tape_cc_bail(cc, "++ or -- of something that isn't a scalar object");
     }
@@ -933,6 +933,8 @@ static inline uint32_t tape_abi_eightbyte(uint32_t abi, uint32_t which)
 
 // 128-bit integers' conventions, division and shifts by a count known at run time (#4246).
 #include "buster/compiler/c_tape_i128.c"
+// __float128 (#4246).
+#include "buster/compiler/c_tape_f128.c"
 
 static void tape_cc_builtin(TapeCC* cc, TapeValue* callee, TapeValue* args, uint32_t argc);
 
@@ -2191,6 +2193,11 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
             place->stack = stack_used;
             stack_used += 16;
         }
+        else if (__builtin_expect(to == TAPE_CLASS_F128, 0) && tape_cc_f128_argument(cc, v, from, place, &xmm_used, &stack_used))
+        {
+            // A __float128: a vector register's 16 bytes (c_tape_f128.c).
+            from = to;
+        }
         else if (__builtin_expect(tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE128), 0) && tape_cc_wide_argument(cc, v, from, to_type, place, &gp_used, &stack_used))
         {
             // A 128-bit integer: two eightbytes of a record's (c_tape_i128.c).
@@ -2632,6 +2639,11 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
     {
         tape_cc_wide_result(cc, callee, result_type);
     }
+    else if (result_class == TAPE_CLASS_F128)
+    {
+        tape_cc_f128_result(cc, callee);
+        callee->type = result_type;
+    }
     else if (result_class == TAPE_CLASS_RECORD)
     {
         callee->kind = TAPE_VALUE_LOCAL;
@@ -2757,6 +2769,11 @@ static void tape_cc_va_arg(TapeCC* cc, TapeValue* ap, uint32_t type)
     if (ap_class != TAPE_CLASS_PTR || (tape_cc_unqualified(ap->type) & ~BUSTER_TAPE_TYPE_BASE_QUALIFIERS) != BUSTER_TAPE_TYPE(TAPE_BASIC_VA_TAG) + 1u)
     {
         tape_cc_bail(cc, "va_arg of something that isn't a va_list");
+    }
+    else if (cls == TAPE_CLASS_F128)
+    {
+        tape_cc_f128_va_arg(cc, ap);
+        ap->type = type;
     }
     else if (!(tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR | BUSTER_TAPE_CLASSES_WIDE128) || cls == TAPE_CLASS_RECORD || cls == TAPE_CLASS_F80) || tape_cc_argument_refused(cc, type, cls) ||
              (cls == TAPE_CLASS_RECORD && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].kind == TAPE_TYPE_VECTOR || tape_cc_record_holds_vector(cc, type))))
@@ -3948,6 +3965,18 @@ static __attribute__((noinline)) void tape_cc_conditional_constant(TapeCC* cc, T
             *v = (TapeValue){ .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
         }
     }
+    else if (cls == TAPE_CLASS_F128 || other_class == TAPE_CLASS_F128)
+    {
+        // A __float128 arm beside an arithmetic one makes the result one (#4246).
+        if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F128)) || !tape_class_in(other_class, BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F128)))
+        {
+            tape_cc_bail(cc, "a conditional of a __float128 and an arm that isn't arithmetic");
+        }
+        else
+        {
+            tape_cc_convert(cc, v, cls, BUSTER_TAPE_T_FLOAT128);
+        }
+    }
     else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE128) || tape_class_in(other_class, BUSTER_TAPE_CLASSES_WIDE128))
     {
         // A 128-bit arm beside an integer makes the result a 128-bit integer, an unsigned one where either arm is.
@@ -4650,6 +4679,25 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                     }
                     tape_cc_patch_chain(cc, op.b, tape_cc_here(cc));
                     *x = (TapeValue){ .type = BUSTER_TAPE_T_LDOUBLE, .kind = TAPE_VALUE_IND, .reg = (uint8_t)xr };
+                }
+                else if (__builtin_expect(cx == TAPE_CLASS_F128 || cy == TAPE_CLASS_F128, 0))
+                {
+                    // A __float128 result (#4246): each arm an object, the second converted to it and its address into
+                    // the register the first's is in. (A first arm of another type waits in a register of its own kind.)
+                    if (cx != TAPE_CLASS_F128 || !tape_class_in(cy, BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F128)))
+                    {
+                        tape_cc_bail(cc, "a conditional whose second arm alone is a __float128, or one beside an arm that isn't arithmetic");
+                    }
+                    else
+                    {
+                        tape_cc_convert(cc, y, cy, BUSTER_TAPE_T_FLOAT128);
+                        tape_cc_wide_to_memory(cc, y);
+                        tape_cc_address(cc, y);
+                        tape_cc_load_into(cc, y, TAPE_CLASS_PTR, TAPE_CLASS_PTR, xr);
+                        cc->gp_free &= ~(1u << xr);
+                    }
+                    tape_cc_patch_chain(cc, op.b, tape_cc_here(cc));
+                    *x = (TapeValue){ .type = BUSTER_TAPE_T_FLOAT128, .kind = TAPE_VALUE_IND, .reg = (uint8_t)xr };
                 }
                 else if (__builtin_expect(((BUSTER_TAPE_CLASS_BIT(cx) | BUSTER_TAPE_CLASS_BIT(cy)) & BUSTER_TAPE_CLASSES_WIDE128) != 0, 0))
                 {
@@ -5406,9 +5454,9 @@ static __attribute__((noinline)) TapeExprState tape_expr_colon(TapeCC* cc)
                 x->type -= 1u;
                 reg = x->reg;
             }
-            else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE128))
+            else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE128) || cls == TAPE_CLASS_F128)
             {
-                // So is a 128-bit one (#4246).
+                // So is a 128-bit one, and a __float128 (#4246).
                 tape_cc_wide_to_memory(cc, x);
                 tape_cc_address(cc, x);
                 tape_cc_to_reg(cc, x, TAPE_CLASS_PTR);

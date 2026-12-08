@@ -147,7 +147,8 @@ static void tape_cc_wide_to_frame(TapeCC* cc, TapeValue* v)
     }
 }
 
-// libgcc's helpers, as clang calls them at -O0 (and the full pipeline does, c_check_program_lower.c).
+// libgcc's helpers, as clang calls them at -O0 (and the full pipeline does, c_check_program_lower.c): the 128-bit
+// integers' and __float128's.
 enum
 {
     TAPE_WIDE_DIVTI3,
@@ -166,6 +167,37 @@ enum
     TAPE_WIDE_FIXUNSDFTI,
     TAPE_WIDE_FIXXFTI,
     TAPE_WIDE_FIXUNSXFTI,
+    // __float128's (c_tape_f128.c): the operators', the comparisons' (in tokens' order: < > <= >= == !=), from the
+    // floating types and to them, from the integers and to them (int, unsigned, long, unsigned long, __int128 and its
+    // unsigned type).
+    TAPE_TF_ADD,
+    TAPE_TF_SUB,
+    TAPE_TF_MUL,
+    TAPE_TF_DIV,
+    TAPE_TF_LT,
+    TAPE_TF_GT,
+    TAPE_TF_LE,
+    TAPE_TF_GE,
+    TAPE_TF_EQ,
+    TAPE_TF_NE,
+    TAPE_TF_FROM_SF,
+    TAPE_TF_FROM_DF,
+    TAPE_TF_FROM_XF,
+    TAPE_TF_TO_SF,
+    TAPE_TF_TO_DF,
+    TAPE_TF_TO_XF,
+    TAPE_TF_FROM_SI,
+    TAPE_TF_FROM_USI,
+    TAPE_TF_FROM_DI,
+    TAPE_TF_FROM_UDI,
+    TAPE_TF_FROM_TI,
+    TAPE_TF_FROM_UTI,
+    TAPE_TF_TO_SI,
+    TAPE_TF_TO_USI,
+    TAPE_TF_TO_DI,
+    TAPE_TF_TO_UDI,
+    TAPE_TF_TO_TI,
+    TAPE_TF_TO_UTI,
     TAPE_WIDE_HELPERS
 };
 
@@ -201,6 +233,10 @@ static void tape_cc_wide_call(TapeCC* cc, uint32_t which)
     static const char* const names[TAPE_WIDE_HELPERS] = {
         "__divti3", "__udivti3", "__modti3", "__umodti3", "__floattisf", "__floatuntisf", "__floattidf", "__floatuntidf",
         "__floattixf", "__floatuntixf", "__fixsfti", "__fixunssfti", "__fixdfti", "__fixunsdfti", "__fixxfti", "__fixunsxfti",
+        "__addtf3", "__subtf3", "__multf3", "__divtf3", "__lttf2", "__gttf2", "__letf2", "__getf2", "__eqtf2", "__netf2",
+        "__extendsftf2", "__extenddftf2", "__extendxftf2", "__trunctfsf2", "__trunctfdf2", "__trunctfxf2",
+        "__floatsitf", "__floatunsitf", "__floatditf", "__floatunditf", "__floattitf", "__floatuntitf",
+        "__fixtfsi", "__fixunstfsi", "__fixtfdi", "__fixunstfdi", "__fixtfti", "__fixunstfti",
     };
     uint32_t sym = cc->wide_helpers[which];
     if (sym == 0)
