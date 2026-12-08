@@ -241,7 +241,7 @@ static bool foreign_driver_symbols_compile(ForeignTestTally* tally, const char* 
     snprintf(object, BUSTER_FOREIGN_TEST_PATH_BYTES, "%s/%s.o", directory, name);
     snprintf(output, sizeof(output), "%s/%s.compile.out", directory, name);
     snprintf(errors, sizeof(errors), "%s/%s.compile.err", directory, name);
-    char* arguments[] = { (char*)"cc", (char*)"-c", source, (char*)"-o", object, 0 };
+    char* arguments[] = { (char*)BUSTER_TEST_CC, (char*)"-c", source, (char*)"-o", object, 0 };
     const bool ready = foreign_test_write(source, text, strlen(text)) && object_test_run(arguments, output, errors) == 0;
     foreign_test_expect(tally, ready, "assemble original regular-symbol fixture", name);
     return ready;

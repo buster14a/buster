@@ -2917,7 +2917,7 @@ static bool object_test_cross_check_program(ObjectTestTally* tally, const Link* 
         "mold",
         "wild",
     };
-    // A program that calls libc links through a compiler driver, with each linker, three ways. GCC does not accept wild.
+    // A program that calls libc links through clang, with each linker, three ways; GCC does not accept wild.
     static const char* const object_test_fuse_ld[] = {
         "-fuse-ld=bfd",
         "-fuse-ld=lld",
@@ -2977,7 +2977,7 @@ static bool object_test_cross_check_program(ObjectTestTally* tally, const Link* 
             uint32_t argument = 0;
             if (libc)
             {
-                arguments[argument++] = l == 3 ? "clang" : "cc";
+                arguments[argument++] = BUSTER_TEST_CC;
                 arguments[argument++] = (char*)object_test_fuse_ld[l];
                 arguments[argument++] = harness != 0 ? "-shared" : (char*)object_test_libc_ways[way];
             }
@@ -2996,7 +2996,7 @@ static bool object_test_cross_check_program(ObjectTestTally* tally, const Link* 
             }
             arguments[argument] = 0;
             char linked_by[64];
-            snprintf(linked_by, sizeof(linked_by), "%s%s%s", object_test_linkers[l], libc ? (l == 3 ? " through clang " : " through cc ") : "",
+            snprintf(linked_by, sizeof(linked_by), "%s%s%s", object_test_linkers[l], libc ? " through clang " : "",
                      harness != 0 ? "-shared" : libc ? object_test_libc_ways[way] : "");
             unlink(program_path);
             const int link_status = object_test_run(arguments, output_path, error_path);
@@ -3515,9 +3515,9 @@ static bool object_test_against_as(ObjectTestTally* tally, const LinkProgram* pr
 #define BUSTER_OBJECT_TEST_WILD 0x8u
 #endif
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC
-// What runs a shared library of test-link's (LinkProgramOptions.shared): a program that cc builds into `path`, which
+// What runs a shared library of test-link's (LinkProgramOptions.shared): a program that clang builds into `path`, which
 // loads the library its first argument names (dlopen) and calls its buster_library_main with main's arguments,
-// returning its status (99 if it can't). Whether cc built it.
+// returning its status (99 if it can't). Whether clang built it.
 static bool object_test_harness(const char* directory, char* path, uint64_t capacity, bool keep)
 {
     static const char source[] = "#include <dlfcn.h>\n"
@@ -3550,7 +3550,7 @@ static bool object_test_harness(const char* directory, char* path, uint64_t capa
     {
         fclose(file);
     }
-    char* arguments[] = { "cc", "-O1", "-o", path, source_path, 0 };
+    char* arguments[] = { BUSTER_TEST_CC, "-O1", "-o", path, source_path, 0 };
     const bool built = written && object_test_run(arguments, output_path, error_path) == 0;
     if (!keep)
     {
@@ -3569,7 +3569,7 @@ static bool object_test_cross_check(uint64_t seed, const char* directory, bool k
     };
     char harness[BUSTER_OBJECT_TEST_PATH_BYTES];
     const bool harnessed = object_test_harness(directory, harness, sizeof(harness), keep);
-    object_test_expect(&tally, harnessed, "the harness that loads a shared library, built by cc", 0);
+    object_test_expect(&tally, harnessed, "the harness that loads a shared library, built by clang", 0);
     // test-link's sets, then the shared libraries', linked -shared and run by the harness.
     LinkProgramOptions options[BUSTER_LINK_TEST_ALL_PROGRAMS];
     const char* names[BUSTER_LINK_TEST_ALL_PROGRAMS];

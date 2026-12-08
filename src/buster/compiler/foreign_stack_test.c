@@ -272,7 +272,7 @@ static bool foreign_stack_test_compile(const char* directory, ForeignTestTally* 
         snprintf(output, sizeof(output), "%s/%s_compile.out", directory, fixture->name);
         snprintf(errors, sizeof(errors), "%s/%s_compile.err", directory, fixture->name);
         char* arguments[] = {
-            (char*)"cc",
+            (char*)BUSTER_TEST_CC,
             (char*)"-c",
             source,
             (char*)"-o",

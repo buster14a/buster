@@ -3,7 +3,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 output=${1:-"$root/build/preprocessor-pragma-oracle"}
-compiler=${CXX:-clang++}
+compiler=clang++
 config=${LLVM_CONFIG:-llvm-config}
 flags=()
 configuration_flags=$("$config" --cxxflags --ldflags --libs --system-libs)

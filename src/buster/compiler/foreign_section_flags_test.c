@@ -155,7 +155,7 @@ static bool foreign_section_flags_test_compile(ForeignTestTally* tally, const ch
         snprintf(relative, sizeof(relative), "%s.s", fixture);
         const bool available = test_fixture_path(source, sizeof(source), "tests/foreign/section-flags", relative) && access(source, R_OK) == 0;
         snprintf(object, sizeof(object), "%s/%s.o", directory, fixture);
-        char* arguments[] = { (char*)"cc", (char*)"-c", source, (char*)"-o", object, 0 };
+        char* arguments[] = { (char*)BUSTER_TEST_CC, (char*)"-c", source, (char*)"-o", object, 0 };
         const bool compiled = available && object_test_run(arguments, output, errors) == 0;
         foreign_test_expect(tally, compiled, "assemble section flags fixture", fixture);
         result = compiled && result;
