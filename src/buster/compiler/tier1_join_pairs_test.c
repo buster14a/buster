@@ -162,8 +162,10 @@ static void tier1_join_pairs_wide_tests(Tier1EmitTest* test)
     uint32_t node = BUSTER_IR_NONE;
     const bool planned = dominated && tier1_select_plan(&function, &dominance, &test->output, &test->scratch, &plan, &node) == TIER1_SELECT_OK;
     tier1_emit_test_expect(test, planned, "the wide join's fixture selects");
+    Tier1EmitDiagnostic diagnostic = { 0 };
     const Tier1EmitOptions options = {
-        .register_mask = BUSTER_TIER1_EMIT_CFG_CALLEE | (1u << X86_REGISTER_RAX) | (1u << X86_REGISTER_RCX) | (1u << X86_REGISTER_RDX) | (1u << X86_REGISTER_RSI) | (1u << X86_REGISTER_RDI),
+        .diagnostic = &diagnostic,
+        .register_mask = (1u << X86_REGISTER_RAX) | (1u << X86_REGISTER_RCX) | (1u << X86_REGISTER_RDX) | (1u << X86_REGISTER_RSI) | (1u << X86_REGISTER_RDI),
         .rematerialize = true,
         .certify = true,
     };
@@ -173,7 +175,7 @@ static void tier1_join_pairs_wide_tests(Tier1EmitTest* test)
     tier1_emit_test_expect(test, certified, "the wide join's allocation and emitted code certify");
     if (!certified && test->failures < 20)
     {
-        fprintf(stderr, "  wide join error=%u node=%u\n", error, node);
+        fprintf(stderr, "  wide join error=%u node=%u cause=%u cause_error=%u\n", error, node, (uint32_t)diagnostic.cause, diagnostic.error);
     }
     const bool shaped = certified && emitted.cfg_input.predecessor_offsets[n + 2] - emitted.cfg_input.predecessor_offsets[n + 1] == n + 1 && emitted.cfg_input.phi_count == 2;
     tier1_emit_test_expect(test, !certified || shaped, "the wide join is one block of every exit's predecessors and both phis");
