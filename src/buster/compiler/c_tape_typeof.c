@@ -51,7 +51,7 @@ static void tape_cc_typeof_record(TapeCC* cc, uint32_t at, uint32_t end, uint32_
 }
 
 // The window moved `keep` tokens down (tape_cc_refill). A position it dropped wraps past any token's.
-static void tape_cc_typeof_shift(TapeCC* cc, uint32_t keep)
+static __attribute__((noinline, cold)) void tape_cc_typeof_shift(TapeCC* cc, uint32_t keep)
 {
     const uint32_t count = cc->typeof_count < BUSTER_TAPE_TYPEOFS ? cc->typeof_count : BUSTER_TAPE_TYPEOFS;
     for (uint32_t i = 0; i < count; i += 1)
@@ -76,7 +76,7 @@ static bool tape_cc_typeof_named(TapeCC* cc)
 
 // typeof or __auto_type among a declaration's specifiers, at the current token: a declared name's type, or the type
 // read ahead for it. Anything else leaves the unit.
-static TapeSpecStep tape_cc_typeof_specifier(TapeCC* cc, TapeSpec* spec, uint32_t kind)
+static __attribute__((noinline, cold)) TapeSpecStep tape_cc_typeof_specifier(TapeCC* cc, TapeSpec* spec, uint32_t kind)
 {
     TapeSpecStep step = TAPE_SPEC_TAKEN;
     const TapeTypeof* const known = tape_cc_typeof_find(cc, cc->pos);
@@ -127,7 +127,7 @@ static uint32_t tape_cc_typeof_lead(TapeCC* cc)
 }
 
 // Whether a declaration's type specifier, past what tape_cc_typeof_lead skips, is typeof or __auto_type.
-static inline bool tape_cc_typeof_first(TapeCC* cc)
+static __attribute__((noinline, cold)) bool tape_cc_typeof_first(TapeCC* cc)
 {
     const uint32_t kind = tape_cc_peek(cc, tape_cc_typeof_lead(cc));
     return kind == TAPE_KW_TYPEOF || kind == TAPE_KW_AUTO_TYPE;
@@ -306,7 +306,7 @@ static __attribute__((noinline, cold)) void tape_cc_typeof_ahead(TapeCC* cc)
 // operand's first; false, with the current token as it was, where the type is known or the specifier reader is to
 // leave (no `(`, no initializer). A typeof of a type name is read here, with no frame: true, the current token
 // `restart`.
-static bool tape_cc_typeof_open(TapeCC* cc, uint32_t restart, uint32_t at, uint32_t flags)
+static __attribute__((noinline, cold)) bool tape_cc_typeof_open(TapeCC* cc, uint32_t restart, uint32_t at, uint32_t flags)
 {
     bool opened = false;
     bool typed = false;
@@ -362,7 +362,7 @@ static bool tape_cc_typeof_open(TapeCC* cc, uint32_t restart, uint32_t at, uint3
 
 // The frame's operand ends at `token`: its `)` (a typeof's), its `;` (an __auto_type's), or a comma. The type is
 // recorded and the engine reads the construct again from its first token: the state there.
-static TapeExprState tape_cc_typeof_close(TapeCC* cc, uint32_t token)
+static __attribute__((noinline, cold)) TapeExprState tape_cc_typeof_close(TapeCC* cc, uint32_t token)
 {
     TapeOp* const op = cc->otop;
     const uint32_t flags = op->flags;

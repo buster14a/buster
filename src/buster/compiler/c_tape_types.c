@@ -57,7 +57,7 @@ static void tape_cc_window(TapeCC* cc)
 }
 
 // The types read ahead of typeof's and __auto_type's specifiers (c_tape_typeof.c, #4249).
-static void tape_cc_typeof_shift(TapeCC* cc, uint32_t keep);
+static __attribute__((noinline, cold)) void tape_cc_typeof_shift(TapeCC* cc, uint32_t keep);
 
 // More tokens where cc->pos is at the window's end. Tokens from cc->hold on (or from pos) stay, and those of the full
 // expression being compiled (cc->seq_start, c_tape_sequence.c).
@@ -2692,7 +2692,7 @@ typedef enum TapeSpecStep
     TAPE_SPEC_ATTRIBUTE        // an attribute list (the current token), which the caller reads
 } TapeSpecStep;
 
-static TapeSpecStep tape_cc_typeof_specifier(TapeCC* cc, TapeSpec* spec, uint32_t kind);
+static __attribute__((noinline, cold)) TapeSpecStep tape_cc_typeof_specifier(TapeCC* cc, TapeSpec* spec, uint32_t kind);
 
 // One specifier token, taken into `spec`. An attribute list is left to the caller: a type name inside a constant
 // has none, which keeps the constants an attribute reads from coming back here.
