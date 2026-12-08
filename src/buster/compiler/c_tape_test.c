@@ -481,7 +481,7 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a typedef of int with a floating mode (#4351)",
         .source_path = "tests/tape/attributes/mode-double.c",
-        .reason = "a mode attribute the path doesn't make, or one its type's kind doesn't match",
+        .reason = "a mode attribute whose kind isn't its type's",
         .loud_too = true,
     },
     {

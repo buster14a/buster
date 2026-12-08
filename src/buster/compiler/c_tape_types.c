@@ -1214,6 +1214,7 @@ _Static_assert((BUSTER_TAPE_ATTR_PACKED | BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAP
 // of its mode finds them all; a vector_size's bytes are in its bits from BUSTER_TAPE_MODE_VECTOR_SHIFT.
 #define BUSTER_TAPE_MODE_VECTOR 0x100u
 #define BUSTER_TAPE_MODE_TRANSPARENT 0x200u
+#define BUSTER_TAPE_MODE_FLOAT 0x400u // a floating or complex mode (SF, DC, ...): a floating type's alone (#4351)
 #define BUSTER_TAPE_MODE_VECTOR_SHIFT 16u
 
 typedef struct TapeAttributes TapeAttributes;
@@ -1550,6 +1551,20 @@ static __attribute__((noinline, cold)) bool tape_cc_mode_known(const char* name,
                 (len == 11u && memcmp(name, "unwind_word", 11u) == 0);
     }
     return known;
+}
+
+// Whether a mode's name is a floating or a complex one's (SF, DF, XF, TF, SC, DC, ...), which clang takes on a floating
+// type alone; the others are an integer type's alone (#4351).
+static __attribute__((noinline, cold)) bool tape_cc_mode_float(const TapeCC* cc, uint32_t ident)
+{
+    const char* name = tape_ident_text(cc->tape->names, ident);
+    uint32_t len = tape_ident_length(cc->tape->names, ident);
+    if (len >= 4u && name[0] == '_' && name[1] == '_' && name[len - 2u] == '_' && name[len - 1u] == '_')
+    {
+        name += 2u;
+        len -= 4u;
+    }
+    return len == 2u && (name[1] == 'F' || name[1] == 'C');
 }
 
 static __attribute__((noinline, cold)) uint8_t tape_cc_mode_size(TapeCC* cc, uint32_t ident)
@@ -2051,7 +2066,7 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                             attributes->mode = 0xff;
                             if (arguments && tape_cc_peek(cc, 0) == TAPE_IDENT)
                             {
-                                attributes->mode = tape_cc_mode_size(cc, cc->data[cc->pos]);
+                                attributes->mode = tape_cc_mode_size(cc, cc->data[cc->pos]) | (tape_cc_mode_float(cc, cc->data[cc->pos]) ? BUSTER_TAPE_MODE_FLOAT : 0u);
                             }
                             if (arguments)
                             {

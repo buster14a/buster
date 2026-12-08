@@ -6336,16 +6336,22 @@ static bool tape_cc_declaration(TapeCC* cc)
             {
                 // A mode attribute: the integer of that size with the declared type's signedness.
                 static const uint8_t signed_basics[9] = { 0, TAPE_BASIC_SCHAR, TAPE_BASIC_SHORT, 0, TAPE_BASIC_INT, 0, 0, 0, TAPE_BASIC_LONG };
-                if (mode > 8u || !tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) || cls == TAPE_CLASS_BOOL)
+                const uint32_t size = mode & 0xffu;
+                // A mode whose kind isn't the type's (`int` with DF, `double` with SI, a pointer's) is clang's error
+                // (#4351); one the path has no integer for is a type it doesn't have, which a use leaves for.
+                const bool matches = (mode & BUSTER_TAPE_MODE_FLOAT) != 0 ? tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT) || cls == TAPE_CLASS_F80 :
+                                                                            tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER);
+                if (!matches)
                 {
-                    // A mode the path has no integer for, or one on a type that isn't an integer: clang refuses the
-                    // mode where its kind isn't the type's (`int` and DF), and the path makes neither (#4351).
-                    tape_cc_bail(cc, "a mode attribute the path doesn't make, or one its type's kind doesn't match");
+                    tape_cc_bail(cc, "a mode attribute whose kind isn't its type's");
+                }
+                if (!matches || size > 8u || !tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) || cls == TAPE_CLASS_BOOL)
+                {
                     type = BUSTER_TAPE_T_UNSUPPORTED;
                 }
                 else
                 {
-                    type = BUSTER_TAPE_TYPE(signed_basics[mode] + (tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED) ? 0u : 1u));
+                    type = BUSTER_TAPE_TYPE(signed_basics[size] + (tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED) ? 0u : 1u));
                 }
                 cls = tape_cc_class(cc, type);
             }

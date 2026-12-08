@@ -1522,7 +1522,7 @@ is one test where the code is hot, without a branch inside, and a cold function 
   `unavailable` on anything but a function; `alloc_size`'s and `alloc_align`'s parameters past the function's or not
   integers, or a result that isn't a pointer; `format_arg`'s parameter or result not a pointer to a character. (A
   format's archetype and indices are #4343's and #4344's.) A record's own attributes leave for a mode, `flatten` or any of those;
-  a `mode` the path has no integer for, or on a type that isn't an integer (`int` with `DF`), leaves; and an alias of
+  a `mode` whose kind isn't its type's (`int` with `DF`, `double` with `SI`, a pointer's; `BUSTER_TAPE_MODE_FLOAT`) leaves; and an alias of
   a function by an object or of an object by a function leaves where the object writer finds its target. Wider: such
   an attribute on a pointer to a function, a variadic or unprototyped function's indices, an unused unavailable
   object, `no_sanitize` on any variable, and every sanitizer the list doesn't hold leave. Raw system-header functions'
