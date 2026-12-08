@@ -71,9 +71,9 @@
 //     strong references to puts (the weak one binds to its member only if the closure loads it for another reason);
 //     a weak definition of __libc_start_main (crt1.o's reference takes it, and its member doesn't join); a weak
 //     absolute definition of data_start (crt1.o's, first in link order, takes its place: data_start is __data_start, as
-//     with GNU ld and lld); a reference to a name a member defines absolutely; and weak definitions of 4 and of 24 names
-//     the members refer to (none thread-local), which the closure compares with, or past
-//     BUSTER_BIND_BLOCKED leaves to its queue (bind_closure_queue).
+//     with GNU ld and lld); a reference to a name a member defines absolutely; and weak definitions of 4, 16, 17,
+//     24, 64 and 256 names the members refer to (none thread-local), and of 16 of them with 480 names of members the
+//     link doesn't load, which the closure tests each batch of references against, by its filter and the names' bytes.
 //   - With --cross-check: each static program's own objects linked by cc -static with GNU ld (its --trace given twice)
 //     and with lld (--why-extract), which must load the members that joined and no others, and run printing what the
 //     model predicts. And five C programs that cc compiles (hello, stdio, threads, jumps and weak-puts), each
@@ -713,7 +713,8 @@ struct BindTestLink
     Bind bind;
 };
 
-#define BUSTER_BIND_TEST_OWN_RECORDS 32
+// 32, and the 512 definitions the static rules' largest link may have (BUSTER_BIND_TEST_STATIC_BLOCKED_MOST).
+#define BUSTER_BIND_TEST_OWN_RECORDS 544
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC
 static bool bind_test_link_begin(BindTestLink* test, const Runtime* runtime, uint32_t symbol_room)
 {
@@ -730,7 +731,7 @@ static bool bind_test_link_begin(BindTestLink* test, const Runtime* runtime, uin
     };
     *test = (BindTestLink){ 0 };
     test->tables = arena_reserve(link_capacity_bytes(capacity));
-    test->names = arena_reserve(name_bytes + 4096);
+    test->names = arena_reserve(name_bytes + 65536);
     test->bytes = arena_reserve(atom_bytes + 65536);
     test->arena = arena_reserve(BUSTER_BIND_TEST_BIND_BYTES);
     return test->names.base != 0 && test->bytes.base != 0 && test->arena.base != 0 && link_initialize(&test->link, &test->tables, &test->names, capacity);
@@ -1425,7 +1426,8 @@ static int64_t bind_test_piece_addend(uint32_t i, bool groups)
 
 // Three objects reuse the same scratch, with each object's old global referring to the preceding object's new one.
 // With groups, the middle object's local COMDAT atom is discarded and its kept fixups mix narrow and wide addends.
-// A fixup at `discard_at` targets that local and must stop the join after exactly its prefix.
+// A fixup at `discard_at` targets that local, which refuses the join (BIND_ERROR_DISCARDED): the link is then one to
+// abandon, and nothing is checked of it.
 static bool bind_test_piece_symbols(uint32_t count, bool groups, uint32_t discard_at)
 {
     const bool invalid = groups && discard_at < count;
@@ -1536,9 +1538,9 @@ static bool bind_test_piece_symbols(uint32_t count, bool groups, uint32_t discar
                  test.bind.error == (refused ? BIND_ERROR_DISCARDED : BIND_ERROR_NONE);
         // Poison the map immediately after the join: the output retains ids, not pointers into it.
         result = result && bind_test_dirty_arena(scratch.arena, 4096);
-        const uint32_t fixed = refused ? discard_at : count;
+        const uint32_t fixed = count;
         uint32_t wide = 0;
-        for (uint32_t i = 0; result && i < fixed; i += 1)
+        for (uint32_t i = 0; result && !refused && i < fixed; i += 1)
         {
             const FixupId fixup = first + i;
             const SymbolId target = test.link.fixups.target[fixup];
@@ -1550,12 +1552,248 @@ static bool bind_test_piece_symbols(uint32_t count, bool groups, uint32_t discar
             wide += addend < INT32_MIN || addend > INT32_MAX;
         }
         const bool dropped = groups && p == 1;
-        result = result && test.link.atoms.count == atom + 1 + (groups && !dropped ? 1 : 0) &&
+        result = result && (refused || (test.link.atoms.count == atom + 1 + (groups && !dropped ? 1 : 0) &&
                  test.link.atoms.fixup_count[atom] == fixed && test.link.atoms.fixup_begin[atom] == (fixed == 0 ? 0 : first) &&
                  test.link.fixups.count == first + fixed + (groups && !dropped ? 1 : 0) &&
-                 test.link.fixups.wide_count == wide_start + wide && test.link.error == LINK_ERROR_NONE;
+                 test.link.fixups.wide_count == wide_start + wide && test.link.error == LINK_ERROR_NONE));
     }
     result = result && (invalid || link_check(&test.link) == LINK_ERROR_NONE);
+    scratch_end(scratch);
+    bind_test_link_end(&test);
+    arena_release(&runtime.tables);
+    arena_release(&runtime.names);
+    return result;
+}
+
+#define BUSTER_BIND_TEST_DISCARD_ATOMS 100
+#define BUSTER_BIND_TEST_DISCARD_FIXUPS 150
+#define BUSTER_BIND_TEST_DISCARD_GROUPS 4
+
+// Of bind_test_piece_discards's object: whether atom `a` is in a COMDAT group that doesn't join.
+static bool bind_test_discard_dropped(uint32_t a)
+{
+    return a % 7 == 0 || a % 7 == 2;
+}
+
+// How many fixups atom `a` has: none, a few, or more than a vector of bytes.
+static uint32_t bind_test_discard_fixups(uint32_t a)
+{
+    return a % 5 == 4 ? 0 : (a * 37 + 11) % BUSTER_BIND_TEST_DISCARD_FIXUPS;
+}
+
+// The addend of fixup `j` of atom `a`: a wide one in three, of either sign.
+static int64_t bind_test_discard_addend(uint32_t a, uint32_t j)
+{
+    const int64_t magnitude = ((a + j) % 3 == 0 ? INT64_C(1) << 40 : 0) + (int64_t)a * 1000 + j;
+    return (j & 4) != 0 ? -magnitude : magnitude;
+}
+
+// The atom whose symbol fixup `j` of atom `a`, of `count`, targets: its local symbol (`local`) or its global one, which
+// every fourth atom has. An atom that joins targets no local symbol of one that doesn't, but its own instead.
+static uint32_t bind_test_discard_target(uint32_t a, uint32_t j, uint32_t count, bool* local)
+{
+    const bool to_local = (j & 1) != 0;
+    const uint32_t picked = (a * 7 + j * 3) % count;
+    const uint32_t atom = to_local ? picked : picked & ~3u;
+    *local = to_local;
+    return to_local && bind_test_discard_dropped(atom) && !bind_test_discard_dropped(a) ? a : atom;
+}
+
+// One object of `count` atoms, of which two of its four COMDAT groups, whose signatures the link has already, drop two
+// in seven, with their local symbols, their fixups (which target any symbol of the object), their priorities (every
+// sixth atom is an init array's) and their global symbols' definitions (every fourth atom has one; a third of the names
+// are the link's references already). The join must leave exactly the others, in order: each kept atom with its
+// bytes and its fixups, each fixup with its target's link symbol and its addend, a wide one in three; each dropped
+// definition a reference; and the kept priorities. With `refuse`, a fixup of the last atom that joins with one targets
+// the first atom's local symbol, which doesn't join: BIND_ERROR_DISCARDED.
+static bool bind_test_piece_discards(uint32_t count, bool refuse)
+{
+    enum { ATOMS = BUSTER_BIND_TEST_DISCARD_ATOMS, NAMES = (BUSTER_BIND_TEST_DISCARD_ATOMS + 3) / 4 };
+    const LinkCapacity capacity = {
+        .names = NAMES + 1,
+        .atoms = ATOMS + 1,
+        .symbols = 2 * ATOMS + 2,
+        .fixups = ATOMS * BUSTER_BIND_TEST_DISCARD_FIXUPS,
+        .wide_addends = ATOMS * BUSTER_BIND_TEST_DISCARD_FIXUPS,
+        .priorities = ATOMS,
+    };
+    RuntimePiece pieces[RUNTIME_OBJECTS] = { 0 };
+    RuntimeGroup grouped[BUSTER_BIND_TEST_DISCARD_GROUPS] = { 0 };
+    uint32_t group_begin[RUNTIME_OBJECTS + 1] = { 0 };
+    AtomId group_atoms[ATOMS] = { 0 };
+    uint32_t symbol_names[2 * ATOMS + 3] = { 0 };
+    uint64_t data[BUSTER_BIND_TEST_DISCARD_FIXUPS];
+    AtomId atoms[ATOMS] = { 0 };
+    SymbolId locals[ATOMS] = { 0 };
+    SymbolId globals[ATOMS] = { 0 };
+    Runtime runtime = {
+        .kind = RUNTIME_KIND_STATIC,
+        .pieces = pieces,
+        .symbol_names = symbol_names,
+        .group_begin = group_begin,
+        .groups = grouped,
+        .group_atoms = group_atoms,
+        .group_signatures = BUSTER_BIND_TEST_DISCARD_GROUPS,
+        .global_names = { .count = (count + 3) / 4 },
+    };
+    for (uint32_t i = 0; i < BUSTER_BIND_TEST_DISCARD_FIXUPS; i += 1)
+    {
+        data[i] = 0x0101010101010101ull * (i + 1);
+    }
+    runtime.tables = arena_reserve(link_capacity_bytes(capacity));
+    runtime.names = arena_reserve(4096);
+    bool result = runtime.names.base != 0 && link_initialize(&runtime.link, &runtime.tables, &runtime.names, capacity);
+    pieces[0].begin = import_mark(&runtime.link, &runtime.files);
+    for (uint32_t a = 0; result && a < count; a += 1)
+    {
+        const uint32_t fixups = bind_test_discard_fixups(a);
+        char name[16];
+        const int length = snprintf(name, sizeof(name), "g%u", a);
+        atoms[a] = link_add_atom(&runtime.link, a % 6 == 5 ? BUSTER_LINK_CLASS_INIT_ARRAY : BUSTER_LINK_CLASS_DATA, 3, 8 * (fixups > 3 ? fixups : 3), (uint8_t*)data, 0);
+        locals[a] = atoms[a] != 0 ? link_add_symbol(&runtime.link, 0, atoms[a], 0, 8, BUSTER_LINK_SYMBOL_LOCAL | BUSTER_LINK_SYMBOL_OBJECT, BUSTER_LINK_SOURCE_RUNTIME_ARCHIVE) : 0;
+        const NameId named = locals[a] != 0 && a % 4 == 0 ? link_add_name(&runtime.link, (const uint8_t*)name, (uint32_t)length) : 0;
+        globals[a] = named != 0 ? link_add_symbol(&runtime.link, named, atoms[a], 8 * (a % 3), 8, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_OBJECT, BUSTER_LINK_SOURCE_RUNTIME_ARCHIVE) : 0;
+        result = locals[a] != 0 && (a % 4 != 0 || globals[a] != 0);
+        symbol_names[globals[a]] = globals[a] != 0 ? a / 4 + 1 : 0;
+        result = result && (a % 6 != 5 || link_add_priority(&runtime.link, atoms[a], a + 1));
+    }
+    // The fixup of the last atom that joins with one that, with `refuse`, targets the first atom's local symbol.
+    uint32_t refused_atom = count;
+    for (uint32_t a = 0; a < count; a += 1)
+    {
+        refused_atom = refuse && !bind_test_discard_dropped(a) && bind_test_discard_fixups(a) != 0 ? a : refused_atom;
+    }
+    for (uint32_t a = 0; result && a < count; a += 1)
+    {
+        const uint32_t fixups = bind_test_discard_fixups(a);
+        for (uint32_t j = 0; result && j < fixups; j += 1)
+        {
+            bool local = false;
+            const uint32_t to = bind_test_discard_target(a, j, count, &local);
+            const SymbolId target = a == refused_atom && j == fixups / 2 ? locals[0] : local ? locals[to] : globals[to];
+            result = link_add_fixup(&runtime.link, atoms[a], 8 * j, BUSTER_LINK_FIXUP_ABS64, target, bind_test_discard_addend(a, j)) != 0;
+        }
+    }
+    uint32_t members[BUSTER_BIND_TEST_DISCARD_GROUPS] = { 0 };
+    for (uint32_t g = 0; g < BUSTER_BIND_TEST_DISCARD_GROUPS; g += 1)
+    {
+        grouped[g] = (RuntimeGroup){
+            .signature = g,
+            .first = g == 0 ? 0 : grouped[g - 1].first + members[g - 1],
+        };
+        for (uint32_t a = g; a < count; a += 7)
+        {
+            group_atoms[grouped[g].first + members[g]] = atoms[a];
+            members[g] += 1;
+        }
+        grouped[g].count = members[g];
+    }
+    group_begin[1] = BUSTER_BIND_TEST_DISCARD_GROUPS;
+    pieces[0].end = import_mark(&runtime.link, &runtime.files);
+    BindTestLink test = { 0 };
+    result = result && runtime.link.error == LINK_ERROR_NONE && bind_test_link_begin(&test, &runtime, bind_test_room(&runtime));
+    // The link's own references to a third of the names.
+    SymbolId name_symbols[NAMES] = { 0 };
+    uint32_t named[NAMES] = { 0 };
+    uint32_t named_count = 0;
+    for (uint32_t e = 1; result && e < runtime.global_names.count; e += 3)
+    {
+        char name[16];
+        const int length = snprintf(name, sizeof(name), "g%u", 4 * e);
+        const NameId own = link_add_name(&test.link, (const uint8_t*)name, (uint32_t)length);
+        name_symbols[e] = own != 0 ? link_add_symbol(&test.link, own, 0, 0, 0, BUSTER_LINK_SYMBOL_GLOBAL, BUSTER_LINK_SOURCE_NONE) : 0;
+        named[named_count] = e;
+        named_count += 1;
+        result = name_symbols[e] != 0;
+    }
+    uint64_t signatures[1] = { 1ull << 0 | 1ull << 2 };
+    test.bind = (Bind){
+        .runtime = &runtime,
+        .bytes = &test.bytes,
+        .unit_base = 1,
+        .name_symbols = name_symbols,
+        .named = named,
+        .named_count = named_count,
+        .signatures = signatures,
+        .resolving = true,
+    };
+    const NameId name_first = test.link.names.count;
+    const AtomId atom_first = test.link.atoms.count;
+    const SymbolId symbol_first = test.link.symbols.count;
+    const FixupId fixup_first = test.link.fixups.count;
+    const uint32_t wide_first = test.link.fixups.wide_count;
+    const uint32_t priority_first = test.link.priorities.count;
+    Scratch scratch = scratch_begin(&test.bytes);
+    result = result && bind_test_dirty_arena(scratch.arena, 65536);
+    const bool joined = result && bind_join(&test.bind, &test.link, 0);
+    result = result && scratch.arena->length == scratch.length && joined != refuse && test.bind.error == (refuse ? BIND_ERROR_DISCARDED : BIND_ERROR_NONE);
+    result = result && bind_test_dirty_arena(scratch.arena, 65536);
+    // What must have joined: each record's id in the link, in the object's order, or 0.
+    AtomId joined_atoms[ATOMS] = { 0 };
+    SymbolId joined_locals[ATOMS] = { 0 };
+    SymbolId joined_globals[ATOMS] = { 0 };
+    AtomId next_atom = atom_first;
+    SymbolId next_symbol = symbol_first;
+    for (uint32_t a = 0; a < count; a += 1)
+    {
+        const bool dropped = bind_test_discard_dropped(a);
+        const bool own = a % 4 == 0 && (a / 4) % 3 == 1;
+        joined_atoms[a] = dropped ? 0 : next_atom;
+        next_atom += dropped ? 0 : 1;
+        joined_locals[a] = dropped ? 0 : next_symbol;
+        next_symbol += dropped ? 0 : 1;
+        joined_globals[a] = a % 4 != 0 ? 0 : own ? name_symbols[a / 4] : next_symbol;
+        next_symbol += a % 4 == 0 && !own ? 1 : 0;
+    }
+    const Link* link = &test.link;
+    FixupId next_fixup = fixup_first;
+    uint32_t wide = 0;
+    uint32_t priority = priority_first;
+    result = result && (refuse || (link->names.count == name_first + runtime.global_names.count && link->atoms.count == next_atom && link->symbols.count == next_symbol));
+    for (uint32_t a = 0; result && !refuse && a < count; a += 1)
+    {
+        const bool dropped = bind_test_discard_dropped(a);
+        const AtomId atom = joined_atoms[a];
+        const uint32_t fixups = bind_test_discard_fixups(a);
+        const uint64_t size = 8 * (fixups > 3 ? fixups : 3);
+        const bool array = a % 6 == 5;
+        if (!dropped)
+        {
+            const SymbolId local = joined_locals[a];
+            result = link->atoms.class[atom] == (array ? BUSTER_LINK_CLASS_INIT_ARRAY : BUSTER_LINK_CLASS_DATA) && link->atoms.alignment_log2[atom] == 3 && link->atoms.size[atom] == size &&
+                     link->atoms.unit[atom] == 1 && link->atoms.bytes[atom] != 0 && link->atoms.bytes[atom] != (uint8_t*)data && memcmp(link->atoms.bytes[atom], data, size) == 0 &&
+                     link->atoms.address[atom] == 0 && link->atoms.fixup_count[atom] == fixups && (fixups == 0 || link->atoms.fixup_begin[atom] == next_fixup) &&
+                     link->symbols.name[local] == 0 && link->symbols.atom[local] == atom && link->symbols.value[local] == 0 && link->symbols.size[local] == 8 &&
+                     link->symbols.flags[local] == (BUSTER_LINK_SYMBOL_LOCAL | BUSTER_LINK_SYMBOL_OBJECT) && link->symbols.source[local] == BUSTER_LINK_SOURCE_RUNTIME_ARCHIVE &&
+                     (!array || (priority < link->priorities.count && link->priorities.atom[priority] == atom && link->priorities.priority[priority] == a + 1));
+            priority += array ? 1 : 0;
+            for (uint32_t j = 0; result && j < fixups; j += 1)
+            {
+                bool to_local = false;
+                const uint32_t to = bind_test_discard_target(a, j, count, &to_local);
+                const FixupId fixup = next_fixup + j;
+                const int64_t addend = bind_test_discard_addend(a, j);
+                result = link->fixups.offset[fixup] == 8 * j && link->fixups.target[fixup] == (to_local ? joined_locals[to] : joined_globals[to]) && link->fixups.target[fixup] != 0 &&
+                         (link->fixups.kind[fixup] & ~BUSTER_LINK_FIXUP_WIDE) == BUSTER_LINK_FIXUP_ABS64 && link_fixup_addend(link, fixup) == addend;
+                wide += addend < INT32_MIN || addend > INT32_MAX;
+            }
+            next_fixup += fixups;
+        }
+        if (result && a % 4 == 0)
+        {
+            // The name's symbol: the definition, or a reference where its atom is discarded.
+            char name[16];
+            const int length = snprintf(name, sizeof(name), "g%u", a);
+            const SymbolId global = joined_globals[a];
+            const NameId named_as = link->symbols.name[global];
+            result = global != 0 && name_symbols[a / 4] == global && link->names.length[named_as] == (uint32_t)length && memcmp(link->names.bytes[named_as], name, (size_t)length) == 0 &&
+                     link->symbols.atom[global] == atom && link->symbols.value[global] == (dropped ? 0 : 8 * (a % 3)) && link->symbols.size[global] == (dropped ? 0 : 8) &&
+                     (link->symbols.flags[global] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_GLOBAL &&
+                     link->symbols.source[global] == (dropped ? BUSTER_LINK_SOURCE_NONE : BUSTER_LINK_SOURCE_RUNTIME_ARCHIVE);
+        }
+    }
+    result = result && (refuse || (link->fixups.count == next_fixup && link->fixups.wide_count == wide_first + wide && link->priorities.count == priority &&
+                                   link->error == LINK_ERROR_NONE && link_check(&test.link) == LINK_ERROR_NONE));
     scratch_end(scratch);
     bind_test_link_end(&test);
     arena_release(&runtime.tables);
@@ -1601,7 +1839,17 @@ static bool bind_test_rules(const Runtime* runtime)
         bind_test_expect(&tally, bind_test_piece_symbols(count, true, count), "keep ordered fixups and mixed addends after a COMDAT discard", count);
         if (count != 0)
         {
-            bind_test_expect(&tally, bind_test_piece_symbols(count, true, count / 2), "a refused discarded local keeps only the preceding fixups", count);
+            bind_test_expect(&tally, bind_test_piece_symbols(count, true, count / 2), "a kept fixup to a discarded local refuses the join", count);
+        }
+    }
+    const uint32_t atom_counts[] = { 1, 3, 15, 16, 17, 33, 64, BUSTER_BIND_TEST_DISCARD_ATOMS };
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(atom_counts); i += 1)
+    {
+        const uint32_t count = atom_counts[i];
+        bind_test_expect(&tally, bind_test_piece_discards(count, false), "an object's records but its discarded COMDAT groups', each table compressed", count);
+        if (count >= 15)
+        {
+            bind_test_expect(&tally, bind_test_piece_discards(count, true), "a kept fixup to a discarded local among many atoms refuses the join", count);
         }
     }
     return bind_test_report(&tally);
@@ -4415,9 +4663,11 @@ static bool bind_test_static_compiled(const Runtime* runtime, const char* direct
 //   - a weak absolute definition of data_start: crt1.o's weak one, before the program in link order, takes its place,
 //     so that data_start is __data_start, as with GNU ld and lld;
 //   - a strong reference to a name a member defines absolutely: the member joins, and the name is absolute;
-//   - weak definitions of 4 and of 24 names that the members of a link of main alone refer to (none thread-local),
-//     which the closure compares references with (BUSTER_BIND_BLOCKED) or, past 16, leaves to its queue
-//     (bind_closure_queue): GNU ld's members.
+//   - weak definitions of 4, 16, 17, 24, 64 and 256 names that the members of a link of main alone refer to (none
+//     thread-local), whose references load nothing, so that the members shrink to one with 256; and of 16 of them
+//     with 480 names of members that link doesn't load and its members don't refer to, which leave the closure its
+//     size and set near half of its filter's 1,024 bits, so that references to other names pass the filter and the
+//     names' bytes must tell them apart: GNU ld's members.
 typedef enum BindTestStaticRule
 {
     BIND_TEST_STATIC_NOWHERE,
@@ -4430,13 +4680,15 @@ typedef enum BindTestStaticRule
     BIND_TEST_STATIC_WEAK_ABSOLUTE,
     BIND_TEST_STATIC_ABSOLUTE,
     BIND_TEST_STATIC_BLOCKED,
-    BIND_TEST_STATIC_BLOCKED_MANY,
+    BIND_TEST_STATIC_BLOCKED_LAST = BIND_TEST_STATIC_BLOCKED + 6,
     BIND_TEST_STATIC_RULES,
 } BindTestStaticRule;
 
-// How many names the two rules of weak definitions define.
-#define BUSTER_BIND_TEST_STATIC_BLOCKED 4
-#define BUSTER_BIND_TEST_STATIC_BLOCKED_MANY 24
+// How many names each of the rules of weak definitions defines: of those the members refer to, and of other members';
+// and the most a rule defines.
+static const uint32_t bind_test_static_blocked_counts[BIND_TEST_STATIC_BLOCKED_LAST - BIND_TEST_STATIC_BLOCKED + 1] = { 4, 16, 17, 24, 64, 256, 16 };
+static const uint32_t bind_test_static_blocked_others[BIND_TEST_STATIC_BLOCKED_LAST - BIND_TEST_STATIC_BLOCKED + 1] = { 0, 0, 0, 0, 0, 0, 480 };
+#define BUSTER_BIND_TEST_STATIC_BLOCKED_MOST 512
 
 static const char* const bind_test_static_rule_names[BIND_TEST_STATIC_RULES] = {
     [BIND_TEST_STATIC_NOWHERE] = "a strong reference to a name nothing defines",
@@ -4449,7 +4701,12 @@ static const char* const bind_test_static_rule_names[BIND_TEST_STATIC_RULES] = {
     [BIND_TEST_STATIC_WEAK_ABSOLUTE] = "a weak absolute definition of data_start, which crt1.o defines weakly before it",
     [BIND_TEST_STATIC_ABSOLUTE] = "a strong reference to a member's absolute name",
     [BIND_TEST_STATIC_BLOCKED] = "weak definitions of 4 names that the members refer to",
-    [BIND_TEST_STATIC_BLOCKED_MANY] = "weak definitions of 24 names that the members refer to",
+    [BIND_TEST_STATIC_BLOCKED + 1] = "weak definitions of 16 names that the members refer to",
+    [BIND_TEST_STATIC_BLOCKED + 2] = "weak definitions of 17 names that the members refer to",
+    [BIND_TEST_STATIC_BLOCKED + 3] = "weak definitions of 24 names that the members refer to",
+    [BIND_TEST_STATIC_BLOCKED + 4] = "weak definitions of 64 names that the members refer to",
+    [BIND_TEST_STATIC_BLOCKED + 5] = "weak definitions of 256 names that the members refer to",
+    [BIND_TEST_STATIC_BLOCKED + 6] = "weak definitions of 16 names that the members refer to and 480 of other members",
 };
 
 // The kind's linker's names the rule refers to, a static executable's first, then a static PIE's.
@@ -4528,33 +4785,53 @@ static void bind_test_static_rule_link(BindTestLink* test, const Runtime* runtim
         symbols[0] = bind_test_symbol(test, "__libc_start_main", BUSTER_LINK_SYMBOL_WEAK | BUSTER_LINK_SYMBOL_FUNCTION, BUSTER_LINK_SOURCE_PROGRAM);
         result = symbols[0] != 0 && bind_test_define(test, symbols[0]);
     }
-    else if (result && (rule == BIND_TEST_STATIC_BLOCKED || rule == BIND_TEST_STATIC_BLOCKED_MANY))
+    else if (result && rule >= BIND_TEST_STATIC_BLOCKED && rule <= BIND_TEST_STATIC_BLOCKED_LAST)
     {
         // The names the members GNU ld loads for main alone refer to that members define, the first `count` of them, but
-        // not thread-local ones, which the program's functions can't define (__libc_errno, on the 9700X).
-        const uint32_t count = rule == BIND_TEST_STATIC_BLOCKED ? BUSTER_BIND_TEST_STATIC_BLOCKED : BUSTER_BIND_TEST_STATIC_BLOCKED_MANY;
+        // not thread-local ones, which the program's functions can't define (__libc_errno, on the 9700X). Then `others`
+        // names of members it doesn't load, which none of those it loads refers to.
+        const uint32_t count = bind_test_static_blocked_counts[rule - BIND_TEST_STATIC_BLOCKED];
+        const uint32_t others = bind_test_static_blocked_others[rule - BIND_TEST_STATIC_BLOCKED];
         const RuntimeNames* names = &runtime->global_names;
         bind_test_static_expected(runtime, &test->link, expected, arena);
-        uint32_t chosen[BUSTER_BIND_TEST_STATIC_BLOCKED_MANY];
+        const uint64_t length = arena->length;
+        uint8_t* referred = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, names->count);
+        uint32_t chosen[BUSTER_BIND_TEST_STATIC_BLOCKED_MOST];
         uint32_t chosen_count = 0;
-        for (uint32_t m = 0; chosen_count < count && m < runtime->member_count; m += 1)
+        result = referred != 0;
+        if (result)
+        {
+            memset(referred, 0, names->count);
+        }
+        for (uint32_t m = 0; result && m < runtime->member_count; m += 1)
         {
             const uint32_t piece = RUNTIME_OBJECTS + m;
-            for (uint32_t r = runtime->reference_begin[piece]; bind_test_has(expected, m) && chosen_count < count && r < runtime->reference_begin[piece + 1]; r += 1)
+            for (uint32_t r = runtime->reference_begin[piece]; bind_test_has(expected, m) && r < runtime->reference_begin[piece + 1]; r += 1)
             {
                 const uint32_t entry = runtime->references[r];
                 const SymbolId definition = names->definition[entry];
                 const bool tls = definition != 0 && (runtime->link.symbols.flags[definition] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_TLS;
-                bool skipped = names->member[entry] == 0 || names->linker[entry] || tls;
-                for (uint32_t c = 0; !skipped && c < chosen_count; c += 1)
+                if (chosen_count < count && names->member[entry] != 0 && !names->linker[entry] && !tls && referred[entry] == 0)
                 {
-                    skipped = chosen[c] == entry;
+                    chosen[chosen_count] = entry;
+                    chosen_count += 1;
                 }
-                chosen[chosen_count] = entry;
-                chosen_count += skipped ? 0 : 1;
+                referred[entry] = 1;
             }
         }
-        result = chosen_count == count;
+        result = result && chosen_count == count;
+        for (uint32_t entry = 0; result && chosen_count < count + others && entry < names->count; entry += 1)
+        {
+            const SymbolId definition = names->definition[entry];
+            const bool tls = definition != 0 && (runtime->link.symbols.flags[definition] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_TLS;
+            if (names->member[entry] != 0 && !names->linker[entry] && !tls && referred[entry] == 0 && !bind_test_has(expected, names->member[entry] - 1))
+            {
+                chosen[chosen_count] = entry;
+                chosen_count += 1;
+            }
+        }
+        arena_pop_to(arena, length);
+        result = result && chosen_count == count + others;
         for (uint32_t c = 0; result && c < chosen_count; c += 1)
         {
             char text[256];
@@ -4646,7 +4923,7 @@ static bool bind_test_static_rules(const Runtime* runtime, Arena* arena)
             holds = vector.bind.error == BIND_ERROR_NONE && members && member != 0 && !bind_test_has(vector.bind.members_joined, member - 1) &&
                     columns->source[symbol] == BUSTER_LINK_SOURCE_PROGRAM && columns->atom[symbol] != 0 && link->atoms.unit[columns->atom[symbol]] == 0;
         }
-        else if (rule == BIND_TEST_STATIC_BLOCKED || rule == BIND_TEST_STATIC_BLOCKED_MANY)
+        else if (rule >= BIND_TEST_STATIC_BLOCKED && rule <= BIND_TEST_STATIC_BLOCKED_LAST)
         {
             holds = vector.bind.error == BIND_ERROR_NONE && members && link_check(&vector.link) == LINK_ERROR_NONE;
         }
