@@ -786,13 +786,19 @@ has the logs and the plans. The run order and the 29 November collect are in
   for the deal (#2658), runs `build/costs split --tests
   tools/ci/correctness.tests --costs tools/ci/costs --map FILE` instead. FILE's
   lines are `HEADING<TAB>NEW<TAB>WEIGHT`, one per new heading, and a heading
-  may keep its title for one of them. In every row's table, each new heading
+  may keep its title for one of them (or change `[N CPUs]` reservation, which
+  rescales cost by `new_held / old_held` when `new_held < old_held` or vice
+  versa). In every row's table, each new heading
   takes its weight's share of its heading's cost, and its heading's peak,
   marked `#: derived`. Refresh keeps a derived cost as it is, and the row's
   median leaves it out. The next collect over logs that have the new heading
   measures it. Without the split, refresh would give a new part the row's median
   per CPU, a few seconds, and the deal would put a heading's parts on one shard.
   An unmeasured heading's parts stay estimates.
+- **Efficiency.** `build/costs efficiency --tests tools/ci/correctness.tests
+  LOG...` reports measured CPU utilization (`cpu / (wall * held)`) for every
+  multi-CPU `[N CPUs]` heading across shard logs, flagging over-reserved or
+  overcommitted reservations.
 - **Plan.** `build/costs plan --tests tools/ci/correctness.tests --costs
   tools/ci/costs/ROW.costs --shards 2-8 [--setup S] [--first S] [--deal
   FILE]` predicts the runner's deal and schedule for each shard count, adding

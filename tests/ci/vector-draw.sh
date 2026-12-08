@@ -293,12 +293,28 @@ for failures in 0 1; do
     : > "$work/take-clock/sleeps"
     SLEEPS="$work/take-clock/sleeps" PATH="$work/take-clock:$PATH" VECTOR_DRAW_POLL=15 VECTOR_DRAW_TAKE_LIMIT=60 \
         FIXTURE_ARTIFACT_FAILURES="$failures" FIXTURE_LATE_LISTINGS=5 FIXTURE_LATE="$p-1-assign-1-n1x3-n2x5-n3x9-n4x12" take 1 9 qualified
-    expected='5 10 5 10 15 '
+    expected='3 3 5 5 10 '
     if [ "$failures" -eq 1 ]; then expected='30 15 15 15 15 '; fi
     [ "$(tr '\n' ' ' < "$work/take-clock/sleeps")" = "$expected" ] && [ "$(rest_calls)" -eq 0 ] && \
         [ "$(setting BUSTER_VECTOR_ITEM)" = n3 ] || fail 'early assignment polling or service-error backoff'
 done
 pass
+# Progressive assign polling (3, 3, 5, 5, 10 then poll) clears early schedule on Results listing failure.
+artifacts "$p-1-probe-1-3-yes" "$p-1-probe-1-5-yes" "$p-1-probe-1-9-yes" "$p-1-probe-1-12-yes"
+for failures in 0 1; do
+    : > "$work/take-clock/sleeps"
+    reset_calls
+    : > "$GITHUB_OUTPUT"
+    SLEEPS="$work/take-clock/sleeps" PATH="$work/take-clock:$PATH" VECTOR_DRAW_POLL=15 VECTOR_DRAW_COLLECT_LIMIT=120 \
+        FIXTURE_ARTIFACT_FAILURES="$failures" FIXTURE_LATE_LISTINGS=6 FIXTURE_LATE="$p-1-probe-1-12-yes" \
+        bash "$draw_script" assign 1 12 4 > "$work/log" 2>&1 || fail "assign progressive backoff ($failures)"
+    expected='3 3 5 5 10 15 '
+    if [ "$failures" -eq 1 ]; then expected='30 15 15 15 15 15 '; fi
+    [ "$(tr '\n' ' ' < "$work/take-clock/sleeps")" = "$expected" ] && \
+        [ "$(output name)" = "$p-1-assign-1-n1x3-n2x5-n3x9-n4x12" ] || fail "assign progressive polling ($failures): $(tr '\n' ' ' < "$work/take-clock/sleeps")"
+done
+pass
+artifacts "$p-1-assign-1-n1x3-n2x5-n3x9-n4x12"
 take 1 9 qualified || fail 'a candidate that takes its item'
 [ "$(rest_calls)" -eq 0 ] && [ "$(charged take)" -eq 0 ] || fail 'a first-attempt candidate uses REST'
 [ "$(setting BUSTER_VECTOR_ITEM)" = n3 ] && [ "$(setting BUSTER_SHARD)" = 3 ] && [ "$(setting BUSTER_SANITIZER)" = none ] || fail 'the item a candidate takes'
@@ -412,9 +428,16 @@ artifacts "$p-1-assign-1-m1x2-t2x3" "$p-1-assign-2-t1x4" "$products-1-thread-$sh
 (
     sleep() { printf '%s\n' "$1" >> "$FIXTURE/product-pauses"; }
     export -f sleep
+    : > "$FIXTURE/product-pauses"
     VECTOR_DRAW_POLL=15 VECTOR_DRAW_PRODUCT_POLL=10 FIXTURE_ARTIFACT_FAILURES=2 \
         FIXTURE_LATE_LISTINGS=4 FIXTURE_LATE="$products-1-thread-$sha" product thread || exit 1
     printf '30\n60\n10\n' | cmp - "$FIXTURE/product-pauses" || exit 1
+    [ "$(output digest)" = "$sha" ] || exit 1
+    : > "$FIXTURE/product-pauses"
+    unset VECTOR_DRAW_PRODUCT_POLL
+    VECTOR_DRAW_POLL=15 FIXTURE_ARTIFACT_FAILURES=2 \
+        FIXTURE_LATE_LISTINGS=4 FIXTURE_LATE="$products-1-thread-$sha" product thread || exit 1
+    printf '30\n60\n4\n' | cmp - "$FIXTURE/product-pauses" || exit 1
     [ "$(output digest)" = "$sha" ]
 ) || { cat "$work/log"; fail 'product lookup backoff and recovery'; }
 pass
