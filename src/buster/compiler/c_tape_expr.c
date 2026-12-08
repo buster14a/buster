@@ -630,7 +630,14 @@ static void tape_cc_compound(TapeCC* cc, uint32_t token)
         *operand = *value;
         cc->vtop = operand;
         (void)tape_cc_load_copy(cc, place, current);
-        tape_cc_binary(cc, token, current, operand);
+        if (__builtin_expect((cc->bindings[BUSTER_TAPE_FP_SLOT].imm & BUSTER_TAPE_FP_EVAL) != 0, 0))
+        {
+            tape_cc_binary_held(cc, token, current, operand);
+        }
+        else
+        {
+            tape_cc_binary(cc, token, current, operand);
+        }
         cc->vtop = current;
         if (keep_value)
         {
@@ -737,6 +744,26 @@ static __attribute__((noinline, cold)) void tape_cc_incdec_other(TapeCC* cc, uin
     }
 }
 
+// A float's or a double's postfix ++ or -- whose value is used (tape_cc_incdec): `sum`, a copy of the old value in a
+// register of its own, plus or minus `one`. Under #pragma clang fp eval_method the operation keeps the object's type
+// (tape_cc_binary_held).
+static __attribute__((noinline)) void tape_cc_postfix_float(TapeCC* cc, uint32_t token, const TapeValue* old, TapeValue* sum, TapeValue* one)
+{
+    const uint32_t reg = tape_cc_xmm_alloc(cc);
+    tape_x_rr(cc, 0x28 | BUSTER_TAPE_X_0F, reg, old->reg);
+    *sum = *old;
+    sum->reg = (uint8_t)reg;
+    *one = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = 1 };
+    if (__builtin_expect((cc->bindings[BUSTER_TAPE_FP_SLOT].imm & BUSTER_TAPE_FP_EVAL) != 0, 0))
+    {
+        tape_cc_binary_held(cc, token == TAPE_INC ? TAPE_PLUS : TAPE_MINUS, sum, one);
+    }
+    else
+    {
+        tape_cc_binary(cc, token == TAPE_INC ? TAPE_PLUS : TAPE_MINUS, sum, one);
+    }
+}
+
 // ++ or -- of the object on top. `postfix` with `used`: the value is the old one, kept in a register. An effect (#3820),
 // and a modification for -Wunsequenced's count (c_tape_sequence.c).
 static void tape_cc_incdec(TapeCC* cc, uint32_t token, bool postfix, bool used)
@@ -765,10 +792,7 @@ static void tape_cc_incdec(TapeCC* cc, uint32_t token, bool postfix, bool used)
         cc->vtop = one;
         if (old->kind == TAPE_VALUE_XMM)
         {
-            const uint32_t reg = tape_cc_xmm_alloc(cc);
-            tape_x_rr(cc, 0x28 | BUSTER_TAPE_X_0F, reg, old->reg);
-            *sum = *old;
-            sum->reg = (uint8_t)reg;
+            tape_cc_postfix_float(cc, token, old, sum, one);
         }
         else
         {
@@ -776,9 +800,9 @@ static void tape_cc_incdec(TapeCC* cc, uint32_t token, bool postfix, bool used)
             tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, reg, old->reg);
             *sum = *old;
             sum->reg = (uint8_t)reg;
+            *one = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = 1 };
+            tape_cc_binary(cc, token == TAPE_INC ? TAPE_PLUS : TAPE_MINUS, sum, one);
         }
-        *one = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = 1 };
-        tape_cc_binary(cc, token == TAPE_INC ? TAPE_PLUS : TAPE_MINUS, sum, one);
         cc->vtop = sum;
         tape_cc_store(cc, place, sum);
         tape_cc_release(cc, place);
@@ -1804,9 +1828,12 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
         {
             to_type = BUSTER_TAPE_T_INT;
         }
-        else if (from == TAPE_CLASS_F32)
+        else if (tape_class_in(from, BUSTER_TAPE_CLASSES_FLOAT))
         {
-            to_type = BUSTER_TAPE_T_DOUBLE;
+            // A float is passed as a double, and under #pragma clang fp eval_method(extended) a double as a long
+            // double (tape_cc_fp_eval): clang promotes a float to a long double there, then to a double, its default
+            // argument promotion.
+            to_type = from == TAPE_CLASS_F32 ? BUSTER_TAPE_T_DOUBLE : (tape_cc_fp_eval(cc) == TAPE_CLASS_F80 ? BUSTER_TAPE_T_LDOUBLE : to_type);
         }
         uint32_t to = tape_cc_class(cc, to_type);
         if (__builtin_expect(i < param_count, 1) && BUSTER_TAPE_TYPES_DIFFER(v->type, params[i]))
@@ -2845,7 +2872,8 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
         case TAPE_BUILTIN_ATOMIC_COMPARE_EXCHANGE:
         {
             // lock cmpxchg (cmpxchg16b for 16 bytes) against the expected value in rax (rdx:rax), which is written
-            // back to its object whatever the outcome (unchanged where the exchange took place); the result is ZF.
+            // back to its object only where the exchange failed (#4294: a successful one leaves the object as the
+            // desired value, even when the expected object is the same object); the result is ZF.
             const uint32_t cls = argc == 6u && args[3].kind == TAPE_VALUE_IMM && args[4].kind == TAPE_VALUE_IMM && args[5].kind == TAPE_VALUE_IMM ? tape_cc_atomic_object(cc, args, true) : TAPE_CLASS_VOID;
             const bool wide = tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE128);
             if (cls == TAPE_CLASS_VOID || tape_cc_decay(cc, args + 1) != TAPE_CLASS_PTR)
@@ -2898,8 +2926,11 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
                     tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RCX, &desired_high, 0);
                     tape_x_byte(cc, 0xf0);
                     tape_x_rm(cc, 0xc7 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_W, 1, args, 0);
+                    // Only a failed exchange writes the expected value back; mov leaves ZF for the result.
+                    const uint32_t exchanged = tape_cc_jump_if(cc, TAPE_CC_E, 0);
                     tape_x_rm(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_RAX, expected, 0);
                     tape_x_rm(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_RDX, &expected_high, 0);
+                    tape_cc_patch_chain(cc, exchanged, tape_cc_here(cc));
                     tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RBX, TAPE_R11);
                     // sete cl; movzx ecx, cl
                     tape_x_rr(cc, 0x94 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_BYTE_RM, 0, TAPE_RCX);
@@ -2921,7 +2952,10 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
                 tape_x_rm(cc, tape_cc_atomic_size(cls, 0x8bu), TAPE_RAX, expected, 0);
                 tape_x_byte(cc, 0xf0);
                 tape_x_rm(cc, tape_cc_atomic_size(cls, 0xb1u | BUSTER_TAPE_X_0F), value, args, 0);
+                // Only a failed exchange writes the expected value back (#4294); mov leaves ZF for the result.
+                const uint32_t exchanged = tape_cc_jump_if(cc, TAPE_CC_E, 0);
                 tape_x_rm(cc, tape_cc_atomic_size(cls, 0x89u), TAPE_RAX, expected, 0);
+                tape_cc_patch_chain(cc, exchanged, tape_cc_here(cc));
                 // sete; movzx: the result in the new value's register.
                 tape_x_rr(cc, 0x94 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_BYTE_RM, 0, value);
                 tape_x_rr(cc, 0xb6 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_BYTE_RM, value, value);
@@ -2942,6 +2976,49 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
     return result;
 }
 
+// Whether __builtin_constant_p's argument, in the program's floating-point environment (#4248), is compiled into kept
+// code (TapeCC.fp_query, tape_cc_constant_p): its tokens up to its `)`, in the window, are constants, names of local
+// objects or enumerators whose arithmetic type is neither const nor volatile, operators but assignments, ++ and --,
+// casts to arithmetic types, __builtin_constant_p itself, and parentheses that aren't a call's. An effect (clang doesn't
+// evaluate the argument), a global object (its symbol, which clang's code refers to), any other token or a window that
+// ends first leave the argument to code that isn't kept.
+static __attribute__((noinline, cold)) bool tape_cc_constant_p_live(TapeCC* cc)
+{
+    uint32_t depth = 1;
+    uint32_t i = cc->pos + 1u;
+    uint32_t previous = TAPE_LPAREN;
+    bool pure = true;
+    while (pure && depth != 0)
+    {
+        const uint32_t kind = cc->kinds[i];
+        if (kind == TAPE_LPAREN)
+        {
+            pure = previous != TAPE_IDENT && previous != TAPE_RPAREN && previous != TAPE_RBRACKET;
+            depth += 1;
+        }
+        else if (kind == TAPE_RPAREN)
+        {
+            depth -= 1;
+        }
+        else if (kind == TAPE_IDENT)
+        {
+            const TapeValue binding = cc->bindings[cc->data[i]];
+            const bool object = binding.kind == TAPE_VALUE_IMM || binding.kind == TAPE_VALUE_LOCAL || binding.kind == TAPE_VALUE_REG || binding.kind == TAPE_VALUE_XMM;
+            pure = object && tape_class_in(tape_cc_class(cc, binding.type), BUSTER_TAPE_CLASSES_ARITHMETIC | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80)) &&
+                   (tape_cc_own_qualifiers(binding.type) & (BUSTER_TAPE_QUALIFIER_CONST | BUSTER_TAPE_QUALIFIER_VOLATILE)) == 0;
+        }
+        else
+        {
+            pure = kind == TAPE_INT || kind == TAPE_NUMBER || kind == TAPE_TILDE || kind == TAPE_BANG || (kind >= TAPE_STAR && kind <= TAPE_PIPEPIPE) ||
+                   kind == TAPE_QUESTION || kind == TAPE_COLON || kind == TAPE_COMMA || kind == TAPE_KW_CONSTANT_P || (kind >= TAPE_KW_CHAR && kind <= TAPE_KW_BOOL);
+        }
+        // (A cast's `)` follows its type's keyword: an operand's parenthesis may follow it, as an operator's.)
+        previous = kind == TAPE_RPAREN && previous >= TAPE_KW_CHAR && previous <= TAPE_KW_BOOL ? TAPE_QUESTION : kind;
+        i += 1u;
+    }
+    return pure;
+}
+
 // __builtin_constant_p's answer (#4122). Its argument was read into code that isn't kept, from the callee's `sym` in it,
 // as a constant expression's (TAPE_KW_CONSTANT_P). The full pipeline answers as clang -O0 does: 1 for an operand it
 // folds (an arithmetic constant, a null pointer constant or an integer cast to a pointer, a string literal itself), 0
@@ -2954,14 +3031,36 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
 // may be weak or undefined), a const object's value (clang reads a constant initializer, the full pipeline doesn't:
 // they answer 1 and 0), a constant after what TapeCC.unseen marks (a comma's left operand that isn't a constant, where
 // clang's fold stops, and a volatile read the code skipped, an effect), an address within a string literal.
+//
+// In the program's floating-point environment (FENV_ACCESS or strict exceptions, #4248) clang's evaluator folds a
+// floating operation only where its result is exact, and an argument it doesn't fold and that has no effect is
+// evaluated, its operations raising their flags at run time. An argument tape_cc_constant_p_live finds without an
+// effect was compiled into kept code where only exact operations folded (TapeCC.fp_query): a constant with nothing
+// unseen is 1, anything else 0, its code kept and its value discarded. Read the other way there, an argument the path
+// would answer 1 for leaves: the fold may not have been exact.
 static __attribute__((noinline, cold)) TapeValue tape_cc_constant_p(TapeCC* cc, const TapeValue* callee, TapeValue* args, uint32_t argc)
 {
     const uint32_t strings = cc->compiled->section_syms[TAPE_SECTION_STRINGS];
     const uint32_t unseen = cc->unseen;
+    const bool live = (callee->index & 4u) != 0;
     cc->unseen = callee->index & 1u;
-    cc->constant_p = (uint32_t)callee->index >> 1;
+    cc->constant_p = ((uint32_t)callee->index >> 1) & 1u;
     int64_t answer = -1;
-    if (argc == 1u && cc->cp == cc->compiled->scratch + callee->sym)
+    if (live)
+    {
+        // (A constant after a comma's left operand that isn't one is clang's code's constant where nothing it
+        // computes is a floating operation, which only the argument's folds, TapeCC.fp_folded, can tell.)
+        const uint32_t cls = argc == 1u ? tape_cc_class(cc, args->type) : TAPE_CLASS_VOID;
+        const bool constant = argc == 1u && args->kind == TAPE_VALUE_IMM && tape_class_in(cls, BUSTER_TAPE_CLASSES_TRUTH);
+        if (constant && unseen != 0 && cc->fp_folded != 0)
+        {
+            tape_cc_bail(cc, "__builtin_constant_p of a constant after a comma under FENV_ACCESS or strict exceptions, whose argument folded a floating operation");
+        }
+        answer = argc != 1u ? -1 : (int64_t)constant;
+        cc->fp_query -= 1;
+        cc->fp_folded = ((uint32_t)callee->index >> 4) & 1u;
+    }
+    else if (argc == 1u && cc->cp == cc->compiled->scratch + callee->sym)
     {
         const TapeValue* const v = args;
         const uint32_t kind = v->kind;
@@ -2983,6 +3082,10 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_constant_p(TapeCC* cc, 
             answer = 0;
         }
     }
+    if (answer == 1 && !live && (callee->index & 8u) != 0)
+    {
+        tape_cc_bail(cc, "__builtin_constant_p of a constant under FENV_ACCESS or strict exceptions, whose fold the path doesn't know exact");
+    }
     if (answer < 0)
     {
         tape_cc_bail(cc, "__builtin_constant_p of an operand the path can't answer as the full pipeline does");
@@ -2995,8 +3098,11 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_constant_p(TapeCC* cc, 
         tape_cc_discard(cc, args + i);
         args[i].kind = TAPE_VALUE_VOID;
     }
-    cc->constant -= 1;
-    tape_cc_dead_leave(cc);
+    if (!live)
+    {
+        cc->constant -= 1;
+        tape_cc_dead_leave(cc);
+    }
     // (A value without an effect: unused, it is -Wunused-value's, as a const function's result is.)
     cc->last = 0;
     return (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = answer };
@@ -3395,7 +3501,9 @@ static __attribute__((noinline)) void tape_cc_conditional_constant(TapeCC* cc, T
             const uint32_t pb = tape_class_promote(other_class);
             result = cls == TAPE_CLASS_F32 || other_class == TAPE_CLASS_F32 ? (uint32_t)TAPE_CLASS_F32 : (pa > pb ? pa : pb);
         }
-        const uint32_t type = tape_arithmetic_type(result, v->type, other_type);
+        // (A floating result promoted under #pragma clang fp eval_method, tape_cc_fp_eval.)
+        result = tape_class_in(result, BUSTER_TAPE_CLASSES_FLOAT) && tape_cc_fp_eval(cc) > result ? tape_cc_fp_eval(cc) : result;
+        const uint32_t type = result == TAPE_CLASS_F80 ? BUSTER_TAPE_T_LDOUBLE : tape_arithmetic_type(result, v->type, other_type);
         if (result != cls)
         {
             if (v->kind == TAPE_VALUE_FLAGS)
@@ -4086,8 +4194,15 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                 else if (tape_class_in(cx, BUSTER_TAPE_CLASSES_SCALAR) && tape_class_in(cy, BUSTER_TAPE_CLASSES_SCALAR))
                 {
                     // A floating result. The second arm converted and moved to the result's register; the first
-                    // converted on its own path where it differs.
-                    const uint32_t cls = cx == TAPE_CLASS_F64 || cy == TAPE_CLASS_F64 ? TAPE_CLASS_F64 : TAPE_CLASS_F32;
+                    // converted on its own path where it differs. (A double under #pragma clang fp eval_method(double),
+                    // whose floating first arm the colon made one, tape_cc_arm_evaluated; under extended an integer's
+                    // beside a floating arm, which would be a long double, leaves.)
+                    const uint32_t eval = tape_cc_fp_eval(cc);
+                    if (__builtin_expect(eval == TAPE_CLASS_F80, 0))
+                    {
+                        tape_cc_bail(cc, "a conditional of an integer and a floating arm under #pragma clang fp eval_method(extended)");
+                    }
+                    const uint32_t cls = cx == TAPE_CLASS_F64 || cy == TAPE_CLASS_F64 || eval != 0 ? TAPE_CLASS_F64 : TAPE_CLASS_F32;
                     const uint32_t type = tape_class_types[cls];
                     const bool x_float = tape_class_in(cx, BUSTER_TAPE_CLASSES_FLOAT);
                     if (y->kind == TAPE_VALUE_FLAGS)
@@ -4566,6 +4681,30 @@ static __attribute__((noinline)) void tape_expr_question(TapeCC* cc)
     cc->last = 0;
 }
 
+// A conditional's first arm, a float or a double, that #pragma clang fp eval_method promotes (#4248, tape_cc_fp_eval):
+// converted to a double, in a vector register, or to a long double, an object whose address is in a register (as
+// tape_expr_colon's own long double arm). The register, for the join.
+static __attribute__((noinline, cold)) uint32_t tape_cc_arm_evaluated(TapeCC* cc, TapeValue* x, uint32_t cls)
+{
+    uint32_t reg = 0;
+    if (tape_cc_fp_eval(cc) == TAPE_CLASS_F80)
+    {
+        tape_cc_convert(cc, x, cls, BUSTER_TAPE_T_LDOUBLE);
+        tape_cc_f80_to_memory(cc, x);
+        tape_cc_address(cc, x);
+        tape_cc_to_reg(cc, x, TAPE_CLASS_PTR);
+        x->type -= 1u;
+        reg = x->reg;
+    }
+    else
+    {
+        tape_cc_convert(cc, x, cls, BUSTER_TAPE_T_DOUBLE);
+        tape_cc_to_xmm(cc, x, TAPE_CLASS_F64);
+        reg = x->reg;
+    }
+    return reg;
+}
+
 // `:`: a conditional's first arm ends, or the expression does (the colon is a label's or a case's).
 static __attribute__((noinline)) TapeExprState tape_expr_colon(TapeCC* cc)
 {
@@ -4655,8 +4794,16 @@ static __attribute__((noinline)) TapeExprState tape_expr_colon(TapeCC* cc)
             }
             else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT))
             {
-                tape_cc_to_xmm(cc, x, cls);
-                reg = x->reg;
+                if (__builtin_expect(tape_cc_fp_eval(cc) > cls, 0))
+                {
+                    reg = tape_cc_arm_evaluated(cc, x, cls);
+                    result_class = tape_cc_fp_eval(cc);
+                }
+                else
+                {
+                    tape_cc_to_xmm(cc, x, cls);
+                    reg = x->reg;
+                }
             }
             else if (cls == TAPE_CLASS_F80)
             {
@@ -5252,9 +5399,24 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
             }
             else
             {
-                tape_cc_dead_enter(cc);
-                cc->constant += 1;
-                *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_BUILTIN, .index = (uint8_t)(cc->unseen | cc->constant_p << 1), .disp = TAPE_BUILTIN_CONSTANT_P, .sym = (uint32_t)(cc->cp - cc->compiled->scratch) };
+                // In the program's floating-point environment (#4248) clang answers by its evaluator's rules there: an
+                // argument without an effect is compiled into kept code (tape_cc_constant_p_live). The callee's index
+                // says so (4), where that environment is the one (8), and the enclosing argument's TapeCC.fp_folded (16).
+                const bool fenv = tape_cc_fp_runtime(cc);
+                const bool live = __builtin_expect(fenv, 0) && tape_cc_constant_p_live(cc);
+                const uint32_t folded = cc->fp_folded;
+                if (live)
+                {
+                    cc->fp_query += 1;
+                    cc->fp_folded = 0;
+                }
+                else
+                {
+                    tape_cc_dead_enter(cc);
+                    cc->constant += 1;
+                }
+                *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_BUILTIN, .index = (uint8_t)(cc->unseen | cc->constant_p << 1 | (uint32_t)live << 2 | (uint32_t)fenv << 3 | folded << 4),
+                                  .disp = TAPE_BUILTIN_CONSTANT_P, .sym = (uint32_t)(cc->cp - cc->compiled->scratch) };
                 cc->unseen = 0;
                 cc->constant_p = 1;
                 cc->vtop = v;

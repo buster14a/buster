@@ -303,7 +303,7 @@ static void foreign_link_test_structure(ForeignTestTally* tally, const Foreign* 
             }
             if (atom != 0 && link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME)
             {
-                frames += executable_eh_frame_walk(link, atom, 0, 0, 0);
+                frames += foreign_test_frame_count(link, atom);
                 const ForeignLinkUnwind* frame = foreign_link_unwind(converted, id, section);
                 if (frame != 0 && frame->plan.bytes.length < frame->plan.old_length)
                 {

@@ -1249,7 +1249,9 @@ static const TapeTestRefusal tape_test_refusals[] = {
     },
     // #pragma weak's forms the path leaves (#4248): clang's warning of a name nothing declares (nothing under -w), a
     // pragma after the name's definition or use (which clang passes over), an alias declared with another type than
-    // its target's (clang's overload set), an alias named twice, and a use of a function's alias after its clone.
+    // its target's and used (whose calls clang makes by the alias's type), an alias named twice by functions' clones
+    // or declared after two clones, a function's alias declared before its clone and used or declared again (clang's
+    // overload set), and an alias whose name is an enumerator's.
     {
         .name = "a #pragma weak of a name nothing declares",
         .source = "#pragma weak missing\nlong run(long x)\n{\n    return x;\n}\n",
@@ -1267,14 +1269,40 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "defined or used before it",
     },
     {
-        .name = "a #pragma weak alias declared with another type than its target's",
-        .source = "long alias(int v);\nint target(double v)\n{\n    return v != 0;\n}\n#pragma weak alias = target\nlong run(long x)\n{\n    return x;\n}\n",
-        .reason = "declared otherwise than its target",
+        .name = "a #pragma weak alias declared with another type than its target's and used",
+        .source = "long alias(int v);\n#pragma weak alias = target\nlong run(long x)\n{\n    return x + alias(2);\n}\nint target(double v)\n{\n    return v != 0;\n}\n",
+        .reason = "declared otherwise than its target and used",
     },
     {
-        .name = "a #pragma weak alias named twice",
+        .name = "a #pragma weak alias named twice by functions' clones (clang's overload set)",
         .source = "long first(long v)\n{\n    return v;\n}\nlong second(long v)\n{\n    return v + 1;\n}\n#pragma weak alias = first\n#pragma weak alias = second\nlong run(long x)\n{\n    return x;\n}\n",
-        .reason = "named twice",
+        .reason = "named twice whose clones are a function's",
+    },
+    {
+        .name = "a #pragma weak alias declared after two of its clones (clang's error)",
+        .source = "long early = 7;\nlong late = 9;\n#pragma weak alias = early\n#pragma weak alias = late\nextern long alias;\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "declared after two of its clones",
+    },
+    {
+        .name = "a function's #pragma weak alias declared again after a clone beside its own (clang's ambiguous call)",
+        .source = "long target(long v)\n{\n    return v + 1;\n}\nlong alias(long v);\n#pragma weak alias = target\nlong alias(long v);\nlong run(long x)\n{\n    return alias(x);\n}\n",
+        .reason = "declared again after its clone",
+    },
+    {
+        .name = "a #pragma weak alias whose name is an enumerator's (clang's ambiguous reference)",
+        .source = "enum { alias = 3 };\nlong target = 1;\n#pragma weak alias = target\nlong run(long x)\n{\n    return x + alias;\n}\n",
+        .reason = "a typedef's, an enumerator's or a block's",
+    },
+    {
+        .name = "a #pragma weak alias of a function the unit declares and doesn't define, beside an alias attribute (clang's error)",
+        .source = "long implementation(long v)\n{\n    return v;\n}\nlong other(long v) __attribute__((alias(\"implementation\")));\nlong target(long v);\n"
+                  "#pragma weak alias = target\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "doesn't declare or define",
+    },
+    {
+        .name = "a #pragma weak alias of another #pragma weak alias (which clang passes over)",
+        .source = "long target(long v)\n{\n    return v + 1;\n}\n#pragma weak middle = target\n#pragma weak alias = middle\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "doesn't declare or define",
     },
     {
         .name = "a use of a function's #pragma weak alias after its clone",
@@ -1301,6 +1329,273 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "an unknown STDC pragma (clang's warning)",
         .source = "#pragma STDC UNKNOWN_STATE ON\nlong run(long x)\n{\n    return x;\n}\n",
         .reason = "#pragma",
+    },
+    // The floating-point pragmas' forms the path leaves (#4248): one after a statement or a float_control push inside a
+    // function (clang's errors), what the path doesn't make (maytrap, reassociation, precise off), an evaluation method
+    // clang doesn't know or whose name is a macro's macro, __FLT_EVAL_METHOD__ after an evaluation method (clang's
+    // error where the method holds), a word after STDC's switch and an option named twice (clang's errors), a pop with
+    // nothing pushed and a STDC pragma without its switch (clang's warnings, nothing under -w), and what clang answers by
+    // the environment at run time: a floating constant's truth (outside __builtin_constant_p's argument).
+    {
+        .name = "a STDC FENV_ACCESS after a statement (clang's error)",
+        .source = "long run(long x)\n{\n    x += 1;\n#pragma STDC FENV_ACCESS ON\n    return x;\n}\n",
+        .reason = "isn't at file scope or a block's start",
+    },
+    {
+        .name = "a float_control(push) inside a function (clang's error)",
+        .source = "long run(long x)\n{\n#pragma float_control(push)\n    return x;\n}\n",
+        .reason = "isn't at file scope or a block's start",
+    },
+    {
+        .name = "a clang fp pragma after a label (clang's error)",
+        .source = "long run(long x)\n{\nagain:\n#pragma clang fp exceptions(strict)\n    if (x > 0)\n    {\n        x -= 1;\n        goto again;\n    }\n    return x;\n}\n",
+        .reason = "isn't at file scope or a block's start",
+    },
+    {
+        .name = "__FLT_EVAL_METHOD__ after a clang fp evaluation method (clang's error)",
+        .source = "#pragma clang fp eval_method(double)\nlong run(long x)\n{\n    return x + __FLT_EVAL_METHOD__;\n}\n",
+        .reason = "a builtin macro the front doesn't expand",
+    },
+    {
+        .name = "__FLT_EVAL_METHOD__ past the end of a block that held an evaluation method",
+        .source = "long run(long x)\n{\n    {\n#pragma clang fp eval_method(extended)\n        x += 1;\n    }\n    return x + __FLT_EVAL_METHOD__;\n}\n",
+        .reason = "a builtin macro the front doesn't expand",
+    },
+    {
+        .name = "an evaluation method after the unit undefined __FLT_EVAL_METHOD__",
+        .source = "#undef __FLT_EVAL_METHOD__\n#pragma clang fp eval_method(double)\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "__FLT_EVAL_METHOD__",
+    },
+    {
+        .name = "a clang fp evaluation method clang doesn't know (clang's error)",
+        .source = "#pragma clang fp eval_method(fast)\nlong run(long x)\n{\n    float f = (float)x;\n    return (long)(f * 3.0f);\n}\n",
+        .reason = "floating-point #pragma the path doesn't take",
+    },
+    {
+        .name = "a clang fp evaluation method named by a macro of a macro",
+        .source = "#define WIDE double\n#define METHOD WIDE\n#pragma clang fp eval_method(METHOD)\nlong run(long x)\n{\n    float f = (float)x;\n    return (long)(f * 3.0f);\n}\n",
+        .reason = "floating-point #pragma the path doesn't take",
+    },
+    {
+        .name = "a conditional of an integer and a float under eval_method(extended)",
+        .source = "#pragma clang fp eval_method(extended)\nlong run(long x)\n{\n    float f = 0.5f;\n    return (long)(x > 1 ? (int)x : f);\n}\n",
+        .reason = "a conditional of an integer and a floating arm",
+    },
+    {
+        .name = "clang fp's maytrap exceptions",
+        .source = "#pragma clang fp exceptions(maytrap)\nlong run(long x)\n{\n    return (long)(x / 3.0);\n}\n",
+        .reason = "floating-point #pragma the path doesn't take",
+    },
+    {
+        .name = "clang fp's reassociation",
+        .source = "#pragma clang fp reassociate(on)\nlong run(long x)\n{\n    return (long)(x + 1.0 + 2.0);\n}\n",
+        .reason = "floating-point #pragma the path doesn't take",
+    },
+    {
+        .name = "a float_control(precise, off)",
+        .source = "#pragma float_control(precise, off)\nlong run(long x)\n{\n    return (long)(x / 3.0);\n}\n",
+        .reason = "floating-point #pragma the path doesn't take",
+    },
+    {
+        .name = "a word after STDC FENV_ACCESS's switch (clang's error)",
+        .source = "#pragma STDC FENV_ACCESS ON OFF\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "floating-point #pragma the path doesn't take",
+    },
+    {
+        .name = "a clang fp option named twice (clang's error)",
+        .source = "#pragma clang fp exceptions(strict) exceptions(ignore)\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "floating-point #pragma the path doesn't take",
+    },
+    {
+        .name = "a float_control(pop) with nothing pushed (-Wignored-pragmas)",
+        .source = "#pragma float_control(pop)\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "-Wignored-pragmas",
+        .loud = true,
+    },
+    {
+        .name = "a STDC FENV_ACCESS without its switch (clang's warning)",
+        .source = "#pragma STDC FENV_ACCESS\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "without ON, OFF or DEFAULT",
+        .loud = true,
+    },
+    {
+        .name = "a floating constant's truth under FENV_ACCESS",
+        .source = "#pragma STDC FENV_ACCESS ON\nlong run(long x)\n{\n    return 0.5 ? x : -x;\n}\n",
+        .reason = "truth under FENV_ACCESS",
+    },
+    // #4248: a count with a `)` after it is clang's warning (taken under -w); a #pragma clang assume_nonnull region
+    // around a function's type or a typedef (-Wnonnull reads the nullability clang gives them), one inside a function,
+    // nested, ended where none is open, open at its file's end, or around an #include (clang's errors).
+    {
+        .name = "a #pragma unroll count with a stray parenthesis (clang's warning)",
+        .source = "long run(long x)\n{\n    long s = 0;\n#pragma unroll 4)\n    for (long i = 0; i < x; i++) s += i;\n    return s;\n}\n",
+        .reason = "with a warning",
+        .loud = true,
+    },
+    {
+        .name = "a function's declaration inside a #pragma clang assume_nonnull region",
+        .source = "#pragma clang assume_nonnull begin\nlong twice(long* p);\n#pragma clang assume_nonnull end\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a function's type inside a #pragma clang assume_nonnull",
+    },
+    {
+        .name = "a typedef inside a #pragma clang assume_nonnull region",
+        .source = "#pragma clang assume_nonnull begin\ntypedef long* Slot;\n#pragma clang assume_nonnull end\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a typedef inside a #pragma clang assume_nonnull",
+    },
+    {
+        .name = "a #pragma clang assume_nonnull region inside a function",
+        .source = "long run(long x)\n{\n#pragma clang assume_nonnull begin\n    long* p = &x;\n#pragma clang assume_nonnull end\n    return *p;\n}\n",
+        .reason = "assume_nonnull inside a function",
+    },
+    {
+        .name = "a nested #pragma clang assume_nonnull region (clang's error)",
+        .source = "#pragma clang assume_nonnull begin\n#pragma clang assume_nonnull begin\nlong* p;\n#pragma clang assume_nonnull end\n#pragma clang assume_nonnull end\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "assume_nonnull the path doesn't take",
+    },
+    {
+        .name = "a #pragma clang assume_nonnull end without its begin (clang's error)",
+        .source = "#pragma clang assume_nonnull end\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "assume_nonnull the path doesn't take",
+    },
+    {
+        .name = "a #pragma clang assume_nonnull region open at the file's end (clang's error)",
+        .source = "long run(long x)\n{\n    return x;\n}\n#pragma clang assume_nonnull begin\n",
+        .reason = "open at its file's end",
+    },
+    {
+        .name = "an #include inside a #pragma clang assume_nonnull region (clang's error)",
+        .source = "#pragma clang assume_nonnull begin\n#include <stddef.h>\n#pragma clang assume_nonnull end\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "an #include inside a #pragma clang assume_nonnull",
+    },
+    // #4248: #pragma GCC visibility's pop with nothing pushed (clang's error), an unknown visibility and tokens after
+    // the pragma (clang's warnings), one inside a function and a declaration in a block of a unit that pushed one.
+    {
+        .name = "a #pragma GCC visibility pop with nothing pushed (clang's error)",
+        .source = "#pragma GCC visibility pop\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "pop with nothing pushed",
+    },
+    {
+        .name = "an unknown #pragma GCC visibility (clang's warning)",
+        .source = "#pragma GCC visibility push(secret)\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "visibility the path doesn't take",
+    },
+    {
+        .name = "tokens after a #pragma GCC visibility (clang's warning)",
+        .source = "#pragma GCC visibility push(hidden) now\nlong run(long x)\n{\n    return x;\n}\n#pragma GCC visibility pop\n",
+        .reason = "visibility the path doesn't take",
+    },
+    {
+        .name = "a #pragma GCC visibility inside a function",
+        .source = "long run(long x)\n{\n#pragma GCC visibility push(hidden)\n    extern long other;\n#pragma GCC visibility pop\n    return x + other;\n}\nlong other = 1;\n",
+        .reason = "visibility inside a function",
+    },
+    {
+        .name = "a block's extern declaration in a unit with #pragma GCC visibility",
+        .source = "#pragma GCC visibility push(hidden)\nlong other = 1;\n#pragma GCC visibility pop\nlong run(long x)\n{\n    extern long other;\n    return x + other;\n}\n",
+        .reason = "a declaration in a block in a unit with #pragma GCC visibility",
+    },
+    // #4248: a name #pragma GCC poison poisoned, read from the file again (clang's error) in code, in a macro's
+    // argument, in #ifdef's, #if's, #undef's and #define's lines and in a _Pragma; the pragma poisoning a macro's name
+    // (clang's warning) or a keyword, and once more of a name it poisoned.
+    {
+        .name = "a poisoned name in code (clang's error)",
+        .source = "#pragma GCC poison x\nlong run(long y)\n{\n    long x = y;\n    return x;\n}\n",
+        .reason = "poisoned, read from a file after the pragma",
+    },
+    {
+        .name = "a poisoned name in a macro's argument (clang's error)",
+        .source = "#define ID(a) a\n#pragma GCC poison x\nlong x;\nlong run(long y)\n{\n    return ID(x) + y;\n}\n",
+        .reason = "poisoned, read from a file after the pragma",
+    },
+    {
+        .name = "a poisoned name in #ifdef's line (clang's error)",
+        .source = "#pragma GCC poison x\n#ifdef x\n#endif\nlong run(long y)\n{\n    return y;\n}\n",
+        .reason = "poisoned, read from a file after the pragma",
+    },
+    {
+        .name = "a poisoned name in #if's line (clang's error)",
+        .source = "#pragma GCC poison x\n#if defined(x)\n#endif\nlong run(long y)\n{\n    return y;\n}\n",
+        .reason = "poisoned, read from a file after the pragma",
+    },
+    {
+        .name = "a poisoned name in #undef's line (clang's error)",
+        .source = "#pragma GCC poison x\n#undef x\nlong run(long y)\n{\n    return y;\n}\n",
+        .reason = "poisoned, read from a file after the pragma",
+    },
+    {
+        .name = "a poisoned name in a #define's body (clang's error)",
+        .source = "#pragma GCC poison x\n#define Y x\nlong run(long y)\n{\n    return y;\n}\n",
+        .reason = "poisoned, read from a file after the pragma",
+    },
+    {
+        .name = "a poisoned name in a _Pragma (clang's error)",
+        .source = "#pragma GCC poison x\n_Pragma(\"weak x\")\nlong run(long y)\n{\n    return y;\n}\n",
+        .reason = "poisoned, read from a file after the pragma",
+    },
+    {
+        .name = "#pragma GCC poison of a macro's name (clang's warning)",
+        .source = "#define M 1\n#pragma GCC poison M\nlong run(long y)\n{\n    return y;\n}\n",
+        .reason = "a #pragma GCC poison the path doesn't take",
+    },
+    {
+        .name = "#pragma GCC poison of a keyword",
+        .source = "#pragma GCC poison long\nint run(int y)\n{\n    return y;\n}\n",
+        .reason = "a #pragma GCC poison the path doesn't take",
+    },
+    {
+        .name = "#pragma GCC poison of a name it poisoned",
+        .source = "#pragma GCC poison x\n#pragma GCC poison x\nlong run(long y)\n{\n    return y;\n}\n",
+        .reason = "poisoned, read from a file after the pragma",
+    },
+    // __builtin_constant_p's arguments in the program's floating-point environment that the path doesn't answer as clang
+    // does (#4248): a constant folded in code that isn't kept (sizeof isn't among the live argument's tokens), whose fold
+    // may not be exact; a double product or quotient near the subnormal range; a constant after a comma's left operand
+    // that isn't one, where the argument folded a floating operation (clang's code for it may be a constrained one); a
+    // long double operation or conversion of constants.
+    {
+        .name = "__builtin_constant_p of a constant folded in code that isn't kept, under strict exceptions",
+        .source = "#pragma clang fp exceptions(strict)\nlong run(long x)\n{\n    return x + __builtin_constant_p(sizeof(x) / 3.0);\n}\n",
+        .reason = "whose fold the path doesn't know exact",
+    },
+    {
+        .name = "__builtin_constant_p of a tiny double product under FENV_ACCESS",
+        .source = "#pragma STDC FENV_ACCESS ON\nlong run(long x)\n{\n    return x + __builtin_constant_p(1e-300 * 0.5);\n}\n",
+        .reason = "a tiny double product",
+    },
+    {
+        .name = "__builtin_constant_p of a folded constant after a comma under FENV_ACCESS",
+        .source = "#pragma STDC FENV_ACCESS ON\nlong run(long x)\n{\n    return x + __builtin_constant_p((x, 1.0 / 2.0));\n}\n",
+        .reason = "whose argument folded a floating operation",
+    },
+    {
+        .name = "__builtin_constant_p of a tiny double quotient under FENV_ACCESS",
+        .source = "#pragma STDC FENV_ACCESS ON\nlong run(long x)\n{\n    return x + __builtin_constant_p(1e-300 / 3.0);\n}\n",
+        .reason = "a tiny double quotient",
+    },
+    {
+        .name = "__builtin_constant_p of a floating constant's conversion after a comma under FENV_ACCESS",
+        .source = "#pragma STDC FENV_ACCESS ON\nlong run(long x)\n{\n    return x + __builtin_constant_p((x, (float)0.5));\n}\n",
+        .reason = "whose argument folded a floating operation",
+    },
+    {
+        .name = "__builtin_constant_p of a floating constant's truth after a comma under FENV_ACCESS",
+        .source = "#pragma STDC FENV_ACCESS ON\nlong run(long x)\n{\n    return x + __builtin_constant_p((x, !0.5));\n}\n",
+        .reason = "whose argument folded a floating operation",
+    },
+    {
+        .name = "__builtin_constant_p of a long double extension after a comma under FENV_ACCESS",
+        .source = "#pragma STDC FENV_ACCESS ON\nlong run(long x)\n{\n    return x + __builtin_constant_p((x, (long double)0.5));\n}\n",
+        .reason = "whose argument folded a floating operation",
+    },
+    {
+        .name = "__builtin_constant_p of a long double operation of constants under FENV_ACCESS",
+        .source = "#pragma STDC FENV_ACCESS ON\nlong run(long x)\n{\n    return x + __builtin_constant_p(1.0L / 4.0L);\n}\n",
+        .reason = "a long double operation of constants",
+    },
+    {
+        .name = "__builtin_constant_p of a long double constant's conversion under FENV_ACCESS",
+        .source = "#pragma STDC FENV_ACCESS ON\nlong run(long x)\n{\n    return x + __builtin_constant_p((double)0.5L);\n}\n",
+        .reason = "a long double constant's conversion",
     },
     {
         .name = "a logical operator's constant operand other than 0 or 1 (-Wconstant-logical-operand)",
@@ -1459,6 +1754,24 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a #pragma pack(push) left open (-Wpragma-pack)",
         .source = "#pragma pack(push)\nlong run(long x)\n{\n    return x;\n}\n",
         .reason = "pack",
+    },
+    {
+        // #4248: clang ignores a packing but 1, 2, 4, 8, 16 or 0 and warns (-Wignored-pragmas).
+        .name = "a #pragma pack of 3",
+        .source = "#pragma pack(3)\nstruct S { char c; long l; };\nlong run(long x)\n{\n    struct S s = { 1, x };\n    return s.l + s.c;\n}\n",
+        .reason = "a packing but 1, 2, 4, 8 or 16",
+    },
+    {
+        .name = "a bit-field in a record #pragma pack(2) lays out",
+        .source = "#pragma pack(2)\nstruct S { char c; long l : 7; };\n#pragma pack()\nlong run(long x)\n{\n    struct S s = { 1, 3 };\n    return x + s.l;\n}\n",
+        .reason = "a bit-field in a record #pragma pack lays out",
+        .loud_too = true,
+    },
+    {
+        .name = "a packed attribute after a record's members under #pragma pack(4)",
+        .source = "#pragma pack(4)\nstruct S { char c; long l; } __attribute__((packed));\n#pragma pack()\nlong run(long x)\n{\n    struct S s = { 1, x };\n    return s.l + s.c + (long)sizeof(struct S);\n}\n",
+        .reason = "a packed attribute after a record's members under #pragma pack",
+        .loud_too = true,
     },
     {
         .name = "a switch on a comparison (-Wswitch-bool)",
@@ -3963,8 +4276,8 @@ static void tape_test_unload(TapeTestProgram* program)
     memset(program, 0, sizeof(*program));
 }
 
-// The function `name`'s entry in the object's symbol table: false where it has none.
-static bool tape_test_function_symbol(const uint8_t* object, uint64_t size, const char* name, Elf64_Sym* found)
+// The entry of `name`, a symbol of `type`, in the object's symbol table: false where it has none.
+static bool tape_test_typed_symbol(const uint8_t* object, uint64_t size, const char* name, uint32_t type, Elf64_Sym* found)
 {
     bool result = false;
     Elf64_Ehdr header;
@@ -3987,7 +4300,7 @@ static bool tape_test_function_symbol(const uint8_t* object, uint64_t size, cons
                     Elf64_Sym symbol;
                     memcpy(&symbol, object + symbols.sh_offset + k * sizeof(Elf64_Sym), sizeof(symbol));
                     const bool fits = symbol.st_name < strings.sh_size && strings.sh_size - symbol.st_name >= name_bytes;
-                    if (ELF64_ST_TYPE(symbol.st_info) == STT_FUNC && fits && memcmp(object + strings.sh_offset + symbol.st_name, name, (size_t)name_bytes) == 0)
+                    if (ELF64_ST_TYPE(symbol.st_info) == type && fits && memcmp(object + strings.sh_offset + symbol.st_name, name, (size_t)name_bytes) == 0)
                     {
                         *found = symbol;
                         result = true;
@@ -3997,6 +4310,12 @@ static bool tape_test_function_symbol(const uint8_t* object, uint64_t size, cons
         }
     }
     return result;
+}
+
+// The function `name`'s entry in the object's symbol table: false where it has none.
+static bool tape_test_function_symbol(const uint8_t* object, uint64_t size, const char* name, Elf64_Sym* found)
+{
+    return tape_test_typed_symbol(object, size, name, STT_FUNC, found);
 }
 
 // The size the object's symbol table gives the function `name`, or 0 where it has none.
@@ -4232,6 +4551,219 @@ static bool tape_test_narrow_call(const TapeTestPaths* paths)
     uint64_t size = 0;
     uint8_t* const object = tape_test_write(paths->source, source, sizeof(source) - 1u) ? tape_test_objects(paths, name, &size) : NULL;
     const bool ok = object != NULL && tape_test_call(object, size, name, (int64_t)(uintptr_t)tape_test_narrow_callee, 3);
+    free(object);
+    return ok;
+}
+
+// The floating-point environment for the pragmas' program (#4248): 0 clears the exception flags and rounds to nearest, 1
+// gives the flags (MXCSR's low six bits and the x87 status word's), 2 rounds upward and 3 downward, both units alike.
+static long tape_test_fp_environment(long operation)
+{
+    uint32_t mxcsr = __builtin_ia32_stmxcsr();
+    uint16_t status = 0;
+    uint16_t control = 0;
+    __asm__ volatile("fnstsw %0" : "=m"(status));
+    __asm__ volatile("fnstcw %0" : "=m"(control));
+    long result = 0;
+    if (operation == 1)
+    {
+        result = (long)((mxcsr | status) & 0x3fu);
+    }
+    else
+    {
+        const uint32_t mode = operation == 2 ? 2u : (operation == 3 ? 1u : 0u);
+        if (operation == 0)
+        {
+            __asm__ volatile("fnclex");
+            mxcsr &= ~0x3fu;
+        }
+        mxcsr = (mxcsr & ~0x6000u) | (mode << 13);
+        control = (uint16_t)((control & ~0x0c00u) | (mode << 10));
+        __builtin_ia32_ldmxcsr(mxcsr);
+        __asm__ volatile("fldcw %0" : : "m"(control));
+    }
+    return result;
+}
+
+// The floating-point pragmas (#4248): where FENV_ACCESS is on, or exceptions are strict (clang fp, float_control), each
+// operation is the program's at run time, with the flags it raises and the rounding mode it finds, and a relational
+// comparison is a signaling one (comisd, fcomip) where == stays quiet; a block's pragma ends with the block, after which
+// __builtin_constant_p folds 1.0 / 3.0 again; a static function deferred to the unit's end keeps its definition's state.
+// Each group of six bits is the flags one operation raised (32 inexact, 1 invalid); the run's value is clang's at -O0, at
+// -O2 -fwrapv and under UBSan, with the same environment. With every pragma off, each group reads otherwise.
+static bool tape_test_fp_pragmas(const TapeTestPaths* paths)
+{
+    static const char name[] = "the floating-point pragmas";
+    static const char source[] =
+        "typedef long (*Environment)(long);\n"
+        "\n"
+        "#pragma STDC FENV_ACCESS ON\n"
+        "static double third(void)\n"
+        "{\n"
+        "    return 1.0 / 3.0;\n"
+        "}\n"
+        "#pragma STDC FENV_ACCESS OFF\n"
+        "\n"
+        "#pragma float_control(except, on, push)\n"
+        "static long strict_compare(Environment environment, double value)\n"
+        "{\n"
+        "    environment(0);\n"
+        "    volatile int greater = value > 0.0;\n"
+        "    (void)greater;\n"
+        "    return environment(1);\n"
+        "}\n"
+        "#pragma float_control(pop)\n"
+        "\n"
+        "#pragma clang fp exceptions(strict) contract(off)\n"
+        "static long strict_divide(Environment environment, long long value)\n"
+        "{\n"
+        "    environment(0);\n"
+        "    volatile double quotient = 2.0 / 3.0;\n"
+        "    volatile float narrowed = (float)value;\n"
+        "    (void)quotient;\n"
+        "    (void)narrowed;\n"
+        "    return environment(1);\n"
+        "}\n"
+        "#pragma clang fp exceptions(ignore)\n"
+        "\n"
+        "long run(long address)\n"
+        "{\n"
+        "    Environment environment = (Environment)address;\n"
+        "    long result = 0;\n"
+        "    volatile double nan = __builtin_nan(\"\");\n"
+        "    volatile long double long_nan = __builtin_nanl(\"\");\n"
+        "    {\n"
+        "#pragma STDC FP_CONTRACT OFF\n"
+        "#pragma STDC FENV_ACCESS ON\n"
+        "        volatile double one = 1.0;\n"
+        "        environment(0);\n"
+        "        volatile double quotient = 1.0 / 3.0;\n"
+        "        result = result * 64 + environment(1);\n"
+        "        environment(0);\n"
+        "        volatile int truncated = (int)2.5;\n"
+        "        result = result * 64 + environment(1);\n"
+        "        environment(0);\n"
+        "        volatile float narrowed = (float)0.1;\n"
+        "        result = result * 64 + environment(1);\n"
+        "        environment(0);\n"
+        "        volatile int less = nan < one;\n"
+        "        result = result * 64 + environment(1);\n"
+        "        environment(0);\n"
+        "        volatile int equal = nan == one;\n"
+        "        result = result * 64 + environment(1);\n"
+        "        environment(0);\n"
+        "        volatile int long_less = long_nan < 1.0L;\n"
+        "        result = result * 64 + environment(1);\n"
+        "        environment(0);\n"
+        "        volatile long double long_quotient = 1.0L / 3.0L;\n"
+        "        result = result * 64 + environment(1);\n"
+        "        environment(2);\n"
+        "        volatile double up = 1.0 / 3.0;\n"
+        "        environment(3);\n"
+        "        volatile double down = 1.0 / 3.0;\n"
+        "        environment(0);\n"
+        "        result = result * 4 + (up > down) * 2 + (quotient == down || quotient == up);\n"
+        "        (void)truncated;\n"
+        "        (void)narrowed;\n"
+        "        (void)less;\n"
+        "        (void)equal;\n"
+        "        (void)long_less;\n"
+        "        (void)long_quotient;\n"
+        "    }\n"
+        "    result = result * 2 + __builtin_constant_p(1.0 / 3.0);\n"
+        "    environment(0);\n"
+        "    volatile double deferred = third();\n"
+        "    (void)deferred;\n"
+        "    result = result * 64 + environment(1);\n"
+        "    result = result * 64 + strict_compare(environment, nan);\n"
+        "    result = result * 64 + strict_divide(environment, 0x7fffffffffffffffLL);\n"
+        "    environment(0);\n"
+        "    return result;\n"
+        "}\n";
+    uint64_t size = 0;
+    uint8_t* const object = tape_test_write(paths->source, source, sizeof(source) - 1u) ? tape_test_objects(paths, name, &size) : NULL;
+    const bool ok = object != NULL && tape_test_call(object, size, name, (int64_t)(uintptr_t)tape_test_fp_environment, 4684870062331265120);
+    free(object);
+    return ok;
+}
+
+// __builtin_constant_p in the program's floating-point environment (#4248): an argument without an effect is compiled
+// into kept code (tape_cc_constant_p_live), so that its operations raise their flags at run time, and answers clang's
+// way, 1 where its evaluator folds the argument (each floating operation exact, a NaN's, an ordered comparison, a cast
+// to an integer or a _Bool), else whether the argument's code is a constant: after a comma's left operand that isn't
+// one, a literal or a nested query's answer. Each query's four bits are its answer and the flags its argument raised
+// (4 inexact, 2 division by zero, 1 invalid); a query outside the environment folds 1.0 / 3.0 again; the strict
+// function's are under float_control(except, on). The run's value is clang's at -O0, at -O2 -fwrapv and under UBSan,
+// with the same environment.
+static bool tape_test_fp_constant_p(const TapeTestPaths* paths)
+{
+    static const char name[] = "__builtin_constant_p in the floating-point environment";
+    static const char source[] =
+        "typedef long (*Environment)(long);\n"
+        "\n"
+        "#define QUERY(e) (environment(0), answer = __builtin_constant_p(e), result = result * 16 + answer * 8 + code(environment(1)))\n"
+        "\n"
+        "static long code(long flags)\n"
+        "{\n"
+        "    return (flags & 1) | (flags >> 1 & 2) | (flags >> 3 & 4);\n"
+        "}\n"
+        "\n"
+        "#pragma float_control(except, on, push)\n"
+        "static long strict(Environment environment, double x)\n"
+        "{\n"
+        "    long result = 0;\n"
+        "    long answer = 0;\n"
+        "    QUERY(x / 3.0 + 1.0 / 4.0);\n"
+        "    QUERY(1.0 / 4.0 + 2.0);\n"
+        "    QUERY((long double)0.1);\n"
+        "    QUERY(x * 0.0 + 0.5);\n"
+        "    return result;\n"
+        "}\n"
+        "#pragma float_control(pop)\n"
+        "\n"
+        "long run(long address)\n"
+        "{\n"
+        "    Environment environment = (Environment)address;\n"
+        "    long result = 0;\n"
+        "    long answer = 0;\n"
+        "    long first = 0;\n"
+        "    {\n"
+        "#pragma STDC FENV_ACCESS ON\n"
+        "        QUERY(1.0 / 2.0 + 0.25);\n"
+        "        QUERY(1.0 / 3.0);\n"
+        "        QUERY((double)0.1f);\n"
+        "        QUERY((float)0.1);\n"
+        "        QUERY((int)1.5);\n"
+        "        QUERY(__builtin_constant_p(1.0 / 3.0));\n"
+        "        QUERY(__builtin_constant_p(1.0 / 3.0) + 1);\n"
+        "        QUERY(0.0 / 0.0);\n"
+        "        QUERY(1.0 / 0.0);\n"
+        "        QUERY((0.0 / 0.0) < 1.0);\n"
+        "        QUERY(0.5 < 1.0 && 0.25 != 0.0);\n"
+        "        QUERY(1e-310 + 1e-310);\n"
+        "        QUERY(0.1f + 0.2f);\n"
+        "        QUERY((float)(1 << 25 | 1));\n"
+        "        QUERY(-(1.0 / 3.0));\n"
+        "        first = result;\n"
+        "        result = 0;\n"
+        "        QUERY((double)(1L << 60 | 1) * 2.0);\n"
+        "        QUERY(0.5f * 0.25f);\n"
+        "        QUERY(1e300 * 1e300);\n"
+        "        QUERY((_Bool)(1.0 / 3.0));\n"
+        "        QUERY(0.1 * 3.0);\n"
+        "        QUERY(0.1 + 0.2);\n"
+        "        QUERY(1e-200 * 1e-200);\n"
+        "        QUERY((answer, 1));\n"
+        "        QUERY((answer, 0.5));\n"
+        "        QUERY((answer, __builtin_constant_p(1.0 / 2.0)));\n"
+        "    }\n"
+        "    QUERY(1.0 / 3.0);\n"
+        "    result = result * 65536 + strict(environment, (double)result);\n"
+        "    return first ^ result << 1;\n"
+        "}\n";
+    uint64_t size = 0;
+    uint8_t* const object = tape_test_write(paths->source, source, sizeof(source) - 1u) ? tape_test_objects(paths, name, &size) : NULL;
+    const bool ok = object != NULL && tape_test_call(object, size, name, (int64_t)(uintptr_t)tape_test_fp_environment, 90283397599466820);
     free(object);
     return ok;
 }
@@ -6087,6 +6619,67 @@ static uint32_t tape_test_log_lines(const char* path, const char* word, bool* ha
     return lines;
 }
 
+// --tape's outputs of a unit past the driver's lean arenas (#4473): a --tape command parses its options on stack buffers
+// where it compiles to an object file, and a link's object, and -S's copy of the object and its text, are a unit's size,
+// which those buffers would leave to the full pipeline without a word. The unit's array makes its object 256 KB, more
+// than either buffer. Each command succeeds and the path logs nothing; the object and the text also carry the path's
+// "buster tape" (an executable keeps no .comment of either path's). Every command runs, so a fault names each it moves.
+static bool tape_test_lean_outputs(TapeTestPaths* paths, const char* tape_log)
+{
+    static const char source[] =
+        "const unsigned char tape_lean_table[262144] = { 1, 2, 3 };\n"
+        "int main(void)\n"
+        "{\n"
+        "    return tape_lean_table[2] - 3;\n"
+        "}\n";
+    static const struct
+    {
+        const char* name;
+        const char* action;
+        bool marked;
+    } runs[] = {
+        { "-c", "-c", true },
+        { "a link", NULL, false },
+        { "-S", "-S", true },
+    };
+    const bool written = tape_test_write(paths->source, source, sizeof(source) - 1u);
+    bool ok = written;
+    for (uint32_t r = 0; written && r < sizeof(runs) / sizeof(runs[0]); r += 1)
+    {
+        char* arguments[8];
+        int count = 0;
+        arguments[count++] = (char*)"buster";
+        arguments[count++] = (char*)"--tape";
+        arguments[count++] = (char*)"-w";
+        if (runs[r].action != NULL)
+        {
+            arguments[count++] = (char*)runs[r].action;
+        }
+        arguments[count++] = paths->source;
+        arguments[count++] = (char*)"-o";
+        arguments[count++] = paths->object;
+        arguments[count] = NULL;
+        (void)unlink(paths->object);
+        (void)unlink(tape_log);
+        const int status = tape_test_driver(arguments, count, tape_log);
+        uint64_t size = 0;
+        uint8_t* const output = tape_test_read(paths->object, &size);
+        const bool by_tape = output != NULL && memmem(output, (size_t)size, "buster tape", 11) != NULL;
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        const bool passed = status == 0 && output != NULL && (by_tape || !runs[r].marked) && lines == 0;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: --tape's %s of a 256 KB object: status %d, the output %s, %u lines of the tape path's reasons (expected 0)\n", runs[r].name, status,
+                    output == NULL ? "is missing" : by_tape ? "is the tape path's" : runs[r].marked ? "is the full pipeline's" : "is there", lines);
+        }
+        ok = ok && passed;
+        free(output);
+    }
+    (void)unlink(paths->object);
+    return ok;
+}
+
 // The target's features and functions' target attributes (#3820), each unit compiled by the driver for the target
 // named: one whose code or calls clang's check of target features, or its AVX calling convention, takes otherwise than
 // the path would leaves the path for the reason given; one the features allow is the path's. (The full pipeline's
@@ -6998,6 +7591,8 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     if (started)
     {
         ok = tape_test_narrow_call(&paths);
+        ok = tape_test_fp_pragmas(&paths) && ok;
+        ok = tape_test_fp_constant_p(&paths) && ok;
         ok = tape_test_volatile(&paths, cross_check) && ok;
     }
     for (uint32_t i = 0; i < sizeof(tape_test_cases) / sizeof(tape_test_cases[0]) && started; i += 1)
@@ -7216,6 +7811,155 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         free(object);
         ok = ok && passed;
     }
+    // #pragma weak aliases named twice by objects' clones (#4248): clang emits the alias of the clone it made first (at
+    // the pragma where the target was declared, or else at the target's declaration) and passes over the other, whose
+    // target need not be defined. The symbols' places and the run's 46 are clang's (at -O0, at -O2 and under its
+    // undefined-behaviour sanitizer).
+    if (started)
+    {
+        static const char source[] =
+            "long early = 7;\n"
+            "#pragma weak alias = late\n"
+            "#pragma weak alias = early\n"
+            "long late = 9;\n"
+            "long target = 20;\n"
+            "extern long missing;\n"
+            "#pragma weak second = target\n"
+            "#pragma weak second = missing\n"
+            "long run(long x)\n"
+            "{\n"
+            "    return x + early + late + target;\n"
+            "}\n";
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, source, sizeof(source) - 1u) ? tape_test_objects(&paths, "#pragma weak aliases named twice", &size) : NULL;
+        Elf64_Sym early;
+        Elf64_Sym alias;
+        Elf64_Sym target;
+        Elf64_Sym second;
+        const bool found = object != NULL && tape_test_typed_symbol(object, size, "early", STT_OBJECT, &early) && tape_test_typed_symbol(object, size, "alias", STT_OBJECT, &alias) &&
+                           tape_test_typed_symbol(object, size, "target", STT_OBJECT, &target) && tape_test_typed_symbol(object, size, "second", STT_OBJECT, &second);
+        const bool passed = found && ELF64_ST_BIND(alias.st_info) == STB_WEAK && alias.st_value == early.st_value && alias.st_shndx == early.st_shndx &&
+                            ELF64_ST_BIND(second.st_info) == STB_WEAK && second.st_value == target.st_value && second.st_shndx == target.st_shndx &&
+                            tape_test_call(object, size, "#pragma weak aliases named twice", 10, 46);
+        if (object != NULL && !passed)
+        {
+            fprintf(stderr, "test-tape: #pragma weak aliases named twice: %s\n", found ? "an alias isn't at the target clang chose" : "an object has no symbol");
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    // #pragma weak aliases their clones declare (#4248): a name nothing declared before its clone is the clone's, of
+    // its target's type and kind, which the unit uses and declares again; a declaration of its own of another type that
+    // nothing uses gives way to the target's; and a target an alias attribute defines. The symbols and the run's 61 are
+    // clang's (at -O0, at -O2 and under its undefined-behaviour sanitizer).
+    if (started)
+    {
+        static const char source[] =
+            "long function(long v) { return v + 5; }\n"
+            "#pragma weak call = function\n"
+            "long array[2] = { 3, 4 };\n"
+            "#pragma weak data = array\n"
+            "long (*saved)(long) = call;\n"
+            "long (*saved_array)[2] = &data;\n"
+            "_Static_assert(sizeof(data) == sizeof(array), \"the clone has the target's type\");\n"
+            "extern long data[2];\n"
+            "long call(long v);\n"
+            "long object = 6;\n"
+            "extern int other;\n"
+            "#pragma weak other = object\n"
+            "long implementation(long v) { return v * 2; }\n"
+            "long attributed(long v);\n"
+            "#pragma weak relayed = attributed\n"
+            "long attributed(long v) __attribute__((alias(\"implementation\")));\n"
+            "long run(long x)\n"
+            "{\n"
+            "    return call(x) + saved(x) + data[0] + (*saved_array)[1] + array[1] + relayed(x);\n"
+            "}\n";
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, source, sizeof(source) - 1u) ? tape_test_objects(&paths, "#pragma weak clones", &size) : NULL;
+        Elf64_Sym function;
+        Elf64_Sym call;
+        Elf64_Sym array;
+        Elf64_Sym data;
+        Elf64_Sym target;
+        Elf64_Sym other;
+        Elf64_Sym implementation;
+        Elf64_Sym relayed;
+        const bool found = object != NULL && tape_test_function_symbol(object, size, "function", &function) && tape_test_function_symbol(object, size, "call", &call) &&
+                           tape_test_typed_symbol(object, size, "array", STT_OBJECT, &array) && tape_test_typed_symbol(object, size, "data", STT_OBJECT, &data) &&
+                           tape_test_typed_symbol(object, size, "object", STT_OBJECT, &target) && tape_test_typed_symbol(object, size, "other", STT_OBJECT, &other) &&
+                           tape_test_function_symbol(object, size, "implementation", &implementation) && tape_test_function_symbol(object, size, "relayed", &relayed);
+        const bool passed = found && ELF64_ST_BIND(call.st_info) == STB_WEAK && call.st_value == function.st_value && call.st_size == function.st_size &&
+                            ELF64_ST_BIND(data.st_info) == STB_WEAK && data.st_value == array.st_value && data.st_shndx == array.st_shndx && data.st_size == 16u &&
+                            ELF64_ST_BIND(other.st_info) == STB_WEAK && other.st_value == target.st_value && other.st_shndx == target.st_shndx && other.st_size == 8u &&
+                            ELF64_ST_BIND(relayed.st_info) == STB_WEAK && relayed.st_value == implementation.st_value && relayed.st_size == implementation.st_size &&
+                            tape_test_call(object, size, "#pragma weak clones", 10, 61);
+        if (object != NULL && !passed)
+        {
+            fprintf(stderr, "test-tape: #pragma weak clones: %s\n", found ? "an alias isn't its target's, or the run isn't clang's" : "a symbol is missing or of another kind");
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    // #pragma GCC visibility (#4248): each function takes the visibility pushed where it is declared first (hidden,
+    // protected, default), an attribute's over it, and a later declaration inherits it; a static function stays local.
+    // The symbols' visibilities and the run's 106 are clang's (at -O0, at -O2 and under its undefined-behaviour
+    // sanitizer).
+    if (started)
+    {
+        static const char source[] =
+            "#pragma GCC visibility push(hidden)\n"
+            "long hidden_function(long v) { return v + 1; }\n"
+            "long inherited(long v);\n"
+            "#pragma GCC visibility push(protected)\n"
+            "long protected_function(long v) { return v + 2; }\n"
+            "#pragma GCC visibility push(default)\n"
+            "long default_function(long v) { return v + 3; }\n"
+            "#pragma GCC visibility pop\n"
+            "long explicit_function(long v) __attribute__((visibility(\"default\")));\n"
+            "long explicit_function(long v) { return v + 4; }\n"
+            "#pragma GCC visibility pop\n"
+            "static long local_function(long v) { return v + 5; }\n"
+            "long hidden_value = 6;\n"
+            "#pragma GCC visibility pop\n"
+            "long inherited(long v) { return v + 7; }\n"
+            "long plain_function(long v) { return v + 8; }\n"
+            "long run(long x)\n"
+            "{\n"
+            "    return hidden_function(x) + inherited(x) + protected_function(x) + default_function(x) + explicit_function(x) + local_function(x) + hidden_value + plain_function(x);\n"
+            "}\n";
+        static const struct
+        {
+            const char* name;
+            uint8_t visibility;
+        } expected[] = {
+            { "hidden_function", STV_HIDDEN },
+            { "inherited", STV_HIDDEN },
+            { "protected_function", STV_PROTECTED },
+            { "default_function", STV_DEFAULT },
+            { "explicit_function", STV_DEFAULT },
+            { "plain_function", STV_DEFAULT },
+            { "run", STV_DEFAULT },
+        };
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, source, sizeof(source) - 1u) ? tape_test_objects(&paths, "#pragma GCC visibility", &size) : NULL;
+        bool passed = object != NULL;
+        for (uint32_t i = 0; i < sizeof(expected) / sizeof(expected[0]) && passed; i += 1)
+        {
+            Elf64_Sym symbol;
+            passed = tape_test_function_symbol(object, size, expected[i].name, &symbol) && ELF64_ST_VISIBILITY(symbol.st_other) == expected[i].visibility &&
+                     ELF64_ST_BIND(symbol.st_info) == STB_GLOBAL;
+            if (!passed)
+            {
+                fprintf(stderr, "test-tape: #pragma GCC visibility: %s's symbol isn't global with its visibility\n", expected[i].name);
+            }
+        }
+        Elf64_Sym local;
+        passed = passed && tape_test_function_symbol(object, size, "local_function", &local) && ELF64_ST_BIND(local.st_info) == STB_LOCAL &&
+                 ELF64_ST_VISIBILITY(local.st_other) == STV_DEFAULT && tape_test_call(object, size, "#pragma GCC visibility", 10, 106);
+        free(object);
+        ok = ok && passed;
+    }
     // The local name and the initial NUL fill one string-table page exactly. The global starts on the next page.
     if (started)
     {
@@ -7429,6 +8173,31 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         }
         free(object);
         (void)unlink(link);
+        (void)unlink(header);
+        ok = ok && passed;
+    }
+    // #4248: a header included after a #pragma GCC poison whose object-like and function-like macros name the poisoned
+    // name: a header's #define is read lazily (front_define_lazy), which a poison turns off, so that the line is lexed
+    // and the name found there, clang's error.
+    if (started && ok)
+    {
+        char header[600];
+        const int source_length = (int)strlen(paths.source) - 2;
+        const int header_length = snprintf(header, sizeof(header), "%.*s_poison.h", source_length, paths.source);
+        static const char header_text[] = "#define LATE poisoned_name\n#define LATE_CALL(a) (poisoned_name + (a))\n";
+        const char* const slash = strrchr(header, '/');
+        const char* const name = slash != NULL ? slash + 1 : header;
+        char text[800];
+        const int length = snprintf(text, sizeof(text), "#pragma GCC poison poisoned_name\n#include \"%s\"\nlong run(long x)\n{\n    return x;\n}\n", name);
+        bool passed = header_length > 0 && (size_t)header_length < sizeof(header) && length > 0 && (size_t)length < sizeof(text) && tape_test_write(header, header_text, sizeof(header_text) - 1u) &&
+                      tape_test_write(paths.source, text, (uint64_t)length);
+        const char* bail = NULL;
+        const int status = passed ? tape_test_compile(&paths, 0, 0, &bail) : 0;
+        passed = passed && status == 1 && bail != NULL && strstr(bail, "poisoned, read from a file after the pragma") != NULL;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: a header's macros naming a name #pragma GCC poison poisoned: the path answered %d (%s)\n", status, bail != NULL ? bail : "no reason");
+        }
         (void)unlink(header);
         ok = ok && passed;
     }
@@ -7798,6 +8567,56 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         free(object);
     }
     free(generated_text);
+    // A body longer than the census reads (BUSTER_TAPE_CENSUS_TOKENS) refills the window inside it, and the front's
+    // windows end before a directive's line: a block's floating-point pragmas then start a window, past the `{` the
+    // refill let go. Their place is read back by the refill's answer (tape_cc_block_start, #4248), at the path's
+    // windows and with the front on a thread of its own. (Windows of a few tokens would take minutes here.)
+    enum
+    {
+        TAPE_TEST_LONG_FILLER = BUSTER_TAPE_CENSUS_TOKENS + 1024u,
+        TAPE_TEST_LONG_BLOCKS = 3000,
+    };
+    const char* const long_line = "#pragma STDC FP_CONTRACT ON\n";
+    char* const long_text = ok ? (char*)malloc(256u + (size_t)TAPE_TEST_LONG_FILLER * 2u + (size_t)TAPE_TEST_LONG_BLOCKS * (16u + 8u * strlen(long_line))) : NULL;
+    ok = ok && long_text != NULL;
+    if (ok)
+    {
+        const char* const name = "floating-point pragmas at a block's start where a window starts";
+        uint64_t length = (uint64_t)snprintf(long_text, 64, "long run(long x)\n{\n");
+        for (uint32_t i = 0; i < TAPE_TEST_LONG_FILLER; i += 1)
+        {
+            long_text[length] = ';';
+            long_text[length + 1u] = i % 32u == 31u ? '\n' : ' ';
+            length += 2u;
+        }
+        for (uint32_t i = 0; i < TAPE_TEST_LONG_BLOCKS; i += 1)
+        {
+            length += (uint64_t)snprintf(long_text + length, 8, "{\n");
+            for (uint32_t k = 0; k < 8u; k += 1)
+            {
+                length += (uint64_t)snprintf(long_text + length, 64, "%s", long_line);
+            }
+            length += (uint64_t)snprintf(long_text + length, 16, "x += 1;\n}\n");
+        }
+        length += (uint64_t)snprintf(long_text + length, 32, "return x;\n}\n");
+        const uint32_t before = tape_block_starts_kept;
+        const char* bail = NULL;
+        const int status = tape_test_write(paths.source, long_text, length) ? tape_test_compile(&paths, 0, 0, &bail) : -1;
+        uint64_t size = 0;
+        uint8_t* const object = status == 0 ? tape_test_read(paths.object, &size) : NULL;
+        if (object == NULL)
+        {
+            fprintf(stderr, "test-tape: %s: the path answered %d (%s)\n", name, status, bail != NULL ? bail : "no reason");
+        }
+        else if (tape_block_starts_kept == before)
+        {
+            fprintf(stderr, "test-tape: %s: no pragma started a window\n", name);
+        }
+        ok = object != NULL && tape_block_starts_kept != before && tape_test_call(object, size, name, 5, 5 + TAPE_TEST_LONG_BLOCKS) &&
+             tape_test_piped(&paths, name, 0, 0, object, size);
+        free(object);
+    }
+    free(long_text);
     // A unit that ends in its first window, compiled with the front on a thread of its own as asked, starts no
     // thread: its one window is filled on the compile's own thread, as one thread fills it (tape_pipe_refill), and no
     // window is taken from the front's, to the one thread's object. At windows of a token the unit, a function a
@@ -7940,6 +8759,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_target_features(&paths, tape_log);
         driver = driver && tape_test_dependency_rules(&paths, tape_log);
         driver = driver && tape_test_array_alignment(&paths, tape_log);
+        driver = driver && tape_test_lean_outputs(&paths, tape_log);
         ok = ok && driver;
     }
     if (ok)
@@ -7963,7 +8783,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     {
         printf("test-tape: %u programs ran with their frozen results at %u window sizes, %u units were refused, %u pairs of functions kept their size in another order, %u generated units of %u functions ran, and the census's of %u, %u units grew their tables%s\n",
                ran, (uint32_t)(sizeof(tape_test_windows) / sizeof(tape_test_windows[0])) + 1u, refused, ordered, generated, BUSTER_TAPE_TEST_FUNCTIONS, BUSTER_TAPE_TEST_CENSUS_FUNCTIONS, grew,
-               driver ? ", the driver checked fallback routing, target-specific popcount and target features" : "");
+               driver ? ", the driver checked fallback routing, target-specific popcount, target features and --tape's outputs past its lean arenas" : "");
         if (piped)
         {
             printf("test-tape: with the front on a thread of its own every object and refusal was the same: %llu compiles started %llu threads, and took %llu windows in place, %llu behind kept tokens, %llu as copies, %llu of them grown past their buffers\n",
