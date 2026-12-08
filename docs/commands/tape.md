@@ -1086,8 +1086,9 @@ catalog number. A plain compile without one runs none of it:
   name (`TapeObjSym.name`). A `FILE`, `jmp_buf` or `ucontext_t` it names is the file scope's typedef, under any
   block's of the name, as clang's builtin's is. At the call the callee becomes that symbol's (`tape_cc_builtin_library_callee`), so the
   call is X's and so are its checks: the library's format, `-Wfortify-source`, `-Wsizeof-pointer-memaccess`,
-  `-Wabsolute-value`, a memset's zero size and a const function's unused value (`tape_cc_sym_call_name` gives those
-  X's name). A later declaration of X leaves (two symbols would spell it: `tape_cc_library_builtin_declared`, by the
+  `-Wabsolute-value`, a memset's zero size and a const function's unused value: the library builtin's branch gives them
+  X's name, so that a declared function's call runs the checks as it did (the compile's count of `sqlite3.c` didn't
+  move). A later declaration of X leaves (two symbols would spell it: `tape_cc_library_builtin_declared`, by the
   declarations' hook). These leave as undeclared names: `alloca` (the frame's room), the returns-twice functions and
   `longjmp` (other builtins: `__builtin_setjmp`'s buffer is five words), and the comparisons (`strcmp`, `strncmp`,
   `memcmp`, `bcmp`, `wcscmp`, `wcsncmp`, `wmemcmp`), which clang folds where it reads both operands, a literal's or a
