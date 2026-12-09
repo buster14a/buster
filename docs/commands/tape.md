@@ -1391,6 +1391,18 @@ gotos; eleven refusals hold the rest.
 
 ## Strictness (#3820)
 
+Block-scope redeclarations and bodies clang refuses leave (#4710, #4713). A function definition after another
+declarator (`int x, f(void) {...}`) leaves, and so does a declaration as an `if`'s, an `else`'s, a loop's or a
+`switch`'s body (`tape_cc_substatement`, one test of the body's first token where the head ends), which the path
+would otherwise declare in the enclosing block. A block's typedef's, static's or automatic object's name that its own
+block bound already (`tape_cc_binding_in_block`) leaves but for a typedef again of the same type that isn't variably
+modified (`tape_cc_block_again`, `tape_cc_typedef_again` as at file scope); so does a block's enumerator's, a
+parameter's in a function's outermost block among them, and a statement expression's object's
+(`tape_cc_stmt_expr_again`). The fast local declaration takes no name bound as anything but nothing or an outer
+local. `struct S;` alone in a block declares a new, incomplete `struct S` there (C11 6.7.2.3p7), as a definition in
+the block does. The refusals are under `tests/tape/block-redeclarations/`, and
+`tests/tape/valid-units/block-neighbours.c` has the forms beside them.
+
 A comma operator in an evaluated constant initializer leaves the tape path
 (#4282). Keeping only its right operand could accept a discarded object read,
 such as `int z = (x, 1)`, as a constant. The full checker distinguishes those
@@ -1410,18 +1422,6 @@ that the path has no type for still gives an unsupported type); an asm clobber t
 `__builtin_expect` of a value, or expecting one, that isn't arithmetic; `#undef defined`; and `#pragma push_macro` or
 `pop_macro` of a prefixed string. The refusals under `tests/tape/invalid-units/` check each, and the cases under
 `tests/tape/valid-units/` the forms beside them that the path still takes.
-
-Block-scope redeclarations and bodies clang refuses leave (#4710, #4713). A function definition after another
-declarator (`int x, f(void) {...}`) leaves, and so does a declaration as an `if`'s, an `else`'s, a loop's or a
-`switch`'s body (`tape_cc_substatement`, one test of the body's first token where the head ends), which the path
-would otherwise declare in the enclosing block. A block's typedef's, static's or automatic object's name that its own
-block bound already (`tape_cc_binding_in_block`) leaves but for a typedef again of the same type that isn't variably
-modified (`tape_cc_block_again`, `tape_cc_typedef_again` as at file scope); so does a block's enumerator's, a
-parameter's in a function's outermost block among them, and a statement expression's object's
-(`tape_cc_stmt_expr_again`). The fast local declaration takes no name bound as anything but nothing or an outer
-local. `struct S;` alone in a block declares a new, incomplete `struct S` there (C11 6.7.2.3p7), as a definition in
-the block does. The refusals are under `tests/tape/block-redeclarations/`, and
-`tests/tape/valid-units/block-neighbours.c` has the forms beside them.
 
 #3817's step 1 makes the path leave every unit the full pipeline would print something for, so that a unit it writes
 is one the full pipeline would write silently. A check is the full pipeline's rule where the path holds what the rule

@@ -1211,36 +1211,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud_too = true,
     },
     {
-        .name = "an enumerator's name declared again as an object (#4332)",
-        .source_path = "tests/tape/invalid-units/enumerator-object.c",
-        .reason = "another kind of symbol",
-        .loud_too = true,
-    },
-    {
-        .name = "an enumerator's name declared again as a typedef (#4332)",
-        .source_path = "tests/tape/invalid-units/enumerator-typedef.c",
-        .reason = "another kind of symbol",
-        .loud_too = true,
-    },
-    {
-        .name = "a typedef's name declared again as an object (#4332)",
-        .source_path = "tests/tape/invalid-units/typedef-object.c",
-        .reason = "another kind of symbol",
-        .loud_too = true,
-    },
-    {
-        .name = "an object's name declared again as a typedef (#4332)",
-        .source_path = "tests/tape/invalid-units/object-typedef.c",
-        .reason = "another kind of symbol",
-        .loud_too = true,
-    },
-    {
-        .name = "an enumerator's name declared again as a _Thread_local object (#4520)",
-        .source_path = "tests/tape/invalid-units/enumerator-thread-object.c",
-        .reason = "another kind of symbol",
-        .loud_too = true,
-    },
-    {
         .name = "a declaration as an else's body (#4710)",
         .source_path = "tests/tape/block-redeclarations/declaration-as-else-body.c",
         .reason = "a declaration as an if's, an else's, a loop's or a switch's body",
@@ -1340,6 +1310,36 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a variably modified typedef declared again in its block (#4713)",
         .source_path = "tests/tape/block-redeclarations/variable-typedef-again.c",
         .reason = "a block's name declared again in its block (a redefinition, or as another kind of symbol)",
+        .loud_too = true,
+    },
+    {
+        .name = "an enumerator's name declared again as an object (#4332)",
+        .source_path = "tests/tape/invalid-units/enumerator-object.c",
+        .reason = "another kind of symbol",
+        .loud_too = true,
+    },
+    {
+        .name = "an enumerator's name declared again as a typedef (#4332)",
+        .source_path = "tests/tape/invalid-units/enumerator-typedef.c",
+        .reason = "another kind of symbol",
+        .loud_too = true,
+    },
+    {
+        .name = "a typedef's name declared again as an object (#4332)",
+        .source_path = "tests/tape/invalid-units/typedef-object.c",
+        .reason = "another kind of symbol",
+        .loud_too = true,
+    },
+    {
+        .name = "an object's name declared again as a typedef (#4332)",
+        .source_path = "tests/tape/invalid-units/object-typedef.c",
+        .reason = "another kind of symbol",
+        .loud_too = true,
+    },
+    {
+        .name = "an enumerator's name declared again as a _Thread_local object (#4520)",
+        .source_path = "tests/tape/invalid-units/enumerator-thread-object.c",
+        .reason = "another kind of symbol",
         .loud_too = true,
     },
     {
