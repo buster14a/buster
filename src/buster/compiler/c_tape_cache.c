@@ -180,7 +180,7 @@ struct TapePreambleSnap
     uint32_t predef_info;
     uint32_t loc_macro_count;
     uint32_t loc_checked_to;
-    uint32_t loc_pair_count;
+    uint8_t loc_lut_fallback;
     uint64_t bytes_included;
     uint64_t tokens_emitted;
     uint8_t any_once;
@@ -188,8 +188,9 @@ struct TapePreambleSnap
     uint32_t loc_macro_ids[64];
     uint8_t loc_macro_c0[64];
     uint8_t loc_macro_c1[64];
-    uint8_t loc_pair_c0[4];
-    uint8_t loc_pair_c1[4];
+    uint8_t loc_lut_c0[64];
+    uint8_t loc_lut_c1[64];
+    uint8_t loc_lut_c2[64];
     uint32_t front_macros_off;
     uint32_t front_macro_of_off;
     uint32_t front_body_kinds_off;

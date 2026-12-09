@@ -75,7 +75,10 @@ typedef enum TapeBasic
     TAPE_BASIC_INT128,
     TAPE_BASIC_UINT128,
     TAPE_BASIC_FLOAT128,       // __float128: IEEE binary128, its values objects of 16 bytes (c_tape_f128.c, #4246)
-    TAPE_BASIC_UNKNOWN_LAYOUT, // _Complex, _Atomic, _Float16 or __bf16: layout needs the full pipeline
+    TAPE_BASIC_CFLOAT,
+    TAPE_BASIC_CDOUBLE,
+    TAPE_BASIC_CLDOUBLE,
+    TAPE_BASIC_UNKNOWN_LAYOUT, // integer _Complex, _Atomic, _Float16 or __bf16: layout needs the full pipeline
     TAPE_BASIC_VA_TAG,         // the record of __builtin_va_list's one element
     TAPE_BASIC_VA_LIST,        // __builtin_va_list: an array of one of them
     TAPE_BASIC_COUNT
@@ -98,7 +101,11 @@ typedef enum TapeBasic
 #define BUSTER_TAPE_T_INT128 BUSTER_TAPE_TYPE(TAPE_BASIC_INT128)
 #define BUSTER_TAPE_T_UINT128 BUSTER_TAPE_TYPE(TAPE_BASIC_UINT128)
 #define BUSTER_TAPE_T_FLOAT128 BUSTER_TAPE_TYPE(TAPE_BASIC_FLOAT128)
+#define BUSTER_TAPE_T_CFLOAT BUSTER_TAPE_TYPE(TAPE_BASIC_CFLOAT)
+#define BUSTER_TAPE_T_CDOUBLE BUSTER_TAPE_TYPE(TAPE_BASIC_CDOUBLE)
+#define BUSTER_TAPE_T_CLDOUBLE BUSTER_TAPE_TYPE(TAPE_BASIC_CLDOUBLE)
 #define BUSTER_TAPE_CLASSES_WIDE128 (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I128) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U128))
+#define BUSTER_TAPE_CLASSES_COMPLEX (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_CF32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_CF64) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_CF80))
 #define BUSTER_TAPE_T_VA_LIST BUSTER_TAPE_TYPE(TAPE_BASIC_VA_LIST)
 
 // What code a value of a type needs: its width, its signedness, where it lives.
@@ -126,6 +133,9 @@ typedef enum TapeClass
     TAPE_CLASS_I128,           // 128-bit integers: an object of 16 bytes, or a 64-bit value extended (c_tape_values.c)
     TAPE_CLASS_U128,
     TAPE_CLASS_F128,           // __float128: an object of 16 bytes or a constant of the pool (c_tape_f128.c, #4246)
+    TAPE_CLASS_CF32,           // float _Complex: 8 bytes (re, im), align 4 (c_tape_complex.c)
+    TAPE_CLASS_CF64,           // double _Complex: 16 bytes (re, im), align 8
+    TAPE_CLASS_CF80,           // long double _Complex: 32 bytes (re, im), align 16
     TAPE_CLASS_COUNT
 } TapeClass;
 
@@ -139,7 +149,7 @@ typedef enum TapeClass
 // The arithmetic classes a register holds, and with long double (an object or a constant: c_tape_f80.c) and the
 // 128-bit integers (tape_cc_wide_to_flags, #3820) every class a condition tests.
 #define BUSTER_TAPE_CLASSES_ARITHMETIC (BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_FLOAT)
-#define BUSTER_TAPE_CLASSES_TRUTH (BUSTER_TAPE_CLASSES_SCALAR | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80) | BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F128))
+#define BUSTER_TAPE_CLASSES_TRUTH (BUSTER_TAPE_CLASSES_SCALAR | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80) | BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F128) | BUSTER_TAPE_CLASSES_COMPLEX)
 #define BUSTER_TAPE_CLASSES_WIDE (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I64) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U64) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR))
 #define BUSTER_TAPE_CLASSES_SIGNED (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I16) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I64))
 #define BUSTER_TAPE_CLASSES_NARROW (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I16) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U16) | \
@@ -168,6 +178,9 @@ static const uint8_t tape_class_sizes[TAPE_CLASS_COUNT] = {
     [TAPE_CLASS_I128] = 16,
     [TAPE_CLASS_U128] = 16,
     [TAPE_CLASS_F128] = 16,
+    [TAPE_CLASS_CF32] = 8,
+    [TAPE_CLASS_CF64] = 16,
+    [TAPE_CLASS_CF80] = 32,
 };
 
 typedef enum TapeTypeKind
@@ -1140,6 +1153,7 @@ struct TapeCC
     uint8_t visibility;        // #pragma GCC visibility's pushed BUSTER_TAPE_VISIBILITY_*, 0 for none (#4248)
     bool visibility_used;      // a visibility was pushed: tape_cc_pragma_visibility_apply looks at each declaration
     uint16_t sec_huge_mask;    // bitmask of sections + cc tables promoted to 2 MB huge pages past 1.5 MB (#3743)
+    uint32_t complex_syms[6];  // lazy libgcc complex helper symbols: __mul{s,d,x}c3, __div{s,d,x}c3 (#4596)
     uint32_t visibility_depth;
     uint8_t visibility_stack[16];
     // Static nodebug functions' bodies, set aside as tokens at their definitions and compiled at the unit's end
@@ -1494,43 +1508,49 @@ static __attribute__((noinline)) void tape_x_global(TapeCC* cc, uint32_t op, uin
     cc->cp = p + 5;
 }
 
-// op reg, m for an operand with an index register or one at a symbol.
-static __attribute__((noinline)) void tape_x_rm_slow(TapeCC* cc, uint32_t op, uint32_t reg, const TapeValue* m, uint32_t tail)
+// op reg, m: m is LOCAL, IND or GLOBAL. `tail` counts the instruction's bytes after the operand (an immediate's),
+// which a pc-relative operand's addend needs.
+// Flattened single out-of-line slow path for globals, indexed operands, SIB bases, and mandatory-prefix instructions.
+static __attribute__((noinline)) void tape_x_rm_other(TapeCC* cc, uint32_t op, uint32_t reg, const TapeValue* m, uint32_t tail)
 {
-    if (m->kind == TAPE_VALUE_IND)
+    if (m->kind == TAPE_VALUE_LOCAL || m->kind == TAPE_VALUE_IND)
     {
-        const uint32_t index = m->index & 15u;
-        const uint32_t scale = (m->index >> 4) & 3u;
-        const uint32_t base = m->reg;
-        const int32_t disp = m->disp;
-        uint8_t* p = tape_x_head(cc->cp, op, reg, index, base);
-        const bool none = disp == 0 && (base & 7u) != 5u;
-        const bool small = disp == (int32_t)(int8_t)disp;
-        const uint32_t mod = none ? 0u : (small ? 1u : 2u);
-        p[0] = (uint8_t)((mod << 6) | ((reg & 7u) << 3) | 4u);
-        p[1] = (uint8_t)((scale << 6) | ((index & 7u) << 3) | (base & 7u));
-        memcpy(p + 2, &disp, 4);
-        cc->cp = p + 2 + (none ? 0 : (small ? 1 : 4));
+        if (m->index == 0)
+        {
+            const uint32_t base = m->reg;
+            const int32_t disp = m->disp;
+            const uint32_t direct = BUSTER_TAPE_X_HOME(m);
+            BUSTER_TAPE_HOME_MISUSE(cc, base, direct);
+            uint8_t* p = tape_x_head(cc->cp, op, reg, 0, base);
+            const uint32_t sib = (uint32_t)((base & 7u) == 4u) & (direct ^ 1u);
+            const bool none = disp == 0 && (base & 7u) != 5u;
+            const bool small = disp == (int32_t)(int8_t)disp;
+            const uint32_t mod = (none ? 0u : (small ? 1u : 2u)) | (direct * 3u);
+            p[0] = (uint8_t)((mod << 6) | ((reg & 7u) << 3) | (base & 7u));
+            p[1] = 0x24;
+            p += 1 + sib;
+            memcpy(p, &disp, 4);
+            cc->cp = p + ((none ? 0u : (small ? 1u : 4u)) & (direct - 1u));
+        }
+        else
+        {
+            const uint32_t index = m->index & 15u;
+            const uint32_t scale = (m->index >> 4) & 3u;
+            const uint32_t base = m->reg;
+            const int32_t disp = m->disp;
+            uint8_t* p = tape_x_head(cc->cp, op, reg, index, base);
+            const bool none = disp == 0 && (base & 7u) != 5u;
+            const bool small = disp == (int32_t)(int8_t)disp;
+            const uint32_t mod = none ? 0u : (small ? 1u : 2u);
+            p[0] = (uint8_t)((mod << 6) | ((reg & 7u) << 3) | 4u);
+            p[1] = (uint8_t)((scale << 6) | ((index & 7u) << 3) | (base & 7u));
+            memcpy(p + 2, &disp, 4);
+            cc->cp = p + 2 + (none ? 0 : (small ? 1 : 4));
+        }
     }
     else
     {
         tape_x_global(cc, op, reg, m->sym, (int64_t)m->disp - 4 - (int64_t)tail, R_X86_64_PC32);
-    }
-}
-
-// op reg, m: m is LOCAL, IND or GLOBAL. `tail` counts the instruction's bytes after the operand (an immediate's),
-// which a pc-relative operand's addend needs.
-// An operand that isn't a local or an indirect object without an index, or an instruction tape_x_rb_any doesn't
-// build.
-static __attribute__((noinline)) void tape_x_rm_other(TapeCC* cc, uint32_t op, uint32_t reg, const TapeValue* m, uint32_t tail)
-{
-    if ((m->kind == TAPE_VALUE_LOCAL || m->kind == TAPE_VALUE_IND) && m->index == 0)
-    {
-        tape_x_rb_slow(cc, op, reg, m->reg, m->disp, BUSTER_TAPE_X_HOME(m));
-    }
-    else
-    {
-        tape_x_rm_slow(cc, op, reg, m, tail);
     }
 }
 
@@ -1583,13 +1603,12 @@ static void tape_x_mov_ri(TapeCC* cc, uint32_t reg, int64_t value, bool keep_fla
     }
     else if (value == (int64_t)(uint32_t)value)
     {
-        uint8_t* p = cc->cp;
-        p[0] = 0x41;
-        p += reg >> 3;
-        p[0] = (uint8_t)(0xb8u | (reg & 7u));
-        const uint32_t low = (uint32_t)value;
-        memcpy(p + 1, &low, 4);
-        cc->cp = p + 5;
+        uint8_t* const p = cc->cp;
+        const uint32_t high = reg >> 3;
+        uint64_t word = ((uint64_t)(uint32_t)value << 8) | (0xb8u | (reg & 7u));
+        word = high ? (word << 8) | 0x41u : word;
+        memcpy(p, &word, 8);
+        cc->cp = p + 5u + high;
     }
     else if (value == (int64_t)(int32_t)value)
     {
@@ -1684,8 +1703,8 @@ static const uint16_t tape_x_store_ops[TAPE_CLASS_COUNT] = {
 static inline uint32_t tape_cc_jump(TapeCC* cc, uint32_t chain)
 {
     uint8_t* const p = cc->cp;
-    p[0] = 0xe9;
-    memcpy(p + 1, &chain, 4);
+    const uint64_t word = ((uint64_t)chain << 8) | 0xe9u;
+    memcpy(p, &word, 8);
     cc->cp = p + 5;
     return (uint32_t)(p + 1 - cc->text);
 }
@@ -1693,9 +1712,8 @@ static inline uint32_t tape_cc_jump(TapeCC* cc, uint32_t chain)
 static inline uint32_t tape_cc_jump_if(TapeCC* cc, uint32_t condition, uint32_t chain)
 {
     uint8_t* const p = cc->cp;
-    p[0] = 0x0f;
-    p[1] = (uint8_t)(0x80u | condition);
-    memcpy(p + 2, &chain, 4);
+    const uint64_t word = ((uint64_t)chain << 16) | ((0x80u | condition) << 8) | 0x0fu;
+    memcpy(p, &word, 8);
     cc->cp = p + 6;
     return (uint32_t)(p + 2 - cc->text);
 }
