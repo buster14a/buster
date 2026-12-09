@@ -1787,6 +1787,24 @@ static void cc_mixed_passed_member(CCCompatibilityTest* test)
     cc_mixed_against_gnu(test, "a regular reference needs the namesake before the member, as GNU ld links it", regular, NULL);
 }
 
+// #4652: GNU ld's needed list passes over a library whose soname no other library on the line has, too: librp4630.so
+// lists libxp4630.so.1, so for its s4630 GNU ld passes over libxp14630.so, the only library of that name, and needs
+// libsp4630.so (9), or loads libap4630.a's member (5); with neither after it, it takes libxp14630.so's file through
+// librp4630.so's DT_NEEDED entry (2), needing no more. cc_mixed_passed_member's fixtures.
+static void cc_mixed_unique_listed(CCCompatibilityTest* test)
+{
+    const char* const later[] = { "mainp4630.c", "-Wl,--as-needed", "./librp4630.so", "./libxp14630.so", "./libsp4630.so", "-Wl,-rpath,$ORIGIN", NULL };
+    cc_mixed_against_gnu(test, "a listed library of a soname of its own is passed over for a later exporter, as GNU ld links it", later, NULL);
+    const char* const member[] = { "mainp4630.c", "-Wl,--as-needed", "./librp4630.so", "./libxp14630.so", "libap4630.a", "-Wl,-rpath,$ORIGIN", NULL };
+    cc_mixed_against_gnu(test, "a listed library of a soname of its own is passed over for a member, as GNU ld links it", member, NULL);
+    const char* const both[] = { "mainp4630.c", "-Wl,--as-needed", "./librp4630.so", "./libxp14630.so", "./libsp4630.so", "libap4630.a", "-Wl,-rpath,$ORIGIN", NULL };
+    cc_mixed_against_gnu(test, "a listed library of a soname of its own is passed over for the exporter before a member, as GNU ld links it", both, NULL);
+    const char* const alone[] = { "mainp4630.c", "-Wl,--as-needed", "./librp4630.so", "./libxp14630.so", "-Wl,-rpath,$ORIGIN", NULL };
+    cc_mixed_against_gnu(test, "a listed library of a soname of its own with no later exporter is left to the listing library, as GNU ld links it", alone, NULL);
+    const char* const regular[] = { "mainq4630.c", "-Wl,--as-needed", "./librp4630.so", "./libxp14630.so", "./libsp4630.so", "-Wl,-rpath,$ORIGIN", NULL };
+    cc_mixed_against_gnu(test, "a regular reference needs a listed library of a soname of its own, as GNU ld links it", regular, NULL);
+}
+
 // #4631: a provider whose soname no other library has, needed for a library's unversioned reference that an archive
 // member after it defines, as GNU ld needs it when it comes with the name still undefined (lld doesn't). libpu4631.so
 // is needed; the program's own definition, from the member libau4631.a loads for am4631, interposes (5). The same with
@@ -1968,5 +1986,6 @@ static void cc_mixed_named_libraries(CCCompatibilityTest* test)
     cc_mixed_late_lister(test);
     cc_mixed_needed_search(test);
     cc_mixed_passed_member(test);
+    cc_mixed_unique_listed(test);
     cc_mixed_unique_provider(test);
 }

@@ -726,7 +726,10 @@ list names, which loads for a library's reference as GNU ld loads it, also
 refused for its own undefined reference, without a later exporter, and
 between two namesakes, but not past one an object's reference needs (#4630);
 a provider with a name of its own needed for a reference that a later member
-or object defines, and its own provider in turn (#4631); a reference left to the
+or object defines, and its own provider in turn (#4631); a library of a soname of
+its own that a needed library's `DT_NEEDED` list names, passed over for a later
+exporter or a member, left to the listing library without one, and needed
+for a regular reference (#4652); a reference left to the
 loader where the needed library of its name lists a library off the line,
 where only a shadowed library has it, where the referrer's closure reaches
 one, and in a `-shared` output, but refused where only another library

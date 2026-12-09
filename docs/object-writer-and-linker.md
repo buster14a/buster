@@ -4870,8 +4870,15 @@ are the later parts.
     needed for the reference of a library before it that GNU ld had too
     (`ForeignLibrary.placed`), or itself listed; not one needed only for a
     later library's reference, lld's rule (`foreign_list_names`,
-    `ForeignLibrary.listed`). The first round reads the list as the
-    libraries without `--as-needed` give it, and each round reads it again.
+    `ForeignLibrary.listed`). The list can name a library whose soname no
+    other library on the line has, too, as `on_needed_list` asks only for
+    the name (#4652): it is read where two libraries share a name or a
+    library's `DT_NEEDED` entries name one under `--as-needed` on the line
+    (`Foreign.listing`, `foreign_library_listable`), which most dynamic
+    links meet through `libc.so.6`'s entry for the loader; a whole `-lm`
+    link took the same time with it, within the runs' noise. The first
+    round reads the list as the libraries without `--as-needed` give it,
+    and each round reads it again.
     The reference goes to the needed library of the name, and an eclipsed
     one is no provider for it; where no library the program loads exports
     it (GNU ld's `DT_NEEDED` search loads the needed library of the name,
