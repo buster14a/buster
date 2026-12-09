@@ -1758,6 +1758,14 @@ static bool check_common_unselected_roots_indexed(const CheckGraph* graph, const
 #define BUSTER_CHECK_LEAVES_BOOL 0x10u
 #define BUSTER_CHECK_LEAVES_ALL 0x17u
 
+// The leaves a conversion reports where its value is reached (all), and where it isn't (#4530): only the same-width
+// constant's, which clang reports with a plain Diag where the wider constant's DiagRuntimeBehavior drops it, in code
+// no path reaches and in an arm or operand a constant skips.
+static uint8_t check_common_reach_leaves(bool reached, uint8_t leaves)
+{
+    return reached ? leaves : (uint8_t)(leaves & (BUSTER_CHECK_LEAVES_WIDTH | BUSTER_CHECK_LEAVES_LISTED));
+}
+
 static void check_common_conversion_warning(const Parser* parser, Preprocessor* pp, const CheckInput* input, const CheckStream* stream,
                                             TypeTable* types, CheckWarningSpelling* spell, uint32_t source, const CheckValue* value,
                                             TypeId target, bool evaluated, const uint32_t* parents, uint32_t at_once, Arena* scratch);
@@ -4743,6 +4751,21 @@ static void check_common_float_argument(CheckCommonEmission* emission, uint32_t 
 // only a prototype converts directly to the declared parameter type.
 static uint32_t check_common_enum_cast_arms(const CheckCommonEmission* emission, uint32_t owner);
 static bool check_common_constant_arms(const CheckCommonEmission* emission, uint32_t owner);
+static bool check_common_same_width(const TypeTable* types, const CheckValue* value, TypeId target);
+
+// Whether `source`'s implicit conversion to `target` is the same-width constant's (#4530, check_common_reach_leaves),
+// which clang reports where no path reaches it too. (An unprototyped argument's target is its promoted type, which no
+// constant's conversion narrows.)
+static bool check_common_width_value(const TypeTable* types, const CheckStream* stream, uint32_t source, TypeId target)
+{
+    const CheckValue value = check_stream_value(stream, source);
+    return value.constant_kind == CHECK_CONSTANT_INTEGER && check_common_same_width(types, &value, target);
+}
+
+static bool check_common_width_source(const CheckCommonEmission* emission, uint32_t source, TypeId target)
+{
+    return check_common_width_value(emission->types, emission->stream, source, target);
+}
 
 static void check_common_call_argument(CheckCommonEmission* emission, uint32_t index, bool prototype)
 {
@@ -4787,7 +4810,8 @@ static void check_common_call_argument(CheckCommonEmission* emission, uint32_t i
             (conversion.flags & (BUSTER_CHECK_CONVERT_CAST | BUSTER_CHECK_CONVERT_ATOMIC)) == 0 &&
             check_common_conversion_source(check_stream_constant_kind(stream, argument), arms) && !(conditional && check_common_constant_arms(emission, owner)) &&
             (check_common_emit_evaluated(emission, argument) || ((emission->emitted[argument] & BUSTER_CHECK_EMITTED_LITERAL_CONTEXT) != 0 &&
-             (check_stream_constant_kind(stream, argument) == CHECK_CONSTANT_FLOATING || arms))))
+             (check_stream_constant_kind(stream, argument) == CHECK_CONSTANT_FLOATING || arms ||
+              check_common_width_source(emission, argument, prototype ? conversion.type : type_default_argument_promote(emission->types, conversion.type))))))
         {
             const TypeId destination = prototype ? conversion.type : type_default_argument_promote(emission->types, conversion.type);
             const CheckValue value = check_stream_value(stream, argument);
@@ -4973,7 +4997,8 @@ static void check_common_conversion_own(CheckCommonEmission* emission, uint32_t 
             check_common_conversion_source(check_stream_constant_kind(stream, source), arms) && !(arms && check_common_constant_arms(emission, node)) &&
             (flags & BUSTER_CHECK_CONVERT_ATOMIC) == 0 &&
             (evaluated || ((emission->emitted[node] & BUSTER_CHECK_EMITTED_LITERAL_CONTEXT) != 0 &&
-             (check_stream_constant_kind(stream, source) == CHECK_CONSTANT_FLOATING || arms))))
+             (check_stream_constant_kind(stream, source) == CHECK_CONSTANT_FLOATING || arms ||
+              check_common_width_source(emission, source, check_stream_type(stream, node))))))
         {
             const CheckValue value = check_stream_value(stream, source);
             const TypeId target = check_stream_type(stream, node);
@@ -6283,10 +6308,12 @@ static void check_common_emit_run(CheckCommonEmission* emission)
                                                      emission->at_once, emission->scratch);
                         }
                         const CheckValue leaf = check_stream_value(emission->stream, node);
-                        if (kind == BUSTER_CHECK_EMIT_ARM_LEAF || leaf.constant_kind == CHECK_CONSTANT_FLOATING)
+                        const uint8_t leaves = check_common_reach_leaves(kind == BUSTER_CHECK_EMIT_ARM_LEAF || leaf.constant_kind == CHECK_CONSTANT_FLOATING,
+                                                                         BUSTER_CHECK_LEAVES_ALL);
+                        if (leaves != 0)
                         {
                             check_common_conversion_leaf(emission->parser, emission->pp, emission->input, emission->stream, emission->types, emission->spell, node,
-                                                         &leaf, target, emission->parents, emission->at_once, BUSTER_CHECK_LEAVES_ALL, emission->scratch);
+                                                         &leaf, target, emission->parents, emission->at_once, leaves, emission->scratch);
                         }
                     }
                     if (check_common_enum_cast_arms(emission, owner) != BUSTER_CHECK_NONE)
@@ -9717,9 +9744,10 @@ static void check_common_conversion_warning_at(const Parser* parser, Preprocesso
                 if (leaf_node < graph_count)
                 {
                     const CheckValue leaf = check_stream_value(stream, leaf_node);
-                    if (reached || leaf.constant_kind == CHECK_CONSTANT_FLOATING)
+                    const uint8_t reach_leaves = check_common_reach_leaves(reached || leaf.constant_kind == CHECK_CONSTANT_FLOATING, leaf_leaves);
+                    if (reach_leaves != 0)
                     {
-                        check_common_conversion_leaf(parser, pp, input, stream, types, spell, leaf_node, &leaf, target, parents, at_once, leaf_leaves,
+                        check_common_conversion_leaf(parser, pp, input, stream, types, spell, leaf_node, &leaf, target, parents, at_once, reach_leaves,
                                                      scratch);
                     }
                 }
@@ -9757,9 +9785,10 @@ static void check_common_conversion_warning_at(const Parser* parser, Preprocesso
         {
             check_common_int_in_bool(parser, pp, input, stream, types, source, parents, at_once, scratch);
         }
-        if (evaluated || value->constant_kind == CHECK_CONSTANT_FLOATING)
+        const uint8_t reach_leaves = check_common_reach_leaves(evaluated || value->constant_kind == CHECK_CONSTANT_FLOATING, leaves);
+        if (reach_leaves != 0)
         {
-            check_common_conversion_leaf(parser, pp, input, stream, types, spell, source, value, target, parents, at_once, leaves, scratch);
+            check_common_conversion_leaf(parser, pp, input, stream, types, spell, source, value, target, parents, at_once, reach_leaves, scratch);
         }
     }
 }
@@ -11196,6 +11225,8 @@ static void check_common_graph_warnings(const Parser* parser, Preprocessor* pp, 
                 candidate |= source < graph->count &&
                              (check_stream_constant_kind(stream, source) == CHECK_CONSTANT_FLOATING || check_common_conversion_arms(graph, source) ||
                               check_common_bool_candidate(graph, source));
+                // A same-width constant's conversion, clang's Diag too (#4530, check_common_reach_leaves).
+                candidate |= source < graph->count && check_common_width_value(types, stream, source, check_stream_type(stream, node));
                 // A bit-field's truncation, which clang's Diag gives in unreachable code too (#1447).
                 uint32_t bit_width = 0;
                 __int128 original = 0;
@@ -11218,6 +11249,8 @@ static void check_common_graph_warnings(const Parser* parser, Preprocessor* pp, 
                     candidate |= argument < graph->count &&
                                  (check_stream_constant_kind(stream, argument) == CHECK_CONSTANT_FLOATING || check_common_conversion_arms(graph, argument) ||
                                   check_common_bool_candidate(graph, argument));
+                    candidate |= argument < graph->count && stream->argument_conversions != NULL &&
+                                 check_common_width_value(types, stream, argument, stream->argument_conversions[graph->argument_offsets[node] + i].type);
                     candidate |= stream->argument_conversions != NULL &&
                                  check_common_enum_cast_candidate(input->enum_names, parser, graph, stream, types, argument,
                                                                   stream->argument_conversions[graph->argument_offsets[node] + i].type);

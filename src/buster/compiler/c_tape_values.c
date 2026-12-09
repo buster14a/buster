@@ -631,6 +631,7 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
     shape &= ~BUSTER_TAPE_LAST_LISTED;
     const char* reason = NULL;
     bool gated = false;
+    bool same_width = false;
     if (to == TAPE_CLASS_BITFIELD)
     {
         // A constant against the field's width; the rest, a conditional's arms too, against its declared type.
@@ -677,7 +678,10 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
             // constant as wide as a brace's own character element, `char t[] = { 226 }`: BUSTER_TAPE_LAST_LISTED.)
             const bool quiet = negative ? bits <= width : (bits < width || (bits == width && (!tape_class_in(to, BUSTER_TAPE_CLASSES_SIGNED) || !src_signed || pattern || listed)));
             reason = quiet ? NULL : "an integer constant an implicit conversion changes (-Wconstant-conversion)";
+            // A positive constant exactly as wide as its signed target is clang's plain Diag (isSameWidthConstantConversion),
+            // which no unreached or unevaluated code silences (#4530); a wider one's is its runtime behavior's.
             gated = true;
+            same_width = !negative && bits == width;
         }
         else if (tape_class_in(to, BUSTER_TAPE_CLASSES_FLOAT) && !tape_imm_float_exact(cc, from, v, to == TAPE_CLASS_F32 ? 24u : 53u))
         {
@@ -717,7 +721,9 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
             const bool same = !tape_class_in(to, BUSTER_TAPE_CLASSES_SIGNED) || tape_arms_step_signed[positive] == 0 || listed;
             const bool quiet = negative <= width && (most < width || (most == width && same));
             reason = quiet ? NULL : "a conditional's constant arm an implicit conversion changes (-Wconstant-conversion)";
+            // (An arm as wide as the target warns wherever it is, as a constant does, #4530.)
             gated = true;
+            same_width = negative <= width && most == width;
         }
         else if (tape_class_in(to, BUSTER_TAPE_CLASSES_FLOAT))
         {
@@ -728,11 +734,35 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
             gated = true;
         }
     }
-    const bool quiet = gated && (gate == BUSTER_TAPE_GATE_EVALUATED ? !tape_cc_evaluated(cc) : (gate == BUSTER_TAPE_GATE_REACHED && cc->unreachable != 0));
-    if (reason != NULL && !quiet)
+    const bool unreached = gated && (gate == BUSTER_TAPE_GATE_EVALUATED ? !tape_cc_evaluated(cc) : (gate == BUSTER_TAPE_GATE_REACHED && cc->unreachable != 0));
+    if (reason != NULL && unreached && same_width)
+    {
+        // Where the gate would have kept it quiet, a same-width constant's warning is still said (#4530): the unit
+        // leaves for it, but under -w, where clang says nothing.
+        tape_cc_bail_warning(cc, reason);
+    }
+    else if (reason != NULL && !unreached)
     {
         tape_cc_bail(cc, reason);
     }
+}
+
+// Whether `v`, a constant conditional's arm its condition skips (of shape `shape`), is a constant some narrower signed
+// target takes at exactly its width: a positive decimal one of a signed type whose bits fill 8, 16, 32 or 64. clang
+// checks each arm in the conditional's context with a plain Diag there (isSameWidthConstantConversion, #4530), which the
+// arm's code, not kept, can't tell the conversion of: the unit leaves, but under -w.
+static __attribute__((cold, noinline)) bool tape_cc_skipped_width_arm(const TapeCC* cc, const TapeValue* v, uint32_t shape)
+{
+    bool result = false;
+    const uint32_t cls = tape_cc_class(cc, v->type);
+    if (v->kind == TAPE_VALUE_IMM && (shape & BUSTER_TAPE_LAST_BIT_PATTERN) == 0 && (tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED) || cls == TAPE_CLASS_I128))
+    {
+        bool negative = false;
+        const uint32_t bits = tape_imm_bits(cc, cls, v, &negative);
+        const uint32_t width = cls == TAPE_CLASS_I128 ? 128u : tape_class_sizes[cls] * 8u;
+        result = !negative && bits < width && (bits == 8u || bits == 16u || bits == 32u || bits == 64u);
+    }
+    return result;
 }
 
 // The integer constants each target class holds quietly whatever the constant's type: a range that IntRange's rule

@@ -4832,6 +4832,10 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                     other_class = tape_cc_decay(cc, y);
                     other_type = y->type;
                     other_null = y->kind == TAPE_VALUE_IMM && y->imm == 0;
+                    if (__builtin_expect(y->kind == TAPE_VALUE_IMM, 0) && tape_cc_skipped_width_arm(cc, y, before))
+                    {
+                        tape_cc_bail_warning(cc, "a constant conditional's skipped arm as wide as a narrower signed type (-Wconstant-conversion)");
+                    }
                     known = second & (y[-1].kind == TAPE_VALUE_IMM) & (y[-1].imm != 0) & tape_class_in(tape_cc_class(cc, y[-1].type), BUSTER_TAPE_CLASSES_INTEGER);
                     cc->last |= known * BUSTER_TAPE_LAST_CONSTANT_TRUTH;
                     tape_cc_discard(cc, y);
@@ -5650,6 +5654,10 @@ static __attribute__((noinline)) TapeExprState tape_expr_colon(TapeCC* cc)
                 op->b = x->type;
                 op->c = cls | (x->kind == TAPE_VALUE_IMM && x->imm == 0 ? 0x100u : 0u) |
                         (x->kind == TAPE_VALUE_IMM && x->imm != 0 && tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) ? 0x200u : 0u);
+                if (__builtin_expect(x->kind == TAPE_VALUE_IMM, 0) && tape_cc_skipped_width_arm(cc, x, cc->last))
+                {
+                    tape_cc_bail_warning(cc, "a constant conditional's skipped arm as wide as a narrower signed type (-Wconstant-conversion)");
+                }
                 tape_cc_discard(cc, x);
                 cc->vtop -= 1;
                 tape_cc_dead_leave(cc);

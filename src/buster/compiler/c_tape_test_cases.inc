@@ -7351,6 +7351,13 @@
         .source_path = "tests/tape/valid-units/braced-scalars.c",
     },
     {
+        .name = "constants wider than their targets where no path reaches them, and bit patterns, stay on the path with warnings (#4530)",
+        .argument = 17,
+        .expected = 24,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/width-unreached-quiet.c",
+    },
+    {
         .name = "mode attributes clang knows, of types the path doesn't have too (#4332)",
         .argument = 17,
         .expected = 25,
