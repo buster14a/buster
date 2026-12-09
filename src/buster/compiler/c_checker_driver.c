@@ -18499,13 +18499,18 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // arenas and defer the three 64 GB reservations (and 16 TB pool setup) until the full pipeline is actually entered
     // (#3743). A link and -S keep the reservations: the path puts a link's object, and -S's copy of the object and its
     // text, on `arena` and `scratch`, a unit's size that a stack buffer leaves to the full pipeline (#4473).
-    bool tape_hint = getenv("BUSTER_NO_TAPE") == NULL;
+    bool tape_hint = getenv("BUSTER_TAPE") != NULL && strcmp(getenv("BUSTER_TAPE"), "0") != 0;
+    bool tape_disabled = false;
     bool compile_only = false;
     bool assembly = false;
     bool dependency_opt = false;
     uint64_t arg_bytes = 0;
     for (int i = 0; i < count; i += 1)
     {
+        if (!tape_hint && c_option_is(arguments[i], "--tape"))
+        {
+            tape_hint = true;
+        }
         if (c_option_is(arguments[i], "--no-tape") || strcmp(arguments[i], "-") == 0 ||
             c_option_is(arguments[i], "-fsyntax-only") || c_option_is(arguments[i], "-E") ||
             c_option_is(arguments[i], "--tier1") || c_option_is(arguments[i], "--verify") ||
@@ -18514,7 +18519,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             c_option_is(arguments[i], "--lanes") ||
             strncmp(arguments[i], "--attested", 10) == 0 || strncmp(arguments[i], "--root-image", 12) == 0)
         {
-            tape_hint = false;
+            tape_disabled = true;
         }
         compile_only = compile_only || c_option_is(arguments[i], "-c");
         assembly = assembly || c_option_is(arguments[i], "-S");
@@ -18524,7 +18529,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         }
         arg_bytes += strlen(arguments[i]) + 1u;
     }
-    const bool lean_arenas = tape_hint && compile_only && !assembly && !dependency_opt && !BUSTER_SANITIZER_RESOURCES &&
+    const bool lean_arenas = tape_hint && !tape_disabled && compile_only && !assembly && !dependency_opt && !BUSTER_SANITIZER_RESOURCES &&
                              (warm_directory == NULL || warm_directory[0] == 0) &&
                              warm_flags == 0 && count <= 128 && arg_bytes <= 8192u && getenv("BUSTER_NO_DIRECT") == NULL;
     _Alignas(64) uint8_t lean_arena_buf[65536];
