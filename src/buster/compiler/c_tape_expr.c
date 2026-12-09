@@ -1103,11 +1103,12 @@ static __attribute__((noinline, cold)) void tape_cc_format_arms(TapeCC* cc, cons
 static __attribute__((noinline, cold)) void tape_cc_format_joined(TapeCC* cc, const TapeValue* x)
 {
     const TapeOp* const parent = cc->otop;
-    const TapeValue* const callee = cc->values + parent->a;
     cc->format_set_index = (uint32_t)(x - cc->values);
     cc->format_set_here = tape_cc_here(cc);
-    if (cc->format_set_count != 0 && parent->kind == TAPE_OP_CALL && callee->kind == TAPE_VALUE_GLOBAL)
+    // (The callee's value is read under a call's operator alone: another operator's `a` is no value's index.)
+    if (cc->format_set_count != 0 && parent->kind == TAPE_OP_CALL && cc->values[parent->a].kind == TAPE_VALUE_GLOBAL)
     {
+        const TapeValue* const callee = cc->values + parent->a;
         uint32_t calls = cc->compiled->sym_calls[callee->sym];
         if ((calls & BUSTER_TAPE_CALL_ASKED) == 0)
         {
