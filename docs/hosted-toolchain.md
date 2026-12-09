@@ -206,7 +206,7 @@ resolve Ubuntu's mirrors failed every hosted job of four main runs in setup.
 
 | Input | Acquired by | Pinned by |
 | --- | --- | --- |
-| apt closure of `setup-hosted.sh`'s packages, and the image's packages it pins exactly | `apt-get install --download-only` and `apt-get download` on the preparation's runner | the package list (in `hosted-offline.sh`) and the runner image |
+| apt closure of `setup-hosted.sh`'s packages, and the image's packages it pins exactly or needs above the release's versions | `apt-get install --download-only` and `apt-get download` on the preparation's runner | the package list (in `hosted-offline.sh`) and the runner image |
 | frozen corpus | `fetch-corpus.sh`, through `cached-download.sh` | its SHA-256 digest |
 | c-testsuite, SQLite and the RAD Debugger | `fetch-c-testsuite.sh`, `fetch-sqlite.sh`, `fetch-raddebugger.sh` | their commits |
 | Lua 5.4.8 | `hosted-offline.sh lua`, through `cached-download.sh` | the release archive's SHA-256 digest |
@@ -222,9 +222,9 @@ the image already has (`image` records). `ci/` is `BUSTER_CI_CACHE`'s layout, as
 **Preparation.** `prepare-hosted-tools.yml` restores two caches and runs
 `hosted-offline.sh prepare`:
 
-- `hosted-apt-v2-IMAGEOS-IMAGEVERSION-LIST`: the apt closure, which is the
+- `hosted-apt-v3-IMAGEOS-IMAGEVERSION-LIST`: the apt closure, which is the
   image's, since it holds what that image lacks. Version 2 carries pinned
-  packages (#2974).
+  packages (#2974), and version 3 floors (#4650).
 - `hosted-ci-v1-SCRIPTS`: the rest, keyed by the contents of the scripts that
   pin them, including `hosted-offline.sh` for Lua. Their pins stay in those
   scripts: `nightly.sh` records `fetch-corpus.sh`'s blob as the corpus identity.
@@ -241,8 +241,18 @@ fails so is acquired, and the log names every input's source
   `apt-get download NAME=VERSION`, retried the same way, until nothing more
   is pinned. A package is pinned when a `.deb` of the closure depends on its
   installed version with `=`, or when it depends with `=` on a carried or
-  bundled package's version. Today that is `libtcl8.6`, which `tcl8.6-dev`
-  pins. The log names each one (`carrying NAME=VERSION`). Each other
+  bundled package's version. `libtcl8.6` is one, which `tcl8.6-dev` pins.
+  The same loop carries the image's **floors**: a package that a `.deb` of
+  the closure needs at least at a version (`>=`, `>>`) that the image's own
+  meets and the release's own doesn't. The release's is the lowest that
+  `apt-cache madison` lists, and every image of the release has at least that
+  version of a package it has, so only such a relation can fail on another
+  image. On image `20261207.23.1` the floors were `libdrm2`,
+  `libdrm-amdgpu1`, `libdrm-intel1` and `libdrm-common` at 2.4.134, which
+  mesa 26.2.4 needs where the release has 2.4.131 (#4650). A floor whose
+  image version the archive no longer has can't be carried: the preparation
+  warns and goes on without it. The log names each carried package
+  (`carrying NAME=VERSION`) and why. Each other
   input's script is run up to 3 times; `cached-download.sh` also retries each
   download for 240 s. Before each network attempt, an apt host the runner
   can't resolve is pinned in `/etc/hosts` to the address Cloudflare's
@@ -255,7 +265,9 @@ Every acquired input is checked as its consumers will use it. The corpus and
 the runtime are extracted and verified. The checkouts must be the pinned
 commits. The closure must install from the bundle alone on the preparation's
 image: an `apt-get --simulate` with no package lists. It must also carry every
-package it pins; a cached bundle that doesn't is acquired again. The job then publishes
+package it pins; a cached bundle that doesn't is acquired again. Its floors
+are not checked again on a hit, which reads no package lists: the format
+says the resolution carried them. The job then publishes
 the bundle as the attempt's companion artifact, `ARTIFACT-NAME-offline`, on
 every run (92 MB, kept 1 day). As for the release inputs, only a push or
 dispatch on `main` saves the caches.
@@ -270,7 +282,8 @@ It then sets `BUSTER_HOSTED_OFFLINE`, `BUSTER_CI_CACHE` and
 
 - `setup-hosted.sh` runs `hosted-offline.sh apt-install`. That is
   `apt-get install --no-download --allow-downgrades --no-remove` of the
-  manifest's `.debs`, resolved against the installed packages alone: an empty
+  manifest's `.debs`, but for those the image keeps newer (see Image
+  rollouts), resolved against the installed packages alone: an empty
   `Dir::State::Lists`, so neither the image's lists nor its sources play any
   part, and there is no `apt-get update`. It then compares every recorded
   version with dpkg's, and lists them in the step summary. Where the bundle
@@ -290,10 +303,14 @@ It then sets `BUSTER_HOSTED_OFFLINE`, `BUSTER_CI_CACHE` and
   preparation. It restores the same caches and runs `prepare` itself.
 
 **Image rollouts.** GitHub rolls a new runner image out over several days, so a
-shard can draw a different image from its preparation's. It still installs the
-bundle's `.deb`s, with a warning, and every `bundle` record must hold. An image
-package whose version differs from its `image` record is reported, but only on
-another image; on the bundle's own image it fails.
+shard can draw a different image from its preparation's. Each job draws its
+own: in one run the preparation can draw the new image and every shard the
+old one, and a workflow that prepares its own inputs, such as `selfhost.yml`
+in the merge queue, can draw another image from the main preparation's. A
+shard on another image still installs the bundle's `.deb`s, with a warning,
+and every `bundle` record must hold, but for a package it keeps newer (below).
+An image package whose version differs from its `image` record is reported,
+but only on another image; on the bundle's own image it fails.
 
 A package the closure pins exactly is why the bundle carries it. On
 2026-11-18, `valgrind`'s `libc6-dbg` pinned `libc6 (= 2.43-2ubuntu2.4)`.
@@ -306,19 +323,42 @@ with it, because they are carried too. Nothing of the image's is removed to
 make room (`--no-remove`). `valgrind` left the package list: nothing hosted
 had run it since #2924.
 
+A package the closure needs at least at a version above the release's is why
+the bundle carries floors. On 2026-12-09 the X and GL development packages
+that the RAD Debugger's build needs (#3880) brought in `libegl-mesa0`, which
+pins the image's `libgbm1` and `mesa-libgallium` exactly, so the bundle
+carried mesa 26.2.4. On image `20261207.23.1` its `libdrm2 (>= 2.4.134-3~)`
+held: that image had resolute-updates' `libdrm2`, so the bundle left it out.
+Shards on `20261129.15.1`, which had the release's 2.4.131-1, could not
+install the bundle without a download. Two merge-queue runs of #4585 lost 19
+jobs so, and the queue dropped the candidates (#4650). Now the bundle
+carries `libdrm2`, `libdrm-amdgpu1`, `libdrm-intel1` and `libdrm-common` at
+the preparation's image's versions, and an older image's packages move up to
+them.
+
+In the other direction, a bundle resolved on an older image moves nothing
+down that a newer image's own packages may need. A package of the bundle
+that the image has at a newer version stays as it is when every relation of
+the `.deb`s being installed accepts that version and its own relations accept
+the bundle's versions. The step warns, and the summary says "the runner image
+(newer than the bundle's …)". A package that the bundle pins exactly still
+moves down to the bundle's version, with its exact pinners. A floor therefore
+only ever lifts a package.
+
 Where the closure still doesn't install on the other image, the step fails,
-naming both images. That leaves one case: another image has an exact pinner
-the preparation's image lacks. Rerunning the failed jobs may draw the
-bundle's image; a new run resolves the closure for whatever image its
-preparation draws.
+naming both images. That leaves two cases. Another image may have an exact
+pinner the preparation's image lacks. Or it may lack a package that the
+closure needs and the preparation's image has, at any version. Rerunning
+the failed jobs may draw the bundle's image; a new run resolves the closure
+for whatever image its preparation draws.
 
 **Recovery.** A corrupt restored cache entry is reacquired by the preparation.
 Actions caches are immutable, so delete that exact entry to stop reacquiring it
 on every run. A consumer never repairs anything: rerun the workflow, or its
 preparation job, not just a shard.
 
-**Validation.** `bash tests/ci/hosted-offline.sh` takes about 15 s and needs no
-network. It stands in for `apt-get`, `dpkg-query`, `sudo` and `curl`, uses real
+**Validation.** `bash tests/ci/hosted-offline.sh` takes about 20 s and needs no
+network. It stands in for `apt-get`, `apt-cache`, `dpkg-query`, `sudo` and `curl`, uses real
 `.deb`s and Git upstreams, and covers:
 
 - a cold preparation through retried failures, and a warm one with every source
@@ -329,6 +369,13 @@ network. It stands in for `apt-get`, `dpkg-query`, `sudo` and `curl`, uses real
 - a package the closure pins exactly, and its own exact pinner: carried, moved
   down and up on images that have other versions, a bundle without them failing
   there and refused by the preparation, and one the archive lacks;
+- a floor, and the floor it needs in turn: carried, lifting an older image's
+  versions, a bundle without them (format 2's) failing there, kept as a newer
+  image has them beside a package that needs those, and left out with a
+  warning where the archive no longer has the image's version. A relation the
+  release's version meets carries nothing;
+- a package the image has newer than the bundle's: kept on another image, and
+  refused on the bundle's own;
 - a changed package list, release or format;
 - the repair of a damaged bundle.
 
