@@ -2091,11 +2091,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    double _Complex z = x;\n    return (long)__real__ z;\n}\n",
     },
     {
-        .name = "a complex floating member of unknown layout",
-        .source = "struct S { char c; _Complex float value; char d; };\nlong run(long x) { return x + sizeof(struct S); }\n",
-        .reason = "a member of a type that has no objects",
-    },
-    {
         .name = "a typedef array of complex integers whose layout is unknown",
         .source = "typedef _Complex short C;\nstruct S { char c; C value[2]; char d; };\nlong run(long x) { return x + sizeof(struct S); }\n",
         .reason = "an array of a type that has no objects",

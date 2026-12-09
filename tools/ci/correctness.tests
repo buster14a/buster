@@ -363,17 +363,17 @@ if BUSTER_TEST_PIPE_FAULT=BUSTER_PIPE_FAULT "$BUSTER_COMPILER" test-tape --diffe
 grep -q "^test-tape: DIFF .*/fault/object\.c: --tape-pipe isn't the default compile: its object (" "$directory/fault.txt"
 grep -q "^test-tape: DIFF .*/fault/warning\.c: --tape-pipe isn't the default compile: its output, its bail log, its object (" "$directory/fault.txt"
 grep -q "^test-tape: with --tape-pipe: 2 files not the default compile; the same object for 1 of the tape path's 3, 1 of those piped (FAILED)$" "$directory/fault.txt"
-for set in "783 tests" "198 build/c-testsuite/tests/single-exec"; do
+for set in "932 tests" "198 build/c-testsuite/tests/single-exec"; do
     "$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor "${set%% *}" "${set#* }" -- "${corpus[@]}" \
         > "$directory/run.txt" 2>&1 || { cat "$directory/run.txt"; exit 1; }
     cat "$directory/run.txt"
     grep -q "^test-tape: with --tape-pipe: 0 files not the default compile; the same object for \([0-9]*\) of the tape path's \1, \1 of those piped$" "$directory/run.txt"
 done
-# musl's src/math with its build's options (#4403): the path writes 335 of its units, 199 of them with
+# musl's src/math with its build's options (#4403): the path writes 350 of its units (335 until the batch after #4249), 199 of them at #4403 with
 # -Wshift-op-parentheses from include/endian.h and no other warning, which its reporting variant says and the full
 # pipeline must say the same.
 musl="$BUSTER_CORPUS/libc/musl"
-"$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 335 "$musl/src/math" -- -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 \
+"$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 350 "$musl/src/math" -- -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 \
   -I "$musl/arch/x86_64" -I "$musl/arch/generic" -I "$BUSTER_CORPUS/musl-generated/obj/src/internal" -I "$musl/src/include" -I "$musl/src/internal" \
   -I "$BUSTER_CORPUS/musl-generated/obj/include" -I "$musl/include" > "$directory/run.txt" 2>&1 || { cat "$directory/run.txt"; exit 1; }
 cat "$directory/run.txt"
@@ -381,8 +381,8 @@ grep -q "^test-tape: with --tape-pipe: 0 files not the default compile; the same
 # -Wall (#4250): the same files and musl's src/ again with -Wall, which the tape path's -Wall variant (c_tape_w.c) takes.
 # It leaves a unit wherever a warning -Wall turns on could be printed, so a unit it writes is one the full pipeline
 # compiles silently with -Wall too (tests/tape/wall/ has a unit each family leaves and one it writes). tests/'s set adds
-# the options that only change a printed diagnostic's severity, which leave the path its units: the same 804.
-for set in "804 tests" "181 build/c-testsuite/tests/single-exec" "1162 $musl/src"; do
+# the options that only change a printed diagnostic's severity, which leave the path its units: the same 805.
+for set in "805 tests" "181 build/c-testsuite/tests/single-exec" "1162 $musl/src"; do
     options=("${corpus[@]}")
     if [ "${set#* }" = "tests" ]; then
         options+=(-Werror -Wno-error=unused-variable -Werror=unused-label)
@@ -400,7 +400,7 @@ done
 # (-Wunused-parameter, -Wunused-but-set-parameter, -Wsign-compare; tests/tape/extra/ has units they leave and ones they
 # write). Then tests/ and musl's src/ with two of them turned off, whose units the variant writes where the full pipeline
 # is quiet (CTapeRequest.wall_families): musl's at -Wall's count.
-for set in "787 tests" "179 build/c-testsuite/tests/single-exec" "550 $musl/src"; do
+for set in "788 tests" "179 build/c-testsuite/tests/single-exec" "550 $musl/src"; do
     options=("${corpus[@]}")
     if [ "${set#* }" = "$musl/src" ]; then
         options=(-std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 -I "$musl/arch/x86_64" -I "$musl/arch/generic" -I "$BUSTER_CORPUS/musl-generated/obj/src/internal"
@@ -411,7 +411,7 @@ for set in "787 tests" "179 build/c-testsuite/tests/single-exec" "550 $musl/src"
     cat "$directory/run.txt"
     grep -q "^test-tape: with --tape-pipe: 0 files not the default compile; the same object for \([0-9]*\) of the tape path's \1, \1 of those piped$" "$directory/run.txt"
 done
-for set in "802 tests" "1162 $musl/src"; do
+for set in "803 tests" "1162 $musl/src"; do
     options=("${corpus[@]}")
     if [ "${set#* }" = "$musl/src" ]; then
         options=(-std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 -I "$musl/arch/x86_64" -I "$musl/arch/generic" -I "$BUSTER_CORPUS/musl-generated/obj/src/internal"
@@ -434,11 +434,11 @@ done
 test -f build/c-testsuite/tests/single-exec/00001.c
 corpus=(--predefines "$BUSTER_CORPUS/provenance/gnu17-pinned-predefines.txt" --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
     -isystem "$BUSTER_CORPUS/headers/usr/lib/clang/23/include" -isystem "$BUSTER_CORPUS/headers/usr/local/include" -isystem "$BUSTER_CORPUS/headers/usr/include")
-"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 782 --leave-ceiling 1 tests -- "${corpus[@]}"
+"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 931 --leave-ceiling 1 tests -- "${corpus[@]}"
 "$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 198 build/c-testsuite/tests/single-exec -- "${corpus[@]}"
 "$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 198 build/c-testsuite/tests/single-exec -- -g --tape "${corpus[@]}"
 musl="$BUSTER_CORPUS/libc/musl"
-"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 1378 "$musl/src" -- -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 \
+"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 1398 "$musl/src" -- -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 \
   -I "$musl/arch/x86_64" -I "$musl/arch/generic" -I "$BUSTER_CORPUS/musl-generated/obj/src/internal" -I "$musl/src/include" -I "$musl/src/internal" \
   -I "$BUSTER_CORPUS/musl-generated/obj/include" -I "$musl/include"
 "$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 1 "$BUSTER_CORPUS/sqlite" -- "${corpus[@]}" -DSQLITE_OMIT_LOAD_EXTENSION \
