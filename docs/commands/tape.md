@@ -1399,18 +1399,6 @@ Unevaluated operands such as `sizeof` retain their existing handling. The
 refusals under `tests/tape/constant-initializers/` cover ordinary and volatile
 object reads, static locals, and nested aggregate initializers.
 
-Fifteen more units the full pipeline refuses leave the path (#4332): `_Alignas` on a bit-field, a parameter
-or a register object; a `_Bool` bit-field wider than a bit; an enum without an enumerator; a file-scope name declared
-again as another kind of symbol (an enumerator's, a typedef's as an object's or a function's, or theirs as a
-typedef's; `tape_cc_kind_changes`, a `_Thread_local` object's too, #4520); `static` on a block's function; a flexible array member initialized, but by an
-empty list, in an automatic object or a compound literal, or below a static object's top level (clang's
-`CheckFlexibleArrayInit`; `tape_cc_init_sub_frame`); a mode clang doesn't know (`tape_cc_mode_known`; a mode it knows
-that the path has no type for still gives an unsupported type); an asm clobber that is no register clang knows
-(`tape_cc_asm_clobber`, with the checker's `x86_register_name_valid`); a bitwise atomic builtin on a pointer object;
-`__builtin_expect` of a value, or expecting one, that isn't arithmetic; `#undef defined`; and `#pragma push_macro` or
-`pop_macro` of a prefixed string. The refusals under `tests/tape/invalid-units/` check each, and the cases under
-`tests/tape/valid-units/` the forms beside them that the path still takes.
-
 Lists clang refuses for their separators leave (#4707, #4708, #4709). A declarator's parameter list keeps, in its
 frame, whether a `,` or the `)` must come next (`TapeDeclaratorFrame.separator`): a parameter right after another
 (`f(int a int b)`) or anything but `)` after its `...` leaves. A parameter's brackets with `static` twice, or with
@@ -1422,6 +1410,18 @@ compound literal's element after another without a comma, or a comma after the l
 comma). Two attributes in one list without a comma, a type name with no specifier (`_Generic(1, :0)`) and a static
 assertion's comma without a message leave too. The refusals are under `tests/tape/list-separators/`, and
 `tests/tape/valid-units/list-neighbours.c` has the forms beside them.
+
+Fifteen more units the full pipeline refuses leave the path (#4332): `_Alignas` on a bit-field, a parameter
+or a register object; a `_Bool` bit-field wider than a bit; an enum without an enumerator; a file-scope name declared
+again as another kind of symbol (an enumerator's, a typedef's as an object's or a function's, or theirs as a
+typedef's; `tape_cc_kind_changes`, a `_Thread_local` object's too, #4520); `static` on a block's function; a flexible array member initialized, but by an
+empty list, in an automatic object or a compound literal, or below a static object's top level (clang's
+`CheckFlexibleArrayInit`; `tape_cc_init_sub_frame`); a mode clang doesn't know (`tape_cc_mode_known`; a mode it knows
+that the path has no type for still gives an unsupported type); an asm clobber that is no register clang knows
+(`tape_cc_asm_clobber`, with the checker's `x86_register_name_valid`); a bitwise atomic builtin on a pointer object;
+`__builtin_expect` of a value, or expecting one, that isn't arithmetic; `#undef defined`; and `#pragma push_macro` or
+`pop_macro` of a prefixed string. The refusals under `tests/tape/invalid-units/` check each, and the cases under
+`tests/tape/valid-units/` the forms beside them that the path still takes.
 
 #3817's step 1 makes the path leave every unit the full pipeline would print something for, so that a unit it writes
 is one the full pipeline would write silently. A check is the full pipeline's rule where the path holds what the rule
