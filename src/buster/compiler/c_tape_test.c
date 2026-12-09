@@ -10129,6 +10129,77 @@ static int tape_test_driver_at(char* const* arguments, int count, const char* ta
 // __FILE__ and __BASE_FILE__, a quoted #include is looked for in the directory the command runs in, and a dependency
 // rule is the full pipeline's bytes (stdin's lists nothing; -o -'s target is "-"). The object of -o - is the file's,
 // byte for byte, and each object runs.
+// #4735: an output that has other names is replaced, not written through: a hard link of the old object keeps it, a
+// source hard-linked to the output stays the source, and a symbolic link becomes the object, its target left alone, as
+// the full pipeline and clang leave them. A file of one name is written in place.
+static bool tape_test_output_links(const char* tape_log)
+{
+    char directory[] = "/tmp/buster-tape-links-XXXXXX";
+    bool ok = mkdtemp(directory) != NULL;
+    char first[96];
+    char second[96];
+    char object[96];
+    char saved[96];
+    char linked[96];
+    char symbolic[96];
+    snprintf(first, sizeof(first), "%s/first.c", directory);
+    snprintf(second, sizeof(second), "%s/second.c", directory);
+    snprintf(object, sizeof(object), "%s/unit.o", directory);
+    snprintf(saved, sizeof(saved), "%s/saved.o", directory);
+    snprintf(linked, sizeof(linked), "%s/linked.o", directory);
+    snprintf(symbolic, sizeof(symbolic), "%s/symbolic.o", directory);
+    static const char text_first[] = "int first_function(void) { return 1; }\n";
+    static const char text_second[] = "int second_function(void) { return 2; }\n";
+    ok = ok && tape_test_write(first, text_first, sizeof(text_first) - 1) && tape_test_write(second, text_second, sizeof(text_second) - 1);
+    char* compile_first[] = { (char*)"buster", (char*)"-c", first, (char*)"-o", object, NULL };
+    char* compile_second[] = { (char*)"buster", (char*)"-c", second, (char*)"-o", object, NULL };
+    // A hard link of the first object, then the second written to the first's name.
+    ok = ok && tape_test_driver(compile_first, 5, tape_log) == 0 && link(object, saved) == 0 && tape_test_driver(compile_second, 5, tape_log) == 0;
+    uint64_t size = 0;
+    uint8_t* bytes = ok ? tape_test_read(saved, &size) : NULL;
+    bool kept = bytes != NULL && memmem(bytes, (size_t)size, "first_function", 14) != NULL && memmem(bytes, (size_t)size, "buster tape", 11) != NULL;
+    free(bytes);
+    bytes = kept ? tape_test_read(object, &size) : NULL;
+    struct stat status;
+    kept = bytes != NULL && memmem(bytes, (size_t)size, "second_function", 15) != NULL && stat(object, &status) == 0 && status.st_nlink == 1;
+    free(bytes);
+    if (ok && !kept)
+    {
+        fprintf(stderr, "test-tape: an output with another hard link was written through it\n");
+    }
+    ok = ok && kept;
+    // The source itself under the output's name.
+    char* compile_linked[] = { (char*)"buster", (char*)"-c", first, (char*)"-o", linked, NULL };
+    ok = ok && link(first, linked) == 0 && tape_test_driver(compile_linked, 5, tape_log) == 0;
+    bytes = ok ? tape_test_read(first, &size) : NULL;
+    kept = bytes != NULL && size == sizeof(text_first) - 1 && memcmp(bytes, text_first, (size_t)size) == 0;
+    free(bytes);
+    if (ok && !kept)
+    {
+        fprintf(stderr, "test-tape: a source hard-linked to the output was overwritten\n");
+    }
+    ok = ok && kept;
+    // A symbolic link to the second object.
+    char* compile_symbolic[] = { (char*)"buster", (char*)"-c", first, (char*)"-o", symbolic, NULL };
+    ok = ok && symlink("unit.o", symbolic) == 0 && tape_test_driver(compile_symbolic, 5, tape_log) == 0;
+    bytes = ok ? tape_test_read(object, &size) : NULL;
+    kept = bytes != NULL && memmem(bytes, (size_t)size, "second_function", 15) != NULL && lstat(symbolic, &status) == 0 && S_ISREG(status.st_mode);
+    free(bytes);
+    if (ok && !kept)
+    {
+        fprintf(stderr, "test-tape: an output that is a symbolic link was written through it\n");
+    }
+    ok = ok && kept;
+    (void)unlink(first);
+    (void)unlink(second);
+    (void)unlink(object);
+    (void)unlink(saved);
+    (void)unlink(linked);
+    (void)unlink(symbolic);
+    ok = rmdir(directory) == 0 && ok;
+    return ok;
+}
+
 static bool tape_test_standard_streams(const char* tape_log)
 {
     char directory[] = "/tmp/buster-tape-streams-XXXXXX";
@@ -13437,6 +13508,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_contraction(&paths, tape_log);
         driver = driver && tape_test_gate_options(&paths, tape_log);
         driver = driver && tape_test_standard_streams(tape_log);
+        driver = driver && tape_test_output_links(tape_log);
         driver = driver && tape_test_layout_options(&paths, tape_log);
         driver = driver && tape_test_cf_protection(&paths, tape_log);
         driver = driver && tape_test_patchable(&paths, tape_log);

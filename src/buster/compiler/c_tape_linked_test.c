@@ -110,6 +110,24 @@ static bool tape_test_linked(const TapeTestPaths* paths)
             }
         }
     }
+    // #4734: the path's functions unwound from each of their instructions, returns among them, with PIC and without; and
+    // clang's -O0 object of the same source as the control.
+    for (uint32_t side = 0; side < 3u && ok; side += 1)
+    {
+        tape_test_pic = side == 1u;
+        if (side < 2u)
+        {
+            ok = tape_test_linked_object("tests/tape/linked/unwind-callee.c", tape[0]);
+        }
+        else
+        {
+            char* compile[] = { (char*)"clang", (char*)"-c", (char*)"-O0", (char*)"tests/tape/linked/unwind-callee.c", (char*)"-o", tape[0], NULL };
+            ok = tape_test_linked_command("unwinding", compile);
+        }
+        char* link[] = { (char*)"clang", (char*)(side == 1u ? "-pie" : "-no-pie"), (char*)"tests/tape/linked/unwind-caller.c", tape[0], (char*)"-o", executable, NULL };
+        char* run[] = { executable, NULL };
+        ok = ok && tape_test_linked_command("unwinding", link) && tape_test_linked_command("unwinding", run);
+    }
     tape_test_quiet = true;
     tape_test_pic = false;
     (void)unlink(executable);
@@ -123,7 +141,7 @@ static bool tape_test_linked(const TapeTestPaths* paths)
     }
     if (ok)
     {
-        printf("test-tape: weak addresses matched absent, object and shared definitions with PIC and without; record varargs, aligned typedefs' records, 128-bit integers, __float128, 128-bit values and sections with constructors matched Clang -O0/-O2 across caller/callee pairs\n");
+        printf("test-tape: weak addresses matched absent, object and shared definitions with PIC and without; record varargs, aligned typedefs' records, 128-bit integers, __float128, 128-bit values and sections with constructors matched Clang -O0/-O2 across caller/callee pairs; every instruction unwound to its callers\n");
     }
     return ok;
 }

@@ -524,6 +524,7 @@ struct TapeLaneSpans
     uint8_t* sym_calls;
     void* fixups;
     void* functions;
+    void* returns;
     uint8_t* obj_names;
     void* aliases;
     void* cc;

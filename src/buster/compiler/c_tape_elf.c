@@ -24,6 +24,7 @@
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include <unistd.h>
@@ -161,6 +162,8 @@ struct TapeFunctionRange
     uint32_t length;
     uint32_t homes;            // the callee-saved registers its prologue pushes after rbp (#3820)
     uint32_t sym;              // its symbol (TapeObjSym index)
+    uint32_t returns;          // its first epilogue in TapeCompiled.returns, and how many (#4734)
+    uint32_t return_count;
 };
 
 #if BUSTER_TAPE_DWARF
@@ -223,6 +226,12 @@ struct TapeCompiled
     TapeFunctionRange* functions; // for .eh_frame: every function's code range
     uint32_t function_count;
     uint32_t function_capacity;
+    // Every epilogue of the functions, in the order of the code (#4734): the low half the offset in .text of its
+    // restores (`leave` comes after the homes' restores the function keeps), the high half the bytes after `leave` that
+    // run on the caller's frame (`ret`'s one, a musttail jump's). .eh_frame gives each its own row.
+    uint64_t* returns;
+    uint32_t return_count;
+    uint32_t return_capacity;
 
     TapeReloc* aliases;        // alias attributes: {offset: the alias's symbol, addend: the name it gives (in names),
                                // type: 0, or BUSTER_TAPE_ALIAS_TYPE_WEAKREF for a weakref's (tape_object_weakrefs)}
@@ -271,6 +280,7 @@ struct TapeCompiled
 #define BUSTER_TAPE_SYMS_MAX (UINT32_C(1) << 22)
 #define BUSTER_TAPE_RELOCS_MAX (UINT32_C(1) << 22)
 #define BUSTER_TAPE_FUNCTIONS_MAX (UINT32_C(1) << 22)
+#define BUSTER_TAPE_RETURNS_MAX (UINT32_C(1) << 23)
 #define BUSTER_TAPE_NAMES_MAX (UINT32_C(1) << 26)
 #define BUSTER_TAPE_ALIASES_MAX (UINT32_C(1) << 14)
 // Where code that must not reach the object is written (an operand of sizeof, a constant's dead arm): right after
@@ -290,6 +300,8 @@ static bool tape_object_init(TapeCompiled* compiled, TapeArena* arena, const Tap
     const uint32_t sym_cap = compact ? compact_tokens + 64u : BUSTER_TAPE_SYMS_MAX;
     const uint32_t reloc_cap = compact ? compact_tokens * 2u + 64u : BUSTER_TAPE_RELOCS_MAX;
     const uint32_t func_cap = compact ? compact_tokens / 2u + 64u : BUSTER_TAPE_FUNCTIONS_MAX;
+    // (A return takes two tokens at least, and a function's end one epilogue.)
+    const uint32_t return_cap = compact ? compact_tokens / 2u + func_cap : BUSTER_TAPE_RETURNS_MAX;
     const uint32_t names_cap = compact ? 16384u : BUSTER_TAPE_NAMES_MAX;
     const uint32_t alias_cap = compact ? 128u : BUSTER_TAPE_ALIASES_MAX;
     for (uint32_t s = TAPE_SECTION_TEXT; s < TAPE_SECTION_COUNT && ok; s += 1)
@@ -332,6 +344,10 @@ static bool tape_object_init(TapeCompiled* compiled, TapeArena* arena, const Tap
                         : (compact ? (TapeFunctionRange*)tape_arena_bump(arena, (uint64_t)func_cap * sizeof(TapeFunctionRange), 64u)
                                    : (TapeFunctionRange*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_FUNCTIONS_MAX * sizeof(TapeFunctionRange)));
     compiled->function_capacity = func_cap;
+    compiled->returns = ls != NULL ? (uint64_t*)ls->returns
+                      : (compact ? (uint64_t*)tape_arena_bump(arena, (uint64_t)return_cap * sizeof(uint64_t), 64u)
+                                 : (uint64_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_RETURNS_MAX * sizeof(uint64_t)));
+    compiled->return_capacity = return_cap;
     compiled->names = ls != NULL ? ls->obj_names
                     : (compact ? (uint8_t*)tape_arena_bump(arena, names_cap, 64u)
                                : (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_NAMES_MAX));
@@ -341,7 +357,7 @@ static bool tape_object_init(TapeCompiled* compiled, TapeArena* arena, const Tap
                       : (compact ? (TapeReloc*)tape_arena_bump(arena, (uint64_t)alias_cap * sizeof(TapeReloc), 64u)
                                  : (TapeReloc*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_ALIASES_MAX * sizeof(TapeReloc)));
     compiled->alias_capacity = alias_cap;
-    ok = ok && compiled->syms != NULL && compiled->sym_calls != NULL && compiled->fixups != NULL && compiled->functions != NULL && compiled->names != NULL && compiled->aliases != NULL;
+    ok = ok && compiled->syms != NULL && compiled->sym_calls != NULL && compiled->fixups != NULL && compiled->functions != NULL && compiled->returns != NULL && compiled->names != NULL && compiled->aliases != NULL;
     if (ok)
     {
         // The sections' own symbols, which the relocations of literals and of functions' addresses name. (A thread-local
@@ -623,7 +639,6 @@ static const uint8_t tape_elf_cie[24] = {
     0x14, 0, 0, 0, 0, 0, 0, 0, 1, 'z', 'R', 0, 1, 0x78, 16, 1, 0x1b, 0x0c, 7, 8, 0x90, 1, 0, 0,
 };
 
-#define BUSTER_TAPE_FDE_BYTES 32u
 // A function with homes (#3820): after their pushes (an advance past them) each register's slot, rbx's at cfa - 24 and
 // r12's to r15's below it (DW_CFA_offset, the CIE's factor -8). Four or five of them take an FDE of 40 bytes.
 #define BUSTER_TAPE_FDE_HOMES_BYTES 40u
@@ -636,6 +651,76 @@ static const uint8_t tape_elf_fde_templates[6][64] __attribute__((aligned(64))) 
     [4] = { 36, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x41, 0x0e, 16, 0x86, 2, 0x43, 0x0d, 6, 0x47, 0x83, 3, 0x8c, 4, 0x8d, 5, 0x8e, 6 },
     [5] = { 36, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x41, 0x0e, 16, 0x86, 2, 0x43, 0x0d, 6, 0x49, 0x83, 3, 0x8c, 4, 0x8d, 5, 0x8e, 6, 0x8f, 7 },
 };
+
+// The bytes of each template's rows (homes 0..5), and of the pushes of the homes' registers its last advance passes.
+static const uint8_t tape_elf_fde_prologue_bytes[6] = { 8, 11, 13, 15, 17, 19 };
+static const uint8_t tape_elf_fde_push_bytes[6] = { 0, 1, 3, 5, 7, 9 };
+
+// An epilogue's rows take at most an advance of 5 bytes, DW_CFA_remember_state, DW_CFA_def_cfa rsp+8, DW_CFA_restore rbp,
+// an advance of one byte and DW_CFA_restore_state (#4734).
+#define BUSTER_TAPE_FDE_RETURN_BYTES 12u
+
+// DW_CFA_advance_loc in its shortest form (the CIE's code alignment factor is 1) at `p`, and where it ends.
+static inline uint8_t* tape_elf_fde_advance(uint8_t* p, uint32_t delta)
+{
+    uint8_t* end = p + 1u;
+    if (delta < 64u)
+    {
+        p[0] = (uint8_t)(0x40u | delta);
+    }
+    else if (delta < 256u)
+    {
+        p[0] = 0x02;
+        p[1] = (uint8_t)delta;
+        end = p + 2u;
+    }
+    else if (delta < 65536u)
+    {
+        p[0] = 0x03;
+        const uint16_t wide = (uint16_t)delta;
+        memcpy(p + 1u, &wide, 2u);
+        end = p + 3u;
+    }
+    else
+    {
+        p[0] = 0x04;
+        memcpy(p + 1u, &delta, 4u);
+        end = p + 5u;
+    }
+    return end;
+}
+
+// A function's epilogues' rows after its prologue's (#4734): from the end of each `leave` the CFA is rsp+8 and rbp the
+// caller's, for its `ret` (or a musttail call's jump). One that isn't the function's last bytes is bracketed by
+// DW_CFA_remember_state and DW_CFA_restore_state, so the code after it is described by the prologue's rows again, as
+// clang's are. `location` is where the prologue's rows end, from the function's start. Where the rows end.
+static uint8_t* tape_elf_fde_returns(uint8_t* p, const uint64_t* returns, uint32_t count, uint32_t start, uint32_t length, uint32_t homes, uint32_t location)
+{
+    uint8_t* q = p;
+    uint32_t here = location;
+    for (uint32_t r = 0; r < count; r += 1u)
+    {
+        const uint32_t leave_end = (uint32_t)returns[r] - start + 4u * homes + 1u;
+        const uint32_t span = (uint32_t)(returns[r] >> 32);
+        const bool last = leave_end + span == length;
+        q = tape_elf_fde_advance(q, leave_end - here);
+        q[0] = 0x0a;
+        q[1] = 0x0c;
+        q[2] = 7;
+        q[3] = 8;
+        q[4] = 0xc6;
+        q[5] = (uint8_t)(0x40u | span);
+        q[6] = 0x0b;
+        // (The last's needs no state to come back to: its remember is dropped by starting the rows one byte on.)
+        if (last)
+        {
+            memmove(q, q + 1u, 4u);
+        }
+        q += last ? 4u : 7u;
+        here = last ? leave_end : leave_end + span;
+    }
+    return q;
+}
 
 // The vectors a file's layout may take: its header, its section headers with their padding, and a piece and its
 // padding a section (-g's .debug_info and .debug_line are of four and of two pieces).
@@ -992,7 +1077,8 @@ static bool tape_object_finish(TapeCompiled* compiled)
         }
     }
     const uint64_t eh_frame_offset = cursor;
-    const uint64_t eh_frame_alloc = function_count != 0 ? ((sizeof(tape_elf_cie) + (uint64_t)function_count * BUSTER_TAPE_FDE_HOMES_BYTES + 64u + 63u) & ~UINT64_C(63)) : 0u;
+    // (An FDE is its template's bytes and padding to 8, and at most BUSTER_TAPE_FDE_RETURN_BYTES an epilogue, #4734.)
+    const uint64_t eh_frame_alloc = function_count != 0 ? ((sizeof(tape_elf_cie) + (uint64_t)function_count * (BUSTER_TAPE_FDE_HOMES_BYTES + 8u) + (uint64_t)compiled->return_count * BUSTER_TAPE_FDE_RETURN_BYTES + 64u + 63u) & ~UINT64_C(63)) : 0u;
     cursor += eh_frame_alloc;
     const uint64_t eh_relas_offset = cursor;
     const uint64_t eh_relas_alloc = function_count != 0 ? (((uint64_t)function_count * sizeof(Elf64_Rela) + 63u) & ~UINT64_C(63)) : 0u;
@@ -1236,7 +1322,8 @@ static bool tape_object_finish(TapeCompiled* compiled)
         rela->r_addend = (int64_t)(((uint64_t)(uint32_t)wide->addend << 32) | (uint32_t)rela->r_addend);
     }
 
-    // .eh_frame: the CIE, an FDE a function (one 64-byte template store + 2 dword patches per function, #4597).
+    // .eh_frame: the CIE, an FDE a function (one 64-byte template store + 2 dword patches per function, #4597), and
+    // after the prologue's rows each epilogue's (#4734).
     uint8_t* eh_frame = NULL;
     uint64_t eh_frame_size = 0;
     Elf64_Rela* eh_relas = NULL;
@@ -1247,35 +1334,41 @@ static bool tape_object_finish(TapeCompiled* compiled)
         memcpy(eh_frame, tape_elf_cie, sizeof(tape_elf_cie));
         const uint64_t text_rel_info = ELF64_R_INFO((uint64_t)number[compiled->section_syms[TAPE_SECTION_TEXT]], R_X86_64_PC32);
         const TapeFunctionRange* const funcs = compiled->functions;
+        const uint32_t entry = compiled->entry_bytes;
         uint32_t at = (uint32_t)sizeof(tape_elf_cie);
         for (uint32_t i = 0; i < function_count; i += 1u)
         {
             uint8_t* const fde = eh_frame + at;
             const uint32_t homes = funcs[i].homes;
-            const uint32_t bytes = homes > 3u ? BUSTER_TAPE_FDE_HOMES_BYTES : BUSTER_TAPE_FDE_BYTES;
             const uint32_t cie_pointer = at + 4u;
             const uint32_t flen = funcs[i].length;
             _mm512_storeu_si512((void*)fde, _mm512_load_si512((const void*)tape_elf_fde_templates[homes]));
             memcpy(fde + 4u, &cie_pointer, 4u);
             memcpy(fde + 12u, &flen, 4u);
+            if (__builtin_expect(entry != 0, 0))
+            {
+                // The first advance passes what is before push rbp too, -fcf-protection=branch's endbr64 and
+                // -fpatchable-function-entry's nops (#4251). entry_bytes is under 63, which DW_CFA_advance_loc's six
+                // bits hold.
+                fde[17u] = (uint8_t)(0x40u | (1u + entry));
+            }
             eh_relas[i].r_offset = at + 8u;
             eh_relas[i].r_info = text_rel_info;
             eh_relas[i].r_addend = funcs[i].start;
+            uint8_t* p = fde + 17u + tape_elf_fde_prologue_bytes[homes];
+            if (funcs[i].return_count != 0)
+            {
+                p = tape_elf_fde_returns(p, compiled->returns + funcs[i].returns, funcs[i].return_count, funcs[i].start, flen, homes, entry + 4u + tape_elf_fde_push_bytes[homes]);
+            }
+            // The FDE padded with DW_CFA_nop to a multiple of 8, its length what follows the length's own field.
+            const uint32_t used = (uint32_t)(p - fde);
+            const uint32_t bytes = (used + 7u) & ~7u;
+            memset(p, 0, 8u);
+            const uint32_t length = bytes - 4u;
+            memcpy(fde, &length, 4u);
             at += bytes;
         }
         eh_frame_size = at;
-        if (__builtin_expect(compiled->entry_bytes != 0, 0))
-        {
-            // Each FDE's first advance passes what is before push rbp too, -fcf-protection=branch's endbr64 and
-            // -fpatchable-function-entry's nops (#4251): a pass of its own, which leaves the plain unit's loop as
-            // it was. entry_bytes is under 63, which DW_CFA_advance_loc's six bits hold.
-            uint32_t fix = (uint32_t)sizeof(tape_elf_cie);
-            for (uint32_t i = 0; i < function_count; i += 1)
-            {
-                eh_frame[fix + 17u] = (uint8_t)(0x40u | (1u + compiled->entry_bytes));
-                fix += funcs[i].homes > 3u ? BUSTER_TAPE_FDE_HOMES_BYTES : BUSTER_TAPE_FDE_BYTES;
-            }
-        }
     }
 
 #if BUSTER_TAPE_DWARF
@@ -1582,9 +1675,15 @@ static int tape_object_copy(const TapeCompiled* compiled, const CTapeRequest* re
     return bytes != NULL && at == image->file_size ? 0 : -1;
 }
 
-// The finished object written to `path` (standard output for "-") with one writev: 0, or -1 on an output error. The file is opened without
-// O_TRUNC and cut to its length after the write: truncating an existing object first costs the file system the
-// release of its blocks before they are written again (1.7 ms against 0.23 ms for 2 MB on the 9700X's btrfs).
+// The finished object written to `path` (standard output for "-") with one writev: 0, or -1 on an output error. The file
+// is chosen by what lstat finds at the path, as the full pipeline's (executable_open):
+//   - a regular file with one link that this process's user owns is written in place: opened without O_TRUNC and cut to
+//     its length after the write (truncating an existing object first costs the file system the release of its blocks
+//     before they are written again: 1.7 ms against 0.23 ms for 2 MB on the 9700X's btrfs);
+//   - a file of another type (/dev/null, a FIFO) is written in order, as it is;
+//   - nothing there is a new file of that name;
+//   - anything else (another link of the file, #4735, another owner's, a symbolic link) is replaced: a new file beside
+//     it, under a name of its own, renamed over it once it is written, so the other names keep the old object.
 static int tape_object_write(const TapeCompiled* compiled, const char* path)
 {
     int status = -1;
@@ -1601,18 +1700,58 @@ static int tape_object_write(const TapeCompiled* compiled, const char* path)
         }
         // "-" is standard output (#4251), which stays open, written from where it stands (and a file it names, cut there).
         const bool standard = strcmp(path, "-") == 0;
-        const int fd = standard ? STDOUT_FILENO : open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
+        struct stat found;
+        const bool exists = !standard && lstat(path, &found) == 0;
+        const bool absent = !standard && !exists && errno == ENOENT;
+        const bool in_place = exists && S_ISREG(found.st_mode) && found.st_nlink == 1 && found.st_uid == geteuid();
+        const bool special = exists && !S_ISREG(found.st_mode) && !S_ISLNK(found.st_mode) && !S_ISDIR(found.st_mode);
+        const bool replaced = exists && !in_place && !special;
+        char temporary[4096];
+        int fd = -1;
+        if (standard)
+        {
+            fd = STDOUT_FILENO;
+        }
+        else if (in_place || special)
+        {
+            fd = open(path, O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NOCTTY);
+        }
+        else if (absent)
+        {
+            fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+        }
+        else if (replaced)
+        {
+            const char* const slash = strrchr(path, '/');
+            const int directory = slash != NULL ? (int)(slash - path) + 1 : 0;
+            for (uint32_t attempt = 0; fd < 0 && attempt < 16u; attempt += 1)
+            {
+                uint64_t random = 0;
+                if (getrandom(&random, sizeof(random), GRND_NONBLOCK) != (ssize_t)sizeof(random))
+                {
+                    random = __rdtsc() + attempt;
+                }
+                const int length = snprintf(temporary, sizeof(temporary), "%.*s.buster-tape-%d-%016llx", directory, path, (int)getpid(), (unsigned long long)random);
+                fd = length > 0 && (size_t)length < sizeof(temporary) ? open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666) : -1;
+                attempt = fd < 0 && errno != EEXIST ? 16u : attempt;
+            }
+        }
         if (fd >= 0)
         {
             status = tape_elf_write_all(fd, vectors, image->vector_count) ? 0 : -1;
             struct stat st;
-            if (status == 0 && !standard && fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && (uint64_t)st.st_size != image->file_size && ftruncate(fd, (off_t)image->file_size) != 0)
+            if (status == 0 && in_place && fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && (uint64_t)st.st_size != image->file_size && ftruncate(fd, (off_t)image->file_size) != 0)
             {
                 status = -1;
             }
             if (!standard && close(fd) != 0)
             {
                 status = -1;
+            }
+            if (replaced && (status != 0 || rename(temporary, path) != 0))
+            {
+                status = -1;
+                (void)unlink(temporary);
             }
         }
     }

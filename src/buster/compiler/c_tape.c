@@ -802,6 +802,7 @@ CTapeLaneCache* c_tape_lane_cache_create(void)
             ls->sym_calls = (uint8_t*)tape_arena_span(a, BUSTER_TAPE_SYMS_MAX);
             ls->fixups = tape_arena_span(a, (uint64_t)BUSTER_TAPE_RELOCS_MAX * sizeof(TapeReloc));
             ls->functions = tape_arena_span(a, (uint64_t)BUSTER_TAPE_FUNCTIONS_MAX * sizeof(TapeFunctionRange));
+            ls->returns = tape_arena_span(a, (uint64_t)BUSTER_TAPE_RETURNS_MAX * sizeof(uint64_t));
             ls->obj_names = (uint8_t*)tape_arena_span(a, BUSTER_TAPE_NAMES_MAX);
             ls->aliases = tape_arena_span(a, (uint64_t)BUSTER_TAPE_ALIASES_MAX * sizeof(TapeReloc));
             ls->cc = tape_arena_span(a, sizeof(TapeCC) + 4096u);
@@ -857,7 +858,7 @@ CTapeLaneCache* c_tape_lane_cache_create(void)
             a->used = ls->persistent_end;
             a->spans = ls;
             ok = ok && ls->front_span != NULL && ls->ident_span != NULL && ls->ident_aside != NULL && ls->ident_slot_of != NULL && ls->ident_bytes != NULL &&
-                 ls->scratch != NULL && ls->syms != NULL && ls->sym_calls != NULL && ls->fixups != NULL && ls->functions != NULL && ls->obj_names != NULL && ls->aliases != NULL &&
+                 ls->scratch != NULL && ls->syms != NULL && ls->sym_calls != NULL && ls->fixups != NULL && ls->functions != NULL && ls->returns != NULL && ls->obj_names != NULL && ls->aliases != NULL &&
                  ls->cc != NULL && ls->bindings != NULL && ls->tags != NULL && ls->tag_marks != NULL && ls->frame_idents != NULL && ls->attribute_actions != NULL && ls->globals != NULL &&
                  ls->types != NULL && ls->type_classes != NULL && ls->members != NULL && ls->member_buckets != NULL && ls->member_buckets_other != NULL &&
                  ls->member_indexes != NULL && ls->member_indexes_other != NULL &&
