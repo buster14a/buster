@@ -1430,6 +1430,308 @@ static void cc_mixed_passed_fallback(CCCompatibilityTest* test)
     cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libfbd4266.so.1]") == 1, "the listed namesake is needed once the list no longer names it");
 }
 
+// The DT_NEEDED entries of `program`, as readelf -d prints them, one line each, into `out` (`capacity` bytes, cut short
+// past it): false if readelf fails.
+static bool cc_mixed_needed_lines(CCCompatibilityTest* test, const char* program, char* out, uint64_t capacity)
+{
+    const char* const dynamic[] = { "-d", program, NULL };
+    CCCompatibilityRun read = cc_compat_run(test, "readelf", NULL, dynamic);
+    uint64_t length = 0;
+    out[0] = 0;
+    for (const char* line = read.status == 0 ? read.output : NULL; line != NULL && *line != 0;)
+    {
+        const char* end = strchr(line, '\n');
+        const uint64_t size = end != NULL ? (uint64_t)(end - line) + 1 : strlen(line);
+        if (memmem(line, size, "(NEEDED)", 8) != NULL && length + size < capacity)
+        {
+            memcpy(out + length, line, size);
+            length += size;
+            out[length] = 0;
+        }
+        line = end != NULL ? end + 1 : NULL;
+    }
+    const bool result = read.status == 0;
+    cc_compat_release(&read);
+    return result;
+}
+
+// Runs ./program and ./gnu-program, which buster and GNU ld linked: both end with one status (a loader's failure, 127,
+// included).
+static void cc_mixed_runs_agree(CCCompatibilityTest* test, const char* name)
+{
+    const char* const none[] = { NULL };
+    CCCompatibilityRun ours = cc_compat_run(test, "./program", NULL, none);
+    CCCompatibilityRun theirs = cc_compat_run(test, "./gnu-program", NULL, none);
+    cc_compat_expect(test, ours.status == theirs.status, name);
+    if (ours.status != theirs.status)
+    {
+        fprintf(stderr, "  buster's program ended with %d, GNU ld's with %d: %s%s\n", ours.status, theirs.status, ours.errors != NULL ? ours.errors : "",
+                theirs.errors != NULL ? theirs.errors : "");
+    }
+    cc_compat_release(&ours);
+    cc_compat_release(&theirs);
+}
+
+// GNU ld 2.42, through clang -fuse-ld=bfd, as the oracle (#4325): links `arguments` (a NULL-terminated driver line, at
+// most 40 entries) into ./program with buster and into ./gnu-program with GNU ld. Both must link or both refuse; where
+// both link, both programs need the same libraries, in order, and both runs end alike. `refusal`, where not NULL, is
+// what buster's refusal must say. Returns whether both linked.
+static bool cc_mixed_against_gnu(CCCompatibilityTest* test, const char* name, const char* const* arguments, const char* refusal)
+{
+    const char* ours[48];
+    const char* theirs[48];
+    uint32_t count = 0;
+    theirs[0] = "-fuse-ld=bfd";
+    while (arguments[count] != NULL && count < 40)
+    {
+        ours[count] = arguments[count];
+        theirs[count + 1] = arguments[count];
+        count += 1;
+    }
+    ours[count] = "-o";
+    ours[count + 1] = "program";
+    ours[count + 2] = NULL;
+    theirs[count + 1] = "-o";
+    theirs[count + 2] = "gnu-program";
+    theirs[count + 3] = NULL;
+    CCCompatibilityRun mine = cc_compat_run(test, test->compiler, NULL, ours);
+    CCCompatibilityRun gnu = cc_compat_run(test, test->clang, NULL, theirs);
+    const bool agree = (mine.status == 0) == (gnu.status == 0);
+    const bool said = refusal == NULL || mine.status == 0 || (mine.errors != NULL && strstr(mine.errors, refusal) != NULL);
+    cc_compat_expect(test, agree && said, name);
+    if (!agree || !said)
+    {
+        fprintf(stderr, "  buster: status %d: %s\n  GNU ld: status %d: %s\n", mine.status, mine.errors != NULL ? mine.errors : "", gnu.status,
+                gnu.errors != NULL ? gnu.errors : "");
+    }
+    const bool linked = agree && mine.status == 0;
+    if (linked)
+    {
+        char needed_ours[2048];
+        char needed_theirs[2048];
+        const bool read = cc_mixed_needed_lines(test, "program", needed_ours, sizeof(needed_ours)) &&
+                          cc_mixed_needed_lines(test, "gnu-program", needed_theirs, sizeof(needed_theirs));
+        const bool same = read && strcmp(needed_ours, needed_theirs) == 0;
+        cc_compat_expect(test, same, "buster's program needs the libraries GNU ld's does, in its order");
+        if (!same)
+        {
+            fprintf(stderr, "  %s: buster's DT_NEEDED:\n%s  GNU ld's:\n%s", name, needed_ours, needed_theirs);
+        }
+        cc_mixed_runs_agree(test, name);
+    }
+    cc_compat_release(&mine);
+    cc_compat_release(&gnu);
+    return linked;
+}
+
+// Builds each NULL-terminated clang command of `commands` (`count` of them, at most 20 entries each).
+static void cc_mixed_build(CCCompatibilityTest* test, const char* const (*commands)[20], uint32_t count, const char* description)
+{
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        CCCompatibilityRun built = cc_compat_run(test, test->clang, NULL, commands[i]);
+        cc_compat_expect(test, built.status == 0, description);
+        if (built.status != 0)
+        {
+            fprintf(stderr, "  %s: %s\n", commands[i][commands[i][1] != NULL ? 1 : 0], built.errors != NULL ? built.errors : "");
+        }
+        cc_compat_release(&built);
+    }
+}
+
+// #4325's first case: a provider that one pass of foreign_retain_providers retains, decided before the references of a
+// library retained in the same pass are followed. libpa4325.so, which the first pass retains for libra4325.so's pa4325,
+// lists libxa4325.so.1, so GNU ld passes over libxa14325.so for sa4325 and needs libma4325.so; that one's reference
+// retains libpb4325.so, which lists libya4325.so.1, so GNU ld passes over libya14325.so too and needs libaa4325.so for
+// ua4325 (8 + 16 + 3 + 1 = 28), with either file as libya4325.so.1. Every library's references are versioned.
+static void cc_mixed_pass_followed(CCCompatibilityTest* test)
+{
+    const bool files = cc_compat_write(test, "va4325.map", "VA4325 { global: *; };\n") &&
+                       cc_compat_write(test, "stuba4325.c", "int sa4325(void) { return 0; } int ua4325(void) { return 0; } int pa4325(void) { return 0; } int pb4325(void) { return 0; }\n") &&
+                       cc_compat_write(test, "marka4325.c", "int marka4325(void) { return 0; }\n") &&
+                       cc_compat_write(test, "ra4325.c", "extern int sa4325(void), ua4325(void), pa4325(void); int ra4325(void) { return sa4325() + ua4325() + pa4325(); }\n") &&
+                       cc_compat_write(test, "pa4325.c", "int pa4325(void) { return 1; }\n") &&
+                       cc_compat_write(test, "xa14325.c", "int sa4325(void) { return 2; }\n") &&
+                       cc_compat_write(test, "xa24325.c", "int xa24325(void) { return 4; }\n") &&
+                       cc_compat_write(test, "ma4325.c", "extern int pb4325(void); int sa4325(void) { return 8 + pb4325(); }\n") &&
+                       cc_compat_write(test, "pb4325.c", "int pb4325(void) { return 16; }\n") &&
+                       cc_compat_write(test, "ya14325.c", "int ua4325(void) { return 32; }\n") &&
+                       cc_compat_write(test, "ya24325.c", "int ya24325(void) { return 64; }\n") &&
+                       cc_compat_write(test, "aa4325.c", "int ua4325(void) { return 3; }\n") &&
+                       cc_compat_write(test, "maina4325.c", "extern int ra4325(void); int main(void) { return ra4325(); }\n");
+    cc_compat_expect(test, files, "write the libraries of a provider decided before a later referrer");
+    static const char* const libraries[][20] = {
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,va4325.map", "-Wl,-soname,libsa4325.so", "stuba4325.c", "-o", "libsra4325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,va4325.map", "-Wl,-soname,libsa4325.so", "marka4325.c", "-o", "libsa4325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,va4325.map", "-Wl,-soname,libra4325.so", "ra4325.c", "-Wl,--no-as-needed", "./libsra4325.so", "-Wl,-rpath,$ORIGIN", "-o",
+          "libra4325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,va4325.map", "-Wl,-soname,libxa4325.so.1", "xa14325.c", "-o", "libxa14325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,va4325.map", "-Wl,-soname,libxa4325.so.1", "xa24325.c", "-o", "libxa24325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,va4325.map", "-Wl,-soname,libxa4325.so.1", "xa14325.c", "-o", "libxa4325.so.1", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,va4325.map", "-Wl,-soname,libya4325.so.1", "ya14325.c", "-o", "libya14325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,va4325.map", "-Wl,-soname,libya4325.so.1", "ya24325.c", "-o", "libya24325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,va4325.map", "-Wl,-soname,libpa4325.so", "pa4325.c", "-Wl,--no-as-needed", "./libxa14325.so", "-Wl,-rpath,$ORIGIN",
+          "-o", "libpa4325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,va4325.map", "-Wl,-soname,libpb4325.so", "pb4325.c", "-Wl,--no-as-needed", "./libya14325.so", "-Wl,-rpath,$ORIGIN",
+          "-o", "libpb4325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,va4325.map", "-Wl,-soname,libma4325.so", "ma4325.c", "-Wl,--no-as-needed", "./libsra4325.so", "-Wl,-rpath,$ORIGIN",
+          "-o", "libma4325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,va4325.map", "-Wl,-soname,libaa4325.so", "aa4325.c", "-o", "libaa4325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,va4325.map", "-Wl,-soname,libya4325.so.1", "ya14325.c", "-o", "libya4325.so.1", NULL },
+    };
+    cc_mixed_build(test, libraries, sizeof(libraries) / sizeof(libraries[0]), "Clang produces a library of a provider decided before a later referrer");
+    const char* const line[] = { "maina4325.c", "-Wl,--as-needed", "./libra4325.so", "./libpa4325.so", "./libxa14325.so", "./libxa24325.so", "./libma4325.so", "./libpb4325.so",
+                                 "./libya14325.so", "./libya24325.so", "./libaa4325.so", "-Wl,-rpath,$ORIGIN", NULL };
+    if (cc_mixed_against_gnu(test, "a provider is decided after a later referrer of its pass is followed, as GNU ld links it", line, NULL))
+    {
+        cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libaa4325.so]") == 1 && cc_mixed_library_needed_count(test, "[libya4325.so.1]") == 0,
+                         "the reference goes past the namesake a later referrer's provider lists");
+        static const char* const other[][20] = {
+            { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,va4325.map", "-Wl,-soname,libya4325.so.1", "ya24325.c", "-o", "libya4325.so.1", NULL },
+        };
+        cc_mixed_build(test, other, 1, "Clang produces the other file of libya4325.so.1");
+        cc_mixed_runs_agree(test, "with the other file of the name, both programs run alike");
+    }
+}
+
+// #4325's second case: a provider only the unversioned providers' pass needs. librb4325.so's unversioned pb4325 needs
+// libpc4325.so, which lists libxb4325.so.1, so GNU ld passes over libxb14325.so for its versioned sb4325 and needs
+// libsb4325.so (8 + 1 = 9), with either file as libxb4325.so.1.
+static void cc_mixed_unversioned_lister(CCCompatibilityTest* test)
+{
+    const bool files = cc_compat_write(test, "vb4325.map", "VB4325 { global: *; };\n") &&
+                       cc_compat_write(test, "vstubb4325.c", "int sb4325(void) { return 0; }\n") &&
+                       cc_compat_write(test, "ustubb4325.c", "int pb4325(void) { return 0; }\n") &&
+                       cc_compat_write(test, "markb4325.c", "int markb4325(void) { return 0; }\n") &&
+                       cc_compat_write(test, "rb4325.c", "extern int sb4325(void), pb4325(void); int rb4325(void) { return sb4325() + pb4325(); }\n") &&
+                       cc_compat_write(test, "pc4325.c", "int pb4325(void) { return 1; }\n") &&
+                       cc_compat_write(test, "xb14325.c", "int sb4325(void) { return 2; }\n") &&
+                       cc_compat_write(test, "xb24325.c", "int xb24325(void) { return 4; }\n") &&
+                       cc_compat_write(test, "sb4325.c", "int sb4325(void) { return 8; }\n") &&
+                       cc_compat_write(test, "mainb4325.c", "extern int rb4325(void); int main(void) { return rb4325(); }\n");
+    cc_compat_expect(test, files, "write the libraries of a provider only the unversioned pass needs");
+    static const char* const libraries[][20] = {
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,vb4325.map", "-Wl,-soname,libvb4325.so", "vstubb4325.c", "-o", "libvrb4325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,vb4325.map", "-Wl,-soname,libvb4325.so", "markb4325.c", "-o", "libvb4325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libub4325.so", "ustubb4325.c", "-o", "liburb4325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libub4325.so", "markb4325.c", "-o", "libub4325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,librb4325.so", "rb4325.c", "-Wl,--no-as-needed", "./libvrb4325.so", "./liburb4325.so", "-Wl,-rpath,$ORIGIN", "-o",
+          "librb4325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,vb4325.map", "-Wl,-soname,libxb4325.so.1", "xb14325.c", "-o", "libxb14325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,vb4325.map", "-Wl,-soname,libxb4325.so.1", "xb24325.c", "-o", "libxb24325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libpc4325.so", "pc4325.c", "-Wl,--no-as-needed", "./libxb14325.so", "-Wl,-rpath,$ORIGIN", "-o", "libpc4325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,vb4325.map", "-Wl,-soname,libsb4325.so", "sb4325.c", "-o", "libsb4325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,vb4325.map", "-Wl,-soname,libxb4325.so.1", "xb14325.c", "-o", "libxb4325.so.1", NULL },
+    };
+    cc_mixed_build(test, libraries, sizeof(libraries) / sizeof(libraries[0]), "Clang produces a library of a provider only the unversioned pass needs");
+    const char* const line[] = { "mainb4325.c", "-Wl,--as-needed", "./librb4325.so", "./libpc4325.so", "./libxb14325.so", "./libxb24325.so", "./libsb4325.so", "-Wl,-rpath,$ORIGIN", NULL };
+    if (cc_mixed_against_gnu(test, "an unversioned reference's provider lists its names for the versioned ones, as GNU ld links it", line, NULL))
+    {
+        cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libsb4325.so]") == 1 && cc_mixed_library_needed_count(test, "[libxb4325.so.1]") == 0,
+                         "the versioned reference goes past the namesake the unversioned one's provider lists");
+        static const char* const other[][20] = {
+            { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,vb4325.map", "-Wl,-soname,libxb4325.so.1", "xb24325.c", "-o", "libxb4325.so.1", NULL },
+        };
+        cc_mixed_build(test, other, 1, "Clang produces the other file of libxb4325.so.1");
+        cc_mixed_runs_agree(test, "with the other file of the name, both programs run alike");
+    }
+}
+
+// #4325's third case: a library needed in a later round for a regular reference lists a name whose library an earlier
+// round retained for a library's versioned reference. librc4325.so's sc4325 chose libxc14325.so in the first round;
+// libzc4325.so, which lists libxc4325.so.1, is needed only for the reference of libac4325.a's member, which loads for
+// liblc4325.so's late references (an --as-needed library's), or for the program's own. GNU ld passes over libxc14325.so,
+// whose own reference nothing defines, and needs libsc4325.so (16 + 2 + 1 = 19; 18 without liblc4325.so).
+static void cc_mixed_late_lister(CCCompatibilityTest* test)
+{
+    const bool files = cc_compat_write(test, "vc4325.map", "VC4325 { global: *; };\n") &&
+                       cc_compat_write(test, "stubc4325.c", "int sc4325(void) { return 0; }\n") &&
+                       cc_compat_write(test, "markc4325.c", "int markc4325(void) { return 0; }\n") &&
+                       cc_compat_write(test, "rc4325.c", "extern int sc4325(void); int rc4325(void) { return sc4325(); }\n") &&
+                       cc_compat_write(test, "lc4325.c", "extern int mc4325(void); int lc4325(void) { return 1 + mc4325(); }\n") &&
+                       cc_compat_write(test, "amc4325.c", "extern int zc4325(void); int mc4325(void) { return zc4325(); }\n") &&
+                       cc_compat_write(test, "zc4325.c", "int zc4325(void) { return 2; }\n") &&
+                       cc_compat_write(test, "xc14325.c", "extern int nowherec4325(void); int sc4325(void) { return 4 + nowherec4325(); }\n") &&
+                       cc_compat_write(test, "xc24325.c", "int xc24325(void) { return 8; }\n") &&
+                       cc_compat_write(test, "sc4325.c", "int sc4325(void) { return 16; }\n") &&
+                       cc_compat_write(test, "mainc4325.c", "extern int rc4325(void), lc4325(void); int main(void) { return rc4325() + lc4325(); }\n") &&
+                       cc_compat_write(test, "maind4325.c", "extern int rc4325(void), mc4325(void); int main(void) { return rc4325() + mc4325(); }\n");
+    cc_compat_expect(test, files, "write the libraries of a lister a later round needs");
+    static const char* const libraries[][20] = {
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,vc4325.map", "-Wl,-soname,libsrc4325.so", "stubc4325.c", "-o", "libsrrc4325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,vc4325.map", "-Wl,-soname,libsrc4325.so", "markc4325.c", "-o", "libsrc4325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,librc4325.so", "rc4325.c", "-Wl,--no-as-needed", "./libsrrc4325.so", "-Wl,-rpath,$ORIGIN", "-o", "librc4325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,liblc4325.so", "lc4325.c", "-o", "liblc4325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,vc4325.map", "-Wl,-soname,libxc4325.so.1", "xc14325.c", "-o", "libxc14325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,vc4325.map", "-Wl,-soname,libxc4325.so.1", "xc24325.c", "-o", "libxc24325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libzc4325.so", "zc4325.c", "-Wl,--no-as-needed", "./libxc24325.so", "-Wl,-rpath,$ORIGIN", "-o", "libzc4325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,vc4325.map", "-Wl,-soname,libsc4325.so", "sc4325.c", "-o", "libsc4325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,--version-script,vc4325.map", "-Wl,-soname,libxc4325.so.1", "xc24325.c", "-o", "libxc4325.so.1", NULL },
+        { "-c", "-fPIC", "amc4325.c", "-o", "amc4325.o", NULL },
+    };
+    cc_mixed_build(test, libraries, sizeof(libraries) / sizeof(libraries[0]), "Clang produces a library of a lister a later round needs");
+    const char* const archive[] = { "rcs", "libac4325.a", "amc4325.o", NULL };
+    CCCompatibilityRun archived = cc_compat_run(test, "ar", NULL, archive);
+    cc_compat_expect(test, archived.status == 0, "create the archive whose member needs the lister");
+    cc_compat_release(&archived);
+    const char* const late[] = { "mainc4325.c", "-Wl,--as-needed", "./librc4325.so", "./liblc4325.so", "libac4325.a", "./libzc4325.so", "./libxc24325.so", "./libxc14325.so",
+                                 "./libsc4325.so", "-Wl,-rpath,$ORIGIN", NULL };
+    cc_mixed_against_gnu(test, "an --as-needed library's late references need a lister, as GNU ld links it", late, NULL);
+    const char* const member[] = { "maind4325.c", "-Wl,--as-needed", "./librc4325.so", "libac4325.a", "./libzc4325.so", "./libxc24325.so", "./libxc14325.so", "./libsc4325.so",
+                                   "-Wl,-rpath,$ORIGIN", NULL };
+    cc_mixed_against_gnu(test, "an archive member's regular reference needs a lister a round late, as GNU ld links it", member, NULL);
+}
+
+// #4325's fourth case: GNU ld's DT_NEEDED search. A library's reference that no library on the line exports is refused
+// where its DT_NEEDED names a file the line hasn't, as GNU ld searches for and loads that file: one built with -lm that
+// lists libm.so.6, which lacks the name; one that lists a file no search finds, of which GNU ld only warns; and one off
+// the line that -rpath or the naming library's DT_RUNPATH, with $ORIGIN, finds: it provides the name, its own references
+// are checked too, and the system's libm.so.6, found in GNU ld's directories, provides cos.
+static void cc_mixed_needed_search(CCCompatibilityTest* test)
+{
+    const bool files = cc_compat_write(test, "rd4325.c", "extern int qd4325(void); int rd4325(void) { return qd4325(); }\n") &&
+                       cc_compat_write(test, "cd4325.c", "extern double cos(double); int cd4325(void) { return (int)cos(0.0) + 4; }\n") &&
+                       cc_compat_write(test, "offd4325.c", "int qd4325(void) { return 5; }\n") &&
+                       cc_compat_write(test, "offed4325.c", "extern int zzd4325(void); int qd4325(void) { return zzd4325(); }\n") &&
+                       cc_compat_write(test, "maind4325r.c", "extern int rd4325(void); int main(void) { return rd4325(); }\n") &&
+                       cc_compat_write(test, "maind4325c.c", "extern int cd4325(void); int main(void) { return cd4325(); }\n");
+    cc_compat_expect(test, files, "write the libraries GNU ld's DT_NEEDED search loads");
+    const char* const directories[][4] = {
+        { "-p", "hiddend4325", NULL },
+        { "-p", "hiddened4325", NULL },
+    };
+    for (uint32_t i = 0; i < 2; i += 1)
+    {
+        CCCompatibilityRun made = cc_compat_run(test, "mkdir", NULL, directories[i]);
+        cc_compat_expect(test, made.status == 0, "make a directory off the line");
+        cc_compat_release(&made);
+    }
+    static const char* const libraries[][20] = {
+        { "-shared", "-fPIC", "-Wl,-soname,librmd4325.so", "rd4325.c", "-Wl,--no-as-needed", "-lm", "-o", "librmd4325.so", NULL },
+        { "-shared", "-fPIC", "-Wl,-soname,libcd4325.so", "cd4325.c", "-Wl,--no-as-needed", "-lm", "-o", "libcd4325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,liboffd4325.so", "offd4325.c", "-o", "hiddend4325/liboffd4325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,liboffd4325.so", "offed4325.c", "-o", "hiddened4325/liboffd4325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,librnd4325.so", "rd4325.c", "-Wl,--no-as-needed", "./hiddend4325/liboffd4325.so", "-o", "librnd4325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,librod4325.so", "rd4325.c", "-Wl,--no-as-needed", "./hiddend4325/liboffd4325.so", "-Wl,-rpath,$ORIGIN/hiddend4325", "-o",
+          "librod4325.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libred4325.so", "rd4325.c", "-Wl,--no-as-needed", "./hiddened4325/liboffd4325.so", "-Wl,-rpath,$ORIGIN/hiddened4325", "-o",
+          "libred4325.so", NULL },
+    };
+    cc_mixed_build(test, libraries, sizeof(libraries) / sizeof(libraries[0]), "Clang produces a library GNU ld's DT_NEEDED search loads");
+    const char* const libm[] = { "maind4325r.c", "./librmd4325.so", "-Wl,-rpath,$ORIGIN", NULL };
+    cc_mixed_against_gnu(test, "a library built with -lm lists libm.so.6, which lacks its reference: refused, as GNU ld refuses it", libm, "undefined reference to 'qd4325'");
+    const char* const cosine[] = { "maind4325c.c", "./libcd4325.so", "-Wl,-rpath,$ORIGIN", NULL };
+    cc_mixed_against_gnu(test, "libm.so.6, found off the line, provides a library's cos, as GNU ld links it", cosine, NULL);
+    const char* const unfound[] = { "maind4325r.c", "./librnd4325.so", "-Wl,-rpath,$ORIGIN", NULL };
+    cc_mixed_against_gnu(test, "a dependency no search finds provides nothing: refused, as GNU ld refuses it", unfound, "undefined reference to 'qd4325'");
+    const char* const rpath[] = { "maind4325r.c", "./librnd4325.so", "-Wl,-rpath,$ORIGIN/hiddend4325", NULL };
+    cc_mixed_against_gnu(test, "-rpath, with $ORIGIN, finds a dependency that provides the reference, as GNU ld links it", rpath, NULL);
+    const char* const runpath[] = { "maind4325r.c", "./librod4325.so", "-Wl,-rpath,$ORIGIN", NULL };
+    cc_mixed_against_gnu(test, "the naming library's DT_RUNPATH finds a dependency that provides the reference, as GNU ld links it", runpath, NULL);
+    const char* const own[] = { "maind4325r.c", "./libred4325.so", "-Wl,-rpath,$ORIGIN", NULL };
+    cc_mixed_against_gnu(test, "a library the search loads has its own references checked: refused, as GNU ld refuses it", own, "undefined reference to 'zzd4325'");
+}
+
 static void cc_mixed_named_libraries(CCCompatibilityTest* test)
 {
     bool files = cc_compat_write(test, "named-main.c", "#ifndef EXPECTED\n#define EXPECTED 42\n#endif\nextern int answer(void); int main(void) { return answer() != EXPECTED; }\n") &&
@@ -1566,4 +1868,8 @@ static void cc_mixed_named_libraries(CCCompatibilityTest* test)
     cc_mixed_round_needed(test);
     cc_mixed_refollowed_choices(test);
     cc_mixed_passed_fallback(test);
+    cc_mixed_pass_followed(test);
+    cc_mixed_unversioned_lister(test);
+    cc_mixed_late_lister(test);
+    cc_mixed_needed_search(test);
 }

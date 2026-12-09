@@ -437,12 +437,14 @@ static SymbolId foreign_driver_entry(const ForeignDriver* driver, const Foreign*
 // A shared library's reference or version that the resolution refuses (#1590, #2910), worded as the direct
 // path words it (c_checker_driver.c): a needed library's unresolved reference, with its version if any, as GNU ld
 // words it, and a version a loaded library needs of another that that one doesn't define, as glibc's loader words it;
-// each library by its path.
+// each library by its path, one that GNU ld's DT_NEEDED search loads off the line (Foreign.searched, #4325) by the path
+// it was found at.
 static void foreign_driver_version_error(const Foreign* foreign)
 {
     const ForeignFailure* failure = &foreign->failure;
-    const ForeignLibrary* library = &foreign->libraries[failure->library];
-    const String8 path = foreign->inputs[library->input].path;
+    const bool searched = failure->library >= foreign->library_count;
+    const ForeignLibrary* library = searched ? &foreign->searched[failure->library - foreign->library_count] : &foreign->libraries[failure->library];
+    const String8 path = searched ? foreign->searched_paths[failure->library - foreign->library_count] : foreign->inputs[library->input].path;
     if (failure->error == FOREIGN_ERROR_LIBRARY_UNDEFINED)
     {
         const ImportReferences* references = &library->library.references;
