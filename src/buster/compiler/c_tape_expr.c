@@ -1311,6 +1311,11 @@ static __attribute__((noinline, cold)) void tape_cc_format_check(TapeCC* cc, uin
         if (literal_count == 0)
         {
             reason = listed && argc == first ? "a format that isn't a string literal, without data arguments (-Wformat-security)" : NULL;
+#if BUSTER_TAPE_WALL
+            // -Wformat=2's -Wformat-nonliteral (#4648): any format that isn't a literal, in the -Wall variant (wider than
+            // clang, which is quiet on one that is a parameter of a function whose own format attribute names it).
+            reason = reason == NULL && (cc->request->wall_families & BUSTER_C_TAPE_WALL_FORMAT_NONLITERAL) != 0 ? "a format that isn't a string literal (-Wformat-nonliteral)" : reason;
+#endif
         }
         for (uint32_t literal = 0; literal < literal_count && reason == NULL; literal += 1)
         {
@@ -5227,6 +5232,13 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                 {
                     tape_cc_bail_warning(cc, "an integer cast to a pointer wider than it (-Wint-to-pointer-cast)");
                 }
+#if BUSTER_TAPE_WALL
+                if (to == TAPE_CLASS_RECORD && from == TAPE_CLASS_RECORD)
+                {
+                    // (-Wpedantic's "C99 forbids casting nonscalar type to the same type", #4648: wider, a vector's too.)
+                    BUSTER_TAPE_WALL_PEDANTIC(cc, "a cast of a record to its own type (-Wpedantic)");
+                }
+#endif
                 if (!tape_class_in(to, BUSTER_TAPE_CLASSES_TRUTH | BUSTER_TAPE_CLASSES_WIDE128) && !(to == TAPE_CLASS_RECORD && from == TAPE_CLASS_RECORD))
                 {
                     tape_cc_bail(cc, "a cast to a type that isn't scalar");
