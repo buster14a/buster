@@ -974,7 +974,8 @@ static bool node_machine_store_rule(NodeMachine* machine, uint32_t r, uint32_t n
     TypeTable* types = machine->types;
     const bool store = op == CHECK_OP_ASSIGN;
     const uint32_t source_record = store ? b : a;
-    NodeMachineOperand source;
+    // (Zeros where the test stops before reading it, and its reads below are where it was: node_machine_conditional's.)
+    NodeMachineOperand source = { 0 };
     CheckConversion conversion;
     bool taken = source_record < r && node_machine_operand_value(machine, source_record, &source, &conversion);
     TypeId target = 0;
@@ -1004,8 +1005,8 @@ static bool node_machine_store_rule(NodeMachine* machine, uint32_t r, uint32_t n
                           (check_action_kind(types, target) == BUSTER_TYPE_KIND_POINTER &&
                            (node_machine_null(machine, &source) || node_machine_pointer_assignable(machine, target, source.type))));
     }
-    const uint32_t source_code = type_index(source.type);
-    const uint32_t target_code = type_index(target);
+    const uint32_t source_code = taken ? type_index(source.type) : 0;
+    const uint32_t target_code = taken ? type_index(target) : 0;
     const uint32_t source_width = taken && source_code < BUSTER_NODE_MACHINE_KINDS ? node_machine_integer_widths[source_code] : 0;
     const uint32_t target_width = taken && target_code < BUSTER_NODE_MACHINE_KINDS ? node_machine_integer_widths[target_code] : 0;
     const bool constant = source.constant_kind == CHECK_CONSTANT_INTEGER;
@@ -1015,10 +1016,11 @@ static bool node_machine_store_rule(NodeMachine* machine, uint32_t r, uint32_t n
     // its own pointer type. Not a null pointer (check_action_null), which a pointer converted to the same pointer type is
     // by its flag alone, since no integer constant has a pointer's type, and which its conversion makes a null address
     // constant.
-    const bool on_columns = (source.constant_kind == CHECK_CONSTANT_NONE || (constant && source_width != 0 && target_width != 0) ||
-                          (source.constant_kind == CHECK_CONSTANT_ADDRESS && pointer)) &&
-                         !(pointer && (source.flags & BUSTER_CHECK_NULL_POINTER) != 0) && !(pointer && target != source.type) &&
-                         (columns->standings[source.record] & BUSTER_NODE_MACHINE_WIDE) == 0;
+    const bool on_columns = taken &&
+                            (source.constant_kind == CHECK_CONSTANT_NONE || (constant && source_width != 0 && target_width != 0) ||
+                             (source.constant_kind == CHECK_CONSTANT_ADDRESS && pointer)) &&
+                            !(pointer && (source.flags & BUSTER_CHECK_NULL_POINTER) != 0) && !(pointer && target != source.type) &&
+                            (columns->standings[source.record] & BUSTER_NODE_MACHINE_WIDE) == 0;
     if (taken)
     {
         const uint32_t inherited = store ? columns->value_flags[a] & BUSTER_CHECK_INHERITED : 0;
@@ -1467,7 +1469,8 @@ static bool node_machine_call_rule(NodeMachine* machine, uint32_t r, uint32_t no
     NodeMachineColumns* columns = machine->columns;
     TypeTable* types = machine->types;
     const TypeId function = node_machine_callee_function(machine, a);
-    NodeMachineOperand callee;
+    // (Zeros where the test stops before reading it: node_machine_conditional's.)
+    NodeMachineOperand callee = { 0 };
     CheckConversion callee_conversion;
     bool taken = function != 0 && node_machine_operand_value(machine, a, &callee, &callee_conversion) && node_machine_record_fault(machine, a) == CHECK_FAULT_NONE;
     uint32_t parameters = 0;
@@ -1974,15 +1977,19 @@ static __attribute__((noinline)) bool node_machine_conditional(NodeMachine* mach
 {
     NodeMachineColumns* columns = machine->columns;
     TypeTable* types = machine->types;
-    NodeMachineOperand condition;
-    NodeMachineOperand left;
-    NodeMachineOperand right;
+    // An operand the test below stops before is never read: zeros, and its types' codes are read where it was (#4605).
+    // Passing an unread operand's type to type_index is undefined behaviour (clang's arguments are noundef), which let
+    // a build that keeps type_index out of line drop the tests before it, and type a wide (bit-field) arm's
+    // conditional by the arm's declared type instead of leaving it to the action.
+    NodeMachineOperand condition = { 0 };
+    NodeMachineOperand left = { 0 };
+    NodeMachineOperand right = { 0 };
     CheckConversion conversions[3];
     bool taken = b < r && c < r && ((columns->standings[a] | columns->standings[b] | columns->standings[c]) & BUSTER_NODE_MACHINE_WIDE) == 0 &&
                  node_machine_operand_value(machine, a, &condition, conversions) && node_machine_operand_value(machine, b, &left, conversions + 1) &&
                  node_machine_operand_value(machine, c, &right, conversions + 2) && check_action_is_scalar(types, condition.type);
-    const uint32_t code_left = type_index(left.type);
-    const uint32_t code_right = type_index(right.type);
+    const uint32_t code_left = taken ? type_index(left.type) : 0;
+    const uint32_t code_right = taken ? type_index(right.type) : 0;
     const bool arithmetic = taken && ((left.type | right.type) & BUSTER_TYPE_QUALIFIERS) == 0 && code_left < BUSTER_NODE_MACHINE_KINDS &&
                             code_right < BUSTER_NODE_MACHINE_KINDS && node_machine_row_kind(code_left) && node_machine_row_kind(code_right);
     const NodeMachineRow* row = arithmetic ? &node_machine_rows[NODE_MACHINE_ROW_ADD][code_left][code_right] : NULL;
