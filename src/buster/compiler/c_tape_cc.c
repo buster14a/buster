@@ -153,6 +153,7 @@ static bool tape_cc_init_tables(TapeCC* cc, Tape* tape, TapeArena* arena, const 
     cc->compiled = compiled;
     cc->request = request;
     cc->pic = request != NULL && request->pic;
+    cc->library = cc->pic && request->library;
     compiled->common = request != NULL && request->common;
     compiled->default_visibility = request != NULL ? request->default_visibility : 0u;
     cc->cf_branch = request != NULL && (request->cf_protection & 1u) != 0;
@@ -174,6 +175,7 @@ static bool tape_cc_init_tables(TapeCC* cc, Tape* tape, TapeArena* arena, const 
     cc->brace_base = NULL;
     memset(cc->wide_helpers, 0, sizeof(cc->wide_helpers));
     cc->wide_helper_count = 0;
+    cc->always_inline_count = 0;
     TapeLaneSpans* const ls = arena->spans;
     const bool compact = ls == NULL && compact_tokens != 0 && arena->small_base != NULL;
     const uint32_t id_cap = compact ? tape->names->count + 1024u : BUSTER_TAPE_IDENT_SLOTS_MAX;
@@ -3801,6 +3803,20 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_inline_definition(TapeCC
             cc->sym_targets[body] = cc->sym_targets[sym];
             compiled->syms[sym].flags |= BUSTER_TAPE_SYM_TENTATIVE;
             cc->inline_definitions += 1;
+            if ((cc->sym_targets[sym] & BUSTER_TAPE_TARGET_ALWAYS_INLINE) != 0)
+            {
+                // (Its calls reach the body, #4700: tape_cc_always_inline_callee.)
+                if (cc->always_inline_count >= sizeof(cc->always_inline_pairs) / (2u * sizeof(uint32_t)))
+                {
+                    tape_cc_bail(cc, "more always_inline inline definitions than the path keeps");
+                }
+                else
+                {
+                    cc->always_inline_pairs[2u * cc->always_inline_count] = sym;
+                    cc->always_inline_pairs[2u * cc->always_inline_count + 1u] = body;
+                    cc->always_inline_count += 1;
+                }
+            }
         }
     }
     return body;
@@ -4654,7 +4670,12 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
     }
     if ((flags & (BUSTER_TAPE_ATTR_WEAK | BUSTER_TAPE_ATTR_ALIGNAS)) != 0)
     {
-        symbol->flags |= (uint8_t)((flags & BUSTER_TAPE_ATTR_WEAK) != 0 ? BUSTER_TAPE_SYM_WEAK : 0u);
+        // (An object's extern declaration after its tentative definition doesn't make it weak: clang takes the
+        // tentative definition as the definition and drops the later declaration's weak, silently, #4703. A second
+        // tentative definition's weak, or #pragma weak's, applies.)
+        const bool after_definition = !is_function && spec->storage == TAPE_STORAGE_EXTERN &&
+                                      (symbol->flags & (BUSTER_TAPE_SYM_TENTATIVE | BUSTER_TAPE_SYM_DEFINED)) != 0;
+        symbol->flags |= (uint8_t)((flags & BUSTER_TAPE_ATTR_WEAK) != 0 && !after_definition ? BUSTER_TAPE_SYM_WEAK : 0u);
         // _Alignas asking less than the object's type's alignment: clang's error (#3820; an attribute's is ignored).
         const uint32_t asked = attributes->aligned > spec->attributes.aligned ? attributes->aligned : spec->attributes.aligned;
         if ((flags & BUSTER_TAPE_ATTR_ALIGNAS) != 0 && !is_function && asked != 0 && asked < tape_cc_align(cc, type))

@@ -317,6 +317,7 @@ struct CTapeRequest
     const char* const* includes;     // -include files
     uint32_t include_count;
     bool pic;
+    bool library;                    // -fPIC or -fpic (pic without PIE's): thread-locals by general-dynamic (#4702)
     bool popcnt;                     // the selected output target permits POPCNT
     bool unwind_tables;
     bool unsigned_char;

@@ -341,7 +341,11 @@ compile runs 157.66 M instructions against main's 157.95 M, and the same cycles 
   one in a `do`'s body again each time around
   ([Lua's test suite](#luas-own-test-suite-and-a-statement-expressions-branches) found it).
 - **Thread-locals** in `.tdata` and `.tbss`, reached by the initial-exec sequence (`fs:0` and the GOT's offset); a
-  unit without one writes the sections every object has, as before.
+  unit without one writes the sections every object has, as before. Under `-fPIC` or `-fpic` (`CTapeRequest.library`;
+  not PIE's) by general-dynamic, clang's: `data16 lea x@tlsgd(%rip), %rdi` and `data16 data16 rex.W call
+  __tls_get_addr@PLT`, the expression's live registers saved around the call as for libgcc's helpers
+  (`tape_cc_tls_dynamic`, #4702). Initial-exec would mark a library's TLS static, which glibc's `dlopen` refuses once
+  it is past the static block's surplus; a linker relaxes general-dynamic in an executable.
 - **Inline assembly:** any template, its operands substituted and assembled by buster's assembler, each operand in
   its constraint's register ([Inline assembly](#inline-assembly-4247)); `cpuid.h`'s `cpuid` and `xgetbv`, whose
   outputs are any objects (`*__eax`, `info[0]`), among them.

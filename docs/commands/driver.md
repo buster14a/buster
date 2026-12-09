@@ -366,6 +366,10 @@ objects from passing where the kept links' fails:
   symbols wait for the unit's end in
   one vector of 16; a unit with more that its object neither defines nor
   refers to, all at once, leaves.
+- `-shared` without `-fPIC` or `-fpic` is the full pipeline's (#4723): its
+  link refuses the units' absolute and PC-relative references to preemptible
+  names, as GNU ld refuses clang's objects, while the path's objects reach
+  every external name through the GOT and the PLT whatever `-fPIC` says.
 
 The path's object may refer to more than the full pipeline's (dead code, an
 uncalled static function's body): such a link fails and is linked again, as

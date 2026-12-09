@@ -19128,6 +19128,7 @@ static CTapeRequest check_driver_tape_request(const PPOptions* options, const PP
         .includes = options->includes,
         .include_count = options->include_count,
         .pic = options->predefines.pic != BUSTER_PREDEFINES_PIC_OFF,
+        .library = options->predefines.pic == BUSTER_PREDEFINES_PIC_BIG || options->predefines.pic == BUSTER_PREDEFINES_PIC_SMALL,
         .unwind_tables = unwind_tables,
         .unsigned_char = options->predefines.char_unsigned,
         .common = options->predefines.common,
@@ -20389,6 +20390,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             !node_window && !node_window_constants && !node_window_assignments && !default_path_checked &&
             attested_memo == NULL && command_attested != CHECK_ATTESTED_MODE_VERIFY &&
             !options.no_external_files &&
+            !(link && runtime_kind == RUNTIME_KIND_SHARED && options.predefines.pic != BUSTER_PREDEFINES_PIC_BIG && options.predefines.pic != BUSTER_PREDEFINES_PIC_SMALL) &&
             !options.system_header_warnings && tape_warnings != CHECK_DRIVER_TAPE_WARNINGS_NONE &&
             !(tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL && (source_rows || check_driver_tape_streams != NULL)) &&
             !id_ordered &&
@@ -20405,6 +20407,9 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         // -fpack-struct and -fshort-wchar: none of them is a term here. -fno-omit-frame-pointer isn't either: the path's
         // every function keeps rbp as its frame's pointer (tape_cc_function's prologue), whatever the option says. Nor
         // is an assembly unit: a single input goes to the path only as C, and each of several by its own kind.)
+        // (-shared without -fPIC or -fpic is the full pipeline's, whose link refuses the objects' absolute and PC-relative
+        // references, as GNU ld refuses clang's: the path's objects reach every external name through the GOT and the
+        // PLT whatever -fPIC says, so their link would pass where the command's fails, #4723.)
         // (--lanes N asks for one unit's compile on N lanes, the full pipeline's; of several units it is how many compile
         // at once, by either path.)
         const bool tape_single = tape_command && input_count == 1 && !mixed_inputs && input_kinds[0].kind == CHECK_DRIVER_INPUT_C &&
