@@ -1926,8 +1926,10 @@ are read, and handed to them by its own token (`c_tape_typeof.c`):
   `cold`. Both matter: a first version that looked ahead of every declaration starting with a storage class or a
   qualifier (some 9,000 of `sqlite3.c`'s) cost +0.49 M instructions, and one whose specifier case the compiler inlined
   into `tape_cc_spec_token` made each call of it save two more registers (+0.39 M).
-- **What leaves**, with its reason: a `typeof` of an expression after other specifiers in a cast
-  (`(const typeof(e))`), in a parameter's or a `_Generic` association's type, inside a `typeof`'s type name in an
+- **What leaves**, with its reason: a `typeof` of an expression after specifiers in a cast but `const`, `volatile`
+  and `restrict` (`(const typeof(e))` is read ahead since #4622, as many qualifiers as the frame's two offset bits
+  hold: two in a cast, one in `sizeof`; `tape_cc_typeof_qualified`, reached by one bitwise test of the type name's
+  first two tokens), in a parameter's or a `_Generic` association's type, inside a `typeof`'s type name in an
   expression's frame (`(typeof(typeof(e)*))`), or inside a declaration's specifiers whose record or enum was declared
   before its definition (its tag isn't the failed read's to unbind); `__auto_type` without an initializer, after
   `_Atomic` (#4246), with a nullability qualifier (which the path doesn't read anywhere), with more than one declarator

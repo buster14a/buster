@@ -1827,8 +1827,10 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "where it isn't read ahead",
     },
     {
-        .name = "typeof of an expression after a qualifier in a cast",
-        .source = "long run(long x)\n{\n    long y = (const __typeof__(x + 1))x;\n    return y;\n}\n",
+        // (One qualifier is read ahead since #4622, tests/tape/typeof/qualified-casts.c; the frame's offset holds one in
+        // sizeof.)
+        .name = "typeof of an expression after two qualifiers in sizeof's type name",
+        .source = "long run(long x)\n{\n    long y = (long)sizeof(const volatile __typeof__(x + 1));\n    return y;\n}\n",
         .reason = "where it isn't read ahead",
     },
     {

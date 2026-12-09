@@ -402,6 +402,9 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   function-pointer and array-pointer declarators, several declarators, `_Alignas`, attributes and a cleanup before
   it, a statement expression's own object of the declared name and a member of it; and `typeof` in enumerators'
   values, members' types and chains of `typeof`s of type names, in declarations, casts, compound literals and `sizeof`.
+  `tests/tape/typeof/qualified-casts.c` has a `typeof` of an expression after `const`, `volatile` or both in a cast, a
+  compound literal, `sizeof` and `_Alignof` (#4622, `tape_cc_typeof_qualified`: as many qualifiers as the frame's
+  offset holds, two in a cast and one in `sizeof`; a longer run leaves as before).
   Six are `long double` (`c_tape_f80.c`): arithmetic with constants in
   every form (a zero, a one and a negative zero, which load differently, a
   subnormal, the largest, hexadecimal, folded ones and folded NaNs);
