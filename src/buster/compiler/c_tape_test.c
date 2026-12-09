@@ -9860,6 +9860,74 @@ static bool tape_test_utf8_strings(TapeTestPaths* paths, const char* tape_log)
     return ok;
 }
 
+// String literals and character constants (#4715, #4693): a wide literal initializing a char array, a u, U or u8
+// prefix before C11 (where each is an identifier of its own) and a narrow or u8 literal with a byte that isn't UTF-8
+// (as written, through a macro, concatenated or spelled by #) leave the path; each such unit is clang's error or a
+// warning it gives by default. The forms beside them are the path's, with clang's result: an empty macro of a prefix's
+// name before C11, valid UTF-8 and an escape of the same byte, and bad bytes in a comment, a skipped group and a macro
+// that isn't used.
+static bool tape_test_literals(TapeTestPaths* paths, const char* tape_log)
+{
+    static const struct
+    {
+        const char* option;
+        const char* source;
+        int64_t result;         // run(5), where the path writes the unit; -1: the unit leaves
+    } cases[] = {
+        { "-std=gnu17", "char b[4] = L\"a\";\n", -1 },
+        { "-std=gnu17", "unsigned char c[] = L\"a\";\n", -1 },
+        { "-std=gnu17", "struct S { char b[4]; } s = { L\"a\" };\n", -1 },
+        { "-std=gnu17", "char b[4] = { L\"a\" };\n", -1 },
+        { "-std=gnu17", "void f(void) { signed char b[] = L\"a\"; (void)b; }\n", -1 },
+        { "-std=c99", "const char *s = u8\"a\";\n", -1 },
+        { "-std=gnu89", "const char *s = \"a\" u8\"b\";\n", -1 },
+        { "-std=c99", "unsigned c = U'a';\n", -1 },
+        { "-std=gnu99", "const void *s = u\"a\";\n", -1 },
+        { "-std=gnu17", "const char *s = \"a\xe9" "z\";\n", -1 },
+        { "-std=gnu17", "const char *s = \"a\xc3\";\n", -1 },
+        { "-std=gnu17", "const char *s = \"\x80\";\n", -1 },
+        { "-std=gnu17", "const char *s = \"\xc0\x80\";\n", -1 },
+        { "-std=gnu17", "const char *s = \"\xed\xa0\x80\";\n", -1 },
+        { "-std=gnu17", "const char *s = \"\xf4\x90\x80\x80\";\n", -1 },
+        { "-std=gnu17", "const char *s = \"a\" \"\xe9\";\n", -1 },
+        { "-std=gnu17", "#define M \"\xe9\"\nconst char *s = M;\n", -1 },
+        { "-std=gnu17", "#define X(a) #a\nconst char *s = X(\"\xe9\");\n", -1 },
+        { "-std=gnu17", "int c = '\xe9';\n", -1 },
+        { "-std=gnu17", "const char *s = u8\"\xe9\";\n", -1 },
+        { "-std=c99", "#define u8\nlong run(long x) { return x + (long)sizeof(u8\"ab\"); }\n", 8 },
+        { "-std=c99", "#define U\nlong run(long x) { return x + U'a'; }\n", 102 },
+        { "-std=c11", "long run(long x) { return x + (long)sizeof(u8\"ab\"); }\n", 8 },
+        { "-std=gnu17", "long run(long x) { const char *s = \"\xc3\xa9\"; return x + (unsigned char)s[1]; }\n", 174 },
+        { "-std=gnu17", "long run(long x) { const char *s = \"\\xe9\"; return x + (unsigned char)s[0]; }\n", 238 },
+        { "-std=gnu17", "#define M \"\xe9\"\n/* \xe9 */\n#if 0\n\"\xe9\"\n#endif\nlong run(long x) { return x; }\n", 5 },
+    };
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[8] = { (char*)"buster", (char*)"-c", (char*)cases[i].option, paths->source, (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        const int status = tape_test_write(paths->source, cases[i].source, strlen(cases[i].source)) ? tape_test_driver_quiet(arguments, 6, tape_log) : -1;
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool has_reason = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &has_reason);
+        bool passed = cases[i].result < 0 ? !by_tape && lines == 1u : status == 0 && by_tape && lines == 0;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: literals, case %u (%s): status %d, the object %s, %u lines of the tape path's reasons\n", i, cases[i].option, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines);
+        }
+        if (passed && cases[i].result >= 0)
+        {
+            passed = tape_test_call(object, size, cases[i].source, 5, cases[i].result);
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    return ok;
+}
+
 // Code clang -O0 doesn't emit (#4590): the path writes both units. tests/tape/unreached/dropped.c names `missing`
 // only in code clang drops, and its object must not name it (so that a program links as clang's does), and its run
 // is clang 23.1's at -O0, at -O2 -fwrapv and under UBSan, with `missing` defined; kept.c's eight shapes of code clang
@@ -10788,74 +10856,6 @@ static bool tape_test_stack_clash(TapeTestPaths* paths, const char* tape_log)
         }
         free(object);
         ok = passed;
-    }
-    return ok;
-}
-
-// String literals and character constants (#4715, #4693): a wide literal initializing a char array, a u, U or u8
-// prefix before C11 (where each is an identifier of its own) and a narrow or u8 literal with a byte that isn't UTF-8
-// (as written, through a macro, concatenated or spelled by #) leave the path; each such unit is clang's error or a
-// warning it gives by default. The forms beside them are the path's, with clang's result: an empty macro of a prefix's
-// name before C11, valid UTF-8 and an escape of the same byte, and bad bytes in a comment, a skipped group and a macro
-// that isn't used.
-static bool tape_test_literals(TapeTestPaths* paths, const char* tape_log)
-{
-    static const struct
-    {
-        const char* option;
-        const char* source;
-        int64_t result;         // run(5), where the path writes the unit; -1: the unit leaves
-    } cases[] = {
-        { "-std=gnu17", "char b[4] = L\"a\";\n", -1 },
-        { "-std=gnu17", "unsigned char c[] = L\"a\";\n", -1 },
-        { "-std=gnu17", "struct S { char b[4]; } s = { L\"a\" };\n", -1 },
-        { "-std=gnu17", "char b[4] = { L\"a\" };\n", -1 },
-        { "-std=gnu17", "void f(void) { signed char b[] = L\"a\"; (void)b; }\n", -1 },
-        { "-std=c99", "const char *s = u8\"a\";\n", -1 },
-        { "-std=gnu89", "const char *s = \"a\" u8\"b\";\n", -1 },
-        { "-std=c99", "unsigned c = U'a';\n", -1 },
-        { "-std=gnu99", "const void *s = u\"a\";\n", -1 },
-        { "-std=gnu17", "const char *s = \"a\xe9" "z\";\n", -1 },
-        { "-std=gnu17", "const char *s = \"a\xc3\";\n", -1 },
-        { "-std=gnu17", "const char *s = \"\x80\";\n", -1 },
-        { "-std=gnu17", "const char *s = \"\xc0\x80\";\n", -1 },
-        { "-std=gnu17", "const char *s = \"\xed\xa0\x80\";\n", -1 },
-        { "-std=gnu17", "const char *s = \"\xf4\x90\x80\x80\";\n", -1 },
-        { "-std=gnu17", "const char *s = \"a\" \"\xe9\";\n", -1 },
-        { "-std=gnu17", "#define M \"\xe9\"\nconst char *s = M;\n", -1 },
-        { "-std=gnu17", "#define X(a) #a\nconst char *s = X(\"\xe9\");\n", -1 },
-        { "-std=gnu17", "int c = '\xe9';\n", -1 },
-        { "-std=gnu17", "const char *s = u8\"\xe9\";\n", -1 },
-        { "-std=c99", "#define u8\nlong run(long x) { return x + (long)sizeof(u8\"ab\"); }\n", 8 },
-        { "-std=c99", "#define U\nlong run(long x) { return x + U'a'; }\n", 102 },
-        { "-std=c11", "long run(long x) { return x + (long)sizeof(u8\"ab\"); }\n", 8 },
-        { "-std=gnu17", "long run(long x) { const char *s = \"\xc3\xa9\"; return x + (unsigned char)s[1]; }\n", 174 },
-        { "-std=gnu17", "long run(long x) { const char *s = \"\\xe9\"; return x + (unsigned char)s[0]; }\n", 238 },
-        { "-std=gnu17", "#define M \"\xe9\"\n/* \xe9 */\n#if 0\n\"\xe9\"\n#endif\nlong run(long x) { return x; }\n", 5 },
-    };
-    bool ok = true;
-    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
-    {
-        char* arguments[8] = { (char*)"buster", (char*)"-c", (char*)cases[i].option, paths->source, (char*)"-o", paths->object, NULL };
-        (void)unlink(paths->object);
-        const int status = tape_test_write(paths->source, cases[i].source, strlen(cases[i].source)) ? tape_test_driver_quiet(arguments, 6, tape_log) : -1;
-        uint64_t size = 0;
-        uint8_t* const object = tape_test_read(paths->object, &size);
-        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
-        bool has_reason = false;
-        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &has_reason);
-        bool passed = cases[i].result < 0 ? !by_tape && lines == 1u : status == 0 && by_tape && lines == 0;
-        if (!passed)
-        {
-            fprintf(stderr, "test-tape: literals, case %u (%s): status %d, the object %s, %u lines of the tape path's reasons\n", i, cases[i].option, status,
-                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines);
-        }
-        if (passed && cases[i].result >= 0)
-        {
-            passed = tape_test_call(object, size, cases[i].source, 5, cases[i].result);
-        }
-        free(object);
-        ok = ok && passed;
     }
     return ok;
 }
@@ -13501,6 +13501,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_no_builtin(&paths, tape_log);
         driver = driver && tape_test_library_builtins(&paths, tape_log);
         driver = driver && tape_test_utf8_strings(&paths, tape_log);
+        driver = driver && tape_test_literals(&paths, tape_log);
         driver = driver && tape_test_unreached(&paths, tape_log);
         driver = driver && tape_test_contraction(&paths, tape_log);
         driver = driver && tape_test_gate_options(&paths, tape_log);
@@ -13511,7 +13512,6 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_stack_protector(&paths, tape_log, cross_check);
         driver = driver && tape_test_stack_clash(&paths, tape_log);
         driver = driver && tape_test_old_standards(&paths, tape_log);
-        driver = driver && tape_test_literals(&paths, tape_log);
         driver = driver && tape_test_show_includes(tape_log);
         driver = driver && tape_test_lane_library_builtins(tape_log);
         driver = driver && tape_test_dependency_rules(&paths, tape_log);
