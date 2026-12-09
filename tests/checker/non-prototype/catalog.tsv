@@ -7,4 +7,5 @@ library-builtin-block-extern.c	0	0	0	a block-scope extern declaration before a l
 library-builtin-after-call.c	0	1	1	a call before a library builtin definition creates the implicit declaration the definition merges with
 library-builtin-written-prototype.c	1	0	0	a written file-scope prototype before a library builtin definition keeps its deprecated warning
 library-builtin-static.c	1	0	0	a static library-named definition keeps its deprecated warning
+library-builtin-call-count.c	6	0	0	calls of a K&R definition of a library builtin keep the too many arguments warning, as a user-named one does
 library-builtin-declaration.c	4	0	0	an unprototyped declaration of a library builtin before its K&R definition warns as a user-named one does

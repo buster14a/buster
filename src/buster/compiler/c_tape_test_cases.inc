@@ -7327,3 +7327,17 @@
         .source_path = "tests/tape/ignored-attributes/accepted.c",
         .loud = true,
     },
+    {
+        .name = "declarations' array sizes the folder leaves to the expression's engine: _Generic, declarators, strings, functions (#4244)",
+        .argument = 5,
+        .expected = 1009483,
+        .source_path = "tests/tape/type-constants/engine.c",
+        .loud = true,
+    },
+    {
+        .name = "variable length arrays: blocks in loops given back at their ends, break and continue, typedefs, parameters, gotos (#4244)",
+        .argument = 5,
+        .expected = 1880224820,
+        .source_path = "tests/tape/variable-length-arrays/scopes.c",
+        .loud = true,
+    },
