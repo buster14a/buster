@@ -4122,7 +4122,8 @@ static __attribute__((noinline, cold)) void tape_cc_declared_first(TapeCC* cc, u
     }
 }
 
-// A weakref attribute (#4245): `static int f(int) __attribute__((weakref("g")));` makes f stand for the symbol g. The
+// A weakref attribute (#4245): `static int f(int) __attribute__((weakref("g")));` makes f stand for the symbol g. It
+// sets cc->symbol_hooks, so that a later declaration of its name meets tape_cc_weakref_again. The
 // object's writer resolves it by that name at the unit's end (tape_object_finish): to the symbol the unit defines
 // under it (f is then g, which is defined, local or not), else to an undefined one the unit refers to by its own
 // declaration (a global reference, as clang's), else a weak undefined symbol g, one for every weakref of that name. So
