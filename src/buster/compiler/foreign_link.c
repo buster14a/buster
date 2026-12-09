@@ -34,6 +34,9 @@ typedef enum ForeignLinkError
     FOREIGN_LINK_ERROR_IFUNC,
     // A compressed debug section that doesn't decompress: a compression other than zlib, or a malformed stream.
     FOREIGN_LINK_ERROR_COMPRESSION,
+    // An SHF_LINK_ORDER section that can't be ordered: its sh_link section has no atom in the output, or sections
+    // without the flag share its name with a __start_ or __stop_ reference (foreign_link_orders, foreign_link_bounds_plan).
+    FOREIGN_LINK_ERROR_LINK_ORDER,
 } ForeignLinkError;
 
 typedef struct ForeignLinkResult ForeignLinkResult;
@@ -101,6 +104,7 @@ struct ForeignLink
 // The __start_ and __stop_ names a link defines, and their sections (foreign_link_bounds_plan).
 typedef struct ForeignLinkBounds ForeignLinkBounds;
 static bool foreign_link_bounded(const ForeignLinkBounds* plan, uint32_t name);
+static bool foreign_link_deferred(const ForeignLinkBounds* plan, uint32_t name);
 
 static __attribute__((unused)) ForeignLinkResult foreign_link_build(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena);
 static __attribute__((unused)) ForeignLinkResult foreign_link_build_dynamic(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena, String8 interpreter);
@@ -613,6 +617,12 @@ static ForeignLinkName foreign_link_decide_name(const ForeignLink* output, const
     else if (foreign_link_bounded(bounds, name))
     {
         // Defined by foreign_link_bounds_merge, global and protected as GNU ld and lld define it.
+        bounded = true;
+    }
+    else if (foreign_link_deferred(bounds, name))
+    {
+        // Defined by the writer at its run of the group's atoms (executable_linker_value), global and protected too.
+        source = BUSTER_LINK_SOURCE_LINKER;
         bounded = true;
     }
     else if (resolution == FOREIGN_RESOLUTION_UNDEFINED && foreign_link_relaxed_name(kind, names->bytes[name], names->length[name]))
@@ -1273,6 +1283,9 @@ static ForeignLinkResult foreign_link_copies(ForeignLink* output, const Foreign*
 // before, with their symbols and fixups moved into it and the old atoms left empty. Only an undefined name with one of
 // the prefixes asks for this, so that a link without one reads no section's name; an index maps each spelling to its group, and
 // the symbols' move is tested 16 at a time against a map of the merged atoms.
+//
+// A name whose sections are all SHF_LINK_ORDER ones isn't merged (ForeignLinkBounds.deferred, #4305): the writer
+// orders them by their linked sections' addresses, which the conversion doesn't know, and bounds them as one run.
 
 typedef struct ForeignLinkBound ForeignLinkBound;
 struct ForeignLinkBound
@@ -1292,6 +1305,10 @@ struct ForeignLinkBounds
     uint8_t* stops;
     uint32_t name_count;
     uint64_t* defined;
+    // The names of the groups whose every section is an SHF_LINK_ORDER one (a bitset by ForeignNames id): their sections
+    // stay atoms of their own, which the writer orders by their linked sections' addresses and bounds as one run
+    // (executable_bound_sections), so their names are the writer's to define (foreign_link_decide_name).
+    uint64_t* deferred;
     uint32_t* group_begin;
     AtomId* group_atoms;
     uint64_t* group_sizes;
@@ -1382,6 +1399,8 @@ static ForeignLinkError foreign_link_bounds_plan(const Foreign* foreign, const u
     const uint32_t candidates = foreign_link_bound_count(&foreign->names);
     ForeignLinkError result = FOREIGN_LINK_ERROR_NONE;
     LinkSectionIndex index = { 0 };
+    // By group, how many of its sections are SHF_LINK_ORDER ones.
+    uint32_t* ordered = NULL;
     if (candidates != 0)
     {
         plan->names = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, candidates);
@@ -1392,10 +1411,12 @@ static ForeignLinkError foreign_link_bounds_plan(const Foreign* foreign, const u
         plan->group_begin = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)candidates + 1);
         const uint64_t words = ((uint64_t)foreign->names.count + 63) / 64;
         plan->defined = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, words);
+        plan->deferred = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, words);
+        ordered = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, candidates);
         String8* spellings = BUSTER_ARENA_PUSH_ARRAY(arena, String8, candidates);
         index = link_section_index(arena, spellings, candidates);
         if (plan->names == NULL || plan->name_groups == NULL || plan->stops == NULL || plan->group_atoms == NULL || plan->group_sizes == NULL ||
-            plan->group_begin == NULL || plan->defined == NULL || spellings == NULL || index.slots == NULL)
+            plan->group_begin == NULL || plan->defined == NULL || plan->deferred == NULL || ordered == NULL || spellings == NULL || index.slots == NULL)
         {
             result = FOREIGN_LINK_ERROR_MEMORY;
         }
@@ -1404,6 +1425,8 @@ static ForeignLinkError foreign_link_bounds_plan(const Foreign* foreign, const u
             foreign_link_bound_names(&foreign->names, plan, spellings, &index);
             memset(plan->group_begin, 0, ((uint64_t)plan->group_count + 1) * sizeof(*plan->group_begin));
             memset(plan->defined, 0, words * sizeof(*plan->defined));
+            memset(plan->deferred, 0, words * sizeof(*plan->deferred));
+            memset(ordered, 0, (uint64_t)candidates * sizeof(*ordered));
         }
     }
     for (uint32_t pass = 0; result == FOREIGN_LINK_ERROR_NONE && plan->group_count != 0 && pass < 2; pass += 1)
@@ -1424,7 +1447,8 @@ static ForeignLinkError foreign_link_bounds_plan(const Foreign* foreign, const u
                     continue;
                 }
                 const uint32_t slot = *link_section_slot(&index, name);
-                if (slot == 0)
+                // A deferred group's sections are the writer's (ForeignLinkBounds.deferred).
+                if (slot == 0 || (pass == 1 && ordered[slot - 1] != 0))
                 {
                     continue;
                 }
@@ -1437,6 +1461,7 @@ static ForeignLinkError foreign_link_bounds_plan(const Foreign* foreign, const u
                         break;
                     }
                     plan->group_begin[slot] += 1;
+                    ordered[slot - 1] += (header.sh_flags & SHF_LINK_ORDER) != 0 && header.sh_link != SHN_UNDEF ? 1 : 0;
                 }
                 else
                 {
@@ -1462,13 +1487,28 @@ static ForeignLinkError foreign_link_bounds_plan(const Foreign* foreign, const u
         }
         if (pass == 0 && result == FOREIGN_LINK_ERROR_NONE)
         {
+            // A group of SHF_LINK_ORDER sections alone is deferred: it merges nothing here, and its names are marked.
+            // One that has others too would need its other sections kept in place between them, which the writer's
+            // runs don't do: refused.
+            for (uint32_t g = 0; g < plan->group_count; g += 1)
+            {
+                const uint32_t sections = plan->group_begin[g + 1];
+                result = ordered[g] != 0 && ordered[g] != sections ? FOREIGN_LINK_ERROR_LINK_ORDER : result;
+                found -= ordered[g] != 0 ? sections : 0;
+                plan->group_begin[g + 1] = ordered[g] != 0 ? 0 : sections;
+            }
+            for (uint32_t n = 0; n < plan->name_count; n += 1)
+            {
+                const uint32_t name = plan->names[n];
+                plan->deferred[name / 64] |= ordered[plan->name_groups[n]] != 0 ? UINT64_C(1) << (name % 64) : 0;
+            }
             for (uint32_t g = 0; g < plan->group_count; g += 1)
             {
                 plan->group_atoms[g] = plan->group_begin[g];
                 plan->group_begin[g + 1] += plan->group_begin[g];
             }
-            plan->sections = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignLinkBound, found + 1);
-            result = plan->sections != NULL ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
+            plan->sections = result == FOREIGN_LINK_ERROR_NONE ? BUSTER_ARENA_PUSH_ARRAY(arena, ForeignLinkBound, found + 1) : NULL;
+            result = result != FOREIGN_LINK_ERROR_NONE || plan->sections != NULL ? result : FOREIGN_LINK_ERROR_MEMORY;
         }
     }
     // A name whose group has no section stays undefined.
@@ -1495,6 +1535,12 @@ static ForeignLinkError foreign_link_bounds_plan(const Foreign* foreign, const u
 static bool foreign_link_bounded(const ForeignLinkBounds* plan, uint32_t name)
 {
     return plan != NULL && plan->defined != NULL && (plan->defined[name / 64] & (UINT64_C(1) << (name % 64))) != 0;
+}
+
+// Whether foreign name `name` is one of a deferred group's (ForeignLinkBounds.deferred), which the writer defines.
+static bool foreign_link_deferred(const ForeignLinkBounds* plan, uint32_t name)
+{
+    return plan != NULL && plan->deferred != NULL && (plan->deferred[name / 64] & (UINT64_C(1) << (name % 64))) != 0;
 }
 
 // Each group's sections merged into an atom, the symbols moved and the names defined (see the section's comment), before
@@ -1654,6 +1700,110 @@ static uint64_t foreign_link_bound_relocation_entries(const ForeignLink* output,
         }
     }
     return total;
+}
+
+// SHF_LINK_ORDER
+//
+// An allocated section with SHF_LINK_ORDER (patchable function entries' __patchable_function_entries, an address-sorted
+// metadata table) depends on its sh_link section: the gABI orders such sections of an output section as their linked
+// sections are ordered, and GNU ld and lld keep one exactly when its linked section is kept. The pairs of atoms,
+// (dependent, linked), come from the selected objects' section maps: only an object whose header pass found such a
+// section (ForeignObject.link_order_section) is read again, eight headers a time from that one, and each batch's
+// atoms are gathered and its pairs compressed. A dependent whose linked section has no atom (excluded, unallocated, or
+// a discarded COMDAT copy's, which foreign_discard_link_orders discards with it) can't be ordered: refused, by object
+// and section. The pairs feed section GC's edges (foreign_gc_link.c) and the writer's column (foreign_link_publish_orders).
+
+typedef struct ForeignLinkOrders ForeignLinkOrders;
+struct ForeignLinkOrders
+{
+    AtomId* dependent;
+    AtomId* linked;
+    uint32_t count;
+};
+
+static ForeignLinkResult foreign_link_orders(const Foreign* foreign, const ImportObject* objects, Arena* arena, ForeignLinkOrders* orders)
+{
+    ForeignLinkResult result = { 0 };
+    *orders = (ForeignLinkOrders){ 0 };
+    uint64_t room = 0;
+    for (uint32_t id = 1; id < foreign->object_count; id += 1)
+    {
+        const ForeignObject* object = &foreign->objects[id];
+        const uint32_t sections = objects[id].section_count < object->elf.section_count ? objects[id].section_count : object->elf.section_count;
+        const bool read = object->library == 0 && object->link_order_section != 0 && objects[id].section_atoms != 0 && object->link_order_section < sections;
+        room += read ? sections - object->link_order_section + 8 : 0;
+    }
+    if (room != 0)
+    {
+        orders->dependent = room < UINT32_MAX ? BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, room) : 0;
+        orders->linked = room < UINT32_MAX ? BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, room) : 0;
+        result.error = orders->dependent != 0 && orders->linked != 0 ? FOREIGN_LINK_ERROR_NONE : room < UINT32_MAX ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_CAPACITY;
+    }
+    for (uint32_t id = 1; result.error == FOREIGN_LINK_ERROR_NONE && room != 0 && id < foreign->object_count; id += 1)
+    {
+        const ForeignObject* object = &foreign->objects[id];
+        const ImportObject* imported = &objects[id];
+        const uint32_t sections = imported->section_count < object->elf.section_count ? imported->section_count : object->elf.section_count;
+        const bool read = object->library == 0 && object->link_order_section != 0 && imported->section_atoms != 0 && object->link_order_section < sections;
+        for (uint32_t first = object->link_order_section; read && result.error == FOREIGN_LINK_ERROR_NONE && first < sections; first += 8)
+        {
+            __m512i links;
+            const __mmask8 lanes = (__mmask8)_bzhi_u32(0xff, sections - first < 8 ? sections - first : 8);
+            // Both indices are below `sections`: the lanes' own by `lanes`, the links by foreign_link_order_lanes and
+            // the check against the map's count.
+            const __mmask8 ordered = (__mmask8)foreign_link_order_lanes(&object->elf, first, &links) & lanes &
+                                     _mm512_cmplt_epu64_mask(links, _mm512_set1_epi64(sections));
+            const __m512i own = _mm512_add_epi64(_mm512_set_epi64(7, 6, 5, 4, 3, 2, 1, 0), _mm512_set1_epi64(first));
+            const __m256i dependent = _mm512_mask_i64gather_epi32(_mm256_setzero_si256(), ordered, own, imported->section_atoms, sizeof(AtomId));
+            const __m256i linked = _mm512_mask_i64gather_epi32(_mm256_setzero_si256(), ordered, links, imported->section_atoms, sizeof(AtomId));
+            const __mmask8 kept = _mm256_mask_test_epi32_mask(ordered, dependent, dependent);
+            const __mmask8 unlinked = kept & ~_mm256_mask_test_epi32_mask(kept, linked, linked);
+            if (unlinked != 0)
+            {
+                result.error = FOREIGN_LINK_ERROR_LINK_ORDER;
+                result.object = id;
+                result.import.section = first + (uint32_t)__builtin_ctz(unlinked);
+            }
+            _mm256_mask_compressstoreu_epi32(orders->dependent + orders->count, kept, dependent);
+            _mm256_mask_compressstoreu_epi32(orders->linked + orders->count, kept, linked);
+            orders->count += (uint32_t)__builtin_popcount(kept);
+        }
+    }
+    return result;
+}
+
+// The writer's column (Link.order_links) for the link as it will be written, after section GC and the passes that
+// rebuild it: by atom, its linked atom; left null for a link without such a section.
+static __attribute__((unused)) ForeignLinkResult foreign_link_publish_orders(ForeignLink* output, const Foreign* foreign, Arena* arena)
+{
+    ForeignLinkOrders orders;
+    const uint64_t saved = arena->length;
+    Scratch scratch = scratch_begin(arena);
+    ForeignLinkResult result = foreign_link_orders(foreign, output->objects, scratch.arena, &orders);
+    const uint32_t count = output->link.atoms.count;
+    AtomId* links = result.error == FOREIGN_LINK_ERROR_NONE && orders.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, count) : 0;
+    result.error = result.error == FOREIGN_LINK_ERROR_NONE && orders.count != 0 && links == 0 ? FOREIGN_LINK_ERROR_MEMORY : result.error;
+    if (links != 0)
+    {
+        memset(links, 0, (uint64_t)count * sizeof(*links));
+        for (uint32_t i = 0; i < orders.count; i += 16)
+        {
+            const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, orders.count - i < 16 ? orders.count - i : 16);
+            const __m512i dependent = _mm512_maskz_loadu_epi32(lanes, orders.dependent + i);
+            const __m512i linked = _mm512_maskz_loadu_epi32(lanes, orders.linked + i);
+            const __mmask16 inside = _mm512_mask_cmplt_epu32_mask(lanes, dependent, _mm512_set1_epi32((int)count)) &
+                                     _mm512_mask_cmplt_epu32_mask(lanes, linked, _mm512_set1_epi32((int)count));
+            result.error = inside != lanes ? FOREIGN_LINK_ERROR_INPUT : result.error;
+            _mm512_mask_i32scatter_epi32(links, inside, dependent, linked, sizeof(AtomId));
+        }
+    }
+    scratch_end(scratch);
+    output->link.order_links = result.error == FOREIGN_LINK_ERROR_NONE ? links : 0;
+    if (result.error != FOREIGN_LINK_ERROR_NONE)
+    {
+        arena_pop_to(arena, saved);
+    }
+    return result;
 }
 
 // The IFUNCs an output can't take that it defines and refers to. The writer gives an IFUNC a stub and an IRELATIVE
