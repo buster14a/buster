@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // __PRETTY_FUNCTION__ on the tape path (#4345): a -c of this unit is the path's object, and each function prints its
-// signature as clang spells it (typedef names kept, parameters adjusted, glibc's va_list a pointer to its tag).
+// signature as clang spells it (typedef names kept, parameters adjusted, glibc's va_list a pointer to its tag, and
+// clang's `()` for a definition's empty list after a prototype, #4601).
 // tools/ci/correctness.tests requires the path to take the unit, runs its object and clang's, and compares the output.
 #include <stdarg.h>
 #include <stdio.h>
@@ -60,6 +61,20 @@ static inline unsigned long long qualified(const volatile I x, struct S s)
     return (unsigned long long)(x + s.x);
 }
 
+static long declared_first(void);
+static long declared_first()
+{
+    puts(__PRETTY_FUNCTION__);
+    return (long)sizeof __PRETTY_FUNCTION__;
+}
+
+int external_declared(void);
+int external_declared()
+{
+    puts(__PRETTY_FUNCTION__);
+    return 0;
+}
+
 int main(void)
 {
     int values[4] = { 1, 2, 3, 4 };
@@ -71,5 +86,7 @@ int main(void)
     takes_callback(0);
     returns_callback(3);
     qualified(4, (struct S){ 5 });
+    printf("%ld\n", declared_first());
+    external_declared();
     return 0;
 }

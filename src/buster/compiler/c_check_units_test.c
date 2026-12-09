@@ -957,8 +957,8 @@ static void check_units_test_tape_links(CheckUnitsTestTally* tally, const char* 
         { "left.c", "#include <stdio.h>\n#include \"tape.h\"\nint main(int count, char** arguments)\n{\n    (void)arguments;\n"
                     "    const int sum = ranged(2) + warned(0) + (count > 100 ? count << 40 : 0);\n    printf(\"sum %d\\n\", sum);\n    return sum;\n}\n" },
         { "undefined.c", "#include \"tape.h\"\nint main(void)\n{\n    return absent(1) + first(1);\n}\n" },
-        // A static function nothing calls: the path's object has its code and so its reference, the full pipeline's
-        // neither. first(4) and spare(5), 6: 19.
+        // A static function nothing calls: the path drops its reference as clang -O0 does (#4590), so its objects link.
+        // first(4) and spare(5), 6: 19.
         { "spare.c", "#include \"tape.h\"\nstatic int uncalled(int value)\n{\n    return absent(value);\n}\nint spare(int value)\n{\n    return value + 1;\n}\n" },
         { "sparing.c", "#include <stdio.h>\n#include \"tape.h\"\nint main(void)\n{\n    const int sum = first(4) + spare(5);\n    printf(\"sum %d\\n\", sum);\n"
                        "    return sum;\n}\n" },
@@ -1037,7 +1037,7 @@ static void check_units_test_tape_links(CheckUnitsTestTally* tally, const char* 
         { "units and an assembly file", { "first.c", "ranged.c", "assembled.s", "second.c", "mixed.c" }, 0, 42, false },
         { "units the path leaves", { "warned.c", "ranged.c", "left.c" }, 0, 12, false },
         { "an undefined reference", { "first.c", "second.c", "undefined.c" }, 1, -1, true },
-        { "an uncalled function's undefined reference", { "first.c", "spare.c", "sparing.c" }, 0, 19, true },
+        { "an uncalled function's undefined reference", { "first.c", "spare.c", "sparing.c" }, 0, 19, false },
         { "a duplicate definition", { "first.c", "twin.c", "second.c", "entry.c" }, 1, -1, true },
         { "a unit with an error", { "first.c", "failed.c", "second.c", "entry.c" }, 1, -1, false },
         { "a unit a link of kept units refuses", { "first.c", "grouped.c", "grouping.c" }, 1, -1, false },
@@ -1054,7 +1054,7 @@ static void check_units_test_tape_links(CheckUnitsTestTally* tally, const char* 
         { "tables and unused functions the path keeps", { "table.c", "many.c", "sized.c", "tabling.c" }, 0, 34, false },
         { "one unit", { "single.c" }, 0, 7, false },
         { "one unit the path leaves", { "lone_warned.c" }, 0, 9, false },
-        { "one unit with an uncalled function's undefined reference", { "lone_spare.c" }, 0, 11, true },
+        { "one unit with an uncalled function's undefined reference", { "lone_spare.c" }, 0, 11, false },
         { "one unit with an undefined reference", { "lone_undefined.c" }, 1, -1, true },
         { "one unit with an unused function's undefined reference", { "lone_discarding.c" }, 1, -1, false },
     };

@@ -41,7 +41,8 @@
 #define BUSTER_CHECK_TRAIT_CAST 0x20u
 // A leaf (check_common_self_assign_candidate).
 #define BUSTER_CHECK_TRAIT_VALUE 0x40u
-// Its constant kind is CHECK_CONSTANT_ADDRESS (check_common_zero_divisor's const object).
+// Its constant kind is CHECK_CONSTANT_ADDRESS and its type const but not volatile: a const object's read, whose
+// initializer check_common_zero_divisor and check_common_integer_const_read (#4584) may fold.
 #define BUSTER_CHECK_TRAIT_ADDRESS 0x80u
 // In the byte of a node's children, which takes no leaf's trait: one of them is a bit-field's lvalue
 // (check_common_bitfield_assignment).
@@ -111,6 +112,9 @@ _Static_assert(BUSTER_TYPE_KIND_WRAPPERS == BUSTER_TYPE_KIND_ALIGNED && BUSTER_T
 #define BUSTER_CHECK_FAMILY_DEREFERENCE 0x40u
 // No test but the conversion edges': a unary sign, `+`, `-`, `*`, a comparison, `+=`, `-=`, `*=`.
 #define BUSTER_CHECK_FAMILY_EDGES 0x80u
+// A pointer's step (#4526): `+`, `-`, `+=`, `-=`, whose own test is a subscript's past the last possible element as
+// well as its edges' (check_common_pointer_step). Both families' bits: its lanes are the subscripts' with an edge too.
+#define BUSTER_CHECK_FAMILY_STEP (BUSTER_CHECK_FAMILY_EDGES | BUSTER_CHECK_FAMILY_SUBSCRIPT)
 // In a unit's table (CheckCommonReachFilter.families), an operator the scan lists under none of the unit's options.
 #define BUSTER_CHECK_FAMILY_UNLISTED 0xffu
 
@@ -119,8 +123,8 @@ static const uint8_t check_common_reach_families[128] =
     [CHECK_OP_POSITIVE] = BUSTER_CHECK_FAMILY_EDGES,
     [CHECK_OP_NEGATIVE] = BUSTER_CHECK_FAMILY_EDGES,
     [CHECK_OP_NOT] = BUSTER_CHECK_FAMILY_TRUTH,
-    [CHECK_OP_ADD] = BUSTER_CHECK_FAMILY_EDGES,
-    [CHECK_OP_SUBTRACT] = BUSTER_CHECK_FAMILY_EDGES,
+    [CHECK_OP_ADD] = BUSTER_CHECK_FAMILY_STEP,
+    [CHECK_OP_SUBTRACT] = BUSTER_CHECK_FAMILY_STEP,
     [CHECK_OP_MULTIPLY] = BUSTER_CHECK_FAMILY_EDGES,
     [CHECK_OP_DIVIDE] = BUSTER_CHECK_FAMILY_DIVISION,
     [CHECK_OP_REMAINDER] = BUSTER_CHECK_FAMILY_DIVISION,
@@ -139,8 +143,8 @@ static const uint8_t check_common_reach_families[128] =
     [CHECK_OP_INITIALIZE] = BUSTER_CHECK_FAMILY_SOURCE0,
     [CHECK_OP_CONVERT] = BUSTER_CHECK_FAMILY_SOURCE0,
     [CHECK_OP_CONDITION] = BUSTER_CHECK_FAMILY_TRUTH,
-    [CHECK_OP_ADD_ASSIGN] = BUSTER_CHECK_FAMILY_EDGES,
-    [CHECK_OP_SUBTRACT_ASSIGN] = BUSTER_CHECK_FAMILY_EDGES,
+    [CHECK_OP_ADD_ASSIGN] = BUSTER_CHECK_FAMILY_STEP,
+    [CHECK_OP_SUBTRACT_ASSIGN] = BUSTER_CHECK_FAMILY_STEP,
     [CHECK_OP_MULTIPLY_ASSIGN] = BUSTER_CHECK_FAMILY_EDGES,
     [CHECK_OP_DIVIDE_ASSIGN] = BUSTER_CHECK_FAMILY_DIVISION,
     [CHECK_OP_REMAINDER_ASSIGN] = BUSTER_CHECK_FAMILY_DIVISION,
@@ -229,6 +233,7 @@ static void check_common_reach_traits(const CheckGraph* graph, const CheckStream
     const CheckOp* operators = graph->ops;
     const uint8_t* constants = stream->value_constants;
     const uint32_t* flags = stream->value_flags;
+    const TypeId* types = stream->value_types;
     const __m512i low = _mm512_loadu_si512(check_common_reach_operator_traits);
     const __m512i high = _mm512_loadu_si512(check_common_reach_operator_traits + 64);
     const __m512i kinds = _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*)check_common_reach_constant_traits));
@@ -253,7 +258,16 @@ static void check_common_reach_traits(const CheckGraph* graph, const CheckStream
         indices = _mm512_inserti32x4(indices, _mm512_cvtepi32_epi8(d), 3);
         const __m512i constant = _mm512_maskz_loadu_epi8(lanes, constants + first);
         const __m512i by_operator = _mm512_maskz_permutex2var_epi8(known & lanes, low, indices, high);
-        const __m512i by_constant = _mm512_maskz_shuffle_epi8(_mm512_cmplt_epu8_mask(constant, _mm512_set1_epi8(16)) & lanes, kinds, constant);
+        // (An address constant is a trait only where its type is const and not volatile, the qualifiers' bits of its TypeId.)
+        const __m512i qualifiers = _mm512_set1_epi32(BUSTER_TYPE_CONST | BUSTER_TYPE_VOLATILE);
+        const __m512i only_const = _mm512_set1_epi32(BUSTER_TYPE_CONST);
+        const __mmask64 constant_reads =
+            (__mmask64)_mm512_cmpeq_epi32_mask(_mm512_and_si512(_mm512_maskz_loadu_epi32((__mmask16)lanes, types + first), qualifiers), only_const) |
+            (__mmask64)_mm512_cmpeq_epi32_mask(_mm512_and_si512(_mm512_maskz_loadu_epi32((__mmask16)(lanes >> 16), types + first + 16), qualifiers), only_const) << 16 |
+            (__mmask64)_mm512_cmpeq_epi32_mask(_mm512_and_si512(_mm512_maskz_loadu_epi32((__mmask16)(lanes >> 32), types + first + 32), qualifiers), only_const) << 32 |
+            (__mmask64)_mm512_cmpeq_epi32_mask(_mm512_and_si512(_mm512_maskz_loadu_epi32((__mmask16)(lanes >> 48), types + first + 48), qualifiers), only_const) << 48;
+        const __m512i by_kind = _mm512_maskz_shuffle_epi8(_mm512_cmplt_epu8_mask(constant, _mm512_set1_epi8(16)) & lanes, kinds, constant);
+        const __m512i by_constant = _mm512_andnot_si512(_mm512_maskz_set1_epi8(~constant_reads, (char)BUSTER_CHECK_TRAIT_ADDRESS), by_kind);
         const __m512i own = _mm512_or_si512(by_operator, by_constant);
         _mm512_mask_storeu_epi8(traits + first, lanes, own);
         _mm512_mask_storeu_epi8(node_families + first, lanes, _mm512_maskz_permutex2var_epi8(known & lanes, family_low, indices, family_high));
@@ -320,7 +334,7 @@ static void check_common_reach_arguments(const CheckCommonReachFilter* filter, c
     {
         const uint32_t argument = graph->argument_nodes[slot];
         const uint32_t traits = argument < count ? filter->traits[argument] : 0;
-        if (argument < count && (filter->enum_cast || (traits & (BUSTER_CHECK_TRAIT_INTEGER | BUSTER_CHECK_REACH_ARM_TRAITS)) != 0))
+        if (argument < count && (filter->enum_cast || (traits & (BUSTER_CHECK_TRAIT_INTEGER | BUSTER_CHECK_TRAIT_ADDRESS | BUSTER_CHECK_REACH_ARM_TRAITS)) != 0))
         {
             const TypeId target = stream->argument_conversions[slot].type;
             const uint32_t source_width = check_common_reach_width(filter->widths, stream->value_types[argument]);
@@ -328,7 +342,7 @@ static void check_common_reach_arguments(const CheckCommonReachFilter* filter, c
             const bool arms = (traits & BUSTER_CHECK_REACH_ARM_TRAITS) != 0;
             // (Its conversion edge needs no test of its own: the argument is then a conditional, a comma or a selection, or
             // an integer constant whose target, a floating type, has no integer's width.)
-            const bool narrowing = (traits & BUSTER_CHECK_TRAIT_INTEGER) != 0 && !(source_width != 0 && target_width >= source_width);
+            const bool narrowing = (traits & (BUSTER_CHECK_TRAIT_INTEGER | BUSTER_CHECK_TRAIT_ADDRESS)) != 0 && !(source_width != 0 && target_width >= source_width);
             const bool enumeration = filter->enum_cast && (check_common_reach_class(filter, target) & BUSTER_CHECK_CLASS_ENUM) != 0;
             const uint32_t call = parents[argument];
             if ((arms || narrowing || enumeration) && call < count)
@@ -453,7 +467,8 @@ static bool check_common_reach_filter_build(const CheckGraph* graph, const Check
 //     or through check_float_narrows, which -Wimplicit-float-conversion alone asks (the family is gone then). So: a
 //     child is a floating constant, a conditional, a comma, a `<<`, a conversion or a selection; or enumerations may
 //     report and its own type has an enumeration's class; or its source is an integer constant, whose bit is
-//     check_common_constant_changes' or check_common_bitfield_assignment's. The first is false of a conversion between
+//     check_common_constant_changes' or check_common_bitfield_assignment's; or a const object's read (#4584, an address
+//     constant of a const type), whose bit is check_common_const_read_narrows'. The first is false of a conversion between
 //     integer types to one at least as wide, which the builtin types' widths tell (a type they don't know keeps the
 //     node); the second needs a bit-field's lvalue among an assignment's operands. And, where -Wself-assign may report,
 //     an assignment that check_common_self_assign_candidate takes is kept for the facts' mark.
@@ -508,9 +523,25 @@ static void check_common_reach_step(const CheckCommonReachFilter* filter, const 
     kept |= _mm512_mask_test_epi8_mask(dereferences, any, _mm512_set1_epi8(BUSTER_CHECK_REACH_POINTER_TRAITS));
     kept |= _mm512_test_epi8_mask(families, _mm512_set1_epi8(BUSTER_CHECK_FAMILY_CALL)) & (filter->marked != NULL ? filter->marked[first >> 6] : 0);
     // The nodes a lane's loads decide.
-    __mmask64 constants = _mm512_mask_test_epi8_mask(sources & ~kept, any, _mm512_set1_epi8(BUSTER_CHECK_TRAIT_INTEGER));
+    __mmask64 constants = _mm512_mask_test_epi8_mask(sources & ~kept, any, _mm512_set1_epi8(BUSTER_CHECK_TRAIT_INTEGER | BUSTER_CHECK_TRAIT_ADDRESS));
     __mmask64 typed = _mm512_mask_test_epi8_mask(_mm512_test_epi8_mask(families, _mm512_set1_epi8(BUSTER_CHECK_FAMILY_SUBSCRIPT)), any,
                                                  _mm512_set1_epi8(BUSTER_CHECK_TRAIT_INTEGER)) | (dereferences & ~kept);
+    // A pointer's step (#4526) is a subscript's lane only where its own type may be a pointer's: a builtin type is no
+    // pointer, which its TypeId's index says, 16 lanes a load, so that `i + 1` leaves here.
+    const __mmask64 steps = _mm512_mask_test_epi8_mask(typed, families, _mm512_set1_epi8(BUSTER_CHECK_FAMILY_EDGES));
+    if (steps != 0)
+    {
+        const __m512i builtin = _mm512_set1_epi32(BUSTER_TYPE_BUILTIN_COUNT);
+        const TypeId* types = stream->value_types + first;
+        __mmask64 scalars = 0;
+        for (uint32_t quarter = 0; quarter < 4; quarter += 1)
+        {
+            const __mmask16 quarter_lanes = (__mmask16)(lanes >> (quarter * 16));
+            const __m512i indices = _mm512_srli_epi32(_mm512_maskz_loadu_epi32(quarter_lanes, types + quarter * 16), BUSTER_TYPE_INDEX_SHIFT);
+            scalars |= (__mmask64)_mm512_mask_cmplt_epu32_mask(quarter_lanes, indices, builtin) << (quarter * 16);
+        }
+        typed &= ~(steps & scalars);
+    }
     __mmask64 selfs = filter->self_assign ? source1 & ~kept : 0;
     __mmask64 enumerations = filter->enum_cast ? sources & ~kept : 0;
     __mmask64 rows = filter->edges ? _mm512_mask_test_epi8_mask(listed & ~kept & ~truths, any, _mm512_set1_epi8(BUSTER_CHECK_REACH_EDGE_TRAITS)) : 0;
@@ -542,7 +573,8 @@ static void check_common_reach_step(const CheckCommonReachFilter* filter, const 
         const uint32_t node = first + lane;
         const bool assignment = (source1 >> lane & 1) != 0;
         const uint32_t source = assignment ? graph->operand1[node] : graph->operand0[node];
-        const bool constant = source < count && (filter->traits[source] & BUSTER_CHECK_TRAIT_INTEGER) != 0;
+        // (A const object's read narrowed by its conversion, #4584: check_common_integer_const_read.)
+        const bool constant = source < count && (filter->traits[source] & (BUSTER_CHECK_TRAIT_INTEGER | BUSTER_CHECK_TRAIT_ADDRESS)) != 0;
         const uint32_t source_width = constant ? check_common_reach_width(filter->widths, stream->value_types[source]) : 0;
         const uint32_t target_width = check_common_reach_width(filter->widths, stream->value_types[node]);
         const bool widening = source_width != 0 && target_width >= source_width;
@@ -568,16 +600,20 @@ static void check_common_reach_step(const CheckCommonReachFilter* filter, const 
         const uint32_t index = graph->operand1[node];
         const uint32_t classes = operand < count ? check_common_reach_class(filter, stream->value_types[operand]) : 0;
         const bool dereference = (dereferences >> lane & 1) != 0;
+        const bool step = (steps >> lane & 1) != 0;
         // Either order (`a[4]`, `4[a]`): check_common_own takes the operand that is an array or a pointer as the base (#4109).
         const uint32_t reversed = !dereference && index < count ? check_common_reach_class(filter, stream->value_types[index]) : 0;
-        const bool subscript = !dereference && index < count &&
+        const bool subscript = !dereference && !step && index < count &&
                                (((filter->traits[index] & BUSTER_CHECK_TRAIT_INTEGER) != 0 && (classes & BUSTER_CHECK_CLASS_ARRAY) != 0) ||
                                 (operand < count && (filter->traits[operand] & BUSTER_CHECK_TRAIT_INTEGER) != 0 && (reversed & BUSTER_CHECK_CLASS_ARRAY) != 0));
         TypeId index_type = 0;
+        // (A negative constant, sign-extended, is large too: a pointer's step back by one is forward by its magnitude.)
+        // (A step's array operand, which it decays itself, may be a flexible array member's emulation: unbounded.)
+        const uint32_t unbounded = BUSTER_CHECK_CLASS_UNBOUNDED | (step ? BUSTER_CHECK_CLASS_ARRAY : 0u);
         const bool large = !dereference && index < count && (filter->traits[index] & BUSTER_CHECK_TRAIT_INTEGER) != 0 &&
-                           (classes & BUSTER_CHECK_CLASS_UNBOUNDED) != 0 && check_common_stream_integer(stream, index, &index_type) >= 127;
+                           (classes & unbounded) != 0 && check_common_stream_integer(stream, index, &index_type) >= 127;
         const bool reversed_large = !dereference && operand < count && (filter->traits[operand] & BUSTER_CHECK_TRAIT_INTEGER) != 0 &&
-                                    (reversed & BUSTER_CHECK_CLASS_UNBOUNDED) != 0 && check_common_stream_integer(stream, operand, &index_type) >= 127;
+                                    (reversed & unbounded) != 0 && check_common_stream_integer(stream, operand, &index_type) >= 127;
         kept |= (uint64_t)(subscript || large || reversed_large || (dereference && (classes & BUSTER_CHECK_CLASS_NULLPTR) != 0) ? 1u : 0u) << lane;
     }
     rows &= ~kept;

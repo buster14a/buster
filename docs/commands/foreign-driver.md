@@ -97,7 +97,8 @@ requirements. [Command index](README.md).
   exporter, the member between two namesakes, and a regular reference that
   needs the namesake), and a provider with a name of its own needed for a
   reference a later member or object defines, and its own provider in turn
-  (#4631).
+  (#4631), and a library of a soname of its own that a needed library lists,
+  passed over as GNU ld's needed list passes it (#4652).
   `SHF_LINK_ORDER` sections (#4305) are ordered by their linked sections'
   addresses, and kept by section GC exactly when those are, as lld keeps them;
   `foreign_link_order_test.c` (`tests/foreign/link-order`) links the issue's

@@ -338,6 +338,8 @@ enum
     // A K&R definition's parameter whose promoted type a library builtin's prototype doesn't accept, but its declared
     // type does up to qualifiers: clang's GNU merge of the definition with the builtin (#4535).
     CHECK_WARNING_ID_KNR_PROMOTED_PARAMETER,
+    // A scalar member or element of an aggregate initialized by one value in braces of its own (#4531).
+    CHECK_WARNING_ID_BRACED_SCALAR_INIT,
     CHECK_WARNING_ID_COUNT,
 };
 
@@ -453,6 +455,9 @@ typedef enum CheckWarningEventKind
     // format's first argument to check on a function that isn't variadic (#147, -Wgcc-compat), at the declaration's name,
     // named as CHECK_WARNING_EVENT_UNKNOWN_ATTRIBUTE's are.
     CHECK_WARNING_EVENT_GCC_VARIADIC,
+    // A declaration in a for statement's first clause before C99 (#4644, -Wgcc-compat), at its first token: "GCC does
+    // not allow variable declarations in for loop initializers before C99".
+    CHECK_WARNING_EVENT_GCC_FOR_DECLARATION,
     // target's string clang's checkTargetAttr doesn't take (#147, check_input_target_warning), at the string: the string's
     // first token in the payload's token, the warning's case and its piece of the string in its data.
     CHECK_WARNING_EVENT_TARGET_UNSUPPORTED,
@@ -744,6 +749,9 @@ typedef enum CheckWarningEventKind
     // payload.first_type its promoted type, payload.data that type's typedef spelling (or 0) and payload.second_type the
     // builtin's parameter type, which the renderer spells from the builtin's row where it can.
     CHECK_WARNING_EVENT_KNR_PROMOTED_PARAMETER,
+    // A scalar sub-object's one value in braces of its own (#4531, clang's warn_braces_around_init), at its `{`, the
+    // braces its range.
+    CHECK_WARNING_EVENT_BRACED_SCALAR_INIT,
     CHECK_WARNING_EVENT_KIND_COUNT,
 } CheckWarningEventKind;
 

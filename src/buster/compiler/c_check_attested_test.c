@@ -1044,6 +1044,7 @@ static const CheckAttestedField check_attested_input_fields[] =
     { "constant_warning_ignored", CHECK_ATTESTED_FIELD_OWN },
     { "body_declarations", CHECK_ATTESTED_FIELD_OWN },
     { "declaration_bodies", CHECK_ATTESTED_FIELD_OWN },
+    { "library_builtins", CHECK_ATTESTED_FIELD_OWN },
     { "parameters", CHECK_ATTESTED_FIELD_OWN },
     { "parameter_next", CHECK_ATTESTED_FIELD_OWN },
     { "control_owners", CHECK_ATTESTED_FIELD_OWN },

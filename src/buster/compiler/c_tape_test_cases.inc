@@ -1,4 +1,10 @@
     {
+        .name = "__PRETTY_FUNCTION__ of a definition without a prototype after a declaration with one: clang's `()` (#4601)",
+        .argument = 5,
+        .expected = 15,
+        .source = "static long f3(void);\nstatic long f3()\n{\n    return (long)sizeof __PRETTY_FUNCTION__;\n}\nlong run(long x)\n{\n    return f3() + x;\n}\n",
+    },
+    {
         .name = "musttail returns made jumps, 200,000 deep in a bounded stack (#4245)",
         .argument = 10,
         .expected = 262398252933,
@@ -7331,11 +7337,52 @@
         .loud = true,
     },
     {
+        .name = "steps inside their objects and exact fits from them stay on the path, a global's through its register address (#4507)",
+        .argument = 5,
+        .expected = 20,
+        .source_path = "tests/tape/fortify/derived-fit.c",
+        .loud = true,
+    },
+    {
         .name = "a static object's flexible array member initialized, and an automatic one's by an empty list (#4332)",
         .argument = 17,
         .expected = 27,
         .loud = true,
         .source_path = "tests/tape/valid-units/flexible-static.c",
+    },
+    {
+        .name = "a static object's flexible array member initialized by a string, with braces and without (#4519)",
+        .argument = 17,
+        .expected = 315,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/flexible-static-string.c",
+    },
+    {
+        .name = "scalars in braces of their own under -w, static and automatic, narrowed (#4531)",
+        .argument = 17,
+        .expected = 109,
+        .source_path = "tests/tape/valid-units/braced-scalars.c",
+    },
+    {
+        .name = "constants wider than their targets where no path reaches them, and bit patterns, stay on the path with warnings (#4530)",
+        .argument = 17,
+        .expected = 24,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/width-unreached-quiet.c",
+    },
+    {
+        .name = "const objects' reads whose conversions keep their values stay on the path with warnings (#4584)",
+        .argument = 17,
+        .expected = 247,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/const-reads.c",
+    },
+    {
+        .name = "pointer steps clang keeps quiet, a bounded array's in a static initializer too, stay on the path with warnings (#4526)",
+        .argument = 17,
+        .expected = 32,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/pointer-steps.c",
     },
     {
         .name = "mode attributes clang knows, of types the path doesn't have too (#4332)",
@@ -7416,7 +7463,7 @@
     {
         .name = "objects in named sections, functions aligned past 16 and no_builtin (#4252)",
         .argument = 1,
-        .expected = 15749507,
+        .expected = 15749510,
         .loud = true,
         .source_path = "tests/tape/selfhost/placed.c",
     },
@@ -7426,6 +7473,30 @@
         .expected = 42084002,
         .loud = true,
         .source_path = "tests/tape/selfhost/placed-labels.c",
+    },
+    {
+        // (pick's own parameters come first: its result's, one ending in an attribute, and the attribute after
+        // pick_own's declarator, clang's own, are no definition's -Wgcc-compat, tape_cc_definition_refused.)
+        .name = "definitions returning pointers to functions, with attributes after their own parameters (#4252)",
+        .argument = 3,
+        .expected = 44,
+        .loud = true,
+        .source = "static long add_one(long v)\n"
+                  "{\n"
+                  "    return v + 1;\n"
+                  "}\n"
+                  "static long (*pick(long which))(long v __attribute__((unused)))\n"
+                  "{\n"
+                  "    return which != 0 ? add_one : 0;\n"
+                  "}\n"
+                  "static long (*pick_own(long which))(long) __attribute__((no_builtin(\"memcpy\")))\n"
+                  "{\n"
+                  "    return which != 0 ? add_one : 0;\n"
+                  "}\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    return pick(x)(x) * 10 + pick_own(x)(x);\n"
+                  "}\n",
     },
     {
         .name = "an unused deprecated typedef stays on the path (#4252: clang's avx512bf16intrin.h has one)",

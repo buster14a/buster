@@ -769,6 +769,11 @@ static __attribute__((noinline, cold)) bool tape_cc_vector_binary(TapeCC* cc, ui
         const uint32_t type = compare ? tape_cc_vector_type(cc, tape_cc_vector_signed(size), bytes / size) : a->type;
         tape_v_result(cc, a, type, left, bytes);
         b->kind = TAPE_VALUE_VOID;
+        if (__builtin_expect(token == TAPE_STAR && is_float, 0))
+        {
+            // (A floating vector's product, which clang fuses with its sum and the path leaves: #4451.)
+            tape_cc_fma_product(cc, (uint32_t)(a - cc->values));
+        }
     }
     if (known && cc->bail == NULL)
     {
