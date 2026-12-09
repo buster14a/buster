@@ -7540,6 +7540,13 @@
         .loud = true,
     },
     {
+        .name = "typeof of a value that is no object is unqualified: unary + and -, a comma, postfix ++ and --, a qualified cast, a statement expression (#4683)",
+        .argument = 5,
+        .expected = 63052,
+        .source_path = "tests/tape/typeof/rvalue-qualifiers.c",
+        .loud = true,
+    },
+    {
         .name = "typeof inside a declaration's specifiers: enumerators' values, members' types, typeofs of type names inside typeof's (#4622)",
         .argument = 5,
         .expected = 1429459,
