@@ -411,6 +411,9 @@ typedef enum TapeValueKind
 // 128-bit integer in a register or a constant alone, and no arm's, so no conversion check reads it; a load clears it.
 #define BUSTER_TAPE_VALUE_TEMPORARY 0x02u
 
+// A 128-bit integer in a register or a constant is a 64-bit value extended: by its sign with this flag, else by zeros.
+#define BUSTER_TAPE_VALUE_WIDE_SIGNED 0x02u
+
 // A vector in memory, or a record that holds one, whose value clang may know (#4252, tape_cc_vector_known): a compound
 // literal's object, a const vector constants initialized, a result made of those and of constants alone. Clang folds
 // what reads a scalar out of one (an element at a constant index, a builtin's scalar result) and may warn of the
@@ -1969,8 +1972,36 @@ static void tape_cc_collapse(TapeCC* cc, TapeValue* v)
     }
 }
 
+// A 128-bit integer held as its low 64 bits in a register (a 64-bit value converted, which stand for their extension:
+// BUSTER_TAPE_VALUE_WIDE_SIGNED) leaves it for 16 bytes of the frame, its high half made, since every reader of a
+// 128-bit object in memory reads 16 bytes (#4679). The register is free after.
+static __attribute__((noinline, cold)) void tape_cc_spill_wide(TapeCC* cc, TapeValue* v)
+{
+    const int32_t slot = tape_cc_temp_slot(cc, 16, 16);
+    const uint32_t reg = v->reg;
+    tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, reg, TAPE_RBP, slot);
+    if ((v->flags & BUSTER_TAPE_VALUE_WIDE_SIGNED) != 0)
+    {
+        tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 7, reg);
+        tape_x_imm8(cc, 63);
+        tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, reg, TAPE_RBP, slot + 8);
+    }
+    else
+    {
+        const TapeValue high = { .type = v->type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot + 8 };
+        tape_x_mov_mi(cc, &high, 0, 8);
+    }
+    cc->gp_free |= 1u << reg;
+    v->kind = TAPE_VALUE_LOCAL;
+    v->reg = TAPE_RBP;
+    v->disp = slot;
+    v->sym = 0;
+    v->index = 0;
+    v->flags = 0;
+}
+
 // The value at `v` leaves its general register(s) for a frame slot: a REG becomes a LOCAL temporary, an address or
-// an indirect object its slot's.
+// an indirect object its slot's; a 128-bit integer's register 16 bytes (tape_cc_spill_wide).
 static __attribute__((noinline)) void tape_cc_spill_value(TapeCC* cc, TapeValue* v)
 {
     if (cc->dead != 0)
@@ -1978,33 +2009,41 @@ static __attribute__((noinline)) void tape_cc_spill_value(TapeCC* cc, TapeValue*
         // Code that isn't kept can't move a value the kept code made: its registers are just lent, and
         // tape_cc_dead_leave restores them.
         tape_cc_release_registers(cc, v);
-        return;
     }
-    if (v->kind == TAPE_VALUE_IND)
+    else if (__builtin_expect(v->kind == TAPE_VALUE_REG && (v->type & BUSTER_TAPE_TYPE_DEPTH) == 0 &&
+                                  tape_class_in(cc->type_classes[v->type >> BUSTER_TAPE_TYPE_SHIFT], BUSTER_TAPE_CLASSES_WIDE128),
+                              0))
     {
-        // The address in one register first.
-        tape_cc_collapse(cc, v);
-    }
-    else if (v->kind == TAPE_VALUE_REG_DISP && v->disp != 0)
-    {
-        // This temporary leaves its register here. Form its address before the store with LEA: a spill may sit
-        // between a compare and its branch or SETcc, so adding the displacement in the slot would destroy flags.
-        tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, v->reg, v->reg, v->disp);
-    }
-    const int32_t slot = tape_cc_temp_slot(cc, 8, 8);
-    tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, v->reg, TAPE_RBP, slot);
-    cc->gp_free |= 1u << v->reg;
-    if (v->kind == TAPE_VALUE_IND)
-    {
-        v->kind = TAPE_VALUE_IND_SLOT;
-        v->sym = (uint32_t)slot;
+        tape_cc_spill_wide(cc, v);
     }
     else
     {
-        v->kind = TAPE_VALUE_LOCAL;
-        v->reg = TAPE_RBP;
-        v->disp = slot;
-        v->sym = 0;
+        if (v->kind == TAPE_VALUE_IND)
+        {
+            // The address in one register first.
+            tape_cc_collapse(cc, v);
+        }
+        else if (v->kind == TAPE_VALUE_REG_DISP && v->disp != 0)
+        {
+            // This temporary leaves its register here. Form its address before the store with LEA: a spill may sit
+            // between a compare and its branch or SETcc, so adding the displacement in the slot would destroy flags.
+            tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, v->reg, v->reg, v->disp);
+        }
+        const int32_t slot = tape_cc_temp_slot(cc, 8, 8);
+        tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, v->reg, TAPE_RBP, slot);
+        cc->gp_free |= 1u << v->reg;
+        if (v->kind == TAPE_VALUE_IND)
+        {
+            v->kind = TAPE_VALUE_IND_SLOT;
+            v->sym = (uint32_t)slot;
+        }
+        else
+        {
+            v->kind = TAPE_VALUE_LOCAL;
+            v->reg = TAPE_RBP;
+            v->disp = slot;
+            v->sym = 0;
+        }
     }
 }
 
