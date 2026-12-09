@@ -7,8 +7,10 @@
 # fetch-raddebugger.sh and hosted-offline.sh lua.
 # They cover a cold preparation (a cache miss, through retried failures), a warm one (a hit, with every source gone), a
 # consumer through an artifact-shaped copy, a missing file, a bad hash, a changed runner image, the image's packages
-# that the closure pins exactly (carried, and moved on another image, #2974) and a changed package list. apt-get, dpkg-query, sudo and curl are stand-ins; the .debs are real ones that dpkg-deb builds and reads, and
-# the mirrors are real Git repositories behind file:// upstreams.
+# that the closure pins exactly (carried, and moved on another image, #2974), those it needs above the release's
+# versions (floors, carried, lifting an older image and leaving a newer one as it is, #4650) and a changed package list.
+# apt-get, apt-cache, dpkg-query, sudo and curl are stand-ins; the .debs are real ones that dpkg-deb builds and reads,
+# and the mirrors are real Git repositories behind file:// upstreams.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 work=$(mktemp -d)
@@ -82,9 +84,12 @@ git -C "$work/sources/raddebugger" config uploadpack.allowAnySHA1InWant true
 export BUSTER_RADDEBUGGER_URL="file://$work/sources/raddebugger" BUSTER_RADDEBUGGER_COMMIT=$(git -C "$work/sources/raddebugger" rev-parse HEAD)
 
 # The runner image's packages (FIXTURE/status: NAME ARCH VERSION [DEPENDS]) and the archive's .debs, real ones. The image
-# has the list's toolchain packages and the RAD Debugger's build packages, an older zstd, and libimage, which tcl8.6 needs but the bundle doesn't hold. It also
-# has libpinned, which tcl8.6-dev pins exactly, as the real tcl8.6-dev pins the image's libtcl8.6 (and libc6-dbg pinned
-# its libc6, #2974), and pinner, which pins libpinned exactly: the bundle must carry both.
+# has the list's toolchain packages and the RAD Debugger's build packages, an older zstd, and libimage, which tcl8.6 needs
+# at a version the release's own meets, so the bundle doesn't hold it. It also has libpinned, which tcl8.6-dev pins
+# exactly, as the real tcl8.6-dev pins the image's libtcl8.6 (and libc6-dbg pinned its libc6, #2974), and pinner, which
+# pins libpinned exactly: the bundle must carry both. And it has libfloor 1.2, an update of the release's 1.0, which tcc
+# needs at least (as mesa 26.2.4 needs libdrm2 2.4.134 where the release has 2.4.131, #4650), and libfloor-common 1.2,
+# which libfloor 1.2 needs in turn: the bundle must carry both, so that an image with the release's versions installs it.
 make_deb()
 {
     local name=$1 version=$2 architecture=$3 depends=${4:-} directory="$work/debs/$1"
@@ -106,6 +111,7 @@ image_status()
     done
     printf 'zstd %s 1.0\nlibimage %s 1.0\n' "$native" "$native"
     pinned_status 1.0
+    floor_status 1.2
 }
 # libpinned and pinner at VERSION, as an image of the rollout has them.
 pinned_status()
@@ -118,17 +124,34 @@ moved_status()
     image_status | grep -v -e '^libpinned ' -e '^pinner '
     pinned_status "$1"
 }
+# libfloor and libfloor-common at VERSION, as an image of the rollout has them.
+floor_status()
+{
+    printf 'libfloor %s %s libfloor-common (>= %s)\nlibfloor-common %s %s\n' "$native" "$1" "$1" "$native" "$1"
+}
+# The image's status with libfloor and libfloor-common at VERSION instead.
+floor_moved_status()
+{
+    image_status | grep -v -e '^libfloor ' -e '^libfloor-common '
+    floor_status "$1"
+}
 make_deb gdb 2.0 "$native" 'libgdbdep (>= 2.0), gdb-common (= 2.0)'
 make_deb libgdbdep 2.0 "$native"
 make_deb gdb-common 2.0 all
-make_deb tcc 2.0 "$native"
+make_deb tcc 2.0 "$native" 'libfloor (>= 1.2)'
 make_deb linux-perf 2.0 "$native"
 make_deb qemu-user 1:2.0 "$native"
-make_deb tcl8.6 2.0 "$native" 'libimage'
+make_deb tcl8.6 2.0 "$native" 'libimage (>= 0.5)'
 make_deb tcl8.6-dev 2.0 "$native" 'tcl8.6 (= 2.0), libpinned (= 1.0)'
 make_deb zstd 1.1 "$native"
 make_deb libpinned 1.0 "$native"
 make_deb pinner 1.0 "$native" 'libpinned (= 1.0)'
+# The release's libimage, libfloor and libfloor-common, and the updates' libfloor and libfloor-common.
+make_deb libimage 1.0 "$native"
+make_deb libfloor 1.0 "$native" 'libfloor-common (>= 1.0)'
+make_deb libfloor-common 1.0 "$native"
+make_deb libfloor 1.2 "$native" 'libfloor-common (>= 1.2)'
+make_deb libfloor-common 1.2 "$native"
 # Whether the status has NAME at VERSION.
 installed_at()
 {
@@ -137,10 +160,10 @@ installed_at()
 
 # Stand-ins: sudo runs its command; getent resolves every name but FIXTURE/unresolvable's, unless pinned; curl answers DNS over
 # HTTPS with 192.0.2.7, serves FIXTURE/upstream and fails FIXTURE/fail-curl times first; dpkg-query reads
-# FIXTURE/status; apt-get updates (failing FIXTURE/fail-update times first), downloads a closure from the archive or
-# NAME=VERSION .debs into the working directory, or installs .debs given by path, checking their dependencies against
-# the status and each other, the installed packages' exact dependencies on them, and that nothing is downgraded without
-# --allow-downgrades. Every request is logged.
+# FIXTURE/status; apt-cache madison lists the archive's versions; apt-get updates (failing FIXTURE/fail-update times
+# first), downloads a closure from the archive or NAME=VERSION .debs into the working directory, or installs .debs given
+# by path, checking their dependencies against the status and each other, the installed packages' versioned
+# dependencies on them, and that nothing is downgraded without --allow-downgrades. Every request is logged.
 cat > "$work/bin/sudo" << 'SH'
 #!/usr/bin/env bash
 exec "$@"
@@ -210,6 +233,20 @@ while read -r name arch version depends; do
     printf '%b' "$line"
 done < "$FIXTURE/status"
 [ "$found" = true ] || [ "${#names[@]}" -eq 0 ] || { echo "dpkg-query: no packages found matching ${names[*]}" >&2; exit 1; }
+SH
+cat > "$work/bin/apt-cache" << 'SH'
+#!/usr/bin/env bash
+# madison NAME...: each version of NAME that the archive (FIXTURE/repository) has, as apt-cache prints them.
+set -euo pipefail
+printf '%s\n' "$*" >> "$FIXTURE/apt-cache-requests"
+[ "${1:-}" = madison ] || { echo "apt-cache stand-in: unexpected command ${1:-}" >&2; exit 100; }
+shift
+for name in "$@"; do
+    find "$FIXTURE/repository" -name "${name}_*.deb" -print0 | while IFS= read -r -d '' deb; do
+        read -r package version architecture <<< "$(dpkg-deb --show --showformat='${Package} ${Version} ${Architecture}' "$deb")"
+        printf '%10s | %s | file:%s fixture/main %s Packages\n' "$package" "$version" "$FIXTURE/repository" "$architecture"
+    done
+done
 SH
 cat > "$work/bin/apt-get" << 'SH'
 #!/usr/bin/env bash
@@ -300,13 +337,13 @@ for deb in "${arguments[@]}"; do
         exit 100
     fi
 done
-# An installed package that depends on one of them at exactly another version would have to go, which --no-remove
-# refuses.
+# An installed package that one of them would no longer satisfy (a version it depends on exactly, at least or below)
+# would have to go, which --no-remove refuses.
 while read -r name _ _ depends; do
     [ -z "${versions[$name]:-}" ] || continue
     while read -r dependency; do
-        if [[ "$dependency" =~ ^[[:space:]]*([^[:space:]\(]+)[[:space:]]*\(=[[:space:]]*([^\)]*)\) ]] && [ -n "${versions[${BASH_REMATCH[1]}]:-}" ]; then
-            [ "${versions[${BASH_REMATCH[1]}]}" = "${BASH_REMATCH[2]}" ] || { echo "apt-get stand-in: the installed $name depends on $dependency" >&2; exit 100; }
+        if [[ "$dependency" =~ ^[[:space:]]*([^[:space:]\(]+)[[:space:]]*\((<<|<=|=|>=|>>)[[:space:]]*([^\)]*)\) ]] && [ -n "${versions[${BASH_REMATCH[1]}]:-}" ]; then
+            dpkg --compare-versions "${versions[${BASH_REMATCH[1]}]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" || { echo "apt-get stand-in: the installed $name depends on $dependency" >&2; exit 100; }
         fi
     done < <(tr ',' '\n' <<< "$depends")
 done < "$FIXTURE/status"
@@ -317,10 +354,8 @@ for deb in "${arguments[@]}"; do
         name=${name//[[:space:]]/}
         have=${versions[$name]:-$(status_version "$name")}
         [ -n "$have" ] || { echo "apt-get stand-in: $(basename "$deb") depends on $name, which is not installable" >&2; exit 100; }
-        if [[ "$dependency" =~ \((=|\>=)[[:space:]]*([^\)]*)\) ]]; then
-            operator=${BASH_REMATCH[1]}
-            [ "$operator" = '=' ] && operator=eq || operator=ge
-            dpkg --compare-versions "$have" "$operator" "${BASH_REMATCH[2]}" || { echo "apt-get stand-in: unmet $dependency" >&2; exit 100; }
+        if [[ "$dependency" =~ \((<<|<=|=|>=|>>)[[:space:]]*([^\)]*)\) ]]; then
+            dpkg --compare-versions "$have" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" || { echo "apt-get stand-in: unmet $dependency" >&2; exit 100; }
         fi
     done < <(dpkg-deb --show --showformat='${Depends}\n' "$deb" | tr ',' '\n')
 done
@@ -347,7 +382,7 @@ requests()
 }
 reset_requests()
 {
-    rm -f "$work/apt-requests" "$work/curl-requests"
+    rm -f "$work/apt-requests" "$work/apt-cache-requests" "$work/curl-requests"
 }
 hide_sources()
 {
@@ -362,7 +397,7 @@ restore_sources()
 
 # The keys: apt's names the package list and the image, ci's the pinning scripts, including Lua's owner.
 keys=$(bash "$offline" keys)
-grep -qx 'apt-key=hosted-apt-v2-ubuntu26-20261101.1-[0-9a-f]\{16\}' <<< "$keys" || fail "unexpected apt key: $keys"
+grep -qx 'apt-key=hosted-apt-v3-ubuntu26-20261101.1-[0-9a-f]\{16\}' <<< "$keys" || fail "unexpected apt key: $keys"
 grep -qx 'ci-key=hosted-ci-v1-[0-9a-f]\{16\}' <<< "$keys" || fail "unexpected ci key: $keys"
 [ "$(ImageVersion=20261108.2 bash "$offline" keys | grep '^ci-key=')" = "$(grep '^ci-key=' <<< "$keys")" ] || fail 'the image changed the ci key'
 [ "$(ImageVersion=20261108.2 bash "$offline" keys | grep '^apt-key=')" != "$(grep '^apt-key=' <<< "$keys")" ] || fail 'the image did not change the apt key'
@@ -389,7 +424,7 @@ grep -q 'acquiring corpus failed (attempt 1 of 3)' "$work/log" || fail 'the down
 [ "$(grep -c -- '--simulate' "$work/apt-requests")" = 1 ] || fail 'the closure was not checked offline'
 [ "$(sort "$work/curl-requests" | uniq -d | grep -c .)" = 1 ] || fail 'a download other than the retried one was requested twice'
 manifest="$bundle/apt/MANIFEST"
-[ "$(head -n 1 "$manifest")" = 'format buster-hosted-apt 2' ] || fail 'the manifest has no format'
+[ "$(head -n 1 "$manifest")" = 'format buster-hosted-apt 3' ] || fail 'the manifest has no format'
 grep -qx "runner ubuntu26 20261101.1 .* $native" "$manifest" || fail 'the manifest does not record the runner'
 grep -qx "request $packages" "$manifest" || fail 'the manifest does not record the package list'
 for name in gdb libgdbdep tcc linux-perf qemu-user tcl8.6 tcl8.6-dev zstd; do
@@ -398,6 +433,11 @@ done
 # The image's libpinned, which tcl8.6-dev pins, and pinner, which pins it in turn, carried at the image's versions.
 grep -q 'carrying libpinned=1.0: ' "$work/log" && grep -q 'carrying pinner=1.0: ' "$work/log" || fail 'the pinned image packages were not carried'
 grep -q "^bundle libpinned:$native 1.0 " "$manifest" && grep -q "^bundle pinner:$native 1.0 " "$manifest" || fail 'the bundle lacks the carried packages'
+# The image's libfloor, which tcc needs above the release's version, and libfloor-common, which it needs in turn, carried
+# at the image's versions, beside them; libimage, which tcl8.6 needs at a version the release's own meets, is not.
+grep -q 'carrying libfloor=1.2: the closure needs at least this image'"'"'s version of it, above the release'"'"'s 1.0$' "$work/log" &&
+    grep -q 'carrying libfloor-common=1.2: ' "$work/log" || fail 'the floors were not carried'
+grep -q "^bundle libfloor:$native 1.2 " "$manifest" && grep -q "^bundle libfloor-common:$native 1.2 " "$manifest" || fail 'the bundle lacks the floors'
 [ "$(grep -c '^-o Acquire::Retries=3 download ' "$work/apt-requests")" = 2 ] || fail 'the carried packages were not downloaded once each'
 [[ " $packages " != *' valgrind '* ]] && ! grep -q valgrind "$manifest" || fail 'valgrind is still in the package list or the bundle'
 
@@ -463,7 +503,9 @@ for name in gdb libgdbdep gdb-common tcc linux-perf tcl8.6 tcl8.6-dev; do
 done
 installed_at qemu-user 1:2.0 || fail 'qemu-user was not installed'
 installed_at zstd 1.1 || fail 'zstd was not upgraded'
-installed_at libpinned 1.0 && installed_at pinner 1.0 || fail 'the carried packages moved on their own image'
+installed_at libpinned 1.0 && installed_at pinner 1.0 && installed_at libfloor 1.2 && installed_at libfloor-common 1.2 ||
+    fail 'the carried packages moved on their own image'
+[ "$(requests apt-cache-requests)" = 0 ] || fail 'a consumer read the package lists'
 grep -q -- '--allow-downgrades --no-remove' "$work/apt-requests" || fail 'the install would refuse a carried package'"'"'s downgrade, or remove the image'"'"'s packages'
 grep -qx "| \`zstd:$native\` | \`1.1\` | the bundle (the image had 1.0) |" "$work/summary" || fail 'the summary does not show the upgraded zstd'
 grep -qx "| \`tcl8.6-dev:$native\` | \`2.0\` | the bundle |" "$work/summary" || fail 'the summary does not list the bundle'"'"'s versions'
@@ -586,6 +628,49 @@ for moved in 1.1 0.9; do
     grep -qx "| \`libpinned:$native\` | \`1.0\` | the bundle (the image had $moved) |" "$work/summary" || fail "the summary does not show the image's libpinned $moved"
     grep -qx "| \`pinner:$native\` | \`1.0\` | the bundle (the image had $moved) |" "$work/summary" || fail "the summary does not show the image's pinner $moved"
 done
+# #4650: an older image of the rollout has the release's libfloor and libfloor-common, which the closure's tcc doesn't
+# accept. The bundle carries the newer image's versions as floors, so they move up to them.
+consume
+floor_moved_status 1.0 > "$work/status"
+: > "$work/summary"
+reset_requests
+ImageVersion=20261108.2 bash "$offline" apt-install "$work/consumer" > /dev/null 2> "$work/log" || { cat "$work/log" >&2; fail 'an older image could not install the floors'; }
+installed_at libfloor 1.2 && installed_at libfloor-common 1.2 && installed_at tcc 2.0 || fail 'the floors did not lift the older image'"'"'s packages'
+grep -qx "| \`libfloor:$native\` | \`1.2\` | the bundle (the image had 1.0) |" "$work/summary" || fail 'the summary does not show the lifted libfloor'
+[ "$(requests apt-cache-requests)" = 0 ] || fail 'a consumer read the package lists'
+# What happened on 2026-12-09: a bundle without them (format 2's) can't install there without a download.
+consume
+for name in libfloor libfloor-common; do
+    rm "$work/consumer/apt/${name}_1.2_$native.deb"
+    sed -i "/^bundle $name:/d" "$work/consumer/apt/MANIFEST"
+done
+floor_moved_status 1.0 > "$work/status"
+if ImageVersion=20261108.2 bash "$offline" apt-install "$work/consumer" > /dev/null 2> "$work/log"; then fail 'a bundle without the floors installed on an image that lacks them'; fi
+grep -q 'do not install on this one (ubuntu26 20261108.2 ' "$work/log" && grep -q 'unmet libfloor (>= 1.2)' "$work/log" || fail 'the bundle without floors failed for another reason'
+# A newer image of the rollout, whose libfloor, libfloor-common and zstd are newer than the bundle's, and whose floorer
+# needs that libfloor: the bundle accepts them, so they stay, and nothing moves down. Its libpinned and pinner still
+# move down to the bundle's, which tcl8.6-dev pins (#2974).
+consume
+{
+    floor_moved_status 1.3 | grep -v -e '^zstd ' -e '^libpinned ' -e '^pinner '
+    printf 'floorer %s 1.0 libfloor (>= 1.3)\nzstd %s 1.2\n' "$native" "$native"
+    pinned_status 1.1
+} > "$work/status"
+: > "$work/summary"
+reset_requests
+ImageVersion=20261108.2 bash "$offline" apt-install "$work/consumer" > /dev/null 2> "$work/log" || { cat "$work/log" >&2; fail 'a newer image could not install the bundle'; }
+installed_at libfloor 1.3 && installed_at libfloor-common 1.3 && installed_at zstd 1.2 && installed_at floorer 1.0 || fail 'the bundle moved a newer image'"'"'s packages down'
+installed_at libpinned 1.0 && installed_at pinner 1.0 && installed_at tcc 2.0 || fail 'the pinned packages did not move to the bundle'"'"'s versions'
+! grep -q -e "libfloor_1.2_$native.deb" -e "zstd_1.1_$native.deb" "$work/apt-requests" || fail 'apt was given what the newer image keeps'
+grep -q "::warning title=Offline hosted inputs::libfloor:$native is the runner image's 1.3, newer than the bundle's 1.2, which the bundle accepts: it stays" "$work/log" ||
+    fail 'the kept libfloor was not warned about'
+grep -qx "| \`zstd:$native\` | \`1.2\` | the runner image (newer than the bundle's 1.1) |" "$work/summary" || fail 'the summary does not show the kept zstd'
+grep -qx '3 of the runner image'"'"'s own packages differ from the recorded versions.' "$work/summary" || fail 'the summary does not count the kept packages'
+# On the bundle's own image, a package newer than the bundle's is not this image's: it fails.
+consume
+image_status | sed "s/^zstd $native 1.0$/zstd $native 1.2/" > "$work/status"
+if bash "$offline" apt-install "$work/consumer" > /dev/null 2> "$work/log"; then fail 'the bundle'"'"'s own image with a newer zstd was accepted'; fi
+grep -q "zstd:$native is installed at 1.2, not at the recorded 1.1" "$work/log" || fail 'the newer zstd was not named'
 # What happened on 2026-11-18: a bundle that doesn't carry them (format 1's) can't install there without a download.
 consume
 for name in libpinned pinner; do
@@ -609,6 +694,16 @@ rm -rf "$work/uncarried/apt"
 if bash "$offline" prepare "$work/uncarried" 2> "$work/log"; then fail 'a pinned package missing from the archive was not reported'; fi
 grep -q 'apt-get download failed 3 times' "$work/log" || fail 'the failed download of the pinned package was not the reason'
 mv "$work/libpinned.hidden" "$work/repository/libpinned_1.0_$native.deb"
+
+# #4650: a floor's image version that the archive no longer has (an update superseded it) can't be carried. The
+# preparation warns and goes on without it: the bundle installs here, and on images with that version or a newer one.
+mv "$work/repository/libfloor_1.2_$native.deb" "$work/libfloor.hidden"
+rm -rf "$work/uncarried/apt"
+bash "$offline" prepare "$work/uncarried" 2> "$work/log" || { cat "$work/log" >&2; fail 'a superseded floor failed the preparation'; }
+grep -q "::warning title=Offline hosted inputs::the closure needs at least this image's libfloor=1.2, above the release's 1.0, and the archive no longer has it" "$work/log" ||
+    fail 'the superseded floor was not warned about'
+! grep -q -e '^bundle libfloor:' -e '^bundle libfloor-common:' "$work/uncarried/apt/MANIFEST" || fail 'a floor the archive lacks was carried'
+mv "$work/libfloor.hidden" "$work/repository/libfloor_1.2_$native.deb"
 
 # A changed package list, release or architecture, or a malformed manifest: the bundle is not this setup's.
 check_manifest()
@@ -646,4 +741,4 @@ grep -q 'cloudflare-dns.com/dns-query?name=archive.ubuntu.com&type=A' "$work/cur
 printf '127.0.0.1 localhost\n# pinned\n192.0.2.7 archive.ubuntu.com mirror.example # pin\n198.51.100.1 GitHub.com\n' > "$work/drill-hosts"
 BUSTER_HOSTS_FILE="$work/drill-hosts" bash "$root/tools/ci/hosts-down.sh" archive.ubuntu.com github.com || fail 'the drill could not edit its table'
 [ "$(cat "$work/drill-hosts")" = "$(printf '127.0.0.1 localhost\n# pinned\n192.0.2.7 mirror.example # pin\n127.0.0.1 archive.ubuntu.com\n::1 archive.ubuntu.com\n127.0.0.1 github.com\n::1 github.com')" ] || { cat "$work/drill-hosts" >&2; fail 'the drill left an earlier address for a host it took down'; }
-printf 'hosted-offline: cold (retried) and warm preparation, the consumer'"'"'s offline install and reads, missing files, bad hashes, image and package-list changes, carried exact pins on images that moved them, repairs and DNS-over-HTTPS pins checked\n'
+printf 'hosted-offline: cold (retried) and warm preparation, the consumer'"'"'s offline install and reads, missing files, bad hashes, image and package-list changes, carried exact pins and floors on images that moved them, repairs and DNS-over-HTTPS pins checked\n'

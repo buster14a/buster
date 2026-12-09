@@ -1353,6 +1353,14 @@ static __attribute__((unused)) AssemblyResult tape_assembly_print(const uint8_t*
         assembly.reason = ok ? assembly.reason : assembly.reason != NULL ? assembly.reason : "relocations in a zero-fill section";
         const bool comment = ok && strcmp(name, ".comment") == 0 && relocation_count == 0 && assembly.defined_begin[s] == assembly.defined_begin[s + 1] &&
                              tape_assembly_ident(&text, header, bytes);
+        if (ok && !comment && strchr(name, '\\') != NULL)
+        {
+            // A section's name with a backslash (#4252: a section attribute's `literal\x`) has no spelling GNU as, clang
+            // and Buster's assembler read alike: GNU as and Buster's read a quoted name's escapes, which clang's
+            // ELFAsmParser takes as they are, and Buster's refuses one unquoted. The full pipeline's -S prints GNU as's.
+            ok = false;
+            assembly.reason = "a section's name with a backslash, which GNU as and clang read apart";
+        }
         if (ok && !comment)
         {
             // A section linked to another (SHF_LINK_ORDER, -fpatchable-function-entry's, #4251) names it by its section's

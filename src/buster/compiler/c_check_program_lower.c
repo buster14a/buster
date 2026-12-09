@@ -24023,7 +24023,8 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         uint32_t declared = 0;
         // -fstack-protector's buffers among the parameters and the declared locals (#3558, check_lower_guard_buffer).
         const bool guard_buffers = program->stack_protector == BUSTER_PREDEFINES_SSP_ON;
-        // A K&R definition's callers pass its parameters' promoted types, its ABI's (CHECK_INPUT_FUNCTION_KR).
+        // A K&R definition's callers pass its type's parameters, its ABI's (CHECK_INPUT_FUNCTION_KR): their promoted types, or
+        // the declared ones where it merged with a prototype by clang's GNU rule (#4615).
         const bool kr = (input->function_flags[body.declaration] & CHECK_INPUT_FUNCTION_KR) != 0;
         // ABI locals are the full signature's contiguous prefix, not the compact list of names. An unnamed parameter
         // still consumes its register(s) or stack slot; only the source object's binding is absent (#792).
@@ -24036,7 +24037,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         {
             const bool named = parameter != BUSTER_CHECK_NONE && check_sparse_get(input->parameters, parameter) == p;
             const TypeId declared_type = named ? input->declared_types[parameter] : parameter_types[p];
-            const TypeId parameter_type = kr ? check_input_kr_parameter_type(types, declared_type) : declared_type;
+            const TypeId parameter_type = kr ? parameter_types[p] : declared_type;
             writer->guard_buffer |= guard_buffers && check_lower_guard_buffer(types, declared_type);
             // A plain scalar parameter of a prototype is a temporary of its class, as a plain scalar local is (below), and
             // check_lower_passed takes its type.
@@ -24200,7 +24201,9 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
              parameter != BUSTER_CHECK_NONE && status->status == CHECK_PROGRAM_OK; parameter = check_sparse_get(input->parameter_next, parameter))
         {
             const TypeId declared_type = input->declared_types[parameter];
-            const TypeId incoming_type = check_input_kr_parameter_type(types, declared_type);
+            // Its type's parameter (#4615: a merged definition's is the declared type, which needs no conversion).
+            const uint32_t index = check_sparse_get(input->parameters, parameter);
+            const TypeId incoming_type = index < parameter_count ? parameter_types[index] : check_input_kr_parameter_type(types, declared_type);
             if (incoming_type != type_unqualified(declared_type))
             {
                 const CheckInputAttributes* attributes = check_input_attributes_at(input, parameter);

@@ -4893,7 +4893,13 @@ are the later parts.
     again and needs the members only such libraries still keep out
     (`foreign_settle`), which join the empty next round, and the rounds
     resume. No round can then bring a reference before those libraries but
-    the members' own, which come after them. A member before the reference
+    the members' own, which come after them. So does a namesake after a
+    library's reference that the list names, needed for no object's
+    reference before it (`foreign_library_passed`, #4630): GNU ld passes
+    over it, the name still undefined, and loads the member after it; that
+    reference then takes no library for its provider
+    (`foreign_library_export_at`, `foreign_archive_defines`), and the
+    member's definition satisfies it. A member before the reference
     still loads for neither GNU ld nor lld, which keeps the first library of
     a soname. A shadowed library under `--no-as-needed` keeps its
     name needed when the keep pass rebuilds the needs from their roots, as
@@ -4958,9 +4964,13 @@ are the later parts.
     root (`foreign_needed_library`). When the keep pass rebuilds the needs,
     a placed provider stays for a reference that a definition after it
     satisfies (`foreign_library_unsatisfied`), and the unversioned
-    providers' pass (`foreign_retain_unversioned`) needs a provider of a
-    shared name for such a reference of a root or placed library before it,
-    as GNU ld has the reference undefined when the provider comes. The version check refuses a
+    providers' pass (`foreign_retain_unversioned`) needs a provider for such
+    a reference of a root or placed library before it, as GNU ld has the
+    reference undefined when the provider comes, whether the provider's name
+    is shared or its own (#4631; lld counts the later definition and drops
+    it). Where no two libraries share a name, that pass places the provider
+    itself, as `foreign_list_names` reads no list there, so that its own
+    references place theirs in turn. The version check refuses a
     reference whose provider the program doesn't load, or that only a
     shadowed or eclipsed library exports, for an executable only
     (`ForeignCommand.output_shared`), as GNU ld leaves a shared library's to
