@@ -1428,43 +1428,49 @@ static __attribute__((noinline)) void tape_x_global(TapeCC* cc, uint32_t op, uin
     cc->cp = p + 5;
 }
 
-// op reg, m for an operand with an index register or one at a symbol.
-static __attribute__((noinline)) void tape_x_rm_slow(TapeCC* cc, uint32_t op, uint32_t reg, const TapeValue* m, uint32_t tail)
+// op reg, m: m is LOCAL, IND or GLOBAL. `tail` counts the instruction's bytes after the operand (an immediate's),
+// which a pc-relative operand's addend needs.
+// Flattened single out-of-line slow path for globals, indexed operands, SIB bases, and mandatory-prefix instructions.
+static __attribute__((noinline)) void tape_x_rm_other(TapeCC* cc, uint32_t op, uint32_t reg, const TapeValue* m, uint32_t tail)
 {
-    if (m->kind == TAPE_VALUE_IND)
+    if (m->kind == TAPE_VALUE_LOCAL || m->kind == TAPE_VALUE_IND)
     {
-        const uint32_t index = m->index & 15u;
-        const uint32_t scale = (m->index >> 4) & 3u;
-        const uint32_t base = m->reg;
-        const int32_t disp = m->disp;
-        uint8_t* p = tape_x_head(cc->cp, op, reg, index, base);
-        const bool none = disp == 0 && (base & 7u) != 5u;
-        const bool small = disp == (int32_t)(int8_t)disp;
-        const uint32_t mod = none ? 0u : (small ? 1u : 2u);
-        p[0] = (uint8_t)((mod << 6) | ((reg & 7u) << 3) | 4u);
-        p[1] = (uint8_t)((scale << 6) | ((index & 7u) << 3) | (base & 7u));
-        memcpy(p + 2, &disp, 4);
-        cc->cp = p + 2 + (none ? 0 : (small ? 1 : 4));
+        if (m->index == 0)
+        {
+            const uint32_t base = m->reg;
+            const int32_t disp = m->disp;
+            const uint32_t direct = BUSTER_TAPE_X_HOME(m);
+            BUSTER_TAPE_HOME_MISUSE(cc, base, direct);
+            uint8_t* p = tape_x_head(cc->cp, op, reg, 0, base);
+            const uint32_t sib = (uint32_t)((base & 7u) == 4u) & (direct ^ 1u);
+            const bool none = disp == 0 && (base & 7u) != 5u;
+            const bool small = disp == (int32_t)(int8_t)disp;
+            const uint32_t mod = (none ? 0u : (small ? 1u : 2u)) | (direct * 3u);
+            p[0] = (uint8_t)((mod << 6) | ((reg & 7u) << 3) | (base & 7u));
+            p[1] = 0x24;
+            p += 1 + sib;
+            memcpy(p, &disp, 4);
+            cc->cp = p + ((none ? 0u : (small ? 1u : 4u)) & (direct - 1u));
+        }
+        else
+        {
+            const uint32_t index = m->index & 15u;
+            const uint32_t scale = (m->index >> 4) & 3u;
+            const uint32_t base = m->reg;
+            const int32_t disp = m->disp;
+            uint8_t* p = tape_x_head(cc->cp, op, reg, index, base);
+            const bool none = disp == 0 && (base & 7u) != 5u;
+            const bool small = disp == (int32_t)(int8_t)disp;
+            const uint32_t mod = none ? 0u : (small ? 1u : 2u);
+            p[0] = (uint8_t)((mod << 6) | ((reg & 7u) << 3) | 4u);
+            p[1] = (uint8_t)((scale << 6) | ((index & 7u) << 3) | (base & 7u));
+            memcpy(p + 2, &disp, 4);
+            cc->cp = p + 2 + (none ? 0 : (small ? 1 : 4));
+        }
     }
     else
     {
         tape_x_global(cc, op, reg, m->sym, (int64_t)m->disp - 4 - (int64_t)tail, R_X86_64_PC32);
-    }
-}
-
-// op reg, m: m is LOCAL, IND or GLOBAL. `tail` counts the instruction's bytes after the operand (an immediate's),
-// which a pc-relative operand's addend needs.
-// An operand that isn't a local or an indirect object without an index, or an instruction tape_x_rb_any doesn't
-// build.
-static __attribute__((noinline)) void tape_x_rm_other(TapeCC* cc, uint32_t op, uint32_t reg, const TapeValue* m, uint32_t tail)
-{
-    if ((m->kind == TAPE_VALUE_LOCAL || m->kind == TAPE_VALUE_IND) && m->index == 0)
-    {
-        tape_x_rb_slow(cc, op, reg, m->reg, m->disp, BUSTER_TAPE_X_HOME(m));
-    }
-    else
-    {
-        tape_x_rm_slow(cc, op, reg, m, tail);
     }
 }
 
@@ -1517,13 +1523,12 @@ static void tape_x_mov_ri(TapeCC* cc, uint32_t reg, int64_t value, bool keep_fla
     }
     else if (value == (int64_t)(uint32_t)value)
     {
-        uint8_t* p = cc->cp;
-        p[0] = 0x41;
-        p += reg >> 3;
-        p[0] = (uint8_t)(0xb8u | (reg & 7u));
-        const uint32_t low = (uint32_t)value;
-        memcpy(p + 1, &low, 4);
-        cc->cp = p + 5;
+        uint8_t* const p = cc->cp;
+        const uint32_t high = reg >> 3;
+        uint64_t word = ((uint64_t)(uint32_t)value << 8) | (0xb8u | (reg & 7u));
+        word = high ? (word << 8) | 0x41u : word;
+        memcpy(p, &word, 8);
+        cc->cp = p + 5u + high;
     }
     else if (value == (int64_t)(int32_t)value)
     {
@@ -1618,8 +1623,8 @@ static const uint16_t tape_x_store_ops[TAPE_CLASS_COUNT] = {
 static inline uint32_t tape_cc_jump(TapeCC* cc, uint32_t chain)
 {
     uint8_t* const p = cc->cp;
-    p[0] = 0xe9;
-    memcpy(p + 1, &chain, 4);
+    const uint64_t word = ((uint64_t)chain << 8) | 0xe9u;
+    memcpy(p, &word, 8);
     cc->cp = p + 5;
     return (uint32_t)(p + 1 - cc->text);
 }
@@ -1627,9 +1632,8 @@ static inline uint32_t tape_cc_jump(TapeCC* cc, uint32_t chain)
 static inline uint32_t tape_cc_jump_if(TapeCC* cc, uint32_t condition, uint32_t chain)
 {
     uint8_t* const p = cc->cp;
-    p[0] = 0x0f;
-    p[1] = (uint8_t)(0x80u | condition);
-    memcpy(p + 2, &chain, 4);
+    const uint64_t word = ((uint64_t)chain << 16) | ((0x80u | condition) << 8) | 0x0fu;
+    memcpy(p, &word, 8);
     cc->cp = p + 6;
     return (uint32_t)(p + 2 - cc->text);
 }

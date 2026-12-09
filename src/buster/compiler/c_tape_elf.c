@@ -86,8 +86,12 @@ struct TapeSectionBytes
 #define BUSTER_TAPE_CALL_FORMAT   0x08u
 // A deprecated or unavailable function's: a call is clang's -Wdeprecated-declarations, or its error (#3820).
 #define BUSTER_TAPE_CALL_DEPRECATED 0x10u
-// The library's abs, labs, llabs, fabs, fabsf or fabsl: its argument's type is looked at (-Wabsolute-value, #3820).
+// The library's abs, labs, llabs, fabs, fabsf or fabsl (-Wabsolute-value, #3820), or one of the fortified
+// memory/string functions (memcpy, memmove, mempcpy, memset, strcpy, stpcpy, strcat, strncpy, stpncpy, strncat;
+// -Wfortify-source, #4293): both share bit 0x20 so tape_cc_call skips the cold fortify/memset/abs checks on
+// every ordinary call.
 #define BUSTER_TAPE_CALL_ABS      0x20u
+#define BUSTER_TAPE_CALL_FORTIFY  BUSTER_TAPE_CALL_ABS
 // A function one declaration of which spelled a transparent union's parameter and another its first member's type:
 // clang's parameter is that type alone, so a call is asked of its arguments again (tape_cc_plain_check, #3820).
 #define BUSTER_TAPE_CALL_PLAIN    0x40u
