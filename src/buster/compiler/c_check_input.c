@@ -424,6 +424,10 @@ typedef enum CheckInputMessage
     // variables must have global storage" at the keyword, '__thread' for GNU's (`detail` 1); recovered, the declaration
     // read on.
     CHECK_INPUT_THREAD_NON_GLOBAL,
+    // A block's function declaration with static storage class (#4627, clang's err_static_block_func): "function
+    // declared in block scope cannot have 'static' storage class" at the keyword; recovered, the declaration read on
+    // without a storage class, as clang's getFunctionStorageClass takes it (SC_None).
+    CHECK_INPUT_BLOCK_STATIC_FUNCTION,
     // A prototype parameter's storage class other than register (#2498), at its keyword; the recovered parameter
     // keeps its declared type without that storage class.
     CHECK_INPUT_PARAMETER_STORAGE,
@@ -643,6 +647,7 @@ static const char* const check_input_messages[] =
     [CHECK_INPUT_DROPPED_SUPPRESS_DECLARATION] = "expected identifier or '('",
     [CHECK_INPUT_ASM_LABEL_CONFLICT] = "conflicting asm label",
     [CHECK_INPUT_THREAD_NON_GLOBAL] = "'_Thread_local' variables must have global storage",
+    [CHECK_INPUT_BLOCK_STATIC_FUNCTION] = "function declared in block scope cannot have 'static' storage class",
     [CHECK_INPUT_ENUM_INVALID_BASE] = "non-integral type is an invalid underlying type",
     [CHECK_INPUT_ENUM_VALUE_TYPE] = "integer constant expression must have integer type",
     [CHECK_INPUT_AUTO_INCOMPATIBLE_INITIALIZER] = "variable with deduced type has incompatible initializer",
@@ -1347,6 +1352,11 @@ struct CheckInput
     uint8_t* constant_warning_ignored;
     CheckSparseColumn body_declarations;
     CheckSparseColumn declaration_bodies;
+    // A function declaration clang gives a library builtin's ID (#4625, its BuiltinAttr): its own token where the first
+    // declaration of an enabled library builtin's name is compatible with the builtin's type
+    // (check_input_library_first_declaration), as at each redeclaration of external linkage linked to one; NONE
+    // elsewhere. A call's argument count error notes no such callee's declaration (check_driver_call_count).
+    CheckSparseColumn library_builtins;
     // At a body opening: its first named parameter token. At a parameter name: its zero-based ordinal in the full
     // parameter list, including unnamed parameters. These token roles are disjoint; no additional column is needed.
     CheckSparseColumn parameters;
@@ -14754,6 +14764,17 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
             }
             const bool function = type_kind(reader->types, type) == BUSTER_TYPE_KIND_FUNCTION;
             const bool file = reader->function_result == 0;
+            // A block's static function declaration (#4627): clang's error at the static keyword, after which it reads the
+            // declaration as one without a storage class (external linkage, a visible declaration's linkage inherited), so
+            // a call through it keeps its own diagnostics. Only this declarator's: the group keeps its storage class.
+            const bool block_static_function = valid && function && !file && is_static && !is_typedef;
+            if (block_static_function)
+            {
+                const uint32_t before = reader->output->report_count;
+                check_input_report(reader, check_input_static_token(parser, declaration_group, name), CHECK_INPUT_BLOCK_STATIC_FUNCTION);
+                valid = reader->output->report_count == before + 1 && check_input_recover_reports(reader, before);
+            }
+            const bool static_storage = is_static && !block_static_function;
             // A variable of type void is an error but an extern declaration's with no initializer, which clang takes
             // (#1447): its address is a pointer to void, and a definition of it later is the error. Any other gets
             // clang's "variable has incomplete type 'void'" at its name.
@@ -14796,7 +14817,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
             // A block's thread-local object without static or extern (#2420): clang's error at the keyword, which it reads
             // on from (C23's thread_local is spelled '_Thread_local' there, as clang names the specifier).
             uint32_t thread_keyword = BUSTER_CHECK_NONE;
-            for (uint32_t t = first; valid && thread_local && !function && !file && !is_static && storage != C_NAME_EXTERN && storage != C_NAME_PRIVATE_EXTERN &&
+            for (uint32_t t = first; valid && thread_local && !function && !file && !static_storage && storage != C_NAME_EXTERN && storage != C_NAME_PRIVATE_EXTERN &&
                                      t < name && thread_keyword == BUSTER_CHECK_NONE; t += 1)
             {
                 const uint32_t spelled = parser->tokens.names[t];
@@ -14816,7 +14837,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
             }
             else
             {
-                valid &= !thread_local || (!function && (file || is_static || storage == C_NAME_EXTERN));
+                valid &= !thread_local || (!function && (file || static_storage || storage == C_NAME_EXTERN));
             }
             // Explicit register variables' labels, and global register variables (#1846, the owner's decision on #1447), as
             // clang's Sema::ActOnVariableDeclarator checks them: a local's label must name a register clang knows; a
@@ -14828,16 +14849,16 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 check_input_register_label(reader, attributes, type, name, first, file, &invalid);
             }
             valid &= !file || (storage != C_NAME_AUTO && (storage != C_NAME_REGISTER || global_register));
-            valid &= !function || (storage != C_NAME_REGISTER && storage != C_NAME_AUTO && (file || !is_static));
+            valid &= !function || (storage != C_NAME_REGISTER && storage != C_NAME_AUTO && (file || !static_storage));
             // clang's CheckVariableDeclarationType (#1447): a variable of local storage (a block's, neither static nor
             // extern) whose type, or its array's element, has an address space.
-            if (valid && !file && !is_typedef && !function && !is_static && storage != C_NAME_EXTERN &&
+            if (valid && !file && !is_typedef && !function && !static_storage && storage != C_NAME_EXTERN &&
                 type_address_space(type_object_qualifiers(reader->types, type)) != 0)
             {
                 check_input_report(reader, name, CHECK_INPUT_ADDRESS_SPACE_AUTOMATIC);
                 valid = false;
             }
-            else if (valid && !file && !is_typedef && !function && !is_static && storage != C_NAME_EXTERN &&
+            else if (valid && !file && !is_typedef && !function && !static_storage && storage != C_NAME_EXTERN &&
                      __builtin_expect((type_object_qualifiers(reader->types, type) & BUSTER_TYPE_GC_MASK) == BUSTER_TYPE_GC_WEAK, 0))
             {
                 check_input_warning(reader, CHECK_WARNING_ID_IGNORED_ATTRIBUTES, CHECK_WARNING_EVENT_GC_WEAK_LOCAL, name, CHECK_WARNING_COMPLETE_AT_TOKEN, name);
@@ -14847,7 +14868,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
             if (__builtin_expect(valid && !file && !is_typedef && !function && storage != C_NAME_EXTERN && !initialized && !omitted_initializer && !invalid, 1) &&
                 __builtin_expect((type_qualifiers(type) & BUSTER_TYPE_CONST) != 0 || type_kind(reader->types, type_strip_aligned(reader->types, type)) == BUSTER_TYPE_KIND_STRUCT, 0))
             {
-                check_input_default_const(reader, name, type, !is_static, false);
+                check_input_default_const(reader, name, type, !static_storage, false);
             }
             // A file scope's or an extern's declaration may leave its type to be completed later, but not a definition
             // with an initializer: clang reports that one's incomplete type at its name, wherever it is.
@@ -14883,8 +14904,8 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 .is_typedef = is_typedef,
                 .file = file,
                 .function_definition = function && !is_typedef && kind == PARSE_KIND_L_BRACE,
-                .variable_definition = !function && !is_typedef && (initialized || (file && !is_static && storage != C_NAME_EXTERN)),
-                .external = file && !is_static,
+                .variable_definition = !function && !is_typedef && (initialized || (file && !static_storage && storage != C_NAME_EXTERN)),
+                .external = file && !static_storage,
             };
             // The entity's previous declaration, for GNU's multiversioning checks (#839) and the inline rules below.
             const uint32_t previous_handle = c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, parser->tokens.names[name]);
@@ -14895,18 +14916,18 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
             // The declaration's subjects as clang's attributes name them (#147, check_input_attribute_subjects): a typedef, a
             // function (inline or not), or a variable of global storage (a thread's or not, an external one's at file scope)
             // or local storage, each function-like by its type.
-            const bool global = !is_typedef && !function && (file || is_static || storage == C_NAME_EXTERN || thread_local);
+            const bool global = !is_typedef && !function && (file || static_storage || storage == C_NAME_EXTERN || thread_local);
             // A variable's definition, tentative or not, as clang's attributes see it, before its initializer: all but an
             // extern one's.
             const bool variable_definition = !is_typedef && !function && storage != C_NAME_EXTERN;
-            const bool external_object = !is_static && (file || storage == C_NAME_EXTERN) &&
+            const bool external_object = !static_storage && (file || storage == C_NAME_EXTERN) &&
                                          !(storage == C_NAME_EXTERN && previous_declaration < parser->tokens.count &&
                                            check_input_linkage(reader->declaration_bits, previous_declaration) == 1);
             const uint32_t variable_subjects = BUSTER_CHECK_SUBJECT_VARIABLE | BUSTER_CHECK_SUBJECT_NON_PARAMETER_VARIABLE |
                                                (variable_definition ? BUSTER_CHECK_SUBJECT_DEFINITION : 0) |
                                                (external_object ? BUSTER_CHECK_SUBJECT_EXTERNAL_OBJECT : 0) |
                                                (global ? BUSTER_CHECK_SUBJECT_GLOBAL | (thread_local ? BUSTER_CHECK_SUBJECT_THREAD_LOCAL : BUSTER_CHECK_SUBJECT_SHARED) |
-                                                             (file && !is_static ? BUSTER_CHECK_SUBJECT_EXTERNAL_GLOBAL : 0)
+                                                             (file && !static_storage ? BUSTER_CHECK_SUBJECT_EXTERNAL_GLOBAL : 0)
                                                        : BUSTER_CHECK_SUBJECT_LOCAL);
             const bool union_typedef = is_typedef && type_kind(reader->types, type_strip_aligned(reader->types, type)) == BUSTER_TYPE_KIND_UNION;
             const uint32_t subjects = check_input_type_subjects(reader->types, type) | (union_typedef ? BUSTER_CHECK_SUBJECT_UNION_TYPEDEF : 0) |
@@ -15021,7 +15042,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                     const IdentId identifier = parser->tokens.names[name];
                     const bool main_function = !reader->pp->options.freestanding && intern_length(reader->pp->table, identifier) == 4 &&
                                                memcmp(intern_bytes(reader->pp->table, identifier), "main", 4) == 0;
-                    check_input_cpu_dispatch_declaration(reader, attributes, name, type, previous_handle, is_inline, is_static, main_function,
+                    check_input_cpu_dispatch_declaration(reader, attributes, name, type, previous_handle, is_inline, static_storage, main_function,
                                                          kind == PARSE_KIND_L_BRACE ? i : BUSTER_CHECK_NONE, attribute_completion);
                 }
                 if (reader->target_versions && reader->output->multiversion_report_count == multiversion_reports)
@@ -15031,7 +15052,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                     const IdentId identifier = parser->tokens.names[name];
                     const bool main_function = !reader->pp->options.freestanding && intern_length(reader->pp->table, identifier) == 4 &&
                                                memcmp(intern_bytes(reader->pp->table, identifier), "main", 4) == 0;
-                    check_input_target_versions_declaration(reader, attributes, name, type, previous_handle, is_inline, is_static, main_function);
+                    check_input_target_versions_declaration(reader, attributes, name, type, previous_handle, is_inline, static_storage, main_function);
                 }
             }
             const uint32_t block_extern_reports = reader->output->report_count;
@@ -15096,7 +15117,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
             {
                 // GNU's cleanup attribute, which a variable of automatic storage in a block has, and any other declaration
                 // ignores.
-                const bool automatic = !file && !is_typedef && !function && !is_static && !thread_local && storage != C_NAME_EXTERN;
+                const bool automatic = !file && !is_typedef && !function && !static_storage && !thread_local && storage != C_NAME_EXTERN;
                 valid = check_input_cleanup_declaration(reader, attributes, name, type, automatic);
             }
             if (valid && function && !is_typedef && !reader->pp->options.freestanding && intern_length(reader->pp->table, parser->tokens.names[name]) == 4 &&
@@ -15113,10 +15134,10 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 }
                 else if (!is_inline)
                 {
-                    check_input_main_warnings(reader, type, declaration_group, name, i, is_static);
+                    check_input_main_warnings(reader, type, declaration_group, name, i, static_storage);
                 }
             }
-            else if (valid && !function && !is_typedef && ((file && !is_static) || (!file && storage == C_NAME_EXTERN)) && !reader->pp->options.freestanding &&
+            else if (valid && !function && !is_typedef && ((file && !static_storage) || (!file && storage == C_NAME_EXTERN)) && !reader->pp->options.freestanding &&
                      intern_length(reader->pp->table, parser->tokens.names[name]) == 4 && memcmp(intern_bytes(reader->pp->table, parser->tokens.names[name]), "main", 4) == 0)
             {
                 // clang's -Wmain: a variable named main with external linkage (at file scope, or extern in a block), at the
@@ -15190,10 +15211,10 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 // A loader_uninitialized variable's declaration defines it, without an initializer (#147).
                 // A global register variable (#1846) defines no object, its initializer ignored as clang's is.
                 const bool defines = ((((initialized && !function && !rejected_type) || (function && kind == PARSE_KIND_L_BRACE)) && !gnu_inline_only) ||
-                                      (!is_typedef && !function && !file && is_static) || loader != NULL) &&
+                                      (!is_typedef && !function && !file && static_storage) || loader != NULL) &&
                                      !global_register;
                 check_input_set_bit(reader->declaration_bits, name, BUSTER_CHECK_BITS_DEFINED, defines);
-                check_input_set_bit(reader->declaration_bits, name, BUSTER_CHECK_BITS_STATIC, !is_typedef && (is_static || function || storage == C_NAME_EXTERN || reader->function_result == 0));
+                check_input_set_bit(reader->declaration_bits, name, BUSTER_CHECK_BITS_STATIC, !is_typedef && (static_storage || function || storage == C_NAME_EXTERN || reader->function_result == 0));
                 check_input_set_bit(reader->declaration_bits, name, BUSTER_CHECK_BITS_REGISTER, storage == C_NAME_REGISTER);
                 check_input_set_bit(reader->output->declaration_bits, name, BUSTER_CHECK_BITS_THREAD_LOCAL, thread_local);
                 check_input_set_attributes_at(reader->output, name, attributes);
@@ -15216,8 +15237,8 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 // A file-scope constexpr object has internal linkage, as clang's C23 has it (#793), and so has a declaration
                 // with internal_linkage (#147, clang's getLVForNamespaceScopeDecl).
                 check_input_set_linkage(reader->declaration_bits, name, is_typedef || (!file && !function && storage != C_NAME_EXTERN) ? 0 :
-                                                                        is_static || (constexpr_decl && file) || internal != NULL ? 1 : 2);
-                if ((storage == C_NAME_EXTERN || (function && storage == 0)) && check_input_linkage(reader->declaration_bits, name) != 0)
+                                                                        static_storage || (constexpr_decl && file) || internal != NULL ? 1 : 2);
+                if ((storage == C_NAME_EXTERN || (function && (storage == 0 || block_static_function))) && check_input_linkage(reader->declaration_bits, name) != 0)
                 {
                     const uint32_t previous = c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, parser->tokens.names[name]);
                     if (previous != 0)
@@ -15343,7 +15364,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                         }
                     }
                 }
-                if (!is_typedef && !function && !file && is_static)
+                if (!is_typedef && !function && !file && static_storage)
                 {
                     check_input_static_local_warning(reader, first, type, i);
                 }
@@ -15361,7 +15382,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                     reader->initializer_declarations[i] = name;
                     check_input_visit(reader, i, BUSTER_CHECK_RESOLVE_DECLARATION);
                     reader->query_types[i] = type;
-                    const uint8_t static_initializer = is_static || reader->function_result == 0;
+                    const uint8_t static_initializer = static_storage || reader->function_result == 0;
                     if (BUSTER_CHECK_RARE(reader, static_initializers, i) != static_initializer)
                     {
                         check_input_rare_claim(reader, &reader->static_initializers[i]);
@@ -15993,6 +16014,11 @@ static __attribute__((noinline)) void check_input_library_first_declaration(Chec
                         decoded.types.error_offset < info->encoding_length && info->encoding[decoded.types.error_offset] == 'P';
     const TypeAnswer compatible = builtin && kind == C_BINDING_FUNCTION ? type_compatible(reader->types, decoded.types.function_type, reader->declared_types[token]) : TYPE_ANSWER_NO;
     reader->output->resource |= compatible == TYPE_ANSWER_FULL;
+    // Clang's builtin ID (#4625): the declaration takes the builtin's, definitions too.
+    if (builtin && compatible == TYPE_ANSWER_YES && check_sparse_present(reader->output->library_builtins))
+    {
+        check_sparse_set(reader->output->sparse_pool, reader->output->library_builtins, token, token);
+    }
     if (header && !reader->output->resource)
     {
         const CheckWarningEvent event = {
@@ -16132,6 +16158,13 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
     if (old == 0 && linked_library == 0 && !overload && reader->pp != NULL && check_input_linkage(reader->declaration_bits, token) == 2)
     {
         check_input_library_first_declaration(reader, token, point, kind);
+    }
+    // A redeclaration of a library builtin's declaration is the builtin too (#4625), as clang's inherit its ID.
+    const uint32_t builtin_previous = linked_visible ? old_declaration : linked_library != 0 ? linked_library - 1 : BUSTER_CHECK_NONE;
+    if (kind == C_BINDING_FUNCTION && builtin_previous < reader->parser->tokens.count && check_sparse_present(reader->output->library_builtins) &&
+        check_input_linkage(reader->declaration_bits, token) == 2 && check_sparse_get(reader->output->library_builtins, builtin_previous) != BUSTER_CHECK_NONE)
+    {
+        check_sparse_set(reader->output->sparse_pool, reader->output->library_builtins, token, token);
     }
     if (old == 0 && reader->scope_count == 0)
     {
@@ -16375,7 +16408,12 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
                 {
                     reader->output->reports[before].keeps_body = check_sparse_get(reader->output->body_declarations, point) == token;
                 }
-                if (prototype_warning && reader->output->report_count == before + 1)
+                // A hosted main's redefinition (#4634): clang's ActOnStartOfFunctionDef reports it after CheckMain's
+                // -Wmain warnings, which complete at the body's opening too (check_input_main_warnings).
+                const IdentId spelled = reader->parser->tokens.names[token];
+                const bool main_redefinition = redefined && kind == C_BINDING_FUNCTION && reader->pp != NULL && !reader->pp->options.freestanding &&
+                                               intern_length(reader->pp->table, spelled) == 4 && memcmp(intern_bytes(reader->pp->table, spelled), "main", 4) == 0;
+                if ((prototype_warning || main_redefinition) && reader->output->report_count == before + 1)
                 {
                     reader->output->reports[before].completion = point;
                 }
@@ -17858,6 +17896,14 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
             }
             else if (!check_input_extension_assertion(parser, declaration_first))
             {
+                // Before C99, a for statement's first clause's declaration is clang's extension, which GCC refuses
+                // (#4644, -Wgcc-compat at its first token, before the declaration's own diagnostics); it is in the
+                // enclosing block's scope, as the walk opens no scope at the clauses then.
+                if (parser->language.standard < 1999 && declaration_first != 0 && parser->tree.roles[declaration_first - 1] == PARSE_ROLE_OPEN_FOR)
+                {
+                    check_input_warning(reader, CHECK_WARNING_ID_GCC_COMPAT, CHECK_WARNING_EVENT_GCC_FOR_DECLARATION, declaration_first, CHECK_WARNING_COMPLETE_AT_TOKEN,
+                                        declaration_first);
+                }
                 check_input_declaration(reader, declaration_first);
             }
             else
@@ -17866,7 +17912,10 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
                 reader->ignored[i] = true;
             }
         }
-        if (__builtin_expect((role == PARSE_ROLE_OPEN_BLOCK) | (role == PARSE_ROLE_OPEN_BODY) | (role == PARSE_ROLE_OPEN_FOR) | (role == PARSE_ROLE_OPEN_CONDITION), 0) &&
+        // A for statement's clauses open no scope before C99 (#4644): clang's parser puts their declaration in the
+        // enclosing block's, so a repeated loop variable is its redefinition and the variable outlives the loop.
+        const bool for_scope = (role == PARSE_ROLE_OPEN_FOR) & (parser->language.standard >= 1999);
+        if (__builtin_expect((role == PARSE_ROLE_OPEN_BLOCK) | (role == PARSE_ROLE_OPEN_BODY) | for_scope | (role == PARSE_ROLE_OPEN_CONDITION), 0) &&
             syntactic && !reader->ignored[i])
         {
             const uint32_t parent = parser->tree.parents[i];
@@ -21012,8 +21061,8 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
     // The columns few tokens have an entry in, sparse (c_check_sparse.c, #628): their directories, which a fresh arena
     // holds zero, and their blocks' pool, of which they take as many pages as their entries' blocks. The deferred reader's
     // lanes write them at once.
-    CheckSparseColumn sparse_columns[13] = { 0 };
-    const uint32_t column_count = counts.groups[CHECK_INPUT_COUNT_SELECTIONS] != 0 ? 13 : 12;
+    CheckSparseColumn sparse_columns[14] = { 0 };
+    const uint32_t column_count = counts.groups[CHECK_INPUT_COUNT_SELECTIONS] != 0 ? 14 : 13;
     CheckSparseWide wide_columns[2] = { 0 };
     const bool noderef = intern_find(pp->table, (const uint8_t*)"noderef", 7) != 0 || intern_find(pp->table, (const uint8_t*)"__noderef__", 11) != 0;
     valid = valid && check_sparse_reserve_wide(arena, &input->sparse_pool, sparse_columns, column_count, wide_columns, noderef ? 2 : 1, count, output_zero, deferred != 0);
@@ -21031,7 +21080,8 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
     input->label_targets = sparse_columns[9];
     input->case_ranges = sparse_columns[10];
     input->string_ids = sparse_columns[11];
-    reader.selected_sparse = sparse_columns[12];
+    input->library_builtins = sparse_columns[12];
+    reader.selected_sparse = sparse_columns[13];
     if (valid && deferred_tokens != 0)
     {
         uint8_t* retained = arena_push_array(arena, (uint64_t)count + 1, sizeof(uint8_t), 1);

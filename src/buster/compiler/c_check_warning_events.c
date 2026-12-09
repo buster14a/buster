@@ -453,6 +453,9 @@ typedef enum CheckWarningEventKind
     // format's first argument to check on a function that isn't variadic (#147, -Wgcc-compat), at the declaration's name,
     // named as CHECK_WARNING_EVENT_UNKNOWN_ATTRIBUTE's are.
     CHECK_WARNING_EVENT_GCC_VARIADIC,
+    // A declaration in a for statement's first clause before C99 (#4644, -Wgcc-compat), at its first token: "GCC does
+    // not allow variable declarations in for loop initializers before C99".
+    CHECK_WARNING_EVENT_GCC_FOR_DECLARATION,
     // target's string clang's checkTargetAttr doesn't take (#147, check_input_target_warning), at the string: the string's
     // first token in the payload's token, the warning's case and its piece of the string in its data.
     CHECK_WARNING_EVENT_TARGET_UNSUPPORTED,

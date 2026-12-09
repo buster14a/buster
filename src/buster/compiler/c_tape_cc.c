@@ -9556,6 +9556,12 @@ static __attribute__((noinline)) void tape_cc_for_head(TapeCC* cc)
     }
     else if (tape_cc_starts_type(cc, first, cc->data[cc->pos]) || (first >= TAPE_KW_TYPEDEF && first <= TAPE_KW_ALIGNAS))
     {
+        // Before C99 the declaration is in the enclosing block's scope, with clang's -Wgcc-compat warning (#4644),
+        // which the checker gives.
+        if (cc->request->c89)
+        {
+            tape_cc_bail(cc, "a for statement's declaration before C99");
+        }
         (void)tape_cc_declaration(cc);
     }
     else

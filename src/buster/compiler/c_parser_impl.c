@@ -4494,7 +4494,8 @@ static void parse_scalar_paren(ParseScalar* parser, uint32_t i, ParseFrame* fram
     }
     else if (mode == PARSE_MODE_FOR_PAREN)
     {
-        parse_scalar_open(parser, i, PARSE_ROLE_OPEN_FOR, PARSE_MODE_ITEM, PARSE_MODE_ITEM, true, step);
+        // Before C99 the clauses' declaration is in the enclosing block's scope, as clang's parser has it (#4644).
+        parse_scalar_open(parser, i, PARSE_ROLE_OPEN_FOR, PARSE_MODE_ITEM, PARSE_MODE_ITEM, parser->language.standard >= 1999, step);
     }
     else if (mode == PARSE_MODE_KEYWORD_PAREN)
     {

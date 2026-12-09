@@ -9139,6 +9139,8 @@ static void check_common_floating_conversion(const Parser* parser, Preprocessor*
                                              (int)source_name.length, source_name.pointer, (int)target_name.length, target_name.pointer, original, converted_text);
             }
             const bool spans = check_common_conversion_range(parser, pp, token);
+            // The converted expression's own range (#4626), clang's E->getSourceRange(), inside its parentheses.
+            check_semantic_range(parser, pp, token, false);
             if (construction)
             {
                 check_common_report_constructed(parser, pp, input, token, publication, CHECK_WARNING_ID_LITERAL_CONVERSION, false, message, scratch);
@@ -9211,6 +9213,8 @@ static void check_common_conversion_leaf(const Parser* parser, Preprocessor* pp,
                                          at_once != BUSTER_CHECK_NONE ? at_once : check_common_full_expression_end(parser, graph, parents, source);
             const PPDiagnosticRecord* previous = pp->diagnostic_last;
             const bool spans = check_common_conversion_range(parser, pp, graph_token);
+            // The converted expression's own range (#4635), clang's E->getSourceRange(), inside its parentheses.
+            check_semantic_range(parser, pp, graph_token, false);
             check_common_report_evaluated(parser, pp, input, token, publication, body || width ? PP_DIAGNOSTIC_DEFERRED : PP_DIAGNOSTIC_RUNTIME,
                                         CHECK_WARNING_ID_CONSTANT_CONVERSION, false, message, NULL, 0, scratch);
             check_common_conversion_range_end(pp, spans);
