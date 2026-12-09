@@ -331,6 +331,8 @@ compile runs 157.66 M instructions against main's 157.95 M, and the same cycles 
   encoding for 16 bytes (the code runs where SSE2 is all there is), VEX for 32, EVEX for 64. The ia32 builtins are
   the ones the units' intrinsics reach: SSE2 to SSSE3, SHA, AVX2, AVX-512BW and VBMI's byte permutes and masked
   loads, BMI. A record that holds a vector, passed or returned by value, leaves (its convention isn't clang's here).
+  An element of a volatile vector object leaves (#4722): clang reads such a vector whole and writes an element by
+  reading, inserting and storing it whole, which the full pipeline refuses as unsupported (`tests/tape/volatile-vectors/`).
 - **Compound literals and statement expressions** are frames of the expression engine (`TAPE_OP_PAREN` with token
   `{` or `;`): an element's or a statement's expression is read by the same engine at the same depth, so nothing
   recurses ([the call-graph check](commands/call-graph.md)). A statement expression takes declarations (with

@@ -1373,6 +1373,18 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud_too = true,
     },
     {
+        .name = "an element read through a pointer to a volatile vector, which the full pipeline refuses (#4722)",
+        .source_path = "tests/tape/volatile-vectors/pointer-element.c",
+        .reason = "an element access through a volatile vector",
+        .loud_too = true,
+    },
+    {
+        .name = "an element written in a volatile vector member, which the full pipeline refuses (#4722)",
+        .source_path = "tests/tape/volatile-vectors/member-element.c",
+        .reason = "an element access through a volatile vector",
+        .loud_too = true,
+    },
+    {
         .name = "a negative selector other than -1, four-lane (#4298)",
         .source_path = "tests/tape/shufflevector/negative-selector.c",
         .reason = "__builtin_shufflevector with a selector that isn't an integer constant in range or -1",

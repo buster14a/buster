@@ -844,6 +844,13 @@ static __attribute__((noinline, cold)) bool tape_cc_vector_index(TapeCC* cc, Tap
     {
         tape_cc_bail(cc, "a vector's index that isn't an integer");
     }
+    else if (__builtin_expect((tape_cc_own_qualifiers(a->type) & BUSTER_TAPE_QUALIFIER_VOLATILE) != 0, 0))
+    {
+        // Clang reads a volatile vector whole and writes an element by reading, inserting and storing it whole, which
+        // an access at the element's address doesn't keep: the full pipeline refuses it ("unsupported: element access
+        // through volatile vectors"), so the unit leaves (#4722).
+        tape_cc_bail(cc, "an element access through a volatile vector");
+    }
     else if (i->kind == TAPE_VALUE_IMM)
     {
         tape_cc_ready(cc, a);
