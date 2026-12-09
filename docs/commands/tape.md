@@ -679,6 +679,13 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   pipeline's; `--no-tape` gives the log nothing; `-MD` gives it the line and the
   full pipeline writes the rule's file; `-g` gives it nothing, and `--tape -g`
   the line.
+- **A lane's units** (`tape_test_lanes`, `tests/tape/lanes/`). One
+  `-c --lanes 1` of several units compiles them in turn on one lane, each
+  from the state its lane's cache keeps (`c_tape_cache.c`): two units with
+  128-bit division, a constructor and a named section's counter, in both
+  orders, and three whose header declares a placed variable after each
+  unit's own, so that the third may replay the header's declarations. With
+  and without `-w`, each object must be the path's and the unit's alone.
 - **Target features.** Twelve units by the driver, each for its `-march`
   (`tape_test_target_features`): 32- and 64-byte vectors with and without
   the features their instructions need, a function whose `target("avx2")`

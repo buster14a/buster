@@ -7965,6 +7965,137 @@ static bool tape_test_lean_outputs(TapeTestPaths* paths, const char* tape_log)
     return ok;
 }
 
+// A lane's units (#4252, #4599): tests/tape/lanes/'s units compiled in one lane (`-c --lanes 1`, with and without -w),
+// the wide pair in both orders and the three placed units in order, each object byte for byte the unit's compiled alone
+// by the tape path. A lane keeps one TapeCC from unit to unit and replays a header's declarations in the next unit: a
+// 128-bit division's helper symbols or a placed object's section that one unit leaves behind must reach no later unit.
+static bool tape_test_lanes(const TapeTestPaths* paths, const char* tape_log)
+{
+    static const char* const units[] = { "wide-a", "wide-b", "placed-1", "placed-2", "placed-3" };
+    static const struct
+    {
+        const char* name;
+        uint32_t order[3];
+        uint32_t count;
+    } lanes[] = {
+        { "wide-a.c then wide-b.c", { 0, 1, 0 }, 2 },
+        { "wide-b.c then wide-a.c", { 1, 0, 0 }, 2 },
+        { "placed-1.c, placed-2.c and placed-3.c", { 2, 3, 4 }, 3 },
+    };
+    enum
+    {
+        tape_test_lane_units = sizeof(units) / sizeof(units[0]),
+    };
+    char directory[sizeof(paths->object) + 16];
+    char here[512];
+    char sources[tape_test_lane_units][sizeof(here) + 64];
+    char alone[tape_test_lane_units][sizeof(directory) + 32];
+    char laned[tape_test_lane_units][sizeof(directory) + 32];
+    const int directory_length = snprintf(directory, sizeof(directory), "%s.lanes", paths->object);
+    bool ok = directory_length > 0 && (size_t)directory_length < sizeof(directory) && getcwd(here, sizeof(here)) != NULL && (mkdir(directory, 0700) == 0 || errno == EEXIST);
+    for (uint32_t u = 0; ok && u < tape_test_lane_units; u += 1)
+    {
+        const int source_length = snprintf(sources[u], sizeof(sources[u]), "%s/tests/tape/lanes/%s.c", here, units[u]);
+        const int alone_length = snprintf(alone[u], sizeof(alone[u]), "%s/alone-%s.o", directory, units[u]);
+        const int laned_length = snprintf(laned[u], sizeof(laned[u]), "%s/%s.o", directory, units[u]);
+        ok = source_length > 0 && (size_t)source_length < sizeof(sources[u]) && alone_length > 0 && (size_t)alone_length < sizeof(alone[u]) && laned_length > 0 &&
+             (size_t)laned_length < sizeof(laned[u]);
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "test-tape: the lanes' units: their directory %s could not be made or a path is too long\n", directory);
+    }
+    for (uint32_t quiet = 0; ok && quiet < 2u; quiet += 1)
+    {
+        uint8_t* objects[tape_test_lane_units] = { 0 };
+        uint64_t sizes[tape_test_lane_units] = { 0 };
+        for (uint32_t u = 0; ok && u < tape_test_lane_units; u += 1)
+        {
+            char* arguments[8];
+            int count = 0;
+            arguments[count++] = (char*)"buster";
+            arguments[count++] = (char*)"-c";
+            if (quiet != 0)
+            {
+                arguments[count++] = (char*)"-w";
+            }
+            arguments[count++] = sources[u];
+            arguments[count++] = (char*)"-o";
+            arguments[count++] = alone[u];
+            arguments[count] = NULL;
+            (void)unlink(alone[u]);
+            const int status = tape_test_driver(arguments, count, tape_log);
+            bool logged = false;
+            const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+            objects[u] = status == 0 ? tape_test_read(alone[u], &sizes[u]) : NULL;
+            ok = objects[u] != NULL && memmem(objects[u], (size_t)sizes[u], "buster tape", 11) != NULL && lines == 0;
+            if (!ok)
+            {
+                fprintf(stderr, "test-tape: the lanes' %s.c alone%s: status %d, the object %s, %u lines of the tape path's reasons (expected 0)\n", units[u], quiet != 0 ? " with -w" : "",
+                        status, objects[u] == NULL ? "is missing" : "isn't the tape path's", lines);
+            }
+            (void)unlink(alone[u]);
+        }
+        for (uint32_t l = 0; ok && l < sizeof(lanes) / sizeof(lanes[0]); l += 1)
+        {
+            char* arguments[12];
+            int count = 0;
+            arguments[count++] = (char*)"buster";
+            arguments[count++] = (char*)"-c";
+            if (quiet != 0)
+            {
+                arguments[count++] = (char*)"-w";
+            }
+            arguments[count++] = (char*)"--lanes";
+            arguments[count++] = (char*)"1";
+            for (uint32_t i = 0; i < lanes[l].count; i += 1)
+            {
+                arguments[count++] = sources[lanes[l].order[i]];
+                (void)unlink(laned[lanes[l].order[i]]);
+            }
+            arguments[count] = NULL;
+            // The units' objects are written in the working directory, named by each unit.
+            const int back = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            const bool moved = back >= 0 && chdir(directory) == 0;
+            const int status = moved ? tape_test_driver(arguments, count, tape_log) : -1;
+            const bool returned = back >= 0 && fchdir(back) == 0;
+            if (back >= 0)
+            {
+                (void)close(back);
+            }
+            bool logged = false;
+            const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+            ok = moved && returned && status == 0 && lines == 0;
+            if (!ok)
+            {
+                fprintf(stderr, "test-tape: the lane of %s%s: status %d, %u lines of the tape path's reasons (expected 0)%s\n", lanes[l].name, quiet != 0 ? " with -w" : "", status, lines,
+                        moved && returned ? "" : ", the working directory could not be changed");
+            }
+            for (uint32_t i = 0; i < lanes[l].count; i += 1)
+            {
+                const uint32_t u = lanes[l].order[i];
+                uint64_t size = 0;
+                uint8_t* const object = tape_test_read(laned[u], &size);
+                const bool same = object != NULL && size == sizes[u] && memcmp(object, objects[u], (size_t)size) == 0;
+                if (ok && !same)
+                {
+                    fprintf(stderr, "test-tape: the lane of %s%s: %s.o %s\n", lanes[l].name, quiet != 0 ? " with -w" : "", units[u],
+                            object == NULL ? "is missing" : "isn't the object the unit has alone");
+                }
+                ok = ok && same;
+                free(object);
+                (void)unlink(laned[u]);
+            }
+        }
+        for (uint32_t u = 0; u < tape_test_lane_units; u += 1)
+        {
+            free(objects[u]);
+        }
+    }
+    (void)rmdir(directory);
+    return ok;
+}
+
 // The target's features and functions' target attributes (#3820), each unit compiled by the driver for the target
 // named: one whose code or calls clang's check of target features, or its AVX calling convention, takes otherwise than
 // the path would leaves the path for the reason given; one the features allow is the path's. (The full pipeline's
@@ -10351,6 +10482,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_dependency_rules(&paths, tape_log);
         driver = driver && tape_test_array_alignment(&paths, tape_log);
         driver = driver && tape_test_lean_outputs(&paths, tape_log);
+        driver = driver && tape_test_lanes(&paths, tape_log);
         ok = ok && driver;
     }
     if (ok)
@@ -10374,7 +10506,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     {
         printf("test-tape: %u programs ran with their frozen results at %u window sizes, %u units were refused, %u pairs of functions kept their size in another order, %u generated units of %u functions ran, and the census's of %u, %u units grew their tables%s\n",
                ran, (uint32_t)(sizeof(tape_test_windows) / sizeof(tape_test_windows[0])) + 1u, refused, ordered, generated, BUSTER_TAPE_TEST_FUNCTIONS, BUSTER_TAPE_TEST_CENSUS_FUNCTIONS, grew,
-               driver ? ", the driver checked fallback routing, target-specific popcount, target features and --tape's outputs past its lean arenas" : "");
+               driver ? ", the driver checked fallback routing, target-specific popcount, target features, --tape's outputs past its lean arenas and a lane's units" : "");
         if (piped)
         {
             printf("test-tape: with the front on a thread of its own every object and refusal was the same: %llu compiles started %llu threads, and took %llu windows in place, %llu behind kept tokens, %llu as copies, %llu of them grown past their buffers\n",
