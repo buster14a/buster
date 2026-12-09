@@ -10,3 +10,6 @@ library-builtin-static.c	1	0	0	a static library-named definition keeps its depre
 library-builtin-block-declaration.c	1	0	0	block-scope declarations without a prototype of library builtins take the builtin prototype; a user-named one keeps the call warning
 library-builtin-call-count.c	6	0	0	calls of a K&R definition of a library builtin keep the too many arguments warning, as a user-named one does
 library-builtin-declaration.c	4	0	0	an unprototyped declaration of a library builtin before its K&R definition warns as a user-named one does
+redefinition.c	3	1	1	a K&R redefinition of a K&R definition warns at both definitions, and at the first one in the declaration form
+library-builtin-redefinition.c	4	2	2	a K&R redefinition of a library builtin merged with its implicit declaration warns as a user-named one
+redefinition-variants.c	19	5	6	K&R redefinitions: a third, a static one, an intervening empty list, a block extern, conflicting types and an inherited prototype

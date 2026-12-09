@@ -15800,8 +15800,18 @@ static bool check_input_non_prototype_merge(CheckInputReader* reader, uint32_t t
     const bool definition = point < reader->parser->tokens.count && reader->parser->tokens.kinds[point] == PARSE_KIND_L_BRACE;
     // A K&R definition warns at its own name on completion. With a prior empty list it warns there too, after the body.
     // An empty-list definition following a prototype gets clang's conflicting-types error alone.
+    // A K&R redefinition of a K&R definition warns at the first one too (#4533): clang's ActOnFinishFunctionBody finds it as
+    // the definition's possible prototype, one written without a prototype, whether or not it merged with a library builtin
+    // (whose exemption is the non-K&R merge's alone, #4532).
+    // Not an invalid redefinition, which clang links to no later declaration, and not for a K&R definition whose type
+    // conflicts with it, which clang marks invalid: ActOnFinishFunctionBody looks for no possible prototype of that one.
+    const bool redefinition = kr && prior_kr;
+    const bool invalid_prior = reader->output->invalid_declarations != NULL && reader->output->invalid_declarations[previous] != 0;
+    const TypeAnswer compatible = kr ? type_compatible(types, prior, current) : TYPE_ANSWER_YES;
+    reader->output->resource |= compatible == TYPE_ANSWER_FULL;
     bool warned = false;
-    if (!implicit && (current_proto != (prior_proto && !prior_kr)) && !(kr && prior_kr) && !(definition && !current_proto))
+    if (!implicit && (current_proto != (prior_proto && !prior_kr)) && !(redefinition && invalid_prior) && compatible != TYPE_ANSWER_NO &&
+        !(definition && !current_proto))
     {
         const uint32_t plain = current_proto ? previous : token;
         const uint32_t prototype = current_proto ? token : previous;
@@ -15831,7 +15841,10 @@ static bool check_input_non_prototype_merge(CheckInputReader* reader, uint32_t t
                     .source = BUSTER_CHECK_WARNING_NO_SOURCE,
                     .completion_kind = kr ? CHECK_WARNING_COMPLETE_AFTER_DELIMITER : CHECK_WARNING_COMPLETE_AT_TOKEN,
                     .completion = kr ? reader->parser->tree.parents[point] : point,
-                    .payload = { .data = inherited_count != 0 ? CHECK_NON_PROTOTYPE_HAS_PARAMETERS :
+                    // (A K&R definition's possible prototype, ActOnFinishFunctionBody's, always ends as conflicting with a
+                    // subsequent definition, whatever parameters it took.)
+                    .payload = { .data = kr ? CHECK_NON_PROTOTYPE_SUBSEQUENT_DEFINITION :
+                                         inherited_count != 0 ? CHECK_NON_PROTOTYPE_HAS_PARAMETERS :
                                          !current_proto ? CHECK_NON_PROTOTYPE_PREVIOUS :
                                          definition ? CHECK_NON_PROTOTYPE_SUBSEQUENT_DEFINITION : CHECK_NON_PROTOTYPE_SUBSEQUENT },
                 };
