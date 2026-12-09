@@ -75,7 +75,10 @@ typedef enum TapeBasic
     TAPE_BASIC_INT128,
     TAPE_BASIC_UINT128,
     TAPE_BASIC_FLOAT128,       // __float128: IEEE binary128, its values objects of 16 bytes (c_tape_f128.c, #4246)
-    TAPE_BASIC_UNKNOWN_LAYOUT, // _Complex, _Atomic, _Float16 or __bf16: layout needs the full pipeline
+    TAPE_BASIC_CFLOAT,
+    TAPE_BASIC_CDOUBLE,
+    TAPE_BASIC_CLDOUBLE,
+    TAPE_BASIC_UNKNOWN_LAYOUT, // integer _Complex, _Atomic, _Float16 or __bf16: layout needs the full pipeline
     TAPE_BASIC_VA_TAG,         // the record of __builtin_va_list's one element
     TAPE_BASIC_VA_LIST,        // __builtin_va_list: an array of one of them
     TAPE_BASIC_COUNT
@@ -98,7 +101,11 @@ typedef enum TapeBasic
 #define BUSTER_TAPE_T_INT128 BUSTER_TAPE_TYPE(TAPE_BASIC_INT128)
 #define BUSTER_TAPE_T_UINT128 BUSTER_TAPE_TYPE(TAPE_BASIC_UINT128)
 #define BUSTER_TAPE_T_FLOAT128 BUSTER_TAPE_TYPE(TAPE_BASIC_FLOAT128)
+#define BUSTER_TAPE_T_CFLOAT BUSTER_TAPE_TYPE(TAPE_BASIC_CFLOAT)
+#define BUSTER_TAPE_T_CDOUBLE BUSTER_TAPE_TYPE(TAPE_BASIC_CDOUBLE)
+#define BUSTER_TAPE_T_CLDOUBLE BUSTER_TAPE_TYPE(TAPE_BASIC_CLDOUBLE)
 #define BUSTER_TAPE_CLASSES_WIDE128 (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I128) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U128))
+#define BUSTER_TAPE_CLASSES_COMPLEX (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_CF32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_CF64) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_CF80))
 #define BUSTER_TAPE_T_VA_LIST BUSTER_TAPE_TYPE(TAPE_BASIC_VA_LIST)
 
 // What code a value of a type needs: its width, its signedness, where it lives.
@@ -126,6 +133,9 @@ typedef enum TapeClass
     TAPE_CLASS_I128,           // 128-bit integers: an object of 16 bytes, or a 64-bit value extended (c_tape_values.c)
     TAPE_CLASS_U128,
     TAPE_CLASS_F128,           // __float128: an object of 16 bytes or a constant of the pool (c_tape_f128.c, #4246)
+    TAPE_CLASS_CF32,           // float _Complex: 8 bytes (re, im), align 4 (c_tape_complex.c)
+    TAPE_CLASS_CF64,           // double _Complex: 16 bytes (re, im), align 8
+    TAPE_CLASS_CF80,           // long double _Complex: 32 bytes (re, im), align 16
     TAPE_CLASS_COUNT
 } TapeClass;
 
@@ -139,7 +149,7 @@ typedef enum TapeClass
 // The arithmetic classes a register holds, and with long double (an object or a constant: c_tape_f80.c) and the
 // 128-bit integers (tape_cc_wide_to_flags, #3820) every class a condition tests.
 #define BUSTER_TAPE_CLASSES_ARITHMETIC (BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_FLOAT)
-#define BUSTER_TAPE_CLASSES_TRUTH (BUSTER_TAPE_CLASSES_SCALAR | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80) | BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F128))
+#define BUSTER_TAPE_CLASSES_TRUTH (BUSTER_TAPE_CLASSES_SCALAR | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80) | BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F128) | BUSTER_TAPE_CLASSES_COMPLEX)
 #define BUSTER_TAPE_CLASSES_WIDE (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I64) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U64) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR))
 #define BUSTER_TAPE_CLASSES_SIGNED (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I16) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I64))
 #define BUSTER_TAPE_CLASSES_NARROW (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I16) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U16) | \
@@ -168,6 +178,9 @@ static const uint8_t tape_class_sizes[TAPE_CLASS_COUNT] = {
     [TAPE_CLASS_I128] = 16,
     [TAPE_CLASS_U128] = 16,
     [TAPE_CLASS_F128] = 16,
+    [TAPE_CLASS_CF32] = 8,
+    [TAPE_CLASS_CF64] = 16,
+    [TAPE_CLASS_CF80] = 32,
 };
 
 typedef enum TapeTypeKind
@@ -1112,6 +1125,7 @@ struct TapeCC
     uint8_t visibility;        // #pragma GCC visibility's pushed BUSTER_TAPE_VISIBILITY_*, 0 for none (#4248)
     bool visibility_used;      // a visibility was pushed: tape_cc_pragma_visibility_apply looks at each declaration
     uint16_t sec_huge_mask;    // bitmask of sections + cc tables promoted to 2 MB huge pages past 1.5 MB (#3743)
+    uint32_t complex_syms[6];  // lazy libgcc complex helper symbols: __mul{s,d,x}c3, __div{s,d,x}c3 (#4596)
     uint32_t visibility_depth;
     uint8_t visibility_stack[16];
     // Static nodebug functions' bodies, set aside as tokens at their definitions and compiled at the unit's end

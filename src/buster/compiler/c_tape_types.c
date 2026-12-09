@@ -926,6 +926,9 @@ static const uint32_t tape_class_types[TAPE_CLASS_COUNT] = {
     [TAPE_CLASS_U64] = BUSTER_TAPE_T_ULONG,
     [TAPE_CLASS_F32] = BUSTER_TAPE_T_FLOAT,
     [TAPE_CLASS_F64] = BUSTER_TAPE_T_DOUBLE,
+    [TAPE_CLASS_CF32] = BUSTER_TAPE_T_CFLOAT,
+    [TAPE_CLASS_CF64] = BUSTER_TAPE_T_CDOUBLE,
+    [TAPE_CLASS_CF80] = BUSTER_TAPE_T_CLDOUBLE,
 };
 
 #if BUSTER_TAPE_DWARF
@@ -2753,6 +2756,7 @@ static __attribute__((noinline, cold)) void tape_cc_atomic_type_name(TapeCC* cc)
 #define BUSTER_TAPE_SPEC_REFUSED   0x1000u // _Complex, _Atomic, _Float16 and __bf16: no layout on Tape
 #define BUSTER_TAPE_SPEC_INT128    0x2000u
 #define BUSTER_TAPE_SPEC_ATOMIC    0x4000u // _Atomic as a qualifier, with BUSTER_TAPE_SPEC_REFUSED (#4343)
+#define BUSTER_TAPE_SPEC_COMPLEX   0x8000u // _Complex: floating complex types lower on Tape (#4596)
 
 #define BUSTER_TAPE_SPEC_CONST     0x01u
 #define BUSTER_TAPE_SPEC_INLINE    0x02u
@@ -2877,7 +2881,20 @@ static uint32_t tape_cc_spec_type(TapeCC* cc, const TapeSpec* spec)
             case BUSTER_TAPE_SPEC_FLOAT: type = BUSTER_TAPE_T_FLOAT; signless = is_signed_or_unsigned; break;
             case BUSTER_TAPE_SPEC_DOUBLE: type = BUSTER_TAPE_T_DOUBLE; signless = is_signed_or_unsigned; break;
             case BUSTER_TAPE_SPEC_LONG | BUSTER_TAPE_SPEC_DOUBLE: type = BUSTER_TAPE_T_LDOUBLE; signless = is_signed_or_unsigned; break;
-            default: tape_cc_bail(cc, "type specifiers that don't combine"); break;
+            case BUSTER_TAPE_SPEC_COMPLEX | BUSTER_TAPE_SPEC_FLOAT: type = BUSTER_TAPE_T_CFLOAT; signless = is_signed_or_unsigned; break;
+            case BUSTER_TAPE_SPEC_COMPLEX | BUSTER_TAPE_SPEC_DOUBLE: type = BUSTER_TAPE_T_CDOUBLE; signless = is_signed_or_unsigned; break;
+            case BUSTER_TAPE_SPEC_COMPLEX | BUSTER_TAPE_SPEC_LONG | BUSTER_TAPE_SPEC_DOUBLE: type = BUSTER_TAPE_T_CLDOUBLE; signless = is_signed_or_unsigned; break;
+            default:
+                if ((bits & BUSTER_TAPE_SPEC_COMPLEX) != 0)
+                {
+                    // Integer _Complex (e.g. _Complex short) or bare _Complex: layout stays with the full pipeline.
+                    type = BUSTER_TAPE_T_UNKNOWN_LAYOUT;
+                }
+                else
+                {
+                    tape_cc_bail(cc, "type specifiers that don't combine");
+                }
+                break;
         }
         if (__builtin_expect(signless, 0))
         {
@@ -2937,6 +2954,10 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
             cc->pos += 1;
             break;
         case TAPE_KW_COMPLEX:
+            BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & BUSTER_TAPE_SPEC_COMPLEX) != 0);
+            spec->bits |= BUSTER_TAPE_SPEC_COMPLEX;
+            cc->pos += 1;
+            break;
         case TAPE_KW_SMALL_FLOAT:
         case TAPE_KW_ATOMIC:
             spec->bits |= BUSTER_TAPE_SPEC_REFUSED;
@@ -5800,13 +5821,13 @@ static bool tape_cc_abi_merge(const TapeCC* cc, uint8_t* abi, uint32_t type, uin
                 }
             }
         }
-        else if (cls == TAPE_CLASS_F80 || cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_F128)
+        else if (cls == TAPE_CLASS_F80 || cls == TAPE_CLASS_CF80 || cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_F128)
         {
             ok = false;
         }
         else
         {
-            const uint32_t part = tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT) ? BUSTER_TAPE_ABI_SSE : BUSTER_TAPE_ABI_INTEGER;
+            const uint32_t part = tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_CF32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_CF64)) ? BUSTER_TAPE_ABI_SSE : BUSTER_TAPE_ABI_INTEGER;
             for (uint64_t b = at; b < at + size; b += 4u - (b & 3u))
             {
                 const uint32_t shift = (uint32_t)(b / 4u) * 2u;

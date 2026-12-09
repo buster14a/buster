@@ -448,6 +448,18 @@ static uint32_t tape_cc_load_copy(TapeCC* cc, TapeValue* place, TapeValue* out)
         tape_x_rm(cc, 0xdb, 5, place, 0);
         tape_cc_f80_pop_temp(cc, out);
     }
+    else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_COMPLEX) && (place->kind == TAPE_VALUE_LOCAL || place->kind == TAPE_VALUE_GLOBAL))
+    {
+        *out = *place;
+    }
+    else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_COMPLEX))
+    {
+        const uint32_t size = tape_class_sizes[cls];
+        const int32_t slot = tape_cc_temp_slot(cc, size, size >> 1);
+        TapeValue copy = { .type = place->type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
+        tape_cc_copy_record(cc, &copy, place, size);
+        *out = copy;
+    }
     else if (cls == TAPE_CLASS_BITFIELD)
     {
         // The unit's address in a register of its own, loaded through it.
@@ -2487,8 +2499,49 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
                 stack_used += (record->size + 7u) & ~7u;
             }
         }
-        else if (to == TAPE_CLASS_F80 && tape_class_in(from, BUSTER_TAPE_CLASSES_ARITHMETIC | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80)))
+        else if (tape_class_in(to, BUSTER_TAPE_CLASSES_COMPLEX))
         {
+            if (!tape_class_in(from, BUSTER_TAPE_CLASSES_ARITHMETIC | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80) | BUSTER_TAPE_CLASSES_COMPLEX))
+            {
+                tape_cc_bail(cc, "an argument of a type the path doesn't pass");
+            }
+            else
+            {
+                if (from != to)
+                {
+                    tape_cc_convert(cc, v, from, to_type);
+                    from = to;
+                }
+                if (to == TAPE_CLASS_CF32 && xmm_used < 8u)
+                {
+                    place->where = TAPE_ARG_RECORD_REGS;
+                    place->reg_classes = 1u;
+                    place->reg = (uint8_t)xmm_used++;
+                }
+                else if (to == TAPE_CLASS_CF64 && xmm_used + 2u <= 8u)
+                {
+                    place->where = TAPE_ARG_RECORD_REGS;
+                    place->reg_classes = 3u;
+                    place->reg = (uint8_t)xmm_used++;
+                    place->reg2 = (uint8_t)xmm_used++;
+                }
+                else
+                {
+                    place->where = TAPE_ARG_RECORD_STACK;
+                    const uint32_t align = to == TAPE_CLASS_CF80 ? 16u : 8u;
+                    stack_used = (stack_used + align - 1u) & ~(align - 1u);
+                    place->stack = stack_used;
+                    stack_used += tape_class_sizes[to];
+                }
+            }
+        }
+        else if (to == TAPE_CLASS_F80 && tape_class_in(from, BUSTER_TAPE_CLASSES_ARITHMETIC | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80) | BUSTER_TAPE_CLASSES_COMPLEX))
+        {
+            if (tape_class_in(from, BUSTER_TAPE_CLASSES_COMPLEX))
+            {
+                tape_cc_convert(cc, v, from, BUSTER_TAPE_T_LDOUBLE);
+                from = TAPE_CLASS_F80;
+            }
             // A long double is passed in memory whatever registers are left: the x87 stack carries its value there
             // (the stores below), from whatever arithmetic type the argument has.
             place->where = TAPE_ARG_F80;
@@ -2506,15 +2559,16 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
             // A 128-bit integer: two eightbytes of a record's (c_tape_i128.c).
             from = to;
         }
-        else if (to == TAPE_CLASS_F80 || to == TAPE_CLASS_UNSUPPORTED || !tape_class_in(to, BUSTER_TAPE_CLASSES_SCALAR) || !tape_class_in(from, BUSTER_TAPE_CLASSES_SCALAR | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80)))
+        else if (to == TAPE_CLASS_F80 || to == TAPE_CLASS_UNSUPPORTED || !tape_class_in(to, BUSTER_TAPE_CLASSES_SCALAR) ||
+                 !tape_class_in(from, BUSTER_TAPE_CLASSES_SCALAR | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80) | BUSTER_TAPE_CLASSES_COMPLEX))
         {
             tape_cc_bail(cc, "an argument of a type the path doesn't pass");
         }
         else
         {
-            if (from == TAPE_CLASS_F80)
+            if (from == TAPE_CLASS_F80 || tape_class_in(from, BUSTER_TAPE_CLASSES_COMPLEX))
             {
-                // A long double for a parameter of another arithmetic type: converted first, to an object of the frame.
+                // A long double or complex for a parameter of another arithmetic type: converted first.
                 tape_cc_convert(cc, v, from, to_type);
                 from = to;
                 if (v->kind == TAPE_VALUE_FLAGS)
@@ -2946,6 +3000,10 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
     {
         tape_cc_f128_result(cc, callee);
         callee->type = result_type;
+    }
+    else if (tape_class_in(result_class, BUSTER_TAPE_CLASSES_COMPLEX))
+    {
+        tape_cc_complex_call_result(cc, callee, result_class, result_type);
     }
     else if (result_class == TAPE_CLASS_RECORD)
     {
@@ -4298,6 +4356,20 @@ static __attribute__((noinline)) void tape_cc_conditional_constant(TapeCC* cc, T
             tape_cc_convert(cc, v, cls, type);
         }
     }
+    else if ((tape_class_in(cls, BUSTER_TAPE_CLASSES_COMPLEX) || tape_class_in(other_class, BUSTER_TAPE_CLASSES_COMPLEX)) &&
+             tape_class_in(cls, arithmetic | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80) | BUSTER_TAPE_CLASSES_COMPLEX) &&
+             tape_class_in(other_class, arithmetic | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80) | BUSTER_TAPE_CLASSES_COMPLEX))
+    {
+        const uint32_t result = tape_complex_common_class(cls, other_class);
+        if (cls != result)
+        {
+            if (v->kind == TAPE_VALUE_FLAGS)
+            {
+                tape_cc_flags_to_reg(cc, v);
+            }
+            tape_cc_convert(cc, v, cls, tape_class_types[result]);
+        }
+    }
     else if ((cls == TAPE_CLASS_F80 || other_class == TAPE_CLASS_F80) && tape_class_in(cls, arithmetic | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80)) &&
              tape_class_in(other_class, arithmetic | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80)))
     {
@@ -4960,6 +5032,30 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                     tape_cc_discard(cc, y);
                     tape_cc_patch_chain(cc, op.b, tape_cc_here(cc));
                     *x = (TapeValue){ .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
+                }
+                else if (tape_class_in(cx, BUSTER_TAPE_CLASSES_COMPLEX) || tape_class_in(cy, BUSTER_TAPE_CLASSES_COMPLEX))
+                {
+                    const uint32_t all_arith = BUSTER_TAPE_CLASSES_ARITHMETIC | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80) | BUSTER_TAPE_CLASSES_COMPLEX;
+                    if (!tape_class_in(cx, BUSTER_TAPE_CLASSES_COMPLEX) || !tape_class_in(cy, all_arith) || tape_complex_common_class(cx, cy) != cx)
+                    {
+                        tape_cc_bail(cc, "a conditional whose second arm widens to a complex type");
+                    }
+                    else
+                    {
+                        if (y->kind == TAPE_VALUE_FLAGS)
+                        {
+                            tape_cc_flags_to_reg(cc, y);
+                        }
+                        if (cy != cx)
+                        {
+                            tape_cc_convert(cc, y, cy, x_type);
+                        }
+                        tape_cc_address(cc, y);
+                        tape_cc_load_into(cc, y, TAPE_CLASS_PTR, TAPE_CLASS_PTR, xr);
+                        cc->gp_free &= ~(1u << xr);
+                    }
+                    tape_cc_patch_chain(cc, op.b, tape_cc_here(cc));
+                    *x = (TapeValue){ .type = x_type, .kind = TAPE_VALUE_IND, .reg = (uint8_t)xr };
                 }
                 else if (cx == TAPE_CLASS_F80 || cy == TAPE_CLASS_F80)
                 {
@@ -5812,10 +5908,13 @@ static __attribute__((noinline)) TapeExprState tape_expr_colon(TapeCC* cc)
                     reg = x->reg;
                 }
             }
-            else if (cls == TAPE_CLASS_F80)
+            else if (cls == TAPE_CLASS_F80 || tape_class_in(cls, BUSTER_TAPE_CLASSES_COMPLEX))
             {
-                // A long double arm is an object: its address in the register, as a record's.
-                tape_cc_f80_to_memory(cc, x);
+                // A long double or complex arm is an object: its address in the register, as a record's.
+                if (cls == TAPE_CLASS_F80)
+                {
+                    tape_cc_f80_to_memory(cc, x);
+                }
                 tape_cc_address(cc, x);
                 tape_cc_to_reg(cc, x, TAPE_CLASS_PTR);
                 x->type -= 1u;
