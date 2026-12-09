@@ -10960,10 +10960,6 @@ static bool front_file_map(TapeFront* F, int fd, uint32_t info_index, const stru
         if (S_ISREG(status->st_mode) && status->st_size > 0)
         {
             F->bytes_included += (uint64_t)status->st_size;
-            if (F->arena->huge_way != BUSTER_TAPE_HUGE_NONE && F->bytes_included >= (UINT64_C(1) << 21))
-            {
-                F->arena->huge = true;
-            }
         }
     }
     bool ok = stated && S_ISREG(status->st_mode) && status->st_size >= (off_t)BUSTER_FRONT_MAPPED_BYTES && status->st_size < (off_t)(UINT64_C(1) << 31);
@@ -11091,10 +11087,6 @@ static bool front_file_load(TapeFront* F, int fd, uint32_t info_index, const str
                 F->infos[info_index].text_length = (uint32_t)length;
                 F->infos[info_index].loaded = 1;
                 F->bytes_included += length;
-                if (F->arena->huge_way != BUSTER_TAPE_HUGE_NONE && F->bytes_included >= (UINT64_C(1) << 21))
-                {
-                    F->arena->huge = true;
-                }
                 (void)close(fd);
                 ok = true;
                 done = true;

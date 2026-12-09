@@ -36,7 +36,7 @@ static uint32_t tape_cc_scan_depth(const TapeScan* scan, const uint8_t* kinds, u
 static void tape_cc_window(TapeCC* cc)
 {
     Tape* const tape = cc->tape;
-    if (__builtin_expect((cc->sec_huge_mask & (1u << 11)) == 0 && tape->names != NULL &&
+    if (__builtin_expect((cc->sec_huge_mask & (1u << 11)) == 0 && tape->pipe == NULL && tape->names != NULL &&
                          (uint64_t)tape->names->count * sizeof(TapeValue) >= (UINT64_C(3) << 19), 0))
     {
         cc->sec_huge_mask |= (uint16_t)(1u << 11);
