@@ -285,6 +285,12 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "sizeof of an array + 1 in two more parentheses (#4604)",
+        .source_path = "tests/tape/warnings/sizeof-array-decay-parens.c",
+        .reason = "an array + or - made a pointer, as sizeof's operand (-Wsizeof-array-decay)",
+        .loud = true,
+    },
+    {
         .name = "#pragma once in the main file (#4333)",
         .source_path = "tests/tape/warnings/pragma-once.c",
         .reason = "#pragma once in the main file (-Wpragma-once-outside-header)",
@@ -1471,17 +1477,78 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a computed goto in a function that takes no label's address",
         .source = "long run(long x)\n{\n    void* place = (void*)x;\n    goto *place;\n}\n",
     },
+    // typeof and __auto_type (#4249): what isn't read ahead of its specifiers, and clang's errors.
     {
-        .name = "typeof of an expression",
-        .source = "long run(long x)\n{\n    __typeof__(x + 1) y = x;\n    return y;\n}\n",
+        .name = "typeof of an expression in a member's type",
+        .source = "long run(long x)\n{\n    struct { __typeof__(x + 1) m; } s = { x };\n    return s.m;\n}\n",
+        .reason = "where it isn't read ahead",
     },
     {
-        .name = "typeof of a type name that isn't a typedef's",
-        .source = "long run(long x)\n{\n    __typeof__(long) y = x;\n    return y;\n}\n",
+        .name = "typeof of an expression after a qualifier in a cast",
+        .source = "long run(long x)\n{\n    long y = (const __typeof__(x + 1))x;\n    return y;\n}\n",
+        .reason = "where it isn't read ahead",
     },
     {
-        .name = "__auto_type",
-        .source = "long run(long x)\n{\n    __auto_type y = x;\n    return y;\n}\n",
+        .name = "typeof of an expression in a parameter's type",
+        .source = "static long g;\nstatic long f(__typeof__(g + 1) a)\n{\n    return a;\n}\nlong run(long x)\n{\n    return f(x);\n}\n",
+        .reason = "where it isn't read ahead",
+    },
+    {
+        .name = "__auto_type with two declarators (clang takes them where both deduce one type)",
+        .source = "long run(long x)\n{\n    __auto_type a = x, b = x + 1;\n    return a + b;\n}\n",
+        .reason = "__auto_type with more than one declarator",
+    },
+    {
+        .name = "__auto_type with two declarators in a statement expression",
+        .source = "long run(long x)\n{\n    long y = ({ __auto_type a = x, b = 2L; a + b; });\n    return y;\n}\n",
+        .reason = "__auto_type with more than one declarator",
+    },
+    {
+        .name = "__auto_type without an initializer (clang's error)",
+        .source = "long run(long x)\n{\n    __auto_type y;\n    y = x;\n    return y;\n}\n",
+        .reason = "where it isn't read ahead",
+    },
+    {
+        .name = "an effect in typeof's operand inside sizeof's (wider than clang, which questions sizeof's own operand alone)",
+        .source = "long run(long x)\n{\n    return (long)sizeof((__typeof__(x++))1) + x;\n}\n",
+        .reason = "-Wunevaluated-expression",
+    },
+    {
+        .name = "an __auto_type object named in its own initializer (clang's error), an outer one of its name in scope",
+        .source = "long run(long x)\n{\n    {\n        __auto_type x = x + 1;\n        return x;\n    }\n}\n",
+        .reason = "an __auto_type object named in its own initializer",
+    },
+    {
+        .name = "typeof of a bit-field (clang's error)",
+        .source = "struct S { int b : 3; };\nlong run(long x)\n{\n    struct S s = { 1 };\n    __typeof__(s.b) y = 2;\n    return y + x;\n}\n",
+        .reason = "typeof of a bit-field",
+    },
+    {
+        .name = "__auto_type of a bit-field (clang's error)",
+        .source = "struct S { int b : 3; };\nlong run(long x)\n{\n    struct S s = { 1 };\n    __auto_type y = s.b;\n    return y + x;\n}\n",
+        .reason = "__auto_type of a bit-field",
+    },
+    {
+        .name = "typeof of a type name whose pointer is const itself, assigned (clang's error)",
+        .source = "long run(long x)\n{\n    __typeof__(long* const) p = &x;\n    p = 0;\n    return x;\n}\n",
+        .reason = "typeof of a type name with a pointer const itself",
+    },
+    {
+        .name = "a comma operator in typeof's operand in a cast",
+        .source = "long run(long x)\n{\n    return (__typeof__(x, 1))x;\n}\n",
+        .reason = "a comma operator in typeof's operand",
+    },
+    {
+        // (#4296: clang evaluates an operand of a variably modified type, whose effects the full pipeline drops. The
+        // path reads typeof's operand ahead, unevaluated: it leaves.)
+        .name = "typeof of an operand of a variably modified type, with an effect",
+        .source = "long run(long n)\n{\n    int a[n];\n    int i = 0;\n    __typeof__(*(i++, &a)) b;\n    return (long)sizeof b + 100 * i;\n}\n",
+        .reason = "typeof of an operand of a variably modified type",
+    },
+    {
+        .name = "__auto_type of a pointer to a variable length array",
+        .source = "long run(long n)\n{\n    int a[n];\n    __auto_type p = &a;\n    return (long)sizeof *p;\n}\n",
+        .reason = "__auto_type of a variably modified type",
     },
     {
         .name = "a long double constant past the type's largest value",
