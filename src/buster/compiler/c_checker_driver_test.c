@@ -10774,6 +10774,9 @@ static int run_checker_driver_tests(int argc, char** argv)
         check_test_driver_warning_catalog_run(&test, clang, executable != NULL ? executable : "./build/compiler", directory,
                                                    "checker/initializer-comma", false, true);
         check_test_driver_warning_catalog(&test, clang, executable != NULL ? executable : "./build/compiler", directory, "checker/char-braces");
+        check_test_driver_warning_catalog(&test, clang, executable != NULL ? executable : "./build/compiler", directory, "checker/width-unreached");
+        check_test_driver_warning_catalog(&test, clang, executable != NULL ? executable : "./build/compiler", directory, "checker/const-conversion");
+        check_test_driver_warning_catalog(&test, clang, executable != NULL ? executable : "./build/compiler", directory, "checker/pointer-bounds");
     }
     if (temporary && auto_qualifiers_only)
     {
@@ -11598,6 +11601,23 @@ static int run_checker_driver_tests(int argc, char** argv)
             if (!lazy && check_test_driver_takes())
             {
                 check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/char-braces");
+            }
+            // A same-width constant to a signed target where no path reaches it (#4530): clang's plain Diag warns there,
+            // where a wider constant's DiagRuntimeBehavior is quiet.
+            if (!lazy && check_test_driver_takes())
+            {
+                check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/width-unreached");
+            }
+            // A const object's read in an implicit conversion (#4584): clang folds its initializer's value; and a 0 unary +
+            // made is no null pointer constant.
+            if (!lazy && check_test_driver_takes())
+            {
+                check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/const-conversion");
+            }
+            // A pointer's constant step past the last possible element (#4526): clang's -Warray-bounds of pointer arithmetic.
+            if (!lazy && check_test_driver_takes())
+            {
+                check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/pointer-bounds");
             }
             if (check_test_driver_takes_weighing(200))
             {

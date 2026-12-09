@@ -441,6 +441,10 @@ typedef enum TapeValueKind
 #define BUSTER_TAPE_LOCAL_REGISTER 1u
 #define BUSTER_TAPE_LOCAL_ARRAY_PARAM 2u
 #define BUSTER_TAPE_LOCAL_CONST_ZERO 4u
+// A const object with an initializer (#4584): clang folds a read of it in an implicit conversion's check where the
+// initializer's value is one it can fold (other const objects' reads too), which the path doesn't keep
+// (tape_cc_conversion_check leaves where it narrows).
+#define BUSTER_TAPE_LOCAL_CONST_KNOWN 8u
 
 typedef struct TapeValue TapeValue;
 struct TapeValue
@@ -1102,6 +1106,15 @@ struct TapeCC
     uint32_t frame_count;            // the entries of frame_idents used
     uint32_t frame_capacity;         // frame_idents' capacity (the identifier capacity: a function's frame bindings fit, else it overflows)
     bool frame_overflow;             // a frame binding did not fit in frame_idents: the scans visit every identifier instead
+    // The provenance the fortify check reads (#4507), which pointer arithmetic folds away: the last constant step of a
+    // frame address, from `step_from` to `step_to` (`step_valid`), and the last array a global's register address
+    // decayed from (`decayed_sym` in `decayed_reg`). Stores on paths already taken, read only by the cold check: a stale
+    // record can only make a unit leave.
+    int32_t step_from;
+    int32_t step_to;
+    uint32_t decayed_sym;
+    uint8_t decayed_reg;
+    bool step_valid;
 
     // Identifiers the generator knows by name.
     uint32_t id_va_start;

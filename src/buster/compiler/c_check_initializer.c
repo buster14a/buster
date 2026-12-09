@@ -683,7 +683,8 @@ static bool check_init_semantic_publish(CheckInitWalker* walker)
         const bool excess = event->kind == CHECK_WARNING_EVENT_MESSAGE && event->id == CHECK_WARNING_ID_EXCESS_INITIALIZERS;
         const bool complex = event->kind == CHECK_WARNING_EVENT_COMPLEX_COMPONENT_INIT;
         const bool repeated_excess = excess && (event->payload.data & CHECK_INIT_EXCESS_STRING) == 0;
-        const bool once = selected || excess || complex || event->kind == CHECK_WARNING_EVENT_MANY_SCALAR_BRACES || event->kind == CHECK_WARNING_EVENT_NON_LITERAL_NULL ||
+        const bool once = selected || excess || complex || event->kind == CHECK_WARNING_EVENT_MANY_SCALAR_BRACES || event->kind == CHECK_WARNING_EVENT_BRACED_SCALAR_INIT ||
+                          event->kind == CHECK_WARNING_EVENT_NON_LITERAL_NULL ||
                           event->kind == CHECK_WARNING_EVENT_INITIALIZER_POINTER ||
                           event->kind == CHECK_WARNING_EVENT_NODEREF_CONVERSION;
         // GNU ranges diagnose each noderef removal, excess list tail and complex component list, but a repeated
@@ -1225,6 +1226,24 @@ static bool check_init_complex_list(const Parser* parser, uint32_t open, uint32_
     return first < close && close < end && parser->tokens.kinds[close] == PARSE_KIND_R_BRACE &&
            parser->tokens.kinds[first] != PARSE_KIND_PERIOD && parser->tokens.kinds[first] != PARSE_KIND_L_SQUARE &&
            !check_init_old_style_designator(parser, first, close) && check_init_expression_end(parser, first, close) + 1 < close;
+}
+
+// Whether the list opened at `open` is a scalar sub-object's one value in braces of its own (#4531): clang's
+// CheckExplicitInitList warns where the list holds one initializer that is no list itself (`{{1}}` is
+// -Wmany-braces-around-scalar-init's, `{1, 2}` -Wexcess-initializers', `{}` neither's). A complex number is a scalar
+// there; a vector is not, nor an atomic type (clang's isScalarType: its braces are an error, "illegal initializer type").
+static bool check_init_braced_scalar(const TypeTable* types, const Parser* parser, TypeId type, uint32_t open, uint32_t end)
+{
+    const uint32_t close = parser->tree.parents[open];
+    const uint32_t first = open + 1;
+    bool result = !check_init_aggregate(types, type) && type_kind(types, type_strip_aligned(types, type)) != BUSTER_TYPE_KIND_ATOMIC && first < close &&
+                  close < end && parser->tokens.kinds[close] == PARSE_KIND_R_BRACE && parser->tokens.kinds[first] != PARSE_KIND_L_BRACE;
+    if (result)
+    {
+        const uint32_t after = check_init_expression_end(parser, first, close);
+        result = after == close || (parser->tokens.kinds[after] == PARSE_KIND_COMMA && after + 1 == close);
+    }
+    return result;
 }
 
 // Clang ignores the entire remaining braced list after an ordinary excess element. Nested lists end
@@ -3753,6 +3772,23 @@ static bool check_init_walk(CheckInitWalker* walker, TypeId type, uint32_t begin
                             .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
                             .completion = walker->warning_completion,
                             // The braced list's range, clang's (#4635).
+                            .range_begin = token,
+                            .range_end = walker->parser->tree.parents[token] + 1,
+                            .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+                        };
+                        check_init_semantic_warning(walker, &warning, NULL, 0);
+                    }
+                    else if (!frame->wrapper && check_init_braced_scalar(walker->types, walker->parser, selected.type, token, end))
+                    {
+                        // A scalar member's or element's one value in braces of its own (#4531): clang's
+                        // warn_braces_around_init, which a top-level object's braces (the wrapper's) don't get.
+                        const CheckWarningEvent warning = {
+                            .id = CHECK_WARNING_ID_BRACED_SCALAR_INIT,
+                            .kind = CHECK_WARNING_EVENT_BRACED_SCALAR_INIT,
+                            .token = token,
+                            .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+                            .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+                            .completion = walker->warning_completion,
                             .range_begin = token,
                             .range_end = walker->parser->tree.parents[token] + 1,
                             .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },

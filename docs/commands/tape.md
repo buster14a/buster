@@ -2242,6 +2242,38 @@ forward enum declarations, multiversioned functions, a warning a `#pragma clang 
 count that a comma or an assignment makes a constant (`x << (f(), 32)`, which clang doesn't fold), and the expressions
 whose macro origin or volatile reads the path doesn't keep.
 
+### Warnings the path wrote past (#4519, #4526, #4530, #4531, #4584, #4507)
+
+Units clang warns of, or refuses, that the path wrote; each leaves now, the warnings but under `-w`, with refusals
+under `tests/tape/warnings/`, `tests/tape/invalid-units/` and `tests/tape/fortify/`, and controls the path writes
+(`tests/tape/valid-units/`, `tests/tape/fortify/derived-fit.c`):
+
+- A static object's nested flexible array member set by a string (#4519): `tape_cc_init_string` leaves for a flexible
+  member below the top level, whatever the storage, as `tape_cc_init_sub_frame` does for a braced list.
+- A scalar member or element in braces of its own, clang's `-Wbraced-scalar-init` (#4531); under `-w` its value is a
+  listed one, as clang's conversion is quiet in its braces. `{}` is quiet.
+- A positive constant exactly as wide as its signed target, clang's plain Diag (#4530): the conversion check's reach
+  gate no longer silences it, and a constant conditional whose skipped arm is such a decimal constant leaves
+  (`tape_cc_skipped_width_arm`), as its discarded code can't say what the result converts to (`int c = 0 ? 226 : 1`
+  leaves too, a silent unit).
+- A 0 unary `+` made, made a pointer (#4584, `BUSTER_TAPE_LAST_UNARY_PLUS`); a const object's read an implicit conversion
+  narrows (`BUSTER_TAPE_CONST_READ`): a const symbol's bytes are read and checked as a constant's
+  (`tape_cc_const_value`), a const local with an initializer (`BUSTER_TAPE_LOCAL_CONST_KNOWN`), whose value the path
+  doesn't keep, leaves where the conversion narrows (`const long t = 1; return t;` from an `int` function leaves, a
+  silent unit: `tests/checker/source-extensions/0074.c`).
+- A pointer's constant step past its last possible element, clang's -Warray-bounds of pointer arithmetic (#4526,
+  `tape_cc_bounds_step`, from `tape_cc_binary_pointer` and the compound assignments' in-place path), but from a bounded
+  array's start (`tape_cc_bounded_array`).
+- A fortified call whose destination a constant step moved (#4507): TapeCC keeps the last constant step of a frame
+  address (`step_from`, `step_to`) and the last register a global's array decayed to (`decayed_reg`, `decayed_sym`),
+  stores on paths already taken; a step from that register keeps the symbol on its `REG_DISP`. The cold check sizes
+  the destination by the object the step came from, and a global's address past its end or before its start leaves
+  nothing (`buf + 8`, `buf - 1`). A stale record can only make a unit leave.
+
+`tests/`'s differential wrote 939 units with these (934 at main `5edd8062`: the six new controls, less one of main's
+units, the const local's above); c-testsuite's, musl's and SQLite's rows, with `-Wall` and `-Wextra` too, write what
+main does. The pins stay main's.
+
 ### Initializer overrides under `-w` (#4203, #4218)
 
 Under `-w` clang prints nothing for an override, and its object is the later entry's, so the path stays only where it

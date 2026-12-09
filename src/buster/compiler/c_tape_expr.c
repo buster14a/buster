@@ -647,6 +647,11 @@ static void tape_cc_compound(TapeCC* cc, uint32_t token)
         const uint32_t size = tape_class_sizes[pc];
         const uint32_t alu = tape_alu_of_token[token];
         const int64_t scale = pc == TAPE_CLASS_PTR ? tape_cc_pointer_step(cc, place->type) : 1;
+        if (__builtin_expect(pc == TAPE_CLASS_PTR && value->kind == TAPE_VALUE_IMM && value->imm != (int64_t)(int32_t)value->imm, 0))
+        {
+            // `p += i`, `p -= i` past the last possible element (#4526, tape_cc_bounds_step), which a 32-bit step never is.
+            tape_cc_bounds_step(cc, value, vc, token == TAPE_MINUS, (uint64_t)scale, NULL);
+        }
         if (value->kind == TAPE_VALUE_IMM && value->imm * scale == (int64_t)(int32_t)(value->imm * scale))
         {
             tape_x_alu_mi(cc, alu, place, (int32_t)(value->imm * scale), size);
@@ -1910,27 +1915,63 @@ static uint64_t tape_cc_fortify_overaligned(const TapeCC* cc)
 }
 
 // A global object, sized by its symbol's type even where this unit only declares it. Its displacement may reach its end,
-// which leaves nothing, as the symbol says where the object ends.
+// which leaves nothing, as the symbol says where the object ends; one past its end or before its start leaves nothing
+// either, as clang's object size has it (#4507, `buf + 8`, `buf - 1`).
 static bool tape_cc_fortify_global(const TapeCC* cc, const TapeValue* v, uint64_t* remaining)
 {
     const uint64_t size = tape_cc_size(cc, cc->compiled->syms[v->sym].type);
-    const bool known = size != 0 && v->disp >= 0 && (uint64_t)v->disp <= size;
+    const bool known = size != 0;
     if (known)
     {
-        *remaining = size - (uint64_t)v->disp;
+        *remaining = v->disp >= 0 && (uint64_t)v->disp <= size ? size - (uint64_t)v->disp : 0u;
+    }
+    return known;
+}
+
+// The bytes left from a frame address `to` a constant step made from `from` (#4507): by the object `from` is inside, as
+// clang sizes a pointer derived from it (none past its end or before its start), not by an object that starts where it
+// ends. False where `from` is in no frame object.
+static bool tape_cc_fortify_stepped(const TapeCC* cc, int32_t from, int32_t to, uint64_t* remaining)
+{
+    bool known = false;
+    const uint32_t count = cc->frame_overflow ? cc->ident_capacity : cc->frame_count;
+    for (uint32_t i = 0; !known && i < count; i += 1)
+    {
+        const uint32_t ident = cc->frame_overflow ? i : cc->frame_idents[i];
+        const TapeValue* const binding = cc->bindings + ident;
+        const uint64_t size = binding->kind == TAPE_VALUE_LOCAL && binding->reg == TAPE_RBP ? tape_cc_size(cc, binding->type) : 0;
+        const int64_t start = (int64_t)from - (int64_t)binding->disp;
+        if (size != 0 && start >= 0 && (uint64_t)start < size)
+        {
+            const int64_t offset = (int64_t)to - (int64_t)binding->disp;
+            *remaining = offset >= 0 && (uint64_t)offset <= size ? size - (uint64_t)offset : 0u;
+            known = true;
+        }
     }
     return known;
 }
 
 // The bytes left from an address that names an object: an array-typed local or global (a member's too), or the address of
 // a local or a global. A pointer-typed value is a pointer read, whose object is not proven, so clang's check is silent.
+// A frame address a constant step made, and a global's array's register address, are sized by the object they came from.
 static bool tape_cc_fortify_remaining(const TapeCC* cc, const TapeValue* v, uint64_t* remaining)
 {
     const uint32_t strings = cc->compiled->section_syms[TAPE_SECTION_STRINGS];
     bool known = false;
-    if ((v->kind == TAPE_VALUE_LOCAL && tape_cc_class(cc, v->type) == TAPE_CLASS_ARRAY) || v->kind == TAPE_VALUE_ADDR_LOCAL)
+    if (v->kind == TAPE_VALUE_ADDR_LOCAL && cc->step_valid && v->disp == cc->step_to && tape_cc_fortify_stepped(cc, cc->step_from, cc->step_to, remaining))
+    {
+        known = true;
+    }
+    else if ((v->kind == TAPE_VALUE_LOCAL && tape_cc_class(cc, v->type) == TAPE_CLASS_ARRAY) || v->kind == TAPE_VALUE_ADDR_LOCAL)
     {
         known = tape_cc_fortify_local(cc, v->disp, remaining);
+    }
+    else if (((v->kind == TAPE_VALUE_REG_DISP && v->sym != 0) || (v->kind == TAPE_VALUE_REG && v->reg == cc->decayed_reg && v->sym == cc->decayed_sym && v->sym != 0)) &&
+             v->sym < cc->compiled->sym_count && v->sym != strings)
+    {
+        // (A global's object its array decayed to a register and a constant step moved, #4507: past its end or before its
+        // start, none is left; one that wasn't a global's array has no symbol, as a pointer read's.)
+        known = tape_cc_fortify_global(cc, &(TapeValue){ .kind = v->kind, .sym = v->sym, .disp = v->kind == TAPE_VALUE_REG ? 0 : v->disp }, remaining);
     }
     else if (((v->kind == TAPE_VALUE_GLOBAL && tape_cc_class(cc, v->type) == TAPE_CLASS_ARRAY) || v->kind == TAPE_VALUE_ADDR_GLOBAL) && v->sym != strings)
     {
@@ -5296,6 +5337,10 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                     other_class = tape_cc_decay(cc, y);
                     other_type = y->type;
                     other_null = y->kind == TAPE_VALUE_IMM && y->imm == 0;
+                    if (__builtin_expect(y->kind == TAPE_VALUE_IMM, 0) && tape_cc_skipped_width_arm(cc, y, before))
+                    {
+                        tape_cc_bail_warning(cc, "a constant conditional's skipped arm as wide as a narrower signed type (-Wconstant-conversion)");
+                    }
                     known = second & (y[-1].kind == TAPE_VALUE_IMM) & (y[-1].imm != 0) & tape_class_in(tape_cc_class(cc, y[-1].type), BUSTER_TAPE_CLASSES_INTEGER);
                     cc->last |= known * BUSTER_TAPE_LAST_CONSTANT_TRUTH;
                     tape_cc_discard(cc, y);
@@ -5907,7 +5952,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                 tape_cc_unary(cc, op.token, cc->vtop);
                 cc->vtop->flags |= (uint8_t)(((BUSTER_TAPE_KINDS_MEMORY >> cc->vtop->kind) & 1u) * BUSTER_TAPE_VALUE_TEMPORARY);
                 cc->last = (uint32_t)((op.token == TAPE_MINUS) | (op.token == TAPE_TILDE)) * BUSTER_TAPE_LAST_SIGN_BITS |
-                           bang * (BUSTER_TAPE_LAST_TRUTH | (truth ^ 1u) * BUSTER_TAPE_LAST_NOT) | (op.token == TAPE_PLUS) * truth * BUSTER_TAPE_LAST_TRUTH;
+                           bang * (BUSTER_TAPE_LAST_TRUTH | (truth ^ 1u) * BUSTER_TAPE_LAST_NOT) | (op.token == TAPE_PLUS) * (truth * BUSTER_TAPE_LAST_TRUTH | BUSTER_TAPE_LAST_UNARY_PLUS);
                 break;
             }
         }
@@ -6312,6 +6357,10 @@ static __attribute__((noinline)) TapeExprState tape_expr_colon(TapeCC* cc)
                 op->b = x->type;
                 op->c = cls | (x->kind == TAPE_VALUE_IMM && x->imm == 0 ? 0x100u : 0u) |
                         (x->kind == TAPE_VALUE_IMM && x->imm != 0 && tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) ? 0x200u : 0u);
+                if (__builtin_expect(x->kind == TAPE_VALUE_IMM, 0) && tape_cc_skipped_width_arm(cc, x, cc->last))
+                {
+                    tape_cc_bail_warning(cc, "a constant conditional's skipped arm as wide as a narrower signed type (-Wconstant-conversion)");
+                }
                 tape_cc_discard(cc, x);
                 cc->vtop -= 1;
                 tape_cc_dead_leave(cc);
