@@ -820,7 +820,7 @@ answer=$(output verdict)
 [ "$(sed -n 's/^probe\t//p' "$RUNNER_TEMP/vector-draw/record" | cut -d ' ' -f 1)" = "$answer" ] || fail "the record's verdict isn't the output's"
 [ "$answer" != qualified ] || grep -qx "$(printf 'missing\tnone')" "$RUNNER_TEMP/vector-draw/record" || fail 'a qualified CPU that misses a feature'
 grep -qx "$(printf 'level\t2')" "$RUNNER_TEMP/vector-draw/record" && grep -qx "$(printf 'candidate\t5')" "$RUNNER_TEMP/vector-draw/record" || fail "the probe's draw and candidate"
-grep -qx "$(printf 'cpu\tFixture CPU 9000')" "$RUNNER_TEMP/vector-draw/record" && ! grep -q 9001 "$RUNNER_TEMP/vector-draw/record" || fail "the probe's CPU, the first model name"
+grep -qx "$(printf 'cpu\tFixture CPU 9000')" "$RUNNER_TEMP/vector-draw/record" && ! grep -q 'Fixture CPU 9001' "$RUNNER_TEMP/vector-draw/record" || fail "the probe's CPU, the first model name"
 speed=$(output speed)
 [ "${speed%%-t*}" = 3 ] && grep -qx "$(printf 'speed\t%s' "$speed")" "$RUNNER_TEMP/vector-draw/record" || fail "an unranked CPU's speed class: $speed"
 for model in 'AMD EPYC 9V45 96-Core Processor|1' 'Intel(R) Xeon(R) 6973P-C|2' 'AMD EPYC 9V74 80-Core Processor|2' 'INTEL(R) XEON(R) PLATINUM 8573C|3'; do
