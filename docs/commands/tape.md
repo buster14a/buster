@@ -2409,6 +2409,14 @@ unit leave; converted.c's products clang doesn't fuse written.
   (`tape_cc_string_element`), before C23 of `char`: `_Generic`, `sizeof`, a decayed element's sign, and C23's
   `-Wpointer-sign` of one converted to a pointer to `char`, which leaves. `tape_test_utf8_strings` compiles
   `tests/tape/utf8-strings/` with `-std=c17` and `-std=c23`.
+- **Literals' prefixes and bytes** (#4715, #4693): `u`, `U` and `u8` are encoding prefixes from C11 alone, and `u8`
+  before a character constant from C23 (`front_encoding_prefix`, the request's `before_c11`): before C11 `u8"a"` is
+  the identifier `u8` and a string, as clang lexes it. A wide literal (`L`, `u`, `U`) initializing a char array leaves
+  (clang's "initializing char array with wide string literal"). A narrow or `u8` literal with a byte that isn't UTF-8
+  leaves too (clang's default -Winvalid-source-encoding, the full pipeline's error): the literal's scan marks a byte
+  past ASCII (one mask a step) and only then reads its sequences (`front_utf8_valid`), and the string a `#` spells
+  from such bytes leaves as well; in a directive's line such a literal is `TAPE_FRONT_UNTAKEN`, so a macro that isn't
+  used, a comment and a skipped group stay quiet. `tape_test_literals` compiles each form with clang's result.
 - **`__PRETTY_FUNCTION__` after a prototype** (#4601): a definition with an empty parameter list after a declaration
   with a prototype spells clang's `()`, as the full pipeline does since #4554;
   `tests/tape/pretty-function/signatures.c` has two.

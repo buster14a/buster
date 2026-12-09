@@ -1042,7 +1042,13 @@ static uint32_t tape_cc_init_string(TapeCC* cc, TapeInitTarget* target, uint32_t
     tape_cc_string_operand(cc, &literal, !target->is_static);
     const uint32_t length = cc->types[literal.type >> BUSTER_TAPE_TYPE_SHIFT].count;
     const uint32_t count = flexible ? length : array->count;
-    if (length - 1u > count)
+    const uint32_t element = tape_cc_class(cc, cc->types[literal.type >> BUSTER_TAPE_TYPE_SHIFT].inner);
+    if (__builtin_expect(element != TAPE_CLASS_I8 && element != TAPE_CLASS_U8, 0))
+    {
+        // A wide literal's (L, u or U): clang's "initializing char array with wide string literal" (#4715).
+        tape_cc_bail(cc, "a wide string literal initializing a char array");
+    }
+    else if (length - 1u > count)
     {
         tape_cc_bail(cc, "a string longer than the array it initializes");
     }
