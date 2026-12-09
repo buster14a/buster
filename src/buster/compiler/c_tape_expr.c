@@ -5216,13 +5216,24 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
             {
                 tape_cc_bail(cc, "__alignof__ of an object, whose declaration clang reads");
             }
+            bool variable = false;
             if (cls == TAPE_CLASS_BITFIELD || cls == TAPE_CLASS_UNSUPPORTED || (cls != TAPE_CLASS_VOID && cls != TAPE_CLASS_FUNCTION && !tape_cc_type_complete(cc, v->type)))
             {
-                tape_cc_bail(cc, "sizeof of a value whose type has no size");
+                // (A variable length array's is its slot's, read below, c_tape_vla.c.)
+                variable = cls == TAPE_CLASS_ARRAY && op.token == TAPE_KW_SIZEOF && tape_cc_is_variable(cc, v->type);
+                if (!variable)
+                {
+                    tape_cc_bail(cc, "sizeof of a value whose type has no size");
+                }
             }
             else if (cls != TAPE_CLASS_VOID && cls != TAPE_CLASS_FUNCTION)
             {
                 value = op.token == TAPE_KW_SIZEOF ? tape_cc_size(cc, v->type) : tape_cc_align(cc, v->type);
+            }
+            else if (cls == TAPE_CLASS_FUNCTION && op.token == TAPE_KW_ALIGNOF)
+            {
+                // A function's alignment is 4 in clang, its size 1 as void's (GNU's).
+                value = 4;
             }
             cc->last_sizeof_type = v->type;
             const bool object = (cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_PTR) &&
@@ -5231,7 +5242,12 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
             tape_cc_dead_leave(cc);
             cc->unevaluated -= 1;
             cc->last = op.token == TAPE_KW_SIZEOF ? BUSTER_TAPE_LAST_SIZEOF | (uint32_t)object * BUSTER_TAPE_LAST_SIZEOF_OBJECT : 0;
+            const uint32_t sized = cc->last_sizeof_type;
             *v = (TapeValue){ .type = BUSTER_TAPE_T_ULONG, .kind = TAPE_VALUE_IMM, .imm = (int64_t)value };
+            if (__builtin_expect(variable, 0))
+            {
+                tape_cc_vla_sizeof(cc, v, sized);
+            }
             break;
         }
         default:
@@ -6369,17 +6385,32 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
                 tape_cc_expect(cc, TAPE_RPAREN, "expected ) after sizeof's type");
                 const uint32_t cls = tape_cc_class(cc, type);
                 uint64_t value = 1;
+                bool variable = false;
                 if (cls == TAPE_CLASS_UNSUPPORTED || (cls != TAPE_CLASS_VOID && cls != TAPE_CLASS_FUNCTION && !tape_cc_type_complete(cc, type)))
                 {
-                    tape_cc_bail(cc, "sizeof of a type that has no size");
+                    // (A variable length array's is its slot's, c_tape_vla.c.)
+                    variable = cls == TAPE_CLASS_ARRAY && kind == TAPE_KW_SIZEOF && tape_cc_is_variable(cc, type);
+                    if (!variable)
+                    {
+                        tape_cc_bail(cc, "sizeof of a type that has no size");
+                    }
                 }
                 else if (cls != TAPE_CLASS_VOID && cls != TAPE_CLASS_FUNCTION)
                 {
                     value = kind == TAPE_KW_SIZEOF ? tape_cc_size(cc, type) : tape_cc_align(cc, type);
                 }
+                else if (cls == TAPE_CLASS_FUNCTION && kind == TAPE_KW_ALIGNOF)
+                {
+                    // A function's alignment is 4 in clang, its size 1 as void's (GNU's).
+                    value = 4;
+                }
                 cc->last_sizeof_type = type;
                 cc->last = kind == TAPE_KW_SIZEOF ? BUSTER_TAPE_LAST_SIZEOF : 0;
                 *v = (TapeValue){ .type = BUSTER_TAPE_T_ULONG, .kind = TAPE_VALUE_IMM, .imm = (int64_t)value };
+                if (__builtin_expect(variable, 0))
+                {
+                    tape_cc_vla_sizeof(cc, v, type);
+                }
                 cc->vtop = v;
             }
             else
@@ -6564,7 +6595,7 @@ static __attribute__((noinline)) void tape_cc_generic_association(TapeCC* cc, ui
     {
         const TapeType* const other = cc->types + (earlier[i] >> BUSTER_TAPE_TYPE_SHIFT);
         const bool records = cls == TAPE_CLASS_RECORD && tape_cc_class(cc, earlier[i]) == TAPE_CLASS_RECORD && entry->tag != 0 && entry->tag == other->tag && entry->kind == other->kind;
-        compatible |= records || tape_cc_types_compatible(cc, earlier[i], type);
+        compatible |= records || tape_cc_types_compatible_c(cc, earlier[i], type);
     }
     const bool incomplete = cls == TAPE_CLASS_RECORD && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_COMPLETE) == 0;
     if (qualified | (cls == TAPE_CLASS_ARRAY) | (cls == TAPE_CLASS_FUNCTION) | incomplete | compatible)
@@ -6606,7 +6637,7 @@ static uint32_t tape_cc_generic_select(TapeCC* cc, uint32_t control_type)
             tape_cc_generic_association(cc, type, from, types, type_count);
             types[type_count] = type;
             type_count += 1;
-            if (chosen == UINT32_MAX && tape_cc_types_compatible(cc, type, control_type))
+            if (chosen == UINT32_MAX && tape_cc_types_compatible_c(cc, type, control_type))
             {
                 chosen = index;
             }

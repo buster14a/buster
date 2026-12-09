@@ -7719,7 +7719,12 @@ static void check_common_sizeof_array_decay(const Parser* parser, Preprocessor* 
             at -= 1;
             opener = parser->tree.roles[at] == PARSE_ROLE_OPEN_SIZEOF && parser->tree.parents[at] == close ? at : BUSTER_CHECK_NONE;
         }
-        const bool sized = opener != BUSTER_CHECK_NONE && opener > 0 && parser->tokens.kinds[opener - 1] == PARSE_KIND_SIZEOF &&
+        // A postfix operator past the `)` takes the parentheses as its operand, and sizeof the result (clang's
+        // `sizeof (a + 1)[0]` is quiet; Lua's ldump.c, #4604).
+        const uint8_t after = opener != BUSTER_CHECK_NONE && close + 1 < count ? parser->tokens.kinds[close + 1] : PARSE_KIND_SEMI;
+        const bool postfix = after == PARSE_KIND_L_SQUARE || after == PARSE_KIND_ARROW || after == PARSE_KIND_PERIOD || after == PARSE_KIND_L_PAREN ||
+                             after == PARSE_KIND_PLUSPLUS || after == PARSE_KIND_MINUSMINUS;
+        const bool sized = opener != BUSTER_CHECK_NONE && opener > 0 && !postfix && parser->tokens.kinds[opener - 1] == PARSE_KIND_SIZEOF &&
                            parser->tokens.names[opener - 1] == C_NAME_SIZEOF;
         const uint32_t op_node = sized && token < input->token_count ? input->token_nodes[token] : BUSTER_CHECK_NONE;
         const TypeId result = op_node < stream->count ? type_strip_aligned(types, check_stream_type(stream, op_node)) : 0;

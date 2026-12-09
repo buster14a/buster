@@ -140,6 +140,7 @@ static bool tape_cc_scan_init(TapeScan* scan, TapeArena* arena, uint32_t tokens)
     return scan->blocks != NULL;
 }
 
+#include "buster/compiler/c_tape_vla.c"
 #include "buster/compiler/c_tape_cleanup.c"
 
 static bool tape_cc_init_tables(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRequest* request, TapeCompiled* compiled, uint32_t compact_tokens)
@@ -559,6 +560,8 @@ static int64_t tape_cc_constant_int(TapeCC* cc)
     }
     return result;
 }
+
+#include "buster/compiler/c_tape_constants.c"
 
 // What an initializer fills: a local at [rbp + base] (or its home's register, #3820), an aligned local through the
 // address in that slot, or a static object at `offset` of a section.
@@ -7060,7 +7063,9 @@ static bool tape_cc_declaration(TapeCC* cc)
     {
         TapeDeclarator declarator;
         const uint32_t star_arrays = cc->star_arrays;
-        tape_cc_declarator(cc, spec.type, &declarator);
+        // (Its outermost array's size the folder doesn't read is read by the engine there, c_tape_constants.c; a block's
+        // object's or typedef's may be variable, c_tape_vla.c.)
+        tape_cc_declaration_declarator(cc, spec.type, &declarator, &spec);
         if (cc->header_held != 0)
         {
             tape_cc_header_take(cc, declarator.name);
@@ -7251,6 +7256,11 @@ static bool tape_cc_declaration(TapeCC* cc)
             {
                 tape_cc_enum_name(cc, type, name);
             }
+            // A variable array's typedef is in scope as its objects are (c_tape_vla.c).
+            if (__builtin_expect(cls == TAPE_CLASS_ARRAY && tape_cc_is_variable(cc, type), 0))
+            {
+                tape_cc_vla_typedef(cc);
+            }
 #if BUSTER_TAPE_DWARF
             // (A type the declaration changed after its declarator, a vector's or an aligned record's, is spelled by its handle;
             // a scalar's aligned view, which -g's types don't tell from its scalar, by the declarator's type.)
@@ -7399,7 +7409,14 @@ static bool tape_cc_declaration(TapeCC* cc)
             }
             if (cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_VOID || !tape_cc_type_complete(cc, type))
             {
-                tape_cc_bail(cc, "a local object of a type the path doesn't lay out (_Complex, an incomplete type)");
+                if (__builtin_expect(cls == TAPE_CLASS_ARRAY && tape_cc_is_variable(cc, type), 0))
+                {
+                    tape_cc_vla_local(cc, name, type, &spec, &declarator, initialized);
+                }
+                else
+                {
+                    tape_cc_bail(cc, "a local object of a type the path doesn't lay out (_Complex, an incomplete type)");
+                }
             }
             else
             {
@@ -11217,6 +11234,10 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     // (The saves took the frame's first 8 bytes a home.)
     const uint32_t frame = (((uint32_t)cc->frame_max + cc->out_args_max + 15u) & ~15u) - 8u * homes;
     memcpy(cc->text + cc->frame_patch, &frame, 4);
+    if (__builtin_expect(cc->vlas != NULL, 0))
+    {
+        tape_cc_vla_patch(cc);
+    }
     for (uint32_t i = 0; i < cc->label_count; i += 1)
     {
         if (cc->labels[i].offset == 0)
