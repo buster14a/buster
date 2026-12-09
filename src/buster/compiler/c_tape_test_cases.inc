@@ -7416,7 +7416,7 @@
     {
         .name = "objects in named sections, functions aligned past 16 and no_builtin (#4252)",
         .argument = 1,
-        .expected = 15749507,
+        .expected = 15749510,
         .loud = true,
         .source_path = "tests/tape/selfhost/placed.c",
     },
@@ -7426,6 +7426,30 @@
         .expected = 42084002,
         .loud = true,
         .source_path = "tests/tape/selfhost/placed-labels.c",
+    },
+    {
+        // (pick's own parameters come first: its result's, one ending in an attribute, and the attribute after
+        // pick_own's declarator, clang's own, are no definition's -Wgcc-compat, tape_cc_definition_refused.)
+        .name = "definitions returning pointers to functions, with attributes after their own parameters (#4252)",
+        .argument = 3,
+        .expected = 44,
+        .loud = true,
+        .source = "static long add_one(long v)\n"
+                  "{\n"
+                  "    return v + 1;\n"
+                  "}\n"
+                  "static long (*pick(long which))(long v __attribute__((unused)))\n"
+                  "{\n"
+                  "    return which != 0 ? add_one : 0;\n"
+                  "}\n"
+                  "static long (*pick_own(long which))(long) __attribute__((no_builtin(\"memcpy\")))\n"
+                  "{\n"
+                  "    return which != 0 ? add_one : 0;\n"
+                  "}\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    return pick(x)(x) * 10 + pick_own(x)(x);\n"
+                  "}\n",
     },
     {
         .name = "an unused deprecated typedef stays on the path (#4252: clang's avx512bf16intrin.h has one)",

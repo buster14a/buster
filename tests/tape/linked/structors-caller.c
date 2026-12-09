@@ -11,6 +11,9 @@ extern struct StructorItem __start_tape_structor_items[];
 extern struct StructorItem __stop_tape_structor_items[];
 
 struct StructorItem caller_item __attribute__((section("tape_structor_items"))) = { 300, "caller" };
+// The specifiers' section is both declarators', and a declarator's own its alone (#4252).
+__attribute__((section("tape_structor_items"))) struct StructorItem caller_pair_a = { 1000, "pair_a" }, caller_pair_b = { 2000, "pair_b" };
+struct StructorItem caller_own __attribute__((section("tape_structor_items"))) = { 4000, "own" }, caller_outside = { 8000, "outside" };
 static const long caller_limits[] __attribute__((section("tape_structor_limits"))) = { 1, 2, 3 };
 
 static void __attribute__((constructor(130))) caller_middle(void)
@@ -43,5 +46,5 @@ int main(void)
         count += item->name[0] != 0;
     }
     const int ordered = same(structor_log, "acbz");
-    return ids == 330 && count == 3 && caller_limits[2] == 3 && ordered ? 7 : 2;
+    return ids == 7330 && count == 6 && caller_outside.id == 8000 && caller_limits[2] == 3 && ordered ? 7 : 2;
 }

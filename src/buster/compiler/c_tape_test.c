@@ -5519,6 +5519,73 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        // (The attributes are walked back from the body's brace, past a parameter list of parentheses within
+        // parentheses: tape_cc_definition_attributes.)
+        .name = "an attribute GCC knows after a declarator whose last parameter points to a function (#4252)",
+        .source = "long apply(long x, long (*step)(long)) __attribute__((noinline)) __attribute__((no_builtin(\"memcpy\")))\n"
+                  "{\n"
+                  "    return step(x);\n"
+                  "}\n",
+        .reason = "an attribute GCC knows after a function definition's declarator (-Wgcc-compat)",
+        .loud = true,
+    },
+    {
+        // (A definition's tokens past BUSTER_TAPE_PRETTY_HEADER aren't kept, and its attributes after the declarator
+        // aren't read: the unit leaves, though clang says nothing of no_sanitize there.)
+        .name = "attributes after a definition's declarator in a header longer than the path keeps (#4252)",
+        .source = "#define A4 \"address\", \"address\", \"address\", \"address\"\n"
+                  "#define A16 A4, A4, A4, A4\n"
+                  "#define A64 A16, A16, A16, A16\n"
+                  "long run(long x) __attribute__((no_sanitize(A64, A64, A64, A64)))\n"
+                  "{\n"
+                  "    return x + 2;\n"
+                  "}\n",
+        .reason = "attributes after a function definition's declarator whose tokens the path doesn't keep",
+        .loud_too = true,
+    },
+    {
+        // (A unit's records of rarer attributes, one a declaration here, stop at BUSTER_TAPE_RARE_MAX: the 4097th
+        // leaves rather than write past the table, tape_cc_rare_make.)
+        .name = "more declarations with format_arg than the path keeps records of (#4252)",
+        .source = "#define F(n) const char* f##n(const char* s) __attribute__((format_arg(1)));\n"
+                  "#define F4(n) F(n##0) F(n##1) F(n##2) F(n##3)\n"
+                  "#define F16(n) F4(n##0) F4(n##1) F4(n##2) F4(n##3)\n"
+                  "#define F64(n) F16(n##0) F16(n##1) F16(n##2) F16(n##3)\n"
+                  "#define F256(n) F64(n##0) F64(n##1) F64(n##2) F64(n##3)\n"
+                  "#define F1024(n) F256(n##0) F256(n##1) F256(n##2) F256(n##3)\n"
+                  "F1024(a) F1024(b) F1024(c) F1024(d) F(e)\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    return x + 2;\n"
+                  "}\n",
+        .reason = "more declarations with format_arg, section, constructor, destructor or no_builtin attributes than the path keeps",
+        .loud_too = true,
+    },
+    {
+        // (A block's definition is refused before its attributes are read: tape_cc_definition_refused.)
+        .name = "a function defined in a block, with an attribute GCC knows after its declarator (#4252)",
+        .source = "long run(long x)\n"
+                  "{\n"
+                  "    long inner(long y) __attribute__((noinline))\n"
+                  "    {\n"
+                  "        return y;\n"
+                  "    }\n"
+                  "    return inner(x);\n"
+                  "}\n",
+        .reason = "a function defined inside a function, or through a typedef",
+        .loud_too = true,
+    },
+    {
+        .name = "a function defined through a typedef, with an attribute GCC knows after its declarator (#4252)",
+        .source = "typedef long F(long);\n"
+                  "F twice __attribute__((noinline))\n"
+                  "{\n"
+                  "    return 0;\n"
+                  "}\n",
+        .reason = "a function defined inside a function, or through a typedef",
+        .loud_too = true,
+    },
+    {
         .name = "a call of _mm_prefetch's function, not its header's macro (#4252)",
         .source = "void _mm_prefetch(const char*, int);\n"
                   "long run(long x)\n"
@@ -8862,6 +8929,89 @@ static bool tape_test_placed_options(TapeTestPaths* paths, const char* tape_log)
         free(object);
         ok = named_right;
     }
+    (void)rmdir(directory);
+    return ok;
+}
+
+// #4252's records of rarer attributes in a lane: tests/tape/selfhost/rare-records.c declares 4,090 functions with
+// format_arg, six short of a unit's table (BUSTER_TAPE_RARE_MAX), and placed.c has more than six records of its own. Each
+// unit alone is the tape path's, and a lane (--lanes 1) of the two, in both orders, gives each the object it has alone:
+// the second unit starts its own table (tape_cc_reset_cached) instead of counting on from the first's.
+static bool tape_test_rare_lane(TapeTestPaths* paths, const char* tape_log)
+{
+    char here[512];
+    char units[2][sizeof(here) + 64];
+    char directory[sizeof(paths->object) + 16];
+    char laned[2][sizeof(directory) + 32];
+    const int directory_length = snprintf(directory, sizeof(directory), "%s.rare", paths->object);
+    bool ok = directory_length > 0 && (size_t)directory_length < sizeof(directory) && getcwd(here, sizeof(here)) != NULL && (mkdir(directory, 0700) == 0 || errno == EEXIST);
+    if (ok)
+    {
+        const int first_length = snprintf(units[0], sizeof(units[0]), "%s/tests/tape/selfhost/placed.c", here);
+        const int second_length = snprintf(units[1], sizeof(units[1]), "%s/tests/tape/selfhost/rare-records.c", here);
+        const int first_object_length = snprintf(laned[0], sizeof(laned[0]), "%s/placed.o", directory);
+        const int second_object_length = snprintf(laned[1], sizeof(laned[1]), "%s/rare-records.o", directory);
+        ok = first_length > 0 && (size_t)first_length < sizeof(units[0]) && second_length > 0 && (size_t)second_length < sizeof(units[1]) && first_object_length > 0 &&
+             (size_t)first_object_length < sizeof(laned[0]) && second_object_length > 0 && (size_t)second_object_length < sizeof(laned[1]);
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "test-tape: the rare records' lane: its directory %s could not be made or a path is too long\n", directory);
+    }
+    // Each unit alone: the tape path's object, and no reason logged.
+    uint8_t* alone[2] = { NULL, NULL };
+    uint64_t alone_size[2] = { 0, 0 };
+    for (uint32_t u = 0; ok && u < 2u; u += 1)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", units[u], (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        const int status = tape_test_driver_quiet(arguments, 5, tape_log);
+        alone[u] = status == 0 ? tape_test_read(paths->object, &alone_size[u]) : NULL;
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        const bool by_tape = alone[u] != NULL && memmem(alone[u], (size_t)alone_size[u], "buster tape", 11) != NULL;
+        ok = by_tape && lines == 0;
+        if (!ok)
+        {
+            fprintf(stderr, "test-tape: %s alone: status %d, the object %s, %u lines of the tape path's reasons (expected 0)\n", units[u], status,
+                    alone[u] == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines);
+        }
+    }
+    for (uint32_t order = 0; ok && order < 2u; order += 1)
+    {
+        char* lane[] = { (char*)"buster", (char*)"-c", (char*)"--lanes", (char*)"1", units[order], units[1u - order], NULL };
+        (void)unlink(laned[0]);
+        (void)unlink(laned[1]);
+        const int back = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        const bool moved = back >= 0 && chdir(directory) == 0;
+        const int lane_status = moved ? tape_test_driver_quiet(lane, 6, tape_log) : -1;
+        const bool returned = back >= 0 && fchdir(back) == 0;
+        if (back >= 0)
+        {
+            (void)close(back);
+        }
+        bool logged = false;
+        const uint32_t lane_lines = tape_test_log_lines(tape_log, NULL, &logged);
+        bool same[2] = { false, false };
+        for (uint32_t u = 0; u < 2u; u += 1)
+        {
+            uint64_t size = 0;
+            uint8_t* const object = tape_test_read(laned[u], &size);
+            same[u] = object != NULL && size == alone_size[u] && memcmp(object, alone[u], (size_t)size) == 0;
+            free(object);
+        }
+        ok = moved && returned && lane_status == 0 && lane_lines == 0 && same[0] && same[1];
+        if (!ok)
+        {
+            fprintf(stderr, "test-tape: a lane of placed.c and rare-records.c (%s first): status %d, %u lines of the tape path's reasons, placed.o %s, rare-records.o %s\n",
+                    order == 0 ? "placed.c" : "rare-records.c", lane_status, lane_lines, same[0] ? "the unit's alone" : "not the unit's alone",
+                    same[1] ? "the unit's alone" : "not the unit's alone");
+        }
+        (void)unlink(laned[0]);
+        (void)unlink(laned[1]);
+    }
+    free(alone[0]);
+    free(alone[1]);
     (void)rmdir(directory);
     return ok;
 }
@@ -12792,6 +12942,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_lean_outputs(&paths, tape_log);
         driver = driver && tape_test_lanes(&paths, tape_log);
         driver = driver && tape_test_placed_options(&paths, tape_log);
+        driver = driver && tape_test_rare_lane(&paths, tape_log);
         driver = driver && tape_test_debug_options(&paths, tape_log);
         ok = ok && driver;
     }
