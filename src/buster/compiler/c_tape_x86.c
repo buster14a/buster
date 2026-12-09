@@ -960,7 +960,7 @@ struct TapeCC
     bool stack_cast; // a stack address cast to a 64-bit integer since the return began (#4730)
 
     TapeLabel* labels;
-    uint16_t* label_indices;   // identifier -> candidate index in this function's labels
+    uint32_t* label_idents;    // dense parallel identifier array for 16-wide AVX-512 lookup (#4637)
     uint32_t label_count;
     TapeLabelRef* label_refs;
     uint32_t label_ref_count;
@@ -1198,13 +1198,14 @@ struct TapeCC
     uint32_t id_sigjmp_buf;
     uint32_t id_ucontext_t;
     uint32_t attribute_ids[128];
-    uint8_t* attribute_actions;    // an identifier's attribute action + 1 (0: not an attribute's name), by its slot (#3820)
     uint32_t mode_ids[16];
     // libgcc's 128-bit helpers' symbols, 0 before a call (c_tape_i128.c), and how many the unit made: past the
     // builtin ids' block a preamble snapshot restores (c_tape_cache.c), and a unit with any takes no snapshot.
     uint32_t wide_helpers[48];
     uint32_t wide_helper_count;
     TapeArena* arena;
+    uint32_t attr_cache_keys[256]; // inline L1D direct-mapped attribute lookup cache (#4637)
+    uint8_t attr_cache_vals[256];
 
     TapeValue values[BUSTER_TAPE_VALUE_STACK];
     TapeOp ops[BUSTER_TAPE_OP_STACK];
@@ -1477,6 +1478,30 @@ static void tape_report_expression(TapeCC* cc, uint32_t start, uint32_t end);
 static inline uint32_t tape_cc_here(const TapeCC* cc)
 {
     return (uint32_t)(cc->cp - cc->text);
+}
+
+static inline uint32_t tape_cc_label_find(const TapeCC* cc, uint32_t ident)
+{
+    uint32_t found = UINT32_MAX;
+    const uint32_t count = cc->label_count;
+    if (count != 0)
+    {
+        const uint32_t* const label_ids = cc->label_idents;
+        const __m512i needle = _mm512_set1_epi32((int32_t)ident);
+        for (uint32_t i = 0; i < count; i += 16u)
+        {
+            const uint32_t rem = count - i;
+            const __mmask16 k = rem >= 16u ? (__mmask16)0xffffu : (__mmask16)((1u << rem) - 1u);
+            const __m512i v = _mm512_maskz_loadu_epi32(k, label_ids + i);
+            const __mmask16 hit = _mm512_mask_cmpeq_epi32_mask(k, v, needle);
+            if (hit != 0)
+            {
+                found = i + (uint32_t)_tzcnt_u32((uint32_t)hit);
+                break;
+            }
+        }
+    }
+    return found;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

@@ -257,7 +257,6 @@ struct TapePreambleSnap
     uint32_t cc_bindings_off;
     uint32_t cc_tags_off;
     uint32_t cc_tag_marks_off;
-    uint32_t cc_attr_actions_off;
     uint32_t cc_globals_off;
     uint32_t cc_types_off;
     uint32_t cc_type_classes_off;
@@ -768,7 +767,6 @@ struct TapeDeclRec
     uint32_t pre_tags[BUSTER_TAPE_HREC_IDENTS_MAX];
     uint32_t pre_tag_marks[BUSTER_TAPE_HREC_IDENTS_MAX];
     uint32_t pre_globals[BUSTER_TAPE_HREC_IDENTS_MAX];
-    uint8_t pre_attr_actions[BUSTER_TAPE_HREC_IDENTS_MAX];
     uint64_t pre_tag_types[BUSTER_TAPE_HREC_IDENTS_MAX * 4u]; // sizeof(TapeType) == 32
     uint32_t lid_to_slot[BUSTER_TAPE_HREC_IDENTS_MAX];
     uint32_t need_lids[BUSTER_TAPE_HREC_IDENTS_MAX];
@@ -902,6 +900,14 @@ struct CTapeLaneCache
     uint64_t blob_used;
     uint64_t blob_cap;
     uint8_t* blob_pool;
+
+    // Persistent lane-private inline assembly template cache (zero pages faulted when unused, #4637).
+    TapeAsmCache* asm_cache;
+
+    // Deferred differential TapeIdents reset state for consecutive units restoring the same snapshot (#4638).
+    uint32_t dirty_ident_count;
+    uint32_t dirty_ident_cap;
+    uint32_t dirty_snap_idx;
 };
 
 static inline uint32_t tape_cache_slice_bucket(uint32_t cf_idx, uint32_t start_offset, uint32_t start_cond_sig)
@@ -1098,6 +1104,7 @@ static void tape_cache_snaps_reset(CTapeLaneCache* cache)
     memset(cache->header_route_reason, 0, sizeof(cache->header_route_reason));
     memset(cache->header_next, 0, sizeof(cache->header_next));
     cache->blob_used = 0;
+    cache->dirty_snap_idx = UINT32_MAX;
 }
 
 static bool tape_cache_edge_seen(CTapeLaneCache* cache, uint32_t parent, uint8_t kind, uint8_t angled, const uint8_t* name, uint32_t nlen, const uint8_t* val, uint32_t vlen)
@@ -1241,6 +1248,11 @@ static void tape_cache_options_sync(CTapeLaneCache* cache, const CTapeRequest* r
                       cache->opt_flags == flags;
     if (!same)
     {
+        if (cache->opt_valid && cache->asm_cache != NULL)
+        {
+            cache->asm_cache->count = 0u;
+            cache->asm_cache->used = 0u;
+        }
         tape_cache_snaps_reset(cache);
         cache->predef.valid = false;
         cache->predef.src_pool_offset = 0;

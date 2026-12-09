@@ -596,7 +596,6 @@ struct TapeLaneSpans
     uint32_t* tags;
     uint32_t* tag_marks;
     uint32_t* frame_idents;
-    uint8_t* attribute_actions;
     uint32_t* globals;
     void* types;
     uint8_t* type_classes;
@@ -612,7 +611,7 @@ struct TapeLaneSpans
     void* undo;
     void* controls;
     void* labels;
-    uint16_t* label_indices;
+    uint32_t* label_idents;
     void* label_refs;
     void* cases;
     void* f80_values;
@@ -724,6 +723,8 @@ static inline const char* tape_request_main_name(const CTapeRequest* request)
 
 static bool tape_arena_init(TapeArena* arena, uint64_t bytes)
 {
+    // Reserve with PROT_NONE then mprotect RW so seccomp/RLIMIT resource contracts (tests/arena/resources.c)
+    // fail cleanly to the full pipeline on PROT_NONE or mprotect(RW) refusal when plain -c uses lean_arenas (#4637).
     void* const base = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     const bool ok = base != MAP_FAILED;
     arena->base = ok ? (uint8_t*)base : NULL;
@@ -751,6 +752,9 @@ static void tape_arena_destroy(TapeArena* arena)
     arena->base = NULL;
     arena->size = 0;
     arena->used = 0;
+    arena->small_base = NULL;
+    arena->small_size = 0;
+    arena->small_used = 0;
 }
 
 // The way the compile's spans are given huge pages, read at the first span that asks (BUSTER_TAPE_HUGE_UNREAD).
@@ -1767,5 +1771,23 @@ static void tape_pipe_refill(Tape* view, uint32_t keep);
 static bool tape_front_lex_raw_func(Tape* tape, uint32_t rf_idx, uint8_t* out_kinds, uint32_t* out_data, uint32_t max_tokens, uint32_t* out_count);
 // The same for the generator's view of a piped tape (Tape.pipe), served on the front's thread when running.
 static bool tape_pipe_lex_raw_func(Tape* view, uint32_t rf_idx, uint8_t* out_kinds, uint32_t* out_data, uint32_t max_tokens, uint32_t* out_count);
+
+// Position-independent inline assembly template cache (alignment == 1, zero fixups). Persists across units in
+// CTapeLaneCache so multi-unit builds (musl) assemble syscall/atomic templates once per lane instead of per TU (#4637).
+#define BUSTER_TAPE_ASM_CACHE 128u
+#define BUSTER_TAPE_ASM_CACHE_BYTES 32768u
+
+typedef struct TapeAsmCache TapeAsmCache;
+struct TapeAsmCache
+{
+    uint32_t text_hash[BUSTER_TAPE_ASM_CACHE] __attribute__((aligned(64)));
+    uint32_t text[BUSTER_TAPE_ASM_CACHE];
+    uint32_t text_length[BUSTER_TAPE_ASM_CACHE];
+    uint32_t code[BUSTER_TAPE_ASM_CACHE];
+    uint32_t code_size[BUSTER_TAPE_ASM_CACHE];
+    uint32_t count;
+    uint32_t used;
+    uint8_t pool[BUSTER_TAPE_ASM_CACHE_BYTES];
+};
 
 #endif

@@ -1664,7 +1664,7 @@ static inline bool tape_cc_starts_type_at(TapeCC* cc, uint32_t ahead);
 
 // Lazy O(1) attribute resolution: strips optional leading/trailing `__`, dispatches by first byte + compile-time
 // length compare, and caches (action + 1) or 0xff in cc->attribute_actions[ident], avoiding ~140 startup interns (#3743).
-static __attribute__((noinline, cold)) uint32_t tape_cc_attr_lookup(const TapeCC* cc, uint32_t ident)
+static __attribute__((noinline, cold)) uint32_t tape_cc_attr_lookup(TapeCC* cc, uint32_t ident)
 {
     uint32_t action = UINT32_MAX;
     const char* name = tape_ident_text(cc->tape->names, ident);
@@ -1777,21 +1777,24 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_attr_lookup(const TapeCC
                 break;
         }
     }
-    if (ident < cc->ident_capacity)
+    if (ident != 0)
     {
-        cc->attribute_actions[ident] = action != UINT32_MAX ? (uint8_t)(action + 1u) : (uint8_t)0xffu;
+        const uint32_t slot = (ident * 0x9e3779b1u) >> 24;
+        cc->attr_cache_keys[slot] = ident;
+        cc->attr_cache_vals[slot] = action != UINT32_MAX ? (uint8_t)(action + 1u) : (uint8_t)0xffu;
     }
     return action;
 }
 
-static inline uint32_t tape_cc_attr_action(const TapeCC* cc, uint32_t ident)
+static inline uint32_t tape_cc_attr_action(TapeCC* cc, uint32_t ident)
 {
     uint32_t action = UINT32_MAX;
-    if (ident < cc->ident_capacity)
+    if (ident != 0)
     {
-        const uint8_t cached = cc->attribute_actions[ident];
-        if (__builtin_expect(cached != 0, 1))
+        const uint32_t slot = (ident * 0x9e3779b1u) >> 24;
+        if (__builtin_expect(cc->attr_cache_keys[slot] == ident, 1))
         {
+            const uint8_t cached = cc->attr_cache_vals[slot];
             action = cached != 0xffu ? (uint32_t)(cached - 1u) : UINT32_MAX;
         }
         else

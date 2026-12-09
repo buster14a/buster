@@ -19190,6 +19190,34 @@ static int check_driver_tape_left(int status, const char* reason, const char* pa
     return 1;
 }
 
+typedef struct CheckDriverTapeSearchContext CheckDriverTapeSearchContext;
+struct CheckDriverTapeSearchContext
+{
+    const PPOptions* options;
+    Arena* scratch;
+    PPSearchDirectories* search;
+    bool ready;
+};
+
+static bool check_driver_tape_prepare_search(void* context, const char* const** directories, const uint8_t** directory_system, uint32_t* directory_count, uint32_t* angled_first)
+{
+    CheckDriverTapeSearchContext* const state = (CheckDriverTapeSearchContext*)context;
+    bool ok = state->ready;
+    if (!ok)
+    {
+        ok = pp_prepare_search(state->search, state->scratch, state->options);
+        state->ready = ok;
+    }
+    if (ok)
+    {
+        *directories = (const char* const*)state->search->directories;
+        *directory_system = state->search->directory_system;
+        *directory_count = state->search->directory_count;
+        *angled_first = state->search->angled_first;
+    }
+    return ok;
+}
+
 // The tape path's request for a unit of a command (#3743): what the command's options, its include search and its
 // predefines' text give it, the same for each of its units. Its caller adds the unit's files, the callbacks' own
 // state and the compile's switches.
@@ -19310,23 +19338,18 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     const char* warm_base_pages = getenv("BUSTER_TEST_ARENA_BASE_PAGES");
     const uint32_t warm_flags = (warm_fill != NULL && strcmp(warm_fill, "1") == 0 ? BUSTER_ARENA_WARM_FILL : 0) |
                                 (warm_base_pages != NULL && strcmp(warm_base_pages, "1") == 0 ? BUSTER_ARENA_WARM_BASE_PAGES : 0);
-    // For single-TU --tape compiles to an object file, back driver option parsing and predefines with borrowed stack
+    // For single-TU -c compiles to an object file, back driver option parsing and predefines with borrowed stack
     // arenas and defer the three 64 GB reservations (and 16 TB pool setup) until the full pipeline is actually entered
-    // (#3743). A link and -S keep the reservations: the path puts a link's object, and -S's copy of the object and its
-    // text, on `arena` and `scratch`, a unit's size that a stack buffer leaves to the full pipeline (#4473); so does a
-    // command that reads standard input (a "-": tape_disabled, #4251).
-    bool tape_hint = getenv("BUSTER_TAPE") != NULL && strcmp(getenv("BUSTER_TAPE"), "0") != 0;
-    bool tape_disabled = false;
+    // (#3743, #4637). A link and -S keep the reservations: the path puts a link's object, and -S's copy of the object
+    // and its text, on `arena` and `scratch`, a unit's size that a stack buffer leaves to the full pipeline (#4473);
+    // so does a command that reads standard input (a "-": tape_disabled, #4251).
+    bool tape_disabled = getenv("BUSTER_NO_TAPE") != NULL || (getenv("BUSTER_TAPE") != NULL && strcmp(getenv("BUSTER_TAPE"), "0") == 0);
     bool compile_only = false;
     bool assembly = false;
     bool dependency_opt = false;
     uint64_t arg_bytes = 0;
     for (int i = 0; i < count; i += 1)
     {
-        if (!tape_hint && c_option_is(arguments[i], "--tape"))
-        {
-            tape_hint = true;
-        }
         if (c_option_is(arguments[i], "--no-tape") || strcmp(arguments[i], "-") == 0 ||
             c_option_is(arguments[i], "-fsyntax-only") || c_option_is(arguments[i], "-E") ||
             c_option_is(arguments[i], "--tier1") || c_option_is(arguments[i], "--verify") ||
@@ -19345,7 +19368,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         }
         arg_bytes += strlen(arguments[i]) + 1u;
     }
-    const bool lean_arenas = tape_hint && !tape_disabled && compile_only && !assembly && !dependency_opt && !BUSTER_SANITIZER_RESOURCES &&
+    const bool lean_arenas = !tape_disabled && compile_only && !assembly && !dependency_opt && !BUSTER_SANITIZER_RESOURCES &&
                              (warm_directory == NULL || warm_directory[0] == 0) &&
                              warm_flags == 0 && count <= 128 && arg_bytes <= 8192u && getenv("BUSTER_NO_DIRECT") == NULL;
     _Alignas(64) uint8_t lean_arena_buf[65536];
@@ -20538,9 +20561,17 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         if (tape_eligible)
         {
             PPSearchDirectories tape_search = { 0 };
+            CheckDriverTapeSearchContext tape_search_ctx = {
+                .options = &options,
+                .scratch = &scratch,
+                .search = &tape_search,
+                .ready = false,
+            };
             const uint64_t arena_mark = arena.length;
             const uint64_t scratch_mark = scratch.length;
-            bool tape_ready = pp_prepare_search(&tape_search, &scratch, &options);
+            const bool defer_search = !tape_pipe;
+            bool tape_ready = defer_search ? true : pp_prepare_search(&tape_search, &scratch, &options);
+            tape_search_ctx.ready = !defer_search && tape_ready;
             char* predef_buf = NULL;
             uint32_t predef_len = 0;
             uint32_t flt_eval_method = 0;
@@ -20582,6 +20613,11 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 // otherwise, runs through it too: the checks that ask are checks of the pipe's thread.
                 const char* const tape_piped = tape_pipe ? getenv("BUSTER_TEST_TAPE_PIPED") : NULL;
                 CTapeRequest tape_request = check_driver_tape_request(&options, &tape_search, predef_buf, predef_len, flt_eval_method, unwind_tables, quiet);
+                if (defer_search)
+                {
+                    tape_request.prepare_search = check_driver_tape_prepare_search;
+                    tape_request.search_context = &tape_search_ctx;
+                }
                 tape_request.input_path = path;
                 tape_request.output_path = output;
                 // Standard input (#4251): its text, read already; "-" names the default output, -.o.

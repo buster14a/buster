@@ -375,8 +375,8 @@ static inline uint32_t tape_cc_vla_here(const TapeVlas* state)
 static uint32_t tape_cc_vla_label_state(const TapeCC* cc, const TapeVlas* state, uint32_t ident)
 {
     uint32_t found = UINT32_MAX;
-    const uint32_t index = cc->label_indices[ident];
-    if (index < cc->label_count && cc->labels[index].ident == ident && cc->labels[index].offset != 0)
+    const uint32_t index = tape_cc_label_find(cc, ident);
+    if (index < cc->label_count && cc->labels[index].offset != 0)
     {
         found = 0;
         for (uint32_t i = 0; i < state->label_count; i += 1)
@@ -422,8 +422,8 @@ static void tape_cc_vla_label(TapeCC* cc, TapeVlas* state)
 {
     const uint32_t here = tape_cc_vla_here(state);
     const uint32_t ident = cc->data[cc->pos];
-    const uint32_t index = cc->label_indices[ident];
-    const bool referred = index < cc->label_count && cc->labels[index].ident == ident;
+    const uint32_t index = tape_cc_label_find(cc, ident);
+    const bool referred = index < cc->label_count;
     bool same = !(referred && index < state->labels_before && here != 0);
     for (uint32_t i = 0; i < state->goto_count; i += 1)
     {
