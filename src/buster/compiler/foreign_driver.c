@@ -67,6 +67,8 @@ struct ForeignDriver
     // A link whose failure prints nothing (#3817): the C driver's of the tape path's objects, which it then makes
     // again from the full pipeline's, whose link reports its own.
     bool quiet;
+    // Pad plain TEXT/RODATA/DATA/BSS atoms with slack slots so incremental updates grow in place.
+    bool incremental;
 };
 
 typedef struct ForeignDriverWrite ForeignDriverWrite;
@@ -92,7 +94,7 @@ static void foreign_driver_usage(void)
     fprintf(stderr, "usage: link-foreign [-o OUTPUT] [-e ENTRY] [-static] [-pie|-no-pie] [-shared] [-soname NAME] [--dynamic-linker PATH]\n"
                     "                    [--no-dynamic-linker] [--gc-sections|--no-gc-sections] [--merge-strings|--no-merge-strings]\n"
                     "                    [--merge-debug-strings|--no-merge-debug-strings]\n"
-                    "                    [--dedup-unwind|--no-dedup-unwind] [--startup-applies-irelative]\n"
+                    "                    [--dedup-unwind|--no-dedup-unwind] [--startup-applies-irelative] [--incremental]\n"
                     "                    [-rpath PATH] [--enable-new-dtags|--disable-new-dtags]\n"
                     "                    [-s|--strip-all] [-S|--strip-debug] [--scalar] [--lanes N] [--time] INPUT... [-L DIR] [-l LIB] [-u NAME]\n"
                     "Defaults: static executable, a.out, entry _start, the lanes its objects' bytes pay for (--lanes N runs N, at most\n"
@@ -296,6 +298,10 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         {
             driver->dedup_unwind = strcmp(argument, "--dedup-unwind") == 0;
         }
+        else if (strcmp(argument, "--incremental") == 0 || strcmp(argument, "--no-incremental") == 0)
+        {
+            driver->incremental = strcmp(argument, "--incremental") == 0;
+        }
         else if (strcmp(argument, "--scalar") == 0)
         {
             driver->path = FOREIGN_PATH_EXACT;
@@ -492,6 +498,8 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
             "invalid link representation",
             "an IFUNC that the loader can't bind as a dynamic symbol, which a shared library doesn't take yet",
             "a compressed debug section whose zlib stream doesn't decompress to its size",
+            "an SHF_LINK_ORDER section that can't be ordered: its sh_link section isn't in the output, or sections without the flag share its "
+            "__start_/__stop_ name",
         };
         // An IFUNC's refusal says why for the kind (foreign_link_refuse_ifuncs).
         const char* ifunc = runtime_kind_is_static(kind) ? "an IFUNC whose IRELATIVE relocation nothing applies: the entry isn't glibc's startup (the system's "
@@ -826,12 +834,17 @@ struct ForeignDriverRun
 {
     uint64_t begin;
     uint64_t arguments_end;
+    uint64_t open_pre_end;
     uint64_t lanes_end;
     Arena arena;
     Arena names;
     ForeignDriver driver;
+    Foreign foreign;
+    uint64_t object_bytes;
+    bool preopened;
     bool succeeded;
     uint32_t most;
+    uint32_t asked_lanes;
     uint32_t session_lanes;
     // The link's flow of rounds (#905): the resolution's, the conversion's and the write's (ForeignFlowRound).
     LaneFlow flow;
@@ -841,6 +854,21 @@ struct ForeignDriverRun
     // whose leak check reads what the link kept.
     bool terminal;
     int result;
+    LaneFlow* flow_override;
+    void* cache;
+    String8 cached_interpreter;
+    ExecutableCapture* capture;
+    bool capture_state;
+    bool out_captured;
+    Foreign out_foreign;
+    ForeignLink out_converted;
+    ForeignDriver out_driver;
+    Arena out_arena;
+    Arena out_names;
+    ExecutableResult out_written;
+    uint64_t* out_slot_sizes;
+    uint32_t out_slot_count;
+    SymbolId out_entry_symbol;
 };
 
 // The link, on lane 0 of its session, whose other lanes serve the stages' lane_run regions.
@@ -877,45 +905,79 @@ static int foreign_driver_link(ForeignDriverRun* run)
     Arena names = run->names;
     ForeignDriver driver = run->driver;
     bool succeeded = run->succeeded;
-    Foreign foreign = { 0 };
+    Foreign foreign = run->preopened ? run->foreign : (Foreign){ 0 };
     Runtime runtime = { 0 };
     ForeignLink converted = { 0 };
     ForeignUnwindDedupLink deduplicated = { 0 };
     uint64_t convert[FOREIGN_LINK_PHASES] = { 0 };
+    LaneFlow* const active_flow = run->flow_override != 0 ? run->flow_override : &run->flow;
     // The most lanes the link takes, which its session has (one if its threads couldn't start): --lanes's, or without it
     // BUSTER_FOREIGN_DRIVER_LANES, of which its objects' bytes then decide how many pay; at most one per CPU.
     const uint32_t most = run->most < run->session_lanes ? run->most : run->session_lanes;
     uint32_t lanes = most;
-    uint64_t object_bytes = 0;
-    ends[FOREIGN_DRIVER_STAGE_ARGUMENTS] = run->arguments_end;
-    ends[FOREIGN_DRIVER_STAGE_LANES] = run->lanes_end;
+    uint64_t object_bytes = run->preopened ? run->object_bytes : 0;
     if (succeeded && !driver.help && runtime_kind_is_dynamic_executable(driver.kind) && driver.interpreter.length == 0)
     {
-        succeeded = runtime_discover_interpreter(&runtime) == RUNTIME_ERROR_NONE && runtime.loader_path.length != 0;
-        driver.interpreter = runtime.loader_path;
-        if (!succeeded && !driver.quiet)
+        if (run->cached_interpreter.length != 0)
         {
-            fprintf(stderr, "link-foreign: no system interpreter found; pass --dynamic-linker PATH\n");
+            driver.interpreter = run->cached_interpreter;
+        }
+        else
+        {
+            succeeded = runtime_discover_interpreter(&runtime) == RUNTIME_ERROR_NONE && runtime.loader_path.length != 0;
+            driver.interpreter = runtime.loader_path;
+            if (succeeded && run->capture_state)
+            {
+                char* interp_copy = arena_push(&arena, driver.interpreter.length + 1, 1);
+                if (interp_copy != 0)
+                {
+                    memcpy(interp_copy, driver.interpreter.pointer, driver.interpreter.length);
+                    interp_copy[driver.interpreter.length] = 0;
+                    driver.interpreter = (String8){ .pointer = interp_copy, .length = driver.interpreter.length };
+                }
+                else
+                {
+                    succeeded = false;
+                }
+            }
+            if (!succeeded && !driver.quiet)
+            {
+                fprintf(stderr, "link-foreign: no system interpreter found; pass --dynamic-linker PATH\n");
+            }
         }
     }
-    ends[FOREIGN_DRIVER_STAGE_INTERPRETER] = foreign_driver_now();
-    // The resolution's setup, whose failure it reports (foreign_run_lanes); without --lanes, the command line's first
-    // inputs opened here, until their objects come to the bytes that pay for the most lanes, which decide the lanes.
+    const uint64_t interp_end = foreign_driver_now();
+    // Without --lanes, resume opening past the 3 MB probe up to what pays for the most lanes (#4273).
     if (succeeded && !driver.help)
     {
-        foreign_begin(&foreign, &driver.command, driver.path, most);
+        if (!run->preopened)
+        {
+            foreign_begin(&foreign, &driver.command, driver.path, most);
+        }
+        foreign.cache = run->cache;
         if (driver.lanes == 0)
         {
-            object_bytes = foreign_open_first(&foreign, (uint64_t)(most - 1) * BUSTER_FOREIGN_DRIVER_LANE_BYTES);
+            if (!run->preopened || object_bytes >= BUSTER_FOREIGN_DRIVER_LANE_BYTES)
+            {
+                object_bytes = foreign_open_first(&foreign, (uint64_t)(most - 1) * BUSTER_FOREIGN_DRIVER_LANE_BYTES);
+            }
             lanes = foreign_driver_lanes(object_bytes, most);
         }
     }
-    ends[FOREIGN_DRIVER_STAGE_OPEN] = foreign_driver_now();
+    const uint64_t open_post_end = foreign_driver_now();
+    ends[FOREIGN_DRIVER_STAGE_ARGUMENTS] = run->arguments_end;
+    const uint64_t open_pre_ns = run->open_pre_end >= run->arguments_end ? run->open_pre_end - run->arguments_end : 0;
+    const uint64_t lanes_ns = run->lanes_end >= run->open_pre_end ? run->lanes_end - run->open_pre_end : 0;
+    const uint64_t interp_ns = interp_end >= run->lanes_end ? interp_end - run->lanes_end : 0;
+    const uint64_t open_post_ns = open_post_end >= interp_end ? open_post_end - interp_end : 0;
+    ends[FOREIGN_DRIVER_STAGE_LANES] = run->arguments_end + lanes_ns;
+    ends[FOREIGN_DRIVER_STAGE_INTERPRETER] = ends[FOREIGN_DRIVER_STAGE_LANES] + interp_ns;
+    ends[FOREIGN_DRIVER_STAGE_OPEN] = ends[FOREIGN_DRIVER_STAGE_INTERPRETER] + open_pre_ns + open_post_ns;
     // The session's lanes, which lane 1 has been starting meanwhile (#905): lane 0 learns how they started
     // (lane_flow_lanes), and the resolution, the conversion and the write are rounds of the link's flow on them.
-    const uint32_t flow_lanes = lane_flow_lanes(&run->flow);
+    const uint32_t flow_lanes = lane_flow_lanes(active_flow);
     lanes = lanes < flow_lanes ? lanes : flow_lanes;
-    foreign.flow = &run->flow;
+    foreign.flow = active_flow;
     if (succeeded && !driver.help)
     {
         foreign_run_lanes(&foreign, lanes, 0);
@@ -1029,13 +1091,63 @@ static int foreign_driver_link(ForeignDriverRun* run)
             fprintf(stderr, "link-foreign: string merging failed (%u)\n", (unsigned)error);
         }
     }
+    // The SHF_LINK_ORDER sections' links, by the atoms that will be written (foreign_link_publish_orders).
+    if (succeeded && !driver.help)
+    {
+        const ForeignLinkResult result = foreign_link_publish_orders(&converted, &foreign, &arena);
+        succeeded = result.error == FOREIGN_LINK_ERROR_NONE;
+        if (!succeeded && !driver.quiet)
+        {
+            foreign_driver_conversion_error(&foreign, result, driver.kind);
+        }
+    }
     ends[FOREIGN_DRIVER_STAGE_MERGE_STRINGS] = foreign_driver_now();
     write_begin = ends[FOREIGN_DRIVER_STAGE_MERGE_STRINGS];
+    uint64_t* slot_sizes = 0;
+    SymbolId entry_symbol = 0;
     if (succeeded && !driver.help)
     {
         converted.dynamic.soname = driver.kind == RUNTIME_KIND_SHARED ? driver.soname : (String8){ 0 };
         converted.dynamic.runpath = driver.linker.runpath;
         converted.dynamic.old_dtags = driver.linker.old_dtags;
+        entry_symbol = foreign_driver_entry(&driver, &foreign, &converted);
+        if (driver.incremental && converted.link.atoms.count > 1)
+        {
+            slot_sizes = BUSTER_ARENA_PUSH_ARRAY(&arena, uint64_t, converted.link.atoms.count);
+            succeeded = slot_sizes != 0;
+            if (succeeded)
+            {
+                slot_sizes[0] = 0;
+                for (uint32_t a = 1; a < converted.link.atoms.count; a += 1)
+                {
+                    const uint8_t cls = converted.link.atoms.class[a];
+                    const uint64_t sz = converted.link.atoms.size[a];
+                    const String8 sec = converted.link.atoms.section[a];
+                    const bool plain_sec = sec.length == 0 || (sec.pointer[0] == '.' && !(sec.length >= 5 && memcmp(sec.pointer, ".note", 5) == 0));
+                    const bool paddable = plain_sec && sz > 0 && sz <= (1ull << 28) &&
+                                          (cls == BUSTER_LINK_CLASS_TEXT || cls == BUSTER_LINK_CLASS_RODATA ||
+                                           cls == BUSTER_LINK_CLASS_DATA || cls == BUSTER_LINK_CLASS_BSS);
+                    if (paddable)
+                    {
+                        const uint64_t min_slack = cls == BUSTER_LINK_CLASS_TEXT ? 256ull : 64ull;
+                        const uint64_t raw_slack = sz / 4;
+                        const uint64_t slack = raw_slack < min_slack ? min_slack : raw_slack > 65536ull ? 65536ull : raw_slack;
+                        slot_sizes[a] = sz + slack;
+                    }
+                    else
+                    {
+                        slot_sizes[a] = 0;
+                    }
+                }
+            }
+            else if (!driver.quiet)
+            {
+                fprintf(stderr, "link-foreign: out of memory\n");
+            }
+        }
+    }
+    if (succeeded && !driver.help)
+    {
         // The inputs' DWARF, unless -s or -S strips it, as GNU ld strips it.
         bool debug = !driver.strip_all && !driver.strip_debug;
         uint64_t debug_bytes = 0;
@@ -1049,21 +1161,23 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .arena = &arena,
             .options = {
                 .path = driver.output,
-                .entry = foreign_driver_entry(&driver, &foreign, &converted),
+                .entry = entry_symbol,
                 .dynamic = driver.kind != RUNTIME_KIND_STATIC ? &converted.dynamic : 0,
                 .runtime = runtime_kind_is_static(driver.kind) ? &converted.runtime : 0,
                 .debug_sections = debug ? &converted.debug : 0,
                 // The atoms' bytes are the inputs' private mappings: staged, a chunk is patched in a lane's buffer
                 // rather than in pages that each write would copy.
                 .stage = true,
+                .slot_sizes = slot_sizes,
+                .capture = run->capture,
             },
             .strip_all = driver.strip_all,
             .exact = driver.path == FOREIGN_PATH_EXACT,
             .symbols_ready = true,
         };
-        lane_flow_round_begin(&run->flow, FOREIGN_FLOW_WRITE, &write, lanes);
+        lane_flow_round_begin(active_flow, FOREIGN_FLOW_WRITE, &write, lanes);
         foreign_driver_write_lane(&write);
-        lane_flow_round_end(&run->flow);
+        lane_flow_round_end(active_flow);
         succeeded = write.succeeded;
         written = write.result;
         if (!succeeded && !driver.quiet)
@@ -1073,6 +1187,14 @@ static int foreign_driver_link(ForeignDriverRun* run)
             if (failure->cause != EXECUTABLE_CAUSE_NONE)
             {
                 fprintf(stderr, " (%s)", foreign_driver_executable_cause_name(failure->cause));
+            }
+            // The symbol's name, where it has one: a __start_ or __stop_ name whose SHF_LINK_ORDER sections section GC
+            // dropped is one, as lld finds such a name undefined.
+            const Link* written_link = &converted.link;
+            const NameId failed_name = failure->symbol != 0 && failure->symbol < written_link->symbols.count ? written_link->symbols.name[failure->symbol] : 0;
+            if (failed_name != 0 && failed_name < written_link->names.count)
+            {
+                fprintf(stderr, ": %.*s", (int)written_link->names.length[failed_name], (const char*)written_link->names.bytes[failed_name]);
             }
             fprintf(stderr, " (atom %u, symbol %u, fixup %u", failure->atom, failure->symbol, failure->fixup);
             if (failure->cause != EXECUTABLE_CAUSE_NONE)
@@ -1092,7 +1214,21 @@ static int foreign_driver_link(ForeignDriverRun* run)
     // The resolution's lane states, which foreign_release frees, give their phases' times first.
     uint64_t resolve[FOREIGN_PHASES];
     foreign_driver_resolve_phases(&foreign, resolve);
-    if (!run->terminal || BUSTER_SANITIZER_RESOURCES)
+    if (run->capture_state && succeeded && !driver.help)
+    {
+        runtime_release(&runtime);
+        run->out_foreign = foreign;
+        run->out_converted = converted;
+        run->out_driver = driver;
+        run->out_arena = arena;
+        run->out_names = names;
+        run->out_written = written;
+        run->out_slot_sizes = slot_sizes;
+        run->out_slot_count = slot_sizes != 0 ? converted.link.atoms.count : 0;
+        run->out_entry_symbol = entry_symbol;
+        run->out_captured = true;
+    }
+    else if (!run->terminal || BUSTER_SANITIZER_RESOURCES)
     {
         foreign_release(&foreign);
         runtime_release(&runtime);
@@ -1102,10 +1238,10 @@ static int foreign_driver_link(ForeignDriverRun* run)
     ends[FOREIGN_DRIVER_STAGE_RELEASE] = foreign_driver_now();
     if (time)
     {
-        // The session's lanes, which lane 0 knows since it began serving them, and those it asked for: by default one per
-        // core, at most.
-        const uint32_t asked = lane_session_current() != NULL ? lane_session_asked() : run->most;
-        foreign_driver_report(lanes, lane_session_settle(), asked < run->most ? asked : run->most, driver.lanes == 0, object_bytes, resolve, convert, begin, ends,
+        // The session's lanes, which lane 0 knows since it began serving them, and those it asked for: on 1-lane small
+        // links no LaneSession was created, so use run->asked_lanes (1).
+        const uint32_t asked = lane_session_current() != NULL ? lane_session_asked() : run->asked_lanes;
+        foreign_driver_report(lanes, lane_session_settle(), asked < run->asked_lanes ? asked : run->asked_lanes, driver.lanes == 0, object_bytes, resolve, convert, begin, ends,
                               write_begin, &written);
     }
     return succeeded ? 0 : 1;
@@ -1146,10 +1282,10 @@ static void foreign_driver_flow(void* argument)
     }
 }
 
-// The command's arguments, then its session, before any input is opened (#905): as many lanes as it may take, without
-// --lanes at most one per core of its CPUs, which lane 1 counts while lane 0 opens the first inputs
-// (BUSTER_LANE_SESSION_PER_CORE), and which stay parked for the process's exit once the link is done. A session whose
-// threads can't start runs the link on one lane, --lanes or not; --time reports the lanes it ran on.
+// The command's arguments, then (without --lanes) its interpreter and first inputs (#4273) before any thread starts,
+// so links whose objects pay for one lane run with zero worker threads; otherwise its session (#905), of as many lanes
+// as it will take (at most one per core of its CPUs without --lanes), which stay parked for the process's exit. A
+// session whose threads can't start runs the link on one lane, --lanes or not; --time reports the lanes it ran on.
 static int run_foreign_link(int argc, char** argv)
 {
     ForeignDriverRun run = { .begin = foreign_driver_now(), .terminal = true, .result = 1 };
@@ -1164,13 +1300,35 @@ static int run_foreign_link(int argc, char** argv)
     const uint32_t asked = run.driver.lanes != 0 ? run.driver.lanes : BUSTER_FOREIGN_DRIVER_LANES;
     run.most = asked < cpus ? asked : cpus;
     run.arguments_end = foreign_driver_now();
-    // The session in an arena of its own, in base pages (a static one's first touch faults in a huge page of .bss),
-    // which the process's exit releases with the lanes parked on it.
-    Arena memory = arena_reserve(sizeof(LaneSession) + _Alignof(LaneSession));
-    LaneSession* session = BUSTER_ARENA_PUSH_ARRAY(&memory, LaneSession, 1);
-    const uint32_t per_core = run.driver.lanes == 0 ? BUSTER_LANE_SESSION_PER_CORE : 0;
-    const uint32_t flags = BUSTER_LANE_SESSION_LAZY | BUSTER_LANE_SESSION_PARK_AT_END | per_core;
-    if (session == NULL || lane_session_run(session, run.succeeded && !run.driver.help ? run.most : 1, NULL, foreign_driver_flow, &run, flags) == 0)
+    uint32_t session_ask = run.succeeded && !run.driver.help ? run.most : 1;
+    if (run.succeeded && !run.driver.help && run.driver.lanes == 0 && run.most > 1)
+    {
+        foreign_begin(&run.foreign, &run.driver.command, run.driver.path, run.most);
+        run.object_bytes = foreign_open_first(&run.foreign, BUSTER_FOREIGN_DRIVER_LANE_BYTES);
+        run.preopened = true;
+        run.open_pre_end = foreign_driver_now();
+        const bool all_opened = run.foreign.input_count == 0 ||
+                                run.foreign.inputs[run.foreign.input_count - 1].kind != FOREIGN_KIND_NONE ||
+                                run.foreign.inputs[run.foreign.input_count - 1].path.length != 0;
+        session_ask = run.object_bytes < BUSTER_FOREIGN_DRIVER_LANE_BYTES ? 1 :
+                      all_opened ? foreign_driver_lanes(run.object_bytes, run.most) : run.most;
+    }
+    else
+    {
+        run.open_pre_end = run.arguments_end;
+    }
+    run.asked_lanes = session_ask;
+    // Start a LaneSession only when more than one lane is requested; 1-lane links run directly without threads.
+    bool ran_session = false;
+    if (session_ask > 1)
+    {
+        Arena memory = arena_reserve(sizeof(LaneSession) + _Alignof(LaneSession));
+        LaneSession* session = BUSTER_ARENA_PUSH_ARRAY(&memory, LaneSession, 1);
+        const uint32_t per_core = run.driver.lanes == 0 ? BUSTER_LANE_SESSION_PER_CORE : 0;
+        const uint32_t flags = BUSTER_LANE_SESSION_LAZY | BUSTER_LANE_SESSION_PARK_AT_END | per_core;
+        ran_session = session != NULL && lane_session_run(session, session_ask, NULL, foreign_driver_flow, &run, flags) != 0;
+    }
+    if (!ran_session)
     {
         run.session_lanes = 1;
         run.lanes_end = foreign_driver_now();

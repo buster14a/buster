@@ -305,7 +305,8 @@ static void check_debug_values_test_inline_bounds(CheckDebugTestTally* tally)
 }
 
 // A function type's parameter names are not variables of the enclosing body (#1688). The const qualifiers here
-// belong only to unused prototypes, while volatile belongs to an actual definition parameter and must survive.
+// belong only to unused prototypes, while volatile belongs to an actual definition parameter and must survive. Each of
+// Buster's paths and clang, as the roots' fixture below.
 static void check_debug_values_test_parameters(CheckDebugTestTally* tally, const char* directory, Arena* arena)
 {
     static const char text[] =
@@ -352,7 +353,7 @@ static void check_debug_values_test_parameters(CheckDebugTestTally* tally, const
     const bool written = foreign_test_write(source, text, sizeof(text) - 1);
     check_debug_test_expect(tally, written, "write the prototype-parameter fixture", source);
     String8 files[2] = { 0 };
-    for (uint32_t v = 0; written && v < 3; v += 1)
+    for (uint32_t v = 0; written && v < 4; v += 1)
     {
         char object[PATH_MAX];
         char report[PATH_MAX + 24];
@@ -361,7 +362,7 @@ static void check_debug_values_test_parameters(CheckDebugTestTally* tally, const
         snprintf(report, sizeof(report), "%s.info", object);
         snprintf(errors, sizeof(errors), "%s.err", object);
         char* compile[] = { (char*)(v == 2 ? "clang" : "/proc/self/exe"), (char*)"-c", (char*)"-g", (char*)"-o", object, source,
-                            v == 1 ? (char*)"--scalar" : 0, 0 };
+                            v == 0 ? (char*)"--no-tape" : v == 1 ? (char*)"--scalar" : 0, 0 };
         const bool compiled = object_test_run(compile, "/dev/null", errors) == 0;
         check_debug_test_expect(tally, compiled, "Buster's paths and clang compile the prototype-parameter fixture", errors);
         char* dump[] = { (char*)"llvm-dwarfdump", (char*)"--debug-info", object, 0 };
@@ -391,7 +392,8 @@ static void check_debug_values_test_parameters(CheckDebugTestTally* tally, const
 // The unit's roots (check_debug_value_roots, #2531): its DWARF describes what its definitions reach, as clang's does. A
 // prototype, an extern declaration, a typedef, a tag and an enumeration that nothing defined in the unit names stay out
 // of it; a typedef a definition names stays, and so does one that typedef's declaration names in turn. Each of Buster's
-// paths and clang.
+// paths and clang: the full pipeline's vector and scalar paths (--no-tape, --scalar), whose objects are the same bytes,
+// and the tape path's, the default with -g since #4262.
 static void check_debug_values_test_roots(CheckDebugTestTally* tally, const char* directory, Arena* arena)
 {
     static const char text[] =
@@ -436,7 +438,7 @@ static void check_debug_values_test_roots(CheckDebugTestTally* tally, const char
     const bool written = foreign_test_write(source, text, sizeof(text) - 1);
     check_debug_test_expect(tally, written, "write the roots fixture", source);
     String8 files[2] = { 0 };
-    for (uint32_t v = 0; written && v < 3; v += 1)
+    for (uint32_t v = 0; written && v < 4; v += 1)
     {
         char object[PATH_MAX];
         char report[PATH_MAX + 24];
@@ -445,7 +447,7 @@ static void check_debug_values_test_roots(CheckDebugTestTally* tally, const char
         snprintf(report, sizeof(report), "%s.info", object);
         snprintf(errors, sizeof(errors), "%s.err", object);
         char* compile[] = { (char*)(v == 2 ? "clang" : "/proc/self/exe"), (char*)"-c", (char*)"-g", (char*)"-o", object, source,
-                            v == 1 ? (char*)"--scalar" : 0, 0 };
+                            v == 0 ? (char*)"--no-tape" : v == 1 ? (char*)"--scalar" : 0, 0 };
         const bool compiled = object_test_run(compile, "/dev/null", errors) == 0;
         check_debug_test_expect(tally, compiled, "Buster's paths and clang compile the roots fixture", errors);
         char* dump[] = { (char*)"llvm-dwarfdump", (char*)"--debug-info", object, 0 };

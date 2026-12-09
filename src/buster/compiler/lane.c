@@ -245,6 +245,10 @@ static _Thread_local uint64_t arena_small_floor;
 #define BUSTER_ARENA_DISCARD_RANGES 16
 // Linux imports at most MAX_RW_COUNT bytes from an iovec on this 4 KiB-page host.
 #define BUSTER_ARENA_DISCARD_BYTES ((uint64_t)INT_MAX & ~(BUSTER_ARENA_PAGE_BYTES - 1))
+// Opt-in in-place zeroing cap for multi-unit lanes (ArenaPool.zero_small): avoids MADV_DONTNEED + minor page faults
+// on small/medium arenas reused across consecutive units while bounding warm resident pages per lane.
+#define BUSTER_ARENA_ZERO_SMALL_MAX (UINT64_C(2) << 20)
+#define BUSTER_ARENA_ZERO_SMALL_BUDGET (UINT64_C(24) << 20)
 typedef struct ArenaPool ArenaPool;
 struct ArenaPool
 {
@@ -254,6 +258,8 @@ struct ArenaPool
     // prefixes writable.
     bool limits;
     bool keeps_commits;
+    // When enabled by a units lane, small arenas with exact committed extent are zeroed in place instead of discarded.
+    bool zero_small;
     // /proc/self/maps, which the pool's releases ask where their arenas' writable prefixes end (arena_pool_writable),
     // opened at the first such release (`opened`): -1 where it can't be or the kernel has no PROCMAP_QUERY, and then each
     // release frees its whole mapping's pages, as before. Closed by arena_pool_release.
@@ -267,10 +273,12 @@ struct ArenaPool
     int pidfd;
     uint32_t pending;
     uint64_t pending_bytes;
+    uint64_t resident_bytes;
     struct iovec ranges[BUSTER_ARENA_DISCARD_RANGES];
     // The releases so far, and the one that put each arena here.
     uint64_t clock;
     uint64_t released[BUSTER_ARENA_POOL_SLOTS];
+    uint32_t resident[BUSTER_ARENA_POOL_SLOTS];
     Arena arenas[BUSTER_ARENA_POOL_SLOTS];
 };
 // The thread's pool, or null for none: set by the code that owns the pool (a units lane), which unmaps what it holds with
@@ -818,6 +826,7 @@ static void arena_pool_finish_discards(ArenaPool* pool, uint64_t advised)
                 pool->arenas[pool->count] = *arena;
                 pool->released[pool->count] = pool->released[first + i];
             }
+            pool->resident[pool->count] = 0;
             pool->count += 1;
         }
         else
@@ -907,10 +916,12 @@ static void arena_pool_trim(ArenaPool* pool, uint64_t clock)
         {
             pool->arenas[kept] = pool->arenas[i];
             pool->released[kept] = pool->released[i];
+            pool->resident[kept] = pool->resident[i];
             kept += 1;
         }
         else
         {
+            pool->resident_bytes -= pool->resident[i];
             munmap(pool->arenas[i].base - pool->arenas[i].mapping_offset, pool->arenas[i].mapping_bytes);
         }
     }
@@ -997,8 +1008,10 @@ static Arena arena_pool_take(ArenaPool* pool, uint32_t slot, uint64_t capacity, 
     result.capacity = capacity;
     result.requested_capacity = requested;
     pool->count -= 1;
+    pool->resident_bytes -= pool->resident[slot];
     pool->arenas[slot] = pool->arenas[pool->count];
     pool->released[slot] = pool->released[pool->count];
+    pool->resident[slot] = pool->resident[pool->count];
     return result;
 }
 
@@ -1831,7 +1844,11 @@ static void arena_release(Arena* arena)
         }
         // Bytes before begin have never been writable. Even an arena with no pushes can have a nonzero guard.
         const uint64_t length = extent > begin ? extent - begin : 0;
-        const bool batchable = protected && pool->batching && pool->keeps_commits && (!pool->tried_pidfd || pool->pidfd >= 0) &&
+        const bool zero_in_place = protected && pool->zero_small && pool->keeps_commits && length != 0 &&
+                                   length <= BUSTER_ARENA_ZERO_SMALL_MAX && begin == arena->mapping_offset &&
+                                   extent == arena->committed && extent <= arena->mapping_offset + arena->reserved &&
+                                   pool->resident_bytes + length <= BUSTER_ARENA_ZERO_SMALL_BUDGET;
+        const bool batchable = !zero_in_place && protected && pool->batching && pool->keeps_commits && (!pool->tried_pidfd || pool->pidfd >= 0) &&
                                length != 0 && length <= BUSTER_ARENA_DISCARD_BYTES;
         // A direct release or eviction must preserve release order. A large range takes one ordinary madvise.
         if (pool != 0 && pool->pending != 0 && (!batchable || pool->count + pool->pending == BUSTER_ARENA_POOL_SLOTS ||
@@ -1839,8 +1856,12 @@ static void arena_release(Arena* arena)
         {
             arena_pool_flush(pool);
         }
+        if (zero_in_place)
+        {
+            memset(mapping + begin, 0, length);
+        }
         const bool queued = batchable && pool->count < BUSTER_ARENA_POOL_SLOTS && (!pool->tried_pidfd || pool->pidfd >= 0);
-        const bool pooled = protected && (queued || length == 0 || madvise(mapping + begin, length, MADV_DONTNEED) == 0);
+        const bool pooled = protected && (zero_in_place || queued || length == 0 || madvise(mapping + begin, length, MADV_DONTNEED) == 0);
         if (pooled)
         {
             // A free slot, or else the one whose arena was released longest ago, which is unmapped.
@@ -1861,6 +1882,7 @@ static void arena_release(Arena* arena)
                     slot = pool->released[i] < pool->released[slot] ? i : slot;
                 }
                 const Arena* old = pool->arenas + slot;
+                pool->resident_bytes -= pool->resident[slot];
                 munmap(old->base - old->mapping_offset, old->mapping_bytes);
             }
             else
@@ -1869,6 +1891,8 @@ static void arena_release(Arena* arena)
             }
             pool->clock += 1;
             pool->released[slot] = pool->clock;
+            pool->resident[slot] = zero_in_place ? (uint32_t)length : 0u;
+            pool->resident_bytes += pool->resident[slot];
             pool->arenas[slot] = (Arena){
                 .base = arena->base,
                 .capacity = arena->capacity,
@@ -1908,6 +1932,8 @@ static void arena_pool_release(ArenaPool* pool)
     pool->batching = false;
     pool->pending = 0;
     pool->pending_bytes = 0;
+    pool->resident_bytes = 0;
+    pool->zero_small = false;
     pool->count = 0;
     pool->limits = false;
     pool->opened = false;

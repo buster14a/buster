@@ -2578,6 +2578,14 @@ struct CheckInputReader
     uint8_t* parameter_shapes;
     // Original array types before parameter adjustment, retained only during reading for sizeof's source warning.
     uint64_t* parameter_arrays;
+    // The latest K&R definition's (kr_declarator_owner, its name's token) declaration-list declarators, by parameter
+    // (kr_declarator_count of them, its identifier list's first kr_declarator_names): the token that declares each, or
+    // NONE for one left undeclared. A library builtin's merge warns at them (#4535, check_input_kr_library_promoted).
+    uint32_t* kr_declarators;
+    uint32_t kr_declarator_count;
+    uint32_t kr_declarator_capacity;
+    uint32_t kr_declarator_names;
+    uint32_t kr_declarator_owner;
     // The tags and enumeration constants a definition's parameter list declared besides its parameters, which its body
     // declares again: the first at the body's opening (written with output->body_declarations there, which says whether
     // it was), and each one's next at its declaration token.
@@ -13015,6 +13023,26 @@ static bool check_input_kr_declarations(CheckInputReader* reader, uint32_t names
     const uint32_t prototype_depth = reader->prototype_depth;
     reader->prototype_depth += 1;
     bool valid = true;
+    // Each listed name's declarator, none yet (CheckInputReader.kr_declarators).
+    uint32_t listed_count = 0;
+    for (uint32_t parameter = names; parameter != BUSTER_CHECK_NONE; parameter = check_sparse_get(reader->parameter_next, parameter))
+    {
+        listed_count += 1;
+    }
+    if (listed_count > reader->kr_declarator_capacity)
+    {
+        uint32_t* grown = BUSTER_ARENA_PUSH_ARRAY(reader->arena, uint32_t, listed_count);
+        reader->output->resource |= grown == NULL;
+        reader->kr_declarators = grown != NULL ? grown : reader->kr_declarators;
+        reader->kr_declarator_capacity = grown != NULL ? listed_count : reader->kr_declarator_capacity;
+    }
+    reader->kr_declarator_count = listed_count <= reader->kr_declarator_capacity ? listed_count : 0;
+    reader->kr_declarator_names = names;
+    reader->kr_declarator_owner = BUSTER_CHECK_NONE;
+    for (uint32_t k = 0; k < reader->kr_declarator_count; k += 1)
+    {
+        reader->kr_declarators[k] = BUSTER_CHECK_NONE;
+    }
     uint32_t i = first;
     while (valid && i < body)
     {
@@ -13064,9 +13092,11 @@ static bool check_input_kr_declarations(CheckInputReader* reader, uint32_t names
             // A parameter's _Alignas, the error of each (#1447), as clang gives it for each of the list's declarators.
             valid = valid && (attributes == 0 || !attributes->has_alignas || check_input_alignas_declarator(reader, attributes, NULL, 0));
             uint32_t listed = BUSTER_CHECK_NONE;
+            uint32_t ordinal = 0;
             for (uint32_t parameter = names; valid && parameter != BUSTER_CHECK_NONE && listed == BUSTER_CHECK_NONE; parameter = check_sparse_get(reader->parameter_next, parameter))
             {
                 listed = parser->tokens.names[parameter] == parser->tokens.names[name] ? parameter : BUSTER_CHECK_NONE;
+                ordinal += listed == BUSTER_CHECK_NONE;
             }
             const uint32_t visible = valid ? c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, parser->tokens.names[name]) : 0;
             if (valid && (listed == BUSTER_CHECK_NONE || reader->declared_types[listed] != 0 ||
@@ -13082,6 +13112,10 @@ static bool check_input_kr_declarations(CheckInputReader* reader, uint32_t names
                 const TypeId adjusted = check_input_type_result(reader, type_adjust_parameter(reader->types, type));
                 valid = adjusted != 0 && type_kind(reader->types, adjusted) != BUSTER_TYPE_KIND_VOID;
                 reader->declared_types[listed] = valid ? type_qualify(reader->types, adjusted, type_kind_is_array(kind) ? 0 : type_qualifiers(type)) : 0;
+                if (ordinal < reader->kr_declarator_count)
+                {
+                    reader->kr_declarators[ordinal] = name;
+                }
                 const uint8_t shape = type_kind_is_array(kind) ? 1 : kind == BUSTER_TYPE_KIND_FUNCTION ? 4 : 0;
                 if (BUSTER_CHECK_RARE(reader, parameter_shapes, listed) != shape)
                 {
@@ -14595,6 +14629,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                     check_input_kr_diagnostic(reader, name, CHECK_WARNING_KR_DEFINITION, body);
                 }
                 valid = body < count && check_input_kr_declarations(reader, parameters, i, body);
+                reader->kr_declarator_owner = valid ? name : BUSTER_CHECK_NONE;
                 uint32_t parameter_count = 0;
                 for (uint32_t parameter = parameters; parameter != BUSTER_CHECK_NONE; parameter = check_sparse_get(reader->parameter_next, parameter))
                 {
@@ -15812,6 +15847,102 @@ static bool check_input_non_prototype_merge(CheckInputReader* reader, uint32_t t
     return warned;
 }
 
+// Whether two types are compatible once their qualifiers are dropped at every pointer level (clang's typesAreCompatible
+// with CompareUnqualified: `const char *` and `char *` are). Each level's ALIGNED and QUALIFIED wrappers go with them.
+static TypeAnswer check_input_compatible_unqualified(const TypeTable* types, TypeId left, TypeId right)
+{
+    TypeId a = type_unqualified(type_strip_aligned(types, left));
+    TypeId b = type_unqualified(type_strip_aligned(types, right));
+    while (type_kind(types, a) == BUSTER_TYPE_KIND_POINTER && type_kind(types, b) == BUSTER_TYPE_KIND_POINTER)
+    {
+        a = type_unqualified(type_strip_aligned(types, types->types.base[type_index(a)]));
+        b = type_unqualified(type_strip_aligned(types, types->types.base[type_index(b)]));
+    }
+    return type_compatible(types, a, b);
+}
+
+// The qualifiers a library builtin's row writes on its parameter `index` (from 0) itself (`R`'s restrict, `C`'s const
+// after its last star), which clang's declaration of the builtin keeps on the parameter, though its function type drops
+// them. Spelled as cbuiltin_library_spell_parameter spells it, with stand-ins for the unit's named types.
+static uint32_t check_input_library_parameter_qualifiers(const BuiltinIntrinsicInfo* info, uint32_t index)
+{
+    static const CBuiltinLibraryNamed named = {
+        .file = "FILE",
+        .jmp_buf = "jmp_buf",
+        .sigjmp_buf = "sigjmp_buf",
+        .ucontext = "ucontext_t",
+    };
+    char text[256];
+    bool sized = false;
+    const bool spelled = cbuiltin_library_spell_parameter(info->encoding, info->encoding_length, info->attributes, info->attributes_length, index, false, true,
+                                                          &named, text, sizeof(text), &sized);
+    const char* star = spelled ? strrchr(text, '*') : NULL;
+    return star == NULL ? 0 : (strstr(star, "const") != NULL ? BUSTER_TYPE_CONST : 0) | (strstr(star, "restrict") != NULL ? BUSTER_TYPE_RESTRICT : 0);
+}
+
+// clang's GNU merge of a K&R definition `token` with a library builtin's prototype `builtin` (#4535, its MergeFunctionDecl):
+// where their types aren't compatible but they have as many parameters, compatible result types, and each parameter's
+// promoted type is compatible with the builtin's parameter's (with the qualifiers its row gives it) or else its declared
+// type is up to qualifiers at every level, clang merges them. It gives -Wknr-promoted-parameter at each parameter of the
+// second kind, at its declaration list's declarator (its identifier list's name where it has none), and no note, the
+// builtin's parameter having no location, instead of -Wincompatible-library-redeclaration. Whether it merges so.
+static bool check_input_kr_library_promoted(CheckInputReader* reader, uint32_t token, uint32_t point, TypeId builtin, const BuiltinIntrinsicInfo* info)
+{
+    const TypeTable* types = reader->types;
+    const bool kr = reader->output->function_flags != NULL && (reader->output->function_flags[token] & CHECK_INPUT_FUNCTION_KR) != 0 &&
+                    reader->kr_declarator_owner == token && info != NULL;
+    const TypeId own = kr ? type_strip_aligned(types, reader->declared_types[token]) : 0;
+    const TypeId prior = kr ? type_strip_aligned(types, builtin) : 0;
+    uint32_t count = 0;
+    uint32_t prior_count = 0;
+    const TypeId* promoted = kr ? type_parameters(types, own, &count) : NULL;
+    const TypeId* parameters = kr ? type_parameters(types, prior, &prior_count) : NULL;
+    const TypeAnswer result = kr ? type_compatible(types, type_return(types, prior), type_return(types, own)) : TYPE_ANSWER_NO;
+    reader->output->resource |= result == TYPE_ANSWER_FULL;
+    bool loose = kr && count == prior_count && count == reader->kr_declarator_count && result == TYPE_ANSWER_YES &&
+                 (types->types.flags[type_index(prior)] & BUSTER_TYPE_FLAG_PROTOTYPE) != 0;
+    // Two passes: the merge holds for every parameter before any warns.
+    for (uint32_t pass = 0; pass < 2 && loose; pass += 1)
+    {
+        uint32_t k = 0;
+        for (uint32_t parameter = reader->kr_declarator_names; loose && parameter != BUSTER_CHECK_NONE && k < count;
+             parameter = check_sparse_get(reader->parameter_next, parameter))
+        {
+            const TypeId expected = type_qualify(types, parameters[k], check_input_library_parameter_qualifiers(info, k));
+            const TypeAnswer exact = type_compatible(types, expected, promoted[k]);
+            const TypeAnswer unqualified = exact == TYPE_ANSWER_YES ? TYPE_ANSWER_NO : check_input_compatible_unqualified(types, expected, reader->declared_types[parameter]);
+            reader->output->resource |= exact == TYPE_ANSWER_FULL || unqualified == TYPE_ANSWER_FULL;
+            loose = exact == TYPE_ANSWER_YES || unqualified == TYPE_ANSWER_YES;
+            if (pass == 1 && unqualified == TYPE_ANSWER_YES)
+            {
+                const uint32_t declarator = reader->kr_declarators[k] != BUSTER_CHECK_NONE ? reader->kr_declarators[k] : parameter;
+                // The promoted type is the declared one's sugar where the promotion keeps it (a pointer's).
+                const bool kept = promoted[k] == type_unqualified(type_strip_aligned(types, reader->declared_types[parameter]));
+                const CheckWarningEvent event = {
+                    .id = CHECK_WARNING_ID_KNR_PROMOTED_PARAMETER,
+                    .kind = CHECK_WARNING_EVENT_KNR_PROMOTED_PARAMETER,
+                    .token = declarator,
+                    .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+                    .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+                    .completion = point,
+                    .detail = k,
+                    .payload = {
+                        .name = reader->parser->tokens.names[token],
+                        .first_type = promoted[k],
+                        .second_type = expected,
+                        .data = kept && reader->kr_declarators[k] != BUSTER_CHECK_NONE ?
+                                check_input_typedef_spelling(reader->output, reader->parser, reader->kr_declarators[k]) : 0,
+                    },
+                };
+                check_input_warning_event(reader, &event, NULL, 0);
+            }
+            k += 1;
+        }
+        loose = loose && k == count;
+    }
+    return loose;
+}
+
 // A file- or block-scope declaration with external linkage of a library function's name, with no visible predecessor
 // (#4383): clang's LazilyCreateBuiltin declares the row's function first, where the row is enabled for the unit (#1390's
 // policy) and its prototype decodes (a row without a type, or one naming a FILE, jmp_buf, sigjmp_buf or ucontext_t the
@@ -15865,7 +15996,7 @@ static __attribute__((noinline)) void check_input_library_first_declaration(Chec
     {
         check_input_report(reader, token, CHECK_INPUT_LIBRARY_KIND_REDEFINITION);
     }
-    else if (builtin && compatible == TYPE_ANSWER_NO)
+    else if (builtin && compatible == TYPE_ANSWER_NO && !check_input_kr_library_promoted(reader, token, point, decoded.types.function_type, info))
     {
         // The named types its prototype took, which the note spells by the unit's typedefs as an implicit declaration's
         // diagnostic does (CheckInput.implicit_library_types).
@@ -16302,7 +16433,13 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
                 }
                 check_input_naked_inherit(reader, token, previous);
                 check_input_alignment_inherit(reader, token, previous, kind);
-                if (library_redeclaration && compatible == TYPE_ANSWER_NO)
+                // A K&R definition's GNU merge with the builtin's prototype warns at its parameters instead (#4535).
+                const bool library_conflict = library_redeclaration && compatible == TYPE_ANSWER_NO && reader->pp != NULL;
+                const InternSpan library_span = library_conflict ? reader->pp->table->spans[name] : (InternSpan){ 0 };
+                const BuiltinIntrinsicInfo* library_info = library_conflict ?
+                    builtin_intrinsic_lookup((const char*)reader->pp->table->records + library_span.offset, library_span.length) : NULL;
+                if (library_redeclaration && compatible == TYPE_ANSWER_NO &&
+                    !(library_conflict && check_input_kr_library_promoted(reader, token, point, reader->linked_types[name], library_info)))
                 {
                     const CheckWarningEvent event =
                     {

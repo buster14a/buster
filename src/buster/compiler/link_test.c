@@ -246,19 +246,19 @@ static const LinkTestKnownHash link_test_known_hashes[] = {
 };
 
 #define BUSTER_LINK_TEST_HASH_NAMES 4096
-#define BUSTER_LINK_TEST_HASH_LONGEST 200
+#define BUSTER_LINK_TEST_HASH_LONGEST 300
 #define BUSTER_LINK_TEST_HASH_STREAM 0x9FB21C651E98DF25ull
 
-// A name's length for the hash checks: mostly up to 64 bytes, which link_hash_names loads whole, sometimes longer.
+// A name's length for the hash checks: short names (<=64B), C++-sized multi-chunk names (65..192B), and long names up to 300B.
 static uint32_t link_test_hash_length(uint64_t* state)
 {
-    const uint32_t pick = link_test_below(state, 8);
+    const uint32_t pick = link_test_below(state, 4);
     return pick == 0 ? link_test_below(state, BUSTER_LINK_TEST_HASH_LONGEST + 1) : link_test_below(state, 65);
 }
 
-// link_hash's known values, and link_hash_names against link_hash: random names of 0 to 200 bytes, every count from 0
-// to 40 (each remainder of a batch), a batch of every length from 0 to 200 in each lane, and names ending at a
-// PROT_NONE page, so that a load past a name faults.
+// link_hash's known values, and link_hash_names against link_hash: random names of 0 to 300 bytes, every count from 0
+// to 40 (each remainder of a batch), a batch of every length from 0 to 300 in each lane (covering 63/64/65/127/128/129/192/256),
+// and names ending at a PROT_NONE page, so that a load past a name faults.
 static bool link_test_hashes(uint64_t seed)
 {
     LinkTestTally tally = {

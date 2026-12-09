@@ -716,6 +716,29 @@ function(buster_compile_commands target)
 endfunction()
 buster_compile_commands(compiler)
 
+add_executable(buster-ld EXCLUDE_FROM_ALL src/buster/compiler/buster_ld.c)
+buster_unit_options(buster-ld "" "")
+set_target_properties(buster-ld PROPERTIES
+    LINKER_LANGUAGE C
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>"
+)
+target_link_options(buster-ld PRIVATE ${buster_link_mode} ${buster_sanitizer_flags} ${buster_linker_flags})
+target_link_libraries(buster-ld PRIVATE ${buster_fuzz_libraries} -Wl,--push-state,--as-needed -lm -Wl,--pop-state -ldl)
+
+add_executable(buster-ldc EXCLUDE_FROM_ALL src/buster/compiler/buster_ld_client.c)
+set_target_properties(buster-ldc PROPERTIES
+    LINKER_LANGUAGE C
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>"
+)
+if(buster_sanitizer_flags)
+    target_compile_definitions(buster-ldc PRIVATE BUSTER_LD_CLIENT_LIBC=1)
+    target_compile_options(buster-ldc PRIVATE ${buster_sanitizer_flags} -Wall -Wextra -Werror)
+    target_link_options(buster-ldc PRIVATE ${buster_sanitizer_flags})
+else()
+    target_compile_options(buster-ldc PRIVATE -Os -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables -Wall -Wextra -Werror)
+    target_link_options(buster-ldc PRIVATE -nostdlib -static -Wl,--build-id=none)
+endif()
+
 # build.sh shifts: the same objects linked again with BUSTER_SHIFTS' bytes of padding in .text before
 # BUSTER_SHIFT_SOURCE's (cmake/BusterShiftPadding.cmake), into CONFIG/shifts/compiler-SHIFT, for time-runs to compare
 # builds over their code's placements: the same code ran up to 2% faster or slower so on the 9700X (#509).

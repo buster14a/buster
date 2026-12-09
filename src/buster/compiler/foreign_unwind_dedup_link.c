@@ -167,6 +167,12 @@ static ForeignLinkResult foreign_unwind_dedup_link_copy(ForeignUnwindDedupLink* 
             {
                 result.error = FOREIGN_LINK_ERROR_LINK;
             }
+            // Its input section's name, borrowed as the conversion's is (foreign_gc_link_copy keeps it too).
+            const String8 section = before->atoms.section[owner];
+            if (result.error == FOREIGN_LINK_ERROR_NONE && section.length != 0 && !link_set_atom_section(after, plan->atoms[owner], section))
+            {
+                result.error = FOREIGN_LINK_ERROR_LINK;
+            }
         }
     }
     for (SymbolId symbol = 1; result.error == FOREIGN_LINK_ERROR_NONE && symbol < before->symbols.count; symbol += 1)

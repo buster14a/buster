@@ -54,11 +54,15 @@ the rest, and the scripts' inputs. A link of a few objects so runs on one lane
 and opens each input once, as with `--lanes 1`.
 
 The command's threads are its session's (#905, "The session owns the threads"
-in the linker's design): started once, right after its arguments and before any
-input is opened, as many as the link may take (`--lanes N`'s, at most one per
-CPU, or 8, at most one per core), none for one; lane 0 creates lane 1, which
-without `--lanes` counts the cores from sysfs' sibling lists, a read per core
-off lane 0's path (`lane_core_count`), creates the others
+in the linker's design): started once as many as the link will take
+(`--lanes N`'s, at most one per CPU, or without `--lanes` the lanes its first
+inputs' objects paid for, at most 8 and one per core), none for one; without
+`--lanes`, lane 0 probes the first inputs (`foreign_open_first` up to
+`BUSTER_FOREIGN_DRIVER_LANE_BYTES`) before creating any session threads so
+small links spawn zero worker threads, and otherwise continues opening while
+workers start (#4273). When more than one lane is asked for, lane 0 creates
+lane 1, which without `--lanes` counts the cores from sysfs' sibling lists, a
+read per core off lane 0's path (`lane_core_count`), creates the others
 (`BUSTER_LANE_SESSION_LAZY`), and lane 0 learns how they started before the
 link sets its lanes up. The three stages are rounds of the link's flow on them
 in turn (a `LaneFlow`, `lane.c`): lane 0 links alone and runs its part of each
@@ -221,6 +225,14 @@ lld make of them, where the corpus test below compares it:
   conversion: GC roots a retained one's atom and keeps the FDEs of the code in
   it, and literal pooling leaves the atom's bytes as they are. Only an undefined name with one of the prefixes asks for
   this, so a link without one reads no section's name.
+  A name whose sections are all `SHF_LINK_ORDER` ones is the writer's instead
+  (#4305): they stay atoms, which it orders by their linked sections'
+  addresses and bounds as one run; one whose sections mix them with others is
+  refused.
+- **`SHF_LINK_ORDER`:** such sections of an output section are ordered by
+  their `sh_link` sections' addresses, and `--gc-sections` keeps one exactly
+  when its linked section is kept, as lld does (docs/object-writer-and-linker.md,
+  after the patchable entries).
 - **`STB_GNU_UNIQUE`** definitions keep their binding in `.symtab` and
   `.dynsym`.
 - **The linker's names** (`_DYNAMIC`, `_GLOBAL_OFFSET_TABLE_`, the arrays',

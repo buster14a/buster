@@ -47,6 +47,7 @@ static void check_test_driver_kr_policy(CheckTest* test, const char* clang, cons
         bool system;
         uint32_t warnings;
         uint32_t errors;
+        bool exact;
     } cases[] = {
         { definition, NULL, NULL, false, 1, 0 },
         { atomic_definition, NULL, NULL, false, 1, 0 },
@@ -102,6 +103,15 @@ static void check_test_driver_kr_policy(CheckTest* test, const char* clang, cons
         { "int f(void){int abs();return abs(1);}\n", "-fno-builtin-abs", NULL, false, 1, 0 },
         { "int f(void){int abs();return abs(1);}\n", "-ffreestanding", NULL, false, 1, 0 },
         { "int f(void){long abs();return abs(1);}\n", NULL, NULL, false, 2, 0 },
+        // #4536: the merged definition's call keeps clang's too many arguments warning, at the call's `)`, with no flag;
+        // its text and place are clang's exactly. A user-named K&R function is the control. (Too few isn't here: clang
+        // 23's code generation of abs() crashes.)
+        { "int abs(a)int a;{return a;}\nint f(void){return abs(1,2);}\n", NULL, NULL, false, 1, 0, true },
+        { "int abs(a)int a;{return a;}\nint f(void){return (abs)(1,2)+(&abs)(3,4);}\n", NULL, NULL, false, 2, 0, true },
+        { "int abs(a)int a;{return a;}\nint f(void){return abs(1,2);}\n", "-Werror", NULL, false, 0, 1, true },
+        { "int abs(a)int a;{return a;}\nint f(void){return abs(1,2);}\n", "-w", NULL, false, 0, 0, true },
+        { "void exit(a)int a;{for(;;);}\nvoid f(void){exit(1,2);}\n", NULL, NULL, false, 1, 0, true },
+        { "int mine(a)int a;{return a;}\nint f(void){return mine(1,2);}\n", NULL, NULL, false, 2, 0, true },
         // #992: the body warnings of a K&R definition precede its deprecated-non-prototype warning, which the
         // same boundary's -Wreturn-type follows.
         { "int f(a)int a;{int x={{1}};return x+a;}\n", NULL, NULL, false, 2, 0 },
@@ -174,7 +184,8 @@ static void check_test_driver_kr_policy(CheckTest* test, const char* clang, cons
                                   check_test_implicit_count(actual, ": error:") == cases[c].errors &&
                                   (strstr(actual, "without a prototype") != NULL) == deprecated &&
                                   (strstr(actual, "too many arguments") != NULL) == arity_warning &&
-                                  (strstr(actual, "non-void function") != NULL) == return_warning, description);
+                                  (strstr(actual, "non-void function") != NULL) == return_warning &&
+                                  (!cases[c].exact || (expected != NULL && strcmp(expected, actual) == 0)), description);
                 check_test_expect(test, mode == 0 || (access(objects[scalar], F_OK) == 0) == (status == 0),
                                   "K&R warning promotion blocks object publication and permitted warnings retain emission");
                 char actual_order[64];

@@ -39,10 +39,57 @@ static __attribute__((unused)) __m512i foreign_order_values(const uint64_t* keys
     return result;
 }
 
+static void foreign_order_histogram_vector(const uint64_t* keys, uint32_t count, uint32_t shift, uint32_t out_histogram[256])
+{
+    uint32_t counts[4][256] = { 0 };
+    const __m512i byte_mask = _mm512_set1_epi32(255);
+    for (uint32_t begin = 0; begin < count; begin += 16)
+    {
+        const uint32_t lanes = count - begin < 16 ? count - begin : 16;
+        const __m512i digits = _mm512_and_si512(foreign_order_digits(keys + begin, lanes, shift), byte_mask);
+        uint32_t buckets[16];
+        _mm512_storeu_si512(buckets, digits);
+        uint32_t lane = 0;
+        for (; lane + 4 <= lanes; lane += 4)
+        {
+            counts[0][buckets[lane + 0]] += 1;
+            counts[1][buckets[lane + 1]] += 1;
+            counts[2][buckets[lane + 2]] += 1;
+            counts[3][buckets[lane + 3]] += 1;
+        }
+        for (; lane < lanes; lane += 1)
+        {
+            counts[0][buckets[lane]] += 1;
+        }
+    }
+    for (uint32_t bucket = 0; bucket < 256; bucket += 1)
+    {
+        out_histogram[bucket] = counts[0][bucket] + counts[1][bucket] + counts[2][bucket] + counts[3][bucket];
+    }
+}
+
+static void foreign_order_scatter_vector(const uint64_t* input, uint64_t* output, uint32_t count, uint32_t shift, uint32_t histogram[256])
+{
+    const __m512i byte_mask = _mm512_set1_epi32(255);
+    for (uint32_t begin = 0; begin < count; begin += 16)
+    {
+        const uint32_t lanes = count - begin < 16 ? count - begin : 16;
+        const __m512i digits = _mm512_and_si512(foreign_order_digits(input + begin, lanes, shift), byte_mask);
+        uint32_t buckets[16];
+        _mm512_storeu_si512(buckets, digits);
+        for (uint32_t lane = 0; lane < lanes; lane += 1)
+        {
+            const uint32_t bucket = buckets[lane];
+            output[histogram[bucket]] = input[begin + lane];
+            histogram[bucket] += 1;
+        }
+    }
+}
+
 // The high half is the complete checked first-record ordinal, the low half the opaque name ID. Stable byte radix
-// count/place/fill, with the conflict/rank scheme c_bindings_sort had until #2924. The scalar twin takes all
-// four digits; vector skips only digits proved constant while keys were packed. IDs never break an ordinal tie:
-// distinct names cannot have the same first record. Return the buffer holding the last completed pass.
+// count/place/fill. The exact path takes all four digits; vector skips only digits proved constant while keys were
+// packed. IDs never break an ordinal tie: distinct names cannot have the same first record. Return the buffer holding
+// the last completed pass.
 static uint64_t* foreign_order_sort(uint64_t* keys, uint64_t* temporary, uint32_t count, ForeignPath path, uint32_t varying)
 {
     uint64_t* input = keys;
@@ -53,61 +100,35 @@ static uint64_t* foreign_order_sort(uint64_t* keys, uint64_t* temporary, uint32_
         {
             uint32_t histogram[256] = { 0 };
             const uint32_t shift = 32 + pass * 8;
-            for (uint32_t phase = 0; phase < 2; phase += 1)
+            if (path == FOREIGN_PATH_VECTOR)
             {
-                if (phase == 1)
+                foreign_order_histogram_vector(input, count, shift, histogram);
+                uint32_t total = 0;
+                for (uint32_t bucket = 0; bucket < 256; bucket += 1)
                 {
-                    uint32_t total = 0;
-                    for (uint32_t bucket = 0; bucket < 256; bucket += 1)
-                    {
-                        const uint32_t frequency = histogram[bucket];
-                        histogram[bucket] = total;
-                        total += frequency;
-                    }
+                    const uint32_t frequency = histogram[bucket];
+                    histogram[bucket] = total;
+                    total += frequency;
                 }
-                if (path == FOREIGN_PATH_VECTOR)
+                foreign_order_scatter_vector(input, output, count, shift, histogram);
+            }
+            else
+            {
+                for (uint32_t i = 0; i < count; i += 1)
                 {
-                    for (uint32_t begin = 0; begin < count;)
-                    {
-                        const uint32_t lanes = count - begin < 16 ? count - begin : 16;
-                        const __mmask16 mask = (__mmask16)_bzhi_u32(0xffff, lanes);
-                        const __m512i digits = _mm512_and_si512(foreign_order_digits(input + begin, lanes, shift), _mm512_set1_epi32(255));
-                        const __m512i conflicts = _mm512_maskz_conflict_epi32(mask, digits);
-                        const __m512i ranks = _mm512_popcnt_epi32(conflicts);
-                        const uint32_t earlier = (uint32_t)_mm512_reduce_or_epi32(conflicts);
-                        uint32_t buckets[16];
-                        uint32_t offsets[16];
-                        _mm512_storeu_si512(buckets, digits);
-                        _mm512_storeu_si512(offsets, ranks);
-                        if (phase == 1)
-                        {
-                            for (uint32_t lane = 0; lane < lanes; lane += 1)
-                            {
-                                output[histogram[buckets[lane]] + offsets[lane]] = input[begin + lane];
-                            }
-                        }
-                        for (uint32_t last = (uint32_t)mask & ~earlier; last != 0; last &= last - 1)
-                        {
-                            const uint32_t lane = (uint32_t)__builtin_ctz(last);
-                            histogram[buckets[lane]] += offsets[lane] + 1;
-                        }
-                        begin += lanes;
-                    }
+                    histogram[(uint32_t)(input[i] >> shift) & 255] += 1;
                 }
-                else
+                uint32_t total = 0;
+                for (uint32_t bucket = 0; bucket < 256; bucket += 1)
                 {
-                    for (uint32_t i = 0; i < count; i += 1)
-                    {
-                        const uint32_t bucket = (uint32_t)(input[i] >> shift) & 255;
-                        if (phase == 0)
-                        {
-                            histogram[bucket] += 1;
-                        }
-                        else
-                        {
-                            output[histogram[bucket]++] = input[i];
-                        }
-                    }
+                    const uint32_t frequency = histogram[bucket];
+                    histogram[bucket] = total;
+                    total += frequency;
+                }
+                for (uint32_t i = 0; i < count; i += 1)
+                {
+                    const uint32_t bucket = (uint32_t)(input[i] >> shift) & 255;
+                    output[histogram[bucket]++] = input[i];
                 }
             }
             uint64_t* swap = input;
