@@ -7547,6 +7547,13 @@
         .loud = true,
     },
     {
+        .name = "bit-fields' conversions: a signed field of an 8-byte unit made unsigned and widened, a floating, long double or 128-bit value stored to a wide or unsigned field (#4681, #4682)",
+        .argument = 5,
+        .expected = 920424855,
+        .source_path = "tests/tape/bitfield-conversions/conversions.c",
+        .loud = true,
+    },
+    {
         .name = "declarations' array sizes the folder leaves to the expression's engine: _Generic, declarators, strings, functions (#4244)",
         .argument = 5,
         .expected = 1009483,
