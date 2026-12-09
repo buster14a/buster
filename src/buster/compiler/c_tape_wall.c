@@ -33,8 +33,7 @@
 //       builder's: read from the tokens beside a logical operator or an equality (below, tape_wall_logic)
 //   -Wunknown-pragmas  in the front: a #pragma no handler knows (front_pragma_unknown), which leaves there
 //
-// With -Wextra too (CTapeRequest.wall_extra, #4250's third slice; -Wextra alone runs -Wall's checks as well, wider), its
-// three the full pipeline gives (c_check_warning_policy.c's `wextra`):
+// With -Wextra, its three the full pipeline gives (c_check_warning_policy.c's `wextra`, #4250's third slice):
 //
 //   -Wunused-parameter  a definition's named parameter its body never names (check_input_binding_answers' `parameter`),
 //       wider for one marked unused, whose attribute the path doesn't keep
@@ -45,6 +44,10 @@
 //       of a narrower unsigned type or _Bool, a truth (a comparison's, a logical operator's, a `!`'s); for == and != an unsigned constant whose bits the common
 //       type's sign bit doesn't reach, and a relational operator's unsigned 0 that makes it clang's tautology (wider
 //       where the full pipeline's ranges prove more: a mask's, a cast's, a remainder's)
+//
+// Each family leaves only where the command turns it on (CTapeRequest.wall_families, tape_wall_on): the driver asks the
+// full pipeline's own policy of each with the command's options (check_driver_tape_families), so -Wno-NAME and a group
+// named alone (-Wunused-parameter) are the full pipeline's too. A source's pragma that turns one on leaves in the front.
 //
 // The words: one a name (TapeWall.words), the block's binding's, which a binding in a block saves beside its undo
 // record (TapeWall.undone) and its scope's end checks and gives back.
@@ -100,13 +103,19 @@ struct TapeWall
     uint32_t last_set;         // the name whose setting by the last assignment, ++ or -- counted a read (0: none)
     uint32_t target_counted;   // the name just read is an assignment's target whose setting counted a read
     uint32_t jumps;            // the returns, breaks and gotos read
-    bool extra;                // -Wextra's checks too (CTapeRequest.wall_extra)
+    uint32_t families;         // the families the command turns on (CTapeRequest.wall_families)
     uint32_t truths;           // a comparison's operands that are truths, 1 the left's and 2 the right's, while it reduces
     uint32_t loop_count;
     TapeWallLoop loops[BUSTER_TAPE_WALL_LOOPS];
 };
 
 static void tape_wall_set(TapeCC* cc, uint32_t ident, bool address);
+
+// Whether the command turns on any of the families `bits` (BUSTER_C_TAPE_WALL_*): the variant leaves for those alone.
+static inline bool tape_wall_on(const TapeCC* cc, uint32_t bits)
+{
+    return (cc->wall->families & bits) != 0;
+}
 
 static bool tape_wall_init(TapeCC* cc, TapeArena* arena)
 {
@@ -119,7 +128,7 @@ static bool tape_wall_init(TapeCC* cc, TapeArena* arena)
         wall->undone = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_UNDO_MAX * 4u);
         wall->statics = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * 4u);
         ok = wall->words != NULL && wall->undone != NULL && wall->statics != NULL;
-        wall->extra = cc->request->wall_extra;
+        wall->families = cc->request->wall_families;
     }
     cc->wall = wall;
     return ok;
@@ -161,7 +170,10 @@ static uint32_t tape_wall_used(TapeCC* cc, uint32_t ident, uint32_t word, bool r
         }
         else if (!written)
         {
-            tape_cc_bail_warning(cc, "a local object read before anything writes it (-Wuninitialized)");
+            if (tape_wall_on(cc, BUSTER_C_TAPE_WALL_UNINITIALIZED))
+            {
+                tape_cc_bail_warning(cc, "a local object read before anything writes it (-Wuninitialized)");
+            }
         }
     }
     return result;
@@ -252,7 +264,10 @@ static __attribute__((noinline)) void tape_wall_named(TapeCC* cc, const uint8_t*
         const bool paren = at[2] == TAPE_LPAREN && data[2] == 0 && at[3] == TAPE_IDENT && data[3] == ident && at[4] == TAPE_RPAREN;
         if (plain || paren || at[2] == TAPE_END || (at[2] == TAPE_LPAREN && (at[3] == TAPE_END || at[4] == TAPE_END)))
         {
-            tape_cc_bail_warning(cc, "an assignment of a name to itself (-Wself-assign)");
+            if (tape_wall_on(cc, BUSTER_C_TAPE_WALL_SELF_ASSIGN))
+            {
+                tape_cc_bail_warning(cc, "an assignment of a name to itself (-Wself-assign)");
+            }
         }
     }
 }
@@ -300,11 +315,19 @@ static inline void tape_wall_bind(TapeCC* cc, uint32_t ident, uint32_t undo)
 static __attribute__((noinline, cold)) void tape_wall_unused(TapeCC* cc, uint32_t word)
 {
     const bool named = (word & BUSTER_TAPE_WALL_NAMED) != 0;
-    tape_cc_bail_warning(cc, (word & BUSTER_TAPE_WALL_TYPEDEF) != 0 ? "a block's typedef its scope never names (-Wunused-local-typedef)" :
-                             (word & BUSTER_TAPE_WALL_PARAM) != 0 ? (named ? "a parameter its function only sets (-Wunused-but-set-parameter)" :
-                                                                                 "a parameter its function never names (-Wunused-parameter)") :
-                             !named ? "a block's object its scope never names (-Wunused-variable)" :
-                                      "a block's object its scope only sets (-Wunused-but-set-variable)");
+    const bool typedef_name = (word & BUSTER_TAPE_WALL_TYPEDEF) != 0;
+    const bool parameter = (word & BUSTER_TAPE_WALL_PARAM) != 0;
+    const uint32_t family = typedef_name ? BUSTER_C_TAPE_WALL_UNUSED_LOCAL_TYPEDEF :
+                            parameter ? (named ? BUSTER_C_TAPE_WALL_UNUSED_BUT_SET_PARAMETER : BUSTER_C_TAPE_WALL_UNUSED_PARAMETER) :
+                            named ? BUSTER_C_TAPE_WALL_UNUSED_BUT_SET_VARIABLE : BUSTER_C_TAPE_WALL_UNUSED_VARIABLE;
+    if (tape_wall_on(cc, family))
+    {
+        tape_cc_bail_warning(cc, typedef_name ? "a block's typedef its scope never names (-Wunused-local-typedef)" :
+                                 parameter ? (named ? "a parameter its function only sets (-Wunused-but-set-parameter)" :
+                                                      "a parameter its function never names (-Wunused-parameter)") :
+                                 !named ? "a block's object its scope never names (-Wunused-variable)" :
+                                          "a block's object its scope only sets (-Wunused-but-set-variable)");
+    }
 }
 
 // A definition's named parameter, just bound (tape_cc_parameters): with -Wextra, its body's end asks about it as about a
@@ -312,7 +335,8 @@ static __attribute__((noinline, cold)) void tape_wall_unused(TapeCC* cc, uint32_
 static void tape_wall_parameter(TapeCC* cc, uint32_t ident)
 {
     TapeWall* const wall = cc->wall;
-    wall->words[ident] = wall->extra ? (BUSTER_TAPE_WALL_TRACKED | BUSTER_TAPE_WALL_PARAM) : 0u;
+    const bool asked = tape_wall_on(cc, BUSTER_C_TAPE_WALL_UNUSED_PARAMETER | BUSTER_C_TAPE_WALL_UNUSED_BUT_SET_PARAMETER);
+    wall->words[ident] = asked ? (BUSTER_TAPE_WALL_TRACKED | BUSTER_TAPE_WALL_PARAM) : 0u;
 }
 
 // The operands of the binary operator about to reduce that are truths (1 the left one, 2 the right one), 0 after it.
@@ -328,7 +352,7 @@ static __attribute__((noinline)) void tape_wall_compare(TapeCC* cc, uint32_t tok
 {
     const uint64_t integers = BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_WIDE128;
     const uint64_t signs = BUSTER_TAPE_CLASSES_SIGNED | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I128);
-    if (cc->wall->extra && tape_class_in(ca, integers) && tape_class_in(cb, integers))
+    if (tape_wall_on(cc, BUSTER_C_TAPE_WALL_SIGN_COMPARE) && tape_class_in(ca, integers) && tape_class_in(cb, integers))
     {
         const uint32_t pa = tape_class_promote(ca);
         const uint32_t pb = tape_class_promote(cb);
@@ -358,7 +382,10 @@ static __attribute__((noinline)) void tape_wall_compare(TapeCC* cc, uint32_t tok
             }
             if (!quiet)
             {
-                tape_cc_bail_warning(cc, "a comparison of integers of different signs (-Wsign-compare)");
+                if (tape_wall_on(cc, BUSTER_C_TAPE_WALL_SIGN_COMPARE))
+                {
+                    tape_cc_bail_warning(cc, "a comparison of integers of different signs (-Wsign-compare)");
+                }
             }
         }
     }
@@ -463,7 +490,10 @@ static void tape_wall_function_end(TapeCC* cc)
     {
         if (cc->labels[i].offset != 0 && cc->labels[i].pad == 0)
         {
-            tape_cc_bail_warning(cc, "a label nothing names (-Wunused-label)");
+            if (tape_wall_on(cc, BUSTER_C_TAPE_WALL_UNUSED_LABEL))
+            {
+                tape_cc_bail_warning(cc, "a label nothing names (-Wunused-label)");
+            }
         }
     }
 }
@@ -477,7 +507,10 @@ static void tape_wall_unit_end(TapeCC* cc)
         const uint32_t word = wall->words[wall->statics[i]];
         if ((word & (BUSTER_TAPE_WALL_STATIC | BUSTER_TAPE_WALL_NAMED)) == BUSTER_TAPE_WALL_STATIC)
         {
-            tape_cc_bail_warning(cc, "a function or an object with internal linkage nothing names (-Wunused-function, -Wunused-variable, -Wunused-const-variable)");
+            if (tape_wall_on(cc, BUSTER_C_TAPE_WALL_UNUSED_FUNCTION | BUSTER_C_TAPE_WALL_UNUSED_VARIABLE | BUSTER_C_TAPE_WALL_UNUSED_CONST_VARIABLE))
+            {
+                tape_cc_bail_warning(cc, "a function or an object with internal linkage nothing names (-Wunused-function, -Wunused-variable, -Wunused-const-variable)");
+            }
         }
     }
 }
@@ -686,7 +719,10 @@ static void tape_wall_for_step(TapeCC* cc, const TapeControl* control)
         }
         if (kind == TAPE_END || kind == TAPE_EOF || (unset && (loop == NULL || (!listed && loop->pending_count >= BUSTER_TAPE_WALL_LOOP_NAMES))))
         {
-            tape_cc_bail_warning(cc, "a for statement's step that names a local object nothing has written yet (-Wuninitialized)");
+            if (tape_wall_on(cc, BUSTER_C_TAPE_WALL_UNINITIALIZED))
+            {
+                tape_cc_bail_warning(cc, "a for statement's step that names a local object nothing has written yet (-Wuninitialized)");
+            }
         }
         else if (unset && !listed)
         {
@@ -729,7 +765,10 @@ static void tape_wall_for_body(TapeCC* cc, const TapeControl* control)
         }
         if (repeated)
         {
-            tape_cc_bail_warning(cc, "a for statement's step repeated as its body's last statement (-Wfor-loop-analysis)");
+            if (tape_wall_on(cc, BUSTER_C_TAPE_WALL_FOR_LOOP_ANALYSIS))
+            {
+                tape_cc_bail_warning(cc, "a for statement's step repeated as its body's last statement (-Wfor-loop-analysis)");
+            }
         }
     }
 }
@@ -745,7 +784,10 @@ static void tape_wall_for_end(TapeCC* cc, const TapeControl* control)
         const TapeWallLoop* const loop = wall->loops + wall->loop_count;
         if (loop->simple && !loop->changed && loop->jumps == wall->jumps)
         {
-            tape_cc_bail_warning(cc, "a for statement whose condition's variables nothing changes (-Wfor-loop-analysis)");
+            if (tape_wall_on(cc, BUSTER_C_TAPE_WALL_FOR_LOOP_ANALYSIS))
+            {
+                tape_cc_bail_warning(cc, "a for statement whose condition's variables nothing changes (-Wfor-loop-analysis)");
+            }
         }
         // The step's pending names: each written on every way through the body, and unset again past the loop, which
         // may have run no time.
@@ -753,7 +795,10 @@ static void tape_wall_for_end(TapeCC* cc, const TapeControl* control)
         {
             if ((loop->written & (1u << p)) == 0)
             {
-                tape_cc_bail_warning(cc, "a for statement's step that reads a local object its body may not write (-Wuninitialized)");
+                if (tape_wall_on(cc, BUSTER_C_TAPE_WALL_UNINITIALIZED))
+                {
+                    tape_cc_bail_warning(cc, "a for statement's step that reads a local object its body may not write (-Wuninitialized)");
+                }
             }
             wall->words[loop->pending[p]] |= BUSTER_TAPE_WALL_UNSET;
         }
@@ -1252,7 +1297,10 @@ static void tape_wall_logic(TapeCC* cc, uint32_t token, uint32_t at)
     }
     const bool overlap = left.kind == BUSTER_TAPE_WALL_SIDE_COMPARE && right.kind == BUSTER_TAPE_WALL_SIDE_COMPARE && tape_wall_same_chain(cc, &left, &right) &&
                          tape_wall_overlap(either, &left, &right, cls);
-    if (unknown || negation || overlap)
+    const bool on = negation ? tape_wall_on(cc, BUSTER_C_TAPE_WALL_TAUTOLOGICAL_NEGATION) :
+                    overlap ? tape_wall_on(cc, BUSTER_C_TAPE_WALL_TAUTOLOGICAL_OVERLAP) :
+                              tape_wall_on(cc, BUSTER_C_TAPE_WALL_TAUTOLOGICAL_NEGATION | BUSTER_C_TAPE_WALL_TAUTOLOGICAL_OVERLAP);
+    if ((unknown || negation || overlap) && on)
     {
         tape_cc_bail_warning(cc, negation ? "a value and its negation under a logical operator (-Wtautological-negation-compare)" :
                                  "comparisons of one value with constants that are always one truth (-Wtautological-overlap-compare)");
@@ -1375,12 +1423,18 @@ static void tape_wall_equality(TapeCC* cc, uint32_t at)
         const bool impossible = operation == TAPE_AMP ? (mask & literal) != literal : operation == TAPE_PIPE && (mask | literal) != literal;
         if (impossible)
         {
-            tape_cc_bail_warning(cc, "an equality of a constant with a & or | of another that can't give it (-Wtautological-bitwise-compare)");
+            if (tape_wall_on(cc, BUSTER_C_TAPE_WALL_TAUTOLOGICAL_BITWISE))
+            {
+                tape_cc_bail_warning(cc, "an equality of a constant with a & or | of another that can't give it (-Wtautological-bitwise-compare)");
+            }
         }
     }
     if (unknown)
     {
-        tape_cc_bail_warning(cc, "an equality with a constant the window doesn't hold whole (-Wtautological-bitwise-compare's look)");
+        if (tape_wall_on(cc, BUSTER_C_TAPE_WALL_TAUTOLOGICAL_BITWISE))
+        {
+            tape_cc_bail_warning(cc, "an equality with a constant the window doesn't hold whole (-Wtautological-bitwise-compare's look)");
+        }
     }
 }
 
@@ -1408,7 +1462,10 @@ static void tape_wall_logical(TapeCC* cc, uint32_t token, uint32_t at)
     }
     if (inside)
     {
-        tape_cc_bail_warning(cc, "&& inside || without parentheses (-Wlogical-op-parentheses)");
+        if (tape_wall_on(cc, BUSTER_C_TAPE_WALL_LOGICAL_OP_PARENTHESES))
+        {
+            tape_cc_bail_warning(cc, "&& inside || without parentheses (-Wlogical-op-parentheses)");
+        }
     }
 }
 
@@ -1419,7 +1476,10 @@ static void tape_wall_index(TapeCC* cc, const TapeValue* base, const TapeValue* 
     const uint32_t mask = ~(uint32_t)(BUSTER_TAPE_TYPE_QUALIFIERS);
     if ((base->type & mask) == plain_char || (index->type & mask) == plain_char)
     {
-        tape_cc_bail_warning(cc, "a subscript of type char (-Wchar-subscripts)");
+        if (tape_wall_on(cc, BUSTER_C_TAPE_WALL_CHAR_SUBSCRIPTS))
+        {
+            tape_cc_bail_warning(cc, "a subscript of type char (-Wchar-subscripts)");
+        }
     }
 }
 
@@ -1429,11 +1489,17 @@ static void tape_wall_truth(TapeCC* cc, uint32_t shape)
 {
     if ((shape & BUSTER_TAPE_LAST_WALL_SHIFT) != 0)
     {
-        tape_cc_bail_warning(cc, "a << whose value is a truth (-Wint-in-bool-context)");
+        if (tape_wall_on(cc, BUSTER_C_TAPE_WALL_INT_IN_BOOL_CONTEXT))
+        {
+            tape_cc_bail_warning(cc, "a << whose value is a truth (-Wint-in-bool-context)");
+        }
     }
     if ((shape & BUSTER_TAPE_LAST_WALL_OR) != 0)
     {
-        tape_cc_bail_warning(cc, "a | of a nonzero constant whose value is a truth (-Wtautological-bitwise-compare)");
+        if (tape_wall_on(cc, BUSTER_C_TAPE_WALL_TAUTOLOGICAL_BITWISE))
+        {
+            tape_cc_bail_warning(cc, "a | of a nonzero constant whose value is a truth (-Wtautological-bitwise-compare)");
+        }
     }
 }
 

@@ -388,7 +388,8 @@ for set in "660 tests" "181 build/c-testsuite/tests/single-exec" "1140 $musl/src
 done
 # -Wextra (#4250's third slice): the same again with -Wall -Wextra, which the -Wall variant takes with -Wextra's checks
 # (-Wunused-parameter, -Wunused-but-set-parameter, -Wsign-compare; tests/tape/extra/ has units they leave and ones they
-# write).
+# write). Then tests/ and musl's src/ with two of them turned off, whose units the variant writes where the full pipeline
+# is quiet (CTapeRequest.wall_families): musl's at -Wall's count.
 for set in "647 tests" "179 build/c-testsuite/tests/single-exec" "533 $musl/src"; do
     options=("${corpus[@]}")
     if [ "${set#* }" = "$musl/src" ]; then
@@ -397,6 +398,17 @@ for set in "647 tests" "179 build/c-testsuite/tests/single-exec" "533 $musl/src"
     fi
     "$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor "${set%% *}" "${set#* }" -- "${options[@]}" -Wall -Wextra \
         > "$directory/run.txt" 2>&1 || { cat "$directory/run.txt"; exit 1; }
+    cat "$directory/run.txt"
+    grep -q "^test-tape: with --tape-pipe: 0 files not the default compile; the same object for \([0-9]*\) of the tape path's \1, \1 of those piped$" "$directory/run.txt"
+done
+for set in "658 tests" "1140 $musl/src"; do
+    options=("${corpus[@]}")
+    if [ "${set#* }" = "$musl/src" ]; then
+        options=(-std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 -I "$musl/arch/x86_64" -I "$musl/arch/generic" -I "$BUSTER_CORPUS/musl-generated/obj/src/internal"
+                 -I "$musl/src/include" -I "$musl/src/internal" -I "$BUSTER_CORPUS/musl-generated/obj/include" -I "$musl/include")
+    fi
+    "$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor "${set%% *}" "${set#* }" -- "${options[@]}" -Wall -Wextra \
+        -Wno-unused-parameter -Wno-sign-compare > "$directory/run.txt" 2>&1 || { cat "$directory/run.txt"; exit 1; }
     cat "$directory/run.txt"
     grep -q "^test-tape: with --tape-pipe: 0 files not the default compile; the same object for \([0-9]*\) of the tape path's \1, \1 of those piped$" "$directory/run.txt"
 done

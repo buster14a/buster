@@ -18076,15 +18076,24 @@ typedef enum CheckDriverWarm
 // one executable of them all.
 // Only main's terminal routes pass release false; every reusable caller releases its mappings before returning.
 // What the tape path takes of a command's semantic warning options: CHECK_DRIVER_TAPE_WARNINGS_NONE where it takes
-// them not; _PLAIN where they are none or `-w` (#3592: `-w` suppresses every warning, the path then prints none, and a
-// unit with an error leaves it for the full pipeline anyway), or ask for -Wall beside -w; _ALL where they ask for -Wall
-// (#4250), which the -Wall variant takes (c_tape_w.c): it leaves a unit wherever a warning -Wall turns on could be
-// printed, as the plain unit does for the default ones. Options that only change a printed diagnostic's severity
-// change nothing the path writes: `-Werror` and `-Wno-error`, `-Wno-error=` of a group the catalogue knows (an unknown
-// one is a warning of its own), and `-Werror=` of a group -Wall holds, beside -Wall and without `-w` (it also turns
-// the group on, and clang keeps it an error through `-w`). `-Wextra` (and `-W`, its old spelling) goes to the -Wall
-// variant too, with -Wextra's checks (CTapeRequest.wall_extra, check_driver_tape_extra), and `-Werror=` of a group it
-// holds beside it.
+// them not; _PLAIN where they turn nothing on, or `-w` (#3592: `-w` suppresses every warning, the path then prints none,
+// and a unit with an error leaves it for the full pipeline anyway) is among them; _ALL where they turn on a group -Wall
+// or -Wextra holds (#4250), which the -Wall variant takes (c_tape_w.c): it leaves a unit wherever a warning of a family
+// the command turns on could be printed (check_driver_tape_families, CTapeRequest.wall_families), as the plain unit
+// does for the default ones. Taken:
+//
+//   -Wall, -Wextra and -W (its old spelling), and -WNAME of a group either holds that the full pipeline implements
+//       (pp_warning_unimplemented: -Wshadow's, say, is its error), each turning its checks on;
+//   -Wno-NAME of a group the catalogue knows (an unknown one is a warning of its own): turning warnings off, the path
+//       leaving where the full pipeline is quiet is wider, never wrong;
+//   the options that only change a printed diagnostic's severity, which change nothing the path writes, as it prints
+//       none: -Werror and -Wno-error, -Wfatal-errors and -Wno-fatal-errors, -Wno-error=NAME of a known group, and
+//       -Werror=NAME of a group -Wall or -Wextra holds, which turns it on too: not beside -w, since clang keeps it an
+//       error through -w;
+//   -Wno-system-headers, the default (-Wsystem-headers keeps its own term in the gate).
+//
+// Any other (-Weverything, -Wpedantic, -WNAME of a group neither holds, an unknown one) leaves the command to the full
+// pipeline.
 typedef enum CheckDriverTapeWarnings
 {
     CHECK_DRIVER_TAPE_WARNINGS_NONE,
@@ -18096,48 +18105,76 @@ static CheckDriverTapeWarnings check_driver_tape_warnings(const PPOptions* optio
 {
     bool taken = true;
     bool quiet = options->suppress_warnings;
-    bool all = false;
-    bool extra = false;
-    bool raised = true;
+    bool on_all = false;
+    bool on_extra = false;
     bool named_error = false;
     for (uint32_t i = 0; i < options->semantic_warning_option_count; i += 1)
     {
         const char* const option = options->semantic_warning_options[i];
+        const PPWarningOption parsed = pp_warning_option(option);
         const bool w = strcmp(option, "-w") == 0;
-        const bool wall = strcmp(option, "-Wall") == 0;
-        const bool wextra = strcmp(option, "-Wextra") == 0 || strcmp(option, "-W") == 0;
-        const bool errors = strcmp(option, "-Werror") == 0 || strcmp(option, "-Wno-error") == 0;
-        const bool demoted = strncmp(option, "-Wno-error=", 11) == 0;
-        const bool error = strncmp(option, "-Werror=", 8) == 0;
-        const bool known = (demoted || error) && pp_warning_option_known(pp_warning_option(option));
-        taken = taken && (w || wall || wextra || errors || known);
+        const bool controls = strcmp(option, "-Werror") == 0 || strcmp(option, "-Wno-error") == 0 || strcmp(option, "-Wfatal-errors") == 0 ||
+                              strcmp(option, "-Wno-fatal-errors") == 0 || strcmp(option, "-Wno-system-headers") == 0;
+        const bool group = parsed.kind == PP_WARNING_OPTION_GROUP && parsed.name[0] != 0 && strcmp(parsed.name, "system-headers") != 0;
+        const bool error = parsed.kind == PP_WARNING_OPTION_ERROR && parsed.name[0] != 0;
+        const bool known = pp_warning_option_known(parsed);
+        // A group turned on (-WNAME, -Werror=NAME): -Wall's or -Wextra's, and one the full pipeline implements.
+        const bool raises = (group || error) && !parsed.negative;
+        const uint32_t index = raises ? pp_warning_group_index(parsed.name) : UINT32_MAX;
+        const bool implemented = raises && index != UINT32_MAX && pp_warning_unimplemented_index(parsed.name) == UINT32_MAX;
+        const bool held_all = implemented && pp_warning_group_holds(pp_warning_group_index("all"), index);
+        const bool held_extra = implemented && !held_all && pp_warning_group_holds(pp_warning_group_index("extra"), index);
+        // -W alone is -Wextra (an empty group name, which the catalogue's index has as "extra").
+        const bool spelled_extra = strcmp(option, "-W") == 0;
+        taken = taken && (w || controls || spelled_extra || (known && ((group && parsed.negative) || (error && parsed.negative) || held_all || held_extra)));
         quiet = quiet || w;
-        all = all || wall;
-        extra = extra || wextra;
-        named_error = named_error || error;
+        on_all = on_all || held_all;
+        on_extra = on_extra || held_extra || spelled_extra;
+        named_error = named_error || (error && !parsed.negative);
     }
-    // Which group holds a -Werror='s, once the command's -Wall and -Wextra are known.
-    for (uint32_t i = 0; taken && named_error && i < options->semantic_warning_option_count; i += 1)
-    {
-        const char* const option = options->semantic_warning_options[i];
-        const uint32_t group = strncmp(option, "-Werror=", 8) == 0 ? pp_warning_group_index(option + 8) : UINT32_MAX;
-        const bool held = group != UINT32_MAX && pp_warning_unimplemented_index(option + 8) == UINT32_MAX &&
-                          ((all && pp_warning_group_holds(pp_warning_group_index("all"), group)) || (extra && pp_warning_group_holds(pp_warning_group_index("extra"), group)));
-        raised = raised && (strncmp(option, "-Werror=", 8) != 0 || held);
-    }
-    taken = taken && raised && (!named_error || ((all || extra) && !quiet));
-    return !taken ? CHECK_DRIVER_TAPE_WARNINGS_NONE : (all || extra) && !quiet ? CHECK_DRIVER_TAPE_WARNINGS_ALL : CHECK_DRIVER_TAPE_WARNINGS_PLAIN;
+    taken = taken && !(named_error && quiet);
+    return !taken ? CHECK_DRIVER_TAPE_WARNINGS_NONE : (on_all || on_extra) && !quiet ? CHECK_DRIVER_TAPE_WARNINGS_ALL : CHECK_DRIVER_TAPE_WARNINGS_PLAIN;
 }
 
-// Whether the command asks for -Wextra (or -W): the -Wall variant then runs -Wextra's checks too (CTapeRequest.wall_extra).
-static bool check_driver_tape_extra(const PPOptions* options)
+// The families of warnings the -Wall variant leaves a unit for (CTapeRequest.wall_families, BUSTER_C_TAPE_WALL_*): of a
+// command it takes, each the full pipeline gives with the command's options (check_diagnostic_may_report, before a
+// source's pragmas, which the path's front leaves for where they turn a warning on). Each of them is off by default.
+static uint32_t check_driver_tape_families(const PPOptions* options)
 {
-    bool extra = false;
-    for (uint32_t i = 0; i < options->semantic_warning_option_count; i += 1)
+    static const struct
     {
-        extra = extra || strcmp(options->semantic_warning_options[i], "-Wextra") == 0 || strcmp(options->semantic_warning_options[i], "-W") == 0;
+        uint32_t bit;
+        uint32_t id;
+    } families[] = {
+        { BUSTER_C_TAPE_WALL_UNUSED_VARIABLE, CHECK_WARNING_ID_UNUSED_VARIABLE },
+        { BUSTER_C_TAPE_WALL_UNUSED_BUT_SET_VARIABLE, CHECK_WARNING_ID_UNUSED_BUT_SET_VARIABLE },
+        { BUSTER_C_TAPE_WALL_UNUSED_LOCAL_TYPEDEF, CHECK_WARNING_ID_UNUSED_LOCAL_TYPEDEF },
+        { BUSTER_C_TAPE_WALL_UNUSED_FUNCTION, CHECK_WARNING_ID_UNUSED_FUNCTION },
+        { BUSTER_C_TAPE_WALL_UNUSED_CONST_VARIABLE, CHECK_WARNING_ID_UNUSED_CONST_VARIABLE },
+        { BUSTER_C_TAPE_WALL_UNINITIALIZED, CHECK_WARNING_ID_UNINITIALIZED },
+        { BUSTER_C_TAPE_WALL_UNUSED_LABEL, CHECK_WARNING_ID_UNUSED_LABEL },
+        { BUSTER_C_TAPE_WALL_FOR_LOOP_ANALYSIS, CHECK_WARNING_ID_FOR_LOOP_ANALYSIS },
+        { BUSTER_C_TAPE_WALL_LOGICAL_OP_PARENTHESES, CHECK_WARNING_ID_LOGICAL_OP_PARENTHESES },
+        { BUSTER_C_TAPE_WALL_CHAR_SUBSCRIPTS, CHECK_WARNING_ID_CHAR_SUBSCRIPTS },
+        { BUSTER_C_TAPE_WALL_INT_IN_BOOL_CONTEXT, CHECK_WARNING_ID_INT_IN_BOOL_CONTEXT },
+        { BUSTER_C_TAPE_WALL_SELF_ASSIGN, CHECK_WARNING_ID_SELF_ASSIGN },
+        { BUSTER_C_TAPE_WALL_TAUTOLOGICAL_NEGATION, CHECK_WARNING_ID_TAUTOLOGICAL_NEGATION_COMPARE },
+        { BUSTER_C_TAPE_WALL_TAUTOLOGICAL_OVERLAP, CHECK_WARNING_ID_TAUTOLOGICAL_OVERLAP_COMPARE },
+        { BUSTER_C_TAPE_WALL_TAUTOLOGICAL_BITWISE, CHECK_WARNING_ID_TAUTOLOGICAL_BITWISE_COMPARE },
+        { BUSTER_C_TAPE_WALL_UNKNOWN_PRAGMAS, CHECK_WARNING_ID_UNKNOWN_PRAGMA },
+        { BUSTER_C_TAPE_WALL_UNUSED_PARAMETER, CHECK_WARNING_ID_UNUSED_PARAMETER },
+        { BUSTER_C_TAPE_WALL_UNUSED_BUT_SET_PARAMETER, CHECK_WARNING_ID_UNUSED_BUT_SET_PARAMETER },
+        { BUSTER_C_TAPE_WALL_SIGN_COMPARE, CHECK_WARNING_ID_SIGN_COMPARE },
+    };
+    uint32_t bits = 0;
+    if (check_driver_tape_warnings(options) == CHECK_DRIVER_TAPE_WARNINGS_ALL)
+    {
+        for (uint32_t i = 0; i < sizeof(families) / sizeof(families[0]); i += 1)
+        {
+            bits |= check_diagnostic_may_report(options, NULL, families[i].id, true, false) ? families[i].bit : 0u;
+        }
     }
-    return extra;
+    return bits;
 }
 
 static void check_driver_tape_mark_stage(void* context, uint32_t stage_id)
@@ -18499,7 +18536,7 @@ static CTapeRequest check_driver_tape_request(const PPOptions* options, const PP
         .trigraphs = options->trigraphs,
         .raw_strings = (uint8_t)(((raw_strings & C_TOKENIZER_RAW_STRINGS) != 0 ? 1u : 0u) + ((raw_strings & C_TOKENIZER_UTF_RAW_STRINGS) != 0 ? 1u : 0u)),
         .quiet = quiet || options->suppress_warnings,
-        .wall_extra = check_driver_tape_extra(options),
+        .wall_families = check_driver_tape_families(options),
         .freestanding = options->freestanding,
         .avoid_huge_pages = arena_pages_busy,
         .feature_query = check_driver_tape_feature,

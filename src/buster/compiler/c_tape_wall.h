@@ -13,8 +13,8 @@
 // scope's end; a block's declaration and a file-scope one; a plain assignment's operator and its end; a function's
 // start and end and the unit's end; a label's use, a jump; a for statement's condition, step, body and end; && and ||, a
 // subscript, a truth's operand; a typedef's name read as a specifier; an expression's bottom (its mode), and a comma's
-// left operand discarded. With -Wextra (#4250's third slice, CTapeRequest.wall_extra): a definition's parameter bound, and
-// an integer comparison's operands.
+// left operand discarded. For -Wextra's (#4250's third slice): a definition's parameter bound, and an integer comparison's
+// operands. Each check leaves only for a family the command turns on (CTapeRequest.wall_families).
 
 #ifndef BUSTER_C_TAPE_WALL_H
 #define BUSTER_C_TAPE_WALL_H

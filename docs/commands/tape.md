@@ -1973,9 +1973,8 @@ still send the unit to the full pipeline first. A unit the reporting variant wou
 `tape_test_warning_errors` holds each form to the unit it writes or leaves; the correctness row's `-Wall` run over
 `tests/` adds `-Werror -Wno-error=unused-variable -Werror=unused-label` and still writes the `-Wall` count.
 
-**-Wextra.** `-Wextra` and `-W`, its old spelling, go to the -Wall variant too, with -Wextra's checks
-(`CTapeRequest.wall_extra`, set by `check_driver_tape_request`; -Wextra without -Wall runs -Wall's checks as well, which
-is wider), and `-Werror=` of a group -Wextra holds goes beside it. Of -Wextra's groups the full pipeline gives three
+**-Wextra.** `-Wextra` and `-W`, its old spelling, go to the -Wall variant too, with -Wextra's checks, and `-Werror=` of
+a group -Wextra holds goes beside it. Of -Wextra's groups the full pipeline gives three
 (c_check_warning_policy.c's `wextra`; the others it doesn't implement, and `-Winitializer-overrides` is on by default),
 and the variant leaves for each:
 
@@ -1999,9 +1998,28 @@ checks)`), each written object the plain one. The correctness row runs the diffe
 full pipeline compiles silently with them and the plain unit writes). `tests/tape/extra/` has a unit for each family
 and ones they write.
 
+**Warning groups.** Each family the variant leaves for is a bit of `CTapeRequest.wall_families`
+(`BUSTER_C_TAPE_WALL_*`), and the variant leaves only for the families the command turns on (`tape_wall_on`). The driver
+asks the full pipeline's own policy of each family's warning with the command's options (`check_driver_tape_families`,
+`check_diagnostic_may_report` before a source's pragmas: the front leaves for a pragma that turns a warning on, and one
+that turns warnings off only narrows what the full pipeline prints). So `check_driver_tape_warnings` (the gate's term)
+takes, besides `-w` and the severity options:
+
+- `-WNAME` of a group -Wall or -Wextra holds that the full pipeline implements (`-Wall`, `-Wextra`, `-Wunused`,
+  `-Wunused-parameter`, `-Wsign-compare`, `-Wformat`, `-Wreturn-type`…), and `-W`;
+- `-Wno-NAME` of a group the catalogue knows: turning warnings off, where the variant then writes the units the full
+  pipeline compiles quietly;
+- `-Wfatal-errors`, `-Wno-fatal-errors` and `-Wno-system-headers`.
+
+Any other `-W` option (`-Weverything`, `-Wpedantic`, `-Wshadow`, `-Wconversion`, `-Wimplicit-fallthrough`,
+`-Wsystem-headers`, an unknown one) and `-pedantic` still send the unit to the full pipeline first. With
+`-Wall -Wextra -Wno-unused-parameter -Wno-sign-compare`, musl's `src/` is written at -Wall's 1,140 and `tests/` at 658;
+the correctness row runs both. `tape_test_warning_errors` holds each kind of option to what it writes or leaves.
+
 ```sh
 ./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 660 tests -- "${H[@]}" -Wall
 ./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 647 tests -- "${H[@]}" -Wall -Wextra
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 658 tests -- "${H[@]}" -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare
 ```
 
 What -Wall costs and gains, and the counts of the corpora it takes, are in [the design](../tape-path.md#-wall-4250).

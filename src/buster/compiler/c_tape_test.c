@@ -5481,7 +5481,8 @@ static bool tape_test_pipe_thread;
 static uint64_t tape_test_pipe_total[BUSTER_TAPE_PIPE_WAYS];
 static uint64_t tape_test_pipe_compiles;
 // The -Wall variant's (#4250, c_tape_w.c): compiles by it, where tape_test_compile asks, and how many it wrote; with
-// -Wextra's checks too (CTapeRequest.wall_extra) where tape_test_wall_extra says, and how many of those it wrote.
+// -Wextra's families too (CTapeRequest.wall_families: every family, -Wall's alone otherwise) where tape_test_wall_extra
+// says, and how many of those it wrote.
 static bool tape_test_wall_variant;
 static bool tape_test_wall_extra;
 static uint64_t tape_test_wall_compiles;
@@ -5521,7 +5522,8 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
         .avoid_huge_pages = tape_test_avoid_huge_pages,
         .tape_pipe = tape_test_pipe,
         .tape_pipe_thread = tape_test_pipe_thread,
-        .wall_extra = tape_test_wall_extra,
+        .wall_families = (BUSTER_C_TAPE_WALL_SIGN_COMPARE << 1) - 1u - (tape_test_wall_extra ? 0u : BUSTER_C_TAPE_WALL_UNUSED_PARAMETER |
+                                                                     BUSTER_C_TAPE_WALL_UNUSED_BUT_SET_PARAMETER | BUSTER_C_TAPE_WALL_SIGN_COMPARE),
         .out_bail_reason = bail,
         .out_pipe_windows = tape_test_pipe_ways,
     };
@@ -5580,7 +5582,7 @@ static bool tape_test_piped(const TapeTestPaths* paths, const char* name, uint32
 
 // The -Wall variant (#4250) at the path's window sizes and the tests': where it writes the source (it leaves one for a
 // warning -Wall turns on), its object is the plain unit's, byte for byte; its checks only ever leave. Every other window
-// size runs -Wextra's checks too (CTapeRequest.wall_extra), whose written objects are the plain ones as well.
+// size runs -Wextra's checks too (CTapeRequest.wall_families), whose written objects are the plain ones as well.
 static bool tape_test_wall(const TapeTestPaths* paths, const char* name, const uint8_t* object, uint64_t size)
 {
     bool same = true;
@@ -7928,12 +7930,13 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
     return ok;
 }
 
-// The options that only change a printed diagnostic's severity (#4250): -Werror, -Wno-error, -Wno-error= of a group
-// the catalogue knows and -Werror= of one -Wall holds, beside -Wall and without -w, leave the path its units; -Werror=
-// of a group they don't already turn on, of a family the full pipeline doesn't implement, beside -w, and -Wno-error= of
-// an unknown name leave a unit to the full pipeline before the path reads it. A unit with a warning is the full
-// pipeline's either way. -Wextra (and -W) goes to the -Wall variant with -Wextra's checks, whose unused parameter
-// leaves. (Its diagnostics aren't shown.)
+// The warning options the path takes (#4250, check_driver_tape_classify): the ones that only change a printed
+// diagnostic's severity (-Werror, -Wno-error, -Wno-error= of a known group, -Werror= of one -Wall or -Wextra holds, not
+// beside -w), -Wall, -Wextra and -W, -WNAME of a group either holds, and -Wno-NAME of a known group, leave the path its
+// units; -Werror= of a group neither holds or of a family the full pipeline doesn't implement, beside -w, -Wno-error= or
+// -Wno- of an unknown name, -Weverything, -Wpedantic, -Wsystem-headers and a group neither holds leave a unit to the
+// full pipeline before the path reads it. A unit with a warning one of them turns on is the full pipeline's either way.
+// (Its diagnostics aren't shown.)
 static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
 {
 #define BUSTER_TAPE_TEST_CLEAN "int twice(int x) { return x + x; }\n"
@@ -7953,7 +7956,8 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
         { { "-Wno-error=int-conversion" }, BUSTER_TAPE_TEST_CLEAN, 0 },
         { { "-Wall", "-Werror" }, BUSTER_TAPE_TEST_UNUSED, 1 },
         { { "-Werror" }, BUSTER_TAPE_TEST_UNUSED, 0 },
-        { { "-Werror=unused-variable" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        { { "-Werror=unused-variable" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Werror=unused-variable" }, BUSTER_TAPE_TEST_UNUSED, 1 },
         { { "-w", "-Wall", "-Werror=unused-variable" }, BUSTER_TAPE_TEST_CLEAN, 2 },
         { { "-Wall", "-Werror=shadow" }, BUSTER_TAPE_TEST_CLEAN, 2 },
         { { "-Wno-error=nonesuch" }, BUSTER_TAPE_TEST_CLEAN, 2 },
@@ -7963,7 +7967,20 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
         { { "-Wall", "-Wextra", "-Werror=sign-compare", "-Werror=unused-parameter" }, BUSTER_TAPE_TEST_CLEAN, 0 },
         { { "-Wall", "-Wextra" }, BUSTER_TAPE_TEST_PARAMETER, 1 },
         { { "-Wall" }, BUSTER_TAPE_TEST_PARAMETER, 0 },
-        { { "-Wall", "-Werror=sign-compare" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        { { "-Wall", "-Werror=sign-compare" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        // A group -Wall or -Wextra holds turns their checks on; -Wno- of a known group turns warnings off (#4250).
+        { { "-Wunused-variable" }, BUSTER_TAPE_TEST_UNUSED, 1 },
+        { { "-Wunused-parameter" }, BUSTER_TAPE_TEST_PARAMETER, 1 },
+        { { "-Wall", "-Wno-unused-variable" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-sign-compare" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wno-everything" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wfatal-errors", "-Wno-system-headers" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wshadow" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        { { "-Weverything" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        { { "-Wpedantic" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        { { "-Wconversion" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        { { "-Wno-nonesuch" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        { { "-Wsystem-headers" }, BUSTER_TAPE_TEST_CLEAN, 2 },
     };
 #undef BUSTER_TAPE_TEST_CLEAN
 #undef BUSTER_TAPE_TEST_UNUSED

@@ -99,6 +99,28 @@ struct CTapePiece
     uint64_t size;
 };
 
+// The warnings the -Wall variant (c_tape_w.c, #4250) leaves a unit for, a bit each (CTapeRequest.wall_families): -Wall's
+// and -Wextra's families the full pipeline gives.
+#define BUSTER_C_TAPE_WALL_UNUSED_VARIABLE 0x00001u
+#define BUSTER_C_TAPE_WALL_UNUSED_BUT_SET_VARIABLE 0x00002u
+#define BUSTER_C_TAPE_WALL_UNUSED_LOCAL_TYPEDEF 0x00004u
+#define BUSTER_C_TAPE_WALL_UNUSED_FUNCTION 0x00008u
+#define BUSTER_C_TAPE_WALL_UNUSED_CONST_VARIABLE 0x00010u
+#define BUSTER_C_TAPE_WALL_UNINITIALIZED 0x00020u
+#define BUSTER_C_TAPE_WALL_UNUSED_LABEL 0x00040u
+#define BUSTER_C_TAPE_WALL_FOR_LOOP_ANALYSIS 0x00080u
+#define BUSTER_C_TAPE_WALL_LOGICAL_OP_PARENTHESES 0x00100u
+#define BUSTER_C_TAPE_WALL_CHAR_SUBSCRIPTS 0x00200u
+#define BUSTER_C_TAPE_WALL_INT_IN_BOOL_CONTEXT 0x00400u
+#define BUSTER_C_TAPE_WALL_SELF_ASSIGN 0x00800u
+#define BUSTER_C_TAPE_WALL_TAUTOLOGICAL_NEGATION 0x01000u
+#define BUSTER_C_TAPE_WALL_TAUTOLOGICAL_OVERLAP 0x02000u
+#define BUSTER_C_TAPE_WALL_TAUTOLOGICAL_BITWISE 0x04000u
+#define BUSTER_C_TAPE_WALL_UNKNOWN_PRAGMAS 0x08000u
+#define BUSTER_C_TAPE_WALL_UNUSED_PARAMETER 0x10000u
+#define BUSTER_C_TAPE_WALL_UNUSED_BUT_SET_PARAMETER 0x20000u
+#define BUSTER_C_TAPE_WALL_SIGN_COMPARE 0x40000u
+
 typedef struct CTapeRequest CTapeRequest;
 struct CTapeRequest
 {
@@ -134,7 +156,6 @@ struct CTapeRequest
     bool tape_pipe;                  // the front on a thread of its own (c_tape_pipe.c, #3743), where the compile may run on two CPUs
     bool tape_pipe_thread;           // a test's, with tape_pipe: the front's thread started before the unit's first window, so that
                                      // a unit of one window, which starts none otherwise, runs through it too
-    bool wall_extra;                 // the -Wall variant's (c_tape_w.c) with -Wextra's checks too (#4250)
     void (*mark_stage)(void* context, uint32_t stage_id);
     void* clock_context;
     uint32_t stage_setup;
@@ -189,6 +210,10 @@ struct CTapeRequest
     // the call returns; a false return leaves the unit to the full pipeline. The plain unit never calls it.
     bool (*say)(void* context, const char* text, uint64_t length);
     void* say_context;
+    // The -Wall variant's (c_tape_w.c, #4250): the families of warnings the command turns on, the full pipeline's own
+    // verdict for each (BUSTER_C_TAPE_WALL_*); the variant leaves a unit for those alone. (Last, so that the fields the
+    // other units read keep their places.)
+    uint32_t wall_families;
 };
 
 // Returns 0 on success (object written), 1 on a clean bailout (nothing written: the caller runs the full pipeline),
