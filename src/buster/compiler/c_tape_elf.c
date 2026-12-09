@@ -86,8 +86,12 @@ struct TapeSectionBytes
 #define BUSTER_TAPE_CALL_FORMAT   0x08u
 // A deprecated or unavailable function's: a call is clang's -Wdeprecated-declarations, or its error (#3820).
 #define BUSTER_TAPE_CALL_DEPRECATED 0x10u
-// The library's abs, labs, llabs, fabs, fabsf or fabsl: its argument's type is looked at (-Wabsolute-value, #3820).
+// The library's abs, labs, llabs, fabs, fabsf or fabsl (-Wabsolute-value, #3820), or one of the fortified
+// memory/string functions (memcpy, memmove, mempcpy, memset, strcpy, stpcpy, strcat, strncpy, stpncpy, strncat;
+// -Wfortify-source, #4293): both share bit 0x20 so tape_cc_call skips the cold fortify/memset/abs checks on
+// every ordinary call.
 #define BUSTER_TAPE_CALL_ABS      0x20u
+#define BUSTER_TAPE_CALL_FORTIFY  BUSTER_TAPE_CALL_ABS
 // A function one declaration of which spelled a transparent union's parameter and another its first member's type:
 // clang's parameter is that type alone, so a call is asked of its arguments again (tape_cc_plain_check, #3820).
 #define BUSTER_TAPE_CALL_PLAIN    0x40u
@@ -529,18 +533,19 @@ static const uint8_t tape_elf_cie[24] = {
     0x14, 0, 0, 0, 0, 0, 0, 0, 1, 'z', 'R', 0, 1, 0x78, 16, 1, 0x1b, 0x0c, 7, 8, 0x90, 1, 0, 0,
 };
 
-// An FDE's instructions for the uniform frame: after `push rbp` (1 byte) the CFA is rsp+16 with rbp at cfa-16; after
-// `mov rbp, rsp` (3 more) the CFA is rbp+16.
-static const uint8_t tape_elf_fde_tail[15] = {
-    0, 0x41, 0x0e, 16, 0x86, 2, 0x43, 0x0d, 6, 0, 0, 0, 0, 0, 0,
-};
-
 #define BUSTER_TAPE_FDE_BYTES 32u
 // A function with homes (#3820): after their pushes (an advance past them) each register's slot, rbx's at cfa - 24 and
 // r12's to r15's below it (DW_CFA_offset, the CIE's factor -8). Four or five of them take an FDE of 40 bytes.
 #define BUSTER_TAPE_FDE_HOMES_BYTES 40u
-static const uint8_t tape_elf_fde_homes[16] = { 0x83, 3, 0x8c, 4, 0x8d, 5, 0x8e, 6, 0x8f, 7 };
-static const uint8_t tape_elf_fde_advances[6] = { 0, 0x41, 0x43, 0x45, 0x47, 0x49 };
+// Pre-baked 64-byte FDE templates indexed by homes (0..5): emitted with one 512-bit store + 2 dword patches (#4597).
+static const uint8_t tape_elf_fde_templates[6][64] __attribute__((aligned(64))) = {
+    [0] = { 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x41, 0x0e, 16, 0x86, 2, 0x43, 0x0d, 6, 0 },
+    [1] = { 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x41, 0x0e, 16, 0x86, 2, 0x43, 0x0d, 6, 0x41, 0x83, 3 },
+    [2] = { 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x41, 0x0e, 16, 0x86, 2, 0x43, 0x0d, 6, 0x43, 0x83, 3, 0x8c, 4 },
+    [3] = { 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x41, 0x0e, 16, 0x86, 2, 0x43, 0x0d, 6, 0x45, 0x83, 3, 0x8c, 4, 0x8d, 5 },
+    [4] = { 36, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x41, 0x0e, 16, 0x86, 2, 0x43, 0x0d, 6, 0x47, 0x83, 3, 0x8c, 4, 0x8d, 5, 0x8e, 6 },
+    [5] = { 36, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x41, 0x0e, 16, 0x86, 2, 0x43, 0x0d, 6, 0x49, 0x83, 3, 0x8c, 4, 0x8d, 5, 0x8e, 6, 0x8f, 7 },
+};
 
 // The vectors a file's layout may take: its header, its section headers with their padding, and a piece and its
 // padding a section (-g's .debug_info and .debug_line are of four and of two pieces).
@@ -853,10 +858,10 @@ static bool tape_object_finish(TapeCompiled* compiled)
     }
 
     // The symbol table: the null symbol, the local ones (the sections' first), then the others; only what the unit
-    // defines or uses. `number` is each symbol's place in the file. The file's image, `number`, the symbol table and
-    // the string table share one span, the string table last, to the span's end: an empty unit's object writes one
-    // page of them, where a span each took four (#3820). On small units with a lent huge-page tail, pack them in the
-    // already-faulted tail for zero extra minor faults and migrate only strtab if it overflows (#3743).
+    // defines or uses. `number` is each symbol's place in the file. The file's image, `number`, the symbol table,
+    // relocations, .eh_frame, and the string table share one contiguous span (with the string table last, to the
+    // span's end): small units pack into small_base, while large units (>= 256 KB total) take a single huge-page span
+    // so ELF finalization incurs 1-2 huge-page faults instead of hundreds of 4 KB faults (#4597).
 #if BUSTER_TAPE_DWARF
     // (Three more: the symbols of the debug sections a relocation names.)
     const uint64_t elf_sym_bytes = ((uint64_t)sym_count + 4u) * sizeof(Elf64_Sym);
@@ -864,18 +869,42 @@ static bool tape_object_finish(TapeCompiled* compiled)
 #else
     const uint64_t elf_sym_bytes = ((uint64_t)sym_count + 1u) * sizeof(Elf64_Sym);
 #endif
+    const uint32_t function_count = compiled->unwind_tables ? compiled->function_count : 0;
     const uint64_t image_bytes = (sizeof(TapeElfImage) + 63u) & ~UINT64_C(63);
     const uint64_t number_bytes = ((uint64_t)sym_count * 4u + 63u) & ~UINT64_C(63);
-    const uint64_t strtab_start = image_bytes + number_bytes + ((elf_sym_bytes + 63u) & ~UINT64_C(63));
+    const uint64_t sym_table_bytes = (elf_sym_bytes + 63u) & ~UINT64_C(63);
+    uint64_t rela_offsets[TAPE_SECTION_COUNT] = { 0 };
+    uint64_t cursor = image_bytes + number_bytes + sym_table_bytes;
+    for (uint32_t s = TAPE_SECTION_TEXT; s < TAPE_SECTION_COUNT; s += 1)
+    {
+        const uint32_t rcount = compiled->reloc_counts[s];
+        if (rcount != 0)
+        {
+            rela_offsets[s] = cursor;
+            cursor += ((uint64_t)rcount * sizeof(Elf64_Rela) + 63u) & ~UINT64_C(63);
+        }
+    }
+    const uint64_t eh_frame_offset = cursor;
+    const uint64_t eh_frame_alloc = function_count != 0 ? ((sizeof(tape_elf_cie) + (uint64_t)function_count * BUSTER_TAPE_FDE_HOMES_BYTES + 64u + 63u) & ~UINT64_C(63)) : 0u;
+    cursor += eh_frame_alloc;
+    const uint64_t eh_relas_offset = cursor;
+    const uint64_t eh_relas_alloc = function_count != 0 ? (((uint64_t)function_count * sizeof(Elf64_Rela) + 63u) & ~UINT64_C(63)) : 0u;
+    cursor += eh_relas_alloc;
+    const uint64_t strtab_start = cursor;
     const uint64_t small_need = strtab_start + 16384u;
     bool strtab_in_small = arena->small_base != NULL && arena->small_size - arena->small_used >= small_need + 4096u;
-    const bool finish_huge = !strtab_in_small && arena->spans == NULL && arena->huge && arena->huge_way != BUSTER_TAPE_HUGE_NONE && sym_count >= 16384u;
+    const uint64_t est_total = strtab_start + (uint64_t)sym_count * 20u;
+    const bool finish_huge = !strtab_in_small && arena->spans == NULL && arena->huge_way != BUSTER_TAPE_HUGE_NONE && est_total >= (UINT64_C(1) << 20);
     const uint64_t span_bytes = strtab_in_small ? small_need
                                                 : finish_huge ? ((strtab_start + (UINT64_C(1) << 21) + BUSTER_TAPE_HUGE_PAGE - 1u) & ~(BUSTER_TAPE_HUGE_PAGE - 1u))
                                                               : ((strtab_start + 64u + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u));
-    uint8_t* const tables = strtab_in_small ? (uint8_t*)tape_arena_bump(arena, span_bytes, 64u)
-                                            : finish_huge ? (uint8_t*)tape_arena_span_huge(arena, span_bytes)
-                                                          : (uint8_t*)tape_arena_span(arena, span_bytes);
+    uint8_t* tables = strtab_in_small ? (uint8_t*)tape_arena_bump(arena, span_bytes, 64u)
+                                      : finish_huge ? (uint8_t*)tape_arena_span_aligned(arena, span_bytes)
+                                                    : (uint8_t*)tape_arena_span(arena, span_bytes);
+    if (finish_huge && tables != NULL && !tape_huge_span(tables, span_bytes, tape_arena_huge_way(arena)))
+    {
+        tables = NULL;
+    }
     uint32_t* const number = tables != NULL ? (uint32_t*)(tables + image_bytes) : NULL;
     Elf64_Sym* const elf_syms = tables != NULL ? (Elf64_Sym*)(tables + image_bytes + number_bytes) : NULL;
     // The string table is the last arena allocation until both symbol passes finish. Extend it by whole pages
@@ -1038,33 +1067,57 @@ static bool tape_object_finish(TapeCompiled* compiled)
         }
     }
 
-    // The relocations, as the file has them.
+    // The relocations, as the file has them: 8-wide AVX-512 TapeReloc -> Elf64_Rela AoS packing (3 full 64B stores
+    // per 8 relocs, parallel L1D symbol-number loads with zero vpgatherdd microcode, #4597).
     Elf64_Rela* relas[TAPE_SECTION_COUNT] = { NULL };
     uint32_t rela_counts[TAPE_SECTION_COUNT] = { 0 };
+    const __m512i idx_off = _mm512_setr_epi32(0, 4, 8, 12, 16, 20, 24, 28, 0, 0, 0, 0, 0, 0, 0, 0);
+    const __m512i idx_add = _mm512_setr_epi32(2, 6, 10, 14, 18, 22, 26, 30, 0, 0, 0, 0, 0, 0, 0, 0);
+    const __m512i idx_typ = _mm512_setr_epi32(3, 7, 11, 15, 19, 23, 27, 31, 0, 0, 0, 0, 0, 0, 0, 0);
+    const __m512i idx_info = _mm512_setr_epi32(0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15);
+    const __m512i p0_of = _mm512_setr_epi64(0, 8, 0, 1, 9, 0, 2, 10);
+    const __m512i p0_a = _mm512_setr_epi64(0, 0, 0, 0, 0, 1, 0, 0);
+    const __m512i p1_of = _mm512_setr_epi64(0, 3, 11, 0, 4, 12, 0, 5);
+    const __m512i p1_a = _mm512_setr_epi64(2, 0, 0, 3, 0, 0, 4, 0);
+    const __m512i p2_of = _mm512_setr_epi64(13, 0, 6, 14, 0, 7, 15, 0);
+    const __m512i p2_a = _mm512_setr_epi64(0, 5, 0, 0, 6, 0, 0, 7);
     for (uint32_t s = TAPE_SECTION_TEXT; s < TAPE_SECTION_COUNT && compiled->bail == NULL; s += 1)
     {
         const uint32_t count = compiled->reloc_counts[s];
         if (count != 0)
         {
-            Elf64_Rela* const out = (Elf64_Rela*)tape_arena_bump(arena, (uint64_t)count * sizeof(Elf64_Rela), 64u);
-            if (out == NULL)
+            Elf64_Rela* const out = (Elf64_Rela*)(tables + rela_offsets[s]);
+            const TapeReloc* const in = compiled->relocs[s];
+            uint32_t i = 0;
+            for (; i + 8u <= count; i += 8u)
             {
-                compiled->bail = "the object's tables don't fit";
+                const __m512i v0 = _mm512_loadu_si512((const void*)(in + i));
+                const __m512i v1 = _mm512_loadu_si512((const void*)(in + i + 4u));
+                const __m512i v_off64 = _mm512_cvtepu32_epi64(_mm512_castsi512_si256(_mm512_permutex2var_epi32(v0, idx_off, v1)));
+                const __m512i v_add64 = _mm512_cvtepi32_epi64(_mm512_castsi512_si256(_mm512_permutex2var_epi32(v0, idx_add, v1)));
+                const __m256i v_typ32 = _mm512_castsi512_si256(_mm512_permutex2var_epi32(v0, idx_typ, v1));
+                const __m256i v_num32 = _mm256_setr_epi32(
+                    (int32_t)number[in[i + 0u].sym], (int32_t)number[in[i + 1u].sym],
+                    (int32_t)number[in[i + 2u].sym], (int32_t)number[in[i + 3u].sym],
+                    (int32_t)number[in[i + 4u].sym], (int32_t)number[in[i + 5u].sym],
+                    (int32_t)number[in[i + 6u].sym], (int32_t)number[in[i + 7u].sym]);
+                const __m512i v_info64 = _mm512_permutexvar_epi32(idx_info, _mm512_inserti64x4(_mm512_castsi256_si512(v_typ32), v_num32, 1));
+                const __m512i out0 = _mm512_mask_permutexvar_epi64(_mm512_permutex2var_epi64(v_off64, p0_of, v_info64), 0x24u, p0_a, v_add64);
+                const __m512i out1 = _mm512_mask_permutexvar_epi64(_mm512_permutex2var_epi64(v_off64, p1_of, v_info64), 0x49u, p1_a, v_add64);
+                const __m512i out2 = _mm512_mask_permutexvar_epi64(_mm512_permutex2var_epi64(v_off64, p2_of, v_info64), 0x92u, p2_a, v_add64);
+                uint8_t* const dst = (uint8_t*)(out + i);
+                _mm512_storeu_si512((void*)dst, out0);
+                _mm512_storeu_si512((void*)(dst + 64u), out1);
+                _mm512_storeu_si512((void*)(dst + 128u), out2);
             }
-            else
+            for (; i < count; i += 1u)
             {
-                uint32_t kept = 0;
-                const TapeReloc* const in = compiled->relocs[s];
-                for (uint32_t i = 0; i < count; i += 1)
-                {
-                    out[kept].r_offset = in[i].offset;
-                    out[kept].r_info = ELF64_R_INFO((uint64_t)number[in[i].sym], in[i].type);
-                    out[kept].r_addend = in[i].addend;
-                    kept += 1;
-                }
-                relas[s] = out;
-                rela_counts[s] = kept;
+                out[i].r_offset = in[i].offset;
+                out[i].r_info = ELF64_R_INFO((uint64_t)number[in[i].sym], in[i].type);
+                out[i].r_addend = in[i].addend;
             }
+            relas[s] = out;
+            rela_counts[s] = count;
         }
     }
     for (uint32_t i = 0; i < compiled->wide_reloc_count && compiled->bail == NULL; i += 1)
@@ -1076,57 +1129,44 @@ static bool tape_object_finish(TapeCompiled* compiled)
         rela->r_addend = (int64_t)(((uint64_t)(uint32_t)wide->addend << 32) | (uint32_t)rela->r_addend);
     }
 
-    // .eh_frame: the CIE, an FDE a function.
+    // .eh_frame: the CIE, an FDE a function (one 64-byte template store + 2 dword patches per function, #4597).
     uint8_t* eh_frame = NULL;
     uint64_t eh_frame_size = 0;
     Elf64_Rela* eh_relas = NULL;
-    const uint32_t function_count = compiled->unwind_tables ? compiled->function_count : 0;
     if (function_count != 0 && compiled->bail == NULL)
     {
-        eh_frame = (uint8_t*)tape_arena_bump(arena, sizeof(tape_elf_cie) + (uint64_t)function_count * BUSTER_TAPE_FDE_HOMES_BYTES + 32u, 64u);
-        eh_relas = (Elf64_Rela*)tape_arena_bump(arena, (uint64_t)function_count * sizeof(Elf64_Rela), 64u);
-        if (eh_frame == NULL || eh_relas == NULL)
+        eh_frame = tables + eh_frame_offset;
+        eh_relas = (Elf64_Rela*)(tables + eh_relas_offset);
+        memcpy(eh_frame, tape_elf_cie, sizeof(tape_elf_cie));
+        const uint64_t text_rel_info = ELF64_R_INFO((uint64_t)number[compiled->section_syms[TAPE_SECTION_TEXT]], R_X86_64_PC32);
+        const TapeFunctionRange* const funcs = compiled->functions;
+        uint32_t at = (uint32_t)sizeof(tape_elf_cie);
+        for (uint32_t i = 0; i < function_count; i += 1u)
         {
-            compiled->bail = "the object's tables don't fit";
+            uint8_t* const fde = eh_frame + at;
+            const uint32_t homes = funcs[i].homes;
+            const uint32_t bytes = homes > 3u ? BUSTER_TAPE_FDE_HOMES_BYTES : BUSTER_TAPE_FDE_BYTES;
+            const uint32_t cie_pointer = at + 4u;
+            const uint32_t flen = funcs[i].length;
+            _mm512_storeu_si512((void*)fde, _mm512_load_si512((const void*)tape_elf_fde_templates[homes]));
+            memcpy(fde + 4u, &cie_pointer, 4u);
+            memcpy(fde + 12u, &flen, 4u);
+            eh_relas[i].r_offset = at + 8u;
+            eh_relas[i].r_info = text_rel_info;
+            eh_relas[i].r_addend = funcs[i].start;
+            at += bytes;
         }
-        else
+        eh_frame_size = at;
+        if (__builtin_expect(compiled->entry_bytes != 0, 0))
         {
-            memcpy(eh_frame, tape_elf_cie, sizeof(tape_elf_cie));
-            const uint32_t text_symbol = number[compiled->section_syms[TAPE_SECTION_TEXT]];
-            uint32_t at = (uint32_t)sizeof(tape_elf_cie);
+            // Each FDE's first advance passes what is before push rbp too, -fcf-protection=branch's endbr64 and
+            // -fpatchable-function-entry's nops (#4251): a pass of its own, which leaves the plain unit's loop as
+            // it was. entry_bytes is under 63, which DW_CFA_advance_loc's six bits hold.
+            uint32_t fix = (uint32_t)sizeof(tape_elf_cie);
             for (uint32_t i = 0; i < function_count; i += 1)
             {
-                uint8_t* const fde = eh_frame + at;
-                const uint32_t homes = compiled->functions[i].homes;
-                const uint32_t bytes = homes > 3u ? BUSTER_TAPE_FDE_HOMES_BYTES : BUSTER_TAPE_FDE_BYTES;
-                const uint32_t length = bytes - 4u;
-                const uint32_t cie_pointer = at + 4u;
-                const uint32_t pc_begin = 0;
-                memcpy(fde, &length, 4);
-                memcpy(fde + 4, &cie_pointer, 4);
-                memcpy(fde + 8, &pc_begin, 4);
-                memcpy(fde + 12, &compiled->functions[i].length, 4);
-                memcpy(fde + 16, tape_elf_fde_tail, sizeof(tape_elf_fde_tail));
-                fde[25] = tape_elf_fde_advances[homes];
-                memcpy(fde + 26, tape_elf_fde_homes, 16);
-                memset(fde + 26u + 2u * homes, 0, bytes - 26u - 2u * homes);
-                eh_relas[i].r_offset = at + 8u;
-                eh_relas[i].r_info = ELF64_R_INFO((uint64_t)text_symbol, R_X86_64_PC32);
-                eh_relas[i].r_addend = compiled->functions[i].start;
-                at += bytes;
-            }
-            eh_frame_size = at;
-            if (__builtin_expect(compiled->entry_bytes != 0, 0))
-            {
-                // Each FDE's first advance passes what is before push rbp too, -fcf-protection=branch's endbr64 and
-                // -fpatchable-function-entry's nops (#4251): a pass of its own, which leaves the plain unit's loop as
-                // it was. entry_bytes is under 63, which DW_CFA_advance_loc's six bits hold.
-                uint32_t fix = (uint32_t)sizeof(tape_elf_cie);
-                for (uint32_t i = 0; i < function_count; i += 1)
-                {
-                    eh_frame[fix + 17u] = (uint8_t)(0x40u | (1u + compiled->entry_bytes));
-                    fix += compiled->functions[i].homes > 3u ? BUSTER_TAPE_FDE_HOMES_BYTES : BUSTER_TAPE_FDE_BYTES;
-                }
+                eh_frame[fix + 17u] = (uint8_t)(0x40u | (1u + compiled->entry_bytes));
+                fix += funcs[i].homes > 3u ? BUSTER_TAPE_FDE_HOMES_BYTES : BUSTER_TAPE_FDE_BYTES;
             }
         }
     }

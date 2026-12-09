@@ -7439,3 +7439,36 @@
         .source_path = "tests/tape/variable-length-arrays/scopes.c",
         .loud = true,
     },
+    {
+        .name = "complex floating layout, union CMPLX, ABI pass/return, arithmetic, compare, casts (#4596)",
+        .argument = 3,
+        .expected = 1016,
+        .source =
+            "#define MK(t, x, y) ((union { _Complex t z; t xy[2]; }){ .xy = { (x), (y) } }.z)\n"
+            "#define IM(t, v) ((union { _Complex t z; t xy[2]; }){ .z = (v) }.xy[1])\n"
+            "struct S { char c; _Complex float value; char d; };\n"
+            "static float _Complex f_add(float _Complex a, float _Complex b) { return a + b; }\n"
+            "static double _Complex d_sub_conj(double _Complex a, double _Complex b) { return ~(a - b); }\n"
+            "static long double _Complex ld_scale(long double _Complex a, long double s) { return (a * s) / 2.0L; }\n"
+            "static double _Complex d_spill(double _Complex a, double _Complex b, double _Complex c, double _Complex d, double _Complex e)\n"
+            "{\n"
+            "    return (a + b) + (c + d) + e;\n"
+            "}\n"
+            "static double _Complex g_init = 5.0;\n"
+            "long run(long x)\n"
+            "{\n"
+            "    float _Complex cf = f_add(MK(float, (float)x, 4.0f), MK(float, 1.0f, -2.0f));\n"
+            "    double _Complex cd = d_sub_conj(MK(double, 10.0, 7.0), (double _Complex)cf);\n"
+            "    long double _Complex cl = ld_scale(MK(long double, 6.0L, 8.0L), 3.0L);\n"
+            "    double _Complex sp = d_spill(MK(double, 1, 2), MK(double, 3, 4), MK(double, 5, 6), MK(double, 7, 8), MK(double, 9, 10));\n"
+            "    double _Complex zero = MK(double, 0.0, 0.0);\n"
+            "    double _Complex neg = -g_init;\n"
+            "    int ok = (sizeof(struct S) == 16) && (_Alignof(float _Complex) == 4) && (_Alignof(double _Complex) == 8) && (_Alignof(long double _Complex) == 16);\n"
+            "    ok = ok && (zero == 0) && !(zero != 0) && !((_Bool)zero) && ((_Bool)MK(double, 0.0, 1.0));\n"
+            "    ok = ok && (cl == MK(long double, 9.0L, 12.0L)) && (neg == MK(double, -5.0, 0.0));\n"
+            "    ok = ok && ((int)(double)cd == 6) && ((int)IM(double, cd) == -5);\n"
+            "    ok = ok && ((int)(double)sp == 25) && ((int)IM(double, sp) == 30);\n"
+            "    return ok ? 1000 + (long)sizeof(struct S) : -1;\n"
+            "}\n",
+        .loud = true,
+    },

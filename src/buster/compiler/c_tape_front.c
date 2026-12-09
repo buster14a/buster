@@ -134,22 +134,24 @@ typedef enum FrontBuiltin
 typedef struct FrontMacro FrontMacro;
 struct FrontMacro
 {
-    uint32_t ident;
-    uint32_t body;         // its first token in the body arrays (a builtin: its FrontBuiltin)
+    // Hot dispatch fields packed in the first 24 bytes so macro expansion touches a single cache line (#4592).
     uint32_t body_count;
-    uint32_t parameters;   // its first parameter's name in TapeFront.parameter_ids
-    uint32_t plain;        // bit i: parameter i is used outside # and ## (its argument is expanded first); all set past 31
-    uint32_t used;         // bit i: parameter i is used at all; all set past 31
-    uint64_t cache_met;    // the macros a kept expansion met (bit m & 63 for macro m): it holds only where none of
-                           // them is being expanded, since such a macro's name would be painted instead
     uint32_t cache_epoch;  // the epoch (TapeFront.epoch) the cache below was made in
     uint32_t cache_start;  // in the cache arrays: the macro's expansion, or its body with its macros expanded and its
     uint32_t cache_count;  // parameters left (front_macro_isolated, front_macro_planned); UINT32_MAX: it has none;
                            // BUSTER_FRONT_CACHE_SEEN: used once this epoch, nothing made yet
+    uint32_t used;         // bit i: parameter i is used at all; all set past 31
+    uint8_t flags;         // BUSTER_FRONT_MACRO_*
     uint8_t parameter_count;
     uint8_t copied;        // an object-like one's kept expansion was copied at a later use (front_kept_later)
-    uint8_t flags;         // BUSTER_FRONT_MACRO_*
     uint8_t saved_kind;    // the slot's kind before the definition (TAPE_IDENT or a keyword's)
+    // Cold definition/planning fields.
+    uint32_t ident;
+    uint32_t body;         // its first token in the body arrays (a builtin: its FrontBuiltin)
+    uint32_t parameters;   // its first parameter's name in TapeFront.parameter_ids
+    uint32_t plain;        // bit i: parameter i is used outside # and ## (its argument is expanded first); all set past 31
+    uint64_t cache_met;    // the macros a kept expansion met (bit m & 63 for macro m): it holds only where none of
+                           // them is being expanded, since such a macro's name would be painted instead
 };
 _Static_assert(BUSTER_FRONT_PARAMETERS <= 255u, "a macro's parameters are counted in a byte");
 
@@ -642,9 +644,10 @@ struct TapeFront
     uint8_t loc_macro_c1[64];    // second byte (0 if length == 1)
     uint32_t loc_macro_count;    // > 64: overflow (disables system-header raw function deferral)
     uint32_t loc_checked_to;     // first F->macros[] index not yet scanned by front_loc_sync (0 = none scanned yet)
-    uint8_t loc_pair_c0[4];      // up to 4 deduplicated (c0, c1) prefixes for inline AVX-512 prefiltering
-    uint8_t loc_pair_c1[4];
-    uint32_t loc_pair_count;     // > 4: fall back to front_raw_chunk_has_loc_slow
+    uint8_t loc_lut_c0[64];      // AVX-512 vpermb 8-group mask by (c0 - 0x40) & 63 for up to 64 loc macros (#4592)
+    uint8_t loc_lut_c1[64];      // AVX-512 vpermb 8-group mask by c1 & 63 (all bits set if len == 1)
+    uint8_t loc_lut_c2[64];      // AVX-512 vpermb 8-group mask by c2 & 63 (all bits set if len <= 2)
+    uint8_t loc_lut_fallback;    // nonzero if any loc macro starts outside [0x40..0x7F]
     uint32_t window_target;    // new tokens a refill aims for (a test knob: tape_front_window)
     uint32_t segment_target;
     uint32_t base_file_string; // __BASE_FILE__'s string + 1
@@ -731,6 +734,22 @@ static inline bool front_active_macro_bloom_has(const TapeFront* F, uint32_t has
     const uint32_t b0 = hash & 4095u;
     const uint32_t b1 = (hash >> 12) & 4095u;
     return (((F->active_macro_bloom[b0 >> 6] >> (b0 & 63u)) & (F->active_macro_bloom[b1 >> 6] >> (b1 & 63u))) & 1u) != 0;
+}
+
+// Branch-free 8-hash probe over the 512-byte L1D-resident active_macro_bloom[64]: replaces two microcoded
+// AVX-512 vpgatherdq instructions per 8 hashes with 16 parallel L1D loads at 3 loads/cycle on Zen 5 (#4592).
+static inline __attribute__((always_inline)) uint32_t front_active_macro_bloom_probe8(const uint64_t* bloom, const uint32_t* hashes)
+{
+    uint32_t m = 0;
+#pragma clang loop unroll(full)
+    for (uint32_t i = 0; i < 8u; i += 1u)
+    {
+        const uint32_t h = hashes[i];
+        const uint32_t b0 = h & 4095u;
+        const uint32_t b1 = (h >> 12) & 4095u;
+        m |= (uint32_t)(((bloom[b0 >> 6] >> (b0 & 63u)) & (bloom[b1 >> 6] >> (b1 & 63u))) & 1u) << i;
+    }
+    return m;
 }
 
 static void front_update_depth_scan(TapeFront* F, uint32_t upto)
@@ -2353,7 +2372,43 @@ static __attribute__((noinline)) uint8_t front_lex_numbers(TapeFront* F, uint8_t
         const __m512i places = _mm512_maskz_loadu_epi64(lanes, numbers + 2u * k);
         const __m512i starts = _mm512_and_si512(places, _mm512_set1_epi64(0xffffffff));
         const __m512i lengths = _mm512_sub_epi64(_mm512_srli_epi64(places, 32), starts);
-        const __m512i words = _mm512_mask_i64gather_epi64(_mm512_setzero_si512(), lanes, starts, (const void*)text, 1);
+        // Parallel 64-bit loads into a ZMM register avoid Zen 5's microcoded vpgatherqq (~30 ucode ops -> 0, #4592).
+        uint64_t w0 = 0;
+        uint64_t w1 = 0;
+        uint64_t w2 = 0;
+        uint64_t w3 = 0;
+        uint64_t w4 = 0;
+        uint64_t w5 = 0;
+        uint64_t w6 = 0;
+        uint64_t w7 = 0;
+        if (__builtin_expect(n == 8u, 1))
+        {
+            memcpy(&w0, text + numbers[2u * k + 0u], 8);
+            memcpy(&w1, text + numbers[2u * k + 2u], 8);
+            memcpy(&w2, text + numbers[2u * k + 4u], 8);
+            memcpy(&w3, text + numbers[2u * k + 6u], 8);
+            memcpy(&w4, text + numbers[2u * k + 8u], 8);
+            memcpy(&w5, text + numbers[2u * k + 10u], 8);
+            memcpy(&w6, text + numbers[2u * k + 12u], 8);
+            memcpy(&w7, text + numbers[2u * k + 14u], 8);
+        }
+        else
+        {
+            uint64_t tmp[8] = { 0 };
+            for (uint32_t j = 0; j < n; j += 1u)
+            {
+                memcpy(tmp + j, text + numbers[2u * (k + j)], 8);
+            }
+            w0 = tmp[0];
+            w1 = tmp[1];
+            w2 = tmp[2];
+            w3 = tmp[3];
+            w4 = tmp[4];
+            w5 = tmp[5];
+            w6 = tmp[6];
+            w7 = tmp[7];
+        }
+        const __m512i words = _mm512_setr_epi64((long long)w0, (long long)w1, (long long)w2, (long long)w3, (long long)w4, (long long)w5, (long long)w6, (long long)w7);
         const __m512i length_bytes = _mm512_shuffle_epi8(lengths, low_bytes);
         // A decimal int: its bytes all digits, at most eight of them, the first no 0 unless it is the only one.
         const __mmask64 inside = _mm512_cmplt_epu8_mask(byte_places, length_bytes);
@@ -2627,22 +2682,27 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
     uint32_t at = run->at;
     __m512i bases_v = _mm512_set1_epi32((int)at);
     uint32_t count = run->count;
-    // Pack 7 bits of loop-carried state into 1 GP register: bit0=word, bit1=number, bit2=letter, bit3=fresh, bit4=line_carry, bits8..9=cover.
+    // Pack 8 bits of loop-carried state into 1 GP register: bit0=word, bit1=number, bit2=letter, bit3=fresh,
+    // bit4=line_carry, bit5=prev_less (eliminates scalar p[-1] == '<' load), bits8..9=cover (#4592).
     uint32_t carry = (uint32_t)(run->word & 1u) |
                      ((uint32_t)(run->number & 1u) << 1) |
                      ((uint32_t)(run->letter & 1u) << 2) |
                      ((uint32_t)(run->fresh & 1u) << 3) |
                      ((uint32_t)(run->line_comment & 1u) << 4) |
+                     ((uint32_t)(text[at - 1u] == '<') << 5) |
                      (run->cover << 8);
     uint64_t in_comment = 0;
     const uint32_t end = run->end;
+    __m512i v = _mm512_loadu_si512(text + at);
     bool plain = true;
     while (plain && count < budget)
     {
         const uint8_t* const p = text + at;
         _mm_prefetch((const char*)(p + 1024), _MM_HINT_T0);
-        const __m512i v = _mm512_loadu_si512(p);
-        const __m512i v1 = _mm512_loadu_si512(p + 1);
+        // Single 64B load per block: derive v1 (p+1) and v2 (p+2) via valignd+vpalignr (0 cache-line splits, #4592).
+        const __m512i v_next = _mm512_loadu_si512(p + 64);
+        const __m512i v_s16 = _mm512_alignr_epi32(v_next, v, 4);
+        const __m512i v1 = _mm512_alignr_epi8(v_s16, v, 1);
         const __m512i code = _mm512_permutex2var_epi8(table_low, v, table_high);
         const uint64_t slash = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('/'));
         const uint64_t line_carry = (uint64_t)((carry >> 4) & 1u);
@@ -2695,6 +2755,7 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
                 BUSTER_FRONT_COUNT(0, 1);
                 carry = (carry & 8u) | ((uint32_t)(line_ends != 0) << 3) | ((uint32_t)(line_comment >> 63) << 4);
                 at += 64;
+                v = v_next;
                 bases_v = _mm512_add_epi32(bases_v, v_step64);
             }
             else
@@ -2710,7 +2771,7 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
                 const uint64_t number_ends = ((uint64_t)number_sum & ~ident_all) | (number_in & ~ident_all);
                 const uint32_t names_new = front_places_append32(name_out, (word_starts & ~digit) | (word_ends & ~number_ends), bases_v, v_iota);
                 const uint32_t numbers_new = front_places_append32(number_out, number_starts | number_ends, bases_v, v_iota);
-                const __m512i v2 = _mm512_loadu_si512(p + 2);
+                const __m512i v2 = _mm512_alignr_epi8(v_s16, v, 2);
                 const __m512i kind_assign = _mm512_permutexvar_epi8(code, table_assign);
                 const __m512i kind_doubled = _mm512_permutexvar_epi8(code, table_doubled);
                 const uint64_t same = _mm512_cmpeq_epi8_mask(v, v1);
@@ -2742,7 +2803,7 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
                 const uint64_t colon = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_COLON));
                 const uint64_t percent = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_PERCENT));
                 const uint64_t candidates = punct_all & (colon | percent);
-                const uint64_t before_less = (less << 1) | (uint64_t)(p[-1] == '<');
+                const uint64_t before_less = (less << 1) | (uint64_t)((carry >> 5) & 1u);
                 const uint64_t digraphs = candidates & (before_less | next_greater | (percent & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8(':'))));
                 plain = (number_more | (pairs & covered) | digraphs) == 0;
                 if (plain)
@@ -2763,8 +2824,10 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
                             ((uint32_t)(letter >> 63) << 2) |
                             ((uint32_t)(fresh_out | (line_ends >> 63)) << 3) |
                             ((uint32_t)(line_comment >> 63) << 4) |
+                            ((uint32_t)(less >> 63) << 5) |
                             (next_cover << 8);
                     at += 64;
+                    v = v_next;
                     bases_v = _mm512_add_epi32(bases_v, v_step64);
                 }
             }
@@ -2790,6 +2853,8 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
                             {
                                 at += (uint32_t)_tzcnt_u64(cl) + 2u;
                                 bases_v = _mm512_set1_epi32((int)at);
+                                v = _mm512_loadu_si512(text + at);
+                                carry &= ~32u;
                                 closed = true;
                             }
                             else
@@ -4485,24 +4550,32 @@ static inline void front_loc_record_meta(TapeFront* F, uint32_t idx, uint32_t mi
     const uint32_t nlen = tape_ident_length(&F->tape->idents, mid);
     const uint8_t c0 = nlen >= 1u ? (uint8_t)name[0] : 0u;
     const uint8_t c1 = nlen >= 2u ? (uint8_t)name[1] : 0u;
+    const uint8_t c2 = nlen >= 3u ? (uint8_t)name[2] : 0u;
     F->loc_macro_c0[idx] = c0;
     F->loc_macro_c1[idx] = c1;
-    uint32_t pcount = F->loc_pair_count;
-    if (pcount <= 4u)
+    if (c0 < 0x40u || c0 >= 0x80u)
     {
-        bool seen = false;
-        for (uint32_t p = 0; p < pcount && !seen; p += 1u)
+        F->loc_lut_fallback = 1u;
+    }
+    else
+    {
+        const uint8_t gbit = (uint8_t)(1u << (idx & 7u));
+        F->loc_lut_c0[c0 - 0x40u] |= gbit;
+        if (nlen >= 2u)
         {
-            seen = F->loc_pair_c0[p] == c0 && F->loc_pair_c1[p] == c1;
+            F->loc_lut_c1[c1 & 63u] |= gbit;
         }
-        if (!seen)
+        else
         {
-            if (pcount < 4u)
-            {
-                F->loc_pair_c0[pcount] = c0;
-                F->loc_pair_c1[pcount] = c1;
-            }
-            F->loc_pair_count = pcount + 1u;
+            _mm512_storeu_si512(F->loc_lut_c1, _mm512_or_si512(_mm512_loadu_si512(F->loc_lut_c1), _mm512_set1_epi8((char)gbit)));
+        }
+        if (nlen >= 3u)
+        {
+            F->loc_lut_c2[c2 & 63u] |= gbit;
+        }
+        else
+        {
+            _mm512_storeu_si512(F->loc_lut_c2, _mm512_or_si512(_mm512_loadu_si512(F->loc_lut_c2), _mm512_set1_epi8((char)gbit)));
         }
     }
 }
@@ -11043,7 +11116,7 @@ static bool front_file_load(TapeFront* F, int fd, uint32_t info_index, const str
             {
                 const uint32_t length = (uint32_t)stp->st_size;
                 const uint64_t start = ((uint64_t)cache->text_pool_used + 63u) & ~UINT64_C(63);
-                const uint64_t pad = 64u;
+                const uint64_t pad = 128u;
                 if (start + pad + length + pad <= BUSTER_TAPE_CACHE_TEXT_END)
                 {
                     uint8_t* const dst = cache->spans.front_span + start + pad;
@@ -11090,7 +11163,7 @@ static bool front_file_load(TapeFront* F, int fd, uint32_t info_index, const str
         }
     }
 #endif
-    if (!done && cached_stat == NULL && !F->any_once)
+    if (!done && cached_stat == NULL && !F->any_once && F->bytes_included < BUSTER_FRONT_MAPPED_BYTES)
     {
         const uint64_t start = (F->heap_used + 63u) & ~UINT64_C(63);
         const uint64_t overhead = BUSTER_FRONT_TEXT_PAD * 2u;
@@ -11223,7 +11296,7 @@ static uint64_t front_include_hash(const uint8_t* name, uint32_t length, uint32_
 #define BUSTER_FRONT_LISTING_NAMES 1u    // directory_names holds its names
 #define BUSTER_FRONT_LISTING_ASKED 2u    // its names can't stand for its lookups: every question is asked
 #define BUSTER_FRONT_LISTED_NAMES 4096u  // a directory of more names isn't listed
-#define BUSTER_FRONT_LISTED_BYTES 65536u // nor one larger than this
+#define BUSTER_FRONT_LISTED_BYTES 262144u // nor one larger than this (covers ext4 /usr/include while capping at 4,096 names)
 #define BUSTER_FRONT_LISTING_MISSES 2u   // the misses a directory is listed at
 
 // A test's: the questions the last unit's lists answered, counted where the test asks for it alone
@@ -13331,7 +13404,15 @@ static inline __attribute__((always_inline)) TapeSlot* front_intern_slot_missing
             slot->kind = TAPE_IDENT;
             slot->flags = 0;
             idents->slot_of[id] = dst_at;
-            _mm512_storeu_si512(idents->bytes + idents->bytes_used, _mm512_maskz_loadu_epi8(_bzhi_u64(~UINT64_C(0), length), text));
+            if (__builtin_expect(length <= 16u, 1))
+            {
+                _mm_storeu_si128((__m128i*)(idents->bytes + idents->bytes_used), key);
+                idents->bytes[idents->bytes_used + length] = 0;
+            }
+            else
+            {
+                _mm512_storeu_si512(idents->bytes + idents->bytes_used, _mm512_maskz_loadu_epi8(_bzhi_u64(~UINT64_C(0), length), text));
+            }
             idents->bytes_used += length + 1u;
         }
         else
@@ -13784,55 +13865,42 @@ static uint32_t front_header_try_replay_slice(TapeFront* F, uint32_t info_index,
                             match = !F->bailed && cm != 0 && front_hrec_macro_hash(F, cm) == d->expected_hash;
                         }
                     }
-                    // 2. Check pure negative non-predef deps 8-wide via AVX-512 gather over F->active_macro_bloom[64].
+                    // 2. Check pure negative non-predef deps 8-wide via branch-free L1D probes over active_macro_bloom[64].
                     const uint32_t neg_count = e->dep_count - e->pos_dep_count;
                     if (match && neg_count != 0u)
                     {
                         const uint32_t* const nh = (const uint32_t*)(blob + e->neg_hashes_off);
                         const TapeHeaderDep* const ndeps = deps + e->pos_dep_count;
                         uint32_t k = 0u;
-                        if (neg_count >= 8u)
+                        for (; match && k + 8u <= neg_count; k += 8u)
                         {
-                            const __m256i v_4095 = _mm256_set1_epi32(4095);
-                            const __m256i v_63 = _mm256_set1_epi32(63);
-                            const __m512i v_one = _mm512_set1_epi64(1);
-                            for (; match && k + 8u <= neg_count; k += 8u)
+                            uint32_t m = front_active_macro_bloom_probe8(F->active_macro_bloom, nh + k);
+                            while (match && m != 0u)
                             {
-                                const __m256i vh = _mm256_loadu_si256((const __m256i*)(nh + k));
-                                const __m256i b0 = _mm256_and_si256(vh, v_4095);
-                                const __m256i b1 = _mm256_and_si256(_mm256_srli_epi32(vh, 12), v_4095);
-                                const __m512i v0 = _mm512_i32gather_epi64(_mm256_srli_epi32(b0, 6), (const long long*)F->active_macro_bloom, 8);
-                                const __m512i v1 = _mm512_i32gather_epi64(_mm256_srli_epi32(b1, 6), (const long long*)F->active_macro_bloom, 8);
-                                const __m512i s0 = _mm512_cvtepu32_epi64(_mm256_and_si256(b0, v_63));
-                                const __m512i s1 = _mm512_cvtepu32_epi64(_mm256_and_si256(b1, v_63));
-                                uint32_t m = (uint32_t)_mm512_test_epi64_mask(_mm512_and_si512(_mm512_srlv_epi64(v0, s0), _mm512_srlv_epi64(v1, s1)), v_one);
-                                while (match && m != 0u)
+                                const TapeHeaderDep* const d = ndeps + k + (uint32_t)_tzcnt_u32(m);
+                                const uint64_t sc = (use_sym_map && d->name_sym != 0) ? sym_map[d->name_sym] : 0u;
+                                if ((uint32_t)(sc >> 32) == unit_gen)
                                 {
-                                    const TapeHeaderDep* const d = ndeps + k + (uint32_t)_tzcnt_u32(m);
-                                    const uint64_t sc = (use_sym_map && d->name_sym != 0) ? sym_map[d->name_sym] : 0u;
-                                    if ((uint32_t)(sc >> 32) == unit_gen)
-                                    {
-                                        match = front_macro_of(F, (uint32_t)sc) == 0;
-                                    }
-                                    else
-                                    {
-                                        const __m128i key = _mm_loadu_si128((const __m128i*)d->name16);
-                                        const TapeSlot* const slot = front_find_slot_prehashed(F, cache->names + d->name_off, d->name_len, d->name_hash, key, false);
-                                        if (slot != NULL)
-                                        {
-                                            if (use_sym_map && d->name_sym != 0)
-                                            {
-                                                sym_map[d->name_sym] = ((uint64_t)unit_gen << 32) | slot->id;
-                                            }
-                                            match = (slot->flags & BUSTER_FRONT_SLOT_MACRO) == 0;
-                                        }
-                                    }
-                                    if (!match && d->name_sym != 0)
-                                    {
-                                        cache->headers[cur - 1u].fail_neg_sym = d->name_sym;
-                                    }
-                                    m = _blsr_u32(m);
+                                    match = front_macro_of(F, (uint32_t)sc) == 0;
                                 }
+                                else
+                                {
+                                    const __m128i key = _mm_loadu_si128((const __m128i*)d->name16);
+                                    const TapeSlot* const slot = front_find_slot_prehashed(F, cache->names + d->name_off, d->name_len, d->name_hash, key, false);
+                                    if (slot != NULL)
+                                    {
+                                        if (use_sym_map && d->name_sym != 0)
+                                        {
+                                            sym_map[d->name_sym] = ((uint64_t)unit_gen << 32) | slot->id;
+                                        }
+                                        match = (slot->flags & BUSTER_FRONT_SLOT_MACRO) == 0;
+                                    }
+                                }
+                                if (!match && d->name_sym != 0)
+                                {
+                                    cache->headers[cur - 1u].fail_neg_sym = d->name_sym;
+                                }
+                                m = _blsr_u32(m);
                             }
                         }
                         for (; match && k < neg_count; k += 1u)
@@ -13936,20 +14004,10 @@ static uint32_t front_header_try_replay_slice(TapeFront* F, uint32_t info_index,
                             const uint32_t* const th = (const uint32_t*)(dblob + decl->tok_only_hashes_off);
                             const uint16_t* const tl = (const uint16_t*)(dblob + decl->tok_only_lids_off);
                             const uint32_t tcnt = decl->tok_only_count;
-                            const __m256i v_4095 = _mm256_set1_epi32(4095);
-                            const __m256i v_63 = _mm256_set1_epi32(63);
-                            const __m512i v_one = _mm512_set1_epi64(1);
                             uint32_t k = 0u;
                             for (; match && k + 8u <= tcnt; k += 8u)
                             {
-                                const __m256i vh = _mm256_loadu_si256((const __m256i*)(th + k));
-                                const __m256i b0 = _mm256_and_si256(vh, v_4095);
-                                const __m256i b1 = _mm256_and_si256(_mm256_srli_epi32(vh, 12), v_4095);
-                                const __m512i v0 = _mm512_i32gather_epi64(_mm256_srli_epi32(b0, 6), (const long long*)F->active_macro_bloom, 8);
-                                const __m512i v1 = _mm512_i32gather_epi64(_mm256_srli_epi32(b1, 6), (const long long*)F->active_macro_bloom, 8);
-                                const __m512i s0 = _mm512_cvtepu32_epi64(_mm256_and_si256(b0, v_63));
-                                const __m512i s1 = _mm512_cvtepu32_epi64(_mm256_and_si256(b1, v_63));
-                                uint32_t m = (uint32_t)_mm512_test_epi64_mask(_mm512_and_si512(_mm512_srlv_epi64(v0, s0), _mm512_srlv_epi64(v1, s1)), v_one);
+                                uint32_t m = front_active_macro_bloom_probe8(F->active_macro_bloom, th + k);
                                 while (match && m != 0u)
                                 {
                                     const uint32_t idx = k + (uint32_t)_tzcnt_u32(m);
@@ -15588,7 +15646,7 @@ static inline bool front_raw_is_word(const uint8_t* base, const uint8_t* p, cons
 }
 
 // Cold check for __COUNTER__/__LINE__/__FILE__/_Pragma or any tracked loc_macro inside a 64-byte raw function chunk.
-static __attribute__((noinline, cold)) bool front_raw_chunk_has_loc_slow(const TapeFront* F, const uint8_t* region_start, const uint8_t* chunk, const uint8_t* region_end, __m512i v0, __m512i v1, uint64_t vmask, uint64_t direct)
+static __attribute__((noinline, cold)) bool front_raw_chunk_has_loc_slow(const TapeFront* F, const uint8_t* region_start, const uint8_t* chunk, const uint8_t* region_end, __m512i v0, __m512i v1, uint64_t vmask, uint64_t direct, uint64_t macro_hit)
 {
     bool found = false;
     while (direct != 0 && !found)
@@ -15597,10 +15655,11 @@ static __attribute__((noinline, cold)) bool front_raw_chunk_has_loc_slow(const T
         direct &= direct - 1u;
         found = front_loc_is_builtin_word(region_start, chunk + bit, region_end);
     }
-    const uint32_t n = F->loc_macro_count <= 64u ? F->loc_macro_count : 0u;
+    const uint64_t search_mask = F->loc_lut_fallback != 0 ? vmask : macro_hit;
+    const uint32_t n = (search_mask != 0 && F->loc_macro_count <= 64u) ? F->loc_macro_count : 0u;
     for (uint32_t k = 0; k < n && !found; k += 1u)
     {
-        uint64_t hits = _mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8((char)F->loc_macro_c0[k])) & vmask;
+        uint64_t hits = _mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8((char)F->loc_macro_c0[k])) & search_mask;
         if (hits != 0 && F->loc_macro_c1[k] != 0)
         {
             hits &= _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8((char)F->loc_macro_c1[k]));
@@ -15638,20 +15697,17 @@ static inline bool front_raw_chunk_has_loc(const TapeFront* F, const uint8_t* re
     const uint64_t p1 = _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('P')) & _mm512_cmpeq_epi8_mask(v2, _mm512_set1_epi8('r'));
     const uint64_t direct = ((u0 & u1 & up2 & b3) | (u0 & p1)) & vmask;
     uint64_t macro_hit = 0;
-    const uint32_t pcount = F->loc_pair_count;
-    if (pcount != 0)
+    if (F->loc_macro_count != 0)
     {
-        if (pcount <= 4u)
+        if (__builtin_expect(F->loc_lut_fallback == 0, 1))
         {
-            for (uint32_t k = 0; k < pcount; k += 1u)
-            {
-                uint64_t h = _mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8((char)F->loc_pair_c0[k])) & vmask;
-                if (F->loc_pair_c1[k] != 0)
-                {
-                    h &= _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8((char)F->loc_pair_c1[k]));
-                }
-                macro_hit |= h;
-            }
+            // 3-char (c0, c1, c2) AVX-512 vpermb 8-group filter covering all <= 64 tracked loc macros in 6 uOps (#4592).
+            const __m512i v0_adj = _mm512_sub_epi8(v0, _mm512_set1_epi8(0x40));
+            const uint64_t in_alpha = _mm512_cmplt_epu8_mask(v0_adj, _mm512_set1_epi8(64));
+            const __m512i m0 = _mm512_permutexvar_epi8(v0_adj, _mm512_loadu_si512(F->loc_lut_c0));
+            const __m512i m1 = _mm512_permutexvar_epi8(v1, _mm512_loadu_si512(F->loc_lut_c1));
+            const __m512i m2 = _mm512_permutexvar_epi8(v2, _mm512_loadu_si512(F->loc_lut_c2));
+            macro_hit = _mm512_test_epi8_mask(m0, _mm512_and_si512(m1, m2)) & in_alpha & vmask;
         }
         else
         {
@@ -15659,7 +15715,7 @@ static inline bool front_raw_chunk_has_loc(const TapeFront* F, const uint8_t* re
         }
     }
     return __builtin_expect((direct | macro_hit) != 0, 0) &&
-           front_raw_chunk_has_loc_slow(F, region_start, chunk, region_end, v0, v1, vmask, direct);
+           front_raw_chunk_has_loc_slow(F, region_start, chunk, region_end, v0, v1, vmask, direct, macro_hit);
 }
 
 // Skip consecutive system-header `static __inline__` nodebug function definitions (Clang's *intrin*.h headers)
@@ -18879,10 +18935,10 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
     TapeFront* F = NULL;
     if (ok)
     {
-        // The span from a huge page's boundary: a page of padding, the main file, then the heap from the next
-        // boundary. Keep front_heap on a single 2 MB huge page so every small unit faults 1 huge page, not 300 base pages.
+        // Align large main files (>= 2 MB) to a huge-page boundary for file-backed large folios and populate PTEs
+        // upfront via MAP_POPULATE to eliminate minor page faults during lexing (#4592).
         span = (uint8_t*)(((uintptr_t)span + BUSTER_FRONT_HUGE - 1u) & ~(uintptr_t)(BUSTER_FRONT_HUGE - 1u));
-        const uint64_t main_offset = BUSTER_TAPE_PAGE;
+        const uint64_t main_offset = main_size >= BUSTER_FRONT_HUGE ? BUSTER_FRONT_HUGE : BUSTER_TAPE_PAGE;
         const uint64_t heap_start = (main_offset + main_size + BUSTER_FRONT_TEXT_PAD + BUSTER_FRONT_HUGE - 1u) & ~(BUSTER_FRONT_HUGE - 1u);
         if (main_size != 0 && main_text)
         {
@@ -18890,7 +18946,8 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
         }
         else if (main_size != 0)
         {
-            ok = mmap(span + main_offset, main_size, PROT_READ, MAP_PRIVATE | MAP_FIXED, main_fd, 0) != MAP_FAILED;
+            const int pop = main_size >= BUSTER_FRONT_MAPPED_BYTES ? MAP_POPULATE : 0;
+            ok = mmap(span + main_offset, main_size, PROT_READ, MAP_PRIVATE | MAP_FIXED | pop, main_fd, 0) != MAP_FAILED;
         }
         small = ok && front_small_unit(request, span + main_offset, main_size);
         slots = small ? BUSTER_FRONT_SMALL_SLOTS : slots;
@@ -18954,7 +19011,6 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
         ok = F->includes != NULL && F->info_paths != NULL &&
              front_sink_init(F, &F->raw, medium_compact ? 4096u : first->segment * 2u, true) &&
              front_sink_init(F, &F->line, medium_compact ? 256u : first->line, false) &&
-             front_sink_init(F, &F->paste, 64, false) &&
              front_tape_reserve(F, medium_compact ? 16384u : first->window * 2u) &&
              front_reserve(F, &F->names, &F->names_capacity, 0, medium_compact ? 4096u : first->names, 1, 0) &&
              front_reserve(F, &F->macros, &F->macro_capacity, 0, medium_compact ? 256u : scale + first->macros, sizeof(FrontMacro), 0) &&
@@ -18984,9 +19040,12 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
         // The texts' blocks, each with its padding and its alignment (front_text_alloc): __FLT_EVAL_METHOD__'s line,
         // the predefined macros', and the command line's macros' lines (their block, then its copy). The call's last
         // page is the one they end in.
+        // Lazy predefines index request->predefines_text in place without copying into F->text, so only populate the
+        // predef slot table and command-line macros here instead of over-populating predefines_length (~20 KB = 5 pages, #4595).
         ok = front_words_reserve(F, F->raw.capacity + BUSTER_FRONT_SLACK);
-        uint64_t texts = 64u + 2u * BUSTER_FRONT_TEXT_PAD + 64u;
-        texts += request->predefines_path == NULL ? request->predefines_length + 2u * BUSTER_FRONT_TEXT_PAD + 64u : 0;
+        uint64_t texts = request->predefines_path == NULL && request->predefines_text != NULL && request->predefines_length != 0
+                             ? (uint64_t)BUSTER_FRONT_PREDEF_SLOTS * sizeof(FrontPredefSlot) + 64u
+                             : 64u + 2u * BUSTER_FRONT_TEXT_PAD + 64u;
         uint64_t macros = 16u;
         for (uint32_t i = 0; i < request->macro_count; i += 1)
         {
@@ -19321,7 +19380,6 @@ static bool tape_front_open_cached(Tape* tape, TapeArena* arena, const CTapeRequ
         ok = F->includes != NULL && F->info_paths != NULL &&
              front_sink_init(F, &F->raw, tiny ? 2048u : 4096u, true) &&
              front_sink_init(F, &F->line, 256u, false) &&
-             front_sink_init(F, &F->paste, 64u, false) &&
              front_tape_reserve(F, tiny ? 4096u : 16384u) &&
              front_reserve(F, &F->names, &F->names_capacity, 0, tiny ? 4096u : 8192u, 1, 0) &&
              front_reserve(F, &F->macros, &F->macro_capacity, 0, tiny ? 256u : 512u, sizeof(FrontMacro), 0) &&
@@ -19722,12 +19780,13 @@ static bool tape_front_snap_restore_front(Tape* tape, CTapeLaneCache* cache, con
         }
         F->loc_macro_count = snap->loc_macro_count;
         F->loc_checked_to = snap->loc_checked_to;
-        F->loc_pair_count = snap->loc_pair_count;
+        F->loc_lut_fallback = snap->loc_lut_fallback;
         memcpy(F->loc_macro_ids, snap->loc_macro_ids, sizeof(F->loc_macro_ids));
         memcpy(F->loc_macro_c0, snap->loc_macro_c0, sizeof(F->loc_macro_c0));
         memcpy(F->loc_macro_c1, snap->loc_macro_c1, sizeof(F->loc_macro_c1));
-        memcpy(F->loc_pair_c0, snap->loc_pair_c0, sizeof(F->loc_pair_c0));
-        memcpy(F->loc_pair_c1, snap->loc_pair_c1, sizeof(F->loc_pair_c1));
+        memcpy(F->loc_lut_c0, snap->loc_lut_c0, sizeof(F->loc_lut_c0));
+        memcpy(F->loc_lut_c1, snap->loc_lut_c1, sizeof(F->loc_lut_c1));
+        memcpy(F->loc_lut_c2, snap->loc_lut_c2, sizeof(F->loc_lut_c2));
         F->bytes_included = snap->bytes_included;
         tape->tokens = snap->tokens_emitted;
         F->any_once = snap->any_once != 0;
@@ -20138,12 +20197,13 @@ static bool tape_front_snap_capture_front(Tape* tape, TapePreambleSnap* snap, ui
     snap->predef_info = F->predef_info;
     snap->loc_macro_count = F->loc_macro_count;
     snap->loc_checked_to = F->loc_checked_to;
-    snap->loc_pair_count = F->loc_pair_count;
+    snap->loc_lut_fallback = F->loc_lut_fallback;
     memcpy(snap->loc_macro_ids, F->loc_macro_ids, sizeof(snap->loc_macro_ids));
     memcpy(snap->loc_macro_c0, F->loc_macro_c0, sizeof(snap->loc_macro_c0));
     memcpy(snap->loc_macro_c1, F->loc_macro_c1, sizeof(snap->loc_macro_c1));
-    memcpy(snap->loc_pair_c0, F->loc_pair_c0, sizeof(snap->loc_pair_c0));
-    memcpy(snap->loc_pair_c1, F->loc_pair_c1, sizeof(snap->loc_pair_c1));
+    memcpy(snap->loc_lut_c0, F->loc_lut_c0, sizeof(snap->loc_lut_c0));
+    memcpy(snap->loc_lut_c1, F->loc_lut_c1, sizeof(snap->loc_lut_c1));
+    memcpy(snap->loc_lut_c2, F->loc_lut_c2, sizeof(snap->loc_lut_c2));
     snap->bytes_included = F->bytes_included;
     snap->tokens_emitted = tape->tokens != 0 ? tape->tokens - 1u : 0u;
     snap->any_once = (uint8_t)F->any_once;

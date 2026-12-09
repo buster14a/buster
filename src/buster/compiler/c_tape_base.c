@@ -1038,14 +1038,19 @@ static __attribute__((noinline, cold)) bool tape_idents_grow(TapeIdents* idents)
         }
         // In place, the first region is the old table, read where it is: no slot of it is known empty.
         frontier[0] = in_place ? UINT32_MAX : 0u;
-        const __m512i id_words = _mm512_setr_epi32(4, 12, 20, 28, 36, 44, 52, 60, 68, 76, 84, 92, 100, 108, 116, 124);
         // The old table's first empty slot (it has one: it is at most 60% full), and the run of names before it set
-        // aside: in place their slots are emptied.
+        // aside: in place their slots are emptied. Load 16 slot ids directly (3 loads/cycle on Zen 5, zero vpgatherdd
+        // microcode) and find empties with one AVX-512 testn mask (#4593).
         uint32_t empty = 0;
         uint32_t empties = 0;
         for (uint32_t base = 0; empties == 0; base += 16u)
         {
-            const __m512i ids = _mm512_i32gather_epi32(id_words, (const void*)(old_slots + base), 4);
+            const TapeSlot* const blk = old_slots + base;
+            const __m512i ids = _mm512_setr_epi32(
+                (int32_t)blk[0].id, (int32_t)blk[1].id, (int32_t)blk[2].id, (int32_t)blk[3].id,
+                (int32_t)blk[4].id, (int32_t)blk[5].id, (int32_t)blk[6].id, (int32_t)blk[7].id,
+                (int32_t)blk[8].id, (int32_t)blk[9].id, (int32_t)blk[10].id, (int32_t)blk[11].id,
+                (int32_t)blk[12].id, (int32_t)blk[13].id, (int32_t)blk[14].id, (int32_t)blk[15].id);
             empties = (uint32_t)_mm512_testn_epi32_mask(ids, ids);
             empty = base + _tzcnt_u32(empties);
         }
@@ -1062,19 +1067,20 @@ static __attribute__((noinline, cold)) bool tape_idents_grow(TapeIdents* idents)
         for (uint32_t base = empty & ~15u; base < old_capacity; base += 16u)
         {
             const TapeSlot* const block = old_slots + base;
-            const __m512i ids = _mm512_i32gather_epi32(id_words, (const void*)block, 4);
+            const __m512i ids = _mm512_setr_epi32(
+                (int32_t)block[0].id, (int32_t)block[1].id, (int32_t)block[2].id, (int32_t)block[3].id,
+                (int32_t)block[4].id, (int32_t)block[5].id, (int32_t)block[6].id, (int32_t)block[7].id,
+                (int32_t)block[8].id, (int32_t)block[9].id, (int32_t)block[10].id, (int32_t)block[11].id,
+                (int32_t)block[12].id, (int32_t)block[13].id, (int32_t)block[14].id, (int32_t)block[15].id);
             // (The first block's slots before the empty one are set aside.)
             const uint32_t before = base == (empty & ~15u) ? _bzhi_u32(0xffffu, empty & 15u) : 0u;
             const uint32_t occupied = (uint32_t)_mm512_test_epi32_mask(ids, ids) & ~before;
             uint32_t hashes[16];
-            _Alignas(64) uint32_t places[16];
-            _mm512_store_si512(places, _mm512_setzero_si512());
             for (uint32_t names = occupied; names != 0; names &= names - 1u)
             {
                 const uint32_t k = _tzcnt_u32(names);
                 hashes[k] = tape_ident_slot_hash(idents, block + k);
             }
-            uint32_t placed = 0;
             for (uint32_t names = occupied; names != 0; names &= names - 1u)
             {
                 const uint32_t k = _tzcnt_u32(names);
@@ -1106,8 +1112,11 @@ static __attribute__((noinline, cold)) bool tape_idents_grow(TapeIdents* idents)
                 if (at != UINT32_MAX)
                 {
                     *(stays ? &spill : slots + at) = moved;
-                    places[k] = at;
-                    placed |= UINT32_C(1) << k;
+                    // Direct store into slot_of eliminates microcoded vpscatterdd (~900K ucode ops on RAD, #4593).
+                    if (!stays)
+                    {
+                        slot_of[moved.id] = at;
+                    }
                 }
                 else
                 {
@@ -1115,10 +1124,6 @@ static __attribute__((noinline, cold)) bool tape_idents_grow(TapeIdents* idents)
                     set_aside += 1u;
                 }
             }
-            // The ids' slots, for the names that moved.
-            const __m512i at_lanes = _mm512_load_si512(places);
-            const __mmask16 moved_lanes = _mm512_mask_cmpneq_epi32_mask((__mmask16)placed, at_lanes, _mm512_add_epi32(_mm512_set1_epi32((int32_t)base), _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)));
-            _mm512_mask_i32scatter_epi32(slot_of, in_place ? moved_lanes : (__mmask16)placed, ids, at_lanes, 4);
         }
         // The names set aside, put in their places now that every other name is in its own.
         for (uint32_t i = 0; i < set_aside; i += 1u)
