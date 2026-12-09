@@ -6407,6 +6407,30 @@ static inline bool tape_cc_leaf_candidate(const TapeCC* cc, uint32_t name)
     return tape_ident_length(cc->tape->names, name) >= 7u && (memcmp(text, "_mm_", 4) == 0 || memcmp(text, "__rdtsc", 7) == 0);
 }
 
+// Whether a name is spelled `__builtin_...` (tape_cc_builtin_declared asks the rest): one length test and one compare
+// of its first bytes, on a first declaration's name with external linkage (tape_cc_library_declaration).
+static inline bool tape_cc_builtin_spelled(const TapeCC* cc, uint32_t name)
+{
+    return tape_ident_length(cc->tape->names, name) > 10u && memcmp(tape_ident_text(cc->tape->names, name), "__builtin_", 10) == 0;
+}
+
+// A declaration with linkage of a name spelled `__builtin_...` that clang knows as a builtin (the driver's
+// __has_builtin, as clang's): it leaves (#4721), as clang's "conflicting types", "definition of builtin function",
+// "cannot redeclare builtin function" or "redefinition as different kind of symbol" (wider: a prototype clang finds the
+// builtin's), -w or not. A builtin is no symbol of the unit, so its name's first declaration is the one asked. Whether
+// it left.
+static __attribute__((noinline, cold)) bool tape_cc_builtin_declared(TapeCC* cc, uint32_t name)
+{
+    const CTapeRequest* const request = cc->request;
+    const bool builtin = request != NULL && request->feature_query != NULL &&
+                         request->feature_query(request->feature_context, C_TAPE_QUERY_HAS_BUILTIN, (const uint8_t*)tape_ident_text(cc->tape->names, name), tape_ident_length(cc->tape->names, name)) != 0;
+    if (builtin)
+    {
+        tape_cc_bail(cc, "a declaration of a builtin function's name");
+    }
+    return builtin;
+}
+
 static __attribute__((noinline)) bool tape_cc_library_declaration(TapeCC* cc, uint32_t name, uint32_t type, uint32_t cls)
 {
     const CTapeRequest* const request = cc->request;
@@ -6418,6 +6442,10 @@ static __attribute__((noinline)) bool tape_cc_library_declaration(TapeCC* cc, ui
     // (`_mm_...` and `__rdtsc` may be one of the target's library builtins, bound and not declared: tape_cc_leaf_declared.
     // That binding and its errors stand under -w too.)
     if (__builtin_expect(tape_cc_leaf_candidate(cc, name), 0) && tape_cc_leaf_declared(cc, name, type, function))
+    {
+        return true;
+    }
+    if (__builtin_expect(tape_cc_builtin_spelled(cc, name), 0) && tape_cc_builtin_declared(cc, name))
     {
         return true;
     }
@@ -6499,6 +6527,9 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_builtin_library(TapeCC* 
     {
         candidate = strlen(refused[i]) != name_length || memcmp(refused[i], name, name_length) != 0;
     }
+    // (Clang's library builtins don't all have a `__builtin_` spelling: `__builtin_exit` and `__builtin_isalpha` are
+    // its "use of unknown builtin", #4721. The driver's __has_builtin answers as clang's does.)
+    candidate = candidate && request->feature_query != NULL && request->feature_query(request->feature_context, C_TAPE_QUERY_HAS_BUILTIN, (const uint8_t*)text, length) != 0;
     uint32_t descriptor_length = 0;
     bool unchecked = false;
     const char* const descriptor = candidate ? request->library_prototype(request->feature_context, (const uint8_t*)name, name_length, &descriptor_length, &unchecked) : NULL;
@@ -7790,11 +7821,12 @@ static bool tape_cc_declaration(TapeCC* cc)
             tape_cc_bail(cc, "a file-scope name declared again as another kind of symbol");
         }
         else if (spec.storage != TAPE_STORAGE_TYPEDEF && spec.storage != TAPE_STORAGE_STATIC && (!local || cls == TAPE_CLASS_FUNCTION || spec.storage == TAPE_STORAGE_EXTERN) &&
-                 cc->globals[name] == 0 && (cls != TAPE_CLASS_FUNCTION || cc->request == NULL || !cc->request->quiet || __builtin_expect(tape_cc_leaf_candidate(cc, name), 0)) &&
+                 cc->globals[name] == 0 &&
+                 (cls != TAPE_CLASS_FUNCTION || cc->request == NULL || !cc->request->quiet || __builtin_expect(tape_cc_leaf_candidate(cc, name) || tape_cc_builtin_spelled(cc, name), 0)) &&
                  tape_cc_library_declaration(cc, name, type, cls))
         {
-            // A first declaration with external linkage that the full pipeline checks against the library or as main (#4383):
-            // it left, with its reason.
+            // A first declaration with external linkage that the full pipeline checks against the library or as main (#4383),
+            // or of a builtin's name (#4721): it left, with its reason.
         }
         else if (spec.storage == TAPE_STORAGE_TYPEDEF)
         {
