@@ -15250,10 +15250,38 @@ BUSTER_PREPROCESSOR_ENTRY PPRoot* pp_root_make(void)
     return root;
 }
 
+static bool pp_root_park_output(PPRoot* root, PPTokens* output)
+{
+    bool parked = false;
+    if (root != 0 && !root->verify && root->output.columns.base == 0 &&
+        output->columns.base != 0 && output->origin_arena.base == 0 &&
+        !output->columns.unaccounted && output->count <= (256u << 10))
+    {
+        const uint64_t limit = (uint64_t)output->capacity + BUSTER_PP_TOKEN_SLACK;
+        const uint64_t want = (uint64_t)output->count + BUSTER_PP_TOKEN_SLACK;
+        const uint64_t clear = want < limit ? want : limit;
+        arena_clear(output->kinds, clear);
+        arena_clear(output->flags, clear);
+        arena_clear((uint8_t*)output->values, clear * sizeof(uint32_t));
+        arena_clear((uint8_t*)output->locations, clear * sizeof(uint32_t));
+        root->output = *output;
+        root->output.count = 0;
+        output->columns = (Arena){ 0 };
+        output->kinds = NULL;
+        output->flags = NULL;
+        output->values = NULL;
+        output->locations = NULL;
+        output->capacity = 0;
+        parked = true;
+    }
+    return parked;
+}
+
 BUSTER_PREPROCESSOR_ENTRY void pp_root_release(PPRoot* root)
 {
     if (root != 0)
     {
+        pp_tokens_release(&root->output);
         if (root->state == PP_ROOT_CAPTURED)
         {
             Arena* kept[BUSTER_PP_ROOT_ARENAS];
@@ -15273,6 +15301,7 @@ BUSTER_PREPROCESSOR_ENTRY void pp_root_release(PPRoot* root)
 // The root's storage emptied to its record, and the root without an image.
 static void pp_root_forget(PPRoot* root, uint8_t state)
 {
+    pp_tokens_release(&root->output);
     arena_rewind(&root->storage, (uint64_t)((uint8_t*)(root + 1) - root->storage.base));
     root->state = state;
     root->table_count = 0;
@@ -15378,7 +15407,20 @@ static bool pp_root_resume(Preprocessor* pp, PPRoot* root, const PPOptions* opti
     pp->options = *options;
     pp->options.no_history |= pp->history_deferred;
     memset(pp->ticks, 0, sizeof(pp->ticks));
-    const bool reserved = pp_tokens_reserve(&pp->output, (BUSTER_PP_MAX_OUTPUT_TOKENS >> pp->capacity_shift));
+    const uint32_t want = BUSTER_PP_MAX_OUTPUT_TOKENS >> pp->capacity_shift;
+    bool reserved = false;
+    if (root->output.columns.base != 0 && root->output.capacity == want)
+    {
+        pp->output = root->output;
+        pp->output.count = 0;
+        root->output = (PPTokens){ 0 };
+        reserved = true;
+    }
+    else
+    {
+        pp_tokens_release(&root->output);
+        reserved = pp_tokens_reserve(&pp->output, want);
+    }
     return reserved && pp_initialize_time(pp) && !pp->fatal;
 }
 
@@ -15687,6 +15729,10 @@ BUSTER_PREPROCESSOR_ENTRY bool pp_root_park(Preprocessor* pp)
         if (restorable)
         {
             pp_root_restore(root, pp, now);
+            if (!pp->output_released)
+            {
+                (void)pp_root_park_output(root, &pp->output);
+            }
             if (root->verify)
             {
                 // A test's fault (test-check-units): a byte the restore should have cleared or copied back, which the
@@ -16500,7 +16546,7 @@ BUSTER_PREPROCESSOR_ENTRY void pp_release_output(Preprocessor* pp, bool poison)
             // The arena is then never pooled: arena_release unmaps an arena whose writable extent it doesn't know.
             columns->unaccounted = true;
         }
-        else
+        else if (!(pp->root != 0 && pp->root->state == PP_ROOT_CAPTURED && pp_root_park_output(pp->root, &pp->output)))
         {
             arena_release(columns);
             pp->output.kinds = NULL;

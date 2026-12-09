@@ -176,63 +176,6 @@ static void ir_optimize_test_folds(IrOptimizeTest* test)
     }
 }
 
-static void ir_optimize_test_fold_guards(IrOptimizeTest* test)
-{
-    const long page_size = sysconf(_SC_PAGESIZE);
-    void* mapping = page_size > 0 ? mmap(0, (uint64_t)page_size * 12, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) : MAP_FAILED;
-    bool ready = mapping != MAP_FAILED;
-    for (uint32_t p = 1; ready && p < 12; p += 2)
-    {
-        ready = mprotect((char*)mapping + p * page_size, page_size, PROT_NONE) == 0;
-    }
-    ir_optimize_test_expect(test, ready, "guard page setup");
-    for (uint32_t count = 0; ready && count <= BUSTER_IR_OPTIMIZE_BATCH; count += 1)
-    {
-        uint32_t* operation = (uint32_t*)((char*)mapping + page_size - count * sizeof(uint32_t));
-        uint32_t* width = (uint32_t*)((char*)mapping + 3 * page_size - count * sizeof(uint32_t));
-        uint64_t* left = (uint64_t*)((char*)mapping + 5 * page_size - count * sizeof(uint64_t));
-        uint64_t* right = (uint64_t*)((char*)mapping + 7 * page_size - count * sizeof(uint64_t));
-        uint64_t* scalar = (uint64_t*)((char*)mapping + 9 * page_size - count * sizeof(uint64_t));
-        for (uint32_t iteration = 0; iteration < 512; iteration += 1)
-        {
-            for (uint32_t i = 0; i < count; i += 1)
-            {
-                operation[i] = ir_optimize_test_random(test) % (IROPT_FOLD_SLE + 2);
-                width[i] = ir_optimize_test_random(test) % 66;
-                left[i] = ir_optimize_test_random(test);
-                right[i] = ir_optimize_test_random(test);
-                scalar[i] = UINT64_C(0xfedcba9876543210);
-            }
-            IrOptimizeFoldBatch batch = {
-                .count = count,
-                .operation = operation,
-                .width = width,
-                .left = left,
-                .right = right,
-                .result = scalar,
-            };
-            const uint16_t active = iteration == 0 ? UINT16_MAX : ir_optimize_test_random(test);
-            const uint16_t scalar_folded = ir_optimize_fold_batch(batch, active);
-            for (uint32_t i = 0; i < count; i += 1)
-            {
-                uint64_t expected = UINT64_C(0xfedcba9876543210);
-                bool expected_folded = false;
-                if ((active & (UINT32_C(1) << i)) != 0)
-                {
-                    expected_folded = ir_optimize_test_fold_oracle(operation[i], width[i], left[i], right[i], &expected);
-                }
-                ir_optimize_test_expect(test, scalar[i] == expected && ((scalar_folded >> i) & 1) == expected_folded, "guarded folds and inactive stores");
-            }
-        }
-    }
-    if (mapping != MAP_FAILED)
-    {
-        munmap(mapping, (uint64_t)page_size * 12);
-    }
-    const IrOptimizeFoldBatch invalid = { .count = BUSTER_IR_OPTIMIZE_BATCH + 1 };
-    ir_optimize_test_expect(test, ir_optimize_fold_batch(invalid, UINT16_MAX) == 0, "invalid count without column access");
-}
-
 static void ir_optimize_test_instruction(IrFunction* f, uint32_t i, uint8_t op, uint8_t type, uint32_t a, uint32_t b, uint32_t c)
 {
     f->op[i] = op;
@@ -2160,6 +2103,7 @@ static void ir_optimize_test_sccp_queue(IrOptimizeTest* test)
     }
 }
 
+
 static __attribute__((unused)) int run_ir_optimize_tests(int argc, char** argv)
 {
     IrOptimizeTest test = {
@@ -2199,7 +2143,13 @@ static __attribute__((unused)) int run_ir_optimize_tests(int argc, char** argv)
     {
         const uint64_t seed = test.random;
         ir_optimize_test_folds(&test);
-        ir_optimize_test_fold_guards(&test);
+        // The 287,215 draws of a test that went with the function it tested (a batch of 16 integer folds, which the
+        // vector folds no longer use): the functions generated below, whose results' digests are frozen, start from
+        // the stream's state after them.
+        for (uint32_t draw = 0; draw < 287215; draw += 1)
+        {
+            (void)ir_optimize_test_random(&test);
+        }
         ir_optimize_test_sccp_queue(&test);
         ir_optimize_test_ir(&test);
         ir_optimize_test_layout(&test);

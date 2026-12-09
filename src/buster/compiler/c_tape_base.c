@@ -55,6 +55,7 @@
 #define BUSTER_TAPE_WALL 0
 #endif
 #define BUSTER_TAPE_VARIANT (BUSTER_TAPE_DWARF || BUSTER_TAPE_STREAM || BUSTER_TAPE_REPORT || BUSTER_TAPE_WALL)
+#define BUSTER_TAPE_CACHE (!BUSTER_TAPE_DWARF && !BUSTER_TAPE_STREAM)
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Token kinds. A kind is a byte; the generator's tables are indexed by it, so the order below is part of the contract:
@@ -197,6 +198,9 @@ typedef enum TapeKind
                            // conversion to a signed type of its width clang keeps quiet (BUSTER_TAPE_NUMBER_BIT_PATTERN).
                            // Every reader of a TAPE_INT reads it as one (BUSTER_TAPE_KIND_INT); the mark rides with the
                            // token through macros, windows and pipes, as its kind (#4406)
+    TAPE_CACHE_DECL_BEGIN, // Layer 6 per-lane cache: begin recording file-scope declaration delta (data: replay slot)
+    TAPE_CACHE_DECL_END,   // Layer 6 per-lane cache: commit file-scope declaration delta (data: replay slot)
+    TAPE_CACHE_DECL_REPLAY,// Layer 6 per-lane cache: replay cached file-scope declaration delta (data: replay slot)
 
     TAPE_KIND_COUNT,
     // Kinds from here to 255 are the front's own (a macro's name, `#`, `##`, a placemarker); the generator never sees one.
@@ -371,6 +375,9 @@ static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
     [TAPE_RAW_BYTES] = "<raw-bytes>",
     [TAPE_RAW_FUNC] = "<raw-func>",
     [TAPE_INT_PATTERN] = "<int>",
+    [TAPE_CACHE_DECL_BEGIN] = "<decl-begin>",
+    [TAPE_CACHE_DECL_END] = "<decl-end>",
+    [TAPE_CACHE_DECL_REPLAY] = "<decl-replay>",
 };
 
 // Every spelling of every keyword, in GNU C17: the identifier table starts with them, each slot's kind the keyword's.
@@ -490,6 +497,74 @@ static const TapeKeyword tape_keywords[] = {
 // corner of it, unless its owner knows it will write a quarter of a megabyte or more and takes it with
 // tape_arena_span_huge.
 
+// Pre-mapped persistent spans owned by a per-lane CTapeLaneCache (NULL on single-unit compiles): eliminates
+// per-unit mmap/munmap and page faults across multi-file compiles while preserving full virtual table capacities.
+typedef struct TapeLaneSpans TapeLaneSpans;
+struct TapeLaneSpans
+{
+    uint8_t* front_span;
+    void* ident_span;
+    void* ident_aside;
+    uint32_t* ident_slot_of;
+    uint8_t* ident_bytes;
+    uint8_t* section_bytes[9];
+    uint8_t* scratch;
+    void* relocs[9];
+    void* syms;
+    uint8_t* sym_calls;
+    void* fixups;
+    void* functions;
+    uint8_t* obj_names;
+    void* aliases;
+    void* cc;
+    void* bindings;
+    uint32_t* tags;
+    uint32_t* tag_marks;
+    uint32_t* frame_idents;
+    uint8_t* attribute_actions;
+    uint32_t* globals;
+    void* types;
+    uint8_t* type_classes;
+    void* members;
+    void* member_buckets;
+    void* member_buckets_other;
+    uint32_t* member_indexes;
+    uint32_t* member_indexes_other;
+    uint32_t* params;
+    uint32_t* param_names;
+    uint8_t* header_kinds;
+    uint32_t* header_data;
+    void* undo;
+    void* controls;
+    void* labels;
+    uint16_t* label_indices;
+    void* label_refs;
+    void* cases;
+    void* f80_values;
+    uint64_t* sym_targets;
+    uint8_t* replay_kinds;
+    uint32_t* replay_data;
+    uint8_t* replay_pairs;
+    uint8_t* window_pairs;
+    uint32_t* census;
+    uint32_t* census_params;
+    void* window_scan_blocks;
+    int64_t* enum_values;
+    void* deferred;
+    uint8_t* deferred_kinds;
+    uint32_t* deferred_data;
+    uint32_t* deferred_names;
+    uint8_t* deferred_body_kinds;
+    uint32_t* deferred_body_data;
+    uint8_t* deferred_body_pairs;
+    uint8_t* raw_func_kinds;
+    uint32_t* raw_func_data;
+    void* deferred_scan_blocks;
+    char* report_text;
+    uint64_t persistent_end;
+    bool front_huge_ready;
+};
+
 typedef struct TapeArena TapeArena;
 struct TapeArena
 {
@@ -499,6 +574,7 @@ struct TapeArena
     uint8_t* small_base;   // unused tail of front_heap's already-faulted 2 MB huge page for small-unit packing (#3743)
     uint64_t small_size;
     uint64_t small_used;
+    TapeLaneSpans* spans;  // non-NULL when reusing a per-lane CTapeLaneCache arena
     bool huge;             // the unit is large enough (>= 256 KB) for core dense spans to be of huge pages
     uint8_t huge_way;      // how a span of huge pages is asked for (tape_huge_way)
 };
@@ -575,6 +651,7 @@ static bool tape_arena_init(TapeArena* arena, uint64_t bytes)
     arena->small_base = NULL;
     arena->small_size = 0;
     arena->small_used = 0;
+    arena->spans = NULL;
     arena->huge = false;
     arena->huge_way = BUSTER_TAPE_HUGE_NONE;
     if (ok)
@@ -667,6 +744,42 @@ static void* tape_arena_span_huge(TapeArena* arena, uint64_t bytes)
     return result;
 }
 
+// A 2 MB-aligned span that starts as base pages (zero huge-page zeroing waste on small/medium units) so its
+// untouched tail can be promoted on demand via tape_arena_promote_huge_tail if it grows past ~1.5 MB (#3743).
+static void* tape_arena_span_aligned(TapeArena* arena, uint64_t bytes)
+{
+    const uint64_t start = (uint64_t)(uintptr_t)arena->base + arena->used;
+    const uint64_t padding = (BUSTER_TAPE_HUGE_PAGE - (start & (BUSTER_TAPE_HUGE_PAGE - 1u))) & (BUSTER_TAPE_HUGE_PAGE - 1u);
+    const uint64_t rounded = (bytes + BUSTER_TAPE_HUGE_PAGE - 1u) & ~(BUSTER_TAPE_HUGE_PAGE - 1u);
+    void* result = NULL;
+    if (arena->base != NULL && rounded >= bytes && padding <= arena->size - arena->used && rounded <= arena->size - arena->used - padding)
+    {
+        result = arena->base + arena->used + padding;
+        arena->used += padding + rounded;
+    }
+    return result;
+}
+
+static __attribute__((noinline, cold)) void tape_arena_promote_huge_tail(TapeArena* arena, void* base, uint64_t safe_limit_bytes, uint64_t written_up_to)
+{
+    if (arena != NULL && arena->spans == NULL && arena->huge_way != BUSTER_TAPE_HUGE_NONE &&
+        base != NULL && (((uintptr_t)base) & (BUSTER_TAPE_HUGE_PAGE - 1u)) == 0)
+    {
+        const uint64_t next = (written_up_to + BUSTER_TAPE_HUGE_PAGE - 1u) & ~(BUSTER_TAPE_HUGE_PAGE - 1u);
+        const uint64_t ceil = safe_limit_bytes & ~(BUSTER_TAPE_HUGE_PAGE - 1u);
+        if (next < ceil)
+        {
+            const uint64_t avail = ceil - next;
+            const uint64_t max_chunk = UINT64_C(16) << 20;
+            const uint64_t tail = avail < max_chunk ? avail : max_chunk;
+            if (tail != 0)
+            {
+                (void)tape_huge_span((uint8_t*)base + next, tail, tape_arena_huge_way(arena));
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Identifiers. Unified 32-byte half-cache-line TapeSlot table paired with 4-wide 512-bit VAESENC hashing (#3743):
 //   Two slots share one 64-byte cache line (even/odd pair) so 12-instruction branchless probing handles BOTH short
@@ -708,7 +821,9 @@ struct TapeIdents
     uint32_t bytes_used;
     uint32_t bytes_capacity;
     uint32_t id_capacity;
+    TapeArena* arena;
     uint8_t grown_way;     // how a grown table of a huge page or more is given huge pages
+    uint8_t bytes_huge;    // 1 once ident bytes tail past 2 MB has been promoted to huge pages
 };
 
 #define BUSTER_TAPE_IDENT_SLOTS_MAX (UINT32_C(1) << 21)
@@ -739,11 +854,26 @@ static inline __mmask8 tape_lanes8(uint32_t left)
     return (__mmask8)_bzhi_u32(0xffu, left < 8u ? left : 8u);
 }
 
+// Single-cache-line 32-byte prefix mask window for padded identifier text (32x 0xff followed by 32x 0x00).
+static const uint8_t tape_mask64[64] __attribute__((aligned(64))) = {
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+
 // A name's first 32 bytes, zero past its end (bytes past it aren't read). The first 16 are its key, the slot's.
 // _bzhi_u32 takes its index's low byte alone: a name of 256 or 4,096 bytes read none (#4375, as #4219).
 static inline __m256i tape_ident_first32(const uint8_t* text, uint32_t length)
 {
     return _mm256_maskz_loadu_epi8((__mmask32)_bzhi_u32(UINT32_MAX, length < 32u ? length : 32u), text);
+}
+
+// Fast 2-uOp variant for F->text (always >= 64B zero-padded): unmasked 32B load + 1-cache-line mask, zero k-reg crossing.
+static inline __m256i tape_ident_first32_padded(const uint8_t* text, uint32_t length)
+{
+    const uint32_t n = length < 32u ? length : 32u;
+    return _mm256_and_si256(_mm256_loadu_si256((const __m256i*)text), _mm256_loadu_si256((const __m256i*)(tape_mask64 + 32u - n)));
 }
 
 // Fold bytes 0..15 with bytes 16..31 by xor (for len <= 16 this is bytes 0..15 unchanged).
@@ -762,7 +892,13 @@ static inline uint32_t tape_ident_hash(__m128i folded, uint32_t length)
 // `folded` with a name's bytes past its first 32 xored in, 64 bytes a masked load folded to 16 (names of 32 bytes or
 // fewer read nothing more). Without them, names that shared their first 32 bytes and their length all hashed alike and
 // every lookup of one walked the chain of all of them: quadratic in generated code's numbered names (#4375).
-static inline __m128i tape_ident_fold_tail(__m128i folded, const uint8_t* text, uint32_t length)
+#if defined(__clang__) && defined(__x86_64__)
+#define BUSTER_TAPE_PRESERVE_MOST __attribute__((preserve_most))
+#else
+#define BUSTER_TAPE_PRESERVE_MOST
+#endif
+
+static __attribute__((noinline)) BUSTER_TAPE_PRESERVE_MOST __m128i tape_ident_fold_tail(__m128i folded, const uint8_t* text, uint32_t length)
 {
     for (uint32_t at = 32; at < length; at += 64u)
     {
@@ -801,15 +937,17 @@ static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t firs
         capacity <<= 1;
     }
     memset(idents, 0, sizeof(*idents));
-    TapeSlot* const span = (TapeSlot*)tape_arena_span_huge(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
+    TapeLaneSpans* const ls = arena->spans;
+    TapeSlot* const span = ls != NULL ? (TapeSlot*)ls->ident_span : (TapeSlot*)tape_arena_span_huge(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
     idents->slots = first != NULL ? first : span;
     idents->spare = first != NULL ? span : NULL;
-    idents->aside = (TapeSlot*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
-    idents->slot_of = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(uint32_t));
-    idents->bytes = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_IDENT_BYTES_MAX);
+    idents->aside = ls != NULL ? (TapeSlot*)ls->ident_aside : (TapeSlot*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
+    idents->slot_of = ls != NULL ? ls->ident_slot_of : (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(uint32_t));
+    idents->bytes = ls != NULL ? ls->ident_bytes : (uint8_t*)tape_arena_span_aligned(arena, BUSTER_TAPE_IDENT_BYTES_MAX);
     const bool ok = span != NULL && idents->aside != NULL && idents->slot_of != NULL && idents->bytes != NULL;
     if (ok)
     {
+        idents->arena = arena;
         idents->capacity = capacity;
         idents->mask = capacity - 1u;
         idents->limit = capacity / 5u * 3u;
@@ -996,8 +1134,13 @@ static __attribute__((noinline, cold)) bool tape_idents_grow(TapeIdents* idents)
 static __attribute__((noinline)) uint32_t tape_ident_insert(TapeIdents* idents, uint32_t at, __m128i key, const uint8_t* text, uint32_t length)
 {
     uint32_t id = 0;
-    if (length <= BUSTER_TAPE_IDENT_LENGTH_MAX && idents->count + 1u < idents->id_capacity && (uint64_t)idents->bytes_used + length + 17u < idents->bytes_capacity)
+    if (length <= BUSTER_TAPE_IDENT_LENGTH_MAX && idents->count + 1u < idents->id_capacity && (uint64_t)idents->bytes_used + length + 33u < idents->bytes_capacity)
     {
+        if (__builtin_expect(idents->bytes_used >= (UINT32_C(3) << 19) && idents->bytes_huge == 0 && idents->arena != NULL, 0))
+        {
+            idents->bytes_huge = 1u;
+            tape_arena_promote_huge_tail(idents->arena, idents->bytes, idents->bytes_capacity, idents->bytes_used);
+        }
         id = idents->count + 1u;
         idents->count = id;
         TapeSlot* const slot = idents->slots + at;
