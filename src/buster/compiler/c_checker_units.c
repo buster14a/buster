@@ -2515,8 +2515,8 @@ static bool check_units_tape(CheckUnitsRun* run, CheckUnitsLane* lane, CheckUnit
         bool reportable = false;
         request.out_bail_reportable = &reportable;
         int status = command->tape_debug ? c_tape_try_compile_g(&request) : command->tape_wall ? c_tape_try_compile_w(&request) : c_tape_try_compile(&request);
-        const bool wall_reports = command->tape_wall ? check_driver_tape_wall_reports(&command->options) : check_driver_tape_reports(&command->options);
-        if (status == 1 && reportable && !command->tape_debug && wall_reports)
+        if (status == 1 && reportable && !command->tape_debug &&
+            (command->tape_wall ? check_driver_tape_wall_reports(&command->options) : check_driver_tape_reports(&command->options)))
         {
             request.out_bail_reportable = NULL;
             // (The -Wall variant that reports, c_tape_wr.c (#4647), keeps no lane's cache: its tables go back.)

@@ -20451,8 +20451,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 tape_status = __builtin_expect(check_driver_tape_streams != NULL, 0) ? c_tape_stream_compile(&tape_request, check_driver_tape_stream_reader, check_driver_tape_streams) :
                               source_rows ? c_tape_try_compile_g(&tape_request) :
                               tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL ? c_tape_try_compile_w(&tape_request) : c_tape_try_compile(&tape_request);
-                const bool tape_wall_reports = tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL ? check_driver_tape_wall_reports(&options) : check_driver_tape_reports(&options);
-                if (tape_status == 1 && tape_reportable && !source_rows && check_driver_tape_streams == NULL && tape_wall_reports)
+                if (tape_status == 1 && tape_reportable && !source_rows && check_driver_tape_streams == NULL &&
+                    (tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL ? check_driver_tape_wall_reports(&options) : check_driver_tape_reports(&options)))
                 {
                     // The unit again by the reporting variant (c_tape_r.c), which says the warning and writes the
                     // object; what it can't say exactly it leaves, with its own reason, for the full pipeline. It
