@@ -5695,6 +5695,28 @@ static bool node_summary_test_selectors(char** options, uint32_t option_count, b
     return valid && node_shadow_differs(&selector_only) == fault;
 }
 
+// T's rules on operands they stop before reading (#4605): tests/node-machine/wide-arms.c's conditionals of a bit-field's
+// arm, and its stores and conversions of one, typed at reader time and by the shadow, each verified against the action:
+// whether every record is the program's and the action's.
+static bool node_machine_test_wide_arms(char** options, uint32_t option_count)
+{
+    const uint8_t front = BUSTER_NODE_FRONT_AFTER | BUSTER_NODE_FRONT_TYPES | BUSTER_NODE_FRONT_SWEEPS | BUSTER_NODE_FRONT_LEAN;
+    const uint16_t reader = BUSTER_NODE_READER_TESTS | BUSTER_NODE_READER_VERIFY | BUSTER_NODE_READER_FACTS | BUSTER_NODE_READER_WINDOW | BUSTER_NODE_READER_WINDOW_TESTS |
+                            BUSTER_NODE_READER_WINDOW_CONTEXTS | BUSTER_NODE_READER_WINDOW_ROWS;
+    NodeShadow shadow = { .verify = true, .front = front, .reader = reader, .passes = 1, .repeat = 1 };
+    NodeCensus census = { .shadow = &shadow };
+    const bool read = node_census_file(&census, "tests/node-machine/wide-arms.c", options, option_count) && census.files == 1 && census.failures == 0;
+    const bool valid = read && shadow.typed_compared != 0 && !node_shadow_differs(&shadow);
+    if (!valid)
+    {
+        fprintf(stderr, "test-checker: wide arms: %s, %" PRIu64 " expressions compared at reader time, %" PRIu64 " differ; %" PRIu64 " values and %" PRIu64
+                " nodes differ from the action\n",
+                read ? "read" : "NOT READ", shadow.typed_compared, shadow.typed_differences, shadow.value_differences,
+                shadow.twin_differences + shadow.reader_twin_differences);
+    }
+    return valid;
+}
+
 // A summary's side facts on fixture `text` (written to `directory` as `name`, read with `options`): each kept
 // expression's references and return fact are the program's own walks', a kept condition's truth is its value's and a
 // kept constant folds, and the counts are `expected`'s. With the shadow's switch nothing is kept and X's tapes are the
@@ -7991,6 +8013,8 @@ static __attribute__((noinline)) void check_test_node_census(CheckTest* test)
     // Check summary facts for ordinary calls and source-ordered analyzer annotations.
     check_test_expect(test, node_summary_test_selectors(quiet, BUSTER_ARRAY_LENGTH(quiet), false) && node_summary_test_selectors(loud, BUSTER_ARRAY_LENGTH(loud), true),
                       "node-summary: a switch retains its selector type before promotion and the comparison catches every changed type");
+    check_test_expect(test, node_machine_test_wide_arms(quiet, BUSTER_ARRAY_LENGTH(quiet)),
+                      "node-machine: T leaves a bit-field arm's conditional, store and conversion to the action, which types each as the program does");
     static const NodeSummaryExpected summary_expected = {
         .taken = 375,
         .references = 804,
