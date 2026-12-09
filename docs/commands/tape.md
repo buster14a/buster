@@ -290,9 +290,13 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   One is inline assembly as musl's headers have it: system calls of no,
   three and six arguments (the last through locals declared in `r10`, `r8`
   and `r9`), every atomic at 4 and at 8 bytes, `bsf` and `bsr`, the thread
-  pointer and the empty barrier. Eight faults planted in its rows (an
-  operand's width, two registers swapped, an instruction's half left out, a
-  register variable not followed, an output not kept) each fail it. One is
+  pointer and the empty barrier (eight faults planted in the table of
+  templates that #4247 replaced each failed it). Another is inline assembly
+  in general (#4247): fixed and chosen registers, named operands, a
+  constant, memory through a pointer, a flag output, a matching input
+  zero-extended, XMM and x87 operands, a local label and an asm goto; and
+  `tests/tape/inline-assembly/general.c`, which the correctness row runs
+  against clang's object, has the rest of what the path places. One is
   `typeof` of names (a variable's, an array's, which does not decay, a
   typedef's, with a declarator after it), aliases of a function, of an
   object and of a static function, and a protected function.
@@ -678,7 +682,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   piped compiles (above) run in the same rows.
 - **The driver's order.** Where the test runs in the compiler itself, command
   lines by the driver, each in a child of the test's, on a unit the path
-  leaves (an asm statement that is no template of this path's table): a plain
+  leaves (an asm statement whose template moves to another section, #4247): a plain
   `-c` gives this path's log of reasons a line and the object is the full
   pipeline's; `--no-tape` gives the log nothing; `-MD` gives it the line and the
   full pipeline writes the rule's file; `-g`, `--tape -g` and
@@ -725,9 +729,10 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   windows of one token. Five are labels' addresses it doesn't take: outside a function,
   of a label the function doesn't define, a difference of two in a static
   initializer, a computed goto of an integer, and one in a function that
-  takes no label's address (clang's error). Three are inline assembly: a
-  template without a row, operands that aren't its row's, a register output
-  that isn't a local. Three are aliases clang has an error for: of a name the
+  takes no label's address (clang's error). Six are inline assembly (#4247): a
+  template the assembler refuses (`outb`), an x87 operand of any register
+  (`f`), a call of a symbol and a label the object would name (no symbol is
+  placed), a register variable of `ah`, and an asm goto under a cleanup. Three are aliases clang has an error for: of a name the
   unit only declares, a definition that is also one, and one by the C name
   of a function whose symbol has another. Two are `typeof` of an expression
   and of a type name that isn't a typedef's; one is `__auto_type`. Three are
@@ -782,7 +787,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   opening, with an `#else` inside the comment that would be read), and an `R`
   before a quote (a raw string's start; the tests compile with raw strings
   on, as GNU C does). Five are where the RAD Debugger's features stop: a
-  `vector_size` on a member, an asm statement it doesn't recognize, a packed
+  `vector_size` on a member, an asm statement that moves to another section, a packed
   bit-field across more than eight bytes, a compound literal in a static
   object's initializer, and a `for` inside a statement expression. Seven
   are warnings that `-w` turns off, compiled without it, as no other

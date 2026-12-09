@@ -1426,16 +1426,34 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    goto *x;\n    return x;\n}\n",
     },
     {
-        .name = "inline assembly of a template the path has no row for",
-        .source = "long run(long x)\n{\n    __asm__(\"nop\");\n    return x;\n}\n",
+        .name = "inline assembly whose template the assembler refuses (#4247)",
+        .source = "long run(long x)\n{\n    __asm__ volatile(\"outb %%al, %%dx\" : : \"a\"(x), \"d\"(x));\n    return x;\n}\n",
+        .reason = "inline assembly the assembler refuses",
     },
     {
-        .name = "inline assembly whose operands aren't its template's",
-        .source = "long run(long x)\n{\n    unsigned long r;\n    __asm__(\"syscall\" : \"=a\"(r) : \"D\"(x) : \"rcx\", \"r11\");\n    return (long)r;\n}\n",
+        .name = "inline assembly with an x87 operand of any register, f (#4247)",
+        .source = "double run(double x)\n{\n    __asm__(\"fadd %1, %0\" : \"+t\"(x) : \"f\"(x));\n    return x;\n}\n",
+        .reason = "an asm constraint the path doesn't place",
     },
     {
-        .name = "inline assembly with a register output that isn't a local",
-        .source = "long kept;\nlong run(long x)\n{\n    __asm__(\"mov %%fs:0,%0\" : \"=r\"(kept));\n    return x + kept;\n}\n",
+        .name = "inline assembly that calls a symbol (#4247)",
+        .source = "long elsewhere(long);\nlong run(long x)\n{\n    long r;\n    __asm__ volatile(\"call elsewhere\" : \"=a\"(r) : \"D\"(x) : \"rcx\", \"rdx\", \"rsi\", \"r8\", \"r9\", \"r10\", \"r11\", \"memory\");\n    return r;\n}\n",
+        .reason = "names a symbol the path doesn't place",
+    },
+    {
+        .name = "inline assembly that defines a label the object would name (#4247)",
+        .source = "long run(long x)\n{\n    __asm__ volatile(\"named_here:\");\n    return x;\n}\n",
+        .reason = "names a symbol the path doesn't place",
+    },
+    {
+        .name = "inline assembly with a register variable of a register the path doesn't place (#4247)",
+        .source = "long run(long x)\n{\n    register char r __asm__(\"ah\") = (char)x;\n    __asm__(\"incb %0\" : \"+q\"(r));\n    return r;\n}\n",
+        .reason = "an operand of inline assembly the path doesn't take",
+    },
+    {
+        .name = "an asm goto under a cleanup (#4247)",
+        .source = "static void done(long* p) { (void)p; }\nlong run(long x)\n{\n    {\n        long k __attribute__((cleanup(done))) = x;\n        __asm__ goto(\"jmp %l0\" : : : : out);\n        return k;\n    }\nout:\n    return x;\n}\n",
+        .reason = "an asm goto under a cleanup",
     },
     {
         .name = "an alias of a name the unit only declares",
@@ -1767,8 +1785,9 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "typedef int v4qi __attribute__((mode(QI), vector_size(4)));\nlong run(long x)\n{\n    return x + (long)sizeof(v4qi);\n}\n",
     },
     {
-        .name = "inline assembly the path doesn't recognize",
-        .source = "long run(long x)\n{\n    __asm__ __volatile__(\"nop\");\n    return x;\n}\n",
+        .name = "inline assembly that moves to another section (#4247)",
+        .source = "long run(long x)\n{\n    __asm__ __volatile__(\".pushsection .rodata.tape_test\\n\\t.byte 1\\n\\t.popsection\\n\\tnop\");\n    return x;\n}\n",
+        .reason = "inline assembly with directives the path doesn't place",
     },
     {
         .name = "a packed bit-field across more than eight bytes",
@@ -5653,6 +5672,7 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
         .tape_pipe_thread = tape_test_pipe_thread,
         .out_bail_reason = bail,
         .out_pipe_windows = tape_test_pipe_ways,
+        .assemble = c_tape_assemble,
     };
     *bail = NULL;
     (void)unlink(paths->object);
@@ -10411,12 +10431,12 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     // The driver's order (c_checker_driver.c, #3820): a plain -c goes to the path first, and a unit it reads and leaves
     // goes to the full pipeline, which writes the dependency rule where one is wanted too (the path writes one of a
     // unit it compiles); --no-tape sends it to the full pipeline alone. -g goes to the path as a plain -c does (#4262),
-    // --tape or not. The unit is one the path leaves and the full pipeline compiles: an asm statement that is no
-    // template of this path's table.
+    // --tape or not. The unit is one the path leaves and the full pipeline compiles: an asm statement whose
+    // template moves to another section, which the path doesn't place (#4247).
     bool driver = false;
     if (ok && main_source_command_pooled != NULL)
     {
-        static const char source[] = "long run(long x)\n{\n    __asm__ volatile(\"nop; xchg %r11, %r11; nop\");\n    return x + 1;\n}\n";
+        static const char source[] = "long run(long x)\n{\n    __asm__ volatile(\".pushsection .rodata.tape_test\\n.byte 1\\n.popsection\\n\\tnop; xchg %r11, %r11; nop\");\n    return x + 1;\n}\n";
         static const struct
         {
             const char* name;

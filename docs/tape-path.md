@@ -341,9 +341,9 @@ compile runs 157.66 M instructions against main's 157.95 M, and the same cycles 
   ([Lua's test suite](#luas-own-test-suite-and-a-statement-expressions-branches) found it).
 - **Thread-locals** in `.tdata` and `.tbss`, reached by the initial-exec sequence (`fs:0` and the GOT's offset); a
   unit without one writes the sections every object has, as before.
-- **Inline assembly:** `cpuid` (plain, or `cpuid.h`'s form that keeps `rbx`) and `xgetbv`, statements of their own
-  beside musl's table of templates (`c_tape_asm.c`), whose outputs may be any object (`cpuid.h` writes `*__eax` and
-  `info[0]`); the empty template of a barrier is the table's.
+- **Inline assembly:** any template, its operands substituted and assembled by buster's assembler, each operand in
+  its constraint's register ([Inline assembly](#inline-assembly-4247)); `cpuid.h`'s `cpuid` and `xgetbv`, whose
+  outputs are any objects (`*__eax`, `info[0]`), among them.
 - **The rest:** `va_arg` of a record passed in registers; `__func__`; `_Alignas`; a local aligned past the frame's 16
   bytes (its address rounded up at run time and kept in a slot); `#pragma pack(1)` (a token from the front) and
   packed bit-fields across their units; a record packed after its body; designators through anonymous records;
@@ -1511,6 +1511,57 @@ A third change measured nothing and is not here: a lazy `#define`'s name hashed 
 scan (the lookup's first load waited on the table, 12% of `front_segment`'s cycles in `metagen_main.c`; the scan is too
 short to hide it).
 
+## Inline assembly (#4247)
+
+An asm statement is compiled in five steps (`c_tape_asm.c`), and keeps no temporary in a register across itself: a body
+with asm has no homes, so the general registers are the statement's.
+
+1. **Its operands**, in clang's order: each output's object (a local or a global as it is, any other through its
+   address, which waits in a slot of the frame), a `+` output's value read into a slot then; then each input's value
+   into a slot of its own type, a memory input's object as an output's. No operand's evaluation meets a register
+   another waits in.
+2. **Their places** (`tape_asm_place`): a constant where a letter takes it (clang's code places one before a register:
+   `"rI"(31)` is `$31`), printed as clang prints it, its type's bits sign-extended (`"Z"(0xffffffffu)` is `$-1`); a
+   fixed register (`a b c d S D A`, or a register variable's), which an output may share with an input but for an early
+   clobber's; else the first free of `rax rcx rdx rsi rdi r8`–`r11`, then the callee-saved ones, which the statement
+   saves to slots around itself; an XMM or MMX register; the x87's `st(0)` or `st(1)` (`t`, `u`); memory (a local's
+   `disp(%rbp)` as it is, another object's address in a general register); a flag output's condition; a matching
+   input's output's register. Every operand has a register of its own but those, and none is a clobber's.
+3. **The template**, substituted (`tape_asm_substitute`: `%N`, `%[name]`, the modifiers `b h w k q z c n P p a V A H
+   x t g`, `%l` and the labels' numbers, `%=`, `%%`, and `{att|intel}`'s first) and assembled by the driver's callback
+   (`CTapeRequest.assemble`, `c_tape_assemble` in the checker's unit, `asm_assemble` with the full pipeline's index of
+   every form), placed after `.skip` of the code's offset in `.text` modulo 4096 so that an alignment directive pads as
+   it would in place; `.text` is then aligned as far as the template asks. A template of white space alone is no code.
+4. **The code:** the saves, each flag output's slot cleared, the inputs loaded (a narrower integer zero-extended, which
+   is how clang's code widens a matching input; the x87's pushed, `st(1)`'s first), the template's bytes.
+5. **After it**, on each way out: each flag output's `setcc`, each register output to its slot, the x87 stack emptied
+   from the top (its outputs stored, then each input the template didn't pop: one is popped where it is an output's
+   too or `st`/`st(1)` is clobbered), the saved registers restored, and each output's slot stored to its object at the
+   object's type. An asm goto's labels each have a stub after the statement, its outputs' stores and a jump to its C
+   label; the template's references to a label (an undefined symbol the assembler leaves, `buster_tape_goto_N`) are
+   patched to reach it.
+
+What the code may be is what the path can place among the function's bytes: one atom of `.text`, aligned to at most 4,096 bytes,
+whose only fixups are 32-bit PC-relative references to its asm goto labels and whose only labels are `.L` ones and
+numbers. A template that moves to another section, defines a label the object would name, or refers to
+any other symbol (a call, a global's address) leaves the unit, as do a constraint with alternatives or a letter not
+above (`f`, `k`, `Y`...), an operand of a type its place doesn't hold (`__int128` in `A`, a vector in `x` outside a
+blank template, a narrow integer in MMX), a register variable of a register the path doesn't place (`ah`, `mm2`,
+`xmm9`, `rsp`), and an asm goto under a cleanup. An operand of a blank template that no register holds (a `"+v"`
+vector, the benchmarks' barriers) is evaluated and left where it is, and its other operands need no move but a
+matching input's and the x87's, which change values as clang's code does.
+
+Against main `24439e29`, with the gate's options, the path takes 43 of the 81 `tests/` units that left at inline
+assembly, and its own `tests/tape/inline-assembly/general.c`; each of the 43 that link (one defines no `tested`)
+prints what clang's object prints over a range of arguments. Of musl's 1,355 units with its build's options it writes
+1,089 where main writes 1,088 (`src/thread/__unmapself.c`; main's table had taken the x87 and SSE math templates since
+the step's inventory), and of `src/`'s 1,524 files 1,389 where main writes 1,372 (that unit and 16 of other
+architectures' files, `src/math/i386/` and `src/linux/x32/sysinfo.c`, which compile with x86-64's options too).
+`ioperm.c` and `iopl.c` still leave, at `<sys/io.h>`'s `in` and `out` templates, which buster's assembler has no forms
+of (the full pipeline compiles those units because their inline functions are never emitted). musl's statements that
+the table took now go through the general path: each `=a` output is stored straight to its local, as the table's was,
+and their code is the table's instruction for instruction but for the registers chosen.
+
 ## Debug information (#3743)
 
 The owner asked on 2026-11-30 that the path write full debug information, and not get slower for it. `-c -g --tape`
@@ -2191,7 +2242,8 @@ The interpreter linked from the path's 33 objects gives clang's output on the co
 **musl's units, 409 taken to 958.** What stopped the other 946 first was inline assembly, then `typeof` and a
 visibility:
 
-- **Inline assembly is a table of templates** (`c_tape_asm.c`), not an assembler: the fifteen that musl's x86-64
+- **Inline assembly was a table of templates** (`c_tape_asm.c`, until #4247's general path:
+  [Inline assembly](#inline-assembly-4247)), not an assembler: the fifteen that musl's x86-64
   headers are written with (`syscall` with its register operands and its `register long r10 __asm__("r10")` locals,
   the atomics' `lock ; cmpxchg`, `xchg`, `lock ; xadd`, `lock ; and`, `lock ; or`, `lock ; incl`, `lock ; decl` and
   the store with its barrier, `bsf`, `bsr`, `pause`, `hlt`, the thread pointer's `mov %%fs:0,%0`, and the empty

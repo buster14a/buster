@@ -275,6 +275,16 @@ clang -c -o "$directory/clang.o" tests/tape/pretty-function/signatures.c
 clang "$directory/buster.o" -o "$directory/buster"
 clang "$directory/clang.o" -o "$directory/clang"
 test "$("$directory/buster")" = "$("$directory/clang")"
+# #4247: the path's inline assembly (c_tape_asm.c), templates substituted and assembled by buster's assembler with each
+# operand in its constraint's register, takes tests/tape/inline-assembly/general.c whole; its -c object, linked and
+# run, must print what clang's object prints.
+rm -f "$directory/bails.txt"
+BUSTER_TEST_TAPE_BAILS="$directory/bails.txt" "$BUSTER_COMPILER" -c -o "$directory/asm-buster.o" tests/tape/inline-assembly/general.c
+test ! -e "$directory/bails.txt"
+clang -c -o "$directory/asm-clang.o" tests/tape/inline-assembly/general.c
+clang "$directory/asm-buster.o" -o "$directory/asm-buster"
+clang "$directory/asm-clang.o" -o "$directory/asm-clang"
+test "$("$directory/asm-buster")" = "$("$directory/asm-clang")"
 == Compare the tape path's typed streams with the lowering's [1 CPU]
 # #4191 (#3817's step 3): the tape path's stream variant (c_tape_stream.c), whose second sink writes the typed stream
 # Tier 1 reads. Each function its slices take (straight-line code, control flow and places over integers and pointers)
