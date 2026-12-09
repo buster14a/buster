@@ -884,6 +884,7 @@ struct TapeCC
     // canary's slot, and __stack_chk_fail's name and symbol.
     uint8_t stack_protector;
     bool guard;
+    bool guard_addressed;      // a local's address was taken in the function (tape_cc_address): -strong's guard
     uint32_t guard_store;
     uint32_t guard_site_count;
     uint32_t guard_sites[BUSTER_TAPE_GUARD_SITES];

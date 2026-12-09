@@ -1209,12 +1209,14 @@ static __attribute__((noinline)) uint32_t tape_cc_decay_slow(TapeCC* cc, TapeVal
         tape_cc_ready(cc, v);
         switch (v->kind)
         {
-            case TAPE_VALUE_LOCAL: v->kind = TAPE_VALUE_ADDR_LOCAL; break;
+            // (A local's address is taken: -fstack-protector-strong's (#4251), read at the function's end, a store here.)
+            case TAPE_VALUE_LOCAL: v->kind = TAPE_VALUE_ADDR_LOCAL; cc->guard_addressed = true; break;
             case TAPE_VALUE_GLOBAL: v->kind = TAPE_VALUE_ADDR_GLOBAL; break;
             case TAPE_VALUE_IND:
                 if (v->reg == TAPE_RBP && v->index == 0)
                 {
                     v->kind = TAPE_VALUE_ADDR_LOCAL;
+                    cc->guard_addressed = true;
                 }
                 else
                 {
@@ -4669,8 +4671,6 @@ static void tape_cc_address(TapeCC* cc, TapeValue* v)
         tape_cc_bail(cc, (v->sym & BUSTER_TAPE_LOCAL_REGISTER) != 0 ? "the address of a register object" : "the address of a home");
     }
     const uint32_t cls = tape_cc_class(cc, v->type);
-    // -fstack-protector-strong's (#4251): a local whose address is taken asks for a protector.
-    cc->guard |= cc->stack_protector >= 2u && (v->kind == TAPE_VALUE_LOCAL || (v->kind == TAPE_VALUE_IND && v->reg == TAPE_RBP));
     tape_cc_ready(cc, v);
     if (cls == TAPE_CLASS_BITFIELD)
     {
@@ -4684,12 +4684,14 @@ static void tape_cc_address(TapeCC* cc, TapeValue* v)
         }
         switch (v->kind)
         {
-            case TAPE_VALUE_LOCAL: v->kind = TAPE_VALUE_ADDR_LOCAL; break;
+            // (A local's address is taken: -fstack-protector-strong's (#4251), read at the function's end, a store here.)
+            case TAPE_VALUE_LOCAL: v->kind = TAPE_VALUE_ADDR_LOCAL; cc->guard_addressed = true; break;
             case TAPE_VALUE_GLOBAL: v->kind = TAPE_VALUE_ADDR_GLOBAL; break;
             case TAPE_VALUE_IND:
                 if (v->reg == TAPE_RBP && v->index == 0)
                 {
                     v->kind = TAPE_VALUE_ADDR_LOCAL;
+                    cc->guard_addressed = true;
                 }
                 else
                 {

@@ -9282,6 +9282,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     cc->locals = (int32_t)(8u * cc->home_count + guarded);
     cc->guard_slot = -cc->locals;
     cc->guard = cc->stack_protector == 3u;
+    cc->guard_addressed = false;
     cc->guard_site_count = 0;
     cc->temps = cc->locals;
     cc->frame_max = cc->locals;
@@ -9904,7 +9905,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     cc->scope_depth = 0;
     cc->control_count = 0;
     cc->function_alignment_limit = 0;
-    if (__builtin_expect(cc->guard, 0))
+    if (__builtin_expect(cc->guard | (cc->guard_addressed & (cc->stack_protector >= 2u)), 0))
     {
         tape_cc_guard_finish(cc);
     }
