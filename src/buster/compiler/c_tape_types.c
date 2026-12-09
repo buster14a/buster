@@ -6655,6 +6655,7 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
 #endif
     uint32_t staged = 0;
     uint32_t depth = 0;            // open record definitions
+    uint32_t defined = 0;          // the record whose body closed last: a member declaration's own (#4685)
     TapeSpec spec;
     memset(&spec, 0, sizeof(spec));
     bool any = false;
@@ -6961,6 +6962,7 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                 spec = f->outer;
                 spec.bits |= BUSTER_TAPE_SPEC_OTHER;
                 spec.type = f->type;
+                defined = f->type;
                 spec.flags = (uint8_t)((spec.flags & ~(BUSTER_TAPE_SPEC_TAGGED | BUSTER_TAPE_SPEC_ENUMERATORS)) | (cc->types[f->type >> BUSTER_TAPE_TYPE_SHIFT].tag != 0 ? BUSTER_TAPE_SPEC_TAGGED : 0u));
                 any = true;
                 depth -= 1;
@@ -7003,9 +7005,11 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                 {
                     // No declarator: an anonymous record's members are this record's, and an untagged enum declares
                     // its constants. Anything else declares nothing, a tagged record's or enum's definition too
-                    // (-Wmissing-declarations, #3820).
+                    // (-Wmissing-declarations, #3820), and a typedef's name for an untagged record: the record must be
+                    // defined in this declaration (its body the last to close), as clang asks without -fms-extensions
+                    // (#4685).
                     const bool anonymous = tape_cc_class(cc, member_base) == TAPE_CLASS_RECORD && cc->types[member_base >> BUSTER_TAPE_TYPE_SHIFT].tag == 0 &&
-                                           (member_base & BUSTER_TAPE_TYPE_DEPTH) == 0;
+                                           (member_base & BUSTER_TAPE_TYPE_DEPTH) == 0 && (member_base >> BUSTER_TAPE_TYPE_SHIFT) == (defined >> BUSTER_TAPE_TYPE_SHIFT);
                     if (!anonymous)
                     {
                         if ((spec.flags & BUSTER_TAPE_SPEC_ENUMERATORS) == 0)
