@@ -6320,6 +6320,16 @@ static __attribute__((noinline, cold)) void tape_cc_offsetof_variable(TapeCC* cc
     }
 }
 
+// A name an __auto_type declaration declares, named while its initializers are read ahead (c_tape_typeof.c's
+// tape_cc_auto_type_mark): the newest mark's is its own initializer's (clang's error: the name isn't the object's until
+// its declarator ends), an older one's an earlier declarator's (which clang takes, but the path hasn't declared yet).
+static __attribute__((noinline, cold)) void tape_cc_auto_type_named(TapeCC* cc, TapeValue* v)
+{
+    const bool own = (uint64_t)(v->imm - BUSTER_TAPE_AUTO_TYPE_MARK) + 1u == cc->auto_type_marked;
+    tape_cc_bail(cc, own ? "an __auto_type object named in its own initializer" : "an __auto_type initializer naming an earlier declarator's object");
+    *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
+}
+
 // An identifier `ident` whose binding isn't a constant, a local or a global of this module. `called`: its `(` follows.
 static __attribute__((noinline)) void tape_cc_operand_ident_slow(TapeCC* cc, TapeValue* v, uint32_t ident, bool called)
 {
@@ -6367,7 +6377,11 @@ static __attribute__((noinline)) void tape_cc_operand_ident_slow(TapeCC* cc, Tap
             tape_cc_tls_address(cc, v);
             break;
         case TAPE_VALUE_NONE:
-            if (tape_cc_resolve_builtin(cc, ident))
+            if (__builtin_expect((uint64_t)(v->imm - BUSTER_TAPE_AUTO_TYPE_MARK) < BUSTER_TAPE_AUTO_TYPE_MARKS, 0))
+            {
+                tape_cc_auto_type_named(cc, v);
+            }
+            else if (tape_cc_resolve_builtin(cc, ident))
             {
                 *v = cc->bindings[ident];
                 v->reg = (uint8_t)cc->underaligned_members;

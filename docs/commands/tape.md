@@ -392,6 +392,10 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   `typeof` of names (a variable's, an array's, which does not decay, a
   typedef's, with a declarator after it), aliases of a function, of an
   object and of a static function, and a protected function.
+  Two are #4622's and #4623's (`tests/tape/typeof/declarators.c` and `nested.c`): `__auto_type` with pointer,
+  function-pointer and array-pointer declarators, several declarators, `_Alignas`, attributes and a cleanup before
+  it, a statement expression's own object of the declared name and a member of it; and `typeof` in enumerators'
+  values, members' types and chains of `typeof`s of type names, in declarations, casts, compound literals and `sizeof`.
   Six are `long double` (`c_tape_f80.c`): arithmetic with constants in
   every form (a zero, a one and a negative zero, which load differently, a
   subnormal, the largest, hexadecimal, folded ones and folded NaNs);

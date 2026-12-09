@@ -7144,14 +7144,19 @@ static bool tape_cc_declaration(TapeCC* cc)
     if (!specified)
     {
         // (Where the declaration starts, and the window it starts in, for a typeof or an __auto_type: #4249.)
-        const uint32_t start = cc->pos;
-        const uint32_t window = cc->windows;
+        // (Where the declaration starts, its tokens held while its specifiers are read, and the types there were, for
+        // a typeof or an __auto_type the specifiers leave at, and the tags they define: #4249, #4622.)
+        uint32_t start;
+        uint32_t outer;
+        BUSTER_TAPE_HOLD_BEGIN(cc, start, outer);
+        const uint32_t types = cc->type_count;
         specified = tape_cc_specifiers(cc, &spec);
         if (__builtin_expect(cc->bail == tape_cc_typeof_wanted, 0))
         {
             // A typeof or an __auto_type whose type isn't known yet: read ahead, then the specifiers again.
-            specified = tape_cc_typeof_retry(cc, &spec, start, window);
+            specified = tape_cc_typeof_retry(cc, &spec, start, types);
         }
+        cc->hold = (cc->hold + outer) | (0u - (uint32_t)(outer == UINT32_MAX));
     }
     if (!specified)
     {
