@@ -92,3 +92,9 @@ requirements. [Command index](README.md).
   an `--as-needed` library's late references or a member's), and GNU ld's
   `DT_NEEDED` search (`-lm`'s `libm.so.6`, `-rpath`, `DT_RUNPATH` and `$ORIGIN`,
   a dependency no search finds, a found library's own references).
+  `SHF_LINK_ORDER` sections (#4305) are ordered by their linked sections'
+  addresses, and kept by section GC exactly when those are, as lld keeps them;
+  `foreign_link_order_test.c` (`tests/foreign/link-order`) links the issue's
+  reproducers and its own tables as static executables, static PIEs and shared
+  libraries, with and without GC, on both paths and one and three lanes, and
+  with `--cross-check` against GNU ld and lld.

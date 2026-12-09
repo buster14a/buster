@@ -1989,6 +1989,9 @@ writes them from the representation, at GNU ld's fixed base, 0x400000:
   A bound section whose atoms are of more than one class, or of a class whose
   order is its atoms', can't be one run of one output section, and fails,
   naming the bound symbol.
+  An atom with a linked atom (`Link.order_links`, an `SHF_LINK_ORDER`
+  section's) takes, among its run's or else its bucket's other such atoms, the
+  place their linked atoms' addresses give it (`executable_link_order`, #4305).
 - **The GOT:** a slot for each target of `CALL_GOT`, `LOAD_GOT`, `GOTPCREL`
   and `GOTTPOFF`, numbered from 1 in symbol order: the target's address, its
   offset from the thread pointer for TLS, or 0 for a weak symbol defined
@@ -4323,16 +4326,40 @@ encoded and its tables are resolved):
   name; and the NOPs are the 15-byte tuning's whatever `-march`'s tuning is
   (clang's `-march=atom` writes ones of 10 bytes at most).
 
-The linker takes another compiler's `SHF_LINK_ORDER` sections as it takes any
-other allocated section of an unknown name: clang's objects' patchable
-entries link and run, and `__start_`/`__stop_` bound them. It doesn't yet order
-their pieces by their `sh_link` sections' addresses, as the gABI asks: they keep
-their input order, so a table whose code the layout reorders isn't sorted
-([#4305](https://github.com/buster14a/buster/issues/4305)). Its garbage
-collection (`link-foreign --gc-sections`) doesn't yet make such a section
-depend on its `sh_link` section, as lld does: GNU ld's result where
-`__start_` or `__stop_` refers to them (their references keep their
-functions), none of them where nothing does.
+The linker orders another compiler's `SHF_LINK_ORDER` sections as the gABI
+asks and GNU ld and lld order them
+([#4305](https://github.com/buster14a/buster/issues/4305)): the header passes
+note an object's first such section (`ForeignObject.link_order_section`), and
+only those objects' headers are read again, eight at a time, for their links
+(`foreign_link_order_lanes`). A group of them that a `__start_` or `__stop_`
+reference names, clang's patchable entries' among them, isn't merged into one
+atom by the conversion (`ForeignLinkBounds.deferred`): its sections stay atoms
+of their own, and the two names are the writer's, a run of its bucket
+(`executable_bound_sections`). Once the atoms are final, after section GC, the
+driver publishes each one's linked atom (`Link.order_links`,
+`foreign_link_publish_orders`), and the writer gives such atoms of one run, or
+of one bucket outside a run, the places they hold in the order of their linked
+atoms' addresses — by output section, bucket and place, which is address
+order — a stable radix sort of those ranks and a counting sort by run
+(`executable_link_order`). So a table whose code the layout reorders (a
+function's alignment puts it first) is sorted, on every path and lane count.
+Section GC (`link-foreign --gc-sections`) makes a dependent and its linked
+section edges of each other (`foreign_link_orders` in `foreign_gc_link`): the
+metadata is no root, and lives exactly when its code does, as lld keeps it; a
+`__start_` or `__stop_` reference doesn't keep it, where GNU ld keeps every
+section the name has (and their functions), and a table all of whose
+functions are dead leaves its bounds undefined, which the writer refuses by
+name as lld does. A COMDAT copy that loses takes the `SHF_LINK_ORDER` sections
+outside its group that link to it, as GNU ld discards them (lld refuses the
+link; `foreign_discard_link_orders`). Refused, naming the object and section
+(`FOREIGN_LINK_ERROR_LINK_ORDER`): a dependent whose linked section isn't in
+the output (excluded or unallocated), and a bounded name that sections
+without the flag share, which GNU ld and lld keep in place among the ordered
+ones. `test-foreign`'s `foreign_link_order_test` (`tests/foreign/link-order`)
+links the issue's reproducers and a table of functions that the layout and the
+input order disagree about, static, static PIE and shared with a dynamic PIE,
+with and without GC, on both paths and on one and three lanes into the same
+bytes, and with `--cross-check` against GNU ld and lld.
 
 `test-checker-driver`'s `check_test_driver_patchable`
 (`c_check_patchable_driver_test.c`) compares `-c`'s objects (vector, scalar

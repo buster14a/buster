@@ -500,6 +500,8 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
             "invalid link representation",
             "an IFUNC that the loader can't bind as a dynamic symbol, which a shared library doesn't take yet",
             "a compressed debug section whose zlib stream doesn't decompress to its size",
+            "an SHF_LINK_ORDER section that can't be ordered: its sh_link section isn't in the output, or sections without the flag share its "
+            "__start_/__stop_ name",
         };
         // An IFUNC's refusal says why for the kind (foreign_link_refuse_ifuncs).
         const char* ifunc = runtime_kind_is_static(kind) ? "an IFUNC whose IRELATIVE relocation nothing applies: the entry isn't glibc's startup (the system's "
@@ -1091,6 +1093,16 @@ static int foreign_driver_link(ForeignDriverRun* run)
             fprintf(stderr, "link-foreign: string merging failed (%u)\n", (unsigned)error);
         }
     }
+    // The SHF_LINK_ORDER sections' links, by the atoms that will be written (foreign_link_publish_orders).
+    if (succeeded && !driver.help)
+    {
+        const ForeignLinkResult result = foreign_link_publish_orders(&converted, &foreign, &arena);
+        succeeded = result.error == FOREIGN_LINK_ERROR_NONE;
+        if (!succeeded && !driver.quiet)
+        {
+            foreign_driver_conversion_error(&foreign, result, driver.kind);
+        }
+    }
     ends[FOREIGN_DRIVER_STAGE_MERGE_STRINGS] = foreign_driver_now();
     write_begin = ends[FOREIGN_DRIVER_STAGE_MERGE_STRINGS];
     uint64_t* slot_sizes = 0;
@@ -1177,6 +1189,14 @@ static int foreign_driver_link(ForeignDriverRun* run)
             if (failure->cause != EXECUTABLE_CAUSE_NONE)
             {
                 fprintf(stderr, " (%s)", foreign_driver_executable_cause_name(failure->cause));
+            }
+            // The symbol's name, where it has one: a __start_ or __stop_ name whose SHF_LINK_ORDER sections section GC
+            // dropped is one, as lld finds such a name undefined.
+            const Link* written_link = &converted.link;
+            const NameId failed_name = failure->symbol != 0 && failure->symbol < written_link->symbols.count ? written_link->symbols.name[failure->symbol] : 0;
+            if (failed_name != 0 && failed_name < written_link->names.count)
+            {
+                fprintf(stderr, ": %.*s", (int)written_link->names.length[failed_name], (const char*)written_link->names.bytes[failed_name]);
             }
             fprintf(stderr, " (atom %u, symbol %u, fixup %u", failure->atom, failure->symbol, failure->fixup);
             if (failure->cause != EXECUTABLE_CAUSE_NONE)
