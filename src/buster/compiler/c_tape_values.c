@@ -2895,6 +2895,69 @@ static const uint8_t tape_token_swapped[TAPE_KIND_COUNT] = {
     [TAPE_NE] = TAPE_NE,
 };
 
+// A sum or a difference of the last product made and another operand, fused as clang's (#4451, tape_cc_fma_operands
+// chose it: TapeCC.fma_fuse says which operand is the product). The product's instruction is the last one made: it is
+// taken back (its relocations too), its other operand is put in a register again, the sum's other operand is converted
+// and loaded, and one VEX instruction makes the result in the product's register: vfmadd213 (p + c, c + p), vfmsub213
+// (p - c) or vfnmadd213 (c - p), each `product's register = other operand * it +- c`.
+static __attribute__((noinline, cold)) void tape_cc_fma_fuse(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t ca, uint32_t cb)
+{
+    const bool right = cc->fma_fuse == 2u;
+    const bool again = cc->fma_fuse == 3u;
+    cc->fma_fuse = 0;
+    TapeValue* const product = right ? b : a;
+    TapeValue* const other = right ? a : b;
+    const uint32_t cls = right ? cb : ca;
+    const uint32_t other_class = right ? ca : cb;
+    const uint32_t type = tape_class_types[cls];
+    TapeValue factor = cc->fma_b;
+    if (again)
+    {
+        // The product, made before the other operand's code, is made again into the FMA from its operands' sources
+        // (constants, objects nothing has written since: tape_cc_fma_again); its register is free for the first.
+        cc->xmm_free |= 1u << product->reg;
+        *product = cc->fma_a_source;
+        tape_cc_to_xmm(cc, product, cls);
+        factor = cc->fma_b_source;
+        tape_cc_to_xmm(cc, &factor, cls);
+    }
+    else
+    {
+        // The product's instruction is taken back; its other operand stays in its register, held while the sum's
+        // is loaded, or its memory is loaded again.
+        cc->cp = cc->text + cc->fma_at;
+        cc->compiled->reloc_counts[TAPE_SECTION_TEXT] = cc->fma_relocs_at;
+        if (factor.kind == TAPE_VALUE_XMM)
+        {
+            cc->xmm_free &= ~(1u << factor.reg);
+        }
+        else
+        {
+            tape_cc_to_xmm(cc, &factor, cls);
+        }
+    }
+    if (other_class != cls)
+    {
+        tape_cc_convert(cc, other, other_class, type);
+    }
+    tape_cc_to_xmm(cc, other, cls);
+    const uint32_t opcode = token == TAPE_PLUS ? 0xa9u : (right ? 0xadu : 0xabu);
+    const uint32_t reg = product->reg;
+    const uint32_t vvvv = factor.reg;
+    const uint32_t rm = other->reg;
+    uint8_t* const p = cc->cp;
+    p[0] = 0xc4;
+    p[1] = (uint8_t)((((reg >> 3) ^ 1u) << 7) | (1u << 6) | (((rm >> 3) ^ 1u) << 5) | 2u);
+    p[2] = (uint8_t)(((cls == TAPE_CLASS_F64 ? 1u : 0u) << 7) | ((~vvvv & 15u) << 3) | 1u);
+    p[3] = (uint8_t)opcode;
+    p[4] = (uint8_t)(0xc0u | ((reg & 7u) << 3) | (rm & 7u));
+    cc->cp = p + 5;
+    cc->xmm_free |= 1u << factor.reg;
+    tape_cc_release(cc, other);
+    cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
+    *a = (TapeValue){ .type = type, .kind = TAPE_VALUE_XMM, .reg = (uint8_t)reg };
+}
+
 static __attribute__((noinline)) void tape_cc_binary_float(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t ca, uint32_t cb)
 {
     // (A double's under #pragma clang fp eval_method(double), tape_cc_fp_eval.)
@@ -3021,16 +3084,38 @@ static __attribute__((noinline)) void tape_cc_binary_float(TapeCC* cc, uint32_t 
             default: tape_cc_bail(cc, "an operator that floating operands don't have"); break;
         }
         op |= BUSTER_TAPE_X_0F | (cls == TAPE_CLASS_F64 ? BUSTER_TAPE_X_F2 : BUSTER_TAPE_X_F3);
+        const TapeValue a_source = *a;
         tape_cc_to_xmm(cc, a, cls);
         tape_cc_ready(cc, b);
+        const TapeValue b_source = *b;
+        if (((BUSTER_TAPE_KINDS_MEMORY >> b->kind) & 1u) == 0)
+        {
+            tape_cc_to_xmm(cc, b, cls);
+        }
+        // (A product's instruction, which a sum may take back to fuse: tape_cc_fma_fuse, #4451.)
+        const uint32_t at = (uint32_t)(cc->cp - cc->text);
+        const uint32_t relocs_at = cc->compiled->reloc_counts[TAPE_SECTION_TEXT];
+        const TapeValue operand = *b;
         if (((BUSTER_TAPE_KINDS_MEMORY >> b->kind) & 1u) != 0)
         {
             tape_x_rm(cc, op, a->reg, b, 0);
         }
         else
         {
-            tape_cc_to_xmm(cc, b, cls);
             tape_x_rr(cc, op, a->reg, b->reg);
+        }
+        if (token == TAPE_STAR)
+        {
+            cc->fma_at = at;
+            cc->fma_end = (uint32_t)(cc->cp - cc->text);
+            cc->fma_relocs_at = relocs_at;
+            cc->fma_relocs_end = cc->compiled->reloc_counts[TAPE_SECTION_TEXT];
+            cc->fma_slot = (uint32_t)(a - cc->values);
+            cc->fma_reg = a->reg;
+            cc->fma_b = operand;
+            cc->fma_a_source = a_source;
+            cc->fma_b_source = b_source;
+            cc->fma_effects = cc->seq_mods + cc->calls;
         }
         tape_cc_release(cc, b);
         cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
@@ -4418,6 +4503,10 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
             if (__builtin_expect(tape_cc_fp_eval(cc) == TAPE_CLASS_F80, 0))
             {
                 tape_cc_binary_f80(cc, token, a, b, ca, cb);
+            }
+            else if (__builtin_expect(cc->fma_fuse != 0, 0))
+            {
+                tape_cc_fma_fuse(cc, token, a, b, ca, cb);
             }
             else
             {

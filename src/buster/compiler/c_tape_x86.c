@@ -1113,6 +1113,21 @@ struct TapeCC
     uint32_t fma_pragma;       // a pragma that may set contraction was read (BUSTER_TAPE_FP_CONTRACT)
     uint64_t fma_marks[BUSTER_TAPE_VALUE_STACK / 64u];
     uint32_t fma_types[BUSTER_TAPE_VALUE_STACK]; // a marked place's product's type: a conversion since ends the mark
+    // The last floating product made (tape_cc_binary_float): its instruction's place in .text and its relocations'
+    // (before and after it), the value stack's place and register of its result, its other operand (as the
+    // instruction read it); and, for the operator about to apply, which operand to fuse with it (1 left, 2 right; 3 the
+    // left one made again from its operands' sources, tape_cc_fma_again).
+    uint32_t fma_at;
+    uint32_t fma_end;
+    uint32_t fma_relocs_at;
+    uint32_t fma_relocs_end;
+    uint32_t fma_slot;
+    uint32_t fma_reg;
+    uint32_t fma_fuse;
+    uint32_t fma_effects;      // the unit's effects (tape_cc_init_effects) when the product was made
+    TapeValue fma_b;
+    TapeValue fma_a_source;    // the product's operands as they were before the instruction loaded them
+    TapeValue fma_b_source;
     uint32_t used_symbol_count; // symbols declared with the used attribute, which clang emits whatever names them
     uint32_t used_symbols[BUSTER_TAPE_USED_SYMBOLS];
     // In a link's unit (CTapeRequest.linked), the symbols whose addresses were discarded while the object neither

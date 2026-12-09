@@ -5353,11 +5353,13 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
 // ---------------------------------------------------------------------------------------------------------------------
 // Contraction (#4451). Clang's `on` fuses a floating product and the sum or difference it is an operand of (tryEmitFMulAdd:
 // `a * b + c`, `c - a * b`, `-(a * b) + c`, `x += a * b`) into one FMA where the target has it, which rounds once; the
-// path makes the two operations, whose result differs, and so leaves such a unit to the full pipeline (#1239), which
-// fuses as clang does. Each floating or floating vector product made marks its place on the value stack, with its type;
+// path fuses the shapes it can and leaves a unit with any other to the full pipeline (#1239), which fuses as clang
+// does. Each floating or floating vector product made marks its place on the value stack, with its type;
 // a unary operator, a cast to the same type, a conditional's arms and a comma's right operand carry it (wider than
-// clang's), and a + or - of an operand marked and still of that type leaves. The marks last a statement; none is made
-// where the target has no FMA, contraction is off and no pragma may set it, or in code that isn't kept.
+// clang's). A + or - of an operand marked and still of that type is fused where its product is the last instruction
+// made (tape_cc_fma_fuse: `a * b + c`, `c - a * b` of scalars), and leaves otherwise (a negated or a vector's product,
+// one an operand's code follows, a compound assignment's). The marks last a statement; none is made where the target
+// has no FMA, contraction is off and no pragma may set it, or in code that isn't kept.
 
 // Whether clang may contract here: the unit's target has FMA, or the function's target attribute may give it; and the
 // unit's contraction is on, or a pragma may make it so.
@@ -5417,13 +5419,53 @@ static bool tape_cc_fma_kept(const TapeCC* cc, uint32_t product, uint32_t other)
     return vector ? other_type == type : tape_class_in(other_class, BUSTER_TAPE_CLASSES_INTEGER) || other_class == TAPE_CLASS_F32 || other_class == cls;
 }
 
+// Whether the product at `slot` is the last instruction made, its value where it made it, and the path can fuse there:
+// a scalar's, the unit's target with FMA (no target attribute's), no contraction pragma (whose scope the path doesn't
+// keep: one may turn contraction off), no evaluation method or runtime environment, and not the stream's variant,
+// whose sink has the product already.
+static bool tape_cc_fma_last(TapeCC* cc, uint32_t slot)
+{
+    const TapeValue* const v = cc->values + slot;
+    const uint32_t cls = tape_cc_class(cc, v->type);
+    return !BUSTER_TAPE_STREAM && slot == cc->fma_slot && v->kind == TAPE_VALUE_XMM && v->reg == cc->fma_reg &&
+           (uint32_t)(cc->cp - cc->text) == cc->fma_end && cc->compiled->reloc_counts[TAPE_SECTION_TEXT] == cc->fma_relocs_end &&
+           (cls == TAPE_CLASS_F32 || cls == TAPE_CLASS_F64) && (tape_cc_target_unit(cc) & BUSTER_C_TAPE_FEATURE_FMA) != 0 &&
+           (cc->function_target & BUSTER_TAPE_TARGET_ATTRIBUTE) == 0 && cc->fma_pragma == 0 && tape_cc_fp_eval(cc) == 0 && !tape_cc_fp_runtime(cc);
+}
+
+// Whether the left product at `slot`, which code for the other operand followed, can be made again from its operands'
+// sources: each a constant, a static object's, or a named local's (not a temporary's slot, which the code since may
+// reuse), none volatile, and no effect since (an assignment, ++, --, a call: tape_cc_init_effects), so that they hold
+// what they held; with the conditions tape_cc_fma_last asks of a product but its place in the code.
+static bool tape_cc_fma_again(TapeCC* cc, uint32_t slot)
+{
+    const TapeValue* const v = cc->values + slot;
+    const uint32_t cls = tape_cc_class(cc, v->type);
+    bool sources = true;
+    for (uint32_t i = 0; i < 2u; i += 1)
+    {
+        const TapeValue* const source = i == 0 ? &cc->fma_a_source : &cc->fma_b_source;
+        const bool named = source->kind == TAPE_VALUE_LOCAL && source->reg == TAPE_RBP && source->disp >= -cc->locals;
+        sources = sources && (source->kind == TAPE_VALUE_IMM || source->kind == TAPE_VALUE_GLOBAL || named) && (source->type & BUSTER_TAPE_TYPE_VOLATILES) == 0;
+    }
+    return !BUSTER_TAPE_STREAM && sources && slot == cc->fma_slot && v->kind == TAPE_VALUE_XMM && v->reg == cc->fma_reg &&
+           cc->seq_mods + cc->calls == cc->fma_effects && (cls == TAPE_CLASS_F32 || cls == TAPE_CLASS_F64) &&
+           (tape_cc_target_unit(cc) & BUSTER_C_TAPE_FEATURE_FMA) != 0 && (cc->function_target & BUSTER_TAPE_TARGET_ATTRIBUTE) == 0 &&
+           cc->fma_pragma == 0 && tape_cc_fp_eval(cc) == 0 && !tape_cc_fp_runtime(cc);
+}
+
 static __attribute__((noinline, cold)) void tape_cc_fma_operands(TapeCC* cc, uint32_t token, uint32_t slot)
 {
     const bool left = tape_cc_fma_mark(cc, slot) != 0 && tape_cc_fma_kept(cc, slot, slot + 1u);
     const bool right = tape_cc_fma_mark(cc, slot + 1u) != 0 && tape_cc_fma_kept(cc, slot + 1u, slot);
     const bool sum = token == TAPE_PLUS || token == TAPE_MINUS;
     const bool compound = token == TAPE_PLUS_ASSIGN || token == TAPE_MINUS_ASSIGN;
-    if (((sum && (left || right)) || (compound && right)) && cc->dead == 0)
+    // Clang fuses the left operand's product where both are; the path fuses the one its last instruction made.
+    const uint32_t fuse = !sum || cc->dead != 0 ? 0u
+                          : left ? (tape_cc_fma_last(cc, slot) ? 1u : (tape_cc_fma_again(cc, slot) ? 3u : 0u))
+                                 : (right && tape_cc_fma_last(cc, slot + 1u) ? 2u : 0u);
+    cc->fma_fuse = fuse;
+    if (fuse == 0 && ((sum && (left || right)) || (compound && right)) && cc->dead == 0)
     {
         tape_cc_bail(cc, "a floating product's sum or difference, which clang fuses where the target has FMA (#4451)");
     }

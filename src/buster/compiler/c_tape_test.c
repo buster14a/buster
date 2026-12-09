@@ -8848,10 +8848,11 @@ static bool tape_test_unreached(TapeTestPaths* paths, const char* tape_log)
     return ok;
 }
 
-// Contraction (#4451): on a target with FMA and contraction on, clang fuses a floating product and its sum, which the
-// path doesn't, so it leaves such a unit (to the full pipeline, which fuses as clang does); without FMA or contraction
-// it writes the unit, as it does one whose products clang doesn't fuse. Each written run's result is clang 23.1's for the
-// same options at -O0 (at -O2 -fwrapv and under UBSan with -ffp-contract=off too).
+// Contraction (#4451): on a target with FMA and contraction on, clang fuses a floating product and its sum. The path
+// fuses fused.c's shapes; leaves.c's it leaves (to the full pipeline, which fuses as clang does), as it does a unit
+// with a contraction pragma there; without FMA or contraction it writes each unfused, and converted.c's products clang
+// doesn't fuse. Each written run's result is clang 23.1's for the same options at -O0 (and under UBSan; at -O2 -fwrapv
+// too with -ffp-contract=off). (The loader runs the FMA instructions: a host of the compiler has them.)
 static bool tape_test_contraction(TapeTestPaths* paths, const char* tape_log)
 {
     static const struct
@@ -8861,10 +8862,12 @@ static bool tape_test_contraction(TapeTestPaths* paths, const char* tape_log)
         bool leaves;
         int64_t result;
     } cases[] = {
-        { "tests/tape/contraction/fused.c", { "-O0", NULL }, false, 3028 },
-        { "tests/tape/contraction/fused.c", { "-march=znver5", NULL }, true, 0 },
-        { "tests/tape/contraction/fused.c", { "-march=znver5", "-ffp-contract=off" }, false, 3028 },
-        { "tests/tape/contraction/fused.c", { "-march=znver5", "-ffp-contract=fast" }, false, 3028 },
+        { "tests/tape/contraction/fused.c", { "-O0", NULL }, false, INT64_C(-6917529027641081846) },
+        { "tests/tape/contraction/fused.c", { "-march=znver5", NULL }, false, INT64_C(-6917529027641080701) },
+        { "tests/tape/contraction/fused.c", { "-march=znver5", "-ffp-contract=off" }, false, INT64_C(-6917529027641081846) },
+        { "tests/tape/contraction/fused.c", { "-march=znver5", "-ffp-contract=fast" }, false, INT64_C(-6917529027641081846) },
+        { "tests/tape/contraction/leaves.c", { "-O0", NULL }, false, 5 },
+        { "tests/tape/contraction/leaves.c", { "-march=znver5", NULL }, true, 0 },
         { "tests/tape/contraction/pragma.c", { "-O0", NULL }, false, 26 },
         { "tests/tape/contraction/pragma.c", { "-march=znver5", "-ffp-contract=off" }, true, 0 },
         { "tests/tape/contraction/converted.c", { "-march=znver5", NULL }, false, 571 },

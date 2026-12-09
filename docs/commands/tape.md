@@ -2235,18 +2235,30 @@ a jump reaches runs) and `kept.c` (eight that clang keeps, each its own undefine
 
 Clang's default `-ffp-contract=on` fuses a floating product and the sum or difference it is an operand of (`a * b + c`,
 `c - a * b`, `-(a * b) + c`, `x += a * b`, of scalars and floating vectors) into one FMA where the target has it, which
-rounds once. The path doesn't fuse: it leaves such a unit to the full pipeline, which fuses as clang does (#1239). The
-driver's answer for the unit's target features has `BUSTER_C_TAPE_FEATURE_FMA` and `BUSTER_C_TAPE_FEATURE_CONTRACT`
-(clang's `on`); where both hold, or the function has a target attribute, or a contraction pragma was read, each floating
-product the reducer makes marks its place on the value stack with its type (`tape_cc_fma_product`); a unary operator, a
-cast to the same type, a conditional's arms and a comma's right operand carry the mark, and a `+`, `-`, `+=` or `-=` of
-an operand still marked and of the sum's type leaves (`tape_cc_fma_operands`). A conversion between (to a wider or an
-integer type) ends it, as it does clang's. The marks last a statement, and an expression, a compound literal's element
-and a comma's right operand start above them. Without FMA (`-march` unset), with `-ffp-contract=off` or `fast` (whose
--O0 code clang leaves unfused) the path writes the unit as before. Of `tests/`, eight units the path wrote unfused under
-the differential's `-march=znver5` leave now, each one whose clang object has an FMA; no unit it still writes has one.
-`test-tape`'s `tape_test_contraction` holds `tests/tape/contraction/`: fused sums leave on znver5 and are written and run
-without FMA or contraction, a pragma's leave, and the products clang doesn't fuse written.
+rounds once. The driver's answer for the unit's target features has `BUSTER_C_TAPE_FEATURE_FMA` and
+`BUSTER_C_TAPE_FEATURE_CONTRACT` (clang's `on`); where both hold, or the function has a target attribute, or a
+contraction pragma was read, each floating product the reducer makes marks its place on the value stack with its type
+(`tape_cc_fma_product`); a unary operator, a cast to the same type, a conditional's arms and a comma's right operand
+carry the mark, and an expression, a compound literal's element and a comma's right operand start above the marks. A
+conversion between (to a wider or an integer type) ends it, as it does clang's. At a `+` or `-` of a marked operand
+(`tape_cc_fma_operands`):
+
+- **Fused** (`tape_cc_fma_fuse`), for scalars where the unit's target has FMA, no pragma or evaluation method or
+  floating environment is in play, and clang's operand is the one the path can take (the left product where both are):
+  where the product's `mulsd` is the last instruction made, it is taken back (its relocations too) and one
+  `vfmadd213`, `vfmsub213` or `vfnmadd213` makes the sum in the product's register; where the other operand's code
+  followed it, a left product whose operands are constants, static objects or named locals, none volatile, with no
+  assignment, `++`, `--` or call since (`tape_cc_fma_again`), is made again into the FMA from them and the first product
+  is left unused. The sum's other operand is converted first where it is an integer (`ms * 10.0 + *z - '0'`).
+- **Left** to the full pipeline (#1239), which fuses as clang does: every other shape (a negated product's sum, a
+  compound assignment's, a vector's, a left product of computed operands that other code followed).
+
+Without FMA (`-march` unset), with `-ffp-contract=off` or `fast` (whose -O0 code clang leaves unfused) nothing is
+marked and the path writes the unit as before. Under the differential's `-march=znver5`, sqlite3.c keeps the path with
+clang's nine FMAs (`setRawDateNumber`'s and the date functions'), and its run agrees with clang's build; shell.c's
+`timeDiff` (a computed operand) leaves. `test-tape`'s `tape_test_contraction` holds `tests/tape/contraction/`: fused.c's
+six shapes fused on znver5 and unfused without FMA or contraction, each run clang's; leaves.c's shapes and a pragma's
+unit leave; converted.c's products clang doesn't fuse written.
 
 ## Smaller semantic gaps (#4591, #4601, #4642)
 
