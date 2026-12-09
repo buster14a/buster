@@ -2006,15 +2006,18 @@ static void asm_operand(AsmParser* parser, uint32_t end, bool branch, X86Operand
     }
     uint32_t segment_at = parser->at;
     segment_at += segment_at < end && parser->tokens[segment_at].kind == '%';
-    // FS's, GS's or SS's override (the encoder's BUSTER_X86_SEGMENT_FS, _GS and _SS).
+    // FS's, GS's or SS's override (the encoder's BUSTER_X86_SEGMENT_FS, _GS and _SS), or ES's, CS's or DS's, which 64-bit
+    // mode's forms don't have: their prefix byte (#4544: GCC's Intel syntax writes an absolute address `QWORD PTR ds:16`).
     const bool colon = !immediate && segment_at + 1 < end && parser->tokens[segment_at + 1].kind == ':';
+    const uint8_t prefix = !colon ? 0 : asm_is_case(parser, segment_at, "ds") ? 0x3e : asm_is_case(parser, segment_at, "es") ? 0x26 : asm_is_case(parser, segment_at, "cs") ? 0x2e : 0;
     if (colon && (asm_is_case(parser, segment_at, "fs") || asm_is_case(parser, segment_at, "gs") || asm_is_case(parser, segment_at, "ss")))
     {
         operand->segment = asm_is_case(parser, segment_at, "fs") ? BUSTER_X86_SEGMENT_FS : asm_is_case(parser, segment_at, "gs") ? BUSTER_X86_SEGMENT_GS : BUSTER_X86_SEGMENT_SS;
         parser->at = segment_at + 2;
     }
+    parser->at = prefix != 0 ? segment_at + 2 : parser->at;
     const uint16_t width = operand->width;
-    const uint8_t segment = operand->segment;
+    const uint8_t segment = operand->segment | prefix;
     if (!immediate && width == 0 && segment == 0 && asm_read_register(parser, end, operand))
     {
         if (operand->class == 255 || (branch && !parser->options.intel && !indirect))
@@ -2090,6 +2093,10 @@ static void asm_operand(AsmParser* parser, uint32_t end, bool branch, X86Operand
     {
         asm_fail(parser, location, "segment override requires memory");
     }
+    // GNU as writes DS's override only where it isn't the address's default segment: SS is a base of RBP's or RSP's
+    // (EBP's or ESP's), not R13's or R12's, whose low bits are theirs.
+    const bool stack = (operand->mode & BUSTER_X86_MODE_BASE) && (operand->base == X86_REGISTER_RBP || operand->base == X86_REGISTER_RSP);
+    operand->prefix = prefix == 0x3e && !stack ? 0 : prefix;
     operand->value = expression->value;
     operand->symbolic = expression->plus != 0 || expression->minus != 0;
 }
@@ -3162,9 +3169,33 @@ static void asm_instruction(AsmParser* parser, uint32_t end, uint32_t encoding)
         }
         // GNU as gives an instruction the row a `.loc` left waiting (#1115), before its prefixes.
         asm_line_instruction(parser, location);
+        // An ES, CS or DS override's byte (asm_operand, #4544), which comes first, as the string operands' segment does
+        // (they take every operand, so an instruction has one or the other).
+        uint32_t overrides = 0;
         for (uint32_t i = 0; i < instruction->request.count; i += 1)
         {
-            instruction->address32 |= instruction->request.operands[i].kind == X86_OPERAND_MEMORY && instruction->request.operands[i].address_size == 4;
+            const X86Operand* operand = &instruction->request.operands[i];
+            instruction->address32 |= operand->kind == X86_OPERAND_MEMORY && operand->address_size == 4;
+            string_prefixes[0] = operand->prefix != 0 ? operand->prefix : string_prefixes[0];
+            string_prefix_count |= operand->prefix != 0;
+            overrides += operand->prefix != 0 || operand->segment != 0;
+        }
+        if (overrides > 1 && parser->result.error == 0)
+        {
+            asm_fail(parser, location, "more than one segment override");
+        }
+        // A waiting x87 store's FWAIT (9B) comes before the override, as GNU as writes `fstsw word ptr es:[rax]`: the
+        // prefix takes both, and the instruction is its no-wait form (fnstsw), whose bytes follow the 9B.
+        static const char* const waiting[][2] = { { "fstsw", "fnstsw" }, { "fstcw", "fnstcw" }, { "fstenv", "fnstenv" }, { "fsave", "fnsave" } };
+        for (uint32_t i = 0; string_prefix_count == 1 && overrides == 1 && i < BUSTER_ARRAY_LENGTH(waiting); i += 1)
+        {
+            if (x86_match_name(instruction->request.mnemonic, waiting[i][0]))
+            {
+                instruction->request.mnemonic = (String8){ .pointer = (char*)waiting[i][1], .length = strlen(waiting[i][1]) };
+                string_prefixes[1] = string_prefixes[0];
+                string_prefixes[0] = 0x9b;
+                string_prefix_count = 2;
+            }
         }
         if (instruction->address32 && parser->code && parser->result.error == 0)
         {
@@ -3176,7 +3207,7 @@ static void asm_instruction(AsmParser* parser, uint32_t end, uint32_t encoding)
         {
             // Code that another function's records hold has no bytes but its records': its caller assembles it whole.
             parser->directive = true;
-            asm_fail(parser, location, "inline assembly's string instruction operands that need a prefix are its unit's");
+            asm_fail(parser, location, "inline assembly's string instruction operands and segment overrides that need a prefix are its unit's");
         }
         else if (string_prefix_count != 0 && parser->result.error == 0)
         {

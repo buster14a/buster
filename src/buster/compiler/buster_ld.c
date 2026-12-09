@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+//
+// Standalone thin linker executable hosting the foreign linker directly.
+// Avoids mapping and advising the full compiler executable for link-foreign invocations.
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include <stdint.h>
+#include <inttypes.h>
+#include <stdbool.h>
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <limits.h>
+#include <assert.h>
+#include <errno.h>
+#include <time.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+
+#include "host_isa.h"
+#include "buster/compiler/string8.h"
+
+#define BUSTER_COMPILE_TIME_STRING_LENGTH(literal) (sizeof(literal) - 1)
+#define BUSTER_S8_INIT(literal) { literal, BUSTER_COMPILE_TIME_STRING_LENGTH(literal) }
+#define BUSTER_S8(literal) ((String8)BUSTER_S8_INIT(literal))
+#define BUSTER_LINKER_ENTRY static
+
+// buster-ld links standalone rather than with main.c's units; do not emit extern ASan references to main.c's tables.
+#ifdef BUSTER_EXECUTABLE_UNIT
+#undef BUSTER_EXECUTABLE_UNIT
+#endif
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
+#include "buster/compiler/x86_64_encoder.c"
+#pragma clang diagnostic pop
+
+#include "buster/compiler/lane.c"
+#include "buster/compiler/link.c"
+#include "buster/compiler/object_writer.c"
+#include "buster/compiler/import.c"
+#include "buster/compiler/runtime.c"
+#include "buster/compiler/bind.c"
+#include "buster/compiler/executable.c"
+#include "buster/compiler/dynamic.c"
+#include "buster/compiler/inflate.c"
+#define BUSTER_LD_DAEMON 1
+#include "buster/compiler/foreign.c"
+#include "buster/compiler/foreign_unwind.c"
+#include "buster/compiler/foreign_gc.c"
+#include "buster/compiler/foreign_link.c"
+#include "buster/compiler/foreign_gc_link.c"
+#include "buster/compiler/foreign_unwind_dedup.c"
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
+#include "buster/compiler/foreign_unwind_dedup_link.c"
+#pragma clang diagnostic pop
+#include "buster/compiler/foreign_strings.c"
+#include "buster/compiler/foreign_strings_link.c"
+#include "buster/compiler/foreign_driver.c"
+#include "buster/compiler/main_response.c"
+#include "buster/compiler/buster_ld_daemon.c"
+
+#if defined(BUSTER_HOST_STATIC) && BUSTER_HOST_STATIC
+void __wrap___register_frame_info(const void* begin, void* object);
+void* __wrap___deregister_frame_info(const void* begin);
+
+void __wrap___register_frame_info(const void* begin, void* object)
+{
+    (void)begin;
+    (void)object;
+}
+
+void* __wrap___deregister_frame_info(const void* begin)
+{
+    (void)begin;
+    return NULL;
+}
+#endif
+
+static bool buster_ld_parse_uint32(const char* text, uint32_t* out)
+{
+    uint64_t val = 0;
+    bool ok = text != 0 && text[0] != 0;
+    for (const char* p = text; ok && *p != 0; p += 1)
+    {
+        ok = *p >= '0' && *p <= '9';
+        val = val * 10 + (uint64_t)(*p - '0');
+        ok = ok && val <= UINT32_MAX;
+    }
+    if (ok)
+    {
+        *out = (uint32_t)val;
+    }
+    return ok;
+}
+
+int main(int argc, char** argv)
+{
+    int result = 1;
+    arena_limits_fix();
+    arena_page_policy(getenv("BUSTER_HUGE_PAGES"), true);
+
+    bool is_daemon = false;
+    bool is_stop = false;
+    bool is_ping = false;
+    const char* socket_path = getenv("BUSTER_LD_SOCKET");
+    uint32_t daemon_lanes = 0;
+    bool mode_valid = true;
+
+    for (int i = 1; mode_valid && i < argc; i += 1)
+    {
+        if (strcmp(argv[i], "--daemon") == 0)
+        {
+            is_daemon = true;
+        }
+        else if (strcmp(argv[i], "--stop") == 0)
+        {
+            is_stop = true;
+        }
+        else if (strcmp(argv[i], "--ping") == 0)
+        {
+            is_ping = true;
+        }
+        else if (strcmp(argv[i], "--socket") == 0)
+        {
+            mode_valid = i + 1 < argc && argv[i + 1][0] != 0;
+            if (mode_valid)
+            {
+                socket_path = argv[++i];
+            }
+        }
+        else if (foreign_starts_with(argv[i], "--socket="))
+        {
+            const char* val = argv[i] + 9;
+            mode_valid = val[0] != 0;
+            socket_path = val;
+        }
+        else if (strcmp(argv[i], "--lanes") == 0 && i + 1 < argc)
+        {
+            mode_valid = buster_ld_parse_uint32(argv[i + 1], &daemon_lanes);
+            i += 1;
+        }
+        else if (foreign_starts_with(argv[i], "--lanes="))
+        {
+            mode_valid = buster_ld_parse_uint32(argv[i] + 8, &daemon_lanes);
+        }
+    }
+
+    if (!mode_valid)
+    {
+        fprintf(stderr, "buster-ld: invalid --socket or --lanes value\n");
+    }
+    else if (is_daemon)
+    {
+        result = buster_ld_daemon_run(socket_path, daemon_lanes);
+    }
+    else if (is_stop || is_ping)
+    {
+        if (socket_path == 0 || socket_path[0] == 0)
+        {
+            fprintf(stderr, "buster-ld: %s requires --socket PATH or BUSTER_LD_SOCKET\n", is_stop ? "--stop" : "--ping");
+        }
+        else
+        {
+            int client_exit = 1;
+            const DaemonRequestKind req_kind = is_stop ? DAEMON_REQ_STOP : DAEMON_REQ_PING;
+            if (buster_ld_client_request(socket_path, req_kind, 0, 0, &client_exit))
+            {
+                result = client_exit;
+            }
+            else
+            {
+                fprintf(stderr, "buster-ld: cannot connect to daemon socket %s\n", socket_path);
+            }
+        }
+    }
+    else
+    {
+        int client_exit = 1;
+        const bool forward = socket_path != 0 && socket_path[0] != 0;
+        const int send_argc = argc > 1 ? argc - 1 : 0;
+        char** const send_argv = argc > 1 ? argv + 1 : argv;
+        if (forward && buster_ld_client_request(socket_path, DAEMON_REQ_LINK, send_argc, send_argv, &client_exit))
+        {
+            result = client_exit;
+        }
+        else if (main_response_expand(&argc, &argv))
+        {
+            if (forward)
+            {
+                char** const stripped = argc > 0 ? malloc((size_t)(argc + 1) * sizeof(char*)) : 0;
+                if (stripped != 0)
+                {
+                    int scount = 1;
+                    stripped[0] = argv[0];
+                    const int start_i = argc > 1 && strcmp(argv[1], "link-foreign") == 0 ? 2 : 1;
+                    for (int i = start_i; i < argc; i += 1)
+                    {
+                        if (strcmp(argv[i], "--socket") == 0 && i + 1 < argc)
+                        {
+                            i += 1;
+                        }
+                        else if (!foreign_starts_with(argv[i], "--socket="))
+                        {
+                            stripped[scount++] = argv[i];
+                        }
+                    }
+                    stripped[scount] = 0;
+                    result = run_foreign_link(scount - 1, stripped + 1);
+                    if (BUSTER_SANITIZER_RESOURCES)
+                    {
+                        free(stripped);
+                        main_response_release(&main_response_arguments);
+                    }
+                }
+                else
+                {
+                    const bool has_subcommand = argc > 1 && strcmp(argv[1], "link-foreign") == 0;
+                    const int count = has_subcommand ? argc - 2 : (argc > 1 ? argc - 1 : 0);
+                    char** const arguments = has_subcommand ? argv + 2 : (argc > 1 ? argv + 1 : argv);
+                    result = run_foreign_link(count, arguments);
+                    if (BUSTER_SANITIZER_RESOURCES)
+                    {
+                        main_response_release(&main_response_arguments);
+                    }
+                }
+            }
+            else
+            {
+                const bool has_subcommand = argc > 1 && strcmp(argv[1], "link-foreign") == 0;
+                const int count = has_subcommand ? argc - 2 : (argc > 1 ? argc - 1 : 0);
+                char** const arguments = has_subcommand ? argv + 2 : (argc > 1 ? argv + 1 : argv);
+                result = run_foreign_link(count, arguments);
+                if (BUSTER_SANITIZER_RESOURCES)
+                {
+                    main_response_release(&main_response_arguments);
+                }
+            }
+            lane_exit_helper_start();
+        }
+    }
+    return result;
+}

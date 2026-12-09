@@ -1,0 +1,627 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+//
+// Ultra-thin AF_UNIX client for buster-ld daemon, falling back to execve of sibling buster-ld when no daemon is live.
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define BUSTER_LD_MAGIC 0x36444C42u // "BLD6"
+#define BUSTER_LD_MAX_PAYLOAD (32u << 20)
+#define BUSTER_LD_STACK_WIRE 65536u
+#define BUSTER_LD_MAX_CWD 4096u
+
+typedef struct BldWireRequest BldWireRequest;
+struct BldWireRequest
+{
+    uint32_t magic;
+    uint32_t kind;
+    uint32_t argc;
+    uint32_t payload_bytes;
+};
+
+typedef struct BldWireResponse BldWireResponse;
+struct BldWireResponse
+{
+    uint32_t magic;
+    int32_t exit_code;
+    uint32_t stderr_bytes;
+};
+
+static size_t bld_strlen(const char* s)
+{
+    size_t n = 0;
+    while (1)
+    {
+        const char* p = s;
+        __asm__ volatile("" : "+r"(p));
+        if (p[n] == 0)
+        {
+            break;
+        }
+        n += 1;
+    }
+    return n;
+}
+
+static bool bld_streq(const char* a, const char* b)
+{
+    size_t i = 0;
+    while (a[i] != 0 && a[i] == b[i])
+    {
+        i += 1;
+    }
+    return a[i] == b[i];
+}
+
+static bool bld_starts_with(const char* s, const char* prefix)
+{
+    size_t i = 0;
+    while (prefix[i] != 0 && s[i] == prefix[i])
+    {
+        i += 1;
+    }
+    return prefix[i] == 0;
+}
+
+#if defined(BUSTER_LD_CLIENT_LIBC) && BUSTER_LD_CLIENT_LIBC
+
+#include <errno.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+static void bld_copy(void* dst, const void* src, size_t len)
+{
+    if (len != 0)
+    {
+        memcpy(dst, src, len);
+    }
+}
+
+static int bld_connect_unix(const char* socket_path)
+{
+    int result = -1;
+    if (socket_path != 0 && socket_path[0] != 0)
+    {
+        const size_t len = strlen(socket_path);
+        struct sockaddr_un addr = { 0 };
+        if (len < sizeof(addr.sun_path))
+        {
+            const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+            if (fd >= 0)
+            {
+                addr.sun_family = AF_UNIX;
+                memcpy(addr.sun_path, socket_path, len + 1);
+                const socklen_t alen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + len + 1);
+                int rc = -1;
+                do
+                {
+                    rc = connect(fd, (const struct sockaddr*)&addr, alen);
+                }
+                while (rc < 0 && errno == EINTR);
+                if (rc == 0)
+                {
+                    result = fd;
+                }
+                else
+                {
+                    close(fd);
+                }
+            }
+        }
+    }
+    return result;
+}
+
+static bool bld_write_all(int fd, const void* buf, size_t len, bool is_socket)
+{
+    const uint8_t* p = buf;
+    size_t off = 0;
+    bool ok = true;
+    while (ok && off < len)
+    {
+        const ssize_t n = is_socket ? send(fd, p + off, len - off, MSG_NOSIGNAL) : write(fd, p + off, len - off);
+        if (n > 0)
+        {
+            off += (size_t)n;
+        }
+        else if (n == 0 || errno != EINTR)
+        {
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+static bool bld_read_all(int fd, void* buf, size_t len)
+{
+    uint8_t* p = buf;
+    size_t off = 0;
+    bool ok = true;
+    while (ok && off < len)
+    {
+        const ssize_t n = read(fd, p + off, len - off);
+        if (n > 0)
+        {
+            off += (size_t)n;
+        }
+        else if (n == 0 || errno != EINTR)
+        {
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+static uint8_t* bld_alloc_wire(size_t size, uint8_t* stack_buf)
+{
+    return size <= BUSTER_LD_STACK_WIRE ? stack_buf : malloc(size);
+}
+
+static void bld_free_wire(uint8_t* ptr, size_t size, const uint8_t* stack_buf)
+{
+    (void)size;
+    if (ptr != stack_buf)
+    {
+        free(ptr);
+    }
+}
+
+static int bld_exec_sibling(char** argv, char** envp)
+{
+    char exe[4096];
+    const ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 16);
+    if (n > 0)
+    {
+        ssize_t slash = n - 1;
+        while (slash >= 0 && exe[slash] != '/')
+        {
+            slash -= 1;
+        }
+        const ssize_t base = slash >= 0 ? slash + 1 : 0;
+        memcpy(exe + base, "buster-ld", 10);
+        execve(exe, argv, envp);
+    }
+    static const char msg[] = "buster-ldc: cannot execute sibling buster-ld\n";
+    bld_write_all(STDERR_FILENO, msg, sizeof(msg) - 1, false);
+    return 127;
+}
+
+static const char* bld_getcwd(char* buf, size_t size)
+{
+    const char* cwd = getcwd(buf, size);
+    return cwd != 0 ? cwd : ".";
+}
+
+#else // Raw Linux x86-64 syscalls (-nostdlib)
+
+#include <sys/syscall.h>
+
+#define BLD_AF_UNIX 1
+#define BLD_SOCK_STREAM 1
+#define BLD_SOCK_CLOEXEC 0x80000
+#define BLD_MSG_NOSIGNAL 0x4000
+#define BLD_EINTR 4
+#define BLD_PROT_READ 1
+#define BLD_PROT_WRITE 2
+#define BLD_MAP_PRIVATE 2
+#define BLD_MAP_ANONYMOUS 0x20
+
+struct bld_sockaddr_un
+{
+    uint16_t sun_family;
+    char sun_path[108];
+};
+
+static inline long bld_sys1(long n, long a1)
+{
+    long ret;
+    __asm__ volatile("syscall" : "=a"(ret) : "a"(n), "D"(a1) : "rcx", "r11", "memory");
+    return ret;
+}
+
+static inline long bld_sys2(long n, long a1, long a2)
+{
+    long ret;
+    __asm__ volatile("syscall" : "=a"(ret) : "a"(n), "D"(a1), "S"(a2) : "rcx", "r11", "memory");
+    return ret;
+}
+
+static inline long bld_sys3(long n, long a1, long a2, long a3)
+{
+    long ret;
+    __asm__ volatile("syscall" : "=a"(ret) : "a"(n), "D"(a1), "S"(a2), "d"(a3) : "rcx", "r11", "memory");
+    return ret;
+}
+
+static inline long bld_sys6(long n, long a1, long a2, long a3, long a4, long a5, long a6)
+{
+    long ret;
+    register long r10 __asm__("r10") = a4;
+    register long r8 __asm__("r8") = a5;
+    register long r9 __asm__("r9") = a6;
+    __asm__ volatile("syscall" : "=a"(ret) : "a"(n), "D"(a1), "S"(a2), "d"(a3), "r"(r10), "r"(r8), "r"(r9) : "rcx", "r11", "memory");
+    return ret;
+}
+
+void* memcpy(void* dst, const void* src, size_t n);
+void* memset(void* dst, int c, size_t n);
+void _start(void);
+
+void* memcpy(void* dst, const void* src, size_t n)
+{
+    uint8_t* d = dst;
+    const uint8_t* s = src;
+    for (size_t i = 0; i < n; i += 1)
+    {
+        __asm__ volatile("" : "+r"(d), "+r"(s) : : "memory");
+        d[i] = s[i];
+    }
+    return dst;
+}
+
+void* memset(void* dst, int c, size_t n)
+{
+    uint8_t* d = dst;
+    const uint8_t v = (uint8_t)c;
+    for (size_t i = 0; i < n; i += 1)
+    {
+        __asm__ volatile("" : "+r"(d) : : "memory");
+        d[i] = v;
+    }
+    return dst;
+}
+
+static void bld_copy(void* dst, const void* src, size_t len)
+{
+    if (len != 0)
+    {
+        memcpy(dst, src, len);
+    }
+}
+
+static int bld_connect_unix(const char* socket_path)
+{
+    int result = -1;
+    if (socket_path != 0 && socket_path[0] != 0)
+    {
+        const size_t len = bld_strlen(socket_path);
+        struct bld_sockaddr_un addr = { 0 };
+        if (len < sizeof(addr.sun_path))
+        {
+            const int fd = (int)bld_sys3(SYS_socket, BLD_AF_UNIX, BLD_SOCK_STREAM | BLD_SOCK_CLOEXEC, 0);
+            if (fd >= 0)
+            {
+                addr.sun_family = BLD_AF_UNIX;
+                bld_copy(addr.sun_path, socket_path, len + 1);
+                const long alen = (long)(offsetof(struct bld_sockaddr_un, sun_path) + len + 1);
+                long rc = -BLD_EINTR;
+                while (rc == -BLD_EINTR)
+                {
+                    rc = bld_sys3(SYS_connect, fd, (long)&addr, alen);
+                }
+                if (rc == 0)
+                {
+                    result = fd;
+                }
+                else
+                {
+                    bld_sys1(SYS_close, fd);
+                }
+            }
+        }
+    }
+    return result;
+}
+
+static bool bld_write_all(int fd, const void* buf, size_t len, bool is_socket)
+{
+    const uint8_t* p = buf;
+    size_t off = 0;
+    bool ok = true;
+    while (ok && off < len)
+    {
+        const long n = is_socket ? bld_sys6(SYS_sendto, fd, (long)(p + off), (long)(len - off), BLD_MSG_NOSIGNAL, 0, 0)
+                                 : bld_sys3(SYS_write, fd, (long)(p + off), (long)(len - off));
+        if (n > 0)
+        {
+            off += (size_t)n;
+        }
+        else if (n != -BLD_EINTR)
+        {
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+static bool bld_read_all(int fd, void* buf, size_t len)
+{
+    uint8_t* p = buf;
+    size_t off = 0;
+    bool ok = true;
+    while (ok && off < len)
+    {
+        const long n = bld_sys3(SYS_read, fd, (long)(p + off), (long)(len - off));
+        if (n > 0)
+        {
+            off += (size_t)n;
+        }
+        else if (n != -BLD_EINTR)
+        {
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+static uint8_t* bld_alloc_wire(size_t size, uint8_t* stack_buf)
+{
+    uint8_t* result = stack_buf;
+    if (size > BUSTER_LD_STACK_WIRE)
+    {
+        const long addr = bld_sys6(SYS_mmap, 0, (long)size, BLD_PROT_READ | BLD_PROT_WRITE, BLD_MAP_PRIVATE | BLD_MAP_ANONYMOUS, -1, 0);
+        result = (unsigned long)addr > (unsigned long)-4096L ? 0 : (uint8_t*)addr;
+    }
+    return result;
+}
+
+static void bld_free_wire(uint8_t* ptr, size_t size, const uint8_t* stack_buf)
+{
+    if (ptr != 0 && ptr != stack_buf)
+    {
+        bld_sys2(SYS_munmap, (long)ptr, (long)size);
+    }
+}
+
+static int bld_exec_sibling(char** argv, char** envp)
+{
+    char exe[4096];
+    const long n = bld_sys3(SYS_readlink, (long)"/proc/self/exe", (long)exe, (long)(sizeof(exe) - 16));
+    if (n > 0)
+    {
+        long slash = n - 1;
+        while (slash >= 0 && exe[slash] != '/')
+        {
+            slash -= 1;
+        }
+        const long base = slash >= 0 ? slash + 1 : 0;
+        bld_copy(exe + base, "buster-ld", 10);
+        bld_sys3(SYS_execve, (long)exe, (long)argv, (long)envp);
+    }
+    static const char msg[] = "buster-ldc: cannot execute sibling buster-ld\n";
+    bld_write_all(2, msg, sizeof(msg) - 1, false);
+    return 127;
+}
+
+static const char* bld_getcwd(char* buf, size_t size)
+{
+    const long r = bld_sys2(SYS_getcwd, (long)buf, (long)size);
+    return r > 0 ? buf : ".";
+}
+
+#endif
+
+static const char* bld_find_env(char** envp, const char* key)
+{
+    const char* found = 0;
+    const size_t klen = bld_strlen(key);
+    for (size_t i = 0; found == 0 && envp != 0 && envp[i] != 0; i += 1)
+    {
+        if (bld_starts_with(envp[i], key))
+        {
+            found = envp[i] + klen;
+        }
+    }
+    return found;
+}
+
+int buster_ldc_entry(int argc, char** argv, char** envp);
+
+int buster_ldc_entry(int argc, char** argv, char** envp)
+{
+    int result = 1;
+    const char* socket_path = bld_find_env(envp, "BUSTER_LD_SOCKET=");
+    uint32_t kind = 0;
+    bool is_daemon = false;
+    bool mode_valid = true;
+
+    for (int i = 1; mode_valid && i < argc; i += 1)
+    {
+        if (bld_streq(argv[i], "--daemon"))
+        {
+            is_daemon = true;
+        }
+        else if (bld_streq(argv[i], "--stop"))
+        {
+            kind = 1;
+        }
+        else if (bld_streq(argv[i], "--ping"))
+        {
+            kind = 2;
+        }
+        else if (bld_streq(argv[i], "--socket"))
+        {
+            mode_valid = i + 1 < argc && argv[i + 1][0] != 0;
+            if (mode_valid)
+            {
+                socket_path = argv[++i];
+            }
+        }
+        else if (bld_starts_with(argv[i], "--socket="))
+        {
+            const char* val = argv[i] + 9;
+            mode_valid = val[0] != 0;
+            socket_path = val;
+        }
+    }
+
+    if (!mode_valid)
+    {
+        static const char msg[] = "buster-ldc: invalid --socket option\n";
+        bld_write_all(2, msg, sizeof(msg) - 1, false);
+    }
+    else if (is_daemon)
+    {
+        result = bld_exec_sibling(argv, envp);
+    }
+    else
+    {
+        const int fd = bld_connect_unix(socket_path);
+        if (fd < 0)
+        {
+            if (kind != 0)
+            {
+                static const char msg[] = "buster-ldc: cannot connect to daemon socket\n";
+                bld_write_all(2, msg, sizeof(msg) - 1, false);
+            }
+            else
+            {
+                result = bld_exec_sibling(argv, envp);
+            }
+        }
+        else
+        {
+            char cwd_buf[BUSTER_LD_MAX_CWD];
+            const char* cwd = bld_getcwd(cwd_buf, sizeof(cwd_buf));
+            const uint32_t cwd_len = (uint32_t)bld_strlen(cwd);
+            uint64_t payload = 4ull + cwd_len + 1ull;
+            uint32_t fwd_argc = 0;
+            bool ok = true;
+            const int start_i = argc > 1 && bld_streq(argv[1], "link-foreign") ? 2 : 1;
+            for (int i = start_i; ok && i < argc; i += 1)
+            {
+                if (bld_streq(argv[i], "--socket") && i + 1 < argc)
+                {
+                    i += 1;
+                }
+                else if (bld_starts_with(argv[i], "--socket=") || bld_streq(argv[i], "--stop") || bld_streq(argv[i], "--ping"))
+                {
+                }
+                else
+                {
+                    payload += 4ull + bld_strlen(argv[i]) + 1ull;
+                    fwd_argc += 1;
+                    ok = payload <= BUSTER_LD_MAX_PAYLOAD;
+                }
+            }
+            if (kind != 0)
+            {
+                fwd_argc = 0;
+                payload = 4ull + cwd_len + 1ull;
+            }
+            const size_t total = sizeof(BldWireRequest) + (size_t)payload;
+            uint8_t stack_buf[BUSTER_LD_STACK_WIRE];
+            uint8_t* wire = ok ? bld_alloc_wire(total, stack_buf) : 0;
+            bool fallback = false;
+            if (wire != 0)
+            {
+                const BldWireRequest req = {
+                    .magic = BUSTER_LD_MAGIC,
+                    .kind = kind,
+                    .argc = fwd_argc,
+                    .payload_bytes = (uint32_t)payload,
+                };
+                bld_copy(wire, &req, sizeof(req));
+                size_t cursor = sizeof(req);
+                bld_copy(wire + cursor, &cwd_len, 4);
+                cursor += 4;
+                bld_copy(wire + cursor, cwd, cwd_len + 1);
+                cursor += cwd_len + 1;
+                if (kind == 0)
+                {
+                    for (int i = start_i; i < argc; i += 1)
+                    {
+                        if (bld_streq(argv[i], "--socket") && i + 1 < argc)
+                        {
+                            i += 1;
+                        }
+                        else if (bld_starts_with(argv[i], "--socket=") || bld_streq(argv[i], "--stop") || bld_streq(argv[i], "--ping"))
+                        {
+                        }
+                        else
+                        {
+                            const uint32_t alen = (uint32_t)bld_strlen(argv[i]);
+                            bld_copy(wire + cursor, &alen, 4);
+                            cursor += 4;
+                            bld_copy(wire + cursor, argv[i], alen + 1);
+                            cursor += alen + 1;
+                        }
+                    }
+                }
+                bool wire_ok = bld_write_all(fd, wire, total, true);
+                bld_free_wire(wire, total, stack_buf);
+                BldWireResponse resp = { 0 };
+                wire_ok = wire_ok && bld_read_all(fd, &resp, sizeof(resp)) && resp.magic == BUSTER_LD_MAGIC && resp.stderr_bytes <= BUSTER_LD_MAX_PAYLOAD;
+                if (wire_ok && resp.stderr_bytes != 0)
+                {
+                    uint8_t* ebuf = bld_alloc_wire(resp.stderr_bytes, stack_buf);
+                    if (ebuf != 0)
+                    {
+                        wire_ok = bld_read_all(fd, ebuf, resp.stderr_bytes);
+                        if (wire_ok)
+                        {
+                            bld_write_all(2, ebuf, resp.stderr_bytes, false);
+                        }
+                        bld_free_wire(ebuf, resp.stderr_bytes, stack_buf);
+                    }
+                    else
+                    {
+                        wire_ok = false;
+                    }
+                }
+                if (wire_ok)
+                {
+                    result = resp.exit_code;
+                }
+                else
+                {
+                    fallback = kind == 0;
+                }
+            }
+            else
+            {
+                fallback = kind == 0;
+            }
+#if defined(BUSTER_LD_CLIENT_LIBC) && BUSTER_LD_CLIENT_LIBC
+            close(fd);
+#else
+            bld_sys1(SYS_close, fd);
+#endif
+            if (fallback)
+            {
+                result = bld_exec_sibling(argv, envp);
+            }
+        }
+    }
+    return result;
+}
+
+#if defined(BUSTER_LD_CLIENT_LIBC) && BUSTER_LD_CLIENT_LIBC
+int main(int argc, char** argv, char** envp)
+{
+    return buster_ldc_entry(argc, argv, envp);
+}
+#else
+__attribute__((naked)) void _start(void)
+{
+    __asm__ volatile(
+        "xor %%rbp, %%rbp\n"
+        "mov (%%rsp), %%rdi\n"
+        "lea 8(%%rsp), %%rsi\n"
+        "lea 16(%%rsp, %%rdi, 8), %%rdx\n"
+        "and $-16, %%rsp\n"
+        "call buster_ldc_entry\n"
+        "mov %%eax, %%edi\n"
+        "mov $231, %%eax\n"
+        "syscall\n"
+        :
+        :
+        : "memory");
+}
+#endif
