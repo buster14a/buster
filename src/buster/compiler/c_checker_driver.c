@@ -19016,6 +19016,33 @@ static bool check_driver_tape_reports(const PPOptions* options)
            !options->suppress_warnings && options->error_limit == BUSTER_PP_DEFAULT_ERROR_LIMIT && options->semantic_warning_option_count == 0;
 }
 
+// Whether a unit the -Wall variant left for a warning it says goes to the -Wall variant that reports (c_tape_wr.c,
+// #4647): the layout the reporting variant asks for, under the -W options the -Wall variant takes, with each warning
+// it says printed as the warning it is. The reporting variant's families must be on, as they are by default (-Wno-NAME
+// of one turns it off, which that variant doesn't ask), and none an error (-Werror, -Werror=NAME); an unused parameter
+// it says only where the command turns it on (CTapeRequest.wall_families), as a warning too.
+static bool check_driver_tape_wall_reports(const PPOptions* options)
+{
+    static const struct
+    {
+        uint32_t id;
+        bool default_ignored;
+    } said[] = {
+        { CHECK_WARNING_ID_SHIFT_OP_PARENTHESES, false },
+        { CHECK_WARNING_ID_STRING_PLUS_INT, false },
+        { CHECK_WARNING_ID_UNUSED_PARAMETER, true },
+    };
+    bool ok = options->carets && !options->no_line_numbers && !options->caret_lines_given && !options->no_diagnostic_summary && !options->fatal_errors &&
+              !options->suppress_warnings && options->error_limit == BUSTER_PP_DEFAULT_ERROR_LIMIT &&
+              check_driver_tape_warnings(options) == CHECK_DRIVER_TAPE_WARNINGS_ALL;
+    for (uint32_t i = 0; ok && i < sizeof(said) / sizeof(said[0]); i += 1)
+    {
+        const CheckWarningCommandLine command = check_warning_command_line(options, said[i].id, said[i].default_ignored, false);
+        ok = !command.quiet && (command.severity == CHECK_WARNING_WARNING || (said[i].default_ignored && command.severity == CHECK_WARNING_IGNORE));
+    }
+    return ok;
+}
+
 // A unit the tape path didn't compile (`status`, c_tape_try_compile's, not 0) is the full pipeline's: one the path left
 // (1), and one whose object it couldn't write (-1), which the path says nothing of and the full pipeline reports as it
 // fails to write its own. Why, where a test asks: a line of the reason and the input in the file
@@ -20456,7 +20483,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 tape_status = __builtin_expect(check_driver_tape_streams != NULL, 0) ? c_tape_stream_compile(&tape_request, check_driver_tape_stream_reader, check_driver_tape_streams) :
                               source_rows ? c_tape_try_compile_g(&tape_request) :
                               tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL ? c_tape_try_compile_w(&tape_request) : c_tape_try_compile(&tape_request);
-                if (tape_status == 1 && tape_reportable && !source_rows && check_driver_tape_streams == NULL && check_driver_tape_reports(&options))
+                if (tape_status == 1 && tape_reportable && !source_rows && check_driver_tape_streams == NULL &&
+                    (tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL ? check_driver_tape_wall_reports(&options) : check_driver_tape_reports(&options)))
                 {
                     // The unit again by the reporting variant (c_tape_r.c), which says the warning and writes the
                     // object; what it can't say exactly it leaves, with its own reason, for the full pipeline. It
@@ -20465,7 +20493,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                     tape_request.out_bail_reportable = NULL;
                     tape_request.say = check_driver_tape_say;
                     tape_request.say_context = &tape_said;
-                    tape_status = c_tape_try_compile_r(&tape_request);
+                    // (Under -Wall, the -Wall variant that reports, c_tape_wr.c, #4647.)
+                    tape_status = tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL ? c_tape_try_compile_wr(&tape_request) : c_tape_try_compile_r(&tape_request);
                 }
                 if (tape_status != 0)
                 {

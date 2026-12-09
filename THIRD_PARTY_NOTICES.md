@@ -28,6 +28,16 @@ the standard error of Clang 23.1.4 at LLVM revision
 oracle on the project's own case sources, with the cases' directory written
 `$R`; the cases and their generator (`cases.py`, `mk.py`) are in
 buster-performance's `docs/measurements/tape-reports-4403-2026-12-07/checks/`.
+The -Wall variant that reports for #4647 (`c_tape_wr.c`, the `BUSTER_TAPE_WALL`
+and `BUSTER_TAPE_REPORT` portions of `c_tape_wall.c`) and the runtime fixtures
+`tests/tape/extra/said-parameters.c`, `included-parameter.c` and
+`stub-parameter.h` are original project material under the default terms.
+`c_tape_wall_report_test_cases.inc` is generated data: the standard error of
+Clang 23.1.8 (Ubuntu's `23.1.8~++20261201074025+07d1eed783f3`, LLVM revision
+`07d1eed783f3`) under `-Wall -Wextra`, run externally as the diagnostic oracle
+on the project's own case sources, with the cases' directory written `$R`; the
+cases and their generator (`cases.py`, `mk.py`) are in buster-performance's
+`docs/measurements/tape-wextra-say-4647-2026-12-09/checks/`.
 Comments name Clang's functions for the reader; no upstream source was
 consulted, and no upstream implementation or test fixture is imported.
 

@@ -36,7 +36,10 @@
 // With -Wextra, its three the full pipeline gives (c_check_warning_policy.c's `wextra`, #4250's third slice):
 //
 //   -Wunused-parameter  a definition's named parameter its body never names (check_input_binding_answers' `parameter`),
-//       wider for one marked unused, whose attribute the path doesn't keep
+//       wider for one marked unused, whose attribute the path doesn't keep. The -Wall variant that reports (c_tape_wr.c,
+//       #4647) says it instead, at the body's end in the parameters' order, as the full pipeline does: each name's token
+//       is found in the definition's header (tape_cc_header_take's copy, with its places), and one with the unused
+//       attribute, or that a later parameter's type names, is quiet; a name it can't place leaves
 //   -Wunused-but-set-parameter  one every use of sets, by -Wunused-but-set-variable's rule (the full pipeline's asks a
 //       scalar whose address isn't taken, which the path's reading of a setting gives, and leaves a record's too)
 //   -Wsign-compare  a comparison of integers whose common type is unsigned and whose operands' promoted types differ in
@@ -67,6 +70,9 @@
 #define BUSTER_TAPE_WALL_READ 0x100u
 #define BUSTER_TAPE_WALL_ASSIGN_COUNTED 0x80000000u // in an assignment operator's `c`: its name's setting counted a read
 #define BUSTER_TAPE_WALL_BASE_COMMA 0x40000000u     // in an expression's bottom's `c`: a comma operator was read there
+
+// The parameters of a definition the reporting -Wall variant can say unused (#4647): a function with more leaves.
+#define BUSTER_TAPE_WALL_SAID_PARAMS 64u
 
 // The for statements open, each with its condition's variables: deeper ones leave.
 #define BUSTER_TAPE_WALL_LOOPS 64u
@@ -107,6 +113,24 @@ struct TapeWall
     uint32_t truths;           // a comparison's operands that are truths, 1 the left's and 2 the right's, while it reduces
     uint32_t loop_count;
     TapeWallLoop loops[BUSTER_TAPE_WALL_LOOPS];
+#if BUSTER_TAPE_REPORT
+    // The -Wall variant that reports (c_tape_wr.c, #4647): the function's parameters the body's end may have to say
+    // unused, in their order, each with its name's token as the text has it (tape_wall_parameter_spot), and the parameter
+    // list's brackets in the definition's header while its parameters are bound.
+    uint32_t param_count;
+    uint32_t list_open;        // the list's `(` in the header (0: not looked for yet; UINT32_MAX: not found)
+    uint32_t list_close;
+    // The places of the tokens of the last file-scope definition's header, before its body's `{`, beside
+    // TapeCC.header_kinds and header_data (tape_cc_header_take): header_count of them, 0 where it took none.
+    uint32_t header_count;
+    uint32_t header_places[BUSTER_TAPE_PRETTY_HEADER];
+    uint32_t header_origins[BUSTER_TAPE_PRETTY_HEADER];
+    uint32_t param_idents[BUSTER_TAPE_WALL_SAID_PARAMS];
+    uint8_t param_known[BUSTER_TAPE_WALL_SAID_PARAMS];   // its spot was found (2: nothing is said of it: it has the
+                                                         // unused attribute, or a system header has its definition)
+    uint8_t param_unused[BUSTER_TAPE_WALL_SAID_PARAMS];  // the body's end found it unused
+    TapeReportSpot param_spots[BUSTER_TAPE_WALL_SAID_PARAMS];
+#endif
 };
 
 static void tape_wall_set(TapeCC* cc, uint32_t ident, bool address);
@@ -312,15 +336,48 @@ static inline void tape_wall_bind(TapeCC* cc, uint32_t ident, uint32_t undo)
     wall->words[ident] = 0;
 }
 
-static __attribute__((noinline, cold)) void tape_wall_unused(TapeCC* cc, uint32_t word)
+#if BUSTER_TAPE_REPORT
+// The reporting -Wall variant (#4647): the parameter `ident` its function's body never named is said at the body's end
+// (tape_wall_say_parameters), where its name's token was found; true where it will be.
+static bool tape_wall_unused_parameter(TapeCC* cc, uint32_t ident)
 {
+    TapeWall* const wall = cc->wall;
+    bool said = false;
+    for (uint32_t i = 0; i < wall->param_count && i < BUSTER_TAPE_WALL_SAID_PARAMS; i += 1)
+    {
+        if (wall->param_idents[i] == ident && wall->param_known[i] != 0)
+        {
+            // (2: nothing is said of it.)
+            wall->param_unused[i] = (uint8_t)(wall->param_known[i] == 1u);
+            said = true;
+        }
+    }
+    return said;
+}
+#endif
+
+static __attribute__((noinline, cold)) void tape_wall_unused(TapeCC* cc, uint32_t ident, uint32_t word)
+{
+    (void)ident;
     const bool named = (word & BUSTER_TAPE_WALL_NAMED) != 0;
     const bool typedef_name = (word & BUSTER_TAPE_WALL_TYPEDEF) != 0;
     const bool parameter = (word & BUSTER_TAPE_WALL_PARAM) != 0;
     const uint32_t family = typedef_name ? BUSTER_C_TAPE_WALL_UNUSED_LOCAL_TYPEDEF :
                             parameter ? (named ? BUSTER_C_TAPE_WALL_UNUSED_BUT_SET_PARAMETER : BUSTER_C_TAPE_WALL_UNUSED_PARAMETER) :
                             named ? BUSTER_C_TAPE_WALL_UNUSED_BUT_SET_VARIABLE : BUSTER_C_TAPE_WALL_UNUSED_VARIABLE;
-    if (tape_wall_on(cc, family))
+#if BUSTER_TAPE_REPORT
+    const bool sayable = family == BUSTER_C_TAPE_WALL_UNUSED_PARAMETER && tape_wall_on(cc, family) && !cc->request->quiet;
+    const bool said = sayable && tape_wall_unused_parameter(cc, ident);
+    if (sayable && !said)
+    {
+        tape_cc_bail(cc, BUSTER_TAPE_REPORT_REASON("an unused parameter whose name it can't place"));
+    }
+#else
+    // (The reporting -Wall variant says an unused parameter, #4647: where it is the first reason, the driver asks it.)
+    const bool said = false;
+    cc->tape->bail_reportable |= family == BUSTER_C_TAPE_WALL_UNUSED_PARAMETER && tape_wall_on(cc, family) && cc->bail == NULL && !cc->request->quiet;
+#endif
+    if (tape_wall_on(cc, family) && !said)
     {
         tape_cc_bail_warning(cc, typedef_name ? "a block's typedef its scope never names (-Wunused-local-typedef)" :
                                  parameter ? (named ? "a parameter its function only sets (-Wunused-but-set-parameter)" :
@@ -332,12 +389,188 @@ static __attribute__((noinline, cold)) void tape_wall_unused(TapeCC* cc, uint32_
 
 // A definition's named parameter, just bound (tape_cc_parameters): with -Wextra, its body's end asks about it as about a
 // block's object.
+#if BUSTER_TAPE_REPORT
+// Whether the identifier `id` is one of the unused attribute's spellings: GNU's `unused` and C23's `maybe_unused`, with
+// or without their underscores.
+static bool tape_wall_unused_spelling(const TapeCC* cc, uint32_t id)
+{
+    const char* const text = tape_ident_text(cc->tape->names, id);
+    const uint32_t length = tape_ident_length(cc->tape->names, id);
+    static const char* const spellings[] = { "unused", "__unused__", "maybe_unused", "__maybe_unused__" };
+    bool found = false;
+    for (uint32_t i = 0; i < sizeof(spellings) / sizeof(spellings[0]); i += 1)
+    {
+        found |= strlen(spellings[i]) == length && memcmp(spellings[i], text, length) == 0;
+    }
+    return found;
+}
+
+// A file-scope definition's header was taken (tape_cc_header_take, TapeCC.header_kinds and header_data from the
+// window's `first`, `count` of them): their places beside them, for its parameters' names (`count` 0: none taken).
+static void tape_wall_header(TapeCC* cc, uint32_t first, uint32_t count)
+{
+    TapeWall* const wall = cc->wall;
+    const bool taken = count != 0 && count <= BUSTER_TAPE_PRETTY_HEADER && cc->kinds == cc->tape->kinds;
+    if (taken)
+    {
+        memcpy(wall->header_places, cc->tape->places + first, (size_t)count * 4u);
+        memcpy(wall->header_origins, cc->tape->origins + first, (size_t)count * 4u);
+    }
+    wall->header_count = taken ? count : 0u;
+}
+
+// The definition's parameter list in its header (wall->list_open, list_close), looked for once a function: the header's
+// last token a `)`, and its partner, which a name or a declarator's `)` precedes (not an attribute's). Not found
+// (UINT32_MAX): a set-aside body's replay, an old-style definition, an attribute or an asm label before the body, a
+// header too long to take.
+static void tape_wall_parameter_list(TapeCC* cc)
+{
+    TapeWall* const wall = cc->wall;
+    const uint8_t* const kinds = cc->header_kinds;
+    const uint32_t count = wall->header_count;
+    uint32_t open = UINT32_MAX;
+    if (cc->kinds == cc->tape->kinds && count >= 3u && cc->kinds[cc->pos - 1u] == TAPE_LBRACE && kinds[count - 1u] == TAPE_RPAREN)
+    {
+        uint32_t depth = 0;
+        uint32_t at = count - 1u;
+        bool more = true;
+        while (more)
+        {
+            depth += kinds[at] == TAPE_RPAREN ? 1u : 0u;
+            depth -= kinds[at] == TAPE_LPAREN ? 1u : 0u;
+            more = depth != 0 && at != 0 && kinds[at] != TAPE_LBRACE && kinds[at] != TAPE_RBRACE && kinds[at] != TAPE_SEMI;
+            at -= more ? 1u : 0u;
+        }
+        open = depth == 0 && at != 0 && (kinds[at - 1u] == TAPE_IDENT || kinds[at - 1u] == TAPE_RPAREN) ? at : UINT32_MAX;
+    }
+    wall->list_open = open;
+    wall->list_close = count - 1u;
+    // (The header is this definition's alone.)
+    wall->header_count = 0;
+}
+
+// The token of the parameter `ident`'s name in the list: the first of the list's identifiers that is it, outside a
+// member's access, before a `,`, the list's `)`, a `[` or an attribute (a later parameter's type may name it after);
+// whether its own declaration (between the list's commas around it) has the unused attribute, which the full pipeline
+// keeps quiet on its being unused (not on its being only set), and whether a later parameter's type names it, which the
+// full pipeline counts as its use. False where the header doesn't have it as the text does.
+static bool tape_wall_parameter_spot(TapeCC* cc, uint32_t ident, TapeReportSpot* spot, bool* attributed, bool* named_later)
+{
+    TapeWall* const wall = cc->wall;
+    const uint8_t* const kinds = cc->header_kinds;
+    const uint32_t* const data = cc->header_data;
+    uint32_t found = UINT32_MAX;
+    uint32_t depth = 0;
+    uint32_t start = wall->list_open;
+    uint32_t end = wall->list_close;
+    for (uint32_t at = wall->list_open + 1u; at < wall->list_close; at += 1)
+    {
+        const uint32_t kind = kinds[at];
+        const bool separates = depth == 0 && kind == TAPE_COMMA;
+        start = separates && found == UINT32_MAX ? at : start;
+        end = separates && found != UINT32_MAX && end == wall->list_close ? at : end;
+        depth += kind == TAPE_LPAREN || kind == TAPE_LBRACKET ? 1u : 0u;
+        depth -= (kind == TAPE_RPAREN || kind == TAPE_RBRACKET) && depth != 0 ? 1u : 0u;
+        if (found == UINT32_MAX && kind == TAPE_IDENT && data[at] == ident && kinds[at - 1u] != TAPE_DOT && kinds[at - 1u] != TAPE_ARROW)
+        {
+            const uint32_t next = kinds[at + 1u];
+            found = next == TAPE_COMMA || next == TAPE_RPAREN || next == TAPE_LBRACKET || next == TAPE_KW_ATTRIBUTE ? at : UINT32_MAX;
+        }
+    }
+    bool marked = false;
+    for (uint32_t at = start + 1u; found != UINT32_MAX && at < end; at += 1)
+    {
+        marked |= kinds[at] == TAPE_IDENT && at != found && tape_wall_unused_spelling(cc, data[at]);
+    }
+    // (A later parameter's type that names it, `int n, int a[n]`, is a use of it, which the binding made after the list
+    // doesn't see.)
+    bool later = false;
+    for (uint32_t at = found + 1u; found != UINT32_MAX && at < wall->list_close; at += 1)
+    {
+        later |= kinds[at] == TAPE_IDENT && data[at] == ident;
+    }
+    *attributed = marked;
+    *named_later = later;
+    return found != UINT32_MAX && tape_report_spot_of(cc, TAPE_IDENT, ident, wall->header_places[found], wall->header_origins[found], spot);
+}
+#endif
+
 static void tape_wall_parameter(TapeCC* cc, uint32_t ident)
 {
     TapeWall* const wall = cc->wall;
     const bool asked = tape_wall_on(cc, BUSTER_C_TAPE_WALL_UNUSED_PARAMETER | BUSTER_C_TAPE_WALL_UNUSED_BUT_SET_PARAMETER);
     wall->words[ident] = asked ? (BUSTER_TAPE_WALL_TRACKED | BUSTER_TAPE_WALL_PARAM) : 0u;
+#if BUSTER_TAPE_REPORT
+    if (asked)
+    {
+        if (wall->list_open == 0)
+        {
+            tape_wall_parameter_list(cc);
+        }
+        const uint32_t index = wall->param_count;
+        bool attributed = false;
+        bool named_later = false;
+        bool known = false;
+        if (index < BUSTER_TAPE_WALL_SAID_PARAMS)
+        {
+            known = wall->list_open != UINT32_MAX && tape_wall_parameter_spot(cc, ident, wall->param_spots + index, &attributed, &named_later);
+            // (A definition whose body's `{` a system header wrote is clang's to keep quiet on, where its list is out
+            // of the window.)
+            const uint32_t brace = cc->pos - 1u;
+            const uint32_t origin = cc->kinds == cc->tape->kinds && cc->tape->places[brace] != BUSTER_TAPE_PLACE_NONE ? cc->tape->origins[brace] : BUSTER_TAPE_INCLUSION_NONE;
+            const bool system = origin < cc->tape->inclusion_count && cc->tape->inclusions[origin].exact != 0 && cc->tape->inclusions[origin].system != 0;
+            wall->param_idents[index] = ident;
+            wall->param_known[index] = (uint8_t)(known ? (attributed ? 2u : 1u) : system ? 2u : 0u);
+            wall->param_unused[index] = 0;
+        }
+        wall->param_count = index + 1u;
+        // (One a later parameter's type names is used.)
+        wall->words[ident] = known && named_later ? 0u : wall->words[ident];
+    }
+#endif
 }
+
+#if BUSTER_TAPE_REPORT
+// The body's end (#4647): the parameters it never named, in their order, as the full pipeline says them after the
+// body's other warnings (clang's ActOnFinishFunctionBody): each name's place and its line, the caret under it.
+static void tape_wall_say_parameters(TapeCC* cc)
+{
+    TapeWall* const wall = cc->wall;
+    const Tape* const tape = cc->tape;
+    for (uint32_t i = 0; i < wall->param_count && i < BUSTER_TAPE_WALL_SAID_PARAMS && cc->bail == NULL; i += 1)
+    {
+        if (wall->param_unused[i] != 0)
+        {
+            const TapeReportSpot spot = wall->param_spots[i];
+            TapeReport* const report = tape_report_of(cc);
+            const TapeInclusion* const inclusion = tape->inclusions + spot.inclusion;
+            uint32_t number = 0;
+            uint32_t start = 0;
+            uint32_t length = 0;
+            const bool ok = report != NULL && !tape->report_mapped && tape_report_line(tape, inclusion, spot.place, &number, &start, &length);
+            if (!ok)
+            {
+                tape_cc_bail(cc, BUSTER_TAPE_REPORT_REASON("an unused parameter's line it doesn't have"));
+            }
+            else if (inclusion->system == 0)
+            {
+                const char* const name = tape_ident_text(tape->names, wall->param_idents[i]);
+                tape_report_stack(cc, report, spot.inclusion);
+                tape_report_format(cc, report, "%.*s:%u:%u: warning: unused parameter '%.*s' [-Wunused-parameter]\n", (int)inclusion->path_length,
+                                   (const char*)tape->report_names + inclusion->path, number, spot.place - start + 1u, (int)spot.length, name);
+                const TapeReportSnippet snippet = {
+                    .line = tape->front_text + start,
+                    .length = length,
+                    .number = number,
+                    .caret = spot.place - start,
+                };
+                tape_report_snippet(cc, report, &snippet);
+                report->warnings += 1;
+            }
+        }
+    }
+}
+#endif
 
 // The operands of the binary operator about to reduce that are truths (1 the left one, 2 the right one), 0 after it.
 static inline void tape_wall_truths(TapeCC* cc, uint32_t truths)
@@ -399,7 +632,7 @@ static inline void tape_wall_unbind(TapeCC* cc, uint32_t ident, uint32_t undo)
     const bool used = (word & BUSTER_TAPE_WALL_NAMED) != 0 && ((word & BUSTER_TAPE_WALL_TYPEDEF) != 0 || word >= BUSTER_TAPE_WALL_READ);
     if (__builtin_expect((word & BUSTER_TAPE_WALL_TRACKED) != 0 && !used, 0))
     {
-        tape_wall_unused(cc, word);
+        tape_wall_unused(cc, ident, word);
     }
     wall->words[ident] = wall->undone[undo];
 }
@@ -481,11 +714,18 @@ static void tape_wall_function_begin(TapeCC* cc, uint32_t name)
 {
     (void)name;
     cc->wall->loop_count = 0;
+#if BUSTER_TAPE_REPORT
+    cc->wall->param_count = 0;
+    cc->wall->list_open = 0;
+#endif
 }
 
 // The function's end: a label nothing named leaves (TapeLabel.pad, which tape_wall_label_used sets).
 static void tape_wall_function_end(TapeCC* cc)
 {
+#if BUSTER_TAPE_REPORT
+    tape_wall_say_parameters(cc);
+#endif
     for (uint32_t i = 0; i < cc->label_count; i += 1)
     {
         if (cc->labels[i].offset != 0 && cc->labels[i].pad == 0)

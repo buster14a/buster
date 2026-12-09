@@ -7517,6 +7517,9 @@ static void tape_cc_header_take(TapeCC* cc)
         if (count > BUSTER_TAPE_PRETTY_HEADER)
         {
             cc->header_missing = BUSTER_TAPE_PRETTY_LEAVE_SIZE;
+#if BUSTER_TAPE_WALL && BUSTER_TAPE_REPORT
+            tape_wall_header(cc, 0, 0);
+#endif
         }
         else
         {
@@ -7524,8 +7527,18 @@ static void tape_cc_header_take(TapeCC* cc)
             memcpy(cc->header_data, cc->data + first, (size_t)count * 4u);
             cc->header_count = count;
             cc->header_missing = NULL;
+#if BUSTER_TAPE_WALL && BUSTER_TAPE_REPORT
+            // (The -Wall variant that reports, #4647: their places, for the parameters' names it says.)
+            tape_wall_header(cc, first, count);
+#endif
         }
     }
+#if BUSTER_TAPE_WALL && BUSTER_TAPE_REPORT
+    else
+    {
+        tape_wall_header(cc, 0, 0);
+    }
+#endif
     cc->hold = UINT32_MAX;
 }
 

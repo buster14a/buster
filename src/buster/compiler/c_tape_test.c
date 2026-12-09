@@ -9510,7 +9510,9 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
 // beside -w), -Wall, -Wextra and -W, -WNAME of a group either holds, and -Wno-NAME of a known group, leave the path its
 // units; -Werror= of a group neither holds or of a family the full pipeline doesn't implement, beside -w, -Wno-error= or
 // -Wno- of an unknown name, -Weverything, -Wpedantic, -Wsystem-headers and a group neither holds leave a unit to the
-// full pipeline before the path reads it. A unit with a warning one of them turns on is the full pipeline's either way.
+// full pipeline before the path reads it. A unit with a warning one of them turns on is the full pipeline's either way,
+// but one the -Wall variant that reports says as a warning (#4647, an unused parameter: not beside -Werror or
+// -Werror=unused-parameter, nor where a family of the reporting variant is off).
 // (Its diagnostics aren't shown.)
 static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
 {
@@ -9540,12 +9542,16 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
         { { "-Wextra" }, BUSTER_TAPE_TEST_CLEAN, 0 },
         { { "-W" }, BUSTER_TAPE_TEST_CLEAN, 0 },
         { { "-Wall", "-Wextra", "-Werror=sign-compare", "-Werror=unused-parameter" }, BUSTER_TAPE_TEST_CLEAN, 0 },
-        { { "-Wall", "-Wextra" }, BUSTER_TAPE_TEST_PARAMETER, 1 },
+        // (An unused parameter the -Wall variant that reports says, #4647, but as an error.)
+        { { "-Wall", "-Wextra" }, BUSTER_TAPE_TEST_PARAMETER, 0 },
+        { { "-Wall", "-Wextra", "-Werror=unused-parameter" }, BUSTER_TAPE_TEST_PARAMETER, 1 },
+        { { "-Wall", "-Wextra", "-Werror" }, BUSTER_TAPE_TEST_PARAMETER, 1 },
         { { "-Wall" }, BUSTER_TAPE_TEST_PARAMETER, 0 },
         { { "-Wall", "-Werror=sign-compare" }, BUSTER_TAPE_TEST_CLEAN, 0 },
         // A group -Wall or -Wextra holds turns their checks on; -Wno- of a known group turns warnings off (#4250).
         { { "-Wunused-variable" }, BUSTER_TAPE_TEST_UNUSED, 1 },
-        { { "-Wunused-parameter" }, BUSTER_TAPE_TEST_PARAMETER, 1 },
+        { { "-Wunused-parameter" }, BUSTER_TAPE_TEST_PARAMETER, 0 },
+        { { "-Wunused-parameter", "-Wno-shift-op-parentheses" }, BUSTER_TAPE_TEST_PARAMETER, 1 },
         { { "-Wall", "-Wno-unused-variable" }, BUSTER_TAPE_TEST_CLEAN, 0 },
         { { "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-sign-compare" }, BUSTER_TAPE_TEST_CLEAN, 0 },
         { { "-Wno-everything" }, BUSTER_TAPE_TEST_CLEAN, 0 },

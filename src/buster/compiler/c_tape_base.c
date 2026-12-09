@@ -54,8 +54,11 @@
 #ifndef BUSTER_TAPE_WALL
 #define BUSTER_TAPE_WALL 0
 #endif
+// A sixth, c_tape_wr.c, sets both (#4647): the -Wall variant that reports, which says the warnings the -Wall variant
+// leaves for that it knows (an unused parameter's) and those the reporting variant says. It keeps no lane's cache: it
+// runs for the units the -Wall variant left, each read whole.
 #define BUSTER_TAPE_VARIANT (BUSTER_TAPE_DWARF || BUSTER_TAPE_STREAM || BUSTER_TAPE_REPORT || BUSTER_TAPE_WALL)
-#define BUSTER_TAPE_CACHE (!BUSTER_TAPE_DWARF && !BUSTER_TAPE_STREAM)
+#define BUSTER_TAPE_CACHE (!BUSTER_TAPE_DWARF && !BUSTER_TAPE_STREAM && !(BUSTER_TAPE_REPORT && BUSTER_TAPE_WALL))
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Token kinds. A kind is a byte; the generator's tables are indexed by it, so the order below is part of the contract:
