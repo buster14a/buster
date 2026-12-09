@@ -1421,16 +1421,34 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    goto *x;\n    return x;\n}\n",
     },
     {
-        .name = "inline assembly of a template the path has no row for",
-        .source = "long run(long x)\n{\n    __asm__(\"nop\");\n    return x;\n}\n",
+        .name = "inline assembly whose template the assembler refuses (#4247)",
+        .source = "long run(long x)\n{\n    __asm__ volatile(\"outb %%al, %%dx\" : : \"a\"(x), \"d\"(x));\n    return x;\n}\n",
+        .reason = "inline assembly the assembler refuses",
     },
     {
-        .name = "inline assembly whose operands aren't its template's",
-        .source = "long run(long x)\n{\n    unsigned long r;\n    __asm__(\"syscall\" : \"=a\"(r) : \"D\"(x) : \"rcx\", \"r11\");\n    return (long)r;\n}\n",
+        .name = "inline assembly with an x87 operand of any register, f (#4247)",
+        .source = "double run(double x)\n{\n    __asm__(\"fadd %1, %0\" : \"+t\"(x) : \"f\"(x));\n    return x;\n}\n",
+        .reason = "an asm constraint the path doesn't place",
     },
     {
-        .name = "inline assembly with a register output that isn't a local",
-        .source = "long kept;\nlong run(long x)\n{\n    __asm__(\"mov %%fs:0,%0\" : \"=r\"(kept));\n    return x + kept;\n}\n",
+        .name = "inline assembly that calls a symbol (#4247)",
+        .source = "long elsewhere(long);\nlong run(long x)\n{\n    long r;\n    __asm__ volatile(\"call elsewhere\" : \"=a\"(r) : \"D\"(x) : \"rcx\", \"rdx\", \"rsi\", \"r8\", \"r9\", \"r10\", \"r11\", \"memory\");\n    return r;\n}\n",
+        .reason = "names a symbol the path doesn't place",
+    },
+    {
+        .name = "inline assembly that defines a label the object would name (#4247)",
+        .source = "long run(long x)\n{\n    __asm__ volatile(\"named_here:\");\n    return x;\n}\n",
+        .reason = "names a symbol the path doesn't place",
+    },
+    {
+        .name = "inline assembly with a register variable of a register the path doesn't place (#4247)",
+        .source = "long run(long x)\n{\n    register char r __asm__(\"ah\") = (char)x;\n    __asm__(\"incb %0\" : \"+q\"(r));\n    return r;\n}\n",
+        .reason = "an operand of inline assembly the path doesn't take",
+    },
+    {
+        .name = "an asm goto under a cleanup (#4247)",
+        .source = "static void done(long* p) { (void)p; }\nlong run(long x)\n{\n    {\n        long k __attribute__((cleanup(done))) = x;\n        __asm__ goto(\"jmp %l0\" : : : : out);\n        return k;\n    }\nout:\n    return x;\n}\n",
+        .reason = "an asm goto under a cleanup",
     },
     {
         .name = "an alias of a name the unit only declares",
@@ -1448,17 +1466,78 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a computed goto in a function that takes no label's address",
         .source = "long run(long x)\n{\n    void* place = (void*)x;\n    goto *place;\n}\n",
     },
+    // typeof and __auto_type (#4249): what isn't read ahead of its specifiers, and clang's errors.
     {
-        .name = "typeof of an expression",
-        .source = "long run(long x)\n{\n    __typeof__(x + 1) y = x;\n    return y;\n}\n",
+        .name = "typeof of an expression in a member's type",
+        .source = "long run(long x)\n{\n    struct { __typeof__(x + 1) m; } s = { x };\n    return s.m;\n}\n",
+        .reason = "where it isn't read ahead",
     },
     {
-        .name = "typeof of a type name that isn't a typedef's",
-        .source = "long run(long x)\n{\n    __typeof__(long) y = x;\n    return y;\n}\n",
+        .name = "typeof of an expression after a qualifier in a cast",
+        .source = "long run(long x)\n{\n    long y = (const __typeof__(x + 1))x;\n    return y;\n}\n",
+        .reason = "where it isn't read ahead",
     },
     {
-        .name = "__auto_type",
-        .source = "long run(long x)\n{\n    __auto_type y = x;\n    return y;\n}\n",
+        .name = "typeof of an expression in a parameter's type",
+        .source = "static long g;\nstatic long f(__typeof__(g + 1) a)\n{\n    return a;\n}\nlong run(long x)\n{\n    return f(x);\n}\n",
+        .reason = "where it isn't read ahead",
+    },
+    {
+        .name = "__auto_type with two declarators (clang takes them where both deduce one type)",
+        .source = "long run(long x)\n{\n    __auto_type a = x, b = x + 1;\n    return a + b;\n}\n",
+        .reason = "__auto_type with more than one declarator",
+    },
+    {
+        .name = "__auto_type with two declarators in a statement expression",
+        .source = "long run(long x)\n{\n    long y = ({ __auto_type a = x, b = 2L; a + b; });\n    return y;\n}\n",
+        .reason = "__auto_type with more than one declarator",
+    },
+    {
+        .name = "__auto_type without an initializer (clang's error)",
+        .source = "long run(long x)\n{\n    __auto_type y;\n    y = x;\n    return y;\n}\n",
+        .reason = "where it isn't read ahead",
+    },
+    {
+        .name = "an effect in typeof's operand inside sizeof's (wider than clang, which questions sizeof's own operand alone)",
+        .source = "long run(long x)\n{\n    return (long)sizeof((__typeof__(x++))1) + x;\n}\n",
+        .reason = "-Wunevaluated-expression",
+    },
+    {
+        .name = "an __auto_type object named in its own initializer (clang's error), an outer one of its name in scope",
+        .source = "long run(long x)\n{\n    {\n        __auto_type x = x + 1;\n        return x;\n    }\n}\n",
+        .reason = "an __auto_type object named in its own initializer",
+    },
+    {
+        .name = "typeof of a bit-field (clang's error)",
+        .source = "struct S { int b : 3; };\nlong run(long x)\n{\n    struct S s = { 1 };\n    __typeof__(s.b) y = 2;\n    return y + x;\n}\n",
+        .reason = "typeof of a bit-field",
+    },
+    {
+        .name = "__auto_type of a bit-field (clang's error)",
+        .source = "struct S { int b : 3; };\nlong run(long x)\n{\n    struct S s = { 1 };\n    __auto_type y = s.b;\n    return y + x;\n}\n",
+        .reason = "__auto_type of a bit-field",
+    },
+    {
+        .name = "typeof of a type name whose pointer is const itself, assigned (clang's error)",
+        .source = "long run(long x)\n{\n    __typeof__(long* const) p = &x;\n    p = 0;\n    return x;\n}\n",
+        .reason = "typeof of a type name with a pointer const itself",
+    },
+    {
+        .name = "a comma operator in typeof's operand in a cast",
+        .source = "long run(long x)\n{\n    return (__typeof__(x, 1))x;\n}\n",
+        .reason = "a comma operator in typeof's operand",
+    },
+    {
+        // (#4296: clang evaluates an operand of a variably modified type, whose effects the full pipeline drops. The
+        // path reads typeof's operand ahead, unevaluated: it leaves.)
+        .name = "typeof of an operand of a variably modified type, with an effect",
+        .source = "long run(long n)\n{\n    int a[n];\n    int i = 0;\n    __typeof__(*(i++, &a)) b;\n    return (long)sizeof b + 100 * i;\n}\n",
+        .reason = "typeof of an operand of a variably modified type",
+    },
+    {
+        .name = "__auto_type of a pointer to a variable length array",
+        .source = "long run(long n)\n{\n    int a[n];\n    __auto_type p = &a;\n    return (long)sizeof *p;\n}\n",
+        .reason = "__auto_type of a variably modified type",
     },
     {
         .name = "a long double constant past the type's largest value",
@@ -1701,8 +1780,9 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "typedef int v4qi __attribute__((mode(QI), vector_size(4)));\nlong run(long x)\n{\n    return x + (long)sizeof(v4qi);\n}\n",
     },
     {
-        .name = "inline assembly the path doesn't recognize",
-        .source = "long run(long x)\n{\n    __asm__ __volatile__(\"nop\");\n    return x;\n}\n",
+        .name = "inline assembly that moves to another section (#4247)",
+        .source = "long run(long x)\n{\n    __asm__ __volatile__(\".pushsection .rodata.tape_test\\n\\t.byte 1\\n\\t.popsection\\n\\tnop\");\n    return x;\n}\n",
+        .reason = "inline assembly with directives the path doesn't place",
     },
     {
         .name = "a packed bit-field across more than eight bytes",
@@ -5751,6 +5831,7 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
         .tape_pipe_thread = tape_test_pipe_thread,
         .out_bail_reason = bail,
         .out_pipe_windows = tape_test_pipe_ways,
+        .assemble = c_tape_assemble,
     };
     *bail = NULL;
     (void)unlink(paths->object);
@@ -10661,12 +10742,12 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     // The driver's order (c_checker_driver.c, #3820): a plain -c goes to the path first, and a unit it reads and leaves
     // goes to the full pipeline, which writes the dependency rule where one is wanted too (the path writes one of a
     // unit it compiles); --no-tape sends it to the full pipeline alone. -g goes to the path as a plain -c does (#4262),
-    // --tape or not. The unit is one the path leaves and the full pipeline compiles: an asm statement that is no
-    // template of this path's table.
+    // --tape or not. The unit is one the path leaves and the full pipeline compiles: an asm statement whose
+    // template moves to another section, which the path doesn't place (#4247).
     bool driver = false;
     if (ok && main_source_command_pooled != NULL)
     {
-        static const char source[] = "long run(long x)\n{\n    __asm__ volatile(\"nop; xchg %r11, %r11; nop\");\n    return x + 1;\n}\n";
+        static const char source[] = "long run(long x)\n{\n    __asm__ volatile(\".pushsection .rodata.tape_test\\n.byte 1\\n.popsection\\n\\tnop; xchg %r11, %r11; nop\");\n    return x + 1;\n}\n";
         static const struct
         {
             const char* name;

@@ -1160,6 +1160,11 @@ the definition warns, and so does that declaration, in its "conflicting with
 a subsequent definition" form, as for any other name; clang exempts a
 library builtin's unprototyped declaration only from its merge with a later
 written prototype (`check_input_non_prototype_merge`, #4532).
+A declaration without a prototype of an enabled library builtin with no
+visible predecessor, in a block or at file scope, merges with the builtin's
+implicit declaration and takes its prototype in the composite type
+(`check_input_library_first_declaration`, #4534), so a call through it is
+checked against that prototype and gets no warning.
 Known direct calls with a wrong count have a separate arity warning.
 Source-ordered diagnostic pragmas control them, including promotion to errors,
 and quiet mode suppresses warnings. Calls in source-only `sizeof`/`typeof`
