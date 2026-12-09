@@ -18506,7 +18506,13 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     uint64_t arg_bytes = 0;
     for (int i = 0; i < count; i += 1)
     {
-        if (c_option_is(arguments[i], "--no-tape"))
+        if (c_option_is(arguments[i], "--no-tape") || strcmp(arguments[i], "-") == 0 ||
+            c_option_is(arguments[i], "-fsyntax-only") || c_option_is(arguments[i], "-E") ||
+            c_option_is(arguments[i], "--tier1") || c_option_is(arguments[i], "--verify") ||
+            c_option_is(arguments[i], "--dump-typed") || c_option_is(arguments[i], "--dump-static") ||
+            c_option_is(arguments[i], "--poison-arenas") || c_option_is(arguments[i], "--lower-all") ||
+            c_option_is(arguments[i], "--lanes") ||
+            strncmp(arguments[i], "--attested", 10) == 0 || strncmp(arguments[i], "--root-image", 12) == 0)
         {
             tape_hint = false;
         }
@@ -18531,7 +18537,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     Arena output_arena = lean_arenas ? (Arena){ 0 } : arena_reserve_warm(reservation_bytes, CHECK_DRIVER_WARM_OUTPUT);
     clock_storage.warm_arenas = (arena.warm != 0 ? 1 : 0) + (scratch.warm != 0 ? 1 : 0) + (output_arena.warm != 0 ? 1 : 0);
     // The command fails at once if one of them can't be reserved, though a command of several units uses only the first.
-    const bool reserved = arena.base != NULL && scratch.base != NULL && (lean_arenas || output_arena.base != NULL);
+    bool reserved = arena.base != NULL && scratch.base != NULL && (lean_arenas || output_arena.base != NULL);
     // (Room for one more argument than the command's: the language the assembly exemption gives, below.)
     char** filtered = arena_push_array(&arena, (uint64_t)count + 2, sizeof(char*), _Alignof(char*));
     uint32_t filtered_count = 0;
@@ -19395,14 +19401,33 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // waiting for input that a caller may keep open.
     const bool sources_wanted = parsed && libraries_ready && !inputs_missing && refusal.error == CHECK_REQUEST_ACCEPTED && !invalid_tier1 &&
                                 !(emit_assembly && mixed_inputs);
-    if (sources_wanted && stdin_count != 0)
+    Arena stream_arena = { 0 };
+    if (lean_arenas && reserved && sources_wanted)
     {
-        parsed = driver_read_stdin(&arena, &options.stdin_source);
+        bool needs_stream = stdin_count != 0;
+        for (uint32_t i = 0; !needs_stream && i < input_count; i += 1)
+        {
+            if (input_kinds[i].kind == CHECK_DRIVER_INPUT_C || input_kinds[i].kind == CHECK_DRIVER_INPUT_ASSEMBLY_CPP)
+            {
+                struct stat st;
+                needs_stream = stat(inputs[i], &st) == 0 && !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode) && !S_ISBLK(st.st_mode);
+            }
+        }
+        if (needs_stream)
+        {
+            stream_arena = arena_reserve_warm(reservation_bytes, CHECK_DRIVER_WARM_ARENA);
+            reserved = stream_arena.base != NULL;
+        }
+    }
+    Arena* const read_arena = stream_arena.base != NULL ? &stream_arena : &arena;
+    if (reserved && sources_wanted && stdin_count != 0)
+    {
+        parsed = driver_read_stdin(read_arena, &options.stdin_source);
         options.stdin_ready = parsed;
     }
-    if (sources_wanted && parsed)
+    if (reserved && sources_wanted && parsed)
     {
-        parsed = driver_cache_streams(&arena, inputs, input_kinds, input_count, &options);
+        parsed = driver_cache_streams(read_arena, inputs, input_kinds, input_count, &options);
     }
     options.node_window_constants = node_window_constants;
     options.skip_expression_profile = !time_stages;
@@ -19836,7 +19861,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             bool full_ready = true;
             if (lean_arenas)
             {
-                full_arena = arena_reserve_warm(reservation_bytes, CHECK_DRIVER_WARM_ARENA);
+                full_arena = stream_arena.base != NULL ? stream_arena : arena_reserve_warm(reservation_bytes, CHECK_DRIVER_WARM_ARENA);
+                stream_arena = (Arena){ 0 };
                 full_scratch = arena_reserve_warm(reservation_bytes, CHECK_DRIVER_WARM_SCRATCH);
                 full_output = arena_reserve_warm(reservation_bytes, CHECK_DRIVER_WARM_OUTPUT);
                 full_ready = full_arena.base != NULL && full_scratch.base != NULL && full_output.base != NULL;
@@ -19888,6 +19914,10 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 arena_release(&full_arena);
             }
         }
+    }
+    if (release && stream_arena.base != NULL)
+    {
+        arena_release(&stream_arena);
     }
     if (release && !lean_arenas)
     {
