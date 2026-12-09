@@ -2128,6 +2128,7 @@ struct PPRoot
     // the root's while no unit is bound; and in `storage`, after this record, the bytes each arena held, each table's
     // entries, and macro_of's and is_macro's for the `ids` the intern table had.
     Preprocessor image;
+    PPTokens output;
     Arena storage;
     const uint8_t* arena_bytes[BUSTER_PP_ROOT_ARENAS];
     uint32_t table_count;
