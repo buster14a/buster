@@ -7561,6 +7561,13 @@
         .loud = true,
     },
     {
+        .name = "a signed int or long in memory, through a register or an over-aligned local's slot, converted to floating after a spill (#4676)",
+        .argument = 5,
+        .expected = 7665,
+        .source_path = "tests/tape/not-a-place/int-memory-to-float.c",
+        .loud = true,
+    },
+    {
         .name = "complex floating layout, union CMPLX, ABI pass/return, arithmetic, compare, casts (#4596)",
         .argument = 3,
         .expected = 1016,

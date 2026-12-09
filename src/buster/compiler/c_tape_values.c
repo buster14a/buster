@@ -2434,6 +2434,8 @@ static __attribute__((noinline)) void tape_cc_convert_float(TapeCC* cc, TapeValu
         }
         else
         {
+            // (An object through a spilled register, or an over-aligned local's, reloads its address first, #4676.)
+            tape_cc_ready(cc, v);
             tape_x_rm(cc, 0x2a | BUSTER_TAPE_X_0F | prefix | (from == TAPE_CLASS_I64 ? BUSTER_TAPE_X_W : 0u), x, v, 0);
         }
         tape_cc_release(cc, v);

@@ -1637,9 +1637,15 @@ static __attribute__((noinline)) void tape_x_rm_other(TapeCC* cc, uint32_t op, u
             cc->cp = p + 2 + (none ? 0 : (small ? 1 : 4));
         }
     }
-    else
+    else if (__builtin_expect(m->kind == TAPE_VALUE_GLOBAL, 1))
     {
         tape_x_global(cc, op, reg, m->sym, (int64_t)m->disp - 4 - (int64_t)tail, R_X86_64_PC32);
+    }
+    else
+    {
+        // No object (a constant, a register's value) or one not made ready (TAPE_VALUE_IND_SLOT): its `sym` is no
+        // symbol's index, so nothing is written and the unit leaves (#4676, #4678).
+        tape_cc_bail(cc, "an operand that isn't an object the instruction can address");
     }
 }
 
