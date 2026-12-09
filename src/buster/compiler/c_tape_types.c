@@ -2762,8 +2762,27 @@ typedef enum TapeSubject
 //   use is asked at its call and its decay (BUSTER_TAPE_CALL_DEPRECATED), and a typedef's name is bound as no type's
 //   (TAPE_VALUE_DEPRECATED, tape_cc_declaration), so that a use of it leaves (#4252: clang's avx512bf16intrin.h has
 //   one, __bfloat16, which every unit that includes immintrin.h declares and none of the compiler's uses).
-static __attribute__((noinline, cold)) void tape_cc_attribute_subject(TapeCC* cc, uint32_t flags, uint32_t type, TapeSubject subject, bool inline_function)
+// A noreturn attribute's function type, or pointer to one (#4720): its own copy of the function's record, marked
+// BUSTER_TAPE_MARK_NORETURN, under the same decorations. Clang's type keeps the attribute, and converting a pointer to a
+// function without it to a pointer to one with it is clang's error (tape_cc_qualifier_check). A deeper pointer keeps
+// its type (wider).
+static __attribute__((noinline, cold)) uint32_t tape_cc_noreturn_type(TapeCC* cc, uint32_t type)
 {
+    TapeType record = cc->types[type >> BUSTER_TAPE_TYPE_SHIFT];
+    uint32_t result = type;
+    if ((type & BUSTER_TAPE_TYPE_DEPTH) <= 1u && record.kind == TAPE_TYPE_FUNCTION && (record.marks & BUSTER_TAPE_MARK_NORETURN) == 0)
+    {
+        record.marks |= BUSTER_TAPE_MARK_NORETURN;
+        const uint32_t copy = tape_cc_type_new(cc, record, TAPE_CLASS_FUNCTION);
+        result = copy == BUSTER_TAPE_T_UNSUPPORTED ? type : (copy & ~BUSTER_TAPE_TYPE_DECORATION) | (type & BUSTER_TAPE_TYPE_DECORATION);
+    }
+    return result;
+}
+
+// The declaration's type, a noreturn attribute's own where it is a function's or a pointer to one's, but a function's.
+static __attribute__((noinline, cold)) uint32_t tape_cc_attribute_subject(TapeCC* cc, uint32_t flags, uint32_t type, TapeSubject subject, bool inline_function)
+{
+    uint32_t result = type;
     const uint32_t cls = tape_cc_class(cc, type);
     const bool function = subject == TAPE_SUBJECT_FUNCTION;
     const bool function_pointer = cls == TAPE_CLASS_FUNCTION || (cls == TAPE_CLASS_PTR && tape_cc_class(cc, tape_cc_pointee(cc, type)) == TAPE_CLASS_FUNCTION);
@@ -2804,6 +2823,10 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_subject(TapeCC* cc
         {
             tape_cc_bail_warning(cc, "a function's or a function pointer's attribute on something else (-Wignored-attributes)");
         }
+        else if ((flags & BUSTER_TAPE_ATTR_NORETURN) != 0)
+        {
+            result = tape_cc_noreturn_type(cc, type);
+        }
         if ((flags & BUSTER_TAPE_ATTR_NONSTRING) != 0 && !string)
         {
             tape_cc_bail_warning(cc, "a nonstring attribute on something that isn't a character array (-Wignored-attributes)");
@@ -2823,6 +2846,7 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_subject(TapeCC* cc
             tape_cc_bail_warning(cc, "a deprecated declaration that isn't a function's or a typedef's (-Wdeprecated-declarations)");
         }
     }
+    return result;
 }
 
 // A record's own attributes, after its keyword or its body, that the path doesn't take. transparent_union said of
@@ -4980,7 +5004,7 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                 // function's pointer or a character array).
                 if (__builtin_expect(typed && (spec.attributes.flags & BUSTER_TAPE_ATTR_SUBJECT) != 0, 0))
                 {
-                    tape_cc_attribute_subject(cc, spec.attributes.flags, spec.type, TAPE_SUBJECT_AUTOMATIC, false);
+                    (void)tape_cc_attribute_subject(cc, spec.attributes.flags, spec.type, TAPE_SUBJECT_AUTOMATIC, false);
                 }
                 if (!typed)
                 {
@@ -5329,7 +5353,7 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                 // parameter, leaves (#4344).
                 if (__builtin_expect((f->attributes.flags & BUSTER_TAPE_ATTR_SUBJECT) != 0, 0))
                 {
-                    tape_cc_attribute_subject(cc, f->attributes.flags, type, TAPE_SUBJECT_AUTOMATIC, false);
+                    type = tape_cc_attribute_subject(cc, f->attributes.flags, type, TAPE_SUBJECT_AUTOMATIC, false);
                 }
                 const uint32_t cls = tape_cc_class(cc, type);
 #if BUSTER_TAPE_DWARF
@@ -7061,7 +7085,7 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                         // #4344: one test with packed's.)
                         if ((member_flags & BUSTER_TAPE_ATTR_SUBJECT) != 0)
                         {
-                            tape_cc_attribute_subject(cc, member_flags, type, TAPE_SUBJECT_AUTOMATIC, false);
+                            type = tape_cc_attribute_subject(cc, member_flags, type, TAPE_SUBJECT_AUTOMATIC, false);
                         }
                         if ((member_flags & BUSTER_TAPE_ATTR_PACKED) != 0)
                         {

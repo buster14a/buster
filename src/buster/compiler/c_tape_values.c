@@ -1137,6 +1137,15 @@ static __attribute__((noinline, cold)) void tape_cc_qualifier_check(TapeCC* cc, 
         {
             tape_cc_bail(cc, "a pointer's conversion that drops its pointee's qualifiers (-Wincompatible-pointer-types-discards-qualifiers)");
         }
+        else if (__builtin_expect((from_type & BUSTER_TAPE_TYPE_DEPTH) == 1u && (to_type & BUSTER_TAPE_TYPE_DEPTH) == 1u, 1) &&
+                 (cc->types[to_type >> BUSTER_TAPE_TYPE_SHIFT].marks & ~cc->types[from_type >> BUSTER_TAPE_TYPE_SHIFT].marks & BUSTER_TAPE_MARK_NORETURN) != 0 &&
+                 cc->types[from_type >> BUSTER_TAPE_TYPE_SHIFT].kind == TAPE_TYPE_FUNCTION &&
+                 !(((BUSTER_TAPE_KINDS_SYMBOL | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_GLOBAL_GOT)) >> v->kind & 1u) != 0 && (cc->compiled->sym_calls[v->sym] & BUSTER_TAPE_CALL_NORETURN) != 0))
+        {
+            // A pointer to a function that returns made a pointer to a noreturn one: clang's error (#4720); the other
+            // way is quiet, and so is a function declared noreturn, whose type clang marks.
+            tape_cc_bail(cc, "a function pointer's conversion to a pointer to a noreturn function (-Wincompatible-function-pointer-types)");
+        }
     }
 }
 

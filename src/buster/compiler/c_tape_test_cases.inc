@@ -7364,6 +7364,13 @@
         .source_path = "tests/tape/valid-units/braced-scalars.c",
     },
     {
+        .name = "the values of assignments, prefix ++, statement expressions and va_arg read, live logical operands, a record's cast to its own type and noreturn function pointers stay on the path (#4719, #4720)",
+        .argument = 17,
+        .expected = 177,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/non-object-results.c",
+    },
+    {
         .name = "constants wider than their targets where no path reaches them, and bit patterns, stay on the path with warnings (#4530)",
         .argument = 17,
         .expected = 24,

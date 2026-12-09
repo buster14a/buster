@@ -3350,6 +3350,11 @@ static void tape_cc_va_arg(TapeCC* cc, TapeValue* ap, uint32_t type)
         tape_cc_f128_va_arg(cc, ap);
         ap->type = type;
     }
+    else if (!tape_cc_type_complete(cc, type))
+    {
+        // (clang's error, #4719 and #4720.)
+        tape_cc_bail(cc, "va_arg of an incomplete type");
+    }
     else if (!(tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR | BUSTER_TAPE_CLASSES_WIDE128) || cls == TAPE_CLASS_RECORD || cls == TAPE_CLASS_F80) || tape_cc_argument_refused(cc, type, cls) ||
              (cls == TAPE_CLASS_RECORD && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].kind == TAPE_TYPE_VECTOR || tape_cc_record_holds_vector(cc, type))))
     {
@@ -5200,10 +5205,15 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
             }
             if (to == TAPE_CLASS_VOID)
             {
-                // (A builtin function's name not called is clang's error, #3820.)
+                // (A builtin function's name not called is clang's error, #3820, and so is an object of a record
+                // type that isn't complete, `(void)*p`, #4720.)
                 if (__builtin_expect(v->kind == TAPE_VALUE_BUILTIN, 0))
                 {
                     tape_cc_bail(cc, "a builtin function that isn't called");
+                }
+                else if (__builtin_expect(tape_cc_class(cc, v->type) == TAPE_CLASS_RECORD, 0) && !tape_cc_type_complete(cc, v->type))
+                {
+                    tape_cc_bail(cc, "a value of an incomplete type");
                 }
                 tape_cc_discard(cc, v);
                 v->kind = TAPE_VALUE_VOID;
@@ -5230,6 +5240,12 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                 if (!tape_class_in(to, BUSTER_TAPE_CLASSES_TRUTH | BUSTER_TAPE_CLASSES_WIDE128) && !(to == TAPE_CLASS_RECORD && from == TAPE_CLASS_RECORD))
                 {
                     tape_cc_bail(cc, "a cast to a type that isn't scalar");
+                }
+                else if (to == TAPE_CLASS_RECORD && !tape_cc_record_copy_compatible(cc, v->type, op.a))
+                {
+                    // A record's cast to another record type, or to an incomplete one: clang's error (#4720). (Wider:
+                    // GNU's cast to a union of a member's record type leaves too.)
+                    tape_cc_bail(cc, "a cast between different record types");
                 }
                 else if (to != TAPE_CLASS_RECORD || !tape_cc_vector_cast(cc, v, op.a))
                 {
@@ -5269,7 +5285,12 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
             cc->last = ((before | op.b) & BUSTER_TAPE_LAST_EFFECT) | BUSTER_TAPE_LAST_TRUTH | (before & BUSTER_TAPE_LAST_ADDRESS);
             if ((op.flags & BUSTER_TAPE_OP_CONSTANT) != 0 && ((op.flags & BUSTER_TAPE_OP_TRUE) != 0) != is_and)
             {
-                // 0 && b, 1 || b: the right operand's code isn't kept.
+                // 0 && b, 1 || b: the right operand's code isn't kept. It is a scalar all the same (`1 || s` is
+                // clang's error, #4720).
+                if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_TRUTH))
+                {
+                    tape_cc_bail(cc, "a logical operator on a value that isn't scalar");
+                }
                 tape_cc_discard(cc, b);
                 tape_cc_dead_leave(cc);
                 *b = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = !is_and };
@@ -5898,6 +5919,8 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
             tape_cc_fma_operands(cc, op.token, (uint32_t)(cc->vtop - 1 - cc->values));
         }
         tape_cc_assign(cc, op.token, before, op.flags & BUSTER_TAPE_OP_DECLARATION);
+        // An assignment's value is no object, though it may stay the object's place (#4719): marked without a branch.
+        cc->vtop->flags |= (uint8_t)(((BUSTER_TAPE_KINDS_MEMORY >> cc->vtop->kind) & 1u) * BUSTER_TAPE_VALUE_TEMPORARY);
         BUSTER_TAPE_WALL_ASSIGNED(cc, &op);
     }
     else if (op.kind == TAPE_OP_UNARY)
@@ -5934,7 +5957,11 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                 break;
             }
             case TAPE_INC:
-            case TAPE_DEC: tape_cc_incdec(cc, op.token, false, true); break;
+            case TAPE_DEC:
+                tape_cc_incdec(cc, op.token, false, true);
+                // (A prefix ++'s or --'s value is no object either, #4719.)
+                cc->vtop->flags |= (uint8_t)(((BUSTER_TAPE_KINDS_MEMORY >> cc->vtop->kind) & 1u) * BUSTER_TAPE_VALUE_TEMPORARY);
+                break;
             default:
             {
                 const uint32_t cls = tape_cc_class(cc, cc->vtop->type);
@@ -7423,6 +7450,8 @@ static __attribute__((noinline)) TapeExprState tape_cc_special(TapeCC* cc, bool 
             const uint32_t type = tape_cc_type_name(cc);
             tape_cc_expect(cc, TAPE_RPAREN, "expected ) after va_arg's type");
             tape_cc_va_arg(cc, cc->vtop, type);
+            // Its value is no object (#4719): marked without a branch.
+            cc->vtop->flags |= (uint8_t)(((BUSTER_TAPE_KINDS_MEMORY >> cc->vtop->kind) & 1u) * BUSTER_TAPE_VALUE_TEMPORARY);
             // va_arg is <stdarg.h>'s macro, whose body the full pipeline doesn't question as an unused value (#3820).
             cc->last = BUSTER_TAPE_LAST_EFFECT;
         }

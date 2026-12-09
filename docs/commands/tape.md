@@ -1396,6 +1396,18 @@ that the path has no type for still gives an unsupported type); an asm clobber t
 `pop_macro` of a prefixed string. The refusals under `tests/tape/invalid-units/` check each, and the cases under
 `tests/tape/valid-units/` the forms beside them that the path still takes.
 
+The values of an assignment, a compound assignment, a prefix `++` or `--`, a statement expression and `va_arg` are no
+objects (#4719): each is marked `BUSTER_TAPE_VALUE_TEMPORARY` where it stays in memory, so that its assignment, `++`,
+`--` or address leaves the unit as clang's "expression is not assignable" and "cannot take the address of an rvalue"
+do, a static initializer's `&++x` too. #4720 adds the operand checks beside them: the operand `1 ||` or `0 &&` doesn't
+evaluate must still be a scalar; `va_arg` of an incomplete type and an incomplete record's object cast to `void` leave;
+a record's cast to another record type, or an incomplete one, leaves (wider: GNU's cast to a union of a member's record
+type leaves too); and a `noreturn` attribute on a function type or a pointer to one gives the declaration its own copy of
+the function's record marked `BUSTER_TAPE_MARK_NORETURN` (`tape_cc_noreturn_type`), so that converting a pointer to a
+function that returns to it leaves as clang's -Wincompatible-function-pointer-types error, while dropping the mark and
+taking a function declared noreturn stay quiet. `tests/tape/invalid-units/` has each refusal and
+`tests/tape/valid-units/non-object-results.c` the forms beside them.
+
 #3817's step 1 makes the path leave every unit the full pipeline would print something for, so that a unit it writes
 is one the full pipeline would write silently. A check is the full pipeline's rule where the path holds what the rule
 reads, and wider where it doesn't (the unit leaves; the floor above says how many silent units that costs). Each check
