@@ -14,7 +14,7 @@
 // start and end and the unit's end; a label's use, a jump; a for statement's condition, step, body and end; && and ||, a
 // subscript, a truth's operand; a typedef's name read as a specifier; an expression's bottom (its mode), and a comma's
 // left operand discarded. For -Wextra's (#4250's third slice): a definition's parameter bound, and an integer comparison's
-// operands. Each check leaves only for a family the command turns on (CTapeRequest.wall_families).
+// operands. For -Wpedantic's (#4648): a construct it speaks of the generator met, and a file-scope token. Each check leaves only for a family the command turns on (CTapeRequest.wall_families).
 
 #ifndef BUSTER_C_TAPE_WALL_H
 #define BUSTER_C_TAPE_WALL_H
@@ -72,6 +72,7 @@ static void tape_wall_discarded(TapeCC* cc, uint32_t shape);
 static void tape_wall_parameter(TapeCC* cc, uint32_t ident);
 static void tape_wall_compare(TapeCC* cc, uint32_t token, const TapeValue* a, const TapeValue* b, uint32_t ca, uint32_t cb);
 static inline void tape_wall_truths(TapeCC* cc, uint32_t truths);
+static void tape_wall_pedantic(TapeCC* cc, const char* reason);
 
 #define BUSTER_TAPE_WALL_NAME(cc, at, data) tape_wall_name((cc), (at), (data))
 #define BUSTER_TAPE_WALL_USE(cc, ident, use) tape_wall_use((cc), (ident), (use))
@@ -101,6 +102,8 @@ static inline void tape_wall_truths(TapeCC* cc, uint32_t truths);
 #define BUSTER_TAPE_WALL_TYPEDEF_NAMED(cc, ident) tape_wall_typedef_named((cc), (ident))
 #define BUSTER_TAPE_WALL_DISCARDED(cc, shape) tape_wall_discarded((cc), (shape))
 #define BUSTER_TAPE_WALL_BASE(op, mode) ((op).c = (mode))
+#define BUSTER_TAPE_WALL_PEDANTIC(cc, reason) tape_wall_pedantic((cc), (reason))
+#define BUSTER_TAPE_WALL_FILE_TOKEN(cc, kind) ((cc)->wall->tokens |= (uint32_t)((kind) != TAPE_EOF && (kind) != TAPE_RAW_FUNC))
 
 #else
 
@@ -132,6 +135,8 @@ static inline void tape_wall_truths(TapeCC* cc, uint32_t truths);
 #define BUSTER_TAPE_WALL_TYPEDEF_NAMED(cc, ident) ((void)0)
 #define BUSTER_TAPE_WALL_DISCARDED(cc, shape) ((void)0)
 #define BUSTER_TAPE_WALL_BASE(op, mode) ((void)0)
+#define BUSTER_TAPE_WALL_PEDANTIC(cc, reason) ((void)0)
+#define BUSTER_TAPE_WALL_FILE_TOKEN(cc, kind) ((void)0)
 
 #endif
 
