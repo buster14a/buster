@@ -4401,11 +4401,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "__PRETTY_FUNCTION__ of a signature with a specifier the path doesn't spell",
     },
     {
-        .name = "__PRETTY_FUNCTION__ of a definition without a prototype after a declaration with one (#4345: clang prints `()`)",
-        .source = "static long f3(void);\nstatic long f3()\n{\n    return (long)sizeof __PRETTY_FUNCTION__;\n}\nlong run(long x)\n{\n    return f3() + x;\n}\n",
-        .reason = "__PRETTY_FUNCTION__ of a definition without a prototype declared before it",
-    },
-    {
         .name = "__PRETTY_FUNCTION__ of a parameter's name in parentheses (#4345)",
         .source = "static long f4(long (y))\n{\n    return (long)sizeof __PRETTY_FUNCTION__ + y;\n}\nlong run(long x)\n{\n    return f4(x);\n}\n",
         .reason = "__PRETTY_FUNCTION__ of a signature with parentheses that group nothing",
@@ -9573,6 +9568,156 @@ static bool tape_test_library_builtins(TapeTestPaths* paths, const char* tape_lo
     return ok;
 }
 
+// A u8 string literal's type (#4591): char's array before C23 and unsigned char's in C23, clang's. Each unit is
+// compiled with -std=c17 and -std=c23 and is written by the path, its result clang 23.1's at -O0, at -O2 -fwrapv and
+// under UBSan, or leaves for the reason given (C23's -Wpointer-sign of a u8 literal for a pointer to char).
+static bool tape_test_utf8_strings(TapeTestPaths* paths, const char* tape_log)
+{
+    static const struct
+    {
+        const char* source;
+        const char* standard;
+        const char* reason;
+        int64_t result;
+    } cases[] = {
+        { "tests/tape/utf8-strings/types.c", "-std=c17", NULL, 412595 },
+        { "tests/tape/utf8-strings/types.c", "-std=c23", NULL, 401585 },
+        { "tests/tape/utf8-strings/pointer-sign.c", "-std=c17", NULL, 125 },
+        { "tests/tape/utf8-strings/pointer-sign.c", "-std=c23", "-Wpointer-sign", 0 },
+    };
+    bool ok = true;
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)cases[i].standard, (char*)cases[i].source, (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        const int status = tape_test_driver_quiet(arguments, 6, tape_log);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool has_reason = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, cases[i].reason, &has_reason);
+        bool passed = cases[i].reason == NULL ? status == 0 && by_tape && lines == 0 : !by_tape && lines == 1u && has_reason;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: u8 literals, %s %s: status %d, the object %s, %u lines of the tape path's reasons%s\n", cases[i].source, cases[i].standard, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, has_reason ? "" : " (not the expected one)");
+        }
+        else if (cases[i].result != 0)
+        {
+            passed = tape_test_call(object, size, cases[i].source, 5, cases[i].result);
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    return ok;
+}
+
+// Code clang -O0 doesn't emit (#4590): the path writes both units. tests/tape/unreached/dropped.c names `missing`
+// only in code clang drops, and its object must not name it (so that a program links as clang's does), and its run
+// is clang 23.1's at -O0, at -O2 -fwrapv and under UBSan, with `missing` defined; kept.c's eight shapes of code clang
+// keeps each name their own undefined function, which its object must name.
+static bool tape_test_unreached(TapeTestPaths* paths, const char* tape_log)
+{
+    static const char* const sources[] = { "tests/tape/unreached/dropped.c", "tests/tape/unreached/kept.c" };
+    bool ok = true;
+    for (uint32_t i = 0; i < 2u; i += 1)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-O0", (char*)sources[i], (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        const int status = tape_test_driver_quiet(arguments, 6, tape_log);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool has_reason = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &has_reason);
+        bool passed = status == 0 && by_tape && lines == 0;
+        uint32_t named = 0;
+        Elf64_Sym symbol;
+        if (passed && i == 0)
+        {
+            named = tape_test_named_symbols(object, size, "missing", &symbol);
+            passed = named == 0 && tape_test_call(object, size, sources[i], 5, 3611);
+        }
+        for (uint32_t m = 1; passed && i == 1 && m <= 8u; m += 1)
+        {
+            char name[16];
+            snprintf(name, sizeof(name), "missing%u", m);
+            const uint32_t count = tape_test_named_symbols(object, size, name, &symbol);
+            named += count;
+            passed = count == 1u && symbol.st_shndx == SHN_UNDEF;
+        }
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: code clang doesn't emit, %s: status %d, the object %s, %u lines of the tape path's reasons, %u undefined names\n", sources[i], status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, named);
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    return ok;
+}
+
+// Contraction (#4451): on a target with FMA and contraction on, clang fuses a floating product and its sum. The path
+// fuses fused.c's shapes; leaves.c's it leaves (to the full pipeline, which fuses as clang does), as it does a unit
+// with a contraction pragma there; without FMA or contraction it writes each unfused, and converted.c's products clang
+// doesn't fuse. Each written run's result is clang 23.1's for the same options at -O0 (and under UBSan; at -O2 -fwrapv
+// too with -ffp-contract=off). (The loader runs the FMA instructions: a host of the compiler has them.)
+static bool tape_test_contraction(TapeTestPaths* paths, const char* tape_log)
+{
+    static const struct
+    {
+        const char* source;
+        const char* options[2];
+        bool leaves;
+        int64_t result;
+    } cases[] = {
+        { "tests/tape/contraction/fused.c", { "-O0", NULL }, false, INT64_C(-6917529027641081846) },
+        { "tests/tape/contraction/fused.c", { "-march=znver5", NULL }, false, INT64_C(-6917529027641080701) },
+        { "tests/tape/contraction/fused.c", { "-march=znver5", "-ffp-contract=off" }, false, INT64_C(-6917529027641081846) },
+        { "tests/tape/contraction/fused.c", { "-march=znver5", "-ffp-contract=fast" }, false, INT64_C(-6917529027641081846) },
+        { "tests/tape/contraction/leaves.c", { "-O0", NULL }, false, 5 },
+        { "tests/tape/contraction/leaves.c", { "-march=znver5", NULL }, true, 0 },
+        { "tests/tape/contraction/pragma.c", { "-O0", NULL }, false, 26 },
+        { "tests/tape/contraction/pragma.c", { "-march=znver5", "-ffp-contract=off" }, true, 0 },
+        { "tests/tape/contraction/converted.c", { "-march=znver5", NULL }, false, 571 },
+    };
+    bool ok = true;
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[8] = { (char*)"buster", (char*)"-c", (char*)cases[i].options[0] };
+        int count = 3;
+        if (cases[i].options[1] != NULL)
+        {
+            arguments[count++] = (char*)cases[i].options[1];
+        }
+        arguments[count++] = (char*)cases[i].source;
+        arguments[count++] = (char*)"-o";
+        arguments[count++] = paths->object;
+        arguments[count] = NULL;
+        (void)unlink(paths->object);
+        const int status = tape_test_driver_quiet(arguments, count, tape_log);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool has_reason = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, cases[i].leaves ? "which clang fuses where the target has FMA" : NULL, &has_reason);
+        bool passed = status == 0 && (cases[i].leaves ? !by_tape && lines == 1u && has_reason : by_tape && lines == 0);
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: contraction, %s %s%s%s: status %d, the object %s, %u lines of the tape path's reasons%s\n", cases[i].source, cases[i].options[0],
+                    cases[i].options[1] != NULL ? " " : "", cases[i].options[1] != NULL ? cases[i].options[1] : "", status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, has_reason || !cases[i].leaves ? "" : " (not the expected one)");
+        }
+        else if (!cases[i].leaves)
+        {
+            passed = tape_test_call(object, size, cases[i].source, 5, cases[i].result);
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    return ok;
+}
+
 // The driver's gate (#4251): the options it no longer names. The instrumentation and layout options check_request_refusal
 // refuses where code is emitted are refused before the gate, by either path: no object, no reason in the log. A command
 // with -fno-omit-frame-pointer (or -mno-omit-leaf-frame-pointer) is the path's, whose every function begins with
@@ -10481,6 +10626,117 @@ static bool tape_test_old_standards(TapeTestPaths* paths, const char* tape_log)
         free(object);
         ok = ok && passed;
     }
+    return ok;
+}
+
+// A lane's preamble snapshot (#4642): a header whose __builtin_memset makes memset's symbol, then each unit's own
+// declaration of memset, which leaves the path alone (two symbols would spell one name). Three units on one lane, in
+// both orders, must write each unit's own object: a unit restored from the snapshot leaves as it does alone.
+static int tape_test_in_directory(const char* directory, char* const* arguments, int count, const char* tape_log)
+{
+    int status = -1;
+    fflush(NULL);
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        const int quiet = open("/dev/null", O_WRONLY);
+        const bool ready = quiet >= 0 && dup2(quiet, 2) == 2 && chdir(directory) == 0 && setenv("BUSTER_TEST_TAPE_BAILS", tape_log, 1) == 0 &&
+                           unsetenv("BUSTER_NO_TAPE") == 0 && unsetenv("SOURCE_DATE_EPOCH") == 0;
+        const int code = ready ? main_source_command_pooled(count, (char**)arguments) : 127;
+        fflush(NULL);
+        _exit(code & 0xff);
+    }
+    int waited = 0;
+    if (child > 0 && waitpid(child, &waited, 0) == child && WIFEXITED(waited))
+    {
+        status = WEXITSTATUS(waited);
+    }
+    return status;
+}
+
+static bool tape_test_lane_library_builtins(const char* tape_log)
+{
+    char directory[] = "/tmp/buster-tape-lane-XXXXXX";
+    bool ok = mkdtemp(directory) != NULL;
+    static const char header[] = "static inline void zero4(char* p)\n{\n    __builtin_memset(p, 0, 4);\n}\n";
+    static const char* const names[] = { "a", "b", "c" };
+    char path[160];
+    if (ok)
+    {
+        snprintf(path, sizeof(path), "%s/h.h", directory);
+        ok = tape_test_write(path, header, sizeof(header) - 1u);
+    }
+    uint8_t* alone[3] = { NULL, NULL, NULL };
+    uint64_t alone_size[3] = { 0, 0, 0 };
+    for (uint32_t i = 0; ok && i < 3; i += 1)
+    {
+        char text[256];
+        const int length = snprintf(text, sizeof(text),
+                                    "#include \"h.h\"\nvoid* memset(void* d, int c, unsigned long n);\nint f%s(void)\n{\n    char b[4] = { 1, 2, 3, 4 };\n    zero4(b);\n    return b[0] + b[3];\n}\n",
+                                    names[i]);
+        snprintf(path, sizeof(path), "%s/%s.c", directory, names[i]);
+        ok = length > 0 && tape_test_write(path, text, (uint64_t)length);
+        char source[16];
+        char object[16];
+        snprintf(source, sizeof(source), "%s.c", names[i]);
+        snprintf(object, sizeof(object), "%s-alone.o", names[i]);
+        char* arguments[] = { (char*)"buster", (char*)"-c", source, (char*)"-o", object, NULL };
+        (void)unlink(tape_log);
+        const int status = ok ? tape_test_in_directory(directory, arguments, 5, tape_log) : -1;
+        snprintf(path, sizeof(path), "%s/%s", directory, object);
+        alone[i] = tape_test_read(path, &alone_size[i]);
+        bool has_reason = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, "a library function declared after its builtin's call", &has_reason);
+        const bool left = alone[i] != NULL && memmem(alone[i], (size_t)alone_size[i], "buster tape", 11) == NULL;
+        if (status != 0 || !left || lines != 1u || !has_reason)
+        {
+            fprintf(stderr, "test-tape: a lane's library builtins, %s alone: status %d, %u lines of the path's reasons, the object %s\n", source, status, lines,
+                    alone[i] == NULL ? "is missing" : left ? "is the full pipeline's" : "is the tape path's");
+            ok = false;
+        }
+        (void)unlink(path);
+    }
+    for (uint32_t order = 0; ok && order < 2; order += 1)
+    {
+        char* arguments[10] = { (char*)"buster", (char*)"-c", (char*)"--lanes", (char*)"1" };
+        int count = 4;
+        for (uint32_t i = 0; i < 3; i += 1)
+        {
+            static const char* const sources[] = { "a.c", "b.c", "c.c" };
+            arguments[count++] = (char*)sources[order == 0 ? i : 2u - i];
+        }
+        arguments[count] = NULL;
+        (void)unlink(tape_log);
+        const int status = tape_test_in_directory(directory, arguments, count, tape_log);
+        bool has_reason = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, "a library function declared after its builtin's call", &has_reason);
+        bool same = status == 0 && lines == 3u;
+        for (uint32_t i = 0; i < 3; i += 1)
+        {
+            snprintf(path, sizeof(path), "%s/%s.o", directory, names[i]);
+            uint64_t size = 0;
+            uint8_t* const object = tape_test_read(path, &size);
+            same = same && object != NULL && size == alone_size[i] && memcmp(object, alone[i], (size_t)size) == 0;
+            free(object);
+            (void)unlink(path);
+        }
+        if (!same)
+        {
+            fprintf(stderr, "test-tape: a lane's library builtins, order %u: status %d, %u lines of the path's reasons (expected 3), the objects %s each unit's alone\n", order,
+                    status, lines, same ? "are" : "aren't");
+        }
+        ok = same;
+    }
+    for (uint32_t i = 0; i < 3; i += 1)
+    {
+        free(alone[i]);
+        snprintf(path, sizeof(path), "%s/%s.c", directory, names[i]);
+        (void)unlink(path);
+    }
+    snprintf(path, sizeof(path), "%s/h.h", directory);
+    (void)unlink(path);
+    (void)rmdir(directory);
+    (void)unlink(tape_log);
     return ok;
 }
 
@@ -12928,6 +13184,9 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_warning_errors(&paths, tape_log);
         driver = driver && tape_test_no_builtin(&paths, tape_log);
         driver = driver && tape_test_library_builtins(&paths, tape_log);
+        driver = driver && tape_test_utf8_strings(&paths, tape_log);
+        driver = driver && tape_test_unreached(&paths, tape_log);
+        driver = driver && tape_test_contraction(&paths, tape_log);
         driver = driver && tape_test_gate_options(&paths, tape_log);
         driver = driver && tape_test_standard_streams(tape_log);
         driver = driver && tape_test_layout_options(&paths, tape_log);
@@ -12937,6 +13196,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_stack_clash(&paths, tape_log);
         driver = driver && tape_test_old_standards(&paths, tape_log);
         driver = driver && tape_test_show_includes(tape_log);
+        driver = driver && tape_test_lane_library_builtins(tape_log);
         driver = driver && tape_test_dependency_rules(&paths, tape_log);
         driver = driver && tape_test_array_alignment(&paths, tape_log);
         driver = driver && tape_test_lean_outputs(&paths, tape_log);

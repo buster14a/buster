@@ -133,7 +133,6 @@ struct TapePretty
 #define BUSTER_TAPE_PRETTY_LEAVE_BOUND "__PRETTY_FUNCTION__ of a signature with an array bound that isn't an integer constant"
 #define BUSTER_TAPE_PRETTY_LEAVE_PARENTHESES "__PRETTY_FUNCTION__ of a signature with parentheses that group nothing (clang keeps them)"
 #define BUSTER_TAPE_PRETTY_LEAVE_FUNCTION_PARAMETER "__PRETTY_FUNCTION__ of a signature with a parameter declared as a function"
-#define BUSTER_TAPE_PRETTY_LEAVE_DECLARED "__PRETTY_FUNCTION__ of a definition without a prototype declared before it (clang prints `()`, the full pipeline the declaration's)"
 #define BUSTER_TAPE_PRETTY_LEAVE_SHAPE "__PRETTY_FUNCTION__ of a declaration the path doesn't read as clang's signature (K&R's parameters, an asm label)"
 #define BUSTER_TAPE_PRETTY_LEAVE_SIZE "__PRETTY_FUNCTION__ of a signature larger than the spelling's tables"
 #define BUSTER_TAPE_PRETTY_LEAVE_DEFERRED "__PRETTY_FUNCTION__ in a function whose body is compiled at the unit's end (an intrinsic header's)"
@@ -982,7 +981,6 @@ static void tape_pretty_spell(TapeCC* cc, TapePretty* p)
     {
         own += 1u;
     }
-    const bool empty_list = own < t->count && t->derivations[own].prototyped == 0;
     if (p->reason == NULL && (name != cc->pending_name || own != 0 || t->count == 0 || t->derivations[own].kind != BUSTER_TAPE_PRETTY_FUNCTION))
     {
         tape_pretty_fail(p, BUSTER_TAPE_PRETTY_LEAVE_SHAPE);
@@ -990,10 +988,6 @@ static void tape_pretty_spell(TapeCC* cc, TapePretty* p)
     if (p->reason == NULL && !tape_pretty_parentheses_needed(t, own + 1u))
     {
         tape_pretty_fail(p, BUSTER_TAPE_PRETTY_LEAVE_PARENTHESES);
-    }
-    if (p->reason == NULL && empty_list && cc->header_declared != 0)
-    {
-        tape_pretty_fail(p, BUSTER_TAPE_PRETTY_LEAVE_DECLARED);
     }
     if (p->reason == NULL)
     {

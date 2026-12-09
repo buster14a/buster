@@ -1777,15 +1777,17 @@ static __attribute__((noinline)) bool tape_cc_call_record_fast(TapeCC* cc, TapeV
                 {
                     const uint32_t at = (uint32_t)(p + 1 - cc->text);
                     const uint32_t flags = symbol->flags;
-                    if ((flags & BUSTER_TAPE_SYM_DEFINED) != 0 && ((flags & BUSTER_TAPE_SYM_STATIC) != 0 || !cc->pic))
+                    if ((flags & BUSTER_TAPE_SYM_STATIC) != 0)
+                    {
+                        // A static function's call, defined yet or not: a fixup, which the unit's end patches, and the record of
+                        // what calls it (tape_cc_unreached_end, #4590).
+                        tape_object_fixup(cc->compiled, at, callee->sym);
+                    }
+                    else if ((flags & BUSTER_TAPE_SYM_DEFINED) != 0 && !cc->pic)
                     {
                         const int32_t rel = (int32_t)((int64_t)symbol->value - ((int64_t)at + 4));
                         memcpy(p + 1, &rel, 4);
                         cc->compiled->syms[callee->sym].flags |= BUSTER_TAPE_SYM_REFERENCED;
-                    }
-                    else if ((flags & BUSTER_TAPE_SYM_STATIC) != 0)
-                    {
-                        tape_object_fixup(cc->compiled, at, callee->sym);
                     }
                     else
                     {
@@ -2162,15 +2164,17 @@ static __attribute__((noinline, cold)) bool tape_cc_tail_call(TapeCC* cc, TapeVa
             {
                 const uint32_t at = (uint32_t)(p + 1 - cc->text);
                 const uint32_t flags = symbol->flags;
-                if ((flags & BUSTER_TAPE_SYM_DEFINED) != 0 && ((flags & BUSTER_TAPE_SYM_STATIC) != 0 || !cc->pic))
+                if ((flags & BUSTER_TAPE_SYM_STATIC) != 0)
+                {
+                    // A static function's call, defined yet or not: a fixup, which the unit's end patches, and the record of
+                    // what calls it (tape_cc_unreached_end, #4590).
+                    tape_object_fixup(cc->compiled, at, callee->sym);
+                }
+                else if ((flags & BUSTER_TAPE_SYM_DEFINED) != 0 && !cc->pic)
                 {
                     const int32_t rel = (int32_t)((int64_t)symbol->value - ((int64_t)at + 4));
                     memcpy(p + 1, &rel, 4);
                     cc->compiled->syms[callee->sym].flags |= BUSTER_TAPE_SYM_REFERENCED;
-                }
-                else if ((flags & BUSTER_TAPE_SYM_STATIC) != 0)
-                {
-                    tape_object_fixup(cc->compiled, at, callee->sym);
                 }
                 else
                 {
@@ -2435,15 +2439,17 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
                 {
                     const uint32_t at = (uint32_t)(p + 1 - cc->text);
                     const uint32_t flags = symbol->flags;
-                    if ((flags & BUSTER_TAPE_SYM_DEFINED) != 0 && ((flags & BUSTER_TAPE_SYM_STATIC) != 0 || !cc->pic))
+                    if ((flags & BUSTER_TAPE_SYM_STATIC) != 0)
+                    {
+                        // A static function's call, defined yet or not: a fixup, which the unit's end patches, and the record of
+                        // what calls it (tape_cc_unreached_end, #4590).
+                        tape_object_fixup(cc->compiled, at, callee->sym);
+                    }
+                    else if ((flags & BUSTER_TAPE_SYM_DEFINED) != 0 && !cc->pic)
                     {
                         const int32_t rel = (int32_t)((int64_t)symbol->value - ((int64_t)at + 4));
                         memcpy(p + 1, &rel, 4);
                         cc->compiled->syms[callee->sym].flags |= BUSTER_TAPE_SYM_REFERENCED;
-                    }
-                    else if ((flags & BUSTER_TAPE_SYM_STATIC) != 0)
-                    {
-                        tape_object_fixup(cc->compiled, at, callee->sym);
                     }
                     else
                     {
@@ -3030,15 +3036,15 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
                 const uint32_t at = (uint32_t)(p + 1 - cc->text);
                 if ((symbol->flags & BUSTER_TAPE_SYM_STATIC) != 0 || (!cc->pic && (symbol->flags & BUSTER_TAPE_SYM_DEFINED) != 0))
                 {
-                    if ((symbol->flags & BUSTER_TAPE_SYM_DEFINED) != 0)
+                    if ((symbol->flags & BUSTER_TAPE_SYM_STATIC) != 0)
+                    {
+                        tape_object_fixup(cc->compiled, at, callee->sym);
+                    }
+                    else if ((symbol->flags & BUSTER_TAPE_SYM_DEFINED) != 0)
                     {
                         const int32_t rel = (int32_t)((int64_t)symbol->value - ((int64_t)at + 4));
                         memcpy(p + 1, &rel, 4);
                         cc->compiled->syms[callee->sym].flags |= BUSTER_TAPE_SYM_REFERENCED;
-                    }
-                    else if ((symbol->flags & BUSTER_TAPE_SYM_STATIC) != 0)
-                    {
-                        tape_object_fixup(cc->compiled, at, callee->sym);
                     }
                     else
                     {
@@ -5641,6 +5647,141 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
     BUSTER_TAPE_STREAM_REDUCED(cc);
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Contraction (#4451). Clang's `on` fuses a floating product and the sum or difference it is an operand of (tryEmitFMulAdd:
+// `a * b + c`, `c - a * b`, `-(a * b) + c`, `x += a * b`) into one FMA where the target has it, which rounds once; the
+// path fuses the shapes it can and leaves a unit with any other to the full pipeline (#1239), which fuses as clang
+// does. Each floating or floating vector product made marks its place on the value stack, with its type;
+// a unary operator, a cast to the same type, a conditional's arms and a comma's right operand carry it (wider than
+// clang's). A + or - of an operand marked and still of that type is fused where its product is the last instruction
+// made (tape_cc_fma_fuse: `a * b + c`, `c - a * b` of scalars), and leaves otherwise (a negated or a vector's product,
+// one an operand's code follows, a compound assignment's). The marks last a statement; none is made where the target
+// has no FMA, contraction is off and no pragma may set it, or in code that isn't kept.
+
+// Whether clang may contract here: the unit's target has FMA, or the function's target attribute may give it; and the
+// unit's contraction is on, or a pragma may make it so.
+static __attribute__((noinline, cold)) bool tape_cc_fma_contracts(TapeCC* cc)
+{
+    const uint32_t unit = tape_cc_target_unit(cc);
+    const bool fma = (unit & BUSTER_C_TAPE_FEATURE_FMA) != 0 || (cc->function_target & BUSTER_TAPE_TARGET_ATTRIBUTE) != 0;
+    const bool on = (unit & BUSTER_C_TAPE_FEATURE_CONTRACT) != 0 || cc->fma_pragma != 0;
+    return fma && on && cc->dead == 0;
+}
+
+// The value at `slot`, a floating product just made: marked where clang may contract.
+static void tape_cc_fma_product(TapeCC* cc, uint32_t slot)
+{
+    if (slot < BUSTER_TAPE_VALUE_STACK && tape_cc_fma_contracts(cc))
+    {
+        cc->fma_marks[slot >> 6] |= UINT64_C(1) << (slot & 63u);
+        cc->fma_types[slot] = cc->values[slot].type;
+        cc->fma_marked = 1;
+    }
+}
+
+// Whether the place at `slot` is marked and its value still the product's type (a conversion ends a contraction).
+static inline uint32_t tape_cc_fma_mark(const TapeCC* cc, uint32_t slot)
+{
+    const uint32_t marked = slot < BUSTER_TAPE_VALUE_STACK ? (uint32_t)(cc->fma_marks[slot >> 6] >> (slot & 63u)) & 1u : 0u;
+    return marked & (uint32_t)(marked != 0 && cc->values[slot].type == cc->fma_types[slot]);
+}
+
+// An expression starts above the value stack's top: the places it takes hold no product yet (an initializer's earlier
+// element's, a declarator's, were consumed there).
+// (A comma's left value, dropped, from its own place.)
+static __attribute__((noinline, cold)) void tape_cc_fma_clear_from(TapeCC* cc, uint32_t slot)
+{
+    for (uint32_t k = slot; k < BUSTER_TAPE_VALUE_STACK; k += 1)
+    {
+        cc->fma_marks[k >> 6] &= ~(UINT64_C(1) << (k & 63u));
+    }
+}
+
+static inline void tape_cc_fma_above(TapeCC* cc)
+{
+    tape_cc_fma_clear_from(cc, (uint32_t)(cc->vtop - cc->values) + 1u);
+}
+
+// A binary operator's or an assignment's operands at `slot` and the one above it, while some place is marked: a sum or
+// a difference (or its compound assignment) of a marked one leaves; the operator's result is no product.
+// Whether the product at `product` stays one in an operation with the value at `other`: that operation's type is the
+// product's (the other an integer, or a floating type no wider; a vector of the same type), not one it converts to.
+static bool tape_cc_fma_kept(const TapeCC* cc, uint32_t product, uint32_t other)
+{
+    const uint32_t type = cc->values[product].type;
+    const uint32_t other_type = cc->values[other].type;
+    const uint32_t cls = tape_cc_class(cc, type);
+    const uint32_t other_class = tape_cc_class(cc, other_type);
+    const bool vector = !tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT);
+    return vector ? other_type == type : tape_class_in(other_class, BUSTER_TAPE_CLASSES_INTEGER) || other_class == TAPE_CLASS_F32 || other_class == cls;
+}
+
+// Whether the product at `slot` is the last instruction made, its value where it made it, and the path can fuse there:
+// a scalar's, the unit's target with FMA (no target attribute's), no contraction pragma (whose scope the path doesn't
+// keep: one may turn contraction off), no evaluation method or runtime environment, and not the stream's variant,
+// whose sink has the product already.
+static bool tape_cc_fma_last(TapeCC* cc, uint32_t slot)
+{
+#if BUSTER_TAPE_STREAM
+    (void)cc;
+    (void)slot;
+    return false;
+#else
+    const TapeValue* const v = cc->values + slot;
+    return slot == cc->fma_slot && v->kind == TAPE_VALUE_XMM && v->reg == cc->fma_reg &&
+           (uint32_t)(cc->cp - cc->text) == cc->fma_end && cc->compiled->reloc_counts[TAPE_SECTION_TEXT] == cc->fma_relocs_end &&
+           tape_class_in(tape_cc_class(cc, v->type), BUSTER_TAPE_CLASSES_FLOAT) && (tape_cc_target_unit(cc) & BUSTER_C_TAPE_FEATURE_FMA) != 0 &&
+           (cc->function_target & BUSTER_TAPE_TARGET_ATTRIBUTE) == 0 && cc->fma_pragma == 0 && tape_cc_fp_eval(cc) == 0 && !tape_cc_fp_runtime(cc);
+#endif
+}
+
+// Whether the left product at `slot`, which code for the other operand followed, can be made again from its operands'
+// sources: each a constant, a static object's, or a named local's (not a temporary's slot, which the code since may
+// reuse), none volatile, and no effect since (an assignment, ++, --, a call: tape_cc_init_effects), so that they hold
+// what they held; with the conditions tape_cc_fma_last asks of a product but its place in the code.
+static bool tape_cc_fma_again(TapeCC* cc, uint32_t slot)
+{
+#if BUSTER_TAPE_STREAM
+    (void)cc;
+    (void)slot;
+    return false;
+#else
+    const TapeValue* const v = cc->values + slot;
+    bool sources = true;
+    for (uint32_t i = 0; i < 2u; i += 1)
+    {
+        const TapeValue* const source = i == 0 ? &cc->fma_a_source : &cc->fma_b_source;
+        const bool named = source->kind == TAPE_VALUE_LOCAL && source->reg == TAPE_RBP && source->disp >= -cc->locals;
+        sources = sources && (source->kind == TAPE_VALUE_IMM || source->kind == TAPE_VALUE_GLOBAL || named) && (source->type & BUSTER_TAPE_TYPE_VOLATILES) == 0;
+    }
+    return sources && slot == cc->fma_slot && v->kind == TAPE_VALUE_XMM && v->reg == cc->fma_reg &&
+           cc->seq_mods + cc->calls == cc->fma_effects && tape_class_in(tape_cc_class(cc, v->type), BUSTER_TAPE_CLASSES_FLOAT) &&
+           (tape_cc_target_unit(cc) & BUSTER_C_TAPE_FEATURE_FMA) != 0 && (cc->function_target & BUSTER_TAPE_TARGET_ATTRIBUTE) == 0 &&
+           cc->fma_pragma == 0 && tape_cc_fp_eval(cc) == 0 && !tape_cc_fp_runtime(cc);
+#endif
+}
+
+static __attribute__((noinline, cold)) void tape_cc_fma_operands(TapeCC* cc, uint32_t token, uint32_t slot)
+{
+    const bool left = tape_cc_fma_mark(cc, slot) != 0 && tape_cc_fma_kept(cc, slot, slot + 1u);
+    const bool right = tape_cc_fma_mark(cc, slot + 1u) != 0 && tape_cc_fma_kept(cc, slot + 1u, slot);
+    const bool sum = token == TAPE_PLUS || token == TAPE_MINUS;
+    const bool compound = token == TAPE_PLUS_ASSIGN || token == TAPE_MINUS_ASSIGN;
+    // Clang fuses the left operand's product where both are; the path fuses the one its last instruction made.
+    const uint32_t fuse = !sum || cc->dead != 0 ? 0u
+                          : left ? (tape_cc_fma_last(cc, slot) ? 1u : (tape_cc_fma_again(cc, slot) ? 3u : 0u))
+                                 : (right && tape_cc_fma_last(cc, slot + 1u) ? 2u : 0u);
+    cc->fma_fuse = fuse;
+    if (fuse == 0 && ((sum && (left || right)) || (compound && right)) && cc->dead == 0)
+    {
+        tape_cc_bail(cc, "a floating product's sum or difference, which clang fuses where the target has FMA (#4451)");
+    }
+    for (uint32_t k = slot; k < slot + 2u && k < BUSTER_TAPE_VALUE_STACK; k += 1)
+    {
+        cc->fma_marks[k >> 6] &= ~(UINT64_C(1) << (k & 63u));
+    }
+}
+
 static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
 {
     const TapeOp op = *cc->otop;
@@ -5653,9 +5794,17 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
     if (op.kind == TAPE_OP_BINARY)
     {
         const uint32_t at = op.token - TAPE_STAR;
-        if (__builtin_expect(((op.a | before) & tape_binary_triggers[at]) != 0, 0))
+        // (And where a place holds a product, the operands' contraction: #4451, one test for both.)
+        if (__builtin_expect((((op.a | before) & tape_binary_triggers[at]) | cc->fma_marked) != 0, 0))
         {
-            tape_cc_precedence_check(cc, op.token, op.a, before);
+            if (((op.a | before) & tape_binary_triggers[at]) != 0)
+            {
+                tape_cc_precedence_check(cc, op.token, op.a, before);
+            }
+            if (cc->fma_marked != 0)
+            {
+                tape_cc_fma_operands(cc, op.token, (uint32_t)(cc->vtop - 1 - cc->values));
+            }
         }
         if (__builtin_expect(((op.a | before) & BUSTER_TAPE_LAST_PACKED) != 0, 0))
         {
@@ -5685,7 +5834,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
             tape_cc_bail_warning(cc, "literal XOR the full pipeline checks (-Wxor-used-as-pow)");
         }
 #if BUSTER_TAPE_WALL
-        // (Which operands are truths, for -Wsign-compare's check in the comparison: tape_wall_compare.)
+        // (Which operands are truths, for -Wsign-compare's check in the comparison: tape_wall_truths.)
         tape_wall_truths(cc, BUSTER_TAPE_TRUTH(cc, op.a, a) | (BUSTER_TAPE_TRUTH(cc, before, b) << 1));
 #endif
         tape_cc_binary(cc, op.token, cc->vtop - 1, cc->vtop);
@@ -5699,11 +5848,17 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
     }
     else if (op.kind == TAPE_OP_ASSIGN)
     {
+        if (__builtin_expect((cc->fma_marked & (uint32_t)(op.token != TAPE_ASSIGN)) != 0, 0))
+        {
+            tape_cc_fma_operands(cc, op.token, (uint32_t)(cc->vtop - 1 - cc->values));
+        }
         tape_cc_assign(cc, op.token, before, op.flags & BUSTER_TAPE_OP_DECLARATION);
         BUSTER_TAPE_WALL_ASSIGNED(cc, &op);
     }
     else if (op.kind == TAPE_OP_UNARY)
     {
+        // (A unary operator on the last product makes it another value: no fusion takes it, #4451.)
+        cc->fma_slot |= 0u - (uint32_t)((uint32_t)(cc->vtop - cc->values) == cc->fma_slot);
         if (__builtin_expect((before & BUSTER_TAPE_LAST_PACKED) != 0, 0))
         {
             tape_cc_packed_operand(cc, 0);
@@ -5759,7 +5914,20 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
     }
     else
     {
+        // (A conditional's arms' marks are its value's, #4451; a cast of the last product, or a conditional of it, makes
+        // another value, which no fusion takes.)
+        const uint32_t top = (uint32_t)(cc->vtop - cc->values);
+        cc->fma_slot |= 0u - ((uint32_t)(top == cc->fma_slot) | (uint32_t)(top == cc->fma_slot + 1u));
+        uint32_t arms = 0;
+        if (__builtin_expect((cc->fma_marked & (uint32_t)(op.kind == TAPE_OP_TERNARY) & (uint32_t)(top != 0)) != 0, 0))
+        {
+            arms = tape_cc_fma_mark(cc, top - 1u) | tape_cc_fma_mark(cc, top);
+        }
         tape_cc_reduce_slow(cc, op, before);
+        if (__builtin_expect(arms != 0, 0))
+        {
+            tape_cc_fma_product(cc, (uint32_t)(cc->vtop - cc->values));
+        }
     }
 }
 
@@ -5911,6 +6079,10 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeC
         cc->unseen |= (uint32_t)(cc->vtop->kind != TAPE_VALUE_IMM);
         // The right operand's operations are the value's; a literal 0 has none, and hides the left one's.
         cc->last = __builtin_expect(cc->kinds[comma + 1u] == TAPE_INT || cc->kinds[comma + 1u] == TAPE_LPAREN, 0) && tape_cc_literal_zero_at(cc, comma + 1u) ? BUSTER_TAPE_LAST_EFFECT : 0u;
+        if (__builtin_expect(cc->fma_marked != 0, 0))
+        {
+            tape_cc_fma_clear_from(cc, (uint32_t)(cc->vtop - cc->values));
+        }
         tape_cc_discard(cc, cc->vtop);
         cc->vtop -= 1;
     }
@@ -6442,11 +6614,13 @@ static void tape_cc_string_operand(TapeCC* cc, TapeValue* out, bool persistent)
         uint8_t* const joined = section->bytes + section->used;
         const uint8_t* bytes = joined;
         uint32_t length = 0;
+        uint32_t flags = 0;
         const bool adjacent = tape_cc_peek(cc, 1) == TAPE_STRING;
         do
         {
             const TapeString* const string = cc->tape->strings + cc->data[cc->pos];
             const uint8_t* const text = cc->tape->string_bytes + string->offset;
+            flags |= string->flags;
             if (string->prefix != 0)
             {
                 tape_cc_bail(cc, "a wide string literal");
@@ -6468,7 +6642,7 @@ static void tape_cc_string_operand(TapeCC* cc, TapeValue* out, bool persistent)
             cc->pos += 1;
         } while (adjacent && cc->bail == NULL && tape_cc_peek(cc, 0) == TAPE_STRING);
         const uint32_t offset = cc->bail == NULL ? tape_cc_store_literal(cc, bytes, length, persistent) : 0;
-        const uint32_t type = tape_cc_array_of(cc, BUSTER_TAPE_T_CHAR, (uint64_t)length + 1u, false);
+        const uint32_t type = tape_cc_array_of(cc, tape_cc_string_element(cc, flags), (uint64_t)length + 1u, false);
         *out = (TapeValue){ .type = type, .kind = TAPE_VALUE_GLOBAL, .disp = (int32_t)offset, .sym = cc->compiled->section_syms[TAPE_SECTION_STRINGS] };
     }
 }
@@ -7537,6 +7711,10 @@ static inline __attribute__((always_inline)) void tape_expr_push_int(TapeCC* cc,
 // is the first that isn't the expression's.
 static void tape_cc_expr(TapeCC* cc, uint32_t mode)
 {
+    if (__builtin_expect(cc->fma_marked != 0, 0))
+    {
+        tape_cc_fma_above(cc);
+    }
     TapeOp bottom = { .kind = TAPE_OP_BASE, .prec = 0 };
     BUSTER_TAPE_WALL_BASE(bottom, mode);
     tape_cc_push_op(cc, bottom);
