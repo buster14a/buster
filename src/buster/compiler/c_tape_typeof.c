@@ -21,9 +21,9 @@
 //     are held while the frame is open (TapeCC.hold), so the window keeps them.
 //
 // Anything else (a typeof after other specifiers in a cast, in a parameter's or a member's type, in a _Generic's association,
-// a typeof inside a typeof's type name) leaves the unit as before. The operand is never generated: an operand of a
-// variably modified type would be (clang evaluates it), but the path has no such type yet (a VLA leaves it, #4244);
-// the full pipeline drops that operand's effects (#4296), and the path must not copy it when it takes VLAs.
+// a typeof inside a typeof's type name) leaves the unit as before. The operand is never generated: one of a variably
+// modified type (a block's variable length array since #4244, or a pointer to one) leaves (tape_cc_typeof_variable),
+// since clang evaluates it and the full pipeline drops its effects (#4296).
 
 #ifndef BUSTER_C_TAPE_TYPEOF_C
 #define BUSTER_C_TAPE_TYPEOF_C
@@ -132,13 +132,25 @@ static bool tape_cc_typeof_known(TapeCC* cc)
     return tape_cc_typeof_find(cc, cc->pos) != NULL || tape_cc_typeof_named(cc);
 }
 
+// Whether a type is variably modified: a variable length array's (c_tape_vla.c), or a pointer to one at any depth.
+static bool tape_cc_typeof_variable(const TapeCC* cc, uint32_t type)
+{
+    const TapeType* const base = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+    return base->kind == TAPE_TYPE_ARRAY && (base->marks & BUSTER_TAPE_MARK_VARIABLE) != 0;
+}
+
 // typeof's operand's type, of the value on top (not converted: an array's is the array's, a qualified object's is
-// qualified). A bit-field's is clang's error.
+// qualified). A bit-field's is clang's error. One that is variably modified leaves: clang evaluates such an operand,
+// which is read here in code that isn't kept (the full pipeline drops its effects, #4296).
 static uint32_t tape_cc_typeof_value(TapeCC* cc, const TapeValue* v, uint32_t* own_const)
 {
     if (tape_cc_class(cc, v->type) == TAPE_CLASS_BITFIELD)
     {
         tape_cc_bail(cc, "typeof of a bit-field");
+    }
+    else if (tape_cc_typeof_variable(cc, v->type))
+    {
+        tape_cc_bail(cc, "typeof of an operand of a variably modified type, which clang evaluates");
     }
     *own_const = (uint32_t)(((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) != 0 && (v->flags & BUSTER_TAPE_VALUE_OWN_CONST) != 0);
     return v->type;
@@ -153,6 +165,11 @@ static uint32_t tape_cc_auto_type_value(TapeCC* cc, TapeValue* v)
         tape_cc_bail(cc, "__auto_type of a bit-field");
     }
     (void)tape_cc_decay(cc, v);
+    if (tape_cc_typeof_variable(cc, v->type))
+    {
+        // (A pointer to a variable length array: its declaration's size expression is the array's, not the path's.)
+        tape_cc_bail(cc, "__auto_type of a variably modified type");
+    }
     return tape_cc_unqualified(v->type);
 }
 
@@ -162,6 +179,10 @@ static uint32_t tape_cc_typeof_type_name(TapeCC* cc)
 {
     const uint32_t from = cc->pos - cc->hold;
     const uint32_t type = tape_cc_type_name(cc);
+    if (tape_cc_typeof_variable(cc, type))
+    {
+        tape_cc_bail(cc, "typeof of a variably modified type name");
+    }
     bool star = false;
     for (uint32_t i = cc->hold + from; i < cc->pos; i += 1)
     {
