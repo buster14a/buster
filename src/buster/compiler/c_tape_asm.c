@@ -699,6 +699,14 @@ static bool tape_cc_asm_operand(TapeCC* cc, TapeAsm* statement, bool output)
     ok = ok && tape_cc_accept(cc, TAPE_LPAREN);
     uint32_t variable = BUSTER_TAPE_ASM_NO_REGISTER;
     const bool is_variable = ok && tape_asm_variable(cc, &variable);
+#if BUSTER_TAPE_WALL
+    // (The -Wall variant's, #4250: an output that is a name alone is written there, and a `+` one read first, so the
+    // expression's read of the name below is no read of an unset object.)
+    if (ok && output && tape_cc_peek(cc, 0) == TAPE_IDENT && tape_cc_peek(cc, 1) == TAPE_RPAREN)
+    {
+        BUSTER_TAPE_WALL_USE(cc, cc->data[cc->pos], constraint.read ? BUSTER_TAPE_WALL_USE_INOUT : BUSTER_TAPE_WALL_USE_OUTPUT);
+    }
+#endif
     if (ok)
     {
         tape_cc_expr(cc, 0);

@@ -106,6 +106,9 @@ static __attribute__((noinline, cold)) TapeSpecStep tape_cc_typeof_specifier(Tap
 #if BUSTER_TAPE_DWARF
         spec->sugar = binding->kind == TAPE_VALUE_TYPEDEF ? binding->sym : 0u;
 #endif
+        // (The -Wall variant's: the name is named, where nothing is evaluated, #4250.)
+        BUSTER_TAPE_WALL_TYPEDEF_NAMED(cc, cc->data[cc->pos + 2u]);
+        BUSTER_TAPE_WALL_USE(cc, cc->data[cc->pos + 2u], BUSTER_TAPE_WALL_USE_UNEVALUATED);
         cc->pos += 4;
     }
     return step;

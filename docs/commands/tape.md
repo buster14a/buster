@@ -93,8 +93,13 @@ BUSTER_TEST_TAPE_BAILS=bails.txt ./build/compiler -c file.c -o file.o
 `BUSTER_TEST_TAPE_BAILS=FILE` appends a line, the reason and the input, for
 each unit the path leaves. With `-MD` and its kin the path writes the dependency rule itself, the full
 pipeline's byte for byte (and a unit it leaves goes to the full pipeline with
-them); any `-W` option but `-w` sends a unit to the full pipeline before this
-path is tried.
+them). `-Wall` goes to the path's -Wall variant (#4250, [-Wall](#-wall-4250)), which
+leaves a unit wherever a warning -Wall turns on could be printed; any other `-W`
+option but `-w` sends a unit to the full pipeline before this path is tried.
+
+```sh
+./build/compiler -Wall -c file.c -o file.o   # the -Wall variant: the plain unit's object, or the full pipeline's
+```
 
 The driver's gate (`tape_eligible` in `check_driver_command`) names the options that send a command to the full
 pipeline before this path is tried; #4251 takes them out a row at a time. It doesn't name the options
@@ -2278,6 +2283,106 @@ instructions a designator at 16,384 over ascending's. The sort and the sweeps st
 went back, which `sqlite3.c`'s initializers never do (G2's count moved by 315 of 23.8 million), the sort's passes are
 a histogram's and a scatter's over the bytes that vary, and each sweep's union-find depends on the one before it.
 
+
+## -Wall (#4250)
+
+#4243's list 3 sends a command to the full pipeline before the path is tried when it has any warning option but
+`-w`. -Wall turns on warnings that are off by default, and most real builds ask for it: since #4250 a command whose
+semantic warning options are `-Wall` (and `-w`, which turns every warning off and goes to the plain unit) goes to the
+path's -Wall variant, `c_tape_w.c`: c_tape.c's unit compiled a fifth time, with `BUSTER_TAPE_WALL` set, entered by
+`c_tape_try_compile_w` (`check_driver_tape_warnings` in the driver chooses it, for one file, several files and a link's
+units; `-g` with -Wall stays the full pipeline's). Its hooks (`c_tape_wall.h`) are nothing in the other units, whose
+code is instruction for instruction what it was (G2), and run its checks (`c_tape_wall.c`) on the generator's sides:
+
+- **The names' words.** A word a name (`TapeWall.words`): a block's binding saves the word it replaces beside its undo
+  record and its scope's end checks and gives it back (`tape_cc_bind`, `tape_cc_scope_close`). Every name an
+  expression reads (`tape_expr_push_ident`) and every one read elsewhere (a for statement's condition and step taken
+  whole, sizeof and typeof of a name, offsetof's index, an asm statement's operands) marks it by its operator: an
+  assignment's target, an increment, its address.
+- **What it leaves for**, each the full pipeline's rule where the path holds what it reads and wider where it doesn't:
+  a block's object never named (`-Wunused-variable`) or only set, where the setting's holder is a statement's `;`, a
+  for statement's step or a comma's left operand (`-Wunused-but-set-variable`: a read is counted, and a comma that
+  discards an assignment whose value was taken for one takes it back); a block's typedef never named; a file-scope
+  function or object with internal linkage nothing names at the unit's end, but an inline function and a `used` one
+  (`-Wunused-function`, `-Wunused-variable`, `-Wunused-const-variable`); a label nothing names; a plain scalar
+  automatic object read before anything writes it (`-Wuninitialized`), where a for statement's step, read before the
+  body in the text, needs the body to write what it reads on every way to the step and leaves it unset past the
+  loop; a for statement whose condition's variables nothing changes and nothing jumps out of, and a step repeated as
+  the body block's last statement (`-Wfor-loop-analysis`); && inside || (`-Wlogical-op-parentheses`); a subscript of
+  plain char's type; a signed << as a truth (`-Wint-in-bool-context`); `x = x` (`-Wself-assign`, wider: a macro's too);
+  clang's CFG builder's tautologies, read from the tokens beside a logical operator or an equality and decided at the
+  operand's own type (`-Wtautological-negation-compare`, `-overlap-compare`, `-bitwise-compare`, and a | of a nonzero
+  constant as a truth); and in the front, a pragma no handler knows (`-Wunknown-pragmas`, `fenv_access` among them).
+- **Wider than the full pipeline**, so the unit leaves where clang is quiet: an assignment to itself a macro wrote
+  (musl's `regcomp.c` and `strsignal.c`), a static object's or function's in a header, a tautology's shape the window
+  doesn't hold whole.
+
+Where the variant writes a unit, its object is the plain unit's, byte for byte: `test-tape` compiles every case by it
+at the path's window sizes and the tests' (`the -Wall variant wrote N of its M compiles (K of the L with -Wextra's
+checks), each the plain unit's object`), and sqlite3.c's and Lua's 34 files' objects are the plain ones. The correctness row ("Compare the tape path
+with the full pipeline on tests/'s and c-testsuite's C files") runs the differential again with `-Wall`: `tests/` at 0
+and 804, c-testsuite's programs at 0 and 181, musl's `src/` with its build's options at 0 and 1,162.
+`tests/tape/wall/` has, for each family, a unit the variant leaves and one it writes.
+
+**Severity options.** `-Werror` and `-Wno-error`, `-Wno-error=` of a group the catalogue knows, and `-Werror=` of a
+group -Wall holds, beside -Wall and without `-w`, change only how a printed diagnostic is printed, and the path prints
+none: the driver lets them through to the plain unit or the -Wall variant (the gate's old `-Werror`/`-Werror=return-type`
+term is gone). `-Werror=` of a group they don't already turn on, of a family the full pipeline doesn't implement or
+beside `-w` (clang keeps such a group an error through it), and `-Wno-error=` of an unknown name (a warning of its own)
+still send the unit to the full pipeline first. A unit the reporting variant would write and print a warning for
+(#4403) is the full pipeline's under `-Werror`: tests/'s two `tape/reports/` units, of the plain `-c`'s 931. test-tape's
+`tape_test_warning_errors` holds each form to the unit it writes or leaves; the correctness row's `-Wall` run over
+`tests/` adds `-Werror -Wno-error=unused-variable -Werror=unused-label` and still writes the `-Wall` count.
+
+**-Wextra.** `-Wextra` and `-W`, its old spelling, go to the -Wall variant too, with -Wextra's checks, and `-Werror=` of
+a group -Wextra holds goes beside it. Of -Wextra's groups the full pipeline gives three
+(c_check_warning_policy.c's `wextra`; the others it doesn't implement, and `-Winitializer-overrides` is on by default),
+and the variant leaves for each:
+
+- **`-Wunused-parameter`**: a definition's named parameter its body never names. Its binding is tracked as a block's
+  object is (`tape_wall_parameter`, after `tape_cc_bind` in `tape_cc_parameters`), and the body's end asks. Wider for
+  a parameter marked `unused`, whose attribute the path doesn't keep.
+- **`-Wunused-but-set-parameter`**: one every use of sets, by `-Wunused-but-set-variable`'s rule.
+- **`-Wsign-compare`**: an integer comparison whose common type is unsigned and whose promoted operands differ in sign
+  (`tape_wall_compare`, from `tape_cc_binary` before its branches), quiet where the signed operand can't be negative (a
+  constant that isn't, a narrower unsigned type's value or a _Bool's, a truth: a comparison's, a logical operator's, a
+  `!`'s, which the reduction passes as `TapeWall.truths`), for `==` and `!=` with an unsigned constant below the common
+  type's sign bit, and for `s < 0u` and `s >= 0u`. Wider where the full pipeline's ranges prove more, as clang's do: a
+  sum or difference of non-negative operands (three of musl's units: `strverscmp.c`, `crypt_sha256.c`,
+  `crypt_sha512.c`), a mask, and two constants compared.
+
+The `(n) =` rule (a macro's assignment to its argument) now asks that no unary operator is under the parentheses:
+`*(p) = v` reads `p` (Lua's `lua_numbertointeger`), which `-Wunused-but-set-parameter` and `-variable` need. test-tape
+runs every other window size of the -Wall variant's compiles with -Wextra's checks (`(K of the N with -Wextra's
+checks)`), each written object the plain one. The correctness row runs the differential once more with `-Wall
+-Wextra`: `tests/` at 0 and 787, c-testsuite's programs at 0 and 179, musl's `src/` at 0 and 550. `tests/tape/extra/` has a unit for each family
+and ones they write.
+
+**Warning groups.** Each family the variant leaves for is a bit of `CTapeRequest.wall_families`
+(`BUSTER_C_TAPE_WALL_*`), and the variant leaves only for the families the command turns on (`tape_wall_on`). The driver
+asks the full pipeline's own policy of each family's warning with the command's options (`check_driver_tape_families`,
+`check_diagnostic_may_report` before a source's pragmas: the front leaves for a pragma that turns a warning on, and one
+that turns warnings off only narrows what the full pipeline prints). So `check_driver_tape_warnings` (the gate's term)
+takes, besides `-w` and the severity options:
+
+- `-WNAME` of a group -Wall or -Wextra holds that the full pipeline implements (`-Wall`, `-Wextra`, `-Wunused`,
+  `-Wunused-parameter`, `-Wsign-compare`, `-Wformat`, `-Wreturn-type`…), and `-W`;
+- `-Wno-NAME` of a group the catalogue knows: turning warnings off, where the variant then writes the units the full
+  pipeline compiles quietly;
+- `-Wfatal-errors`, `-Wno-fatal-errors` and `-Wno-system-headers`.
+
+Any other `-W` option (`-Weverything`, `-Wpedantic`, `-Wshadow`, `-Wconversion`, `-Wimplicit-fallthrough`,
+`-Wsystem-headers`, an unknown one) and `-pedantic` still send the unit to the full pipeline first. With
+`-Wall -Wextra -Wno-unused-parameter -Wno-sign-compare`, musl's `src/` is written at -Wall's 1,162 and `tests/` at 802;
+the correctness row runs both. `tape_test_warning_errors` holds each kind of option to what it writes or leaves.
+
+```sh
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 804 tests -- "${H[@]}" -Wall
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 787 tests -- "${H[@]}" -Wall -Wextra
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 802 tests -- "${H[@]}" -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare
+```
+
+What -Wall costs and gains, and the counts of the corpora it takes, are in [the design](../tape-path.md#-wall-4250).
 
 ## What the path says (#4403)
 

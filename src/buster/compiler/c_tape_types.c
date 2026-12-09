@@ -957,6 +957,7 @@ static inline void tape_cc_bind(TapeCC* cc, uint32_t ident, TapeValue value)
         if (cc->undo_count < cc->undo_capacity)
         {
             cc->undo[cc->undo_count] = (TapeUndo){ .ident = ident, .value = cc->bindings[ident] };
+            BUSTER_TAPE_WALL_BIND(cc, ident, cc->undo_count);
             cc->undo_count += 1;
         }
         else
@@ -1031,6 +1032,7 @@ static void tape_cc_scope_close(TapeCC* cc, uint32_t mark)
             // local of the frame clears RBP's bit, which no home has.
             const TapeValue* const gone = cc->bindings + undo->ident;
             cc->home_held &= ~((uint32_t)(gone->kind == TAPE_VALUE_LOCAL) << (gone->reg & 31u));
+            BUSTER_TAPE_WALL_UNBIND(cc, undo->ident, count);
             cc->bindings[undo->ident] = undo->value;
         }
     }
@@ -2787,6 +2789,7 @@ static __attribute__((noinline, cold)) void tape_cc_atomic_type_name(TapeCC* cc)
             else if (kind == TAPE_IDENT)
             {
                 const TapeValue* const binding = cc->bindings + cc->data[cc->pos];
+                BUSTER_TAPE_WALL_TYPEDEF_NAMED(cc, cc->data[cc->pos]);
                 const uint32_t type = binding->type;
                 const uint32_t cls = binding->kind == TAPE_VALUE_TYPEDEF ? tape_cc_class(cc, type) : TAPE_CLASS_UNSUPPORTED;
                 unread |= binding->kind != TAPE_VALUE_TYPEDEF;
@@ -3080,6 +3083,7 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
         case TAPE_IDENT:
         {
             const TapeValue* const binding = cc->bindings + cc->data[cc->pos];
+            BUSTER_TAPE_WALL_TYPEDEF_NAMED(cc, cc->data[cc->pos]);
             if (binding->kind == TAPE_VALUE_TYPEDEF && spec->bits == 0)
             {
                 spec->bits = BUSTER_TAPE_SPEC_OTHER;
@@ -3314,6 +3318,7 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers_single(Tape
         if (k0 == TAPE_IDENT)
         {
             const TapeValue* const binding = cc->bindings + cc->data[cc->pos];
+            BUSTER_TAPE_WALL_TYPEDEF_NAMED(cc, cc->data[cc->pos]);
             type = binding->type;
             bits = binding->kind == TAPE_VALUE_TYPEDEF ? BUSTER_TAPE_SPEC_OTHER : 0u;
             own_const = binding->flags >> 7;
@@ -3976,6 +3981,7 @@ static uint32_t tape_cc_simple_object_type(TapeCC* cc)
         {
             tape_cc_const_unread(cc, "sizeof of a name that isn't an object, inside a type's constant");
         }
+        BUSTER_TAPE_WALL_USE(cc, cc->data[cc->pos], BUSTER_TAPE_WALL_USE_UNEVALUATED);
         type = binding->type;
         cc->pos += 1;
     }
