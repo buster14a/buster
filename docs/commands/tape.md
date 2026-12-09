@@ -1118,7 +1118,7 @@ object reads, static locals, and nested aggregate initializers.
 Fifteen more units the full pipeline refuses leave the path (#4332): `_Alignas` on a bit-field, a parameter
 or a register object; a `_Bool` bit-field wider than a bit; an enum without an enumerator; a file-scope name declared
 again as another kind of symbol (an enumerator's, a typedef's as an object's or a function's, or theirs as a
-typedef's; `tape_cc_kind_changes`); `static` on a block's function; a flexible array member initialized, but by an
+typedef's; `tape_cc_kind_changes`, a `_Thread_local` object's too, #4520); `static` on a block's function; a flexible array member initialized, but by an
 empty list, in an automatic object or a compound literal, or below a static object's top level (clang's
 `CheckFlexibleArrayInit`; `tape_cc_init_sub_frame`); a mode clang doesn't know (`tape_cc_mode_known`; a mode it knows
 that the path has no type for still gives an unsupported type); an asm clobber that is no register clang knows

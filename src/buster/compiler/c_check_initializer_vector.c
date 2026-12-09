@@ -98,7 +98,13 @@ static const uint8_t* check_init_constant_bytes(const CheckInitWalker* walker, u
 static CheckValue check_init_constant_value(const CheckInitWalker* walker, uint32_t node)
 {
     const CheckInitConstant* entry = check_init_constant(walker, node);
-    return entry != NULL && entry->scalar != NULL ? *entry->scalar : check_stream_value(walker->stream, node);
+    CheckValue value = entry != NULL && entry->scalar != NULL ? *entry->scalar : check_stream_value(walker->stream, node);
+    if (walker->embed_active && node == walker->embed_node)
+    {
+        // The resource's literal node holds its first byte; each element converts its own (check_init_embed).
+        value.integer = walker->embed_byte;
+    }
+    return value;
 }
 
 static bool check_init_constant_known(const CheckValue* value)

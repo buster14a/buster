@@ -1363,6 +1363,47 @@ static __attribute__((cold, noinline)) uint32_t tape_cc_call_ask(TapeCC* cc, uin
     return calls;
 }
 
+// Load one GP argument into its ABI register, including narrow parameter truncation (I8/U8/I16/U16/BOOL) without
+// falling out to tape_cc_call_general (#3743).
+static inline void tape_cc_load_arg_gp(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to, uint32_t reg)
+{
+    if (__builtin_expect(from == to || !tape_class_in(to, BUSTER_TAPE_CLASSES_NARROW), 1))
+    {
+        tape_cc_load_into(cc, v, from, tape_class_promote(to), reg);
+    }
+    else if (to == TAPE_CLASS_BOOL)
+    {
+        if (v->kind == TAPE_VALUE_IMM)
+        {
+            tape_x_mov_ri(cc, reg, v->imm != 0 ? 1 : 0, true);
+        }
+        else
+        {
+            const bool wide_from = tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE);
+            tape_cc_load_into(cc, v, from, wide_from ? from : TAPE_CLASS_I32, reg);
+            tape_x_rr(cc, 0x85u | (wide_from ? BUSTER_TAPE_X_W : 0u), reg, reg);
+            tape_x_rr(cc, 0x95u | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_BYTE_RM, 0, reg);
+            tape_x_rr(cc, 0xb6u | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_BYTE_RM, reg, reg);
+        }
+    }
+    else if (v->kind == TAPE_VALUE_IMM)
+    {
+        tape_x_mov_ri(cc, reg, (int64_t)(uint32_t)tape_imm_normalize(to, v->imm), true);
+    }
+    else
+    {
+        static const uint16_t narrow_rr[TAPE_CLASS_I32] = {
+            [TAPE_CLASS_I8] = 0xbe | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_BYTE_RM,
+            [TAPE_CLASS_U8] = 0xb6 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_BYTE_RM,
+            [TAPE_CLASS_I16] = 0xbf | BUSTER_TAPE_X_0F,
+            [TAPE_CLASS_U16] = 0xb7 | BUSTER_TAPE_X_0F,
+        };
+        const bool wide_from = tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE);
+        tape_cc_load_into(cc, v, from, wide_from ? from : TAPE_CLASS_I32, reg);
+        tape_x_rr(cc, narrow_rr[to], reg, reg);
+    }
+}
+
 // Fast out-of-line path for calls involving small all-INTEGER register records (e.g. RAD's 16-byte String8) in
 // arguments and/or return value: avoids TapeArg places[64], pending bitmask solver, and r11 lea indirection when all
 // args fit in the 6 GP arg registers without overlap, while keeping the hot plain-GP path untouched for SQLite (#3743).
@@ -1442,12 +1483,12 @@ static __attribute__((noinline)) bool tape_cc_call_record_fast(TapeCC* cc, TapeV
             else
             {
                 simple = tape_class_in(from, BUSTER_TAPE_CLASSES_GP) && tape_class_in(to, BUSTER_TAPE_CLASSES_GP) &&
-                         (from == to || !tape_class_in(to, BUSTER_TAPE_CLASSES_NARROW)) && v->kind != TAPE_VALUE_FLAGS && gp_used < 6u;
+                         v->kind != TAPE_VALUE_FLAGS && gp_used < 6u;
                 if (simple)
                 {
                     is_rec[i] = 0;
                     from_cls[i] = (uint8_t)from;
-                    to_cls[i] = (uint8_t)tape_class_promote(to);
+                    to_cls[i] = (uint8_t)to;
                     reg0[i] = tape_arg_gp_regs[gp_used++];
                     reg1[i] = 0xffu;
                     held |= tape_cc_value_gp_mask(v);
@@ -1472,7 +1513,7 @@ static __attribute__((noinline)) bool tape_cc_call_record_fast(TapeCC* cc, TapeV
                 TapeValue* const v = args + i;
                 if (is_rec[i] == 0)
                 {
-                    tape_cc_load_into(cc, v, from_cls[i], to_cls[i], reg0[i]);
+                    tape_cc_load_arg_gp(cc, v, from_cls[i], to_cls[i], reg0[i]);
                 }
                 else
                 {
@@ -1933,13 +1974,15 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
         tape_cc_spill_all(cc, cc->values, callee - 1);
     }
 
-    // The common call: at most six arguments, each a general value for a general parameter, none of them sitting
-    // in an argument's register, and a callee that needs no register of theirs. Each is loaded straight to its place.
+    // The common call: at most six general arguments (including narrow I8/U8/I16/U16/BOOL targets) loaded directly
+    // into their ABI registers in forward or reverse order whenever no live later argument or callee is clobbered.
     if (argc <= 6u && tape_class_in(result_class, BUSTER_TAPE_CLASSES_GP | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_VOID)) && cc->bail == NULL)
     {
         uint8_t from_classes[6];
         uint8_t to_classes[6];
-        uint32_t held = tape_cc_value_gp_mask(callee);
+        uint32_t arg_masks[6];
+        const uint32_t callee_mask = tape_cc_value_gp_mask(callee);
+        uint32_t held = callee_mask;
         bool simple = (through_pointer ? (callee->kind == TAPE_VALUE_LOCAL || callee->kind == TAPE_VALUE_GLOBAL || callee->kind == TAPE_VALUE_IND || callee->kind == TAPE_VALUE_REG)
                                        : callee->kind == TAPE_VALUE_GLOBAL) && (callee->kind != TAPE_VALUE_IND || callee->index == 0);
         for (uint32_t i = 0; i < argc && simple; i += 1)
@@ -1963,22 +2006,66 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
                     tape_cc_enum_conversion(cc, v->type, params[i]);
                 }
             }
-            simple = tape_class_in(from, BUSTER_TAPE_CLASSES_GP) && tape_class_in(to, BUSTER_TAPE_CLASSES_GP) &&
-                     (from == to || !tape_class_in(to, BUSTER_TAPE_CLASSES_NARROW)) && v->kind != TAPE_VALUE_FLAGS;
+            simple = tape_class_in(from, BUSTER_TAPE_CLASSES_GP) && tape_class_in(to, BUSTER_TAPE_CLASSES_GP) && v->kind != TAPE_VALUE_FLAGS;
             from_classes[i] = (uint8_t)from;
-            to_classes[i] = (uint8_t)tape_class_promote(to);
-            held |= tape_cc_value_gp_mask(v);
+            to_classes[i] = (uint8_t)to;
+            const uint32_t amask = tape_cc_value_gp_mask(v);
+            arg_masks[i] = amask;
+            held |= amask;
         }
         static const uint32_t targets[7] = { 0, 1u << TAPE_RDI, (1u << TAPE_RDI) | (1u << TAPE_RSI), (1u << TAPE_RDI) | (1u << TAPE_RSI) | (1u << TAPE_RDX),
                                              (1u << TAPE_RDI) | (1u << TAPE_RSI) | (1u << TAPE_RDX) | (1u << TAPE_RCX),
                                              (1u << TAPE_RDI) | (1u << TAPE_RSI) | (1u << TAPE_RDX) | (1u << TAPE_RCX) | (1u << TAPE_R8),
                                              (1u << TAPE_RDI) | (1u << TAPE_RSI) | (1u << TAPE_RDX) | (1u << TAPE_RCX) | (1u << TAPE_R8) | (1u << TAPE_R9) };
         const bool counted = variadic || old_style;
-        if (simple && (held & (targets[argc] | (counted ? 1u << TAPE_RAX : 0u))) == 0)
+        bool order_fwd = false;
+        bool order_rev = false;
+        if (simple && (!counted || (callee_mask & (1u << TAPE_RAX)) == 0))
         {
-            for (uint32_t i = 0; i < argc; i += 1)
+            if ((held & targets[argc]) == 0)
             {
-                tape_cc_load_into(cc, args + i, from_classes[i], to_classes[i], tape_arg_gp_regs[i]);
+                order_fwd = true;
+            }
+            else if ((callee_mask & targets[argc]) == 0)
+            {
+                uint32_t later = callee_mask;
+                bool fwd_ok = true;
+                for (uint32_t k = argc; k > 0 && fwd_ok; k -= 1u)
+                {
+                    const uint32_t idx = k - 1u;
+                    fwd_ok = (later & (1u << tape_arg_gp_regs[idx])) == 0;
+                    later |= arg_masks[idx];
+                }
+                order_fwd = fwd_ok;
+                if (!fwd_ok)
+                {
+                    uint32_t earlier = callee_mask;
+                    bool rev_ok = true;
+                    for (uint32_t idx = 0; idx < argc && rev_ok; idx += 1u)
+                    {
+                        rev_ok = (earlier & (1u << tape_arg_gp_regs[idx])) == 0;
+                        earlier |= arg_masks[idx];
+                    }
+                    order_rev = rev_ok;
+                }
+            }
+        }
+        if (order_fwd || order_rev)
+        {
+            if (order_fwd)
+            {
+                for (uint32_t i = 0; i < argc; i += 1)
+                {
+                    tape_cc_load_arg_gp(cc, args + i, from_classes[i], to_classes[i], tape_arg_gp_regs[i]);
+                }
+            }
+            else
+            {
+                for (uint32_t k = argc; k > 0; k -= 1u)
+                {
+                    const uint32_t i = k - 1u;
+                    tape_cc_load_arg_gp(cc, args + i, from_classes[i], to_classes[i], tape_arg_gp_regs[i]);
+                }
             }
             if (counted)
             {
@@ -4774,6 +4861,10 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
             {
                 tape_cc_packed_operand(cc, 0);
             }
+            if (__builtin_expect(op.token == TAPE_KW_SIZEOF && (before & BUSTER_TAPE_LAST_ARRAY_DECAY) != 0, 0))
+            {
+                tape_cc_bail_warning(cc, "an array + or - made a pointer, as sizeof's operand (-Wsizeof-array-decay)");
+            }
             const uint32_t cls = tape_cc_class(cc, v->type);
             uint64_t value = 1;
             // A parameter declared as an array is a pointer: clang asks whether its size was meant (#3820). So does
@@ -4860,7 +4951,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
         }
         tape_cc_binary(cc, op.token, cc->vtop - 1, cc->vtop);
         cc->vtop -= 1;
-        cc->last = shape;
+        cc->last |= shape;
     }
     else if (op.kind == TAPE_OP_ASSIGN)
     {
@@ -4976,7 +5067,7 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_close_paren
             if (__builtin_expect((cc->otop->flags & BUSTER_TAPE_OP_COMMA) != 0, 0))
             {
                 tape_cc_comma_value(cc, cc->vtop);
-                cc->last |= BUSTER_TAPE_LAST_COMMA;
+                cc->last = (cc->last & ~BUSTER_TAPE_LAST_ARRAY_DECAY) | BUSTER_TAPE_LAST_COMMA;
             }
             cc->otop -= 1;
             state = TAPE_EXPR_OPERATOR;

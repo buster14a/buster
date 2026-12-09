@@ -106,6 +106,9 @@ _Static_assert(BUSTER_TAPE_LAST_MODIFIED == 1u << BUSTER_TAPE_LAST_MODIFIED_SHIF
 // is quiet for a character target where the conversion's context is a `{`, which a list's element is checked in; the
 // implicit list of an elided brace starts at its first element, and a designator's sub-object's at the designator.
 #define BUSTER_TAPE_LAST_LISTED 0x2000000u
+// An array decayed to a pointer by + or - inside an unevaluated operand: checked at sizeof's reduction (#4333) so
+// subexpressions like sizeof((buf + N - n)[0]) don't trigger a false -Wsizeof-array-decay.
+#define BUSTER_TAPE_LAST_ARRAY_DECAY 0x4000000u
 #define BUSTER_TAPE_LISTED(braced) ((uint32_t)(braced) * BUSTER_TAPE_LAST_LISTED)
 // Whether a statement's condition (an if's, a while's, a do's, a for's) is a plain assignment, or an == in parentheses
 // whose left operand is an object: clang's -Wparentheses and -Wparentheses-equality, which leave the unit (#3820).
@@ -118,7 +121,7 @@ _Static_assert(BUSTER_TAPE_LAST_MODIFIED == 1u << BUSTER_TAPE_LAST_MODIFIED_SHIF
 #define BUSTER_TAPE_LAST_THROUGH_PARENS (BUSTER_TAPE_LAST_EFFECT | BUSTER_TAPE_LAST_NORETURN | BUSTER_TAPE_LAST_MUST_USE | BUSTER_TAPE_LAST_SIGN_BITS | BUSTER_TAPE_LAST_TRUTH | \
                                          BUSTER_TAPE_LAST_CAST | BUSTER_TAPE_LAST_ADDRESS | BUSTER_TAPE_LAST_CONSTANT_TRUTH | BUSTER_TAPE_LAST_FROM_FLOAT | \
                                          BUSTER_TAPE_LAST_FROM_DOUBLE | BUSTER_TAPE_LAST_MODIFIED | BUSTER_TAPE_LAST_PACKED | BUSTER_TAPE_LAST_BIT_PATTERN | \
-                                         BUSTER_TAPE_LAST_COMMA)
+                                         BUSTER_TAPE_LAST_COMMA | BUSTER_TAPE_LAST_ARRAY_DECAY)
 
 // Whether a value an expression statement or a comma's left operand discards is the full pipeline's -Wunused-value (an
 // operation without an effect) or -Wunused-result (a warn_unused_result call's) where it is evaluated, which leaves
@@ -3162,14 +3165,32 @@ static __attribute__((noinline)) void tape_cc_binary_special(TapeCC* cc, uint32_
 // under -w, which turns all three off.
 static __attribute__((noinline, cold)) void tape_cc_pointer_check(TapeCC* cc, uint32_t token, const TapeValue* a, const TapeValue* b)
 {
-    const bool strings = tape_cc_string_address(cc, a) || tape_cc_string_address(cc, b);
+    const bool a_str = tape_cc_string_address(cc, a);
+    const bool b_str = tape_cc_string_address(cc, b);
+    const bool strings = a_str || b_str;
     const bool null = (a->kind == TAPE_VALUE_IMM && a->imm == 0) || (b->kind == TAPE_VALUE_IMM && b->imm == 0);
     const bool compare = token >= TAPE_LT && token <= TAPE_NE;
     const bool known = tape_cc_address_known(cc, a) || tape_cc_address_known(cc, b);
     // (A string literal compared with a null constant isn't -Wstring-compare's.)
     if ((strings && (token == TAPE_PLUS || (compare && !null))) || ((token == TAPE_EQ || token == TAPE_NE) && null && known))
     {
-        tape_cc_bail_warning(cc, "a string literal added to or compared, or an address compared with null (-Wstring-plus-int, -Wstring-compare, -Wtautological-pointer-compare)");
+        const uint32_t bare = a_str && !b_str && token == TAPE_PLUS ? tape_cc_unqualified(b->type) : 0u;
+        const bool str_plus_said = a_str && !b_str && token == TAPE_PLUS && !cc->request->quiet &&
+                                   (bare == BUSTER_TAPE_T_INT || bare == BUSTER_TAPE_T_UINT ||
+                                    bare == BUSTER_TAPE_T_LONG || bare == BUSTER_TAPE_T_ULONG ||
+                                    bare == BUSTER_TAPE_T_LLONG || bare == BUSTER_TAPE_T_ULLONG);
+#if BUSTER_TAPE_REPORT
+        if (str_plus_said)
+        {
+            tape_report_string_plus_pending(cc, bare);
+        }
+        else
+#else
+        cc->tape->bail_reportable |= str_plus_said && cc->bail == NULL;
+#endif
+        {
+            tape_cc_bail_warning(cc, "a string literal added to or compared, or an address compared with null (-Wstring-plus-int, -Wstring-compare, -Wtautological-pointer-compare)");
+        }
     }
 }
 
@@ -4147,25 +4168,15 @@ static __attribute__((noinline, cold)) void tape_cc_binary_designators(TapeCC* c
     {
         tape_cc_bail_warning(cc, "an array or a function compared with null (-Wtautological-pointer-compare)");
     }
-    // An array made a pointer by + or - whose result is that pointer (beside an integer), the whole of sizeof's operand
-    // in its parentheses: -Wsizeof-array-decay (#4333), as clang's warnOnSizeofOnArrayDecay reads the operand's binary
-    // operator. (The comma's is tape_cc_comma_value's.) Wider: the operator lowest in those parentheses, which a later
-    // one may still take as its operand (`sizeof(a + 0 + 1)`, which clang lets be): the expression loop keeps the
-    // token's place to itself, so where the parentheses close isn't known here.
+    // An array made a pointer by + or - whose result is that pointer (beside an integer): mark it on cc->last so
+    // TAPE_OP_SIZEOF checks it once any enclosing parentheses close (-Wsizeof-array-decay, #4333). Subscripting or a
+    // further binary operator clears cc->last, matching clang's warnOnSizeofOnArrayDecay.
     const uint32_t pointers = BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_ARRAY) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR);
     const bool a_decayed = ca == TAPE_CLASS_ARRAY && (token == TAPE_PLUS || token == TAPE_MINUS) && !tape_class_in(cb, pointers);
     const bool b_decayed = cb == TAPE_CLASS_ARRAY && token == TAPE_PLUS && !tape_class_in(ca, pointers);
     if ((a_decayed || b_decayed) && cc->unevaluated != 0)
     {
-        const TapeOp* op = cc->otop;
-        while (op > cc->ops && op->kind == TAPE_OP_PAREN && op->token == 0)
-        {
-            op -= 1;
-        }
-        if (op->kind == TAPE_OP_SIZEOF)
-        {
-            tape_cc_bail_warning(cc, "an array + or - made a pointer, as sizeof's operand (-Wsizeof-array-decay)");
-        }
+        cc->last |= BUSTER_TAPE_LAST_ARRAY_DECAY;
     }
 }
 
@@ -4746,19 +4757,13 @@ static inline __attribute__((always_inline)) void tape_cc_member(TapeCC* cc, Tap
     {
         // A member's own qualifiers include those of the record through which it was reached; a pointer member of a
         // const record is marked as a place too (BUSTER_TAPE_VALUE_OWN_CONST, which the assignment's check reads, #3820).
+        // Bit 63 carries the precomputed underaligned flag (BUSTER_TAPE_MEMBER_UNDERALIGNED), avoiding two cc->types[]
+        // loads on every member access (#3743).
         const uint32_t member_type = (uint32_t)member;
-        const uint32_t member_offset = (uint32_t)(member >> 32);
+        const uint32_t member_offset = (uint32_t)(member >> 32) & BUSTER_TAPE_MEMBER_OFFSET_MASK;
         v->disp += (int32_t)member_offset;
         v->type = member_type;
-        // The alignment the access is known to have, as clang's: the record's, lowered by the offset's lowest bit.
-        // Below the member type's own (a packed or #pragma pack record), an atomic builtin reaching it leaves (#4304).
-        // Alignments are powers of two, so the offset lowers it exactly where it has a bit below the member's own; a
-        // pointer's own is 8 (tape_cc_align), made without a branch on this path every member takes.
-        const uint32_t record_align = cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].align;
-        const uint32_t base_align = cc->types[member_type >> BUSTER_TAPE_TYPE_SHIFT].align;
-        const uint32_t pointer = (uint32_t)((member_type & BUSTER_TAPE_TYPE_DEPTH) != 0u);
-        const uint32_t natural = base_align + pointer * (8u - base_align);
-        cc->underaligned_members += (uint32_t)(record_align < natural) | (uint32_t)((member_offset & (natural - 1u)) != 0u);
+        cc->underaligned_members += (uint32_t)(member >> 63);
         if (__builtin_expect((type & BUSTER_TAPE_TYPE_BASE_QUALIFIERS) != 0, 0))
         {
             v->type = tape_cc_qualify(cc, member_type, tape_cc_own_qualifiers(type));
