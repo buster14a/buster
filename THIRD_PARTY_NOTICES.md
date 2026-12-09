@@ -37,7 +37,11 @@ Clang 23.1.8 (Ubuntu's `23.1.8~++20261201074025+07d1eed783f3`, LLVM revision
 `07d1eed783f3`) under `-Wall -Wextra`, run externally as the diagnostic oracle
 on the project's own case sources, with the cases' directory written `$R`; the
 cases and their generator (`cases.py`, `mk.py`) are in buster-performance's
-`docs/measurements/tape-wextra-say-4647-2026-12-09/checks/`.
+`docs/measurements/tape-wextra-say-4647-2026-12-09/checks/`, and with #4648's
+empty units (under `-Wpedantic` too) in
+`docs/measurements/tape-wpedantic-4648-2026-12-09/checks/`. #4648's runtime
+fixtures under `tests/tape/pedantic/` are original project material under the
+default terms.
 Comments name Clang's functions for the reader; no upstream source was
 consulted, and no upstream implementation or test fixture is imported.
 

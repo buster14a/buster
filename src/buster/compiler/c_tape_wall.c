@@ -33,6 +33,15 @@
 //       builder's: read from the tokens beside a logical operator or an equality (below, tape_wall_logic)
 //   -Wunknown-pragmas  in the front: a #pragma no handler knows (front_pragma_unknown), which leaves there
 //
+// With -Wpedantic, -pedantic or -pedantic-errors (#4648), what the full pipeline gives that the plain unit takes: a unit
+// without a token (-Wempty-translation-unit), a directive between a macro's arguments (-Wembedded-directive, in the
+// front), GNU's \e (in the front), a cast of a record to a record (wider than clang's own type's), a zero-length array
+// (-Wzero-length-array), an empty record (-Wgnu-empty-struct, -pedantic's), and a name that isn't a constant in a
+// constant expression's operand a short circuit doesn't evaluate (-Wgnu-folding-constant). The rest of what they turn on the plain
+// unit leaves for already (a GNU line marker, a delimited escape, a cast to a union, [[]] attributes, a range designator,
+// a complex initializer's components). With -Wformat=2 or -Wformat-nonliteral, a format-checked call whose format isn't a
+// string literal leaves (tape_cc_format_check).
+//
 // With -Wextra, its three the full pipeline gives (c_check_warning_policy.c's `wextra`, #4250's third slice):
 //
 //   -Wunused-parameter  a definition's named parameter its body never names (check_input_binding_answers' `parameter`),
@@ -41,7 +50,8 @@
 //       is found in the definition's header (tape_cc_header_take's copy, with its places), and one with the unused
 //       attribute, or that a later parameter's type names, is quiet; a name it can't place leaves
 //   -Wunused-but-set-parameter  one every use of sets, by -Wunused-but-set-variable's rule (the full pipeline's asks a
-//       scalar whose address isn't taken, which the path's reading of a setting gives, and leaves a record's too)
+//       scalar whose address isn't taken, which the path's reading of a setting gives, and leaves a record's too); the
+//       -Wall variant that reports keeps one with the unused attribute untracked, quiet as the full pipeline is (#4675)
 //   -Wsign-compare  a comparison of integers whose common type is unsigned and whose operands' promoted types differ in
 //       sign (check_common_sign_compare), but where the signed operand can't be negative: a constant that isn't, a value
 //       of a narrower unsigned type or _Bool, a truth (a comparison's, a logical operator's, a `!`'s); for == and != an unsigned constant whose bits the common
@@ -115,6 +125,8 @@ struct TapeWall
     uint32_t jumps;            // the returns, breaks and gotos read
     uint32_t families;         // the families the command turns on (CTapeRequest.wall_families)
     uint32_t truths;           // a comparison's operands that are truths, 1 the left's and 2 the right's, while it reduces
+    uint32_t tokens;           // a token at file scope was read: the unit isn't empty (-Wempty-translation-unit)
+    uint32_t constant_dead;    // the dead code's depth of the constant expression being read (tape_cc_constant)
     uint32_t loop_count;
     TapeWallLoop loops[BUSTER_TAPE_WALL_LOOPS];
 #if BUSTER_TAPE_REPORT
@@ -335,9 +347,23 @@ static __attribute__((noinline)) void tape_wall_named(TapeCC* cc, const uint8_t*
     }
 }
 
+// A name that isn't a constant's, read in a constant expression's operand that isn't evaluated (`1 || f()`): the full
+// pipeline folds the expression as GNU's extension, which -Wpedantic speaks of (-Wgnu-folding-constant, #4648).
+static __attribute__((noinline, cold)) void tape_wall_folded(TapeCC* cc, uint32_t ident)
+{
+    if (cc->bindings[ident].kind != TAPE_VALUE_IMM)
+    {
+        tape_wall_pedantic(cc, "a name that isn't a constant in a constant expression's unevaluated operand (-Wgnu-folding-constant)");
+    }
+}
+
 static inline void tape_wall_name(TapeCC* cc, const uint8_t* at, const uint32_t* data)
 {
     const TapeWall* const wall = cc->wall;
+    if (__builtin_expect(cc->constant != 0 && cc->dead > wall->constant_dead && cc->unevaluated == 0, 0))
+    {
+        tape_wall_folded(cc, data[0]);
+    }
     if ((wall->words[data[0]] | wall->loop_count) != 0 || at[1] == TAPE_ASSIGN)
     {
         tape_wall_named(cc, at, data);
@@ -414,7 +440,9 @@ static __attribute__((noinline, cold)) void tape_wall_unused(TapeCC* cc, uint32_
 #else
     // (The reporting -Wall variant says an unused parameter, #4647: where it is the first reason, the driver asks it.)
     const bool said = false;
-    cc->tape->bail_reportable |= family == BUSTER_C_TAPE_WALL_UNUSED_PARAMETER && tape_wall_on(cc, family) && cc->bail == NULL && !cc->request->quiet;
+    // (One that only sets a parameter asks it too: the variant finds the parameter's unused attribute, #4675.)
+    const bool parameter_family = family == BUSTER_C_TAPE_WALL_UNUSED_PARAMETER || family == BUSTER_C_TAPE_WALL_UNUSED_BUT_SET_PARAMETER;
+    cc->tape->bail_reportable |= parameter_family && tape_wall_on(cc, family) && cc->bail == NULL && !cc->request->quiet;
 #endif
     if (tape_wall_on(cc, family) && !said)
     {
@@ -477,7 +505,7 @@ static void tape_wall_parameter_list(TapeCC* cc)
 // The token of the parameter `ident`'s name in the list: the first of the list's identifiers that is it, outside a
 // member's access, before a `,`, the list's `)`, a `[` or an attribute (a later parameter's type may name it after);
 // whether its own declaration (between the list's commas around it) has the unused attribute, which the full pipeline
-// keeps quiet on its being unused (not on its being only set), and whether a later parameter's type names it, which the
+// keeps quiet on its being unused and on its being only set (#4675), and whether a later parameter's type names it, which the
 // full pipeline counts as its use. False where the header doesn't have it as the text does.
 static bool tape_wall_parameter_spot(TapeCC* cc, uint32_t ident, TapeReportSpot* spot, bool* attributed, bool* named_later)
 {
@@ -549,8 +577,9 @@ static void tape_wall_parameter(TapeCC* cc, uint32_t ident)
             wall->param_unused[index] = 0;
         }
         wall->param_count = index + 1u;
-        // (One a later parameter's type names is used.)
-        wall->words[ident] = known && named_later ? 0u : wall->words[ident];
+        // (One a later parameter's type names is used; one with the unused attribute is neither family's, as clang's
+        // -Wunused-parameter and DiagnoseUnusedButSetDecl skip it, #4675.)
+        wall->words[ident] = known && (named_later || attributed) ? 0u : wall->words[ident];
     }
 #endif
 }
@@ -772,10 +801,90 @@ static void tape_wall_function_end(TapeCC* cc)
     }
 }
 
-// The unit's end: a function or an object with internal linkage that nothing named leaves.
+#if BUSTER_TAPE_REPORT
+// A unit without a token (#4648): -Wempty-translation-unit's "ISO C requires a translation unit to contain at least one
+// declaration", the full pipeline's bytes: at the main file's end, before a final newline, with that line and the caret
+// after its last byte; a main file of no bytes has no line to show.
+static void tape_wall_say_empty_unit(TapeCC* cc)
+{
+    const Tape* const tape = cc->tape;
+    uint32_t main = BUSTER_TAPE_INCLUSION_NONE;
+    for (uint32_t i = 0; i < tape->inclusion_count && main == BUSTER_TAPE_INCLUSION_NONE; i += 1)
+    {
+        main = tape->inclusions[i].parent == BUSTER_TAPE_INCLUSION_NONE && tape->inclusions[i].exact != 0 ? i : main;
+    }
+    TapeReport* const report = tape_report_of(cc);
+    const TapeInclusion* const inclusion = main != BUSTER_TAPE_INCLUSION_NONE ? tape->inclusions + main : NULL;
+    const uint8_t* const text = tape->front_text;
+    const uint32_t length = inclusion != NULL ? inclusion->text_length : 0u;
+    const uint32_t last = inclusion != NULL && length != 0 ? text[inclusion->text + length - 1u] : 0u;
+    const bool newline = last == '\n' || last == '\r';
+    const uint32_t place = inclusion != NULL ? inclusion->text + length - (newline ? 1u : 0u) : 0u;
+    uint32_t number = 0;
+    uint32_t start = 0;
+    uint32_t line = 0;
+    // (A carriage return before the last newline is a line end clang and the snippet may count apart: left.)
+    const bool ok = report != NULL && inclusion != NULL && !tape->report_mapped && (last != '\n' || length < 2u || text[place - 1u] != '\r') &&
+                    tape_report_line(tape, inclusion, place, &number, &start, &line);
+    if (!ok)
+    {
+        tape_cc_bail(cc, BUSTER_TAPE_REPORT_REASON("an empty unit's end it doesn't have"));
+    }
+    else
+    {
+        tape_report_format(cc, report, "%.*s:%u:%u: warning: ISO C requires a translation unit to contain at least one declaration [-Wempty-translation-unit]\n",
+                           (int)inclusion->path_length, (const char*)tape->report_names + inclusion->path, number, place - start + 1u);
+        if (length != 0)
+        {
+            const TapeReportSnippet snippet = {
+                .line = text + start,
+                .length = line,
+                .number = number,
+                .caret = place - start,
+            };
+            tape_report_snippet(cc, report, &snippet);
+        }
+        report->warnings += 1;
+    }
+}
+#endif
+
+// A construct -Wpedantic speaks of (#4648), `reason` what it is, at the current token: where the command turns it on, the
+// -Wall variant leaves as reportable, and the -Wall variant that reports, which knows the token's file, is quiet in a
+// system header's (glibc's `f_handle[0]`), as clang is, and leaves elsewhere (a token a macro's expansion wrote too).
+static __attribute__((noinline, cold)) void tape_wall_pedantic(TapeCC* cc, const char* reason)
+{
+    if (tape_wall_on(cc, BUSTER_C_TAPE_WALL_PEDANTIC) && !cc->request->quiet)
+    {
+#if BUSTER_TAPE_REPORT
+        const Tape* const tape = cc->tape;
+        const uint32_t origin = cc->kinds == tape->kinds && tape->places[cc->pos] != BUSTER_TAPE_PLACE_NONE ? tape->origins[cc->pos] : BUSTER_TAPE_INCLUSION_NONE;
+        if (origin >= tape->inclusion_count || tape->inclusions[origin].system == 0)
+        {
+            tape_cc_bail(cc, reason);
+        }
+#else
+        cc->tape->bail_reportable |= cc->bail == NULL;
+        tape_cc_bail(cc, reason);
+#endif
+    }
+}
+
+// The unit's end: a function or an object with internal linkage that nothing named leaves; a unit without a token, with
+// -Wpedantic (-Wempty-translation-unit), leaves for the -Wall variant that reports, which says it.
 static void tape_wall_unit_end(TapeCC* cc)
 {
     const TapeWall* const wall = cc->wall;
+    if (wall->tokens == 0 && tape_wall_on(cc, BUSTER_C_TAPE_WALL_EMPTY_UNIT) && !cc->request->quiet)
+    {
+#if BUSTER_TAPE_REPORT
+        tape_wall_say_empty_unit(cc);
+#else
+        // (The -Wall variant that reports says it, #4648: where it is the first reason, the driver asks it.)
+        cc->tape->bail_reportable |= cc->bail == NULL;
+        tape_cc_bail(cc, "a unit without a token (-Wempty-translation-unit)");
+#endif
+    }
     for (uint32_t i = 0; i < wall->static_count; i += 1)
     {
         const uint32_t word = wall->words[wall->statics[i]];
