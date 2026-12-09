@@ -18456,6 +18456,12 @@ static uint32_t check_driver_tape_feature(void* context, uint32_t query, const u
         {
             result |= predefines_has(map, features[f][0]) ? 1u << features[f][1] : 0u;
         }
+        if (name == NULL)
+        {
+            // (#4451: the unit's FMA and contraction, which together make clang fuse a product and a sum.)
+            result |= predefines_has(map, PREDEFINES_FEATURE_FMA) ? BUSTER_C_TAPE_FEATURE_FMA : 0u;
+            result |= predefines_fp_contract(&options->predefines) == BUSTER_PREDEFINES_CONTRACT_ON ? BUSTER_C_TAPE_FEATURE_CONTRACT : 0u;
+        }
     }
     else if (query < BUSTER_ARRAY_LENGTH(builtins))
     {

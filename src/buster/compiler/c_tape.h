@@ -66,6 +66,10 @@ typedef enum CTapeQuery
 #define BUSTER_C_TAPE_FEATURE_HOLDS_UNIT 0x2000u
 #define BUSTER_C_TAPE_FEATURE_READ 0x4000u
 #define BUSTER_C_TAPE_FEATURES 0x0fffu
+// The unit's answer alone (#4451): its target has FMA, and its contraction is clang's `on` (-ffp-contract, the floating
+// point model), which a pragma may change in a scope: where both hold, clang fuses a product and a sum.
+#define BUSTER_C_TAPE_FEATURE_FMA 0x8000u
+#define BUSTER_C_TAPE_FEATURE_CONTRACT 0x10000u
 
 // The counts CTapeRequest.out_pipe_windows receives (c_tape_pipe.c's ways).
 #define BUSTER_C_TAPE_PIPE_COUNTS 5u

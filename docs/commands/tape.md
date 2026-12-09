@@ -1600,9 +1600,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
   time), the path folds no floating operation or conversion, which then raise their flags and read the rounding mode
   at run time, as clang's constrained operations at -O0 and the full pipeline's `BUSTER_CHECK_FP_ENVIRONMENT` do, and it
   compares `<`, `<=`, `>` and `>=` with the signaling `comisd` and `fcomip` (`==` and `!=` stay quiet). A static
-  function deferred to the unit's end is compiled in its definition's state (`TapeDeferred.fp`). Contraction, the
-  complex range and precise on change nothing the path writes: it never contracts (#4451), and its complex arithmetic
-  keeps the full range. `clang fp eval_method` (source, double or extended; an object-like macro whose body is one of
+  function deferred to the unit's end is compiled in its definition's state (`TapeDeferred.fp`). The complex range
+  and precise on change nothing the path writes (its complex arithmetic keeps the full range); the path never contracts,
+  so a contraction pragma (`BUSTER_TAPE_FP_CONTRACT`) makes contraction possible from there on where the target has
+  FMA, and a product's sum leaves ([Contraction](#contraction-4451)). `clang fp eval_method` (source, double or extended; an object-like macro whose body is one of
   those names gives it, as clang expands the word) sets the state's evaluation method (`tape_cc_fp_eval`), as clang's
   `UsualUnaryConversions` applies it: a float operand of an arithmetic operator, a comparison, a unary `+` or `-` or a
   conditional's arm is promoted to a double, or a float or a double to a long double, and the result has that type
@@ -2200,6 +2201,65 @@ instructions a designator at 16,384 over ascending's. The sort and the sweeps st
 went back, which `sqlite3.c`'s initializers never do (G2's count moved by 315 of 23.8 million), the sort's passes are
 a histogram's and a scatter's over the bytes that vary, and each sweep's union-find depends on the one before it.
 
+
+## Code clang doesn't emit (#4590)
+
+Clang -O0 makes no code for a statement no path reaches from the function's entry (after a `return`, `break`,
+`continue`, `goto` or a noreturn call, until a label; the branch a constant condition never takes, where the condition
+is an integer constant it folds), and its backend drops the blocks the entry doesn't reach; nor does it emit an internal
+function that nothing it emits calls or takes the address of (`static`, `static inline`, one only dead code calls, one
+only an unused internal object names) unless it is `used`. The path compiles all of them (their checks are the unit's)
+but drops their relocations and fixups, so that the object names nothing only that code names and a program that calls
+an undefined function only there links, as clang's does:
+
+- A span of statements no path reaches opens at a statement's start where the reachability (`TapeCC.unreachable`) says
+  so and closes at the next statement that is reached, before a statement's end makes code (a `for`'s step and a `do`'s
+  condition, which a `continue` reaches; a switch's dispatch) and at the function's end (`tape_cc_unreached_span`); a
+  constant-false `while` or `for` body, and the branches of an `if` whose constant clang doesn't fold (a pointer's, a
+  floating one's, `x && 0`), are kept, as clang keeps them (`BUSTER_TAPE_REACH_KEPT`). A dropped relocation's type is 0
+  and a dropped fixup's 1 until the unit's end takes them out, so that `label_refs`' indices hold.
+- Every call of a static function is a fixup now, defined yet or not (the unit's end patches it as before), so that the
+  unit's end (`tape_cc_unreached_end`) has every call: a function of external linkage, a `used` one
+  (`TapeCC.used_symbols`) and one a data section's relocation names (not from inside an internal object nothing names)
+  are the roots, and calls and addresses reach the rest. An unreached function's relocations and fixups are dropped,
+  and an undefined symbol only dropped ones named isn't referred to. A unit with aliases, weakrefs or asm labels keeps
+  its functions.
+- Not modeled: a label that only a jump from dead code reaches (clang's backend drops it; the path, like the full
+  pipeline, keeps it). A lane's snapshot refuses a preamble that dropped any or declared a `used` symbol.
+
+`test-tape`'s `tape_test_unreached` compiles `tests/tape/unreached/dropped.c` (the shapes clang drops, after which code
+a jump reaches runs) and `kept.c` (eight that clang keeps, each its own undefined name).
+
+## Contraction (#4451)
+
+Clang's default `-ffp-contract=on` fuses a floating product and the sum or difference it is an operand of (`a * b + c`,
+`c - a * b`, `-(a * b) + c`, `x += a * b`, of scalars and floating vectors) into one FMA where the target has it, which
+rounds once. The path doesn't fuse: it leaves such a unit to the full pipeline, which fuses as clang does (#1239). The
+driver's answer for the unit's target features has `BUSTER_C_TAPE_FEATURE_FMA` and `BUSTER_C_TAPE_FEATURE_CONTRACT`
+(clang's `on`); where both hold, or the function has a target attribute, or a contraction pragma was read, each floating
+product the reducer makes marks its place on the value stack with its type (`tape_cc_fma_product`); a unary operator, a
+cast to the same type, a conditional's arms and a comma's right operand carry the mark, and a `+`, `-`, `+=` or `-=` of
+an operand still marked and of the sum's type leaves (`tape_cc_fma_operands`). A conversion between (to a wider or an
+integer type) ends it, as it does clang's. The marks last a statement, and an expression, a compound literal's element
+and a comma's right operand start above them. Without FMA (`-march` unset), with `-ffp-contract=off` or `fast` (whose
+-O0 code clang leaves unfused) the path writes the unit as before. Of `tests/`, eight units the path wrote unfused under
+the differential's `-march=znver5` leave now, each one whose clang object has an FMA; no unit it still writes has one.
+`test-tape`'s `tape_test_contraction` holds `tests/tape/contraction/`: fused sums leave on znver5 and are written and run
+without FMA or contraction, a pragma's leave, and the products clang doesn't fuse written.
+
+## Smaller semantic gaps (#4591, #4601, #4642)
+
+- **u8 literals** (#4591): in C23 a `u8` string literal is an array of `unsigned char` (char8_t), clang's
+  (`tape_cc_string_element`), before C23 of `char`: `_Generic`, `sizeof`, a decayed element's sign, and C23's
+  `-Wpointer-sign` of one converted to a pointer to `char`, which leaves. `tape_test_utf8_strings` compiles
+  `tests/tape/utf8-strings/` with `-std=c17` and `-std=c23`.
+- **`__PRETTY_FUNCTION__` after a prototype** (#4601): a definition with an empty parameter list after a declaration
+  with a prototype spells clang's `()`, as the full pipeline does since #4554;
+  `tests/tape/pretty-function/signatures.c` has two.
+- **A lane's preamble with library builtins** (#4642): a snapshot refuses a preamble that made a library builtin's
+  symbol (`TapeCC.library_builtins`, which a later declaration of its name reads), so that a unit restored from it
+  leaves as it does alone; `tape_test_lane_library_builtins` compiles three such units on one lane, in both orders,
+  against their objects alone.
 
 ## -Wall (#4250)
 

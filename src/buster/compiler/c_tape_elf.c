@@ -129,6 +129,7 @@ struct TapeFunctionRange
     uint32_t start;
     uint32_t length;
     uint32_t homes;            // the callee-saved registers its prologue pushes after rbp (#3820)
+    uint32_t sym;              // its symbol (TapeObjSym index)
 };
 
 #if BUSTER_TAPE_DWARF
@@ -180,7 +181,8 @@ struct TapeCompiled
     uint32_t reloc_counts[TAPE_SECTION_COUNT];
     uint32_t reloc_capacity;
 
-    TapeReloc* fixups;         // rel32 fields in .text that name a static function not yet defined: {offset, sym}
+    TapeReloc* fixups;         // rel32 fields in .text that call a static function: {offset, sym}; type 1 for one dropped
+                               // (code clang doesn't emit, #4590)
     uint32_t fixup_count;
     uint32_t fixup_capacity;
 
@@ -753,13 +755,17 @@ static bool tape_object_finish(TapeCompiled* compiled)
     const uint32_t sym_count = compiled->sym_count;
     TapeObjSym* const syms = compiled->syms;
 
-    // Fixups: calls of static functions defined after the call.
+    // Fixups: calls of static functions.
     uint8_t* const text = compiled->sections[TAPE_SECTION_TEXT].bytes;
     for (uint32_t i = 0; i < compiled->fixup_count && compiled->bail == NULL; i += 1)
     {
         const TapeReloc* const fixup = compiled->fixups + i;
         const TapeObjSym* const sym = syms + fixup->sym;
-        if ((sym->flags & BUSTER_TAPE_SYM_DEFINED) != 0 && sym->section == TAPE_SECTION_TEXT)
+        if (fixup->type != 0)
+        {
+            // (A call clang doesn't emit: its displacement stays 0.)
+        }
+        else if ((sym->flags & BUSTER_TAPE_SYM_DEFINED) != 0 && sym->section == TAPE_SECTION_TEXT)
         {
             const int32_t rel = (int32_t)((int64_t)sym->value - ((int64_t)fixup->offset + 4));
             memcpy(text + fixup->offset, &rel, 4);

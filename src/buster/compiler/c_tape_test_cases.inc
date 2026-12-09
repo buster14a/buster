@@ -1,4 +1,10 @@
     {
+        .name = "__PRETTY_FUNCTION__ of a definition without a prototype after a declaration with one: clang's `()` (#4601)",
+        .argument = 5,
+        .expected = 15,
+        .source = "static long f3(void);\nstatic long f3()\n{\n    return (long)sizeof __PRETTY_FUNCTION__;\n}\nlong run(long x)\n{\n    return f3() + x;\n}\n",
+    },
+    {
         .name = "musttail returns made jumps, 200,000 deep in a bounded stack (#4245)",
         .argument = 10,
         .expected = 262398252933,

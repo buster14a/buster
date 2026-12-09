@@ -778,6 +778,14 @@ static uint32_t tape_cc_array_of(TapeCC* cc, uint32_t element, uint64_t count, b
     return type;
 }
 
+// A string literal's element (#4591): C23's u8 literal is char8_t's, unsigned char, as clang types it; before C23, and
+// for a plain literal, char. (Adjacent literals take a u8 part's: `u8"a" "b"`.)
+static inline uint32_t tape_cc_string_element(const TapeCC* cc, uint32_t flags)
+{
+    const bool unsigned_elements = (flags & BUSTER_TAPE_STRING_U8) != 0 && cc->request->c23;
+    return unsigned_elements ? BUSTER_TAPE_TYPE(TAPE_BASIC_UCHAR) : BUSTER_TAPE_T_CHAR;
+}
+
 
 // The type `*p` has for a pointer type; an array's element for an array.
 static inline uint32_t tape_cc_pointee(const TapeCC* cc, uint32_t type)
@@ -3867,7 +3875,7 @@ static uint32_t tape_cc_simple_object_type(TapeCC* cc)
     else if (tape_cc_peek(cc, 0) == TAPE_STRING && stars == 0)
     {
         const TapeString* const string = cc->tape->strings + cc->data[cc->pos];
-        type = tape_cc_array_of(cc, BUSTER_TAPE_T_CHAR, (uint64_t)string->length + 1u, false);
+        type = tape_cc_array_of(cc, tape_cc_string_element(cc, string->flags), (uint64_t)string->length + 1u, false);
         cc->pos += 1;
     }
     else if (tape_cc_peek(cc, 0) != TAPE_IDENT)

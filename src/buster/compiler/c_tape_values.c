@@ -252,6 +252,10 @@ static void tape_cc_wide_constant(TapeCC* cc, TapeValue* v, uint64_t low, uint64
 // An if without braces around its body whose body (through loops without braces) ends in an if with an else: if it
 // has no else itself, clang asks whether that else was its (-Wdangling-else, #3820).
 #define BUSTER_TAPE_CONTROL_DANGLING 0x10u
+// A reached while or for whose condition is constant and false, or an if whose constant condition clang doesn't fold
+// (tape_cc_condition): clang's code keeps the branch the reachability above calls reached by no path (a branch on the
+// constant still goes there; #4590, TapeCC.unreached_kept).
+#define BUSTER_TAPE_REACH_KEPT 0x20u
 
 // The constant a condition's value is, as tape_cc_to_flags left it (BUSTER_TAPE_CONDITION_*).
 #define BUSTER_TAPE_CONDITION_CONSTANT(v) ((uint32_t)((v)->reg == BUSTER_TAPE_CC_TRUE) | ((uint32_t)((v)->reg == BUSTER_TAPE_CC_FALSE) << 1))

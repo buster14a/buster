@@ -9996,9 +9996,9 @@ static __attribute__((noinline, cold)) void front_pragma_nonnull(TapeFront* F, c
 // `STDC FP_CONTRACT` and `STDC CX_LIMITED_RANGE` with ON, OFF or DEFAULT; `clang fp` with any of contract(on|off|fast),
 // exceptions(ignore|strict), reassociate(off) and reciprocal(off), each once; `float_control` with push, pop, or except
 // (on or off) or precise (on), each of those two with `, push` after it. Each is a TAPE_PRAGMA_FP token whose data says
-// what it sets (BUSTER_TAPE_FP_*); the generator checks its place and applies it (tape_cc_pragma_fp). Contraction, the
-// complex range and precise's own settings change nothing the path writes (it doesn't contract, #4451, and its complex
-// arithmetic would keep the full range, as the full pipeline's does): their token is for the place's check alone.
+// what it sets (BUSTER_TAPE_FP_*); the generator checks its place and applies it (tape_cc_pragma_fp). The complex range
+// and precise's own settings change nothing the path writes (its complex arithmetic keeps the full range, as the full
+// pipeline's does); a contraction's (and precise's) token marks contraction possible (BUSTER_TAPE_FP_CONTRACT, #4451).
 // STDC's operand is read unexpanded (clang's LexOnOffSwitch), and a word other than the three, or none, drops the pragma
 // with a warning clang gives by default ("expected 'ON' or 'OFF' or 'DEFAULT'"): no token under -w, else the unit
 // leaves. clang fp's and float_control's words are read expanded, so a name a macro has leaves, but for eval_method's
@@ -10061,6 +10061,7 @@ static __attribute__((noinline, cold)) void front_pragma_fp(TapeFront* F, const 
         ok = n <= 3;
         dropped = !on && !off;
         data = strcmp(second, "FENV_ACCESS") == 0 ? BUSTER_TAPE_FP_SET_ENV | (on ? BUSTER_TAPE_FP_ENV : 0u) : 0u;
+        data |= strcmp(second, "FP_CONTRACT") == 0 ? BUSTER_TAPE_FP_CONTRACT : 0u;
     }
     else if (strcmp(first, "clang") == 0)
     {
@@ -10089,6 +10090,7 @@ static __attribute__((noinline, cold)) void front_pragma_fp(TapeFront* F, const 
             ok = ok && (seen & bit) == 0;
             seen |= bit;
             data |= exceptions ? BUSTER_TAPE_FP_SET_STRICT | (strict ? BUSTER_TAPE_FP_STRICT : 0u) : 0u;
+            data |= contract ? BUSTER_TAPE_FP_CONTRACT : 0u;
             data |= evaluation ? BUSTER_TAPE_FP_SET_EVAL | (wide ? BUSTER_TAPE_FP_EVAL_DOUBLE : 0u) | (extended ? BUSTER_TAPE_FP_EVAL_EXTENDED : 0u) : 0u;
         }
     }
@@ -10111,7 +10113,8 @@ static __attribute__((noinline, cold)) void front_pragma_fp(TapeFront* F, const 
         const bool off = strcmp(words[1], "off") == 0;
         const bool pushing = (n == 6 && strcmp(words[1], "push") == 0) || (n == 8 && strcmp(words[2], "push") == 0);
         ok = shaped && (((push || pop) && n == 4) || ((except || (precise && !off)) && (on || off) && (n != 8 || pushing)));
-        data = (except ? BUSTER_TAPE_FP_SET_STRICT | (on ? BUSTER_TAPE_FP_STRICT : 0u) : 0u) | (push || pushing ? BUSTER_TAPE_FP_PUSH : 0u) | (pop ? BUSTER_TAPE_FP_POP : 0u);
+        data = (except ? BUSTER_TAPE_FP_SET_STRICT | (on ? BUSTER_TAPE_FP_STRICT : 0u) : 0u) | (push || pushing ? BUSTER_TAPE_FP_PUSH : 0u) | (pop ? BUSTER_TAPE_FP_POP : 0u) |
+               (precise ? BUSTER_TAPE_FP_CONTRACT : 0u);
     }
     if (!ok)
     {

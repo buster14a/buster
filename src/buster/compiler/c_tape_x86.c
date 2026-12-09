@@ -529,6 +529,7 @@ enum
 // The discarded addresses of symbols a link's unit keeps for its end (TapeCC.discarded): one vector of them. A unit
 // with more that its object neither defines nor refers to, all at once, leaves.
 #define BUSTER_TAPE_DISCARDED_MAX 16u
+#define BUSTER_TAPE_USED_SYMBOLS 16u
 #define BUSTER_TAPE_CONTROL_STACK 256u
 
 typedef struct TapeUndo TapeUndo;
@@ -904,7 +905,6 @@ struct TapeCC
     uint32_t header_count;
     const char* header_missing; // why the function being compiled has no tokens kept, NULL where it has
     uint8_t header_held;
-    uint8_t header_declared;    // the definition's name was declared before it
     uint8_t pretty_ready;       // the function being compiled has its __PRETTY_FUNCTION__ spelled (TapeCC.pretty)
 
     uint8_t* replay_kinds;     // tokens set aside to compile later (a for statement's third expression)
@@ -1084,6 +1084,24 @@ struct TapeCC
 
     // What a unit that uses none of it never touches, after everything else so that nothing above moves.
     uint32_t vector_pending;   // vector_size attributes read and not yet applied by a typedef (tape_cc_declaration)
+    // Code clang's -O0 doesn't emit (#4590, tape_cc_unreached_span): the statements no path reaches from a function's
+    // entry (after a return, a jump or a noreturn call, a branch a constant condition never takes) and the internal
+    // functions nothing emitted calls. Their code stays, but their relocations are dropped, so that the object refers to
+    // nothing they name. While a span of such statements is open, its first text relocation's and fixup's indices plus 1.
+    uint32_t unreached_relocs;
+    uint32_t unreached_fixups;
+    uint32_t unreached_drops;  // relocations and fixups dropped: the unit's end removes them (tape_cc_unreached_end)
+    uint32_t unreached_kept;   // nesting of the statements whose constant branches clang keeps (BUSTER_TAPE_REACH_KEPT)
+    uint32_t unreached_condition; // the condition just read is a constant clang doesn't fold (tape_cc_condition)
+    // Contraction (#4451): clang fuses a floating product and the sum or difference it is an operand of where the target
+    // has FMA and contraction is on; the path doesn't, and leaves such a unit (tape_cc_fma_operands). Whether any place
+    // of the value stack is marked, this statement, as one that may hold a product (tape_cc_fma_product).
+    uint32_t fma_marked;
+    uint32_t fma_pragma;       // a pragma that may set contraction was read (BUSTER_TAPE_FP_CONTRACT)
+    uint64_t fma_marks[BUSTER_TAPE_VALUE_STACK / 64u];
+    uint32_t fma_types[BUSTER_TAPE_VALUE_STACK]; // a marked place's product's type: a conversion since ends the mark
+    uint32_t used_symbol_count; // symbols declared with the used attribute, which clang emits whatever names them
+    uint32_t used_symbols[BUSTER_TAPE_USED_SYMBOLS];
     // In a link's unit (CTapeRequest.linked), the symbols whose addresses were discarded while the object neither
     // defined nor referred to them (tape_cc_keep_symbol); the unit's end leaves if one stayed so.
     uint32_t discarded_count;
