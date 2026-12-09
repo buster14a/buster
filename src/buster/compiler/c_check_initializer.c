@@ -3752,6 +3752,9 @@ static bool check_init_walk(CheckInitWalker* walker, TypeId type, uint32_t begin
                             .source = BUSTER_CHECK_WARNING_NO_SOURCE,
                             .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
                             .completion = walker->warning_completion,
+                            // The braced list's range, clang's (#4635).
+                            .range_begin = token,
+                            .range_end = walker->parser->tree.parents[token] + 1,
                             .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
                         };
                         check_init_semantic_warning(walker, &warning, NULL, 0);

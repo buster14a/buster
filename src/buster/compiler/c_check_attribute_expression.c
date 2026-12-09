@@ -128,7 +128,10 @@ static CheckConstantError check_constant_failure_error(CheckInputReader* reader,
     else if (call && failure->callee < count)
     {
         const uint32_t declaration = reader->output->declarations[failure->callee];
-        result.note_token = declaration < count && reader->declaration_kinds[declaration] == C_BINDING_FUNCTION ? declaration : BUSTER_CHECK_NONE;
+        // No note for a library builtin's declaration (#4625), as check_driver_call_count's.
+        const bool library_builtin = declaration < count && check_sparse_present(reader->output->library_builtins) &&
+                                     check_sparse_get(reader->output->library_builtins, declaration) != BUSTER_CHECK_NONE;
+        result.note_token = declaration < count && reader->declaration_kinds[declaration] == C_BINDING_FUNCTION && !library_builtin ? declaration : BUSTER_CHECK_NONE;
         result.note_kind = CHECK_INPUT_NOTE_FUNCTION_DECLARATION;
         // A declaration that names its only parameter: clang's single-argument words (check_driver_call_count's), the
         // parameter's token (plus 1) above the value's count and variadic bit.

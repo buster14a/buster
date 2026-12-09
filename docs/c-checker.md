@@ -1174,6 +1174,27 @@ visible predecessor, in a block or at file scope, merges with the builtin's
 implicit declaration and takes its prototype in the composite type
 (`check_input_library_first_declaration`, #4534), so a call through it is
 checked against that prototype and gets no warning.
+Such a declaration, and each redeclaration of external linkage linked to one,
+has clang's builtin ID (`CheckInput.library_builtins`, #4625): a call's
+argument count error then notes no "declared here", as clang's
+`ConvertArgumentsForCall` notes only a callee without one; an implicit
+library declaration has none either, while a user-named or static function,
+or any with builtins disabled, keeps the note.
+A block's `static` function declaration is clang's error at its keyword,
+"function declared in block scope cannot have 'static' storage class", and
+the declaration is read on as one without a storage class (#4627), with
+external linkage, so calls through it keep their own diagnostics; the group's
+other declarators keep `static`.
+A redefinition of a hosted `main` completes at its body's opening, after
+`CheckMain`'s `-Wmain` and `-Wmain-return-type` warnings there, which clang
+gives before `ActOnStartOfFunctionDef`'s redefinition error (#4634).
+Before C99, a `for` statement's first-clause declaration is clang's
+extension, with `-Wgcc-compat`'s "GCC does not allow variable declarations
+in for loop initializers before C99" at its first token, and is in the
+enclosing block's scope (#4644): the parser and the checker open no scope at
+the clauses then, so a repeated loop variable is a redefinition and the
+variable outlives the loop. The tape path leaves such a unit to the full
+pipeline.
 Known direct calls with a wrong count have a separate arity warning.
 Source-ordered diagnostic pragmas control them, including promotion to errors,
 and quiet mode suppresses warnings. Calls in source-only `sizeof`/`typeof`
@@ -8036,6 +8057,11 @@ is published at the same boundary in the later phase, after its literal ones,
 as clang delays it to the declaration's end. Where these warnings may report
 (unreachable code and short-circuited operands, but not `sizeof`'s operand) is
 unchanged.
+Both highlight the converted expression, inside its parentheses (clang's
+`E->getSourceRange()`), beside their context's token (#4626, #4635). A call's
+`-Wabsolute-value`, which clang gives as it builds the call, precedes its
+argument's literal conversion at the same boundary (the initializer phase,
+#4626).
 
 The value warnings follow the target's type as clang's `CheckImplicitConversion`
 does (`check_common_conversion_target`). `-Wliteral-conversion` takes a builtin
@@ -8667,7 +8693,7 @@ parentheses and selections keep), `-Wliteral-range` (a floating literal past its
 literal), the ungrouped ordered pointer/integer comparison, `-Wmissing-declarations` (a declaration of no
 declarator, at file scope and for a member), the ungrouped plain `_Complex` assumption,
 `-Wgnu-variable-sized-type-not-at-end`, `-Wstatic-local-in-inline` with its `static` note, the
-`-Wmany-braces-around-scalar-init` excess brace, `-Winitializer-overrides` with its prior-initialization note,
+`-Wmany-braces-around-scalar-init` excess brace (highlighting its braced list, #4635), `-Winitializer-overrides` with its prior-initialization note,
 `-Wundefined-internal` at the declaration with its use's note at translation-unit end, and `-Wc23-extensions`
 for an unnamed parameter before C23. Since then (#147), `-Wextern-initializer` warns of a file-scope extern
 variable's initializer at its name, after its attributes and initializer expression have been checked.

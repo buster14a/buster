@@ -143,6 +143,7 @@ static const char* check_driver_input_message(CheckInputMessage message)
         case CHECK_INPUT_AMBIGUOUS: result = "reference to identifier is ambiguous"; break;
         case CHECK_INPUT_ASM_LABEL_CONFLICT: result = "conflicting asm label"; break;
         case CHECK_INPUT_THREAD_NON_GLOBAL: result = "'_Thread_local' variables must have global storage"; break;
+        case CHECK_INPUT_BLOCK_STATIC_FUNCTION: result = "function declared in block scope cannot have 'static' storage class"; break;
         case CHECK_INPUT_TYPE_SPECIFIER_MISSING: result = "type name requires a specifier or qualifier"; break;
         case CHECK_INPUT_INVALID_USE: result = "use of an invalid declaration"; break;
         case CHECK_INPUT_RECOVERED_SUBSCRIPT: result = "array subscript is not an integer"; break;
@@ -5562,7 +5563,12 @@ static const char* check_driver_call_count(const Parser* parser, Preprocessor* p
             result = check_warning_text(scratch, "too %s arguments to function call, expected %s%u, have %u", few ? "few" : "many", variadic ? "at least " : "",
                                         expected, have);
         }
-        if (result != NULL && direct)
+        // Clang notes the callee's declaration only where it has no builtin ID (#4625, Sema::ConvertArgumentsForCall): a
+        // library builtin's declaration, written or implicit, has none.
+        const bool library_builtin = direct && ((check_sparse_present(input->library_builtins) &&
+                                                 check_sparse_get(input->library_builtins, declaration) != BUSTER_CHECK_NONE) ||
+                                                (input->function_flags != NULL && (input->function_flags[declaration] & CHECK_INPUT_FUNCTION_IMPLICIT_LIBRARY) != 0));
+        if (result != NULL && direct && !library_builtin)
         {
             const String8 function_name = check_semantic_name(parser, pp, name);
             *note_token = declaration;

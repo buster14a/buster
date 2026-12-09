@@ -3252,6 +3252,9 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
         case CHECK_WARNING_EVENT_GC_WEAK_FIELD:
             result = "__weak attribute cannot be specified on a field declaration";
             break;
+        case CHECK_WARNING_EVENT_GCC_FOR_DECLARATION:
+            result = "GCC does not allow variable declarations in for loop initializers before C99";
+            break;
         case CHECK_WARNING_EVENT_VECTOR_MODE:
             result = "specifying vector types with the 'mode' attribute is deprecated; use the 'vector_size' attribute instead";
             break;
@@ -3797,8 +3800,10 @@ static bool check_driver_warning_events_from(const Parser* parser, Preprocessor*
                         pp_diagnose_placed_notes_phase(pp, disposition, location, origin, boundary, PP_DIAGNOSTIC_TYPE, notes, note_total, "%s%s", message, suffix);
                     }
                     else if (event->kind == CHECK_WARNING_EVENT_FUNCTION_TYPE_ATTRIBUTE || event->kind == CHECK_WARNING_EVENT_CONVENTION_UNSUPPORTED ||
-                             event->kind == CHECK_WARNING_EVENT_OBJC_UNSUPPORTED || event->kind == CHECK_WARNING_EVENT_NON_PROTOTYPE_REDECLARATION)
+                             event->kind == CHECK_WARNING_EVENT_OBJC_UNSUPPORTED || event->kind == CHECK_WARNING_EVENT_NON_PROTOTYPE_REDECLARATION ||
+                             (event->kind >= CHECK_WARNING_EVENT_MAIN_RETURN_TYPE && event->kind <= CHECK_WARNING_EVENT_MAIN_ONE_PARAMETER))
                     {
+                        // (CheckMain's -Wmain warnings precede a redefinition's error at the body's opening, #4634.)
                         // A prototype merge warning precedes a conflicting-types error at the same declarator's completion.
                         // A declarator's type's warnings precede its declaration's attributes' checks at the same boundary.
                         pp_diagnose_output_notes_phase(pp, disposition, source, boundary, PP_DIAGNOSTIC_TYPE, notes, note_total, "%s%s", message, suffix);
@@ -3821,6 +3826,13 @@ static bool check_driver_warning_events_from(const Parser* parser, Preprocessor*
                         // the reader finds it before them.
                         pp_diagnose_output_notes_phase(pp, disposition, source, boundary, PP_DIAGNOSTIC_DEFERRED, notes, note_total, "%s%s", message, suffix);
                         pp_diagnostic_source_order(pp, previous);
+                    }
+                    else if (event->kind == CHECK_WARNING_EVENT_ABSOLUTE_VALUE)
+                    {
+                        // Clang checks the call as it builds it (checkCall), before its full expression's conversions:
+                        // an argument's -Wliteral-conversion follows it and its notes where both complete at the call's
+                        // end (#4626), as an initializer's do after its list's walk.
+                        pp_diagnose_output_notes_phase(pp, disposition, source, boundary, PP_DIAGNOSTIC_INITIALIZER, notes, note_total, "%s%s", message, suffix);
                     }
                     else if (event->kind == CHECK_WARNING_EVENT_ZERO_LENGTH_ARRAY)
                     {
