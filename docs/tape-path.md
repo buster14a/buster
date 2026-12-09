@@ -279,7 +279,7 @@ The path is opt-in because of these, each a place to extend it:
   doesn't know leaves for the paths behind it, which report; but it does not check everything the full pipeline
   checks, so it accepts some invalid programs. Parity needs the checks, in the generator's reductions where the
   types are at hand.
-- **Language.** It leaves a unit for: `_Complex`, a bit-field in a 64-bit unit, VLAs,
+- **Language.** It leaves a unit for: `_Complex`, a bit-field in a 64-bit unit, VLAs but a block's own (#4244),
   inline assembly but the templates musl's headers are written with and [the RAD Debugger's](#the-rad-debugger-3743)
   (`cpuid`, `xgetbv`), a vector operation or builtin it doesn't make, a statement expression with a loop but `do`, a
   jump or a label in it, `typeof` of anything but a name outside a statement expression's declaration, `__auto_type`,
@@ -294,7 +294,7 @@ The path is opt-in because of these, each a place to extend it:
   needs clang's order.
 - **Output.** `-O0`-style code only; `-MD` and its kin it takes since #3820, writing the full pipeline's rule. A unit
   compiled with any `-W` option but `-w` goes to the full pipeline without trying this one
-  (`check_driver_tape_warnings`). `-g` it takes with `--tape`: [Debug information](#debug-information-3743). `-S`
+  (`check_driver_tape_warnings`). `-g` it takes by default since #4262 (with `--tape` before): [Debug information](#debug-information-3743). `-S`
   of one C file it takes since #3817's step 2, printing its object: [-S](#-s-3817s-step-2).
 - **Spellings.** `__PRETTY_FUNCTION__` is clang's full signature (`long f(int)`), spelled from the definition's tokens
   with its typedef names (`c_tape_pretty.c`, #4345). A signature it doesn't spell as clang does leaves for the full

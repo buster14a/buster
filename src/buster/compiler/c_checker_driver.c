@@ -14977,7 +14977,7 @@ struct CheckDriverCommand
     bool deferred_lowering;
     // The tape path for the units of a command of several inputs or of a link (#3817): each C unit goes to it first, on
     // its lane, and to the full pipeline where the path leaves it (check_units_tape); with tape_debug, the path with
-    // its debug information (--tape's -g).
+    // its debug information (-g's, c_tape_g.c).
     bool tape_units;
     bool tape_debug;
     // A link some of whose units the path compiled is the foreign objects' (check_driver_mixed_link), whose failure
@@ -18682,13 +18682,12 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // --node-bodies (#2850): the function bodies the node machine's producer takes before the reader's walk are written
     // from its tapes, where the unit is compiled to an object on one lane without -g.
     bool node_bodies = false;
-    // A plain -c goes to the tape path first (#3820): --no-tape (or BUSTER_NO_TAPE) sends it to the full pipeline alone,
-    // the control, and --tape sends a -g compile to it too (#3817's step 2).
+    // A plain -c goes to the tape path first (#3820), with -g too (#4262): --no-tape (or BUSTER_NO_TAPE) sends it to the
+    // full pipeline alone, the control. --tape, which once sent a -g compile there, is the default and asks nothing.
     bool no_tape = false;
     // The tape path with its front on a thread of its own (c_tape_pipe.c, #3743): --tape-pipe, or BUSTER_TAPE_PIPE set
-    // to anything but 0. Either asks as --tape does too.
+    // to anything but 0.
     bool tape_pipe = getenv("BUSTER_TAPE_PIPE") != NULL && strcmp(getenv("BUSTER_TAPE_PIPE"), "0") != 0;
-    bool tape_asked = tape_pipe;
     bool dump = false;
     bool dump_static = false;
     bool emit_object = false;
@@ -19019,11 +19018,10 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         }
         else if (c_option_is(arguments[i], "--tape"))
         {
-            tape_asked = true;
+            // The default (#4262), kept for the commands that still spell it.
         }
         else if (c_option_is(arguments[i], "--tape-pipe"))
         {
-            tape_asked = true;
             tape_pipe = true;
         }
         else if (match.exact == C_OPTION_CHECK_TRANSITIONS)
@@ -19794,7 +19792,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             getenv("BUSTER_NO_TAPE") == NULL && getenv("SOURCE_DATE_EPOCH") == NULL &&
             !options.stdin_ready &&
             (output == NULL || strcmp(output, "-") != 0 || emit_assembly) &&
-            !scalar && !verify && !check_transitions && !dump && !dump_static && (!source_rows || tape_asked) &&
+            !scalar && !verify && !check_transitions && !dump && !dump_static &&
             !lanes->tier1 && !lazy_system_headers && !deferred_bodies && !node_bodies &&
             !node_window && !node_window_constants && !node_window_assignments && !default_path_checked &&
             attested_memo == NULL && command_attested != CHECK_ATTESTED_MODE_VERIFY &&

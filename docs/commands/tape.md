@@ -28,7 +28,9 @@ whole compiler, none built.
   lexer, names, directives, macros, includes).
 - `c_tape_cc.c` with `c_tape_expr.c`, `c_tape_asm.c`, `c_tape_values.c`, `c_tape_f80.c`,
   `c_tape_types.c`, `c_tape_x86.c` and `c_tape_elf.c` is the generator and the object's writer.
-  `c_tape_cleanup.c` (the cleanup attribute), `c_tape_builtins.c` (the builtins bound where they are first named)
+  `c_tape_cleanup.c` (the cleanup attribute), `c_tape_constants.c` (declarations' array sizes the folder leaves to the
+  expression's engine) and `c_tape_vla.c` (variable length arrays, both in [Constants in types](#constants-in-types-4244)),
+  `c_tape_builtins.c` (the builtins bound where they are first named)
   and `c_tape_pretty.c` (`__PRETTY_FUNCTION__`'s signature, spelled from the definition's tokens, #4345) are parts
   of it ([Builtins and attributes](#builtins-and-attributes-3817)).
 - `c_tape_pipe.c` is the pipe: the front on a thread of its own and the
@@ -142,21 +144,22 @@ piped compiles alone, on stand-in sources that `#ifdef MACRO` changes.
 taskset -c 3,11 ./build/compiler -c --tape-pipe file.c -o file.o   # one core's two threads on the 9700X
 ```
 
-With `-g` (any option that asks for source lines) a compile goes to the full
-pipeline unless `--tape` asks for this path (#3817's step 2), which writes DWARF 5:
+With `-g` (any option that asks for source lines) a compile goes to this path
+too (#4262), which writes DWARF 5; `--tape`, which asked for it before, asks
+nothing now:
 
 ```sh
-./build/compiler -c -g --tape file.c -o file.o
+./build/compiler -c -g file.c -o file.o
 llvm-dwarfdump --verify file.o
 ```
 
 `-S` of one C file goes to the path too (#3817's step 2), which prints the object it made as assembly
 (`c_tape_assembly.c`, [the driver's guide](driver.md#-s-on-the-tape-path-3817)): clang assembles the text into
-the object `-c` writes. With `-g --tape` the text has the debug sections.
+the object `-c` writes. With `-g` the text has the debug sections.
 
 ```sh
 ./build/compiler -S file.c -o file.s
-./build/compiler -S -g --tape file.c -o - | less
+./build/compiler -S -g file.c -o - | less
 ```
 
 The object is the one without `-g` with `.debug_abbrev`, `.debug_info`,
@@ -676,13 +679,24 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   draw that ran it (job 145855065893) passed in 68.3 s and printed the pipe's
   line, 30,012 windows taken in place. The harnesses' and the differential's
   piped compiles (above) run in the same rows.
-- **The driver's order.** Where the test runs in the compiler itself, three
-  command lines by the driver, each in a child of the test's, on a unit the
-  path leaves (an asm statement whose template moves to another section, #4247): a
-  plain `-c` gives this path's log of reasons a line and the object is the full
+- **The driver's order.** Where the test runs in the compiler itself, command
+  lines by the driver, each in a child of the test's, on a unit the path
+  leaves (an asm statement whose template moves to another section, #4247): a plain
+  `-c` gives this path's log of reasons a line and the object is the full
   pipeline's; `--no-tape` gives the log nothing; `-MD` gives it the line and the
-  full pipeline writes the rule's file; `-g` gives it nothing, and `--tape -g`
-  the line.
+  full pipeline writes the rule's file; `-g`, `--tape -g` and
+  `-gline-tables-only` give it the line (#4262), and `--no-tape -g` nothing.
+- **`-g` by default** (#4262, `tape_test_debug_options`). A unit the path
+  writes, by the driver with each option that asks for source lines (`-g`,
+  `-g1`, `-g3`, `-ggdb`, `-gline-tables-only`, `-gmlt`,
+  `-gline-directives-only`, `-gdwarf-4`, `-gdwarf-5`, `-gdwarf64`,
+  `-gmodules`, and `-g` with `-gsplit-dwarf`, `-gz`, `-gz=zstd`,
+  `-gno-column-info`, `-gembed-source` or `-gstrict-dwarf`): each object is the
+  path's, plain `-g`'s byte for byte (the full pipeline also writes plain
+  `-g`'s object for each), has `.debug_info` and runs; `-g -g0` is the plain
+  object. `-S -g` prints the path's text with its debug sections, and `-c -g`
+  of two files writes each unit's object by the path with its own. The path's
+  log has no line for any of them.
 - **Target features.** Twelve units by the driver, each for its `-march`
   (`tape_test_target_features`): 32- and 64-byte vectors with and without
   the features their instructions need, a function whose `target("avx2")`
@@ -978,7 +992,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 769 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 788 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`) compiles every C file
@@ -989,14 +1003,16 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write printing what the full pipeline prints; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 0 and 769 (725 until #4247's inline assembly took 43 of `tests/`'s asm units and its own
-  `tests/tape/inline-assembly/general.c`; 713 until #4352's unit, which joins the tests/ tree, took 1; 567 until #3817's cleanup attribute and late builtins took 33, 600 until #4248's
+  files") holds `tests/` at 0 and 788 (713 until #4352's unit, which joins the tests/ tree, took 1; 567 until #3817's cleanup attribute and late builtins took 33, 600 until #4248's
   pragmas and the fixtures merged meanwhile took 39, 639 until #4248's pack, eval_method, `__builtin_constant_p` and
   weak alias forms took 12, 651 before #4403's two said units, 653 until #4383, whose catalog's silent library
   declarations it took with the units written since, 673 until the units written since then took 33, 706 until #4351's
   attribute units, 709 after them, 711 with #4377's atomic-alignment units `void-pointer-cast.c` and
   `cas16-aligned-list.c`, in 5,715 files, and 713 with #4345's two, its `tests/tape/pretty-function/signatures.c`
-  among them, and 725 then, 11 of them #4293's writing fortify fixtures) and c-testsuite's programs at 0 and 197: since step 1's checks
+  among them, 725 with 11 of #4293's writing fortify fixtures, 727 when #4244's array sizes read by the expression's
+  engine took one and its fixture `tests/tape/type-constants/engine.c` one, 741 when its variable length arrays took
+  13 and their fixture `tests/tape/variable-length-arrays/scopes.c` one, and 788 now: #4247's inline assembly took 46
+  of `tests/`'s units and its own `tests/tape/inline-assembly/general.c`) and c-testsuite's programs at 0 and 198 (197 until #4244's variable length arrays took `00207.c`): since step 1's checks
   (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
@@ -1023,11 +1039,12 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
   `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
   file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
-  path's -S text to its -c object") holds `tests/` at 0, 768 and 1 (724 until #4247's inline assembly; 705 until #4351's attribute units, 708 after them, 710 until #4345's two; an inline definition beside an external
+  path's -S text to its -c object") holds `tests/` at 0, 787 and 1 (705 until #4351's attribute units, 708 after them, 710 until #4345's two, 724 until #4244's array sizes, 726 until its variable length arrays, 740 until #4247's inline assembly; an inline definition beside an external
   reference of its own name: two symbols of one name, which an assembler can't make), c-testsuite's programs at 0
-  and 197 (with `-g --tape` too; 198 until #4383's `00025.c` left, as above), musl's `src/` at 0 and 1,389 with its
-  build's options (1,372 until #4247's inline assembly took 17: `src/thread/__unmapself.c` and other architectures' files; 1,153 silent units and the 219 whose `-S` says what
-  their `-c` says at #4403), and SQLite's
+  and 198 (with `-g --tape` too; 198 until #4383's `00025.c` left, as above, 197 until #4244's `00207.c`), musl's
+  `src/` at 0 and 1,398 with its build's options (1,372 until #4244's variable length arrays took six, 1,378 until
+  #4247's inline assembly took 20: `src/thread/__unmapself.c` and other architectures' files; 1,153 silent
+  units and the 219 whose `-S` says what their `-c` says, #4403), and SQLite's
   two files at 0 and 1 (`shell.c` leaves the path) with the differential's. Lua 5.4.8's 34 files hold too (with `-g --tape` as well), out of the inventory: the
   frozen corpus doesn't have them.
 
@@ -1110,6 +1127,71 @@ builtin's name is bound with an unsupported type, so that `sizeof`, `typeof` or 
 The 30 units `tests/` gained on the branch's base: the cleanup attribute 17, the overflow builtins 6, the alignment
 builtins 3, the fences 2, the classification builtins 2. Merged with main (`16319d60`), the floor rose from 567 to 600. c-testsuite's, musl's and the RAD Debugger's units had none of either family (the
 recount), and Lua's are all the path's already.
+
+## Constants in types (#4244)
+
+#4243's list 1 has a family of units that left at a type's constant: an array's size, a bit-field's width, an
+enumerator's value or an alignment that the folder (`tape_cc_const_fold`, `c_tape_types.c`) doesn't read. The folder
+reads a token at a time and is on every array's size and every enumerator, so it stays the fast path. The engine reads
+type names, which read specifiers and declarators, so **types never call the engine**: that would be recursion, which
+`check-call-graph` refuses. #4249's `typeof` types ahead for the same reason.
+
+- **A declaration's own outermost array size** (`T name[size]` at file scope or in a block: its declarator's first suffix
+  at the name's level, not a member's, a parameter's or a type name's) is read after the declarator, by
+  `tape_cc_declaration`, which the engine never calls. Where the folder meets what it doesn't read there, it gives its
+  reason by `tape_cc_const_unread`; `tape_cc_const_int` takes it back (`tape_cc_const_defer`), passes over the size to
+  its `]` with its tokens held (`TapeCC.hold`), and the declarator makes an array marked variable
+  (`BUSTER_TAPE_MARK_VARIABLE`), not complete. `tape_cc_const_resolve` (`c_tape_constants.c`) then reads the size by
+  the engine in its constant mode (code that isn't kept, as a static assertion's) and makes the array of that size:
+  `_Generic`, type names with declarators (`sizeof(int (*)(int))`), joined and wide string literals, a function's size
+  and alignment, a floating constant a cast makes an integer.
+- **Integer constant expressions:** the engine folds floating arithmetic, which C's integer constants don't have
+  (`int a[(int)(1.0 + 2.0)]` is a variable length array to clang): a floating constant leaves unless it is a cast's
+  immediate operand, the cast to integer keywords alone, or sizeof's or `_Generic`'s whole operand.
+- **Fixed on the way**, each also wrong before in a function's body: `__alignof__` of a function is 4, as clang's (the
+  engine gave 1); the folder's `sizeof(L"hi")` counted bytes, not `wchar_t`s (it leaves the folder now); a parameter
+  list's comma after its `(` or after another comma (`int (*)(int, , int)`) is clang's error, which the path took; and
+  `_Generic`'s associations and choice compare a function without a prototype with one as C does (`int (*)()` and
+  `int (*)(double)` are compatible, so two such associations are clang's error), while a typedef's redefinition still
+  asks for the same type.
+- **Still left:** constants read inside specifiers (an enumerator's value, a bit-field's width, an attribute's argument,
+  a member's array: a type ahead of enum bodies would be the way), type names' arrays, `__builtin_choose_expr` and
+  `__builtin_types_compatible_p` (the engine doesn't read them: #4243's `_Generic` row), C23's `[[...]]` attributes
+  after a declarator (#4245), compound literals in constants, reads of const objects' initializers
+  (`const int a[2] = {2, 5}; enum { E = a[1] }`), and what variable length arrays still leave (below).
+
+`test-tape`'s case "declarations' array sizes the folder leaves to the expression's engine" (`tests/tape/type-constants/engine.c`,
+its result clang's at `-O0`, at `-O2 -fwrapv` and under its undefined-behaviour sanitizer) runs them, and five refusals
+hold what must still leave.
+
+**Variable length arrays** (`c_tape_vla.c`). A declaration's own outermost size that is no integer constant, in a
+block's object or typedef, is evaluated by `tape_cc_const_resolve` right after the declarator, as C evaluates it, into a
+slot of the block (still no call from types into the engine):
+
+- The type is an array not complete, marked variable (`BUSTER_TAPE_MARK_VARIABLE`), whose slot holds its size in bytes
+  once its element is known: every path that asks for a complete type refuses it as before (arithmetic on a pointer to
+  one is "a pointer to an incomplete type"), and `sizeof` of an object or of a typedef's type reads the slot.
+- The object is room below the stack pointer (its size rounded to 16), above the frame's outgoing arguments, whose size
+  is known at the function's end (each address's `lea` is patched then); its name is the object through a slot holding
+  its address (`TAPE_VALUE_IND_SLOT`), as an over-aligned local's is. With `-g` it is described through that slot as an
+  array of no bound.
+- The stack pointer before a block's first is kept in a slot of the block and given back at the block's `}` and at a
+  `break` or `continue` out of it; a return's `leave` gives back everything. Once a function has one, every statement
+  to its end goes through `tape_cc_vla_statement` first, as for a cleanup (`TapeCC.statement_limit`): a goto must have
+  the same arrays in scope as its label (a serial of the latest array or typedef in scope stands for them all), else
+  the unit leaves, and so do a case label in one's scope, labels as values and a computed goto.
+- A parameter's outermost `[n]`, `[static n]`, is its pointer's: taken where the size names only objects, constants
+  and the parameters before it, with arithmetic (nothing evaluated for its effects).
+- **Still left:** a size in a type name (`sizeof(int[n])`), a pointer to a variable array (`int (*p)[n]`, which needs a
+  stride known at run time), a variable array as an element (`int a[n][m]`'s `[m]`), one in a statement expression or a
+  for statement's first clause, an initializer (C23's `= {}` among them), a goto that leaves or enters one's scope, and
+  an aligned or register one. musl's `if_nameindex.c` (`sizeof(T[n])`) and `lsearch.c` (`char (*p)[width]`) leave for
+  the first two.
+
+`tests/tape/variable-length-arrays/scopes.c` (its result clang's at `-O0`, `-O2 -fwrapv` and under UBSan and ASan)
+runs blocks in loops with `break`, `continue` and a switch, stack arguments beside them, a thousand turns of a 64 KB
+array that would pass the stack's 8 MB if `continue` didn't give it back, a typedef evaluated once, parameters and
+gotos; eleven refusals hold the rest.
 
 ## Strictness (#3820)
 

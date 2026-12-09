@@ -3156,6 +3156,155 @@ static void executable_remap_priorities(LinkPriorities* priorities, const AtomId
     }
 }
 
+// SHF_LINK_ORDER's order (Link.order_links): the atoms with a linked atom, counted 16 at a time.
+static uint32_t executable_ordered_atoms(const AtomId* links, uint32_t count)
+{
+    uint32_t result = 0;
+    for (uint32_t first = 0; links != 0 && first < count; first += 16)
+    {
+        const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, count - first < 16 ? count - first : 16);
+        const __m512i linked = _mm512_maskz_loadu_epi32(lanes, links + first);
+        result += (uint32_t)__builtin_popcount(_mm512_test_epi32_mask(linked, linked));
+    }
+    return result;
+}
+
+// A stable LSD radix sort of `count` keys with their values, 8 bits a pass, which skips the bytes in which no two keys
+// differ (the keys' OR against their AND, 8 a vector): the sorted records end in keys and values.
+static void executable_sort_ranks(uint64_t* keys, uint32_t* values, uint64_t* spare_keys, uint32_t* spare_values, uint32_t count)
+{
+    __m512i any = _mm512_setzero_si512();
+    __m512i all = _mm512_set1_epi64(-1);
+    for (uint32_t first = 0; first < count; first += 8)
+    {
+        const __mmask8 lanes = (__mmask8)_bzhi_u32(0xff, count - first < 8 ? count - first : 8);
+        any = _mm512_or_si512(any, _mm512_maskz_loadu_epi64(lanes, keys + first));
+        all = _mm512_and_si512(all, _mm512_mask_loadu_epi64(_mm512_set1_epi64(-1), lanes, keys + first));
+    }
+    const uint64_t varying = (uint64_t)_mm512_reduce_or_epi64(any) ^ (uint64_t)_mm512_reduce_and_epi64(all);
+    uint64_t* from_keys = keys;
+    uint32_t* from_values = values;
+    uint64_t* to_keys = spare_keys;
+    uint32_t* to_values = spare_values;
+    for (uint32_t pass = 0; pass < 8; pass += 1)
+    {
+        const uint32_t shift = 8 * pass;
+        if (((varying >> shift) & 0xff) != 0)
+        {
+            uint32_t starts[257] = { 0 };
+            for (uint32_t i = 0; i < count; i += 1)
+            {
+                starts[((from_keys[i] >> shift) & 0xff) + 1] += 1;
+            }
+            for (uint32_t digit = 0; digit < 256; digit += 1)
+            {
+                starts[digit + 1] += starts[digit];
+            }
+            for (uint32_t i = 0; i < count; i += 1)
+            {
+                const uint32_t at = starts[(from_keys[i] >> shift) & 0xff]++;
+                to_keys[at] = from_keys[i];
+                to_values[at] = from_values[i];
+            }
+            uint64_t* keys_swap = from_keys;
+            uint32_t* values_swap = from_values;
+            from_keys = to_keys;
+            from_values = to_values;
+            to_keys = keys_swap;
+            to_values = values_swap;
+        }
+    }
+    if (from_keys != keys)
+    {
+        memcpy(keys, from_keys, (uint64_t)count * sizeof(*keys));
+        memcpy(values, from_values, (uint64_t)count * sizeof(*values));
+    }
+}
+
+// Lane 0, inside executable_bound_sections once `order` holds the atom that comes to each place (place order is
+// address order within a bucket, and a run's atoms are its bucket's last): the gABI's SHF_LINK_ORDER rule, as GNU ld
+// and lld apply it to an output section. The `ordered` atoms with a linked atom (Link.order_links) of one set — a
+// bound section's run (`group_of`), or else one bucket's other such atoms — keep the places they have, and take them in
+// the order of their linked atoms' addresses: by the linked atom's output section (a note bucket's own), its bucket
+// (each class's in the section in class order, largest alignment first) and its place, a stable radix sort of those
+// ranks, then a stable counting sort of the records by set, whose k-th atom goes to the set's k-th place. Atoms of one
+// linked atom keep their order. A linked atom that is itself ordered so is ranked at its place before this pass.
+// False without scratch room.
+static bool executable_link_order(const Link* link, uint32_t* order, const uint32_t* buckets, const uint32_t* group_of, uint32_t group_count, bool crt, uint32_t ordered,
+                                  Arena* arena)
+{
+    const LinkAtoms* atoms = &link->atoms;
+    const AtomId* links = link->order_links;
+    const uint32_t count = atoms->count;
+    const uint64_t sets = (uint64_t)group_count + 1 + BUSTER_EXECUTABLE_BUCKETS;
+    uint32_t* place = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, count);
+    uint64_t* keys = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, 2 * (uint64_t)ordered);
+    uint32_t* values = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, 2 * (uint64_t)ordered);
+    uint32_t* set_of = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, ordered);
+    uint32_t* slots = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, ordered);
+    uint32_t* placed = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, ordered);
+    uint32_t* starts = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, sets + 1);
+    uint32_t* begins = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, sets + 1);
+    const bool fits = place != 0 && keys != 0 && values != 0 && set_of != 0 && slots != 0 && placed != 0 && starts != 0 && begins != 0 && sets < UINT32_MAX;
+    if (fits)
+    {
+        const __m512i ordinals = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+        // Each atom's place, the inverse of `order` (whose place 0 is no atom's), 16 a scatter.
+        place[0] = 0;
+        for (uint32_t first = 1; first < count; first += 16)
+        {
+            const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, count - first < 16 ? count - first : 16);
+            const __m512i olds = _mm512_maskz_loadu_epi32(lanes, order + first);
+            _mm512_mask_i32scatter_epi32(place, lanes, olds, _mm512_add_epi32(ordinals, _mm512_set1_epi32((int)first)), sizeof(uint32_t));
+        }
+        // The records in place order: the ordered atoms found 16 places at a time by their gathered links.
+        uint32_t n = 0;
+        for (uint32_t first = 1; first < count; first += 16)
+        {
+            const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, count - first < 16 ? count - first : 16);
+            const __m512i olds = _mm512_maskz_loadu_epi32(lanes, order + first);
+            const __m512i linked = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), lanes, olds, links, sizeof(AtomId));
+            uint32_t found = _mm512_mask_test_epi32_mask(lanes, linked, linked) & _mm512_mask_cmplt_epu32_mask(lanes, linked, _mm512_set1_epi32((int)count));
+            for (; found != 0 && n < ordered; found &= found - 1)
+            {
+                const uint32_t at = first + (uint32_t)__builtin_ctz(found);
+                const AtomId atom = order[at];
+                const AtomId target = links[atom];
+                const uint32_t bucket = buckets[target];
+                const uint32_t section = bucket >= BUSTER_EXECUTABLE_NOTE_BUCKETS ? EXECUTABLE_SECTION_NOTE + (bucket - BUSTER_EXECUTABLE_NOTE_BUCKETS)
+                                                                                 : executable_class_section(atoms->class[target], crt);
+                keys[n] = (uint64_t)section << 40 | (uint64_t)bucket << 32 | place[target];
+                values[n] = n;
+                set_of[n] = group_of[atom] != 0 ? group_of[atom] : group_count + 1 + buckets[atom];
+                slots[n] = at;
+                n += 1;
+            }
+        }
+        executable_sort_ranks(keys, values, keys + ordered, values + ordered, n);
+        memset(starts, 0, (sets + 1) * sizeof(*starts));
+        for (uint32_t r = 0; r < n; r += 1)
+        {
+            starts[set_of[r] + 1] += 1;
+        }
+        for (uint64_t set = 0; set < sets; set += 1)
+        {
+            starts[set + 1] += starts[set];
+        }
+        memcpy(begins, starts, (sets + 1) * sizeof(*begins));
+        // Each set's atoms in rank order, then its places in place order (the records' own) take them.
+        for (uint32_t i = 0; i < n; i += 1)
+        {
+            const uint32_t r = values[i];
+            placed[starts[set_of[r]]++] = order[slots[r]];
+        }
+        for (uint32_t r = 0; r < n; r += 1)
+        {
+            order[slots[r]] = placed[begins[set_of[r]]++];
+        }
+    }
+    return fits;
+}
+
 // Lane 0 before the counts: makes each input section a __start_ or __stop_ reference bounds one run of the layout, so
 // that the two names bracket exactly its atoms, as one output section's do in GNU ld and lld; without this, the atoms
 // of a named section of a class and alignment would be one bucket's, but a non-section atom of the same bucket between
@@ -3180,19 +3329,21 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
     const uint32_t notes = executable_note_atoms(atoms);
     const uint32_t bounds = executable_bound_symbols(link, NULL);
     const uint64_t candidates = (uint64_t)bounds + notes;
+    // The atoms SHF_LINK_ORDER orders (executable_link_order), which make the order below too.
+    const uint32_t ordered = executable_ordered_atoms(link->order_links, atoms->count);
     ExecutableSectionGroups* sections = &shared->bound_sections;
     uint32_t* group_of = NULL;
     bool fits = candidates < UINT32_MAX;
-    bool runs = false;
-    if (fits && candidates != 0)
+    bool runs = ordered != 0;
+    if (fits && (candidates != 0 || ordered != 0))
     {
-        sections->names = BUSTER_ARENA_PUSH_ARRAY(arena, String8, candidates);
-        sections->groups = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutableSectionGroup, candidates);
-        sections->index = link_section_index(arena, sections->names, (uint32_t)candidates);
+        sections->names = BUSTER_ARENA_PUSH_ARRAY(arena, String8, candidates + 1);
+        sections->groups = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutableSectionGroup, candidates + 1);
+        sections->index = link_section_index(arena, sections->names, (uint32_t)candidates + 1);
         group_of = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, atoms->count);
         fits = sections->names != NULL && sections->groups != NULL && sections->index.slots != NULL && group_of != NULL;
     }
-    if (fits && candidates != 0)
+    if (fits && (candidates != 0 || ordered != 0))
     {
         if (bounds != 0)
         {
@@ -3328,6 +3479,13 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                 const AtomId atom = by_group[i];
                 order[starts[buckets[atom]]++] = atom;
             }
+            // The SHF_LINK_ORDER atoms' places, once every other atom's is known.
+            fits = ordered == 0 || executable_link_order(link, order, buckets, group_of, group_count, crt, ordered, arena);
+        }
+        AtomId* links = fits && ordered != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, atoms->count) : 0;
+        fits = fits && (ordered == 0 || links != 0);
+        if (fits)
+        {
             // order[p] is the atom that comes to place p; by_group is the atom's place, current the place's atom.
             for (AtomId p = 0; p < atoms->count; p += 1)
             {
@@ -3398,10 +3556,39 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                 group->first = by_group[group->first];
                 group->last = by_group[group->last];
             }
+            // SHF_LINK_ORDER may have moved a run's first or last atom inside it: the run's ends are its places' least and
+            // greatest, the last writes of a pass down and of one up.
+            for (AtomId p = atoms->count; ordered != 0 && p-- > 1;)
+            {
+                if (group_of[order[p]] != 0)
+                {
+                    sections->groups[group_of[order[p]] - 1].first = p;
+                }
+            }
+            for (AtomId p = 1; ordered != 0 && p < atoms->count; p += 1)
+            {
+                if (group_of[order[p]] != 0)
+                {
+                    sections->groups[group_of[order[p]] - 1].last = p;
+                }
+            }
             for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
             {
                 const AtomId old = link->symbols.atom[symbol];
                 link->symbols.atom[symbol] = old != 0 ? by_group[old] : 0;
+            }
+            // The linked atoms' column follows its atoms to their places, and names the linked atoms' new ids.
+            for (uint32_t first = 0; links != 0 && first < atoms->count; first += 16)
+            {
+                const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, atoms->count - first < 16 ? atoms->count - first : 16);
+                const __m512i olds = _mm512_maskz_loadu_epi32(lanes & (first == 0 ? 0xfffe : 0xffff), order + first);
+                const __m512i linked = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), lanes, olds, link->order_links, sizeof(AtomId));
+                const __m512i moved = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), _mm512_test_epi32_mask(linked, linked), linked, by_group, sizeof(AtomId));
+                _mm512_mask_storeu_epi32(links + first, lanes, moved);
+            }
+            if (links != 0)
+            {
+                memcpy(link->order_links, links, (uint64_t)atoms->count * sizeof(*links));
             }
             // The scatter advanced each bucket cursor to its exclusive end. The permutation and bucket scratch are free.
             const uint32_t init_bucket = executable_bucket(BUSTER_LINK_CLASS_INIT_ARRAY, BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2);
@@ -8196,7 +8383,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         }
         if (allocated != 0)
         {
-            const bool sections = !link->has_section_names || executable_bound_sections(link, dynamic_options != 0 || options->runtime != 0, scratch.arena, allocated, result);
+            const bool sections = (!link->has_section_names && link->order_links == 0) || executable_bound_sections(link, dynamic_options != 0 || options->runtime != 0, scratch.arena, allocated, result);
             allocated = sections && result->error == EXECUTABLE_ERROR_NONE ? allocated : 0;
         }
         result->error = !valid                            ? EXECUTABLE_ERROR_UNSUPPORTED

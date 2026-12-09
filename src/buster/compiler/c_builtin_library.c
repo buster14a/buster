@@ -583,19 +583,27 @@ static bool cbuiltin_library_spell_as(const char* encoding, uint32_t length, con
     return valid && !text.full;
 }
 
-// Whether a builtin row's attributes make its parameter `index` (from 0) nonnull: its N attribute's list ("N:0,2:"), which
-// clang's GetBuiltinType gives the parameter's type as _Nonnull (#1447).
+// Whether a builtin row's attributes make its parameter `index` (from 0) nonnull: its N attribute, "N:mode:<list>" (clang's
+// NonNull<mode, [list]>, as "N:0:<0,1>"), whose list clang's GetBuiltinType gives the parameters' types as _Nonnull (#1447,
+// #4535).
 static __attribute__((unused)) bool cbuiltin_library_nonnull(const char* attributes, uint32_t length, uint32_t index)
 {
     bool result = false;
     uint32_t i = 0;
     while (i + 1 < length)
     {
-        const bool list = attributes[i] == 'N' && attributes[i + 1] == ':';
-        uint32_t at = list ? i + 2 : i + 1;
+        const bool attribute = attributes[i] == 'N' && attributes[i + 1] == ':';
+        uint32_t at = attribute ? i + 2 : i + 1;
+        // The mode, up to its colon, then the list in angle brackets.
+        while (attribute && at < length && attributes[at] != ':')
+        {
+            at += 1;
+        }
+        const bool list = attribute && at + 1 < length && attributes[at + 1] == '<';
+        at += list ? 2 : 0;
         uint32_t value = 0;
         bool digits = false;
-        while (list && at < length && attributes[at] != ':')
+        while (list && at < length && attributes[at] != '>')
         {
             const char c = attributes[at];
             const bool digit = c >= '0' && c <= '9';
@@ -605,7 +613,7 @@ static __attribute__((unused)) bool cbuiltin_library_nonnull(const char* attribu
             at += 1;
         }
         result |= list && digits && value == index;
-        i = list ? at + 1 : at;
+        i = attribute ? at + 1 : at;
     }
     return result;
 }

@@ -225,6 +225,14 @@ lld make of them, where the corpus test below compares it:
   conversion: GC roots a retained one's atom and keeps the FDEs of the code in
   it, and literal pooling leaves the atom's bytes as they are. Only an undefined name with one of the prefixes asks for
   this, so a link without one reads no section's name.
+  A name whose sections are all `SHF_LINK_ORDER` ones is the writer's instead
+  (#4305): they stay atoms, which it orders by their linked sections'
+  addresses and bounds as one run; one whose sections mix them with others is
+  refused.
+- **`SHF_LINK_ORDER`:** such sections of an output section are ordered by
+  their `sh_link` sections' addresses, and `--gc-sections` keeps one exactly
+  when its linked section is kept, as lld does (docs/object-writer-and-linker.md,
+  after the patchable entries).
 - **`STB_GNU_UNIQUE`** definitions keep their binding in `.symtab` and
   `.dynsym`.
 - **The linker's names** (`_DYNAMIC`, `_GLOBAL_OFFSET_TABLE_`, the arrays',
