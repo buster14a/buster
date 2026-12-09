@@ -730,7 +730,8 @@ control, zero-width, malformed and draft characters; the same place twice;
 gutters from 4 digits to 10 and every option and value; an include stack; a
 last line without a newline; CR LF and lone CR line ends; NUL bytes; and the
 4,096-byte limits; and ranges: names through macros' bodies and arguments,
-operands, counts and divisors with their parentheses, through a macro, over
+operands, counts and divisors with their parentheses, a mixed-sign
+comparison's operands inside theirs (#4675), through a macro, over
 lines and cut to the line limit, escapes in literals and header names not
 found; independent primary and note fix-its, inserted parentheses and
 operators, replacements and removals, multiline snippets, macro invocation

@@ -3219,8 +3219,13 @@ static void check_common_sign_own(CheckCommonEmission* emission, uint32_t node)
                 const char* message = check_warning_text(scratch, "comparison of integers of different signs: %.*s and %.*s",
                                                           (int)left_name.length, left_name.pointer, (int)right_name.length, right_name.pointer);
                 const PPDiagnosticRecord* previous = emission->pp->diagnostic_last;
+                // AnalyzeComparison's diagnostic highlights both operands around the operator's caret, inside their
+                // parentheses (IgnoreParenImpCasts).
+                check_semantic_range(parser, emission->pp, graph->tokens[left], false);
+                check_semantic_range(parser, emission->pp, graph->tokens[right], false);
                 check_common_report_deferred(parser, emission->pp, emission->input, graph->tokens[node], CHECK_WARNING_ID_SIGN_COMPARE, true,
                                              message, NULL, 0, scratch);
+                pp_diagnostic_ranges_clear(emission->pp);
                 check_common_queue(parser, emission->pp, previous, graph, emission->parents, node, true);
             }
         }
@@ -16364,8 +16369,10 @@ static void check_common_uninitialized(const Parser* parser, Preprocessor* pp, c
                 }
             }
             else if (parameter && scalar && !addressed[declaration] && first_use_read[declaration] == BUSTER_CHECK_NONE &&
-                     written[declaration] != 0 && statement_write[declaration] != 0 && (analysed || facts->flushed[declared_body] != 2))
+                     written[declaration] != 0 && statement_write[declaration] != 0 && (analysed || facts->flushed[declared_body] != 2) &&
+                     !check_input_unused_suppressed(input, declaration, C_BINDING_OBJECT))
             {
+                // (Clang's DiagnoseUnusedButSetDecl skips a parameter its definition marks unused, GNU or [[maybe_unused]] (#4675).)
                 const char* message = check_warning_text(scratch, "parameter '%.*s' set but not used",
                                                           (int)intern_length(pp->table, name), intern_bytes(pp->table, name));
                 // Clang pops the parameter's set-but-unused warning at the closing `}` itself, before the
