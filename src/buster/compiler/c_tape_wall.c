@@ -48,6 +48,9 @@
 //       type's sign bit doesn't reach, and a relational operator's unsigned 0 that makes it clang's tautology (wider
 //       where the full pipeline's ranges prove more: a mask's, a cast's, a remainder's)
 //
+// A name any declaration of marks unused (__attribute__((unused)), kept in the attributes' rarer record by
+// tape_wall_attribute, #4673) is never unused nor only set, as with clang.
+//
 // Each family leaves only where the command turns it on (CTapeRequest.wall_families, tape_wall_on): the driver asks the
 // full pipeline's own policy of each with the command's options (check_driver_tape_families), so -Wno-NAME and a group
 // named alone (-Wunused-parameter) are the full pipeline's too. A source's pragma that turns one on leaves in the front.
@@ -65,6 +68,7 @@
 #define BUSTER_TAPE_WALL_STATIC 0x10u  // a file-scope function or object with internal linkage
 #define BUSTER_TAPE_WALL_LISTED 0x20u  // in TapeWall.statics
 #define BUSTER_TAPE_WALL_TYPEDEF 0x40u // a block's typedef: its name read as a specifier is its use
+#define BUSTER_TAPE_WALL_MARKED 0x80u  // a file-scope name a declaration of marked unused: never unused (#4673)
 // Above the bits, the uses of it that aren't only its setting, counted: a setting whose value is used counts as one, and
 // a comma or a cast to void that discards it after all takes it back (tape_wall_discarded).
 #define BUSTER_TAPE_WALL_READ 0x100u
@@ -156,6 +160,41 @@ static bool tape_wall_init(TapeCC* cc, TapeArena* arena)
     }
     cc->wall = wall;
     return ok;
+}
+
+// Whether the identifier `id` is one of the unused attribute's spellings: GNU's `unused`, with or without its underscores
+// (GNU's `maybe_unused` is an attribute clang doesn't know, #4673, which leaves the unit).
+static bool tape_wall_unused_spelling(const TapeCC* cc, uint32_t id)
+{
+    const char* const text = tape_ident_text(cc->tape->names, id);
+    const uint32_t length = tape_ident_length(cc->tape->names, id);
+    static const char* const spellings[] = { "unused", "__unused__" };
+    bool found = false;
+    for (uint32_t i = 0; i < sizeof(spellings) / sizeof(spellings[0]); i += 1)
+    {
+        found |= strlen(spellings[i]) == length && memcmp(spellings[i], text, length) == 0;
+    }
+    return found;
+}
+
+// An attribute without arguments read into `attributes` (tape_cc_attributes), `id` its name: the unused attribute's
+// spellings are kept in the attributes' rarer record (TapeRareAttributes.unused, #4673), which the unused checks read.
+static __attribute__((noinline, cold)) void tape_wall_attribute(TapeCC* cc, TapeAttributes* attributes, uint32_t id)
+{
+    if (tape_wall_unused_spelling(cc, id))
+    {
+        TapeRareAttributes* const rare = tape_cc_rare_make(cc, attributes);
+        if (rare != NULL)
+        {
+            rare->unused = 1;
+        }
+    }
+}
+
+// Whether a declaration's attributes, its specifiers' `a` and its declarator's `b`, mark it unused (#4673).
+static inline bool tape_wall_marked(const TapeCC* cc, const TapeAttributes* a, const TapeAttributes* b)
+{
+    return ((a->rare | b->rare) != 0) && (tape_cc_rare(cc, a)->unused | tape_cc_rare(cc, b)->unused) != 0;
 }
 
 // A change of `ident` (an assignment's target, ++ or --, its address): the open for statements whose condition names it
@@ -390,20 +429,6 @@ static __attribute__((noinline, cold)) void tape_wall_unused(TapeCC* cc, uint32_
 // A definition's named parameter, just bound (tape_cc_parameters): with -Wextra, its body's end asks about it as about a
 // block's object.
 #if BUSTER_TAPE_REPORT
-// Whether the identifier `id` is one of the unused attribute's spellings: GNU's `unused` and C23's `maybe_unused`, with
-// or without their underscores.
-static bool tape_wall_unused_spelling(const TapeCC* cc, uint32_t id)
-{
-    const char* const text = tape_ident_text(cc->tape->names, id);
-    const uint32_t length = tape_ident_length(cc->tape->names, id);
-    static const char* const spellings[] = { "unused", "__unused__", "maybe_unused", "__maybe_unused__" };
-    bool found = false;
-    for (uint32_t i = 0; i < sizeof(spellings) / sizeof(spellings[0]); i += 1)
-    {
-        found |= strlen(spellings[i]) == length && memcmp(spellings[i], text, length) == 0;
-    }
-    return found;
-}
 
 // A file-scope definition's header was taken (tape_cc_header_take, TapeCC.header_kinds and header_data from the
 // window's `first`, `count` of them): their places beside them, for its parameters' names (`count` 0: none taken).
@@ -646,12 +671,14 @@ static bool tape_wall_scalar(TapeCC* cc, uint32_t type)
 
 // A block's declaration of `ident` (BUSTER_TAPE_WALL_DECLARE_*), just bound. An automatic scalar is unset until written:
 // with an initializer, until the initializer ends (tape_wall_initialized), so that the initializer's own read of it
-// leaves (-Wuninitialized's self-initialization). A `used` one is never unused.
-static void tape_wall_local(TapeCC* cc, uint32_t ident, uint32_t declare, uint32_t type, bool initialized, uint32_t attributes)
+// leaves (-Wuninitialized's self-initialization). A `used` one is never unused, nor one marked unused (#4673).
+static void tape_wall_local(TapeCC* cc, uint32_t ident, uint32_t declare, uint32_t type, bool initialized, const TapeAttributes* a, const TapeAttributes* b)
 {
     (void)initialized;
     TapeWall* const wall = cc->wall;
-    uint32_t word = (attributes & BUSTER_TAPE_ATTR_USED) == 0 ? BUSTER_TAPE_WALL_TRACKED : 0u;
+    // (One marked unused is never unused, nor only set, as with clang, #4673.)
+    const uint32_t attributes = a->flags | b->flags;
+    uint32_t word = (attributes & BUSTER_TAPE_ATTR_USED) == 0 && !tape_wall_marked(cc, a, b) ? BUSTER_TAPE_WALL_TRACKED : 0u;
     word |= declare == BUSTER_TAPE_WALL_DECLARE_TYPEDEF ? BUSTER_TAPE_WALL_TYPEDEF : 0u;
     word |= declare == BUSTER_TAPE_WALL_DECLARE_AUTOMATIC && tape_wall_scalar(cc, type) ? BUSTER_TAPE_WALL_UNSET : 0u;
     wall->words[ident] = word;
@@ -664,12 +691,19 @@ static void tape_wall_initialized(TapeCC* cc, uint32_t ident)
 }
 
 // A file-scope declaration of `ident`: a function or an object with internal linkage (`internal`), but an inline
-// function and a `used` one, is listed for the unit's end.
-static void tape_wall_file(TapeCC* cc, uint32_t ident, bool internal, bool is_inline, uint32_t attributes, bool function)
+// function, a `used` one and one any declaration of marks unused (#4673), is listed for the unit's end.
+static void tape_wall_file(TapeCC* cc, uint32_t ident, bool internal, bool is_inline, const TapeAttributes* a, const TapeAttributes* b, bool function)
 {
     TapeWall* const wall = cc->wall;
+    const uint32_t attributes = a->flags | b->flags;
     uint32_t word = wall->words[ident];
-    if (internal && !(function && is_inline) && (attributes & BUSTER_TAPE_ATTR_USED) == 0)
+    // (A declaration marked unused keeps every declaration of the name quiet, #4673: the mark stays.)
+    word |= tape_wall_marked(cc, a, b) ? BUSTER_TAPE_WALL_MARKED : 0u;
+    if ((word & BUSTER_TAPE_WALL_MARKED) != 0)
+    {
+        word &= ~BUSTER_TAPE_WALL_STATIC;
+    }
+    else if (internal && !(function && is_inline) && (attributes & BUSTER_TAPE_ATTR_USED) == 0)
     {
         word |= BUSTER_TAPE_WALL_STATIC;
         if ((word & BUSTER_TAPE_WALL_LISTED) == 0)

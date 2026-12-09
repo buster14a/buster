@@ -13,7 +13,7 @@
 // scope's end; a block's declaration and a file-scope one; a plain assignment's operator and its end; a function's
 // start and end and the unit's end; a label's use, a jump; a for statement's condition, step, body and end; && and ||, a
 // subscript, a truth's operand; a typedef's name read as a specifier; an expression's bottom (its mode), and a comma's
-// left operand discarded. For -Wextra's (#4250's third slice): a definition's parameter bound, and an integer comparison's
+// left operand discarded; an attribute without arguments read (the unused attribute, #4673). For -Wextra's (#4250's third slice): a definition's parameter bound, and an integer comparison's
 // operands. Each check leaves only for a family the command turns on (CTapeRequest.wall_families).
 
 #ifndef BUSTER_C_TAPE_WALL_H
@@ -43,14 +43,16 @@ typedef struct TapeUndo TapeUndo;
 typedef struct TapeValue TapeValue;
 typedef struct TapeControl TapeControl;
 typedef struct TapeLabel TapeLabel;
+typedef struct TapeAttributes TapeAttributes;
 
 static inline void tape_wall_name(TapeCC* cc, const uint8_t* at, const uint32_t* data);
 static void tape_wall_use(TapeCC* cc, uint32_t ident, uint32_t use);
 static inline void tape_wall_bind(TapeCC* cc, uint32_t ident, uint32_t undo);
 static inline void tape_wall_unbind(TapeCC* cc, uint32_t ident, uint32_t undo);
-static void tape_wall_local(TapeCC* cc, uint32_t ident, uint32_t declare, uint32_t type, bool initialized, uint32_t attributes);
+static void tape_wall_local(TapeCC* cc, uint32_t ident, uint32_t declare, uint32_t type, bool initialized, const TapeAttributes* a, const TapeAttributes* b);
 static void tape_wall_initialized(TapeCC* cc, uint32_t ident);
-static void tape_wall_file(TapeCC* cc, uint32_t ident, bool internal, bool is_inline, uint32_t attributes, bool function);
+static void tape_wall_file(TapeCC* cc, uint32_t ident, bool internal, bool is_inline, const TapeAttributes* a, const TapeAttributes* b, bool function);
+static void tape_wall_attribute(TapeCC* cc, TapeAttributes* attributes, uint32_t id);
 static uint32_t tape_wall_target(TapeCC* cc, uint32_t ident);
 static void tape_wall_assigned(TapeCC* cc, const TapeOp* op);
 static void tape_wall_function_begin(TapeCC* cc, uint32_t name);
@@ -79,9 +81,10 @@ static inline void tape_wall_truths(TapeCC* cc, uint32_t truths);
 #define BUSTER_TAPE_WALL_PARAMETER(cc, ident) tape_wall_parameter((cc), (ident))
 #define BUSTER_TAPE_WALL_COMPARE(cc, token, a, b, ca, cb) tape_wall_compare((cc), (token), (a), (b), (ca), (cb))
 #define BUSTER_TAPE_WALL_UNBIND(cc, ident, undo) tape_wall_unbind((cc), (ident), (undo))
-#define BUSTER_TAPE_WALL_LOCAL(cc, ident, declare, type, initialized, attributes) tape_wall_local((cc), (ident), (declare), (type), (initialized), (attributes))
+#define BUSTER_TAPE_WALL_LOCAL(cc, ident, declare, type, initialized, a, b) tape_wall_local((cc), (ident), (declare), (type), (initialized), (a), (b))
 #define BUSTER_TAPE_WALL_INITIALIZED(cc, ident) tape_wall_initialized((cc), (ident))
-#define BUSTER_TAPE_WALL_FILE(cc, ident, internal, is_inline, attributes, function) tape_wall_file((cc), (ident), (internal), (is_inline), (attributes), (function))
+#define BUSTER_TAPE_WALL_FILE(cc, ident, internal, is_inline, a, b, function) tape_wall_file((cc), (ident), (internal), (is_inline), (a), (b), (function))
+#define BUSTER_TAPE_WALL_ATTRIBUTE(cc, attributes, id) tape_wall_attribute((cc), (attributes), (id))
 #define BUSTER_TAPE_WALL_ASSIGN_OP(cc, op, ident) ((op).c = tape_wall_target((cc), (ident)))
 #define BUSTER_TAPE_WALL_ASSIGNED(cc, op) tape_wall_assigned((cc), (op))
 #define BUSTER_TAPE_WALL_FUNCTION_BEGIN(cc, name) tape_wall_function_begin((cc), (name))
@@ -110,9 +113,10 @@ static inline void tape_wall_truths(TapeCC* cc, uint32_t truths);
 #define BUSTER_TAPE_WALL_PARAMETER(cc, ident) ((void)0)
 #define BUSTER_TAPE_WALL_COMPARE(cc, token, a, b, ca, cb) ((void)0)
 #define BUSTER_TAPE_WALL_UNBIND(cc, ident, undo) ((void)0)
-#define BUSTER_TAPE_WALL_LOCAL(cc, ident, declare, type, initialized, attributes) ((void)0)
+#define BUSTER_TAPE_WALL_LOCAL(cc, ident, declare, type, initialized, a, b) ((void)0)
 #define BUSTER_TAPE_WALL_INITIALIZED(cc, ident) ((void)0)
-#define BUSTER_TAPE_WALL_FILE(cc, ident, internal, is_inline, attributes, function) ((void)0)
+#define BUSTER_TAPE_WALL_FILE(cc, ident, internal, is_inline, a, b, function) ((void)0)
+#define BUSTER_TAPE_WALL_ATTRIBUTE(cc, attributes, id) ((void)0)
 #define BUSTER_TAPE_WALL_ASSIGN_OP(cc, op, ident) ((void)0)
 #define BUSTER_TAPE_WALL_ASSIGNED(cc, op) ((void)0)
 #define BUSTER_TAPE_WALL_FUNCTION_BEGIN(cc, name) ((void)0)
