@@ -5158,7 +5158,7 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
             cc->pos += 1;
             bool skipping = true;
             bool qualified = false;
-            uint32_t seen = 0;         // the brackets' qualifiers so far, by tape_cc_star_qualifier's bits
+            uint32_t seen = 0;         // the brackets' qualifiers so far: const 1, volatile 2, restrict 4
             while (skipping)
             {
                 const uint32_t qualifier = tape_cc_peek(cc, 0);
