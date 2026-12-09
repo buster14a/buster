@@ -4149,9 +4149,11 @@ static __attribute__((noinline, cold)) void tape_cc_binary_designators(TapeCC* c
     }
     // An array made a pointer by + or - whose result is that pointer (beside an integer), the whole of sizeof's operand
     // in its parentheses: -Wsizeof-array-decay (#4333), as clang's warnOnSizeofOnArrayDecay reads the operand's binary
-    // operator. (The comma's is tape_cc_comma_value's.) Wider: the operator lowest in those parentheses, which a later
-    // one may still take as its operand (`sizeof(a + 0 + 1)`, which clang lets be): the expression loop keeps the
-    // token's place to itself, so where the parentheses close isn't known here.
+    // operator. (The comma's is tape_cc_comma_value's.) The expression loop keeps the token's place to itself, so where
+    // the parentheses close isn't known here: the sizeof below them is marked with the pointer's type, and its reduction
+    // leaves where its operand is still that pointer, not where a postfix operator took the parentheses' value
+    // (`sizeof((a + n)[0])`, Lua's ldump.c, #4604). Wider: a later + or - of that pointer (`sizeof(a + 0 + 1)`, which
+    // clang lets be).
     const uint32_t pointers = BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_ARRAY) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR);
     const bool a_decayed = ca == TAPE_CLASS_ARRAY && (token == TAPE_PLUS || token == TAPE_MINUS) && !tape_class_in(cb, pointers);
     const bool b_decayed = cb == TAPE_CLASS_ARRAY && token == TAPE_PLUS && !tape_class_in(ca, pointers);
@@ -4164,7 +4166,11 @@ static __attribute__((noinline, cold)) void tape_cc_binary_designators(TapeCC* c
         }
         if (op->kind == TAPE_OP_SIZEOF)
         {
-            tape_cc_bail_warning(cc, "an array + or - made a pointer, as sizeof's operand (-Wsizeof-array-decay)");
+            // The pointer tape_cc_decay_slow makes of the array, which the sum's value has.
+            const TapeValue* const array = a_decayed ? a : b;
+            const uint32_t inner = cc->types[array->type >> BUSTER_TAPE_TYPE_SHIFT].inner;
+            cc->decayed_sizeof = (uint32_t)(op - cc->ops) + 1u;
+            cc->decayed_type = tape_cc_pointer_to(cc, tape_cc_qualify(cc, inner, tape_cc_own_qualifiers(array->type)));
         }
     }
 }

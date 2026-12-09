@@ -4782,6 +4782,17 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
             {
                 tape_cc_sizeof_pointer(cc, v);
             }
+            // An array's + or - in this sizeof's parentheses (tape_cc_binary_designators, which marked it at its place on
+            // the operator stack plus one): -Wsizeof-array-decay where the operand is still the pointer that made (#4604).
+            const uint32_t mark = (uint32_t)(cc->otop - cc->ops) + 2u;
+            if (__builtin_expect(cc->decayed_sizeof >= mark, 0))
+            {
+                if (cc->decayed_sizeof == mark && cls == TAPE_CLASS_PTR && v->type == cc->decayed_type)
+                {
+                    tape_cc_bail_warning(cc, "an array + or - made a pointer, as sizeof's operand (-Wsizeof-array-decay)");
+                }
+                cc->decayed_sizeof = 0;
+            }
             // __alignof__ of a name or a member is its declaration's alignment in clang (an aligned attribute's, even
             // below the type's, a packed record's member's 1): the path keeps no declaration's, and leaves for any object
             // once the unit declared an alignment; before, every name's and member's is its type's.

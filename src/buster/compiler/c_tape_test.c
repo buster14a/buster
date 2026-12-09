@@ -285,6 +285,12 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "sizeof of an array + 1 in two more parentheses (#4604)",
+        .source_path = "tests/tape/warnings/sizeof-array-decay-parens.c",
+        .reason = "an array + or - made a pointer, as sizeof's operand (-Wsizeof-array-decay)",
+        .loud = true,
+    },
+    {
         .name = "#pragma once in the main file (#4333)",
         .source_path = "tests/tape/warnings/pragma-once.c",
         .reason = "#pragma once in the main file (-Wpragma-once-outside-header)",
