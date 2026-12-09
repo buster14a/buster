@@ -5722,12 +5722,17 @@ static bool tape_cc_fma_kept(const TapeCC* cc, uint32_t product, uint32_t other)
 // whose sink has the product already.
 static bool tape_cc_fma_last(TapeCC* cc, uint32_t slot)
 {
+#if BUSTER_TAPE_STREAM
+    (void)cc;
+    (void)slot;
+    return false;
+#else
     const TapeValue* const v = cc->values + slot;
-    const uint32_t cls = tape_cc_class(cc, v->type);
-    return !BUSTER_TAPE_STREAM && slot == cc->fma_slot && v->kind == TAPE_VALUE_XMM && v->reg == cc->fma_reg &&
+    return slot == cc->fma_slot && v->kind == TAPE_VALUE_XMM && v->reg == cc->fma_reg &&
            (uint32_t)(cc->cp - cc->text) == cc->fma_end && cc->compiled->reloc_counts[TAPE_SECTION_TEXT] == cc->fma_relocs_end &&
-           (cls == TAPE_CLASS_F32 || cls == TAPE_CLASS_F64) && (tape_cc_target_unit(cc) & BUSTER_C_TAPE_FEATURE_FMA) != 0 &&
+           tape_class_in(tape_cc_class(cc, v->type), BUSTER_TAPE_CLASSES_FLOAT) && (tape_cc_target_unit(cc) & BUSTER_C_TAPE_FEATURE_FMA) != 0 &&
            (cc->function_target & BUSTER_TAPE_TARGET_ATTRIBUTE) == 0 && cc->fma_pragma == 0 && tape_cc_fp_eval(cc) == 0 && !tape_cc_fp_runtime(cc);
+#endif
 }
 
 // Whether the left product at `slot`, which code for the other operand followed, can be made again from its operands'
@@ -5736,8 +5741,12 @@ static bool tape_cc_fma_last(TapeCC* cc, uint32_t slot)
 // what they held; with the conditions tape_cc_fma_last asks of a product but its place in the code.
 static bool tape_cc_fma_again(TapeCC* cc, uint32_t slot)
 {
+#if BUSTER_TAPE_STREAM
+    (void)cc;
+    (void)slot;
+    return false;
+#else
     const TapeValue* const v = cc->values + slot;
-    const uint32_t cls = tape_cc_class(cc, v->type);
     bool sources = true;
     for (uint32_t i = 0; i < 2u; i += 1)
     {
@@ -5745,10 +5754,11 @@ static bool tape_cc_fma_again(TapeCC* cc, uint32_t slot)
         const bool named = source->kind == TAPE_VALUE_LOCAL && source->reg == TAPE_RBP && source->disp >= -cc->locals;
         sources = sources && (source->kind == TAPE_VALUE_IMM || source->kind == TAPE_VALUE_GLOBAL || named) && (source->type & BUSTER_TAPE_TYPE_VOLATILES) == 0;
     }
-    return !BUSTER_TAPE_STREAM && sources && slot == cc->fma_slot && v->kind == TAPE_VALUE_XMM && v->reg == cc->fma_reg &&
-           cc->seq_mods + cc->calls == cc->fma_effects && (cls == TAPE_CLASS_F32 || cls == TAPE_CLASS_F64) &&
+    return sources && slot == cc->fma_slot && v->kind == TAPE_VALUE_XMM && v->reg == cc->fma_reg &&
+           cc->seq_mods + cc->calls == cc->fma_effects && tape_class_in(tape_cc_class(cc, v->type), BUSTER_TAPE_CLASSES_FLOAT) &&
            (tape_cc_target_unit(cc) & BUSTER_C_TAPE_FEATURE_FMA) != 0 && (cc->function_target & BUSTER_TAPE_TARGET_ATTRIBUTE) == 0 &&
            cc->fma_pragma == 0 && tape_cc_fp_eval(cc) == 0 && !tape_cc_fp_runtime(cc);
+#endif
 }
 
 static __attribute__((noinline, cold)) void tape_cc_fma_operands(TapeCC* cc, uint32_t token, uint32_t slot)
