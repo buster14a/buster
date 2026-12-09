@@ -187,7 +187,10 @@ and every COMDAT group's fate.
   known. Default library exports satisfy them, including a default version,
   but non-default-only exports do not. Visible strong, weak, protected and
   absolute executable definitions satisfy them and suppress unnecessary
-  providers; hidden/internal definitions do neither. Cases cover weak
+  providers; hidden/internal definitions do neither. A definition after
+  the provider, an object's or a late archive member's, leaves it needed
+  for a root's reference, as GNU ld needs it when it comes (#4631; lld
+  drops it). Cases cover weak
   references, dropped libraries, the `DT_NEEDED` and unknown-dependency
   exemptions, transitive and reversed providers, archive-extracted
   definitions, two references with only one executable-satisfied, and the
