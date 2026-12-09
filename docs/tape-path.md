@@ -1724,6 +1724,52 @@ A plain `-c` doesn't change: 165,555,759 user instructions at the base and 165,5
 (medians of five rounds of `measure-compile --runs 3`, each round's spread about 100), 68.5 M cycles at both;
 `compile-count.sh`'s instrumented count 23,792,663 and 23,792,662.
 
+## -Wall (#4250)
+
+#4243's second step. A command with a warning option went to the full pipeline before the path was tried, and `-Wall`
+is the option most builds carry. The variant that takes it (`c_tape_w.c`; [the guide](commands/tape.md#-wall-4250)
+has its rules) is the plain unit with hooks on the generator's cold sides: a name's word in `TapeWall.words`, set where
+a binding is made and read where its scope ends, a for statement's condition and step read as the head goes by, and
+the few token-level reads a CFG tautology needs beside an operator the generator reduces anyway. It leaves wherever
+the full pipeline would print, the rule the plain unit keeps for the warnings on by default. Where it writes a unit,
+the object is the plain unit's, byte for byte, so its code is the plain `-c`'s.
+
+| with `-Wall` | the variant writes | differential against the full pipeline |
+|---|---|---|
+| `tests/` | 654 | 0 differ |
+| c-testsuite's programs | 181 | 0 differ |
+| musl's `src/` | 1,140 | 0 differ |
+| `sqlite3.c` | 1 of 1 | |
+| Lua 5.4.8's 33 units | 32 (`ldump.c` leaves for `-Wsizeof-array-decay`, as the plain unit does) | |
+| musl's 1,355 units, the build's options | 1,076 | |
+
+Of musl's 279 units it leaves, 246 are #4403's precedence form (`endian.h`'s `__bswap32(__x)+0ULL<<32`), which the
+reporting variant takes without `-W` options and not yet with them; 9 hold && inside || (-Wall's
+`-Wlogical-op-parentheses`), one a block's object only set, and the rest leave at the plain unit's own rules. Two
+(`regcomp.c`, `strsignal.c`) clang is silent for: they assign a name to itself through a macro, which the variant
+counts and clang doesn't.
+
+**Cost on the 9700X** (2026-12-08, head 7e70c86d against main e5cd1edc, Release, CPU 2 under the lock;
+buster-performance's
+[tape-wall-4250-2026-12-08](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-wall-4250-2026-12-08)).
+`-Wall -c` by default against `--no-tape -Wall -c`, the same compiles in turn, medians of 11 rounds (musl 5):
+
+| unit | tape path, `-Wall` | full pipeline, `-Wall` | |
+|---|---|---|---|
+| the empty unit | 192 us | 466 us | -58.9% |
+| `sqlite3.c` | 21.0 ms | 144.9 ms | -85.5% |
+| Lua 5.4.8's 33 units | 43.7 ms | 123.5 ms | -64.6% |
+| musl's 1,355 units | 1,138 ms | 1,907 ms | -40.3% |
+
+`sqlite3.c`'s tape rounds climbed from 16.8 ms to 21 ms through that run while the host's `/home` was nearly full; the
+variant against the plain unit, both the path's, by the same harness: `sqlite3.c` 15.94 ms against 14.43 ms (+10.5%),
+Lua's units 45.97 ms against 45.10 ms (+1.9%). That is the checks' price: a word read and written per name a binding
+or an expression meets, and the tokens beside each logical operator and equality read again.
+
+A plain `-c` doesn't change: 174,196,254 user instructions at the base and 174,196,263 at the head for `sqlite3.c`
+(medians of fifteen `measure-compile` runs, each tree's spread about 90), 72-73 M cycles at both. The hooks are
+`((void)0)` outside `c_tape_w.c`, and the plain `c_tape.c` object's code is the same at both.
+
 ## What the path says (#4403)
 
 #3817's step 1 made the path leave every unit the full pipeline prints anything for, and so a unit with one warning
