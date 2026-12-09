@@ -13501,8 +13501,8 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_patchable(&paths, tape_log);
         driver = driver && tape_test_stack_protector(&paths, tape_log, cross_check);
         driver = driver && tape_test_stack_clash(&paths, tape_log);
-        driver = driver && tape_test_old_standards(&paths, tape_log);
         driver = driver && tape_test_asm_labels(&paths, tape_log);
+        driver = driver && tape_test_old_standards(&paths, tape_log);
         driver = driver && tape_test_show_includes(tape_log);
         driver = driver && tape_test_lane_library_builtins(tape_log);
         driver = driver && tape_test_dependency_rules(&paths, tape_log);
