@@ -7365,6 +7365,13 @@
         .source_path = "tests/tape/valid-units/const-reads.c",
     },
     {
+        .name = "pointer steps clang keeps quiet stay on the path with warnings (#4526)",
+        .argument = 17,
+        .expected = 31,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/pointer-steps.c",
+    },
+    {
         .name = "mode attributes clang knows, of types the path doesn't have too (#4332)",
         .argument = 17,
         .expected = 25,

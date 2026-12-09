@@ -10776,6 +10776,7 @@ static int run_checker_driver_tests(int argc, char** argv)
         check_test_driver_warning_catalog(&test, clang, executable != NULL ? executable : "./build/compiler", directory, "checker/char-braces");
         check_test_driver_warning_catalog(&test, clang, executable != NULL ? executable : "./build/compiler", directory, "checker/width-unreached");
         check_test_driver_warning_catalog(&test, clang, executable != NULL ? executable : "./build/compiler", directory, "checker/const-conversion");
+        check_test_driver_warning_catalog(&test, clang, executable != NULL ? executable : "./build/compiler", directory, "checker/pointer-bounds");
     }
     if (temporary && auto_qualifiers_only)
     {
@@ -11612,6 +11613,11 @@ static int run_checker_driver_tests(int argc, char** argv)
             if (!lazy && check_test_driver_takes())
             {
                 check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/const-conversion");
+            }
+            // A pointer's constant step past the last possible element (#4526): clang's -Warray-bounds of pointer arithmetic.
+            if (!lazy && check_test_driver_takes())
+            {
+                check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/pointer-bounds");
             }
             if (check_test_driver_takes_weighing(200))
             {

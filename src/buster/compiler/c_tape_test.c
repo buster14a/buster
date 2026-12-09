@@ -344,6 +344,36 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "a pointer moved forward past its last possible element (-Warray-bounds, #4526)",
+        .source_path = "tests/tape/warnings/pointer-step-add.c",
+        .reason = "a pointer's constant step past its last possible element (-Warray-bounds)",
+        .loud = true,
+    },
+    {
+        .name = "a pointer moved forward, the constant first past its last possible element (-Warray-bounds, #4526)",
+        .source_path = "tests/tape/warnings/pointer-step-reversed.c",
+        .reason = "a pointer's constant step past its last possible element (-Warray-bounds)",
+        .loud = true,
+    },
+    {
+        .name = "a pointer moved back by a negative constant past its last possible element (-Warray-bounds, #4526)",
+        .source_path = "tests/tape/warnings/pointer-step-back.c",
+        .reason = "a pointer's constant step past its last possible element (-Warray-bounds)",
+        .loud = true,
+    },
+    {
+        .name = "a pointer moved forward by += past its last possible element (-Warray-bounds, #4526)",
+        .source_path = "tests/tape/warnings/pointer-step-compound.c",
+        .reason = "a pointer's constant step past its last possible element (-Warray-bounds)",
+        .loud = true,
+    },
+    {
+        .name = "a pointer moved back by a negative constant by -= past its last possible element (-Warray-bounds, #4526)",
+        .source_path = "tests/tape/warnings/pointer-step-compound-back.c",
+        .reason = "a pointer's constant step past its last possible element (-Warray-bounds)",
+        .loud = true,
+    },
+    {
         .name = "a conditional of a pointer and a nonzero constant (#4333)",
         .source_path = "tests/tape/warnings/conditional-constant.c",
         .reason = "a conditional of a pointer and an integer that isn't a null pointer constant (-Wconditional-type-mismatch)",

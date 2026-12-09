@@ -112,6 +112,9 @@ _Static_assert(BUSTER_TYPE_KIND_WRAPPERS == BUSTER_TYPE_KIND_ALIGNED && BUSTER_T
 #define BUSTER_CHECK_FAMILY_DEREFERENCE 0x40u
 // No test but the conversion edges': a unary sign, `+`, `-`, `*`, a comparison, `+=`, `-=`, `*=`.
 #define BUSTER_CHECK_FAMILY_EDGES 0x80u
+// A pointer's step (#4526): `+`, `-`, `+=`, `-=`, whose own test is a subscript's past the last possible element as
+// well as its edges' (check_common_pointer_step). Both families' bits: its lanes are the subscripts' with an edge too.
+#define BUSTER_CHECK_FAMILY_STEP (BUSTER_CHECK_FAMILY_EDGES | BUSTER_CHECK_FAMILY_SUBSCRIPT)
 // In a unit's table (CheckCommonReachFilter.families), an operator the scan lists under none of the unit's options.
 #define BUSTER_CHECK_FAMILY_UNLISTED 0xffu
 
@@ -120,8 +123,8 @@ static const uint8_t check_common_reach_families[128] =
     [CHECK_OP_POSITIVE] = BUSTER_CHECK_FAMILY_EDGES,
     [CHECK_OP_NEGATIVE] = BUSTER_CHECK_FAMILY_EDGES,
     [CHECK_OP_NOT] = BUSTER_CHECK_FAMILY_TRUTH,
-    [CHECK_OP_ADD] = BUSTER_CHECK_FAMILY_EDGES,
-    [CHECK_OP_SUBTRACT] = BUSTER_CHECK_FAMILY_EDGES,
+    [CHECK_OP_ADD] = BUSTER_CHECK_FAMILY_STEP,
+    [CHECK_OP_SUBTRACT] = BUSTER_CHECK_FAMILY_STEP,
     [CHECK_OP_MULTIPLY] = BUSTER_CHECK_FAMILY_EDGES,
     [CHECK_OP_DIVIDE] = BUSTER_CHECK_FAMILY_DIVISION,
     [CHECK_OP_REMAINDER] = BUSTER_CHECK_FAMILY_DIVISION,
@@ -140,8 +143,8 @@ static const uint8_t check_common_reach_families[128] =
     [CHECK_OP_INITIALIZE] = BUSTER_CHECK_FAMILY_SOURCE0,
     [CHECK_OP_CONVERT] = BUSTER_CHECK_FAMILY_SOURCE0,
     [CHECK_OP_CONDITION] = BUSTER_CHECK_FAMILY_TRUTH,
-    [CHECK_OP_ADD_ASSIGN] = BUSTER_CHECK_FAMILY_EDGES,
-    [CHECK_OP_SUBTRACT_ASSIGN] = BUSTER_CHECK_FAMILY_EDGES,
+    [CHECK_OP_ADD_ASSIGN] = BUSTER_CHECK_FAMILY_STEP,
+    [CHECK_OP_SUBTRACT_ASSIGN] = BUSTER_CHECK_FAMILY_STEP,
     [CHECK_OP_MULTIPLY_ASSIGN] = BUSTER_CHECK_FAMILY_EDGES,
     [CHECK_OP_DIVIDE_ASSIGN] = BUSTER_CHECK_FAMILY_DIVISION,
     [CHECK_OP_REMAINDER_ASSIGN] = BUSTER_CHECK_FAMILY_DIVISION,
@@ -523,6 +526,22 @@ static void check_common_reach_step(const CheckCommonReachFilter* filter, const 
     __mmask64 constants = _mm512_mask_test_epi8_mask(sources & ~kept, any, _mm512_set1_epi8(BUSTER_CHECK_TRAIT_INTEGER | BUSTER_CHECK_TRAIT_ADDRESS));
     __mmask64 typed = _mm512_mask_test_epi8_mask(_mm512_test_epi8_mask(families, _mm512_set1_epi8(BUSTER_CHECK_FAMILY_SUBSCRIPT)), any,
                                                  _mm512_set1_epi8(BUSTER_CHECK_TRAIT_INTEGER)) | (dereferences & ~kept);
+    // A pointer's step (#4526) is a subscript's lane only where its own type may be a pointer's: a builtin type is no
+    // pointer, which its TypeId's index says, 16 lanes a load, so that `i + 1` leaves here.
+    const __mmask64 steps = _mm512_mask_test_epi8_mask(typed, families, _mm512_set1_epi8(BUSTER_CHECK_FAMILY_EDGES));
+    if (steps != 0)
+    {
+        const __m512i builtin = _mm512_set1_epi32(BUSTER_TYPE_BUILTIN_COUNT);
+        const TypeId* types = stream->value_types + first;
+        __mmask64 scalars = 0;
+        for (uint32_t quarter = 0; quarter < 4; quarter += 1)
+        {
+            const __mmask16 quarter_lanes = (__mmask16)(lanes >> (quarter * 16));
+            const __m512i indices = _mm512_srli_epi32(_mm512_maskz_loadu_epi32(quarter_lanes, types + quarter * 16), BUSTER_TYPE_INDEX_SHIFT);
+            scalars |= (__mmask64)_mm512_mask_cmplt_epu32_mask(quarter_lanes, indices, builtin) << (quarter * 16);
+        }
+        typed &= ~(steps & scalars);
+    }
     __mmask64 selfs = filter->self_assign ? source1 & ~kept : 0;
     __mmask64 enumerations = filter->enum_cast ? sources & ~kept : 0;
     __mmask64 rows = filter->edges ? _mm512_mask_test_epi8_mask(listed & ~kept & ~truths, any, _mm512_set1_epi8(BUSTER_CHECK_REACH_EDGE_TRAITS)) : 0;
@@ -581,16 +600,20 @@ static void check_common_reach_step(const CheckCommonReachFilter* filter, const 
         const uint32_t index = graph->operand1[node];
         const uint32_t classes = operand < count ? check_common_reach_class(filter, stream->value_types[operand]) : 0;
         const bool dereference = (dereferences >> lane & 1) != 0;
+        const bool step = (steps >> lane & 1) != 0;
         // Either order (`a[4]`, `4[a]`): check_common_own takes the operand that is an array or a pointer as the base (#4109).
         const uint32_t reversed = !dereference && index < count ? check_common_reach_class(filter, stream->value_types[index]) : 0;
-        const bool subscript = !dereference && index < count &&
+        const bool subscript = !dereference && !step && index < count &&
                                (((filter->traits[index] & BUSTER_CHECK_TRAIT_INTEGER) != 0 && (classes & BUSTER_CHECK_CLASS_ARRAY) != 0) ||
                                 (operand < count && (filter->traits[operand] & BUSTER_CHECK_TRAIT_INTEGER) != 0 && (reversed & BUSTER_CHECK_CLASS_ARRAY) != 0));
         TypeId index_type = 0;
+        // (A negative constant, sign-extended, is large too: a pointer's step back by one is forward by its magnitude.)
+        // (A step's array operand, which it decays itself, may be a flexible array member's emulation: unbounded.)
+        const uint32_t unbounded = BUSTER_CHECK_CLASS_UNBOUNDED | (step ? BUSTER_CHECK_CLASS_ARRAY : 0u);
         const bool large = !dereference && index < count && (filter->traits[index] & BUSTER_CHECK_TRAIT_INTEGER) != 0 &&
-                           (classes & BUSTER_CHECK_CLASS_UNBOUNDED) != 0 && check_common_stream_integer(stream, index, &index_type) >= 127;
+                           (classes & unbounded) != 0 && check_common_stream_integer(stream, index, &index_type) >= 127;
         const bool reversed_large = !dereference && operand < count && (filter->traits[operand] & BUSTER_CHECK_TRAIT_INTEGER) != 0 &&
-                                    (reversed & BUSTER_CHECK_CLASS_UNBOUNDED) != 0 && check_common_stream_integer(stream, operand, &index_type) >= 127;
+                                    (reversed & unbounded) != 0 && check_common_stream_integer(stream, operand, &index_type) >= 127;
         kept |= (uint64_t)(subscript || large || reversed_large || (dereference && (classes & BUSTER_CHECK_CLASS_NULLPTR) != 0) ? 1u : 0u) << lane;
     }
     rows &= ~kept;

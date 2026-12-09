@@ -5375,8 +5375,9 @@ static bool check_common_bounds_past(__int128 value, uint32_t width, bool sign, 
 }
 
 // check_common_bounds_past's message: the index, the element's bits (an unsigned 32-bit count, as clang's argument),
-// its bytes and the most elements an array of it can have; `NULL` where it is quiet.
-static const char* check_common_bounds_unbounded(Arena* scratch, __int128 value, uint32_t width, bool sign, uint64_t size)
+// its bytes and the most elements an array of it can have; `NULL` where it is quiet. A pointer's arithmetic (#4526,
+// clang's warn_ptr_arith_exceeds_max_addressable_bounds) names the offset as "the pointer incremented by".
+static const char* check_common_bounds_unbounded(Arena* scratch, __int128 value, uint32_t width, bool sign, uint64_t size, bool pointer)
 {
     const char* result = NULL;
     const unsigned __int128 index = sign ? (unsigned __int128)value : (unsigned __int128)value & check_action_mask(width);
@@ -5389,9 +5390,9 @@ static const char* check_common_bounds_unbounded(Arena* scratch, __int128 value,
         check_common_grouped(bytes, sizeof(bytes), size);
         check_common_grouped(most, sizeof(most), ((unsigned __int128)1 << 64) / size);
         result = check_warning_text(scratch,
-                                    "array index %s refers past the last possible element for an array in 64-bit address space containing "
+                                    "%s %s refers past the last possible element for an array in 64-bit address space containing "
                                     "%u-bit (%s-byte) elements (max possible %s elements)",
-                                    number, (uint32_t)(size * 8), bytes, most);
+                                    pointer ? "the pointer incremented by" : "array index", number, (uint32_t)(size * 8), bytes, most);
     }
     return result;
 }
@@ -5509,11 +5510,49 @@ static uint64_t check_common_bounds_element_size(const TypeTable* types, TypeId 
     return result;
 }
 
+// A pointer's step by an integer constant (#4526), clang's CheckArrayAccess from CheckAdditionOperands with no subscript:
+// `p + i`, `i + p`, `p - i`, `p += i` and `p -= i`, whose node's type is the pointer's. Its pointer operand and its index
+// operand, the index's value as its type's `width` bits hold it, a subtraction's negated as clang's IndexNegated has it
+// (made signed, then negated in its width: an unsigned constant's step back is negative, and quiet), and the size of the
+// element the pointer reaches. False for any other node, an index that is no integer constant, an element of no size.
+static bool check_common_pointer_step(const CheckGraph* graph, const CheckStream* stream, const TypeTable* types, uint32_t node, uint32_t* pointer,
+                                      uint32_t* index, __int128* value, uint32_t* width, bool* sign, uint64_t* size)
+{
+    const CheckOp op = graph->ops[node];
+    const bool subtraction = op == CHECK_OP_SUBTRACT || op == CHECK_OP_SUBTRACT_ASSIGN;
+    const bool step = op == CHECK_OP_ADD || op == CHECK_OP_ADD_ASSIGN || subtraction;
+    const TypeId type = step ? type_unqualified(type_strip_aligned(types, check_stream_type(stream, node))) : 0;
+    bool result = false;
+    if (type != 0 && type_kind(types, type) == BUSTER_TYPE_KIND_POINTER && graph->operand0[node] < graph->count && graph->operand1[node] < graph->count)
+    {
+        // (`i + p`: the pointer is the operand of a pointer's or an array's type.)
+        const bool reversed = op == CHECK_OP_ADD && !check_common_bounds_pointer_operand(types, check_stream_type(stream, graph->operand0[node]));
+        *pointer = reversed ? graph->operand1[node] : graph->operand0[node];
+        *index = reversed ? graph->operand0[node] : graph->operand1[node];
+        *size = check_common_bounds_element_size(types, type_element(types, type));
+        if (check_common_integer_constant(stream, *index) && check_common_integer(types, check_stream_type(stream, *index), width, sign) && *size != 0 &&
+            *width <= 128)
+        {
+            TypeId index_type = 0;
+            const __int128 own = check_common_integer_bits(check_common_stream_integer(stream, *index, &index_type), *width, *sign);
+            // (Negated as a signed number of the index's width, which wraps at its smallest.)
+            const unsigned __int128 mask = check_action_mask(*width);
+            const unsigned __int128 negated = (0u - (unsigned __int128)own) & mask;
+            const __int128 back = *width >= 128 ? (__int128)negated :
+                                  (negated >> (*width - 1)) != 0 ? (__int128)(negated | ~mask) : (__int128)negated;
+            *value = subtraction ? back : own;
+            *sign = *sign || subtraction;
+            result = true;
+        }
+    }
+    return result;
+}
+
 // Clang's -Warray-bounds of a constant subscript `node` whose base `stripped` (past its casts) is no constant array
 // (#4461, check_common_bounds_unbounded): at the base's first token, the index's range, and the note at the declaration
 // it names, through subscripts' bases, as the bounded case's.
 static void check_common_own_unbounded(CheckCommonEmission* emission, uint32_t node, uint32_t index, uint32_t stripped, __int128 value,
-                                       uint32_t width, bool sign)
+                                       uint32_t width, bool sign, uint64_t size, bool pointer)
 {
     const Parser* parser = emission->parser;
     Preprocessor* pp = emission->pp;
@@ -5521,8 +5560,7 @@ static void check_common_own_unbounded(CheckCommonEmission* emission, uint32_t n
     const CheckStream* stream = emission->stream;
     Arena* scratch = emission->scratch;
     const CheckGraph* graph = &input->graph;
-    const uint64_t size = check_common_bounds_element_size(emission->types, check_stream_type(stream, node));
-    const char* message = check_common_bounds_unbounded(scratch, value, width, sign, size);
+    const char* message = check_common_bounds_unbounded(scratch, value, width, sign, size, pointer);
     if (message != NULL)
     {
         CheckCommonNote note = { 0 };
@@ -5560,6 +5598,33 @@ static void check_common_own(CheckCommonEmission* emission, uint32_t node)
     const CheckGraph* graph = &input->graph;
     const CheckOp op = graph->ops[node];
     const bool evaluated = check_common_emit_evaluated(emission, node);
+    uint32_t step_pointer = BUSTER_CHECK_NONE;
+    uint32_t step_index = BUSTER_CHECK_NONE;
+    __int128 step_value = 0;
+    uint32_t step_width = 0;
+    bool step_sign = false;
+    uint64_t step_size = 0;
+    if (evaluated && op != CHECK_OP_SUBSCRIPT &&
+        check_common_pointer_step(graph, stream, types, node, &step_pointer, &step_index, &step_value, &step_width, &step_sign, &step_size) &&
+        check_common_bounds_past(step_value, step_width, step_sign, step_size))
+    {
+        // A pointer's step past the last possible element (#4526): clang's unbounded case alone, as a constant array's
+        // pointer arithmetic is -Warray-bounds-pointer-arithmetic's, off by default; a flexible array member's emulation
+        // is unbounded, as a subscript's is.
+        const uint32_t root = check_common_bounds_base(graph, step_pointer);
+        const TypeId root_type = root < graph->count ? type_unqualified(type_strip_aligned(types, check_stream_type(stream, root))) : 0;
+        const uint64_t extent = root_type != 0 && type_kind(types, root_type) == BUSTER_TYPE_KIND_ARRAY ? types->types.extent[type_index(root_type)] : 0;
+        const bool bounded = extent != 0 && !check_common_bounds_flexible(parser, pp, input, stream, types, root, extent);
+        const uint32_t stripped = root < graph->count ? check_common_bounds_stripped(graph, root) : BUSTER_CHECK_NONE;
+        const TypeId stripped_type = stripped < graph->count ? type_unqualified(type_strip_aligned(types, check_stream_type(stream, stripped))) : 0;
+        const uint64_t stripped_extent =
+            stripped_type != 0 && type_kind(types, stripped_type) == BUSTER_TYPE_KIND_ARRAY ? types->types.extent[type_index(stripped_type)] : 0;
+        if (!bounded && stripped < graph->count &&
+            (stripped_extent == 0 || check_common_bounds_flexible(parser, pp, input, stream, types, stripped, stripped_extent)))
+        {
+            check_common_own_unbounded(emission, node, step_index, stripped, step_value, step_width, step_sign, step_size, true);
+        }
+    }
     if (op == CHECK_OP_SUBSCRIPT && evaluated)
     {
         // Clang's CheckArrayAccess (#4109): the base, reversed or not, through its conversions, of a constant array
@@ -5675,7 +5740,8 @@ static void check_common_own(CheckCommonEmission* emission, uint32_t node)
                     checked = checked && (emission->parents == NULL || !check_common_brace_element(emission, node));
                     if (unbounded && checked)
                     {
-                        check_common_own_unbounded(emission, node, index, stripped, value, width, sign);
+                        check_common_own_unbounded(emission, node, index, stripped, value, width, sign,
+                                                   check_common_bounds_element_size(types, check_stream_type(stream, node)), false);
                     }
                     const bool past = bounded && checked && value >= 0 && (relaxed ? (unsigned __int128)value > extent : (unsigned __int128)value >= extent) &&
                                       !check_common_bounds_system(parser, pp, graph->tokens[node], graph->tokens[index]);
@@ -10436,6 +10502,20 @@ static uint8_t check_common_candidate_bits(const Parser* parser, const CheckGrap
     {
         const uint32_t token = graph->tokens[node];
         own = token < parser->tokens.count && parser->tokens.kinds[token] == PARSE_KIND_COMMA;
+    }
+    else if (op == CHECK_OP_ADD || op == CHECK_OP_SUBTRACT || op == CHECK_OP_ADD_ASSIGN || op == CHECK_OP_SUBTRACT_ASSIGN)
+    {
+        // A pointer's step past the last possible element (#4526, check_common_pointer_step), which check_common_own
+        // decides by its base: through its casts, no constant array, or a flexible array member's emulation.
+        uint32_t pointer = 0;
+        uint32_t index = 0;
+        __int128 value = 0;
+        uint32_t width = 0;
+        bool sign = false;
+        uint64_t size = 0;
+        own = check_common_pointer_step(graph, stream, types, node, &pointer, &index, &value, &width, &sign, &size) &&
+              check_common_bounds_past(value, width, sign, size);
+        bound = own;
     }
     else if (float_precision && op >= CHECK_OP_ADD_ASSIGN && op <= CHECK_OP_DIVIDE_ASSIGN)
     {

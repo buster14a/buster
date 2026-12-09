@@ -3403,6 +3403,23 @@ static __attribute__((cold, noinline)) void tape_cc_wide_address(TapeCC* cc, Tap
     a->flags = 0;
 }
 
+// A pointer's step by the integer constant `index` of class `cls` past the last possible element of `size` bytes (#4526),
+// clang's -Warray-bounds of pointer arithmetic: as a subscript's (tape_cc_bounds_pointer), the step back's index negated
+// in its width first (clang's IndexNegated: an unsigned constant's step back is negative, and quiet).
+static __attribute__((noinline, cold)) void tape_cc_bounds_step(TapeCC* cc, const TapeValue* index, uint32_t cls, bool back, uint64_t size)
+{
+    const uint32_t bits = tape_class_sizes[cls] * 8u;
+    const uint64_t mask = bits < 64u ? (UINT64_C(1) << bits) - 1u : UINT64_MAX;
+    const uint64_t own = (uint64_t)index->imm & mask;
+    const uint64_t value = back ? (UINT64_C(0) - own) & mask : own;
+    const bool negative = (back || tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED)) && ((value >> (bits - 1u)) & 1u) != 0;
+    const unsigned __int128 next = (unsigned __int128)(uint64_t)(value + 1u);
+    if (!negative && size != 0 && ((next * size) >> 64) != 0 && tape_cc_diagnosed(cc))
+    {
+        tape_cc_bail_warning(cc, "a pointer's constant step past its last possible element (-Warray-bounds)");
+    }
+}
+
 static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t ca, uint32_t cb)
 {
     if (__builtin_expect((((BUSTER_TAPE_KINDS_ADDRESS >> a->kind) | (BUSTER_TAPE_KINDS_ADDRESS >> b->kind)) & 1u) != 0, 0))
@@ -3423,6 +3440,14 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
         const int64_t size = tape_cc_pointer_step(cc, a->type);
         if (b->kind == TAPE_VALUE_IMM)
         {
+            // A step whose magnitude's next element passes 64 bits of address: the cold call decides clang's -Warray-bounds
+            // of pointer arithmetic (#4526).
+            const uint64_t magnitude = b->imm < 0 ? UINT64_C(0) - (uint64_t)b->imm : (uint64_t)b->imm;
+            uint64_t end = 0;
+            if (__builtin_expect(__builtin_mul_overflow(magnitude + 1u, (uint64_t)size, &end) | ((magnitude + 1u == 0) & (size != 0)), 0))
+            {
+                tape_cc_bounds_step(cc, b, cb, token == TAPE_MINUS, (uint64_t)size);
+            }
             // (In 64 bits, wrapping, as the machine's and clang's evaluator's.)
             const uint64_t step = (uint64_t)b->imm * (uint64_t)size;
             const int64_t delta = (int64_t)(token == TAPE_PLUS ? step : UINT64_C(0) - step);
