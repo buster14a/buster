@@ -417,6 +417,8 @@ struct ForeignObject
     uint32_t alloc_section_count;
     uint32_t discarded_alloc_count;
     uint32_t priority_section_count;
+    uint32_t eh_frame_section;
+    uint32_t eh_frame_rela_section;
     bool sections_validated;
 };
 
@@ -2216,6 +2218,10 @@ static ImportResult foreign_check_tables(ForeignObject* object, uint32_t rel_sec
         else
         {
             targets[target / 64] |= 1ull << (target % 64);
+            if (object->eh_frame_section != 0 && object->eh_frame_section != UINT32_MAX && target == object->eh_frame_section)
+            {
+                object->eh_frame_rela_section = index;
+            }
         }
     }
     if (result.error == IMPORT_ERROR_NONE && rel_section != 0)
@@ -2273,6 +2279,8 @@ static ImportResult foreign_headers_exact(ForeignObject* object, Arena* arena)
     object->excluded_section = 0;
     object->excluded_allocated = false;
     object->name_matches = 0;
+    object->eh_frame_section = UINT32_MAX;
+    object->eh_frame_rela_section = 0;
     object->sections_validated = false;
     ImportResult result = import_elf(&object->elf, object->bytes, ET_REL);
     if (result.error == IMPORT_ERROR_NONE)
@@ -2439,6 +2447,8 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
     uint8_t* alloc_bits = lists != 0 ? shf_group_bits + shf_group_words * sizeof(uint32_t) : 0;
     uint8_t* classed_bits = lists != 0 ? alloc_bits + shf_group_words * sizeof(uint32_t) : 0;
     object->relocations = kept;
+    object->eh_frame_section = 0;
+    object->eh_frame_rela_section = 0;
     ImportNameMatches* name_matches = kept != 0 ? (ImportNameMatches*)(kept + room) : 0;
     const bool room_made = lists != 0 && kept != 0;
     ImportVectorSections found = {
@@ -2561,6 +2571,10 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
         const uint32_t no_contents = left & ~contents;
         left &= contents;
         const uint32_t eh_frame = left & (unwind | matches[IMPORT_PATTERN_EH_FRAME]);
+        if (eh_frame != 0)
+        {
+            object->eh_frame_section = object->eh_frame_section == 0 && (eh_frame & (eh_frame - 1)) == 0 ? first + (uint32_t)__builtin_ctz(eh_frame) : UINT32_MAX;
+        }
         left &= ~eh_frame;
         const uint32_t init_arrays = left & init_array;
         left &= ~init_arrays;

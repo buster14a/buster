@@ -1598,6 +1598,52 @@ static void import_load_records3(const char* records, uint32_t count, __m512i* w
     words[2] = _mm512_permutex2var_epi64(t2, _mm512_set_epi64(15, 12, 9, 4, 3, 2, 1, 0), r2);
 }
 
+static __attribute__((unused)) __m512i import_load_records3_word1(const char* records, uint32_t count)
+{
+    __m512i r0;
+    __m512i r1;
+    __m512i r2;
+    if (count == BUSTER_IMPORT_BATCH)
+    {
+        r0 = _mm512_loadu_si512(records);
+        r1 = _mm512_loadu_si512(records + 64);
+        r2 = _mm512_loadu_si512(records + 128);
+    }
+    else
+    {
+        const uint32_t loaded = _bzhi_u32(0xffffff, 3 * count);
+        r0 = _mm512_maskz_loadu_epi64((__mmask8)loaded, records);
+        r1 = _mm512_maskz_loadu_epi64((__mmask8)(loaded >> 8), records + ((uint64_t)(count > 2) << 6));
+        r2 = _mm512_maskz_loadu_epi64((__mmask8)(loaded >> 16), records + ((uint64_t)(count > 5) << 7));
+    }
+    const __m512i t1 = _mm512_permutex2var_epi64(r0, _mm512_set_epi64(0, 0, 0, 13, 10, 7, 4, 1), r1);
+    return _mm512_permutex2var_epi64(t1, _mm512_set_epi64(14, 11, 8, 4, 3, 2, 1, 0), r2);
+}
+
+static __attribute__((unused)) void import_load_records3_words12(const char* records, uint32_t count, __m512i* word1, __m512i* word2)
+{
+    __m512i r0;
+    __m512i r1;
+    __m512i r2;
+    if (count == BUSTER_IMPORT_BATCH)
+    {
+        r0 = _mm512_loadu_si512(records);
+        r1 = _mm512_loadu_si512(records + 64);
+        r2 = _mm512_loadu_si512(records + 128);
+    }
+    else
+    {
+        const uint32_t loaded = _bzhi_u32(0xffffff, 3 * count);
+        r0 = _mm512_maskz_loadu_epi64((__mmask8)loaded, records);
+        r1 = _mm512_maskz_loadu_epi64((__mmask8)(loaded >> 8), records + ((uint64_t)(count > 2) << 6));
+        r2 = _mm512_maskz_loadu_epi64((__mmask8)(loaded >> 16), records + ((uint64_t)(count > 5) << 7));
+    }
+    const __m512i t1 = _mm512_permutex2var_epi64(r0, _mm512_set_epi64(0, 0, 0, 13, 10, 7, 4, 1), r1);
+    const __m512i t2 = _mm512_permutex2var_epi64(r0, _mm512_set_epi64(0, 0, 0, 14, 11, 8, 5, 2), r1);
+    *word1 = _mm512_permutex2var_epi64(t1, _mm512_set_epi64(14, 11, 8, 4, 3, 2, 1, 0), r2);
+    *word2 = _mm512_permutex2var_epi64(t2, _mm512_set_epi64(15, 12, 9, 4, 3, 2, 1, 0), r2);
+}
+
 // The length of the name at `offset` in a string table that ends with a NUL, the offset within it: the first NUL of a
 // masked 64-byte load, none past the table, or memchr's past them for a longer name.
 static uint64_t import_name_length(String8 table, uint64_t offset)

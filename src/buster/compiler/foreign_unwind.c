@@ -611,50 +611,71 @@ static ForeignUnwindResult foreign_unwind_prune(const ForeignUnwindInput* input,
         built.relocations = BUSTER_ARENA_PUSH_ARRAY(arena, Elf64_Rela, built.relocation_count);
         result.error = built.bytes.pointer == 0 || built.relocations == 0 ? FOREIGN_UNWIND_ERROR_MEMORY : FOREIGN_UNWIND_ERROR_NONE;
     }
-    for (uint32_t r = 0; result.error == FOREIGN_UNWIND_ERROR_NONE && r < built.record_count; r += 1)
+    const bool unchanged = result.error == FOREIGN_UNWIND_ERROR_NONE && built.bytes.length == built.old_length && built.relocation_count == input->relocation_count;
+    if (result.error == FOREIGN_UNWIND_ERROR_NONE && unchanged)
     {
-        const ForeignUnwindRecord* record = &built.records[r];
-        if (states[r].kept)
+        if (built.bytes.length != 0)
         {
-            memcpy(built.bytes.pointer + record->new_offset, bytes + record->old_offset, record->length);
-            if (record->kind == FOREIGN_UNWIND_FDE)
-            {
-                const uint32_t distance = (uint32_t)(record->new_offset + 4 - built.records[states[r].cie].new_offset);
-                memcpy(built.bytes.pointer + record->new_offset + 4, &distance, sizeof(distance));
-            }
+            memcpy(built.bytes.pointer, bytes, built.bytes.length);
+        }
+        if (built.relocation_count != 0)
+        {
+            memcpy(built.relocations, (const char*)input->relocations, (uint64_t)built.relocation_count * sizeof(Elf64_Rela));
         }
     }
-    uint32_t copied = 0;
-    for (uint64_t first = 0; result.error == FOREIGN_UNWIND_ERROR_NONE && first < input->relocation_count; first += BUSTER_IMPORT_BATCH)
+    else
     {
-        const uint32_t n = input->relocation_count - first < BUSTER_IMPORT_BATCH ? (uint32_t)(input->relocation_count - first) : BUSTER_IMPORT_BATCH;
-        uint64_t offsets[BUSTER_IMPORT_BATCH] = { 0 };
-        __mmask8 kept = 0;
-        for (uint32_t lane = 0; lane < n; lane += 1)
+        for (uint32_t r = 0; result.error == FOREIGN_UNWIND_ERROR_NONE && r < built.record_count; r += 1)
         {
-            const uint32_t i = (uint32_t)first + lane;
-            if (owners[i] != UINT32_MAX && states[owners[i]].kept)
+            const ForeignUnwindRecord* record = &built.records[r];
+            if (states[r].kept)
             {
-                const ForeignUnwindRecord* record = &built.records[owners[i]];
-                const Elf64_Rela relocation = foreign_unwind_relocation(input, i);
-                offsets[lane] = record->new_offset + relocation.r_offset - record->old_offset;
-                kept |= (__mmask8)(1u << lane);
-                if (path == FOREIGN_PATH_EXACT)
+                memcpy(built.bytes.pointer + record->new_offset, bytes + record->old_offset, record->length);
+                if (record->kind == FOREIGN_UNWIND_FDE)
                 {
-                    built.relocations[copied] = relocation;
-                    built.relocations[copied].r_offset = offsets[lane];
-                    copied += 1;
+                    const uint32_t distance = (uint32_t)(record->new_offset + 4 - built.records[states[r].cie].new_offset);
+                    memcpy(built.bytes.pointer + record->new_offset + 4, &distance, sizeof(distance));
                 }
             }
         }
-        if (path == FOREIGN_PATH_VECTOR)
+        uint32_t copied = 0;
+        for (uint64_t first = 0; result.error == FOREIGN_UNWIND_ERROR_NONE && first < input->relocation_count; first += BUSTER_IMPORT_BATCH)
         {
-            __m512i words[3];
-            import_load_records3((const char*)input->relocations + first * sizeof(Elf64_Rela), n, words);
-            const uint32_t count = (uint32_t)__builtin_popcount(kept);
-            foreign_unwind_store(built.relocations + copied, _mm512_maskz_compress_epi64(kept, _mm512_loadu_si512(offsets)),
-                                 _mm512_maskz_compress_epi64(kept, words[1]), _mm512_maskz_compress_epi64(kept, words[2]), count);
-            copied += count;
+            const uint32_t n = input->relocation_count - first < BUSTER_IMPORT_BATCH ? (uint32_t)(input->relocation_count - first) : BUSTER_IMPORT_BATCH;
+            uint64_t offsets[BUSTER_IMPORT_BATCH] = { 0 };
+            __mmask8 kept = 0;
+            for (uint32_t lane = 0; lane < n; lane += 1)
+            {
+                const uint32_t i = (uint32_t)first + lane;
+                if (owners[i] != UINT32_MAX && states[owners[i]].kept)
+                {
+                    const ForeignUnwindRecord* record = &built.records[owners[i]];
+                    if (path == FOREIGN_PATH_EXACT)
+                    {
+                        const Elf64_Rela relocation = foreign_unwind_relocation(input, i);
+                        offsets[lane] = record->new_offset + relocation.r_offset - record->old_offset;
+                        built.relocations[copied] = relocation;
+                        built.relocations[copied].r_offset = offsets[lane];
+                        copied += 1;
+                    }
+                    else
+                    {
+                        uint64_t r_offset = 0;
+                        memcpy(&r_offset, (const char*)input->relocations + (uint64_t)i * sizeof(Elf64_Rela), sizeof(r_offset));
+                        offsets[lane] = record->new_offset + r_offset - record->old_offset;
+                    }
+                    kept |= (__mmask8)(1u << lane);
+                }
+            }
+            if (path == FOREIGN_PATH_VECTOR && kept != 0)
+            {
+                __m512i words[3];
+                import_load_records3((const char*)input->relocations + first * sizeof(Elf64_Rela), n, words);
+                const uint32_t count = (uint32_t)__builtin_popcount(kept);
+                foreign_unwind_store(built.relocations + copied, _mm512_maskz_compress_epi64(kept, _mm512_loadu_si512(offsets)),
+                                     _mm512_maskz_compress_epi64(kept, words[1]), _mm512_maskz_compress_epi64(kept, words[2]), count);
+                copied += count;
+            }
         }
     }
     if (scratch.arena != 0)

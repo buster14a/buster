@@ -81,6 +81,9 @@ struct ForeignLink
     // Original library version index -> output version index, one table per ForeignLibrary; null for dropped DSOs.
     uint16_t** library_versions;
     ForeignLinkUnwind** unwind;
+    uint32_t* unwind_changed_symbol;
+    bool unwind_has_changed;
+    bool unwind_has_global_changed;
     // The copy relocations' definitions (foreign_link_copies): every symbol defined at a copy, its aliases among them,
     // each exported at its version; and per copy the one symbol its R_X86_64_COPY names.
     SymbolId* copy_exports;
@@ -700,9 +703,8 @@ static void foreign_link_count_rela_bytes(String8 bytes, ForeignPath path, uint6
         for (uint64_t first = 0; first < count; first += BUSTER_IMPORT_BATCH)
         {
             const uint32_t n = (uint32_t)(count - first < BUSTER_IMPORT_BATCH ? count - first : BUSTER_IMPORT_BATCH);
-            __m512i words[3];
-            import_load_records3(bytes.pointer + first * sizeof(Elf64_Rela), n, words);
-            const __m512i types = _mm512_and_si512(words[1], low32);
+            const __m512i infos = import_load_records3_word1(bytes.pointer + first * sizeof(Elf64_Rela), n);
+            const __m512i types = _mm512_and_si512(infos, low32);
             counted += (uint64_t)__builtin_popcount(_mm512_test_epi64_mask(types, types) & import_lane_mask(n));
         }
     }
@@ -2047,7 +2049,7 @@ static void foreign_link_build_middle(ForeignLinkBuild* build)
     ForeignLinkResult result = build->result;
     if (result.error == FOREIGN_LINK_ERROR_NONE)
     {
-        result = foreign_link_finish_unwind(output, foreign);
+        result = foreign_link_finish_unwind(output, foreign, build->arena);
     }
     if (result.error == FOREIGN_LINK_ERROR_NONE && build->bounds.group_count != 0)
     {
