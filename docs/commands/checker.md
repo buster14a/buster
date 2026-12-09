@@ -306,7 +306,8 @@ unused-warning fixtures also check exact scope-completion tokens.
   The shared harness checks suppression/promotion, scalar/default readers, one/three
   requested lanes, syntax/object modes, rejected-output preservation and accepted object twins.
   `--initializer-diagnostics-only` runs the runtime `tests/checker/initializer-comma/`
-  and `tests/driver/warnings/pointer-initializers/` catalogues in GNU17 and C23 (#2441, #3563).
+  and `tests/driver/warnings/pointer-initializers/` catalogues in GNU17 and C23 (#2441, #3563),
+  and `tests/checker/char-braces/`'s (#4529).
   The pointer catalogue covers qualifier loss in braced scalar, array and member initializers,
   array arguments, typedef spelling, GNU ranges, compound literals, pointer sign and nested
   qualifiers, with explicit casts, qualification additions and null pointers as quiet controls.
@@ -542,6 +543,10 @@ unused-warning fixtures also check exact scope-completion tokens.
   `--embed-initializers` selects real C23 resource files, independent and Clang object bytes, automatic native
   initialization and an 8 MiB resource whose parser tokens, graph nodes and initializer parts stay bounded. It also
   exercises the source driver and three deferred/function lanes; grant it at least three cores where `cores` is used.
+  A character array takes a resource's bytes as one borrowed part; any other scalar element or member (`int`,
+  `long`, floating, `_Bool`, volatile: #4374) converts each byte as the int constant C23 makes it, one constant
+  part without a source expression, which local lowering stores as a CONST. Bit-fields (Clang's per-element
+  truncation warnings) and pointer elements are refused.
   `--requests` selects #1057's request tests (`c_check_request_test.c`), with #1444's option IDs and option forms
   (`c_option_table_test.c`, the driver guide's "Option matching"), and the source benchmarks' preparation tests.
   `c_check_self_assign_driver_test.c` checks #1391's macro self-assignment boundary. The warning is suppressed
@@ -1161,13 +1166,13 @@ scalar/vector comparisons.
 | `integer-extension-sources` | 13 | Stages each source as `oracle.c` |
 | `context-selections` | 8 | Stages each source as `selection-N.c` |
 | `atomic-vector-constraints` | 2 | Individual Clang and checker runs |
-| `function-name-objects` | 20 | `FILE.c.expected` supplies the plain name and pretty signature on two newline-terminated lines |
+| `function-name-objects` | 25 | `FILE.c.expected` supplies the plain name and pretty signature on two newline-terminated lines |
 
 Add an ordinary regression by adding a catalog row and its files. In suites
 with generators or independently modeled inputs, the FILE column can also name
 a C-defined `@name`. Each binding must occur exactly once. Generated inputs
 stay at the catalog positions the original oracle used. The deep function-name
-case still follows the 20 ordinary cases. The integer fold operation/operand
+case still follows the 25 ordinary cases. The integer fold operation/operand
 model and its generated expected bits remain in the integer checker.
 
 `tests/checker/overload-placeholders` (#2935) is a warning catalog of
@@ -1219,6 +1224,13 @@ order (`c_check_common_cfg.c`).
 `tests/checker/int-float-conversions` (#3339) is one too: `-Wimplicit-const-int-float-conversion`
 at the default flags, and `-Wimplicit-int-float-conversion` and `-Wdouble-promotion` under pragmas, whole
 ([the c-checker section](../c-checker.md#integer-to-floating-conversions-and-floating-promotions-3339)).
+
+`tests/checker/char-braces` (#4529) is one too: a same-width constant given to a
+char element, quiet directly inside braces written in the source (a scalar's
+and a conditional's arms included) and warned in an elided brace's list, a
+multi-level designator's and a comma's value, as clang's
+isSameWidthConstantConversion decides by its context's `{` (`CheckInitPart`'s
+`listed`, `check_common_conversion_leaf`).
 
 `tests/checker/system-macros` (#3338) is one too: common warnings at a system
 header's macro expanded in user code, which the expansion location decides as

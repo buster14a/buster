@@ -34,12 +34,14 @@ function's two CSR views:
 
 Offset columns are monotone. Unsorted edge lists and duplicate edges are
 accepted, but both CSR views must describe the same multiset, including
-multiplicity. The linear validation pass constructs one temporary transpose
-and checks that agreement. #131 deduplicates targets, so its phi predecessor
-semantics remain unchanged. Both columns use 4-byte element alignment and
-stride, with no readable padding and no vector-alignment requirement. Empty
-graphs have no edges and may supply null column pointers; nonempty offset
-columns are mandatory, and zero-edge columns may be null.
+multiplicity. Bounds and monotonicity are checked 16 lanes at a time with
+AVX-512; a branchless single-pass multiset verifier accepts sorted predecessor
+lists directly and falls back to a degree-specialized transpose verifier only
+when a predecessor list is unsorted. #131 deduplicates targets, so its phi
+predecessor semantics remain unchanged. Both columns use 4-byte element
+alignment and stride, with no readable padding and no vector-alignment
+requirement. Empty graphs have no edges and may supply null column pointers;
+nonempty offset columns are mandatory, and zero-edge columns may be null.
 
 The producer finishes the whole CFG before calling the analysis. Its block
 IDs stay stable, arrays remain immutable throughout the call, and no incomplete
@@ -81,8 +83,9 @@ eight, and start at a 64-byte boundary. Bits are original block IDs; inactive
 tail bits are zero. The padding is allocated, readable and writable, separate
 from the logical block count. No kernel reads past the row. Matrices are
 disjoint; consumers must preserve their zero tails. Empty outputs have null
-matrix pointers and zero rows. The layout lets consumers read whole rows with
-512-bit loads; the analysis itself is scalar ("Why it is scalar" below).
+matrix pointers and zero rows. Both the analysis and its consumers operate on
+whole rows with 512-bit vector loads and stores ("Data-parallel design and
+9700X measurements" below).
 
 ## Results
 
@@ -127,129 +130,132 @@ membership/parents to group reducible loops, and retain RPO in flagged regions.
 
 ## Algorithms and bounded storage
 
-An iterative DFS from entry builds preorder and reverse postorder, assigns
-each tree edge as the provisional immediate dominator, and records the
-preorder numbers of vertices with multiple incoming edges. If every
-non-tree edge returns to an unfinished ancestor, the DFS parents already
-give the dominator tree. Otherwise the solver initializes eight parent and
-least-label pairs at a time and visits joins in decreasing preorder. A
-predecessor with a smaller number contributes that number. A later
-predecessor contributes the minimum semidominator on its compressed path
-through the processed forest.
+`dominators_validate` checks offset monotonicity and endpoint bounds 16 lanes
+at a time with AVX-512, then verifies CSR multiset equality in one branchless
+pass when predecessor lists are sorted in ascending source order (exiting after
+16 unsorted edges into a degree-specialized transpose verifier with AVX-512
+in-degree checks and branchless sorting networks for `in_deg <= 4`).
 
-In increasing preorder, each join takes the nearest common dominator-tree
-ancestor of its DFS parent and semidominator. Four ordinary parent hops
-handle short climbs. Longer queries build jump links along the finalized
-part of the tree. Two adjacent jumps of equal length coalesce, and each
-queried ancestor receives its cached link once. The implementation reuses
-semidominator scratch for these links.
+An iterative DFS from entry builds preorder and reverse postorder directly into
+`rpo` in one pass, assigns each tree edge as the provisional immediate
+dominator, folds forward non-tree edges directly into `semi[]`, and records in
+one-bit-per-vertex bitsets both targets of back/cross edges (`has_gt`) and, when
+loops are requested, sources of edges to unfinished ancestors
+(`back_edge_sources`, updated branchlessly). Unreachable cleanup uses AVX-512
+comparisons (`cmpeq NONE`). If every non-tree edge returns to an unfinished
+ancestor, the DFS parents already give the dominator tree.
 
-Counting, prefix sums and filling produce the children CSR. An explicit tree
-stack assigns intervals for constant-time dominance queries. The seven result
-columns share one allocation. Three temporary DFS index columns also share an
-allocation. The column order, alignment and arena rollback remain the same.
+Otherwise sparse SEMI-NCA reuses the DFS frame scratch for its `(ancestor,
+least)` links and stack, packs links from `min_gt + 1` with AVX-512
+`vpermt2d`, visits only vertices with a set `has_gt` bit in decreasing preorder
+using stackless single-pass path-halving evaluation, and scans
+`semi[i] < parents[i]` 16 vertices at a time with AVX-512. Four inline parent
+hops handle short immediate-dominator climbs; deeper joins populate skew-binary
+jump links on demand in O(log depth).
 
-For each reachable edge the frontier builder adds its target to the source
-and walks toward the target's immediate dominator. A repeated target ends the
-walk. Incoming edges to entry include the root, including a single self-loop.
-The builder records up to three ancestors directly. For longer paths it marks
-the outstanding 512-bit packets and propagates those packets to parents in
-reverse order. It clears the target bit at its immediate dominator. A goto
-ladder can still have a quadratic number of frontier members.
+`dominators_tree` builds `tree_offsets`, `tree_children`, `preorder` and
+`subtree_end` branch-free without an explicit DFS stack in three passes: a
+fused reverse-RPO pass counting children and aggregating subtree sizes followed
+by an AVX-512 Hillis–Steele prefix sum over `tree_offsets`; a fused descending
+scatter filling `tree_children` in ascending block order while assigning each
+child's relative preorder offset inside its parent's subtree; and a fused
+forward-RPO pass turning relative offsets into absolute `[preorder,
+subtree_end)` intervals. Result columns and scratch share single arena
+allocations; alignment and rollback contracts are unchanged.
+
+For frontiers, `dominators_frontiers` scans join blocks (`in_deg > 1`) 16 lanes
+at a time with AVX-512, performs three unrolled direct ancestor hops per
+incoming edge with no calls inside the hot loop, and marks pending 512-bit
+packet ranges only for paths longer than three hops. `dominators_frontiers_propagate`
+propagates pending 512-bit packets up the dominator tree in reverse RPO using
+unconditional 512-bit ORs with branchless change detection (`_mm512_cmpneq_epi64_mask`),
+stopping propagation when a parent already contains all incoming bits and never
+propagating into `entry`.
 
 Backedges are edges whose target dominates their source. All latches at one
-header contribute to one natural loop.
+header contribute to one natural loop. Because every reachable edge
+`block -> target` is a DFS back edge iff `rpo_index[target] <= rpo_index[block]`,
+`dominators_components` classifies outgoing edges of marked back-edge sources
+without reading `dfs_begin` (using 8-wide AVX-512VL gathers for high-fanout
+blocks) and marks natural headers branchlessly. Only graphs with a
+non-dominating back-edge witness run the reverse BFS SCC pass
+(`dominators_components_scc`), which uses a single queue for both traversal and
+member recording and stops as soon as all reachable blocks are visited. Every
+block in a witness's SCC and every natural loop touching it receives the
+conservative irreducibility flag. This deliberately excludes some legal motion
+in reducible subloops of such an SCC; it is a safe optimization boundary, not a
+minimal irreducible-cycle decomposition. Unreachable SCCs and acyclic exits
+remain unflagged.
 
 Loops sharing a header are merged first; natural loops with different headers
 are nested or disjoint, and an outer loop's header dominates its inner loops'.
-`dominators_discover` therefore finds loops innermost first, by decreasing
-dominator-tree preorder of their headers. Each walks back from its latches over
-predecessor CSR and stops at its header. A block no loop has claimed becomes
-this loop's own: its innermost loop, one bit in its body row. A block that a
-loop found before claimed brings that loop's outermost discovered loop, by
-union-find, and this loop absorbs it whole: it becomes that loop's parent, the
-smallest strict containing natural loop; ORs that loop's body row into its own
-with 512-bit ORs; adds its size and irreducible flag; and walks on from its
-header. A walk leaves a natural loop only through its header, so each block is
-claimed once and each header's predecessors are read at most twice: the walks
-cost O(E α) and the bodies O(loops × row) vector ORs. Until #2953 a walk per
-loop cost the bodies' total size, quadratic in nesting depth, and the parent
-scan was quadratic in the number of loops. Depths follow the loop forest top
-down. There is no recursion and no stack grows past the block count.
-
-When loop output is requested, DFS marks sources of edges to unfinished
-ancestors in a one-bit-per-block table. Only these sources need a second
-look at their outgoing edges. A target is an ancestor when its DFS preorder
-and reverse postorder are both at most the source’s. If its
-target dominates its source, it identifies a natural-loop header. Otherwise
-the source witnesses irreducibility. Only graphs with such a witness need the
-reverse DFS walk to assign SCCs. Every block in a witness’s SCC and every
-natural loop touching it receives the conservative irreducibility flag.
-This deliberately excludes some legal motion in reducible subloops of such
-an SCC. It is a safe optimization boundary, not a minimal irreducible-cycle
-decomposition. Unreachable SCCs and acyclic exits remain unflagged.
+Headers are sorted by ascending dominator-tree preorder via insertion sort
+(`<= 32` loops) or scatter plus AVX-512 compaction (`> 32` loops), then
+discovered innermost first. Each walks back from its latches over predecessor
+CSR and stops at its header or as soon as `size == subtree_end[header] - preorder[header]`
+(every block in the header's dominator subtree is already in the body). Body
+rows are initialized lazily with masked 512-bit stores, inner loops are
+absorbed whole via union-find and 512-bit ORs (with a call-free single-vector
+kernel for reducible `<= 512`-block CFGs), and per-block `loop_depth` is filled
+by AVX-512 in-register permute (`<= 16` loops) or masked 512-bit gather
+(`> 16` loops). There is no recursion and no stack grows past the block count.
 
 The public `output_bytes` and `scratch_peak_bytes` include alignment padding;
 `matrix_peak_bytes` counts only bitset payload: the frontier rows and the loop
 bodies.
 
-### Why it is scalar
+### Data-parallel design and 9700X measurements
 
-DFS/RPO, SEMI-NCA, the frontier walks, SCC traversal and the loops' union-find
-walk are scalar; the loop bodies are combined by 512-bit ORs of whole rows
-(above). Until #2924 the module also had an
-AVX-512 path. Its bit-matrix solver started every reachable nonentry row at the
-reachable set and swept in RPO until stable, intersecting predecessor rows with
-`vpandq`; vector popcounts then made each block's largest strict dominator its
-immediate one. Its loop-body sweep ORed reachable predecessor rows into a
-frontier. Both lost to the scalar code at every measured size, and #2924
-deleted them. The matrix is dense: each sweep costs B²/512 vector operations
-and choosing the immediate dominators enumerates every set bit, O(B × depth),
-where SEMI-NCA's semidominators cost O(E log B) and its tree walks are short.
+Earlier dense-matrix and window-sweep experiments established what does not
+scale on Zen 5:
 
-Re-measured on main `aa09d1a04` before the deletion (`znver5` Release build,
-CPU 2, the whole analysis per block, median of three processes):
+- Until #2924, `dominators.c` had an AVX-512 bit-matrix solver (O(B²/512) per
+  sweep and O(B × depth) bit enumeration) and a vector loop-body sweep; both
+  lost to scalar SEMI-NCA at every measured size on `sqlite3.c` (1.27–3.3×
+  slower on tree-only, 1.44× overall) and up to 90× on deep 8,192-block
+  synthetic shapes ([raw logs](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/scalar-paths-removal-2924-2026-11-17/c-dominators-gate),
+  [#1352](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/dominators-semi-nca-1352-2026-11-07)).
+- An earlier #2953 prototype (`claude/2953-window-sweep`) used a u64 sliding
+  window over RPO with skew-binary jumps and Cooper–Harvey–Kennedy fallback; it
+  reached 0.98× overall on `sqlite3.c` tree-only but regressed above 128 blocks
+  (1.10–1.19×) and on synthetic shapes (1.06–2.75×).
 
-- **sqlite3.c's 7,806 exported CFGs, tree only:** the matrix took 1.27–1.37×
-  SEMI-NCA's time for 2–8 blocks, 1.35–1.94× for 8–128, 2.0× for 128–512, 2.7× for 512–1,024
-  and 3.3× above, as for `sqlite3VdbeExec`'s 1,577 blocks; 1.44× over all of them
-  (39.8 against 27.6 ns per block).
-- **The same CFGs, every output:** SEMI-NCA with the loop worklist took 46.3 ns
-  per block. The default before #2924, SEMI-NCA with the vector loop sweep
-  wherever its matrices fit, took 48.6: 5% slower over all, 10–15% above 128
-  blocks. The matrix with the sweep took 60.5.
-- **Synthetic shapes, tree only:** the matrix took 1.6× on 16-block diamonds,
-  2.7–6.8× on the 256- to 2,049-block shapes, and 31×, 56× and 90× on the
-  8,192-block `ladder`, `nested-ifs` and `fan-in`, whose deep trees make its
-  enumeration quadratic.
+#2953 instead keeps sparse SEMI-NCA's O(E log B) asymptotic complexity while
+vectorizing and making data-parallel every bulk pass (AVX-512 CSR validation,
+link packing, diff scanning, Hillis–Steele prefix sums, join scanning,
+change-gated 512-bit frontier propagation, AVX-512VL back-edge classification,
+512-bit loop-body init/merges, and AVX-512 permute/gather depth lookup) and
+eliminating Zen 5 microarchitectural bottlenecks (4B-to-wide store-to-load
+forwarding stalls on `< 16`-block CFGs, stack-spilling `memset` calls inside
+hot loops, redundant DFS/tree passes, and redundant BFS/loop walks after full
+subtree coverage).
 
-#1352's measurements, when SEMI-NCA replaced Cooper–Harvey–Kennedy, agree.
-Cooper–Harvey–Kennedy was also faster than the matrix everywhere on sqlite3.c,
-but quadratic in tree depth. A data-parallel solver that beats SEMI-NCA at every
-size must be another design than a dense matrix; #2953 tracks it. Raw logs:
-[the re-measurement](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/scalar-paths-removal-2924-2026-11-17/c-dominators-gate)
-and [#1352's](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/dominators-semi-nca-1352-2026-11-07).
+Authoritative 9700X qualification (`main` `9174a3cd` vs #2953 candidate,
+`znver5` Release, Clang 23.1.4, CPU 2, median of 3 alternating processes with
+one `exclusive.sh` hold per process and zero busy warnings; [raw logs and
+receipts](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/dominators-data-parallel-2953-2026-12-08)):
 
-#2953 measured such a design: one sweep over RPO in which a block's dominators
-among the 64 numbers above it are a u64 window, the AND of its forward
-predecessors' windows shifted by their distances, whose lowest set bit is the
-immediate dominator. Joins without a common dominator that close met by
-skew-binary jump pointers in O(log depth), and irreducible regions the sweep
-didn't settle took Cooper–Harvey–Kennedy passes. Its results equalled
-SEMI-NCA's on every sqlite3.c CFG and generated graph. On the 9700X (main
-`968a085f` against #2953's `6c67b3b8`, Release, CPU 2, the whole analysis per
-block, median of three processes), tree only:
-
-- **sqlite3.c's CFGs:** 1.00× SEMI-NCA's time for 2–4 blocks, 1.04× for 4–8,
-  0.94–0.98× for 8–64, 1.01× for 64–128 and 1.10–1.19× above 128 blocks, as
-  for `sqlite3VdbeExec`; 0.98× over all of them.
-- **Synthetic shapes:** 1.10× on 16-block diamonds, 1.19× on the 513-block
-  irreducible shape, 1.06×, 1.25× and 1.77× on the 8,192-block `fan-in`,
-  `nested-ifs` and `ladder`, and 2.75× on the random 2,049-block `dispatch`,
-  which its first sweep doesn't settle.
-
-So SEMI-NCA stays. The sweep is on the `claude/2953-window-sweep` branch, and
-#2953 has the measurements.
+- **sqlite3.c's 5,204 exported CFGs, tree only (19/19 rows faster):**
+  `29.055 -> 17.768 ns/block` (`0.611×`, **-38.9%**, 1.64× faster overall);
+  `0.623–0.637×` for 2–8 blocks, `0.463–0.576×` for 8–64 blocks (`blocks[32,64)`
+  at `0.463×` / **2.16×**), `0.611–0.678×` for 64–2,048 blocks, and
+  `0.639–0.694×` across `largest-1`..`largest-8`.
+- **sqlite3.c's 5,204 exported CFGs, tree + loops (19/19 rows faster):**
+  `35.461 -> 22.202 ns/block` (`0.626×`, **-37.4%**, 1.60× faster overall);
+  `0.487–0.675×` across buckets `blocks[2,4)`..`blocks[512,1024)` and
+  `0.591–0.864×` on `largest-1`..`largest-8`.
+- **sqlite3.c's 5,204 exported CFGs, all outputs (19/19 rows faster):**
+  `43.150 -> 29.395 ns/block` (`0.682×`, **-31.8%**, 1.47× faster overall);
+  `0.594–0.695×` across `blocks[2,4)`..`blocks[512,1024)` and `0.608–0.868×` on
+  `largest-1`..`largest-8`.
+- **Synthetic CSR shapes, `--phase analysis` (21/21 rows faster):**
+  `0.669–0.716×` on `diamonds`, `0.560–0.742×` on `nested`, `0.770–0.812×` on
+  `irreducible`, `0.621–0.755×` on `dispatch` (`dispatch all` -37.9%), and
+  `0.459–0.706×` on the 8,192-block `ladder`, `nested-ifs` and `fan-in` shapes
+  (`fan-in tree` `0.459×` / **2.18×**).
+- **Adversarial deep-join fixture (`h = 8..16,384`, 32,769 blocks):** stays
+  O(log h) per query, `105.39 -> 66.87 ticks/block` (`0.634×`, **-36.6%**) at
+  `h = 16,384`. Peak scratch memory also drops ~10–13% across workloads.
 
 ## Tests and benchmark
 
@@ -325,7 +331,7 @@ EXCLUSIVE_OWNER=codex-138-dominators EXCLUSIVE_TITLE='Tier 1 issue 138' EXCLUSIV
 EXCLUSIVE_OWNER=codex-138-dominators EXCLUSIVE_TITLE='Tier 1 issue 138' EXCLUSIVE_LINK=https://github.com/buster14a/buster/issues/174 ~/buster-fast-bench/exclusive.sh taskset -c 2 ./build/compiler benchmark-dominators --phase pipeline
 ```
 
-Local sanitizer checks and benchmark smoke runs are diagnostic. The scalar
-solvers rest on the measurements above; integration acceptance
-in #134/#139/#140 remains outstanding. Postdominators
-are not provided; #139 must request them if control dependence requires them.
+Local sanitizer checks and benchmark smoke runs are diagnostic. The
+data-parallel design rests on the 9700X measurements above; integration
+acceptance in #134/#139/#140 remains outstanding. Postdominators are not
+provided; #139 must request them if control dependence requires them.

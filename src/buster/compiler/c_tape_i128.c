@@ -250,6 +250,7 @@ static void tape_cc_wide_call(TapeCC* cc, uint32_t which)
         {
             cc->compiled->syms[sym].name = tape_object_name(cc->compiled, names[which], (uint32_t)strlen(names[which]));
             cc->wide_helpers[which] = sym;
+            cc->wide_helper_count += 1;
         }
     }
     uint8_t* const p = cc->cp;

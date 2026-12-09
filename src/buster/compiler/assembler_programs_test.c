@@ -571,6 +571,16 @@ static const char asm_test_gather_fixture[] =
     "vpgatherqd %xmm0, (%rbp,%ymm1), %xmm2\n.intel_syntax noprefix\nvpgatherdd ymm0, dword ptr [rax+ymm2*4], ymm1\n"
     "vpgatherqd xmm8 {k1}, dword ptr [rdx+ymm7+32]\nvpscatterdd dword ptr [rax+4*zmm1] {k1}, zmm0\nvgatherqpd zmm5 {k2}, qword ptr [8*zmm20]\n"
     "vgatherdps xmm3, dword ptr [rax+xmm9*2+8], xmm1\n.att_syntax prefix\n";
+// ES's, CS's and DS's overrides, which 64-bit mode's forms don't have (#4544: GCC's Intel syntax writes an absolute
+// address `QWORD PTR ds:16`), in GNU as's bytes: DS's 3E only where DS isn't the address's default segment (a base of
+// RBP or RSP, or EBP, but not R13), ES's 26 and CS's 2E always, each before a 67, a LOCK and a 66, and after a waiting
+// x87 store's 9B; and AT&T's. llvm-mc writes DS's 3E everywhere.
+static const char asm_test_segment_fixture[] =
+    ".intel_syntax noprefix\n.text\nsegments:\nmov rax, QWORD PTR ds:16\nmov rax, ds:16\nmovzx eax, BYTE PTR ds:0\nmov rax, QWORD PTR ds:[rax]\n"
+    "mov rax, QWORD PTR ds:[rbp+8]\nmov rax, QWORD PTR ds:[rsp+8]\nmov rax, QWORD PTR ds:[r13+8]\nmov rax, QWORD PTR ds:[ebp+8]\n"
+    "mov rax, QWORD PTR ds:[rax+rbp]\nmov eax, DWORD PTR es:[rax]\nmov eax, DWORD PTR es:16\nmov eax, DWORD PTR cs:[rax]\n"
+    "lock add DWORD PTR ds:[rbp], 1\nmov ax, WORD PTR es:[rsi]\nfstsw WORD PTR es:[rax]\njmp QWORD PTR ds:[rbp+8]\n.att_syntax prefix\n"
+    "movq %ds:8(%rbp), %rax\nmovl %es:(%rax), %eax\nfstcw %ds:(%rbp)\n";
 // GNU as's line table of `.file` and `.loc` (#1115), compared byte for byte: DWARF 5's tables with MD5s and each way
 // a file names its directory; each row's file, column, discriminator, isa, is_stmt, basic_block, prologue_end and
 // epilogue_begin; line advances in and out of a special opcode's range, address advances by special opcode,
@@ -676,6 +686,7 @@ static void asm_test_issue_fixtures(AsmTest* test, const char* directory, bool c
         { asm_test_vmovq_fixture, X86_ARCH_V4 },
         { asm_test_encoding_prefixes, X86_ARCH_ZNVER5 },
         { asm_test_gather_fixture, X86_ARCH_V4 },
+        { asm_test_segment_fixture, X86_ARCH_BASELINE },
         { asm_test_debug_frame_fixture, X86_ARCH_BASELINE },
         { asm_test_both_frames_fixture, X86_ARCH_BASELINE },
         { asm_test_cie_identity_fixture, X86_ARCH_BASELINE },
@@ -714,6 +725,15 @@ static void asm_test_issue_fixtures(AsmTest* test, const char* directory, bool c
     };
     asm_test_bytes(test, "jmp 1f\n{disp32} movl (%rax), %eax\n{disp32} movl %eax, -128(%rsp)\nmovl 4(%rax), %eax\n1:\n", 1, memory, sizeof(memory),
                    "forced memory displacements size the jump across them");
+    // The segment overrides' bytes as GNU as 2.42 writes them, without --cross-check too (#4544).
+    static const uint8_t segments[] = {
+        0x48, 0x8b, 0x04, 0x25, 0x10, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x04, 0x25, 0x10, 0x00, 0x00, 0x00, 0x0f, 0xb6, 0x04, 0x25,
+        0x00, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x00, 0x3e, 0x48, 0x8b, 0x45, 0x08, 0x3e, 0x48, 0x8b, 0x44, 0x24, 0x08, 0x49, 0x8b,
+        0x45, 0x08, 0x3e, 0x67, 0x48, 0x8b, 0x45, 0x08, 0x48, 0x8b, 0x04, 0x28, 0x26, 0x8b, 0x00, 0x26, 0x8b, 0x04, 0x25, 0x10,
+        0x00, 0x00, 0x00, 0x2e, 0x8b, 0x00, 0x3e, 0xf0, 0x83, 0x45, 0x00, 0x01, 0x26, 0x66, 0x8b, 0x06, 0x9b, 0x26, 0xdd, 0x38,
+        0x3e, 0xff, 0x65, 0x08, 0x3e, 0x48, 0x8b, 0x45, 0x08, 0x26, 0x8b, 0x00, 0x9b, 0x3e, 0xd9, 0x7d, 0x00,
+    };
+    asm_test_bytes(test, asm_test_segment_fixture, 1, segments, sizeof(segments), "ES, CS and DS overrides take GNU as's prefixes");
     asm_test_pair(test, BUSTER_S8("{evex} vaddps %ymm1, %ymm2, %ymm3\n"), 0, X86_ARCH_V3);
     // What GNU as refuses too, or what the Link can't hold: @TPOFF in an unsigned field (`movl $x@tpoff, %eax`),
     // @GOTTPOFF without RIP, a 2-byte TLS offset as data, a TLS modifier on a symbol outside a TLS section; .comm's
@@ -730,7 +750,8 @@ static void asm_test_issue_fixtures(AsmTest* test, const char* directory, bool c
     // 0`'s directory, where GNU as takes its working directory. Of string instructions' operands: a destination of
     // another segment than ES, a register of another size than the suffix's, mixed address sizes, Intel's without a
     // size, and, deliberately, AT&T's without one (where GNU as warns and takes 32 bits) and RDI's memory as the source
-    // (where it warns and takes the instruction's own). Of .cfi_sections: a trailing comma, names without a comma, and,
+    // (where it warns and takes the instruction's own). Of segment overrides (#4544): a register's, and, deliberately, two
+    // on one address, which GNU as warns of. Of .cfi_sections: a trailing comma, names without a comma, and,
     // deliberately, .sframe, a choice after the first procedure (which GNU as applies to the procedures after it), and
     // a .debug_frame of the source's own bytes beside CFI's (which GNU as appends to).
     static const char* const rejected[] = {
@@ -774,6 +795,8 @@ static void asm_test_issue_fixtures(AsmTest* test, const char* directory, bool c
         ".text\nstosb %ax, %es:(%rdi)\n",
         ".text\nmovsq (%esi), %es:(%rdi)\n",
         ".intel_syntax noprefix\nmovs es:[rdi], [rsi]\n",
+        ".intel_syntax noprefix\nmov rax, ds:rax\n",
+        ".intel_syntax noprefix\nmov rax, QWORD PTR es:fs:[rax]\n",
         ".text\nmovs (%rsi), %es:(%rdi)\n",
         ".text\nmovsq (%rdi), %es:(%rsi)\n",
         ".section .rodata.str8.8,\"aMS\",@progbits,8\n.quad 0\n",
