@@ -41,7 +41,8 @@
 //       is found in the definition's header (tape_cc_header_take's copy, with its places), and one with the unused
 //       attribute, or that a later parameter's type names, is quiet; a name it can't place leaves
 //   -Wunused-but-set-parameter  one every use of sets, by -Wunused-but-set-variable's rule (the full pipeline's asks a
-//       scalar whose address isn't taken, which the path's reading of a setting gives, and leaves a record's too)
+//       scalar whose address isn't taken, which the path's reading of a setting gives, and leaves a record's too); the
+//       -Wall variant that reports keeps one with the unused attribute untracked, quiet as the full pipeline is (#4675)
 //   -Wsign-compare  a comparison of integers whose common type is unsigned and whose operands' promoted types differ in
 //       sign (check_common_sign_compare), but where the signed operand can't be negative: a constant that isn't, a value
 //       of a narrower unsigned type or _Bool, a truth (a comparison's, a logical operator's, a `!`'s); for == and != an unsigned constant whose bits the common
@@ -375,7 +376,9 @@ static __attribute__((noinline, cold)) void tape_wall_unused(TapeCC* cc, uint32_
 #else
     // (The reporting -Wall variant says an unused parameter, #4647: where it is the first reason, the driver asks it.)
     const bool said = false;
-    cc->tape->bail_reportable |= family == BUSTER_C_TAPE_WALL_UNUSED_PARAMETER && tape_wall_on(cc, family) && cc->bail == NULL && !cc->request->quiet;
+    // (One that only sets a parameter asks it too: the variant finds the parameter's unused attribute, #4675.)
+    const bool parameter_family = family == BUSTER_C_TAPE_WALL_UNUSED_PARAMETER || family == BUSTER_C_TAPE_WALL_UNUSED_BUT_SET_PARAMETER;
+    cc->tape->bail_reportable |= parameter_family && tape_wall_on(cc, family) && cc->bail == NULL && !cc->request->quiet;
 #endif
     if (tape_wall_on(cc, family) && !said)
     {
@@ -452,7 +455,7 @@ static void tape_wall_parameter_list(TapeCC* cc)
 // The token of the parameter `ident`'s name in the list: the first of the list's identifiers that is it, outside a
 // member's access, before a `,`, the list's `)`, a `[` or an attribute (a later parameter's type may name it after);
 // whether its own declaration (between the list's commas around it) has the unused attribute, which the full pipeline
-// keeps quiet on its being unused (not on its being only set), and whether a later parameter's type names it, which the
+// keeps quiet on its being unused and on its being only set (#4675), and whether a later parameter's type names it, which the
 // full pipeline counts as its use. False where the header doesn't have it as the text does.
 static bool tape_wall_parameter_spot(TapeCC* cc, uint32_t ident, TapeReportSpot* spot, bool* attributed, bool* named_later)
 {
@@ -524,8 +527,9 @@ static void tape_wall_parameter(TapeCC* cc, uint32_t ident)
             wall->param_unused[index] = 0;
         }
         wall->param_count = index + 1u;
-        // (One a later parameter's type names is used.)
-        wall->words[ident] = known && named_later ? 0u : wall->words[ident];
+        // (One a later parameter's type names is used; one with the unused attribute is neither family's, as clang's
+        // -Wunused-parameter and DiagnoseUnusedButSetDecl skip it, #4675.)
+        wall->words[ident] = known && (named_later || attributed) ? 0u : wall->words[ident];
     }
 #endif
 }
