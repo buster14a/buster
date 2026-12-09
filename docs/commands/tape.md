@@ -100,8 +100,8 @@ BUSTER_TEST_TAPE_BAILS=bails.txt ./build/compiler -c file.c -o file.o
 each unit the path leaves. With `-MD` and its kin the path writes the dependency rule itself, the full
 pipeline's byte for byte (and a unit it leaves goes to the full pipeline with
 them). `-Wall` goes to the path's -Wall variant (#4250, [-Wall](#-wall-4250)), which
-leaves a unit wherever a warning -Wall turns on could be printed; any other `-W`
-option but `-w` sends a unit to the full pipeline before this path is tried.
+leaves a unit wherever a warning -Wall turns on could be printed, as with `-Wextra`, `-Wpedantic` and `-Wformat=2`
+(#4648); any other `-W` option but `-w` sends a unit to the full pipeline before this path is tried.
 
 ```sh
 ./build/compiler -Wall -c file.c -o file.o   # the -Wall variant: the plain unit's object, or the full pipeline's
@@ -2416,8 +2416,11 @@ takes, besides `-w` and the severity options:
   pipeline compiles quietly;
 - `-Wfatal-errors`, `-Wno-fatal-errors` and `-Wno-system-headers`.
 
-Any other `-W` option (`-Weverything`, `-Wpedantic`, `-Wshadow`, `-Wconversion`, `-Wimplicit-fallthrough`,
-`-Wsystem-headers`, an unknown one) and `-pedantic` still send the unit to the full pipeline first. With
+- `-Wpedantic`, `-pedantic`, `-pedantic-errors`, `-Wformat=2` and `-Wformat-nonliteral` (#4648, below).
+
+Any other `-W` option (`-Weverything`, `-Wshadow`, `-Wconversion`, `-Wimplicit-fallthrough`, `-Wsystem-headers`, an
+unknown one) still sends the unit to the full pipeline first; of those, `-Wshadow`, `-Wconversion`,
+`-Wimplicit-fallthrough` and the others `pp_warning_unimplemented` names are the full pipeline's error. With
 `-Wall -Wextra -Wno-unused-parameter -Wno-sign-compare`, musl's `src/` is written at -Wall's 1,190 and `tests/` at 809;
 the correctness row runs both. `tape_test_warning_errors` holds each kind of option to what it writes or leaves.
 
@@ -2426,6 +2429,30 @@ the correctness row runs both. `tape_test_warning_errors` holds each kind of opt
 ./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 803 tests -- "${H[@]}" -Wall -Wextra
 ./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 809 tests -- "${H[@]}" -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare
 ```
+
+**-Wpedantic and -Wformat=2 (#4648).** What `-Wpedantic`, `-pedantic` and `-pedantic-errors` turn on, the plain unit
+leaves for already where it meets most of it (a GNU line marker, a delimited escape, a cast to a union, `[[]]`
+attributes, a range designator, a complex initializer's components, a `vla` folded to a constant). For the rest the
+-Wall variant leaves, under one family bit (`BUSTER_C_TAPE_WALL_PEDANTIC`, on wherever the full pipeline's policy gives
+any of them: `check_driver_tape_families` asks its checker's ids and the preprocessor's `pp_tape_pedantic_warnings`):
+
+- a unit without a token (`-Wempty-translation-unit`): `BUSTER_TAPE_WALL_FILE_TOKEN` at each file-scope token;
+- a directive between a macro's arguments (`-Wembedded-directive`), in the front (`front_directive`'s `inside`; wider:
+  one a skipped group holds);
+- GNU's `\e` in a literal, in the front's literal lexer;
+- a cast of a record to a record (wider than clang's "C99 forbids casting nonscalar type to the same type": a vector's
+  too);
+- a zero-length array (`-Wzero-length-array`, `tape_cc_array_of`) and an empty record (`-Wgnu-empty-struct`,
+  `-pedantic`'s);
+- a name that isn't a constant's in a constant expression's operand a short circuit or a `?:` doesn't evaluate
+  (`_Static_assert(1 || f(), "")`, `-Wgnu-folding-constant`): `tape_wall_folded`, from the name's hook, inside
+  `tape_cc_constant` (`TapeWall.constant_dead`), but under `sizeof`.
+
+`-Wformat=2` and `-Wformat-nonliteral` turn on `BUSTER_C_TAPE_WALL_FORMAT_NONLITERAL`: a format-checked call whose
+format isn't a string literal leaves (`tape_cc_format_check`; wider than the full pipeline, which says
+`-Wformat-nonliteral` and `-Wmissing-format-attribute` in fewer places than clang). The correctness row runs
+`-Wpedantic -Wformat=2` over `tests/` (942) and c-testsuite's programs (198), and `-Wall -Wpedantic -Wformat=2` over
+musl's `src/` (1,156), each at 0 differ; `tests/tape/pedantic/` has a unit each check leaves and one they write.
 
 What -Wall costs and gains, and the counts of the corpora it takes, are in [the design](../tape-path.md#-wall-4250).
 

@@ -770,6 +770,10 @@ static uint32_t tape_cc_array_of(TapeCC* cc, uint32_t element, uint64_t count, b
     }
     else
     {
+        if (count == 0 && !flexible)
+        {
+            BUSTER_TAPE_WALL_PEDANTIC(cc, "a zero-length array (-Wzero-length-array)");
+        }
         type = tape_cc_type_new(cc, (TapeType){ .kind = TAPE_TYPE_ARRAY, .flags = (uint8_t)(flexible ? BUSTER_TAPE_TYPE_FLEXIBLE : BUSTER_TAPE_TYPE_COMPLETE), .abi = BUSTER_TAPE_ABI_MEMORY,
                                                 .marks = (uint8_t)(tape_cc_is_aligned_view(cc, element) ? BUSTER_TAPE_MARK_ALIGNED_VIEW : 0u), .size = (uint32_t)(element_size * count),
                                                 .align = element_align, .inner = element, .count = (uint32_t)count },
@@ -6920,6 +6924,10 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                                       (BUSTER_TAPE_CLASS_BIT(tape_cc_class(cc, last)) & (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_ARRAY) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_RECORD))) != 0 &&
                                       (cc->types[last >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0;
                 record->flags |= BUSTER_TAPE_TYPE_COMPLETE | (f->packed ? BUSTER_TAPE_TYPE_PACKED : 0) | (flexible ? BUSTER_TAPE_TYPE_FLEXIBLE : 0);
+                if (count == 0)
+                {
+                    BUSTER_TAPE_WALL_PEDANTIC(cc, "an empty record (-Wgnu-empty-struct)");
+                }
                 cc->packed_records += (uint32_t)(f->packed && !cc->request->quiet);
                 record->qualified = f->qualified;
                 record->abi = f->memory || size > 16u || size == 0 ? BUSTER_TAPE_ABI_MEMORY : f->abi;

@@ -514,6 +514,11 @@ static bool tape_cc_constant(TapeCC* cc, TapeValue* out)
 {
     tape_cc_dead_enter(cc);
     cc->constant += 1;
+#if BUSTER_TAPE_WALL
+    // (Its own dead code's depth: an operand deeper is one a short circuit or a ?: doesn't evaluate, #4648.)
+    const uint32_t wall_dead = cc->wall->constant_dead;
+    cc->wall->constant_dead = cc->dead;
+#endif
     const uint32_t constant_p = cc->constant_p;
     cc->constant_p = 0;
     tape_cc_expr(cc, BUSTER_TAPE_EXPR_NO_COMMA);
@@ -521,6 +526,9 @@ static bool tape_cc_constant(TapeCC* cc, TapeValue* out)
     (void)tape_cc_decay(cc, v);
     cc->constant_p = constant_p;
     cc->constant -= 1;
+#if BUSTER_TAPE_WALL
+    cc->wall->constant_dead = wall_dead;
+#endif
     const TapeValue value = *v;
     tape_cc_discard(cc, v);
     cc->vtop -= 1;
@@ -13615,6 +13623,7 @@ static void tape_cc_run_until_eof(TapeCC* cc)
     while (running && cc->bail == NULL)
     {
         const uint32_t kind = tape_cc_peek(cc, 0);
+        BUSTER_TAPE_WALL_FILE_TOKEN(cc, kind);
         if (kind == TAPE_EOF)
         {
 #if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT

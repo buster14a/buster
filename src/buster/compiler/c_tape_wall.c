@@ -33,6 +33,15 @@
 //       builder's: read from the tokens beside a logical operator or an equality (below, tape_wall_logic)
 //   -Wunknown-pragmas  in the front: a #pragma no handler knows (front_pragma_unknown), which leaves there
 //
+// With -Wpedantic, -pedantic or -pedantic-errors (#4648), what the full pipeline gives that the plain unit takes: a unit
+// without a token (-Wempty-translation-unit), a directive between a macro's arguments (-Wembedded-directive, in the
+// front), GNU's \e (in the front), a cast of a record to a record (wider than clang's own type's), a zero-length array
+// (-Wzero-length-array), an empty record (-Wgnu-empty-struct, -pedantic's), and a name that isn't a constant in a
+// constant expression's operand a short circuit doesn't evaluate (-Wgnu-folding-constant). The rest of what they turn on the plain
+// unit leaves for already (a GNU line marker, a delimited escape, a cast to a union, [[]] attributes, a range designator,
+// a complex initializer's components). With -Wformat=2 or -Wformat-nonliteral, a format-checked call whose format isn't a
+// string literal leaves (tape_cc_format_check).
+//
 // With -Wextra, its three the full pipeline gives (c_check_warning_policy.c's `wextra`, #4250's third slice):
 //
 //   -Wunused-parameter  a definition's named parameter its body never names (check_input_binding_answers' `parameter`),
@@ -111,6 +120,8 @@ struct TapeWall
     uint32_t jumps;            // the returns, breaks and gotos read
     uint32_t families;         // the families the command turns on (CTapeRequest.wall_families)
     uint32_t truths;           // a comparison's operands that are truths, 1 the left's and 2 the right's, while it reduces
+    uint32_t tokens;           // a token at file scope was read: the unit isn't empty (-Wempty-translation-unit)
+    uint32_t constant_dead;    // the dead code's depth of the constant expression being read (tape_cc_constant)
     uint32_t loop_count;
     TapeWallLoop loops[BUSTER_TAPE_WALL_LOOPS];
 #if BUSTER_TAPE_REPORT
@@ -296,9 +307,23 @@ static __attribute__((noinline)) void tape_wall_named(TapeCC* cc, const uint8_t*
     }
 }
 
+// A name that isn't a constant's, read in a constant expression's operand that isn't evaluated (`1 || f()`): the full
+// pipeline folds the expression as GNU's extension, which -Wpedantic speaks of (-Wgnu-folding-constant, #4648).
+static __attribute__((noinline, cold)) void tape_wall_folded(TapeCC* cc, uint32_t ident)
+{
+    if (cc->bindings[ident].kind != TAPE_VALUE_IMM)
+    {
+        tape_wall_pedantic(cc, "a name that isn't a constant in a constant expression's unevaluated operand (-Wgnu-folding-constant)");
+    }
+}
+
 static inline void tape_wall_name(TapeCC* cc, const uint8_t* at, const uint32_t* data)
 {
     const TapeWall* const wall = cc->wall;
+    if (__builtin_expect(cc->constant != 0 && cc->dead > wall->constant_dead && cc->unevaluated == 0, 0))
+    {
+        tape_wall_folded(cc, data[0]);
+    }
     if ((wall->words[data[0]] | wall->loop_count) != 0 || at[1] == TAPE_ASSIGN)
     {
         tape_wall_named(cc, at, data);
@@ -738,10 +763,24 @@ static void tape_wall_function_end(TapeCC* cc)
     }
 }
 
-// The unit's end: a function or an object with internal linkage that nothing named leaves.
+// A construct -Wpedantic speaks of (#4648), `reason` what it is: the variant leaves where the command turns it on.
+static __attribute__((noinline, cold)) void tape_wall_pedantic(TapeCC* cc, const char* reason)
+{
+    if (tape_wall_on(cc, BUSTER_C_TAPE_WALL_PEDANTIC))
+    {
+        tape_cc_bail_warning(cc, reason);
+    }
+}
+
+// The unit's end: a function or an object with internal linkage that nothing named leaves; so does a unit without a
+// token, with -Wpedantic (-Wempty-translation-unit).
 static void tape_wall_unit_end(TapeCC* cc)
 {
     const TapeWall* const wall = cc->wall;
+    if (wall->tokens == 0)
+    {
+        tape_wall_pedantic(cc, "a unit without a token (-Wempty-translation-unit)");
+    }
     for (uint32_t i = 0; i < wall->static_count; i += 1)
     {
         const uint32_t word = wall->words[wall->statics[i]];

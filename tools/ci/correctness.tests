@@ -424,6 +424,21 @@ for set in "809 tests" "1190 $musl/src"; do
     cat "$directory/run.txt"
     grep -q "^test-tape: with --tape-pipe: 0 files not the default compile; the same object for \([0-9]*\) of the tape path's \1, \1 of those piped$" "$directory/run.txt"
 done
+# -Wpedantic and -Wformat=2 (#4648), which the -Wall variant takes with its checks of what they turn on (an empty unit, a
+# directive between a macro's arguments, GNU's \e, a record cast to its own type, a zero-length array, GNU folding of a
+# constant's unevaluated operand, a format that isn't a literal; tests/tape/pedantic/ has a unit each leaves and one
+# they write): tests/ and c-testsuite's programs alone, musl's src/ with -Wall too.
+for set in "942 tests" "198 build/c-testsuite/tests/single-exec" "1156 $musl/src"; do
+    options=("${corpus[@]}" -Wpedantic -Wformat=2)
+    if [ "${set#* }" = "$musl/src" ]; then
+        options=(-std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 -I "$musl/arch/x86_64" -I "$musl/arch/generic" -I "$BUSTER_CORPUS/musl-generated/obj/src/internal"
+                 -I "$musl/src/include" -I "$musl/src/internal" -I "$BUSTER_CORPUS/musl-generated/obj/include" -I "$musl/include" -Wall -Wpedantic -Wformat=2)
+    fi
+    "$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor "${set%% *}" "${set#* }" -- "${options[@]}" \
+        > "$directory/run.txt" 2>&1 || { cat "$directory/run.txt"; exit 1; }
+    cat "$directory/run.txt"
+    grep -q "^test-tape: with --tape-pipe: 0 files not the default compile; the same object for \([0-9]*\) of the tape path's \1, \1 of those piped$" "$directory/run.txt"
+done
 == Hold the tape path's -S text to its -c object [4 CPUs]
 # #3817's step 2: -S of one C file prints the object the tape path made of it (c_tape_assembly.c) where the path takes
 # the unit. Every C file under tests/, c-testsuite's programs (with -g --tape too), musl's src/ and SQLite's two files
