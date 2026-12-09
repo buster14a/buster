@@ -644,9 +644,10 @@ struct TapeFront
     uint8_t loc_macro_c1[64];    // second byte (0 if length == 1)
     uint32_t loc_macro_count;    // > 64: overflow (disables system-header raw function deferral)
     uint32_t loc_checked_to;     // first F->macros[] index not yet scanned by front_loc_sync (0 = none scanned yet)
-    uint8_t loc_pair_c0[4];      // up to 4 deduplicated (c0, c1) prefixes for inline AVX-512 prefiltering
-    uint8_t loc_pair_c1[4];
-    uint32_t loc_pair_count;     // > 4: fall back to front_raw_chunk_has_loc_slow
+    uint8_t loc_lut_c0[64];      // AVX-512 vpermb 8-group mask by (c0 - 0x40) & 63 for up to 64 loc macros (#4592)
+    uint8_t loc_lut_c1[64];      // AVX-512 vpermb 8-group mask by c1 & 63 (all bits set if len == 1)
+    uint8_t loc_lut_c2[64];      // AVX-512 vpermb 8-group mask by c2 & 63 (all bits set if len <= 2)
+    uint8_t loc_lut_fallback;    // nonzero if any loc macro starts outside [0x40..0x7F]
     uint32_t window_target;    // new tokens a refill aims for (a test knob: tape_front_window)
     uint32_t segment_target;
     uint32_t base_file_string; // __BASE_FILE__'s string + 1
@@ -4549,24 +4550,32 @@ static inline void front_loc_record_meta(TapeFront* F, uint32_t idx, uint32_t mi
     const uint32_t nlen = tape_ident_length(&F->tape->idents, mid);
     const uint8_t c0 = nlen >= 1u ? (uint8_t)name[0] : 0u;
     const uint8_t c1 = nlen >= 2u ? (uint8_t)name[1] : 0u;
+    const uint8_t c2 = nlen >= 3u ? (uint8_t)name[2] : 0u;
     F->loc_macro_c0[idx] = c0;
     F->loc_macro_c1[idx] = c1;
-    uint32_t pcount = F->loc_pair_count;
-    if (pcount <= 4u)
+    if (c0 < 0x40u || c0 >= 0x80u)
     {
-        bool seen = false;
-        for (uint32_t p = 0; p < pcount && !seen; p += 1u)
+        F->loc_lut_fallback = 1u;
+    }
+    else
+    {
+        const uint8_t gbit = (uint8_t)(1u << (idx & 7u));
+        F->loc_lut_c0[c0 - 0x40u] |= gbit;
+        if (nlen >= 2u)
         {
-            seen = F->loc_pair_c0[p] == c0 && F->loc_pair_c1[p] == c1;
+            F->loc_lut_c1[c1 & 63u] |= gbit;
         }
-        if (!seen)
+        else
         {
-            if (pcount < 4u)
-            {
-                F->loc_pair_c0[pcount] = c0;
-                F->loc_pair_c1[pcount] = c1;
-            }
-            F->loc_pair_count = pcount + 1u;
+            _mm512_storeu_si512(F->loc_lut_c1, _mm512_or_si512(_mm512_loadu_si512(F->loc_lut_c1), _mm512_set1_epi8((char)gbit)));
+        }
+        if (nlen >= 3u)
+        {
+            F->loc_lut_c2[c2 & 63u] |= gbit;
+        }
+        else
+        {
+            _mm512_storeu_si512(F->loc_lut_c2, _mm512_or_si512(_mm512_loadu_si512(F->loc_lut_c2), _mm512_set1_epi8((char)gbit)));
         }
     }
 }
@@ -11151,7 +11160,7 @@ static bool front_file_load(TapeFront* F, int fd, uint32_t info_index, const str
         }
     }
 #endif
-    if (!done && cached_stat == NULL && !F->any_once)
+    if (!done && cached_stat == NULL && !F->any_once && F->bytes_included < BUSTER_FRONT_MAPPED_BYTES)
     {
         const uint64_t start = (F->heap_used + 63u) & ~UINT64_C(63);
         const uint64_t overhead = BUSTER_FRONT_TEXT_PAD * 2u;
@@ -11284,7 +11293,7 @@ static uint64_t front_include_hash(const uint8_t* name, uint32_t length, uint32_
 #define BUSTER_FRONT_LISTING_NAMES 1u    // directory_names holds its names
 #define BUSTER_FRONT_LISTING_ASKED 2u    // its names can't stand for its lookups: every question is asked
 #define BUSTER_FRONT_LISTED_NAMES 4096u  // a directory of more names isn't listed
-#define BUSTER_FRONT_LISTED_BYTES 65536u // nor one larger than this
+#define BUSTER_FRONT_LISTED_BYTES 262144u // nor one larger than this (covers ext4 /usr/include while capping at 4,096 names)
 #define BUSTER_FRONT_LISTING_MISSES 2u   // the misses a directory is listed at
 
 // A test's: the questions the last unit's lists answered, counted where the test asks for it alone
@@ -13392,7 +13401,15 @@ static inline __attribute__((always_inline)) TapeSlot* front_intern_slot_missing
             slot->kind = TAPE_IDENT;
             slot->flags = 0;
             idents->slot_of[id] = dst_at;
-            _mm512_storeu_si512(idents->bytes + idents->bytes_used, _mm512_maskz_loadu_epi8(_bzhi_u64(~UINT64_C(0), length), text));
+            if (__builtin_expect(length <= 16u, 1))
+            {
+                _mm_storeu_si128((__m128i*)(idents->bytes + idents->bytes_used), key);
+                idents->bytes[idents->bytes_used + length] = 0;
+            }
+            else
+            {
+                _mm512_storeu_si512(idents->bytes + idents->bytes_used, _mm512_maskz_loadu_epi8(_bzhi_u64(~UINT64_C(0), length), text));
+            }
             idents->bytes_used += length + 1u;
         }
         else
@@ -15626,7 +15643,7 @@ static inline bool front_raw_is_word(const uint8_t* base, const uint8_t* p, cons
 }
 
 // Cold check for __COUNTER__/__LINE__/__FILE__/_Pragma or any tracked loc_macro inside a 64-byte raw function chunk.
-static __attribute__((noinline, cold)) bool front_raw_chunk_has_loc_slow(const TapeFront* F, const uint8_t* region_start, const uint8_t* chunk, const uint8_t* region_end, __m512i v0, __m512i v1, uint64_t vmask, uint64_t direct)
+static __attribute__((noinline, cold)) bool front_raw_chunk_has_loc_slow(const TapeFront* F, const uint8_t* region_start, const uint8_t* chunk, const uint8_t* region_end, __m512i v0, __m512i v1, uint64_t vmask, uint64_t direct, uint64_t macro_hit)
 {
     bool found = false;
     while (direct != 0 && !found)
@@ -15635,10 +15652,11 @@ static __attribute__((noinline, cold)) bool front_raw_chunk_has_loc_slow(const T
         direct &= direct - 1u;
         found = front_loc_is_builtin_word(region_start, chunk + bit, region_end);
     }
-    const uint32_t n = F->loc_macro_count <= 64u ? F->loc_macro_count : 0u;
+    const uint64_t search_mask = F->loc_lut_fallback != 0 ? vmask : macro_hit;
+    const uint32_t n = (search_mask != 0 && F->loc_macro_count <= 64u) ? F->loc_macro_count : 0u;
     for (uint32_t k = 0; k < n && !found; k += 1u)
     {
-        uint64_t hits = _mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8((char)F->loc_macro_c0[k])) & vmask;
+        uint64_t hits = _mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8((char)F->loc_macro_c0[k])) & search_mask;
         if (hits != 0 && F->loc_macro_c1[k] != 0)
         {
             hits &= _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8((char)F->loc_macro_c1[k]));
@@ -15676,20 +15694,17 @@ static inline bool front_raw_chunk_has_loc(const TapeFront* F, const uint8_t* re
     const uint64_t p1 = _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('P')) & _mm512_cmpeq_epi8_mask(v2, _mm512_set1_epi8('r'));
     const uint64_t direct = ((u0 & u1 & up2 & b3) | (u0 & p1)) & vmask;
     uint64_t macro_hit = 0;
-    const uint32_t pcount = F->loc_pair_count;
-    if (pcount != 0)
+    if (F->loc_macro_count != 0)
     {
-        if (pcount <= 4u)
+        if (__builtin_expect(F->loc_lut_fallback == 0, 1))
         {
-            for (uint32_t k = 0; k < pcount; k += 1u)
-            {
-                uint64_t h = _mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8((char)F->loc_pair_c0[k])) & vmask;
-                if (F->loc_pair_c1[k] != 0)
-                {
-                    h &= _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8((char)F->loc_pair_c1[k]));
-                }
-                macro_hit |= h;
-            }
+            // 3-char (c0, c1, c2) AVX-512 vpermb 8-group filter covering all <= 64 tracked loc macros in 6 uOps (#4592).
+            const __m512i v0_adj = _mm512_sub_epi8(v0, _mm512_set1_epi8(0x40));
+            const uint64_t in_alpha = _mm512_cmplt_epu8_mask(v0_adj, _mm512_set1_epi8(64));
+            const __m512i m0 = _mm512_permutexvar_epi8(v0_adj, _mm512_loadu_si512(F->loc_lut_c0));
+            const __m512i m1 = _mm512_permutexvar_epi8(v1, _mm512_loadu_si512(F->loc_lut_c1));
+            const __m512i m2 = _mm512_permutexvar_epi8(v2, _mm512_loadu_si512(F->loc_lut_c2));
+            macro_hit = _mm512_test_epi8_mask(m0, _mm512_and_si512(m1, m2)) & in_alpha & vmask;
         }
         else
         {
@@ -15697,7 +15712,7 @@ static inline bool front_raw_chunk_has_loc(const TapeFront* F, const uint8_t* re
         }
     }
     return __builtin_expect((direct | macro_hit) != 0, 0) &&
-           front_raw_chunk_has_loc_slow(F, region_start, chunk, region_end, v0, v1, vmask, direct);
+           front_raw_chunk_has_loc_slow(F, region_start, chunk, region_end, v0, v1, vmask, direct, macro_hit);
 }
 
 // Skip consecutive system-header `static __inline__` nodebug function definitions (Clang's *intrin*.h headers)
@@ -18993,7 +19008,6 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
         ok = F->includes != NULL && F->info_paths != NULL &&
              front_sink_init(F, &F->raw, medium_compact ? 4096u : first->segment * 2u, true) &&
              front_sink_init(F, &F->line, medium_compact ? 256u : first->line, false) &&
-             front_sink_init(F, &F->paste, 64, false) &&
              front_tape_reserve(F, medium_compact ? 16384u : first->window * 2u) &&
              front_reserve(F, &F->names, &F->names_capacity, 0, medium_compact ? 4096u : first->names, 1, 0) &&
              front_reserve(F, &F->macros, &F->macro_capacity, 0, medium_compact ? 256u : scale + first->macros, sizeof(FrontMacro), 0) &&
@@ -19023,9 +19037,12 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
         // The texts' blocks, each with its padding and its alignment (front_text_alloc): __FLT_EVAL_METHOD__'s line,
         // the predefined macros', and the command line's macros' lines (their block, then its copy). The call's last
         // page is the one they end in.
+        // Lazy predefines index request->predefines_text in place without copying into F->text, so only populate the
+        // predef slot table and command-line macros here instead of over-populating predefines_length (~20 KB = 5 pages, #4595).
         ok = front_words_reserve(F, F->raw.capacity + BUSTER_FRONT_SLACK);
-        uint64_t texts = 64u + 2u * BUSTER_FRONT_TEXT_PAD + 64u;
-        texts += request->predefines_path == NULL ? request->predefines_length + 2u * BUSTER_FRONT_TEXT_PAD + 64u : 0;
+        uint64_t texts = request->predefines_path == NULL && request->predefines_text != NULL && request->predefines_length != 0
+                             ? (uint64_t)BUSTER_FRONT_PREDEF_SLOTS * sizeof(FrontPredefSlot) + 64u
+                             : 64u + 2u * BUSTER_FRONT_TEXT_PAD + 64u;
         uint64_t macros = 16u;
         for (uint32_t i = 0; i < request->macro_count; i += 1)
         {
@@ -19360,7 +19377,6 @@ static bool tape_front_open_cached(Tape* tape, TapeArena* arena, const CTapeRequ
         ok = F->includes != NULL && F->info_paths != NULL &&
              front_sink_init(F, &F->raw, tiny ? 2048u : 4096u, true) &&
              front_sink_init(F, &F->line, 256u, false) &&
-             front_sink_init(F, &F->paste, 64u, false) &&
              front_tape_reserve(F, tiny ? 4096u : 16384u) &&
              front_reserve(F, &F->names, &F->names_capacity, 0, tiny ? 4096u : 8192u, 1, 0) &&
              front_reserve(F, &F->macros, &F->macro_capacity, 0, tiny ? 256u : 512u, sizeof(FrontMacro), 0) &&
@@ -19761,12 +19777,13 @@ static bool tape_front_snap_restore_front(Tape* tape, CTapeLaneCache* cache, con
         }
         F->loc_macro_count = snap->loc_macro_count;
         F->loc_checked_to = snap->loc_checked_to;
-        F->loc_pair_count = snap->loc_pair_count;
+        F->loc_lut_fallback = snap->loc_lut_fallback;
         memcpy(F->loc_macro_ids, snap->loc_macro_ids, sizeof(F->loc_macro_ids));
         memcpy(F->loc_macro_c0, snap->loc_macro_c0, sizeof(F->loc_macro_c0));
         memcpy(F->loc_macro_c1, snap->loc_macro_c1, sizeof(F->loc_macro_c1));
-        memcpy(F->loc_pair_c0, snap->loc_pair_c0, sizeof(F->loc_pair_c0));
-        memcpy(F->loc_pair_c1, snap->loc_pair_c1, sizeof(F->loc_pair_c1));
+        memcpy(F->loc_lut_c0, snap->loc_lut_c0, sizeof(F->loc_lut_c0));
+        memcpy(F->loc_lut_c1, snap->loc_lut_c1, sizeof(F->loc_lut_c1));
+        memcpy(F->loc_lut_c2, snap->loc_lut_c2, sizeof(F->loc_lut_c2));
         F->bytes_included = snap->bytes_included;
         tape->tokens = snap->tokens_emitted;
         F->any_once = snap->any_once != 0;
@@ -20177,12 +20194,13 @@ static bool tape_front_snap_capture_front(Tape* tape, TapePreambleSnap* snap, ui
     snap->predef_info = F->predef_info;
     snap->loc_macro_count = F->loc_macro_count;
     snap->loc_checked_to = F->loc_checked_to;
-    snap->loc_pair_count = F->loc_pair_count;
+    snap->loc_lut_fallback = F->loc_lut_fallback;
     memcpy(snap->loc_macro_ids, F->loc_macro_ids, sizeof(snap->loc_macro_ids));
     memcpy(snap->loc_macro_c0, F->loc_macro_c0, sizeof(snap->loc_macro_c0));
     memcpy(snap->loc_macro_c1, F->loc_macro_c1, sizeof(snap->loc_macro_c1));
-    memcpy(snap->loc_pair_c0, F->loc_pair_c0, sizeof(snap->loc_pair_c0));
-    memcpy(snap->loc_pair_c1, F->loc_pair_c1, sizeof(snap->loc_pair_c1));
+    memcpy(snap->loc_lut_c0, F->loc_lut_c0, sizeof(snap->loc_lut_c0));
+    memcpy(snap->loc_lut_c1, F->loc_lut_c1, sizeof(snap->loc_lut_c1));
+    memcpy(snap->loc_lut_c2, F->loc_lut_c2, sizeof(snap->loc_lut_c2));
     snap->bytes_included = F->bytes_included;
     snap->tokens_emitted = tape->tokens != 0 ? tape->tokens - 1u : 0u;
     snap->any_once = (uint8_t)F->any_once;
