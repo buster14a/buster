@@ -1160,6 +1160,20 @@ the definition warns, and so does that declaration, in its "conflicting with
 a subsequent definition" form, as for any other name; clang exempts a
 library builtin's unprototyped declaration only from its merge with a later
 written prototype (`check_input_non_prototype_merge`, #4532).
+An identifier-list definition with parameters whose earlier file-scope
+declaration was written without a prototype (an empty list, or an earlier
+identifier-list definition it redefines, merged with a builtin or not)
+gives that declaration the declaration form, "conflicting with a subsequent
+definition", after the definition's own warning, as clang's
+`ActOnFinishFunctionBody` does; not where the definition's type conflicts
+with it or the earlier one is itself an invalid redefinition
+(`check_input_non_prototype_merge`). A redefinition's error at the same name
+keeps the definition's warning after it (#4533).
+A declaration without a prototype of an enabled library builtin with no
+visible predecessor, in a block or at file scope, merges with the builtin's
+implicit declaration and takes its prototype in the composite type
+(`check_input_library_first_declaration`, #4534), so a call through it is
+checked against that prototype and gets no warning.
 Known direct calls with a wrong count have a separate arity warning.
 Source-ordered diagnostic pragmas control them, including promotion to errors,
 and quiet mode suppresses warnings. Calls in source-only `sizeof`/`typeof`
@@ -7572,7 +7586,9 @@ parentheses, whose operand is an array decayed to the operator's own type
 operation will return size of 'int *' instead of 'int[10]'" at the operator,
 once for each such operand, the array's type as written; published past the
 `sizeof`'s `)`, after its operand's `-Wunevaluated-expression`. Not alignof's
-operand. `-Wshift-op-parentheses` (#2264, on
+operand, nor where a postfix operator past the `)` takes the parentheses as its
+operand (`sizeof (a + 1)[0]`, `sizeof (p + 1)->y`: clang's operand is then the
+postfix expression; Lua's ldump.c, #4604). `-Wshift-op-parentheses` (#2264, on
 by default, `-Wparentheses`' and so `-Wall`'s,
 `check_common_shift_op_parentheses`) is clang's `DiagnoseAdditionInShift`:
 each operand of a `<<` or `>>` that is an unparenthesized `+` or `-`, the left

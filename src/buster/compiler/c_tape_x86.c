@@ -74,6 +74,7 @@ typedef enum TapeBasic
     TAPE_BASIC_UNSUPPORTED,    // __float128, whose size and alignment are known but whose values leave the path
     TAPE_BASIC_INT128,
     TAPE_BASIC_UINT128,
+    TAPE_BASIC_FLOAT128,       // __float128: IEEE binary128, its values objects of 16 bytes (c_tape_f128.c, #4246)
     TAPE_BASIC_UNKNOWN_LAYOUT, // _Complex, _Atomic, _Float16 or __bf16: layout needs the full pipeline
     TAPE_BASIC_VA_TAG,         // the record of __builtin_va_list's one element
     TAPE_BASIC_VA_LIST,        // __builtin_va_list: an array of one of them
@@ -96,6 +97,7 @@ typedef enum TapeBasic
 #define BUSTER_TAPE_T_UNKNOWN_LAYOUT BUSTER_TAPE_TYPE(TAPE_BASIC_UNKNOWN_LAYOUT)
 #define BUSTER_TAPE_T_INT128 BUSTER_TAPE_TYPE(TAPE_BASIC_INT128)
 #define BUSTER_TAPE_T_UINT128 BUSTER_TAPE_TYPE(TAPE_BASIC_UINT128)
+#define BUSTER_TAPE_T_FLOAT128 BUSTER_TAPE_TYPE(TAPE_BASIC_FLOAT128)
 #define BUSTER_TAPE_CLASSES_WIDE128 (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I128) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U128))
 #define BUSTER_TAPE_T_VA_LIST BUSTER_TAPE_TYPE(TAPE_BASIC_VA_LIST)
 
@@ -123,6 +125,7 @@ typedef enum TapeClass
     TAPE_CLASS_UNSUPPORTED,
     TAPE_CLASS_I128,           // 128-bit integers: an object of 16 bytes, or a 64-bit value extended (c_tape_values.c)
     TAPE_CLASS_U128,
+    TAPE_CLASS_F128,           // __float128: an object of 16 bytes or a constant of the pool (c_tape_f128.c, #4246)
     TAPE_CLASS_COUNT
 } TapeClass;
 
@@ -136,7 +139,7 @@ typedef enum TapeClass
 // The arithmetic classes a register holds, and with long double (an object or a constant: c_tape_f80.c) and the
 // 128-bit integers (tape_cc_wide_to_flags, #3820) every class a condition tests.
 #define BUSTER_TAPE_CLASSES_ARITHMETIC (BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_FLOAT)
-#define BUSTER_TAPE_CLASSES_TRUTH (BUSTER_TAPE_CLASSES_SCALAR | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80) | BUSTER_TAPE_CLASSES_WIDE128)
+#define BUSTER_TAPE_CLASSES_TRUTH (BUSTER_TAPE_CLASSES_SCALAR | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80) | BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F128))
 #define BUSTER_TAPE_CLASSES_WIDE (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I64) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U64) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR))
 #define BUSTER_TAPE_CLASSES_SIGNED (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I16) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I64))
 #define BUSTER_TAPE_CLASSES_NARROW (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I16) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U16) | \
@@ -164,6 +167,7 @@ static const uint8_t tape_class_sizes[TAPE_CLASS_COUNT] = {
     [TAPE_CLASS_F80] = 16,
     [TAPE_CLASS_I128] = 16,
     [TAPE_CLASS_U128] = 16,
+    [TAPE_CLASS_F128] = 16,
 };
 
 typedef enum TapeTypeKind
@@ -693,6 +697,26 @@ struct TapeWeakAlias
                                // the clone's order above
 };
 
+// A typeof's operand, or an __auto_type's initializer, typed before the specifiers that hold it are read
+// (c_tape_typeof.c, #4249): the typeof's or the __auto_type's token (a window position, which tape_cc_refill moves
+// with the window), the token after it as the specifier reader goes on, and the type.
+#define BUSTER_TAPE_TYPEOFS 16u
+// The flags of a frame that reads one ahead in an expression: the typeof's token after the construct's first token
+// (0 to 2), and what the operand is.
+#define BUSTER_TAPE_TYPEOF_OFFSET 0x03u
+#define BUSTER_TAPE_TYPEOF_AUTO 0x04u        // an __auto_type's initializer, which ends at `;`
+#define BUSTER_TAPE_TYPEOF_STATEMENT 0x08u   // ... in a statement expression, whose statements read on after it
+
+typedef struct TapeTypeof TapeTypeof;
+struct TapeTypeof
+{
+    uint32_t at;
+    uint32_t end;
+    uint32_t type;
+    uint32_t own_const;        // a pointer const itself (BUSTER_TAPE_VALUE_OWN_CONST's sense)
+    const uint8_t* kinds;      // the tokens' array `at` is a place of (the window's, or a replayed run's)
+};
+
 typedef struct TapeCC TapeCC;
 struct TapeCC
 {
@@ -836,6 +860,8 @@ struct TapeCC
     uint32_t label_ref_count;
     uint32_t label_ref_capacity;
     uint32_t asm_local_count;
+    uint32_t asm_unique;       // the asm statements compiled so far: %='s number (c_tape_asm.c)
+    struct TapeAsmCache* asm_cache; // the templates assembled so far (c_tape_asm.c), from the first asm statement on
     bool computed_gotos;       // the function has a `goto *`,
     bool label_addresses;      // and a `&&name`
 
@@ -915,6 +941,7 @@ struct TapeCC
     uint32_t array_params;     // ... and declared as arrays
     uint32_t const_params;     // ... and that are pointers const themselves (BUSTER_TAPE_VALUE_OWN_CONST)
     bool function_noreturn;    // the function being compiled is noreturn: a return, or its end reached, leaves (#3820)
+    uint8_t musttail;          // inside a musttail return (tape_cc_musttail, #4245): 1, and 2 once its call is a jump
     bool function_popcnt;      // the command-line target permits POPCNT and this function has no target override
     // Target features (#3820): beside each function symbol its always_inline, flatten and target attributes, the last
     // one's features (BUSTER_TAPE_TARGET_*) and its string's index from 1 (the high half); the unit's features and the
@@ -942,6 +969,7 @@ struct TapeCC
     uint32_t transparent_count;
     uint32_t unevaluated;      // sizeof's, _Alignof's or a _Generic's controlling operands open: an assignment, ++ or --
                                // there is -Wunevaluated-expression's (#3820)
+    uint32_t typeof_unevaluated; // ... of those, typeof's operands (c_tape_typeof.c), whose effects clang doesn't question
     // 1-entry cached pre-decoded flat-struct layout for tape_cc_init_struct_rows (#3743).
     uint32_t row_cache_type;
     uint32_t row_cache_mcount;
@@ -1027,6 +1055,10 @@ struct TapeCC
     uint32_t attribute_ids[128];
     uint8_t* attribute_actions;    // an identifier's attribute action + 1 (0: not an attribute's name), by its slot (#3820)
     uint32_t mode_ids[16];
+    // libgcc's 128-bit helpers' symbols, 0 before a call (c_tape_i128.c), and how many the unit made: past the
+    // builtin ids' block a preamble snapshot restores (c_tape_cache.c), and a unit with any takes no snapshot.
+    uint32_t wide_helpers[48];
+    uint32_t wide_helper_count;
     TapeArena* arena;
 
     TapeValue values[BUSTER_TAPE_VALUE_STACK];
@@ -1048,6 +1080,10 @@ struct TapeCC
     uint32_t weak_clones;      // the clones made so far: each alias's order among them (tape_cc_weak_clone)
     uint32_t symbol_hooks;     // nonzero once #pragma weak or GCC visibility looks at each declaration with linkage:
                                // tape_cc_declared_first's and _again's one test
+    // The library builtins' symbols (`__builtin_memset`'s memset, tape_cc_builtin_library, #4253): those made before
+    // the library function was declared carry its name in TapeObjSym.name.
+    uint32_t library_builtin_count;
+    uint32_t library_builtins[8];
     // The floating-point pragmas (#4248, tape_cc_pragma_fp): whether the window's first token stands at a block's start
     // (tape_cc_refill's look back, for tape_cc_block_start's past it), and the states float_control(push) kept.
     bool window_block_start;
@@ -1096,6 +1132,11 @@ struct TapeCC
     uint32_t compound_frame_count;
     TapeStmtExpr stmt_exprs[BUSTER_TAPE_STMT_EXPR_OPEN];
     uint32_t stmt_expr_count;
+    // Types of typeof's operands and __auto_type's initializers, read ahead of their specifiers (c_tape_typeof.c): a
+    // ring, its newest at typeof_count - 1.
+    TapeTypeof typeofs[BUSTER_TAPE_TYPEOFS];
+    uint32_t typeof_count;
+    uint32_t windows;          // the windows tape_cc_refill has moved to: a declaration's tokens still where they were
 #if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
     CTapeLaneCache* lane_cache;
     uint32_t decl_rec_ridx;

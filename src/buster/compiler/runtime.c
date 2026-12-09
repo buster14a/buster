@@ -532,6 +532,9 @@ struct RuntimeLibraryVersions
 {
     String8* dependencies;
     uint32_t dependency_count;
+    // Where GNU ld's DT_NEEDED search looks for the library's own DT_NEEDED names (#4325): its DT_RUNPATH, or without
+    // one its DT_RPATH, as GNU ld takes them; empty for neither.
+    String8 search_path;
     String8* reference_versions;
     String8* reference_files;
     RuntimeHiddenExports hidden;
@@ -2206,6 +2209,8 @@ static RuntimeError runtime_library_dependencies(String8 bytes, Arena* arena, Ru
     result = result == RUNTIME_ERROR_NONE && linked && names == 0 ? RUNTIME_ERROR_MEMORY : result;
     uint32_t found = 0;
     bool ended = false;
+    String8 runpath = { 0 };
+    String8 rpath = { 0 };
     for (uint64_t i = 0; result == RUNTIME_ERROR_NONE && names != 0 && !ended && i < count; i += 1)
     {
         Elf64_Dyn entry;
@@ -2216,9 +2221,17 @@ static RuntimeError runtime_library_dependencies(String8 bytes, Arena* arena, Ru
             result = import_string(strings, entry.d_un.d_val, &names[found]) ? result : RUNTIME_ERROR_IMPORT;
             found += result == RUNTIME_ERROR_NONE ? 1 : 0;
         }
+        else if ((entry.d_tag == DT_RUNPATH && runpath.length == 0) || (entry.d_tag == DT_RPATH && rpath.length == 0))
+        {
+            String8 path = { 0 };
+            result = import_string(strings, entry.d_un.d_val, &path) ? result : RUNTIME_ERROR_IMPORT;
+            runpath = entry.d_tag == DT_RUNPATH ? path : runpath;
+            rpath = entry.d_tag == DT_RPATH ? path : rpath;
+        }
     }
     versions->dependencies = names;
     versions->dependency_count = found;
+    versions->search_path = runpath.length != 0 ? runpath : rpath;
     return result;
 }
 

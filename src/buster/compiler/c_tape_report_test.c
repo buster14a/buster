@@ -135,6 +135,7 @@ static CTapeRequest tape_test_report_request(const char* source, const char* obj
         .quiet = quiet,
         .release = true,
         .raw_strings = 1,
+        .assemble = c_tape_assemble,
     };
 }
 
