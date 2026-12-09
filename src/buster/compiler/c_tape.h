@@ -330,6 +330,15 @@ int c_tape_try_compile_w(const CTapeRequest* request);
 // The tests' entry to that unit: a compile at the windows' sizes given (0: the front's own).
 int c_tape_compile_w(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens);
 
+// The -Wall variant that reports (#4647): the path compiled a sixth time (c_tape_wr.c), for a unit the -Wall variant left
+// for a warning it says (CTapeRequest.out_bail_reportable): an unused parameter (-Wunused-parameter), and the reporting
+// variant's. It says them through CTapeRequest.say, in the full pipeline's order, leaves (1) wherever the -Wall variant
+// leaves for anything else or it can't say one exactly, and otherwise writes the plain unit's object.
+int c_tape_try_compile_wr(const CTapeRequest* request);
+
+// The tests' entry to that unit: a compile at the windows' sizes given (0: the front's own).
+int c_tape_compile_wr(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens);
+
 // The same with the unit's debug information (-g): DWARF 5 sections in the object, whose code and data are what
 // c_tape_try_compile writes. It is the path compiled a second time (c_tape_g.c), so that a compile without -g runs
 // no code of it. docs/tape-path.md, "Debug information".

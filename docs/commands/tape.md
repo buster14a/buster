@@ -67,10 +67,16 @@ whole compiler, none built.
   `c_tape_report.c` says the warnings it knows, as clang does
   ([What the path says](#what-the-path-says-4403)). Every hook is under that
   macro, so the unit a silent compile runs has none of it.
+- `c_tape_wr.c` is the unit compiled a sixth time, with `BUSTER_TAPE_WALL`
+  and `BUSTER_TAPE_REPORT` both set: the -Wall variant that reports (#4647),
+  entered by `c_tape_try_compile_wr` for a unit the -Wall variant left with
+  `CTapeRequest.out_bail_reportable` set. It says an unused parameter and the
+  reporting variant's families ([-Wextra](#-wall-4250)).
 - `c_tape_test.c` and `c_tape_test_cases.inc` are `test-tape`;
   `c_tape_debug_test.c` and `c_tape_debug_test_cases.inc` are its `-g` half,
   `c_tape_report_test.c` and `c_tape_report_test_cases.inc` the reporting
-  variant's.
+  variant's, and `c_tape_wall_report_test_cases.inc` the -Wall variant that
+  reports.
 
 ## Compiling with it
 
@@ -2239,7 +2245,7 @@ Where the variant writes a unit, its object is the plain unit's, byte for byte: 
 at the path's window sizes and the tests' (`the -Wall variant wrote N of its M compiles (K of the L with -Wextra's
 checks), each the plain unit's object`), and sqlite3.c's and Lua's 34 files' objects are the plain ones. The correctness row ("Compare the tape path
 with the full pipeline on tests/'s and c-testsuite's C files") runs the differential again with `-Wall`: `tests/` at 0
-and 805, c-testsuite's programs at 0 and 181, musl's `src/` with its build's options at 0 and 1,162.
+and 805, c-testsuite's programs at 0 and 181, musl's `src/` with its build's options at 0 and 1,190 (1,162 before #4647's variant said `endian.h`'s shift under -Wall).
 `tests/tape/wall/` has, for each family, a unit the variant leaves and one it writes.
 
 **Severity options.** `-Werror` and `-Wno-error`, `-Wno-error=` of a group the catalogue knows, and `-Werror=` of a
@@ -2258,8 +2264,9 @@ a group -Wextra holds goes beside it. Of -Wextra's groups the full pipeline give
 and the variant leaves for each:
 
 - **`-Wunused-parameter`**: a definition's named parameter its body never names. Its binding is tracked as a block's
-  object is (`tape_wall_parameter`, after `tape_cc_bind` in `tape_cc_parameters`), and the body's end asks. Wider for
-  a parameter marked `unused`, whose attribute the path doesn't keep.
+  object is (`tape_wall_parameter`, after `tape_cc_bind` in `tape_cc_parameters`), and the body's end asks. The -Wall
+  variant leaves for it, wider for a parameter marked `unused`, and marks the unit reportable where it is the first
+  reason: the path then says it (below).
 - **`-Wunused-but-set-parameter`**: one every use of sets, by `-Wunused-but-set-variable`'s rule.
 - **`-Wsign-compare`**: an integer comparison whose common type is unsigned and whose promoted operands differ in sign
   (`tape_wall_compare`, from `tape_cc_binary` before its branches), quiet where the signed operand can't be negative (a
@@ -2273,8 +2280,41 @@ The `(n) =` rule (a macro's assignment to its argument) now asks that no unary o
 `*(p) = v` reads `p` (Lua's `lua_numbertointeger`), which `-Wunused-but-set-parameter` and `-variable` need. test-tape
 runs every other window size of the -Wall variant's compiles with -Wextra's checks (`(K of the N with -Wextra's
 checks)`), each written object the plain one. The correctness row runs the differential once more with `-Wall
--Wextra`: `tests/` at 0 and 788, c-testsuite's programs at 0 and 179, musl's `src/` at 0 and 550. `tests/tape/extra/` has a unit for each family
+-Wextra`: `tests/` at 0 and 803, c-testsuite's programs at 0 and 179, musl's `src/` at 0 and 1,099 (788 and 550 before
+#4647 said an unused parameter). `tests/tape/extra/` has a unit for each family
 and ones they write.
+
+**Saying an unused parameter (#4647).** Most of musl's units with `-Wextra` warn for an unused parameter, a stub's, and
+each paid the -Wall variant's attempt and then the full pipeline. Where the -Wall variant leaves for one first
+(`Tape.bail_reportable`), the driver compiles the unit again by the -Wall variant that reports, `c_tape_wr.c`
+(`BUSTER_TAPE_WALL` and `BUSTER_TAPE_REPORT`, `c_tape_try_compile_wr`), as it compiles a plain unit's reportable one by
+the reporting variant ([What the path says](#what-the-path-says-4403)). Its checks are the -Wall variant's; an unused
+parameter it says, and the reporting variant's families too, so `-Wall`'s `endian.h` units are written as well:
+
+- **Where its name is.** `tape_cc_header_take`, which copies a file-scope definition's tokens before its body for
+  `__PRETTY_FUNCTION__`, gives the variant their places (`tape_wall_header`). At the first parameter bound, the
+  parameter list is the header's last `)` and its partner (`tape_wall_parameter_list`); each parameter's name is the
+  list's first identifier that is it before a `,`, the `)`, a `[` or an attribute (`tape_wall_parameter_spot`).
+- **What it says**, at the body's end (`tape_wall_function_end`), after what the body said and in the parameters'
+  order: `unused parameter 'NAME' [-Wunused-parameter]` and the line with the caret under the name, the full pipeline's
+  bytes. Nothing for one with the unused attribute (`unused`, `maybe_unused`, with or without underscores) between the
+  list's commas around it, one a later parameter's type names (`int n, int a[n]`, which the full pipeline counts as a
+  use), or one in a system header.
+- **What it leaves**, with `a warning the reporting variant can't say exactly (an unused parameter whose name it can't
+  place)`: a name a macro's expansion wrote, a definition whose list isn't its header's last brackets (an old-style
+  one, an attribute or an asm label before the body), a header past 512 tokens, a set-aside body compiled at the
+  unit's end, a function of more than 64 parameters.
+- **When the driver asks it**: the reporting variant's layout options (`check_driver_tape_wall_reports`), and each
+  family it says a warning, not an error: `-Wshift-op-parentheses` and `-Wstring-plus-int` on, and none of the three
+  made an error by `-Werror` or `-Werror=`. A command of several files asks it too (`check_units_tape`), without the
+  lane's cache.
+
+The full pipeline says `-Wunused-but-set-parameter` of a parameter with the unused attribute, which clang doesn't; the
+variant still leaves for it. test-tape holds the variant with `c_tape_report_test.c`'s second table
+(`c_tape_wall_report_test_cases.inc`, clang's standard error under `-Wall -Wextra`): units the -Wall variant must leave
+as reportable, said at every window size and written as the plain unit's object under `-w`, and two it must leave.
+`tests/tape/extra/said-parameters.c` and `included-parameter.c` are the driver's. With `-Wall -Wextra` the
+correctness row's counts are `tests/` 803, musl's `src/` 1,099 (550 before); with `-Wall`, musl's `src/` 1,190.
 
 **Warning groups.** Each family the variant leaves for is a bit of `CTapeRequest.wall_families`
 (`BUSTER_C_TAPE_WALL_*`), and the variant leaves only for the families the command turns on (`tape_wall_on`). The driver
@@ -2291,13 +2331,13 @@ takes, besides `-w` and the severity options:
 
 Any other `-W` option (`-Weverything`, `-Wpedantic`, `-Wshadow`, `-Wconversion`, `-Wimplicit-fallthrough`,
 `-Wsystem-headers`, an unknown one) and `-pedantic` still send the unit to the full pipeline first. With
-`-Wall -Wextra -Wno-unused-parameter -Wno-sign-compare`, musl's `src/` is written at -Wall's 1,162 and `tests/` at 803;
+`-Wall -Wextra -Wno-unused-parameter -Wno-sign-compare`, musl's `src/` is written at -Wall's 1,190 and `tests/` at 809;
 the correctness row runs both. `tape_test_warning_errors` holds each kind of option to what it writes or leaves.
 
 ```sh
 ./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 805 tests -- "${H[@]}" -Wall
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 788 tests -- "${H[@]}" -Wall -Wextra
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 803 tests -- "${H[@]}" -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 803 tests -- "${H[@]}" -Wall -Wextra
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 809 tests -- "${H[@]}" -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare
 ```
 
 What -Wall costs and gains, and the counts of the corpora it takes, are in [the design](../tape-path.md#-wall-4250).

@@ -2515,14 +2515,16 @@ static bool check_units_tape(CheckUnitsRun* run, CheckUnitsLane* lane, CheckUnit
         bool reportable = false;
         request.out_bail_reportable = &reportable;
         int status = command->tape_debug ? c_tape_try_compile_g(&request) : command->tape_wall ? c_tape_try_compile_w(&request) : c_tape_try_compile(&request);
-        if (status == 1 && reportable && !command->tape_debug && check_driver_tape_reports(&command->options))
+        const bool wall_reports = command->tape_wall ? check_driver_tape_wall_reports(&command->options) : check_driver_tape_reports(&command->options);
+        if (status == 1 && reportable && !command->tape_debug && wall_reports)
         {
             request.out_bail_reportable = NULL;
-            request.lane_cache = lane->tape_cache;
+            // (The -Wall variant that reports, c_tape_wr.c (#4647), keeps no lane's cache: its tables go back.)
+            request.lane_cache = command->tape_wall ? NULL : lane->tape_cache;
             request.release = request.lane_cache == NULL;
             request.say = check_units_tape_say;
             request.say_context = unit;
-            status = c_tape_try_compile_r(&request);
+            status = command->tape_wall ? c_tape_try_compile_wr(&request) : c_tape_try_compile_r(&request);
             if (status != 0 && unit->diagnostics != NULL)
             {
                 free(unit->diagnostics);

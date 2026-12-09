@@ -134,14 +134,13 @@ static uint32_t tape_report_newlines(const uint8_t* text, uint32_t from, uint32_
     return count;
 }
 
-// The bytes of the token at window index `at`, as the text has them at its place: its spelling for a punctuator, its
-// name for an identifier, a number's or a literal's bytes to their end. False where the token has no place, its
-// inclusion isn't exact, or the text there isn't the token (a splice inside it, a prefix the place doesn't start at).
-static bool tape_report_spot(const TapeCC* cc, uint32_t at, TapeReportSpot* spot)
+// The bytes of a token of kind `kind` and data `id` at `place` of the inclusion `origin`, as the text has them there:
+// its spelling for a punctuator, its name for an identifier, a number's or a literal's bytes to their end. False where
+// the token has no place, its inclusion isn't exact, or the text there isn't the token (a splice inside it, a prefix
+// the place doesn't start at). tape_report_spot: the token at window index `at`.
+static bool tape_report_spot_of(const TapeCC* cc, uint32_t kind, uint32_t id, uint32_t place, uint32_t origin, TapeReportSpot* spot)
 {
     const Tape* const tape = cc->tape;
-    const uint32_t place = tape->places[at];
-    const uint32_t origin = tape->origins[at];
     bool ok = place != BUSTER_TAPE_PLACE_NONE && origin < tape->inclusion_count && tape->inclusions[origin].exact != 0;
     uint32_t length = 0;
     if (ok)
@@ -149,14 +148,12 @@ static bool tape_report_spot(const TapeCC* cc, uint32_t at, TapeReportSpot* spot
         const TapeInclusion* const inclusion = tape->inclusions + origin;
         const uint8_t* const text = tape->front_text + place;
         const uint32_t left = inclusion->text + inclusion->text_length - place;
-        const uint32_t kind = cc->kinds[at];
         ok = place >= inclusion->text && place < inclusion->text + inclusion->text_length;
         if (!ok)
         {
         }
         else if (kind == TAPE_IDENT)
         {
-            const uint32_t id = cc->data[at];
             length = tape_ident_length(tape->names, id);
             ok = length <= left && memcmp(text, tape_ident_text(tape->names, id), length) == 0;
         }
@@ -216,6 +213,11 @@ static bool tape_report_spot(const TapeCC* cc, uint32_t at, TapeReportSpot* spot
     }
     *spot = (TapeReportSpot){ .inclusion = origin, .place = place, .length = length };
     return ok;
+}
+
+static bool tape_report_spot(const TapeCC* cc, uint32_t at, TapeReportSpot* spot)
+{
+    return tape_report_spot_of(cc, cc->kinds[at], cc->data[at], cc->tape->places[at], cc->tape->origins[at], spot);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

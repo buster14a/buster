@@ -269,7 +269,10 @@ of one C file without `-g`, with the diagnostics' default layout (no
 or `-Wfatal-errors`). `-Wall` without `-g` goes to the path's -Wall variant
 (`c_tape_w.c`, #4250, [its section](tape.md#-wall-4250)), as do `-Wextra`,
 `-WNAME` of a group -Wall or -Wextra holds and `-Wno-NAME` of a known group,
-each family leaving the unit only where the full pipeline's policy turns it on;
+each family leaving the unit only where the full pipeline's policy turns it on,
+and a unit it leaves for an unused parameter (or `-Wshift-op-parentheses`) is
+compiled again by the -Wall variant that reports (`c_tape_wr.c`,
+`c_tape_try_compile_wr`, #4647), which says those as the reporting variant does;
 the options that only change a printed diagnostic's severity (`-Werror`,
 `-Wno-error`, `-Wno-error=` of a known group, `-Werror=` of a group -Wall or
 -Wextra holds) leave the path its units. Any other `-W` option but `-w` sends the unit to the
