@@ -1396,6 +1396,18 @@ that the path has no type for still gives an unsupported type); an asm clobber t
 `pop_macro` of a prefixed string. The refusals under `tests/tape/invalid-units/` check each, and the cases under
 `tests/tape/valid-units/` the forms beside them that the path still takes.
 
+Lists clang refuses for their separators leave (#4707, #4708, #4709). A declarator's parameter list keeps, in its
+frame, whether a `,` or the `)` must come next (`TapeDeclaratorFrame.separator`): a parameter right after another
+(`f(int a int b)`) or anything but `)` after its `...` leaves. A parameter's brackets with `static` twice, or with
+`static` and no size (`[static]`, `[static *]`), leave. A member's declarator without a name is a bit-field's or an
+anonymous record's alone (`int a, ;`, `int *;` leave), and a member's qualifiers without a type's specifier
+(`const a;`) are implicit int, which the specifiers' end refuses as a declaration's. An initializer list's or a
+compound literal's element after another without a comma, or a comma after the list's `{` or another comma, leaves
+(`tape_cc_init_separated`: the token before, where the window has it; a run of bytes, `TAPE_RAW_BYTES`, ends with its
+comma). Two attributes in one list without a comma, a type name with no specifier (`_Generic(1, :0)`) and a static
+assertion's comma without a message leave too. The refusals are under `tests/tape/list-separators/`, and
+`tests/tape/valid-units/list-neighbours.c` has the forms beside them.
+
 #3817's step 1 makes the path leave every unit the full pipeline would print something for, so that a unit it writes
 is one the full pipeline would write silently. A check is the full pipeline's rule where the path holds what the rule
 reads, and wider where it doesn't (the unit leaves; the floor above says how many silent units that costs). Each check

@@ -6731,9 +6731,10 @@ static uint32_t tape_cc_type_name(TapeCC* cc)
         {
             tape_cc_type_name_defining(cc, &spec);
         }
-        else
+        else if (!tape_cc_specifiers_list(cc, &spec))
         {
-            (void)tape_cc_specifiers_list(cc, &spec);
+            // No specifier at all, `_Generic(1, :0)`: clang's "expected a type" (#4709).
+            tape_cc_bail(cc, "a type name without a specifier");
         }
         // An attribute among its specifiers that a type doesn't take (#3820). The single reader takes none.
         if (__builtin_expect((spec.attributes.flags & BUSTER_TAPE_ATTR_DECLARATION) != 0, 0))
