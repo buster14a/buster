@@ -1732,6 +1732,100 @@ static void cc_mixed_needed_search(CCCompatibilityTest* test)
     cc_mixed_against_gnu(test, "a library the search loads has its own references checked: refused, as GNU ld refuses it", own, "undefined reference to 'zzd4325'");
 }
 
+// #4630: an archive member between a namesake GNU ld passes over and the next library that exports the name.
+// librp4630.so's s4630 is unversioned and its DT_NEEDED lists libxp4630.so.1, so GNU ld passes over libxp14630.so (2)
+// and loads libap4630.a's member, the name still undefined there (5), not libsp4630.so (9); a member that refers to a
+// name nothing defines loads and is refused; with no later exporter the member loads too; and a regular reference
+// needs the namesake, which defines the name before the archive (2 + 2).
+static void cc_mixed_passed_member(CCCompatibilityTest* test)
+{
+    const bool files = cc_compat_write(test, "rp4630.c", "extern int s4630(void); int gr4630(void) { return s4630(); }\n") &&
+                       cc_compat_write(test, "xp14630.c", "int s4630(void) { return 2; }\n") &&
+                       cc_compat_write(test, "xp24630.c", "int xp24630(void) { return 0; }\n") &&
+                       cc_compat_write(test, "amp4630.c", "int s4630(void) { return 5; } int am4630(void) { return 0; }\n") &&
+                       cc_compat_write(test, "aup4630.c", "extern int nowhere4630(void); int s4630(void) { return nowhere4630(); }\n") &&
+                       cc_compat_write(test, "sp4630.c", "int s4630(void) { return 9; }\n") &&
+                       cc_compat_write(test, "mainp4630.c", "extern int gr4630(void); int main(void) { return gr4630(); }\n") &&
+                       cc_compat_write(test, "mainq4630.c", "extern int gr4630(void), s4630(void); int main(void) { return gr4630() + s4630(); }\n");
+    cc_compat_expect(test, files, "write the libraries of a member past a passed namesake");
+    static const char* const libraries[][20] = {
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libxp4630.so.1", "xp14630.c", "-o", "libxp14630.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libxp4630.so.1", "xp24630.c", "-o", "libxp24630.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libxp4630.so.1", "xp14630.c", "-o", "libxp4630.so.1", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,librp4630.so", "rp4630.c", "-Wl,--no-as-needed", "./libxp14630.so", "-Wl,-rpath,$ORIGIN", "-o", "librp4630.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libsp4630.so", "sp4630.c", "-o", "libsp4630.so", NULL },
+        { "-c", "-fPIC", "amp4630.c", "-o", "amp4630.o", NULL },
+        { "-c", "-fPIC", "aup4630.c", "-o", "aup4630.o", NULL },
+    };
+    cc_mixed_build(test, libraries, sizeof(libraries) / sizeof(libraries[0]), "Clang produces a library of a member past a passed namesake");
+    static const char* const archives[][5] = {
+        { "rcs", "libap4630.a", "amp4630.o", NULL },
+        { "rcs", "libaup4630.a", "aup4630.o", NULL },
+    };
+    for (uint32_t i = 0; i < sizeof(archives) / sizeof(archives[0]); i += 1)
+    {
+        CCCompatibilityRun archived = cc_compat_run(test, "ar", NULL, archives[i]);
+        cc_compat_expect(test, archived.status == 0, "create the archive past a passed namesake");
+        cc_compat_release(&archived);
+    }
+    const char* const line[] = { "mainp4630.c", "-Wl,--as-needed", "./librp4630.so", "./libxp14630.so", "./libxp24630.so", "libap4630.a", "./libsp4630.so", "-Wl,-rpath,$ORIGIN", NULL };
+    if (cc_mixed_against_gnu(test, "a member past a passed namesake loads for a library's reference, as GNU ld links it", line, NULL))
+    {
+        cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libsp4630.so]") == 0, "the later exporter isn't needed once the member defines the name");
+    }
+    const char* const refused[] = { "mainp4630.c", "-Wl,--as-needed", "./librp4630.so", "./libxp14630.so", "./libxp24630.so", "libaup4630.a", "./libsp4630.so", "-Wl,-rpath,$ORIGIN",
+                                    NULL };
+    cc_mixed_against_gnu(test, "a member past a passed namesake loads and its undefined reference is refused, as GNU ld refuses it", refused, "nowhere4630");
+    const char* const last[] = { "mainp4630.c", "-Wl,--as-needed", "./librp4630.so", "./libxp14630.so", "./libxp24630.so", "libap4630.a", "-Wl,-rpath,$ORIGIN", NULL };
+    cc_mixed_against_gnu(test, "a member past a passed namesake with no later exporter loads, as GNU ld links it", last, NULL);
+    const char* const between[] = { "mainp4630.c", "-Wl,--as-needed", "./librp4630.so", "./libxp14630.so", "libap4630.a", "./libxp24630.so", "./libsp4630.so", "-Wl,-rpath,$ORIGIN",
+                                    NULL };
+    cc_mixed_against_gnu(test, "a member between two namesakes loads past the passed one, as GNU ld links it", between, NULL);
+    const char* const regular[] = { "mainq4630.c", "-Wl,--as-needed", "./librp4630.so", "./libxp14630.so", "./libxp24630.so", "libap4630.a", "./libsp4630.so", "-Wl,-rpath,$ORIGIN",
+                                    NULL };
+    cc_mixed_against_gnu(test, "a regular reference needs the namesake before the member, as GNU ld links it", regular, NULL);
+}
+
+// #4631: a provider whose soname no other library has, needed for a library's unversioned reference that an archive
+// member after it defines, as GNU ld needs it when it comes with the name still undefined (lld doesn't). libpu4631.so
+// is needed; the program's own definition, from the member libau4631.a loads for am4631, interposes (5). The same with
+// an object after the provider that defines the name, and libcu4631.so, a provider such a provider's reference needs
+// in turn, which a later object also defines.
+static void cc_mixed_unique_provider(CCCompatibilityTest* test)
+{
+    const bool files = cc_compat_write(test, "ru4631.c", "extern int s4631(void); int gr4631(void) { return s4631(); }\n") &&
+                       cc_compat_write(test, "pu4631.c", "int s4631(void) { return 3; }\n") &&
+                       cc_compat_write(test, "pcu4631.c", "extern int t4631(void); int s4631(void) { return 3 + t4631(); }\n") &&
+                       cc_compat_write(test, "cu4631.c", "int t4631(void) { return 7; }\n") &&
+                       cc_compat_write(test, "amu4631.c", "int s4631(void) { return 5; } int am4631(void) { return 0; }\n") &&
+                       cc_compat_write(test, "du4631.c", "int s4631(void) { return 5; } int t4631(void) { return 0; }\n") &&
+                       cc_compat_write(test, "mainu4631.c", "extern int gr4631(void), am4631(void); int main(void) { return gr4631() + am4631(); }\n") &&
+                       cc_compat_write(test, "mainv4631.c", "extern int gr4631(void); int main(void) { return gr4631(); }\n");
+    cc_compat_expect(test, files, "write the libraries of a provider with a name of its own");
+    static const char* const libraries[][20] = {
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libru4631.so", "ru4631.c", "-o", "libru4631.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libpu4631.so", "pu4631.c", "-o", "libpu4631.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libpcu4631.so", "pcu4631.c", "-o", "libpcu4631.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libcu4631.so", "cu4631.c", "-o", "libcu4631.so", NULL },
+        { "-c", "-fPIC", "amu4631.c", "-o", "amu4631.o", NULL },
+        { "-c", "-fPIC", "du4631.c", "-o", "du4631.o", NULL },
+    };
+    cc_mixed_build(test, libraries, sizeof(libraries) / sizeof(libraries[0]), "Clang produces a library of a provider with a name of its own");
+    const char* const archive[] = { "rcs", "libau4631.a", "amu4631.o", NULL };
+    CCCompatibilityRun archived = cc_compat_run(test, "ar", NULL, archive);
+    cc_compat_expect(test, archived.status == 0, "create the archive after a provider with a name of its own");
+    cc_compat_release(&archived);
+    const char* const line[] = { "mainu4631.c", "-Wl,--as-needed", "./libru4631.so", "./libpu4631.so", "libau4631.a", "-Wl,-rpath,$ORIGIN", NULL };
+    if (cc_mixed_against_gnu(test, "a provider with a name of its own is needed for a reference a later member defines, as GNU ld links it", line, NULL))
+    {
+        cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libpu4631.so]") == 1, "the provider with a name of its own is needed");
+    }
+    const char* const object[] = { "mainv4631.c", "-Wl,--as-needed", "./libru4631.so", "./libpu4631.so", "du4631.o", "-Wl,-rpath,$ORIGIN", NULL };
+    cc_mixed_against_gnu(test, "a provider with a name of its own is needed for a reference a later object defines, as GNU ld links it", object, NULL);
+    const char* const chain[] = { "mainv4631.c", "-Wl,--as-needed", "./libru4631.so", "./libpcu4631.so", "./libcu4631.so", "du4631.o", "-Wl,-rpath,$ORIGIN", NULL };
+    cc_mixed_against_gnu(test, "a needed provider's own provider is needed for a reference a later object defines, as GNU ld links it", chain, NULL);
+}
+
 static void cc_mixed_named_libraries(CCCompatibilityTest* test)
 {
     bool files = cc_compat_write(test, "named-main.c", "#ifndef EXPECTED\n#define EXPECTED 42\n#endif\nextern int answer(void); int main(void) { return answer() != EXPECTED; }\n") &&
@@ -1872,4 +1966,6 @@ static void cc_mixed_named_libraries(CCCompatibilityTest* test)
     cc_mixed_unversioned_lister(test);
     cc_mixed_late_lister(test);
     cc_mixed_needed_search(test);
+    cc_mixed_passed_member(test);
+    cc_mixed_unique_provider(test);
 }

@@ -721,7 +721,12 @@ followed again each time, but not one the round needs for the program's
 reference; seven references followed again four times each, a later one's
 choice still followed again; and a reference keeping a listed namesake no
 later library passes for, which a later round needs once a placed provider
-that listed its name no longer is; a reference left to the
+that listed its name no longer is; an archive member past a namesake the
+list names, which loads for a library's reference as GNU ld loads it, also
+refused for its own undefined reference, without a later exporter, and
+between two namesakes, but not past one an object's reference needs (#4630);
+a provider with a name of its own needed for a reference that a later member
+or object defines, and its own provider in turn (#4631); a reference left to the
 loader where the needed library of its name lists a library off the line,
 where only a shadowed library has it, where the referrer's closure reaches
 one, and in a `-shared` output, but refused where only another library
