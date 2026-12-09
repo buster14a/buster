@@ -840,6 +840,9 @@ struct TapeCC
     uint8_t array_declaration; // a declaration's own declarator is being read (tape_cc_declaration)
     uint8_t array_suffix;
     uint8_t const_pending;
+    // The size tape_cc_const_resolve reads by the engine, which must be an integer constant expression: 1 where the
+    // array can't be variable, 2 where it can (tape_cc_const_skipped).
+    uint8_t const_ice;
     uint32_t const_pending_start;
     uint32_t const_pending_outer;
     uint32_t const_pending_held;
