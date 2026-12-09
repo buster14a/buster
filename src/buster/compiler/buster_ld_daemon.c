@@ -2870,7 +2870,11 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
             run.session_lanes = daemon->lane_count;
             run.lanes_end = run.arguments_end;
 
+            bool thp_changed = false;
+            int thp_previous = 0;
+            foreign_driver_thp_begin(run.most, &thp_changed, &thp_previous);
             exit_code = foreign_driver_link(&run);
+            foreign_driver_thp_end(thp_changed, thp_previous);
 
             if (run.out_driver.interpreter.length != 0 && daemon->cached_interpreter.length == 0 &&
                 runtime_kind_is_dynamic_executable(run.out_driver.kind) && run.out_driver.interpreter.length < sizeof(daemon->cached_interpreter_buf))

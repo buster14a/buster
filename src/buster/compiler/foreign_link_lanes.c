@@ -72,15 +72,17 @@ struct ForeignLinkLanes
     uint64_t kept[BUSTER_LANE_MAX_COUNT];
     uint64_t commons[BUSTER_LANE_MAX_COUNT];
     uint32_t failed_at[BUSTER_LANE_MAX_COUNT];
+    uint32_t failed_reloc[BUSTER_LANE_MAX_COUNT];
     ForeignLinkError failure[BUSTER_LANE_MAX_COUNT];
     ImportResult import_failure[BUSTER_LANE_MAX_COUNT];
     uint64_t name_base[BUSTER_LANE_MAX_COUNT];
     uint64_t symbol_base[BUSTER_LANE_MAX_COUNT];
     uint64_t atom_base[BUSTER_LANE_MAX_COUNT];
-    // The objects' pass (foreign_link_objects_lanes): each lane's cost, room, base, added/moved counts, and refusal flags.
+    // The objects' pass (foreign_link_objects_lanes): each lane's cost, room, base, old base, added/moved counts, and refusal flags.
     uint64_t* object_costs;
     LinkCapacity object_room[BUSTER_LANE_MAX_COUNT];
     LinkCapacity object_base[BUSTER_LANE_MAX_COUNT];
+    LinkCapacity object_old_base[BUSTER_LANE_MAX_COUNT];
     LinkCapacity object_added[BUSTER_LANE_MAX_COUNT];
     LinkCapacity object_moved[BUSTER_LANE_MAX_COUNT];
     bool object_refused[BUSTER_LANE_MAX_COUNT];
@@ -95,9 +97,27 @@ struct ForeignLinkLanes
     // Cost-balanced and slice-sharded relocation tasks (foreign_link_relocations_lanes).
     ForeignRelocTask* reloc_tasks;
     uint64_t* reloc_costs;
+    uint64_t* reloc_obj_bytes;
     uint32_t reloc_task_count;
     uint64_t reloc_fixup_end;
     uint64_t reloc_wide_end;
+    // Bound sections' compact atom-merge map across lanes.
+    AtomId* bounds_merged;
+    uint64_t* bounds_bases;
+    uint32_t bounds_min_old;
+    uint32_t bounds_max_old;
+    ForeignLinkBoundCopy* bounds_copies;
+    uint32_t bounds_copy_count;
+    uint64_t bounds_copy_bytes;
+    // Parallel copy-relocation marking bitmap.
+    uint32_t* copied;
+    uint64_t copied_words;
+    // Parallel dynamic export mark/collect buffers.
+    uint8_t* export_marked;
+    SymbolId* exports;
+    uint16_t* export_versions;
+    uint64_t export_marked_any[BUSTER_LANE_MAX_COUNT];
+    uint32_t export_counts[BUSTER_LANE_MAX_COUNT];
     // For each undefined symbol, the ordinal of its first typed reference.
     uint32_t* first_typed;
     // The debug sections' plan, when the output keeps them (foreign_debug.c).
@@ -247,16 +267,15 @@ static void foreign_link_maps_lanes(ForeignLinkLanes* state)
     lane_sync();
 }
 
-static bool foreign_link_reloc_splittable(const ForeignLink* output, const ForeignObject* input, uint32_t id, uint32_t section, const uint8_t* duplicate, uint32_t lanes,
+static bool foreign_link_reloc_splittable(const ForeignLink* output, const ForeignObject* input, uint32_t id, Elf64_Shdr header, const uint8_t* duplicate, uint32_t lanes,
                                           uint32_t* slices_out, uint64_t* entries_out)
 {
-    const Elf64_Shdr header = import_section_header(&input->elf, section);
     const uint64_t entries = header.sh_size / sizeof(Elf64_Rela);
-    const AtomId atom = header.sh_info < input->elf.section_count ? output->objects[id].section_atoms[header.sh_info] : 0;
-    const bool ok = atom != 0 && output->link.atoms.unit[atom] != BUSTER_LINK_UNIT_SHARED && foreign_link_unwind(output, id, header.sh_info) == 0 &&
-                    entries >= BUSTER_FOREIGN_RELOC_SLICE_MIN && (header.sh_entsize == sizeof(Elf64_Rela) || header.sh_entsize == 0) &&
+    const AtomId atom = entries >= BUSTER_FOREIGN_RELOC_SLICE_MIN && header.sh_info < input->elf.section_count ? output->objects[id].section_atoms[header.sh_info] : 0;
+    const bool ok = atom != 0 && output->link.atoms.unit[atom] != BUSTER_LINK_UNIT_SHARED &&
+                    (header.sh_entsize == sizeof(Elf64_Rela) || header.sh_entsize == 0) &&
                     entries * sizeof(Elf64_Rela) == header.sh_size && input->symbols.section != 0 && header.sh_link == input->symbols.section &&
-                    output->link.atoms.bytes[atom] != 0 && duplicate[header.sh_info] <= 1;
+                    output->link.atoms.bytes[atom] != 0 && duplicate[header.sh_info] <= 1 && foreign_link_unwind(output, id, header.sh_info) == 0;
     if (ok)
     {
         const uint64_t split = entries / BUSTER_FOREIGN_RELOC_SLICE_MIN;
@@ -280,7 +299,7 @@ static bool foreign_link_build_reloc_tasks(ForeignLinkLanes* state, uint32_t lan
         const ForeignObject* input = &foreign->objects[id];
         if (input->library == 0)
         {
-            const uint64_t bytes = input->relocation_bytes;
+            const uint64_t bytes = lanes > 1 ? state->reloc_obj_bytes[id] : input->relocation_bytes;
             total_reloc_bytes += bytes;
             if (bytes > max_reloc_bytes)
             {
@@ -290,11 +309,13 @@ static bool foreign_link_build_reloc_tasks(ForeignLinkLanes* state, uint32_t lan
         }
     }
     const uint64_t slice_bytes = (uint64_t)BUSTER_FOREIGN_RELOC_SLICE_MIN * sizeof(Elf64_Rela);
-    const uint64_t share = total_reloc_bytes / ((uint64_t)lanes * 2);
-    const uint64_t split_threshold = share > slice_bytes ? share : slice_bytes;
+    const uint64_t total_entries = total_reloc_bytes / sizeof(Elf64_Rela);
+    const uint64_t target_entries = total_entries / ((uint64_t)lanes * 8) > 4096 ? total_entries / ((uint64_t)lanes * 8) : 4096;
+    const uint64_t target_bytes = target_entries * sizeof(Elf64_Rela);
+    const uint64_t split_threshold = target_bytes < slice_bytes ? target_bytes : slice_bytes;
     bool memory_ok = true;
     uint32_t task_count = 0;
-    if (max_reloc_bytes <= split_threshold)
+    if (lanes <= 1 || max_reloc_bytes <= split_threshold)
     {
         state->reloc_task_count = object_tasks;
         state->reloc_tasks = object_tasks != 0 ? BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, ForeignRelocTask, object_tasks) : 0;
@@ -311,12 +332,13 @@ static bool foreign_link_build_reloc_tasks(ForeignLinkLanes* state, uint32_t lan
                 {
                     continue;
                 }
+                const uint64_t bytes = lanes > 1 ? state->reloc_obj_bytes[id] : input->relocation_bytes;
                 state->reloc_tasks[at] = (ForeignRelocTask){
                     .object = id,
                     .reloc_begin = 0,
                     .reloc_end = input->relocation_count,
                 };
-                cost_sum += input->relocation_bytes / sizeof(Elf64_Rela) + 1;
+                cost_sum += bytes / sizeof(Elf64_Rela) + 1;
                 state->reloc_costs[at] = cost_sum;
                 at += 1;
             }
@@ -335,7 +357,8 @@ static bool foreign_link_build_reloc_tasks(ForeignLinkLanes* state, uint32_t lan
                 {
                     continue;
                 }
-                if (input->relocation_bytes <= split_threshold)
+                const uint64_t obj_bytes = state->reloc_obj_bytes[id];
+                if (obj_bytes <= split_threshold)
                 {
                     if (pass == 1)
                     {
@@ -344,38 +367,50 @@ static bool foreign_link_build_reloc_tasks(ForeignLinkLanes* state, uint32_t lan
                             .reloc_begin = 0,
                             .reloc_end = input->relocation_count,
                         };
-                        cost_sum += input->relocation_bytes / sizeof(Elf64_Rela) + 1;
+                        cost_sum += obj_bytes / sizeof(Elf64_Rela) + 1;
                         state->reloc_costs[at] = cost_sum;
                     }
                     at += 1;
                 }
                 else
                 {
+                    const ImportObject* object = &output->objects[id];
                     Scratch scratch = scratch_begin(build->scratch.arena);
                     uint8_t* duplicate = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, (uint64_t)input->elf.section_count + 1);
-                    if (duplicate == 0)
+                    uint32_t* last_reloc = duplicate != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, (uint64_t)input->elf.section_count + 1) : 0;
+                    if (last_reloc == 0)
                     {
                         memory_ok = false;
                     }
                     else
                     {
                         memset(duplicate, 0, input->elf.section_count);
+                        memset(last_reloc, 0, input->elf.section_count * sizeof(*last_reloc));
                         for (uint32_t r = 0; r < input->relocation_count; r += 1)
                         {
                             const Elf64_Shdr header = import_section_header(&input->elf, input->relocations[r]);
-                            if (header.sh_info < input->elf.section_count && duplicate[header.sh_info] < 2)
+                            const AtomId atom = header.sh_info < input->elf.section_count ? object->section_atoms[header.sh_info] : 0;
+                            if (atom != 0 && output->link.atoms.unit[atom] != BUSTER_LINK_UNIT_SHARED)
                             {
-                                duplicate[header.sh_info] += 1;
+                                duplicate[header.sh_info] += duplicate[header.sh_info] < 2 ? 1 : 0;
+                                last_reloc[header.sh_info] = r;
                             }
                         }
                         uint32_t run_begin = 0;
                         uint64_t run_entries = 0;
+                        uint32_t active_max_last = 0;
                         for (uint32_t r = 0; r < input->relocation_count; r += 1)
                         {
                             const uint32_t section = input->relocations[r];
+                            const Elf64_Shdr header = import_section_header(&input->elf, section);
+                            const AtomId atom = header.sh_info < input->elf.section_count ? object->section_atoms[header.sh_info] : 0;
+                            if (atom == 0 || output->link.atoms.unit[atom] == BUSTER_LINK_UNIT_SHARED)
+                            {
+                                continue;
+                            }
                             uint32_t slices = 0;
                             uint64_t entries = 0;
-                            if (foreign_link_reloc_splittable(output, input, id, section, duplicate, lanes, &slices, &entries) && slices > 1)
+                            if (r >= active_max_last && foreign_link_reloc_splittable(output, input, id, header, duplicate, lanes, &slices, &entries) && slices > 1)
                             {
                                 if (r > run_begin)
                                 {
@@ -413,10 +448,32 @@ static bool foreign_link_build_reloc_tasks(ForeignLinkLanes* state, uint32_t lan
                                 }
                                 run_begin = r + 1;
                                 run_entries = 0;
+                                active_max_last = r + 1;
                             }
                             else
                             {
-                                run_entries += import_section_header(&input->elf, section).sh_size / sizeof(Elf64_Rela);
+                                run_entries += header.sh_size / sizeof(Elf64_Rela);
+                                if (last_reloc[header.sh_info] > active_max_last)
+                                {
+                                    active_max_last = last_reloc[header.sh_info];
+                                }
+                                if (run_entries >= target_entries && r + 1 < input->relocation_count && r >= active_max_last)
+                                {
+                                    if (pass == 1)
+                                    {
+                                        state->reloc_tasks[at] = (ForeignRelocTask){
+                                            .object = id,
+                                            .reloc_begin = run_begin,
+                                            .reloc_end = r + 1,
+                                        };
+                                        cost_sum += run_entries + 1;
+                                        state->reloc_costs[at] = cost_sum;
+                                    }
+                                    at += 1;
+                                    run_begin = r + 1;
+                                    run_entries = 0;
+                                    active_max_last = r + 1;
+                                }
                             }
                         }
                         if (run_begin < input->relocation_count)
@@ -458,14 +515,45 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
     ForeignLinkBuild* build = state->build;
     ForeignLink* output = build->output;
     const Foreign* foreign = build->foreign;
+    if (lanes > 1)
+    {
+        const Range64 obj_range = lane_range(foreign->object_count > 1 ? foreign->object_count - 1 : 0);
+        for (uint64_t at = obj_range.begin; at < obj_range.end; at += 1)
+        {
+            const uint32_t id = (uint32_t)at + 1;
+            const ForeignObject* input = &foreign->objects[id];
+            uint64_t bytes = 0;
+            if (input->library == 0)
+            {
+                if (input->relocation_bytes <= (uint64_t)4096 * sizeof(Elf64_Rela))
+                {
+                    bytes = input->relocation_bytes;
+                }
+                else
+                {
+                    const ImportObject* object = &output->objects[id];
+                    for (uint32_t r = 0; r < input->relocation_count; r += 1)
+                    {
+                        const Elf64_Shdr header = import_section_header(&input->elf, input->relocations[r]);
+                        const AtomId atom = header.sh_info < input->elf.section_count ? object->section_atoms[header.sh_info] : 0;
+                        if (atom != 0 && output->link.atoms.unit[atom] != BUSTER_LINK_UNIT_SHARED)
+                        {
+                            bytes += header.sh_size;
+                        }
+                    }
+                }
+            }
+            state->reloc_obj_bytes[id] = bytes;
+        }
+        lane_sync();
+    }
     if (lane == 0 && !foreign_link_build_reloc_tasks(state, lanes))
     {
         build->result.error = FOREIGN_LINK_ERROR_MEMORY;
     }
-    if (foreign_link_lanes_proceed(state))
+    if (foreign_link_lanes_proceed(state) && state->reloc_task_count != 0)
     {
-        const Range64 range = state->reloc_task_count != 0 ? lane_range_by_cost(state->reloc_costs, state->reloc_task_count) : (Range64){ 0 };
-        for (uint64_t t = range.begin; t < range.end; t += 1)
+        for (uint64_t t = lane_take(state->reloc_task_count); t < state->reloc_task_count; t = lane_take(state->reloc_task_count))
         {
             ForeignRelocTask* task = &state->reloc_tasks[t];
             const ForeignObject* input = &foreign->objects[task->object];
@@ -528,52 +616,59 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
             build->result.error = FOREIGN_LINK_ERROR_MEMORY;
         }
     }
-    if (foreign_link_lanes_proceed(state))
+    if (foreign_link_lanes_proceed(state) && state->reloc_task_count != 0)
     {
-        const Range64 range = state->reloc_task_count != 0 ? lane_range_by_cost(state->reloc_costs, state->reloc_task_count) : (Range64){ 0 };
         ForeignLink view_output = *output;
         Link* view = &view_output.link;
         uint32_t failed_at = UINT32_MAX;
+        uint32_t failed_reloc = UINT32_MAX;
         ImportResult failure = { 0 };
         const __m512i kinds = import_kind_table();
         Scratch scratch = scratch_begin(0);
-        for (uint64_t t = range.begin; failed_at == UINT32_MAX && t < range.end; t += 1)
+        for (uint64_t t = lane_take(state->reloc_task_count); t < state->reloc_task_count; t = lane_take(state->reloc_task_count))
         {
             ForeignRelocTask* task = &state->reloc_tasks[t];
-            if (task->slice_total > 1)
+            if (task->object < failed_at || (task->object == failed_at && task->reloc_begin < failed_reloc))
             {
-                const ForeignObject* input = &foreign->objects[task->object];
-                const ImportObject* object = &output->objects[task->object];
-                const uint32_t section = input->relocations[task->reloc_begin];
-                const Elf64_Shdr header = import_section_header(&input->elf, section);
-                const AtomId atom = object->section_atoms[header.sh_info];
-                const String8 all = import_section_bytes(&input->elf, &header);
-                const uint64_t slice_count = task->entry_end - task->entry_begin;
-                const String8 slice = {
-                    .pointer = all.pointer + task->entry_begin * sizeof(Elf64_Rela),
-                    .length = slice_count * sizeof(Elf64_Rela),
-                };
-                const ImportResult unwound = output->unwind != 0 ? foreign_link_unwind_references(output, foreign, task->object, section, slice) : (ImportResult){ 0 };
-                if (unwound.error == IMPORT_ERROR_NONE && atom != 0 && output->link.atoms.bytes[atom] != 0)
+                if (task->slice_total > 1)
                 {
-                    const ImportFixupColumns columns = {
-                        .offset = output->link.fixups.offset + task->fixup_begin,
-                        .target = output->link.fixups.target + task->fixup_begin,
-                        .addend = output->link.fixups.addend + task->fixup_begin,
-                        .kind = output->link.fixups.kind + task->fixup_begin,
-                        .wide_addends = output->link.fixups.wide_addends + task->wide_begin,
-                        .wide_base = (uint32_t)task->wide_begin,
+                    const ForeignObject* input = &foreign->objects[task->object];
+                    const ImportObject* object = &output->objects[task->object];
+                    const uint32_t section = input->relocations[task->reloc_begin];
+                    const Elf64_Shdr header = import_section_header(&input->elf, section);
+                    const AtomId atom = object->section_atoms[header.sh_info];
+                    const String8 all = import_section_bytes(&input->elf, &header);
+                    const uint64_t slice_count = task->entry_end - task->entry_begin;
+                    const String8 slice = {
+                        .pointer = all.pointer + task->entry_begin * sizeof(Elf64_Rela),
+                        .length = slice_count * sizeof(Elf64_Rela),
                     };
-                    const ImportVectorFixups stored = import_vector_fixups(&columns, slice.pointer, slice_count, output->link.atoms.size[atom],
-                                                                           output->link.atoms.bytes[atom], object->symbols, input->symbols.count, 0, kinds);
-                    if (stored.failed == 0 && stored.unordered == 0 && stored.missing == 0 && stored.added == task->fixup_count && stored.wide <= task->wide_count)
+                    const ImportResult unwound = output->unwind != 0 ? foreign_link_unwind_references(output, foreign, task->object, section, slice) : (ImportResult){ 0 };
+                    if (unwound.error == IMPORT_ERROR_NONE && atom != 0 && output->link.atoms.bytes[atom] != 0)
                     {
-                        if (stored.added != 0)
+                        const ImportFixupColumns columns = {
+                            .offset = output->link.fixups.offset + task->fixup_begin,
+                            .target = output->link.fixups.target + task->fixup_begin,
+                            .addend = output->link.fixups.addend + task->fixup_begin,
+                            .kind = output->link.fixups.kind + task->fixup_begin,
+                            .wide_addends = output->link.fixups.wide_addends + task->wide_begin,
+                            .wide_base = (uint32_t)task->wide_begin,
+                        };
+                        const ImportVectorFixups stored = import_vector_fixups(&columns, slice.pointer, slice_count, output->link.atoms.size[atom],
+                                                                               output->link.atoms.bytes[atom], object->symbols, input->symbols.count, 0, kinds);
+                        if (stored.failed == 0 && stored.unordered == 0 && stored.missing == 0 && stored.added == task->fixup_count && stored.wide <= task->wide_count)
                         {
-                            task->first_offset = output->link.fixups.offset[task->fixup_begin];
-                            const uint64_t last_idx = task->fixup_begin + stored.added - 1;
-                            const uint8_t last_kind = output->link.fixups.kind[last_idx] & BUSTER_LINK_FIXUP_KIND;
-                            task->last_end = (uint64_t)output->link.fixups.offset[last_idx] + link_fixup_kinds[last_kind].width;
+                            if (stored.added != 0)
+                            {
+                                task->first_offset = output->link.fixups.offset[task->fixup_begin];
+                                const uint64_t last_idx = task->fixup_begin + stored.added - 1;
+                                const uint8_t last_kind = output->link.fixups.kind[last_idx] & BUSTER_LINK_FIXUP_KIND;
+                                task->last_end = (uint64_t)output->link.fixups.offset[last_idx] + link_fixup_kinds[last_kind].width;
+                            }
+                        }
+                        else
+                        {
+                            task->slice_failed = true;
                         }
                     }
                     else
@@ -583,40 +678,40 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
                 }
                 else
                 {
-                    task->slice_failed = true;
-                }
-            }
-            else
-            {
-                view->fixups.count = (uint32_t)task->fixup_begin;
-                view->fixups.capacity = (uint32_t)(task->fixup_begin + task->fixup_count);
-                view->fixups.wide_count = (uint32_t)task->wide_begin;
-                view->fixups.wide_capacity = (uint32_t)(task->wide_begin + task->wide_count);
-                view->error = LINK_ERROR_NONE;
-                const ImportResult imported = foreign_link_relocations_range(&view_output, foreign, task->object, task->reloc_begin, task->reloc_end, foreign->path,
-                                                                             scratch.arena);
-                const bool placed = imported.error != IMPORT_ERROR_NONE || view->fixups.count == view->fixups.capacity;
-                if (imported.error != IMPORT_ERROR_NONE || !placed)
-                {
-                    failed_at = task->object;
-                    failure = imported.error != IMPORT_ERROR_NONE ? imported : import_fail(IMPORT_ERROR_LINK, 0);
+                    view->fixups.count = (uint32_t)task->fixup_begin;
+                    view->fixups.capacity = (uint32_t)(task->fixup_begin + task->fixup_count);
+                    view->fixups.wide_count = (uint32_t)task->wide_begin;
+                    view->fixups.wide_capacity = (uint32_t)(task->wide_begin + task->wide_count);
+                    view->error = LINK_ERROR_NONE;
+                    const ImportResult imported = foreign_link_relocations_range(&view_output, foreign, task->object, task->reloc_begin, task->reloc_end, foreign->path,
+                                                                                 scratch.arena);
+                    const bool placed = imported.error != IMPORT_ERROR_NONE || view->fixups.count == view->fixups.capacity;
+                    if (imported.error != IMPORT_ERROR_NONE || !placed)
+                    {
+                        failed_at = task->object;
+                        failed_reloc = task->reloc_begin;
+                        failure = imported.error != IMPORT_ERROR_NONE ? imported : import_fail(IMPORT_ERROR_LINK, 0);
+                    }
                 }
             }
         }
         scratch_end(scratch);
         state->failed_at[lane] = failed_at;
+        state->failed_reloc[lane] = failed_reloc;
         state->import_failure[lane] = failure;
     }
     lane_sync();
     if (lane == 0 && build->result.error == FOREIGN_LINK_ERROR_NONE)
     {
         uint32_t first = UINT32_MAX;
+        uint32_t first_reloc = UINT32_MAX;
         ImportResult first_failure = { 0 };
         for (uint32_t other = 0; other < lanes; other += 1)
         {
-            if (state->failed_at[other] < first)
+            if (state->failed_at[other] < first || (state->failed_at[other] == first && state->failed_reloc[other] < first_reloc))
             {
                 first = state->failed_at[other];
+                first_reloc = state->failed_reloc[other];
                 first_failure = state->import_failure[other];
             }
         }
@@ -827,19 +922,13 @@ static void foreign_link_objects_lanes(ForeignLinkLanes* state)
             {
                 const LinkCapacity base = state->object_base[other];
                 const LinkCapacity added = state->object_added[other];
+                state->object_old_base[other] = base;
                 state->object_moved[other] = (LinkCapacity){
                     .names = base.names - at.names,
                     .atoms = base.atoms - at.atoms,
                     .symbols = base.symbols - at.symbols,
                     .priorities = base.priorities - at.priorities,
                 };
-                if (other != 0)
-                {
-                    link_move_names(link, at.names, base.names, added.names);
-                    link_move_atoms(link, at.atoms, base.atoms, added.atoms);
-                    link_move_symbols(link, at.symbols, base.symbols, added.symbols);
-                    link_move_priorities(link, at.priorities, base.priorities, added.priorities);
-                }
                 state->object_base[other] = at;
                 at.names += added.names;
                 at.atoms += added.atoms;
@@ -855,6 +944,68 @@ static void foreign_link_objects_lanes(ForeignLinkLanes* state)
     }
     if (foreign_link_lanes_proceed(state) && !state->objects_serial)
     {
+        Link* link = &output->link;
+        typedef struct ForeignLinkMoveColumn ForeignLinkMoveColumn;
+        struct ForeignLinkMoveColumn
+        {
+            uint8_t* ptr;
+            uint32_t stride;
+            uint8_t table;
+        };
+        const ForeignLinkMoveColumn columns[24] = {
+            { (uint8_t*)(uintptr_t)link->names.bytes, (uint32_t)sizeof(*link->names.bytes), 0 },
+            { (uint8_t*)link->names.length, (uint32_t)sizeof(*link->names.length), 0 },
+            { (uint8_t*)link->names.hash, (uint32_t)sizeof(*link->names.hash), 0 },
+            { (uint8_t*)link->atoms.class, (uint32_t)sizeof(*link->atoms.class), 1 },
+            { (uint8_t*)link->atoms.alignment_log2, (uint32_t)sizeof(*link->atoms.alignment_log2), 1 },
+            { (uint8_t*)link->atoms.unit, (uint32_t)sizeof(*link->atoms.unit), 1 },
+            { (uint8_t*)link->atoms.size, (uint32_t)sizeof(*link->atoms.size), 1 },
+            { (uint8_t*)link->atoms.section, (uint32_t)sizeof(*link->atoms.section), 1 },
+            { (uint8_t*)link->atoms.bytes, (uint32_t)sizeof(*link->atoms.bytes), 1 },
+            { (uint8_t*)link->atoms.fixup_begin, (uint32_t)sizeof(*link->atoms.fixup_begin), 1 },
+            { (uint8_t*)link->atoms.fixup_count, (uint32_t)sizeof(*link->atoms.fixup_count), 1 },
+            { (uint8_t*)link->atoms.address, (uint32_t)sizeof(*link->atoms.address), 1 },
+            { (uint8_t*)link->symbols.name, (uint32_t)sizeof(*link->symbols.name), 2 },
+            { (uint8_t*)link->symbols.atom, (uint32_t)sizeof(*link->symbols.atom), 2 },
+            { (uint8_t*)link->symbols.value, (uint32_t)sizeof(*link->symbols.value), 2 },
+            { (uint8_t*)link->symbols.size, (uint32_t)sizeof(*link->symbols.size), 2 },
+            { (uint8_t*)link->symbols.flags, (uint32_t)sizeof(*link->symbols.flags), 2 },
+            { (uint8_t*)link->symbols.source, (uint32_t)sizeof(*link->symbols.source), 2 },
+            { (uint8_t*)link->symbols.got_slot, (uint32_t)sizeof(*link->symbols.got_slot), 2 },
+            { (uint8_t*)link->symbols.dynamic_index, (uint32_t)sizeof(*link->symbols.dynamic_index), 2 },
+            { (uint8_t*)link->symbols.version, (uint32_t)sizeof(*link->symbols.version), 2 },
+            { (uint8_t*)link->symbols.reference, (uint32_t)sizeof(*link->symbols.reference), 2 },
+            { (uint8_t*)link->priorities.atom, (uint32_t)sizeof(*link->priorities.atom), 3 },
+            { (uint8_t*)link->priorities.priority, (uint32_t)sizeof(*link->priorities.priority), 3 },
+        };
+        for (uint32_t col = lane; col < BUSTER_ARRAY_LENGTH(columns); col += lanes)
+        {
+            const ForeignLinkMoveColumn info = columns[col];
+            if (info.ptr != 0)
+            {
+                for (uint32_t other = 1; other < lanes; other += 1)
+                {
+                    const LinkCapacity dst_base = state->object_base[other];
+                    const LinkCapacity src_base = state->object_old_base[other];
+                    const LinkCapacity added = state->object_added[other];
+                    uint32_t dst_i = 0;
+                    uint32_t src_i = 0;
+                    uint32_t cnt = 0;
+                    switch (info.table)
+                    {
+                        case 0: dst_i = dst_base.names; src_i = src_base.names; cnt = added.names; break;
+                        case 1: dst_i = dst_base.atoms; src_i = src_base.atoms; cnt = added.atoms; break;
+                        case 2: dst_i = dst_base.symbols; src_i = src_base.symbols; cnt = added.symbols; break;
+                        case 3: dst_i = dst_base.priorities; src_i = src_base.priorities; cnt = added.priorities; break;
+                    }
+                    if (cnt != 0 && dst_i != src_i)
+                    {
+                        memmove(info.ptr + (uint64_t)dst_i * info.stride, info.ptr + (uint64_t)src_i * info.stride, (uint64_t)cnt * info.stride);
+                    }
+                }
+            }
+        }
+        lane_sync();
         // The ids the lane's records hold of one another, down by as much as the records went: its objects' maps of
         // their sections' atoms and of their locals' symbols, its symbols' atoms and names, its priorities' atoms.
         const LinkCapacity moved = state->object_moved[lane];
@@ -962,6 +1113,7 @@ static void foreign_link_lane(void* argument)
     ForeignLinkLanes* state = argument;
     ForeignLinkBuild* build = state->build;
     const uint32_t lane = lane_index();
+    const uint32_t lanes = lane_count();
     if (lane == 0)
     {
         foreign_link_build_start(build);
@@ -1005,7 +1157,8 @@ static void foreign_link_lane(void* argument)
         const Foreign* foreign = build->foreign;
         state->decisions = build->result.error == FOREIGN_LINK_ERROR_NONE ? BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, ForeignLinkName, foreign->names.count + 1) : 0;
         state->first_typed = build->result.error == FOREIGN_LINK_ERROR_NONE ? BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint32_t, (uint64_t)build->output->link.symbols.capacity + 1) : 0;
-        const bool allocated = state->decisions != 0 && state->first_typed != 0;
+        state->reloc_obj_bytes = build->result.error == FOREIGN_LINK_ERROR_NONE ? BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint64_t, foreign->object_count + 1) : 0;
+        const bool allocated = state->decisions != 0 && state->first_typed != 0 && state->reloc_obj_bytes != 0;
         build->result.error = build->result.error == FOREIGN_LINK_ERROR_NONE && !allocated ? FOREIGN_LINK_ERROR_MEMORY : build->result.error;
         build->ends[FOREIGN_LINK_PHASE_SECTIONS] = foreign_now();
     }
@@ -1024,7 +1177,43 @@ static void foreign_link_lane(void* argument)
     if (lane == 0)
     {
         build->ends[FOREIGN_LINK_PHASE_MAPS] = foreign_now();
-        foreign_link_build_middle(build);
+        if (build->result.error == FOREIGN_LINK_ERROR_NONE)
+        {
+            build->result = foreign_link_finish_unwind(build->output, build->foreign, build->arena);
+        }
+        state->bounds_merged = 0;
+        state->bounds_copies = 0;
+        state->bounds_copy_count = 0;
+        state->bounds_copy_bytes = 0;
+        if (build->result.error == FOREIGN_LINK_ERROR_NONE && build->bounds.group_count != 0)
+        {
+            build->result = foreign_link_bounds_merge_prepare(build->output, &build->bounds, build->arena, build->scratch.arena,
+                                                              &state->bounds_merged, &state->bounds_bases, &state->bounds_min_old, &state->bounds_max_old,
+                                                              &state->bounds_copies, &state->bounds_copy_count, &state->bounds_copy_bytes);
+        }
+    }
+    if (foreign_link_lanes_proceed(state) && state->bounds_merged != 0)
+    {
+        if (state->bounds_copy_bytes != 0)
+        {
+            const Range64 copy_range = lane_range(state->bounds_copy_bytes);
+            if (copy_range.begin < copy_range.end)
+            {
+                foreign_link_bounds_copy_range(state->bounds_copies, state->bounds_copy_count, copy_range.begin, copy_range.end);
+            }
+        }
+        const uint64_t sym_count = build->output->link.symbols.count > 1 ? build->output->link.symbols.count - 1 : 0;
+        const Range64 sym_range = lane_range(sym_count);
+        foreign_link_bounds_remap_symbols_range(&build->output->link, state->bounds_merged, state->bounds_bases,
+                                                state->bounds_min_old, state->bounds_max_old, 1 + sym_range.begin, 1 + sym_range.end);
+        lane_sync();
+        if (lane == 0 && build->bounds.name_count != 0)
+        {
+            build->result = foreign_link_bounds_merge_names(build->output, &build->bounds);
+        }
+    }
+    if (lane == 0)
+    {
         build->ends[FOREIGN_LINK_PHASE_UNWIND] = foreign_now();
     }
     if (foreign_link_lanes_proceed(state))
@@ -1034,7 +1223,45 @@ static void foreign_link_lane(void* argument)
     if (lane == 0)
     {
         build->ends[FOREIGN_LINK_PHASE_RELOCATIONS] = foreign_now();
-        foreign_link_build_end(build);
+        foreign_link_build_end_before_copies(build);
+        state->copied = 0;
+        state->copied_words = 0;
+        if (build->result.error == FOREIGN_LINK_ERROR_NONE && runtime_kind_is_dynamic_executable(build->kind) &&
+            build->has_shared_names && build->output->link.fixups.count > 1)
+        {
+            const uint64_t words = 2 * (((uint64_t)build->output->link.symbols.count + 63) / 64);
+            state->copied = BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint32_t, words);
+            if (state->copied == 0)
+            {
+                build->result.error = FOREIGN_LINK_ERROR_MEMORY;
+            }
+            else
+            {
+                state->copied_words = words;
+            }
+        }
+    }
+    if (foreign_link_lanes_proceed(state) && state->copied != 0)
+    {
+        const Range64 wr = lane_range(state->copied_words);
+        if (wr.begin < wr.end)
+        {
+            memset(state->copied + wr.begin, 0, (wr.end - wr.begin) * sizeof(*state->copied));
+        }
+        lane_sync();
+        const uint64_t fixup_total = build->output->link.fixups.count > 1 ? build->output->link.fixups.count - 1 : 0;
+        const Range64 fr = lane_range(fixup_total);
+        foreign_link_mark_copies_range(&build->output->link, state->copied, 1 + fr.begin, 1 + fr.end, true);
+        lane_sync();
+    }
+    if (lane == 0)
+    {
+        if (build->result.error == FOREIGN_LINK_ERROR_NONE && runtime_kind_is_dynamic_executable(build->kind))
+        {
+            const uint64_t marked = state->copied != 0 ? foreign_link_mark_copies_count(&build->output->link, state->copied) : 0;
+            build->result = foreign_link_copies_marked(build->output, build->foreign, build->arena, build->scratch.arena, state->copied, marked);
+        }
+        foreign_link_build_end_after_copies(build);
         build->ends[FOREIGN_LINK_PHASE_COPIES] = foreign_now();
     }
     if (foreign_link_lanes_proceed(state))
@@ -1048,7 +1275,118 @@ static void foreign_link_lane(void* argument)
     if (lane == 0)
     {
         build->ends[FOREIGN_LINK_PHASE_CHECK] = foreign_now();
-        foreign_link_build_finish(build);
+        state->export_marked = 0;
+        state->exports = 0;
+        state->export_versions = 0;
+        if (build->result.error == FOREIGN_LINK_ERROR_NONE && runtime_kind_is_dynamic_executable(build->kind) && build->foreign->names.count != 0)
+        {
+            ForeignLink* output = build->output;
+            const Foreign* foreign = build->foreign;
+            const uint64_t capacity = (uint64_t)foreign->names.count + output->copy_export_count;
+            state->export_marked = BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint8_t, foreign->names.count);
+            state->exports = BUSTER_ARENA_PUSH_ARRAY(build->arena, SymbolId, capacity);
+            state->export_versions = output->copy_export_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(build->arena, uint16_t, capacity) : 0;
+            if (state->export_marked == 0 || state->exports == 0 || (output->copy_export_count != 0 && state->export_versions == 0))
+            {
+                build->result.error = FOREIGN_LINK_ERROR_MEMORY;
+                state->export_marked = 0;
+            }
+            else
+            {
+                output->dynamic.position_dependent = build->kind == RUNTIME_KIND_NO_PIE;
+            }
+        }
+        else
+        {
+            foreign_link_build_finish(build);
+        }
+    }
+    if (foreign_link_lanes_proceed(state) && state->export_marked != 0)
+    {
+        const Foreign* foreign = build->foreign;
+        ForeignLink* output = build->output;
+        const Range64 mr = lane_range(foreign->names.count);
+        if (mr.begin < mr.end)
+        {
+            memset(state->export_marked + mr.begin, 0, mr.end - mr.begin);
+        }
+        lane_sync();
+        uint64_t marked_any = 0;
+        for (uint32_t l = 0; l < foreign->library_count; l += 1)
+        {
+            const ForeignLibrary* library = &foreign->libraries[l];
+            if (library->needed)
+            {
+                const Range64 dr = lane_range(library->library.exports.count);
+                const Range64 rr = lane_range(library->library.references.count);
+                foreign_link_dynamic_mark_library(foreign, library, state->export_marked, true, &marked_any,
+                                                  (uint32_t)dr.begin, (uint32_t)dr.end, (uint32_t)rr.begin, (uint32_t)rr.end);
+            }
+        }
+        state->export_marked_any[lane] = marked_any;
+        lane_sync();
+        bool any_marked = false;
+        for (uint32_t other = 0; other < lanes; other += 1)
+        {
+            any_marked = any_marked || state->export_marked_any[other] != 0;
+        }
+        if (lane == 0 && any_marked && output->copy_export_count != 0)
+        {
+            foreign_link_dynamic_unmark_copies(output, foreign, state->export_marked);
+        }
+        if (any_marked && output->copy_export_count != 0)
+        {
+            lane_sync();
+        }
+        Scratch local_scratch = scratch_begin(0);
+        SymbolId* local_exports = 0;
+        uint32_t local_count = 0;
+        bool local_ok = true;
+        if (any_marked)
+        {
+            const Range64 order_range = lane_range(foreign->names.count);
+            if (order_range.begin < order_range.end)
+            {
+                local_exports = BUSTER_ARENA_PUSH_ARRAY(local_scratch.arena, SymbolId, order_range.end - order_range.begin);
+                local_ok = local_exports != 0;
+                if (local_ok)
+                {
+                    local_count = foreign_link_dynamic_collect_range(output, foreign, state->export_marked, order_range.begin, order_range.end, local_exports);
+                }
+            }
+        }
+        state->export_counts[lane] = local_count;
+        state->failed_at[lane] = local_ok ? 0 : 1;
+        lane_sync();
+        bool collect_ok = true;
+        uint32_t total_exports = 0;
+        uint32_t offset = 0;
+        for (uint32_t other = 0; other < lanes; other += 1)
+        {
+            collect_ok = collect_ok && state->failed_at[other] == 0;
+            offset += other < lane ? state->export_counts[other] : 0;
+            total_exports += state->export_counts[other];
+        }
+        if (collect_ok && local_count != 0)
+        {
+            memcpy(state->exports + offset, local_exports, (uint64_t)local_count * sizeof(SymbolId));
+        }
+        scratch_end(local_scratch);
+        lane_sync();
+        if (lane == 0)
+        {
+            if (!collect_ok)
+            {
+                build->result.error = FOREIGN_LINK_ERROR_MEMORY;
+            }
+            else
+            {
+                foreign_link_dynamic_apply(output, foreign, state->exports, state->export_versions, total_exports);
+            }
+        }
+    }
+    if (lane == 0)
+    {
         build->ends[FOREIGN_LINK_PHASE_EXPORTS] = foreign_now();
         // The debug sections' plan, and their passes on every lane (foreign_debug.c), unless the output leaves them out.
         state->debug = build->result.error == FOREIGN_LINK_ERROR_NONE && !build->options.strip_debug;
@@ -1080,7 +1418,7 @@ static void foreign_link_lane(void* argument)
     lane_sync();
     if (lane == 0 && state->debug && build->result.error == FOREIGN_LINK_ERROR_NONE)
     {
-        build->result = foreign_debug_first_failure(state->debug_plan.relocation_results, state->debug_plan.relocation_count);
+        build->result = foreign_debug_check_reduce(&state->debug_plan, build->foreign);
     }
     // The sections of strings merged, a kind after another, each ending with a sync.
     if (foreign_link_lanes_proceed(state) && state->debug)

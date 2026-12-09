@@ -412,22 +412,50 @@ static uint8_t foreign_link_linker_visibility(const uint8_t* bytes, uint32_t len
 // avoid it entirely. A shared library's own references require nothing of the output: the loader binds them among the
 // libraries, and a name only they refer to gets no symbol (lld's --allow-shlib-undefined, which is its default for an
 // executable whose libraries' dependencies it doesn't see).
-static uint8_t* foreign_link_undefined(const ForeignLink* output, const Foreign* foreign, RuntimeKind kind, Arena* arena)
+static bool foreign_link_undefined(const ForeignLink* output, const Foreign* foreign, RuntimeKind kind, Arena* arena, uint8_t** out_required)
 {
-    uint8_t* required = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, foreign->names.count);
-    bool unresolved = false;
-    for (uint32_t name = 0; required != 0 && name < foreign->names.count; name += 1)
+    bool all_libraries_needed = true;
+    for (uint32_t l = 0; all_libraries_needed && l < foreign->library_count; l += 1)
     {
-        required[name] = 0;
-        const bool regular = (foreign->names.flags[name] & BUSTER_FOREIGN_NAME_REGULAR_REFERENCED) != 0;
-        const bool unneeded_shared = foreign->names.resolution[name] == FOREIGN_RESOLUTION_SHARED &&
-                                     !foreign->libraries[foreign->names.library[name]].needed && regular;
-        unresolved = unresolved || (foreign->names.resolution[name] == FOREIGN_RESOLUTION_UNDEFINED && regular &&
-                                    !foreign_link_linker_name(kind, foreign->names.bytes[name], foreign->names.length[name]) &&
-                                    !foreign_link_relaxed_name(kind, foreign->names.bytes[name], foreign->names.length[name])) ||
-                     unneeded_shared;
+        all_libraries_needed = foreign->libraries[l].needed;
     }
-    for (uint32_t id = 0; required != 0 && unresolved && id < foreign->object_count; id += 1)
+    const ForeignNames* names = &foreign->names;
+    const __m512i regular_bit = _mm512_set1_epi8(BUSTER_FOREIGN_NAME_REGULAR_REFERENCED);
+    const __m512i undef_val = _mm512_set1_epi8(FOREIGN_RESOLUTION_UNDEFINED);
+    const __m512i shared_val = _mm512_set1_epi8(FOREIGN_RESOLUTION_SHARED);
+    bool unresolved = false;
+    for (uint32_t first = 0; !unresolved && first < names->count; first += 64)
+    {
+        const uint32_t left = names->count - first;
+        const __mmask64 live = _bzhi_u64(UINT64_MAX, left < 64 ? left : 64);
+        const __m512i flags = _mm512_maskz_loadu_epi8(live, names->flags + first);
+        const __mmask64 regular = _mm512_mask_test_epi8_mask(live, flags, regular_bit);
+        if (regular != 0)
+        {
+            const __m512i resolution = _mm512_maskz_loadu_epi8(regular, names->resolution + first);
+            for (uint64_t hits = _mm512_mask_cmpeq_epi8_mask(regular, resolution, undef_val); !unresolved && hits != 0; hits &= hits - 1)
+            {
+                const uint32_t name = first + (uint32_t)__builtin_ctzll(hits);
+                unresolved = !foreign_link_linker_name(kind, names->bytes[name], names->length[name]) &&
+                             !foreign_link_relaxed_name(kind, names->bytes[name], names->length[name]);
+            }
+            if (!unresolved && !all_libraries_needed)
+            {
+                for (uint64_t hits = _mm512_mask_cmpeq_epi8_mask(regular, resolution, shared_val); !unresolved && hits != 0; hits &= hits - 1)
+                {
+                    const uint32_t name = first + (uint32_t)__builtin_ctzll(hits);
+                    unresolved = !foreign->libraries[names->library[name]].needed;
+                }
+            }
+        }
+    }
+    uint8_t* required = unresolved ? BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, names->count) : 0;
+    const bool ok = !unresolved || required != 0;
+    if (required != 0)
+    {
+        memset(required, 0, names->count);
+    }
+    for (uint32_t id = 0; required != 0 && id < foreign->object_count; id += 1)
     {
         const ForeignObject* input = &foreign->objects[id];
         const ForeignRound* round = input->global_count != 0 ? foreign_symbol_round(foreign, input->global_begin) : 0;
@@ -481,7 +509,8 @@ static uint8_t* foreign_link_undefined(const ForeignLink* output, const Foreign*
             }
         }
     }
-    return required;
+    *out_required = required;
+    return ok;
 }
 
 // What foreign_link_names does with a name: whether it gets a symbol (`kept`), and the symbol's atom, value, size,
@@ -584,7 +613,7 @@ static ForeignLinkName foreign_link_decide_name(const ForeignLink* output, const
         // refer to is the loader's to bind among them.
         const bool regular = (names->flags[name] & (BUSTER_FOREIGN_NAME_REGULAR_REFERENCED | BUSTER_FOREIGN_NAME_REGULAR_WEAK_REFERENCED)) != 0;
         const bool strong = (names->flags[name] & BUSTER_FOREIGN_NAME_REGULAR_REFERENCED) != 0;
-        discarded_shared = !regular || (strong && !library->needed && required[name] == 0);
+        discarded_shared = !regular || (strong && !library->needed && (required == 0 || required[name] == 0));
         flags = (uint8_t)((strong ? BUSTER_LINK_SYMBOL_GLOBAL : BUSTER_LINK_SYMBOL_WEAK) | (exports->flags[index] & BUSTER_LINK_SYMBOL_TYPE));
         size = exports->size[index];
         if (discarded_shared)
@@ -631,7 +660,7 @@ static ForeignLinkName foreign_link_decide_name(const ForeignLink* output, const
         // retained relocations ran, since only its own calls refer to it.
         relaxed = true;
     }
-    else if (resolution == FOREIGN_RESOLUTION_UNDEFINED && required[name] != 0 && (names->flags[name] & BUSTER_FOREIGN_NAME_REGULAR_REFERENCED) != 0)
+    else if (resolution == FOREIGN_RESOLUTION_UNDEFINED && required != 0 && required[name] != 0 && (names->flags[name] & BUSTER_FOREIGN_NAME_REGULAR_REFERENCED) != 0)
     {
         // A shared library leaves a strong reference of default visibility to nothing for the loader to bind, as lld's
         // -shared does (its -z undefs); one of another visibility can't bind outside the library, and lld refuses it.
@@ -644,13 +673,13 @@ static ForeignLinkName foreign_link_decide_name(const ForeignLink* output, const
     }
     const uint8_t visibility = linker                                         ? foreign_link_linker_visibility(names->bytes[name], names->length[name]) :
                                bounded && names->visibility[name] == STV_DEFAULT ? STV_PROTECTED :
-                                                                                names->visibility[name];
+                                                                                 names->visibility[name];
     flags = (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_VISIBILITY) | visibility << BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT);
     // Nor does a name nothing defines that only libraries refer to (libstdc++.so.6's weak _ITM_ references).
     const bool regular = (names->flags[name] & (BUSTER_FOREIGN_NAME_REGULAR_REFERENCED | BUSTER_FOREIGN_NAME_REGULAR_WEAK_REFERENCED)) != 0;
     const bool unreferenced = !defined && source == BUSTER_LINK_SOURCE_NONE && !regular;
     const bool discarded_only = !bounded && !relaxed &&
-                                (discarded_shared || unreferenced || (resolution == FOREIGN_RESOLUTION_UNDEFINED && source == BUSTER_LINK_SOURCE_NONE && required[name] == 0));
+                                (discarded_shared || unreferenced || (resolution == FOREIGN_RESOLUTION_UNDEFINED && source == BUSTER_LINK_SOURCE_NONE && (required == 0 || required[name] == 0)));
     result.value = value;
     result.size = size;
     result.atom = atom;
@@ -892,101 +921,83 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
 // Classify 64 relocation kinds at a time, including the final partial block. A call
 // to an imported function uses its PLT entry. Other direct uses of imports need copies.
 // The returned count is the population of the output bitmap, which is used only when nonzero.
-static uint64_t foreign_link_mark_copies(const Link* link, uint32_t* copied)
+static void foreign_link_mark_copies_range(const Link* link, uint32_t* copied, uint64_t fixup_begin, uint64_t fixup_end, bool atomic_set)
 {
-    if (link->fixups.count <= 1)
+    if (fixup_end > fixup_begin)
     {
-        return 0;
-    }
-    const uint32_t symbol_count = link->symbols.count;
-    bool expanded = false;
-    uint64_t word_bits = 0;
-    const LinkFixups* fixups = &link->fixups;
-    const uintptr_t base = (uintptr_t)fixups->kind;
-    const uintptr_t start = base + 1;
-    const uintptr_t end = base + fixups->count;
-    static const uint8_t direct[16] = {
-        [BUSTER_LINK_FIXUP_CALL] = 0x80, [BUSTER_LINK_FIXUP_PC32] = 0x80, [BUSTER_LINK_FIXUP_PC64] = 0x80,
-        [BUSTER_LINK_FIXUP_ABS32] = 0x80, [BUSTER_LINK_FIXUP_ABS32S] = 0x80,
-    };
-    const __m512i lookup = _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*)direct));
-    for (uintptr_t addr = start & ~(uintptr_t)63; addr < end; addr += 64)
-    {
-        const uintptr_t left = end - addr;
-        const __mmask64 high = _bzhi_u64(UINT64_MAX, left < 64 ? (unsigned)left : 64);
-        const __mmask64 live = addr < start ? high & (UINT64_MAX << (start - addr)) : high;
-        const __m512i raw = _mm512_maskz_loadu_epi8(live, (const void*)addr);
-        const __m512i kind = _mm512_and_si512(raw, _mm512_set1_epi8(BUSTER_LINK_FIXUP_KIND));
-        const __mmask64 known = _mm512_cmplt_epu8_mask(kind, _mm512_set1_epi8(16));
-        uint64_t hits = known & _mm512_movepi8_mask(_mm512_shuffle_epi8(lookup, kind));
-        if (!expanded)
+        const LinkFixups* fixups = &link->fixups;
+        const uintptr_t base = (uintptr_t)fixups->kind;
+        const uintptr_t start = base + fixup_begin;
+        const uintptr_t end = base + fixup_end;
+        static const uint8_t direct[16] = {
+            [BUSTER_LINK_FIXUP_CALL] = 0x80, [BUSTER_LINK_FIXUP_PC32] = 0x80, [BUSTER_LINK_FIXUP_PC64] = 0x80,
+            [BUSTER_LINK_FIXUP_ABS32] = 0x80, [BUSTER_LINK_FIXUP_ABS32S] = 0x80,
+        };
+        const __m512i lookup = _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*)direct));
+        const uint8_t* sources = link->symbols.source;
+        const uint8_t* sym_flags = link->symbols.flags;
+        for (uintptr_t addr = start & ~(uintptr_t)63; addr < end; addr += 64)
         {
-            while (hits != 0)
-            {
-                const FixupId i = (FixupId)(addr + (unsigned)__builtin_ctzll(hits) - base);
-                const SymbolId target = fixups->target[i];
-                if (target >= 64)
-                {
-                    // A target beyond the register word needs the complete bitmap.
-                    // Seed its first word and include this fixup in the block below.
-                    memset(copied, 0, 2 * (((uint64_t)symbol_count + 63) / 64) * sizeof(*copied));
-                    memcpy(copied, &word_bits, sizeof(word_bits));
-                    expanded = true;
-                    break;
-                }
-                const bool call = (fixups->kind[i] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_CALL;
-                if (!call || (link->symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) != BUSTER_LINK_SYMBOL_FUNCTION)
-                {
-                    word_bits |= UINT64_C(1) << target;
-                }
-                hits &= hits - 1;
-            }
-        }
-        if (hits != 0 && _mm512_mask_cmpeq_epi8_mask(hits, kind, _mm512_set1_epi8(BUSTER_LINK_FIXUP_CALL)) == 0)
-        {
+            const uintptr_t left = end - addr;
+            const __mmask64 high = _bzhi_u64(UINT64_MAX, left < 64 ? (unsigned)left : 64);
+            const __mmask64 live = addr < start ? high & (UINT64_MAX << (start - addr)) : high;
+            const __m512i raw = _mm512_maskz_loadu_epi8(live, (const void*)addr);
+            const __m512i kind = _mm512_and_si512(raw, _mm512_set1_epi8(BUSTER_LINK_FIXUP_KIND));
+            const __mmask64 known = _mm512_cmplt_epu8_mask(kind, _mm512_set1_epi8(16));
+            uint64_t hits = known & _mm512_movepi8_mask(_mm512_shuffle_epi8(lookup, kind));
+            const bool no_calls = hits != 0 && _mm512_mask_cmpeq_epi8_mask(hits, kind, _mm512_set1_epi8(BUSTER_LINK_FIXUP_CALL)) == 0;
             for (; hits != 0; hits &= hits - 1)
             {
                 const FixupId i = (FixupId)(addr + (unsigned)__builtin_ctzll(hits) - base);
                 const SymbolId target = fixups->target[i];
-                copied[target / 32] |= UINT32_C(1) << (target % 32);
+                if (sources[target] == BUSTER_LINK_SOURCE_FOREIGN_SHARED)
+                {
+                    const bool need_copy = no_calls || (fixups->kind[i] & BUSTER_LINK_FIXUP_KIND) != BUSTER_LINK_FIXUP_CALL ||
+                                           (sym_flags[target] & BUSTER_LINK_SYMBOL_TYPE) != BUSTER_LINK_SYMBOL_FUNCTION;
+                    if (need_copy)
+                    {
+                        const uint32_t word = target / 32;
+                        const uint32_t bit = UINT32_C(1) << (target % 32);
+                        if (atomic_set)
+                        {
+                            if ((__atomic_load_n(&copied[word], __ATOMIC_RELAXED) & bit) == 0)
+                            {
+                                __atomic_fetch_or(&copied[word], bit, __ATOMIC_RELAXED);
+                            }
+                        }
+                        else
+                        {
+                            copied[word] |= bit;
+                        }
+                    }
+                }
             }
-        }
-        while (hits != 0)
-        {
-            const FixupId i = (FixupId)(addr + (unsigned)__builtin_ctzll(hits) - base);
-            const SymbolId target = fixups->target[i];
-            const bool call = (fixups->kind[i] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_CALL;
-            if (!call || (link->symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) != BUSTER_LINK_SYMBOL_FUNCTION)
-            {
-                copied[target / 32] |= UINT32_C(1) << (target % 32);
-            }
-            hits &= hits - 1;
         }
     }
+}
+
+static uint64_t foreign_link_mark_copies_count(const Link* link, const uint32_t* copied)
+{
+    const uint64_t qwords = ((uint64_t)link->symbols.count + 63) / 64;
     uint64_t total = 0;
-    for (uint64_t first = 0; expanded && first < symbol_count; first += 64)
+    for (uint64_t q = 0; q < qwords; q += 1)
     {
-        const uint32_t left = symbol_count - (uint32_t)first;
-        const __mmask64 live = _bzhi_u64(UINT64_MAX, left < 64 ? left : 64);
-        const __m512i source = _mm512_maskz_loadu_epi8(live, link->symbols.source + first);
-        const __mmask64 imported = _mm512_cmpeq_epi8_mask(source, _mm512_set1_epi8(BUSTER_LINK_SOURCE_FOREIGN_SHARED));
-        uint64_t seen;
-        memcpy(&seen, copied + first / 32, sizeof(seen));
-        const uint64_t bits = seen & imported;
-        memcpy(copied + first / 32, &bits, sizeof(bits));
+        uint64_t bits;
+        memcpy(&bits, copied + q * 2, sizeof(bits));
         total += (uint64_t)__builtin_popcountll(bits);
     }
-    if (!expanded && word_bits != 0)
+    return total;
+}
+
+static uint64_t foreign_link_mark_copies(const Link* link, uint32_t* copied)
+{
+    uint64_t total = 0;
+    if (link->fixups.count > 1)
     {
-        const __mmask64 live = symbol_count >= 64 ? UINT64_MAX : _bzhi_u64(UINT64_MAX, symbol_count);
-        const __m512i source = _mm512_maskz_loadu_epi8(live, link->symbols.source);
-        const uint64_t bits = word_bits & _mm512_cmpeq_epi8_mask(source, _mm512_set1_epi8(BUSTER_LINK_SOURCE_FOREIGN_SHARED));
-        if (symbol_count > 64)
-        {
-            memset(copied, 0, 2 * (((uint64_t)symbol_count + 63) / 64) * sizeof(*copied));
-        }
-        memcpy(copied, &bits, sizeof(bits));
-        total += (uint64_t)__builtin_popcountll(bits);
+        const uint64_t words = 2 * (((uint64_t)link->symbols.count + 63) / 64);
+        memset(copied, 0, words * sizeof(*copied));
+        foreign_link_mark_copies_range(link, copied, 1, link->fixups.count, false);
+        total = foreign_link_mark_copies_count(link, copied);
     }
     return total;
 }
@@ -1108,32 +1119,19 @@ static bool foreign_link_define_copy(Link* link, SymbolId symbol, AtomId atom, u
     return result;
 }
 
-static ForeignLinkResult foreign_link_copies(ForeignLink* output, const Foreign* foreign, Arena* arena, bool has_shared_names)
+static ForeignLinkResult foreign_link_copies_marked(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* scratch_arena, const uint32_t* copied, uint64_t marked)
 {
     ForeignLinkResult result = { 0 };
     Link* link = &output->link;
-    const uint64_t words = 2 * (((uint64_t)link->symbols.count + 63) / 64);
-    Scratch scratch = scratch_begin(arena);
-    uint32_t* copied = NULL;
-    uint64_t marked = 0;
-    if (has_shared_names)
-    {
-        copied = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, words);
-        result.error = copied != NULL ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
-        if (result.error == FOREIGN_LINK_ERROR_NONE)
-        {
-            marked = foreign_link_mark_copies(link, copied);
-        }
-    }
-    ForeignLinkCopy* copies = marked != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, ForeignLinkCopy, marked) : 0;
+    ForeignLinkCopy* copies = marked != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch_arena, ForeignLinkCopy, marked) : 0;
     output->copies = marked != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, marked) : 0;
     uint64_t slot_count = 2;
     while (slot_count < 2 * marked)
     {
         slot_count *= 2;
     }
-    uint32_t* slots = marked != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, slot_count) : NULL;
-    ForeignLinkCopyRange* ranges = marked != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, ForeignLinkCopyRange, foreign->library_count) : NULL;
+    uint32_t* slots = marked != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch_arena, uint32_t, slot_count) : NULL;
+    ForeignLinkCopyRange* ranges = marked != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch_arena, ForeignLinkCopyRange, foreign->library_count) : NULL;
     if (marked != 0)
     {
         if (copies == NULL || output->copies == NULL || slots == NULL || ranges == NULL)
@@ -1201,7 +1199,7 @@ static ForeignLinkResult foreign_link_copies(ForeignLink* output, const Foreign*
     {
         if (ranges[l].min <= ranges[l].max)
         {
-            const bool fits = foreign_link_copy_aliases(&foreign->libraries[l].library.exports, l, ranges[l], copies, slots, slot_count - 1, scratch.arena, &export_capacity);
+            const bool fits = foreign_link_copy_aliases(&foreign->libraries[l].library.exports, l, ranges[l], copies, slots, slot_count - 1, scratch_arena, &export_capacity);
             result.error = fits ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
         }
     }
@@ -1269,6 +1267,30 @@ static ForeignLinkResult foreign_link_copies(ForeignLink* output, const Foreign*
         output->copies[c] = copy->symbol;
     }
     output->copy_count = result.error == FOREIGN_LINK_ERROR_NONE ? copy_count : 0;
+    return result;
+}
+
+static ForeignLinkResult foreign_link_copies(ForeignLink* output, const Foreign* foreign, Arena* arena, bool has_shared_names)
+{
+    ForeignLinkResult result = { 0 };
+    Link* link = &output->link;
+    Scratch scratch = scratch_begin(arena);
+    uint32_t* copied = NULL;
+    uint64_t marked = 0;
+    if (has_shared_names)
+    {
+        const uint64_t words = 2 * (((uint64_t)link->symbols.count + 63) / 64);
+        copied = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, words);
+        result.error = copied != NULL ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
+        if (result.error == FOREIGN_LINK_ERROR_NONE)
+        {
+            marked = foreign_link_mark_copies(link, copied);
+        }
+    }
+    if (result.error == FOREIGN_LINK_ERROR_NONE)
+    {
+        result = foreign_link_copies_marked(output, foreign, arena, scratch.arena, copied, marked);
+    }
     scratch_end(scratch);
     return result;
 }
@@ -1543,28 +1565,59 @@ static bool foreign_link_deferred(const ForeignLinkBounds* plan, uint32_t name)
     return plan != NULL && plan->deferred != NULL && (plan->deferred[name / 64] & (UINT64_C(1) << (name % 64))) != 0;
 }
 
+typedef struct ForeignLinkBoundCopy ForeignLinkBoundCopy;
+struct ForeignLinkBoundCopy
+{
+    uint8_t* dest;
+    const uint8_t* src;
+    uint64_t size;
+};
+
 // Each group's sections merged into an atom, the symbols moved and the names defined (see the section's comment), before
 // the relocations: foreign_link_bounds_relocations imports the sections' relocations into the merged atoms afterwards.
-static ForeignLinkResult foreign_link_bounds_merge(ForeignLink* output, const ForeignLinkBounds* plan, Arena* arena)
+static ForeignLinkResult foreign_link_bounds_merge_prepare(ForeignLink* output, const ForeignLinkBounds* plan, Arena* arena, Arena* scratch_arena,
+                                                           AtomId** out_merged, uint64_t** out_bases, uint32_t* out_min_old, uint32_t* out_max_old,
+                                                           ForeignLinkBoundCopy** out_copies, uint32_t* out_copy_count, uint64_t* out_copy_bytes)
 {
     Link* link = &output->link;
     ForeignLinkResult result = { 0 };
-    Scratch scratch = scratch_begin(arena);
-    // Each old atom's merged atom (0 for none) and its place there.
-    AtomId* merged = plan->group_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, AtomId, link->atoms.count) : 0;
-    uint64_t* bases = plan->group_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, link->atoms.count) : 0;
-    result.error = plan->group_count != 0 && (merged == 0 || bases == 0) ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_NONE;
+    AtomId min_old = UINT32_MAX;
+    AtomId max_old = 0;
+    for (uint32_t group = 0; group < plan->group_count; group += 1)
+    {
+        for (uint32_t b = plan->group_begin[group]; b < plan->group_begin[group + 1]; b += 1)
+        {
+            const AtomId atom = output->objects[plan->sections[b].object].section_atoms[plan->sections[b].section];
+            if (atom != 0)
+            {
+                min_old = atom < min_old ? atom : min_old;
+                max_old = atom > max_old ? atom : max_old;
+            }
+        }
+    }
+    const bool any = min_old <= max_old;
+    const uint32_t span = any ? max_old - min_old + 1 : 0;
+    // Each old atom in [min_old, max_old]'s merged atom (0 for none) and its place there.
+    AtomId* merged = any ? BUSTER_ARENA_PUSH_ARRAY(scratch_arena, AtomId, span) : 0;
+    uint64_t* bases = any ? BUSTER_ARENA_PUSH_ARRAY(scratch_arena, uint64_t, span) : 0;
+    const uint64_t total_sections = plan->group_count != 0 ? plan->group_begin[plan->group_count] : 0;
+    ForeignLinkBoundCopy* copies = any && out_copies != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch_arena, ForeignLinkBoundCopy, total_sections * 2 + plan->group_count + 1) : 0;
+    const bool copies_ok = out_copies == 0 || !any || copies != 0;
+    result.error = any && (merged == 0 || bases == 0 || !copies_ok) ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_NONE;
     if (merged != 0)
     {
-        memset(merged, 0, (uint64_t)link->atoms.count * sizeof(AtomId));
+        memset(merged, 0, (uint64_t)span * sizeof(AtomId));
     }
-    const uint32_t atom_count = link->atoms.count;
+    uint32_t copy_count = 0;
+    uint64_t copy_bytes = 0;
     for (uint32_t group = 0; result.error == FOREIGN_LINK_ERROR_NONE && group < plan->group_count; group += 1)
     {
         uint8_t class = BUSTER_LINK_CLASS_NONE;
         uint8_t alignment = 0;
         uint64_t size = 0;
         bool alike = true;
+        uint32_t non_empty = 0;
+        AtomId sole_old = 0;
         for (uint32_t b = plan->group_begin[group]; b < plan->group_begin[group + 1]; b += 1)
         {
             const AtomId atom = output->objects[plan->sections[b].object].section_atoms[plan->sections[b].section];
@@ -1580,32 +1633,71 @@ static ForeignLinkResult foreign_link_bounds_merge(ForeignLink* output, const Fo
                 class = class == BUSTER_LINK_CLASS_NONE || own == class ? own : BUSTER_LINK_CLASS_DATA;
                 alignment = link->atoms.alignment_log2[atom] > alignment ? link->atoms.alignment_log2[atom] : alignment;
                 const uint64_t mask = ((uint64_t)1 << link->atoms.alignment_log2[atom]) - 1;
-                bases[atom] = (size + mask) & ~mask;
-                size = bases[atom] + link->atoms.size[atom];
+                const uint32_t slot = atom - min_old;
+                bases[slot] = (size + mask) & ~mask;
+                size = bases[slot] + link->atoms.size[atom];
+                if (link->atoms.size[atom] != 0)
+                {
+                    non_empty += 1;
+                    sole_old = atom;
+                }
             }
         }
         // A group whose name no section has (a weak reference's) merges nothing; its names stay undefined.
         const bool sectioned = class != BUSTER_LINK_CLASS_NONE;
         const bool zero_fill = link_class_is_zero_fill(class);
-        uint8_t* bytes = sectioned && !zero_fill && size != 0 ? arena_push(arena, size, 64) : 0;
+        const bool reuse_sole = alike && sectioned && !zero_fill && non_empty == 1 && bases[sole_old - min_old] == 0 &&
+                                size == link->atoms.size[sole_old] && link->atoms.bytes[sole_old] != 0;
+        uint8_t* bytes = reuse_sole ? link->atoms.bytes[sole_old] : (alike && sectioned && !zero_fill && size != 0 ? arena_push(arena, size, 64) : 0);
         const AtomId atom = alike && sectioned && (zero_fill || size == 0 || bytes != 0) ? link_add_atom(link, class, alignment, size, bytes, BUSTER_LINK_UNIT_SHARED) : 0;
         result.error = !alike ? FOREIGN_LINK_ERROR_UNSUPPORTED : sectioned && atom == 0 ? FOREIGN_LINK_ERROR_LINK : FOREIGN_LINK_ERROR_NONE;
-        if (bytes != 0)
-        {
-            memset(bytes, 0, size);
-        }
         plan->group_atoms[group] = atom;
         plan->group_sizes[group] = size;
+        uint64_t written_end = 0;
         for (uint32_t b = plan->group_begin[group]; result.error == FOREIGN_LINK_ERROR_NONE && b < plan->group_begin[group + 1]; b += 1)
         {
             const AtomId old = output->objects[plan->sections[b].object].section_atoms[plan->sections[b].section];
             if (old != 0)
             {
-                merged[old] = atom;
-                plan->sections[b].base = bases[old];
-                if (bytes != 0 && link->atoms.size[old] != 0 && link->atoms.bytes[old] != 0)
+                const uint32_t slot = old - min_old;
+                merged[slot] = atom;
+                plan->sections[b].base = bases[slot];
+                if (!reuse_sole && bytes != 0)
                 {
-                    memcpy(bytes + bases[old], link->atoms.bytes[old], link->atoms.size[old]);
+                    if (bases[slot] > written_end)
+                    {
+                        const uint64_t gap = bases[slot] - written_end;
+                        if (copies != 0)
+                        {
+                            copies[copy_count] = (ForeignLinkBoundCopy){ .dest = bytes + written_end, .src = 0, .size = gap };
+                            copy_count += 1;
+                            copy_bytes += gap;
+                        }
+                        else
+                        {
+                            memset(bytes + written_end, 0, gap);
+                        }
+                    }
+                    if (link->atoms.size[old] != 0)
+                    {
+                        const uint64_t part_size = link->atoms.size[old];
+                        const uint8_t* part_src = link->atoms.bytes[old];
+                        if (copies != 0)
+                        {
+                            copies[copy_count] = (ForeignLinkBoundCopy){ .dest = bytes + bases[slot], .src = part_src, .size = part_size };
+                            copy_count += 1;
+                            copy_bytes += part_size;
+                        }
+                        else if (part_src != 0)
+                        {
+                            memcpy(bytes + bases[slot], part_src, part_size);
+                        }
+                        else
+                        {
+                            memset(bytes + bases[slot], 0, part_size);
+                        }
+                    }
+                    written_end = bases[slot] + link->atoms.size[old];
                 }
                 link->atoms.size[old] = 0;
                 link->atoms.alignment_log2[old] = 0;
@@ -1615,23 +1707,93 @@ static ForeignLinkResult foreign_link_bounds_merge(ForeignLink* output, const Fo
                 output->objects[plan->sections[b].object].section_atoms[plan->sections[b].section] = atom;
             }
         }
-    }
-    // The symbols of the old atoms, 16 atoms' maps at a time.
-    LinkSymbols* symbols = &link->symbols;
-    for (uint32_t first = 1; result.error == FOREIGN_LINK_ERROR_NONE && plan->group_count != 0 && first < symbols->count; first += 16)
-    {
-        const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, symbols->count - first < 16 ? symbols->count - first : 16);
-        const __m512i atoms = _mm512_maskz_loadu_epi32(lanes, symbols->atom + first);
-        const __mmask16 inside = _mm512_mask_cmplt_epu32_mask(lanes, atoms, _mm512_set1_epi32((int)atom_count));
-        const __m512i targets = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), inside, atoms, merged, 4);
-        for (uint32_t moved = _mm512_mask_test_epi32_mask(inside, targets, targets); moved != 0; moved &= moved - 1)
+        if (result.error == FOREIGN_LINK_ERROR_NONE && !reuse_sole && bytes != 0 && written_end < size)
         {
-            const SymbolId symbol = first + (SymbolId)__builtin_ctz(moved);
-            const AtomId old = symbols->atom[symbol];
-            symbols->value[symbol] += bases[old];
-            symbols->atom[symbol] = merged[old];
+            const uint64_t tail = size - written_end;
+            if (copies != 0)
+            {
+                copies[copy_count] = (ForeignLinkBoundCopy){ .dest = bytes + written_end, .src = 0, .size = tail };
+                copy_count += 1;
+                copy_bytes += tail;
+            }
+            else
+            {
+                memset(bytes + written_end, 0, tail);
+            }
         }
     }
+    *out_merged = merged;
+    *out_bases = bases;
+    *out_min_old = min_old;
+    *out_max_old = max_old;
+    if (out_copies != 0)
+    {
+        *out_copies = result.error == FOREIGN_LINK_ERROR_NONE ? copies : 0;
+        *out_copy_count = result.error == FOREIGN_LINK_ERROR_NONE ? copy_count : 0;
+        *out_copy_bytes = result.error == FOREIGN_LINK_ERROR_NONE ? copy_bytes : 0;
+    }
+    return result;
+}
+
+static void foreign_link_bounds_copy_range(const ForeignLinkBoundCopy* copies, uint32_t copy_count, uint64_t begin, uint64_t end)
+{
+    uint64_t offset = 0;
+    for (uint32_t i = 0; i < copy_count && offset < end; i += 1)
+    {
+        const ForeignLinkBoundCopy copy = copies[i];
+        const uint64_t next = offset + copy.size;
+        if (next > begin)
+        {
+            const uint64_t lo = begin > offset ? begin - offset : 0;
+            const uint64_t hi = end < next ? end - offset : copy.size;
+            if (hi > lo)
+            {
+                if (copy.src != 0)
+                {
+                    memcpy(copy.dest + lo, copy.src + lo, hi - lo);
+                }
+                else
+                {
+                    memset(copy.dest + lo, 0, hi - lo);
+                }
+            }
+        }
+        offset = next;
+    }
+}
+
+static void foreign_link_bounds_remap_symbols_range(Link* link, const AtomId* merged, const uint64_t* bases, uint32_t min_old, uint32_t max_old, uint64_t begin, uint64_t end)
+{
+    if (merged != 0 && min_old <= max_old)
+    {
+        const uint32_t span = max_old - min_old + 1;
+        const __m512i v_min = _mm512_set1_epi32((int)min_old);
+        const __m512i v_span = _mm512_set1_epi32((int)span);
+        LinkSymbols* symbols = &link->symbols;
+        for (uint64_t first = begin; first < end; first += 16)
+        {
+            const uint32_t left = (uint32_t)(end - first);
+            const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, left < 16 ? left : 16);
+            const __m512i atoms = _mm512_maskz_loadu_epi32(lanes, symbols->atom + first);
+            const __m512i shifted = _mm512_sub_epi32(atoms, v_min);
+            const __mmask16 inside = _mm512_mask_cmpge_epu32_mask(lanes, atoms, v_min) & _mm512_mask_cmplt_epu32_mask(lanes, shifted, v_span);
+            const __m512i targets = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), inside, shifted, merged, 4);
+            for (uint32_t moved = _mm512_mask_test_epi32_mask(inside, targets, targets); moved != 0; moved &= moved - 1)
+            {
+                const SymbolId symbol = (SymbolId)(first + (uint32_t)__builtin_ctz(moved));
+                const uint32_t slot = symbols->atom[symbol] - min_old;
+                symbols->value[symbol] += bases[slot];
+                symbols->atom[symbol] = merged[slot];
+            }
+        }
+    }
+}
+
+static ForeignLinkResult foreign_link_bounds_merge_names(ForeignLink* output, const ForeignLinkBounds* plan)
+{
+    Link* link = &output->link;
+    LinkSymbols* symbols = &link->symbols;
+    ForeignLinkResult result = { 0 };
     for (uint32_t n = 0; result.error == FOREIGN_LINK_ERROR_NONE && n < plan->name_count; n += 1)
     {
         const uint32_t group = plan->name_groups[n];
@@ -1643,6 +1805,22 @@ static ForeignLinkResult foreign_link_bounds_merge(ForeignLink* output, const Fo
         {
             symbols->source[symbol] = BUSTER_LINK_SOURCE_FOREIGN_OBJECT;
         }
+    }
+    return result;
+}
+
+static ForeignLinkResult foreign_link_bounds_merge(ForeignLink* output, const ForeignLinkBounds* plan, Arena* arena)
+{
+    Scratch scratch = scratch_begin(arena);
+    AtomId* merged = 0;
+    uint64_t* bases = 0;
+    uint32_t min_old = UINT32_MAX;
+    uint32_t max_old = 0;
+    ForeignLinkResult result = foreign_link_bounds_merge_prepare(output, plan, arena, scratch.arena, &merged, &bases, &min_old, &max_old, 0, 0, 0);
+    if (result.error == FOREIGN_LINK_ERROR_NONE)
+    {
+        foreign_link_bounds_remap_symbols_range(&output->link, merged, bases, min_old, max_old, 1, output->link.symbols.count);
+        result = foreign_link_bounds_merge_names(output, plan);
     }
     scratch_end(scratch);
     return result;
@@ -1927,9 +2105,123 @@ static SymbolId foreign_link_symbol(const ForeignLink* output, const Foreign* fo
 
 // A needed library may refer back to the executable, or define a name the executable interposes. Export those
 // visible definitions once in canonical name order. Borrowed version strings and note bytes live with Foreign.
+static void foreign_link_dynamic_mark_library(const Foreign* foreign, const ForeignLibrary* library, uint8_t* marked, bool atomic_set, uint64_t* out_marked_count,
+                                              uint32_t def_begin, uint32_t def_end, uint32_t ref_begin, uint32_t ref_end)
+{
+    uint64_t marked_count = 0;
+    const ImportExports* definitions = &library->library.exports;
+    const ImportReferences* references = &library->library.references;
+    for (uint32_t d = def_begin; d < def_end; d += 1)
+    {
+        const uint32_t name = foreign_find_name(foreign, definitions->name[d], definitions->length[d], definitions->hash[d]);
+        if (name != 0)
+        {
+            if (atomic_set)
+            {
+                if (__atomic_load_n(&marked[name - 1], __ATOMIC_RELAXED) == 0)
+                {
+                    __atomic_store_n(&marked[name - 1], 1, __ATOMIC_RELAXED);
+                }
+                marked_count = 1;
+            }
+            else if (marked[name - 1] == 0)
+            {
+                marked[name - 1] = 1;
+                marked_count += 1;
+            }
+        }
+    }
+    for (uint32_t r = ref_begin; r < ref_end; r += 1)
+    {
+        const uint32_t name = foreign_find_name(foreign, references->name[r], references->length[r], references->hash[r]);
+        if (name != 0)
+        {
+            if (atomic_set)
+            {
+                if (__atomic_load_n(&marked[name - 1], __ATOMIC_RELAXED) == 0)
+                {
+                    __atomic_store_n(&marked[name - 1], 1, __ATOMIC_RELAXED);
+                }
+                marked_count = 1;
+            }
+            else if (marked[name - 1] == 0)
+            {
+                marked[name - 1] = 1;
+                marked_count += 1;
+            }
+        }
+    }
+    *out_marked_count += marked_count;
+}
+
+static void foreign_link_dynamic_unmark_copies(const ForeignLink* output, const Foreign* foreign, uint8_t* marked)
+{
+    const LinkSymbols* symbols = &output->link.symbols;
+    // The copies' names go last, each once, at their versions; a copied name is a library's, so marked.
+    for (uint32_t c = 0; c < output->copy_export_count; c += 1)
+    {
+        const NameId named = symbols->name[output->copy_exports[c]];
+        const uint32_t name = foreign_find_name(foreign, output->link.names.bytes[named], output->link.names.length[named], output->link.names.hash[named]);
+        if (name != 0 && output->names[name - 1] == output->copy_exports[c])
+        {
+            marked[name - 1] = 0;
+        }
+    }
+}
+
+static uint32_t foreign_link_dynamic_collect_range(const ForeignLink* output, const Foreign* foreign, const uint8_t* marked,
+                                                   uint64_t begin, uint64_t end, SymbolId* out_exports)
+{
+    const LinkSymbols* symbols = &output->link.symbols;
+    uint32_t count = 0;
+    for (uint64_t at = begin; at < end; at += 1)
+    {
+        const uint32_t n = (uint32_t)foreign->names.order[at];
+        if (marked[n] != 0)
+        {
+            const SymbolId symbol = output->names[n];
+            const bool defined = symbol != 0 && (symbols->atom[symbol] != 0 || symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE);
+            const uint8_t visibility = symbols->flags[symbol] & BUSTER_LINK_SYMBOL_VISIBILITY;
+            if (defined && (visibility == BUSTER_LINK_SYMBOL_DEFAULT || visibility == BUSTER_LINK_SYMBOL_PROTECTED))
+            {
+                out_exports[count] = symbol;
+                count += 1;
+            }
+        }
+    }
+    return count;
+}
+
+static void foreign_link_dynamic_apply(ForeignLink* output, const Foreign* foreign, SymbolId* exports, uint16_t* versions, uint32_t count)
+{
+    const LinkSymbols* symbols = &output->link.symbols;
+    if (versions != 0 && count != 0)
+    {
+        memset(versions, 0, (uint64_t)count * sizeof(*versions));
+    }
+    for (uint32_t c = 0; c < output->copy_export_count; c += 1)
+    {
+        exports[count] = output->copy_exports[c];
+        versions[count] = symbols->version[output->copy_exports[c]];
+        count += 1;
+    }
+    output->dynamic.exports = exports;
+    output->dynamic.export_count = count;
+    output->dynamic.export_versions = versions;
+    output->dynamic.copies = output->copies;
+    output->dynamic.copy_count = output->copy_count;
+    output->dynamic.init = foreign_link_named(output, foreign, "_init");
+    output->dynamic.fini = foreign_link_named(output, foreign, "_fini");
+    output->dynamic.note = foreign_link_abi_note(foreign);
+    // The link's __tls_get_addr (#2101), the loader's, whose general- and local-dynamic accesses (-fPIC's objects')
+    // the writer relaxes to local- and initial-exec, consuming their calls, as the direct path's dynamic_inputs has it.
+    output->dynamic.tls_get_addr = foreign_link_symbol(output, foreign, "__tls_get_addr");
+}
+
 static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const Foreign* foreign, Arena* arena)
 {
-    uint8_t* marked = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, foreign->names.count);
+    Scratch scratch = scratch_begin(arena);
+    uint8_t* marked = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, foreign->names.count);
     const uint64_t capacity = (uint64_t)foreign->names.count + output->copy_export_count;
     SymbolId* exports = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, capacity);
     uint16_t* versions = output->copy_export_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint16_t, capacity) : 0;
@@ -1937,77 +2229,21 @@ static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const F
     if (result == FOREIGN_LINK_ERROR_NONE)
     {
         memset(marked, 0, foreign->names.count);
+        uint64_t marked_count = 0;
         for (uint32_t l = 0; l < foreign->library_count; l += 1)
         {
             const ForeignLibrary* library = &foreign->libraries[l];
             if (library->needed)
             {
-                const ImportExports* definitions = &library->library.exports;
-                const ImportReferences* references = &library->library.references;
-                for (uint32_t d = 0; d < definitions->count; d += 1)
-                {
-                    const uint32_t name = foreign_find_name(foreign, definitions->name[d], definitions->length[d], definitions->hash[d]);
-                    if (name != 0)
-                    {
-                        marked[name - 1] = 1;
-                    }
-                }
-                for (uint32_t r = 0; r < references->count; r += 1)
-                {
-                    const uint32_t name = foreign_find_name(foreign, references->name[r], references->length[r], references->hash[r]);
-                    if (name != 0)
-                    {
-                        marked[name - 1] = 1;
-                    }
-                }
+                foreign_link_dynamic_mark_library(foreign, library, marked, false, &marked_count,
+                                                  0, library->library.exports.count, 0, library->library.references.count);
             }
         }
-        const LinkSymbols* symbols = &output->link.symbols;
-        // The copies' names go last, each once, at their versions; a copied name is a library's, so marked.
-        for (uint32_t c = 0; c < output->copy_export_count; c += 1)
-        {
-            const NameId named = symbols->name[output->copy_exports[c]];
-            const uint32_t name = foreign_find_name(foreign, output->link.names.bytes[named], output->link.names.length[named], output->link.names.hash[named]);
-            if (name != 0 && output->names[name - 1] == output->copy_exports[c])
-            {
-                marked[name - 1] = 0;
-            }
-        }
-        uint32_t count = 0;
-        for (uint32_t at = 0; at < foreign->names.count; at += 1)
-        {
-            const uint32_t n = (uint32_t)foreign->names.order[at];
-            const SymbolId symbol = output->names[n];
-            const bool defined = symbol != 0 && (symbols->atom[symbol] != 0 || symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE);
-            const uint8_t visibility = symbols->flags[symbol] & BUSTER_LINK_SYMBOL_VISIBILITY;
-            if (marked[n] != 0 && defined && (visibility == BUSTER_LINK_SYMBOL_DEFAULT || visibility == BUSTER_LINK_SYMBOL_PROTECTED))
-            {
-                exports[count] = symbol;
-                if (versions != 0)
-                {
-                    versions[count] = 0;
-                }
-                count += 1;
-            }
-        }
-        for (uint32_t c = 0; c < output->copy_export_count; c += 1)
-        {
-            exports[count] = output->copy_exports[c];
-            versions[count] = symbols->version[output->copy_exports[c]];
-            count += 1;
-        }
-        output->dynamic.exports = exports;
-        output->dynamic.export_count = count;
-        output->dynamic.export_versions = versions;
-        output->dynamic.copies = output->copies;
-        output->dynamic.copy_count = output->copy_count;
-        output->dynamic.init = foreign_link_named(output, foreign, "_init");
-        output->dynamic.fini = foreign_link_named(output, foreign, "_fini");
-        output->dynamic.note = foreign_link_abi_note(foreign);
-        // The link's __tls_get_addr (#2101), the loader's, whose general- and local-dynamic accesses (-fPIC's objects')
-        // the writer relaxes to local- and initial-exec, consuming their calls, as the direct path's dynamic_inputs has it.
-        output->dynamic.tls_get_addr = foreign_link_symbol(output, foreign, "__tls_get_addr");
+        foreign_link_dynamic_unmark_copies(output, foreign, marked);
+        const uint32_t count = marked_count != 0 ? foreign_link_dynamic_collect_range(output, foreign, marked, 0, foreign->names.count, exports) : 0;
+        foreign_link_dynamic_apply(output, foreign, exports, versions, count);
     }
+    scratch_end(scratch);
     return result;
 }
 
@@ -2137,8 +2373,10 @@ static void foreign_link_build_required(ForeignLinkBuild* build)
 {
     if (build->result.error == FOREIGN_LINK_ERROR_NONE)
     {
-        build->required = foreign_link_undefined(build->output, build->foreign, build->kind, build->scratch.arena);
-        build->result.error = build->required != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
+        if (!foreign_link_undefined(build->output, build->foreign, build->kind, build->scratch.arena, &build->required))
+        {
+            build->result.error = FOREIGN_LINK_ERROR_MEMORY;
+        }
     }
 }
 
@@ -2297,7 +2535,7 @@ static bool foreign_link_startup_applies(const Foreign* foreign, RuntimeKind kin
 // executable's copies, the dynamic images' _DYNAMIC, and the refusal of the IFUNCs a fixup reaches that the output
 // can't take (foreign_link_refuse_ifuncs): a shared library's that the loader can't bind, and every one of a static
 // link whose startup applies no IRELATIVE relocation (foreign_link_startup_applies).
-static void foreign_link_build_end(ForeignLinkBuild* build)
+static void foreign_link_build_end_before_copies(ForeignLinkBuild* build)
 {
     ForeignLink* output = build->output;
     const Foreign* foreign = build->foreign;
@@ -2307,10 +2545,14 @@ static void foreign_link_build_end(ForeignLinkBuild* build)
         result.import = foreign_link_bounds_relocations(output, foreign, &build->bounds, build->arena);
         result.error = result.import.error != IMPORT_ERROR_NONE ? FOREIGN_LINK_ERROR_IMPORT : FOREIGN_LINK_ERROR_NONE;
     }
-    if (result.error == FOREIGN_LINK_ERROR_NONE && runtime_kind_is_dynamic_executable(build->kind))
-    {
-        result = foreign_link_copies(output, foreign, build->arena, build->has_shared_names);
-    }
+    build->result = result;
+}
+
+static void foreign_link_build_end_after_copies(ForeignLinkBuild* build)
+{
+    ForeignLink* output = build->output;
+    const Foreign* foreign = build->foreign;
+    ForeignLinkResult result = build->result;
     if (result.error == FOREIGN_LINK_ERROR_NONE && build->kind != RUNTIME_KIND_STATIC)
     {
         result.error = foreign_link_dynamic_symbol(output, foreign);
@@ -2327,6 +2569,16 @@ static void foreign_link_build_end(ForeignLinkBuild* build)
         result = (ForeignLinkResult){ 0 };
     }
     build->result = result;
+}
+
+static void foreign_link_build_end(ForeignLinkBuild* build)
+{
+    foreign_link_build_end_before_copies(build);
+    if (build->result.error == FOREIGN_LINK_ERROR_NONE && runtime_kind_is_dynamic_executable(build->kind))
+    {
+        build->result = foreign_link_copies(build->output, build->foreign, build->arena, build->has_shared_names);
+    }
+    foreign_link_build_end_after_copies(build);
 }
 
 // A static executable's and a static PIE's ExecutableRuntime, and a static PIE's ExecutableDynamic, as dynamic.c's
