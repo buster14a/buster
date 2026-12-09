@@ -4238,8 +4238,79 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "void parameter",
     },
     {
+        .name = "a goto out of a variable length array's block (#4244)",
+        .source = "long run(long x)\n{\n    {\n        long a[x + 1];\n        a[0] = x;\n        if (a[0] > 3)\n            goto done;\n    }\ndone:\n    return x;\n}\n",
+        .reason = "a goto into or out of a variable length array's scope",
+    },
+    {
+        .name = "a goto back to before a variable length array in its own block (#4244)",
+        .source = "long run(long x)\n{\n    long k = 0;\nagain:;\n    long a[x + 1];\n    a[0] = k;\n    if (++k < 3)\n        goto again;\n    return a[0];\n}\n",
+        .reason = "a goto into or out of a variable length array's scope",
+    },
+    {
+        .name = "a case label past a variable length array of its switch's body (#4244)",
+        .source = "long run(long x)\n{\n    switch (x)\n    {\n        long a[x + 1];\n    case 1:\n        return 1;\n    }\n    return 0;\n}\n",
+        .reason = "a case label in a variable length array's scope",
+    },
+    {
+        .name = "a variable length array with an initializer (#4244)",
+        .source = "long run(long x)\n{\n    long a[x + 1] = { 0 };\n    return a[0];\n}\n",
+    },
+    {
+        .name = "a pointer to a variable length array (#4244)",
+        .source = "long run(long x)\n{\n    long a[x + 1];\n    long (*p)[x + 1] = &a;\n    (*p)[0] = x;\n    return a[0];\n}\n",
+    },
+    {
+        .name = "sizeof of a variable length array's type name (#4244)",
+        .source = "long run(long x)\n{\n    return (long)sizeof(long[x + 1]);\n}\n",
+    },
+    {
+        .name = "labels as values in a function with a variable length array (#4244)",
+        .source = "long run(long x)\n{\n    void *target = &&out;\n    long a[x + 1];\n    a[0] = x;\n    goto *target;\nout:\n    return a[0];\n}\n",
+    },
+    {
+        .name = "a variable length array in a statement expression (#4244)",
+        .source = "long run(long x)\n{\n    return ({ long a[x + 1]; a[0] = x; a[0]; });\n}\n",
+    },
+    {
+        .name = "a parameter's array size with an effect (#4244)",
+        .source = "static long f(long n, long a[n++])\n{\n    return a[0] + n;\n}\nlong run(long x)\n{\n    long a[1] = { x };\n    return f(1, a);\n}\n",
+    },
+    {
+        .name = "a parameter's array size naming a parameter after it (#4244)",
+        .source = "static long f(long a[n], long n)\n{\n    return a[0] + n;\n}\nlong run(long x)\n{\n    long a[1] = { x };\n    return f(a, 1);\n}\n",
+    },
+    {
+        .name = "a variable length array as a record's member in a block (#4244)",
+        .source = "long run(long x)\n{\n    struct { long a[x + 1]; } s;\n    s.a[0] = x;\n    return s.a[0];\n}\n",
+    },
+    {
+        .name = "a floating sum cast to int as a file-scope array's size, no integer constant (#4244)",
+        .source = "static char a[(int)(1.0 + 2)];\nlong run(long x)\n{\n    return x + (long)sizeof a;\n}\n",
+        .reason = "a floating constant inside a type's constant",
+    },
+    {
         .name = "a zero array bound in a type name in an enumerator",
         .source = "enum { A = sizeof(int[0]) + 1 };\nlong run(long x)\n{\n    return x + A;\n}\n",
+    },
+    {
+        .name = "an enumerator's _Generic of one before it that left int, whose type clang gives it until the body ends (#4244)",
+        .source = "enum E { A = 0xffffffff, B, C = _Generic(B, unsigned long: 2, default: 9) };\nlong run(long x)\n{\n    return x + C;\n}\n",
+    },
+    {
+        .name = "a _Generic whose associations are compatible through a function without a prototype (#4244)",
+        .source = "static char n[_Generic(0, int (*)(): 1, int (*)(double): 2, default: 0)];\nlong run(long x)\n{\n    return x + (long)sizeof n;\n}\n",
+        .reason = "a _Generic association's type",
+    },
+    {
+        .name = "a function pointer's parameter list with two commas in a row, in an array's size (#4244)",
+        .source = "static char n[sizeof(int (*)(int, , int))];\nlong run(long x)\n{\n    return x + (long)sizeof n;\n}\n",
+        .reason = "a parameter list's comma without a parameter before it",
+    },
+    {
+        .name = "a function pointer's parameter list that starts with a comma, in an expression (#4244)",
+        .source = "long run(long x)\n{\n    return x + (long)sizeof(int (*)(, int));\n}\n",
+        .reason = "a parameter list's comma without a parameter before it",
     },
     {
         .name = "a C99 inline definition, then a declaration without inline that makes it external",

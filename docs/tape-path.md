@@ -279,7 +279,7 @@ The path is opt-in because of these, each a place to extend it:
   doesn't know leaves for the paths behind it, which report; but it does not check everything the full pipeline
   checks, so it accepts some invalid programs. Parity needs the checks, in the generator's reductions where the
   types are at hand.
-- **Language.** It leaves a unit for: `_Complex`, a bit-field in a 64-bit unit, VLAs,
+- **Language.** It leaves a unit for: `_Complex`, a bit-field in a 64-bit unit, VLAs but a block's own (#4244),
   inline assembly but the templates musl's headers are written with and [the RAD Debugger's](#the-rad-debugger-3743)
   (`cpuid`, `xgetbv`), a vector operation or builtin it doesn't make, a statement expression with a loop but `do`, a
   jump or a label in it, `typeof` of anything but a name outside a statement expression's declaration, `__auto_type`,

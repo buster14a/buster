@@ -352,7 +352,13 @@ static __attribute__((noinline, cold)) void tape_cc_statement_rare(TapeCC* cc)
     {
         tape_cc_cleanup_statement(cc, state);
     }
-    if (state == NULL || (state->count | state->pending) == 0)
+    // A variable length array in scope (c_tape_vla.c).
+    TapeVlas* const vlas = cc->vlas;
+    if (vlas != NULL && vlas->active != 0)
+    {
+        tape_cc_vla_statement(cc, vlas);
+    }
+    if ((state == NULL || (state->count | state->pending) == 0) && (vlas == NULL || vlas->active == 0))
     {
         cc->statement_limit = (uintptr_t)cc->text_limit;
     }
