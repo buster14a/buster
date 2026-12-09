@@ -10129,6 +10129,88 @@ static int tape_test_driver_at(char* const* arguments, int count, const char* ta
 // __FILE__ and __BASE_FILE__, a quoted #include is looked for in the directory the command runs in, and a dependency
 // rule is the full pipeline's bytes (stdin's lists nothing; -o -'s target is "-"). The object of -o - is the file's,
 // byte for byte, and each object runs.
+// #4738: the path's object has the source's STT_FILE symbol (its last component, as clang's), its internal symbols
+// are of DEFAULT visibility whatever was declared, and its constant pointers with addresses are .data.rel.ro's; with
+// -g the unit's DW_AT_addr_base comes before its first address (GNU readelf reads them in order); and -c -v is the full
+// pipeline's, which prints -v's lines.
+static bool tape_test_object_details(const TapeTestPaths* paths, const char* tape_log)
+{
+    char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"tests/tape/object-details/symbols.c", (char*)"-o", (char*)paths->object, NULL, NULL };
+    (void)unlink(paths->object);
+    bool ok = tape_test_driver(arguments, 5, tape_log) == 0;
+    uint64_t size = 0;
+    uint8_t* object = ok ? tape_test_read(paths->object, &size) : NULL;
+    ok = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+    Elf64_Sym symbol;
+    const bool file = ok && tape_test_typed_symbol(object, size, "symbols.c", STT_FILE, &symbol) && ELF64_ST_BIND(symbol.st_info) == STB_LOCAL && symbol.st_shndx == SHN_ABS;
+    if (ok && !file)
+    {
+        fprintf(stderr, "test-tape: object details: no STT_FILE symbol named symbols.c\n");
+    }
+    static const char* const internal[] = { "hidden_static", "hidden_function" };
+    bool visible = ok;
+    for (uint32_t i = 0; i < 2u && visible; i += 1)
+    {
+        visible = tape_test_named_symbols(object, size, internal[i], &symbol) == 1u && ELF64_ST_BIND(symbol.st_info) == STB_LOCAL && ELF64_ST_VISIBILITY(symbol.st_other) == STV_DEFAULT;
+        if (!visible)
+        {
+            fprintf(stderr, "test-tape: object details: %s isn't LOCAL DEFAULT\n", internal[i]);
+        }
+    }
+    uint32_t relro = 0;
+    Elf64_Shdr section;
+    bool protected = ok && tape_test_named_sections(object, size, ".data.rel.ro", &relro, &section) == 1u;
+    static const char* const constants[] = { "constant_pointer", "constant_names", "constant_function", "constant_self" };
+    for (uint32_t i = 0; i < 4u && protected; i += 1)
+    {
+        protected = tape_test_named_symbols(object, size, constants[i], &symbol) == 1u && symbol.st_shndx == relro;
+        if (!protected)
+        {
+            fprintf(stderr, "test-tape: object details: %s isn't in .data.rel.ro\n", constants[i]);
+        }
+    }
+    protected = protected && tape_test_named_symbols(object, size, "mutable_pointer", &symbol) == 1u && symbol.st_shndx != relro;
+    free(object);
+    ok = ok && file && visible && protected;
+    // -g: the compile unit's abbreviation names DW_AT_addr_base (0x73) before DW_AT_low_pc (0x11).
+    arguments[5] = (char*)"-g";
+    (void)unlink(paths->object);
+    bool ordered = ok && tape_test_driver(arguments, 6, tape_log) == 0;
+    object = ordered ? tape_test_read(paths->object, &size) : NULL;
+    uint32_t index = 0;
+    ordered = object != NULL && tape_test_named_sections(object, size, ".debug_abbrev", &index, &section) == 1u && section.sh_offset <= size && size - section.sh_offset >= section.sh_size && section.sh_size >= 4u;
+    // (The first abbreviation is the unit's: its code, DW_TAG_compile_unit and the children byte, then pairs.)
+    uint32_t base_at = 0;
+    uint32_t low_at = 0;
+    for (uint64_t at = 3u; ordered && at + 1u < section.sh_size && object[section.sh_offset + at] != 0; at += 2u)
+    {
+        const uint8_t attribute = object[section.sh_offset + at];
+        base_at = attribute == 0x73 && base_at == 0 ? (uint32_t)at : base_at;
+        low_at = attribute == 0x11 && low_at == 0 ? (uint32_t)at : low_at;
+    }
+    ordered = ordered && object[section.sh_offset + 1u] == 0x11 && base_at != 0 && low_at != 0 && base_at < low_at;
+    free(object);
+    if (ok && !ordered)
+    {
+        fprintf(stderr, "test-tape: object details: -g's unit names DW_AT_low_pc before DW_AT_addr_base\n");
+    }
+    ok = ok && ordered;
+    // -c -v: the full pipeline's object.
+    arguments[5] = (char*)"-v";
+    (void)unlink(paths->object);
+    bool verbose = ok && tape_test_driver_quiet(arguments, 6, tape_log) == 0;
+    object = verbose ? tape_test_read(paths->object, &size) : NULL;
+    verbose = object != NULL && memmem(object, (size_t)size, "buster tape", 11) == NULL;
+    free(object);
+    if (ok && !verbose)
+    {
+        fprintf(stderr, "test-tape: object details: -c -v was the tape path's, which doesn't print -v's lines\n");
+    }
+    ok = ok && verbose;
+    (void)unlink(paths->object);
+    return ok;
+}
+
 // #4735: an output that has other names is replaced, not written through: a hard link of the old object keeps it, a
 // source hard-linked to the output stays the source, and a symbolic link becomes the object, its target left alone, as
 // the full pipeline and clang leave them. A file of one name is written in place.
@@ -12700,12 +12782,15 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         free(object);
         ok = ok && passed;
     }
-    // The local name and the initial NUL fill one string-table page exactly. The global starts on the next page.
+    // The local name, the initial NUL and the STT_FILE symbol's name before it (the source's last component, #4738) fill
+    // one string-table page exactly. The global starts on the next page.
     if (started)
     {
+        const char* const slash = strrchr(paths.source, '/');
+        const uint32_t file_bytes = (uint32_t)strlen(slash != NULL ? slash + 1 : paths.source) + 1u;
         char name[BUSTER_TAPE_PAGE - 1u];
-        memset(name, 'l', sizeof(name) - 1u);
-        name[sizeof(name) - 1u] = 0;
+        memset(name, 'l', sizeof(name) - 1u - file_bytes);
+        name[sizeof(name) - 1u - file_bytes] = 0;
         char source[2u * BUSTER_TAPE_PAGE + 128u];
         const int length = snprintf(source, sizeof(source), "static long %s(long x) { return x + 3; }\nlong run(long x) { return %s(x); }\n", name, name);
         const bool written = length > 0 && (size_t)length < sizeof(source) && tape_test_write(paths.source, source, (uint64_t)length);
@@ -12713,7 +12798,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         uint8_t* const object = written ? tape_test_objects(&paths, "symbol names across pages", &size) : NULL;
         Elf64_Sym local;
         Elf64_Sym global;
-        const bool passed = object != NULL && tape_test_function_symbol(object, size, name, &local) && local.st_name == 1u &&
+        const bool passed = object != NULL && tape_test_function_symbol(object, size, name, &local) && local.st_name == 1u + file_bytes &&
                             tape_test_function_symbol(object, size, "run", &global) && global.st_name == BUSTER_TAPE_PAGE &&
                             tape_test_call(object, size, "symbol names across pages", 5, 8);
         if (!passed)
@@ -13509,6 +13594,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_gate_options(&paths, tape_log);
         driver = driver && tape_test_standard_streams(tape_log);
         driver = driver && tape_test_output_links(tape_log);
+        driver = driver && tape_test_object_details(&paths, tape_log);
         driver = driver && tape_test_layout_options(&paths, tape_log);
         driver = driver && tape_test_cf_protection(&paths, tape_log);
         driver = driver && tape_test_patchable(&paths, tape_log);

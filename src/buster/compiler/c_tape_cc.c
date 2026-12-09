@@ -4738,16 +4738,19 @@ static TapeValue tape_cc_global_binding(const TapeCC* cc, uint32_t sym)
     return (TapeValue){ .type = symbol->type, .kind = (uint8_t)(through_got ? TAPE_VALUE_GLOBAL_GOT : TAPE_VALUE_GLOBAL), .sym = sym };
 }
 
-// Whether an object of the type is constant: its elements' type, under any arrays, is const-qualified itself (a
-// pointer to a constant isn't).
+// Whether an object of the type is constant: its elements' type, under any arrays, is const-qualified itself at its own
+// level (a pointer to a constant isn't; a constant pointer, `T *const`, is, #4738: with an address it is .data.rel.ro's,
+// as clang places it). A pointer past the levels a handle qualifies counts as not constant.
 static bool tape_cc_object_const(const TapeCC* cc, uint32_t type)
 {
     uint32_t element = type;
+    uint32_t qualifiers = BUSTER_TAPE_OWN_QUALIFIERS(element);
     while (tape_cc_class(cc, element) == TAPE_CLASS_ARRAY)
     {
         element = cc->types[element >> BUSTER_TAPE_TYPE_SHIFT].inner;
+        qualifiers |= BUSTER_TAPE_OWN_QUALIFIERS(element);
     }
-    return (element & BUSTER_TAPE_TYPE_DEPTH) == 0 && (element & BUSTER_TAPE_TYPE_CONST) != 0;
+    return (qualifiers & BUSTER_TAPE_QUALIFIER_CONST) != 0;
 }
 
 // The x86-64 ABI gives a standalone large array 16-byte alignment by default (#978). An object of an aligned view's
@@ -14661,6 +14664,11 @@ static bool tape_cc_finish_unit(TapeCC* cc, Tape* tape, const CTapeRequest* requ
     if (__builtin_expect(compiled->labels != 0, 0) && cc->bail == NULL)
     {
         tape_cc_labels(cc);
+    }
+    if (request != NULL && (request->input_text != NULL || request->input_path != NULL))
+    {
+        const char* const slash = request->input_text != NULL ? NULL : strrchr(request->input_path, '/');
+        compiled->file_name = request->input_text != NULL ? "-" : slash != NULL ? slash + 1 : request->input_path;
     }
     if (cc->bail == NULL && !tape_object_finish(compiled))
     {

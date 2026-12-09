@@ -133,8 +133,9 @@ static inline uint8_t tape_dwarf_childless(uint32_t code)
 // sections 7.5.3 to 7.5.5; the forms: 0x08 string, 0x0b data1, 0x05 data2, 0x06 data4, 0x0f udata, 0x0d sdata,
 // 0x13 ref4, 0x17 sec_offset, 0x18 exprloc, 0x19 flag_present, 0x0c flag, 0x1b addrx.)
 static const uint8_t tape_dwarf_abbreviations[] = {
-    // compile_unit: producer, language, name, comp_dir, stmt_list, low_pc, high_pc, addr_base
-    TAPE_DW_UNIT, 0x11, 1, 0x25, 0x08, 0x13, 0x05, 0x03, 0x08, 0x1b, 0x08, 0x10, 0x17, 0x11, 0x1b, 0x12, 0x06, 0x73, 0x17, 0, 0,
+    // compile_unit: producer, language, name, comp_dir, stmt_list, addr_base, low_pc, high_pc (the base before the first
+    // address that needs it, which GNU readelf reads in order, #4738)
+    TAPE_DW_UNIT, 0x11, 1, 0x25, 0x08, 0x13, 0x05, 0x03, 0x08, 0x1b, 0x08, 0x10, 0x17, 0x73, 0x17, 0x11, 0x1b, 0x12, 0x06, 0, 0,
     // base_type: name, encoding, byte_size
     TAPE_DW_BASE, 0x24, 0, 0x03, 0x08, 0x3e, 0x0b, 0x0b, 0x0b, 0, 0,
     // unspecified_type: name
@@ -197,7 +198,7 @@ static const uint8_t tape_dwarf_abbreviations[] = {
     // label: name, decl_file, decl_line, low_pc
     TAPE_DW_LABEL, 0x0a, 0, 0x03, 0x08, 0x3a, 0x0f, 0x3b, 0x0f, 0x11, 0x1b, 0, 0,
     // The same entries as above, without children.
-    TAPE_DW_UNIT_CHILDLESS, 0x11, 0, 0x25, 0x08, 0x13, 0x05, 0x03, 0x08, 0x1b, 0x08, 0x10, 0x17, 0x11, 0x1b, 0x12, 0x06, 0x73, 0x17, 0, 0,
+    TAPE_DW_UNIT_CHILDLESS, 0x11, 0, 0x25, 0x08, 0x13, 0x05, 0x03, 0x08, 0x1b, 0x08, 0x10, 0x17, 0x73, 0x17, 0x11, 0x1b, 0x12, 0x06, 0, 0,
     TAPE_DW_STRUCT_CHILDLESS, 0x13, 0, 0x03, 0x08, 0x0b, 0x0f, 0x3a, 0x0f, 0x3b, 0x0f, 0, 0,
     TAPE_DW_STRUCT_ANONYMOUS_CHILDLESS, 0x13, 0, 0x0b, 0x0f, 0x3a, 0x0f, 0x3b, 0x0f, 0, 0,
     TAPE_DW_UNION_CHILDLESS, 0x17, 0, 0x03, 0x08, 0x0b, 0x0f, 0x3a, 0x0f, 0x3b, 0x0f, 0, 0,
@@ -2027,11 +2028,11 @@ static bool tape_dwarf_init(TapeCC* cc, TapeArena* arena)
             p = tape_dwarf_text(p, directory);
             dw->head_statements = (uint32_t)(p - dw->head);
             memset(p, 0, 4);  // stmt_list: a relocation
-            p[4] = 0;         // low_pc: the first address
-            dw->head_high = (uint32_t)(p + 5 - dw->head);
-            memset(p + 5, 0, 4); // high_pc: at the end
-            dw->head_addresses = (uint32_t)(p + 9 - dw->head);
-            memset(p + 9, 0, 4); // addr_base: a relocation
+            dw->head_addresses = (uint32_t)(p + 4 - dw->head);
+            memset(p + 4, 0, 4); // addr_base: a relocation
+            p[8] = 0;         // low_pc: the first address
+            dw->head_high = (uint32_t)(p + 9 - dw->head);
+            memset(p + 9, 0, 4); // high_pc: at the end
             dw->head_size = (uint32_t)(p + 13 - dw->head);
         }
     }

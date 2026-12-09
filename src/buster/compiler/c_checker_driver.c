@@ -20388,7 +20388,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             !lanes->tier1 && !lazy_system_headers && !deferred_bodies && !node_bodies &&
             !node_window && !node_window_constants && !node_window_assignments && !default_path_checked &&
             attested_memo == NULL && command_attested != CHECK_ATTESTED_MODE_VERIFY &&
-            !options.no_external_files &&
+            !options.no_external_files && !options.verbose &&
             !options.system_header_warnings && tape_warnings != CHECK_DRIVER_TAPE_WARNINGS_NONE &&
             !(tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL && (source_rows || check_driver_tape_streams != NULL)) &&
             !id_ordered &&
@@ -20405,6 +20405,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         // -fpack-struct and -fshort-wchar: none of them is a term here. -fno-omit-frame-pointer isn't either: the path's
         // every function keeps rbp as its frame's pointer (tape_cc_function's prologue), whatever the option says. Nor
         // is an assembly unit: a single input goes to the path only as C, and each of several by its own kind.)
+        // (-v's lines are the full pipeline's preprocessing's, pp_driver_verbose: a command with it is the full
+        // pipeline's, #4738.)
         // (--lanes N asks for one unit's compile on N lanes, the full pipeline's; of several units it is how many compile
         // at once, by either path.)
         const bool tape_single = tape_command && input_count == 1 && !mixed_inputs && input_kinds[0].kind == CHECK_DRIVER_INPUT_C &&

@@ -264,6 +264,7 @@ struct TapeCompiled
     uint32_t patchable_offset;
     const char* patchable_section;
     const char* bail;          // the object's own reason for giving up, or NULL
+    const char* file_name;     // the STT_FILE symbol's, clang's: the source's last component, "-" for standard input (#4738)
     struct TapeElfImage* image; // the file, laid out by tape_object_finish
     bool tls;                  // the unit names a thread-local object: its symbols are STT_TLS, and the file has
                                // .tdata and .tbss after the sections every object has
@@ -1090,7 +1091,7 @@ static bool tape_object_finish(TapeCompiled* compiled)
     const bool finish_huge = !strtab_in_small && arena->spans == NULL && arena->huge_way != BUSTER_TAPE_HUGE_NONE && est_total >= (UINT64_C(1) << 20);
     const uint64_t span_bytes = strtab_in_small ? small_need
                                                 : finish_huge ? ((strtab_start + (UINT64_C(1) << 21) + BUSTER_TAPE_HUGE_PAGE - 1u) & ~(BUSTER_TAPE_HUGE_PAGE - 1u))
-                                                              : ((strtab_start + 64u + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u));
+                                                              : ((strtab_start + 64u + 256u + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u));
     uint8_t* tables = strtab_in_small ? (uint8_t*)tape_arena_bump(arena, span_bytes, 64u)
                                       : finish_huge ? (uint8_t*)tape_arena_span_aligned(arena, span_bytes)
                                                     : (uint8_t*)tape_arena_span(arena, span_bytes);
@@ -1115,6 +1116,20 @@ static bool tape_object_finish(TapeCompiled* compiled)
     {
         strtab[0] = 0;
         memset(elf_syms, 0, sizeof(Elf64_Sym));
+        // The source's STT_FILE, the first local (#4738), whose name the string table's room above has (a component
+        // is at most 255 bytes).
+        const size_t file_length = compiled->file_name != NULL ? strlen(compiled->file_name) : 0u;
+        if (file_length != 0 && file_length < 256u)
+        {
+            Elf64_Sym* const out = elf_syms + 1;
+            memset(out, 0, sizeof(*out));
+            out->st_name = 1;
+            out->st_info = (uint8_t)((STB_LOCAL << 4) | STT_FILE);
+            out->st_shndx = SHN_ABS;
+            memcpy(strtab + 1, compiled->file_name, file_length + 1u);
+            strtab_used = 1u + (uint32_t)file_length + 1u;
+            elf_sym_count = 2;
+        }
         for (uint32_t pass = 0; pass < 2 && compiled->bail == NULL; pass += 1)
         {
             for (uint32_t i = 1; i < sym_count; i += 1)
@@ -1185,7 +1200,8 @@ static bool tape_object_finish(TapeCompiled* compiled)
                     }
                     const uint8_t bind = local ? STB_LOCAL : ((sym->flags & BUSTER_TAPE_SYM_WEAK) != 0 ? STB_WEAK : STB_GLOBAL);
                     out->st_info = (uint8_t)((bind << 4) | type);
-                    out->st_other = (sym->flags & BUSTER_TAPE_SYM_HIDDEN) != 0 ? STV_HIDDEN : (sym->extra_flags & BUSTER_TAPE_SYM_PROTECTED) != 0 ? STV_PROTECTED : STV_DEFAULT;
+                    // (A local's visibility is its binding's, DEFAULT, whatever the declaration said: clang's, #4738.)
+                    out->st_other = local ? STV_DEFAULT : (sym->flags & BUSTER_TAPE_SYM_HIDDEN) != 0 ? STV_HIDDEN : (sym->extra_flags & BUSTER_TAPE_SYM_PROTECTED) != 0 ? STV_PROTECTED : STV_DEFAULT;
                     out->st_shndx = defined ? elf_of[sym->section] : SHN_UNDEF;
                     out->st_value = defined ? sym->value : 0;
                     out->st_size = defined ? sym->size : 0;
