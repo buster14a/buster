@@ -1613,18 +1613,39 @@ at the name (`CHECK_INPUT_LIBRARY_KIND_REDEFINITION`). A `static` declaration, a
 `extern`, and every library name under `-ffreestanding` or `-fno-builtin[-NAME]` are silent, as clang's are.
 
 A K&R definition the prototype doesn't accept merges with it all the same where clang's GNU rule in `MergeFunctionDecl`
-lets it (`check_input_kr_library_promoted`, #4535; from both the first-declaration path and an implicit call's linked
-one): as many parameters, compatible results, and each parameter's promoted type compatible with the builtin's
-parameter (with the qualifiers its row writes on it, `restrict` and `const`) or else its declared type compatible up to
-qualifiers at every pointer level. Each parameter of the second kind gets `-Wknr-promoted-parameter`, an extension
+lets it (`check_input_kr_promoted_merge`, #4535; from both the first-declaration path and an implicit call's linked
+one, and from `check_input_bind_checked` for a written prototype, visible or in a closed block, #4614): as many
+parameters, compatible results, and each parameter's promoted type compatible with the prototype's parameter (a
+builtin's with the qualifiers its row writes on it, `restrict` and `const`; a written one's with its name's) or else its
+declared type compatible up to qualifiers at every pointer level. Each parameter of the second kind gets `-Wknr-promoted-parameter`, an extension
 warning on by default (so `-pedantic-errors` makes it an error), at its declaration list's declarator (the identifier
 list's name where none declares it): "promoted type 'char *' of K&R function parameter is not compatible with the
 parameter type 'const char *' declared in a previous prototype", the builtin's parameter spelled from its row
 (`cbuiltin_library_spell_parameter`: `restrict`, `_Nonnull` from its `N:mode:<list>` attribute, `__size_t`), the promoted
 type with its typedef's sugar where the promotion keeps it, and no note (the builtin's parameter has no location); there
-is no `-Wincompatible-library-redeclaration` then. The definition keeps its own promoted type (clang keeps the declared
-ones: a `float` parameter's ABI differs). `int abs(a, b)` (another count) and `long strlen(s)` (another result) stay
-incompatible redeclarations.
+is no `-Wincompatible-library-redeclaration` then. A written prototype's parameter gets the note "previous declaration is
+here" at its name, or where an unnamed one's would be (`check_input_checks_parameter_place`), and no "conflicting types".
+The definition's type becomes the prototype's result with its parameters' declared types (#4615), as clang's merge sets
+it: its callers pass them (a `float` in `xmm0` as a float) and its parameters take them without conversion, since
+lowering reads a K&R definition's incoming types from its function type. Its calls stay unprototyped (too many
+arguments is the K&R warning) and convert to those types. `int abs(a, b)` (another count) and `long strlen(s)` (another
+result) stay incompatible redeclarations.
+
+The K&R definition's `-Wdeprecated-non-prototype` is given at that merge when the earlier declaration has a written
+prototype of as many parameters, at least one (`check_input_kr_merge_warning`, #4632): before the body's diagnostics and
+before a redefinition's or conflicting types' error. Merged with a file-scope prototype, it gets none after its body
+(`check_input_kr_definition_drop`), as clang's `ActOnFinishFunctionBody` finds that prototype; a conflict, or a
+block-scope prototype, leaves it its second warning after the body, as clang's. A library name whose prototype is not
+visible merges with the builtin's implicit declaration instead and gets neither (#4427). The definition's completion looks
+for its possible prototype only among declarations visible at file scope: a block-scope declaration without a prototype
+gets no declaration-form warning from it (#4628). An empty-list definition after a K&R definition, which has no
+prototype for clang's parameter-count check, is a redefinition, not conflicting types, and after its body gets the
+definition's warning and the K&R definition the declaration form, as #4533's K&R redefinition does (#4633). An
+unprototyped redeclaration of a library builtin after its prototype gets the declaration form "conflicting with a
+previous declaration" without the note: clang exempts only the builtin's earlier unprototyped declaration, which has its
+builtin ID by the merge, and notes no builtin's prototype (#4602). A K&R definition's too many and too few arguments
+warnings underline the callee's expression (#4629). `tests/checker/non-prototype/` holds these cases, and
+`check_test_driver_kr_merge_abi` runs merged definitions Buster compiles against callers clang compiles.
 
 Clang's `Sema::CheckMain` warnings for a hosted `main`, at file scope or in a block (`check_input_main_warnings`, after
 `check_input_main`'s verdict, which is unchanged): "'main' should not be declared static" at its `static`, underlined

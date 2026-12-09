@@ -2615,11 +2615,24 @@ static void check_driver_kr_report_at(const Parser* parser, Preprocessor* pp, co
                                        severity == CHECK_WARNING_ERROR ? PP_SEVERITY_MAPPED_ERROR : PP_SEVERITY_WARNING;
         if (warning == CHECK_WARNING_KR_TOO_FEW || warning == CHECK_WARNING_KR_TOO_MANY)
         {
+            // Under the callee's expression, as clang's Fn->getSourceRange() (#4629): from its subtree's first token to the
+            // one before the call's `(`, the `)` at `place`'s partner.
+            uint32_t open = place;
+            while (open != 0 && !(parser->tokens.kinds[open] == PARSE_KIND_L_PAREN && parser->tree.parents[open] == place))
+            {
+                open -= 1;
+            }
+            if (open != 0 && open <= place)
+            {
+                const uint32_t last = open - 1;
+                pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, check_common_subtree_start(parser, last)), parse_source_index(&parser->tokens, last));
+            }
             const uint32_t name = parser->tokens.names[token];
             // These warnings have no flag of their own: -Werror's error says only that (#1994).
             pp_diagnose_output(pp, pp_severity, parse_source_index(&parser->tokens, place), "%s to '%.*s'%s",
                                check_diagnostic_message(warning), (int)intern_length(pp->table, name), intern_bytes(pp->table, name),
                                severity == CHECK_WARNING_ERROR ? " [-Werror]" : "");
+            pp_diagnostic_ranges_clear(pp);
         }
         else
         {

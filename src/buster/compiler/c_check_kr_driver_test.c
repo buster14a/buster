@@ -209,3 +209,59 @@ static void check_test_driver_kr_policy(CheckTest* test, const char* clang, cons
     unlink(source);
     unlink(header);
 }
+
+// #4615: a K&R definition merged with a prototype by clang's GNU rule (a written one's or a library builtin's) takes its
+// parameters' declared types, which callers through the prototype pass: a float in xmm0 as a float, a char and a short
+// as theirs. Buster compiles the definitions and clang the callers, and the program prints what clang's own build does.
+static void check_test_driver_kr_merge_abi(CheckTest* test, const char* clang, const char* executable, const char* directory)
+{
+    static const char definitions[] = "float sqrtf(x) float x; { return x * 2.0f; }\n"
+                                      "int g(char, short); int g(c, s) char c; short s; { return c * 1000 + s; }\n"
+                                      "double h(float, int); double h(a, b) float a; int b; { return a + b; }\n"
+                                      "int k(const char *); int k(s) char *s; { return s[0]; }\n"
+                                      "float local(void) { return sqrtf(0.25f) + (float)h(0.5f, 1); }\n";
+    static const char callers[] = "int printf(const char *, ...);\nfloat sqrtf(float);\nint g(char, short);\ndouble h(float, int);\n"
+                                  "int k(const char *);\nfloat local(void);\n"
+                                  "int main(void) { volatile float v = 1.5f; printf(\"%g %d %g %d %g\\n\", sqrtf(v), g(-3, 300), h(2.25f, 3), k(\"A\"), local());"
+                                  " return 0; }\n";
+    char sources[2][512];
+    char objects[2][512];
+    char program[512];
+    char out[512];
+    char err[512];
+    snprintf(sources[0], sizeof(sources[0]), "%s/kr-merge-definitions.c", directory);
+    snprintf(sources[1], sizeof(sources[1]), "%s/kr-merge-callers.c", directory);
+    snprintf(objects[0], sizeof(objects[0]), "%s/kr-merge-definitions.o", directory);
+    snprintf(objects[1], sizeof(objects[1]), "%s/kr-merge-callers.o", directory);
+    snprintf(program, sizeof(program), "%s/kr-merge", directory);
+    snprintf(out, sizeof(out), "%s/kr-merge.out", directory);
+    snprintf(err, sizeof(err), "%s/kr-merge.err", directory);
+    Arena arena = arena_reserve(1u << 20);
+    bool valid = arena.base != NULL && parse_test_write(sources[0], definitions, strlen(definitions)) && parse_test_write(sources[1], callers, strlen(callers));
+    char* reference[] = { (char*)clang, "-std=gnu17", "-w", sources[0], sources[1], "-o", program, NULL };
+    char* run[] = { program, NULL };
+    valid = valid && object_test_run(reference, out, err) == 0 && object_test_run(run, out, err) == 0;
+    const String8 expected = valid ? object_test_read_file(&arena, out) : (String8){ 0 };
+    valid = valid && expected.pointer != NULL && expected.length != 0 && memcmp(expected.pointer, "3 -2700 5.25 65 2", 17) == 0;
+    check_test_expect(test, valid, "Clang establishes the merged K&R definitions' results");
+    for (uint32_t scalar = 0; valid && scalar < 2; scalar += 1)
+    {
+        char* ours[] = { (char*)executable, "-std=gnu17", "-w", "-c", sources[0], "-o", objects[0], scalar == 0 ? "--scalar" : NULL, NULL };
+        char* theirs[] = { (char*)clang, "-std=gnu17", "-w", "-c", sources[1], "-o", objects[1], NULL };
+        char* link[] = { (char*)clang, objects[0], objects[1], "-o", program, NULL };
+        bool ran = object_test_run(ours, out, err) == 0 && object_test_run(theirs, out, err) == 0 && object_test_run(link, out, err) == 0 &&
+                   object_test_run(run, out, err) == 0;
+        const String8 actual = ran ? object_test_read_file(&arena, out) : (String8){ 0 };
+        ran = ran && actual.pointer != NULL && actual.length == expected.length && memcmp(actual.pointer, expected.pointer, expected.length) == 0;
+        check_test_expect(test, ran, scalar == 0 ? "scalar merged K&R definitions take their declared parameter types (#4615)" :
+                                                   "vector merged K&R definitions take their declared parameter types (#4615)");
+    }
+    unlink(sources[0]);
+    unlink(sources[1]);
+    unlink(objects[0]);
+    unlink(objects[1]);
+    unlink(program);
+    unlink(out);
+    unlink(err);
+    arena_release(&arena);
+}
