@@ -391,8 +391,10 @@ typedef enum TapeValueKind
     TAPE_VALUE_GLOBAL_GOT,     // a binding only: an object another module may define, reached through the GOT
     TAPE_VALUE_BUILTIN,        // a builtin function: imm is its TapeBuiltin
     TAPE_VALUE_TLS,            // a binding only: a thread-local object, reached by its offset from the thread pointer
-    TAPE_VALUE_ADDR_WIDE       // a constant expression's address sym + an offset past 32 bits: disp names the offset in
+    TAPE_VALUE_ADDR_WIDE,      // a constant expression's address sym + an offset past 32 bits: disp names the offset in
                                // TapeCC.wide_offsets (#3820); nothing but a static initializer takes it
+    TAPE_VALUE_DEPRECATED      // a binding only: a deprecated typedef's name (#4252), which no reader takes as a type's or
+                               // as an object's, so that the unit leaves where the name is used
 } TapeValueKind;
 
 #define BUSTER_TAPE_KINDS_BIT(k) (1u << (k))
@@ -408,6 +410,13 @@ typedef enum TapeValueKind
 // the mark, and an array's decay drops it (its elements are objects). The bit is BUSTER_TAPE_VALUE_WIDE_SIGNED's, which is read of a
 // 128-bit integer in a register or a constant alone, and no arm's, so no conversion check reads it; a load clears it.
 #define BUSTER_TAPE_VALUE_TEMPORARY 0x02u
+
+// A vector in memory, or a record that holds one, whose value clang may know (#4252, tape_cc_vector_known): a compound
+// literal's object, a const vector constants initialized, a result made of those and of constants alone. Clang folds
+// what reads a scalar out of one (an element at a constant index, a builtin's scalar result) and may warn of the
+// scalar's use, which the path, making it at run time, can't: such a read leaves the unit. The bit is an arm's, which
+// a register's value has; a load clears it.
+#define BUSTER_TAPE_VALUE_KNOWN 0x40u
 
 // An assignment's memory result was already written (#4196), so discarding it must not introduce a volatile load.
 // Actual volatile destinations keep their converted result separately (#4280); a nonvolatile destination can still
@@ -481,6 +490,25 @@ typedef enum TapeOpKind
 #define BUSTER_TAPE_FORWARD_ENUMS 16u
 #define BUSTER_TAPE_FORWARD_TYPEDEFS 32u
 #define BUSTER_TAPE_DOTTED_LABELS 8u
+
+// The most string literals a conditional format's arms hold (TapeCC.format_set).
+#define BUSTER_TAPE_FORMAT_ARMS 8u
+
+// A symbol a section, constructor or destructor attribute placed (#4252): the section's string (Tape.strings, from 1),
+// and each priority from 1 (65536: none given); 0 where a declaration gave none.
+#define BUSTER_TAPE_PLACED_MAX 1024u
+// The over-aligned locals in scope at once that a label can follow (tape_cc_aligned_labels).
+#define BUSTER_TAPE_ALIGNED_LOCALS 16u
+struct TapePlaced
+{
+    uint32_t sym;
+    uint32_t section;
+    uint32_t constructor;
+    uint32_t destructor;
+    uint32_t no_builtin;       // 1: the function's definition has clang's no_builtin attribute
+    uint32_t align;            // 0, or a function's aligned attribute past 16: where its code starts
+};
+typedef struct TapePlaced TapePlaced;
 
 typedef struct TapeOp TapeOp;
 struct TapeOp
@@ -860,7 +888,7 @@ struct TapeCC
 
     TapeUndo* undo;
     uint32_t undo_count;
-    uint32_t aligned_init_undo; // first in-scope initialized over-aligned local's binding undo, counted from 1
+    uint32_t aligned_init_undo; // the innermost in-scope over-aligned local's binding undo, counted from 1 (0: none)
     uint32_t undo_capacity;
 
     TapeControl* controls;     // BUSTER_TAPE_CONTROL_STACK of them
@@ -1147,6 +1175,17 @@ struct TapeCC
     uint32_t raw_funcs_visible; // lexical visibility watermark in Tape.raw_funcs
     uint32_t vector_types[TAPE_BASIC_COUNT][3]; // the operators' vector types by element and size (c_tape_vector.c)
     uint32_t vectors_made;     // vector types made (tape_cc_vector_make): none, and no record holds a vector
+    // The x86 builtins bound by their rows (#4252, c_tape_vector.c's tape_cc_x86_bind): made at the first one. And the
+    // last function with a compound literal that holds a vector, as its function_start + 1: clang folds an operation of
+    // constant vectors, and what its value then says (-Wconstant-conversion, -Warray-bounds) the path doesn't know.
+    struct TapeX86Bound* x86_bound;
+    uint32_t x86_bound_count;
+    // Where clang may know a const vector no value's mark says (BUSTER_TAPE_VALUE_KNOWN, #4252): the function (its
+    // start plus 1) that declared a const array or record holding vectors with an initializer it may know, and whether
+    // the unit declared a static one; and the marked values stored so far, which a declaration's initializer counts.
+    uint32_t vector_const_function;
+    uint32_t vector_const_unit;
+    uint32_t vector_known_stored;
     // Packed records' members whose type wants more alignment than packing gives (#4109): the records made where
     // warnings are on (none, and a member access looks for nothing), the last member access's value where it is such a
     // member (TAPE_VALUE_NONE otherwise, tape_cc_member_packed), and the packed views of the types such a member's
@@ -1194,6 +1233,23 @@ struct TapeCC
     uint32_t format_syms[BUSTER_TAPE_CALL_TABLE];
     uint32_t format_marks[BUSTER_TAPE_CALL_TABLE];
     uint32_t format_nonnull[BUSTER_TAPE_CALL_TABLE];
+    // Conditionals of string literals as a printf's or a scanf's format (tape_cc_format_arms): the first arms that are
+    // one, each from its colon to its join; the literals of the last conditional that joined only literals or such
+    // conditionals (`format_set`: each one's offset among the strings and its type), the value that is its result by
+    // its place among the values and the code's end at its join; and the set a call's format argument is, for the
+    // call whose callee's value is `format_arms_callee - 1`.
+    uint32_t builtin_made_zeros; // a builtin's call's marks, as a function's call has them (tape_cc_call)
+    struct TapePlaced* placed; // the symbols a section, constructor or destructor attribute placed (tape_cc_placed, #4252)
+    uint32_t placed_count;
+    uint32_t format_arm_top;
+    uint32_t format_arm_stack[BUSTER_TAPE_FORMAT_ARMS * 2u];
+    uint32_t format_set_count;
+    uint32_t format_set_index;
+    uint32_t format_set_here;
+    uint32_t format_set[BUSTER_TAPE_FORMAT_ARMS * 2u];
+    uint32_t format_arms_callee;
+    uint32_t format_arms_count;
+    uint32_t format_arms[BUSTER_TAPE_FORMAT_ARMS * 2u];
     struct TapeCleanups* cleanups; // the cleanup attribute's state, from a unit's first one (c_tape_cleanup.c)
     struct TapePretty* pretty;     // __PRETTY_FUNCTION__'s printer, from a unit's first one (c_tape_pretty.c)
 #if BUSTER_TAPE_DWARF
@@ -1228,6 +1284,16 @@ struct TapeCC
     // own in TapeDwarf.
     TapeControl control_overflow;
 #endif
+    // Cold, at the end: the in-scope over-aligned locals (tape_cc_overaligned_local), outermost first, for the labels
+    // in their scope (tape_cc_aligned_labels, #4252).
+    uint32_t aligned_local_count;
+    struct TapeAlignedLocal
+    {
+        int32_t slot;          // its address's slot
+        int32_t room;          // its room's start
+        uint32_t align;
+        uint32_t undo;         // its binding's undo, counted from 1
+    } aligned_locals[BUSTER_TAPE_ALIGNED_LOCALS];
 };
 
 #ifdef BUSTER_TAPE_DEBUG_BAIL
