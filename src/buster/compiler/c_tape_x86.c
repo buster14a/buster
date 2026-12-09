@@ -747,6 +747,23 @@ struct TapeWeakAlias
 #define BUSTER_TAPE_TYPEOF_OFFSET 0x03u
 #define BUSTER_TAPE_TYPEOF_AUTO 0x04u        // an __auto_type's initializer, which ends at `;`
 #define BUSTER_TAPE_TYPEOF_STATEMENT 0x08u   // ... in a statement expression, whose statements read on after it
+// The names of one __auto_type declaration's declarators, or of nested ones, marked at once (tape_cc_auto_type_mark);
+// a name's mark is an unbound name's binding (TAPE_VALUE_NONE) whose imm is BUSTER_TAPE_AUTO_TYPE_MARK plus its place.
+#define BUSTER_TAPE_AUTO_TYPE_MARKS 8u
+// The typeofs one declaration's specifiers may read ahead, one at a time (tape_cc_typeof_retry): a chain of typeofs of
+// type names is read from its innermost out.
+#define BUSTER_TAPE_TYPEOF_TRIES 1024u
+// The typeofs of type names a typeof's type name may hold one inside another, read from the innermost out
+// (tape_cc_typeof_type_name).
+#define BUSTER_TAPE_TYPEOF_CHAIN 256u
+#define BUSTER_TAPE_AUTO_TYPE_MARK INT64_C(0x6175746f00000000)
+// An __auto_type declarator's shape (tape_cc_auto_type_declarator): its pointers outside the parentheses around its
+// name, those inside them, and what the parentheses are followed by: a function's parameters or an array's size
+// (`*(*name)(void)` is 1, 1 and a function; `(*name)[3]` 0, 1 and an array).
+#define BUSTER_TAPE_AUTO_TYPE_OUTER 0x0fu
+#define BUSTER_TAPE_AUTO_TYPE_INNER_SHIFT 4u
+#define BUSTER_TAPE_AUTO_TYPE_FUNCTION 0x100u
+#define BUSTER_TAPE_AUTO_TYPE_ARRAY 0x200u
 
 typedef struct TapeTypeof TapeTypeof;
 struct TapeTypeof
@@ -1207,6 +1224,15 @@ struct TapeCC
     // ring, its newest at typeof_count - 1.
     TapeTypeof typeofs[BUSTER_TAPE_TYPEOFS];
     uint32_t typeof_count;
+    // The names an __auto_type declaration declares while its initializers are read ahead (tape_cc_auto_type_mark): each
+    // bound to a mark the engine leaves at, the binding it had kept here to be put back. A stack, newest last.
+    TapeValue auto_type_saved[BUSTER_TAPE_AUTO_TYPE_MARKS];
+    uint32_t auto_type_names[BUSTER_TAPE_AUTO_TYPE_MARKS];
+    uint32_t auto_type_marked;
+    // Where the specifier reader last left for a typeof or an __auto_type whose type isn't known (UINT32_MAX for one
+    // after other type specifiers), and in which window: the token tape_cc_typeof_retry reads ahead.
+    uint32_t typeof_wanted_at;
+    uint32_t typeof_wanted_window;
     uint32_t windows;          // the windows tape_cc_refill has moved to: a declaration's tokens still where they were
 #if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
     CTapeLaneCache* lane_cache;

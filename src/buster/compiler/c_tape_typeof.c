@@ -10,20 +10,25 @@
 // (tape_cc_typeof_find), and tape_cc_typeof_specifier takes it there.
 //
 // Two places type ahead:
-//   - a declaration whose type specifier is typeof or __auto_type, at file scope, in a block or in a for statement's
-//     head: the specifier reader leaves with tape_cc_typeof_wanted, which tape_cc_declaration alone looks for (one
-//     test where the specifiers took the slow reader); tape_cc_typeof_retry, the statement's code, which the engine
-//     never calls, reads the operand with tape_cc_expr and the specifiers again from the declaration's first token;
+//   - a declaration at file scope, in a block or in a for statement's head whose specifiers leave at a typeof or an
+//     __auto_type whose type isn't known: the specifier reader leaves with tape_cc_typeof_wanted and the token
+//     (TapeCC.typeof_wanted_at), which tape_cc_declaration alone looks for (one test where the specifiers took the slow
+//     reader, whose tokens it holds); tape_cc_typeof_retry, the statement's code, which the engine never calls, reads
+//     that one ahead (the declaration's own from its first token, one inside its specifiers, an enumerator's value or a
+//     member's type, at its own) and the specifiers again, until they are read (#4622);
 //   - inside an expression, a cast's or a compound literal's `(typeof(`, `sizeof(typeof(` and `_Alignof(typeof(`,
 //     and a statement expression's `__auto_type` (tape_cc_typeof_open): a frame of the engine (TAPE_OP_PAREN, token
 //     TAPE_KW_AUTO_TYPE) reads the operand, and its end (tape_cc_typeof_close) records the type and puts the engine
 //     back at the construct's first token, which it reads again with the type known. The tokens from that first one
 //     are held while the frame is open (TapeCC.hold), so the window keeps them.
+// A typeof of a type name that holds typeofs of type names reads them from the innermost out (tape_cc_typeof_type_name).
+// An __auto_type's declarator may have pointers, a function's or an array's parentheses (tape_cc_auto_type_deduce), and
+// its name is marked while its initializer is read (tape_cc_auto_type_mark, #4623).
 //
-// Anything else (a typeof after other specifiers in a cast, in a parameter's or a member's type, in a _Generic's association,
-// a typeof inside a typeof's type name) leaves the unit as before. The operand is never generated: one of a variably
-// modified type (a block's variable length array since #4244, or a pointer to one) leaves (tape_cc_typeof_variable),
-// since clang evaluates it and the full pipeline drops its effects (#4296).
+// Anything else (a typeof after other specifiers in a cast, in a parameter's type or a _Generic's association, a
+// typeof of an expression inside a typeof's type name in an expression) leaves the unit as before. The operand is
+// never generated: one of a variably modified type (a block's variable length array since #4244, or a pointer to one)
+// leaves (tape_cc_typeof_variable), since clang evaluates it and the full pipeline drops its effects (#4296).
 
 #ifndef BUSTER_C_TAPE_TYPEOF_C
 #define BUSTER_C_TAPE_TYPEOF_C
@@ -45,10 +50,23 @@ static const TapeTypeof* tape_cc_typeof_find(const TapeCC* cc, uint32_t at)
     return found;
 }
 
+// (Also where the read left: an expression's frame reads its construct again after it, and a recorded type ends that.
+// The declaration's read ahead and a chain's links, which are read again where they left, record with
+// tape_cc_typeof_record_read.)
 static void tape_cc_typeof_record(TapeCC* cc, uint32_t at, uint32_t end, uint32_t type, uint32_t own_const)
 {
     cc->typeofs[cc->typeof_count % BUSTER_TAPE_TYPEOFS] = (TapeTypeof){ .at = at, .end = end, .type = type, .own_const = own_const, .kinds = cc->kinds };
     cc->typeof_count += 1;
+}
+
+// A type read ahead, recorded unless the read left: a typeof whose type name holds a typeof leaves at that one, which
+// is read first (tape_cc_typeof_type_name, tape_cc_typeof_retry), and the outer one is read again.
+static void tape_cc_typeof_record_read(TapeCC* cc, uint32_t at, uint32_t end, uint32_t type, uint32_t own_const)
+{
+    if (cc->bail == NULL)
+    {
+        tape_cc_typeof_record(cc, at, end, type, own_const);
+    }
 }
 
 // The window moved `keep` tokens down (tape_cc_refill). A position it dropped wraps past any token's.
@@ -84,6 +102,11 @@ static __attribute__((noinline, cold)) TapeSpecStep tape_cc_typeof_specifier(Tap
     const bool named = known == NULL && kind == TAPE_KW_TYPEOF && tape_cc_typeof_named(cc);
     if (spec->bits != 0 || (known == NULL && !named))
     {
+        if (cc->bail == NULL)
+        {
+            cc->typeof_wanted_at = spec->bits != 0 ? UINT32_MAX : cc->pos;
+            cc->typeof_wanted_window = cc->windows;
+        }
         tape_cc_bail(cc, tape_cc_typeof_wanted);
         step = TAPE_SPEC_END;
     }
@@ -114,8 +137,26 @@ static __attribute__((noinline, cold)) TapeSpecStep tape_cc_typeof_specifier(Tap
     return step;
 }
 
+// The tokens from `ahead` on that are balanced parentheses (an attribute's list), skipped: the token after them.
+static uint32_t tape_cc_typeof_skip_parens(TapeCC* cc, uint32_t ahead)
+{
+    uint32_t at = ahead;
+    uint32_t depth = 0;
+    bool more = tape_cc_peek(cc, at) == TAPE_LPAREN;
+    while (more)
+    {
+        const uint32_t kind = tape_cc_peek(cc, at);
+        depth += kind == TAPE_LPAREN;
+        depth -= kind == TAPE_RPAREN;
+        at += 1;
+        more = depth != 0 && kind != TAPE_EOF;
+    }
+    return at;
+}
+
 // The tokens before a declaration's type specifier that the specifier reader takes around a typeof or an __auto_type:
-// __extension__, qualifiers (an `_Atomic(` is a type), storage classes, function specifiers. Where they end.
+// __extension__, qualifiers (an `_Atomic(` is a type), storage classes, function specifiers, attributes and `_Alignas`
+// with their parentheses. Where they end.
 static uint32_t tape_cc_typeof_lead(TapeCC* cc)
 {
     uint32_t ahead = 0;
@@ -123,8 +164,9 @@ static uint32_t tape_cc_typeof_lead(TapeCC* cc)
     while (more)
     {
         const uint32_t kind = tape_cc_peek(cc, ahead);
-        more = kind == TAPE_KW_EXTENSION || (kind >= TAPE_KW_CONST && kind <= TAPE_KW_THREAD_LOCAL && (kind != TAPE_KW_ATOMIC || tape_cc_peek(cc, ahead + 1u) != TAPE_LPAREN));
-        ahead += (uint32_t)more;
+        const bool group = (kind == TAPE_KW_ATTRIBUTE || kind == TAPE_KW_ALIGNAS) && tape_cc_peek(cc, ahead + 1u) == TAPE_LPAREN;
+        more = group || kind == TAPE_KW_EXTENSION || (kind >= TAPE_KW_CONST && kind <= TAPE_KW_THREAD_LOCAL && (kind != TAPE_KW_ATOMIC || tape_cc_peek(cc, ahead + 1u) != TAPE_LPAREN));
+        ahead = group ? tape_cc_typeof_skip_parens(cc, ahead + 1u) : ahead + (uint32_t)more;
     }
     return ahead;
 }
@@ -178,7 +220,7 @@ static uint32_t tape_cc_auto_type_value(TapeCC* cc, TapeValue* v)
 
 // typeof's type name from the current token to its `)`. A pointer that is const itself (`int* const`) leaves: the
 // type's handle can't say so, and a declaration of it is a place that can't be assigned.
-static uint32_t tape_cc_typeof_type_name(TapeCC* cc)
+static uint32_t tape_cc_typeof_type_name_once(TapeCC* cc)
 {
     const uint32_t from = cc->pos - cc->hold;
     const uint32_t type = tape_cc_type_name(cc);
@@ -198,57 +240,188 @@ static uint32_t tape_cc_typeof_type_name(TapeCC* cc)
     return type;
 }
 
-// The tokens from `ahead` on that are balanced parentheses (an attribute's list), skipped: the token after them.
-static uint32_t tape_cc_typeof_skip_parens(TapeCC* cc, uint32_t ahead)
+// typeof's type name from the current token to its `)` (tape_cc_typeof_type_name_once), where a typeof of a type name
+// inside it whose type isn't known yet is read first: the specifier reader leaves at it, its type name is read (a
+// stack keeps the outer ones waiting) and recorded, and the type name that held it is read again. A chain
+// (`typeof(typeof(int))`) is read from its innermost out, each link twice. A typeof of an expression inside it leaves as
+// before (tape_cc_typeof_retry reads it, where it can).
+static uint32_t tape_cc_typeof_type_name(TapeCC* cc)
+{
+    // (Places from TapeCC.hold, which the caller holds from before the type name: the window may move.)
+    uint32_t waiting[BUSTER_TAPE_TYPEOF_CHAIN];
+    uint32_t depth = 0;
+    uint32_t target = cc->pos - cc->hold;
+    uint32_t type = BUSTER_TAPE_T_INT;
+    uint32_t tries = 0;
+    bool reading = true;
+    while (reading)
+    {
+        cc->pos = cc->hold + target;
+        type = tape_cc_typeof_type_name_once(cc);
+        const uint32_t inner = cc->typeof_wanted_at;
+        bool chained = cc->bail == tape_cc_typeof_wanted && cc->typeof_wanted_window == cc->windows && inner != UINT32_MAX && inner >= cc->hold + target &&
+                       depth < BUSTER_TAPE_TYPEOF_CHAIN && tries < BUSTER_TAPE_TYPEOF_TRIES && cc->kinds[inner] == TAPE_KW_TYPEOF && cc->kinds[inner + 1u] == TAPE_LPAREN;
+        if (chained)
+        {
+            cc->pos = inner;
+            chained = tape_cc_starts_type_at(cc, 2);
+        }
+        if (chained)
+        {
+            cc->bail = NULL;
+            waiting[depth] = target;
+            depth += 1;
+            target = inner + 2u - cc->hold;
+        }
+        else if (depth != 0 && cc->bail == NULL)
+        {
+            tape_cc_expect(cc, TAPE_RPAREN, "expected ) after typeof's type");
+            tape_cc_typeof_record_read(cc, cc->hold + target - 2u, cc->pos, type, 0);
+            depth -= 1;
+            target = waiting[depth];
+        }
+        else
+        {
+            reading = false;
+        }
+        tries += 1;
+    }
+    return type;
+}
+
+// The qualifiers from `ahead` on skipped: the token after them.
+static uint32_t tape_cc_auto_type_qualifiers(TapeCC* cc, uint32_t ahead)
 {
     uint32_t at = ahead;
-    uint32_t depth = 0;
-    bool more = tape_cc_peek(cc, at) == TAPE_LPAREN;
-    while (more)
+    while (tape_cc_peek(cc, at) == TAPE_KW_CONST || tape_cc_peek(cc, at) == TAPE_KW_VOLATILE || tape_cc_peek(cc, at) == TAPE_KW_RESTRICT)
     {
-        const uint32_t kind = tape_cc_peek(cc, at);
-        depth += kind == TAPE_LPAREN;
-        depth -= kind == TAPE_RPAREN;
         at += 1;
-        more = depth != 0 && kind != TAPE_EOF;
     }
     return at;
 }
 
-// An __auto_type declaration's declarator at the current token (the __auto_type): qualifiers, the name, attributes,
-// `=`. The name, with `*equals` the `=`'s place after the current token; 0 where the declaration isn't one of these.
-static uint32_t tape_cc_auto_type_declarator(TapeCC* cc, uint32_t* equals)
+// An __auto_type declarator from `first` tokens after the current one (past the __auto_type, or a comma): qualifiers,
+// pointers with theirs, parentheses around pointers and the name followed by a function's parameters or an array's
+// size (`(*name)(void)`, `(*name)[3]`), attributes, `=`. The name,
+// with `*equals` the `=`'s place after the current token and `*shape` the pointers (BUSTER_TAPE_AUTO_TYPE_*); 0 where
+// the declarator isn't one of these.
+static uint32_t tape_cc_auto_type_declarator(TapeCC* cc, uint32_t first, uint32_t* equals, uint32_t* shape)
 {
-    uint32_t ahead = 1;
-    while (tape_cc_peek(cc, ahead) == TAPE_KW_CONST || tape_cc_peek(cc, ahead) == TAPE_KW_VOLATILE || tape_cc_peek(cc, ahead) == TAPE_KW_RESTRICT)
+    uint32_t ahead = tape_cc_auto_type_qualifiers(cc, first);
+    uint32_t outer = 0;
+    while (tape_cc_peek(cc, ahead) == TAPE_STAR)
+    {
+        outer += 1;
+        ahead = tape_cc_auto_type_qualifiers(cc, ahead + 1u);
+    }
+    uint32_t inner = 0;
+    const bool parenthesized = tape_cc_peek(cc, ahead) == TAPE_LPAREN && tape_cc_peek(cc, ahead + 1u) == TAPE_STAR;
+    uint32_t suffix = 0;
+    if (parenthesized)
     {
         ahead += 1;
+        while (tape_cc_peek(cc, ahead) == TAPE_STAR)
+        {
+            inner += 1;
+            ahead = tape_cc_auto_type_qualifiers(cc, ahead + 1u);
+        }
     }
     uint32_t name = 0;
     if (tape_cc_peek(cc, ahead) == TAPE_IDENT)
     {
         const uint32_t at = ahead;
         ahead += 1;
+        bool closed = !parenthesized;
+        if (parenthesized && tape_cc_peek(cc, ahead) == TAPE_RPAREN)
+        {
+            // The parameters' parentheses, or one array's size: brackets balanced as parentheses are.
+            const uint32_t open = tape_cc_peek(cc, ahead + 1u);
+            uint32_t at_suffix = ahead + 1u;
+            uint32_t depth = 0;
+            bool more = open == TAPE_LPAREN || open == TAPE_LBRACKET;
+            while (more)
+            {
+                const uint32_t kind = tape_cc_peek(cc, at_suffix);
+                depth += kind == TAPE_LPAREN || kind == TAPE_LBRACKET;
+                depth -= kind == TAPE_RPAREN || kind == TAPE_RBRACKET;
+                at_suffix += 1;
+                more = depth != 0 && kind != TAPE_EOF;
+            }
+            closed = open == TAPE_LPAREN || open == TAPE_LBRACKET;
+            suffix = open == TAPE_LPAREN ? BUSTER_TAPE_AUTO_TYPE_FUNCTION : open == TAPE_LBRACKET ? BUSTER_TAPE_AUTO_TYPE_ARRAY : 0u;
+            ahead = at_suffix;
+        }
         while (tape_cc_peek(cc, ahead) == TAPE_KW_ATTRIBUTE)
         {
             ahead = tape_cc_typeof_skip_parens(cc, ahead + 1u);
         }
-        name = tape_cc_peek(cc, ahead) == TAPE_ASSIGN ? cc->data[cc->pos + at] : 0u;
+        const bool fits = outer <= BUSTER_TAPE_TYPE_DEPTH && inner <= BUSTER_TAPE_TYPE_DEPTH;
+        name = closed && fits && tape_cc_peek(cc, ahead) == TAPE_ASSIGN ? cc->data[cc->pos + at] : 0u;
     }
     *equals = ahead;
+    *shape = outer | (inner << BUSTER_TAPE_AUTO_TYPE_INNER_SHIFT) | suffix;
     return name;
 }
 
-// An __auto_type's initializer that names the object it declares (clang's error: the name isn't the object's until
-// its declarator ends, and the path's would be): the tokens from `from` to the current one.
-static void tape_cc_auto_type_self(TapeCC* cc, uint32_t from, uint32_t name)
+// The type __auto_type stands for in a declarator of `shape` whose initializer's type is `type` (converted and
+// unqualified, tape_cc_auto_type_value): its pointers and its function's result peeled off. One the initializer's type
+// doesn't have (`__auto_type *p = 1`) is clang's error.
+static uint32_t tape_cc_auto_type_deduce(TapeCC* cc, uint32_t type, uint32_t shape)
 {
-    for (uint32_t i = from; i < cc->pos; i += 1)
+    uint32_t deduced = type;
+    bool matched = true;
+    if ((shape & (BUSTER_TAPE_AUTO_TYPE_FUNCTION | BUSTER_TAPE_AUTO_TYPE_ARRAY)) != 0)
     {
-        if (cc->kinds[i] == TAPE_IDENT && cc->data[i] == name)
+        for (uint32_t i = 0; i < ((shape >> BUSTER_TAPE_AUTO_TYPE_INNER_SHIFT) & BUSTER_TAPE_AUTO_TYPE_OUTER); i += 1)
         {
-            tape_cc_bail(cc, "an __auto_type object named in its own initializer");
+            matched = matched && tape_cc_is_pointer(deduced);
+            deduced = matched ? tape_cc_pointee(cc, deduced) : deduced;
         }
+        // (A function's result, or an array's element; their parameters and size are the declarator's, which the
+        // initialization compares as any.)
+        const uint32_t kind = (shape & BUSTER_TAPE_AUTO_TYPE_FUNCTION) != 0 ? (uint32_t)TAPE_TYPE_FUNCTION : (uint32_t)TAPE_TYPE_ARRAY;
+        matched = matched && !tape_cc_is_pointer(deduced) && cc->types[deduced >> BUSTER_TAPE_TYPE_SHIFT].kind == kind;
+        deduced = matched ? cc->types[deduced >> BUSTER_TAPE_TYPE_SHIFT].inner : deduced;
+    }
+    for (uint32_t i = 0; i < (shape & BUSTER_TAPE_AUTO_TYPE_OUTER); i += 1)
+    {
+        matched = matched && tape_cc_is_pointer(deduced);
+        deduced = matched ? tape_cc_pointee(cc, deduced) : deduced;
+    }
+    if (!matched)
+    {
+        tape_cc_bail(cc, "an __auto_type declarator whose pointers its initializer's type doesn't have");
+    }
+    return deduced;
+}
+
+// The name an __auto_type declarator declares, marked while initializers are read ahead: a use the engine resolves to
+// it leaves (tape_cc_auto_type_named), clang's error where it is the declarator's own initializer. That is the name's
+// binding, not its spelling: a statement expression in the initializer that declares its own object of the name, and
+// a member of the name, aren't the object (#4623).
+static void tape_cc_auto_type_mark(TapeCC* cc, uint32_t name)
+{
+    const uint32_t place = cc->auto_type_marked;
+    if (place < BUSTER_TAPE_AUTO_TYPE_MARKS)
+    {
+        cc->auto_type_saved[place] = cc->bindings[name];
+        cc->auto_type_names[place] = name;
+        cc->bindings[name] = (TapeValue){ .kind = TAPE_VALUE_NONE, .imm = BUSTER_TAPE_AUTO_TYPE_MARK + (int64_t)place };
+        cc->auto_type_marked = place + 1u;
+    }
+    else
+    {
+        tape_cc_bail(cc, "more __auto_type declarators read ahead at once than the path marks");
+    }
+}
+
+// The marks made since there were `marked`, taken off newest first: each name's binding as it was.
+static void tape_cc_auto_type_unmark(TapeCC* cc, uint32_t marked)
+{
+    while (cc->auto_type_marked > marked)
+    {
+        cc->auto_type_marked -= 1;
+        cc->bindings[cc->auto_type_names[cc->auto_type_marked]] = cc->auto_type_saved[cc->auto_type_marked];
     }
 }
 
@@ -288,31 +461,54 @@ static __attribute__((noinline, cold)) void tape_cc_typeof_ahead(TapeCC* cc)
                 tape_cc_dead_leave(cc);
             }
             tape_cc_expect(cc, TAPE_RPAREN, "expected ) after typeof's operand");
-            tape_cc_typeof_record(cc, cc->hold + at, cc->pos, type, own_const);
+            tape_cc_typeof_record_read(cc, cc->hold + at, cc->pos, type, own_const);
         }
     }
     else if (tape_cc_typeof_find(cc, cc->pos) == NULL)
     {
+        // Each declarator's initializer typed, its name marked from there on; each must give __auto_type one type
+        // (clang's rule).
+        const uint32_t marked = cc->auto_type_marked;
         uint32_t equals = 0;
-        const uint32_t name = tape_cc_auto_type_declarator(cc, &equals);
-        if (name != 0)
+        uint32_t shape = 0;
+        uint32_t name = tape_cc_auto_type_declarator(cc, 1, &equals, &shape);
+        uint32_t type = 0;
+        bool first = true;
+        while (name != 0 && cc->bail == NULL)
         {
+            tape_cc_auto_type_mark(cc, name);
             cc->pos += equals + 1u;
-            const uint32_t from = cc->pos - cc->hold;
             tape_cc_dead_enter(cc);
             tape_cc_expr(cc, BUSTER_TAPE_EXPR_NO_COMMA);
             TapeValue* const v = cc->vtop;
-            const uint32_t type = tape_cc_auto_type_value(cc, v);
+            const uint32_t deduced = tape_cc_auto_type_deduce(cc, tape_cc_auto_type_value(cc, v), shape);
             tape_cc_discard(cc, v);
             cc->vtop -= 1;
             tape_cc_dead_leave(cc);
-            tape_cc_auto_type_self(cc, cc->hold + from, name);
-            if (tape_cc_peek(cc, 0) != TAPE_SEMI)
+            if (!first && deduced != type)
             {
-                // (Clang takes more where each deduces the same type.)
-                tape_cc_bail(cc, "__auto_type with more than one declarator");
+                tape_cc_bail(cc, "__auto_type's declarators deducing other types (clang's error), or types the path doesn't share");
             }
-            tape_cc_typeof_record(cc, cc->hold + at, cc->hold + at + 1u, type, 0);
+            type = first ? deduced : type;
+            first = false;
+            name = 0;
+            if (tape_cc_peek(cc, 0) == TAPE_COMMA)
+            {
+                name = tape_cc_auto_type_declarator(cc, 1, &equals, &shape);
+                if (name == 0)
+                {
+                    tape_cc_bail(cc, "an __auto_type declarator after the first that isn't read ahead (one without an initializer is clang's error)");
+                }
+            }
+            else if (tape_cc_peek(cc, 0) != TAPE_SEMI)
+            {
+                tape_cc_bail(cc, "an __auto_type declaration whose declarator the path doesn't read ahead");
+            }
+        }
+        tape_cc_auto_type_unmark(cc, marked);
+        if (!first)
+        {
+            tape_cc_typeof_record_read(cc, cc->hold + at, cc->hold + at + 1u, type, 0);
         }
     }
     BUSTER_TAPE_HOLD_END(cc, start, outer);
@@ -337,8 +533,12 @@ static __attribute__((noinline, cold)) bool tape_cc_typeof_open(TapeCC* cc, uint
     if ((flags & BUSTER_TAPE_TYPEOF_AUTO) != 0)
     {
         uint32_t equals = 0;
-        if (tape_cc_typeof_find(cc, cc->pos) == NULL && tape_cc_auto_type_declarator(cc, &equals) != 0)
+        uint32_t shape = 0;
+        const uint32_t name = tape_cc_typeof_find(cc, cc->pos) == NULL ? tape_cc_auto_type_declarator(cc, 1, &equals, &shape) : 0u;
+        if (name != 0)
         {
+            // (The mark is taken off at the frame's end, tape_cc_typeof_close.)
+            tape_cc_auto_type_mark(cc, name);
             cc->pos += equals + 1u;
             opened = true;
         }
@@ -351,9 +551,14 @@ static __attribute__((noinline, cold)) bool tape_cc_typeof_open(TapeCC* cc, uint
             const uint32_t type = tape_cc_typeof_type_name(cc);
             tape_cc_expect(cc, TAPE_RPAREN, "expected ) after typeof's type");
             tape_cc_typeof_record(cc, cc->hold + start + offset, cc->pos, type, 0);
-            typed = true;
+            // (Where the type name left, nothing is recorded, and the construct isn't read again.)
+            typed = cc->bail == NULL;
+            opened = false;
         }
-        opened = !typed;
+        else
+        {
+            opened = true;
+        }
     }
     if (typed)
     {
@@ -395,24 +600,30 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_typeof_close(TapeCC
     {
         TapeValue* const v = cc->vtop;
         uint32_t own_const = 0;
-        const uint32_t type = automatic ? tape_cc_auto_type_value(cc, v) : tape_cc_typeof_value(cc, v, &own_const);
-        tape_cc_discard(cc, v);
-        cc->vtop -= 1;
-        tape_cc_dead_leave(cc);
-        cc->unevaluated -= (uint32_t)!automatic;
-        cc->typeof_unevaluated -= (uint32_t)!automatic;
         const uint32_t start = op->a;
         const uint32_t outer = op->b;
         const uint32_t at = cc->hold + start + (flags & BUSTER_TAPE_TYPEOF_OFFSET);
+        uint32_t type;
         if (automatic)
         {
             const uint32_t pos = cc->pos;
             cc->pos = at;
             uint32_t equals = 0;
-            const uint32_t name = tape_cc_auto_type_declarator(cc, &equals);
+            uint32_t shape = 0;
+            (void)tape_cc_auto_type_declarator(cc, 1, &equals, &shape);
             cc->pos = pos;
-            tape_cc_auto_type_self(cc, at + equals + 1u, name);
+            type = tape_cc_auto_type_deduce(cc, tape_cc_auto_type_value(cc, v), shape);
+            tape_cc_auto_type_unmark(cc, cc->auto_type_marked - 1u);
         }
+        else
+        {
+            type = tape_cc_typeof_value(cc, v, &own_const);
+        }
+        tape_cc_discard(cc, v);
+        cc->vtop -= 1;
+        tape_cc_dead_leave(cc);
+        cc->unevaluated -= (uint32_t)!automatic;
+        cc->typeof_unevaluated -= (uint32_t)!automatic;
         tape_cc_typeof_record(cc, at, automatic ? at + 1u : cc->pos, type, own_const);
         cc->last = op->c;
         cc->otop -= 1;
@@ -422,32 +633,132 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_typeof_close(TapeCC
     return state;
 }
 
-// The specifiers of the declaration at statement level being read (tape_cc_declaration), which started at `start` in
-// the window TapeCC.windows counted `window`, left at a typeof or an __auto_type whose type isn't known
-// (tape_cc_typeof_wanted, the current token): its operand or initializer read ahead, and the specifiers read again
-// into `spec`. Whether any were read. Only where nothing but what tape_cc_typeof_lead takes is between the start and
-// that token: the specifiers' own typeof, not a member's or an attribute's, in the same window. Elsewhere, or where the
-// type still isn't known (an __auto_type without an initializer), the reason stays.
-static __attribute__((noinline, cold)) bool tape_cc_typeof_retry(TapeCC* cc, TapeSpec* spec, uint32_t start, uint32_t window)
+// What a read of a declaration's specifiers from `start` bound before it left at the typeof at `at`, unbound again
+// before the specifiers are read again (tape_cc_typeof_retry): the reader binds what it read whether or not it left.
+// - Each enumerator of each enum's body opened there whose name is before `at`, the one whose value holds the typeof
+//   among them (bound after its value). Its binding was no other's: the reader looks for a redefinition before the
+//   value, and would have left there.
+// - Each tag of a record or an enum whose body is opened there, where the read made its type: a record's type is one
+//   of the types made since the declaration's start (`types` there were then), an enum's where no enum was declared
+//   before its definition (tape_cc_enum_forward's, whose placeholder the definition completes). Another stays, and its
+//   definition read again leaves as clang's error would.
+static void tape_cc_typeof_unbind(TapeCC* cc, uint32_t start, uint32_t at, uint32_t types)
+{
+    uint32_t bodies[8];
+    uint32_t open = 0;
+    uint32_t depth = 0;
+    uint32_t pending = 0;          // the enumerator being read, plus 1
+    for (uint32_t i = start; i < at; i += 1)
+    {
+        const uint32_t kind = cc->kinds[i];
+        const uint32_t before = i > start ? cc->kinds[i - 1u] : (uint32_t)TAPE_EOF;
+        const bool inside = open != 0 && depth == bodies[open - 1u];
+        if (inside && (kind == TAPE_COMMA || kind == TAPE_RBRACE) && pending != 0)
+        {
+            cc->bindings[pending - 1u] = (TapeValue){ .kind = TAPE_VALUE_NONE };
+            pending = 0;
+        }
+        if (inside && kind == TAPE_IDENT && (before == TAPE_COMMA || before == TAPE_LBRACE))
+        {
+            pending = cc->data[i] + 1u;
+        }
+        const bool tagged = kind == TAPE_LBRACE && before == TAPE_IDENT && i > start + 1u;
+        const uint32_t keyword = tagged ? cc->kinds[i - 2u] : before;
+        const bool body = kind == TAPE_LBRACE && keyword == TAPE_KW_ENUM;
+        if (tagged && (keyword == TAPE_KW_ENUM || keyword == TAPE_KW_STRUCT || keyword == TAPE_KW_UNION))
+        {
+            const uint32_t tag = cc->data[i - 1u];
+            const uint32_t type = cc->tags[tag];
+            const bool made = keyword == TAPE_KW_ENUM ? cc->forward_enum_count == 0 : type != 0 && (type >> BUSTER_TAPE_TYPE_SHIFT) >= types;
+            if (made)
+            {
+                cc->tags[tag] = 0;
+            }
+        }
+        depth += kind == TAPE_LPAREN || kind == TAPE_LBRACKET || kind == TAPE_LBRACE;
+        depth -= kind == TAPE_RPAREN || kind == TAPE_RBRACKET || kind == TAPE_RBRACE;
+        if (inside && kind == TAPE_RBRACE)
+        {
+            open -= 1;
+        }
+        if (body && open < 8u)
+        {
+            bodies[open] = depth;
+            open += 1;
+        }
+    }
+    if (pending != 0)
+    {
+        cc->bindings[pending - 1u] = (TapeValue){ .kind = TAPE_VALUE_NONE };
+    }
+}
+
+// The specifiers of the declaration at statement level being read (tape_cc_declaration), which starts `start` tokens
+// past TapeCC.hold (its tokens held while they are read), left at a typeof or an __auto_type whose type isn't known
+// (tape_cc_typeof_wanted, at TapeCC.typeof_wanted_at): its operand or initializer read ahead, and the specifiers read
+// again into `spec`, until they are read or leave for something else (`types` is TapeCC.type_count at the start, for
+// tape_cc_typeof_unbind). Whether any were read. The specifiers' own typeof or __auto_type (nothing but what
+// tape_cc_typeof_lead takes between the start and it) is read ahead from the declaration's start; a typeof inside them
+// (an enumerator's value, a member's type, a typeof's type name, an attribute's argument) at its own token, where the
+// declaration's names are in scope as they are at its start. A typeof whose type name holds another leaves at that
+// one, which is read first: a chain is read from its innermost out (#4622). Where nothing is read ahead (an __auto_type
+// without an initializer, a typeof after other type specifiers), the reason stays.
+static __attribute__((noinline, cold)) bool tape_cc_typeof_retry(TapeCC* cc, TapeSpec* spec, uint32_t start, uint32_t types)
 {
     bool specified = false;
-    uint32_t first = cc->pos;
-    bool lead = true;
-    while (first > start && lead)
+    bool trying = true;
+    uint32_t tries = 0;
+    // Where the last read of the specifiers left, from the start (UINT32_MAX for nowhere the loop reads).
+    const uint32_t stopped = cc->typeof_wanted_at;
+    uint32_t left = stopped != UINT32_MAX && stopped >= cc->hold + start && cc->typeof_wanted_window == cc->windows ? stopped - (cc->hold + start) : UINT32_MAX;
+    while (trying)
     {
-        const uint32_t kind = cc->kinds[first - 1u];
-        lead = kind == TAPE_KW_EXTENSION || (kind >= TAPE_KW_CONST && kind <= TAPE_KW_THREAD_LOCAL && (kind != TAPE_KW_ATOMIC || cc->kinds[first] != TAPE_LPAREN));
-        first -= (uint32_t)lead;
-    }
-    if (first == start && cc->windows == window && (cc->kinds[cc->pos] == TAPE_KW_TYPEOF || cc->kinds[cc->pos] == TAPE_KW_AUTO_TYPE))
-    {
-        cc->bail = NULL;
-        cc->pos = start;
-        tape_cc_typeof_ahead(cc);
-        if (cc->bail == NULL)
+        const uint32_t first = cc->hold + start;
+        const uint32_t at = cc->typeof_wanted_at;
+        const bool here = cc->bail == tape_cc_typeof_wanted && cc->typeof_wanted_window == cc->windows && at != UINT32_MAX && at >= first;
+        uint32_t lead = 0;
+        if (here)
         {
-            specified = tape_cc_specifiers(cc, spec);
+            cc->pos = first;
+            lead = tape_cc_typeof_lead(cc);
         }
+        const bool own = here && first + lead == at;
+        trying = here && tries < BUSTER_TAPE_TYPEOF_TRIES && (cc->kinds[at] == TAPE_KW_TYPEOF || (own && cc->kinds[at] == TAPE_KW_AUTO_TYPE));
+        if (trying)
+        {
+            // The declaration's own typeof or __auto_type is read from its start (tape_cc_typeof_ahead takes the
+            // tokens before it); one inside it from its own token. The read goes back to where it began.
+            const uint32_t recorded = cc->typeof_count;
+            cc->bail = NULL;
+            cc->pos = own ? first : at;
+            tape_cc_typeof_ahead(cc);
+            if (cc->bail == NULL && cc->typeof_count != recorded)
+            {
+                cc->pos = cc->hold + start;
+                if ((spec->attributes.flags & BUSTER_TAPE_ATTR_CLEANUP) != 0)
+                {
+                    // (The last read's cleanup attribute, before the typeof, is read again: it counts once.)
+                    cc->cleanups->unplaced -= 1;
+                }
+                if (left != UINT32_MAX)
+                {
+                    tape_cc_typeof_unbind(cc, cc->pos, cc->pos + left, types);
+                }
+                specified = tape_cc_specifiers(cc, spec);
+                const uint32_t now = cc->hold + start;
+                const uint32_t again = cc->typeof_wanted_at;
+                left = again != UINT32_MAX && again >= now && cc->typeof_wanted_window == cc->windows ? again - now : UINT32_MAX;
+            }
+            else if (cc->bail == NULL)
+            {
+                // Nothing read ahead (an __auto_type without an initializer).
+                tape_cc_bail(cc, tape_cc_typeof_wanted);
+                trying = false;
+            }
+            // (Otherwise the read ahead left: for a typeof inside its type name, which the loop reads first, or for
+            // another reason, which ends it.)
+        }
+        tries += 1;
     }
     return specified;
 }

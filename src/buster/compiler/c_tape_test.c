@@ -1606,8 +1606,18 @@ static const TapeTestRefusal tape_test_refusals[] = {
     },
     // typeof and __auto_type (#4249): what isn't read ahead of its specifiers, and clang's errors.
     {
-        .name = "typeof of an expression in a member's type",
-        .source = "long run(long x)\n{\n    struct { __typeof__(x + 1) m; } s = { x };\n    return s.m;\n}\n",
+        .name = "typeof of an expression in a _Generic association's type",
+        .source = "long run(long x)\n{\n    return _Generic(x, __typeof__(x + 1): 1, default: 0);\n}\n",
+        .reason = "where it isn't read ahead",
+    },
+    {
+        .name = "typeof of an expression in a record's member, the record declared before its definition (#4622: its tag isn't the read's)",
+        .source = "struct holder;\nstruct holder* later;\nlong v;\nstruct holder { long a; __typeof__((char)v) n; };\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a record with two members of one name",
+    },
+    {
+        .name = "typeof's type name holding a typeof of an expression, in a cast (an expression's frame reads one at a time)",
+        .source = "long run(long x)\n{\n    return (__typeof__(__typeof__(x + 1)*))0 == 0;\n}\n",
         .reason = "where it isn't read ahead",
     },
     {
@@ -1621,9 +1631,24 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "where it isn't read ahead",
     },
     {
-        .name = "__auto_type with two declarators (clang takes them where both deduce one type)",
-        .source = "long run(long x)\n{\n    __auto_type a = x, b = x + 1;\n    return a + b;\n}\n",
-        .reason = "__auto_type with more than one declarator",
+        .name = "__auto_type with two declarators that deduce other types (clang's error)",
+        .source = "long run(long x)\n{\n    __auto_type a = x, b = 1;\n    return a + b;\n}\n",
+        .reason = "__auto_type's declarators deducing other types",
+    },
+    {
+        .name = "__auto_type's second declarator naming the first's object (clang takes it; the path hasn't declared it yet)",
+        .source = "long run(long x)\n{\n    __auto_type a = x, b = a + 1;\n    return a + b;\n}\n",
+        .reason = "an __auto_type initializer naming an earlier declarator's object",
+    },
+    {
+        .name = "__auto_type with a pointer declarator whose initializer isn't a pointer (clang's error)",
+        .source = "long run(long x)\n{\n    __auto_type* p = x;\n    return *p;\n}\n",
+        .reason = "an __auto_type declarator whose pointers its initializer's type doesn't have",
+    },
+    {
+        .name = "an __auto_type object named in its own initializer inside a statement expression that declares another name (clang's error, #4623)",
+        .source = "long run(long x)\n{\n    {\n        __auto_type x = ({ long y = 2; x + y; });\n        return x;\n    }\n}\n",
+        .reason = "an __auto_type object named in its own initializer",
     },
     {
         .name = "__auto_type with two declarators in a statement expression",

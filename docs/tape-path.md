@@ -1859,14 +1859,32 @@ are read, and handed to them by its own token (`c_tape_typeof.c`):
   (and the tokens' array, so that a replayed run's positions aren't the window's) to the type and the token after the
   specifier. `tape_cc_refill` moves the positions with the window. `tape_cc_typeof_specifier` takes the type there,
   or a declared name's as before.
-- **At statement level** (a declaration at file scope, in a block or in a `for`'s head, whose type specifier,
-  past `__extension__`, qualifiers, storage classes and function specifiers, is one of the two), the specifier reader
-  leaves with one reason (`tape_cc_typeof_wanted`); `tape_cc_declaration` tests for it where its specifiers took the
-  slow reader, and `tape_cc_typeof_retry` (the statement's code, which the engine never calls) reads the operand with
-  `tape_cc_expr` and the specifiers again from the declaration's start. Only where nothing else is between that start
-  and the token, in the same window (`TapeCC.windows`): a member's `typeof` leaves as before. An `__auto_type`'s
-  initializer is typed as an lvalue converted (an array's or a function's a pointer) and unqualified, and generated
-  once, after, as any initializer.
+- **At statement level** (a declaration at file scope, in a block or in a `for`'s head), the specifier reader leaves
+  with one reason (`tape_cc_typeof_wanted`) and the token it left at (`TapeCC.typeof_wanted_at`); `tape_cc_declaration`
+  tests for it where its specifiers took the slow reader, whose tokens it holds while they are read (`TapeCC.hold`,
+  released before the declarators), and `tape_cc_typeof_retry` (the statement's code, which the engine never calls)
+  reads that one ahead and the specifiers again from the declaration's start, until they are read. The declaration's
+  own `typeof` or `__auto_type` (past `__extension__`, qualifiers, storage classes, function specifiers, attributes
+  and `_Alignas`) is read from the start, its operand with `tape_cc_expr`. Since #4622 a `typeof` inside the specifiers
+  is read at its own token too, in the scope of the declaration's start: an enumerator's value
+  (`enum { A = sizeof(__typeof__(x + 1)) }`), a member's type, an attribute's argument. What the failed read bound is
+  unbound before the specifiers are read again (`tape_cc_typeof_unbind`): the enumerators it read, and the tags of the
+  records and enums whose types it made (the reader binds what it read whether or not it left).
+- **`__auto_type`'s declarators** (#4622): pointers with their qualifiers, and parentheses around pointers and the name
+  followed by a function's parameters or an array's size (`__auto_type *p`, `__auto_type (*f)(void)`,
+  `__auto_type (*row)[3]`); the type `__auto_type` stands for is the initializer's (converted, unqualified) with those
+  pointers, that function's result or that array's element peeled off (`tape_cc_auto_type_deduce`), and the
+  declarator then reads as any, its initialization checked as any. Several declarators are read ahead in turn, and each
+  must give one type (clang's rule). An initializer is typed as an lvalue converted (an array's or a function's a
+  pointer) and unqualified, and generated once, after, as any initializer.
+- **Its own name** (#4623): while the initializers are read ahead, each declarator's name is bound to a mark
+  (`tape_cc_auto_type_mark`, a small stack of the bindings it hid), and the engine leaves where a name resolves to one:
+  clang's error for the declarator's own initializer. That is the binding, not the spelling: a statement expression in
+  the initializer that declares its own object of the name, and a member of the name, are not the object. A later
+  declarator's initializer naming an earlier one's object leaves too (clang takes it; the path hasn't declared it yet).
+- **typeof of type names inside a type name** (`typeof(typeof(int))`): the reader leaves at the inner one, which is read
+  and recorded first, and the outer type name read again; a chain is read from its innermost out, with a stack of the
+  links waiting (`tape_cc_typeof_type_name`), in declarations and in an expression's casts and `sizeof`.
 - **Inside an expression** (a cast's or a compound literal's `(typeof(`, `sizeof(typeof(` and `_Alignof(typeof(`, and
   a statement expression's `__auto_type`), a frame of the engine (`TAPE_OP_PAREN`, token `TAPE_KW_AUTO_TYPE`) reads
   the operand. At its `)` (an initializer's `;`) the type is recorded and the engine goes back to the construct's first
@@ -1878,11 +1896,14 @@ are read, and handed to them by its own token (`c_tape_typeof.c`):
   qualifier (some 9,000 of `sqlite3.c`'s) cost +0.49 M instructions, and one whose specifier case the compiler inlined
   into `tape_cc_spec_token` made each call of it save two more registers (+0.39 M).
 - **What leaves**, with its reason: a `typeof` of an expression after other specifiers in a cast
-  (`(const typeof(e))`), in a parameter's, a member's or a `_Generic` association's type, inside a `typeof`'s type
-  name, or in a declaration whose specifiers a window's end falls in; `__auto_type` without an initializer or with
-  more than one declarator (clang takes several that deduce one type); a comma operator in a frame's `typeof` operand; and clang's errors: a bit-field's `typeof` or
-  `__auto_type`, an `__auto_type` object named in its own initializer, a `typeof` type name whose pointer is const
-  itself (a handle can't say so).
+  (`(const typeof(e))`), in a parameter's or a `_Generic` association's type, inside a `typeof`'s type name in an
+  expression's frame (`(typeof(typeof(e)*))`), or inside a declaration's specifiers whose record or enum was declared
+  before its definition (its tag isn't the failed read's to unbind); `__auto_type` without an initializer, after
+  `_Atomic` (#4246), with a nullability qualifier (which the path doesn't read anywhere), with more than one declarator
+  in a statement expression, or whose later declarator's initializer names an earlier one; a comma operator in a
+  frame's `typeof` operand; and clang's errors: a bit-field's `typeof` or `__auto_type`, an `__auto_type` object named
+  in its own initializer, declarators that deduce other types, a pointer declarator over an initializer that isn't a
+  pointer, a `typeof` type name whose pointer is const itself (a handle can't say so).
 - **Variably modified operands.** Clang evaluates a `typeof` operand of a variably modified type; the full pipeline
   drops its effects (#4296). Since #4244 the path has a block's own variable length arrays, so an operand read ahead
   whose type is one, or a pointer to one (`tape_cc_typeof_variable`), leaves the unit, as does an `__auto_type` that

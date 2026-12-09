@@ -7462,6 +7462,20 @@
         .source_path = "tests/tape/typeof/long-operands.c",
     },
     {
+        .name = "__auto_type's pointer, function and array declarators, several declarators, attributes and _Alignas before it, names of its spelling that aren't its object (#4622, #4623)",
+        .argument = 5,
+        .expected = 1244815908,
+        .source_path = "tests/tape/typeof/declarators.c",
+        .loud = true,
+    },
+    {
+        .name = "typeof inside a declaration's specifiers: enumerators' values, members' types, typeofs of type names inside typeof's (#4622)",
+        .argument = 5,
+        .expected = 1429459,
+        .source_path = "tests/tape/typeof/nested.c",
+        .loud = true,
+    },
+    {
         .name = "declarations' array sizes the folder leaves to the expression's engine: _Generic, declarators, strings, functions (#4244)",
         .argument = 5,
         .expected = 1009483,
