@@ -87,11 +87,12 @@ static const char* tape_object_section_name(const TapeObjectView* view, uint32_t
     return view->names + view->headers[section].sh_name;
 }
 
-// A section the comparison holds the two objects to: not a relocation, symbol or string table, nor the null one.
+// A section the comparison holds the two objects to: not a relocation, symbol or string table, nor the null one, nor an
+// inactive header (a CET object's thread-local sections where it has none, #4251).
 static bool tape_object_content(const TapeObjectView* view, uint32_t section)
 {
     const uint32_t type = view->headers[section].sh_type;
-    return section != 0 && type != SHT_RELA && type != SHT_REL && type != SHT_SYMTAB && type != SHT_STRTAB;
+    return section != 0 && type != SHT_RELA && type != SHT_REL && type != SHT_SYMTAB && type != SHT_STRTAB && type != SHT_NULL;
 }
 
 static uint32_t tape_object_find_section(const TapeObjectView* view, const char* name)

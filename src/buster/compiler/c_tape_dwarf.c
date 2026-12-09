@@ -2004,7 +2004,7 @@ static bool tape_dwarf_init(TapeCC* cc, TapeArena* arena)
 
         // The unit's header and its own entry: their size is where the types start.
         char directory[4096];
-        const char* const input = cc->request != NULL && cc->request->input_path != NULL ? cc->request->input_path : "";
+        const char* const input = cc->request != NULL && cc->request->input_path != NULL ? tape_request_main_name(cc->request) : "";
         const size_t input_length = strlen(input);
         ok = getcwd(directory, sizeof(directory)) != NULL && input_length + strlen(directory) + 64u < BUSTER_TAPE_DWARF_HEAD_MAX;
         if (ok)

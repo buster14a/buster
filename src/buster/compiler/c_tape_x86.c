@@ -717,6 +717,9 @@ struct TapeTypeof
     const uint8_t* kinds;      // the tokens' array `at` is a place of (the window's, or a replayed run's)
 };
 
+// The returns a protected function's checks are patched at (#4251): a function with more leaves under -fstack-protector.
+#define BUSTER_TAPE_GUARD_SITES 4096u
+
 typedef struct TapeCC TapeCC;
 struct TapeCC
 {
@@ -914,6 +917,21 @@ struct TapeCC
     const CTapeRequest* request;
     const char* bail;
     bool pic;
+    bool cf_branch;            // -fcf-protection=branch (#4251): endbr64 at every function's entry (CTapeRequest.cf_protection)
+    bool stack_clash;          // CTapeRequest.stack_clash: a frame of a page or more is probed (tape_cc_probe_frame, #4251)
+    bool gnu_inline;           // CTapeRequest.gnu_inline: an extern inline definition is the one not emitted (#4251)
+    // The stack protector (#4251, CTapeRequest.stack_protector): its kind, whether the function compiled asks for one,
+    // where its prologue's store is and its returns' checks are (their count, past which the function leaves), the
+    // canary's slot, and __stack_chk_fail's name and symbol.
+    uint8_t stack_protector;
+    bool guard;
+    bool guard_addressed;      // a local's address was taken in the function (tape_cc_address): -strong's guard
+    uint32_t guard_store;
+    uint32_t guard_site_count;
+    uint32_t* guard_sites;     // BUSTER_TAPE_GUARD_SITES of them, from the arena with a stack protector alone
+    int32_t guard_slot;
+    uint32_t id_stack_chk_fail;
+    uint32_t guard_sym;
     bool unsigned_char;
     bool pending_function;     // a function's definition read up to its body (tape_cc_declaration)
     uint32_t pending_sym;
@@ -1676,9 +1694,14 @@ static inline void tape_cc_label_address(TapeCC* cc, uint32_t reg, TapeLabel* la
     cc->cp = p + 7;
 }
 
-// An indirect jump (`goto *expression`, GNU): jmp reg.
+// An indirect jump (`goto *expression`, GNU): jmp reg. Under -fcf-protection=branch (#4251) its targets, the labels
+// whose addresses are taken, would each need an endbr64, which the path doesn't place: the unit leaves.
 static inline void tape_cc_jump_reg(TapeCC* cc, uint32_t reg)
 {
+    if (__builtin_expect(cc->cf_branch, 0))
+    {
+        tape_cc_bail(cc, "an indirect goto under -fcf-protection=branch");
+    }
     uint8_t* p = cc->cp;
     if (reg >= 8u)
     {

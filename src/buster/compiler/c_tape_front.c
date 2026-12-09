@@ -276,6 +276,14 @@ struct FrontFileInfo
 };
 
 // A file being read.
+// -H's record of an entered file (#4251): its info and its depth (1: the main file's own include).
+typedef struct FrontShown FrontShown;
+struct FrontShown
+{
+    uint32_t info;
+    uint32_t depth;
+};
+
 typedef struct FrontFile FrontFile;
 struct FrontFile
 {
@@ -289,6 +297,7 @@ struct FrontFile
     uint8_t synthetic;           // the predefines, the command line's macros
     uint8_t raw_fn_misses;       // consecutive non-matching segments for front_try_raw_static_fns
     uint8_t observe;             // a file the command line names, read once it is the top file (-MD's record)
+    uint8_t shown;               // -H's (#4251): 0 for a file outside the main file's includes, else its depth + 1
     const uint8_t* line_anchor;  // a place whose line number is known, for __LINE__
     uint32_t line_number;
     uint32_t presumed;           // #line's name for the file: its string + 1, or 0
@@ -603,6 +612,10 @@ struct TapeFront
     uint32_t dependency_id_capacity;
     uint32_t dependency_capacity;
     uint32_t dependency_main;  // the main file's record + 1
+    // -H's (#4251): the files the main file's #include lines entered, each its info and depth, in their order.
+    FrontShown* shown;
+    uint32_t shown_count;
+    uint32_t shown_capacity;
 
     FrontConditional conditionals[BUSTER_FRONT_CONDITIONALS];
     uint32_t conditional_count;
@@ -6467,7 +6480,8 @@ static void front_builtin_object(TapeFront* F, const FrontMacro* macro, const Fr
         }
         case FRONT_BUILTIN_BASE_FILE:
         {
-            front_string_token(F, (const uint8_t*)F->request->input_path, (uint32_t)strlen(F->request->input_path), flags, &tok);
+            const char* const main_name = tape_request_main_name(F->request);
+            front_string_token(F, (const uint8_t*)main_name, (uint32_t)strlen(main_name), flags, &tok);
             break;
         }
         case FRONT_BUILTIN_DATE:
@@ -11473,6 +11487,29 @@ static void front_file_enter(TapeFront* F, uint32_t info_index, bool synthetic)
             // Where trigraphs are replaced, a file that has one isn't this front's.
             front_bail(F, "a trigraph");
         }
+        else if (__builtin_expect(F->request->c89 && F->request->strict_iso, 0) && memmem(file->cursor.start, (size_t)(file->cursor.end - file->cursor.start), "//", 2) != NULL)
+        {
+            // -std=c89 and -std=c90 have no line comments (#4251): `a //* */ b` is a division there. A file with a
+            // `//` anywhere, in a literal or a comment too, isn't this front's.
+            front_bail(F, "a // where C89 has no line comments");
+        }
+    }
+}
+
+// -H's (#4251): `info` entered by an #include of a file at depth `parent` (its shown value) is shown at that depth, and
+// is the new top file's parent for its own includes. A record that can't be kept leaves the unit.
+static __attribute__((noinline, cold)) void front_shown_entered(TapeFront* F, uint32_t info, uint32_t parent)
+{
+    F->files[F->file_depth - 1u].shown = (uint8_t)(parent < 255u ? parent + 1u : 255u);
+    const uint32_t count = F->shown_count;
+    if (front_reserve(F, &F->shown, &F->shown_capacity, count, (uint64_t)count + 1u, sizeof(FrontShown), 0))
+    {
+        F->shown[count] = (FrontShown){ .info = info, .depth = parent };
+        F->shown_count = count + 1u;
+    }
+    else
+    {
+        front_bail(F, "-H's record of the included files doesn't fit");
     }
 }
 
@@ -11910,6 +11947,39 @@ static bool front_once_enter(TapeFront* F, uint64_t device, uint64_t inode, uint
         }
     }
     return ok;
+}
+
+// -H's (#4251): whether a file the include names by another path than its guard's is that guarded file, its guard
+// defined, which clang's multiple-include optimization recognizes by the file's identity and skips (and so shows
+// nothing). The path keys a guard by its info, a path: under -H alone, the file and the guarded ones are stat'd and
+// compared. A file that can't be stat'd is not one.
+static __attribute__((noinline, cold)) bool front_shown_guarded(TapeFront* F, uint32_t info_index, int fd, struct stat* stat_out, bool* has_stat_out)
+{
+    FrontFileInfo* const info = F->infos + info_index;
+    if (info->identified == 0 && (fd >= 0 ? fstat(fd, stat_out) : stat((const char*)(F->names + info->path), stat_out)) == 0)
+    {
+        info->device = (uint64_t)stat_out->st_dev;
+        info->inode = (uint64_t)stat_out->st_ino;
+        info->identified = 1;
+        *has_stat_out = fd >= 0;
+    }
+    bool guarded = false;
+    for (uint32_t i = 0; info->identified != 0 && !guarded && i < F->info_count; i += 1)
+    {
+        FrontFileInfo* const other = F->infos + i;
+        if (i != info_index && other->guard != 0 && front_macro_of(F, other->guard) != 0)
+        {
+            struct stat status;
+            if (other->identified == 0 && stat((const char*)(F->names + other->path), &status) == 0)
+            {
+                other->device = (uint64_t)status.st_dev;
+                other->inode = (uint64_t)status.st_ino;
+                other->identified = 1;
+            }
+            guarded = other->identified != 0 && other->device == info->device && other->inode == info->inode;
+        }
+    }
+    return guarded;
 }
 
 static bool front_once_seen(TapeFront* F, uint32_t info_index, int fd, struct stat* stat_out, bool* has_stat_out)
@@ -14658,7 +14728,11 @@ static void front_include(TapeFront* F, FrontFile* file, const uint8_t* at, bool
         else
         {
             const FrontFileInfo* const info = F->infos + found;
-            const bool guarded = info->guard != 0 && front_macro_of(F, info->guard) != 0;
+            bool guarded = info->guard != 0 && front_macro_of(F, info->guard) != 0;
+            if (__builtin_expect(F->request->shown != NULL, 0) && !guarded)
+            {
+                guarded = front_shown_guarded(F, found, fd, &fd_stat, &has_fd_stat);
+            }
             const bool once_skip = !guarded && front_once_seen(F, found, fd, &fd_stat, &has_fd_stat);
             if (guarded || once_skip)
             {
@@ -14745,7 +14819,15 @@ static void front_include(TapeFront* F, FrontFile* file, const uint8_t* at, bool
                     }
                     else if (replay == BUSTER_TAPE_HREPLAY_NONE)
                     {
+                        // -H's (#4251): a file entered from one the main file's includes reached, at its depth. (A
+                        // lane's cache is a command of several units, whose -H is the full pipeline's: no replay here
+                        // is one -H would have listed.)
+                        const uint32_t parent = F->request->shown != NULL ? F->files[F->file_depth - 1u].shown : 0u;
                         front_file_enter(F, found, false);
+                        if (__builtin_expect(parent != 0, 0) && !F->bailed)
+                        {
+                            front_shown_entered(F, found, parent);
+                        }
                         if (!F->bailed && F->lane_cache != NULL && !front_at_immediate_include(F))
                         {
                             front_header_rec_begin_slice(F, false);
@@ -14757,10 +14839,16 @@ static void front_include(TapeFront* F, FrontFile* file, const uint8_t* at, bool
 #if BUSTER_TAPE_REPORT
                     F->report_include_at = (uint32_t)(at - F->text);
 #endif
+                    // -H's (#4251): a file entered from one the main file's includes reached, at its depth.
+                    const uint32_t parent = F->request->shown != NULL ? F->files[F->file_depth - 1u].shown : 0u;
                     front_file_enter(F, found, false);
 #if BUSTER_TAPE_REPORT
                     F->report_include_at = BUSTER_TAPE_PLACE_NONE;
 #endif
+                    if (__builtin_expect(parent != 0, 0) && !F->bailed)
+                    {
+                        front_shown_entered(F, found, parent);
+                    }
 #endif
                 }
             }
@@ -18766,10 +18854,14 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
     tape->arena = arena;
     tape->names = &tape->idents;
     bool ok = request != NULL && request->input_path != NULL;
-    // The main file: its size sets the tables' first sizes, and its mapping is the span's start.
-    const int main_fd = ok ? open(request->input_path, O_RDONLY | O_CLOEXEC) : -1;
+    // The main file: its size sets the tables' first sizes, and its mapping is the span's start. Standard input's text
+    // (#4251) is copied there, a file of no device and inode (no file the unit includes is it).
+    const bool main_text = ok && request->input_text != NULL;
+    const int main_fd = ok && !main_text ? open(request->input_path, O_RDONLY | O_CLOEXEC) : -1;
     struct stat status;
-    ok = ok && main_fd >= 0 && fstat(main_fd, &status) == 0 && S_ISREG(status.st_mode) && (uint64_t)status.st_size < (UINT64_C(1) << 29);
+    memset(&status, 0, sizeof(status));
+    status.st_size = main_text ? (off_t)request->input_length : 0;
+    ok = ok && (main_text || (main_fd >= 0 && fstat(main_fd, &status) == 0 && S_ISREG(status.st_mode))) && (uint64_t)status.st_size < (UINT64_C(1) << 29);
     const uint64_t main_size = ok ? (uint64_t)status.st_size : 0;
     arena->huge = !request->avoid_huge_pages && main_size >= BUSTER_TAPE_LARGE_UNIT;
     // The identifier table's first size: a slot for each 160 bytes of the main file. For sqlite3.c that is 65,536
@@ -18789,7 +18881,11 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
         span = (uint8_t*)(((uintptr_t)span + BUSTER_FRONT_HUGE - 1u) & ~(uintptr_t)(BUSTER_FRONT_HUGE - 1u));
         const uint64_t main_offset = BUSTER_TAPE_PAGE;
         const uint64_t heap_start = (main_offset + main_size + BUSTER_FRONT_TEXT_PAD + BUSTER_FRONT_HUGE - 1u) & ~(BUSTER_FRONT_HUGE - 1u);
-        if (main_size != 0)
+        if (main_size != 0 && main_text)
+        {
+            memcpy(span + main_offset, request->input_text, main_size);
+        }
+        else if (main_size != 0)
         {
             ok = mmap(span + main_offset, main_size, PROT_READ, MAP_PRIVATE | MAP_FIXED, main_fd, 0) != MAP_FAILED;
         }
@@ -18901,7 +18997,7 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
             (void)madvise((void*)start, (uint64_t)(F->text + end - start), BUSTER_TAPE_MADV_POPULATE_WRITE);
         }
     }
-    ok = ok && tape_idents_keywords(&tape->idents, !request->no_gnu_keywords, request->c23);
+    ok = ok && tape_idents_keywords(&tape->idents, !request->no_gnu_keywords, request->c23, !request->c89);
     if (ok)
     {
         F->keyword_count = tape->idents.count;
@@ -18960,8 +19056,8 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
     // The unit's texts, entered last first: the main file at the bottom of the stack, the predefines on top.
     if (ok)
     {
-        const uint32_t path_length = (uint32_t)strlen(request->input_path);
-        const uint32_t info = front_info_add(F, (const uint8_t*)request->input_path, path_length, UINT32_MAX, 0, false);
+        const char* const main_name = tape_request_main_name(request);
+        const uint32_t info = front_info_add(F, (const uint8_t*)main_name, (uint32_t)strlen(main_name), UINT32_MAX, 0, false);
         ok = info != UINT32_MAX;
         if (ok)
         {
@@ -18970,6 +19066,8 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
             F->infos[info].loaded = 1;
             front_identify(F, info, &status);
             front_file_enter(F, info, false);
+            // -H's (#4251): the main file's includes are shown, a dot a level.
+            F->files[F->file_depth - 1u].shown = request->shown != NULL ? 1u : 0u;
             // -MD and its kin (#3820): the files the unit reads, recorded as it reads them.
             F->collecting = request->dependencies != NULL;
             F->files[F->file_depth - 1u].observe = (uint8_t)F->collecting;
@@ -19095,6 +19193,21 @@ static const CTapeDependency* tape_front_dependencies(Tape* tape, uint32_t* coun
         };
     }
     *count = files != NULL ? F->dependency_count : 0;
+    return files;
+}
+
+// -H (#4251): the files the main file's includes entered, as the request's shown callback takes them, or NULL when there
+// is no room for them.
+static __attribute__((unused)) const CTapeShown* tape_front_shown(Tape* tape, uint32_t* count)
+{
+    TapeFront* const F = tape_front_of(tape);
+    CTapeShown* const files = (CTapeShown*)front_heap(F, ((uint64_t)F->shown_count + 1u) * sizeof(CTapeShown), 64);
+    for (uint32_t i = 0; files != NULL && i < F->shown_count; i += 1)
+    {
+        const FrontFileInfo* const info = F->infos + F->shown[i].info;
+        files[i] = (CTapeShown){ .path = (const char*)(F->names + info->path), .length = info->path_length, .depth = F->shown[i].depth };
+    }
+    *count = files != NULL ? F->shown_count : 0;
     return files;
 }
 
@@ -19237,7 +19350,7 @@ static bool tape_front_open_cached(Tape* tape, TapeArena* arena, const CTapeRequ
     }
     if (ok && !for_restore)
     {
-        ok = tape_idents_keywords(&tape->idents, !request->no_gnu_keywords, request->c23);
+        ok = tape_idents_keywords(&tape->idents, !request->no_gnu_keywords, request->c23, !request->c89);
         if (ok)
         {
             F->keyword_count = tape->idents.count;

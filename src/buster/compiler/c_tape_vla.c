@@ -234,6 +234,12 @@ static __attribute__((noinline, cold)) void tape_cc_vla_local(TapeCC* cc, uint32
     {
         tape_cc_bail(cc, "a variable length array with an initializer");
     }
+    else if (cc->stack_clash)
+    {
+        // (-fstack-clash-protection, #4251: clang probes a variable array's room a page at a time; the path's sub rsp
+        // doesn't.)
+        tape_cc_bail(cc, "a variable length array under -fstack-clash-protection");
+    }
     else if (spec->storage == TAPE_STORAGE_REGISTER || wanted_align != 0 || (attributes & (BUSTER_TAPE_ATTR_CLEANUP | BUSTER_TAPE_ATTR_ALIGNAS)) != 0 ||
              declarator->attributes.asm_name != 0)
     {
@@ -250,6 +256,9 @@ static __attribute__((noinline, cold)) void tape_cc_vla_local(TapeCC* cc, uint32
     else if (tape_cc_vla_scope(cc, state))
     {
         const int32_t address_slot = tape_cc_block_slot(cc, 8, 8);
+        // A stack protector guards a function with room of a size known only when it runs, as clang's does at every
+        // level (#4251).
+        cc->guard = cc->guard | (cc->stack_protector != 0);
         // r11 = (size + 15) & -16; rsp -= r11; r11 = rsp + the outgoing arguments' size (patched); kept in the slot.
         tape_x_rb(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, size_slot);
         tape_x_alu_ri(cc, TAPE_ALU_ADD, TAPE_R11, 15, true);
