@@ -877,6 +877,10 @@ static bool tape_object_finish(TapeCompiled* compiled)
         else
         {
             memcpy(eh_frame, tape_elf_cie, sizeof(tape_elf_cie));
+            // The FDEs' instructions, their first advance past endbr64 with -fcf-protection=branch (#4251), once a unit.
+            uint8_t fde_tail[sizeof(tape_elf_fde_tail)];
+            memcpy(fde_tail, tape_elf_fde_tail, sizeof(fde_tail));
+            fde_tail[1] = (uint8_t)(fde_tail[1] + ((compiled->cf_protection & 1u) != 0 ? 4u : 0u));
             const uint32_t text_symbol = number[compiled->section_syms[TAPE_SECTION_TEXT]];
             uint32_t at = (uint32_t)sizeof(tape_elf_cie);
             for (uint32_t i = 0; i < function_count; i += 1)
@@ -891,9 +895,7 @@ static bool tape_object_finish(TapeCompiled* compiled)
                 memcpy(fde + 4, &cie_pointer, 4);
                 memcpy(fde + 8, &pc_begin, 4);
                 memcpy(fde + 12, &compiled->functions[i].length, 4);
-                memcpy(fde + 16, tape_elf_fde_tail, sizeof(tape_elf_fde_tail));
-                // (Past endbr64, -fcf-protection=branch's, #4251.)
-                fde[17] = (uint8_t)(fde[17] + ((compiled->cf_protection & 1u) != 0 ? 4u : 0u));
+                memcpy(fde + 16, fde_tail, sizeof(fde_tail));
                 fde[25] = tape_elf_fde_advances[homes];
                 memcpy(fde + 26, tape_elf_fde_homes, 16);
                 memset(fde + 26u + 2u * homes, 0, bytes - 26u - 2u * homes);

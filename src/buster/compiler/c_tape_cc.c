@@ -9099,17 +9099,17 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     // leaves it out of a static function whose address isn't taken, which the path doesn't know before the unit's end).
     // A call of setjmp's family returns to a place an indirect branch reaches, where clang puts another: such a body
     // leaves, as one the census couldn't read does.
-    const uint32_t entry = cc->cf_branch ? 4u : 0u;
     if (__builtin_expect(cc->cf_branch, 0))
     {
         static const uint8_t endbr64[4] = { 0xf3, 0x0f, 0x1e, 0xfa };
         memcpy(cc->cp, endbr64, 4);
+        cc->cp += 4;
         if (cc->census_twice)
         {
             tape_cc_bail(cc, "a call of setjmp's family (or a body the census can't read) under -fcf-protection=branch");
         }
     }
-    uint8_t* const p = cc->cp + entry;
+    uint8_t* const p = cc->cp;
     p[0] = 0x55;
     p[1] = 0x48;
     p[2] = 0x89;
@@ -9121,8 +9121,8 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     q[2] = 0xec;
     memset(q + 3, 0, 4);
     cc->cp = q + 7;
-    cc->home_push_at = start + entry + 4u;
-    cc->frame_patch = start + entry + 7u + saves;
+    cc->home_push_at = (uint32_t)(p - cc->text) + 4u;
+    cc->frame_patch = (uint32_t)(p - cc->text) + 7u + saves;
 
     cc->pos += 1;
     cc->scope_depth = 1;
