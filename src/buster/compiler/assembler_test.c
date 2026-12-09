@@ -18,7 +18,7 @@ struct AsmTest
     bool digesting;
 };
 
-#define BUSTER_ASM_TEST_DIGEST 0x29134b61c976fff1ull
+#define BUSTER_ASM_TEST_DIGEST 0x081719ee865ef064ull
 
 static void asm_test_fold(AsmTest* test, const void* bytes, uint64_t size)
 {
@@ -794,10 +794,10 @@ static void asm_test_matcher(AsmTest* test, uint64_t* random)
                         operand->kind = X86_OPERAND_REGISTER;
                         operand->class = descriptor & BUSTER_X86_OPERAND_CLASS;
                         operand->reg = bits & 31;
-                        if (role == X86_MATCH_ACC || role == X86_MATCH_CL)
+                        if (role == X86_MATCH_ACC || role == X86_MATCH_CL || role == X86_MATCH_DX)
                         {
-                            operand->class = role == X86_MATCH_CL ? BUSTER_X86_CLASS_GPR8 : form->operand_bytes == 1 ? BUSTER_X86_CLASS_GPR8 : form->operand_bytes == 2 ? BUSTER_X86_CLASS_GPR16 : form->operand_bytes == 4 ? BUSTER_X86_CLASS_GPR32 : BUSTER_X86_CLASS_GPR64;
-                            operand->reg = role == X86_MATCH_CL ? 1 : 0;
+                            operand->class = role == X86_MATCH_CL ? BUSTER_X86_CLASS_GPR8 : role == X86_MATCH_DX ? BUSTER_X86_CLASS_GPR16 : form->operand_bytes == 1 ? BUSTER_X86_CLASS_GPR8 : form->operand_bytes == 2 ? BUSTER_X86_CLASS_GPR16 : form->operand_bytes == 4 ? BUSTER_X86_CLASS_GPR32 : BUSTER_X86_CLASS_GPR64;
+                            operand->reg = role == X86_MATCH_CL ? 1 : role == X86_MATCH_DX ? 2 : 0;
                         }
                         // XMM0 written out, and every fourth variant another XMM register, which no form takes there; and
                         // the x87's st(0) beside an st(i) (#147), every fourth variant another st(i).
@@ -2306,6 +2306,7 @@ static int run_assembler_tests(int count, char** arguments)
                 asm_test_oracle(&test, ".text\nf: pause\nlfence\nmfence\nsfence\nrdtsc\nrdtscp\n.intel_syntax noprefix\npause\nlfence\nmfence\nsfence\nrdtsc\nrdtscp\n", directory, X86_ARCH_ZNVER5);
                 asm_test_oracle(&test, ".text\nf: rep nop\nrep; nop\n.intel_syntax noprefix\nrep nop\nrep; nop\n", directory, 0);
                 asm_test_oracle(&test, asm_test_rep_scans, directory, X86_ARCH_BASELINE);
+                asm_test_oracle(&test, ".text\nf: inb %dx,%al\ninw %dx,%ax\ninl %dx,%eax\noutb %al,%dx\noutw %ax,%dx\noutl %eax,%dx\ninb $0x60,%al\noutb %al,$0x80\nrep insb\nrep insw\nrep insl\nrep outsb\nrep outsw\nrep outsl\n.intel_syntax noprefix\nin al,dx\nin ax,dx\nin eax,dx\nout dx,al\nout dx,ax\nout dx,eax\nin al,0x60\nout 0x80,al\nrep insb\nrep insw\nrep insd\nrep outsb\nrep outsw\nrep outsd\n", directory, X86_ARCH_BASELINE);
                 asm_test_oracle(&test, ".text\nf: rep ret\nrepz ret\nrep; ret\nrepz; ret\nrep retq\nrepz; retq\nrepne ret\nrepnz; ret\n", directory, X86_ARCH_ZNVER5);
                 asm_test_oracle(&test, ".data\nexpr:\n.byte ~0,~1,~0+256\n.long -1|0,~0&0xffffffff\n.quad ~0xffffffffffffffff\n", directory, 0);
                 // The processor-state instructions C's inline assembly reaches (#147).

@@ -4712,6 +4712,25 @@ static __attribute__((noinline, cold)) void tape_cc_placed(TapeCC* cc, uint32_t 
     }
 }
 
+static __attribute__((noinline, cold)) void tape_cc_old_style_redecl(TapeCC* cc, const TapeType* prototyped)
+{
+    bool compatible_old = !cc->request->c23 && (prototyped->flags & BUSTER_TAPE_TYPE_VARIADIC) == 0;
+    const uint32_t* const pp = cc->params + prototyped->first;
+    for (uint32_t pi = 0; compatible_old && pi < prototyped->count; pi += 1u)
+    {
+        const uint32_t pcls = tape_cc_class(cc, pp[pi]);
+        compatible_old = pcls != TAPE_CLASS_I8 && pcls != TAPE_CLASS_U8 && pcls != TAPE_CLASS_I16 && pcls != TAPE_CLASS_U16 && pcls != TAPE_CLASS_BOOL && pcls != TAPE_CLASS_F32;
+    }
+    if (compatible_old)
+    {
+        tape_cc_bail_warning(cc, "a function declared without a prototype and with parameters (-Wdeprecated-non-prototype)");
+    }
+    else
+    {
+        tape_cc_bail(cc, "a function declared without a prototype and with parameters (-Wdeprecated-non-prototype)");
+    }
+}
+
 static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, const TapeSpec* spec, const TapeAttributes* attributes, bool is_function)
 {
     TapeCompiled* const compiled = cc->compiled;
@@ -4779,7 +4798,7 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
             const TapeType* const prototyped = (now->flags & BUSTER_TAPE_TYPE_OLD_STYLE) != 0 ? before : now;
             if (((now->flags ^ before->flags) & BUSTER_TAPE_TYPE_OLD_STYLE) != 0 && (prototyped->count != 0 || (prototyped->flags & BUSTER_TAPE_TYPE_VARIADIC) != 0))
             {
-                tape_cc_bail(cc, "a function declared without a prototype and with parameters (-Wdeprecated-non-prototype)");
+                tape_cc_old_style_redecl(cc, prototyped);
             }
         }
         if (!less)

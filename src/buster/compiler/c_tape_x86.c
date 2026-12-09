@@ -850,7 +850,7 @@ struct TapeCC
     // tape_cc_const_int may take back; the suffix being read is the declaration's own outermost (1); a size waits for
     // tape_cc_declaration, its first token's place past the hold, and the hold before it and the one it took.
     const char* const_unread;
-    uint8_t array_declaration; // a declaration's own declarator is being read (tape_cc_declaration)
+    uint8_t array_declaration; // a declaration's own declarator is being read (1: decl, 2: sizeof type-name)
     uint8_t array_suffix;
     uint8_t const_pending;
     // The size tape_cc_const_resolve reads by the engine, which must be an integer constant expression: 1 where the
@@ -858,9 +858,11 @@ struct TapeCC
     uint8_t const_ice;
     // A pointer cast that size evaluated (#4714): no integer constant expression, though its value may fold to one.
     uint8_t const_pointer_cast;
+    uint8_t sizeof_vla_active;
     uint32_t const_pending_start;
     uint32_t const_pending_outer;
     uint32_t const_pending_held;
+    uint32_t sizeof_vla_held;
     // What code that isn't kept did that its bytes don't show (#4122): a volatile object's read it skipped, a comma's
     // left operand that isn't a constant. __builtin_constant_p's argument starts it at 0 (tape_cc_constant_p).
     uint32_t unseen;

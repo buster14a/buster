@@ -71,8 +71,8 @@ _Static_assert(X86_FEATURE_AES + 6 < 30 && X86_FEATURE_PCLMUL > X86_FEATURE_AES 
 // inclusions derive both counts from the canonical rows below and reject a stale interface at compile time.
 enum
 {
-    BUSTER_X86_TARGET_CLASSIFIED_COUNT = 4605,
-    BUSTER_X86_TARGET_COMPACT_COUNT = 4384
+    BUSTER_X86_TARGET_CLASSIFIED_COUNT = 4626,
+    BUSTER_X86_TARGET_COMPACT_COUNT = 4405
 };
 _Static_assert(X86_FORM_COUNT <= UINT16_MAX, "classified form index fits its stored width");
 // The extended blocks' bitset's words, 1,024 forms each (x86_target_extended_blocks lists its words' initializers).
