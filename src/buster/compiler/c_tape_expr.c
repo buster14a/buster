@@ -4649,7 +4649,8 @@ static __attribute__((noinline)) bool tape_cc_stack_arm(TapeCC* cc, const TapeVa
 {
     const uint32_t cls = tape_cc_class(cc, v->type);
 
-    return (cls == TAPE_CLASS_PTR && v->kind == TAPE_VALUE_ADDR_LOCAL) || (cls == TAPE_CLASS_ARRAY && v->kind == TAPE_VALUE_LOCAL);
+    return (cls == TAPE_CLASS_PTR && v->kind == TAPE_VALUE_ADDR_LOCAL) ||
+           (cls == TAPE_CLASS_ARRAY && (v->kind == TAPE_VALUE_LOCAL || v->kind == TAPE_VALUE_IND_SLOT));
 }
 
 // A conditional whose condition is a constant: the arm that is its value, `v`, converted to the type the two arms

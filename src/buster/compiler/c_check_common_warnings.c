@@ -8738,8 +8738,10 @@ static bool check_common_in_return(const CheckGraph* graph, const CheckStream* s
                             role == PARSE_ROLE_OPEN_INITIALIZER || role == PARSE_ROLE_ASSIGN || role == PARSE_ROLE_MEMBER_OPERATOR ||
                             role == PARSE_ROLE_OPEN_SUBSCRIPT || role == PARSE_ROLE_CLOSE_SUBSCRIPT || role == PARSE_ROLE_EQUALITY ||
                             role == PARSE_ROLE_RELATIONAL || role == PARSE_ROLE_LOGICAL_AND || role == PARSE_ROLE_LOGICAL_OR ||
-                            (role == PARSE_ROLE_PREFIX && (kind == PARSE_KIND_STAR || kind == PARSE_KIND_EXCLAIM))))
+                            (role == PARSE_ROLE_PREFIX && (kind == PARSE_KIND_STAR || kind == PARSE_KIND_EXCLAIM || kind == PARSE_KIND_SIZEOF)) ||
+                            role == PARSE_ROLE_CLOSE_SIZEOF || role == PARSE_ROLE_CLOSE_SPECIFIER))
         {
+            // (A sizeof's, an alignof's or a typeof's operand is no value: `return sizeof(a + 1);` returns none, #4668.)
             break;
         }
         const bool comma = parent_role == PARSE_ROLE_COMMA || (parent_role == PARSE_ROLE_SEPARATOR && check_common_comma_operator(parser, parent));
@@ -8842,8 +8844,14 @@ static void check_common_return_stack(const Parser* parser, Preprocessor* pp, co
          node = check_common_next_candidate(candidates, CHECK_COMMON_CANDIDATE_RETURN, &scan))
     {
         const CheckOp op = graph->ops[node];
-        const uint32_t operand = op == CHECK_OP_ADDRESS || op == CHECK_OP_CONVERT ? graph->operand0[node] : BUSTER_CHECK_NONE;
-        const bool arrays = op == CHECK_OP_CONVERT && (stream->conversions[node].operands[0].flags & BUSTER_CHECK_CONVERT_ARRAY) != 0;
+        // A pointer step's array operand decays in the step itself (`a + 1`, `1 + a`, `a - 1`), as a CONVERT's does (#4668).
+        const bool step = op == CHECK_OP_ADD || op == CHECK_OP_SUBTRACT;
+        const bool first_array = (stream->conversions[node].operands[0].flags & BUSTER_CHECK_CONVERT_ARRAY) != 0;
+        const bool second_array = op == CHECK_OP_ADD && (stream->conversions[node].operands[1].flags & BUSTER_CHECK_CONVERT_ARRAY) != 0;
+        const bool stepped = step && (first_array != second_array) && type_kind(types, type_strip_aligned(types, check_stream_type(stream, node))) == BUSTER_TYPE_KIND_POINTER;
+        const uint32_t operand = op == CHECK_OP_ADDRESS || op == CHECK_OP_CONVERT || (stepped && first_array) ? graph->operand0[node] :
+                                 stepped ? graph->operand1[node] : BUSTER_CHECK_NONE;
+        const bool arrays = (op == CHECK_OP_CONVERT && first_array) || stepped;
         if ((op == CHECK_OP_ADDRESS || arrays) && operand < graph->count)
         {
             const uint32_t root = op == CHECK_OP_ADDRESS ? check_common_address_root(graph, stream, types, operand, true) :

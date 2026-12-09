@@ -1534,7 +1534,11 @@ is one test where the code is hot, without a branch inside, and a cold function 
   frame (`ADDR_LOCAL`: `&x`, a parameter's, a compound literal's, a cast or arithmetic of one) or a local array's decay
   leaves (`-Wreturn-stack-address`; under `-w` the unit is written, as the full pipeline prints nothing then). So does a
   pointer returned from a conditional with such an arm, either one: the join keeps no kind for the arm, so the arm sets
-  `cc->stack_arm` where it is seen and the return reads it. A conditional that is only assigned, or called with, is
+  `cc->stack_arm` where it is seen and the return reads it. A local array reached through its slot (a variable length
+  one's, an over-aligned one's), whose kind its load drops, marks the register it decays to (`TapeCC.slot_regs`,
+  #4668), so that `return a;` and `return a + 1;` of `long a[n]` leave, as does such an array as an arm; a comparison or
+  a pointer difference consumes its operand's mark (musl's `getcwd`, `return buf == tmp ? strdup(buf) : buf;`, is
+  written), and any other use keeps it, conservatively (`return p + a[0];` leaves). A conditional that is only assigned, or called with, is
   written, as the full pipeline writes it. The rule is wider than
   the checker's: a local struct's array member leaves too, where the full pipeline is silent. An empty statement right after
   a head's `)` leaves (`-Wempty-body`) where the full pipeline warns: an `if` without an `else`, a `switch`, and a

@@ -1390,6 +1390,9 @@ static __attribute__((noinline)) uint32_t tape_cc_decay_slow(TapeCC* cc, TapeVal
         const uint32_t inner = cc->types[v->type >> BUSTER_TAPE_TYPE_SHIFT].inner;
         const uint32_t element = cls == TAPE_CLASS_ARRAY ? tape_cc_qualify(cc, inner, tape_cc_own_qualifiers(v->type)) : v->type;
         const uint32_t to = tape_cc_pointer_to(cc, element);
+        // An array in this frame through its slot (a variable length or an over-aligned one) loses its kind as it is
+        // loaded: its register is marked (TapeCC.slot_regs, -Wreturn-stack-address, #4668).
+        const bool slot = cls == TAPE_CLASS_ARRAY && v->kind == TAPE_VALUE_IND_SLOT;
         tape_cc_ready(cc, v);
         switch (v->kind)
         {
@@ -1413,6 +1416,8 @@ static __attribute__((noinline)) uint32_t tape_cc_decay_slow(TapeCC* cc, TapeVal
                 break;
             default: tape_cc_bail(cc, "an array or function value the path doesn't address"); break;
         }
+        cc->slot_regs |= slot && (v->kind == TAPE_VALUE_REG || v->kind == TAPE_VALUE_REG_DISP) ? 1u << v->reg : 0u;
+        cc->stack_arm |= slot && v->kind != TAPE_VALUE_REG && v->kind != TAPE_VALUE_REG_DISP;
         v->type = to;
         v->flags = 0;
         result = TAPE_CLASS_PTR;
@@ -3632,8 +3637,19 @@ static __attribute__((noinline, cold)) void tape_cc_bounds_step(TapeCC* cc, cons
     }
 }
 
+// The mark of a slot array's decayed address in `v`'s register (TapeCC.slot_regs), which a comparison or a difference
+// consumes (#4668).
+static inline uint32_t tape_cc_slot_bit(const TapeValue* v)
+{
+    return v->kind == TAPE_VALUE_REG || v->kind == TAPE_VALUE_REG_DISP ? 1u << v->reg : 0u;
+}
+
 static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t ca, uint32_t cb)
 {
+    if (__builtin_expect(cc->slot_regs != 0, 0) && ((token >= TAPE_LT && token <= TAPE_NE) || (token == TAPE_MINUS && ca == TAPE_CLASS_PTR && cb == TAPE_CLASS_PTR)))
+    {
+        cc->slot_regs &= ~(tape_cc_slot_bit(a) | tape_cc_slot_bit(b));
+    }
     if (__builtin_expect((((BUSTER_TAPE_KINDS_ADDRESS >> a->kind) | (BUSTER_TAPE_KINDS_ADDRESS >> b->kind)) & 1u) != 0, 0))
     {
         tape_cc_pointer_check(cc, token, a, b);

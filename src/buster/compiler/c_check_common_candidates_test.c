@@ -64,7 +64,8 @@ static bool check_test_common_candidate(CheckCommonCandidate kind, CheckOp op)
         } break;
         case CHECK_COMMON_CANDIDATE_RETURN:
         {
-            result = op == CHECK_OP_ADDRESS || op == CHECK_OP_CONVERT;
+            // (A step's array operand decays in the step itself: + and -, #4668.)
+            result = op == CHECK_OP_ADDRESS || op == CHECK_OP_CONVERT || op == CHECK_OP_ADD || op == CHECK_OP_SUBTRACT;
         } break;
         case CHECK_COMMON_CANDIDATE_CALL:
         {
