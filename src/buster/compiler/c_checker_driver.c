@@ -18097,7 +18097,6 @@ static CheckDriverTapeWarnings check_driver_tape_warnings(const PPOptions* optio
     bool all = false;
     bool raised = true;
     bool named_error = false;
-    const uint32_t wall_group = pp_warning_group_index("all");
     for (uint32_t i = 0; i < options->semantic_warning_option_count; i += 1)
     {
         const char* const option = options->semantic_warning_options[i];
@@ -18111,7 +18110,7 @@ static CheckDriverTapeWarnings check_driver_tape_warnings(const PPOptions* optio
         taken = taken && (w || wall || errors || known);
         quiet = quiet || w;
         all = all || wall;
-        raised = raised && (!error || (group != UINT32_MAX && pp_warning_group_holds(wall_group, group) && pp_warning_unimplemented_index(option + 8) == UINT32_MAX));
+        raised = raised && (!error || (group != UINT32_MAX && pp_warning_group_holds(pp_warning_group_index("all"), group) && pp_warning_unimplemented_index(option + 8) == UINT32_MAX));
         named_error = named_error || error;
     }
     taken = taken && raised && (!named_error || (all && !quiet));
