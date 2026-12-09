@@ -130,6 +130,15 @@ static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, u
                 compiled_ok = files != NULL && request->dependencies(request->dependency_context, files, count);
                 tape.bail = compiled_ok ? NULL : "a dependency rule the driver couldn't take";
             }
+            if (compiled_ok && request->shown != NULL)
+            {
+                // -H (#4251): the files the main file's includes entered, for the driver to print once the unit is
+                // the path's.
+                uint32_t count = 0;
+                const CTapeShown* const files = tape_front_shown(&tape, &count);
+                compiled_ok = files != NULL && request->shown(request->shown_context, files, count);
+                tape.bail = compiled_ok ? NULL : "-H's list the driver couldn't take";
+            }
             if (request->mark_stage != NULL)
             {
                 // One stage: the front's work happens inside the generator's pulls, or beside them.

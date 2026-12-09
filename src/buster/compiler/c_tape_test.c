@@ -8917,6 +8917,121 @@ static bool tape_test_old_standards(TapeTestPaths* paths, const char* tape_log)
     return ok;
 }
 
+// -H (#4251): the path takes the command and prints the full pipeline's lines once the unit is its own: a file each
+// #include of the main file's entered, as many dots as its depth, a space and its path as opened (`./sub/../b.h`); not
+// a file a guard or #pragma once kept out, nor one -include named or a file it included. Each command's standard error is
+// --no-tape's, byte for byte, and the text below.
+static bool tape_test_show_includes(const char* tape_log)
+{
+    char directory[] = "/tmp/buster-tape-shown-XXXXXX";
+    bool ok = mkdtemp(directory) != NULL;
+    static const struct
+    {
+        const char* name;
+        const char* text;
+    } files[] = {
+        { "main.c", "#include \"once.h\"\n#include \"guarded.h\"\n#include \"once.h\"\n#include \"sub/nested.h\"\nlong run(long x) { return x + ONCE + GUARDED + NESTED; }\n" },
+        { "once.h", "#pragma once\n#include \"guarded.h\"\n#define ONCE 1\n" },
+        { "guarded.h", "#ifndef GUARDED\n#define GUARDED 2\n#endif\n" },
+        { "sub/nested.h", "#include \"../guarded.h\"\n#include \"inner.h\"\n#define NESTED 4\n" },
+        { "sub/inner.h", "#define INNER 8\n" },
+        { "forced.h", "#include \"sub/inner.h\"\n" },
+    };
+    char path[160];
+    if (ok)
+    {
+        snprintf(path, sizeof(path), "%s/sub", directory);
+        ok = mkdir(path, 0700) == 0;
+    }
+    for (uint32_t i = 0; ok && i < sizeof(files) / sizeof(files[0]); i += 1)
+    {
+        snprintf(path, sizeof(path), "%s/%s", directory, files[i].name);
+        ok = tape_test_write(path, files[i].text, strlen(files[i].text));
+    }
+    static const char expected[] = ". ./once.h\n.. ./guarded.h\n. ./sub/nested.h\n.. ./sub/inner.h\n";
+    for (uint32_t forced = 0; ok && forced < 2; forced += 1)
+    {
+        uint8_t* said[2] = { NULL, NULL };
+        uint64_t size[2] = { 0, 0 };
+        bool by_tape = false;
+        uint32_t lines = 0;
+        for (uint32_t side = 0; ok && side < 2; side += 1)
+        {
+            char* arguments[10] = { (char*)"buster", (char*)"-c", (char*)"-H" };
+            int count = 3;
+            if (side == 1)
+            {
+                arguments[count++] = (char*)"--no-tape";
+            }
+            if (forced != 0)
+            {
+                arguments[count++] = (char*)"-include";
+                arguments[count++] = (char*)"forced.h";
+            }
+            arguments[count++] = (char*)"main.c";
+            arguments[count++] = (char*)"-o";
+            arguments[count++] = (char*)"main.o";
+            arguments[count] = NULL;
+            char errors[160];
+            char object[160];
+            snprintf(errors, sizeof(errors), "%s/errors-%u", directory, side);
+            snprintf(object, sizeof(object), "%s/main.o", directory);
+            (void)unlink(object);
+            int status = -1;
+            fflush(NULL);
+            const pid_t child = fork();
+            if (child == 0)
+            {
+                const int stream = open(errors, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                const bool ready = stream >= 0 && dup2(stream, 2) == 2 && chdir(directory) == 0 && setenv("BUSTER_TEST_TAPE_BAILS", tape_log, 1) == 0 &&
+                                   unsetenv("BUSTER_NO_TAPE") == 0 && unsetenv("SOURCE_DATE_EPOCH") == 0;
+                const int code = ready ? main_source_command_pooled(count, arguments) : 127;
+                fflush(NULL);
+                _exit(code & 0xff);
+            }
+            int waited = 0;
+            if (child > 0 && waitpid(child, &waited, 0) == child && WIFEXITED(waited))
+            {
+                status = WEXITSTATUS(waited);
+            }
+            said[side] = tape_test_read(errors, &size[side]);
+            uint64_t object_size = 0;
+            uint8_t* const bytes = tape_test_read(object, &object_size);
+            if (side == 0)
+            {
+                by_tape = bytes != NULL && memmem(bytes, (size_t)object_size, "buster tape", 11) != NULL;
+                bool logged = false;
+                lines = tape_test_log_lines(tape_log, NULL, &logged);
+            }
+            ok = status == 0 && said[side] != NULL;
+            free(bytes);
+            (void)unlink(errors);
+        }
+        const bool same = ok && size[0] == size[1] && memcmp(said[0], said[1], (size_t)size[0]) == 0 && size[0] == sizeof(expected) - 1 &&
+                          memcmp(said[0], expected, sizeof(expected) - 1) == 0;
+        if (!ok || !same || !by_tape || lines != 0)
+        {
+            fprintf(stderr, "test-tape: -H%s: the object %s, %u lines of the tape path's reasons, its lines \"%.*s\" against --no-tape's \"%.*s\"\n", forced != 0 ? " -include forced.h" : "",
+                    by_tape ? "is the tape path's" : "is another path's", lines, (int)size[0], said[0] != NULL ? (const char*)said[0] : "", (int)size[1],
+                    said[1] != NULL ? (const char*)said[1] : "");
+            ok = false;
+        }
+        free(said[0]);
+        free(said[1]);
+    }
+    for (uint32_t i = 0; i < sizeof(files) / sizeof(files[0]); i += 1)
+    {
+        snprintf(path, sizeof(path), "%s/%s", directory, files[i].name);
+        (void)unlink(path);
+    }
+    snprintf(path, sizeof(path), "%s/main.o", directory);
+    (void)unlink(path);
+    snprintf(path, sizeof(path), "%s/sub", directory);
+    (void)rmdir(path);
+    (void)rmdir(directory);
+    return ok;
+}
+
 // #4196: a volatile object is accessed once, at its own width, wherever its value is taken (C17 6.7.3p7): discarded,
 // narrowed, tested, passed, an operand of `!`, `?:`, `,`, `&&`, `||` or a statement expression, a member, a
 // bit-field. A program's result can't tell (a narrower read gives the same one), so the test counts its accesses.
@@ -11120,6 +11235,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_stack_protector(&paths, tape_log, cross_check);
         driver = driver && tape_test_stack_clash(&paths, tape_log);
         driver = driver && tape_test_old_standards(&paths, tape_log);
+        driver = driver && tape_test_show_includes(tape_log);
         driver = driver && tape_test_dependency_rules(&paths, tape_log);
         driver = driver && tape_test_array_alignment(&paths, tape_log);
         driver = driver && tape_test_lean_outputs(&paths, tape_log);

@@ -171,6 +171,15 @@ a plain inline definition is external and an extern inline one is the one not em
 any later file-scope declaration of such a name leaves. `test-tape`'s `tape_test_old_standards` covers each and runs
 the units it writes.
 
+`-H` is the path's (#4251): the front records each file an `#include` entered below the main file, at its depth
+(`front_shown_entered`; not one under `-include`, nor one a guard or `#pragma once` kept out), and the driver prints the
+lines once the unit is the path's, a dot a level, a space and the path as opened, as the full pipeline's
+`pp_show_include` does. Under `-H` the front also skips a file named by another path than its guard's (`./sub/../g.h`
+after `./g.h`) by its device and inode (`front_shown_guarded`), as clang's multiple-include optimization does. A
+command of several units with `-H` stays the full pipeline's, which prints a unit's lines at a time. `-M` and `-MM`
+alone never reach the gate: they are `-E`'s action (`main_preprocessing`). `test-tape`'s `tape_test_show_includes`
+holds the lines to `--no-tape`'s and to the text, with and without `-include`.
+
 A `-c` of several inputs sends each of its C source files to the path on the
 lane that takes the unit (#3817's step 2, [the driver's
 paths](driver.md#a-plain--cs-paths-3820)): a unit's object is its plain `-c`'s,

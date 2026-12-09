@@ -18374,7 +18374,33 @@ struct CheckDriverTapeSaid
 {
     Arena* arena;
     String8 text;
+    String8 shown;             // -H's lines (#4251), printed before the text, as the full pipeline prints them first
 };
+
+// CTapeRequest.shown (-H, #4251): each file a line of its depth's dots, a space and its path, as the full pipeline's
+// pp_show_include prints them, kept on the command's arena until the unit is the path's.
+static bool check_driver_tape_shown(void* context, const CTapeShown* files, uint32_t count)
+{
+    CheckDriverTapeSaid* const said = (CheckDriverTapeSaid*)context;
+    uint64_t length = 0;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        length += (uint64_t)files[i].depth + 2u + files[i].length;
+    }
+    char* const memory = arena_push(said->arena, length != 0 ? length : 1, 1);
+    uint64_t at = 0;
+    for (uint32_t i = 0; memory != NULL && i < count; i += 1)
+    {
+        memset(memory + at, '.', files[i].depth);
+        at += files[i].depth;
+        memory[at++] = ' ';
+        memcpy(memory + at, files[i].path, files[i].length);
+        at += files[i].length;
+        memory[at++] = '\n';
+    }
+    said->shown = memory != NULL ? (String8){ .pointer = memory, .length = length } : (String8){ 0 };
+    return memory != NULL;
+}
 
 static bool check_driver_tape_say(void* context, const char* text, uint64_t length)
 {
@@ -19684,7 +19710,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             !lanes->tier1 && !lazy_system_headers && !deferred_bodies && !node_bodies &&
             !node_window && !node_window_constants && !node_window_assignments && !default_path_checked &&
             attested_memo == NULL && command_attested != CHECK_ATTESTED_MODE_VERIFY &&
-            !options.dependencies.only && !options.show_includes && !options.no_external_files &&
+            !options.no_external_files &&
             !options.system_header_warnings && check_driver_tape_warnings(&options) &&
             !command.warning_errors && command.return_error == 0 && !id_ordered &&
             !worker_budget_seen && !worker_budget.dry_run &&
@@ -19693,6 +19719,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             !lanes->tier0_no_inline && !lanes->tier0_no_hold && !lanes->tier0_inline_shapes &&
             lanes->helper_forms == 0 && getenv("BUSTER_TEST_NODE_BODIES") == NULL &&
             !selection_census && !branch_truth_census && !provisional_selection && !windowed_loop && !shared_parts && !helper_report;
+        // (#4251: -M and -MM alone never reach this: they are -E's action (main_preprocessing), as clang's -M implies
+        // -E, and options.dependencies.only is never set here.)
         // (#4251: a command reaches this only once check_request_refusal has accepted it, which refuses, wherever code is
         // emitted, the sanitizers, coverage, OpenMP, -fblocks, -ffunction-sections, -fdata-sections, -fshort-enums,
         // -fpack-struct and -fshort-wchar: none of them is a term here. -fno-omit-frame-pointer isn't either: the path's
@@ -19708,7 +19736,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         const bool tape_eligible = tape_single && (link ? tape_link : emit_object);
         // A command of several inputs (#3817): its C units each go to the path on their lane (check_units_tape), for their
         // objects (-S of several is the full pipeline's).
-        command.tape_units = tape_command && (link ? tape_link : emit_object && !emit_assembly) && (input_count > 1 || mixed_inputs);
+        // (-H's lines of several units the full pipeline prints a unit at a time, in their order: those stay its, #4251.)
+        command.tape_units = tape_command && (link ? tape_link : emit_object && !emit_assembly) && (input_count > 1 || mixed_inputs) && !options.show_includes;
         command.tape_debug = source_rows;
         if (tape_eligible)
         {
@@ -19776,6 +19805,9 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 tape_request.out_pipe_windows = tape_pipe ? tape_pipe_windows : NULL;
                 tape_request.dependencies = options.dependencies.enabled ? check_driver_tape_dependencies : NULL;
                 tape_request.dependency_context = &tape_dependencies;
+                // -H (#4251): its lines, printed once the unit is the path's.
+                tape_request.shown = options.show_includes && !options.quiet ? check_driver_tape_shown : NULL;
+                tape_request.shown_context = &tape_said;
                 tape_request.object_sink = emit_assembly ? check_driver_tape_assembly : NULL;
                 tape_request.object_sink_context = &tape_assembly;
                 tape_request.object_memory = link ? check_driver_tape_object : NULL;
@@ -19832,6 +19864,10 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             if (tape_status == 0)
             {
                 check_clock_lanes(stage_clock, 1, 1);
+                if (tape_said.shown.length != 0)
+                {
+                    fwrite(tape_said.shown.pointer, 1, tape_said.shown.length, stderr);
+                }
                 if (tape_said.text.length != 0)
                 {
                     fwrite(tape_said.text.pointer, 1, tape_said.text.length, stderr);

@@ -82,6 +82,16 @@ typedef enum CTapeQuery
 // A file the unit read, for -MD and its kin (#3592): its path as the include search spelled it, whether the rule lists
 // it (the main file's record is read but not listed, as the full pipeline's pp_dependencies has it) and whether every
 // reading of it was a system header's.
+// -H's (#4251): a file an #include entered from the main file, its path as it was opened, and its depth (1: the main
+// file's own includes).
+typedef struct CTapeShown CTapeShown;
+struct CTapeShown
+{
+    const char* path;
+    uint32_t length;
+    uint32_t depth;
+};
+
 typedef struct CTapeDependency CTapeDependency;
 struct CTapeDependency
 {
@@ -191,6 +201,11 @@ struct CTapeRequest
     // NULL collects nothing.
     bool (*dependencies)(void* context, const CTapeDependency* files, uint32_t count);
     void* dependency_context;
+    // -H (#4251): once the unit has compiled and before its object is written, the files its #include lines entered from
+    // the main file (not from -include's, nor a file one of those included), in their order: a file a guard or
+    // #pragma once kept out is none, as clang's. A false return leaves the unit to the full pipeline. NULL: none kept.
+    bool (*shown)(void* context, const CTapeShown* files, uint32_t count);
+    void* shown_context;
     // -S (#3817's step 2): where set, the finished object goes here in place of the file output_path names, the ELF
     // file's bytes in `count` pieces (CTapePiece) in file order, `size` in all, for the driver to write as its text
     // (c_tape_assembly.c). It answers as the path does: 0 written, 1 left to the full pipeline (with `*reason`, a static
