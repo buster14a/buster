@@ -1,4 +1,10 @@
     {
+        .name = "musttail returns made jumps, 200,000 deep in a bounded stack (#4245)",
+        .argument = 10,
+        .expected = 262398252933,
+        .source_path = "tests/tape/musttail/deep.c",
+    },
+    {
         .name = "attributes whose arguments and subjects clang takes, warnings enabled (#4351)",
         .argument = 5,
         .expected = 46,
@@ -7358,6 +7364,12 @@
         .expected = 46,
         .loud = true,
         .source_path = "tests/tape/valid-units/expect-forms.c",
+    },
+    {
+        .name = "128-bit constants converted to float, double and long double fold with one rounding, in static objects too (#4246)",
+        .argument = 5,
+        .expected = -79462472586,
+        .source_path = "tests/tape/int128/float-rounding.c",
     },
     {
         .name = "attributes where clang takes them silently stay on the path (#4344)",

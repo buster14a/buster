@@ -26,7 +26,7 @@ whole compiler, none built.
   arena.
 - `c_tape_front.c` is the front: bytes to windows of final tokens (the block
   lexer, names, directives, macros, includes).
-- `c_tape_cc.c` with `c_tape_expr.c`, `c_tape_asm.c`, `c_tape_values.c`, `c_tape_f80.c`,
+- `c_tape_cc.c` with `c_tape_expr.c`, `c_tape_asm.c`, `c_tape_values.c`, `c_tape_f80.c`, `c_tape_i128.c`, `c_tape_f128.c`,
   `c_tape_types.c`, `c_tape_x86.c` and `c_tape_elf.c` is the generator and the object's writer.
   `c_tape_cleanup.c` (the cleanup attribute), `c_tape_constants.c` (declarations' array sizes the folder leaves to the
   expression's engine) and `c_tape_vla.c` (variable length arrays, both in [Constants in types](#constants-in-types-4244)),
@@ -701,8 +701,8 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 - **A lane's units** (`tape_test_lanes`, `tests/tape/lanes/`). One
   `-c --lanes 1` of several units compiles them in turn on one lane, each
   from the state its lane's cache keeps (`c_tape_cache.c`): two units with
-  128-bit division, a constructor and a named section's counter, in both
-  orders, and three whose header declares a placed variable after each
+  128-bit division, `__float128`'s helpers, a constructor and a named
+  section's counter, in both orders, and three whose header declares a placed variable after each
   unit's own, so that the third may replay the header's declarations. With
   and without `-w`, each object must be the path's and the unit's alone.
 - **Target features.** Twelve units by the driver, each for its `-march`
@@ -751,8 +751,9 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   make (#4209): a pointer that isn't a string literal (a parameter, a literal
   plus an offset), a null pointer constant, and strings `getAsInteger` refuses
   (`"0x"`, `"08"`, `"0O17"`, one with a NUL, `"1.5"` in a static initializer).
-  One is an `__int128` converted to `float`, which the full pipeline rounds
-  once (#4208). Thirteen
+  (An `__int128` converted to `float`, which the full pipeline rounds once,
+  #4208, was one until #4246 folded it with one rounding too: a program now.)
+  Thirteen
   are `long double`'s: a constant past the type's largest value and one that
   rounds to zero (clang's warnings); a record that is a `long double` and
   nothing else as a function's result, defined or called (the ABI returns it
@@ -907,7 +908,24 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   return and share as globals records whose members' types are typedefs
   aligned below their types: off the original alignment (memory) and at it
   (registers), with scalars, a `double` and a record viewed, and a vector's
-  record shared as a global (one holding a vector isn't passed by value). A
+  record shared as a global (one holding a vector isn't passed by value). The
+  `__int128` inputs (#4246) pass 128-bit integers in register pairs, on the
+  stack after a single register left and after an odd stack slot, through
+  `...` and `va_arg` with registers left and exhausted, through function
+  pointers both ways, and return them; the callee's `operate` divides,
+  shifts by counts known at run time and converts to and from the floating
+  types around values held in registers, its results frozen from clang -O0,
+  -O2 `-fwrapv` and its undefined-behaviour sanitizer. Planted faults (a
+  parameter's or an argument's stack alignment, the register left consumed,
+  a result's or a return's halves swapped) each failed a mixed pair. The
+  `__float128` inputs pass it in the eight vector registers, on the stack
+  past them and after an odd stack slot, through `...` and `va_arg` from the
+  save area and the overflow area after an odd number of slots, and through
+  function pointers both ways; the callee's `operate` runs every operator,
+  comparison (a NaN's among them) and conversion, static initializers and
+  `++`/`--` through pointers. Planted faults (a parameter's, an argument's and
+  `va_arg`'s stack alignment, the parameters' registers swapped, the save
+  area's end, a result read from xmm1) each failed a mixed pair. A
   matching mistake in both tape objects therefore cannot conceal an ABI
   disagreement.
 
@@ -1116,6 +1134,32 @@ the path's const builtins as pure, the new ones and the old (`__builtin_expect`,
 builtins, `__builtin_isnan`), as clang's catalog has them. The fences and the overflow builtins have effects. A
 builtin's name is bound with an unsupported type, so that `sizeof`, `typeof` or `_Generic` of one that isn't called
 (clang's error: "builtin functions must be directly called") leaves; a call's value has its own type.
+
+**weakref and alias** (#4245, `tape_cc_weakref`, `tape_object_weakrefs`). `static int f(int)
+__attribute__((weakref("g")));` makes `f` stand for the symbol `g`, the first name a weakref's or an alias's string
+gives. Until the unit's end `f` is a weak external name: its uses go through the GOT or the PLT and its address isn't
+taken for nonzero. The writer then resolves it by name, as clang's object has it: to the symbol the unit defines as
+`g`, local or global; else to an undefined `g` the unit refers to by a declaration of its own, which keeps its global
+binding; else to one weak undefined `g` that every weakref of that name shares. A weakref's name gets no symbol of its
+own, and a call through it to a static function the unit defines is resolved in place, as an assembler resolves the
+`-S` text's call. An alias's declaration, and a weakref's, is never a tentative object, so a static object's alias of
+another (`static long b __attribute__((alias("a")));`) is taken. An alias on an object's tentative definition with
+external linkage is clang's error and leaves. These leave too, as clang's errors or as what the path doesn't make: a
+weakref in a block, without a name, of a name with external linkage, on a definition, beside `weak`, `visibility`,
+`used`, a section (any since #4252, and a constructor or a destructor) or an asm label, of a name already used, defined, tentative or thread-local, of an incomplete
+object, a declaration of its name after it, a function's weakref of an object or the other way, and any under `-g`.
+`[[gnu::weakref]]`'s units (two in `tests/`) wait for the standard attribute syntax at file scope.
+
+**musttail** (#4245, `tape_cc_musttail`, `tape_cc_tail_call`). `__attribute__((musttail)) return f(x);` is a jump: the
+call's arguments are placed as for the common call (at most six general values), then the homes' registers are
+restored, `leave`, and `jmp` to the callee (a pointer's callee first in `r11`), so a recursion of any depth keeps one
+frame, as clang's does. A function with one keeps every home the census chose (its restores aren't trimmed). The return's
+expression must be one call, after any `__extension__` and parentheses around it: a name or a parenthesized callee,
+postfix operators, the call. The callee's signature must be the caller's up to qualifiers at any level (clang's
+`hasSimilarType`). These leave: another signature, a variadic or unprototyped one, a call in an argument or anything
+around the call, a callee the common call doesn't place (an indexed table's, records, floats, more than six arguments),
+a cleanup in scope, a statement expression, the attribute on a declaration or on a statement but a return, and the
+typed stream's sink, which doesn't follow it. `[[clang::musttail]]` waits for the standard attribute syntax.
 
 **Left listed**, with why:
 
@@ -1776,16 +1820,38 @@ is one test where the code is hot, without a branch inside, and a cold function 
   Comparisons read both halves (`xor` and `or` for `==` and `!=`; `cmp` and `sbb` for the others), and a narrow
   operand compared with a constant its type doesn't hold leaves (`tape_cc_compare_wide_range`). A truth test ors the
   halves; `-x` and `~x` are `0 - x` and `~0 ^ x`, and a signed 64-bit operand's high half is its sign's copies.
-  Since #4252 division and remainder call `__divti3`, `__modti3`, `__udivti3` and `__umodti3` as clang's code does
-  (`tape_cc_wide_divide`, cold: both operands through 16-byte slots of the frame, the stack spilled first; two
-  constants, or a constant zero divisor, leave), a shift takes a count at run time, and parameters and results
-  follow the x86-64 ABI: two general registers, or 16 bytes of the stack aligned to 16 where fewer than two are
-  left (every later 128-bit argument then on the stack too), a result in `rax` and `rdx`. A conditional with a
-  128-bit arm and a conversion from a floating type still leave, but for a conditional whose condition is a
-  constant: its arms make the usual arithmetic conversions, the unselected one by its type alone (#4206), and a
-  128-bit arm beside one that isn't an integer leaves (wider). Pointer arithmetic takes a 128-bit index narrowed to
-  64 bits (#4205). `tests/tape/selfhost/wide-values.c` runs, and `tests/tape/linked/wide-*.c` crosses each side
-  with clang's at -O0 and -O2.
+  A conditional whose condition is a constant makes its arms' usual arithmetic conversions, the unselected one by its
+  type alone (#4206), and a 128-bit arm beside one that isn't an integer leaves (wider). Pointer arithmetic takes a
+  128-bit index narrowed to 64 bits (#4205).
+- **128-bit integers across calls, and libgcc's operations** (#4246, `c_tape_i128.c`): a parameter, an argument and
+  `va_arg` are a record's two INTEGER eightbytes (two registers while two are left, else 16 bytes of the stack aligned
+  to 16, the register left staying for the arguments after it), a result comes back in rax:rdx, and a return puts it
+  there. Division and remainder call `__divti3`, `__udivti3`, `__modti3` and `__umodti3`, and the conversions with
+  `float`, `double` and `long double` `__floattisf` ... `__floatuntixf` and `__fixsfti` ... `__fixunsxfti`, as clang
+  -O0 and the full pipeline do: the operands go to the frame, the general and vector registers the expression's values
+  hold are saved to it around the call and loaded back after the result is stored, so no value moves. Constants fold
+  (a division by a constant 0 and the least value by -1 leave as clang's questions; a conversion rounds once, as the
+  helpers do, and a floating constant past the integer's range leaves). A shift by a count known at run time is
+  `shld`/`shrd` and a shift by cl, then a test of the count's bit 6 and two `cmov`s; `++` and `--` of an object
+  reached through registers, and its old value, are copies in the frame; a conditional's 128-bit arms are objects
+  whose addresses join, the second converted to the type both make (a 128-bit second arm beside a narrower first one
+  leaves). Leaves: a `switch` on a 128-bit value, a bit-field of a 128-bit type, the overflow builtins, a shift of a
+  narrower integer by a 128-bit count, and the typed stream (#4191) of a division or conversion.
+  `tests/tape/selfhost/wide-values.c` runs (#4252), and `tests/tape/linked/wide-*.c` crosses each side with clang's
+  at -O0 and -O2.
+- **`__float128`** (#4246, `c_tape_f128.c`): the class `TAPE_CLASS_F128`, 16 bytes aligned to 16. A value is an object or
+  a constant, as a long double's is; a constant is an entry of the 16-byte pool (`BUSTER_TAPE_VALUE_WIDE_POOL`, always,
+  so its bytes are a 128-bit constant's halves for stores and static initializers), folded with the host's
+  `__float128`, which rounds correctly as clang's folding does (not under FENV_ACCESS or strict exceptions). A
+  parameter, an argument and a result travel in one vector register (xmm0-7, then 16 bytes of the stack aligned to
+  16; a result in xmm0); `va_arg` reads the register save area's whole 16 bytes or the overflow area aligned to 16. The
+  four operators, the six comparisons (the helper's int tested against 0: unordered operands make each false but
+  `!=`), a truth (`__netf2` against 0) and the conversions with every arithmetic type are libgcc's helpers (`__addtf3`
+  ... `__fixunstfti`), around the live registers' saves (`tape_cc_wide_save`); `-x` flips the sign byte of a copy.
+  `++`, `--`, compound assignments, conditionals' arms and volatile reads are its objects' copies, as a 128-bit
+  integer's. A record that holds one (SSE and SSEUP, which a record's merge doesn't have) still leaves as an argument,
+  a parameter, a result and `va_arg`'s type (#4096's nine refusals), as do `%`, `~`, a `switch` on one and the typed
+  stream's operations.
 - **Sections, constructors and destructors** (#4252, `tape_cc_placed`, `tape_cc_define_placed`,
   `tape_cc_placed_end`): `section("name")` places an object in a section of the object file
   (`tape_object_extra_section`, up to 15 a unit) as clang does: a name without a leading dot is `PROGBITS` (`A`

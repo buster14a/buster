@@ -1160,6 +1160,15 @@ the definition warns, and so does that declaration, in its "conflicting with
 a subsequent definition" form, as for any other name; clang exempts a
 library builtin's unprototyped declaration only from its merge with a later
 written prototype (`check_input_non_prototype_merge`, #4532).
+An identifier-list definition with parameters whose earlier file-scope
+declaration was written without a prototype (an empty list, or an earlier
+identifier-list definition it redefines, merged with a builtin or not)
+gives that declaration the declaration form, "conflicting with a subsequent
+definition", after the definition's own warning, as clang's
+`ActOnFinishFunctionBody` does; not where the definition's type conflicts
+with it or the earlier one is itself an invalid redefinition
+(`check_input_non_prototype_merge`). A redefinition's error at the same name
+keeps the definition's warning after it (#4533).
 A declaration without a prototype of an enabled library builtin with no
 visible predecessor, in a block or at file scope, merges with the builtin's
 implicit declaration and takes its prototype in the composite type

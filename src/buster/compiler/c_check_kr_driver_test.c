@@ -85,6 +85,13 @@ static void check_test_driver_kr_policy(CheckTest* test, const char* clang, cons
         { "static int abs(a)int a;{return a;}\n", NULL, NULL, false, 1, 0 },
         { "int abs(a)int a;{return a;}\n", "-fno-builtin", NULL, false, 1, 0 },
         { "int abs(a)int a;{return a;}\n", "-ffreestanding", NULL, false, 1, 0 },
+        // #4533: a K&R redefinition of a K&R definition keeps its own warning after the redefinition's error, and gives the
+        // first definition the declaration form's, under each policy; a library builtin's first, merged definition gets only
+        // the latter. Clang's complete text, in its order.
+        { "int f(a)int a;{return a;}\nint f(a)int a;{return a;}\n", NULL, NULL, false, 3, 1, true },
+        { "int f(a)int a;{return a;}\nint f(a)int a;{return a;}\n", "-Werror=deprecated-non-prototype", NULL, false, 0, 4, true },
+        { "int abs(a)int a;{return a;}\nint abs(a)int a;{return a;}\n", NULL, NULL, false, 2, 1, true },
+        { "int abs(a)int a;{return a;}\nint abs(a)int a;{return a;}\n", "-Werror", NULL, false, 0, 3, true },
         // #4534: a declaration of an enabled library builtin without a prototype, in a block or at file scope, merges with
         // the builtin's implicit declaration and takes its prototype, so a call through it gets no warning and has its
         // arguments checked against that prototype. A user-named function, a disabled builtin and an incompatible
