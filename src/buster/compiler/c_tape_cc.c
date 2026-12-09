@@ -11929,13 +11929,13 @@ static __attribute__((noinline, cold)) void tape_cc_guard_finish(TapeCC* cc)
 // An epilogue's place for .eh_frame (#4734): its restores at `at` in .text, and `span` bytes after its `leave` that run
 // on the caller's frame. Code rewritten from an earlier place takes the places past it out first (the code is written in
 // order), and code that isn't kept (cc->dead, elsewhere) has none.
-static inline void tape_cc_return_site(TapeCC* cc, uint32_t at, uint32_t span)
+static __attribute__((noinline, cold)) void tape_cc_return_site_rare(TapeCC* cc, uint32_t at, uint32_t span)
 {
     TapeCompiled* const compiled = cc->compiled;
     if (cc->dead == 0)
     {
         uint32_t count = compiled->return_count;
-        while (__builtin_expect(count > cc->function_returns && (uint32_t)compiled->returns[count - 1u] >= at, 0))
+        while (count > cc->function_returns && (uint32_t)compiled->returns[count - 1u] >= at)
         {
             count -= 1u;
         }
@@ -11948,6 +11948,24 @@ static inline void tape_cc_return_site(TapeCC* cc, uint32_t at, uint32_t span)
         {
             tape_cc_bail(cc, "the table of returns is full");
         }
+    }
+}
+
+static inline void tape_cc_return_site(TapeCC* cc, uint32_t at, uint32_t span)
+{
+    TapeCompiled* const compiled = cc->compiled;
+    const uint32_t count = compiled->return_count;
+    // (The usual one: kept code, room, and after the function's last epilogue, or its first. The table's memory is
+    // the arena's, zero or an earlier unit's, wherever the read finds no entry of this function's.)
+    const bool after = count == cc->function_returns || (uint32_t)compiled->returns[count - (uint32_t)(count != 0)] < at;
+    if (__builtin_expect((uint32_t)(cc->dead == 0) & (uint32_t)(count < compiled->return_capacity) & (uint32_t)after, 1))
+    {
+        compiled->returns[count] = (uint64_t)at | ((uint64_t)span << 32);
+        compiled->return_count = count + 1u;
+    }
+    else
+    {
+        tape_cc_return_site_rare(cc, at, span);
     }
 }
 
@@ -12923,9 +12941,10 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         const uint64_t site = compiled->returns[r];
         const uint32_t leave = (uint32_t)site + 4u * homes;
         const uint32_t span = (uint32_t)(site >> 32);
-        const bool kept = leave >= start && leave + 1u + span <= end && cc->text[leave] == 0xc9 && (span != 1u || cc->text[leave + 1u] == 0xc3);
+        const uint32_t inside = (uint32_t)(leave >= start) & (uint32_t)(leave + 1u + span <= end);
+        const uint32_t kept = inside && ((uint32_t)(cc->text[leave] == 0xc9) & (uint32_t)(span != 1u || cc->text[leave + 1u] == 0xc3));
         compiled->returns[returns] = site;
-        returns += (uint32_t)kept;
+        returns += kept;
     }
     compiled->return_count = returns;
     if (compiled->function_count < compiled->function_capacity)

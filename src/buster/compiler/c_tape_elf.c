@@ -712,13 +712,12 @@ static uint8_t* tape_elf_fde_returns(uint8_t* p, const uint64_t* returns, uint32
         q[4] = 0xc6;
         q[5] = (uint8_t)(0x40u | span);
         q[6] = 0x0b;
-        // (The last's needs no state to come back to: its remember is dropped by starting the rows one byte on.)
-        if (last)
-        {
-            memmove(q, q + 1u, 4u);
-        }
-        q += last ? 4u : 7u;
-        here = last ? leave_end : leave_end + span;
+        // (The last's needs no state to come back to: its rows are the four after the remember, moved over it.)
+        uint32_t moved;
+        memcpy(&moved, q + (uint32_t)last, 4u);
+        memcpy(q, &moved, 4u);
+        q += 7u - 3u * (uint32_t)last;
+        here = leave_end + span * (uint32_t)!last;
     }
     return q;
 }
