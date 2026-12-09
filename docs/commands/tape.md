@@ -96,6 +96,93 @@ pipeline's byte for byte (and a unit it leaves goes to the full pipeline with
 them); any `-W` option but `-w` sends a unit to the full pipeline before this
 path is tried.
 
+The driver's gate (`tape_eligible` in `check_driver_command`) names the options that send a command to the full
+pipeline before this path is tried; #4251 takes them out a row at a time. It doesn't name the options
+`check_request_refusal` refuses wherever code is emitted, by either path: the sanitizers, coverage, OpenMP,
+`-fblocks`, `-ffunction-sections`, `-fdata-sections`, `-fshort-enums`, `-fpack-struct` and `-fshort-wchar`. Nor
+`-fno-omit-frame-pointer` and `-mno-omit-leaf-frame-pointer`: the path's every function begins with `push rbp;
+mov rbp, rsp` (`tape_cc_function`), which is what they ask. `test-tape`'s `tape_test_gate_options` holds both: the
+refused options' commands write nothing and log no reason, and a frame pointer's command is the path's, each
+function with its frame, and runs.
+
+Standard input (`-x c -`) and `-o -` are the path's too (#4251). The driver hands it standard input's text
+(`CTapeRequest.input_text`), the unit's main file `<stdin>` to `__FILE__`, `__BASE_FILE__` and its debug
+information, its quoted includes looked for where the command runs, its object `-.o` by default and its dependency
+rule the full pipeline's, which lists nothing for it; `-o -` writes the object to standard output, the file's bytes
+(`tape_object_write`). A link's `-o -` stays the full pipeline's. A command that reads standard input keeps the
+driver's arenas under `--tape` (its text doesn't fit the lean ones). `test-tape`'s `tape_test_standard_streams`
+compiles both ways, with and without `-MD`, against the full pipeline's rules, and runs the objects.
+
+```sh
+./build/compiler -c -x c - < file.c                 # -.o
+./build/compiler -c file.c -o - | llvm-objdump -d -
+```
+
+`-fcommon` and `-fvisibility=` (`-fvisibility-ms-compat` too) are the path's (#4251), whose symbols are clang's. With
+`-fcommon` a tentative definition of external linkage that nothing initializes is a common symbol at the unit's end
+(`tape_object_finish`), its alignment its value, but a static, weak or thread-local one's or one in a named section;
+an alias of one leaves, clang's error. With `-fvisibility=` a definition of external linkage without a visibility of
+its own (an attribute's or `#pragma GCC visibility`'s) takes the option's, its common symbol's too; a declaration
+keeps the default. Under `-fPIC` such a definition is reached directly once it is defined, as clang's is (its binding
+is made direct at the definition, off the common path); a use before the definition, or through a later declaration,
+stays a GOT load, which the link relaxes. `-S` prints a common symbol as `.comm` (`c_tape_assembly.c`). `test-tape`'s
+`tape_test_layout_options` reads each symbol's section and visibility under six combinations and runs each program;
+its loader places common symbols and relaxes `REX_GOTPCRELX` loads, as a link does.
+
+`-fcf-protection` is the path's (#4251). With branch's protection every function begins with `endbr64` (clang leaves
+it out of a static function whose address isn't taken, which a one-pass compile doesn't know before the unit's end),
+its FDE's first advance past it, and a switch's table jump is `notrack jmp`; a body that calls setjmp's family (a
+return an indirect branch reaches, where clang puts another `endbr64`) and an indirect goto leave. With either kind
+the object has `.note.gnu.property` with `GNU_PROPERTY_X86_FEATURE_1_AND`'s IBT and SHSTK bits, after the
+thread-local sections, whose headers are inactive (`SHT_NULL`) in a unit without thread-local objects; `-S` prints the
+note and skips them. `test-tape`'s `tape_test_cf_protection` reads each object's note, entries and table jump and runs
+it.
+
+`-fpatchable-function-entry=N[,M[,SECTION]]` is the path's (#4251): each function has N bytes of nops at its entry, M of
+them before its symbol and the rest after it (after `endbr64` where there is one), and the object a section
+(`__patchable_function_entries`, or SECTION) linked to `.text` (`SHF_LINK_ORDER`) with each patch area's address, as
+one 8-byte entry a function. Clang writes a section a function, all of them linked to `.text` without
+`-ffunction-sections`; the path writes one, which a link places alike. The section follows the CET note in the
+object's fixed order, the optional ones it hasn't before it inactive. A C99 inline definition's body, which the path
+compiles under a local symbol and clang doesn't emit, has an entry too. More than 62 bytes before a function's
+`push rbp` leave (its FDE's advance). `test-tape`'s `tape_test_patchable` reads the section and the entries under
+four forms and runs each object.
+
+`-fstack-protector`, `-fstack-protector-strong` and `-fstack-protector-all` are the path's (#4251). Each function keeps
+a slot for the canary below its homes' saves, room for the canary's store after its prologue and for a check before each
+return (nops), which the function's end fills where it asks for a protector (`tape_cc_guard_finish`): the store
+(`mov r11, fs:[0x28]`), each check (`xor` with it, `jne` to a `call __stack_chk_fail` after the last return). Which
+functions ask is clang's choice: -all's every one; -strong's one with a local array or record (a compound literal's or
+a statement expression's too) or a local whose address is taken (`tape_cc_address`); -fstack-protector's one with an
+array of bytes of 8 or more, directly or in a record. A record never addressed is clang's exception that the path
+guards all the same. Two differences: clang's frame puts the arrays next to the canary, and the path keeps its
+declaration order, so a scalar declared before an array lies between them; and a function past 4,096 returns leaves.
+`test-tape`'s `tape_test_stack_protector` reads which functions each mode guards and runs them (its loader's
+`__stack_chk_fail` a `ud2`); with `--cross-check` a program linked by clang aborts on an overrun.
+
+`-fstack-clash-protection` is the path's (#4251): a function whose frame is a page (4,096 bytes) or more, known at its
+end, has its prologue's `sub rsp` made a jump to a probe after its last return (`tape_cc_probe_frame`), which grows the
+frame a page at a time, writing each, then the rest, and jumps back, as the full pipeline's loop does (clang unrolls a
+frame of a few pages, and starts past 4,096). `test-tape`'s `tape_test_stack_clash` reads which functions probe and runs
+frames of 20,000 and 200,000 bytes.
+
+A standard before C99 and `-fgnu89-inline` are the path's (#4251). Before C99 `restrict` is an identifier, and so is
+`inline` but in GNU's modes (`tape_idents_keywords`, as clang's keyword table has them); `-std=c89` and
+`-std=iso9899:199409` have no line comments, so a file with a `//` anywhere leaves the path, as one with a trigraph
+does where they are replaced. Under GNU's inline semantics (`CTapeRequest.gnu_inline`: `-std=gnu89`, `-fgnu89-inline`)
+a plain inline definition is external and an extern inline one is the one not emitted (`tape_cc_inline_definition`);
+any later file-scope declaration of such a name leaves. `test-tape`'s `tape_test_old_standards` covers each and runs
+the units it writes.
+
+`-H` is the path's (#4251): the front records each file an `#include` entered below the main file, at its depth
+(`front_shown_entered`; not one under `-include`, nor one a guard or `#pragma once` kept out), and the driver prints the
+lines once the unit is the path's, a dot a level, a space and the path as opened, as the full pipeline's
+`pp_show_include` does. Under `-H` the front also skips a file named by another path than its guard's (`./sub/../g.h`
+after `./g.h`) by its device and inode (`front_shown_guarded`), as clang's multiple-include optimization does. A
+command of several units with `-H` stays the full pipeline's, which prints a unit's lines at a time. `-M` and `-MM`
+alone never reach the gate: they are `-E`'s action (`main_preprocessing`). `test-tape`'s `tape_test_show_includes`
+holds the lines to `--no-tape`'s and to the text, with and without `-include`.
+
 A `-c` of several inputs sends each of its C source files to the path on the
 lane that takes the unit (#3817's step 2, [the driver's
 paths](driver.md#a-plain--cs-paths-3820)): a unit's object is its plain `-c`'s,

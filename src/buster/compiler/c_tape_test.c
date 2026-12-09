@@ -5505,6 +5505,7 @@ static bool tape_test_load(const uint8_t* object, uint64_t size, TapeTestProgram
     memset(address, 0, sizeof(address));
     uint64_t code_end = 0;
     uint64_t total = 0;
+    uint64_t stack_check_fail = 0;
     uint32_t symtab = 0;
     if (ok)
     {
@@ -5532,10 +5533,34 @@ static bool tape_test_load(const uint8_t* object, uint64_t size, TapeTestProgram
                     symtab = i;
                 }
             }
+            if (round == 0)
+            {
+                // After the code, __stack_chk_fail's stand-in (#4251): ud2, for a call that a run never makes.
+                stack_check_fail = total;
+                total += 16u;
+            }
             total = (total + 4095u) & ~UINT64_C(4095);
             code_end = round == 0 ? total : code_end;
         }
         ok = ok && symtab != 0 && sections[symtab].sh_entsize == sizeof(Elf64_Sym) && sections[symtab].sh_link < header.e_shnum && total != 0;
+    }
+    // The common symbols (-fcommon, #4251), placed after the others as a link places them: at their alignment (their
+    // value), each its own zeros.
+    const uint64_t symbol_total = ok ? sections[symtab].sh_size / sizeof(Elf64_Sym) : 0;
+    uint64_t* const common = ok ? calloc(symbol_total + 1u, sizeof(uint64_t)) : NULL;
+    ok = ok && common != NULL && sections[symtab].sh_offset <= size && sections[symtab].sh_size <= size - sections[symtab].sh_offset;
+    for (uint64_t k = 1; ok && k < symbol_total; k += 1)
+    {
+        Elf64_Sym symbol;
+        memcpy(&symbol, object + sections[symtab].sh_offset + k * sizeof(Elf64_Sym), sizeof(symbol));
+        if (symbol.st_shndx == SHN_COMMON)
+        {
+            const uint64_t align = symbol.st_value != 0 ? symbol.st_value : 1u;
+            ok = (align & (align - 1u)) == 0 && align <= 4096u && symbol.st_size < (UINT64_C(1) << 30);
+            total = (total + align - 1u) & ~(align - 1u);
+            common[k] = total;
+            total += symbol.st_size;
+        }
     }
     if (!ok)
     {
@@ -5561,6 +5586,8 @@ static bool tape_test_load(const uint8_t* object, uint64_t size, TapeTestProgram
                 memcpy(base + address[i], object + sections[i].sh_offset, sections[i].sh_size);
             }
         }
+        base[stack_check_fail] = 0x0f;
+        base[stack_check_fail + 1u] = 0x0b;
         const Elf64_Shdr* const symbols = &sections[symtab];
         const uint64_t symbol_count = symbols->sh_size / sizeof(Elf64_Sym);
         const Elf64_Shdr* const strings = &sections[symbols->sh_link];
@@ -5577,10 +5604,13 @@ static bool tape_test_load(const uint8_t* object, uint64_t size, TapeTestProgram
                 Elf64_Sym symbol;
                 memset(&symbol, 0, sizeof(symbol));
                 ok = symbol_index < symbol_count && rela.r_offset <= sections[section->sh_info].sh_size && sections[section->sh_info].sh_size - rela.r_offset >= 4u;
+                bool stack_check = false;
                 if (ok)
                 {
                     memcpy(&symbol, object + symbols->sh_offset + symbol_index * sizeof(Elf64_Sym), sizeof(symbol));
-                    ok = symbol.st_shndx != SHN_UNDEF && symbol.st_shndx < header.e_shnum && (sections[symbol.st_shndx].sh_flags & SHF_ALLOC) != 0;
+                    stack_check = symbol.st_shndx == SHN_UNDEF && symbol.st_name < strings->sh_size && strings->sh_size - symbol.st_name >= 17u &&
+                                  memcmp(object + strings->sh_offset + symbol.st_name, "__stack_chk_fail", 17) == 0;
+                    ok = stack_check || symbol.st_shndx == SHN_COMMON || (symbol.st_shndx != SHN_UNDEF && symbol.st_shndx < header.e_shnum && (sections[symbol.st_shndx].sh_flags & SHF_ALLOC) != 0);
                 }
                 if (!ok)
                 {
@@ -5588,7 +5618,8 @@ static bool tape_test_load(const uint8_t* object, uint64_t size, TapeTestProgram
                 }
                 else
                 {
-                    const uint64_t target = (uint64_t)(uintptr_t)base + address[symbol.st_shndx] + symbol.st_value + (uint64_t)rela.r_addend;
+                    const uint64_t place_of = stack_check ? stack_check_fail : symbol.st_shndx == SHN_COMMON ? common[symbol_index] : address[symbol.st_shndx] + symbol.st_value;
+                    const uint64_t target = (uint64_t)(uintptr_t)base + place_of + (uint64_t)rela.r_addend;
                     uint8_t* const place = base + address[section->sh_info] + rela.r_offset;
                     const uint64_t relative = target - (uint64_t)(uintptr_t)place;
                     switch (ELF64_R_TYPE(rela.r_info))
@@ -5608,6 +5639,19 @@ static bool tape_test_load(const uint8_t* object, uint64_t size, TapeTestProgram
                             const int32_t field = (int32_t)(uint32_t)relative;
                             ok = (uint64_t)(int64_t)field == relative;
                             memcpy(place, &field, 4);
+                            break;
+                        }
+                        case R_X86_64_REX_GOTPCRELX:
+                        {
+                            // A load of the symbol's address from its GOT slot, relaxed as a link relaxes it: the
+                            // address itself (mov becomes lea), the symbol being the program's (#4251's globals).
+                            const int32_t field = (int32_t)(uint32_t)relative;
+                            ok = rela.r_offset >= 2u && place[-2] == 0x8b && (uint64_t)(int64_t)field == relative;
+                            if (ok)
+                            {
+                                place[-2] = 0x8d;
+                                memcpy(place, &field, 4);
+                            }
                             break;
                         }
                         default:
@@ -5652,6 +5696,7 @@ static bool tape_test_load(const uint8_t* object, uint64_t size, TapeTestProgram
             memcpy(&program->run, &entry_address, sizeof(entry_address));
         }
     }
+    free(common);
     return ok;
 }
 
@@ -7710,6 +7755,29 @@ static int tape_test_driver(char* const* arguments, int count, const char* tape_
     return status;
 }
 
+// tape_test_driver with standard error to /dev/null: a command whose diagnostics the test doesn't show.
+static int tape_test_driver_quiet(char* const* arguments, int count, const char* tape_log)
+{
+    int status = -1;
+    fflush(stderr);
+    const int saved = dup(2);
+    const int quiet = open("/dev/null", O_WRONLY);
+    if (saved >= 0 && quiet >= 0 && dup2(quiet, 2) == 2)
+    {
+        status = tape_test_driver(arguments, count, tape_log);
+        (void)dup2(saved, 2);
+    }
+    if (saved >= 0)
+    {
+        close(saved);
+    }
+    if (quiet >= 0)
+    {
+        close(quiet);
+    }
+    return status;
+}
+
 // Match Clang's placement of standalone arrays, including completed array types: a plain -c's object, the path's.
 static bool tape_test_array_alignment(TapeTestPaths* paths, const char* tape_log)
 {
@@ -8517,6 +8585,1032 @@ static bool tape_test_library_builtins(TapeTestPaths* paths, const char* tape_lo
         free(object);
         ok = ok && passed;
     }
+    return ok;
+}
+
+// The driver's gate (#4251): the options it no longer names. The instrumentation and layout options check_request_refusal
+// refuses where code is emitted are refused before the gate, by either path: no object, no reason in the log. A command
+// with -fno-omit-frame-pointer (or -mno-omit-leaf-frame-pointer) is the path's, whose every function begins with
+// push rbp; mov rbp, rsp, as the option asks, and runs. A C unit after an assembler-with-cpp one is the path's too.
+static bool tape_test_gate_options(TapeTestPaths* paths, const char* tape_log)
+{
+    static const struct
+    {
+        const char* name;
+        const char* options[2];
+        bool written;
+    } cases[] = {
+        { "-fsanitize=address", { "-fsanitize=address", NULL }, false },
+        { "-fsanitize=undefined", { "-fsanitize=undefined", NULL }, false },
+        { "-fsanitize-coverage=trace-pc", { "-fsanitize-coverage=trace-pc", NULL }, false },
+        { "-fopenmp", { "-fopenmp", NULL }, false },
+        { "-fopenmp-simd", { "-fopenmp-simd", NULL }, false },
+        { "-fblocks", { "-fblocks", NULL }, false },
+        { "-ffunction-sections", { "-ffunction-sections", NULL }, false },
+        { "-fdata-sections", { "-fdata-sections", NULL }, false },
+        { "-fshort-enums", { "-fshort-enums", NULL }, false },
+        { "-fpack-struct", { "-fpack-struct", NULL }, false },
+        { "-fpack-struct=2", { "-fpack-struct=2", NULL }, false },
+        { "-fshort-wchar", { "-fshort-wchar", NULL }, false },
+        { "-fno-omit-frame-pointer", { "-fno-omit-frame-pointer", NULL }, true },
+        { "-fomit-frame-pointer -mno-omit-leaf-frame-pointer", { "-fomit-frame-pointer", "-mno-omit-leaf-frame-pointer" }, true },
+        { "-fsanitize=address -fno-sanitize=address", { "-fsanitize=address", "-fno-sanitize=address" }, true },
+        { "-ffunction-sections -fno-function-sections", { "-ffunction-sections", "-fno-function-sections" }, true },
+    };
+    static const char source[] = "static int leaf(int a) { return a + 1; }\nlong run(long x) { return leaf((int)x) + 4; }\n";
+    bool ok = true;
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[8] = { (char*)"buster", (char*)"-c" };
+        uint32_t count = 2;
+        for (uint32_t o = 0; o < 2 && cases[i].options[o] != NULL; o += 1)
+        {
+            arguments[count++] = (char*)cases[i].options[o];
+        }
+        arguments[count++] = paths->source;
+        arguments[count++] = (char*)"-o";
+        arguments[count++] = paths->object;
+        arguments[count] = NULL;
+        (void)unlink(paths->object);
+        int status = -1;
+        if (tape_test_write(paths->source, source, sizeof(source) - 1))
+        {
+            fflush(stderr);
+            const int saved = dup(2);
+            const int quiet = open("/dev/null", O_WRONLY);
+            if (saved >= 0 && quiet >= 0 && dup2(quiet, 2) == 2)
+            {
+                status = tape_test_driver(arguments, (int)count, tape_log);
+                (void)dup2(saved, 2);
+            }
+            if (saved >= 0)
+            {
+                close(saved);
+            }
+            if (quiet >= 0)
+            {
+                close(quiet);
+            }
+        }
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        // Both functions' frames: push rbp; mov rbp, rsp at each one's start (leaf's at 0, run's at 16 or past).
+        static const uint8_t frame[] = { 0x55, 0x48, 0x89, 0xe5 };
+        const uint8_t* const first = by_tape ? memmem(object, (size_t)size, frame, sizeof(frame)) : NULL;
+        const uint8_t* const second = first != NULL ? memmem(first + 1, (size_t)(object + size - first - 1), frame, sizeof(frame)) : NULL;
+        bool passed = cases[i].written ? status == 0 && by_tape && lines == 0 && second != NULL : status != 0 && object == NULL && lines == 0;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: the gate's options, %s: status %d, the object %s, %u lines of the tape path's reasons%s\n", cases[i].name, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, by_tape && second == NULL ? ", without two rbp frames" : "");
+        }
+        else if (cases[i].written)
+        {
+            passed = tape_test_call(object, size, cases[i].name, 5, 10);
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    // An assembler-with-cpp unit, then a C one: the C one is the path's (its object in the directory the command runs in,
+    // as -c of several names them).
+    char directory[] = "/tmp/buster-tape-gate-XXXXXX";
+    bool mixed = mkdtemp(directory) != NULL;
+    char assembly[64];
+    char unit[64];
+    char unit_object[64];
+    char assembly_object[64];
+    snprintf(assembly, sizeof(assembly), "%s/a.S", directory);
+    snprintf(unit, sizeof(unit), "%s/b.c", directory);
+    snprintf(unit_object, sizeof(unit_object), "%s/b.o", directory);
+    snprintf(assembly_object, sizeof(assembly_object), "%s/a.o", directory);
+    static const char assembly_text[] = ".globl other\nother: ret\n";
+    mixed = mixed && tape_test_write(assembly, assembly_text, sizeof(assembly_text) - 1) && tape_test_write(unit, source, sizeof(source) - 1);
+    int status = -1;
+    const int home = mixed ? open(".", O_RDONLY | O_DIRECTORY) : -1;
+    if (home >= 0 && chdir(directory) == 0)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-x", (char*)"assembler-with-cpp", assembly, (char*)"-x", (char*)"c", unit, NULL };
+        status = tape_test_driver(arguments, 8, tape_log);
+        mixed = fchdir(home) == 0;
+    }
+    if (home >= 0)
+    {
+        close(home);
+    }
+    uint64_t size = 0;
+    uint8_t* const object = mixed ? tape_test_read(unit_object, &size) : NULL;
+    const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+    bool logged = false;
+    const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+    const bool passed = status == 0 && by_tape && lines == 0;
+    if (!passed)
+    {
+        fprintf(stderr, "test-tape: the gate's options, a C unit after an assembler-with-cpp one: status %d, the object %s, %u lines of the tape path's reasons\n", status,
+                object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines);
+    }
+    free(object);
+    (void)unlink(assembly);
+    (void)unlink(unit);
+    (void)unlink(unit_object);
+    (void)unlink(assembly_object);
+    (void)rmdir(directory);
+    return ok && passed;
+}
+
+// tape_test_driver's command in `directory`, standard input from the file `in` and standard output to the file `out`
+// (each NULL: the test's own), standard error to /dev/null.
+static int tape_test_driver_at(char* const* arguments, int count, const char* tape_log, const char* directory, const char* in, const char* out)
+{
+    int status = -1;
+    fflush(NULL);
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        const int input = in != NULL ? open(in, O_RDONLY) : 0;
+        const int output = out != NULL ? open(out, O_WRONLY | O_CREAT | O_TRUNC, 0644) : 1;
+        const int quiet = open("/dev/null", O_WRONLY);
+        const bool ready = input >= 0 && output >= 0 && quiet >= 0 && dup2(input, 0) == 0 && dup2(output, 1) == 1 && dup2(quiet, 2) == 2 && chdir(directory) == 0 &&
+                           setenv("BUSTER_TEST_TAPE_BAILS", tape_log, 1) == 0 && unsetenv("BUSTER_NO_TAPE") == 0 && unsetenv("SOURCE_DATE_EPOCH") == 0;
+        const int code = ready ? main_source_command_pooled(count, (char**)arguments) : 127;
+        fflush(NULL);
+        _exit(code & 0xff);
+    }
+    int waited = 0;
+    if (child > 0 && waitpid(child, &waited, 0) == child && WIFEXITED(waited))
+    {
+        status = WEXITSTATUS(waited);
+    }
+    return status;
+}
+
+// Standard input and -o - (#4251): a -c of standard input's text, its object -.o by default, and a -c whose object
+// goes to standard output are the path's, with what the full pipeline writes besides: the unit is "<stdin>" to
+// __FILE__ and __BASE_FILE__, a quoted #include is looked for in the directory the command runs in, and a dependency
+// rule is the full pipeline's bytes (stdin's lists nothing; -o -'s target is "-"). The object of -o - is the file's,
+// byte for byte, and each object runs.
+static bool tape_test_standard_streams(const char* tape_log)
+{
+    char directory[] = "/tmp/buster-tape-streams-XXXXXX";
+    bool ok = mkdtemp(directory) != NULL;
+    char source[96];
+    char header[96];
+    char object[96];
+    char captured[96];
+    char default_object[96];
+    char rules[2][96];
+    snprintf(source, sizeof(source), "%s/unit.c", directory);
+    snprintf(header, sizeof(header), "%s/near.h", directory);
+    snprintf(object, sizeof(object), "%s/unit.o", directory);
+    snprintf(captured, sizeof(captured), "%s/captured.o", directory);
+    snprintf(default_object, sizeof(default_object), "%s/-.o", directory);
+    snprintf(rules[0], sizeof(rules[0]), "%s/tape.d", directory);
+    snprintf(rules[1], sizeof(rules[1]), "%s/full.d", directory);
+    static const char text[] = "#include \"near.h\"\nlong run(long x) { return x + NEAR + sizeof(__FILE__) + 10 * sizeof(__BASE_FILE__); }\n";
+    static const char near[] = "#define NEAR 100\n";
+    ok = ok && tape_test_write(source, text, sizeof(text) - 1) && tape_test_write(header, near, sizeof(near) - 1);
+    // run(5): 5 + 100 + sizeof("<stdin>") + 10 * sizeof("<stdin>"), or the file's name's sizes.
+    const int64_t from_stdin = 5 + 100 + 8 + 80;
+    const int64_t from_file = 5 + 100 + (int64_t)strlen(source) + 1 + 10 * ((int64_t)strlen(source) + 1);
+    static const struct
+    {
+        const char* name;
+        bool from_stdin;       // the source on standard input ("-x c -"), else its path
+        bool to_stdout;        // -o -, else -o unit.o (or, from standard input without rule, the default -.o)
+        bool rule;             // -MD -MF, compared with the full pipeline's
+    } cases[] = {
+        { "standard input, -.o", true, false, false },
+        { "standard input, -o unit.o -MD", true, false, true },
+        { "a file, -o -", false, true, false },
+        { "a file, -o - -MD", false, true, true },
+        { "standard input, -o -", true, true, false },
+    };
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        bool passed = true;
+        uint8_t* rule_text[2] = { NULL, NULL };
+        uint64_t rule_size[2] = { 0, 0 };
+        for (uint32_t side = 0; side < (cases[i].rule ? 2u : 1u); side += 1)
+        {
+            char* arguments[16] = { (char*)"buster", (char*)"-c" };
+            int count = 2;
+            if (side == 1)
+            {
+                arguments[count++] = (char*)"--no-tape";
+            }
+            if (cases[i].from_stdin)
+            {
+                arguments[count++] = (char*)"-x";
+                arguments[count++] = (char*)"c";
+                arguments[count++] = (char*)"-";
+            }
+            else
+            {
+                arguments[count++] = source;
+            }
+            if (cases[i].to_stdout || cases[i].rule || !cases[i].from_stdin)
+            {
+                arguments[count++] = (char*)"-o";
+                arguments[count++] = cases[i].to_stdout ? (char*)"-" : object;
+            }
+            if (cases[i].rule)
+            {
+                arguments[count++] = (char*)"-MD";
+                arguments[count++] = (char*)"-MF";
+                arguments[count++] = rules[side];
+            }
+            arguments[count] = NULL;
+            (void)unlink(object);
+            (void)unlink(captured);
+            (void)unlink(default_object);
+            const int status = tape_test_driver_at(arguments, count, tape_log, directory, cases[i].from_stdin ? source : NULL, cases[i].to_stdout ? captured : NULL);
+            bool logged = false;
+            const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+            const char* const written = cases[i].to_stdout ? captured : cases[i].rule || !cases[i].from_stdin ? object : default_object;
+            uint64_t size = 0;
+            uint8_t* const bytes = tape_test_read(written, &size);
+            const bool by_tape = bytes != NULL && memmem(bytes, (size_t)size, "buster tape", 11) != NULL;
+            bool side_passed = status == 0 && bytes != NULL && (side == 1 || (by_tape && lines == 0));
+            if (!side_passed)
+            {
+                fprintf(stderr, "test-tape: standard streams, %s%s: status %d, the object %s, %u lines of the tape path's reasons\n", cases[i].name, side == 1 ? " (--no-tape)" : "",
+                        status, bytes == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines);
+            }
+            else if (side == 0)
+            {
+                side_passed = tape_test_call(bytes, size, cases[i].name, 5, cases[i].from_stdin ? from_stdin : from_file);
+            }
+            if (side_passed && side == 0 && cases[i].to_stdout && !cases[i].from_stdin)
+            {
+                // The same command with -o unit.o: the same bytes.
+                char* again[] = { (char*)"buster", (char*)"-c", source, (char*)"-o", object, NULL };
+                uint64_t file_size = 0;
+                uint8_t* const file = tape_test_driver_at(again, 5, tape_log, directory, NULL, NULL) == 0 ? tape_test_read(object, &file_size) : NULL;
+                side_passed = file != NULL && file_size == size && memcmp(file, bytes, (size_t)size) == 0;
+                (void)tape_test_log_lines(tape_log, NULL, &logged);
+                if (!side_passed)
+                {
+                    fprintf(stderr, "test-tape: standard streams, %s: the object isn't -o unit.o's\n", cases[i].name);
+                }
+                free(file);
+            }
+            free(bytes);
+            passed = passed && side_passed;
+            if (cases[i].rule)
+            {
+                rule_text[side] = tape_test_read(rules[side], &rule_size[side]);
+            }
+        }
+        if (passed && cases[i].rule)
+        {
+            passed = rule_text[0] != NULL && rule_text[1] != NULL && rule_size[0] == rule_size[1] && memcmp(rule_text[0], rule_text[1], (size_t)rule_size[0]) == 0;
+            if (!passed)
+            {
+                fprintf(stderr, "test-tape: standard streams, %s: the rule isn't the full pipeline's: \"%.*s\" against \"%.*s\"\n", cases[i].name, (int)rule_size[0],
+                        rule_text[0] != NULL ? (const char*)rule_text[0] : "", (int)rule_size[1], rule_text[1] != NULL ? (const char*)rule_text[1] : "");
+            }
+        }
+        free(rule_text[0]);
+        free(rule_text[1]);
+        (void)unlink(rules[0]);
+        (void)unlink(rules[1]);
+        ok = ok && passed;
+    }
+    (void)unlink(source);
+    (void)unlink(header);
+    (void)unlink(object);
+    (void)unlink(captured);
+    (void)unlink(default_object);
+    (void)rmdir(directory);
+    return ok;
+}
+
+// -fcommon and -fvisibility= (#4251): the path takes the commands and its symbols are clang's. With -fcommon a
+// tentative definition of external linkage is a common symbol, its alignment its value (an array of 40 bytes 16's, an
+// aligned one its attribute's), but a static one, a weak one, a thread-local one and one an initializer defines later.
+// With -fvisibility= a definition of external linkage without a visibility of its own takes the option's (its common
+// symbol too); a declaration keeps the default. Each object runs (the loader places the common symbols, zeroed),
+// with -fPIC too.
+static bool tape_test_layout_options(TapeTestPaths* paths, const char* tape_log)
+{
+    static const char source[] =
+        "int plain;\n"
+        "int sized[10];\n"
+        "__attribute__((aligned(32))) int wide;\n"
+        "static int own;\n"
+        "__attribute__((weak)) int weak_one;\n"
+        "__thread int per_thread;\n"
+        "int later;\n"
+        "int later = 5;\n"
+        "__attribute__((visibility(\"default\"))) int shown;\n"
+        "__attribute__((visibility(\"hidden\"))) int concealed;\n"
+        "extern int outside;\n"
+        "int *where(void) { return &outside; }\n"
+        "long run(long x) { plain = (int)x; sized[9] = 2; wide = 3; own = 4; weak_one = 5; per_thread = 0; return plain + sized[9] + wide + own + weak_one + later + shown + concealed; }\n";
+    // Each symbol's section (C: common, D: a section of the object's, U: undefined) and visibility (d, h, p).
+    static const struct
+    {
+        const char* name;
+        uint32_t type;
+    } symbols[] = {
+        { "plain", STT_OBJECT }, { "sized", STT_OBJECT }, { "wide", STT_OBJECT }, { "own", STT_OBJECT }, { "weak_one", STT_OBJECT },
+        { "per_thread", STT_TLS }, { "later", STT_OBJECT }, { "shown", STT_OBJECT }, { "concealed", STT_OBJECT }, { "outside", STT_NOTYPE },
+        { "where", STT_FUNC }, { "run", STT_FUNC },
+    };
+    static const struct
+    {
+        const char* name;
+        const char* options[3];
+        const char* expected;   // a section letter and a visibility letter, symbols[]'s order
+    } cases[] = {
+        { "no option", { NULL }, "DdDdDdDdDdDdDdDdDhUdDdDd" },
+        { "-fcommon", { "-fcommon", NULL }, "CdCdCdDdDdDdDdCdChUdDdDd" },
+        { "-fvisibility=hidden", { "-fvisibility=hidden", NULL }, "DhDhDhDdDhDhDhDdDhUdDhDh" },
+        { "-fvisibility=protected -fcommon", { "-fvisibility=protected", "-fcommon", NULL }, "CpCpCpDdDpDpDpCdChUdDpDp" },
+        { "-fvisibility-ms-compat -fcommon -fPIC", { "-fvisibility-ms-compat", "-fcommon", "-fPIC" }, "ChChChDdDhDhDhCdChUdDhDh" },
+        { "-fcommon -fno-common", { "-fcommon", "-fno-common", NULL }, "DdDdDdDdDdDdDdDdDhUdDdDd" },
+    };
+    bool ok = tape_test_write(paths->source, source, sizeof(source) - 1);
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[10] = { (char*)"buster", (char*)"-c" };
+        int count = 2;
+        for (uint32_t o = 0; o < 3 && cases[i].options[o] != NULL; o += 1)
+        {
+            arguments[count++] = (char*)cases[i].options[o];
+        }
+        arguments[count++] = paths->source;
+        arguments[count++] = (char*)"-o";
+        arguments[count++] = paths->object;
+        arguments[count] = NULL;
+        (void)unlink(paths->object);
+        const int status = tape_test_driver_quiet(arguments, count, tape_log);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        bool passed = status == 0 && by_tape && lines == 0;
+        char seen[2 * sizeof(symbols) / sizeof(symbols[0]) + 1];
+        memset(seen, 0, sizeof(seen));
+        for (uint32_t k = 0; passed && k < sizeof(symbols) / sizeof(symbols[0]); k += 1)
+        {
+            Elf64_Sym symbol;
+            const bool found = tape_test_typed_symbol(object, size, symbols[k].name, symbols[k].type, &symbol);
+            const uint8_t visibility = ELF64_ST_VISIBILITY(symbol.st_other);
+            seen[2 * k] = !found ? '?' : symbol.st_shndx == SHN_COMMON ? 'C' : symbol.st_shndx == SHN_UNDEF ? 'U' : 'D';
+            seen[2 * k + 1] = !found ? '?' : visibility == STV_HIDDEN ? 'h' : visibility == STV_PROTECTED ? 'p' : visibility == STV_DEFAULT ? 'd' : 'i';
+            // A common symbol's size and alignment: clang's.
+            const bool common_right = symbol.st_shndx != SHN_COMMON || (k == 1 ? symbol.st_size == 40 && symbol.st_value == 16 : k == 2 ? symbol.st_size == 4 && symbol.st_value == 32 :
+                                                                                                                                    symbol.st_size == 4 && symbol.st_value == 4);
+            seen[2 * k] = common_right ? seen[2 * k] : '!';
+        }
+        passed = passed && strcmp(seen, cases[i].expected) == 0;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: layout options, %s: status %d, the object %s, %u lines of the tape path's reasons, symbols %s (expected %s)\n", cases[i].name, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, seen, cases[i].expected);
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    // The program without the undefined name and the thread-local object, which the loader doesn't take: 5 + 2 + 3 + 4 + 5
+    // + 5, its common symbols zeros but the ones it writes.
+    static const char program[] =
+        "int plain;\nint sized[10];\n__attribute__((aligned(32))) int wide;\nstatic int own;\n__attribute__((weak)) int weak_one;\nint later;\nint later = 5;\n"
+        "int zero_common[3];\n"
+        "long run(long x) { plain = (int)x; sized[9] = 2; wide = 3; own = 4; weak_one = 5; return plain + sized[9] + wide + own + weak_one + later + zero_common[2] + "
+        "(((unsigned long)&wide & 31) == 0 ? 0 : 1000) + (((unsigned long)sized & 15) == 0 ? 0 : 2000); }\n";
+    ok = ok && tape_test_write(paths->source, program, sizeof(program) - 1);
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[10] = { (char*)"buster", (char*)"-c" };
+        int count = 2;
+        for (uint32_t o = 0; o < 3 && cases[i].options[o] != NULL; o += 1)
+        {
+            arguments[count++] = (char*)cases[i].options[o];
+        }
+        arguments[count++] = paths->source;
+        arguments[count++] = (char*)"-o";
+        arguments[count++] = paths->object;
+        arguments[count] = NULL;
+        (void)unlink(paths->object);
+        const int status = tape_test_driver_quiet(arguments, count, tape_log);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        bool passed = status == 0 && by_tape && lines == 0;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: layout options, the program with %s: status %d, the object %s, %u lines of the tape path's reasons\n", cases[i].name, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines);
+        }
+        passed = passed && tape_test_call(object, size, cases[i].name, 5, 24);
+        free(object);
+        ok = ok && passed;
+    }
+    return ok;
+}
+
+// -fcf-protection (#4251): the path takes the command. With branch's protection every function begins with endbr64 and
+// a switch's table jump is notrack; with either the object's .note.gnu.property has GNU_PROPERTY_X86_FEATURE_1_AND with
+// the option's bits (IBT 1, SHSTK 2), and its FDEs' first advance is past endbr64. A call of setjmp's family and an
+// indirect goto leave. Each written program runs.
+static bool tape_test_cf_protection(TapeTestPaths* paths, const char* tape_log)
+{
+#define BUSTER_TAPE_TEST_SWITCH                                                                                                  \
+    "static int helper(int x) { return x + 1; }\n"                                                                              \
+    "int g(int x) { switch (x) { case 0: return 1; case 1: return 5; case 2: return 7; case 3: return 9; case 4: return 11; " \
+    "default: return helper(x); } }\n"                                                                                          \
+    "long run(long x) { return g((int)x) + g(2); }\n"
+    static const struct
+    {
+        const char* name;
+        const char* option;
+        const char* source;
+        const char* reason;    // NULL: written
+        uint8_t bits;          // the note's, 0 for none
+    } cases[] = {
+        { "-fcf-protection", "-fcf-protection", BUSTER_TAPE_TEST_SWITCH, NULL, 3 },
+        { "-fcf-protection=branch", "-fcf-protection=branch", BUSTER_TAPE_TEST_SWITCH, NULL, 1 },
+        { "-fcf-protection=return", "-fcf-protection=return", BUSTER_TAPE_TEST_SWITCH, NULL, 2 },
+        { "-fcf-protection=none", "-fcf-protection=none", BUSTER_TAPE_TEST_SWITCH, NULL, 0 },
+        { "setjmp's call", "-fcf-protection", "typedef long jmp_buf[8];\nint setjmp(jmp_buf);\njmp_buf b;\nint f(void) { return setjmp(b); }\n", "setjmp's family", 0 },
+        { "an indirect goto", "-fcf-protection=branch", "long run(long x) { void* t = x ? &&one : &&two; goto *t; one: return 1; two: return 2; }\n", "indirect goto", 0 },
+        { "the same under -fcf-protection=return", "-fcf-protection=return", "long run(long x) { void* t = x ? &&one : &&two; goto *t; one: return 7; two: return 2; }\n", NULL, 2 },
+    };
+#undef BUSTER_TAPE_TEST_SWITCH
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)cases[i].option, paths->source, (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        const int status = tape_test_write(paths->source, cases[i].source, strlen(cases[i].source)) ? tape_test_driver_quiet(arguments, 6, tape_log) : -1;
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool has_reason = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, cases[i].reason, &has_reason);
+        bool passed = cases[i].reason == NULL ? status == 0 && by_tape && lines == 0 : !by_tape && lines == 1u && has_reason;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: -fcf-protection, %s: status %d, the object %s, %u lines of the tape path's reasons%s\n", cases[i].name, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, has_reason ? "" : " (not the expected one)");
+        }
+        if (passed && cases[i].reason == NULL)
+        {
+            // The note, its bits, and endbr64 at each function's start (`run`'s and `g`'s) and notrack before the table's
+            // jump where branch's protection is asked for.
+            static const uint8_t note_head[] = { 4, 0, 0, 0, 16, 0, 0, 0, 5, 0, 0, 0, 'G', 'N', 'U', 0, 2, 0, 0, 0xc0, 4, 0, 0, 0 };
+            const uint8_t* const note = memmem(object, (size_t)size, note_head, sizeof(note_head));
+            const uint8_t bits = note != NULL && (uint64_t)(note - object) + 28u <= size ? note[24] : 0u;
+            static const uint8_t endbr64[4] = { 0xf3, 0x0f, 0x1e, 0xfa };
+            static const uint8_t notrack[3] = { 0x3e, 0xff, 0xe0 };
+            const bool branch = (cases[i].bits & 1u) != 0;
+            bool entries = true;
+            for (uint32_t f = 0; f < 2; f += 1)
+            {
+                Elf64_Sym symbol;
+                Elf64_Ehdr header;
+                memcpy(&header, object, sizeof(header));
+                Elf64_Shdr text;
+                memset(&text, 0, sizeof(text));
+                const bool found = tape_test_function_symbol(object, size, f == 0 ? "run" : "g", &symbol);
+                if (found && symbol.st_shndx < header.e_shnum)
+                {
+                    memcpy(&text, object + header.e_shoff + symbol.st_shndx * sizeof(Elf64_Shdr), sizeof(text));
+                }
+                const bool has = found && text.sh_offset + symbol.st_value + 4u <= size && memcmp(object + text.sh_offset + symbol.st_value, endbr64, 4) == 0;
+                entries = entries && (f == 1 && strstr(cases[i].source, "int g(") == NULL ? true : has == branch);
+            }
+            const bool tracked = strstr(cases[i].source, "switch") == NULL || (memmem(object, (size_t)size, notrack, sizeof(notrack)) != NULL) == branch;
+            passed = (cases[i].bits == 0 ? note == NULL : bits == cases[i].bits) && entries && tracked;
+            if (!passed)
+            {
+                fprintf(stderr, "test-tape: -fcf-protection, %s: the note's bits %u (expected %u), endbr64 %s, notrack %s\n", cases[i].name, bits, cases[i].bits,
+                        entries ? "as asked" : "not as asked", tracked ? "as asked" : "not as asked");
+            }
+            const int64_t expected = strstr(cases[i].source, "goto") != NULL ? 7 : 6 + 7;
+            passed = passed && tape_test_call(object, size, cases[i].name, 5, expected);
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    return ok;
+}
+
+// -fpatchable-function-entry=N[,M[,SECTION]] (#4251): the path takes the command. Each function has N bytes of nops at its
+// entry, M of them before its symbol (after endbr64 with -fcf-protection=branch), and SECTION (__patchable_function_entries
+// by default), allocated, writable and linked to .text, has 8 bytes a function, its patch area's address. Each object runs.
+static bool tape_test_patchable(TapeTestPaths* paths, const char* tape_log)
+{
+    static const char source[] = "static long s(long x) { return x + 1; }\nlong f(long x) { return s(x); }\nlong run(long x) { return f(x) + 1; }\n";
+    static const struct
+    {
+        const char* options[2];
+        const char* section;
+        uint32_t before;      // M
+        uint32_t after;       // N - M
+        bool endbr;
+    } cases[] = {
+        { { "-fpatchable-function-entry=2", NULL }, "__patchable_function_entries", 0, 2, false },
+        { { "-fpatchable-function-entry=3,1", NULL }, "__patchable_function_entries", 1, 2, false },
+        { { "-fpatchable-function-entry=5,5,entries", NULL }, "entries", 5, 0, false },
+        { { "-fpatchable-function-entry=4,2", "-fcf-protection" }, "__patchable_function_entries", 2, 2, true },
+    };
+    bool ok = tape_test_write(paths->source, source, sizeof(source) - 1);
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[8] = { (char*)"buster", (char*)"-c" };
+        int count = 2;
+        for (uint32_t o = 0; o < 2 && cases[i].options[o] != NULL; o += 1)
+        {
+            arguments[count++] = (char*)cases[i].options[o];
+        }
+        arguments[count++] = paths->source;
+        arguments[count++] = (char*)"-o";
+        arguments[count++] = paths->object;
+        arguments[count] = NULL;
+        (void)unlink(paths->object);
+        const int status = tape_test_driver_quiet(arguments, count, tape_log);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        bool passed = status == 0 && by_tape && lines == 0;
+        // The section, by its name: 24 bytes (three functions), WAL, linked to .text; and each function's entry.
+        bool section = false;
+        bool entries = passed;
+        if (passed)
+        {
+            Elf64_Ehdr header;
+            memcpy(&header, object, sizeof(header));
+            Elf64_Shdr names;
+            memcpy(&names, object + header.e_shoff + header.e_shstrndx * sizeof(Elf64_Shdr), sizeof(names));
+            for (uint32_t k = 1; k < header.e_shnum; k += 1)
+            {
+                Elf64_Shdr h;
+                memcpy(&h, object + header.e_shoff + k * sizeof(Elf64_Shdr), sizeof(h));
+                Elf64_Shdr linked;
+                memcpy(&linked, object + header.e_shoff + (h.sh_link < header.e_shnum ? h.sh_link : 0u) * sizeof(Elf64_Shdr), sizeof(linked));
+                const char* const name = (const char*)object + names.sh_offset + h.sh_name;
+                section |= strcmp(name, cases[i].section) == 0 && h.sh_size == 24u && h.sh_flags == (SHF_ALLOC | SHF_WRITE | SHF_LINK_ORDER) &&
+                           (linked.sh_flags & SHF_EXECINSTR) != 0;
+            }
+            static const char* const functions[] = { "s", "f", "run" };
+            for (uint32_t f = 0; f < 3; f += 1)
+            {
+                Elf64_Sym symbol;
+                Elf64_Shdr text;
+                memset(&text, 0, sizeof(text));
+                const bool found = tape_test_function_symbol(object, size, functions[f], &symbol) && symbol.st_shndx < header.e_shnum && symbol.st_value >= cases[i].before;
+                if (found)
+                {
+                    memcpy(&text, object + header.e_shoff + symbol.st_shndx * sizeof(Elf64_Shdr), sizeof(text));
+                }
+                const uint8_t* const code = object + text.sh_offset + symbol.st_value;
+                const uint32_t skip = cases[i].endbr ? 4u : 0u;
+                // Before the symbol nops (90, or 66 90, or 0f 1f ...), after it (past endbr64) nops, then push rbp.
+                entries = entries && found && (cases[i].before == 0 || code[-1] == 0x90 || code[-(int32_t)cases[i].before] == 0x66 || code[-(int32_t)cases[i].before] == 0x0f) &&
+                          (!cases[i].endbr || (code[0] == 0xf3 && code[1] == 0x0f && code[2] == 0x1e && code[3] == 0xfa)) &&
+                          (cases[i].after == 0 || code[skip] == 0x90 || code[skip] == 0x66 || code[skip] == 0x0f) && code[skip + cases[i].after] == 0x55;
+            }
+        }
+        passed = passed && section && entries;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: %s: status %d, the object %s, %u lines of the tape path's reasons, the section %s, the entries %s\n", cases[i].options[0], status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, section ? "as asked" : "not as asked", entries ? "as asked" : "not as asked");
+        }
+        passed = passed && tape_test_call(object, size, cases[i].options[0], 5, 7);
+        free(object);
+        ok = ok && passed;
+    }
+    return ok;
+}
+
+// -fstack-protector, -strong and -all (#4251): the path takes the commands and guards the functions clang guards here
+// (the path keeps its frame in declaration order, so the overrun's own pointers are declared after the array, below it):
+// -fstack-protector's a function with a byte array of 8 or more (`bytes`, `many`), -strong's also one with any array
+// (`small`) or a local whose address is taken (`addressed`), -all's every one. A guarded function stores the canary
+// (mov r11, fs:[0x28]) and checks it at each of its returns; the program runs (the loader's __stack_chk_fail is a ud2
+// no run reaches). With --cross-check, a program linked by clang whose `bytes` overruns its array aborts, as glibc's
+// __stack_chk_fail does.
+static bool tape_test_linked_command(const char* name, char* const* arguments);
+
+static bool tape_test_stack_protector(TapeTestPaths* paths, const char* tape_log, bool cross_check)
+{
+    static const char source[] =
+        "static long plain(long x) { return x + 1; }\n"
+        "static long addressed(long x) { long y = x; long* p = &y; return *p + 1; }\n"
+        "static long small(long x) { int a[2] = { (int)x, 1 }; return a[0] + a[1]; }\n"
+        "long bytes(long n) { char buf[16]; char* p = buf; char* end = buf + n; while (p < end) { *p = 'x'; p += 1; } return buf[0] == 'x' ? n : 0; }\n"
+        "static long many(long x) { if (x > 30) return 1; if (x > 20) return 2; char b[8]; b[0] = (char)x; return b[0]; }\n"
+        "static long sized(long x) { char s[] = \"abcdefghij\"; s[0] = (char)x; return s[0]; }\n"
+        "static long tiny(long x) { char s[] = \"ab\"; s[0] = (char)x; return s[0]; }\n"
+        "static long vla(long x) { char s[x]; s[0] = (char)x; return s[0]; }\n"
+        "long run(long x) { return plain(x) + addressed(x) + small(x) + bytes(x) + many(x) + sized(x) + tiny(x) + vla(x); }\n";
+    static const char* const functions[] = { "plain", "addressed", "small", "bytes", "many", "sized", "tiny", "vla", "run" };
+    static const struct
+    {
+        const char* option;
+        const char* guarded;   // a letter a function, functions[]'s order: g guarded, - not
+    } cases[] = {
+        { "-fstack-protector", "---ggg-g-" },
+        { "-fstack-protector-strong", "-ggggggg-" },
+        { "-fstack-protector-all", "ggggggggg" },
+        { "-fno-stack-protector", "---------" },
+        { "-fstack-protector-all -fno-stack-protector", "---------" },
+    };
+    static const uint8_t load_canary[9] = { 0x64, 0x4c, 0x8b, 0x1c, 0x25, 0x28, 0, 0, 0 };
+    bool ok = tape_test_write(paths->source, source, sizeof(source) - 1);
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char options[64];
+        snprintf(options, sizeof(options), "%s", cases[i].option);
+        char* arguments[8] = { (char*)"buster", (char*)"-c" };
+        int count = 2;
+        for (char* word = strtok(options, " "); word != NULL && count < 4; word = strtok(NULL, " "))
+        {
+            arguments[count++] = word;
+        }
+        arguments[count++] = paths->source;
+        arguments[count++] = (char*)"-o";
+        arguments[count++] = paths->object;
+        arguments[count] = NULL;
+        (void)unlink(paths->object);
+        const int status = tape_test_driver_quiet(arguments, count, tape_log);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        bool passed = status == 0 && by_tape && lines == 0;
+        char seen[sizeof(functions) / sizeof(functions[0]) + 1];
+        memset(seen, 0, sizeof(seen));
+        for (uint32_t f = 0; passed && f < sizeof(functions) / sizeof(functions[0]); f += 1)
+        {
+            Elf64_Sym symbol;
+            Elf64_Ehdr header;
+            Elf64_Shdr text;
+            memset(&text, 0, sizeof(text));
+            memcpy(&header, object, sizeof(header));
+            const bool found = tape_test_function_symbol(object, size, functions[f], &symbol) && symbol.st_shndx < header.e_shnum;
+            if (found)
+            {
+                memcpy(&text, object + header.e_shoff + symbol.st_shndx * sizeof(Elf64_Shdr), sizeof(text));
+            }
+            const bool readable = found && text.sh_offset + symbol.st_value + symbol.st_size <= size;
+            seen[f] = !readable ? '?' : memmem(object + text.sh_offset + symbol.st_value, (size_t)symbol.st_size, load_canary, sizeof(load_canary)) != NULL ? 'g' : '-';
+        }
+        passed = passed && strcmp(seen, cases[i].guarded) == 0;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: %s: status %d, the object %s, %u lines of the tape path's reasons, guarded %s (expected %s)\n", cases[i].option, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, seen, cases[i].guarded);
+        }
+        // run(5): 6 + 6 + 6 + 5 + 5 + 5 + 5 + 5 (an array without a size has its initializer's: sized's 11 bytes are
+        // -fstack-protector's, tiny's 3 -strong's; vla's room, of a size known when it runs, every level's).
+        passed = passed && tape_test_call(object, size, cases[i].option, 5, 43);
+        free(object);
+        ok = ok && passed;
+    }
+    if (ok && cross_check)
+    {
+        // A program of the strong object and a main that overruns `bytes`'s array by its argument's count, linked by
+        // clang: 8 runs, 64 is past the canary.
+        char main_source[sizeof(paths->source) + 16];
+        char main_object[sizeof(paths->object) + 16];
+        char executable[sizeof(paths->object) + 16];
+        snprintf(main_source, sizeof(main_source), "%s.main.c", paths->source);
+        snprintf(main_object, sizeof(main_object), "%s.main.o", paths->object);
+        snprintf(executable, sizeof(executable), "%s.guarded", paths->object);
+        static const char main_text[] = "#include <stdlib.h>\nlong bytes(long n);\nint main(int argc, char** argv) { return bytes(atol(argv[1])) == 8 ? 0 : 1; }\n";
+        char* strong[] = { (char*)"buster", (char*)"-c", (char*)"-fstack-protector-strong", paths->source, (char*)"-o", paths->object, NULL };
+        char* compile_main[] = { (char*)"clang", (char*)"-c", main_source, (char*)"-o", main_object, NULL };
+        char* link[] = { (char*)"clang", paths->object, main_object, (char*)"-o", executable, NULL };
+        bool linked = tape_test_write(main_source, main_text, sizeof(main_text) - 1) && tape_test_driver_quiet(strong, 6, tape_log) == 0;
+        bool logged = false;
+        linked = linked && tape_test_log_lines(tape_log, NULL, &logged) == 0;
+        linked = linked && tape_test_linked_command("stack protector", compile_main) && tape_test_linked_command("stack protector", link);
+        int statuses[2] = { -1, -1 };
+        for (uint32_t r = 0; linked && r < 2; r += 1)
+        {
+            char* run[] = { executable, (char*)(r == 0 ? "8" : "64"), NULL };
+            pid_t child = 0;
+            fflush(NULL);
+            posix_spawn_file_actions_t actions;
+            posix_spawn_file_actions_init(&actions);
+            posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+            if (posix_spawn(&child, executable, &actions, NULL, run, environ) == 0)
+            {
+                while (waitpid(child, &statuses[r], 0) < 0 && errno == EINTR)
+                {
+                }
+            }
+            posix_spawn_file_actions_destroy(&actions);
+        }
+        const bool aborted = WIFEXITED(statuses[0]) && WEXITSTATUS(statuses[0]) == 0 && WIFSIGNALED(statuses[1]) && WTERMSIG(statuses[1]) == SIGABRT;
+        if (!aborted)
+        {
+            fprintf(stderr, "test-tape: -fstack-protector-strong's program linked by clang: %s, statuses %d and %d (expected 0, then SIGABRT)\n", linked ? "linked" : "not linked",
+                    statuses[0], statuses[1]);
+        }
+        ok = aborted;
+        (void)unlink(main_source);
+        (void)unlink(main_object);
+        (void)unlink(executable);
+    }
+    return ok;
+}
+
+// -fstack-clash-protection (#4251): the path takes the command, and a function whose frame is a page or more grows it a
+// page at a time, writing each (mov qword [rsp], 0), as the full pipeline's probe does; a smaller frame is the
+// prologue's sub alone. Each object runs, its frames of 20,000 and 200,000 bytes written through.
+static bool tape_test_stack_clash(TapeTestPaths* paths, const char* tape_log)
+{
+    static const char source[] =
+        "static long small(long i) { char b[4000]; b[i] = 1; return b[i]; }\n"
+        "static long big(long i) { char b[20000]; for (int k = 0; k < 20000; k += 1) b[k] = (char)k; return b[i]; }\n"
+        "static long huge(long i) { char b[200000]; b[i] = 3; return b[i] + big(i); }\n"
+        "long run(long x) { return small(x) + huge(x); }\n";
+    static const char* const functions[] = { "small", "big", "huge", "run" };
+    static const struct
+    {
+        const char* option;
+        const char* probed;    // a letter a function, functions[]'s order: p probed, - not
+    } cases[] = {
+        { "-fstack-clash-protection", "-pp-" },
+        { "-fno-stack-clash-protection", "----" },
+    };
+    static const uint8_t write_page[8] = { 0x48, 0xc7, 0x04, 0x24, 0, 0, 0, 0 };
+    bool ok = tape_test_write(paths->source, source, sizeof(source) - 1);
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)cases[i].option, paths->source, (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        const int status = tape_test_driver_quiet(arguments, 6, tape_log);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        bool passed = status == 0 && by_tape && lines == 0;
+        char seen[sizeof(functions) / sizeof(functions[0]) + 1];
+        memset(seen, 0, sizeof(seen));
+        for (uint32_t f = 0; passed && f < sizeof(functions) / sizeof(functions[0]); f += 1)
+        {
+            Elf64_Sym symbol;
+            Elf64_Ehdr header;
+            Elf64_Shdr text;
+            memset(&text, 0, sizeof(text));
+            memcpy(&header, object, sizeof(header));
+            const bool found = tape_test_function_symbol(object, size, functions[f], &symbol) && symbol.st_shndx < header.e_shnum;
+            if (found)
+            {
+                memcpy(&text, object + header.e_shoff + symbol.st_shndx * sizeof(Elf64_Shdr), sizeof(text));
+            }
+            const bool readable = found && text.sh_offset + symbol.st_value + symbol.st_size <= size;
+            seen[f] = !readable ? '?' : memmem(object + text.sh_offset + symbol.st_value, (size_t)symbol.st_size, write_page, sizeof(write_page)) != NULL ? 'p' : '-';
+        }
+        passed = passed && strcmp(seen, cases[i].probed) == 0;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: %s: status %d, the object %s, %u lines of the tape path's reasons, probed %s (expected %s)\n", cases[i].option, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, seen, cases[i].probed);
+        }
+        // run(5): 1 + 3 + 5.
+        passed = passed && tape_test_call(object, size, cases[i].option, 5, 9);
+        free(object);
+        ok = ok && passed;
+    }
+    // A variable length array's room, which clang probes a page at a time and the path's sub rsp doesn't: the unit
+    // leaves under the option, its object the full pipeline's.
+    static const char vla_source[] = "long run(long n) { char b[n]; b[0] = (char)n; return b[0]; }\n";
+    if (ok && tape_test_write(paths->source, vla_source, sizeof(vla_source) - 1))
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-fstack-clash-protection", paths->source, (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        const int status = tape_test_driver_quiet(arguments, 6, tape_log);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool named = false;
+        (void)tape_test_log_lines(tape_log, "a variable length array under -fstack-clash-protection", &named);
+        const bool passed = status == 0 && object != NULL && !by_tape && named;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: -fstack-clash-protection with a variable length array: status %d, the object %s, %s\n", status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", named ? "its reason logged" : "no reason logged");
+        }
+        free(object);
+        ok = passed;
+    }
+    return ok;
+}
+
+// A standard before C99 and GNU's inline semantics (#4251): the path takes the commands. Under -std=c89 `restrict` and
+// `inline` are identifiers and a unit with `//` leaves (C89 has no line comments: `4 //* */ 2` is 2 there); under
+// -std=gnu89 `inline` is a keyword and `restrict` still an identifier. Under GNU's inline semantics (-std=gnu89,
+// -fgnu89-inline) a plain inline definition is external and an extern inline one isn't emitted, C99's the other way
+// round; a later declaration of an extern inline definition's name leaves. Each unit's symbols are read as clang
+// makes them, and each written one runs.
+static bool tape_test_old_standards(TapeTestPaths* paths, const char* tape_log)
+{
+#define BUSTER_TAPE_TEST_INLINE "inline long plain(long x) { return x + 1; }\nextern inline long outer(long x) { return x + 100; }\nlong run(long x) { return plain(x) + 20; }\n"
+    static const struct
+    {
+        const char* name;
+        const char* options[2];
+        const char* source;
+        const char* reason;     // NULL: written
+        int64_t result;         // run(5)
+        int8_t plain_defined;   // whether `plain` and `outer` are global definitions (-1: not looked at)
+        int8_t outer_defined;
+    } cases[] = {
+        { "C89's identifiers", { "-std=c89", NULL }, "static long restrict = 2;\nlong run(long inline) { return inline + restrict; }\n", NULL, 7, -1, -1 },
+        { "C89's division where C99 has a comment", { "-std=c89", NULL }, "static long a = 4 //* */ 2\n;\nlong run(long x) { return x + a; }\n", "no line comments", 0, -1, -1 },
+        { "C94's too", { "-std=iso9899:199409", NULL }, "long run(long x) { return x; } // done\n", "no line comments", 0, -1, -1 },
+        { "GNU89's comment", { "-std=gnu89", NULL }, "static long a = 4 //* */ 2\n;\nlong run(long x) { return x + a; }\n", NULL, 9, -1, -1 },
+        { "GNU89's restrict, an identifier", { "-std=gnu89", NULL }, "static long restrict = 2;\nlong run(long x) { return x + restrict; }\n", NULL, 7, -1, -1 },
+        { "GNU89's inline definitions", { "-std=gnu89", NULL }, BUSTER_TAPE_TEST_INLINE, NULL, 26, 1, 0 },
+        { "-fgnu89-inline's", { "-fgnu89-inline", NULL }, BUSTER_TAPE_TEST_INLINE, NULL, 26, 1, 0 },
+        { "C99's", { "-std=c99", NULL }, "inline long plain(long x) { return x + 1; }\nextern inline long outer(long x) { return x + 100; }\nlong run(long x) { return outer(x) + 1; }\n", NULL, 106, 0, 1 },
+        { "-fgnu89-inline -fno-gnu89-inline", { "-fgnu89-inline", "-fno-gnu89-inline" }, "inline long plain(long x) { return x + 1; }\nextern inline long outer(long x) { return x + 100; }\nlong run(long x) { return outer(x) + 1; }\n", NULL, 106, 0, 1 },
+        { "an extern inline definition declared again", { "-std=gnu89", NULL }, "extern inline long outer(long x) { return x + 100; }\nlong outer(long x);\nlong run(long x) { return x; }\n", "makes an earlier inline definition external", 0, -1, -1 },
+    };
+#undef BUSTER_TAPE_TEST_INLINE
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[8] = { (char*)"buster", (char*)"-c" };
+        int count = 2;
+        for (uint32_t o = 0; o < 2 && cases[i].options[o] != NULL; o += 1)
+        {
+            arguments[count++] = (char*)cases[i].options[o];
+        }
+        arguments[count++] = paths->source;
+        arguments[count++] = (char*)"-o";
+        arguments[count++] = paths->object;
+        arguments[count] = NULL;
+        (void)unlink(paths->object);
+        const int status = tape_test_write(paths->source, cases[i].source, strlen(cases[i].source)) ? tape_test_driver_quiet(arguments, count, tape_log) : -1;
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool has_reason = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, cases[i].reason, &has_reason);
+        bool passed = cases[i].reason == NULL ? status == 0 && by_tape && lines == 0 : !by_tape && lines == 1u && has_reason;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: old standards, %s: status %d, the object %s, %u lines of the tape path's reasons%s\n", cases[i].name, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, has_reason ? "" : " (not the expected one)");
+        }
+        for (uint32_t k = 0; passed && k < 2; k += 1)
+        {
+            const int8_t expected = k == 0 ? cases[i].plain_defined : cases[i].outer_defined;
+            Elf64_Sym symbol;
+            memset(&symbol, 0, sizeof(symbol));
+            bool global_definition = false;
+            // (The path keeps a local symbol of an inline definition's body: the global one is looked for.)
+            const char* const name = k == 0 ? "plain" : "outer";
+            if (tape_test_typed_symbol(object, size, name, STT_FUNC, &symbol))
+            {
+                global_definition = ELF64_ST_BIND(symbol.st_info) == STB_GLOBAL && symbol.st_shndx != SHN_UNDEF;
+            }
+            passed = expected < 0 || global_definition == (expected == 1);
+            if (!passed)
+            {
+                fprintf(stderr, "test-tape: old standards, %s: %s is %s\n", cases[i].name, name, global_definition ? "a global definition" : "not a global definition");
+            }
+        }
+        if (passed && cases[i].reason == NULL)
+        {
+            passed = tape_test_call(object, size, cases[i].name, 5, cases[i].result);
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    return ok;
+}
+
+// -H (#4251): the path takes the command and prints the full pipeline's lines once the unit is its own: a file each
+// #include of the main file's entered, as many dots as its depth, a space and its path as opened (`./sub/../b.h`); not
+// a file a guard or #pragma once kept out, nor one -include named or a file it included. Each command's standard error is
+// --no-tape's, byte for byte, and the text below.
+static bool tape_test_show_includes(const char* tape_log)
+{
+    char directory[] = "/tmp/buster-tape-shown-XXXXXX";
+    bool ok = mkdtemp(directory) != NULL;
+    static const struct
+    {
+        const char* name;
+        const char* text;
+    } files[] = {
+        { "main.c", "#include \"once.h\"\n#include \"guarded.h\"\n#include \"once.h\"\n#include \"sub/nested.h\"\nlong run(long x) { return x + ONCE + GUARDED + NESTED; }\n" },
+        { "once.h", "#pragma once\n#include \"guarded.h\"\n#define ONCE 1\n" },
+        { "guarded.h", "#ifndef GUARDED\n#define GUARDED 2\n#endif\n" },
+        { "sub/nested.h", "#include \"../guarded.h\"\n#include \"inner.h\"\n#define NESTED 4\n" },
+        { "sub/inner.h", "#define INNER 8\n" },
+        { "forced.h", "#include \"sub/inner.h\"\n" },
+    };
+    char path[160];
+    if (ok)
+    {
+        snprintf(path, sizeof(path), "%s/sub", directory);
+        ok = mkdir(path, 0700) == 0;
+    }
+    for (uint32_t i = 0; ok && i < sizeof(files) / sizeof(files[0]); i += 1)
+    {
+        snprintf(path, sizeof(path), "%s/%s", directory, files[i].name);
+        ok = tape_test_write(path, files[i].text, strlen(files[i].text));
+    }
+    static const char expected[] = ". ./once.h\n.. ./guarded.h\n. ./sub/nested.h\n.. ./sub/inner.h\n";
+    for (uint32_t forced = 0; ok && forced < 2; forced += 1)
+    {
+        uint8_t* said[2] = { NULL, NULL };
+        uint64_t size[2] = { 0, 0 };
+        bool by_tape = false;
+        uint32_t lines = 0;
+        for (uint32_t side = 0; ok && side < 2; side += 1)
+        {
+            char* arguments[10] = { (char*)"buster", (char*)"-c", (char*)"-H" };
+            int count = 3;
+            if (side == 1)
+            {
+                arguments[count++] = (char*)"--no-tape";
+            }
+            if (forced != 0)
+            {
+                arguments[count++] = (char*)"-include";
+                arguments[count++] = (char*)"forced.h";
+            }
+            arguments[count++] = (char*)"main.c";
+            arguments[count++] = (char*)"-o";
+            arguments[count++] = (char*)"main.o";
+            arguments[count] = NULL;
+            char errors[160];
+            char object[160];
+            snprintf(errors, sizeof(errors), "%s/errors-%u", directory, side);
+            snprintf(object, sizeof(object), "%s/main.o", directory);
+            (void)unlink(object);
+            int status = -1;
+            fflush(NULL);
+            const pid_t child = fork();
+            if (child == 0)
+            {
+                const int stream = open(errors, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                const bool ready = stream >= 0 && dup2(stream, 2) == 2 && chdir(directory) == 0 && setenv("BUSTER_TEST_TAPE_BAILS", tape_log, 1) == 0 &&
+                                   unsetenv("BUSTER_NO_TAPE") == 0 && unsetenv("SOURCE_DATE_EPOCH") == 0;
+                const int code = ready ? main_source_command_pooled(count, arguments) : 127;
+                fflush(NULL);
+                _exit(code & 0xff);
+            }
+            int waited = 0;
+            if (child > 0 && waitpid(child, &waited, 0) == child && WIFEXITED(waited))
+            {
+                status = WEXITSTATUS(waited);
+            }
+            said[side] = tape_test_read(errors, &size[side]);
+            uint64_t object_size = 0;
+            uint8_t* const bytes = tape_test_read(object, &object_size);
+            if (side == 0)
+            {
+                by_tape = bytes != NULL && memmem(bytes, (size_t)object_size, "buster tape", 11) != NULL;
+                bool logged = false;
+                lines = tape_test_log_lines(tape_log, NULL, &logged);
+            }
+            ok = status == 0 && said[side] != NULL;
+            free(bytes);
+            (void)unlink(errors);
+        }
+        const bool same = ok && size[0] == size[1] && memcmp(said[0], said[1], (size_t)size[0]) == 0 && size[0] == sizeof(expected) - 1 &&
+                          memcmp(said[0], expected, sizeof(expected) - 1) == 0;
+        if (!ok || !same || !by_tape || lines != 0)
+        {
+            fprintf(stderr, "test-tape: -H%s: the object %s, %u lines of the tape path's reasons, its lines \"%.*s\" against --no-tape's \"%.*s\"\n", forced != 0 ? " -include forced.h" : "",
+                    by_tape ? "is the tape path's" : "is another path's", lines, (int)size[0], said[0] != NULL ? (const char*)said[0] : "", (int)size[1],
+                    said[1] != NULL ? (const char*)said[1] : "");
+            ok = false;
+        }
+        free(said[0]);
+        free(said[1]);
+    }
+    for (uint32_t i = 0; i < sizeof(files) / sizeof(files[0]); i += 1)
+    {
+        snprintf(path, sizeof(path), "%s/%s", directory, files[i].name);
+        (void)unlink(path);
+    }
+    snprintf(path, sizeof(path), "%s/main.o", directory);
+    (void)unlink(path);
+    snprintf(path, sizeof(path), "%s/sub", directory);
+    (void)rmdir(path);
+    (void)rmdir(directory);
     return ok;
 }
 
@@ -10791,6 +11885,15 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_target_features(&paths, tape_log);
         driver = driver && tape_test_no_builtin(&paths, tape_log);
         driver = driver && tape_test_library_builtins(&paths, tape_log);
+        driver = driver && tape_test_gate_options(&paths, tape_log);
+        driver = driver && tape_test_standard_streams(tape_log);
+        driver = driver && tape_test_layout_options(&paths, tape_log);
+        driver = driver && tape_test_cf_protection(&paths, tape_log);
+        driver = driver && tape_test_patchable(&paths, tape_log);
+        driver = driver && tape_test_stack_protector(&paths, tape_log, cross_check);
+        driver = driver && tape_test_stack_clash(&paths, tape_log);
+        driver = driver && tape_test_old_standards(&paths, tape_log);
+        driver = driver && tape_test_show_includes(tape_log);
         driver = driver && tape_test_dependency_rules(&paths, tape_log);
         driver = driver && tape_test_array_alignment(&paths, tape_log);
         driver = driver && tape_test_lean_outputs(&paths, tape_log);

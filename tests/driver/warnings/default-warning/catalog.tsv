@@ -406,6 +406,8 @@ external-inline-contains-modifiable-static-local	external-inline-contains-modifi
 leading-attribute-keeps-the-inline-note-at-the-declaration	leading-attribute-keeps-the-inline-note-at-the-declaration.c	1	0	1	-	-	leading attribute keeps the inline note at the declaration
 leading-extension-keeps-the-inline-note-after-it	leading-extension-keeps-the-inline-note-after-it.c	1	0	1	-	-	leading extension keeps the inline note after it
 trailing-attribute-keeps-the-inline-note-at-its-first-declaratio	trailing-attribute-keeps-the-inline-note-at-its-first-declaratio.c	1	0	1	-	-	trailing attribute keeps the inline note at its first declaration
+gnu89-inline-plain-inline-static-local	external-inline-contains-modifiable-static-local.c	0	0	0	-	-fgnu89-inline	-fgnu89-inline makes a plain inline definition external, its modifiable static local quiet
+gnu89-inline-extern-inline-static-local	gnu89-inline-extern-inline-static-local.c	1	0	0	-	-fgnu89-inline	-fgnu89-inline's extern inline definition warns of its modifiable static local without the note
 used-internal-function-has-no-definition	used-internal-function-has-no-definition.c	1	0	1	-	-	used internal function has no definition
 evaluated-sizeof-vla-bound-use-precedes-a-later-call	evaluated-sizeof-vla-bound-use-precedes-a-later-call.c	1	0	1	-	-	evaluated sizeof VLA bound use precedes a later call
 evaluated-sizeof-vla-bound-use-is-a-use-alone	evaluated-sizeof-vla-bound-use-is-a-use-alone.c	1	0	1	-	-	evaluated sizeof VLA bound use is a use alone

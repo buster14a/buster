@@ -13754,7 +13754,8 @@ static void check_input_static_local_warning(CheckInputReader* reader, uint32_t 
     if (!constant && function < input->token_count && input->function_flags != NULL && check_input_linkage(input->declaration_bits, function) == 2 &&
         (input->function_flags[function] & CHECK_INPUT_FUNCTION_INLINE) != 0)
     {
-        bool gnu = reader->pp->options.language.standard < 1999;
+        // GNU's inline rules: C89's, -fgnu89-inline's in a later standard (#4251), or the function's gnu_inline.
+        bool gnu = predefines_gnu_inline(&reader->pp->options.predefines, reader->pp->options.language);
         gnu |= check_input_attribute_gnu_inline(check_input_attributes_at(input, function));
         const uint8_t flags = input->function_flags != NULL ? input->function_flags[function] : 0;
         const bool warn = gnu ? (flags & CHECK_INPUT_FUNCTION_EXTERN) != 0 : (flags & CHECK_INPUT_FUNCTION_EXTERNAL_DEFINITION) == 0;

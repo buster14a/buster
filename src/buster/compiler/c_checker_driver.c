@@ -18490,7 +18490,33 @@ struct CheckDriverTapeSaid
 {
     Arena* arena;
     String8 text;
+    String8 shown;             // -H's lines (#4251), printed before the text, as the full pipeline prints them first
 };
+
+// CTapeRequest.shown (-H, #4251): each file a line of its depth's dots, a space and its path, as the full pipeline's
+// pp_show_include prints them, kept on the command's arena until the unit is the path's.
+static bool check_driver_tape_shown(void* context, const CTapeShown* files, uint32_t count)
+{
+    CheckDriverTapeSaid* const said = (CheckDriverTapeSaid*)context;
+    uint64_t length = 0;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        length += (uint64_t)files[i].depth + 2u + files[i].length;
+    }
+    char* const memory = arena_push(said->arena, length != 0 ? length : 1, 1);
+    uint64_t at = 0;
+    for (uint32_t i = 0; memory != NULL && i < count; i += 1)
+    {
+        memset(memory + at, '.', files[i].depth);
+        at += files[i].depth;
+        memory[at++] = ' ';
+        memcpy(memory + at, files[i].path, files[i].length);
+        at += files[i].length;
+        memory[at++] = '\n';
+    }
+    said->shown = memory != NULL ? (String8){ .pointer = memory, .length = length } : (String8){ 0 };
+    return memory != NULL;
+}
 
 static bool check_driver_tape_say(void* context, const char* text, uint64_t length)
 {
@@ -18534,11 +18560,36 @@ static int check_driver_tape_left(int status, const char* reason, const char* pa
 // The tape path's request for a unit of a command (#3743): what the command's options, its include search and its
 // predefines' text give it, the same for each of its units. Its caller adds the unit's files, the callbacks' own
 // state and the compile's switches.
+// Standard input's text for the tape path (#4251, CTapeRequest.input_text), where `path` is the command's "-" and the
+// driver has read it (PPOptions.stdin_ready), its length in *length; NULL for any other input.
+static const char* check_driver_tape_stdin(const PPOptions* options, const char* path, uint32_t* length)
+{
+    const bool standard = options->stdin_ready && path != NULL && strcmp(path, "-") == 0 && options->stdin_source.length <= UINT32_MAX;
+    *length = standard ? (uint32_t)options->stdin_source.length : 0;
+    return standard ? (const char*)options->stdin_source.pointer : NULL;
+}
+
+// The tape path's stack protector (#4251, CTapeRequest.stack_protector) of the code's (predefines_stack_guard): 0 none,
+// 1 -fstack-protector's, 2 -strong's, 3 -all's.
+static uint8_t check_driver_tape_stack_protector(const PredefinesOptions* predefines)
+{
+    const uint8_t guard = predefines_stack_guard(predefines);
+    return guard == BUSTER_PREDEFINES_SSP_ON ? 1u : guard == BUSTER_PREDEFINES_SSP_STRONG ? 2u : guard == BUSTER_PREDEFINES_SSP_ALL ? 3u : 0u;
+}
+
 static CTapeRequest check_driver_tape_request(const PPOptions* options, const PPSearchDirectories* search, const char* predefines, uint32_t predefines_length,
                                               uint32_t flt_eval_method, bool unwind_tables, bool quiet)
 {
     const uint32_t raw_strings = pp_raw_strings(options);
+    // -fpatchable-function-entry (#4251): the predefines read it and refused what isn't one.
+    uint32_t patchable_count = 0;
+    uint32_t patchable_offset = 0;
+    const char* patchable_section = NULL;
+    (void)predefines_patchable(&options->predefines, &patchable_count, &patchable_offset, &patchable_section);
     const CTapeRequest request = {
+        .patchable_count = patchable_count,
+        .patchable_offset = patchable_offset,
+        .patchable_section = patchable_section,
         .predefines_text = predefines,
         .predefines_length = predefines_length,
         .flt_eval_method = flt_eval_method,
@@ -18555,7 +18606,14 @@ static CTapeRequest check_driver_tape_request(const PPOptions* options, const PP
         .pic = options->predefines.pic != BUSTER_PREDEFINES_PIC_OFF,
         .unwind_tables = unwind_tables,
         .unsigned_char = options->predefines.char_unsigned,
+        .common = options->predefines.common,
+        .default_visibility = predefines_default_visibility(&options->predefines),
+        .cf_protection = (uint8_t)predefines_cf_protection(&options->predefines),
+        .stack_protector = check_driver_tape_stack_protector(&options->predefines),
+        .stack_clash = predefines_stack_clash(&options->predefines),
         .c23 = options->language.standard >= 2023,
+        .c89 = options->language.standard < 1999,
+        .gnu_inline = predefines_gnu_inline(&options->predefines, options->language),
         .strict_iso = !options->language.gnu,
         .no_gnu_keywords = !c_language_gnu_keywords(options->language),
         .trigraphs = options->trigraphs,
@@ -18614,7 +18672,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // For single-TU --tape compiles to an object file, back driver option parsing and predefines with borrowed stack
     // arenas and defer the three 64 GB reservations (and 16 TB pool setup) until the full pipeline is actually entered
     // (#3743). A link and -S keep the reservations: the path puts a link's object, and -S's copy of the object and its
-    // text, on `arena` and `scratch`, a unit's size that a stack buffer leaves to the full pipeline (#4473).
+    // text, on `arena` and `scratch`, a unit's size that a stack buffer leaves to the full pipeline (#4473); so does a
+    // command that reads standard input (a "-": tape_disabled, #4251).
     bool tape_hint = getenv("BUSTER_TAPE") != NULL && strcmp(getenv("BUSTER_TAPE"), "0") != 0;
     bool tape_disabled = false;
     bool compile_only = false;
@@ -19794,13 +19853,12 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         const bool tape_command =
             (emit_object || link) && !(emit_assembly && assembly_intel) && !no_tape &&
             getenv("BUSTER_NO_TAPE") == NULL && getenv("SOURCE_DATE_EPOCH") == NULL &&
-            !options.stdin_ready &&
-            (output == NULL || strcmp(output, "-") != 0 || emit_assembly) &&
+            (!link || output == NULL || strcmp(output, "-") != 0) &&
             !scalar && !verify && !check_transitions && !dump && !dump_static &&
             !lanes->tier1 && !lazy_system_headers && !deferred_bodies && !node_bodies &&
             !node_window && !node_window_constants && !node_window_assignments && !default_path_checked &&
             attested_memo == NULL && command_attested != CHECK_ATTESTED_MODE_VERIFY &&
-            !options.dependencies.only && !options.show_includes && !options.no_external_files && !options.assembly &&
+            !options.no_external_files &&
             !options.system_header_warnings && check_driver_tape_warnings(&options) &&
             !command.warning_errors && command.return_error == 0 && !id_ordered &&
             !worker_budget_seen && !worker_budget.dry_run &&
@@ -19808,18 +19866,14 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             !emit_window_seen && !parse_tile_seen && !lanes->deferred_lowering &&
             !lanes->tier0_no_inline && !lanes->tier0_no_hold && !lanes->tier0_inline_shapes &&
             lanes->helper_forms == 0 && getenv("BUSTER_TEST_NODE_BODIES") == NULL &&
-            !selection_census && !branch_truth_census && !provisional_selection && !windowed_loop && !shared_parts && !helper_report &&
-            !options.predefines.common && !options.predefines.short_wchar &&
-            predefines_default_visibility(&options.predefines) == BUSTER_PREDEFINES_VISIBILITY_DEFAULT &&
-            predefines_stack_guard(&options.predefines) == BUSTER_PREDEFINES_SSP_OFF &&
-            predefines_frame_pointer(&options.predefines) == BUSTER_PREDEFINES_FRAME_POINTER_NONE &&
-            !predefines_stack_clash(&options.predefines) &&
-            options.predefines.patchable_function_entry == NULL && options.predefines.sanitizers == 0 &&
-            !options.predefines.sanitize_coverage && !options.predefines.openmp && !options.predefines.blocks &&
-            options.predefines.cf_protection == 0 &&
-            request.function_sections == NULL && request.data_sections == NULL &&
-            request.short_enums == NULL && request.packed_bare == NULL && request.packed_value == NULL &&
-            options.language.standard >= 1999 && !predefines_gnu_inline(&options.predefines, options.language);
+            !selection_census && !branch_truth_census && !provisional_selection && !windowed_loop && !shared_parts && !helper_report;
+        // (#4251: -M and -MM alone never reach this: they are -E's action (main_preprocessing), as clang's -M implies
+        // -E, and options.dependencies.only is never set here.)
+        // (#4251: a command reaches this only once check_request_refusal has accepted it, which refuses, wherever code is
+        // emitted, the sanitizers, coverage, OpenMP, -fblocks, -ffunction-sections, -fdata-sections, -fshort-enums,
+        // -fpack-struct and -fshort-wchar: none of them is a term here. -fno-omit-frame-pointer isn't either: the path's
+        // every function keeps rbp as its frame's pointer (tape_cc_function's prologue), whatever the option says. Nor
+        // is an assembly unit: a single input goes to the path only as C, and each of several by its own kind.)
         // (--lanes N asks for one unit's compile on N lanes, the full pipeline's; of several units it is how many compile
         // at once, by either path.)
         const bool tape_single = tape_command && input_count == 1 && !mixed_inputs && input_kinds[0].kind == CHECK_DRIVER_INPUT_C &&
@@ -19830,7 +19884,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         const bool tape_eligible = tape_single && (link ? tape_link : emit_object);
         // A command of several inputs (#3817): its C units each go to the path on their lane (check_units_tape), for their
         // objects (-S of several is the full pipeline's).
-        command.tape_units = tape_command && (link ? tape_link : emit_object && !emit_assembly) && (input_count > 1 || mixed_inputs);
+        // (-H's lines of several units the full pipeline prints a unit at a time, in their order: those stay its, #4251.)
+        command.tape_units = tape_command && (link ? tape_link : emit_object && !emit_assembly) && (input_count > 1 || mixed_inputs) && !options.show_includes;
         command.tape_debug = source_rows;
         if (tape_eligible)
         {
@@ -19881,6 +19936,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 CTapeRequest tape_request = check_driver_tape_request(&options, &tape_search, predef_buf, predef_len, flt_eval_method, unwind_tables, quiet);
                 tape_request.input_path = path;
                 tape_request.output_path = output;
+                // Standard input (#4251): its text, read already; "-" names the default output, -.o.
+                tape_request.input_text = check_driver_tape_stdin(&options, path, &tape_request.input_length);
                 tape_request.release = release;
                 tape_request.huge_way = (!release && !lean_arenas) ? (arena_pages_unadvised ? 2u : 1u) : 0u;
                 tape_request.tape_pipe = tape_pipe;
@@ -19896,6 +19953,9 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 tape_request.out_pipe_windows = tape_pipe ? tape_pipe_windows : NULL;
                 tape_request.dependencies = options.dependencies.enabled ? check_driver_tape_dependencies : NULL;
                 tape_request.dependency_context = &tape_dependencies;
+                // -H (#4251): its lines, printed once the unit is the path's.
+                tape_request.shown = options.show_includes && !options.quiet ? check_driver_tape_shown : NULL;
+                tape_request.shown_context = &tape_said;
                 tape_request.object_sink = emit_assembly ? check_driver_tape_assembly : NULL;
                 tape_request.object_sink_context = &tape_assembly;
                 tape_request.object_memory = link ? check_driver_tape_object : NULL;
@@ -19952,6 +20012,10 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             if (tape_status == 0)
             {
                 check_clock_lanes(stage_clock, 1, 1);
+                if (tape_said.shown.length != 0)
+                {
+                    fwrite(tape_said.shown.pointer, 1, tape_said.shown.length, stderr);
+                }
                 if (tape_said.text.length != 0)
                 {
                     fwrite(tape_said.text.pointer, 1, tape_said.text.length, stderr);

@@ -41,6 +41,10 @@ typedef enum TapeSection
     TAPE_SECTION_COUNT
 } TapeSection;
 
+// A common symbol's (-fcommon, #4251): no section of the object's, SHN_COMMON, its alignment as its value. Past every
+// section's index, it names no section's bytes, relocations or symbol (DWARF's addresses take the symbol itself).
+#define BUSTER_TAPE_SECTION_COMMON TAPE_SECTION_COUNT
+
 typedef struct TapeSectionBytes TapeSectionBytes;
 struct TapeSectionBytes
 {
@@ -196,6 +200,16 @@ struct TapeCompiled
     const TapeIdents* identifiers; // Tape.names: the unit's identifiers (c_tape.c poisons `idents`)
     TapeArena* arena;
     bool unwind_tables;
+    bool common;               // CTapeRequest.common: the tentative objects that stay so are common symbols
+    uint8_t default_visibility; // CTapeRequest.default_visibility, of the definitions without one of their own
+    uint8_t cf_protection;     // CTapeRequest.cf_protection: endbr64 begins every function, and the object has
+                               // .note.gnu.property
+    uint32_t entry_bytes;      // what each function has before its push rbp: endbr64, -fpatchable-function-entry's nops
+    // CTapeRequest's patchable_count, patchable_offset and patchable_section (#4251): a function's patch area is at its
+    // start less the offset, and the section has its address.
+    uint32_t patchable_count;
+    uint32_t patchable_offset;
+    const char* patchable_section;
     const char* bail;          // the object's own reason for giving up, or NULL
     struct TapeElfImage* image; // the file, laid out by tape_object_finish
     bool tls;                  // the unit names a thread-local object: its symbols are STT_TLS, and the file has
@@ -429,10 +443,19 @@ enum
     TAPE_ELF_SECTIONS,         // the sections every object has; a unit with thread-local objects has two more
     TAPE_ELF_TDATA = TAPE_ELF_SECTIONS,
     TAPE_ELF_TBSS,
-    TAPE_ELF_SECTIONS_TLS
+    TAPE_ELF_SECTIONS_TLS,
+    // -fcf-protection's note (#4251), after the thread-local sections, which an object without thread-local objects
+    // then has as inactive (SHT_NULL) headers.
+    TAPE_ELF_NOTE_PROPERTY = TAPE_ELF_SECTIONS_TLS,
+    TAPE_ELF_SECTIONS_NOTE,
+    // -fpatchable-function-entry's (#4251): each function's patch area's address, a section linked to .text, after the
+    // note (inactive where the unit has none).
+    TAPE_ELF_PATCH = TAPE_ELF_SECTIONS_NOTE,
+    TAPE_ELF_RELA_PATCH,
+    TAPE_ELF_SECTIONS_PATCH
 };
 
-static const TapeElfSection tape_elf_sections[TAPE_ELF_SECTIONS_TLS] = {
+static const TapeElfSection tape_elf_sections[TAPE_ELF_SECTIONS_PATCH] = {
     [TAPE_ELF_NULL] = { "", SHT_NULL, 0, 0, 0 },
     [TAPE_ELF_TEXT] = { ".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 16, 0 },
     [TAPE_ELF_RELA_TEXT] = { ".rela.text", SHT_RELA, SHF_INFO_LINK, 8, 24 },
@@ -464,10 +487,14 @@ static const TapeElfSection tape_elf_sections[TAPE_ELF_SECTIONS_TLS] = {
 #endif
     [TAPE_ELF_TDATA] = { ".tdata", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE | SHF_TLS, 16, 0 },
     [TAPE_ELF_TBSS] = { ".tbss", SHT_NOBITS, SHF_ALLOC | SHF_WRITE | SHF_TLS, 16, 0 },
+    [TAPE_ELF_NOTE_PROPERTY] = { ".note.gnu.property", SHT_NOTE, SHF_ALLOC, 8, 0 },
+    [TAPE_ELF_PATCH] = { "__patchable_function_entries", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE | SHF_LINK_ORDER, 8, 0 },
+    [TAPE_ELF_RELA_PATCH] = { ".rela__patchable_function_entries", SHT_RELA, SHF_INFO_LINK, 8, 24 },
 };
 
 // A generator section's place in the file.
-static const uint8_t tape_elf_of_section[TAPE_SECTION_COUNT] = {
+// (One past the last, a common symbol's, whose index the symbols' fix-up after the loop writes.)
+static const uint8_t tape_elf_of_section[TAPE_SECTION_COUNT + 1] = {
     [TAPE_SECTION_UNDEFINED] = TAPE_ELF_NULL,
     [TAPE_SECTION_TEXT] = TAPE_ELF_TEXT,
     [TAPE_SECTION_RODATA] = TAPE_ELF_RODATA,
@@ -477,6 +504,7 @@ static const uint8_t tape_elf_of_section[TAPE_SECTION_COUNT] = {
     [TAPE_SECTION_BSS] = TAPE_ELF_BSS,
     [TAPE_SECTION_TDATA] = TAPE_ELF_TDATA,
     [TAPE_SECTION_TBSS] = TAPE_ELF_TBSS,
+    [BUSTER_TAPE_SECTION_COMMON] = TAPE_ELF_NULL,
 };
 
 static const uint8_t tape_elf_rela_of_section[TAPE_SECTION_COUNT] = {
@@ -507,9 +535,9 @@ static const uint8_t tape_elf_fde_advances[6] = { 0, 0x41, 0x43, 0x45, 0x47, 0x4
 // The vectors a file's layout may take: its header, its section headers with their padding, and a piece and its
 // padding a section (-g's .debug_info and .debug_line are of four and of two pieces).
 #if BUSTER_TAPE_DWARF
-#define BUSTER_TAPE_ELF_VECTORS (2 + TAPE_ELF_SECTIONS_TLS * 2 + 4)
+#define BUSTER_TAPE_ELF_VECTORS (2 + TAPE_ELF_SECTIONS_PATCH * 2 + 4)
 #else
-#define BUSTER_TAPE_ELF_VECTORS (2 + TAPE_ELF_SECTIONS_TLS * 2)
+#define BUSTER_TAPE_ELF_VECTORS (2 + TAPE_ELF_SECTIONS_PATCH * 2)
 #endif
 
 // The file as tape_object_finish lays it out: its header, its section headers and the vectors that name every byte
@@ -518,11 +546,13 @@ typedef struct TapeElfImage TapeElfImage;
 struct TapeElfImage
 {
     Elf64_Ehdr header;
-    Elf64_Shdr headers[TAPE_ELF_SECTIONS_TLS];
+    Elf64_Shdr headers[TAPE_ELF_SECTIONS_PATCH];
+    // -fcf-protection's .note.gnu.property (#4251): one NT_GNU_PROPERTY_TYPE_0 note of GNU_PROPERTY_X86_FEATURE_1_AND.
+    uint8_t note[32];
 #if BUSTER_TAPE_DWARF
     char shstrtab[512];
 #else
-    char shstrtab[256];
+    char shstrtab[512];
 #endif
     struct iovec vectors[BUSTER_TAPE_ELF_VECTORS];
     uint32_t vector_count;
@@ -708,15 +738,20 @@ static bool tape_object_finish(TapeCompiled* compiled)
     // rounded up to the largest alignment the tape accepts. NOBITS has no backing allocation.
     TapeSectionBytes* const bss = compiled->sections + TAPE_SECTION_BSS;
     bss->capacity = BUSTER_TAPE_DATA_MAX + ((bss->used + 4095u) & ~UINT64_C(4095));
-    // Tentative objects that stayed so are .bss.
+    // Tentative objects that stayed so are .bss; with -fcommon (#4251) those of external linkage are common symbols, as
+    // clang makes them, but a weak one's, a thread-local one's and one in a named section (the attributes common and
+    // nocommon leave the unit before this).
+    const bool commons = compiled->common;
     for (uint32_t i = 1; i < sym_count; i += 1)
     {
         TapeObjSym* const sym = syms + i;
         if ((sym->flags & (BUSTER_TAPE_SYM_TENTATIVE | BUSTER_TAPE_SYM_DEFINED)) == BUSTER_TAPE_SYM_TENTATIVE)
         {
-            const uint64_t at = tape_object_reserve(compiled, TAPE_SECTION_BSS, sym->size, sym->align != 0 ? sym->align : 1u);
-            sym->value = at;
-            sym->section = TAPE_SECTION_BSS;
+            const uint32_t align = sym->align != 0 ? sym->align : 1u;
+            const bool common = commons && (sym->flags & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_WEAK)) == 0 && sym->tls == 0 &&
+                                (sym->extra_flags & BUSTER_TAPE_SYM_NAMED_SECTION) == 0;
+            sym->value = common ? align : tape_object_reserve(compiled, TAPE_SECTION_BSS, sym->size, align);
+            sym->section = common ? (uint8_t)BUSTER_TAPE_SECTION_COMMON : (uint8_t)TAPE_SECTION_BSS;
             sym->flags |= BUSTER_TAPE_SYM_DEFINED;
         }
     }
@@ -743,9 +778,9 @@ static bool tape_object_finish(TapeCompiled* compiled)
                     target = strcmp(name, wanted) == 0 ? sym : NULL;
                 }
             }
-            if (target == NULL || (alias->flags & BUSTER_TAPE_SYM_DEFINED) != 0)
+            if (target == NULL || (alias->flags & BUSTER_TAPE_SYM_DEFINED) != 0 || target->section == BUSTER_TAPE_SECTION_COMMON)
             {
-                compiled->bail = "an alias of a name the unit doesn't define, or a defined name's";
+                compiled->bail = "an alias of a name the unit doesn't define (a common symbol's among them), or a defined name's";
             }
             else if (((target->flags ^ alias->flags) & BUSTER_TAPE_SYM_FUNCTION) != 0)
             {
@@ -899,6 +934,28 @@ static bool tape_object_finish(TapeCompiled* compiled)
                 first_global = elf_sym_count;
             }
         }
+        if (__builtin_expect(compiled->default_visibility != 0 || compiled->common, 0) && compiled->bail == NULL)
+        {
+            // -fvisibility= and -fcommon (#4251), after the loop as the thread-local symbols are, which leaves the plain
+            // unit's loop as it was: a definition of external linkage without a visibility of its own takes the command
+            // line's (a declaration keeps the default), and a common symbol is SHN_COMMON.
+            for (uint32_t i = 1; i < sym_count; i += 1)
+            {
+                const TapeObjSym* const sym = syms + i;
+                const bool local = (sym->flags & BUSTER_TAPE_SYM_STATIC) != 0;
+                const bool defined = (sym->flags & BUSTER_TAPE_SYM_DEFINED) != 0;
+                if (defined && !local)
+                {
+                    Elf64_Sym* const out = elf_syms + number[i];
+                    const uint8_t implied = (sym->flags & (BUSTER_TAPE_SYM_SECTION | BUSTER_TAPE_SYM_HIDDEN)) == 0 &&
+                                                    (sym->extra_flags & (BUSTER_TAPE_SYM_VISIBLE | BUSTER_TAPE_SYM_PROTECTED)) == 0 ?
+                                                compiled->default_visibility :
+                                                0u;
+                    out->st_other = implied == 1u ? STV_HIDDEN : implied == 2u ? STV_PROTECTED : out->st_other;
+                    out->st_shndx = sym->section == BUSTER_TAPE_SECTION_COMMON ? SHN_COMMON : out->st_shndx;
+                }
+            }
+        }
         if (compiled->tls && compiled->bail == NULL)
         {
             // Thread-local objects' symbols, defined or not, are STT_TLS.
@@ -999,6 +1056,18 @@ static bool tape_object_finish(TapeCompiled* compiled)
                 at += bytes;
             }
             eh_frame_size = at;
+            if (__builtin_expect(compiled->entry_bytes != 0, 0))
+            {
+                // Each FDE's first advance passes what is before push rbp too, -fcf-protection=branch's endbr64 and
+                // -fpatchable-function-entry's nops (#4251): a pass of its own, which leaves the plain unit's loop as
+                // it was. entry_bytes is under 63, which DW_CFA_advance_loc's six bits hold.
+                uint32_t fix = (uint32_t)sizeof(tape_elf_cie);
+                for (uint32_t i = 0; i < function_count; i += 1)
+                {
+                    eh_frame[fix + 17u] = (uint8_t)(0x40u | (1u + compiled->entry_bytes));
+                    fix += compiled->functions[i].homes > 3u ? BUSTER_TAPE_FDE_HOMES_BYTES : BUSTER_TAPE_FDE_BYTES;
+                }
+            }
         }
     }
 
@@ -1052,9 +1121,17 @@ static bool tape_object_finish(TapeCompiled* compiled)
         static const uint8_t padding[64] = { 0 };
         uint32_t shstrtab_used = 0;
         Elf64_Shdr* const headers = image->headers;
-        const uint32_t section_count = compiled->tls ? (uint32_t)TAPE_ELF_SECTIONS_TLS : (uint32_t)TAPE_ELF_SECTIONS;
-        const void* contents[TAPE_ELF_SECTIONS_TLS] = { NULL };
-        uint64_t sizes[TAPE_ELF_SECTIONS_TLS] = { 0 };
+        const bool patched = compiled->patchable_count != 0 && compiled->function_count != 0;
+        const uint32_t section_count = patched                     ? (uint32_t)TAPE_ELF_SECTIONS_PATCH :
+                                       compiled->cf_protection != 0 ? (uint32_t)TAPE_ELF_SECTIONS_NOTE :
+                                       compiled->tls               ? (uint32_t)TAPE_ELF_SECTIONS_TLS :
+                                                                     (uint32_t)TAPE_ELF_SECTIONS;
+        // The optional sections' headers below the last one the object has are inactive where it hasn't them: the
+        // thread-local ones, the CET note.
+        const uint64_t inactive = (compiled->tls ? 0u : (UINT64_C(1) << TAPE_ELF_TDATA) | (UINT64_C(1) << TAPE_ELF_TBSS)) |
+                                  (compiled->cf_protection != 0 ? 0u : UINT64_C(1) << TAPE_ELF_NOTE_PROPERTY);
+        const void* contents[TAPE_ELF_SECTIONS_PATCH] = { NULL };
+        uint64_t sizes[TAPE_ELF_SECTIONS_PATCH] = { 0 };
         memset(headers, 0, sizeof(image->headers));
         for (uint32_t s = TAPE_SECTION_TEXT; s < TAPE_SECTION_COUNT; s += 1)
         {
@@ -1097,12 +1174,63 @@ static bool tape_object_finish(TapeCompiled* compiled)
             sizes[TAPE_ELF_RELA_DEBUG_ADDR] = (uint64_t)debug->address_count * sizeof(Elf64_Rela);
         }
 #endif
+        if (compiled->cf_protection != 0)
+        {
+            // namesz 4, descsz 16, NT_GNU_PROPERTY_TYPE_0, "GNU"; GNU_PROPERTY_X86_FEATURE_1_AND, 4 bytes: IBT (1) and
+            // SHSTK (2) as -fcf-protection's bits are, then padding to 8.
+            static const uint8_t property[24] = { 4, 0, 0, 0, 16, 0, 0, 0, 5, 0, 0, 0, 'G', 'N', 'U', 0, 2, 0, 0, 0xc0, 4, 0, 0, 0 };
+            memcpy(image->note, property, sizeof(property));
+            memset(image->note + 24, 0, 8);
+            image->note[24] = compiled->cf_protection;
+            contents[TAPE_ELF_NOTE_PROPERTY] = image->note;
+            sizes[TAPE_ELF_NOTE_PROPERTY] = sizeof(image->note);
+        }
+        if (patched)
+        {
+            // An 8-byte address a function: its patch area's, .text's symbol and its offset.
+            const uint32_t count = compiled->function_count;
+            uint8_t* const entries = (uint8_t*)tape_arena_bump(arena, (uint64_t)count * 8u, 64u);
+            Elf64_Rela* const entry_relas = (Elf64_Rela*)tape_arena_bump(arena, (uint64_t)count * sizeof(Elf64_Rela), 64u);
+            if (entries == NULL || entry_relas == NULL)
+            {
+                compiled->bail = "the object's tables don't fit";
+            }
+            else
+            {
+                memset(entries, 0, (size_t)count * 8u);
+                const uint32_t text_symbol = number[compiled->section_syms[TAPE_SECTION_TEXT]];
+                for (uint32_t i = 0; i < count; i += 1)
+                {
+                    entry_relas[i] = (Elf64_Rela){ .r_offset = 8u * (uint64_t)i, .r_info = ELF64_R_INFO((uint64_t)text_symbol, R_X86_64_64),
+                                                   .r_addend = (int64_t)compiled->functions[i].start - (int64_t)compiled->patchable_offset };
+                }
+                contents[TAPE_ELF_PATCH] = entries;
+                sizes[TAPE_ELF_PATCH] = (uint64_t)count * 8u;
+                contents[TAPE_ELF_RELA_PATCH] = entry_relas;
+                sizes[TAPE_ELF_RELA_PATCH] = (uint64_t)count * sizeof(Elf64_Rela);
+            }
+        }
         for (uint32_t e = 0; e < section_count; e += 1)
         {
-            const uint32_t length = (uint32_t)strlen(tape_elf_sections[e].name);
+            if (((inactive >> e) & 1u) != 0)
+            {
+                continue;
+            }
+            // (-fpatchable-function-entry's section by the name the option gives, and its relocations' ".rela" + it.)
+            const bool named = compiled->patchable_section != NULL && (e == TAPE_ELF_PATCH || e == TAPE_ELF_RELA_PATCH);
+            const char* const prefix = named && e == TAPE_ELF_RELA_PATCH ? ".rela" : "";
+            const char* const name = named ? compiled->patchable_section : tape_elf_sections[e].name;
+            const uint32_t prefix_length = (uint32_t)strlen(prefix);
+            const uint32_t length = (uint32_t)strlen(name);
+            if (shstrtab_used + prefix_length + length + 1u > sizeof(image->shstrtab))
+            {
+                compiled->bail = "a section's name too long for the object's tables";
+                break;
+            }
             headers[e].sh_name = shstrtab_used;
-            memcpy(image->shstrtab + shstrtab_used, tape_elf_sections[e].name, length + 1u);
-            shstrtab_used += length + 1u;
+            memcpy(image->shstrtab + shstrtab_used, prefix, prefix_length);
+            memcpy(image->shstrtab + shstrtab_used + prefix_length, name, length + 1u);
+            shstrtab_used += prefix_length + length + 1u;
         }
         contents[TAPE_ELF_SHSTRTAB] = image->shstrtab;
         sizes[TAPE_ELF_SHSTRTAB] = shstrtab_used;
@@ -1126,6 +1254,10 @@ static bool tape_object_finish(TapeCompiled* compiled)
         uint64_t offset = sizeof(*header);
         for (uint32_t e = 1; e < section_count; e += 1)
         {
+            if (((inactive >> e) & 1u) != 0)
+            {
+                continue;
+            }
             const TapeElfSection* const section = tape_elf_sections + e;
             uint32_t align = section->align;
             for (uint32_t s = TAPE_SECTION_TEXT; s < TAPE_SECTION_COUNT; s += 1)
@@ -1158,6 +1290,10 @@ static bool tape_object_finish(TapeCompiled* compiled)
                 headers[e].sh_link = TAPE_ELF_STRTAB;
                 headers[e].sh_info = first_global;
             }
+            else if (e == TAPE_ELF_PATCH)
+            {
+                headers[e].sh_link = TAPE_ELF_TEXT;
+            }
 #if BUSTER_TAPE_DWARF
             if (debug != NULL && (e == TAPE_ELF_DEBUG_INFO || e == TAPE_ELF_DEBUG_LINE))
             {
@@ -1189,7 +1325,8 @@ static bool tape_object_finish(TapeCompiled* compiled)
         vectors[vector_count++] = (struct iovec){ .iov_base = headers, .iov_len = (size_t)section_count * sizeof(Elf64_Shdr) };
         image->vector_count = vector_count;
         image->file_size = headers_at + (uint64_t)section_count * sizeof(Elf64_Shdr);
-        compiled->image = image;
+        // (A table that didn't fit above, -fpatchable-function-entry's, leaves the unit.)
+        compiled->image = compiled->bail == NULL ? image : NULL;
     }
     return compiled->image != NULL;
 }
@@ -1209,7 +1346,7 @@ static int tape_object_copy(const TapeCompiled* compiled, const CTapeRequest* re
     return bytes != NULL && at == image->file_size ? 0 : -1;
 }
 
-// The finished object written to `path` with one writev: 0, or -1 on an output error. The file is opened without
+// The finished object written to `path` (standard output for "-") with one writev: 0, or -1 on an output error. The file is opened without
 // O_TRUNC and cut to its length after the write: truncating an existing object first costs the file system the
 // release of its blocks before they are written again (1.7 ms against 0.23 ms for 2 MB on the 9700X's btrfs).
 static int tape_object_write(const TapeCompiled* compiled, const char* path)
@@ -1220,16 +1357,18 @@ static int tape_object_write(const TapeCompiled* compiled, const char* path)
     {
         struct iovec vectors[BUSTER_TAPE_ELF_VECTORS];
         memcpy(vectors, image->vectors, (size_t)image->vector_count * sizeof(struct iovec));
-        const int fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
+        // "-" is standard output (#4251), which stays open, written from where it stands (and a file it names, cut there).
+        const bool standard = strcmp(path, "-") == 0;
+        const int fd = standard ? STDOUT_FILENO : open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
         if (fd >= 0)
         {
             status = tape_elf_write_all(fd, vectors, image->vector_count) ? 0 : -1;
             struct stat st;
-            if (status == 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && (uint64_t)st.st_size != image->file_size && ftruncate(fd, (off_t)image->file_size) != 0)
+            if (status == 0 && !standard && fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && (uint64_t)st.st_size != image->file_size && ftruncate(fd, (off_t)image->file_size) != 0)
             {
                 status = -1;
             }
-            if (close(fd) != 0)
+            if (!standard && close(fd) != 0)
             {
                 status = -1;
             }
