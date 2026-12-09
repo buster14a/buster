@@ -444,6 +444,10 @@ static int c_tape_compile_cached(const CTapeRequest* request, const char* output
             }
             else
             {
+#if !BUSTER_TAPE_VARIANT
+                memset(cache->active_macro_bloom, 0, sizeof(cache->active_macro_bloom));
+                memset(cache->active_macro_bloom256, 0, sizeof(cache->active_macro_bloom256));
+#endif
                 front_opened = tape_front_open_cached(&tape, &cache->arena, request, cache, &plan, false, 0u, UINT32_MAX);
                 if (front_opened)
                 {

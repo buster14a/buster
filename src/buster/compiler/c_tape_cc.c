@@ -14648,7 +14648,7 @@ static bool tape_cc_decl_try_replay(TapeCC* cc, uint32_t ridx)
         for (; ok && k + 8u <= tcnt; k += 8u)
         {
             uint32_t m = 0u;
-#pragma clang loop unroll(full)
+#pragma clang loop unroll(disable) vectorize(disable)
             for (uint32_t i = 0; i < 8u; i += 1u)
             {
                 const uint32_t h = th[k + i];

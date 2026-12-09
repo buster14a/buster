@@ -316,7 +316,7 @@ struct TapePreambleSnap
     uint8_t report_pad[3];
 
     // Layer 5/6 L1D monotonic bloom filters saved across preamble snapshots.
-    uint64_t active_macro_bloom[64];
+    uint64_t active_macro_bloom[256];
     uint64_t active_macro_bloom256[4];
     uint64_t cc_typedef_bloom[64];
 };
@@ -950,6 +950,8 @@ struct CTapeLaneCache
     uint32_t* decl_replay_ids;
 
     // Layer 5b: bloom-indexed conditional-dispatch headers (#4638).
+    _Alignas(64) uint64_t active_macro_bloom[256];    // 16384-bit (2 KB) L1D monotonic bloom filter of active macro hashes
+    _Alignas(32) uint64_t active_macro_bloom256[4];   // 256-bit AVX2 monotonic bloom filter for 1-instruction slice pre-filtering
     uint32_t cond_header_count;
     uint8_t file_cond_idx[BUSTER_TAPE_CACHE_FILES_MAX];        // 0: untried, 1..CONDS_MAX: index+1, 255: ineligible
     TapeCondHeader cond_headers[BUSTER_TAPE_CACHE_CONDS_MAX];

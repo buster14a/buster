@@ -683,8 +683,6 @@ struct TapeFront
     bool hrec_active;
     uint64_t kw_macro_bits[4];
 #if BUSTER_TAPE_CACHE
-    uint64_t active_macro_bloom[64];   // 4096-bit monotonic L1D bloom filter of active macro name hashes
-    uint64_t active_macro_bloom256[4]; // 256-bit AVX2 monotonic bloom filter for 1-instruction slice pre-filtering
     uint32_t depth_scanned_tok;        // prefix of current tape window already scanned for {}/() balance
     int32_t cur_brace_depth;
     int32_t cur_paren_depth;
@@ -724,34 +722,36 @@ struct TapeFront
 #if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
 static inline void front_active_macro_bloom_set(TapeFront* F, uint32_t hash)
 {
-    const uint32_t b0 = hash & 4095u;
-    const uint32_t b1 = (hash >> 12) & 4095u;
-    F->active_macro_bloom[b0 >> 6] |= UINT64_C(1) << (b0 & 63u);
-    F->active_macro_bloom[b1 >> 6] |= UINT64_C(1) << (b1 & 63u);
+    CTapeLaneCache* const cache = F->lane_cache;
+    const uint32_t b0 = hash & 16383u;
+    const uint32_t b1 = (hash >> 14) & 16383u;
+    cache->active_macro_bloom[b0 >> 6] |= UINT64_C(1) << (b0 & 63u);
+    cache->active_macro_bloom[b1 >> 6] |= UINT64_C(1) << (b1 & 63u);
     const uint32_t c0 = hash & 255u;
     const uint32_t c1 = (hash >> 8) & 255u;
-    F->active_macro_bloom256[c0 >> 6] |= UINT64_C(1) << (c0 & 63u);
-    F->active_macro_bloom256[c1 >> 6] |= UINT64_C(1) << (c1 & 63u);
+    cache->active_macro_bloom256[c0 >> 6] |= UINT64_C(1) << (c0 & 63u);
+    cache->active_macro_bloom256[c1 >> 6] |= UINT64_C(1) << (c1 & 63u);
 }
 
 static inline bool front_active_macro_bloom_has(const TapeFront* F, uint32_t hash)
 {
-    const uint32_t b0 = hash & 4095u;
-    const uint32_t b1 = (hash >> 12) & 4095u;
-    return (((F->active_macro_bloom[b0 >> 6] >> (b0 & 63u)) & (F->active_macro_bloom[b1 >> 6] >> (b1 & 63u))) & 1u) != 0;
+    const uint64_t* const bloom = F->lane_cache->active_macro_bloom;
+    const uint32_t b0 = hash & 16383u;
+    const uint32_t b1 = (hash >> 14) & 16383u;
+    return (((bloom[b0 >> 6] >> (b0 & 63u)) & (bloom[b1 >> 6] >> (b1 & 63u))) & 1u) != 0;
 }
 
-// Branch-free 8-hash probe over the 512-byte L1D-resident active_macro_bloom[64]: replaces two microcoded
-// AVX-512 vpgatherdq instructions per 8 hashes with 16 parallel L1D loads at 3 loads/cycle on Zen 5 (#4592).
+// Branch-free 8-hash probe over the 2 KB L1D-resident active_macro_bloom[256]: unroll(disable)+vectorize(disable)
+// keeps Clang from SLP-vectorizing back into two 32-uop Zen 5 vpgatherdq instructions (40 B L1I, 0 ucode ops, #4638).
 static inline __attribute__((always_inline)) uint32_t front_active_macro_bloom_probe8(const uint64_t* bloom, const uint32_t* hashes)
 {
     uint32_t m = 0;
-#pragma clang loop unroll(full)
+#pragma clang loop unroll(disable) vectorize(disable)
     for (uint32_t i = 0; i < 8u; i += 1u)
     {
         const uint32_t h = hashes[i];
-        const uint32_t b0 = h & 4095u;
-        const uint32_t b1 = (h >> 12) & 4095u;
+        const uint32_t b0 = h & 16383u;
+        const uint32_t b1 = (h >> 14) & 16383u;
         m |= (uint32_t)(((bloom[b0 >> 6] >> (b0 & 63u)) & (bloom[b1 >> 6] >> (b1 & 63u))) & 1u) << i;
     }
     return m;
@@ -2307,7 +2307,7 @@ static inline __attribute__((always_inline)) const TapeSlot* front_find_slot_pre
     return slot;
 }
 
-static inline __attribute__((always_inline)) const TapeSlot* front_find_slot_prehashed(TapeFront* F, const uint8_t* text, uint32_t length, uint32_t hash, __m128i key, bool may_predef)
+static __attribute__((noinline)) const TapeSlot* front_find_slot_prehashed(TapeFront* F, const uint8_t* text, uint32_t length, uint32_t hash, __m128i key, bool may_predef)
 {
     return front_find_slot_prehashed_hint(F, text, length, hash, key, may_predef, NULL);
 }
@@ -15195,7 +15195,7 @@ static __attribute__((noinline)) uint32_t front_cond_header_try(TapeFront* F, CT
         uint32_t k = 0u;
         for (; k + 8u <= ccount; k += 8u)
         {
-            uint32_t m = front_active_macro_bloom_probe8(F->active_macro_bloom, pos_hashes + k);
+            uint32_t m = front_active_macro_bloom_probe8(cache->active_macro_bloom, pos_hashes + k);
             while (m != 0u)
             {
                 const uint32_t bi = k + (uint32_t)_tzcnt_u32(m);
@@ -15368,6 +15368,49 @@ static __attribute__((noinline)) bool front_header_replay_apply_ops(
     return ok;
 }
 
+static __attribute__((noinline, cold)) bool front_header_replay_resolve_uncached(
+    TapeFront* F,
+    CTapeLaneCache* cache,
+    uint32_t eidx,
+    const TapeHeaderIdent* idents,
+    uint32_t icount,
+    uint32_t* id_map,
+    uint64_t* sym_map,
+    uint32_t unit_gen)
+{
+    bool match = true;
+    const uint32_t pmask = F->tape->idents.mask & ~1u;
+    for (uint32_t i = 0; match && i < icount; i += 1u)
+    {
+        const TapeHeaderIdent* const hi = idents + i;
+        if (i + 8u < icount)
+        {
+            _mm_prefetch((const char*)(F->tape->idents.slots + (idents[i + 8u].name_hash & pmask)), _MM_HINT_T0);
+        }
+        const __m128i key = _mm_loadu_si128((const __m128i*)hi->name16);
+        uint32_t empty_slot = UINT32_MAX;
+        const TapeSlot* const slot = front_find_slot_prehashed_hint(F, cache->names + hi->name_off, hi->name_len, hi->name_hash, key, (hi->flags & BUSTER_HIDENT_MAY_PREDEF) != 0, &empty_slot);
+        if (slot != NULL)
+        {
+            match = (hi->flags & (BUSTER_HIDENT_TOKEN | BUSTER_HIDENT_OP_NOCOLLIDE)) == 0 || (slot->flags & BUSTER_FRONT_SLOT_MACRO) == 0;
+            id_map[i] = slot->id;
+        }
+        else
+        {
+            id_map[i] = empty_slot != UINT32_MAX ? (UINT32_C(0x80000000) | empty_slot) : 0u;
+        }
+        if (!match && hi->name_sym != 0)
+        {
+            cache->headers[eidx].fail_neg_sym = hi->name_sym;
+        }
+    }
+    if (match && !F->bailed)
+    {
+        match = front_header_replay_intern_missing(F, cache, idents, NULL, icount, id_map, sym_map, unit_gen, false);
+    }
+    return match && !F->bailed;
+}
+
 static uint32_t front_header_try_replay_slice(TapeFront* F, uint32_t info_index, bool is_root)
 {
     uint32_t result = BUSTER_TAPE_HREPLAY_NONE;
@@ -15421,7 +15464,7 @@ static uint32_t front_header_try_replay_slice(TapeFront* F, uint32_t info_index,
             const bool base_can_chain = !F->collecting && !F->snap_capturing && !F->nonnull_open && !F->any_once;
             if (slice_ok && cf_p1 != 0 && cache->header_taints[cf_idx] < 255u && cache->header_slice_head[bkt] != 0)
             {
-                const __m256i active256 = _mm256_loadu_si256((const __m256i*)F->active_macro_bloom256);
+                const __m256i active256 = _mm256_loadu_si256((const __m256i*)cache->active_macro_bloom256);
                 for (uint32_t cur = cache->header_slice_head[bkt]; cur != 0 && matched_e == NULL && !F->bailed; cur = cache->header_next[cur - 1u])
                 {
                     const TapeHeaderEntry* const e = cache->headers + (cur - 1u);
@@ -15539,7 +15582,7 @@ static uint32_t front_header_try_replay_slice(TapeFront* F, uint32_t info_index,
                         uint32_t k = 0u;
                         for (; match && k + 8u <= neg_count; k += 8u)
                         {
-                            uint32_t m = front_active_macro_bloom_probe8(F->active_macro_bloom, nh + k);
+                            uint32_t m = front_active_macro_bloom_probe8(cache->active_macro_bloom, nh + k);
                             while (match && m != 0u)
                             {
                                 const TapeHeaderDep* const d = ndeps + k + (uint32_t)_tzcnt_u32(m);
@@ -15631,7 +15674,7 @@ static uint32_t front_header_try_replay_slice(TapeFront* F, uint32_t info_index,
                             uint32_t k = 0u;
                             for (; match && k + 8u <= ncc; k += 8u)
                             {
-                                uint32_t m = front_active_macro_bloom_probe8(F->active_macro_bloom, nch + k);
+                                uint32_t m = front_active_macro_bloom_probe8(cache->active_macro_bloom, nch + k);
                                 while (match && m != 0u)
                                 {
                                     const uint32_t idx = k + (uint32_t)_tzcnt_u32(m);
@@ -15732,38 +15775,8 @@ static uint32_t front_header_try_replay_slice(TapeFront* F, uint32_t info_index,
                     }
                     else
                     {
-                        const uint32_t pmask = F->tape->idents.mask & ~1u;
-                        for (uint32_t i = 0; match && i < icount; i += 1u)
-                        {
-                            const TapeHeaderIdent* const hi = idents + i;
-                            if (i + 8u < icount)
-                            {
-                                _mm_prefetch((const char*)(F->tape->idents.slots + (idents[i + 8u].name_hash & pmask)), _MM_HINT_T0);
-                            }
-                            const __m128i key = _mm_loadu_si128((const __m128i*)hi->name16);
-                            uint32_t empty_slot = UINT32_MAX;
-                            const TapeSlot* const slot = front_find_slot_prehashed_hint(F, cache->names + hi->name_off, hi->name_len, hi->name_hash, key, (hi->flags & BUSTER_HIDENT_MAY_PREDEF) != 0, &empty_slot);
-                            if (slot != NULL)
-                            {
-                                match = (hi->flags & (BUSTER_HIDENT_TOKEN | BUSTER_HIDENT_OP_NOCOLLIDE)) == 0 || (slot->flags & BUSTER_FRONT_SLOT_MACRO) == 0;
-                                id_map[i] = slot->id;
-                            }
-                            else
-                            {
-                                id_map[i] = empty_slot != UINT32_MAX ? (UINT32_C(0x80000000) | empty_slot) : 0u;
-                            }
-                            if (!match && hi->name_sym != 0)
-                            {
-                                cache->headers[cur - 1u].fail_neg_sym = hi->name_sym;
-                            }
-                        }
-                        if (!match || F->bailed)
-                        {
-                            continue;
-                        }
-                        match = front_header_replay_intern_missing(
-                            F, cache, idents, NULL, icount, id_map, sym_map, unit_gen, false);
-                        if (!match || F->bailed)
+                        match = front_header_replay_resolve_uncached(F, cache, cur - 1u, idents, icount, id_map, sym_map, unit_gen);
+                        if (!match)
                         {
                             continue;
                         }
@@ -21752,8 +21765,8 @@ static bool tape_front_snap_restore_front(Tape* tape, CTapeLaneCache* cache, con
                         F->kw_macro_bits[kid >> 6] |= UINT64_C(1) << (kid & 63u);
                     }
                 }
-                memcpy(F->active_macro_bloom, snap->active_macro_bloom, sizeof(F->active_macro_bloom));
-                memcpy(F->active_macro_bloom256, snap->active_macro_bloom256, sizeof(F->active_macro_bloom256));
+                memcpy(cache->active_macro_bloom, snap->active_macro_bloom, sizeof(cache->active_macro_bloom));
+                memcpy(cache->active_macro_bloom256, snap->active_macro_bloom256, sizeof(cache->active_macro_bloom256));
                 F->depth_scanned_tok = 0u;
                 F->cur_brace_depth = 0;
                 F->cur_paren_depth = 0;
@@ -22114,8 +22127,8 @@ static bool tape_front_snap_capture_front(Tape* tape, CTapeLaneCache* cache, Tap
     snap->any_once = (uint8_t)F->any_once;
     snap->nonnull_open = (uint8_t)F->nonnull_open;
 #if !BUSTER_TAPE_VARIANT
-    memcpy(snap->active_macro_bloom, F->active_macro_bloom, sizeof(snap->active_macro_bloom));
-    memcpy(snap->active_macro_bloom256, F->active_macro_bloom256, sizeof(snap->active_macro_bloom256));
+    memcpy(snap->active_macro_bloom, cache->active_macro_bloom, sizeof(snap->active_macro_bloom));
+    memcpy(snap->active_macro_bloom256, cache->active_macro_bloom256, sizeof(snap->active_macro_bloom256));
 #else
     memset(snap->active_macro_bloom, 0xff, sizeof(snap->active_macro_bloom));
     memset(snap->active_macro_bloom256, 0xff, sizeof(snap->active_macro_bloom256));
