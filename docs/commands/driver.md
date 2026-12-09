@@ -19,7 +19,7 @@ requirements. [Command index](README.md).
   (found through `-LDIR`, as needed: `runtime_libraries_import`), `--verify`
   checking every function's records with `x86_validate`, and `--tier1`'s IR after promotion and before the optimizer, which a release compile takes unchecked (#1379, [the boundaries](ir-optimization.md#verification-work-and-retained-analyses-1379)), `--node-window` consuming the first [reader-time native rows](lowering.md#compiling-with-the-window-2850),
   `--node-window-constants` folding [integer arithmetic inside an ordinary expression](lowering.md#integer-arithmetic-inside-an-ordinary-expression),
-  `--node-bodies` taking [the function bodies the node machine's producer takes before the reader's walk](lowering.md#compiling-with-the-bodies-taken-2850), `--no-tape` (and `BUSTER_NO_TAPE`) bypassing [the tape path](tape.md), a plain `-c`'s first since #3820 (`c_tape.c`, tested by `./build/compiler test-tape`, #3743; [a plain -c's paths](#a-plain--cs-paths-3820)), `--tape` sending a `-g` compile there too (its second unit, `c_tape_g.c`, writes [its debug information](../tape-path.md#debug-information-3743)), `--tape-pipe` (and `BUSTER_TAPE_PIPE` set to anything but `0`) being `--tape` with [the path's front on a thread of its own](../tape-path.md#the-front-on-a-thread-of-its-own-3743) where the compile may run on two CPUs, to the same object, `--check-transitions`
+  `--node-bodies` taking [the function bodies the node machine's producer takes before the reader's walk](lowering.md#compiling-with-the-bodies-taken-2850), `--no-tape` (and `BUSTER_NO_TAPE`) bypassing [the tape path](tape.md), a plain `-c`'s first since #3820 (`c_tape.c`, tested by `./build/compiler test-tape`, #3743; [a plain -c's paths](#a-plain--cs-paths-3820)), `-g` going there too since #4262 (its second unit, `c_tape_g.c`, writes [its debug information](../tape-path.md#debug-information-3743); `--tape`, which asked for it before, asks nothing now), `--tape-pipe` (and `BUSTER_TAPE_PIPE` set to anything but `0`) being the path with [the path's front on a thread of its own](../tape-path.md#the-front-on-a-thread-of-its-own-3743) where the compile may run on two CPUs, to the same object, `--check-transitions`
   checking the expressions by #1050's memoized transitions (opt-in, each hit's
   action run too with `--verify`), `--lower-all`
   lowering every definition, referenced or not (#129's test option; `-c`
@@ -276,8 +276,15 @@ the options that only change a printed diagnostic's severity (`-Werror`,
 full pipeline before the path reads it, as do the options the driver lists beside the path's call
 (`c_checker_driver.c`). `--no-tape` (and `BUSTER_NO_TAPE`) sends the unit to the
 full pipeline alone, the control the tape path is compared with. `-g` goes to
-the full pipeline unless `--tape` asks for the tape path (#3817's step 2), whose
-second unit, `c_tape_g.c`, writes [its debug information](../tape-path.md#debug-information-3743).
+the tape path as a plain `-c` does (#4262), whose second unit, `c_tape_g.c`,
+writes [its debug information](../tape-path.md#debug-information-3743). Every
+option that asks for source lines (`-g1`..`-g3`, `-ggdb`, `-gline-tables-only`,
+`-gdwarf-N`, `-gsplit-dwarf`, `-gz`, ...) gives both paths plain `-g`'s object:
+neither honours a level, a version, split DWARF or compression, and the options
+that would change the DWARF's paths (`-fdebug-prefix-map`, `-ffile-prefix-map`,
+`-fdebug-compilation-dir`, `-fno-dwarf-directory-asm`) are refused before
+either path, so none keeps a unit on the full pipeline. A link with `-g` stays
+the full pipeline's.
 Its third, `c_tape_stream.c`, writes typed streams and no object ([tape-stream](tape-stream.md), #4191): no
 command compiles by it yet, and `test-tape-stream` compares its streams with the lowering's.
 `BUSTER_TEST_TAPE_BAILS=FILE` appends the reason the path leaves a unit, and
@@ -359,7 +366,7 @@ The path's object may refer to more than the full pipeline's (dead code, an
 uncalled static function's body): such a link fails and is linked again, as
 above. The executable names the kept links' program interpreter
 (`BUSTER_DYNAMIC_INTERPRETER`), not the one libc.so's script names, which a
-command of mixed inputs has as before. A link with `-g` is the full pipeline's, `--tape` or not, and so is one
+command of mixed inputs has as before. A link with `-g` is the full pipeline's, and so is one
 C file with `--lanes N` above 1, which asks for the full pipeline's lanes.
 `test-check-units`' tape links ([the guide](translation-units.md)) hold these
 commands to today's.
@@ -859,7 +866,7 @@ relocations and symbols, below). Section by section, in the file's order:
 - data as the sink prints it: rows of `.byte`, `.string`, `.zero`, and
   relocated fields as `.quad`, `.long` (`-.` for a PC-relative one) or
   `.reloc` and the field's bytes; `.eh_frame` as its bytes and relocations,
-  not `.cfi_*` directives, and with `-g --tape` the debug sections the same
+  not `.cfi_*` directives, and with `-g` the debug sections the same
   way;
 - `.comment` as `.ident`, and the symbols the unit names without defining them
   (`.globl`, `.weak`, their visibility and TLS type).

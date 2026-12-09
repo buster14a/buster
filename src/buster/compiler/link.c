@@ -524,6 +524,12 @@ struct Link
     LinkFixups fixups;
     LinkPriorities priorities;
     LinkGroups groups;
+    // Optional, null for none: by atom, the atom whose address orders it, for an input section with SHF_LINK_ORDER its
+    // sh_link section's (0 for an atom without one), published by the foreign linker once its atoms are final
+    // (foreign_link_publish_orders). The writer orders such atoms of one output section by their linked atoms'
+    // addresses, as the gABI asks and GNU ld and lld order them (executable_link_order), and keeps the column in step
+    // with the atoms it moves.
+    AtomId* order_links;
     // Where link_add_name copies names' bytes.
     Arena* name_arena;
     // The first failure, or LINK_ERROR_NONE.

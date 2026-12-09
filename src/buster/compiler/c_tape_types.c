@@ -16,8 +16,10 @@
 //
 // None of these calls itself or each other in a cycle: nesting (records in records, parameter lists in declarators)
 // is kept on explicit stacks. A type's own constant expressions (an array's size, a bit-field's width, an
-// enumerator's value) are read by tape_cc_const_int, which reads types by tape_cc_specifiers_basic alone; so a
-// record defined inside such an expression, or an array type inside a sizeof inside an array's size, leaves the path.
+// enumerator's value) are folded by tape_cc_const_fold, which reads types by tape_cc_specifiers_basic alone; so a
+// record defined inside such an expression, or an array type inside a sizeof inside an array's size, leaves the path,
+// but for a declaration's own outermost array size, which waits for tape_cc_declaration to read it by the expression's
+// engine (c_tape_constants.c, #4244): types never call the engine.
 
 #ifndef BUSTER_C_TAPE_TYPES_C
 #define BUSTER_C_TAPE_TYPES_C
@@ -789,7 +791,7 @@ static inline uint32_t tape_record_origin(const TapeType* record, uint32_t index
 #define BUSTER_TAPE_COMPATIBLE_PAIRS 32u
 #define BUSTER_TAPE_SIMPLE_PARAMS 16u   // a function pointer's parameters inside a type's constant (#3820)
 
-static bool tape_cc_types_compatible(const TapeCC* cc, uint32_t a, uint32_t b)
+static bool tape_cc_types_compatible_as(const TapeCC* cc, uint32_t a, uint32_t b, bool unprototyped)
 {
     uint32_t xs[BUSTER_TAPE_COMPATIBLE_PAIRS];
     uint32_t ys[BUSTER_TAPE_COMPATIBLE_PAIRS];
@@ -843,6 +845,29 @@ static bool tape_cc_types_compatible(const TapeCC* cc, uint32_t a, uint32_t b)
                     }
                     same = true;
                 }
+                else if (unprototyped && difference == 0 && tx->kind == TAPE_TYPE_FUNCTION && ty->kind == TAPE_TYPE_FUNCTION && ((tx->flags ^ ty->flags) & BUSTER_TAPE_TYPE_OLD_STYLE) != 0)
+                {
+                    // A function without a prototype and one with (C11 6.7.6.3p15): compatible where the results are,
+                    // the prototype isn't variadic and default promotions change none of its parameters (#4244). Asked
+                    // by _Generic alone (tape_cc_types_compatible_c); elsewhere the two stay apart, as a typedef's
+                    // redefinition must keep its type.
+                    const TapeType* const old = (tx->flags & BUSTER_TAPE_TYPE_OLD_STYLE) != 0 ? tx : ty;
+                    const TapeType* const prototype = old == tx ? ty : tx;
+                    bool promoted = old->count == 0 && (prototype->flags & BUSTER_TAPE_TYPE_VARIADIC) == 0;
+                    for (uint32_t i = 0; i < prototype->count && promoted; i += 1)
+                    {
+                        const uint32_t cls = tape_cc_class(cc, cc->params[prototype->first + i]);
+                        promoted = (BUSTER_TAPE_CLASS_BIT(cls) & (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I16) |
+                                                                  BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U16) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F32))) == 0;
+                    }
+                    if (promoted)
+                    {
+                        xs[pending] = tx->inner;
+                        ys[pending] = ty->inner;
+                        pending += 1;
+                        same = true;
+                    }
+                }
                 else if (difference == 0 && tx->kind == TAPE_TYPE_BASIC && ty->kind == TAPE_TYPE_BASIC && ((tx->marks | ty->marks) & BUSTER_TAPE_MARK_ALIGNED_VIEW) != 0)
                 {
                     // A typedef's alignment isn't part of its type (#4329): an aligned view is its scalar's type, at
@@ -872,6 +897,17 @@ static bool tape_cc_types_compatible(const TapeCC* cc, uint32_t a, uint32_t b)
         }
     }
     return same;
+}
+
+static inline bool tape_cc_types_compatible(const TapeCC* cc, uint32_t a, uint32_t b)
+{
+    return tape_cc_types_compatible_as(cc, a, b, false);
+}
+
+// C's compatibility with functions without prototypes, for _Generic's associations and its choice.
+static bool tape_cc_types_compatible_c(const TapeCC* cc, uint32_t a, uint32_t b)
+{
+    return tape_cc_types_compatible_as(cc, a, b, true);
 }
 
 // The integer type of a class, for conversions' results.
@@ -1552,6 +1588,7 @@ static const TapeModeName tape_mode_names[] = {
 _Static_assert(BUSTER_TAPE_ATTRIBUTE_NAMES * 2u <= 128u, "TapeCC.attribute_ids holds both spellings of each");
 
 static int64_t tape_cc_constant_int(TapeCC* cc);
+static __attribute__((noinline, cold)) void tape_cc_const_unread(TapeCC* cc, const char* reason);
 static int64_t tape_cc_const_int_value(TapeCC* cc);
 static __attribute__((noinline, cold)) void tape_cc_attribute_cleanup(TapeCC* cc, TapeAttributes* attributes, bool arguments);
 static uint32_t tape_cc_simple_type_name(TapeCC* cc);
@@ -3299,7 +3336,7 @@ static bool tape_cc_specifiers_constant(TapeCC* cc, TapeSpec* spec)
     memset(spec, 0, sizeof(*spec));
     if (tape_cc_specifiers_run(cc, spec))
     {
-        tape_cc_bail(cc, "an attribute in a type name inside a type's constant");
+        tape_cc_const_unread(cc, "an attribute in a type name inside a type's constant");
     }
     return tape_cc_specifiers_end(cc, spec);
 }
@@ -3329,6 +3366,7 @@ struct TapeConst
     // `!`'s, through parentheses, or a cast to _Bool), and whether an operator a conditional's condition can't be without
     // clang's question made it (BUSTER_TAPE_CONST_QUESTIONED_CONDITION, #4422: tape_cc_conditional_precedence's).
     uint8_t truth;
+    uint8_t variable;          // not read yet: a declaration's array size that waits for it (c_tape_constants.c)
 };
 #define BUSTER_TAPE_CONST_TRUTH 1u
 #define BUSTER_TAPE_CONST_QUESTIONED_CONDITION 2u
@@ -3535,7 +3573,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_simple_function_pointer(
             }
             else if (count == BUSTER_TAPE_SIMPLE_PARAMS || !tape_cc_starts_type_at(cc, 0))
             {
-                tape_cc_bail(cc, "a function pointer's parameter inside a type's constant the path doesn't read");
+                tape_cc_const_unread(cc, "a function pointer's parameter inside a type's constant the path doesn't read");
                 reading = false;
             }
             else
@@ -3594,7 +3632,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_simple_arrays(TapeCC* cc
     {
         if (suffixes == 8u || !BUSTER_TAPE_KIND_INT(tape_cc_peek(cc, 1)) || tape_cc_peek(cc, 2) != TAPE_RBRACKET || cc->data[cc->pos + 1u] == 0)
         {
-            tape_cc_bail(cc, "an array's size inside a type's constant that isn't a literal");
+            tape_cc_const_unread(cc, "an array's size inside a type's constant that isn't a literal");
         }
         else
         {
@@ -3655,7 +3693,7 @@ static uint32_t tape_cc_simple_type_name(TapeCC* cc)
     }
     if (tape_cc_peek(cc, 0) != TAPE_RPAREN && tape_cc_peek(cc, 0) != TAPE_COMMA)
     {
-        tape_cc_bail(cc, "a type name inside a type's constant that is more than specifiers and pointers");
+        tape_cc_const_unread(cc, "a type name inside a type's constant that is more than specifiers and pointers");
     }
     return type;
 }
@@ -3718,7 +3756,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_simple_object_cast(TapeC
     }
     else
     {
-        tape_cc_bail(cc, "sizeof of a cast inside a type's constant whose operand the path doesn't pass over");
+        tape_cc_const_unread(cc, "sizeof of a cast inside a type's constant whose operand the path doesn't pass over");
     }
     return cast;
 }
@@ -3783,6 +3821,11 @@ static uint32_t tape_cc_simple_object_type(TapeCC* cc)
     {
         type = cast;
     }
+    else if (tape_cc_peek(cc, 0) == TAPE_STRING && stars == 0 && (cc->tape->strings[cc->data[cc->pos]].prefix != 0 || tape_cc_peek(cc, 1) == TAPE_STRING))
+    {
+        // A wide literal's elements, or literals that join: the engine's (c_tape_constants.c).
+        tape_cc_const_unread(cc, "sizeof of a wide or joined string literal inside a type's constant");
+    }
     else if (tape_cc_peek(cc, 0) == TAPE_STRING && stars == 0)
     {
         const TapeString* const string = cc->tape->strings + cc->data[cc->pos];
@@ -3791,7 +3834,7 @@ static uint32_t tape_cc_simple_object_type(TapeCC* cc)
     }
     else if (tape_cc_peek(cc, 0) != TAPE_IDENT)
     {
-        tape_cc_bail(cc, "sizeof of an expression inside a type's constant that isn't a named object");
+        tape_cc_const_unread(cc, "sizeof of an expression inside a type's constant that isn't a named object");
     }
     else
     {
@@ -3801,7 +3844,7 @@ static uint32_t tape_cc_simple_object_type(TapeCC* cc)
         if (binding_kind != TAPE_VALUE_LOCAL && binding_kind != TAPE_VALUE_GLOBAL && binding_kind != TAPE_VALUE_GLOBAL_GOT && binding_kind != TAPE_VALUE_TLS &&
             binding_kind != TAPE_VALUE_IMM)
         {
-            tape_cc_bail(cc, "sizeof of a name that isn't an object, inside a type's constant");
+            tape_cc_const_unread(cc, "sizeof of a name that isn't an object, inside a type's constant");
         }
         BUSTER_TAPE_WALL_USE(cc, cc->data[cc->pos], BUSTER_TAPE_WALL_USE_UNEVALUATED);
         type = binding->type;
@@ -3873,7 +3916,7 @@ static uint32_t tape_cc_simple_object_type(TapeCC* cc)
     }
     if (parens != 0)
     {
-        tape_cc_bail(cc, "sizeof of an expression the path doesn't type inside a type's constant");
+        tape_cc_const_unread(cc, "sizeof of an expression the path doesn't type inside a type's constant");
     }
     return type;
 }
@@ -3964,7 +4007,7 @@ static int64_t tape_cc_offsetof(TapeCC* cc, uint32_t type, uint32_t* variable, u
     return offset;
 }
 
-static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
+static bool tape_cc_const_fold(TapeCC* cc, TapeConst* result)
 {
     TapeConst values[BUSTER_TAPE_CONST_STACK];
     TapeConstOp ops[BUSTER_TAPE_CONST_STACK];
@@ -3999,7 +4042,7 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
                     const TapeNumber* const number = cc->tape->numbers + cc->data[cc->pos];
                     if (number->type > TAPE_NUMBER_ULLONG)
                     {
-                        tape_cc_bail(cc, "a floating constant inside a type's constant");
+                        tape_cc_const_unread(cc, "a floating constant inside a type's constant");
                         ok = false;
                     }
                     else
@@ -4015,7 +4058,7 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
                     const TapeValue* const binding = cc->bindings + cc->data[cc->pos];
                     if (binding->kind != TAPE_VALUE_IMM)
                     {
-                        tape_cc_bail(cc, "a name that isn't a constant inside a type's constant");
+                        tape_cc_const_unread(cc, "a name that isn't a constant inside a type's constant");
                         ok = false;
                     }
                     else
@@ -4039,7 +4082,7 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
                         const uint32_t cls = tape_cc_class(cc, type);
                         if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_GP))
                         {
-                            tape_cc_bail(cc, "a cast to a type that isn't an integer's inside a type's constant");
+                            tape_cc_const_unread(cc, "a cast to a type that isn't an integer's inside a type's constant");
                             ok = false;
                         }
                         ops[ocount++] = (TapeConstOp){ .token = TAPE_LPAREN, .prec = BUSTER_TAPE_PREC_UNARY, .unary = 1, .cast_unsigned = (uint8_t)!tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED),
@@ -4078,7 +4121,7 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
                     const uint32_t cls = tape_cc_class(cc, type);
                     if (!tape_cc_type_complete(cc, type) || cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_FUNCTION || cls == TAPE_CLASS_BITFIELD)
                     {
-                        tape_cc_bail(cc, "sizeof of a type that has no size here");
+                        tape_cc_const_unread(cc, "sizeof of a type that has no size here");
                         ok = false;
                     }
                     values[vcount++] = (TapeConst){ .value = kind == TAPE_KW_SIZEOF ? tape_cc_size(cc, type) : tape_cc_align(cc, type), .is_unsigned = 1, .is_wide = 1 };
@@ -4095,7 +4138,7 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
                     break;
                 }
                 default:
-                    tape_cc_bail(cc, "an operand the path doesn't read inside a type's constant");
+                    tape_cc_const_unread(cc, "an operand the path doesn't read inside a type's constant");
                     ok = false;
                     break;
             }
@@ -4254,7 +4297,50 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
         ok = false;
     }
     *result = ok ? values[0] : (TapeConst){ 0 };
+    // (tape_const_binary's result leaves it unset: the folder's constant never waits.)
+    result->variable = 0;
     return ok;
+}
+
+static __attribute__((noinline, cold)) bool tape_cc_const_defer(TapeCC* cc, uint32_t start, uint32_t outer, uint32_t held, TapeConst* result);
+
+static __attribute__((noinline, cold)) bool tape_cc_vla_parameter(TapeCC* cc, uint32_t start, TapeConst* result);
+static inline bool tape_cc_is_variable(const TapeCC* cc, uint32_t type);
+static __attribute__((noinline, cold)) void tape_cc_vla_sizeof(TapeCC* cc, TapeValue* v, uint32_t type);
+
+// An array of `element` whose size isn't in its type (c_tape_constants.c): not complete, marked variable.
+static __attribute__((noinline, cold)) uint32_t tape_cc_variable_array_of(TapeCC* cc, uint32_t element)
+{
+    return tape_cc_type_new(cc, (TapeType){ .kind = TAPE_TYPE_ARRAY, .abi = BUSTER_TAPE_ABI_MEMORY, .marks = BUSTER_TAPE_MARK_VARIABLE, .align = tape_cc_align(cc, element), .inner = element },
+                            TAPE_CLASS_ARRAY);
+}
+
+// An integer constant expression inside a type, at the current token: folded here. Where the folder meets what it
+// doesn't read in a declaration's own outermost array size (TapeCC.array_suffix), the size waits, its tokens held from
+// its first, for the declaration to read it by the expression's engine (c_tape_constants.c): `variable` says so.
+static __attribute__((noinline)) bool tape_cc_const_suffix(TapeCC* cc, TapeConst* result)
+{
+    const uint32_t hold = cc->hold;
+    const uint32_t held = hold < cc->pos ? hold : cc->pos;
+    const uint32_t start = cc->pos - held;
+    cc->hold = held;
+    const bool bailing = cc->bail != NULL;
+    bool read = tape_cc_const_fold(cc, result);
+    bool waits = false;
+    if (__builtin_expect(!read && !bailing && cc->bail == cc->const_unread, 0))
+    {
+        read = tape_cc_const_defer(cc, start, hold, held, result);
+        waits = read && result->variable == 1u;
+    }
+    const uint32_t moved = held - cc->hold;
+    cc->hold = waits ? cc->hold : (hold == UINT32_MAX ? UINT32_MAX : hold - moved);
+    return read;
+}
+
+static inline bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
+{
+    // (Only a declaration's own outermost size may wait: every other constant is the folder's alone.)
+    return __builtin_expect(cc->array_suffix == 0, 1) ? tape_cc_const_fold(cc, result) : tape_cc_const_suffix(cc, result);
 }
 
 static int64_t tape_cc_const_int_value(TapeCC* cc)
@@ -4271,6 +4357,8 @@ static int64_t tape_cc_const_int_value(TapeCC* cc)
 #define BUSTER_TAPE_DECLARATOR_LEVELS 6u
 #define BUSTER_TAPE_DECLARATOR_SUFFIXES 64u
 #define BUSTER_TAPE_DECLARATOR_PARAMS 256u
+
+#define BUSTER_TAPE_SUFFIX_VARIABLE 0x80u // an array whose size waits for the declaration (c_tape_constants.c)
 
 typedef struct TapeSuffix TapeSuffix;
 struct TapeSuffix
@@ -4608,6 +4696,12 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
             }
             else if (kind == TAPE_COMMA)
             {
+                // (One after the list's `(` or after another comma, `f(, int)` or `f(int, , int)`, is clang's error. A
+                // window that starts at it doesn't say.)
+                if (__builtin_expect(cc->pos != 0 && (cc->kinds[cc->pos - 1u] == TAPE_COMMA || cc->kinds[cc->pos - 1u] == TAPE_LPAREN), 0))
+                {
+                    tape_cc_bail(cc, "a parameter list's comma without a parameter before it");
+                }
                 cc->pos += 1;
             }
             else if (kind == TAPE_ELLIPSIS)
@@ -4800,9 +4894,28 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
             else
             {
                 TapeConst size;
-                if (!tape_cc_const_int(cc, &size))
+                // A declaration's own outermost size may wait for the declaration (c_tape_constants.c); a parameter's
+                // outermost may have a size that is no constant, which its pointer doesn't keep (2, c_tape_vla.c).
+                const uint32_t outermost = (uint32_t)(f->suffix_counts[f->level] == 0) & (uint32_t)(f->level + 1u == f->level_count);
+                // (Without a branch: a frame at depth 0 reads its own in_params, which the test's depth clears.)
+                const uint32_t parameter = outermost & (uint32_t)(depth != 0) & (uint32_t)(frames[depth - (uint32_t)(depth != 0)].in_params != 0);
+                cc->array_suffix = (uint8_t)((cc->array_declaration & (uint32_t)(depth == 0) & (uint32_t)(f->name != 0) & outermost) | (parameter << 1));
+                if (__builtin_expect(parameter != 0, 0))
+                {
+                    cc->vla_names = staged_names + frames[depth - 1u].param_base;
+                    cc->vla_name_count = staged - frames[depth - 1u].param_base;
+                }
+                const bool read = tape_cc_const_int(cc, &size);
+                cc->array_suffix = 0;
+                if (!read)
                 {
                     tape_cc_bail(cc, "an array size that isn't a constant the path reads (a variable length array?)");
+                }
+                else if (__builtin_expect(size.variable != 0, 0))
+                {
+                    // (A parameter's, 2, is its pointer's: as if it had no size.)
+                    suffix.flags = size.variable == 1u ? BUSTER_TAPE_SUFFIX_VARIABLE : BUSTER_TAPE_TYPE_FLEXIBLE;
+                    size.value = 0;
                 }
                 else if (size.value < 0 || size.value > 0x7fffffff)
                 {
@@ -4931,7 +5044,8 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                     }
                     else
                     {
-                        type = tape_cc_array_of(cc, type, suffix->count, (suffix->flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0);
+                        type = __builtin_expect((suffix->flags & BUSTER_TAPE_SUFFIX_VARIABLE) != 0, 0) ? tape_cc_variable_array_of(cc, type) :
+                                                                                                           tape_cc_array_of(cc, type, suffix->count, (suffix->flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0);
                     }
 #if BUSTER_TAPE_DWARF
                     tape_cc_derived(cc, type, dtype);
@@ -5339,6 +5453,48 @@ static inline void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator*
     else if (!tape_cc_fast_fn_declarator(cc, base, out))
     {
         tape_cc_declarator_complex(cc, base, out);
+    }
+}
+
+static __attribute__((noinline, cold)) uint32_t tape_cc_const_resolve(TapeCC* cc, uint32_t placeholder, bool variable);
+
+// tape_cc_declaration's declarator past the plain ones: its own outermost array's size the folder doesn't read waits
+// (TapeCC.array_declaration) and is read here by the expression's engine (c_tape_constants.c). Only tape_cc_declaration
+// calls it, which the engine never does. `variable`: the size may be a variable length array's (c_tape_vla.c).
+static __attribute__((noinline)) void tape_cc_declaration_complex(TapeCC* cc, uint32_t base, TapeDeclarator* out, const TapeSpec* spec)
+{
+    const bool variable = cc->scope_depth != 0 && spec->storage != TAPE_STORAGE_STATIC && spec->storage != TAPE_STORAGE_EXTERN;
+    cc->array_declaration = 1;
+    tape_cc_declarator_complex(cc, base, out);
+    cc->array_declaration = 0;
+    if (__builtin_expect(cc->const_pending != 0, 0))
+    {
+        out->type = tape_cc_const_resolve(cc, out->type, variable);
+#if BUSTER_TAPE_DWARF
+        out->dtype = out->type;
+#endif
+    }
+}
+
+// A declaration's declarator (tape_cc_declaration): tape_cc_declarator's, but for the complex one's sizes.
+static inline void tape_cc_declaration_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out, const TapeSpec* spec)
+{
+    memset(out, 0, sizeof(*out));
+    out->type = base;
+#if BUSTER_TAPE_DWARF
+    TapeDwarf* const dw = cc->dwarf;
+    dw->declarator_base = dw->spec_type == base ? dw->spec_dtype : base;
+#endif
+    if (tape_cc_plain_declarator(cc, base, &out->type, &out->name, &out->own_const))
+    {
+#if BUSTER_TAPE_DWARF
+        out->dtype = dw->declarator_dtype;
+        out->place = dw->declarator_place;
+#endif
+    }
+    else if (!tape_cc_fast_fn_declarator(cc, base, out))
+    {
+        tape_cc_declaration_complex(cc, base, out, spec);
     }
 }
 

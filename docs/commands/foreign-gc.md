@@ -11,7 +11,9 @@ requirements. [Command index](README.md).
   a fresh foreign link. Use `foreign_link_build_for_gc` to defer undefined
   references until collection; ordinary conversion remains eager. The
   adapter remaps external identities and retains explicit, init/fini,
-  dynamic-export and GNU-retain roots. `test-foreign --cross-check` includes
+  dynamic-export and GNU-retain roots. An `SHF_LINK_ORDER` section and its
+  `sh_link` section are edges of each other (#4305): the metadata is no root
+  and lives exactly when its code does, as lld keeps it. `test-foreign --cross-check` includes
   independent closure models, guarded tails, rollback, unwind-aware output
   and GNU ld/lld runtime checks. `benchmark-foreign-gc [--counts LIST]
   [--runs N]` measures fresh links with GC on/off and exact/vector paths,
