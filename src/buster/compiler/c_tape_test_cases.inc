@@ -7561,6 +7561,13 @@
         .loud = true,
     },
     {
+        .name = "array sizes whose constant condition skips an operand: variable where it isn't a constant, constant where it is (#4671)",
+        .argument = 5,
+        .expected = 318165,
+        .source_path = "tests/tape/folded-sizes/skipped.c",
+        .loud = true,
+    },
+    {
         .name = "a signed int or long in memory, through a register or an over-aligned local's slot, converted to floating after a spill (#4676)",
         .argument = 5,
         .expected = 7665,
