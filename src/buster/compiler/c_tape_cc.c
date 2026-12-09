@@ -10504,25 +10504,26 @@ static void tape_cc_return_value(TapeCC* cc)
                 TapeValue copy = { .type = result_type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
                 tape_cc_copy_record(cc, &copy, v, record->size);
                 tape_cc_release(cc, v);
-                const uint32_t first = tape_abi_eightbyte(record->abi, 0);
-                const uint32_t second = tape_abi_eightbyte(record->abi, 1);
-                uint32_t gp = 0;
-                uint32_t xmm = 0;
+                // (An eightbyte of no class goes in none: a record of none returns nothing; one whose first has none,
+                // its second in rax or xmm0, #4694, #4698.)
+                uint32_t first = 0;
+                uint32_t second = 0;
+                const int32_t at = slot + (int32_t)tape_abi_registers(record->abi, &first, &second);
                 if (first == BUSTER_TAPE_ABI_SSE)
                 {
-                    tape_x_rb(cc, 0x10 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F2, xmm++, TAPE_RBP, slot);
+                    tape_x_rb(cc, 0x10 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F2, 0, TAPE_RBP, at);
                 }
-                else
+                else if (first != 0)
                 {
-                    tape_x_rb(cc, 0x8b | BUSTER_TAPE_X_W, gp++ == 0 ? TAPE_RAX : TAPE_RDX, TAPE_RBP, slot);
+                    tape_x_rb(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RAX, TAPE_RBP, at);
                 }
                 if (second == BUSTER_TAPE_ABI_SSE)
                 {
-                    tape_x_rb(cc, 0x10 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F2, xmm, TAPE_RBP, slot + 8);
+                    tape_x_rb(cc, 0x10 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F2, first == BUSTER_TAPE_ABI_SSE ? 1u : 0u, TAPE_RBP, at + 8);
                 }
                 else if (second != 0)
                 {
-                    tape_x_rb(cc, 0x8b | BUSTER_TAPE_X_W, gp == 0 ? TAPE_RAX : TAPE_RDX, TAPE_RBP, slot + 8);
+                    tape_x_rb(cc, 0x8b | BUSTER_TAPE_X_W, first == BUSTER_TAPE_ABI_INTEGER ? TAPE_RDX : TAPE_RAX, TAPE_RBP, at + 8);
                 }
             }
         }
@@ -10966,8 +10967,9 @@ static __attribute__((noinline)) void tape_cc_parameters(TapeCC* cc, const TapeT
         if (cls == TAPE_CLASS_RECORD)
         {
             const TapeType* const record = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
-            const uint32_t first = record->abi == BUSTER_TAPE_ABI_MEMORY ? 0u : tape_abi_eightbyte(record->abi, 0);
-            const uint32_t second = record->abi == BUSTER_TAPE_ABI_MEMORY ? 0u : tape_abi_eightbyte(record->abi, 1);
+            uint32_t first = 0;
+            uint32_t second = 0;
+            const uint32_t skipped = tape_abi_registers(record->abi, &first, &second);
             const uint32_t need_gp = (first == BUSTER_TAPE_ABI_INTEGER) + (second == BUSTER_TAPE_ABI_INTEGER);
             const uint32_t need_xmm = (first == BUSTER_TAPE_ABI_SSE) + (second == BUSTER_TAPE_ABI_SSE);
             if (__builtin_expect(record->kind == TAPE_TYPE_VECTOR, 0) || tape_cc_record_holds_vector(cc, type))
@@ -10998,25 +11000,28 @@ static __attribute__((noinline)) void tape_cc_parameters(TapeCC* cc, const TapeT
             {
                 tape_cc_bail(cc, "a parameter of an incomplete record type, or of one the path doesn't class");
             }
-            else if (first != 0 && gp + need_gp <= 6u && xmm + need_xmm <= 8u)
+            else if (record->abi != BUSTER_TAPE_ABI_MEMORY && gp + need_gp <= 6u && xmm + need_xmm <= 8u)
             {
+                // Its eightbytes from their registers into a slot of 16 bytes. One of no class came in none: a record
+                // of none (#4694) is its slot alone; one whose first has none, its second (#4698).
                 cc->locals = (int32_t)(((uint32_t)cc->locals + 16u + 15u) & ~15u);
                 binding.disp = -cc->locals;
+                const int32_t at = binding.disp + (int32_t)skipped;
                 if (first == BUSTER_TAPE_ABI_SSE)
                 {
-                    tape_x_rb(cc, 0x11 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F2, xmm++, TAPE_RBP, binding.disp);
+                    tape_x_rb(cc, 0x11 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F2, xmm++, TAPE_RBP, at);
                 }
-                else
+                else if (first != 0)
                 {
-                    tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, tape_arg_gp_regs[gp++], TAPE_RBP, binding.disp);
+                    tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, tape_arg_gp_regs[gp++], TAPE_RBP, at);
                 }
                 if (second == BUSTER_TAPE_ABI_SSE)
                 {
-                    tape_x_rb(cc, 0x11 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F2, xmm++, TAPE_RBP, binding.disp + 8);
+                    tape_x_rb(cc, 0x11 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F2, xmm++, TAPE_RBP, at + 8);
                 }
                 else if (second != 0)
                 {
-                    tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, tape_arg_gp_regs[gp++], TAPE_RBP, binding.disp + 8);
+                    tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, tape_arg_gp_regs[gp++], TAPE_RBP, at + 8);
                 }
             }
             else

@@ -78,7 +78,8 @@ static bool tape_test_linked(const TapeTestPaths* paths)
     // Record varargs (#4303), records with members of aligned typedefs' types passed, returned and shared (#4329),
     // 128-bit integers and __float128 passed, returned, fetched by va_arg and given to libgcc's helpers (#4246), and
     // objects in a section both units name with constructors and destructors of both units (#4252), beside #4252's
-    // own 128-bit values passed, returned and divided.
+    // own 128-bit values passed, returned and divided; and records of eightbytes with no class (empty records, unnamed
+    // bit-fields, #4694, #4698) and with flexible array members (#4695) passed and returned.
     static const char* const programs[][3] = {
         { "variadic record", "tests/tape/linked/va-records-caller.c", "tests/tape/linked/va-records-callee.c" },
         { "aligned typedef record", "tests/tape/linked/aligned-typedef-caller.c", "tests/tape/linked/aligned-typedef-callee.c" },
@@ -86,6 +87,7 @@ static bool tape_test_linked(const TapeTestPaths* paths)
         { "__float128", "tests/tape/linked/float128-caller.c", "tests/tape/linked/float128-callee.c" },
         { "128-bit values", "tests/tape/linked/wide-caller.c", "tests/tape/linked/wide-callee.c" },
         { "sections and constructors", "tests/tape/linked/structors-caller.c", "tests/tape/linked/structors-callee.c" },
+        { "record classes", "tests/tape/linked/record-classes-caller.c", "tests/tape/linked/record-classes-callee.c" },
     };
     for (uint32_t program = 0; program < sizeof(programs) / sizeof(programs[0]) && ok; program += 1)
     {
@@ -123,7 +125,7 @@ static bool tape_test_linked(const TapeTestPaths* paths)
     }
     if (ok)
     {
-        printf("test-tape: weak addresses matched absent, object and shared definitions with PIC and without; record varargs, aligned typedefs' records, 128-bit integers, __float128, 128-bit values and sections with constructors matched Clang -O0/-O2 across caller/callee pairs\n");
+        printf("test-tape: weak addresses matched absent, object and shared definitions with PIC and without; record varargs, aligned typedefs' records, 128-bit integers, __float128, 128-bit values, sections with constructors and records' classes matched Clang -O0/-O2 across caller/callee pairs\n");
     }
     return ok;
 }

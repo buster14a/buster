@@ -1027,7 +1027,15 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   comparison (a NaN's among them) and conversion, static initializers and
   `++`/`--` through pointers. Planted faults (a parameter's, an argument's and
   `va_arg`'s stack alignment, the parameters' registers swapped, the save
-  area's end, a result read from xmm1) each failed a mixed pair. A
+  area's end, a result read from xmm1) each failed a mixed pair. The
+  record-class inputs (#4694, #4695, #4698) pass and return records as clang
+  classes them: an empty record (`struct {}`, `int z[0]`) or one of unnamed
+  bit-fields alone carries nothing (no register, no stack, no result's
+  address), also beside an ordinary member; one whose first eightbyte is
+  only unnamed bit-fields or padding passes its second alone in its class's
+  next register, also past the registers; and a record with a flexible array
+  member (a union's, or a struct ending with such a struct) is memory's.
+  (`va_arg` of a record whose first eightbyte has no class leaves.) A
   matching mistake in both tape objects therefore cannot conceal an ABI
   disagreement.
 
