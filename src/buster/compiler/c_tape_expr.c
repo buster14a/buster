@@ -527,6 +527,8 @@ static __attribute__((noinline, cold)) void tape_cc_hint_effect(TapeCC* cc)
 // An assignment, ++ or -- in an operand that isn't evaluated: -Wunevaluated-expression's (#3820); in a hint's, the
 // hint's (tape_cc_hint_effect). Clang says nothing of one in typeof's operand (#4249); one with a sizeof's around it
 // too leaves, wider than clang, which questions only a sizeof's own operand.
+// One in a constant expression (a static initializer's, an array's size, a case's, a static assertion's) is no constant
+// (#4714): clang's error, which its value folded to a constant would hide. (__builtin_constant_p's argument may hold one.)
 static __attribute__((noinline, cold)) void tape_cc_effect_found(TapeCC* cc)
 {
     if (cc->unevaluated != 0)
@@ -536,15 +538,19 @@ static __attribute__((noinline, cold)) void tape_cc_effect_found(TapeCC* cc)
             tape_cc_bail(cc, "an effect in an operand that isn't evaluated (-Wunevaluated-expression)");
         }
     }
-    else
+    else if (cc->hinted != 0)
     {
         tape_cc_hint_effect(cc);
+    }
+    else if (cc->constant_p == 0)
+    {
+        tape_cc_bail(cc, "an assignment, ++ or -- in a constant expression");
     }
 }
 
 static inline void tape_cc_effect_check(TapeCC* cc)
 {
-    if (__builtin_expect((cc->unevaluated | cc->hinted) != 0, 0))
+    if (__builtin_expect((cc->unevaluated | cc->hinted | cc->constant) != 0, 0))
     {
         tape_cc_effect_found(cc);
     }
@@ -5215,6 +5221,8 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
             else
             {
                 const uint32_t from = tape_cc_decay(cc, v);
+                // (A pointer cast a constant expression evaluates, which no integer constant expression holds, #4714.)
+                cc->constant_pointer_casts += (uint32_t)(cc->constant != 0 && cc->unevaluated == 0 && to == TAPE_CLASS_PTR);
                 // A pointer cast to an integer narrower than itself, but _Bool: clang's -Wpointer-to-int-cast (#3820).
                 if (__builtin_expect(from == TAPE_CLASS_PTR, 0) && to != TAPE_CLASS_BOOL && tape_class_in(to, BUSTER_TAPE_CLASSES_INTEGER) && tape_class_sizes[to] < 8u)
                 {

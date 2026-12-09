@@ -830,6 +830,9 @@ struct TapeCC
     uint32_t live_gp;          // and the registers free there
     uint32_t live_xmm;
     uint32_t constant;         // nesting of constant expressions: a GOT object's name stays its symbol
+    // Casts to a pointer type a constant expression evaluated (#4714): an array's size holds none, which
+    // tape_cc_const_resolve reads before and after (clang folds it with -Wgnu-folding-constant).
+    uint32_t constant_pointer_casts;
     // A declaration's array size the folder doesn't read (c_tape_constants.c, #4244): the reason it gave, which
     // tape_cc_const_int may take back; the suffix being read is the declaration's own outermost (1); a size waits for
     // tape_cc_declaration, its first token's place past the hold, and the hold before it and the one it took.

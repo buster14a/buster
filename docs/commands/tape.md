@@ -1396,6 +1396,16 @@ that the path has no type for still gives an unsupported type); an asm clobber t
 `pop_macro` of a prefixed string. The refusals under `tests/tape/invalid-units/` check each, and the cases under
 `tests/tape/valid-units/` the forms beside them that the path still takes.
 
+An integer constant expression holds no pointer and no assignment (#4714). The folder (`tape_cc_const_fold`) takes a
+cast to an integer type alone, so a pointer cast in an enumerator's value, a bit-field's width, an attribute's argument
+or a member's, a parameter's or a type name's array leaves; the engine's integer constants (`tape_cc_constant_int`'s
+case values and static assertions, `tape_cc_const_resolve`'s deferred array sizes) must have an integer type, and an
+array's size a pointer cast evaluated in (`TapeCC.constant_pointer_casts`, which clang folds with
+-Wgnu-folding-constant) leaves too. An assignment, `++` or `--` in a constant expression (a static initializer's, an
+array's size, a case's, a static assertion's) leaves where its value would have folded to a constant
+(`tape_cc_effect_found`; `__builtin_constant_p`'s argument may hold one). `tests/tape/invalid-units/` has each refusal
+and `tests/tape/valid-units/constant-expressions.c` the forms beside them.
+
 #3817's step 1 makes the path leave every unit the full pipeline would print something for, so that a unit it writes
 is one the full pipeline would write silently. A check is the full pipeline's rule where the path holds what the rule
 reads, and wider where it doesn't (the unit leaves; the floor above says how many silent units that costs). Each check

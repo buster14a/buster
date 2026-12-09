@@ -127,11 +127,13 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_const_resolve(TapeCC* cc
     cc->const_pending = 0;
     cc->pos = cc->hold + cc->const_pending_start;
     TapeValue value;
+    const uint32_t pointer_casts = cc->constant_pointer_casts;
     const bool constant = tape_cc_constant(cc, &value);
     const uint32_t start = cc->hold + cc->const_pending_start;
     const uint32_t cls = tape_cc_class(cc, value.type);
-    if (constant && (value.kind != TAPE_VALUE_IMM || !tape_class_in(cls, BUSTER_TAPE_CLASSES_GP)))
+    if (constant && (value.kind != TAPE_VALUE_IMM || !tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) || cc->constant_pointer_casts != pointer_casts))
     {
+        // (A pointer, or a value a pointer cast made: clang's error, or its fold with -Wgnu-folding-constant, #4714.)
         tape_cc_bail(cc, "an expression that isn't an integer constant where one is needed");
     }
     else if (constant && tape_cc_peek(cc, 0) != TAPE_RBRACKET)

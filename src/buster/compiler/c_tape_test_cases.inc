@@ -7364,6 +7364,13 @@
         .source_path = "tests/tape/valid-units/braced-scalars.c",
     },
     {
+        .name = "address constants, sizeof of a pointer cast, integer casts and a function's own assignments beside constant expressions stay on the path (#4714)",
+        .argument = 17,
+        .expected = 65,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/constant-expressions.c",
+    },
+    {
         .name = "constants wider than their targets where no path reaches them, and bit patterns, stay on the path with warnings (#4530)",
         .argument = 17,
         .expected = 24,
