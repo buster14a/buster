@@ -190,6 +190,8 @@ static __attribute__((noinline, cold)) bool tape_cc_resolve_builtin(TapeCC* cc, 
 // Code that isn't kept. Its bytes go to the scratch span, its relocations nowhere, and the registers and values of
 // the kept code come back as they were.
 
+static __attribute__((noinline, cold)) void tape_cc_const_skipped(TapeCC* cc, const TapeValue* v);
+
 static void tape_cc_dead_enter(TapeCC* cc)
 {
     if (cc->dead == 0)
@@ -1310,6 +1312,11 @@ static __attribute__((noinline, cold)) void tape_cc_format_check(TapeCC* cc, uin
         if (literal_count == 0)
         {
             reason = listed && argc == first ? "a format that isn't a string literal, without data arguments (-Wformat-security)" : NULL;
+#if BUSTER_TAPE_WALL
+            // -Wformat=2's -Wformat-nonliteral (#4648): any format that isn't a literal, in the -Wall variant (wider than
+            // clang, which is quiet on one that is a parameter of a function whose own format attribute names it).
+            reason = reason == NULL && (cc->request->wall_families & BUSTER_C_TAPE_WALL_FORMAT_NONLITERAL) != 0 ? "a format that isn't a string literal (-Wformat-nonliteral)" : reason;
+#endif
         }
         for (uint32_t literal = 0; literal < literal_count && reason == NULL; literal += 1)
         {
@@ -5226,6 +5233,13 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                 {
                     tape_cc_bail_warning(cc, "an integer cast to a pointer wider than it (-Wint-to-pointer-cast)");
                 }
+#if BUSTER_TAPE_WALL
+                if (to == TAPE_CLASS_RECORD && from == TAPE_CLASS_RECORD)
+                {
+                    // (-Wpedantic's "C99 forbids casting nonscalar type to the same type", #4648: wider, a vector's too.)
+                    BUSTER_TAPE_WALL_PEDANTIC(cc, "a cast of a record to its own type (-Wpedantic)");
+                }
+#endif
                 if (!tape_class_in(to, BUSTER_TAPE_CLASSES_TRUTH | BUSTER_TAPE_CLASSES_WIDE128) && !(to == TAPE_CLASS_RECORD && from == TAPE_CLASS_RECORD))
                 {
                     tape_cc_bail(cc, "a cast to a type that isn't scalar");
@@ -5269,6 +5283,10 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
             if ((op.flags & BUSTER_TAPE_OP_CONSTANT) != 0 && ((op.flags & BUSTER_TAPE_OP_TRUE) != 0) != is_and)
             {
                 // 0 && b, 1 || b: the right operand's code isn't kept.
+                if (__builtin_expect(cc->const_ice != 0, 0))
+                {
+                    tape_cc_const_skipped(cc, b);
+                }
                 tape_cc_discard(cc, b);
                 tape_cc_dead_leave(cc);
                 *b = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = !is_and };
@@ -5342,6 +5360,10 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                     }
                     known = second & (y[-1].kind == TAPE_VALUE_IMM) & (y[-1].imm != 0) & tape_class_in(tape_cc_class(cc, y[-1].type), BUSTER_TAPE_CLASSES_INTEGER);
                     cc->last |= known * BUSTER_TAPE_LAST_CONSTANT_TRUTH;
+                    if (__builtin_expect(cc->const_ice != 0, 0))
+                    {
+                        tape_cc_const_skipped(cc, y);
+                    }
                     tape_cc_discard(cc, y);
                     cc->vtop -= 1;
                     tape_cc_dead_leave(cc);
@@ -6356,6 +6378,10 @@ static __attribute__((noinline)) TapeExprState tape_expr_colon(TapeCC* cc)
                 op->b = x->type;
                 op->c = cls | (x->kind == TAPE_VALUE_IMM && x->imm == 0 ? 0x100u : 0u) |
                         (x->kind == TAPE_VALUE_IMM && x->imm != 0 && tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) ? 0x200u : 0u);
+                if (__builtin_expect(cc->const_ice != 0, 0))
+                {
+                    tape_cc_const_skipped(cc, x);
+                }
                 if (__builtin_expect(x->kind == TAPE_VALUE_IMM, 0) && tape_cc_skipped_width_arm(cc, x, cc->last))
                 {
                     tape_cc_bail_warning(cc, "a constant conditional's skipped arm as wide as a narrower signed type (-Wconstant-conversion)");
