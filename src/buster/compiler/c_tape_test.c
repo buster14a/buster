@@ -7806,6 +7806,186 @@ static bool tape_test_lean_outputs(TapeTestPaths* paths, const char* tape_log)
     return ok;
 }
 
+// -g by default (#4262): every option that asks for source lines sends a plain -c to the tape path, which writes its
+// debug information. The full pipeline writes the same DWARF 5 for each of them (the level, the version, -gsplit-dwarf,
+// -gz and the rest change none of its bytes; the options that would remap paths or directories are refused before
+// either path), so each spelling's object is plain -g's, byte for byte, the path's, with .debug_info, and runs; -g0
+// after it is no -g. -S -g prints the same object's text with its debug sections, and a -c of two files with -g gives
+// each unit the path's object with its debug information (check_units_tape). The path logs no reason for any of them.
+static bool tape_test_debug_options(TapeTestPaths* paths, const char* tape_log)
+{
+    static const char source[] =
+        "struct tape_point { long x; long y; };\n"
+        "static long tape_square(long v) { return v * v; }\n"
+        "long run(long x)\n"
+        "{\n"
+        "    struct tape_point p = { x, x + 1 };\n"
+        "    return tape_square(p.x) + tape_square(p.y);\n"
+        "}\n";
+    static const struct
+    {
+        const char* options[2];
+        bool debug;
+    } runs[] = {
+        { { "-g", NULL }, true },
+        { { NULL, NULL }, false },
+        { { "-g1", NULL }, true },
+        { { "-g3", NULL }, true },
+        { { "-ggdb", NULL }, true },
+        { { "-gline-tables-only", NULL }, true },
+        { { "-gmlt", NULL }, true },
+        { { "-gline-directives-only", NULL }, true },
+        { { "-gdwarf-4", NULL }, true },
+        { { "-gdwarf-5", NULL }, true },
+        { { "-gdwarf64", NULL }, true },
+        { { "-gmodules", NULL }, true },
+        { { "-g", "-gsplit-dwarf" }, true },
+        { { "-g", "-gz" }, true },
+        { { "-g", "-gz=zstd" }, true },
+        { { "-g", "-gno-column-info" }, true },
+        { { "-g", "-gembed-source" }, true },
+        { { "-g", "-gstrict-dwarf" }, true },
+        { { "-g", "-g0" }, false },
+    };
+    char second[sizeof(paths->source) + 8];
+    snprintf(second, sizeof(second), "%s.b.c", paths->source);
+    bool ok = tape_test_write(paths->source, source, sizeof(source) - 1u);
+    uint8_t* plain_g = NULL;
+    uint64_t plain_g_size = 0;
+    uint8_t* plain = NULL;
+    uint64_t plain_size = 0;
+    for (uint32_t r = 0; ok && r < sizeof(runs) / sizeof(runs[0]); r += 1)
+    {
+        char* arguments[10];
+        int count = 0;
+        arguments[count++] = (char*)"buster";
+        arguments[count++] = (char*)"-c";
+        arguments[count++] = (char*)"-w";
+        for (uint32_t o = 0; o < 2; o += 1)
+        {
+            if (runs[r].options[o] != NULL)
+            {
+                arguments[count++] = (char*)runs[r].options[o];
+            }
+        }
+        arguments[count++] = paths->source;
+        arguments[count++] = (char*)"-o";
+        arguments[count++] = paths->object;
+        arguments[count] = NULL;
+        (void)unlink(paths->object);
+        (void)unlink(tape_log);
+        const int status = tape_test_driver(arguments, count, tape_log);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        const bool has_debug = object != NULL && memmem(object, (size_t)size, ".debug_info", 11) != NULL;
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        const uint8_t* const expected = runs[r].debug ? plain_g : plain;
+        const uint64_t expected_size = runs[r].debug ? plain_g_size : plain_size;
+        const bool same = expected == NULL || (expected_size == size && memcmp(expected, object, (size_t)size) == 0);
+        const bool passed = status == 0 && by_tape && has_debug == runs[r].debug && lines == 0 && same && tape_test_call(object, size, "a -g option's unit", 5, 61);
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: -g by default, %s%s%s: status %d, the object %s%s, %u lines of the tape path's reasons (expected 0)%s\n",
+                    runs[r].options[0] != NULL ? runs[r].options[0] : "no -g", runs[r].options[1] != NULL ? " " : "", runs[r].options[1] != NULL ? runs[r].options[1] : "", status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is the full pipeline's", has_debug == runs[r].debug ? "" : runs[r].debug ? " without .debug_info" : " with .debug_info",
+                    lines, same ? "" : runs[r].debug ? ", not plain -g's bytes" : ", not the plain object's bytes");
+        }
+        if (passed && r == 0)
+        {
+            plain_g = object;
+            plain_g_size = size;
+        }
+        else if (passed && r == 1)
+        {
+            plain = object;
+            plain_size = size;
+        }
+        else
+        {
+            free(object);
+        }
+        ok = passed;
+    }
+    // -S -g: the text of plain -g's object, with its debug sections.
+    if (ok)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-S", (char*)"-w", (char*)"-g", paths->source, (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        const int status = tape_test_driver(arguments, 7, tape_log);
+        uint64_t size = 0;
+        uint8_t* const text = tape_test_read(paths->object, &size);
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        ok = status == 0 && text != NULL && memmem(text, (size_t)size, "buster tape", 11) != NULL && memmem(text, (size_t)size, ".debug_info", 11) != NULL && lines == 0;
+        if (!ok)
+        {
+            fprintf(stderr, "test-tape: -g by default, -S -g: status %d, the text %s, %u lines of the tape path's reasons (expected 0)\n", status,
+                    text == NULL ? "is missing" : "isn't the tape path's with .debug_info", lines);
+        }
+        free(text);
+    }
+    // A -c of two files with -g: each unit's object is the path's with its debug information.
+    if (ok)
+    {
+        static const char other[] = "long other(long x) { return x - 1; }\n";
+        ok = tape_test_write(second, other, sizeof(other) - 1u);
+        char directory[sizeof(paths->object)];
+        snprintf(directory, sizeof(directory), "%s", paths->object);
+        char* const slash = strrchr(directory, '/');
+        const bool placed = ok && slash != NULL;
+        if (placed)
+        {
+            *slash = 0;
+        }
+        // The driver writes each unit's object in the working directory, by its source's name.
+        char cwd[1024];
+        const bool moved = placed && getcwd(cwd, sizeof(cwd)) != NULL && chdir(directory) == 0;
+        if (moved)
+        {
+            char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-w", (char*)"-g", paths->source, second, NULL };
+            const int status = tape_test_driver(arguments, 6, tape_log);
+            const char* const names[2] = { strrchr(paths->source, '/') + 1, strrchr(second, '/') + 1 };
+            uint32_t by_tape = 0;
+            for (uint32_t u = 0; u < 2; u += 1)
+            {
+                char object_name[sizeof(second) + 8];
+                snprintf(object_name, sizeof(object_name), "%s", names[u]);
+                char* const dot = strrchr(object_name, '.');
+                if (dot != NULL)
+                {
+                    snprintf(dot, sizeof(object_name) - (size_t)(dot - object_name), ".o");
+                }
+                uint64_t size = 0;
+                uint8_t* const object = tape_test_read(object_name, &size);
+                by_tape += object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL && memmem(object, (size_t)size, ".debug_info", 11) != NULL;
+                free(object);
+                (void)unlink(object_name);
+            }
+            bool logged = false;
+            const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+            ok = status == 0 && by_tape == 2 && lines == 0;
+            if (!ok)
+            {
+                fprintf(stderr, "test-tape: -g by default, -c -g of two files: status %d, %u of 2 objects the tape path's with .debug_info, %u lines of the tape path's reasons (expected 0)\n", status, by_tape,
+                        lines);
+            }
+            ok = chdir(cwd) == 0 && ok;
+        }
+        else
+        {
+            ok = false;
+            fprintf(stderr, "test-tape: -g by default, -c -g of two files: couldn't enter the test's directory\n");
+        }
+        (void)unlink(second);
+    }
+    (void)unlink(paths->object);
+    free(plain_g);
+    free(plain);
+    return ok;
+}
+
 // The target's features and functions' target attributes (#3820), each unit compiled by the driver for the target
 // named: one whose code or calls clang's check of target features, or its AVX calling convention, takes otherwise than
 // the path would leaves the path for the reason given; one the features allow is the path's. (The full pipeline's
@@ -10092,9 +10272,9 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     }
     // The driver's order (c_checker_driver.c, #3820): a plain -c goes to the path first, and a unit it reads and leaves
     // goes to the full pipeline, which writes the dependency rule where one is wanted too (the path writes one of a
-    // unit it compiles); --no-tape sends it to the full pipeline alone, and so does -g, but where --tape asks (#3817's
-    // step 2). The unit is one the path leaves and the full pipeline compiles: an asm statement that is no template of
-    // this path's table.
+    // unit it compiles); --no-tape sends it to the full pipeline alone. -g goes to the path as a plain -c does (#4262),
+    // --tape or not. The unit is one the path leaves and the full pipeline compiles: an asm statement that is no
+    // template of this path's table.
     bool driver = false;
     if (ok && main_source_command_pooled != NULL)
     {
@@ -10111,8 +10291,10 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             { "a plain -c", NULL, false, false, 1, "inline assembly" },
             { "--no-tape", "--no-tape", false, false, 0, NULL },
             { "-MD", NULL, true, false, 1, "inline assembly" },
-            { "-g", NULL, false, true, 0, NULL },
+            { "-g", NULL, false, true, 1, "inline assembly" },
             { "--tape -g", "--tape", false, true, 1, "inline assembly" },
+            { "--no-tape -g", "--no-tape", false, true, 0, NULL },
+            { "-gline-tables-only", "-gline-tables-only", false, false, 1, "inline assembly" },
         };
         char tape_log[sizeof(paths.source) + 16];
         char rule[sizeof(paths.source) + 16];
@@ -10171,6 +10353,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_dependency_rules(&paths, tape_log);
         driver = driver && tape_test_array_alignment(&paths, tape_log);
         driver = driver && tape_test_lean_outputs(&paths, tape_log);
+        driver = driver && tape_test_debug_options(&paths, tape_log);
         ok = ok && driver;
     }
     if (ok)
