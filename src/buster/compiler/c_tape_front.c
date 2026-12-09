@@ -3144,7 +3144,7 @@ static __attribute__((noinline, cold)) BUSTER_TAPE_PRESERVE_MOST const TapeSlot*
 }
 
 static __attribute__((noinline, cold)) BUSTER_TAPE_PRESERVE_MOST void front_lex_names_reindex(
-    const uint8_t* text, const uint32_t* bnames, uint64_t* tile_hl, uint32_t start, uint32_t rem, uint32_t pmask)
+    const uint8_t* text, const uint32_t* bnames, uint32_t* tile_off, uint32_t start, uint32_t rem, uint32_t pmask)
 {
     for (uint32_t rk = start; rk < rem; rk += 1u)
     {
@@ -3152,7 +3152,7 @@ static __attribute__((noinline, cold)) BUSTER_TAPE_PRESERVE_MOST void front_lex_
         const uint32_t rl = bnames[rk * 2u + 1u] - rs;
         const __m256i rv = tape_ident_first32_padded(text + rs, rl);
         const uint32_t rh = tape_ident_name_hash(rv, text + rs, rl);
-        tile_hl[rk] = ((uint64_t)rl << 32) | ((rh & pmask) << 5);
+        tile_off[rk] = (rh & pmask) << 5;
     }
 }
 
@@ -3169,7 +3169,8 @@ static inline __attribute__((always_inline)) uint8_t front_lex_names_text_impl(T
     uint32_t hit_count = record_hits ? sink->hit_count : 0u;
     uint8_t kinds_or = 0;
     _Alignas(16) __m128i tile_keys[128];
-    _Alignas(16) uint64_t tile_hl[128];
+    _Alignas(16) uint32_t tile_off[128];
+    _Alignas(16) uint16_t tile_len[128];
     for (uint32_t base = 0; base < name_tokens; base += 128u)
     {
         const uint32_t rem = name_tokens - base < 128u ? name_tokens - base : 128u;
@@ -3183,15 +3184,15 @@ static inline __attribute__((always_inline)) uint8_t front_lex_names_text_impl(T
             tile_keys[j] = _mm256_castsi256_si128(v);
             const uint32_t h = tape_ident_name_hash(v, text + s, l);
             const uint32_t byte_off = (h & pmask) << 5;
-            tile_hl[j] = ((uint64_t)l << 32) | byte_off;
+            tile_off[j] = byte_off;
+            tile_len[j] = (uint16_t)l;
             _mm_prefetch((const char*)((const uint8_t*)slots + byte_off), _MM_HINT_T0);
         }
         for (uint32_t j = 0; j < rem; j += 1u)
         {
             const __m128i key = tile_keys[j];
-            const uint64_t hl = tile_hl[j];
-            const uint32_t byte_off = (uint32_t)hl;
-            const uint32_t length = (uint32_t)(hl >> 32);
+            const uint32_t byte_off = tile_off[j];
+            const uint32_t length = tile_len[j];
             const TapeSlot* const pair = (const TapeSlot*)((const uint8_t*)slots + byte_off);
             const uint32_t differs_first = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
             const uint32_t differs_second = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) | (pair[1].length ^ length);
@@ -3220,7 +3221,7 @@ static inline __attribute__((always_inline)) uint8_t front_lex_names_text_impl(T
                 {
                     slots = F->tape->idents.slots;
                     pmask = F->tape->idents.mask & ~1u;
-                    front_lex_names_reindex(text, bnames, tile_hl, j + 1u, rem, pmask);
+                    front_lex_names_reindex(text, bnames, tile_off, j + 1u, rem, pmask);
                 }
             }
             const uint32_t index = bwords[j];
@@ -3242,20 +3243,21 @@ static inline __attribute__((always_inline)) uint8_t front_lex_names_text_impl(T
     return kinds_or;
 }
 
-// Unified TapeSlot lookup with 128-entry prefetch tile, 1-cache-line unmasked prefix load, 2-op hardware CRC32Q
-// hashing, and branchless inline hits (#3743).
-static __attribute__((noinline)) uint8_t front_lex_names_text(TapeFront* F, FrontSink* sink, uint32_t name_tokens, bool record_hits)
+static __attribute__((noinline)) uint8_t front_lex_names_text_hits(TapeFront* F, FrontSink* sink, uint32_t name_tokens)
 {
-    uint8_t kinds_or = 0;
-    if (__builtin_expect(record_hits, 1))
-    {
-        kinds_or = front_lex_names_text_impl(F, sink, name_tokens, true);
-    }
-    else
-    {
-        kinds_or = front_lex_names_text_impl(F, sink, name_tokens, false);
-    }
-    return kinds_or;
+    return front_lex_names_text_impl(F, sink, name_tokens, true);
+}
+
+static __attribute__((noinline, cold)) uint8_t front_lex_names_text_plain(TapeFront* F, FrontSink* sink, uint32_t name_tokens)
+{
+    return front_lex_names_text_impl(F, sink, name_tokens, false);
+}
+
+// Unified TapeSlot lookup with 128-entry prefetch tile, split tile_off/tile_len, 2-op hardware CRC32Q hashing,
+// and dedicated no-spill hot function for record_hits=true (#3743, #4638).
+static inline uint8_t front_lex_names_text(TapeFront* F, FrontSink* sink, uint32_t name_tokens, bool record_hits)
+{
+    return __builtin_expect(record_hits, 1) ? front_lex_names_text_hits(F, sink, name_tokens) : front_lex_names_text_plain(F, sink, name_tokens);
 }
 
 // Compact inline 2-slot TapeSlot lookup for preprocessor directive lines: zero function calls and zero meta/ids loads (#3743).

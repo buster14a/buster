@@ -64,7 +64,7 @@ c_tape.c tape_cc_convert_float
 c_tape.c tape_cc_call_ask
 c_tape.c tape_cc_decay_slow
 c_tape.c front_lex_plain
-c_tape.c front_lex_names_text
+c_tape.c front_lex_names_text_hits
 c_tape.c front_lex_text_into
 c_tape.c front_window_fill
 c_tape.c front_segment
