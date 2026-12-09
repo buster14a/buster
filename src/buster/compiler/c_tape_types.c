@@ -4176,6 +4176,8 @@ static bool tape_cc_const_fold(TapeCC* cc, TapeConst* result)
         ok = false;
     }
     *result = ok ? values[0] : (TapeConst){ 0 };
+    // (tape_const_binary's result leaves it unset: the folder's constant never waits.)
+    result->variable = 0;
     return ok;
 }
 
@@ -4191,7 +4193,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_variable_array_of(TapeCC
 // An integer constant expression inside a type, at the current token: folded here. Where the folder meets what it
 // doesn't read in a declaration's own outermost array size (TapeCC.array_suffix), the size waits, its tokens held from
 // its first, for the declaration to read it by the expression's engine (c_tape_constants.c): `variable` says so.
-static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
+static __attribute__((noinline)) bool tape_cc_const_suffix(TapeCC* cc, TapeConst* result)
 {
     const uint32_t hold = cc->hold;
     const uint32_t held = hold < cc->pos ? hold : cc->pos;
@@ -4200,7 +4202,7 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
     const bool bailing = cc->bail != NULL;
     bool read = tape_cc_const_fold(cc, result);
     bool waits = false;
-    if (__builtin_expect(!read && !bailing && cc->bail == cc->const_unread && cc->array_suffix != 0, 0))
+    if (__builtin_expect(!read && !bailing && cc->bail == cc->const_unread, 0))
     {
         read = tape_cc_const_defer(cc, start, hold, held, result);
         waits = read && result->variable != 0;
@@ -4208,6 +4210,12 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
     const uint32_t moved = held - cc->hold;
     cc->hold = waits ? cc->hold : (hold == UINT32_MAX ? UINT32_MAX : hold - moved);
     return read;
+}
+
+static inline bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
+{
+    // (Only a declaration's own outermost size may wait: every other constant is the folder's alone.)
+    return __builtin_expect(cc->array_suffix == 0, 1) ? tape_cc_const_fold(cc, result) : tape_cc_const_suffix(cc, result);
 }
 
 static int64_t tape_cc_const_int_value(TapeCC* cc)
@@ -5310,6 +5318,47 @@ static inline void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator*
     else if (!tape_cc_fast_fn_declarator(cc, base, out))
     {
         tape_cc_declarator_complex(cc, base, out);
+    }
+}
+
+static __attribute__((noinline, cold)) uint32_t tape_cc_const_resolve(TapeCC* cc, uint32_t placeholder);
+
+// tape_cc_declaration's declarator past the plain ones: its own outermost array's size the folder doesn't read waits
+// (TapeCC.array_declaration) and is read here by the expression's engine (c_tape_constants.c). Only tape_cc_declaration
+// calls it, which the engine never does.
+static __attribute__((noinline)) void tape_cc_declaration_complex(TapeCC* cc, uint32_t base, TapeDeclarator* out)
+{
+    cc->array_declaration = 1;
+    tape_cc_declarator_complex(cc, base, out);
+    cc->array_declaration = 0;
+    if (__builtin_expect(cc->const_pending != 0, 0))
+    {
+        out->type = tape_cc_const_resolve(cc, out->type);
+#if BUSTER_TAPE_DWARF
+        out->dtype = out->type;
+#endif
+    }
+}
+
+// A declaration's declarator (tape_cc_declaration): tape_cc_declarator's, but for the complex one's sizes.
+static inline void tape_cc_declaration_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
+{
+    memset(out, 0, sizeof(*out));
+    out->type = base;
+#if BUSTER_TAPE_DWARF
+    TapeDwarf* const dw = cc->dwarf;
+    dw->declarator_base = dw->spec_type == base ? dw->spec_dtype : base;
+#endif
+    if (tape_cc_plain_declarator(cc, base, &out->type, &out->name, &out->own_const))
+    {
+#if BUSTER_TAPE_DWARF
+        out->dtype = dw->declarator_dtype;
+        out->place = dw->declarator_place;
+#endif
+    }
+    else if (!tape_cc_fast_fn_declarator(cc, base, out))
+    {
+        tape_cc_declaration_complex(cc, base, out);
     }
 }
 

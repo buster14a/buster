@@ -10,14 +10,15 @@
 //
 // A declaration's own outermost array size (`T name[size]`, its declarator's first suffix at the name's level: a
 // declaration at file scope or in a block, not a member, a parameter or a type name) may still be read by the engine,
-// from tape_cc_declaration, which the engine never calls. Where the folder meets what it doesn't read there, it gives
-// its reason by tape_cc_const_unread instead of tape_cc_bail's; tape_cc_const_int takes it back (tape_cc_const_defer),
-// passes over the size to its `]`, keeps its tokens held (TapeCC.hold) and the declarator makes an array marked
-// variable (BUSTER_TAPE_MARK_VARIABLE), not complete. After the declarator, tape_cc_declaration reads the size by the
-// engine in its constant mode (tape_cc_const_resolve, as a static assertion's or a case's: code that isn't kept, typed
-// as the engine types an operand, its diagnostics the engine's) and makes the array of that size: `_Generic`, type names
-// with declarators (`sizeof(int (*)(int))`), joined and wide string literals, a function's size and alignment, a
-// floating constant a cast makes an integer. Anything that isn't an integer constant expression leaves as before.
+// from tape_cc_declaration's declarator (tape_cc_declaration_complex), which only tape_cc_declaration calls and the
+// engine never does. Where the folder meets what it doesn't read there, it gives its reason by tape_cc_const_unread
+// instead of tape_cc_bail's; tape_cc_const_int takes it back (tape_cc_const_defer), passes over the size to its `]`,
+// keeps its tokens held (TapeCC.hold) and the declarator makes an array marked variable (BUSTER_TAPE_MARK_VARIABLE),
+// not complete. After the declarator, tape_cc_const_resolve reads the size by the engine in its constant mode (as a
+// static assertion's or a case's: code that isn't kept, typed as the engine types an operand, its diagnostics the
+// engine's) and makes the array of that size: `_Generic`, type names with declarators (`sizeof(int (*)(int))`), joined
+// and wide string literals, a function's size and alignment, a floating constant a cast makes an integer. Anything that
+// isn't an integer constant expression leaves as before.
 //
 // Everywhere else (an enumerator's value, a bit-field's width, an attribute's argument, a member's or a parameter's
 // array, a type name's) what the folder doesn't read leaves the path: those constants are read inside the specifiers.
