@@ -105,6 +105,68 @@ static const TapeTestOrder tape_test_orders[] = {
 
 static const TapeTestRefusal tape_test_refusals[] = {
     {
+        // clang reads a comment between a skipped line's # and its name as white space: the #else is one (#4688).
+        .name = "a comment between a skipped line's # and its #else (#4688)",
+        .source = "long run(long x)\n{\n    long r = 1;\n#if 0\n#/* never */else\n    r = 2;\n#endif\n    return r + x;\n}\n",
+        .reason = "a comment or a NUL after a skipped line's #",
+    },
+    {
+        .name = "a NUL between a skipped line's # and its #else (#4688)",
+        .source_path = "tests/tape/skipped-groups/nul-after-hash.c",
+        .reason = "a comment or a NUL after a skipped line's #",
+    },
+    {
+        // The line's 64 bytes from the #if's newline have no #: the scan jumped past them to the next mark (#4688).
+        .name = "a universal character name clang refuses in a skipped group, far from any # (#4688)",
+        .source = "#if 0\nint \\u0041 = 1; /* the rest of this line is longer than one 64-byte block, and has no mark */\n#endif\nint x;\n",
+        .reason = "a universal character name clang refuses, in a skipped group",
+    },
+    {
+        // Before C23 clang warns of an #elifdef wherever it is, a skipped group's nested conditional too (#4688).
+        .name = "an #elifdef in a skipped group's nested conditional (#4688)",
+        .source = "#if 0\n#if 0\nint a;\n#elifdef __STDC__\nint b;\n#endif\n#endif\nint v = 1;\n",
+        .reason = "#elifdef or #elifndef",
+    },
+    {
+        // clang ignores the pragma in the main file and says so (#4691).
+        .name = "#pragma GCC system_header in the main file (#4691)",
+        .source = "#pragma GCC system_header\nint x;\n",
+        .reason = "#pragma system_header in the main file",
+        .loud = true,
+    },
+    {
+        // Another white space between a stringifying # and its parameter is another definition (#4691).
+        .name = "a function-like macro redefined with white space after its # (#4691)",
+        .source = "#define STR(x) #x\n#define STR(x) # x\nconst char *s = STR(a);\n",
+        .reason = "a macro redefined",
+    },
+    {
+        .name = "a function-like macro redefined with a comment after its # (#4691)",
+        .source = "#define STR(x) (# x)\n#define STR(x) (#x)\nconst char *s = STR(a);\n",
+        .reason = "a macro redefined",
+    },
+    {
+        // E expands to nothing after the name: clang's error, missing ')' after 'defined' (#4691).
+        .name = "defined( with a macro of nothing between its name and its ) (#4691)",
+        .source = "#define E\n#if defined(A E)\n#endif\nint x;\n",
+        .reason = "a defined( whose name no ) follows",
+    },
+    {
+        .name = "an #if of 1,024 ! before its operand (#4691)",
+        .source_path = "tests/tape/skipped-groups/if-1024-nots.c",
+    },
+    {
+        // The tokens after the _Pragma were lexed before it ran (#4692).
+        .name = "a name poisoned by _Pragma (#4692)",
+        .source = "_Pragma(\"GCC poison zz\")\nint zz;\n",
+        .reason = "a _Pragma that poisons a name",
+    },
+    {
+        .name = "a poisoned name made by ## (#4692)",
+        .source = "#pragma GCC poison zz\n#define CAT(a, b) a##b\nint CAT(z, z);\n",
+        .reason = "a name #pragma GCC poison poisoned, made by ## after the pragma",
+    },
+    {
         // Two definitions of one name, the second's by its asm label: clang's error.
         .name = "an asm label that defines a name the unit defines (#4620)",
         .source = "int target(int x) { return x + 1; }\n"
@@ -6901,6 +6963,42 @@ static bool tape_test_search(const TapeTestPaths* paths, const char* directory)
             fprintf(stderr, "test-tape: the search directories: a directory asked of __has_include: the path answered %d (%s)\n", status, bail != NULL ? bail : "no reason");
             ok = false;
         }
+        // `b/pipe.h` is a FIFO no process writes (#4704): opening it must not wait for a writer, and what is no regular
+        // file leaves, asked of __has_include or included. `b/loop.h` is a symbolic link to itself (#4691): a candidate
+        // that can't be opened for another reason than its absence is clang's fatal error, not the next directory's.
+        char pipe_path[sizeof(path)];
+        char loop_path[sizeof(path)];
+        (void)snprintf(pipe_path, sizeof(pipe_path), "%s/b/pipe.h", root);
+        (void)snprintf(loop_path, sizeof(loop_path), "%s/b/loop.h", root);
+        const bool special = mkfifo(pipe_path, 0600) == 0 && symlink("loop.h", loop_path) == 0;
+        static const struct
+        {
+            const char* name;
+            const char* source;
+            const char* reason;
+        } odd[] = {
+            { "a FIFO asked of __has_include", "#if __has_include(<pipe.h>)\n#endif\nlong run(long v)\n{\n    return v;\n}\n", "a file __has_include found can't be read" },
+            { "a FIFO included", "#include <pipe.h>\nlong run(long v)\n{\n    return v;\n}\n", "an included file that can't be read" },
+            { "a loop of symbolic links included", "#include <loop.h>\nlong run(long v)\n{\n    return v;\n}\n", "an include candidate that can't be opened" },
+            { "a loop of symbolic links asked of __has_include", "#if __has_include(<loop.h>)\n#endif\nlong run(long v)\n{\n    return v;\n}\n", "an include candidate that can't be opened" },
+        };
+        for (uint32_t i = 0; special && i < sizeof(odd) / sizeof(odd[0]); i += 1)
+        {
+            const char* odd_bail = NULL;
+            const int odd_status = tape_test_write(paths->source, odd[i].source, strlen(odd[i].source)) ? tape_test_compile(paths, 0, 0, &odd_bail) : -1;
+            if (odd_status != 1 || odd_bail == NULL || strcmp(odd_bail, odd[i].reason) != 0)
+            {
+                fprintf(stderr, "test-tape: the search directories: %s: the path answered %d (%s)\n", odd[i].name, odd_status, odd_bail != NULL ? odd_bail : "no reason");
+                ok = false;
+            }
+        }
+        if (!special)
+        {
+            fprintf(stderr, "test-tape: the search directories: a FIFO and a symbolic link can't be made under %s\n", directory);
+            ok = false;
+        }
+        (void)unlink(pipe_path);
+        (void)unlink(loop_path);
         tape_test_directories = NULL;
         tape_test_directory_count = 0;
     }
@@ -8688,6 +8786,92 @@ static bool tape_test_lean_outputs(TapeTestPaths* paths, const char* tape_log)
         }
         ok = ok && passed;
         free(output);
+    }
+    (void)unlink(paths->object);
+    return ok;
+}
+
+// A NUL byte before a skipped group's #else (#4688, tests/tape/skipped-groups/nul-before-hash.c), compiled by the
+// driver (a program case's text is read as a C string, which its NUL would end): clang reads the NUL as white space in
+// a group it skips, so the #else is its line's first token. The object is the path's, its log empty, and run(5) is 7.
+static bool tape_test_skipped_nul(TapeTestPaths* paths, const char* tape_log)
+{
+    char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"tests/tape/skipped-groups/nul-before-hash.c", (char*)"-o", paths->object, NULL };
+    (void)unlink(paths->object);
+    (void)unlink(tape_log);
+    const int status = tape_test_driver(arguments, 5, tape_log);
+    uint64_t size = 0;
+    uint8_t* const object = tape_test_read(paths->object, &size);
+    bool logged = false;
+    const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+    const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+    bool ok = status == 0 && by_tape && lines == 0;
+    if (!ok)
+    {
+        fprintf(stderr, "test-tape: a NUL before a skipped group's #else: status %d, the object %s, %u lines of the tape path's reasons (expected 0)\n", status,
+                object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is the full pipeline's", lines);
+    }
+    ok = ok && tape_test_call(object, size, "a NUL before a skipped group's #else", 5, 7);
+    free(object);
+    (void)unlink(paths->object);
+    return ok;
+}
+
+// The command line's -D and -U (#4690, #4691): a value with a line's end or a final backslash, which the text the front
+// reads them from can't hold as clang's one line, leaves; so does a definition that another one on the command line or
+// a predefined macro's differs from (clang's -Wmacro-redefined) and an #undef of a macro the language defines
+// (-Wbuiltin-macro-redefined), and the full pipeline writes the object. A definition given twice alike, and one undefined
+// and given again, are the path's, its log empty.
+static bool tape_test_command_line_macros(TapeTestPaths* paths, const char* tape_log)
+{
+    static const char source[] = "#ifdef CMDX\nint cmd_value = CMDX;\n#endif\nint cmd_unit;\n";
+    static const struct
+    {
+        const char* options[3];
+        const char* reason;   // NULL: the path's object
+    } runs[] = {
+        { { "-DCMDY=a\\", "-DCMDX=1", NULL }, "a -D or -U with a line's end or a final backslash" },
+        { { "-DCMDY=1\n#define CMDZ 2", NULL, NULL }, "a -D or -U with a line's end or a final backslash" },
+        { { "-UCMDY\n#define CMDZ 2", NULL, NULL }, "a -D or -U with a line's end or a final backslash" },
+        { { "-DCMDX=1", "-DCMDX=2", NULL }, "a macro redefined" },
+        { { "-Dlinux=2", NULL, NULL }, "a macro redefined" },
+        { { "-U__STDC__", NULL, NULL }, "a macro the language defines, undefined" },
+        { { "-D__STDC_HOSTED__=1", NULL, NULL }, "a macro the language defines, redefined" },
+        { { "-DCMDX=1", "-DCMDX=1", NULL }, NULL },
+        { { "-DCMDX=1", "-UCMDX", "-DCMDX=2" }, NULL },
+    };
+    bool ok = tape_test_write(paths->source, source, sizeof(source) - 1u);
+    for (uint32_t r = 0; ok && r < sizeof(runs) / sizeof(runs[0]); r += 1)
+    {
+        char* arguments[12];
+        int count = 0;
+        arguments[count++] = (char*)"buster";
+        arguments[count++] = (char*)"-c";
+        for (uint32_t o = 0; o < 3u && runs[r].options[o] != NULL; o += 1)
+        {
+            arguments[count++] = (char*)runs[r].options[o];
+        }
+        arguments[count++] = paths->source;
+        arguments[count++] = (char*)"-o";
+        arguments[count++] = paths->object;
+        arguments[count] = NULL;
+        (void)unlink(paths->object);
+        (void)unlink(tape_log);
+        const int status = tape_test_driver_quiet(arguments, count, tape_log);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool named = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, runs[r].reason, &named);
+        const bool passed = status == 0 && object != NULL && (runs[r].reason == NULL ? by_tape && lines == 0 : !by_tape && lines == 1 && named);
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: the command line's %s%s%s: status %d, the object %s, %u lines of the tape path's reasons (expected %s)\n", runs[r].options[0],
+                    runs[r].options[1] != NULL ? " " : "", runs[r].options[1] != NULL ? runs[r].options[1] : "", status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is the full pipeline's", lines, runs[r].reason != NULL ? runs[r].reason : "none");
+            ok = false;
+        }
+        free(object);
     }
     (void)unlink(paths->object);
     return ok;
@@ -13414,6 +13598,8 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_array_alignment(&paths, tape_log);
         driver = driver && tape_test_lean_outputs(&paths, tape_log);
         driver = driver && tape_test_lanes(&paths, tape_log);
+        driver = driver && tape_test_command_line_macros(&paths, tape_log);
+        driver = driver && tape_test_skipped_nul(&paths, tape_log);
         driver = driver && tape_test_placed_options(&paths, tape_log);
         driver = driver && tape_test_rare_lane(&paths, tape_log);
         driver = driver && tape_test_debug_options(&paths, tape_log);
