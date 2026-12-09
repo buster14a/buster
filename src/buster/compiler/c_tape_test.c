@@ -10757,6 +10757,65 @@ static bool tape_test_stack_clash(TapeTestPaths* paths, const char* tape_log)
     return ok;
 }
 
+// Asm labels (#4712): only a declaration's declarator takes one, once, where it ends and before its attributes, so a
+// parameter's, a member's, an enumerator's, one inside parentheses and a second one leave the path; so do a label that
+// differs from an earlier declaration's, one after the symbol's first use, and a register variable's that names no
+// register clang knows, each clang's error. The forms beside them are the path's, with clang's result.
+static bool tape_test_asm_labels(TapeTestPaths* paths, const char* tape_log)
+{
+    static const struct
+    {
+        const char* source;
+        int64_t result;         // run(5), where the path writes the unit; -1: the unit leaves
+    } cases[] = {
+        { "void f(int x __asm__(\"a\"));\n", -1 },
+        { "void f(int x __asm__(\"a\")) { (void)x; }\n", -1 },
+        { "void f(void (*g)(int x __asm__(\"a\")));\n", -1 },
+        { "struct S { int m __asm__(\"b\"); };\n", -1 },
+        { "enum E { A __asm__(\"x\") };\n", -1 },
+        { "int (x __asm__(\"a\"));\n", -1 },
+        { "int x __asm__(\"a\") __asm__(\"b\");\n", -1 },
+        { "int x __attribute__((unused)) __asm__(\"a\");\n", -1 },
+        { "int x __asm__(\"a\"); int x __asm__(\"b\");\n", -1 },
+        { "int f(void) __asm__(\"c\"); int f(void) __asm__(\"d\");\n", -1 },
+        { "int x __asm__(\"a\"); void f(void) { extern int x __asm__(\"b\"); }\n", -1 },
+        { "int x; int f(void) { return x; } extern int x __asm__(\"b\");\n", -1 },
+        { "int f(void); int g(void) { return f(); } int f(void) __asm__(\"c\");\n", -1 },
+        { "void f(void) { register int x __asm__(\"nosuch\") = 0; (void)x; }\n", -1 },
+        { "void f(void) { register long x __asm__(\"xyz\"); (void)x; }\n", -1 },
+        { "static long add(long) __asm__(\"add_impl\"); static long add(long x) { return x + 1; } long run(long x) { return add(x); }\n", 6 },
+        { "long value __asm__(\"value_label\") = 3; long run(long x) { return x + value; }\n", 8 },
+        { "static long v __asm__(\"same\"); static long v __asm__(\"same\"); long run(long x) { v = x; return v + 1; }\n", 6 },
+        { "static long w; static long w __asm__(\"later\"); long run(long x) { w = x; return w + 2; }\n", 7 },
+        { "long run(long x) { register long r __asm__(\"r10\") = x; __asm__(\"\" : \"+r\"(r)); return r + 2; }\n", 7 },
+    };
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[8] = { (char*)"buster", (char*)"-c", paths->source, (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        const int status = tape_test_write(paths->source, cases[i].source, strlen(cases[i].source)) ? tape_test_driver_quiet(arguments, 5, tape_log) : -1;
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool has_reason = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &has_reason);
+        bool passed = cases[i].result < 0 ? !by_tape && lines == 1u : status == 0 && by_tape && lines == 0;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: asm labels, %s: status %d, the object %s, %u lines of the tape path's reasons\n", cases[i].source, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines);
+        }
+        if (passed && cases[i].result >= 0)
+        {
+            passed = tape_test_call(object, size, cases[i].source, 5, cases[i].result);
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    return ok;
+}
+
 // A standard before C99 and GNU's inline semantics (#4251): the path takes the commands. Under -std=c89 `restrict` and
 // `inline` are identifiers and a unit with `//` leaves (C89 has no line comments: `4 //* */ 2` is 2 there); under
 // -std=gnu89 `inline` is a keyword and `restrict` still an identifier. Under GNU's inline semantics (-std=gnu89,
@@ -13408,6 +13467,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_stack_protector(&paths, tape_log, cross_check);
         driver = driver && tape_test_stack_clash(&paths, tape_log);
         driver = driver && tape_test_old_standards(&paths, tape_log);
+        driver = driver && tape_test_asm_labels(&paths, tape_log);
         driver = driver && tape_test_show_includes(tape_log);
         driver = driver && tape_test_lane_library_builtins(tape_log);
         driver = driver && tape_test_dependency_rules(&paths, tape_log);

@@ -4433,6 +4433,30 @@ static bool tape_cc_section_same(const TapeCC* cc, uint32_t a, uint32_t b)
     return a == b || (x->length == y->length && memcmp(cc->tape->string_bytes + x->offset, cc->tape->string_bytes + y->offset, x->length) == 0);
 }
 
+// An asm label on a symbol already declared (#4712): another label than an earlier declaration's is clang's "conflicting
+// asm label", and a label on a symbol the unit has used, and named by its identifier, is "cannot apply asm label to
+// ... after its first use".
+static __attribute__((noinline, cold)) void tape_cc_label_again_slow(TapeCC* cc, const TapeObjSym* symbol, uint32_t label)
+{
+    const char* const names = (const char*)cc->compiled->names;
+    if (symbol->name != 0 && strcmp(names + symbol->name, names + label) != 0)
+    {
+        tape_cc_bail(cc, "a conflicting asm label");
+    }
+    else if (symbol->name == 0 && (symbol->flags & BUSTER_TAPE_SYM_REFERENCED) != 0)
+    {
+        tape_cc_bail(cc, "an asm label after its symbol's first use");
+    }
+}
+
+static inline void tape_cc_label_again(TapeCC* cc, const TapeObjSym* symbol, uint32_t label)
+{
+    if (__builtin_expect((symbol->name | (symbol->flags & BUSTER_TAPE_SYM_REFERENCED)) != 0, 0))
+    {
+        tape_cc_label_again_slow(cc, symbol, label);
+    }
+}
+
 // A declaration with a section, constructor or destructor attribute (BUSTER_TAPE_ATTR_PLACED, #4252), its specifiers'
 // or its declarator's. ".rodata" changes nothing the path places (tape_cc_attribute_section) beyond keeping a zero
 // object out of .bss. Any other section is an object's: the name is kept for its definition (tape_cc_define_placed),
@@ -4701,6 +4725,7 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
     }
     if (attributes->asm_name != 0)
     {
+        tape_cc_label_again(cc, symbol, attributes->asm_name);
         symbol->name = attributes->asm_name;
         tape_object_label_record(compiled, sym);
     }
@@ -5648,7 +5673,7 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
             cc->dwarf->spec_type = s->spec_type;
             cc->dwarf->spec_dtype = s->spec_dtype;
 #endif
-            tape_cc_declarator(cc, s->spec_type, &d);
+            tape_cc_labeled_declarator(cc, s->spec_type, &d);
             const uint32_t type = d.type;
             const uint32_t cls = tape_cc_class(cc, type);
             const uint32_t wanted = d.attributes.aligned > s->spec_align ? d.attributes.aligned : s->spec_align;
@@ -6591,7 +6616,7 @@ static __attribute__((noinline, cold)) void tape_cc_thread_declaration(TapeCC* c
     while (more && cc->bail == NULL)
     {
         TapeDeclarator declarator;
-        tape_cc_declarator(cc, spec->type, &declarator);
+        tape_cc_labeled_declarator(cc, spec->type, &declarator);
         const uint32_t name = declarator.name;
         const uint32_t type = declarator.type;
         const uint32_t wanted_align = declarator.attributes.aligned > spec->attributes.aligned ? declarator.attributes.aligned : spec->attributes.aligned;
