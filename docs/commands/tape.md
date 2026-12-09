@@ -2533,8 +2533,10 @@ parameter it says, and the reporting variant's families too, so `-Wall`'s `endia
   made an error by `-Werror` or `-Werror=`. A command of several files asks it too (`check_units_tape`), without the
   lane's cache.
 
-The full pipeline says `-Wunused-but-set-parameter` of a parameter with the unused attribute, which clang doesn't; the
-variant still leaves for it. test-tape holds the variant with `c_tape_report_test.c`'s second table
+A parameter with the unused attribute is neither family's (#4675): the full pipeline, as clang, says neither
+`-Wunused-parameter` nor `-Wunused-but-set-parameter` of it, so the variant leaves it untracked
+(`tape_wall_parameter`), and a `-Wunused-but-set-parameter` leave marks the unit reportable too, for the variant to
+find the attribute (`tests/tape/extra/marked-set-parameters.c`). test-tape holds the variant with `c_tape_report_test.c`'s second table
 (`c_tape_wall_report_test_cases.inc`, clang's standard error under `-Wall -Wextra`): units the -Wall variant must leave
 as reportable, said at every window size and written as the plain unit's object under `-w`, and two it must leave.
 `tests/tape/extra/said-parameters.c` and `included-parameter.c` are the driver's. With `-Wall -Wextra` the
