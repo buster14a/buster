@@ -846,6 +846,30 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud_too = true,
     },
     {
+        .name = "a quiet comparison builtin of an int leaves (#4253)",
+        .source_path = "tests/tape/machine-builtins/compare-int.c",
+        .reason = "a quiet comparison builtin of something but two floats or doubles",
+        .loud_too = true,
+    },
+    {
+        .name = "__builtin_frame_address of a variable level leaves (#4253)",
+        .source_path = "tests/tape/machine-builtins/frame-variable.c",
+        .reason = "a machine builtin's arguments the path doesn't take",
+        .loud_too = true,
+    },
+    {
+        .name = "__builtin_frame_address of a caller's frame leaves (#4253)",
+        .source_path = "tests/tape/machine-builtins/frame-caller.c",
+        .reason = "a machine builtin's arguments the path doesn't take",
+        .loud_too = true,
+    },
+    {
+        .name = "a quiet comparison builtin's unused value is -Wunused-value (#4253)",
+        .source_path = "tests/tape/machine-builtins/compare-unused.c",
+        .reason = "a statement's value without an effect",
+        .loud = true,
+    },
+    {
         .name = "memcpy of four bytes into a two-byte array leaves (#4293)",
         .source_path = "tests/tape/fortify/memcpy.c",
         .reason = "a memory or string function's length past its destination's object",
@@ -8567,6 +8591,7 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
         bool quiet;
         const char* source;
         const char* reason;    // NULL: the tape path writes the unit
+        int64_t result;        // nonzero: run(7)'s, the unit's functions its own (#4252)
     } cases[] = {
         { "a 32-byte vector without AVX", "-march=x86-64", true, BUSTER_TAPE_TEST_V8 "v8 twice(v8 x) { return x + x; }\n", "target features don't allow" },
         { "a 32-byte vector with AVX2", "-march=x86-64-v3", true, BUSTER_TAPE_TEST_V8 "v8 twice(v8 x) { return x + x; }\n", NULL },
@@ -8602,6 +8627,13 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
           "isn't an integer constant expression" },
         { "the same of an enumerator and a cast", "-march=znver5", true,
           BUSTER_TAPE_TEST_V16 "enum { SHIFT = 3 };\nv16 f(v16 a) { return __builtin_ia32_alignd512(a, a, (int)(SHIFT + 1)); }\n", NULL },
+        // An x86 builtin bound by its row beside a library builtin (#4253) in one unit: the rows' numbers lie below the
+        // library builtins', so each call is its own (#4252).
+        { "an x86 row beside a library builtin", "-march=znver5", true,
+          "typedef short v8hi __attribute__((vector_size(16)));\ntypedef int v4si __attribute__((vector_size(16)));\nint abs(int v) { return v < 0 ? -v : v; }\n"
+          "long run(long x)\n{\n    v4si m = __builtin_ia32_pmaddwd128((v8hi){ (short)x, 2, -3, 4, 5, -6, 7, 9 }, (v8hi){ 3, (short)x, 5, 7, -11, 13, 17, 19 });\n"
+          "    return __builtin_abs(m[1] - 100) * 1000 + __builtin_abs(m[2]) + (long)m[0] * 1000000;\n}\n",
+          NULL, 35087133 },
     };
 #undef BUSTER_TAPE_TEST_V8
 #undef BUSTER_TAPE_TEST_V16
@@ -8635,11 +8667,15 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
         const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
         bool has_reason = false;
         const uint32_t lines = tape_test_log_lines(tape_log, cases[i].reason, &has_reason);
-        const bool passed = cases[i].reason == NULL ? status == 0 && by_tape && lines == 0 : !by_tape && lines == 1u && has_reason;
+        bool passed = cases[i].reason == NULL ? status == 0 && by_tape && lines == 0 : !by_tape && lines == 1u && has_reason;
         if (!passed)
         {
             fprintf(stderr, "test-tape: target features, %s: status %d, the object %s, %u lines of the tape path's reasons%s\n", cases[i].name, status,
                     object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, has_reason ? "" : " (not the expected one)");
+        }
+        else if (cases[i].result != 0)
+        {
+            passed = tape_test_call(object, size, cases[i].name, 7, cases[i].result);
         }
         free(object);
         ok = ok && passed;
@@ -8733,6 +8769,74 @@ static bool tape_test_no_builtin(TapeTestPaths* paths, const char* tape_log)
         else if (cases[i].result != 0)
         {
             passed = tape_test_call(object, size, cases[i].name, 5, cases[i].result);
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    return ok;
+}
+
+// Library builtins (#4253): `__builtin_memset` and its kin called as the library function, by the driver, whose
+// library prototypes (CTapeRequest.library_prototype) the path reads them by. The program's functions are its own
+// (the loader resolves no library) and its result clang 23.1's at -O0, at -O2 -fwrapv and under UBSan; each other unit
+// leaves for the reason given: the checks of the library function's call, and the builtins that aren't its call.
+static bool tape_test_library_builtins(TapeTestPaths* paths, const char* tape_log)
+{
+    static const struct
+    {
+        const char* source;
+        const char* reason;
+        int64_t result;
+    } cases[] = {
+        { "tests/tape/library-builtins/calls.c", NULL, INT64_C(2983776400295112766) },
+        { "tests/tape/library-builtins/file.c", NULL, 0 },
+        { "tests/tape/library-builtins/file-format.c", "-Wformat", 0 },
+        { "tests/tape/library-builtins/declared-after.c", "a library function declared after its builtin's call", 0 },
+        { "tests/tape/library-builtins/comparison.c", "a name that isn't declared", 0 },
+        { "tests/tape/library-builtins/alloca.c", "a name that isn't declared", 0 },
+        { "tests/tape/library-builtins/fortify.c", "-Wfortify-source", 0 },
+        { "tests/tape/library-builtins/format.c", "-Wformat", 0 },
+        { "tests/tape/library-builtins/sizeof-pointer.c", "-Wsizeof-pointer-memaccess", 0 },
+        { "tests/tape/library-builtins/zero-size.c", "a memset call with a zero size", 0 },
+        { "tests/tape/library-builtins/absolute.c", "-Wabsolute-value", 0 },
+        { "tests/tape/library-builtins/not-called.c", "the address of something that isn't an object", 0 },
+    };
+    bool ok = true;
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-O0", (char*)cases[i].source, (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        int status = -1;
+        fflush(stderr);
+        const int saved = dup(2);
+        const int quiet = open("/dev/null", O_WRONLY);
+        if (saved >= 0 && quiet >= 0 && dup2(quiet, 2) == 2)
+        {
+            status = tape_test_driver(arguments, 6, tape_log);
+            (void)dup2(saved, 2);
+        }
+        if (saved >= 0)
+        {
+            close(saved);
+        }
+        if (quiet >= 0)
+        {
+            close(quiet);
+        }
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool has_reason = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, cases[i].reason, &has_reason);
+        bool passed = cases[i].reason == NULL ? status == 0 && by_tape && lines == 0 : !by_tape && lines == 1u && has_reason;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: library builtins, %s: status %d, the object %s, %u lines of the tape path's reasons%s\n", cases[i].source, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, has_reason ? "" : " (not the expected one)");
+        }
+        else if (cases[i].result != 0)
+        {
+            passed = tape_test_call(object, size, cases[i].source, 7, cases[i].result);
         }
         free(object);
         ok = ok && passed;
@@ -11010,6 +11114,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_popcount_target(&paths, tape_log);
         driver = driver && tape_test_target_features(&paths, tape_log);
         driver = driver && tape_test_no_builtin(&paths, tape_log);
+        driver = driver && tape_test_library_builtins(&paths, tape_log);
         driver = driver && tape_test_dependency_rules(&paths, tape_log);
         driver = driver && tape_test_array_alignment(&paths, tape_log);
         driver = driver && tape_test_lean_outputs(&paths, tape_log);

@@ -13,28 +13,42 @@
 //   fences           __atomic_thread_fence and __atomic_signal_fence, and their __c11_ names
 //   alignment        __builtin_align_up, align_down and is_aligned
 //   overflow         __builtin_add_overflow, sub and mul, and the typed ones, __builtin_sadd_overflow to umulll
+//   library          __builtin_X of a library function X (memset, strlen, sqrt, printf): a call of X, checked as X's
+//                    (tape_cc_builtin_library, in c_tape_cc.c beside the library declarations' checks, #4253)
 //
 // Left listed (tape.md's builtins): fpclassify, whose selectors clang evaluates only on the class's path, which the
 // path's calls, every argument evaluated first, can't; isfpclass, whose class mask is an integer constant expression
 // that a folded constant doesn't tell apart; long double's classes, x87's encodings that clang's lowering of each
-// predicate tells apart; and every library builtin (memcpy, sqrt, printf), whose -Wfortify-source the path doesn't
-// check of the library's own functions either.
+// predicate tells apart; and the library builtins that aren't calls of their function or whose call clang folds to
+// another value (alloca, setjmp, strcmp: tape_cc_builtin_library).
 //
 //   tape_cc_builtin_late           the binding, from tape_cc_operand_ident_slow
 //   tape_builtin_calls             a builtin call's marks: a const or pure one's unused value (-Wunused-value)
 //   tape_cc_builtin_late_call      the call, from tape_cc_builtin
+//   tape_cc_builtin_library_callee a library builtin's call, from tape_cc_call: its function's
+//   tape_cc_library_builtin_marks  a library builtin's function's marks, as tape_cc_call_ask's of a declared one
 
 #ifndef BUSTER_C_TAPE_BUILTINS_C
 #define BUSTER_C_TAPE_BUILTINS_C
 
 #include "buster/compiler/c_builtin_catalog.c"
 
-// A builtin bound here: TAPE_BUILTIN_LATE + its catalog identity (CBuiltinId), past the vector builtins' numbers.
+// A builtin bound here: TAPE_BUILTIN_LATE + its catalog identity (CBuiltinId), past the vector builtins' numbers; and a
+// library builtin, TAPE_BUILTIN_LIBRARY + the symbol its call reaches (tape_cc_builtin_library), past those.
 #define TAPE_BUILTIN_LATE 0x10000u
+#define TAPE_BUILTIN_LIBRARY 0x40000000u
+
+// The builtins the catalog doesn't have, bound late as the catalog's are, past its numbers (#4253).
+#define TAPE_BUILTIN_LATE_THREAD_POINTER 0xff00u
+#define TAPE_BUILTIN_LATE_DEBUGTRAP 0xff01u
+
+static uint32_t tape_cc_builtin_library(TapeCC* cc, uint32_t ident);
+
 // An x86 builtin bound by its row (#4252, tape_cc_x86_bind): TAPE_BUILTIN_ROW + its place among the unit's, with
-// TAPE_BUILTIN_ROW_PURE where clang's record of it says const or pure.
-#define TAPE_BUILTIN_ROW 0x40000000u
-#define TAPE_BUILTIN_ROW_PURE 0x20000000u
+// TAPE_BUILTIN_ROW_PURE where clang's record of it says const or pure. Below the library builtins' numbers, which a
+// test of a row's (`>= TAPE_BUILTIN_ROW`) excludes where a library builtin's value can reach it.
+#define TAPE_BUILTIN_ROW 0x10000000u
+#define TAPE_BUILTIN_ROW_PURE 0x08000000u
 #define TAPE_BUILTIN_ROW_INDEX 0xffffu
 
 // An x86 builtin of one instruction that names its registers or has no row (#4252): TAPE_BUILTIN_LEAF + its TapeLeaf,
@@ -42,7 +56,9 @@
 #define TAPE_BUILTIN_LEAF 0x20000u
 #define TAPE_BUILTIN_LEAF_PURE 0x100u
 #define TAPE_BUILTIN_LEAF_INDEX 0xffu
-_Static_assert((uint32_t)CBUILTIN_COUNT <= TAPE_BUILTIN_LEAF - TAPE_BUILTIN_LATE, "the late builtins' numbers end before the leaves'");
+_Static_assert((uint32_t)CBUILTIN_COUNT <= TAPE_BUILTIN_LEAF - TAPE_BUILTIN_LATE && TAPE_BUILTIN_LATE_DEBUGTRAP < TAPE_BUILTIN_LEAF - TAPE_BUILTIN_LATE,
+               "the late builtins' numbers end before the leaves'");
+_Static_assert((TAPE_BUILTIN_ROW | TAPE_BUILTIN_ROW_PURE | TAPE_BUILTIN_ROW_INDEX) < TAPE_BUILTIN_LIBRARY, "the rows' numbers end before the library builtins'");
 
 typedef enum TapeLeaf
 {
@@ -221,6 +237,16 @@ static bool tape_builtin_late_taken(uint32_t id)
         case CBUILTIN_SUB_OVERFLOW:
         case CBUILTIN_MUL_OVERFLOW:
         case CBUILTIN_UMULL_OVERFLOW:
+        case CBUILTIN_ISGREATER:
+        case CBUILTIN_ISGREATEREQUAL:
+        case CBUILTIN_ISLESS:
+        case CBUILTIN_ISLESSEQUAL:
+        case CBUILTIN_ISLESSGREATER:
+        case CBUILTIN_ISUNORDERED:
+        case CBUILTIN_FRAME_ADDRESS:
+        case CBUILTIN_RETURN_ADDRESS:
+        case TAPE_BUILTIN_LATE_THREAD_POINTER:
+        case TAPE_BUILTIN_LATE_DEBUGTRAP:
             taken = true;
             break;
         default:
@@ -236,10 +262,17 @@ static bool tape_builtin_late_taken(uint32_t id)
 static __attribute__((noinline, cold)) void tape_cc_builtin_late(TapeCC* cc, TapeValue* v, uint32_t ident)
 {
     const TapeIdents* const names = cc->tape->names;
-    const CBuiltinId id = cbuiltin_resolve(tape_ident_text(names, ident), tape_ident_length(names, ident));
-    if (tape_builtin_late_taken((uint32_t)id))
+    const char* const text = tape_ident_text(names, ident);
+    const uint32_t length = tape_ident_length(names, ident);
+    const CBuiltinId resolved = cbuiltin_resolve(text, length);
+    // (The two the catalog doesn't have, by their names.)
+    const uint32_t id = length == 24u && memcmp(text, "__builtin_thread_pointer", 24) == 0 ? TAPE_BUILTIN_LATE_THREAD_POINTER :
+                        length == 19u && memcmp(text, "__builtin_debugtrap", 19) == 0 ? TAPE_BUILTIN_LATE_DEBUGTRAP : (uint32_t)resolved;
+    const uint32_t library = tape_builtin_late_taken(id) ? 0u : tape_cc_builtin_library(cc, ident);
+    if (tape_builtin_late_taken(id) || library != 0)
     {
-        const TapeValue bound = { .type = BUSTER_TAPE_T_UNSUPPORTED, .kind = TAPE_VALUE_BUILTIN, .imm = (int64_t)(TAPE_BUILTIN_LATE + (uint32_t)id) };
+        const uint32_t builtin = library != 0 ? TAPE_BUILTIN_LIBRARY + library : TAPE_BUILTIN_LATE + id;
+        const TapeValue bound = { .type = BUSTER_TAPE_T_UNSUPPORTED, .kind = TAPE_VALUE_BUILTIN, .imm = (int64_t)builtin };
         cc->bindings[ident] = bound;
         *v = bound;
     }
@@ -257,6 +290,69 @@ static __attribute__((noinline, cold)) void tape_cc_builtin_late(TapeCC* cc, Tap
             *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
         }
     }
+}
+
+static uint32_t tape_cc_call_ask(TapeCC* cc, uint32_t sym);
+static TapeValue tape_cc_global_binding(const TapeCC* cc, uint32_t sym);
+static __attribute__((noinline, cold)) void tape_cc_bail_warning(TapeCC* cc, const char* reason);
+static void tape_cc_call_record(TapeCC* cc, uint32_t sym, uint32_t format, uint32_t nonnull);
+static uint32_t tape_cc_format_mark_of(const TapeCC* cc, uint32_t sym);
+
+// The library's marks of a library builtin's function, `name` (`length` bytes), as tape_cc_call_ask gives a declared
+// one's by its identifier: const or pure, noreturn, a printf's or a scanf's format, and an absolute value function's
+// -Wabsolute-value.
+static __attribute__((noinline, cold)) uint32_t tape_cc_library_builtin_marks(TapeCC* cc, uint32_t sym, const char* name, uint32_t length)
+{
+    static const char* const absolutes[] = { "abs", "labs", "llabs", "fabs", "fabsf", "fabsl" };
+    const CTapeRequest* const request = cc->request;
+    uint32_t calls = 0;
+    const uint32_t marks = request != NULL && request->feature_query != NULL
+                               ? request->feature_query(request->feature_context, C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS, (const uint8_t*)name, length)
+                               : 0u;
+    calls |= ((marks & BUSTER_C_TAPE_LIBRARY_PURE) != 0 ? BUSTER_TAPE_CALL_PURE : 0u) | ((marks & BUSTER_C_TAPE_LIBRARY_NORETURN) != 0 ? BUSTER_TAPE_CALL_NORETURN : 0u);
+    if ((marks & BUSTER_C_TAPE_LIBRARY_FORMAT) != 0 && tape_cc_format_mark_of(cc, sym) == 0)
+    {
+        const uint32_t kind = (marks >> 4) & 15u;
+        const uint32_t index = (marks >> 8) & 255u;
+        const uint32_t first = kind == BUSTER_TAPE_FORMAT_PRINTF || kind == BUSTER_TAPE_FORMAT_SCANF ? index + 1u : 0xffu;
+        tape_cc_call_record(cc, sym, kind | (index << 8) | (first << 16), 0u);
+        calls |= BUSTER_TAPE_CALL_FORMAT;
+    }
+    for (uint32_t i = 0; i < sizeof(absolutes) / sizeof(absolutes[0]) && (marks & BUSTER_C_TAPE_LIBRARY_BUILTIN) != 0; i += 1)
+    {
+        calls |= strlen(absolutes[i]) == length && memcmp(absolutes[i], name, length) == 0 ? BUSTER_TAPE_CALL_ABS : 0u;
+    }
+    return calls;
+}
+
+// A library builtin's callee at its call (tape_cc_call): the function's symbol, called as the function is; the call's
+// marks, and `*named` its function's name, by which tape_cc_call's checks of a library function's call read it. Its
+// arguments are made: a memset's zero size is checked here, where a declared memset's is by its identifier.
+static __attribute__((noinline, cold)) uint32_t tape_cc_builtin_library_callee(TapeCC* cc, TapeValue* callee, const char** named)
+{
+    BUSTER_TAPE_STREAM_REFUSE(cc, "a library builtin (c_tape_builtins.c)");
+    const uint32_t sym = (uint32_t)callee->imm - TAPE_BUILTIN_LIBRARY;
+    const TapeObjSym* const symbol = cc->compiled->syms + sym;
+    // (An earlier declaration's symbol has its identifier, which spells the name; one made for the builtin has it in
+    // the names.)
+    const char* const name = symbol->name != 0 ? (const char*)cc->compiled->names + symbol->name : tape_ident_text(cc->tape->names, symbol->ident);
+    const uint32_t length = symbol->name != 0 ? (uint32_t)strlen(name) : tape_ident_length(cc->tape->names, symbol->ident);
+    *callee = tape_cc_global_binding(cc, sym);
+    uint32_t calls = cc->compiled->sym_calls[sym];
+    calls = (calls & BUSTER_TAPE_CALL_ASKED) != 0 ? calls : tape_cc_call_ask(cc, sym);
+    if (symbol->name != 0)
+    {
+        calls |= tape_cc_library_builtin_marks(cc, sym, name, length);
+        cc->compiled->sym_calls[sym] = (uint8_t)calls;
+    }
+    const TapeValue* const args = callee + 1;
+    const uint32_t argc = (uint32_t)(cc->vtop - callee);
+    if (argc == 3u && args[2].kind == TAPE_VALUE_IMM && args[2].imm == 0 && length == 6u && memcmp(name, "memset", 6) == 0)
+    {
+        tape_cc_bail_warning(cc, "a memset call with a zero size");
+    }
+    *named = name;
+    return calls;
 }
 
 // The marks clang's declaration of a builtin gives its call (tape_cc_call): nothing goes on past __builtin_unreachable
@@ -295,7 +391,9 @@ static inline uint32_t tape_builtin_calls(uint32_t builtin)
                            id == CBUILTIN_C11_ATOMIC_SIGNAL_FENCE;
         const bool overflow = id == CBUILTIN_ADD_OVERFLOW || id == CBUILTIN_SUB_OVERFLOW || id == CBUILTIN_MUL_OVERFLOW || id == CBUILTIN_UMULL_OVERFLOW ||
                               (id >= CBUILTIN_SADD_OVERFLOW && id <= CBUILTIN_UMULLL_OVERFLOW);
-        calls = fence || overflow ? 0u : BUSTER_TAPE_CALL_PURE;
+        // (The frame's addresses and the debug trap are neither const nor pure to clang; the thread pointer is const.)
+        const bool machine = id == CBUILTIN_FRAME_ADDRESS || id == CBUILTIN_RETURN_ADDRESS || id == TAPE_BUILTIN_LATE_DEBUGTRAP;
+        calls = fence || overflow || machine ? 0u : BUSTER_TAPE_CALL_PURE;
     }
     return calls;
 }
@@ -866,6 +964,103 @@ static TapeValue tape_cc_builtin_overflow(TapeCC* cc, uint32_t id, TapeValue* ar
     return result;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Quiet comparisons (#4253): __builtin_isgreater, isgreaterequal, isless, islessequal, islessgreater and isunordered of
+// two floats or doubles (a float beside a double made a double, exactly), as clang 23 makes them: ucomiss or ucomisd,
+// which raises no invalid-operation exception for a quiet NaN, and an unordered result is false but to isunordered.
+// Each operand is evaluated once, in order. An integer's operand (clang converts it, and may warn of the conversion)
+// or a long double's leaves.
+
+static TapeValue tape_cc_builtin_compare(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc)
+{
+    TapeValue result = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
+    uint32_t a = argc == 2u ? tape_cc_decay(cc, args) : TAPE_CLASS_VOID;
+    uint32_t b = argc == 2u ? tape_cc_decay(cc, args + 1) : TAPE_CLASS_VOID;
+    const bool floats = (a == TAPE_CLASS_F32 || a == TAPE_CLASS_F64) && (b == TAPE_CLASS_F32 || b == TAPE_CLASS_F64);
+    if (!floats)
+    {
+        tape_cc_bail(cc, "a quiet comparison builtin of something but two floats or doubles");
+    }
+    else
+    {
+        if (a != b)
+        {
+            TapeValue* const narrow = a == TAPE_CLASS_F32 ? args : args + 1;
+            tape_cc_convert(cc, narrow, TAPE_CLASS_F32, BUSTER_TAPE_T_DOUBLE);
+            a = TAPE_CLASS_F64;
+            b = TAPE_CLASS_F64;
+        }
+        tape_cc_to_xmm(cc, args, a);
+        tape_cc_to_xmm(cc, args + 1, b);
+        // isless and islessequal compare the other way: b above a.
+        const bool swap = id == CBUILTIN_ISLESS || id == CBUILTIN_ISLESSEQUAL;
+        const uint32_t first = swap ? args[1].reg : args[0].reg;
+        const uint32_t second = swap ? args[0].reg : args[1].reg;
+        tape_x_rr(cc, 0x2e | BUSTER_TAPE_X_0F | (a == TAPE_CLASS_F64 ? BUSTER_TAPE_X_66 : 0u), first, second);
+        cc->xmm_free |= (1u << args[0].reg) | (1u << args[1].reg);
+        args[0].kind = TAPE_VALUE_VOID;
+        args[1].kind = TAPE_VALUE_VOID;
+        // Unordered sets ZF, PF and CF: above, above or equal and not equal are false then.
+        const uint32_t condition = id == CBUILTIN_ISGREATER || id == CBUILTIN_ISLESS ? TAPE_CC_A :
+                                   id == CBUILTIN_ISGREATEREQUAL || id == CBUILTIN_ISLESSEQUAL ? TAPE_CC_AE :
+                                   id == CBUILTIN_ISLESSGREATER ? TAPE_CC_NE : TAPE_CC_P;
+        result = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_FLAGS, .reg = (uint8_t)condition };
+    }
+    return result;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The machine's (#4253): __builtin_thread_pointer (fs:0's word, the thread control block's own address on x86-64),
+// __builtin_frame_address and __builtin_return_address of level 0 (rbp, and the word above the saved one: every
+// function the path makes keeps rbp as its frame's), and __builtin_debugtrap (int3, after which the code goes on). A
+// caller's frame, a level above 0, leaves: the full pipeline doesn't make it ("unsupported").
+
+static TapeValue tape_cc_builtin_machine(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc)
+{
+    TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
+    const bool level_taken = argc == 1u && args[0].kind == TAPE_VALUE_IMM && tape_class_in(tape_cc_decay(cc, args), BUSTER_TAPE_CLASSES_INTEGER) &&
+                             args[0].imm == 0;
+    if (id == TAPE_BUILTIN_LATE_THREAD_POINTER || id == TAPE_BUILTIN_LATE_DEBUGTRAP ? argc != 0u : !level_taken)
+    {
+        tape_cc_bail(cc, "a machine builtin's arguments the path doesn't take");
+    }
+    else if (id == TAPE_BUILTIN_LATE_DEBUGTRAP)
+    {
+        tape_x_byte(cc, 0xcc);
+    }
+    else
+    {
+        const uint32_t reg = tape_cc_gp_alloc(cc);
+        if (id == TAPE_BUILTIN_LATE_THREAD_POINTER)
+        {
+            // mov reg, fs:[0]
+            uint8_t* const p = cc->cp;
+            p[0] = 0x64;
+            p[1] = (uint8_t)(0x48u | ((reg >> 3) << 2));
+            p[2] = 0x8b;
+            p[3] = (uint8_t)(((reg & 7u) << 3) | 4u);
+            p[4] = 0x25;
+            memset(p + 5, 0, 4);
+            cc->cp = p + 9;
+        }
+        else
+        {
+            // mov reg, rbp; or the return address, above the saved rbp.
+            if (id == CBUILTIN_RETURN_ADDRESS)
+            {
+                tape_x_rb(cc, 0x8b | BUSTER_TAPE_X_W, reg, TAPE_RBP, 8);
+            }
+            else
+            {
+                tape_x_rr(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_RBP, reg);
+            }
+        }
+        args[0].kind = TAPE_VALUE_VOID;
+        result = (TapeValue){ .type = BUSTER_TAPE_T_VOID + 1u, .kind = TAPE_VALUE_REG, .reg = (uint8_t)reg };
+    }
+    return result;
+}
+
 // A call of a builtin bound here (tape_cc_builtin): `id` its catalog identity.
 // A leaf's call (#4252): its argument against its prototype as a call's is against its parameter, then its
 // instruction, as clang's code for the builtin computes it on any x86-64:
@@ -1045,6 +1240,20 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_late_call(TapeC
         case CBUILTIN_MUL_OVERFLOW:
         case CBUILTIN_UMULL_OVERFLOW:
             result = tape_cc_builtin_overflow(cc, id, args, argc);
+            break;
+        case CBUILTIN_ISGREATER:
+        case CBUILTIN_ISGREATEREQUAL:
+        case CBUILTIN_ISLESS:
+        case CBUILTIN_ISLESSEQUAL:
+        case CBUILTIN_ISLESSGREATER:
+        case CBUILTIN_ISUNORDERED:
+            result = tape_cc_builtin_compare(cc, id, args, argc);
+            break;
+        case CBUILTIN_FRAME_ADDRESS:
+        case CBUILTIN_RETURN_ADDRESS:
+        case TAPE_BUILTIN_LATE_THREAD_POINTER:
+        case TAPE_BUILTIN_LATE_DEBUGTRAP:
+            result = tape_cc_builtin_machine(cc, id, args, argc);
             break;
         default:
             if (id >= CBUILTIN_SADD_OVERFLOW && id <= CBUILTIN_UMULLL_OVERFLOW)
