@@ -5164,7 +5164,7 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                 const uint32_t qualifier = tape_cc_peek(cc, 0);
                 skipping = qualifier == TAPE_KW_STATIC || qualifier == TAPE_KW_CONST || qualifier == TAPE_KW_RESTRICT || qualifier == TAPE_KW_VOLATILE;
                 qualified |= skipping;
-                const uint32_t bit = tape_cc_star_qualifier(qualifier, 1);
+                const uint32_t bit = (uint32_t)(qualifier == TAPE_KW_CONST) | ((uint32_t)(qualifier == TAPE_KW_VOLATILE) << 1) | ((uint32_t)(qualifier == TAPE_KW_RESTRICT) << 2);
                 if (__builtin_expect((seen & bit) != 0, 0))
                 {
                     tape_cc_qualifier_again(cc);
@@ -5447,7 +5447,7 @@ static bool tape_cc_fast_fn_declarator(TapeCC* cc, uint32_t base, TapeDeclarator
     while (ok && (kinds[scan] == TAPE_STAR || kinds[scan] == TAPE_KW_CONST || kinds[scan] == TAPE_KW_VOLATILE || kinds[scan] == TAPE_KW_RESTRICT))
     {
         const uint8_t k = kinds[scan];
-        if (k == TAPE_KW_VOLATILE || (k != TAPE_STAR && previous == k))
+        if (((uint32_t)(k == TAPE_KW_VOLATILE) | ((uint32_t)(k != TAPE_STAR) & (uint32_t)(previous == k))) != 0)
         {
             // (A qualifier again on its pointer, #4711, is the complex reader's to say.)
             ok = false;
@@ -5634,7 +5634,7 @@ static bool tape_cc_fast_fn_declarator(TapeCC* cc, uint32_t base, TapeDeclarator
                         while (ok && (kinds[scan] == TAPE_STAR || kinds[scan] == TAPE_KW_CONST || kinds[scan] == TAPE_KW_VOLATILE || kinds[scan] == TAPE_KW_RESTRICT))
                         {
                             const uint8_t pk = kinds[scan];
-                            if (pk == TAPE_KW_VOLATILE || (pk == TAPE_KW_CONST && pstars != 0) || (pk == TAPE_KW_RESTRICT && pprevious == pk))
+                            if (((uint32_t)(pk == TAPE_KW_VOLATILE) | ((uint32_t)(pk == TAPE_KW_CONST) & (uint32_t)(pstars != 0)) | ((uint32_t)(pk == TAPE_KW_RESTRICT) & (uint32_t)(pprevious == pk))) != 0)
                             {
                                 // (A restrict again on its pointer, #4711, is the complex reader's to say.)
                                 ok = false;
