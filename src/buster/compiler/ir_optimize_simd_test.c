@@ -113,24 +113,24 @@ static __attribute__((noinline)) bool ir_optimize_test_simd_model_under(uint32_t
     return result;
 }
 
+static uint32_t ir_optimize_test_simd_mxcsr(uint32_t environment)
+{
+    return UINT32_C(0x1f80) | ((environment & 3) << 13) | ((environment & 4) << 13) | ((environment & 8) << 3);
+}
+
 // The folding rule from the model alone: a floating operation's lanes fold where they give the default
-// environment's bits rounding down, up and toward zero and under FTZ with DAZ, and no lane without a NaN operand has
+// environment's bits under every combination of rounding, FTZ and DAZ, and no lane without a NaN operand has
 // a subnormal one (whose DAZ reading may agree by chance, as a subnormal times zero's does).
 static bool ir_optimize_test_simd_environment_free(const IrSimdAction* action, const IrSimdValue* const arguments[3], const IrSimdValue* expected, uint32_t lanes, uint32_t width)
 {
-    static const uint32_t controls[] = {
-        UINT32_C(0x3f80),
-        UINT32_C(0x5f80),
-        UINT32_C(0x7f80),
-        UINT32_C(0x9fc0),
-    };
     const uint64_t exponent = width == 32 ? UINT64_C(0x7f800000) : UINT64_C(0x7ff0000000000000);
     const uint64_t fraction = width == 32 ? UINT64_C(0x007fffff) : UINT64_C(0x000fffffffffffff);
     bool result = true;
-    for (uint32_t control = 0; control < sizeof(controls) / sizeof(controls[0]); control += 1)
+    for (uint32_t environment = 1; environment < 16; environment += 1)
     {
         IrSimdValue value = { 0 };
-        result = result && ir_optimize_test_simd_model_under(controls[control], action, arguments, &value) && memcmp(&value, expected, sizeof(value)) == 0;
+        result = result && ir_optimize_test_simd_model_under(ir_optimize_test_simd_mxcsr(environment), action, arguments, &value) &&
+                 memcmp(&value, expected, sizeof(value)) == 0;
     }
     for (uint32_t lane = 0; lane < lanes; lane += 1)
     {
@@ -341,7 +341,7 @@ static uint64_t ir_optimize_test_simd_float_operand(IrOptimizeTest* test, uint32
     return result;
 }
 
-// Both paths and the model on single lane pairs, each repeated across a 16-byte vector so that the whole vector's
+// The optimizer and the model on single lane pairs, each repeated across a 16-byte vector so that the whole vector's
 // verdict is the pair's.
 static void ir_optimize_test_simd_float_pairs(IrOptimizeTest* test)
 {
@@ -394,7 +394,7 @@ static void ir_optimize_test_simd_float_pairs(IrOptimizeTest* test)
         const bool foldable = modeled && ir_optimize_test_simd_environment_free(&action, arguments, &expected, 128 / width, width);
         IrSimdValue folded = { 0 };
         _mm_setcsr(UINT32_C(0xffc0) | (trial & 0x3f));
-        const bool ok = ir_optimize_simd_float(op, width, 128, predicate, operands, operands + 1, &folded);
+        const bool ok = ir_optimize_simd_float(op, width, 128, predicate, _mm512_loadu_si512(operands[0].words), _mm512_loadu_si512(operands[1].words), &folded);
         const uint32_t restored = _mm_getcsr();
         _mm_setcsr(UINT32_C(0x1f80));
         folds += foldable;
@@ -404,6 +404,108 @@ static void ir_optimize_test_simd_float_pairs(IrOptimizeTest* test)
     }
     _mm_setcsr(saved_mxcsr);
     ir_optimize_test_expect(test, folds > 512 && refusals > 512, "random floating lane pairs both fold and refuse");
+}
+
+// Put each boundary pair at both ends of a vector of exact lanes. Distinct background lanes expose misordered
+// comparison bits and lost lanes, while a refusal anywhere must leave the entire result cell alone.
+static void ir_optimize_test_simd_float_boundaries(IrOptimizeTest* test)
+{
+    static const uint8_t operations[] = { IR_FADD, IR_FSUB, IR_FMUL, IR_FDIV, IR_VCMP };
+    static const IrSimdOperation model[] = { IR_SIMD_FADD, IR_SIMD_FSUB, IR_SIMD_FMUL, IR_SIMD_FDIV, IR_SIMD_COMPARE };
+    const uint32_t saved = _mm_getcsr();
+    IrSimdValue sentinel;
+    memset(&sentinel, 0xa5, sizeof(sentinel));
+    for (uint32_t width = 32; width <= 64; width *= 2)
+    {
+        const uint32_t precision = width == 32 ? 24 : 53;
+        const uint64_t bias = width == 32 ? 127 : 1023;
+        const uint64_t sign = UINT64_C(1) << (width - 1);
+        const uint64_t smallest_normal = UINT64_C(1) << (precision - 1);
+        const uint64_t infinity = (2 * bias + 1) << (precision - 1);
+        const uint64_t signaling_nan = sign | infinity | 0x123;
+        const uint64_t quiet_nan = infinity | (smallest_normal >> 1) | 0x456;
+        const uint64_t one = bias << (precision - 1);
+        const uint64_t two = one + smallest_normal;
+        const uint64_t three = two + (smallest_normal >> 1);
+        const uint64_t half = one - smallest_normal;
+        const uint64_t half_ulp = (bias - precision) << (precision - 1);
+        const uint64_t pairs[][2] = {
+            { one, half_ulp },
+            { one, one },
+            { one, sign | one },
+            { sign, 0 },
+            { sign, sign },
+            { 0, infinity },
+            { infinity, infinity },
+            { infinity, sign | infinity },
+            { sign | one, 0 },
+            { smallest_normal, half },
+            { smallest_normal, two },
+            { smallest_normal + 1, smallest_normal },
+            { infinity - 1, two },
+            { one, three },
+            { signaling_nan, quiet_nan },
+            { quiet_nan, signaling_nan },
+            { one, signaling_nan },
+            { smallest_normal - 1, quiet_nan },
+            { smallest_normal - 1, 0 },
+        };
+        for (uint32_t type = IR_V4I32; type <= IR_V16I32; type += 1)
+        {
+            const uint32_t bits = ir_type_bits[type];
+            const uint32_t lanes = bits / width;
+            const IrSimdLane lane_kind = width == 32 ? IR_SIMD_LANE_F32 : IR_SIMD_LANE_F64;
+            const IrSimdShape shape = ir_simd_shape(type);
+            for (uint32_t kind = 0; kind < BUSTER_ARRAY_LENGTH(operations); kind += 1)
+            {
+                const uint32_t op = operations[kind];
+                IrSimdAction action = {
+                    .operation = model[kind],
+                    .result = op == IR_VCMP ? ir_simd_shape(ir_lane_mask(type, lane_kind)) : shape,
+                    .operands = { shape, shape, IR_SIMD_NONE },
+                    .lane = lane_kind,
+                };
+                for (uint32_t trial = 0; trial < BUSTER_ARRAY_LENGTH(pairs); trial += 1)
+                {
+                    for (uint32_t end = 0; end < 2; end += 1)
+                    {
+                        IrSimdValue operands[2] = { 0 };
+                        for (uint32_t lane = 0; lane < lanes; lane += 1)
+                        {
+                            ir_simd_lane_write(operands, width, lane, (lane & 1) != 0 ? three : one);
+                            ir_simd_lane_write(operands + 1, width, lane, two);
+                        }
+                        const uint32_t boundary_lane = end * (lanes - 1);
+                        ir_simd_lane_write(operands, width, boundary_lane, pairs[trial][0]);
+                        ir_simd_lane_write(operands + 1, width, boundary_lane, pairs[trial][1]);
+                        const IrSimdValue* arguments[3] = { operands, operands + 1, NULL };
+                        const uint32_t predicate_count = op == IR_VCMP ? IR_GE + 1 : 1;
+                        for (uint32_t predicate = 0; predicate < predicate_count; predicate += 1)
+                        {
+                            action.predicate = (IrSimdPredicate)predicate;
+                            IrSimdValue expected = { 0 };
+                            const bool modeled = ir_optimize_test_simd_model_under(ir_optimize_test_simd_mxcsr(0), &action, arguments, &expected);
+                            const bool foldable = modeled && ir_optimize_test_simd_environment_free(&action, arguments, &expected, lanes, width);
+                            const uint32_t caller = ir_optimize_test_simd_mxcsr(trial + predicate + end) | ((trial * 3 + predicate) & 0x3f);
+                            _mm_setcsr(caller);
+                            IrSimdValue folded = sentinel;
+                            const bool accepted = ir_optimize_simd_float(op, width, bits, predicate, _mm512_loadu_si512(operands[0].words), _mm512_loadu_si512(operands[1].words), &folded);
+                            const uint32_t preserved = _mm_getcsr();
+                            const bool passed = modeled && accepted == foldable && preserved == caller &&
+                                                memcmp(&folded, foldable ? &expected : &sentinel, sizeof(folded)) == 0;
+                            if (!passed && test->failures < 8)
+                            {
+                                fprintf(stderr, "ir-optimize: packed float op=%u predicate=%u bits=%u width=%u case=%u lane=%u accepted=%d expected=%d\n",
+                                        op, predicate, bits, width, trial, boundary_lane, accepted, foldable);
+                            }
+                            ir_optimize_test_expect(test, passed, "packed floating boundaries preserve exact bits, untouched refusals and caller MXCSR");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    _mm_setcsr(saved);
 }
 
 static float ir_optimize_test_bits_float(uint32_t bits)
@@ -668,9 +770,8 @@ static bool ir_optimize_test_simd_numeric_oracle(uint32_t op, uint32_t width, ui
     bool result = true;
     for (uint32_t environment = 0; environment < 16; environment += 1)
     {
-        const uint32_t control = UINT32_C(0x1f80) | ((environment & 3) << 13) | ((environment & 4) << 13) | ((environment & 8) << 3);
         IrSimdValue observed = { 0 };
-        const uint32_t flags = ir_optimize_test_simd_numeric_hardware(control, op, width, operands, &observed);
+        const uint32_t flags = ir_optimize_test_simd_numeric_hardware(ir_optimize_test_simd_mxcsr(environment), op, width, operands, &observed);
         result = result && flags == 0 && (environment == 0 || memcmp(&observed, value, sizeof(observed)) == 0);
         if (environment == 0)
         {
@@ -695,7 +796,7 @@ static bool ir_optimize_test_simd_numeric_oracle(uint32_t op, uint32_t width, ui
     return result;
 }
 
-// Twenty named boundary shapes per opcode, inserted into the last lane of an otherwise exact vector. Their expected
+// Named boundary shapes for each opcode, inserted into the last lane of an otherwise exact vector. Their expected
 // decisions are constants of the cases; the hardware independently checks both those decisions and every result bit.
 static bool ir_optimize_test_simd_numeric_boundary(uint32_t op, uint32_t width, uint32_t trial, uint64_t operands[3])
 {
@@ -745,6 +846,13 @@ static bool ir_optimize_test_simd_numeric_boundary(uint32_t op, uint32_t width, 
             case 17: operands[1] = one; operands[2] = three | sign; break;
             case 18: operands[0] = sign; break;
             case 19: operands[0] = infinity | sign; operands[2] = infinity | sign; break;
+            case 20: operands[0] = 1; operands[2] = infinity; fold = false; break;
+            case 21: operands[1] = 1; operands[2] = infinity; fold = false; break;
+            case 22: operands[0] = infinity; operands[2] = 1; fold = false; break;
+            // The second factor alone a zero: the product's zero added to a zero of its sign, and to the other one.
+            case 23: operands[1] = 0; operands[2] = 0; break;
+            case 24: operands[1] = sign; operands[2] = sign; break;
+            case 25: operands[1] = sign; operands[2] = 0; fold = false; break;
             default: break;
         }
     }
@@ -866,14 +974,15 @@ static void ir_optimize_test_simd_numeric(IrOptimizeTest* test, Arena* input, Ar
                     ir_optimize_test_instruction(&f, 6, IR_RET, IR_VOID, 5, BUSTER_IR_NONE, BUSTER_IR_NONE);
                     uint32_t folds = 0;
                     uint32_t refusals = 0;
-                    for (uint32_t trial = 0; trial < 532; trial += 1)
+                    const uint32_t boundaries = op == IR_FMA ? 26 : 20;
+                    for (uint32_t trial = 0; trial < boundaries + 512; trial += 1)
                     {
                         IrSimdValue operands[3] = { 0 };
                         bool boundary_fold = false;
                         for (uint32_t element = 0; element < bits / width; element += 1)
                         {
                             uint64_t values[3] = { 0 };
-                            if (trial < 20)
+                            if (trial < boundaries)
                             {
                                 boundary_fold = ir_optimize_test_simd_numeric_boundary(op, width, element + 1 == bits / width ? trial : 0, values);
                             }
@@ -890,21 +999,26 @@ static void ir_optimize_test_simd_numeric(IrOptimizeTest* test, Arena* input, Ar
                         }
                         IrSimdValue expected = { 0 };
                         const bool fold = ir_optimize_test_simd_numeric_oracle(op, width, bits, operands, &expected);
-                        if (trial < 20)
+                        if (trial < boundaries)
                         {
                             ir_optimize_test_expect(test, fold == boundary_fold, "packed hardware confirms the explicit fma and conversion fold boundaries");
                         }
-                        IrSimdValue folded;
-                        memset(&folded, 0xa5, sizeof(folded));
-                        const IrSimdValue untouched = folded;
-                        const uint32_t unusual = UINT32_C(0xffc0) | (trial & 0x3f);
-                        _mm_setcsr(unusual);
-                        const bool accepted = ir_optimize_simd_fold(&f, 3, operands, &folded);
-                        const uint32_t preserved = _mm_getcsr();
-                        _mm_setcsr(UINT32_C(0x1f80));
-                        ir_optimize_test_expect(test, accepted == fold && memcmp(&folded, fold ? &expected : &untouched, sizeof(folded)) == 0 && preserved == unusual,
-                                                "vector fma and conversions fold exactly the quiet environment-independent hardware results");
-                        if (trial < 24)
+                        const uint32_t environments = op == IR_FMA && trial < boundaries ? 16 : 1;
+                        for (uint32_t environment = 0; environment < environments; environment += 1)
+                        {
+                            IrSimdValue folded;
+                            memset(&folded, 0xa5, sizeof(folded));
+                            const IrSimdValue untouched = folded;
+                            const uint32_t control = ir_optimize_test_simd_mxcsr(environments == 16 ? environment : trial & 15);
+                            const uint32_t unusual = control | ((trial / 16 + environment) & 0x3f);
+                            _mm_setcsr(unusual);
+                            const bool accepted = ir_optimize_simd_fold(&f, 3, operands, &folded);
+                            const uint32_t preserved = _mm_getcsr();
+                            _mm_setcsr(UINT32_C(0x1f80));
+                            ir_optimize_test_expect(test, accepted == fold && memcmp(&folded, fold ? &expected : &untouched, sizeof(folded)) == 0 && preserved == unusual,
+                                                    "vector fma and conversions fold exactly the quiet environment-independent hardware results");
+                        }
+                        if (trial < boundaries + 4)
                         {
                             memcpy(f.vector_constants, operands, sizeof(operands));
                             f.vector_constants[3] = expected;
@@ -1765,6 +1879,164 @@ static void ir_optimize_test_mask_identity_flow(IrOptimizeTest* test, Arena* inp
     }
 }
 
+// The integer lanes' fold (ir_optimize_simd_integer) at each vector size and lane width, with each lane holding each
+// pair of 0, 1, the greatest and the least signed value and all ones in turn: the ten comparisons' bits, where equal
+// lanes and lanes whose signed and unsigned orders differ decide, and the sums, differences, products and bitwise
+// results, each lane against the same operation on its own two values; no bit past the vector is set.
+// The floating comparisons at the zeros and around them, by C's own comparisons of the values: -0 and +0 are equal
+// whichever comes first, and neither is less. A predicate floating lanes have none of (the unsigned ones, and one
+// past the IR's) is refused, and the value is left as it was. One lane too, as a scalar comparison folds.
+static void ir_optimize_test_simd_float_compares(IrOptimizeTest* test)
+{
+    static const double values[5] = { -1.0, -0.0, 0.0, 1.0, 2.0 };
+    for (uint32_t width = 32; width <= 64; width += 32)
+    {
+        for (uint32_t bits = width; bits <= 512; bits = bits < 128 ? 128 : bits * 2)
+        {
+            const uint32_t lanes = bits / width;
+            for (uint32_t round = 0; round < 25; round += 1)
+            {
+                IrSimdValue operands[2] = { 0 };
+                uint64_t expected[IR_GE + 1] = { 0 };
+                for (uint32_t element = 0; element < lanes; element += 1)
+                {
+                    const uint32_t pair = (element + round) % 25;
+                    const double a = values[pair % 5];
+                    const double b = values[pair / 5];
+                    const float narrow_a = (float)a;
+                    const float narrow_b = (float)b;
+                    uint64_t a_bits = 0;
+                    uint64_t b_bits = 0;
+                    memcpy(&a_bits, width == 32 ? (const void*)&narrow_a : (const void*)&a, width / 8);
+                    memcpy(&b_bits, width == 32 ? (const void*)&narrow_b : (const void*)&b, width / 8);
+                    ir_simd_lane_write(operands, width, element, a_bits);
+                    ir_simd_lane_write(operands + 1, width, element, b_bits);
+                    expected[IR_EQ] |= (uint64_t)(a == b) << element;
+                    expected[IR_NE] |= (uint64_t)(a != b) << element;
+                    expected[IR_LT] |= (uint64_t)(a < b) << element;
+                    expected[IR_LE] |= (uint64_t)(a <= b) << element;
+                    expected[IR_GT] |= (uint64_t)(a > b) << element;
+                    expected[IR_GE] |= (uint64_t)(a >= b) << element;
+                }
+                const __m512i left = _mm512_loadu_si512(operands[0].words);
+                const __m512i right = _mm512_loadu_si512(operands[1].words);
+                for (uint32_t predicate = IR_EQ; predicate <= IR_GE; predicate += 1)
+                {
+                    const IrSimdValue mask = { .words = { expected[predicate] } };
+                    IrSimdValue folded;
+                    memset(&folded, 0xff, sizeof(folded));
+                    const bool ok = ir_optimize_simd_float(IR_VCMP, width, bits, predicate, left, right, &folded);
+                    ir_optimize_test_expect(test, ok && memcmp(&folded, &mask, sizeof(folded)) == 0, "a floating comparison at the zeros is C's");
+                }
+                static const uint8_t refused_predicates[6] = { IR_ULT, IR_ULE, IR_UGT, IR_UGE, IR_PREDICATE_COUNT, 255 };
+                for (uint32_t refusal = 0; refusal < sizeof(refused_predicates); refusal += 1)
+                {
+                    IrSimdValue folded;
+                    IrSimdValue untouched;
+                    memset(&folded, 0xff, sizeof(folded));
+                    memset(&untouched, 0xff, sizeof(untouched));
+                    const bool refused = !ir_optimize_simd_float(IR_VCMP, width, bits, refused_predicates[refusal], left, right, &folded);
+                    ir_optimize_test_expect(test, refused && memcmp(&folded, &untouched, sizeof(folded)) == 0, "a floating comparison by no floating predicate is refused");
+                }
+            }
+        }
+    }
+}
+
+static void ir_optimize_test_simd_integers(IrOptimizeTest* test, Arena* input)
+{
+    static const uint8_t operations[] = { IR_VCMP, IR_ADD, IR_SUB, IR_MUL, IR_AND, IR_OR, IR_XOR, IR_NOT };
+    static const uint8_t lanes[] = { IR_SIMD_LANE_I8, IR_SIMD_LANE_I16, IR_SIMD_LANE_I32, IR_SIMD_LANE_I64 };
+    for (uint32_t type = IR_V4I32; type <= IR_V16I32; type += 1)
+    {
+        const uint32_t bits = ir_type_bits[type];
+        for (uint32_t l = 0; l < sizeof(lanes); l += 1)
+        {
+            const uint32_t lane = lanes[l];
+            const uint32_t width = ir_simd_lane_bits((IrSimdLane)lane);
+            const uint64_t mask = UINT64_MAX >> (64 - width);
+            const uint64_t sign = UINT64_C(1) << (width - 1);
+            const uint64_t values[5] = { 0, 1, sign - 1, sign, mask };
+            for (uint32_t round = 0; round < 25; round += 1)
+            {
+                IrSimdValue operands[3] = { 0 };
+                for (uint32_t element = 0; element < bits / width; element += 1)
+                {
+                    const uint32_t pair = (element + round) % 25;
+                    ir_simd_lane_write(operands, width, element, values[pair % 5]);
+                    ir_simd_lane_write(operands + 1, width, element, values[pair / 5]);
+                }
+                for (uint32_t operation = 0; operation < sizeof(operations); operation += 1)
+                {
+                    const uint32_t op = operations[operation];
+                    for (uint32_t predicate = 0; predicate < (op == IR_VCMP ? (uint32_t)IR_PREDICATE_COUNT : 1); predicate += 1)
+                    {
+                        IrSimdValue expected = { 0 };
+                        for (uint32_t element = 0; element < bits / width; element += 1)
+                        {
+                            const uint64_t a = ir_simd_lane_read(operands, width, element);
+                            const uint64_t b = ir_simd_lane_read(operands + 1, width, element);
+                            // A signed lane's order is its bits' with the sign bit flipped.
+                            const uint64_t signed_a = a ^ sign;
+                            const uint64_t signed_b = b ^ sign;
+                            if (op == IR_VCMP)
+                            {
+                                bool bit = false;
+                                switch (predicate)
+                                {
+                                    case IR_EQ: bit = a == b; break;
+                                    case IR_NE: bit = a != b; break;
+                                    case IR_LT: bit = signed_a < signed_b; break;
+                                    case IR_LE: bit = signed_a <= signed_b; break;
+                                    case IR_GT: bit = signed_a > signed_b; break;
+                                    case IR_GE: bit = signed_a >= signed_b; break;
+                                    case IR_ULT: bit = a < b; break;
+                                    case IR_ULE: bit = a <= b; break;
+                                    case IR_UGT: bit = a > b; break;
+                                    default: bit = a >= b; break;
+                                }
+                                expected.words[0] |= (uint64_t)bit << element;
+                            }
+                            else
+                            {
+                                const uint64_t value = op == IR_ADD ? a + b : op == IR_SUB ? a - b : op == IR_MUL ? a * b : op == IR_AND ? a & b : op == IR_OR ? a | b : op == IR_XOR ? a ^ b : ~a;
+                                ir_simd_lane_write(&expected, width, element, value & mask);
+                            }
+                        }
+                        const uint64_t mark = input->length;
+                        IrFunction f = { 0 };
+                        const bool created = ir_optimize_test_simd_function(input, type, lane, op, predicate, operands, &expected, &f);
+                        // Ones where the fold must leave zeros.
+                        IrSimdValue folded;
+                        memset(&folded, 0xff, sizeof(folded));
+                        const bool ok = created && ir_optimize_simd_fold(&f, 3, operands, &folded);
+                        ir_optimize_test_expect(test, ok && memcmp(&folded, &expected, sizeof(folded)) == 0, "the integer lanes' fold is each lane's own operation, at the extremes");
+                        arena_pop_to(input, mark);
+                    }
+                }
+                // A comparison by a predicate the IR has none of, and an operation it has no lanes' form of (a division, a
+                // remainder), are refused, and the value is left as it was.
+                static const uint8_t refused_operations[6] = { IR_VCMP, IR_VCMP, IR_SDIV, IR_UDIV, IR_SREM, IR_UREM };
+                static const uint8_t refused_predicates[6] = { IR_PREDICATE_COUNT, 255, IR_EQ, IR_EQ, IR_EQ, IR_EQ };
+                for (uint32_t refusal = 0; refusal < sizeof(refused_operations); refusal += 1)
+                {
+                    const uint64_t mark = input->length;
+                    const IrSimdValue unused = { 0 };
+                    IrFunction f = { 0 };
+                    const bool created = ir_optimize_test_simd_function(input, type, lane, refused_operations[refusal], refused_predicates[refusal], operands, &unused, &f);
+                    IrSimdValue folded;
+                    IrSimdValue untouched;
+                    memset(&folded, 0xff, sizeof(folded));
+                    memset(&untouched, 0xff, sizeof(untouched));
+                    const bool refused = created && !ir_optimize_simd_fold(&f, 3, operands, &folded);
+                    ir_optimize_test_expect(test, refused && memcmp(&folded, &untouched, sizeof(folded)) == 0, "an integer comparison by no predicate, and a division of lanes, are refused");
+                    arena_pop_to(input, mark);
+                }
+            }
+        }
+    }
+}
+
 static void ir_optimize_test_simd(IrOptimizeTest* test)
 {
     Arena input = arena_reserve(UINT64_C(16) << 20);
@@ -1776,7 +2048,10 @@ static void ir_optimize_test_simd(IrOptimizeTest* test)
     if (ready)
     {
         ir_optimize_test_simd_lanes(test, &input, &vector, &scalar, &scratch);
+        ir_optimize_test_simd_integers(test, &input);
+        ir_optimize_test_simd_float_compares(test);
         ir_optimize_test_simd_float_pairs(test);
+        ir_optimize_test_simd_float_boundaries(test);
         ir_optimize_test_scalar_floats(test, &input, &vector, &scratch);
         ir_optimize_test_mask_identities(test, &input, &vector, &scratch);
         ir_optimize_test_mask_identity_flow(test, &input, &vector, &scratch);
