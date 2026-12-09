@@ -1399,9 +1399,8 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a pointer cast folded in an array's size, clang's -Wgnu-folding-constant (#4714)",
         .source_path = "tests/tape/invalid-units/pointer-folded-array-size.c",
-        .reason = "an expression that isn't an integer constant where one is needed",
+        .reason = "an array's size that only folds to a constant (-Wgnu-folding-constant)",
         .loud = true,
-        .quiet_reason = "an expression that isn't an integer constant where one is needed",
     },
     {
         .name = "an assignment in a static initializer (#4714)",

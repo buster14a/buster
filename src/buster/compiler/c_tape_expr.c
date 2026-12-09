@@ -5228,14 +5228,9 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
             else
             {
                 const uint32_t from = tape_cc_decay(cc, v);
-                // (A pointer cast in an array's size the engine reads makes no integer constant expression, as an
-                // operand a constant condition skips doesn't, #4714: clang folds it with -Wgnu-folding-constant, or
-                // makes a block's array variable.)
-                if (__builtin_expect(cc->const_ice != 0, 0) && to == TAPE_CLASS_PTR)
-                {
-                    const TapeValue pointer = { .type = op.a, .kind = TAPE_VALUE_VOID };
-                    tape_cc_const_skipped(cc, &pointer);
-                }
+                // (A pointer cast in an array's size the engine reads makes no integer constant expression, #4714:
+                // tape_cc_const_resolve.)
+                cc->const_pointer_cast |= (uint8_t)(cc->const_ice != 0 && cc->unevaluated == 0 && to == TAPE_CLASS_PTR);
                 // A pointer cast to an integer narrower than itself, but _Bool: clang's -Wpointer-to-int-cast (#3820).
                 if (__builtin_expect(from == TAPE_CLASS_PTR, 0) && to != TAPE_CLASS_BOOL && tape_class_in(to, BUSTER_TAPE_CLASSES_INTEGER) && tape_class_sizes[to] < 8u)
                 {

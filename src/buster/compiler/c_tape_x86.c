@@ -840,6 +840,8 @@ struct TapeCC
     // The size tape_cc_const_resolve reads by the engine, which must be an integer constant expression: 1 where the
     // array can't be variable, 2 where it can (tape_cc_const_skipped).
     uint8_t const_ice;
+    // A pointer cast that size evaluated (#4714): no integer constant expression, though its value may fold to one.
+    uint8_t const_pointer_cast;
     uint32_t const_pending_start;
     uint32_t const_pending_outer;
     uint32_t const_pending_held;

@@ -1415,9 +1415,9 @@ An integer constant expression holds no pointer and no assignment (#4714). The f
 cast to an integer type alone, so a pointer cast in an enumerator's value, a bit-field's width, an attribute's argument
 or a member's, a parameter's or a type name's array leaves; the engine's integer constants (`tape_cc_constant_int`'s
 case values and static assertions, `tape_cc_const_resolve`'s deferred array sizes) must have an integer type, and a
-pointer cast in an array's size the engine reads is no integer constant expression, as an operand a constant condition
-skips isn't (`tape_cc_const_skipped`, #4671: a block's array is variable, another leaves as clang's
--Wgnu-folding-constant). An assignment, `++` or `--` in a constant expression (a static initializer's, an
+size whose integer a pointer cast made (`TapeCC.const_pointer_cast`) is no integer constant expression, as one whose
+constant condition skips an operand that isn't a constant isn't (`tape_cc_const_skipped`, #4671: a block's array is
+variable, another leaves as clang's -Wgnu-folding-constant, which `-w` folds). An assignment, `++` or `--` in a constant expression (a static initializer's, an
 array's size, a case's, a static assertion's) leaves where its value would have folded to a constant
 (`tape_cc_effect_found`; `__builtin_constant_p`'s argument may hold one). `tests/tape/invalid-units/` has each refusal
 and `tests/tape/valid-units/constant-expressions.c` the forms beside them.
