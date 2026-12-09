@@ -2497,6 +2497,7 @@ static bool check_units_tape(CheckUnitsRun* run, CheckUnitsLane* lane, CheckUnit
         };
         CTapeRequest request = *run->tape;
         request.input_path = unit->path;
+        request.input_text = check_driver_tape_stdin(&command->options, unit->path, &request.input_length);
         request.output_path = command->output != NULL ? command->output : unit->object;
         if (!command->tape_debug && lane->tape_cache == NULL)
         {

@@ -313,7 +313,7 @@ static bool check_test_driver_warning_option(const char* option)
 {
     static const char* const switches[] = {
         "-w", "-pedantic", "-pedantic-errors", "-fbuiltin", "-fno-builtin", "-ffreestanding",
-        "-fwrapv", "-fno-wrapv", "-fno-strict-overflow", "-funsigned-char", "-fsigned-char",
+        "-fwrapv", "-fno-wrapv", "-fno-strict-overflow", "-funsigned-char", "-fsigned-char", "-fgnu89-inline", "-fno-gnu89-inline",
     };
     bool valid = false;
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(switches); i += 1)

@@ -1242,12 +1242,14 @@ static __attribute__((noinline)) uint32_t tape_cc_decay_slow(TapeCC* cc, TapeVal
         tape_cc_ready(cc, v);
         switch (v->kind)
         {
-            case TAPE_VALUE_LOCAL: v->kind = TAPE_VALUE_ADDR_LOCAL; break;
+            // (A local's address is taken: -fstack-protector-strong's (#4251), read at the function's end, a store here.)
+            case TAPE_VALUE_LOCAL: v->kind = TAPE_VALUE_ADDR_LOCAL; cc->guard_addressed = true; break;
             case TAPE_VALUE_GLOBAL: v->kind = TAPE_VALUE_ADDR_GLOBAL; break;
             case TAPE_VALUE_IND:
                 if (v->reg == TAPE_RBP && v->index == 0)
                 {
                     v->kind = TAPE_VALUE_ADDR_LOCAL;
+                    cc->guard_addressed = true;
                 }
                 else
                 {
@@ -4819,12 +4821,14 @@ static void tape_cc_address(TapeCC* cc, TapeValue* v)
         }
         switch (v->kind)
         {
-            case TAPE_VALUE_LOCAL: v->kind = TAPE_VALUE_ADDR_LOCAL; break;
+            // (A local's address is taken: -fstack-protector-strong's (#4251), read at the function's end, a store here.)
+            case TAPE_VALUE_LOCAL: v->kind = TAPE_VALUE_ADDR_LOCAL; cc->guard_addressed = true; break;
             case TAPE_VALUE_GLOBAL: v->kind = TAPE_VALUE_ADDR_GLOBAL; break;
             case TAPE_VALUE_IND:
                 if (v->reg == TAPE_RBP && v->index == 0)
                 {
                     v->kind = TAPE_VALUE_ADDR_LOCAL;
+                    cc->guard_addressed = true;
                 }
                 else
                 {

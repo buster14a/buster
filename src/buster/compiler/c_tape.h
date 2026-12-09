@@ -82,6 +82,16 @@ typedef enum CTapeQuery
 // A file the unit read, for -MD and its kin (#3592): its path as the include search spelled it, whether the rule lists
 // it (the main file's record is read but not listed, as the full pipeline's pp_dependencies has it) and whether every
 // reading of it was a system header's.
+// -H's (#4251): a file an #include entered from the main file, its path as it was opened, and its depth (1: the main
+// file's own includes).
+typedef struct CTapeShown CTapeShown;
+struct CTapeShown
+{
+    const char* path;
+    uint32_t length;
+    uint32_t depth;
+};
+
 typedef struct CTapeDependency CTapeDependency;
 struct CTapeDependency
 {
@@ -253,7 +263,12 @@ typedef struct CTapeRequest CTapeRequest;
 struct CTapeRequest
 {
     const char* input_path;
-    const char* output_path;         // NULL -> default <basename>.o in current directory
+    const char* output_path;         // NULL -> default <basename>.o in current directory; "-" standard output (#4251)
+    // Standard input's text (#4251), read by the driver, in place of input_path's file, which then only names the
+    // default output ("-": -.o); the unit's main file is "<stdin>" (__FILE__, __BASE_FILE__, its debug information) and
+    // no dependency rule lists it. NULL: input_path's file.
+    const char* input_text;
+    uint32_t input_length;
     const char* predefines_text;     // built-in predefines buffer (when predefines_path == NULL)
     uint32_t predefines_length;
     uint32_t flt_eval_method;        // the builtin __FLT_EVAL_METHOD__'s value, with either predefines (#3577)
@@ -270,7 +285,29 @@ struct CTapeRequest
     bool popcnt;                     // the selected output target permits POPCNT
     bool unwind_tables;
     bool unsigned_char;
+    bool common;                     // -fcommon (#4251): a tentative definition of external linkage nothing initializes,
+                                     // not weak, thread-local or in a named section, is a common symbol (SHN_COMMON)
+    uint8_t default_visibility;      // -fvisibility= (#4251): 0 default, 1 hidden (internal's too), 2 protected, as
+                                     // predefines_default_visibility; a definition of external linkage without a
+                                     // visibility of its own (an attribute's or a pragma's) takes it
+    // -fpatchable-function-entry=N,M[,SECTION] (#4251): N nops at each function's entry, M of them before its symbol, and
+    // an entry of the patch area's address for each in SECTION (NULL: __patchable_function_entries). N 0: none.
+    uint32_t patchable_count;
+    uint32_t patchable_offset;
+    const char* patchable_section;
+    uint8_t cf_protection;           // -fcf-protection (#4251): predefines_cf_protection's bits, 1 branch's (endbr64 at every
+                                     // function's entry, notrack on a switch's table jump), 2 return's; with either, the
+                                     // object's .note.gnu.property says them
+    uint8_t stack_protector;         // -fstack-protector (#4251): 0 none, 1 -fstack-protector's, 2 -strong's, 3 -all's; a
+                                     // function that asks for one keeps the canary below its saves and checks it at each
+                                     // return, calling __stack_chk_fail where it changed
+    bool stack_clash;                // -fstack-clash-protection (#4251): a frame of a page or more is grown a page at a
+                                     // time, each page written
     bool c23;
+    bool c89;                        // a standard before C99 (#4251): `restrict` is an identifier, and `inline` is one
+                                     // without GNU's keywords, whose line comments a unit with `//` leaves for
+    bool gnu_inline;                 // GNU's inline semantics (-std=gnu89, -fgnu89-inline: predefines_gnu_inline): an
+                                     // extern inline definition is the one not emitted, a plain inline one external
     bool strict_iso;                 // -std=cNN without GNU's extensions: `, ## __VA_ARGS__` and main as clang has them there
     bool no_gnu_keywords;            // asm, and typeof before C23, are identifiers (-std=cNN, -fno-gnu-keywords, -fno-asm)
     bool trigraphs;                  // trigraphs are replaced (-std=c99/c11/c17, -trigraphs): a unit that has one leaves
@@ -321,6 +358,11 @@ struct CTapeRequest
     // NULL collects nothing.
     bool (*dependencies)(void* context, const CTapeDependency* files, uint32_t count);
     void* dependency_context;
+    // -H (#4251): once the unit has compiled and before its object is written, the files its #include lines entered from
+    // the main file (not from -include's, nor a file one of those included), in their order: a file a guard or
+    // #pragma once kept out is none, as clang's. A false return leaves the unit to the full pipeline. NULL: none kept.
+    bool (*shown)(void* context, const CTapeShown* files, uint32_t count);
+    void* shown_context;
     // -S (#3817's step 2): where set, the finished object goes here in place of the file output_path names, the ELF
     // file's bytes in `count` pieces (CTapePiece) in file order, `size` in all, for the driver to write as its text
     // (c_tape_assembly.c). It answers as the path does: 0 written, 1 left to the full pipeline (with `*reason`, a static

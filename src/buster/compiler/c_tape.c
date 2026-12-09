@@ -677,7 +677,7 @@ static int c_tape_compile_cached(const CTapeRequest* request, const char* output
                 if (compiled_ok)
                 {
                     const TapeElfImage* const image = compiled.image;
-                    status = request->object_sink != NULL ? request->object_sink(request->object_sink_context, (const CTapePiece*)image->vectors, image->vector_count, image->file_size, &bail) :
+                    status = request->object_sink != NULL ? request->object_sink(request->object_sink_context, (const CTapePiece*)image->vector_list, image->vector_count, image->file_size, &bail) :
                              request->object_memory != NULL ? tape_object_copy(&compiled, request) :
                                                               tape_object_write(&compiled, output) == 0 ? 0 : -1;
                     if (request->mark_stage != NULL)
@@ -905,7 +905,11 @@ static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, u
     }
     bool cached_done = false;
 #if BUSTER_TAPE_CACHE
-    if (ready && request->lane_cache != NULL && !request->tape_pipe && window_tokens == 0 && segment_tokens == 0 && request->include_count == 0)
+    // (Standard input's text, #4251, is the uncached path's: the cached one reads the main file by its path. So is a
+    // unit with a stack protector: a snapshot's restore runs tape_cc_init_tables alone, not tape_cc_init, which takes
+    // the returns' checks' places and interns __stack_chk_fail.)
+    if (ready && request->lane_cache != NULL && !request->tape_pipe && window_tokens == 0 && segment_tokens == 0 && request->include_count == 0 &&
+        request->input_text == NULL && request->stack_protector == 0)
     {
         const int cstatus = c_tape_compile_cached(request, output, request->lane_cache);
         if (cstatus != 2)
@@ -964,6 +968,15 @@ static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, u
                 const CTapeDependency* const files = tape_front_dependencies(&tape, &count);
                 compiled_ok = files != NULL && request->dependencies(request->dependency_context, files, count);
                 tape.bail = compiled_ok ? NULL : "a dependency rule the driver couldn't take";
+            }
+            if (compiled_ok && request->shown != NULL)
+            {
+                // -H (#4251): the files the main file's includes entered, for the driver to print once the unit is
+                // the path's.
+                uint32_t count = 0;
+                const CTapeShown* const files = tape_front_shown(&tape, &count);
+                compiled_ok = files != NULL && request->shown(request->shown_context, files, count);
+                tape.bail = compiled_ok ? NULL : "-H's list the driver couldn't take";
             }
             if (request->mark_stage != NULL)
             {
