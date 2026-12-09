@@ -1768,7 +1768,8 @@ static void cc_mixed_passed_member(CCCompatibilityTest* test)
         cc_compat_expect(test, archived.status == 0, "create the archive past a passed namesake");
         cc_compat_release(&archived);
     }
-    const char* const line[] = { "mainp4630.c", "-Wl,--as-needed", "./librp4630.so", "./libxp14630.so", "./libxp24630.so", "libap4630.a", "./libsp4630.so", "-Wl,-rpath,$ORIGIN", NULL };
+    const char* const line[] = { "mainp4630.c", "-Wl,--as-needed", "./librp4630.so", "./libxp14630.so", "./libxp24630.so", "libap4630.a", "./libsp4630.so", "-Wl,-rpath,$ORIGIN",
+                                 NULL };
     if (cc_mixed_against_gnu(test, "a member past a passed namesake loads for a library's reference, as GNU ld links it", line, NULL))
     {
         cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libsp4630.so]") == 0, "the later exporter isn't needed once the member defines the name");

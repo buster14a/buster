@@ -90,10 +90,10 @@
 //     foreign_resolve, foreign_deferred, foreign_settle and foreign_load.
 //   - Shared libraries' references and versions (#1590, #2910): foreign_library_exports_at, foreign_archive_defines,
 //     foreign_library_export_at, foreign_list_names, foreign_library_lists, foreign_library_retains,
-//     foreign_library_unplaced, foreign_library_mentioned, foreign_follow_library, foreign_wanted_again, foreign_refollow_stale,
-//     foreign_decide_providers, foreign_retain_providers, foreign_retain_unversioned, foreign_keep_libraries,
-//     foreign_decide_unversioned, foreign_loaded_exports, foreign_library_searched, GNU ld's DT_NEEDED search
-//     (foreign_search_conf, foreign_search_try, foreign_search_list, foreign_search_offline,
+//     foreign_library_unplaced, foreign_library_mentioned, foreign_follow_library, foreign_wanted_again,
+//     foreign_refollow_stale, foreign_decide_providers, foreign_retain_providers, foreign_retain_unversioned,
+//     foreign_keep_libraries, foreign_decide_unversioned, foreign_loaded_exports, foreign_library_searched, GNU ld's
+//     DT_NEEDED search (foreign_search_conf, foreign_search_try, foreign_search_list, foreign_search_offline,
 //     foreign_searched_exports) and foreign_check_versions.
 //   - COMDAT groups and the winners: foreign_link_order_lanes, foreign_discard_link_orders, foreign_groups, foreign_win and
 //     foreign_winners.
