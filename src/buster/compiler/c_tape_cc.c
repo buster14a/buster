@@ -3798,6 +3798,32 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_inline_definition(TapeCC
     return body;
 }
 
+// The unit's end, before #pragma weak's aliases join them: an alias attribute whose declared type isn't its aliasee's,
+// a symbol the unit defines, is clang's -Wattribute-alias ("alias and aliasee have different types", #4717). (Types
+// that aren't compatible: wider where clang's lowered types still agree, an int's and an unsigned's.)
+static __attribute__((noinline, cold)) void tape_cc_aliases_end(TapeCC* cc)
+{
+    const TapeCompiled* const compiled = cc->compiled;
+    for (uint32_t i = 0; i < compiled->alias_count && cc->bail == NULL; i += 1)
+    {
+        const TapeReloc* const alias = compiled->aliases + i;
+        if (alias->type != BUSTER_TAPE_ALIAS_TYPE_WEAKREF)
+        {
+            const char* const wanted = (const char*)compiled->names + (uint32_t)alias->addend;
+            const TapeObjSym* const declared = compiled->syms + alias->offset;
+            for (uint32_t s = 1; s < compiled->sym_count && cc->bail == NULL; s += 1)
+            {
+                const TapeObjSym* const target = compiled->syms + s;
+                if (s != alias->offset && (target->flags & BUSTER_TAPE_SYM_DEFINED) != 0 && strcmp(tape_object_symbol_name(compiled, target), wanted) == 0 &&
+                    !tape_cc_types_compatible(cc, declared->type, target->type))
+                {
+                    tape_cc_bail_warning(cc, "an alias whose type isn't its aliasee's (-Wattribute-alias)");
+                }
+            }
+        }
+    }
+}
+
 // The unit's end: the inline definitions' marks taken away (an object's tentative mark is what makes it .bss). A weak
 // one is emitted (clang gives it weak linkage), and an alias may name one, which clang refuses as undefined: both leave.
 static __attribute__((noinline, cold)) void tape_cc_inline_definitions_end(TapeCC* cc)
@@ -6697,6 +6723,11 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_vector_typedef(TapeCC* c
     {
         tape_cc_bail(cc, "a vector of elements the path doesn't make");
     }
+    else if ((type & BUSTER_TAPE_TYPE_DEPTH) == 0 && (type & BUSTER_TAPE_ENUM_BITS) == BUSTER_TAPE_ENUM_BITS)
+    {
+        // An enum's elements: clang's "invalid vector element type" (#4717).
+        tape_cc_bail(cc, "a vector of an enum's elements");
+    }
     else
     {
         result = tape_cc_vector_make(cc, type, bytes);
@@ -7549,6 +7580,29 @@ static bool tape_cc_character_pointer(const TapeCC* cc, uint32_t type)
     return basic == TAPE_BASIC_CHAR || basic == TAPE_BASIC_SCHAR || basic == TAPE_BASIC_UCHAR;
 }
 
+// A declaration that declares no function with an alias or a format attribute (#4717): an alias is a function's or a
+// global variable's alone (clang's error on a typedef or a block's object), and a format attribute's indices on a
+// typedef of a function's type or on a pointer to a function are that function's parameters, as a function's are
+// (tape_cc_format_attribute_check: "out of bounds" and the rest).
+static __attribute__((noinline, cold)) void tape_cc_declaration_aliased(TapeCC* cc, const TapeSpec* spec, const TapeAttributes* attributes, uint32_t type, bool local)
+{
+    if ((spec->attributes.alias | attributes->alias) != 0 &&
+        (spec->storage == TAPE_STORAGE_TYPEDEF || (local && spec->storage != TAPE_STORAGE_EXTERN)))
+    {
+        tape_cc_bail(cc, "an alias attribute on something that isn't a function or a global variable");
+    }
+    const uint32_t cls = tape_cc_class(cc, type);
+    const uint32_t function = cls == TAPE_CLASS_FUNCTION ? type : cls == TAPE_CLASS_PTR && tape_cc_class(cc, tape_cc_pointee(cc, type)) == TAPE_CLASS_FUNCTION ? tape_cc_pointee(cc, type) : 0u;
+    for (uint32_t k = 0; k < 2u && function != 0; k += 1)
+    {
+        const uint32_t format_args = k == 0 ? spec->attributes.format_args : attributes->format_args;
+        if (format_args != 0)
+        {
+            tape_cc_format_attribute_check(cc, tape_cc_unqualified(function), format_args);
+        }
+    }
+}
+
 // What a declaration's attributes ask of what it declares that clang refuses otherwise (BUSTER_TAPE_ATTR_REFUSED,
 // #4351): hot beside cold; error, warning, alloc_size, alloc_align or format_arg on anything but a function (a typedef
 // of a function type too); unavailable there, whose use the path doesn't ask (wider: an unused one leaves too);
@@ -7743,6 +7797,10 @@ static bool tape_cc_declaration(TapeCC* cc)
         if (__builtin_expect((declared_flags & BUSTER_TAPE_ATTR_REFUSED) != 0, 0))
         {
             tape_cc_attribute_refusals(cc, &spec, &declarator.attributes, type);
+        }
+        if (__builtin_expect((spec.attributes.alias | declarator.attributes.alias | spec.attributes.format_args | declarator.attributes.format_args) != 0, 0) && !declares_function)
+        {
+            tape_cc_declaration_aliased(cc, &spec, &declarator.attributes, type, local);
         }
         // An attribute clang takes on another kind of declaration alone, or a deprecated declaration that isn't a
         // function's (#4344): one test of the declarator's attributes, a function's asking less.
@@ -14554,6 +14612,10 @@ static bool tape_cc_finish_unit(TapeCC* cc, Tape* tape, const CTapeRequest* requ
         if (cc->placed_count != 0)
         {
             tape_cc_placed_end(cc, true);
+        }
+        if (compiled->alias_count != 0)
+        {
+            tape_cc_aliases_end(cc);
         }
         if ((cc->weak_name_count | cc->weak_alias_count) != 0)
         {
