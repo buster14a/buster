@@ -12738,7 +12738,7 @@ static bool tape_cc_decl_try_replay(TapeCC* cc, uint32_t ridx)
     {
         ok = cc->globals[ids[gws[i].slot]] == 0u;
     }
-    // 4. L1D 8-wide AVX-512 typedef bloom filter check: verify no non-ext token ident became a typedef on this unit.
+    // 4. L1D 8-wide branch-free typedef bloom check (16 parallel L1D loads instead of 2x microcoded vpgatherdq, #4592).
     if (ok && decl->td_check_count != 0u)
     {
         const TapeHeaderIdent* const eidents = (const TapeHeaderIdent*)(cache->blob_pool + e->blob_offset + e->idents_off);
@@ -12746,20 +12746,19 @@ static bool tape_cc_decl_try_replay(TapeCC* cc, uint32_t ridx)
         const uint32_t* const th = (const uint32_t*)(dblob + decl->td_check_hashes_off);
         const uint16_t* const tl = (const uint16_t*)(dblob + decl->td_check_lids_off);
         const uint32_t tcnt = decl->td_check_count;
-        const __m256i v_4095 = _mm256_set1_epi32(4095);
-        const __m256i v_63 = _mm256_set1_epi32(63);
-        const __m512i v_one = _mm512_set1_epi64(1);
+        const uint64_t* const td_bloom = cc->typedef_bloom;
         uint32_t k = 0u;
         for (; ok && k + 8u <= tcnt; k += 8u)
         {
-            const __m256i vh = _mm256_loadu_si256((const __m256i*)(th + k));
-            const __m256i b0 = _mm256_and_si256(vh, v_4095);
-            const __m256i b1 = _mm256_and_si256(_mm256_srli_epi32(vh, 12), v_4095);
-            const __m512i v0 = _mm512_i32gather_epi64(_mm256_srli_epi32(b0, 6), (const long long*)cc->typedef_bloom, 8);
-            const __m512i v1 = _mm512_i32gather_epi64(_mm256_srli_epi32(b1, 6), (const long long*)cc->typedef_bloom, 8);
-            const __m512i s0 = _mm512_cvtepu32_epi64(_mm256_and_si256(b0, v_63));
-            const __m512i s1 = _mm512_cvtepu32_epi64(_mm256_and_si256(b1, v_63));
-            uint32_t m = (uint32_t)_mm512_test_epi64_mask(_mm512_and_si512(_mm512_srlv_epi64(v0, s0), _mm512_srlv_epi64(v1, s1)), v_one);
+            uint32_t m = 0u;
+#pragma clang loop unroll(full)
+            for (uint32_t i = 0; i < 8u; i += 1u)
+            {
+                const uint32_t h = th[k + i];
+                const uint32_t b0 = h & 4095u;
+                const uint32_t b1 = (h >> 12) & 4095u;
+                m |= (uint32_t)(((td_bloom[b0 >> 6] >> (b0 & 63u)) & (td_bloom[b1 >> 6] >> (b1 & 63u))) & 1u) << i;
+            }
             while (ok && m != 0u)
             {
                 const uint32_t idx = k + (uint32_t)_tzcnt_u32(m);

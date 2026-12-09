@@ -134,22 +134,24 @@ typedef enum FrontBuiltin
 typedef struct FrontMacro FrontMacro;
 struct FrontMacro
 {
-    uint32_t ident;
-    uint32_t body;         // its first token in the body arrays (a builtin: its FrontBuiltin)
+    // Hot dispatch fields packed in the first 24 bytes so macro expansion touches a single cache line (#4592).
     uint32_t body_count;
-    uint32_t parameters;   // its first parameter's name in TapeFront.parameter_ids
-    uint32_t plain;        // bit i: parameter i is used outside # and ## (its argument is expanded first); all set past 31
-    uint32_t used;         // bit i: parameter i is used at all; all set past 31
-    uint64_t cache_met;    // the macros a kept expansion met (bit m & 63 for macro m): it holds only where none of
-                           // them is being expanded, since such a macro's name would be painted instead
     uint32_t cache_epoch;  // the epoch (TapeFront.epoch) the cache below was made in
     uint32_t cache_start;  // in the cache arrays: the macro's expansion, or its body with its macros expanded and its
     uint32_t cache_count;  // parameters left (front_macro_isolated, front_macro_planned); UINT32_MAX: it has none;
                            // BUSTER_FRONT_CACHE_SEEN: used once this epoch, nothing made yet
+    uint32_t used;         // bit i: parameter i is used at all; all set past 31
+    uint8_t flags;         // BUSTER_FRONT_MACRO_*
     uint8_t parameter_count;
     uint8_t copied;        // an object-like one's kept expansion was copied at a later use (front_kept_later)
-    uint8_t flags;         // BUSTER_FRONT_MACRO_*
     uint8_t saved_kind;    // the slot's kind before the definition (TAPE_IDENT or a keyword's)
+    // Cold definition/planning fields.
+    uint32_t ident;
+    uint32_t body;         // its first token in the body arrays (a builtin: its FrontBuiltin)
+    uint32_t parameters;   // its first parameter's name in TapeFront.parameter_ids
+    uint32_t plain;        // bit i: parameter i is used outside # and ## (its argument is expanded first); all set past 31
+    uint64_t cache_met;    // the macros a kept expansion met (bit m & 63 for macro m): it holds only where none of
+                           // them is being expanded, since such a macro's name would be painted instead
 };
 _Static_assert(BUSTER_FRONT_PARAMETERS <= 255u, "a macro's parameters are counted in a byte");
 
@@ -731,6 +733,22 @@ static inline bool front_active_macro_bloom_has(const TapeFront* F, uint32_t has
     const uint32_t b0 = hash & 4095u;
     const uint32_t b1 = (hash >> 12) & 4095u;
     return (((F->active_macro_bloom[b0 >> 6] >> (b0 & 63u)) & (F->active_macro_bloom[b1 >> 6] >> (b1 & 63u))) & 1u) != 0;
+}
+
+// Branch-free 8-hash probe over the 512-byte L1D-resident active_macro_bloom[64]: replaces two microcoded
+// AVX-512 vpgatherdq instructions per 8 hashes with 16 parallel L1D loads at 3 loads/cycle on Zen 5 (#4592).
+static inline __attribute__((always_inline)) uint32_t front_active_macro_bloom_probe8(const uint64_t* bloom, const uint32_t* hashes)
+{
+    uint32_t m = 0;
+#pragma clang loop unroll(full)
+    for (uint32_t i = 0; i < 8u; i += 1u)
+    {
+        const uint32_t h = hashes[i];
+        const uint32_t b0 = h & 4095u;
+        const uint32_t b1 = (h >> 12) & 4095u;
+        m |= (uint32_t)(((bloom[b0 >> 6] >> (b0 & 63u)) & (bloom[b1 >> 6] >> (b1 & 63u))) & 1u) << i;
+    }
+    return m;
 }
 
 static void front_update_depth_scan(TapeFront* F, uint32_t upto)
@@ -2353,7 +2371,43 @@ static __attribute__((noinline)) uint8_t front_lex_numbers(TapeFront* F, uint8_t
         const __m512i places = _mm512_maskz_loadu_epi64(lanes, numbers + 2u * k);
         const __m512i starts = _mm512_and_si512(places, _mm512_set1_epi64(0xffffffff));
         const __m512i lengths = _mm512_sub_epi64(_mm512_srli_epi64(places, 32), starts);
-        const __m512i words = _mm512_mask_i64gather_epi64(_mm512_setzero_si512(), lanes, starts, (const void*)text, 1);
+        // Parallel 64-bit loads into a ZMM register avoid Zen 5's microcoded vpgatherqq (~30 ucode ops -> 0, #4592).
+        uint64_t w0 = 0;
+        uint64_t w1 = 0;
+        uint64_t w2 = 0;
+        uint64_t w3 = 0;
+        uint64_t w4 = 0;
+        uint64_t w5 = 0;
+        uint64_t w6 = 0;
+        uint64_t w7 = 0;
+        if (__builtin_expect(n == 8u, 1))
+        {
+            memcpy(&w0, text + numbers[2u * k + 0u], 8);
+            memcpy(&w1, text + numbers[2u * k + 2u], 8);
+            memcpy(&w2, text + numbers[2u * k + 4u], 8);
+            memcpy(&w3, text + numbers[2u * k + 6u], 8);
+            memcpy(&w4, text + numbers[2u * k + 8u], 8);
+            memcpy(&w5, text + numbers[2u * k + 10u], 8);
+            memcpy(&w6, text + numbers[2u * k + 12u], 8);
+            memcpy(&w7, text + numbers[2u * k + 14u], 8);
+        }
+        else
+        {
+            uint64_t tmp[8] = { 0 };
+            for (uint32_t j = 0; j < n; j += 1u)
+            {
+                memcpy(tmp + j, text + numbers[2u * (k + j)], 8);
+            }
+            w0 = tmp[0];
+            w1 = tmp[1];
+            w2 = tmp[2];
+            w3 = tmp[3];
+            w4 = tmp[4];
+            w5 = tmp[5];
+            w6 = tmp[6];
+            w7 = tmp[7];
+        }
+        const __m512i words = _mm512_setr_epi64((long long)w0, (long long)w1, (long long)w2, (long long)w3, (long long)w4, (long long)w5, (long long)w6, (long long)w7);
         const __m512i length_bytes = _mm512_shuffle_epi8(lengths, low_bytes);
         // A decimal int: its bytes all digits, at most eight of them, the first no 0 unless it is the only one.
         const __mmask64 inside = _mm512_cmplt_epu8_mask(byte_places, length_bytes);
@@ -2627,22 +2681,27 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
     uint32_t at = run->at;
     __m512i bases_v = _mm512_set1_epi32((int)at);
     uint32_t count = run->count;
-    // Pack 7 bits of loop-carried state into 1 GP register: bit0=word, bit1=number, bit2=letter, bit3=fresh, bit4=line_carry, bits8..9=cover.
+    // Pack 8 bits of loop-carried state into 1 GP register: bit0=word, bit1=number, bit2=letter, bit3=fresh,
+    // bit4=line_carry, bit5=prev_less (eliminates scalar p[-1] == '<' load), bits8..9=cover (#4592).
     uint32_t carry = (uint32_t)(run->word & 1u) |
                      ((uint32_t)(run->number & 1u) << 1) |
                      ((uint32_t)(run->letter & 1u) << 2) |
                      ((uint32_t)(run->fresh & 1u) << 3) |
                      ((uint32_t)(run->line_comment & 1u) << 4) |
+                     ((uint32_t)(text[at - 1u] == '<') << 5) |
                      (run->cover << 8);
     uint64_t in_comment = 0;
     const uint32_t end = run->end;
+    __m512i v = _mm512_loadu_si512(text + at);
     bool plain = true;
     while (plain && count < budget)
     {
         const uint8_t* const p = text + at;
         _mm_prefetch((const char*)(p + 1024), _MM_HINT_T0);
-        const __m512i v = _mm512_loadu_si512(p);
-        const __m512i v1 = _mm512_loadu_si512(p + 1);
+        // Single 64B load per block: derive v1 (p+1) and v2 (p+2) via valignd+vpalignr (0 cache-line splits, #4592).
+        const __m512i v_next = _mm512_loadu_si512(p + 64);
+        const __m512i v_s16 = _mm512_alignr_epi32(v_next, v, 4);
+        const __m512i v1 = _mm512_alignr_epi8(v_s16, v, 1);
         const __m512i code = _mm512_permutex2var_epi8(table_low, v, table_high);
         const uint64_t slash = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('/'));
         const uint64_t line_carry = (uint64_t)((carry >> 4) & 1u);
@@ -2695,6 +2754,7 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
                 BUSTER_FRONT_COUNT(0, 1);
                 carry = (carry & 8u) | ((uint32_t)(line_ends != 0) << 3) | ((uint32_t)(line_comment >> 63) << 4);
                 at += 64;
+                v = v_next;
                 bases_v = _mm512_add_epi32(bases_v, v_step64);
             }
             else
@@ -2710,7 +2770,7 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
                 const uint64_t number_ends = ((uint64_t)number_sum & ~ident_all) | (number_in & ~ident_all);
                 const uint32_t names_new = front_places_append32(name_out, (word_starts & ~digit) | (word_ends & ~number_ends), bases_v, v_iota);
                 const uint32_t numbers_new = front_places_append32(number_out, number_starts | number_ends, bases_v, v_iota);
-                const __m512i v2 = _mm512_loadu_si512(p + 2);
+                const __m512i v2 = _mm512_alignr_epi8(v_s16, v, 2);
                 const __m512i kind_assign = _mm512_permutexvar_epi8(code, table_assign);
                 const __m512i kind_doubled = _mm512_permutexvar_epi8(code, table_doubled);
                 const uint64_t same = _mm512_cmpeq_epi8_mask(v, v1);
@@ -2742,7 +2802,7 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
                 const uint64_t colon = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_COLON));
                 const uint64_t percent = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_PERCENT));
                 const uint64_t candidates = punct_all & (colon | percent);
-                const uint64_t before_less = (less << 1) | (uint64_t)(p[-1] == '<');
+                const uint64_t before_less = (less << 1) | (uint64_t)((carry >> 5) & 1u);
                 const uint64_t digraphs = candidates & (before_less | next_greater | (percent & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8(':'))));
                 plain = (number_more | (pairs & covered) | digraphs) == 0;
                 if (plain)
@@ -2763,8 +2823,10 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
                             ((uint32_t)(letter >> 63) << 2) |
                             ((uint32_t)(fresh_out | (line_ends >> 63)) << 3) |
                             ((uint32_t)(line_comment >> 63) << 4) |
+                            ((uint32_t)(less >> 63) << 5) |
                             (next_cover << 8);
                     at += 64;
+                    v = v_next;
                     bases_v = _mm512_add_epi32(bases_v, v_step64);
                 }
             }
@@ -2790,6 +2852,8 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
                             {
                                 at += (uint32_t)_tzcnt_u64(cl) + 2u;
                                 bases_v = _mm512_set1_epi32((int)at);
+                                v = _mm512_loadu_si512(text + at);
+                                carry &= ~32u;
                                 closed = true;
                             }
                             else
@@ -11040,7 +11104,7 @@ static bool front_file_load(TapeFront* F, int fd, uint32_t info_index, const str
             {
                 const uint32_t length = (uint32_t)stp->st_size;
                 const uint64_t start = ((uint64_t)cache->text_pool_used + 63u) & ~UINT64_C(63);
-                const uint64_t pad = 64u;
+                const uint64_t pad = 128u;
                 if (start + pad + length + pad <= BUSTER_TAPE_CACHE_TEXT_END)
                 {
                     uint8_t* const dst = cache->spans.front_span + start + pad;
@@ -13781,55 +13845,42 @@ static uint32_t front_header_try_replay_slice(TapeFront* F, uint32_t info_index,
                             match = !F->bailed && cm != 0 && front_hrec_macro_hash(F, cm) == d->expected_hash;
                         }
                     }
-                    // 2. Check pure negative non-predef deps 8-wide via AVX-512 gather over F->active_macro_bloom[64].
+                    // 2. Check pure negative non-predef deps 8-wide via branch-free L1D probes over active_macro_bloom[64].
                     const uint32_t neg_count = e->dep_count - e->pos_dep_count;
                     if (match && neg_count != 0u)
                     {
                         const uint32_t* const nh = (const uint32_t*)(blob + e->neg_hashes_off);
                         const TapeHeaderDep* const ndeps = deps + e->pos_dep_count;
                         uint32_t k = 0u;
-                        if (neg_count >= 8u)
+                        for (; match && k + 8u <= neg_count; k += 8u)
                         {
-                            const __m256i v_4095 = _mm256_set1_epi32(4095);
-                            const __m256i v_63 = _mm256_set1_epi32(63);
-                            const __m512i v_one = _mm512_set1_epi64(1);
-                            for (; match && k + 8u <= neg_count; k += 8u)
+                            uint32_t m = front_active_macro_bloom_probe8(F->active_macro_bloom, nh + k);
+                            while (match && m != 0u)
                             {
-                                const __m256i vh = _mm256_loadu_si256((const __m256i*)(nh + k));
-                                const __m256i b0 = _mm256_and_si256(vh, v_4095);
-                                const __m256i b1 = _mm256_and_si256(_mm256_srli_epi32(vh, 12), v_4095);
-                                const __m512i v0 = _mm512_i32gather_epi64(_mm256_srli_epi32(b0, 6), (const long long*)F->active_macro_bloom, 8);
-                                const __m512i v1 = _mm512_i32gather_epi64(_mm256_srli_epi32(b1, 6), (const long long*)F->active_macro_bloom, 8);
-                                const __m512i s0 = _mm512_cvtepu32_epi64(_mm256_and_si256(b0, v_63));
-                                const __m512i s1 = _mm512_cvtepu32_epi64(_mm256_and_si256(b1, v_63));
-                                uint32_t m = (uint32_t)_mm512_test_epi64_mask(_mm512_and_si512(_mm512_srlv_epi64(v0, s0), _mm512_srlv_epi64(v1, s1)), v_one);
-                                while (match && m != 0u)
+                                const TapeHeaderDep* const d = ndeps + k + (uint32_t)_tzcnt_u32(m);
+                                const uint64_t sc = (use_sym_map && d->name_sym != 0) ? sym_map[d->name_sym] : 0u;
+                                if ((uint32_t)(sc >> 32) == unit_gen)
                                 {
-                                    const TapeHeaderDep* const d = ndeps + k + (uint32_t)_tzcnt_u32(m);
-                                    const uint64_t sc = (use_sym_map && d->name_sym != 0) ? sym_map[d->name_sym] : 0u;
-                                    if ((uint32_t)(sc >> 32) == unit_gen)
-                                    {
-                                        match = front_macro_of(F, (uint32_t)sc) == 0;
-                                    }
-                                    else
-                                    {
-                                        const __m128i key = _mm_loadu_si128((const __m128i*)d->name16);
-                                        const TapeSlot* const slot = front_find_slot_prehashed(F, cache->names + d->name_off, d->name_len, d->name_hash, key, false);
-                                        if (slot != NULL)
-                                        {
-                                            if (use_sym_map && d->name_sym != 0)
-                                            {
-                                                sym_map[d->name_sym] = ((uint64_t)unit_gen << 32) | slot->id;
-                                            }
-                                            match = (slot->flags & BUSTER_FRONT_SLOT_MACRO) == 0;
-                                        }
-                                    }
-                                    if (!match && d->name_sym != 0)
-                                    {
-                                        cache->headers[cur - 1u].fail_neg_sym = d->name_sym;
-                                    }
-                                    m = _blsr_u32(m);
+                                    match = front_macro_of(F, (uint32_t)sc) == 0;
                                 }
+                                else
+                                {
+                                    const __m128i key = _mm_loadu_si128((const __m128i*)d->name16);
+                                    const TapeSlot* const slot = front_find_slot_prehashed(F, cache->names + d->name_off, d->name_len, d->name_hash, key, false);
+                                    if (slot != NULL)
+                                    {
+                                        if (use_sym_map && d->name_sym != 0)
+                                        {
+                                            sym_map[d->name_sym] = ((uint64_t)unit_gen << 32) | slot->id;
+                                        }
+                                        match = (slot->flags & BUSTER_FRONT_SLOT_MACRO) == 0;
+                                    }
+                                }
+                                if (!match && d->name_sym != 0)
+                                {
+                                    cache->headers[cur - 1u].fail_neg_sym = d->name_sym;
+                                }
+                                m = _blsr_u32(m);
                             }
                         }
                         for (; match && k < neg_count; k += 1u)
@@ -13933,20 +13984,10 @@ static uint32_t front_header_try_replay_slice(TapeFront* F, uint32_t info_index,
                             const uint32_t* const th = (const uint32_t*)(dblob + decl->tok_only_hashes_off);
                             const uint16_t* const tl = (const uint16_t*)(dblob + decl->tok_only_lids_off);
                             const uint32_t tcnt = decl->tok_only_count;
-                            const __m256i v_4095 = _mm256_set1_epi32(4095);
-                            const __m256i v_63 = _mm256_set1_epi32(63);
-                            const __m512i v_one = _mm512_set1_epi64(1);
                             uint32_t k = 0u;
                             for (; match && k + 8u <= tcnt; k += 8u)
                             {
-                                const __m256i vh = _mm256_loadu_si256((const __m256i*)(th + k));
-                                const __m256i b0 = _mm256_and_si256(vh, v_4095);
-                                const __m256i b1 = _mm256_and_si256(_mm256_srli_epi32(vh, 12), v_4095);
-                                const __m512i v0 = _mm512_i32gather_epi64(_mm256_srli_epi32(b0, 6), (const long long*)F->active_macro_bloom, 8);
-                                const __m512i v1 = _mm512_i32gather_epi64(_mm256_srli_epi32(b1, 6), (const long long*)F->active_macro_bloom, 8);
-                                const __m512i s0 = _mm512_cvtepu32_epi64(_mm256_and_si256(b0, v_63));
-                                const __m512i s1 = _mm512_cvtepu32_epi64(_mm256_and_si256(b1, v_63));
-                                uint32_t m = (uint32_t)_mm512_test_epi64_mask(_mm512_and_si512(_mm512_srlv_epi64(v0, s0), _mm512_srlv_epi64(v1, s1)), v_one);
+                                uint32_t m = front_active_macro_bloom_probe8(F->active_macro_bloom, th + k);
                                 while (match && m != 0u)
                                 {
                                     const uint32_t idx = k + (uint32_t)_tzcnt_u32(m);
@@ -18876,10 +18917,10 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
     TapeFront* F = NULL;
     if (ok)
     {
-        // The span from a huge page's boundary: a page of padding, the main file, then the heap from the next
-        // boundary. Keep front_heap on a single 2 MB huge page so every small unit faults 1 huge page, not 300 base pages.
+        // Align large main files (>= 2 MB) to a huge-page boundary for file-backed large folios and populate PTEs
+        // upfront via MAP_POPULATE to eliminate minor page faults during lexing (#4592).
         span = (uint8_t*)(((uintptr_t)span + BUSTER_FRONT_HUGE - 1u) & ~(uintptr_t)(BUSTER_FRONT_HUGE - 1u));
-        const uint64_t main_offset = BUSTER_TAPE_PAGE;
+        const uint64_t main_offset = main_size >= BUSTER_FRONT_HUGE ? BUSTER_FRONT_HUGE : BUSTER_TAPE_PAGE;
         const uint64_t heap_start = (main_offset + main_size + BUSTER_FRONT_TEXT_PAD + BUSTER_FRONT_HUGE - 1u) & ~(BUSTER_FRONT_HUGE - 1u);
         if (main_size != 0 && main_text)
         {
@@ -18887,7 +18928,8 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
         }
         else if (main_size != 0)
         {
-            ok = mmap(span + main_offset, main_size, PROT_READ, MAP_PRIVATE | MAP_FIXED, main_fd, 0) != MAP_FAILED;
+            const int pop = main_size >= BUSTER_FRONT_MAPPED_BYTES ? MAP_POPULATE : 0;
+            ok = mmap(span + main_offset, main_size, PROT_READ, MAP_PRIVATE | MAP_FIXED | pop, main_fd, 0) != MAP_FAILED;
         }
         small = ok && front_small_unit(request, span + main_offset, main_size);
         slots = small ? BUSTER_FRONT_SMALL_SLOTS : slots;
