@@ -1771,6 +1771,30 @@ A plain `-c` doesn't change: 174,196,254 user instructions at the base and 174,1
 (medians of fifteen `measure-compile` runs, each tree's spread about 90), 72-73 M cycles at both. The hooks are
 `((void)0)` outside `c_tape_w.c`, and the plain `c_tape.c` object's code is the same at both.
 
+### The options beside -Wall (#4250's slices 2 to 4)
+
+The severity options (`-Werror` and its forms), `-Wextra` and the warning groups (`-WNAME` of a group -Wall or -Wextra
+holds, `-Wno-NAME`) go to the -Wall variant too, each family it leaves for turned on as the full pipeline's own policy
+turns its warning on (`CTapeRequest.wall_families`; [the guide](commands/tape.md#-wall-4250) has the rules). On the
+9700X (2026-12-09, Release, CPU 2 under the lock), the tape path against `--no-tape` with the same options, medians of
+11 rounds (musl 5):
+
+| options | empty unit | `sqlite3.c` | Lua's 33 units | musl's units |
+|---|---|---|---|---|
+| `-Wall -Werror` | 179 / 355 us | 17.3 / 127.2 ms | 39.7 / 129.1 ms | 444 / 1,253 ms (the 1,092 that compile) |
+| `-Wall -Wextra` | 257 / 702 us | 16.9 / 129.1 ms | 39.8 / 130.6 ms | 1,911 / 1,910 ms (a tie) |
+| `-Wall -Wextra -Wno-unused-parameter -Wno-sign-compare` | 212 / 533 us | 17.1 / 127.2 ms | 39.9 / 129.6 ms | 1,023 / 1,751 ms |
+
+With `-Wall -Wextra` the variant writes 533 of musl's 1,355 units and leaves the rest, most for an unused parameter
+(the full pipeline gives `-Wunused-parameter` in 618 of them): each pays the path's attempt and the full pipeline,
+which takes what the written ones save. Gaining there needs the path to say -Wextra's warnings where it now leaves,
+as the [reporting variant](#what-the-path-says-4403) says one family's. A plain `-c` doesn't change at any slice (the
+plain `c_tape.c` object's functions are the base's; `sqlite3.c`'s user instructions within the rounds' ranges, and CI's
+instrumented count -1 at the second slice). Records: buster-performance's
+[tape-werror-4250-2026-12-09](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-werror-4250-2026-12-09),
+[tape-wextra-4250-2026-12-09](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-wextra-4250-2026-12-09),
+[tape-wgroups-4250-2026-12-09](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-wgroups-4250-2026-12-09).
+
 ## What the path says (#4403)
 
 #3817's step 1 made the path leave every unit the full pipeline prints anything for, and so a unit with one warning
