@@ -13234,34 +13234,38 @@ static __attribute__((noinline)) TapeSlot* front_intern_slot_missing_slow(TapeFr
 static inline __attribute__((always_inline)) TapeSlot* front_intern_slot_missing_prehashed(TapeFront* F, const uint8_t* text, uint32_t length, uint32_t hash, __m128i key, bool may_predef)
 {
     TapeIdents* const idents = &F->tape->idents;
+    TapeSlot* const slots = idents->slots;
     const uint32_t prev = idents->count;
     const uint32_t at = hash & (idents->mask & ~1u);
-    TapeSlot* const pair = idents->slots + at;
     TapeSlot* slot = NULL;
-    if (__builtin_expect((pair[0].id == 0 || pair[1].id == 0) &&
-                         prev + 1u < idents->limit && prev + 1u < idents->id_capacity &&
-                         length < 64u && idents->bytes_used < (UINT32_C(3) << 19) &&
-                         (uint64_t)idents->bytes_used + 64u <= idents->bytes_capacity &&
-                         idents->name_of == NULL && !may_predef, 1))
+    if (__builtin_expect(slots != NULL, 1))
     {
-        const uint32_t dst_at = at + (pair[0].id != 0 ? 1u : 0u);
-        const uint32_t id = prev + 1u;
-        idents->count = id;
-        slot = idents->slots + dst_at;
-        _mm_storeu_si128((__m128i*)slot->name, key);
-        slot->id = id;
-        slot->data = id;
-        slot->length = (uint16_t)length;
-        slot->text = idents->bytes_used;
-        slot->kind = TAPE_IDENT;
-        slot->flags = 0;
-        idents->slot_of[id] = dst_at;
-        _mm512_storeu_si512(idents->bytes + idents->bytes_used, _mm512_maskz_loadu_epi8(_bzhi_u64(~UINT64_C(0), length), text));
-        idents->bytes_used += length + 1u;
-    }
-    else
-    {
-        slot = front_intern_slot_missing_slow(F, text, length, at, key, may_predef);
+        TapeSlot* const pair = slots + at;
+        if (__builtin_expect((pair[0].id == 0 || pair[1].id == 0) &&
+                             prev + 1u < idents->limit && prev + 1u < idents->id_capacity &&
+                             length < 64u && idents->bytes_used < (UINT32_C(3) << 19) &&
+                             (uint64_t)idents->bytes_used + 64u <= idents->bytes_capacity &&
+                             idents->name_of == NULL && !may_predef, 1))
+        {
+            const uint32_t dst_at = at + (pair[0].id != 0 ? 1u : 0u);
+            const uint32_t id = prev + 1u;
+            idents->count = id;
+            slot = slots + dst_at;
+            _mm_storeu_si128((__m128i*)slot->name, key);
+            slot->id = id;
+            slot->data = id;
+            slot->length = (uint16_t)length;
+            slot->text = idents->bytes_used;
+            slot->kind = TAPE_IDENT;
+            slot->flags = 0;
+            idents->slot_of[id] = dst_at;
+            _mm512_storeu_si512(idents->bytes + idents->bytes_used, _mm512_maskz_loadu_epi8(_bzhi_u64(~UINT64_C(0), length), text));
+            idents->bytes_used += length + 1u;
+        }
+        else
+        {
+            slot = front_intern_slot_missing_slow(F, text, length, at, key, may_predef);
+        }
     }
     return slot;
 }
@@ -14322,7 +14326,7 @@ static __attribute__((noinline, cold)) bool tape_front_decl_prepare_tokens(Tape*
 {
     TapeFront* const F = tape_front_of(tape);
     CTapeLaneCache* const cache = F != NULL ? F->lane_cache : NULL;
-    bool ok = cache != NULL && !F->bailed && eidx < cache->header_count;
+    bool ok = cache != NULL && !F->bailed && F->tape != NULL && F->tape->idents.slots != NULL && eidx < cache->header_count;
     if (ok)
     {
         const TapeHeaderEntry* const e = cache->headers + eidx;
