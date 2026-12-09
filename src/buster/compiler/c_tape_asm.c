@@ -129,6 +129,61 @@ struct TapeAsmOperand
     uint8_t in_place;          // a register output whose object is a local: its slot is the object itself
 };
 
+// The templates a compile has assembled (tape_asm_cached), each substituted text with its code, where the code doesn't
+// depend on where it goes (aligned to a byte, with no asm goto label's fixup): musl's units compile syscall_arch.h's
+// seven `syscall` statements each, whose texts are one, and its atomics' few, so most statements of a unit find theirs.
+// Made from the compile's arena at its first asm statement; a compile without one has none.
+#define BUSTER_TAPE_ASM_CACHE 32u
+#define BUSTER_TAPE_ASM_CACHE_BYTES 16384u
+
+typedef struct TapeAsmCache TapeAsmCache;
+struct TapeAsmCache
+{
+    uint32_t count;
+    uint32_t used;
+    uint32_t text[BUSTER_TAPE_ASM_CACHE];       // each entry's text's offset in pool, its length, its code's, its size
+    uint32_t text_length[BUSTER_TAPE_ASM_CACHE];
+    uint32_t code[BUSTER_TAPE_ASM_CACHE];
+    uint32_t code_size[BUSTER_TAPE_ASM_CACHE];
+    uint8_t pool[BUSTER_TAPE_ASM_CACHE_BYTES];
+};
+
+// The cached code of a substituted text: its entry, or BUSTER_TAPE_ASM_CACHE.
+static uint32_t tape_asm_cached(const TapeAsmCache* cache, const char* text, uint32_t length)
+{
+    uint32_t found = BUSTER_TAPE_ASM_CACHE;
+    for (uint32_t i = 0; cache != NULL && i < cache->count && found == BUSTER_TAPE_ASM_CACHE; i += 1)
+    {
+        if (cache->text_length[i] == length && memcmp(cache->pool + cache->text[i], text, length) == 0)
+        {
+            found = i;
+        }
+    }
+    return found;
+}
+
+// A template's code kept for the compile's later statements of the same text, where there is room.
+static void tape_asm_cache(TapeCC* cc, const char* text, uint32_t length, const CTapeAsmCode* code)
+{
+    if (cc->asm_cache == NULL)
+    {
+        cc->asm_cache = (TapeAsmCache*)tape_arena_span(cc->arena, sizeof(TapeAsmCache));
+    }
+    TapeAsmCache* const cache = cc->asm_cache;
+    if (cache != NULL && cache->count < BUSTER_TAPE_ASM_CACHE && (uint64_t)cache->used + length + code->size <= BUSTER_TAPE_ASM_CACHE_BYTES)
+    {
+        const uint32_t i = cache->count;
+        cache->text[i] = cache->used;
+        cache->text_length[i] = length;
+        memcpy(cache->pool + cache->used, text, length);
+        cache->code[i] = cache->used + length;
+        cache->code_size[i] = code->size;
+        memcpy(cache->pool + cache->code[i], code->bytes, code->size);
+        cache->used += length + code->size;
+        cache->count = i + 1u;
+    }
+}
+
 // The statement being compiled.
 typedef struct TapeAsm TapeAsm;
 struct TapeAsm
@@ -1485,7 +1540,20 @@ static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
             // aligned as far as they ask.
             const char* reason = "inline assembly without the assembler";
             code.offset = (uint64_t)(cc->cp - cc->text);
-            ok = cc->request->assemble != NULL && cc->request->assemble((const uint8_t*)text, length, &code, &reason);
+            const uint32_t cached = tape_asm_cached(cc->asm_cache, text, length);
+            if (cached != BUSTER_TAPE_ASM_CACHE)
+            {
+                code.size = cc->asm_cache->code_size[cached];
+                memcpy(bytes, cc->asm_cache->pool + cc->asm_cache->code[cached], code.size);
+            }
+            else
+            {
+                ok = cc->request->assemble != NULL && cc->request->assemble((const uint8_t*)text, length, &code, &reason);
+                if (ok && code.alignment == 1u && code.fixup_count == 0)
+                {
+                    tape_asm_cache(cc, text, length, &code);
+                }
+            }
             if (!ok)
             {
                 tape_cc_bail(cc, reason);
