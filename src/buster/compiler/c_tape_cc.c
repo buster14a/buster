@@ -185,6 +185,7 @@ static bool tape_cc_init_tables(TapeCC* cc, Tape* tape, TapeArena* arena, const 
     const uint32_t case_cap = compact ? compact_tokens / 2u + 64u : BUSTER_TAPE_CASES_MAX;
     const uint32_t replay_cap = compact ? compact_tokens + 64u : BUSTER_TAPE_REPLAY_MAX;
     cc->ident_capacity = id_cap;
+    const bool large_huge = ls == NULL && !compact && arena->huge;
     cc->bindings = ls != NULL ? (TapeValue*)ls->bindings
                  : (compact ? (TapeValue*)tape_arena_bump(arena, (uint64_t)id_cap * sizeof(TapeValue), 64u)
                             : (TapeValue*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeValue)));
@@ -244,7 +245,7 @@ static bool tape_cc_init_tables(TapeCC* cc, Tape* tape, TapeArena* arena, const 
         cc->member_indexes_other = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * 4u * 4u);
         cc->member_indexes_spare = NULL;
     }
-    cc->member_bucket_mask = BUSTER_TAPE_MEMBER_BUCKETS_FIRST - 1u;
+    cc->member_bucket_mask = large_huge ? ((UINT32_C(1) << 11) - 1u) : (BUSTER_TAPE_MEMBER_BUCKETS_FIRST - 1u);
     cc->params = ls != NULL ? ls->params
                : (compact ? (uint32_t*)tape_arena_bump(arena, (uint64_t)param_cap * 4u, 64u)
                           : (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_PARAMS_MAX * 4u));
@@ -10986,6 +10987,11 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         tape_cc_nops(cc, compiled->patchable_offset);
     }
     const uint32_t start = tape_cc_here(cc);
+    if (__builtin_expect(!cc->arena->huge && start >= (UINT32_C(3) << 19) && (cc->sec_huge_mask & (1u << TAPE_SECTION_TEXT)) == 0, 0))
+    {
+        cc->sec_huge_mask |= (uint16_t)(1u << TAPE_SECTION_TEXT);
+        tape_arena_promote_huge_tail(cc->arena, cc->text, compiled->sections[TAPE_SECTION_TEXT].capacity, start);
+    }
     compiled->syms[sym].section = TAPE_SECTION_TEXT;
     compiled->syms[sym].value = start;
     compiled->syms[sym].flags |= BUSTER_TAPE_SYM_DEFINED;
