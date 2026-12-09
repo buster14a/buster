@@ -1399,7 +1399,8 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a static initializer's address of a prefix ++'s value (#4719)",
         .source_path = "tests/tape/invalid-units/increment-address-static.c",
-        .reason = "the address of something that isn't an object",
+        // (Its reason may be the address of a value that is no object's, or a ++ in a constant expression, #4714's.)
+        .reason = NULL,
         .loud_too = true,
     },
     {
