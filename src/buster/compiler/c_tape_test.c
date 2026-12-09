@@ -5850,6 +5850,15 @@ static uint32_t tape_test_pipe_ways[BUSTER_TAPE_PIPE_WAYS];
 static bool tape_test_pipe_thread;
 static uint64_t tape_test_pipe_total[BUSTER_TAPE_PIPE_WAYS];
 static uint64_t tape_test_pipe_compiles;
+// The -Wall variant's (#4250, c_tape_w.c): compiles by it, where tape_test_compile asks, and how many it wrote; with
+// -Wextra's families too (CTapeRequest.wall_families: every family, -Wall's alone otherwise) where tape_test_wall_extra
+// says, and how many of those it wrote.
+static bool tape_test_wall_variant;
+static bool tape_test_wall_extra;
+static uint64_t tape_test_wall_compiles;
+static uint64_t tape_test_wall_written;
+static uint64_t tape_test_wall_extra_compiles;
+static uint64_t tape_test_wall_extra_written;
 
 // The directories the compiles search, each for quoted and angled names alike: none, but for the search's own tests,
 // and which of them are system directories (NULL: none).
@@ -5883,6 +5892,8 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
         .avoid_huge_pages = tape_test_avoid_huge_pages,
         .tape_pipe = tape_test_pipe,
         .tape_pipe_thread = tape_test_pipe_thread,
+        .wall_families = (BUSTER_C_TAPE_WALL_SIGN_COMPARE << 1) - 1u - (tape_test_wall_extra ? 0u : BUSTER_C_TAPE_WALL_UNUSED_PARAMETER |
+                                                                     BUSTER_C_TAPE_WALL_UNUSED_BUT_SET_PARAMETER | BUSTER_C_TAPE_WALL_SIGN_COMPARE),
         .out_bail_reason = bail,
         .out_pipe_windows = tape_test_pipe_ways,
         .assemble = c_tape_assemble,
@@ -5890,7 +5901,7 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
     *bail = NULL;
     (void)unlink(paths->object);
     memset(tape_test_pipe_ways, 0, sizeof(tape_test_pipe_ways));
-    const int status = c_tape_compile(&request, window_tokens, segment_tokens);
+    const int status = tape_test_wall_variant ? c_tape_compile_w(&request, window_tokens, segment_tokens) : c_tape_compile(&request, window_tokens, segment_tokens);
     for (uint32_t way = 0; way < BUSTER_TAPE_PIPE_WAYS; way += 1)
     {
         tape_test_pipe_total[way] += tape_test_pipe_ways[way];
@@ -5940,8 +5951,42 @@ static bool tape_test_piped(const TapeTestPaths* paths, const char* name, uint32
     return same;
 }
 
-// A source compiled at each window size, on one thread and with the front on a thread of its own: every object the
-// same bytes as the first's, which is returned (the caller frees it), or NULL with a message printed.
+// The -Wall variant (#4250) at the path's window sizes and the tests': where it writes the source (it leaves one for a
+// warning -Wall turns on), its object is the plain unit's, byte for byte; its checks only ever leave. Every other window
+// size runs -Wextra's checks too (CTapeRequest.wall_families), whose written objects are the plain ones as well.
+static bool tape_test_wall(const TapeTestPaths* paths, const char* name, const uint8_t* object, uint64_t size)
+{
+    bool same = true;
+    const uint32_t count = (uint32_t)(sizeof(tape_test_windows) / sizeof(tape_test_windows[0]));
+    for (uint32_t w = 0; w <= count && same; w += 1)
+    {
+        const char* bail = NULL;
+        uint64_t other_size = 0;
+        const bool extra = (w & 1u) != 0;
+        tape_test_wall_variant = true;
+        tape_test_wall_extra = extra;
+        const int status = tape_test_compile(paths, w == 0 ? 0u : tape_test_windows[w - 1u][0], w == 0 ? 0u : tape_test_windows[w - 1u][1], &bail);
+        tape_test_wall_variant = false;
+        tape_test_wall_compiles += 1;
+        tape_test_wall_extra_compiles += extra;
+        tape_test_wall_extra_written += extra && status == 0;
+        tape_test_wall_extra = false;
+        uint8_t* const other = status == 0 ? tape_test_read(paths->object, &other_size) : NULL;
+        same = status == 1 || (other != NULL && other_size == size && memcmp(other, object, (size_t)size) == 0);
+        tape_test_wall_written += status == 0;
+        if (!same)
+        {
+            fprintf(stderr, "test-tape: %s: the -Wall variant%s, with windows of %u tokens, answered %d (%s) and its object differs from the plain unit's\n", name,
+                    extra ? " with -Wextra's checks" : "", w == 0 ? 0u : tape_test_windows[w - 1u][0], status, bail != NULL ? bail : "no reason");
+        }
+        free(other);
+    }
+    return same;
+}
+
+// A source compiled at each window size, on one thread and with the front on a thread of its own, and by the -Wall
+// variant: every object the same bytes as the first's, which is returned (the caller frees it), or NULL with a message
+// printed.
 static uint8_t* tape_test_objects(const TapeTestPaths* paths, const char* name, uint64_t* size)
 {
     const char* bail = NULL;
@@ -5959,7 +6004,7 @@ static uint8_t* tape_test_objects(const TapeTestPaths* paths, const char* name, 
             fprintf(stderr, "test-tape: %s: no object was written\n", name);
         }
     }
-    if (object != NULL && !tape_test_piped(paths, name, 0, 0, object, *size))
+    if (object != NULL && (!tape_test_piped(paths, name, 0, 0, object, *size) || !tape_test_wall(paths, name, object, *size)))
     {
         free(object);
         object = NULL;
@@ -8452,6 +8497,115 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
         {
             fprintf(stderr, "test-tape: target features, %s: status %d, the object %s, %u lines of the tape path's reasons%s\n", cases[i].name, status,
                     object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, has_reason ? "" : " (not the expected one)");
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    return ok;
+}
+
+// The warning options the path takes (#4250, check_driver_tape_classify): the ones that only change a printed
+// diagnostic's severity (-Werror, -Wno-error, -Wno-error= of a known group, -Werror= of one -Wall or -Wextra holds, not
+// beside -w), -Wall, -Wextra and -W, -WNAME of a group either holds, and -Wno-NAME of a known group, leave the path its
+// units; -Werror= of a group neither holds or of a family the full pipeline doesn't implement, beside -w, -Wno-error= or
+// -Wno- of an unknown name, -Weverything, -Wpedantic, -Wsystem-headers and a group neither holds leave a unit to the
+// full pipeline before the path reads it. A unit with a warning one of them turns on is the full pipeline's either way.
+// (Its diagnostics aren't shown.)
+static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
+{
+#define BUSTER_TAPE_TEST_CLEAN "int twice(int x) { return x + x; }\n"
+#define BUSTER_TAPE_TEST_UNUSED "int twice(int x) { int unused; return x + x; }\n"
+#define BUSTER_TAPE_TEST_PARAMETER "int first(int x, int y) { return x; }\n"
+    static const struct
+    {
+        const char* options[4];
+        const char* source;
+        uint32_t leaves;    // 0: the path writes the unit; 1: it reads it and leaves; 2: it doesn't read it
+    } cases[] = {
+        { { "-Werror" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wno-error" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wall", "-Werror" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wall", "-Werror", "-Wno-error=unused-variable", "-Werror=unused-label" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wall", "-Werror=return-type" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wno-error=int-conversion" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wall", "-Werror" }, BUSTER_TAPE_TEST_UNUSED, 1 },
+        { { "-Werror" }, BUSTER_TAPE_TEST_UNUSED, 0 },
+        { { "-Werror=unused-variable" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Werror=unused-variable" }, BUSTER_TAPE_TEST_UNUSED, 1 },
+        { { "-w", "-Wall", "-Werror=unused-variable" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        { { "-Wall", "-Werror=shadow" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        { { "-Wno-error=nonesuch" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        // -Wextra and -W, its old spelling, with -Wextra's checks (#4250's third slice).
+        { { "-Wextra" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-W" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wall", "-Wextra", "-Werror=sign-compare", "-Werror=unused-parameter" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wall", "-Wextra" }, BUSTER_TAPE_TEST_PARAMETER, 1 },
+        { { "-Wall" }, BUSTER_TAPE_TEST_PARAMETER, 0 },
+        { { "-Wall", "-Werror=sign-compare" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        // A group -Wall or -Wextra holds turns their checks on; -Wno- of a known group turns warnings off (#4250).
+        { { "-Wunused-variable" }, BUSTER_TAPE_TEST_UNUSED, 1 },
+        { { "-Wunused-parameter" }, BUSTER_TAPE_TEST_PARAMETER, 1 },
+        { { "-Wall", "-Wno-unused-variable" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-sign-compare" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wno-everything" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wfatal-errors", "-Wno-system-headers" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wshadow" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        { { "-Weverything" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        { { "-Wpedantic" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        { { "-Wconversion" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        { { "-Wno-nonesuch" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        { { "-Wsystem-headers" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+    };
+#undef BUSTER_TAPE_TEST_CLEAN
+#undef BUSTER_TAPE_TEST_UNUSED
+#undef BUSTER_TAPE_TEST_PARAMETER
+    bool ok = true;
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[10] = { (char*)"buster", (char*)"-c" };
+        int count = 2;
+        for (uint32_t o = 0; o < 4u && cases[i].options[o] != NULL; o += 1)
+        {
+            arguments[count++] = (char*)cases[i].options[o];
+        }
+        arguments[count++] = paths->source;
+        arguments[count++] = (char*)"-o";
+        arguments[count++] = paths->object;
+        arguments[count] = NULL;
+        (void)unlink(paths->object);
+        int status = -1;
+        if (tape_test_write(paths->source, cases[i].source, strlen(cases[i].source)))
+        {
+            fflush(stderr);
+            const int saved = dup(2);
+            const int quiet = open("/dev/null", O_WRONLY);
+            if (saved >= 0 && quiet >= 0 && dup2(quiet, 2) == 2)
+            {
+                status = tape_test_driver(arguments, count, tape_log);
+                (void)dup2(saved, 2);
+            }
+            if (saved >= 0)
+            {
+                close(saved);
+            }
+            if (quiet >= 0)
+            {
+                close(quiet);
+            }
+        }
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool has_reason = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &has_reason);
+        const bool passed = by_tape == (cases[i].leaves == 0) && (!by_tape || status == 0) && lines == (cases[i].leaves == 1 ? 1u : 0u);
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: warning errors, case %u (%s%s%s%s%s%s%s): status %d, %u lines of the path's reasons, the object %s\n", i, cases[i].options[0],
+                    cases[i].options[1] != NULL ? " " : "", cases[i].options[1] != NULL ? cases[i].options[1] : "",
+                    cases[i].options[2] != NULL ? " " : "", cases[i].options[2] != NULL ? cases[i].options[2] : "",
+                    cases[i].options[3] != NULL ? " " : "", cases[i].options[3] != NULL ? cases[i].options[3] : "", status, lines,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's");
         }
         free(object);
         ok = ok && passed;
@@ -11967,6 +12121,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         (void)unlink(rule);
         driver = driver && tape_test_popcount_target(&paths, tape_log);
         driver = driver && tape_test_target_features(&paths, tape_log);
+        driver = driver && tape_test_warning_errors(&paths, tape_log);
         driver = driver && tape_test_no_builtin(&paths, tape_log);
         driver = driver && tape_test_library_builtins(&paths, tape_log);
         driver = driver && tape_test_gate_options(&paths, tape_log);
@@ -12016,6 +12171,9 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         {
             printf("test-tape: the tests may run on one CPU alone, where a compile has no thread for its front: the pipe was not tested\n");
         }
+        printf("test-tape: the -Wall variant wrote %llu of its %llu compiles (%llu of the %llu with -Wextra's checks), each the plain unit's object\n",
+               (unsigned long long)tape_test_wall_written, (unsigned long long)tape_test_wall_compiles, (unsigned long long)tape_test_wall_extra_written,
+               (unsigned long long)tape_test_wall_extra_compiles);
         printf("test-tape: %u volatile programs accessed their objects as counted, each access at the object's width%s\n", (uint32_t)(sizeof(tape_test_volatiles) / sizeof(tape_test_volatiles[0])),
                cross_check ? " (and so did clang -O2's objects and the full pipeline's)" : "");
         printf("test-tape: -g: %u programs' objects are the plain ones with debug sections that read as they must%s, %u of them stopped at their marked lines with the frozen objects in scope\n", debugged,

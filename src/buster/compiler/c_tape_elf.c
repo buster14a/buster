@@ -19,6 +19,7 @@
 
 #include "buster/compiler/c_tape_base.c"
 #include "buster/compiler/c_tape_stream.h"
+#include "buster/compiler/c_tape_wall.h"
 
 #include <elf.h>
 #include <errno.h>

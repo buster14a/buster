@@ -1203,6 +1203,10 @@ struct TapeCC
     struct TapeVlas* vlas;
     const uint32_t* vla_names;
     uint32_t vla_name_count;
+#if BUSTER_TAPE_WALL
+    // The -Wall variant's (c_tape_wall.c): the names' words, the statics, the for statements open.
+    struct TapeWall* wall;
+#endif
     TapeLiteralSlot literal_sets[1u << BUSTER_TAPE_LITERAL_SET_BITS][2];
 #if !BUSTER_TAPE_DWARF
     // What a push on the full stack of open statements writes (tape_cc_control_push), which nothing reads: the unit's

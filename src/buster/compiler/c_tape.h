@@ -109,6 +109,28 @@ struct CTapePiece
     uint64_t size;
 };
 
+// The warnings the -Wall variant (c_tape_w.c, #4250) leaves a unit for, a bit each (CTapeRequest.wall_families): -Wall's
+// and -Wextra's families the full pipeline gives.
+#define BUSTER_C_TAPE_WALL_UNUSED_VARIABLE 0x00001u
+#define BUSTER_C_TAPE_WALL_UNUSED_BUT_SET_VARIABLE 0x00002u
+#define BUSTER_C_TAPE_WALL_UNUSED_LOCAL_TYPEDEF 0x00004u
+#define BUSTER_C_TAPE_WALL_UNUSED_FUNCTION 0x00008u
+#define BUSTER_C_TAPE_WALL_UNUSED_CONST_VARIABLE 0x00010u
+#define BUSTER_C_TAPE_WALL_UNINITIALIZED 0x00020u
+#define BUSTER_C_TAPE_WALL_UNUSED_LABEL 0x00040u
+#define BUSTER_C_TAPE_WALL_FOR_LOOP_ANALYSIS 0x00080u
+#define BUSTER_C_TAPE_WALL_LOGICAL_OP_PARENTHESES 0x00100u
+#define BUSTER_C_TAPE_WALL_CHAR_SUBSCRIPTS 0x00200u
+#define BUSTER_C_TAPE_WALL_INT_IN_BOOL_CONTEXT 0x00400u
+#define BUSTER_C_TAPE_WALL_SELF_ASSIGN 0x00800u
+#define BUSTER_C_TAPE_WALL_TAUTOLOGICAL_NEGATION 0x01000u
+#define BUSTER_C_TAPE_WALL_TAUTOLOGICAL_OVERLAP 0x02000u
+#define BUSTER_C_TAPE_WALL_TAUTOLOGICAL_BITWISE 0x04000u
+#define BUSTER_C_TAPE_WALL_UNKNOWN_PRAGMAS 0x08000u
+#define BUSTER_C_TAPE_WALL_UNUSED_PARAMETER 0x10000u
+#define BUSTER_C_TAPE_WALL_UNUSED_BUT_SET_PARAMETER 0x20000u
+#define BUSTER_C_TAPE_WALL_SIGN_COMPARE 0x40000u
+
 // An asm statement's template assembled (#4247, CTapeRequest.assemble): its code's bytes, written to `bytes` (room for
 // `capacity`), and its references to the statement's asm goto labels, a 32-bit PC-relative field each at `offset` in
 // the bytes, to label `label` plus `addend` (the field's value is the label's address plus the addend less the field's).
@@ -276,6 +298,10 @@ struct CTapeRequest
     // Optional per-lane persistent cache (c_tape_lane_cache_create): reuses arena pages, predefines, header files,
     // and sound preamble snapshots across multi-file units on the same lane. NULL for single-unit compiles.
     CTapeLaneCache* lane_cache;
+    // The -Wall variant's (c_tape_w.c, #4250): the families of warnings the command turns on, the full pipeline's own
+    // verdict for each (BUSTER_C_TAPE_WALL_*); the variant leaves a unit for those alone. (Last, so that the fields the
+    // other units read keep their places.)
+    uint32_t wall_families;
 };
 
 // CTapeRequest.assemble's function: the template assembled by assembler.c's asm_assemble, on a scratch arena of the
@@ -295,6 +321,14 @@ int c_tape_try_compile_r(const CTapeRequest* request);
 
 // The tests' entry to that unit: a compile at the windows' sizes given (0: the front's own).
 int c_tape_compile_r(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens);
+
+// The -Wall variant (#4250, #4243's list 3): the path compiled a fifth time (c_tape_w.c), for a command whose warning
+// options ask for -Wall. It leaves a unit (1) wherever a warning -Wall turns on could be printed, as the plain unit
+// does for the default ones, and writes the object the plain unit writes otherwise. docs/tape-path.md, "-Wall".
+int c_tape_try_compile_w(const CTapeRequest* request);
+
+// The tests' entry to that unit: a compile at the windows' sizes given (0: the front's own).
+int c_tape_compile_w(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens);
 
 // The same with the unit's debug information (-g): DWARF 5 sections in the object, whose code and data are what
 // c_tape_try_compile writes. It is the path compiled a second time (c_tape_g.c), so that a compile without -g runs
