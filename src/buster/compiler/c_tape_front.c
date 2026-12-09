@@ -2682,6 +2682,22 @@ static inline __attribute__((always_inline)) uint32_t front_places_append32(uint
     return n;
 }
 
+// 32-lane unconditional variant for Pass 2 name token extraction: C code averages 18-26 identifiers per 64 tokens, so
+// emitting two 16-lane stores unconditionally eliminates the ~50% mispredicted `n > 16` branch (#4638).
+static inline __attribute__((always_inline)) uint32_t front_places_append32_wide(uint32_t* places, uint64_t mask, __m512i bases, __m512i iota)
+{
+    const __m512i packed = _mm512_maskz_compress_epi8((__mmask64)mask, iota);
+    const uint32_t n = (uint32_t)_mm_popcnt_u64(mask);
+    _mm512_storeu_si512(places, _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_castsi512_si128(packed)), bases));
+    _mm512_storeu_si512(places + 16u, _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(packed, 1)), bases));
+    if (__builtin_expect(n > 32u, 0))
+    {
+        _mm512_storeu_si512(places + 32u, _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(packed, 2)), bases));
+        _mm512_storeu_si512(places + 48u, _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(packed, 3)), bases));
+    }
+    return n;
+}
+
 // The points in a row right before the one at `q`: every three of them from the first are an ellipsis.
 static uint32_t front_dots_before(const FrontCursor* cursor, const uint8_t* q)
 {
@@ -2974,7 +2990,7 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
             }
             if (plain && __builtin_expect((block_comment >> 63) != 0, 0))
             {
-                // Multi-line `/* ... */` comment warp inline: avoids ZMM spills/vzeroupper on frequent banner comments (#3743).
+                // Multi-line `/* ... */` comment warp inline (128B/64B): avoids ZMM spills/vzeroupper (#3743, #4638).
                 const __m512i star_v = _mm512_set1_epi8('*');
                 const __m512i slash_v = _mm512_set1_epi8('/');
                 const __m512i bslash_v = _mm512_set1_epi8('\\');
@@ -3004,6 +3020,10 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
                             }
                         }
                     }
+                    else if (at + 128u < end && _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(cp + 64), star_v) == 0)
+                    {
+                        at += 64u;
+                    }
                     if (!closed)
                     {
                         at += 64u;
@@ -3031,29 +3051,36 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
     run->in_comment = in_comment;
 }
 
-// Miss handler for front_lex_names_text: directly inserts into an empty pair slot or probes past the pair
-// without re-checking pair[0..1], re-hashing, or re-probing on insertion (#3743). On a reused overflow hit,
-// promotes the hit into its home 64-byte cache line (sound 2-way LRU under linear probing without deletions).
+// Miss handler for front_lex_names_text: recomputes hash off hot path, checks pair[1] on rare >16B prefix collision,
+// probes past pair or inserts directly, and promotes overflow hits into their home 64B cache line (#4638).
 // preserve_most keeps front_lex_names_text's Loop 2 pointers/counts in GP registers with zero stack spills.
-static __attribute__((noinline)) BUSTER_TAPE_PRESERVE_MOST const TapeSlot* front_lex_names_miss(TapeFront* F, const uint8_t* q, uint32_t length, uint32_t hash, __m128i key)
+static __attribute__((noinline, cold)) BUSTER_TAPE_PRESERVE_MOST const TapeSlot* front_lex_names_miss(TapeFront* F, const uint8_t* q, uint32_t length, __m128i key)
 {
     TapeIdents* const idents = &F->tape->idents;
     TapeSlot* const slots = idents->slots;
     const uint8_t* const name_bytes = idents->bytes;
     const uint32_t slot_mask = idents->mask;
+    const __m256i first32 = tape_ident_first32_padded(q, length);
+    const uint32_t hash = tape_ident_name_hash(first32, q, length);
     const uint32_t pair_at = hash & (slot_mask & ~1u);
     TapeSlot* const pair = slots + pair_at;
     const TapeSlot* slot = NULL;
     if (__builtin_expect(length <= 48u, 1))
     {
+        if (__builtin_expect(length > 16u && pair[1].id != 0 && pair[1].length == length &&
+                             _mm_movemask_epi8(_mm_cmpeq_epi8(key, _mm_loadu_si128((const __m128i*)pair[1].name))) == 0xffff &&
+                             front_ident_rest_same(q, length, name_bytes + pair[1].text), 0))
+        {
+            slot = pair + 1u;
+        }
         uint32_t empty_at = pair_at + (pair[0].id != 0 ? 1u : 0u);
-        if (pair[0].id != 0 && pair[1].id != 0)
+        if (slot == NULL && pair[0].id != 0 && pair[1].id != 0)
         {
             uint32_t near = (pair_at + 2u) & slot_mask;
             while (slots[near].id != 0)
             {
                 TapeSlot* const s = slots + near;
-                if (s->length == length && _mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)s->name)) == 0 &&
+                if (s->length == length && _mm_movemask_epi8(_mm_cmpeq_epi8(key, _mm_loadu_si128((const __m128i*)s->name))) == 0xffff &&
                     (length <= 16u || front_ident_rest_same(q, length, name_bytes + s->text)))
                 {
                     const __m256i v_hit = _mm256_loadu_si256((const __m256i*)s);
@@ -3116,6 +3143,19 @@ static __attribute__((noinline)) BUSTER_TAPE_PRESERVE_MOST const TapeSlot* front
     return slot;
 }
 
+static __attribute__((noinline, cold)) BUSTER_TAPE_PRESERVE_MOST void front_lex_names_reindex(
+    const uint8_t* text, const uint32_t* bnames, uint64_t* tile_hl, uint32_t start, uint32_t rem, uint32_t pmask)
+{
+    for (uint32_t rk = start; rk < rem; rk += 1u)
+    {
+        const uint32_t rs = bnames[rk * 2u];
+        const uint32_t rl = bnames[rk * 2u + 1u] - rs;
+        const __m256i rv = tape_ident_first32_padded(text + rs, rl);
+        const uint32_t rh = tape_ident_name_hash(rv, text + rs, rl);
+        tile_hl[rk] = ((uint64_t)rl << 32) | ((rh & pmask) << 5);
+    }
+}
+
 static inline __attribute__((always_inline)) uint8_t front_lex_names_text_impl(TapeFront* F, FrontSink* sink, uint32_t name_tokens, const bool record_hits)
 {
     const uint8_t* const text = F->text;
@@ -3124,7 +3164,6 @@ static inline __attribute__((always_inline)) uint8_t front_lex_names_text_impl(T
     const uint32_t* const names = F->name_places;
     const uint32_t* const word_tokens = F->word_tokens;
     const TapeSlot* slots = F->tape->idents.slots;
-    const uint8_t* const name_bytes = F->tape->idents.bytes;
     uint32_t pmask = F->tape->idents.mask & ~1u;
     uint32_t* const hits = sink->hits;
     uint32_t hit_count = record_hits ? sink->hit_count : 0u;
@@ -3143,20 +3182,21 @@ static inline __attribute__((always_inline)) uint8_t front_lex_names_text_impl(T
             const __m256i v = tape_ident_first32_padded(text + s, l);
             tile_keys[j] = _mm256_castsi256_si128(v);
             const uint32_t h = tape_ident_name_hash(v, text + s, l);
-            tile_hl[j] = ((uint64_t)l << 32) | h;
-            _mm_prefetch((const char*)(slots + (h & pmask)), _MM_HINT_T0);
+            const uint32_t byte_off = (h & pmask) << 5;
+            tile_hl[j] = ((uint64_t)l << 32) | byte_off;
+            _mm_prefetch((const char*)((const uint8_t*)slots + byte_off), _MM_HINT_T0);
         }
         for (uint32_t j = 0; j < rem; j += 1u)
         {
             const __m128i key = tile_keys[j];
             const uint64_t hl = tile_hl[j];
-            const uint32_t hash = (uint32_t)hl;
+            const uint32_t byte_off = (uint32_t)hl;
             const uint32_t length = (uint32_t)(hl >> 32);
-            const TapeSlot* const pair = slots + (hash & pmask);
+            const TapeSlot* const pair = (const TapeSlot*)((const uint8_t*)slots + byte_off);
             const uint32_t differs_first = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
             const uint32_t differs_second = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) | (pair[1].length ^ length);
-            const TapeSlot* slot = pair + (differs_first != 0);
-            bool found = (differs_first == 0) | (differs_second == 0);
+            const TapeSlot* slot = pair + (differs_first != 0u);
+            bool found = (differs_first == 0u) | (differs_second == 0u);
             if (__builtin_expect(length > 16u, 0))
             {
                 if (__builtin_expect(length <= 48u && found, 1))
@@ -3165,14 +3205,8 @@ static inline __attribute__((always_inline)) uint8_t front_lex_names_text_impl(T
                     const uint32_t rest = length - 16u;
                     const __m256i m = _mm256_loadu_si256((const __m256i*)(tape_mask64 + 32u - rest));
                     const __m256i qtail = _mm256_loadu_si256((const __m256i*)(q + 16u));
-                    const __m256i d0 = _mm256_xor_si256(qtail, _mm256_loadu_si256((const __m256i*)(name_bytes + slot->text + 16u)));
-                    found = _mm256_testz_si256(d0, m) != 0;
-                    if (!found && differs_first == 0 && differs_second == 0)
-                    {
-                        slot = pair + 1u;
-                        const __m256i d1 = _mm256_xor_si256(qtail, _mm256_loadu_si256((const __m256i*)(name_bytes + slot->text + 16u)));
-                        found = _mm256_testz_si256(d1, m) != 0;
-                    }
+                    const __m256i x = _mm256_xor_si256(qtail, _mm256_loadu_si256((const __m256i*)(F->tape->idents.bytes + slot->text + 16u)));
+                    found = _mm256_testz_si256(x, m) != 0;
                 }
                 else
                 {
@@ -3181,9 +3215,13 @@ static inline __attribute__((always_inline)) uint8_t front_lex_names_text_impl(T
             }
             if (__builtin_expect(!found, 0))
             {
-                slot = front_lex_names_miss(F, text + bnames[j * 2u], length, hash, key);
-                slots = F->tape->idents.slots;
-                pmask = F->tape->idents.mask & ~1u;
+                slot = front_lex_names_miss(F, text + bnames[j * 2u], length, key);
+                if (__builtin_expect((F->tape->idents.mask & ~1u) != pmask || F->tape->idents.slots != slots, 0))
+                {
+                    slots = F->tape->idents.slots;
+                    pmask = F->tape->idents.mask & ~1u;
+                    front_lex_names_reindex(text, bnames, tile_hl, j + 1u, rem, pmask);
+                }
             }
             const uint32_t index = bwords[j];
             const uint8_t kind = slot->kind;
@@ -3779,15 +3817,19 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
     uint32_t number_tokens = 0;
     // (Both marks are found before any is replaced: a keyword's kind can have a mark's value.)
     uint32_t* const number_word_tokens = F->number_tokens;
+    const __m512i p2_iota = _mm512_loadu_si512(front_iota);
+    const __m512i p2_step64 = _mm512_set1_epi32(64);
+    __m512i p2_bases = _mm512_set1_epi32((int)first);
     if (number_count != 0)
     {
         for (uint32_t i = first; i < count; i += 64)
         {
             const uint64_t valid = _bzhi_u64(~UINT64_C(0), count - i < 64u ? count - i : 64u);
             const __m512i chunk = _mm512_loadu_si512(kinds + i);
-            name_tokens = front_places_append(word_tokens, name_tokens, _mm512_cmpeq_epi8_mask(chunk, code_letter) & valid, i);
-            number_tokens = front_places_append(number_word_tokens, number_tokens, _mm512_cmpeq_epi8_mask(chunk, code_digit) & valid, i);
+            name_tokens += front_places_append32_wide(word_tokens + name_tokens, _mm512_cmpeq_epi8_mask(chunk, code_letter) & valid, p2_bases, p2_iota);
+            number_tokens += front_places_append32(number_word_tokens + number_tokens, _mm512_cmpeq_epi8_mask(chunk, code_digit) & valid, p2_bases, p2_iota);
             front_text_marks_clear(data + i, chunk, valid);
+            p2_bases = _mm512_add_epi32(p2_bases, p2_step64);
         }
     }
     else
@@ -3796,8 +3838,9 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
         {
             const uint64_t valid = _bzhi_u64(~UINT64_C(0), count - i < 64u ? count - i : 64u);
             const __m512i chunk = _mm512_loadu_si512(kinds + i);
-            name_tokens = front_places_append(word_tokens, name_tokens, _mm512_cmpeq_epi8_mask(chunk, code_letter) & valid, i);
+            name_tokens += front_places_append32_wide(word_tokens + name_tokens, _mm512_cmpeq_epi8_mask(chunk, code_letter) & valid, p2_bases, p2_iota);
             front_text_marks_clear(data + i, chunk, valid);
+            p2_bases = _mm512_add_epi32(p2_bases, p2_step64);
         }
     }
     BUSTER_FRONT_COUNT(4, name_tokens);
