@@ -18136,8 +18136,11 @@ typedef enum CheckDriverWarm
 //       error through -w;
 //   -Wno-system-headers, the default (-Wsystem-headers keeps its own term in the gate).
 //
-// Any other (-Weverything, -Wpedantic, -WNAME of a group neither holds, an unknown one) leaves the command to the full
-// pipeline.
+//   -Wpedantic, -pedantic and -pedantic-errors (#4648), whose warnings the -Wall variant leaves for where the plain unit
+//       doesn't (BUSTER_C_TAPE_WALL_PEDANTIC), and -Wformat=2 and -Wformat-nonliteral, a format that isn't a literal
+//       (BUSTER_C_TAPE_WALL_FORMAT_NONLITERAL);
+//
+// Any other (-Weverything, -WNAME of a group neither holds, an unknown one) leaves the command to the full pipeline.
 typedef enum CheckDriverTapeWarnings
 {
     CHECK_DRIVER_TAPE_WARNINGS_NONE,
@@ -18170,9 +18173,13 @@ static CheckDriverTapeWarnings check_driver_tape_warnings(const PPOptions* optio
         const bool held_extra = implemented && !held_all && pp_warning_group_holds(pp_warning_group_index("extra"), index);
         // -W alone is -Wextra (an empty group name, which the catalogue's index has as "extra").
         const bool spelled_extra = strcmp(option, "-W") == 0;
-        taken = taken && (w || controls || spelled_extra || (known && ((group && parsed.negative) || (error && parsed.negative) || held_all || held_extra)));
+        // -Wpedantic, -pedantic and -pedantic-errors (#4648), with the -Wall variant's pedantic checks; -Wformat=2 and
+        // -Wformat-nonliteral with its check of a format that isn't a literal.
+        const bool pedantic = strcmp(option, "-Wpedantic") == 0 || strcmp(option, "-pedantic") == 0 || strcmp(option, "-pedantic-errors") == 0 ||
+                              strcmp(option, "-Wformat=2") == 0 || strcmp(option, "-Wformat-nonliteral") == 0;
+        taken = taken && (w || controls || spelled_extra || pedantic || (known && ((group && parsed.negative) || (error && parsed.negative) || held_all || held_extra)));
         quiet = quiet || w;
-        on_all = on_all || held_all;
+        on_all = on_all || held_all || pedantic;
         on_extra = on_extra || held_extra || spelled_extra;
         named_error = named_error || (error && !parsed.negative);
     }
@@ -18209,6 +18216,12 @@ static uint32_t check_driver_tape_families(const PPOptions* options)
         { BUSTER_C_TAPE_WALL_UNUSED_PARAMETER, CHECK_WARNING_ID_UNUSED_PARAMETER },
         { BUSTER_C_TAPE_WALL_UNUSED_BUT_SET_PARAMETER, CHECK_WARNING_ID_UNUSED_BUT_SET_PARAMETER },
         { BUSTER_C_TAPE_WALL_SIGN_COMPARE, CHECK_WARNING_ID_SIGN_COMPARE },
+        { BUSTER_C_TAPE_WALL_PEDANTIC, CHECK_WARNING_ID_NONSCALAR_SAME_CAST },
+        { BUSTER_C_TAPE_WALL_PEDANTIC, CHECK_WARNING_ID_NONSTANDARD_ESCAPE },
+        { BUSTER_C_TAPE_WALL_PEDANTIC, CHECK_WARNING_ID_ZERO_LENGTH_ARRAY },
+        { BUSTER_C_TAPE_WALL_PEDANTIC, CHECK_WARNING_ID_GNU_EMPTY_STRUCT },
+        { BUSTER_C_TAPE_WALL_FORMAT_NONLITERAL, CHECK_WARNING_ID_FORMAT_NONLITERAL },
+        { BUSTER_C_TAPE_WALL_FORMAT_NONLITERAL, CHECK_WARNING_ID_MISSING_FORMAT_ATTRIBUTE },
     };
     uint32_t bits = 0;
     if (check_driver_tape_warnings(options) == CHECK_DRIVER_TAPE_WARNINGS_ALL)
@@ -18217,6 +18230,10 @@ static uint32_t check_driver_tape_families(const PPOptions* options)
         {
             bits |= check_diagnostic_may_report(options, NULL, families[i].id, true, false) ? families[i].bit : 0u;
         }
+        // The preprocessor's (#4648): a directive between a macro's arguments', and an empty unit's, -Wpedantic's.
+        const uint32_t preprocessor = pp_tape_pedantic_warnings(options);
+        bits |= (preprocessor & BUSTER_PP_TAPE_EMBEDDED) != 0 ? BUSTER_C_TAPE_WALL_PEDANTIC : 0u;
+        bits |= (preprocessor & BUSTER_PP_TAPE_EMPTY_UNIT) != 0 ? BUSTER_C_TAPE_WALL_EMPTY_UNIT : 0u;
     }
     return bits;
 }
@@ -19020,7 +19037,8 @@ static bool check_driver_tape_reports(const PPOptions* options)
 // #4647): the layout the reporting variant asks for, under the -W options the -Wall variant takes, with each warning
 // it says printed as the warning it is. The reporting variant's families must be on, as they are by default (-Wno-NAME
 // of one turns it off, which that variant doesn't ask), and none an error (-Werror, -Werror=NAME); an unused parameter
-// it says only where the command turns it on (CTapeRequest.wall_families), as a warning too.
+// it says only where the command turns it on (CTapeRequest.wall_families), as a warning too, and so an empty unit
+// (-Wempty-translation-unit, #4648).
 static bool check_driver_tape_wall_reports(const PPOptions* options)
 {
     static const struct
@@ -19040,7 +19058,8 @@ static bool check_driver_tape_wall_reports(const PPOptions* options)
         const CheckWarningCommandLine command = check_warning_command_line(options, said[i].id, said[i].default_ignored, false);
         ok = !command.quiet && (command.severity == CHECK_WARNING_WARNING || (said[i].default_ignored && command.severity == CHECK_WARNING_IGNORE));
     }
-    return ok;
+    // (An empty unit's, #4648, the preprocessor's: -pedantic-errors makes it an error.)
+    return ok && (pp_tape_pedantic_warnings(options) & BUSTER_PP_TAPE_EMPTY_UNIT_ERROR) == 0;
 }
 
 // A unit the tape path didn't compile (`status`, c_tape_try_compile's, not 0) is the full pipeline's: one the path left
