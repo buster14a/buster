@@ -74,6 +74,18 @@ static bool tape_test_linked(const TapeTestPaths* paths)
             ok = tape_test_linked_command("weak address link", link) && tape_test_linked_command("weak address execution", run);
         }
     }
+    // Objects with flexible array members their initializers give elements (#4699), in a PIC library the tape path
+    // builds: a non-PIC executable's copy relocations copy as many bytes as their symbols' sizes say.
+    if (ok)
+    {
+        tape_test_pic = true;
+        ok = tape_test_linked_object("tests/tape/linked/flexible-definition.c", weak_object);
+        char* flexible_library[] = { (char*)"clang", (char*)"-shared", weak_object, (char*)"-o", library, NULL };
+        char* flexible_link[] = { (char*)"clang", (char*)"-no-pie", (char*)"tests/tape/linked/flexible-main.c", library, (char*)"-o", executable, NULL };
+        char* flexible_run[] = { executable, NULL };
+        ok = ok && tape_test_linked_command("flexible library", flexible_library) && tape_test_linked_command("flexible executable", flexible_link) &&
+             tape_test_linked_command("flexible copies", flexible_run);
+    }
     tape_test_pic = false;
     // Record varargs (#4303), records with members of aligned typedefs' types passed, returned and shared (#4329),
     // 128-bit integers and __float128 passed, returned, fetched by va_arg and given to libgcc's helpers (#4246), and
@@ -123,7 +135,7 @@ static bool tape_test_linked(const TapeTestPaths* paths)
     }
     if (ok)
     {
-        printf("test-tape: weak addresses matched absent, object and shared definitions with PIC and without; record varargs, aligned typedefs' records, 128-bit integers, __float128, 128-bit values and sections with constructors matched Clang -O0/-O2 across caller/callee pairs\n");
+        printf("test-tape: weak addresses matched absent, object and shared definitions with PIC and without; a non-PIC executable copied a library's objects with flexible array members whole; record varargs, aligned typedefs' records, 128-bit integers, __float128, 128-bit values and sections with constructors matched Clang -O0/-O2 across caller/callee pairs\n");
     }
     return ok;
 }

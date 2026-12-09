@@ -1002,7 +1002,12 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   Weak function addresses (#4300) are checked with no definition, an object
   definition and a shared-library definition, both with PIC and without;
   conditionals, loops, logical operators and pointer controls must all use
-  the address resolved by the linker. The variadic record inputs (#4303)
+  the address resolved by the linker. Objects whose flexible array members
+  their initializers give elements (#4699) are built by the path into a
+  PIC library that a non-PIC executable copies them from: each symbol's
+  size is clang's, the type's size or the last element's end, the larger
+  (also for statics, constants, thread-local objects and named sections),
+  so the copy relocation copies the elements too. The variadic record inputs (#4303)
   cross tape and Clang `-O0`/`-O2` caller/callee objects. Their INTEGER, SSE
   and mixed records exercise available and exhausted register classes,
   16-byte stack alignment, an empty tail-padding eightbyte and the scalar
