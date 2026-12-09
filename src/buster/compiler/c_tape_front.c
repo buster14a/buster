@@ -11530,9 +11530,17 @@ static bool front_has_trigraph(const uint8_t* start, const uint8_t* end)
     return found;
 }
 
+// Whether four 64-byte blocks from `p` hold a carriage return.
+static inline __attribute__((always_inline)) bool front_carriage_in_four(const uint8_t* p, __m512i carriage)
+{
+    const uint64_t first = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(p), carriage) | _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(p + 64), carriage);
+    const uint64_t second = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(p + 128), carriage) | _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(p + 192), carriage);
+    return (first | second) != 0;
+}
+
 // Whether a text has a carriage return that no newline follows (#4689). Four 64-byte blocks at a step are tested for
-// any carriage return (none in nearly every file: two compares a block, the loads folded into them); a step that has
-// one is read a block at a time, each carriage return against the newline after it. The text's padding
+// any carriage return (none in nearly every file: a compare a block, its load folded in, and the masks' OR), and a
+// step that has one is read a block at a time, each carriage return against the newline after it. The text's padding
 // (BUSTER_FRONT_TEXT_PAD zero bytes) makes the 256 bytes from any byte before its end readable.
 static bool front_has_lone_cr(const uint8_t* start, const uint8_t* end)
 {
@@ -11542,20 +11550,15 @@ static bool front_has_lone_cr(const uint8_t* start, const uint8_t* end)
     const uint8_t* p = start;
     while (!lone && p < end)
     {
-        const uint64_t first = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(p), carriage) | _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(p + 64), carriage);
-        const uint64_t second = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(p + 128), carriage) | _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(p + 192), carriage);
-        if (__builtin_expect((first | second) != 0, 0))
-        {
-            for (const uint8_t* const step = p + 256; !lone && p < step && p < end; p += 64)
-            {
-                const uint64_t left = (uint64_t)(end - p);
-                const uint64_t returns = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(p), carriage) & _bzhi_u64(~UINT64_C(0), left < 64u ? (uint32_t)left : 64u);
-                lone = (returns & ~_mm512_cmpeq_epi8_mask(_mm512_loadu_si512(p + 1), newline)) != 0;
-            }
-        }
-        else
+        while (p < end && !front_carriage_in_four(p, carriage))
         {
             p += 256;
+        }
+        for (const uint8_t* const step = p + 256; !lone && p < step && p < end; p += 64)
+        {
+            const uint64_t left = (uint64_t)(end - p);
+            const uint64_t returns = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(p), carriage) & _bzhi_u64(~UINT64_C(0), left < 64u ? (uint32_t)left : 64u);
+            lone = (returns & ~_mm512_cmpeq_epi8_mask(_mm512_loadu_si512(p + 1), newline)) != 0;
         }
     }
     return lone;
