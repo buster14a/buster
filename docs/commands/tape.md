@@ -2436,7 +2436,11 @@ attributes, a range designator, a complex initializer's components, a `vla` fold
 -Wall variant leaves, under one family bit (`BUSTER_C_TAPE_WALL_PEDANTIC`, on wherever the full pipeline's policy gives
 any of them: `check_driver_tape_families` asks its checker's ids and the preprocessor's `pp_tape_pedantic_warnings`):
 
-- a unit without a token (`-Wempty-translation-unit`): `BUSTER_TAPE_WALL_FILE_TOKEN` at each file-scope token;
+- a unit without a token (`-Wempty-translation-unit`, its own bit, `BUSTER_C_TAPE_WALL_EMPTY_UNIT`, from the
+  preprocessor's policy): `BUSTER_TAPE_WALL_FILE_TOKEN` at each file-scope token. The unit leaves as reportable, and the
+  -Wall variant that reports says it (`tape_wall_say_empty_unit`): at the main file's end before a final newline, with
+  that line and the caret, nothing shown of a file of no bytes. The driver asks it only where the warning isn't an error
+  (`-pedantic-errors` makes it one);
 - a directive between a macro's arguments (`-Wembedded-directive`), in the front (`front_directive`'s `inside`; wider:
   one a skipped group holds);
 - GNU's `\e` in a literal, in the front's literal lexer;
@@ -2451,8 +2455,10 @@ any of them: `check_driver_tape_families` asks its checker's ids and the preproc
 `-Wformat=2` and `-Wformat-nonliteral` turn on `BUSTER_C_TAPE_WALL_FORMAT_NONLITERAL`: a format-checked call whose
 format isn't a string literal leaves (`tape_cc_format_check`; wider than the full pipeline, which says
 `-Wformat-nonliteral` and `-Wmissing-format-attribute` in fewer places than clang). The correctness row runs
-`-Wpedantic -Wformat=2` over `tests/` (942) and c-testsuite's programs (198), and `-Wall -Wpedantic -Wformat=2` over
-musl's `src/` (1,156), each at 0 differ; `tests/tape/pedantic/` has a unit each check leaves and one they write.
+`-Wpedantic -Wformat=2` over `tests/` (955) and c-testsuite's programs (198), and `-Wall -Wpedantic -Wformat=2` over
+musl's `src/` (1,190, -Wall's own count), each at 0 differ; `tests/tape/pedantic/` has a unit each check leaves and ones
+they write, an empty one among them, and `c_tape_wall_report_test_cases.inc` four empty units the reporting -Wall unit
+says under `-Wpedantic`.
 
 What -Wall costs and gains, and the counts of the corpora it takes, are in [the design](../tape-path.md#-wall-4250).
 

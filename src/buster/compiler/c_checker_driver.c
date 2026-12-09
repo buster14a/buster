@@ -18204,8 +18204,10 @@ static uint32_t check_driver_tape_families(const PPOptions* options)
         {
             bits |= check_diagnostic_may_report(options, NULL, families[i].id, true, false) ? families[i].bit : 0u;
         }
-        // The preprocessor's (#4648): an empty unit's and a directive between a macro's arguments', -Wpedantic's.
-        bits |= pp_tape_pedantic_warnings(options) ? BUSTER_C_TAPE_WALL_PEDANTIC : 0u;
+        // The preprocessor's (#4648): a directive between a macro's arguments', and an empty unit's, -Wpedantic's.
+        const uint32_t preprocessor = pp_tape_pedantic_warnings(options);
+        bits |= (preprocessor & BUSTER_PP_TAPE_EMBEDDED) != 0 ? BUSTER_C_TAPE_WALL_PEDANTIC : 0u;
+        bits |= (preprocessor & BUSTER_PP_TAPE_EMPTY_UNIT) != 0 ? BUSTER_C_TAPE_WALL_EMPTY_UNIT : 0u;
     }
     return bits;
 }
@@ -19003,7 +19005,8 @@ static bool check_driver_tape_reports(const PPOptions* options)
 // #4647): the layout the reporting variant asks for, under the -W options the -Wall variant takes, with each warning
 // it says printed as the warning it is. The reporting variant's families must be on, as they are by default (-Wno-NAME
 // of one turns it off, which that variant doesn't ask), and none an error (-Werror, -Werror=NAME); an unused parameter
-// it says only where the command turns it on (CTapeRequest.wall_families), as a warning too.
+// it says only where the command turns it on (CTapeRequest.wall_families), as a warning too, and so an empty unit
+// (-Wempty-translation-unit, #4648).
 static bool check_driver_tape_wall_reports(const PPOptions* options)
 {
     static const struct
@@ -19023,7 +19026,8 @@ static bool check_driver_tape_wall_reports(const PPOptions* options)
         const CheckWarningCommandLine command = check_warning_command_line(options, said[i].id, said[i].default_ignored, false);
         ok = !command.quiet && (command.severity == CHECK_WARNING_WARNING || (said[i].default_ignored && command.severity == CHECK_WARNING_IGNORE));
     }
-    return ok;
+    // (An empty unit's, #4648, the preprocessor's: -pedantic-errors makes it an error.)
+    return ok && (pp_tape_pedantic_warnings(options) & BUSTER_PP_TAPE_EMPTY_UNIT_ERROR) == 0;
 }
 
 // A unit the tape path didn't compile (`status`, c_tape_try_compile's, not 0) is the full pipeline's: one the path left

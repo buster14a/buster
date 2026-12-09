@@ -244,13 +244,15 @@ struct CTapePiece
 #define BUSTER_C_TAPE_WALL_UNUSED_PARAMETER 0x10000u
 #define BUSTER_C_TAPE_WALL_UNUSED_BUT_SET_PARAMETER 0x20000u
 #define BUSTER_C_TAPE_WALL_SIGN_COMPARE 0x40000u
-// -Wpedantic's, -pedantic's and -pedantic-errors' (#4648), one bit for those the path could meet: an empty unit
-// (-Wempty-translation-unit), a directive between a macro's arguments (-Wembedded-directive), GNU's \e, a cast of a
-// record to its own type, a zero-length array and an empty record.
+// -Wpedantic's, -pedantic's and -pedantic-errors' (#4648), one bit for those the path could meet: a directive between a
+// macro's arguments (-Wembedded-directive), GNU's \e, a cast of a record to its own type, a zero-length array, an empty
+// record and GNU folding of a constant (an empty unit has a bit of its own, below).
 #define BUSTER_C_TAPE_WALL_PEDANTIC 0x80000u
 // -Wformat=2's and -Wformat-nonliteral's (#4648): a format that isn't a string literal, and a function that may want a
 // format attribute (-Wmissing-format-attribute), both of which a call whose format isn't a literal covers.
 #define BUSTER_C_TAPE_WALL_FORMAT_NONLITERAL 0x100000u
+// -Wempty-translation-unit's (#4648, -Wpedantic's): a unit without a token, which the -Wall variant that reports says.
+#define BUSTER_C_TAPE_WALL_EMPTY_UNIT 0x200000u
 
 // An asm statement's template assembled (#4247, CTapeRequest.assemble): its code's bytes, written to `bytes` (room for
 // `capacity`), and its references to the statement's asm goto labels, a 32-bit PC-relative field each at `offset` in

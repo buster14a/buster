@@ -763,6 +763,54 @@ static void tape_wall_function_end(TapeCC* cc)
     }
 }
 
+#if BUSTER_TAPE_REPORT
+// A unit without a token (#4648): -Wempty-translation-unit's "ISO C requires a translation unit to contain at least one
+// declaration", the full pipeline's bytes: at the main file's end, before a final newline, with that line and the caret
+// after its last byte; a main file of no bytes has no line to show.
+static void tape_wall_say_empty_unit(TapeCC* cc)
+{
+    const Tape* const tape = cc->tape;
+    uint32_t main = BUSTER_TAPE_INCLUSION_NONE;
+    for (uint32_t i = 0; i < tape->inclusion_count && main == BUSTER_TAPE_INCLUSION_NONE; i += 1)
+    {
+        main = tape->inclusions[i].parent == BUSTER_TAPE_INCLUSION_NONE && tape->inclusions[i].exact != 0 ? i : main;
+    }
+    TapeReport* const report = tape_report_of(cc);
+    const TapeInclusion* const inclusion = main != BUSTER_TAPE_INCLUSION_NONE ? tape->inclusions + main : NULL;
+    const uint8_t* const text = tape->front_text;
+    const uint32_t length = inclusion != NULL ? inclusion->text_length : 0u;
+    const uint32_t last = inclusion != NULL && length != 0 ? text[inclusion->text + length - 1u] : 0u;
+    const bool newline = last == '\n' || last == '\r';
+    const uint32_t place = inclusion != NULL ? inclusion->text + length - (newline ? 1u : 0u) : 0u;
+    uint32_t number = 0;
+    uint32_t start = 0;
+    uint32_t line = 0;
+    // (A carriage return before the last newline is a line end clang and the snippet may count apart: left.)
+    const bool ok = report != NULL && inclusion != NULL && !tape->report_mapped && (last != '\n' || length < 2u || text[place - 1u] != '\r') &&
+                    tape_report_line(tape, inclusion, place, &number, &start, &line);
+    if (!ok)
+    {
+        tape_cc_bail(cc, BUSTER_TAPE_REPORT_REASON("an empty unit's end it doesn't have"));
+    }
+    else
+    {
+        tape_report_format(cc, report, "%.*s:%u:%u: warning: ISO C requires a translation unit to contain at least one declaration [-Wempty-translation-unit]\n",
+                           (int)inclusion->path_length, (const char*)tape->report_names + inclusion->path, number, place - start + 1u);
+        if (length != 0)
+        {
+            const TapeReportSnippet snippet = {
+                .line = text + start,
+                .length = line,
+                .number = number,
+                .caret = place - start,
+            };
+            tape_report_snippet(cc, report, &snippet);
+        }
+        report->warnings += 1;
+    }
+}
+#endif
+
 // A construct -Wpedantic speaks of (#4648), `reason` what it is: the variant leaves where the command turns it on.
 static __attribute__((noinline, cold)) void tape_wall_pedantic(TapeCC* cc, const char* reason)
 {
@@ -772,14 +820,20 @@ static __attribute__((noinline, cold)) void tape_wall_pedantic(TapeCC* cc, const
     }
 }
 
-// The unit's end: a function or an object with internal linkage that nothing named leaves; so does a unit without a
-// token, with -Wpedantic (-Wempty-translation-unit).
+// The unit's end: a function or an object with internal linkage that nothing named leaves; a unit without a token, with
+// -Wpedantic (-Wempty-translation-unit), leaves for the -Wall variant that reports, which says it.
 static void tape_wall_unit_end(TapeCC* cc)
 {
     const TapeWall* const wall = cc->wall;
-    if (wall->tokens == 0)
+    if (wall->tokens == 0 && tape_wall_on(cc, BUSTER_C_TAPE_WALL_EMPTY_UNIT) && !cc->request->quiet)
     {
-        tape_wall_pedantic(cc, "a unit without a token (-Wempty-translation-unit)");
+#if BUSTER_TAPE_REPORT
+        tape_wall_say_empty_unit(cc);
+#else
+        // (The -Wall variant that reports says it, #4648: where it is the first reason, the driver asks it.)
+        cc->tape->bail_reportable |= cc->bail == NULL;
+        tape_cc_bail(cc, "a unit without a token (-Wempty-translation-unit)");
+#endif
     }
     for (uint32_t i = 0; i < wall->static_count; i += 1)
     {

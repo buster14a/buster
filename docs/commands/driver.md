@@ -273,7 +273,8 @@ each family leaving the unit only where the full pipeline's policy turns it on,
 and a unit it leaves for an unused parameter (or `-Wshift-op-parentheses`) is
 compiled again by the -Wall variant that reports (`c_tape_wr.c`,
 `c_tape_try_compile_wr`, #4647), which says those as the reporting variant does; `-Wpedantic`, `-pedantic`,
-`-pedantic-errors`, `-Wformat=2` and `-Wformat-nonliteral` (#4648) go there too, with their checks;
+`-pedantic-errors`, `-Wformat=2` and `-Wformat-nonliteral` (#4648) go to the -Wall variant too, with their checks,
+and an empty unit's `-Wempty-translation-unit` is said by the -Wall variant that reports;
 the options that only change a printed diagnostic's severity (`-Werror`,
 `-Wno-error`, `-Wno-error=` of a known group, `-Werror=` of a group -Wall or
 -Wextra holds) leave the path its units. Any other `-W` option but `-w` sends the unit to the

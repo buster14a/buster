@@ -329,10 +329,12 @@ static PPSeverity pp_warning_command(const Preprocessor* pp, PPWarning warning)
     return pp_warning_command_of(&pp->options, warning);
 }
 
-BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) bool pp_tape_pedantic_warnings(const PPOptions* options)
+BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) uint32_t pp_tape_pedantic_warnings(const PPOptions* options)
 {
-    return pp_warning_command_of(options, PP_WARNING_EMPTY_TRANSLATION_UNIT) != BUSTER_PP_IGNORED ||
-           pp_warning_command_of(options, PP_WARNING_EMBEDDED_DIRECTIVE) != BUSTER_PP_IGNORED;
+    const PPSeverity empty = pp_warning_command_of(options, PP_WARNING_EMPTY_TRANSLATION_UNIT);
+    const PPSeverity embedded = pp_warning_command_of(options, PP_WARNING_EMBEDDED_DIRECTIVE);
+    return (empty != BUSTER_PP_IGNORED ? BUSTER_PP_TAPE_EMPTY_UNIT : 0u) | (empty == PP_SEVERITY_ERROR ? BUSTER_PP_TAPE_EMPTY_UNIT_ERROR : 0u) |
+           (embedded != BUSTER_PP_IGNORED ? BUSTER_PP_TAPE_EMBEDDED : 0u);
 }
 
 _Static_assert(BUSTER_PP_WARNINGS <= sizeof(((Preprocessor*)0)->warning_commands), "a command line's severity for each warning");
