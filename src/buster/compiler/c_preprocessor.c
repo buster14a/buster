@@ -2271,6 +2271,12 @@ BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnostic_fixits_clea
 BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) bool pp_location_in_main_file(const Preprocessor* pp, uint32_t location);
 BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnose_empty_unit(Preprocessor* pp);
 BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnose_eval_method_use(Preprocessor* pp, uint32_t use, uint32_t position, uint32_t pragma_source);
+// What a command's options make of the preprocessor's -Wpedantic warnings the tape path's -Wall variant leaves for or
+// says (#4648): BUSTER_PP_TAPE_* bits.
+#define BUSTER_PP_TAPE_EMPTY_UNIT 1u       // -Wempty-translation-unit is given
+#define BUSTER_PP_TAPE_EMPTY_UNIT_ERROR 2u // as an error
+#define BUSTER_PP_TAPE_EMBEDDED 4u         // -Wembedded-directive is given
+BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) uint32_t pp_tape_pedantic_warnings(const PPOptions* options);
 
 #include "c_preprocessor_history.c"
 
