@@ -1601,8 +1601,8 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
                 // An escape, or a spliced line's end (which the decoding drops).
                 escapes = true;
 #if BUSTER_TAPE_WALL
-                // GNU's \e, which -Wpedantic speaks of (#4648): the -Wall variant leaves.
-                if ((r[1] | 0x20u) == 'e' && (F->request->wall_families & BUSTER_C_TAPE_WALL_PEDANTIC) != 0)
+                // GNU's \e, which -Wpedantic speaks of (#4648): the -Wall variant leaves, but in a system header's text.
+                if ((r[1] | 0x20u) == 'e' && F->file_depth != 0 && (F->request->wall_families & BUSTER_C_TAPE_WALL_PEDANTIC) != 0 && F->files[F->file_depth - 1u].system == 0)
                 {
                     front_bail(F, "GNU's \\e escape, which -Wpedantic speaks of");
                     ok = false;
@@ -10505,8 +10505,8 @@ static void front_directive(TapeFront* F, bool inside)
 {
 #if BUSTER_TAPE_WALL
     // A directive between a macro's arguments, which -Wpedantic's -Wembedded-directive speaks of (#4648): the -Wall
-    // variant leaves (wider: clang is quiet on one a skipped group holds).
-    if (inside && (F->request->wall_families & BUSTER_C_TAPE_WALL_PEDANTIC) != 0)
+    // variant leaves (wider: clang is quiet on one a skipped group holds), but in a system header's text.
+    if (inside && (F->request->wall_families & BUSTER_C_TAPE_WALL_PEDANTIC) != 0 && F->files[F->file_depth - 1u].system == 0)
     {
         front_bail(F, "a directive between a macro's arguments, which -Wembedded-directive speaks of");
     }

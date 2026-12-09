@@ -2434,7 +2434,10 @@ the correctness row runs both. `tape_test_warning_errors` holds each kind of opt
 leaves for already where it meets most of it (a GNU line marker, a delimited escape, a cast to a union, `[[]]`
 attributes, a range designator, a complex initializer's components, a `vla` folded to a constant). For the rest the
 -Wall variant leaves, under one family bit (`BUSTER_C_TAPE_WALL_PEDANTIC`, on wherever the full pipeline's policy gives
-any of them: `check_driver_tape_families` asks its checker's ids and the preprocessor's `pp_tape_pedantic_warnings`):
+any of them: `check_driver_tape_families` asks its checker's ids and the preprocessor's `pp_tape_pedantic_warnings`),
+but in a system header's text, where clang is quiet: the front's checks read the file's flag, and the generator's leave
+as reportable, so that the -Wall variant that reports, which knows each token's file, is quiet on glibc's
+`f_handle[0]` and leaves elsewhere (`tape_wall_pedantic`):
 
 - a unit without a token (`-Wempty-translation-unit`, its own bit, `BUSTER_C_TAPE_WALL_EMPTY_UNIT`, from the
   preprocessor's policy): `BUSTER_TAPE_WALL_FILE_TOKEN` at each file-scope token. The unit leaves as reportable, and the
@@ -2455,7 +2458,7 @@ any of them: `check_driver_tape_families` asks its checker's ids and the preproc
 `-Wformat=2` and `-Wformat-nonliteral` turn on `BUSTER_C_TAPE_WALL_FORMAT_NONLITERAL`: a format-checked call whose
 format isn't a string literal leaves (`tape_cc_format_check`; wider than the full pipeline, which says
 `-Wformat-nonliteral` and `-Wmissing-format-attribute` in fewer places than clang). The correctness row runs
-`-Wpedantic -Wformat=2` over `tests/` (955) and c-testsuite's programs (198), and `-Wall -Wpedantic -Wformat=2` over
+`-Wpedantic -Wformat=2` over `tests/` (961) and c-testsuite's programs (198), and `-Wall -Wpedantic -Wformat=2` over
 musl's `src/` (1,190, -Wall's own count), each at 0 differ; `tests/tape/pedantic/` has a unit each check leaves and ones
 they write, an empty one among them, and `c_tape_wall_report_test_cases.inc` four empty units the reporting -Wall unit
 says under `-Wpedantic`.

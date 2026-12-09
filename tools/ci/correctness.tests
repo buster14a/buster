@@ -429,7 +429,7 @@ done
 # unevaluated operand, a format that isn't a literal; an empty unit, which the -Wall variant that reports says;
 # tests/tape/pedantic/ has a unit each leaves and ones they write): tests/ and c-testsuite's programs alone, musl's src/
 # with -Wall too.
-for set in "955 tests" "198 build/c-testsuite/tests/single-exec" "1190 $musl/src"; do
+for set in "961 tests" "198 build/c-testsuite/tests/single-exec" "1190 $musl/src"; do
     options=("${corpus[@]}" -Wpedantic -Wformat=2)
     if [ "${set#* }" = "$musl/src" ]; then
         options=(-std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 -I "$musl/arch/x86_64" -I "$musl/arch/generic" -I "$BUSTER_CORPUS/musl-generated/obj/src/internal"

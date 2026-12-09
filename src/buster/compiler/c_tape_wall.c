@@ -811,12 +811,24 @@ static void tape_wall_say_empty_unit(TapeCC* cc)
 }
 #endif
 
-// A construct -Wpedantic speaks of (#4648), `reason` what it is: the variant leaves where the command turns it on.
+// A construct -Wpedantic speaks of (#4648), `reason` what it is, at the current token: where the command turns it on, the
+// -Wall variant leaves as reportable, and the -Wall variant that reports, which knows the token's file, is quiet in a
+// system header's (glibc's `f_handle[0]`), as clang is, and leaves elsewhere (a token a macro's expansion wrote too).
 static __attribute__((noinline, cold)) void tape_wall_pedantic(TapeCC* cc, const char* reason)
 {
-    if (tape_wall_on(cc, BUSTER_C_TAPE_WALL_PEDANTIC))
+    if (tape_wall_on(cc, BUSTER_C_TAPE_WALL_PEDANTIC) && !cc->request->quiet)
     {
-        tape_cc_bail_warning(cc, reason);
+#if BUSTER_TAPE_REPORT
+        const Tape* const tape = cc->tape;
+        const uint32_t origin = cc->kinds == tape->kinds && tape->places[cc->pos] != BUSTER_TAPE_PLACE_NONE ? tape->origins[cc->pos] : BUSTER_TAPE_INCLUSION_NONE;
+        if (origin >= tape->inclusion_count || tape->inclusions[origin].system == 0)
+        {
+            tape_cc_bail(cc, reason);
+        }
+#else
+        cc->tape->bail_reportable |= cc->bail == NULL;
+        tape_cc_bail(cc, reason);
+#endif
     }
 }
 
