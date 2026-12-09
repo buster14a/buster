@@ -10503,20 +10503,6 @@ static uint8_t check_common_candidate_bits(const Parser* parser, const CheckGrap
         const uint32_t token = graph->tokens[node];
         own = token < parser->tokens.count && parser->tokens.kinds[token] == PARSE_KIND_COMMA;
     }
-    else if (op == CHECK_OP_ADD || op == CHECK_OP_SUBTRACT || op == CHECK_OP_ADD_ASSIGN || op == CHECK_OP_SUBTRACT_ASSIGN)
-    {
-        // A pointer's step past the last possible element (#4526, check_common_pointer_step), which check_common_own
-        // decides by its base: through its casts, no constant array, or a flexible array member's emulation.
-        uint32_t pointer = 0;
-        uint32_t index = 0;
-        __int128 value = 0;
-        uint32_t width = 0;
-        bool sign = false;
-        uint64_t size = 0;
-        own = check_common_pointer_step(graph, stream, types, node, &pointer, &index, &value, &width, &sign, &size) &&
-              check_common_bounds_past(value, width, sign, size);
-        bound = own;
-    }
     else if (float_precision && op >= CHECK_OP_ADD_ASSIGN && op <= CHECK_OP_DIVIDE_ASSIGN)
     {
         // A floating computation stored back at a lower rank (#1875, check_common_float_result_precision).
@@ -10528,6 +10514,21 @@ static uint8_t check_common_candidate_bits(const Parser* parser, const CheckGrap
     {
         // (A static assertion's operand, a root, takes its bit after the facts' pass: check_common_assertion_reach.)
         conversion = check_common_truth_candidate(graph, stream, node);
+    }
+    if (op == CHECK_OP_ADD || op == CHECK_OP_SUBTRACT || op == CHECK_OP_ADD_ASSIGN || op == CHECK_OP_SUBTRACT_ASSIGN)
+    {
+        // A pointer's step past the last possible element (#4526, check_common_pointer_step), which check_common_own
+        // decides by its base: through its casts, no constant array, or a flexible array member's emulation. (Beside a
+        // compound assignment's floating precision above, which a pointer's step never has.)
+        uint32_t pointer = 0;
+        uint32_t index = 0;
+        __int128 value = 0;
+        uint32_t width = 0;
+        bool sign = false;
+        uint64_t size = 0;
+        own = check_common_pointer_step(graph, stream, types, node, &pointer, &index, &value, &width, &sign, &size) &&
+              check_common_bounds_past(value, width, sign, size);
+        bound = own;
     }
     const uint8_t result = (uint8_t)((own ? BUSTER_CHECK_REACH_TREE : 0u) | (conversion ? BUSTER_CHECK_REACH_CONVERSION : 0u) |
                                      (bound ? BUSTER_CHECK_REACH_BOUND : 0u));

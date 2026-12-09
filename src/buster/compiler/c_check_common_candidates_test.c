@@ -35,6 +35,11 @@ static bool check_test_common_candidate(CheckCommonCandidate kind, CheckOp op)
                 case CHECK_OP_REMAINDER_ASSIGN:
                 case CHECK_OP_SHIFT_LEFT_ASSIGN:
                 case CHECK_OP_SHIFT_RIGHT_ASSIGN:
+                // A pointer's constant step past the last possible element (#4526, check_common_pointer_step).
+                case CHECK_OP_ADD:
+                case CHECK_OP_SUBTRACT:
+                case CHECK_OP_ADD_ASSIGN:
+                case CHECK_OP_SUBTRACT_ASSIGN:
                 {
                     result = true;
                 } break;
