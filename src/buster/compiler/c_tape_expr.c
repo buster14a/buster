@@ -5266,7 +5266,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                 tape_cc_unary(cc, op.token, cc->vtop);
                 cc->vtop->flags |= (uint8_t)(((BUSTER_TAPE_KINDS_MEMORY >> cc->vtop->kind) & 1u) * BUSTER_TAPE_VALUE_TEMPORARY);
                 cc->last = (uint32_t)((op.token == TAPE_MINUS) | (op.token == TAPE_TILDE)) * BUSTER_TAPE_LAST_SIGN_BITS |
-                           bang * (BUSTER_TAPE_LAST_TRUTH | (truth ^ 1u) * BUSTER_TAPE_LAST_NOT) | (op.token == TAPE_PLUS) * truth * BUSTER_TAPE_LAST_TRUTH;
+                           bang * (BUSTER_TAPE_LAST_TRUTH | (truth ^ 1u) * BUSTER_TAPE_LAST_NOT) | (op.token == TAPE_PLUS) * (truth * BUSTER_TAPE_LAST_TRUTH | BUSTER_TAPE_LAST_UNARY_PLUS);
                 break;
             }
         }

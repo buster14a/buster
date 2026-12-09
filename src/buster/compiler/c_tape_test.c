@@ -294,6 +294,56 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "a 0 unary + made, passed for a pointer parameter: no literal null pointer constant (-Wnon-literal-null-conversion, #4584)",
+        .source_path = "tests/tape/warnings/null-unary-plus-argument.c",
+        .reason = "an integer 0 an operation made, made a pointer (-Wnon-literal-null-conversion)",
+    },
+    {
+        .name = "a 0 unary + made, initializing a pointer: no literal null pointer constant (-Wnon-literal-null-conversion, #4584)",
+        .source_path = "tests/tape/warnings/null-unary-plus-initializer.c",
+        .reason = "an integer 0 an operation made, made a pointer (-Wnon-literal-null-conversion)",
+    },
+    {
+        .name = "a 0 unary + made, in parentheses, initializing a pointer: no literal null pointer constant (-Wnon-literal-null-conversion, #4584)",
+        .source_path = "tests/tape/warnings/null-unary-plus-parenthesized.c",
+        .reason = "an integer 0 an operation made, made a pointer (-Wnon-literal-null-conversion)",
+    },
+    {
+        .name = "a 0 unary + made, returned as a pointer: no literal null pointer constant (-Wnon-literal-null-conversion, #4584)",
+        .source_path = "tests/tape/warnings/null-unary-plus-return.c",
+        .reason = "an integer 0 an operation made, made a pointer (-Wnon-literal-null-conversion)",
+    },
+    {
+        .name = "a const local's read a conversion narrows: clang folds its initializer (#4584)",
+        .source_path = "tests/tape/warnings/const-read-local.c",
+        .reason = "a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)",
+        .loud = true,
+    },
+    {
+        .name = "a const local record's member a conversion narrows: clang folds its initializer (#4584)",
+        .source_path = "tests/tape/warnings/const-read-member.c",
+        .reason = "a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)",
+        .loud = true,
+    },
+    {
+        .name = "a static const object whose value a conversion changes: clang folds its initializer (#4584)",
+        .source_path = "tests/tape/warnings/const-read-static.c",
+        .reason = "a const object's value an implicit conversion changes (-Wconstant-conversion)",
+        .loud = true,
+    },
+    {
+        .name = "a static const array's element whose value a conversion changes: clang folds its initializer (#4584)",
+        .source_path = "tests/tape/warnings/const-read-element.c",
+        .reason = "a const object's value an implicit conversion changes (-Wconstant-conversion)",
+        .loud = true,
+    },
+    {
+        .name = "a static const object whose value an argument's conversion changes: clang folds its initializer (#4584)",
+        .source_path = "tests/tape/warnings/const-read-argument.c",
+        .reason = "a const object's value an implicit conversion changes (-Wconstant-conversion)",
+        .loud = true,
+    },
+    {
         .name = "a conditional of a pointer and a nonzero constant (#4333)",
         .source_path = "tests/tape/warnings/conditional-constant.c",
         .reason = "a conditional of a pointer and an integer that isn't a null pointer constant (-Wconditional-type-mismatch)",

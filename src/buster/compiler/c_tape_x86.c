@@ -419,6 +419,10 @@ typedef enum TapeValueKind
 #define BUSTER_TAPE_LOCAL_REGISTER 1u
 #define BUSTER_TAPE_LOCAL_ARRAY_PARAM 2u
 #define BUSTER_TAPE_LOCAL_CONST_ZERO 4u
+// A const object with an initializer (#4584): clang folds a read of it in an implicit conversion's check where the
+// initializer's value is one it can fold (other const objects' reads too), which the path doesn't keep
+// (tape_cc_conversion_check leaves where it narrows).
+#define BUSTER_TAPE_LOCAL_CONST_KNOWN 8u
 
 typedef struct TapeValue TapeValue;
 struct TapeValue

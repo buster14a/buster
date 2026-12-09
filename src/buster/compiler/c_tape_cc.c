@@ -7621,7 +7621,9 @@ static bool tape_cc_declaration(TapeCC* cc)
                         }
                         const uint32_t scalar = ((BUSTER_TAPE_CLASSES_INTEGER >> cls) & 1u) & cc->init_zero;
                         const uint32_t aggregate = (uint32_t)(cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_RECORD) & (cc->init_runtime ^ 1u);
-                        cc->bindings[name].sym |= (uint32_t)((element & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_BASE_QUALIFIERS)) == BUSTER_TAPE_TYPE_CONST) * (scalar | aggregate) * BUSTER_TAPE_LOCAL_CONST_ZERO;
+                        const uint32_t constant = (uint32_t)((element & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_BASE_QUALIFIERS)) == BUSTER_TAPE_TYPE_CONST);
+                        cc->bindings[name].sym |= constant * (scalar | aggregate) * BUSTER_TAPE_LOCAL_CONST_ZERO |
+                                                  constant * BUSTER_TAPE_LOCAL_CONST_KNOWN;
                     }
                 }
             }

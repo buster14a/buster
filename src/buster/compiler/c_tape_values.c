@@ -110,6 +110,9 @@ _Static_assert(BUSTER_TAPE_LAST_MODIFIED == 1u << BUSTER_TAPE_LAST_MODIFIED_SHIF
 // subexpressions like sizeof((buf + N - n)[0]) don't trigger a false -Wsizeof-array-decay.
 #define BUSTER_TAPE_LAST_ARRAY_DECAY 0x4000000u
 #define BUSTER_TAPE_LISTED(braced) ((uint32_t)(braced) * BUSTER_TAPE_LAST_LISTED)
+// Unary + made the value (through parentheses): an operation, so that a 0 it made is no literal null pointer constant,
+// clang's -Wnon-literal-null-conversion where it is made a pointer (#4584), as a 0 that - or ~ made is.
+#define BUSTER_TAPE_LAST_UNARY_PLUS 0x20000000u
 // The -Wall variant's (#4250, c_tape_wall.c): a << made the value, through parentheses, which a truth's operand is
 // -Wint-in-bool-context's. 0, and so no shape, in the other units.
 // And a | of one nonzero constant (no parentheses keep it: clang's look is at the operator itself).
@@ -131,7 +134,7 @@ _Static_assert(BUSTER_TAPE_LAST_MODIFIED == 1u << BUSTER_TAPE_LAST_MODIFIED_SHIF
 #define BUSTER_TAPE_LAST_THROUGH_PARENS (BUSTER_TAPE_LAST_EFFECT | BUSTER_TAPE_LAST_NORETURN | BUSTER_TAPE_LAST_MUST_USE | BUSTER_TAPE_LAST_SIGN_BITS | BUSTER_TAPE_LAST_TRUTH | \
                                          BUSTER_TAPE_LAST_CAST | BUSTER_TAPE_LAST_ADDRESS | BUSTER_TAPE_LAST_CONSTANT_TRUTH | BUSTER_TAPE_LAST_FROM_FLOAT | \
                                          BUSTER_TAPE_LAST_FROM_DOUBLE | BUSTER_TAPE_LAST_MODIFIED | BUSTER_TAPE_LAST_PACKED | BUSTER_TAPE_LAST_BIT_PATTERN | \
-                                         BUSTER_TAPE_LAST_COMMA | BUSTER_TAPE_LAST_ARRAY_DECAY | BUSTER_TAPE_LAST_WALL_SHIFT)
+                                         BUSTER_TAPE_LAST_COMMA | BUSTER_TAPE_LAST_ARRAY_DECAY | BUSTER_TAPE_LAST_WALL_SHIFT | BUSTER_TAPE_LAST_UNARY_PLUS)
 
 // Whether a value an expression statement or a comma's left operand discards is the full pipeline's -Wunused-value (an
 // operation without an effect) or -Wunused-result (a warn_unused_result call's) where it is evaluated, which leaves
@@ -611,6 +614,39 @@ static bool tape_imm_float_exact(const TapeCC* cc, uint32_t cls, const TapeValue
     return magnitude == 0 || 64u - (uint32_t)__builtin_clzll(magnitude) - (uint32_t)__builtin_ctzll(magnitude) <= significand;
 }
 
+// Whether `v` reads a const object whose value clang may fold in an implicit conversion's check (#4584): an initialized
+// local's (BUSTER_TAPE_LOCAL_CONST_KNOWN, a member's or an element's of it too), or
+// a const symbol's object, an element's or a member's at a constant place (tape_cc_const_value reads it).
+#define BUSTER_TAPE_CONST_READ(v) \
+    ((((v)->kind == TAPE_VALUE_LOCAL) & (((v)->sym & BUSTER_TAPE_LOCAL_CONST_KNOWN) != 0)) | \
+     ((((v)->kind == TAPE_VALUE_GLOBAL) | (((v)->kind == TAPE_VALUE_IND) & ((v)->sym != 0) & ((v)->index == 0))) & \
+      (((v)->type & BUSTER_TAPE_TYPE_BASE_QUALIFIERS) == BUSTER_TAPE_TYPE_CONST)))
+
+// A const symbol's integer of class `cls` that `v` reads, as an immediate into `known`: its defined, not weak object's
+// bytes at the value's place (an object of the zero-fill section reads 0). False where the path doesn't know it.
+static __attribute__((noinline, cold)) bool tape_cc_const_value(const TapeCC* cc, const TapeValue* v, uint32_t cls, TapeValue* known)
+{
+    bool result = false;
+    const bool symbol = (v->kind == TAPE_VALUE_GLOBAL || v->kind == TAPE_VALUE_IND) && v->sym < cc->compiled->sym_count;
+    if (symbol && tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) && cls != TAPE_CLASS_BOOL)
+    {
+        const TapeObjSym* const object = cc->compiled->syms + v->sym;
+        const uint8_t* const bytes = cc->compiled->sections[object->section].bytes;
+        const uint32_t size = tape_class_sizes[cls];
+        if ((object->flags & (BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_WEAK)) == BUSTER_TAPE_SYM_DEFINED && v->disp >= 0 && (uint64_t)v->disp + size <= object->size)
+        {
+            uint64_t value = 0;
+            if (bytes != NULL)
+            {
+                memcpy(&value, bytes + object->value + (uint64_t)v->disp, size);
+            }
+            *known = (TapeValue){ .type = v->type, .kind = TAPE_VALUE_IMM, .imm = tape_imm_normalize(cls, (int64_t)value) };
+            result = true;
+        }
+    }
+    return result;
+}
+
 // Where -Wconstant-conversion and -Wimplicit-const-int-float-conversion, clang's run-time behavior diagnostics, are
 // quiet: nowhere (a static object's initializer), where the conversion isn't evaluated (tape_cc_evaluated), or where
 // its statement isn't reached (a local object's initializer). The others warn wherever the code is.
@@ -632,6 +668,7 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
     const char* reason = NULL;
     bool gated = false;
     bool same_width = false;
+    bool warning_only = false;
     if (to == TAPE_CLASS_BITFIELD)
     {
         // A constant against the field's width; the rest, a conditional's arms too, against its declared type.
@@ -665,6 +702,30 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
              !(v->kind == TAPE_VALUE_GLOBAL && v->sym == cc->compiled->section_syms[TAPE_SECTION_STRINGS]))
     {
         reason = "an address that is always true made a _Bool (-Wpointer-bool-conversion)";
+    }
+    else if (__builtin_expect(v->kind != TAPE_VALUE_IMM, 0) && BUSTER_TAPE_CONST_READ(v) && tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER) &&
+             tape_class_in(to, BUSTER_TAPE_CLASSES_INTEGER) && to != TAPE_CLASS_BOOL && from != TAPE_CLASS_BOOL)
+    {
+        // A const object's read, whose value clang folds where its initializer gave one (#4584): a symbol's, read here,
+        // by the constant's rule (but its same width's, which the full pipeline gives where code runs alone; an object
+        // not defined yet has none to fold); a local's, which the path doesn't keep, leaves where the conversion
+        // narrows. Each but under -w.
+        TapeValue known;
+        warning_only = true;
+        if (v->kind != TAPE_VALUE_LOCAL && tape_cc_const_value(cc, v, from, &known))
+        {
+            bool negative = false;
+            const uint32_t bits = tape_imm_bits(cc, from, &known, &negative);
+            const uint32_t width = tape_class_sizes[to] * 8u;
+            const bool same = bits == width && (!tape_class_in(to, BUSTER_TAPE_CLASSES_SIGNED) || !tape_class_in(from, BUSTER_TAPE_CLASSES_SIGNED));
+            const bool quiet = negative ? bits <= width : (bits < width || same);
+            reason = quiet ? NULL : "a const object's value an implicit conversion changes (-Wconstant-conversion)";
+        }
+        else if (v->kind == TAPE_VALUE_LOCAL && tape_class_sizes[to] < tape_class_sizes[from])
+        {
+            reason = "a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)";
+        }
+        gated = true;
     }
     else if (v->kind == TAPE_VALUE_IMM && tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_WIDE128))
     {
@@ -739,6 +800,10 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
     {
         // Where the gate would have kept it quiet, a same-width constant's warning is still said (#4530): the unit
         // leaves for it, but under -w, where clang says nothing.
+        tape_cc_bail_warning(cc, reason);
+    }
+    else if (reason != NULL && !unreached && warning_only)
+    {
         tape_cc_bail_warning(cc, reason);
     }
     else if (reason != NULL && !unreached)
@@ -830,6 +895,7 @@ static const uint32_t tape_conversion_targets[TAPE_CLASS_COUNT] = {
 // arms.
 #define BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, shape) \
     ((((v)->kind == TAPE_VALUE_IMM) & (((v)->imm < tape_conversion_low[(to)]) | ((v)->imm > tape_conversion_high[(to)]) | (((BUSTER_TAPE_CLASSES_UNREAD >> (from)) & 1u) != 0))) | \
+     BUSTER_TAPE_CONST_READ(v) | \
      (((v)->kind != TAPE_VALUE_IMM) & (((v)->flags & BUSTER_TAPE_VALUE_ARMS) != 0)) | \
      (((((BUSTER_TAPE_KINDS_ADDRESS >> (v)->kind) & 1u) != 0) | ((from) == TAPE_CLASS_ARRAY) | ((from) == TAPE_CLASS_FUNCTION) | (((shape) & BUSTER_TAPE_LAST_ADDRESS) != 0)) & ((to) == TAPE_CLASS_BOOL)) | \
      (((to) == TAPE_CLASS_PTR) & !(((v)->kind == TAPE_VALUE_IMM) & ((v)->imm == 0) & ((shape) == 0u))) | \

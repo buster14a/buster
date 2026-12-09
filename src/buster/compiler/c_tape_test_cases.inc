@@ -7358,6 +7358,13 @@
         .source_path = "tests/tape/valid-units/width-unreached-quiet.c",
     },
     {
+        .name = "const objects' reads whose conversions keep their values stay on the path with warnings (#4584)",
+        .argument = 17,
+        .expected = 247,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/const-reads.c",
+    },
+    {
         .name = "mode attributes clang knows, of types the path doesn't have too (#4332)",
         .argument = 17,
         .expected = 25,

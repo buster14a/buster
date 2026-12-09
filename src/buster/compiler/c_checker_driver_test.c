@@ -10775,6 +10775,7 @@ static int run_checker_driver_tests(int argc, char** argv)
                                                    "checker/initializer-comma", false, true);
         check_test_driver_warning_catalog(&test, clang, executable != NULL ? executable : "./build/compiler", directory, "checker/char-braces");
         check_test_driver_warning_catalog(&test, clang, executable != NULL ? executable : "./build/compiler", directory, "checker/width-unreached");
+        check_test_driver_warning_catalog(&test, clang, executable != NULL ? executable : "./build/compiler", directory, "checker/const-conversion");
     }
     if (temporary && auto_qualifiers_only)
     {
@@ -11605,6 +11606,12 @@ static int run_checker_driver_tests(int argc, char** argv)
             if (!lazy && check_test_driver_takes())
             {
                 check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/width-unreached");
+            }
+            // A const object's read in an implicit conversion (#4584): clang folds its initializer's value; and a 0 unary +
+            // made is no null pointer constant.
+            if (!lazy && check_test_driver_takes())
+            {
+                check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/const-conversion");
             }
             if (check_test_driver_takes_weighing(200))
             {
