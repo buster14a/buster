@@ -1,4 +1,10 @@
     {
+        .name = "musttail returns made jumps, 200,000 deep in a bounded stack (#4245)",
+        .argument = 10,
+        .expected = 262398252933,
+        .source_path = "tests/tape/musttail/deep.c",
+    },
+    {
         .name = "attributes whose arguments and subjects clang takes, warnings enabled (#4351)",
         .argument = 5,
         .expected = 46,
@@ -3765,6 +3771,45 @@
           "}\n",
     },
     {
+        .name = "inline assembly in general (#4247): fixed and chosen registers, named operands, a constant, memory through a pointer, a flag output, a matching input zero-extended, XMM and x87 operands, a local label and an asm goto",
+        .argument = 5,
+        .expected = INT64_C(3513196),
+        .source =
+          "static long mixed(long x, long* p)\n"
+          "{\n"
+          "    long a = x, b = x * 3, out;\n"
+          "    __asm__(\"leaq (%1,%2,2), %0\" : \"=r\"(out) : \"a\"(a), \"b\"(b));\n"
+          "    int narrow = (int)x;\n"
+          "    __asm__(\"addl %[k], %[v]\" : [v] \"+r\"(narrow) : [k] \"rI\"(7));\n"
+          "    __asm__(\"addq %1, %0\" : \"+m\"(*p) : \"r\"(x));\n"
+          "    _Bool zero;\n"
+          "    __asm__(\"testq %1, %1\" : \"=@ccz\"(zero) : \"r\"(x - 5));\n"
+          "    long wide;\n"
+          "    __asm__(\"\" : \"=r\"(wide) : \"0\"((signed char)-x));\n"
+          "    double d = (double)x;\n"
+          "    __asm__(\"addsd %1, %0\" : \"+x\"(d) : \"x\"(0.5));\n"
+          "    long double v = (long double)x - 9.0L;\n"
+          "    __asm__(\"fabs\" : \"+t\"(v));\n"
+          "    int count = 0, n = (int)(x & 3) + 1;\n"
+          "    __asm__(\"1:\\n\\taddl $5, %0\\n\\tdecl %1\\n\\tjnz 1b\" : \"+r\"(count), \"+r\"(n) : : \"cc\");\n"
+          "    return out * 100000 + narrow * 1000 + *p * 10 + zero + wide * 3 + (long)(d * 2) * 7 + (long)v * 11 + count * 13;\n"
+          "}\n"
+          "static int which(int x)\n"
+          "{\n"
+          "    __asm__ goto(\"cmpl $2, %0\\n\\tje %l[two]\\n\\tjg %l1\" : : \"r\"(x) : \"cc\" : two, more);\n"
+          "    return 1;\n"
+          "two:\n"
+          "    return 20;\n"
+          "more:\n"
+          "    return 300;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long kept = x * 2;\n"
+          "    return mixed(x, &kept) + which((int)x) + which((int)x - 3) + which((int)x - 4);\n"
+          "}\n",
+    },
+    {
         .name = "inline assembly: system calls, atomics and the thread pointer",
         .argument = 5,
         .expected = 607175292,
@@ -7321,11 +7366,58 @@
         .source_path = "tests/tape/valid-units/expect-forms.c",
     },
     {
+        .name = "128-bit constants converted to float, double and long double fold with one rounding, in static objects too (#4246)",
+        .argument = 5,
+        .expected = -79462472586,
+        .source_path = "tests/tape/int128/float-rounding.c",
+    },
+    {
         .name = "attributes where clang takes them silently stay on the path (#4344)",
         .argument = 5,
         .expected = 10,
         .source_path = "tests/tape/ignored-attributes/accepted.c",
         .loud = true,
+    },
+    {
+        .name = "quiet comparison builtins of floats and doubles over zeros, infinities and NaNs, as values and conditions, their operands evaluated once in order (#4253)",
+        .argument = 7,
+        .expected = INT64_C(1203397079216252146),
+        .loud = true,
+        .source_path = "tests/tape/machine-builtins/compare.c",
+    },
+    {
+        .name = "__builtin_frame_address(0) and its caller's chain read from it, __builtin_return_address(0) and __builtin_thread_pointer (#4253)",
+        .argument = 7,
+        .expected = INT64_C(3389859480671907207),
+        .loud = true,
+        .source_path = "tests/tape/machine-builtins/frames.c",
+    },
+    {
+        .name = "typeof of expressions and type names: declarations, casts, compound literals, sizeof (#4249)",
+        .argument = 5,
+        .expected = 1688,
+        .source_path = "tests/tape/typeof/expressions.c",
+        .loud = true,
+    },
+    {
+        .name = "__auto_type at file scope, in blocks, a for statement's head and statement expressions, after storage classes and qualifiers (#4249)",
+        .argument = 5,
+        .expected = 8844354,
+        .source_path = "tests/tape/typeof/auto-type.c",
+        .loud = true,
+    },
+    {
+        .name = "typeof's operands not evaluated, their effects unquestioned, __auto_type's initializers once (#4249)",
+        .argument = 5,
+        .expected = 2058,
+        .source_path = "tests/tape/typeof/unevaluated.c",
+        .loud = true,
+    },
+    {
+        .name = "typeof's operands and __auto_type's initializers longer than a small unit's window (#4249)",
+        .argument = 5,
+        .expected = 4837,
+        .source_path = "tests/tape/typeof/long-operands.c",
     },
     {
         .name = "declarations' array sizes the folder leaves to the expression's engine: _Generic, declarators, strings, functions (#4244)",

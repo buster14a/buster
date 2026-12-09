@@ -15800,8 +15800,18 @@ static bool check_input_non_prototype_merge(CheckInputReader* reader, uint32_t t
     const bool definition = point < reader->parser->tokens.count && reader->parser->tokens.kinds[point] == PARSE_KIND_L_BRACE;
     // A K&R definition warns at its own name on completion. With a prior empty list it warns there too, after the body.
     // An empty-list definition following a prototype gets clang's conflicting-types error alone.
+    // A K&R redefinition of a K&R definition warns at the first one too (#4533): clang's ActOnFinishFunctionBody finds it as
+    // the definition's possible prototype, one written without a prototype, whether or not it merged with a library builtin
+    // (whose exemption is the non-K&R merge's alone, #4532).
+    // Not an invalid redefinition, which clang links to no later declaration, and not for a K&R definition whose type
+    // conflicts with it, which clang marks invalid: ActOnFinishFunctionBody looks for no possible prototype of that one.
+    const bool redefinition = kr && prior_kr;
+    const bool invalid_prior = reader->output->invalid_declarations != NULL && reader->output->invalid_declarations[previous] != 0;
+    const TypeAnswer compatible = kr ? type_compatible(types, prior, current) : TYPE_ANSWER_YES;
+    reader->output->resource |= compatible == TYPE_ANSWER_FULL;
     bool warned = false;
-    if (!implicit && (current_proto != (prior_proto && !prior_kr)) && !(kr && prior_kr) && !(definition && !current_proto))
+    if (!implicit && (current_proto != (prior_proto && !prior_kr)) && !(redefinition && invalid_prior) && compatible != TYPE_ANSWER_NO &&
+        !(definition && !current_proto))
     {
         const uint32_t plain = current_proto ? previous : token;
         const uint32_t prototype = current_proto ? token : previous;
@@ -15814,12 +15824,16 @@ static bool check_input_non_prototype_merge(CheckInputReader* reader, uint32_t t
             const IdentId name = reader->parser->tokens.names[plain];
             const InternSpan span = reader->pp->table->spans[name];
             const BuiltinIntrinsicInfo* info = builtin_intrinsic_lookup((const char*)reader->pp->table->records + span.offset, span.length);
-            const bool builtin = !kr && check_input_linkage(reader->declaration_bits, plain) == 2 && info != NULL &&
+            const bool library = check_input_linkage(reader->declaration_bits, plain) == 2 && info != NULL &&
                                  memchr(info->attributes, 'f', info->attributes_length) != NULL && check_input_library_enabled(info, &reader->pp->options);
+            const bool builtin = !kr && library;
             if (!builtin)
             {
+                // A library builtin's unprototyped declaration took the builtin's prototype (#4534); the parameters it
+                // acquired that way, or from a written prototype, keep clang's zero-parameter form at the definition.
                 uint32_t inherited_count = 0;
                 type_parameters(types, reader->declared_types[plain], &inherited_count);
+                inherited_count = library ? 0 : inherited_count;
                 const CheckWarningEvent event = {
                     .id = CHECK_WARNING_ID_KR_DEFINITION,
                     .kind = CHECK_WARNING_EVENT_NON_PROTOTYPE_REDECLARATION,
@@ -15827,7 +15841,10 @@ static bool check_input_non_prototype_merge(CheckInputReader* reader, uint32_t t
                     .source = BUSTER_CHECK_WARNING_NO_SOURCE,
                     .completion_kind = kr ? CHECK_WARNING_COMPLETE_AFTER_DELIMITER : CHECK_WARNING_COMPLETE_AT_TOKEN,
                     .completion = kr ? reader->parser->tree.parents[point] : point,
-                    .payload = { .data = inherited_count != 0 ? CHECK_NON_PROTOTYPE_HAS_PARAMETERS :
+                    // (A K&R definition's possible prototype, ActOnFinishFunctionBody's, always ends as conflicting with a
+                    // subsequent definition, whatever parameters it took.)
+                    .payload = { .data = kr ? CHECK_NON_PROTOTYPE_SUBSEQUENT_DEFINITION :
+                                         inherited_count != 0 ? CHECK_NON_PROTOTYPE_HAS_PARAMETERS :
                                          !current_proto ? CHECK_NON_PROTOTYPE_PREVIOUS :
                                          definition ? CHECK_NON_PROTOTYPE_SUBSEQUENT_DEFINITION : CHECK_NON_PROTOTYPE_SUBSEQUENT },
                 };
@@ -15967,10 +15984,14 @@ static __attribute__((noinline)) void check_input_library_first_declaration(Chec
     // which gives an implicit declaration's own warning: this one is a written declaration's.
     const uint8_t* flags = reader->output->function_flags;
     const bool written = kind == C_BINDING_OBJECT || flags == NULL || (flags[token] & CHECK_INPUT_FUNCTION_IMPLICIT) == 0;
+    // A definition's own parameters stay its type (#4427 decides its warning).
+    const bool definition = point < reader->parser->tokens.count && reader->parser->tokens.kinds[point] == PARSE_KIND_L_BRACE;
     const bool header = library && written && memchr(info->attributes, 'T', info->attributes_length) == NULL &&
                         decoded.types.status == BUILTIN_INTRINSIC_TYPES_UNSUPPORTED &&
                         (decoded.types.unsupported & BUSTER_INTRINSIC_TYPE_UNSUPPORTED_CONTEXT) != 0 &&
                         decoded.types.error_offset < info->encoding_length && info->encoding[decoded.types.error_offset] == 'P';
+    const TypeAnswer compatible = builtin && kind == C_BINDING_FUNCTION ? type_compatible(reader->types, decoded.types.function_type, reader->declared_types[token]) : TYPE_ANSWER_NO;
+    reader->output->resource |= compatible == TYPE_ANSWER_FULL;
     if (header && !reader->output->resource)
     {
         const CheckWarningEvent event = {
@@ -15988,8 +16009,7 @@ static __attribute__((noinline)) void check_input_library_first_declaration(Chec
     {
         check_input_report(reader, token, CHECK_INPUT_LIBRARY_KIND_REDEFINITION);
     }
-    else if (builtin && type_compatible(reader->types, decoded.types.function_type, reader->declared_types[token]) == TYPE_ANSWER_NO &&
-             !check_input_kr_library_promoted(reader, token, point, decoded.types.function_type, info))
+    else if (builtin && compatible == TYPE_ANSWER_NO && !check_input_kr_library_promoted(reader, token, point, decoded.types.function_type, info))
     {
         // The named types its prototype took, which the note spells by the unit's typedefs as an implicit declaration's
         // diagnostic does (CheckInput.implicit_library_types).
@@ -16019,6 +16039,19 @@ static __attribute__((noinline)) void check_input_library_first_declaration(Chec
             .payload = { .name = name, .first_type = decoded.types.function_type },
         };
         check_input_warning_event(reader, &event, &note, 1);
+    }
+    else if (builtin && compatible == TYPE_ANSWER_YES && written && !definition &&
+             (reader->types->types.flags[type_index(reader->declared_types[token])] & BUSTER_TYPE_FLAG_PROTOTYPE) == 0)
+    {
+        // An empty-list declaration takes the builtin's prototype in the composite type, as a redeclaration of a visible
+        // prototype does (#4534): a call through it is checked against that prototype and gets no non-prototype warning.
+        const TypeId composite = check_input_type_result(reader, type_composite(reader->types, decoded.types.function_type, reader->declared_types[token]));
+        if (composite != 0 && (reader->types->types.flags[type_index(composite)] & BUSTER_TYPE_FLAG_PROTOTYPE) != 0)
+        {
+            check_input_rare_claim(reader, &reader->declaration_flags[token]);
+            reader->declaration_flags[token] |= BUSTER_CHECK_DECLARATION_INHERITED_PROTOTYPE;
+            reader->declared_types[token] = composite;
+        }
     }
 }
 
