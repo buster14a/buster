@@ -4315,6 +4315,7 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
     if (attributes->asm_name != 0)
     {
         symbol->name = attributes->asm_name;
+        tape_object_label_record(compiled, sym);
     }
     if (__builtin_expect(cc->transparent_count != 0, 0) && is_function && sym != 0)
     {
@@ -12042,6 +12043,10 @@ static bool tape_cc_decl_try_replay(TapeCC* cc, uint32_t ridx)
                 if (dst_s[i].name != 0u)
                 {
                     dst_s[i].name += base_oname;
+                    if (dst_s[i].ident != 0u)
+                    {
+                        tape_object_label_record(obj, base_sym + i);
+                    }
                 }
             }
             obj->sym_count = base_sym + decl->sym_count;
@@ -12279,6 +12284,116 @@ static void tape_cc_run_until_eof(TapeCC* cc)
     }
 }
 
+// Asm labels (tape_cc_global_symbol, #4620): a declaration whose label spells the name of another symbol of the unit is
+// that symbol, as clang's object has one symbol of a name. At the unit's end, before the tentative objects are
+// placed, each labeled symbol the unit defines or uses is joined with the symbol of the identifier its label spells
+// and with each other labeled one of its name (tape_object_label_keeper). A joined symbol is taken out of the symbol
+// table (its referenced and tentative marks cleared), and compiled->joins pairs it with the one kept, whose number its
+// relocations take (tape_object_finish). A call of a static function the unit defines is resolved in place, with no
+// relocation, as clang's. (Only the listed labels are visited, and the relocations of .text where a static function
+// is kept: glibc's headers label 49 of sqlite3.c's declarations, which uses 9.)
+static __attribute__((noinline, cold)) void tape_cc_labels(TapeCC* cc)
+{
+    TapeCompiled* const compiled = cc->compiled;
+    TapeObjSym* const syms = compiled->syms;
+    const uint32_t sym_count = compiled->sym_count;
+    const uint8_t used = BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_REFERENCED | BUSTER_TAPE_SYM_TENTATIVE;
+    // The listed labels, or every symbol where they didn't fit the list.
+    const bool listed = compiled->labels <= BUSTER_TAPE_LABELED_MAX;
+    const uint32_t candidates = listed ? compiled->labels : sym_count;
+    uint32_t* const labeled = (uint32_t*)tape_arena_bump(compiled->arena, (uint64_t)candidates * sizeof(uint32_t) + 4u, 64u);
+    uint32_t label_count = 0;
+    for (uint32_t c = 0; c < candidates && labeled != NULL; c += 1)
+    {
+        // (A local static's name has no identifier: only a label's symbol has both.)
+        const uint32_t i = listed ? compiled->labeled[c] : c;
+        labeled[label_count] = i;
+        label_count += (uint32_t)((i != 0) & (syms[i].name != 0) & (syms[i].ident != 0) & ((syms[i].flags & used) != 0));
+    }
+    uint32_t* const joins = (uint32_t*)tape_arena_bump(compiled->arena, (uint64_t)label_count * 4u * sizeof(uint32_t) + 8u, 64u);
+    uint32_t join_count = 0;
+    const uint8_t local = BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_FUNCTION;
+    bool local_call = false;
+    if (labeled == NULL || joins == NULL)
+    {
+        tape_cc_bail(cc, "the object's tables don't fit");
+    }
+    for (uint32_t j = 0; j < label_count && cc->bail == NULL; j += 1)
+    {
+        const uint32_t i = labeled[j];
+        if ((syms[i].flags & used) != 0)
+        {
+            const char* const wanted = (const char*)compiled->names + syms[i].name;
+            const size_t length = strlen(wanted);
+            const uint32_t id = length <= BUSTER_TAPE_IDENT_LENGTH_MAX ? tape_ident_find(cc->tape->names, (const uint8_t*)wanted, (uint32_t)length) : 0u;
+            const uint32_t named = id != 0 ? cc->globals[id] : 0u;
+            uint32_t kept = i;
+            for (uint32_t m = j; m < label_count && cc->bail == NULL; m += 1)
+            {
+                // The identifier's own symbol first, then the later labels.
+                const uint32_t k = m == j ? named : labeled[m];
+                const TapeObjSym* const sym = syms + k;
+                if (k != 0 && k != kept && (sym->flags & used) != 0 && (sym->flags & BUSTER_TAPE_SYM_SECTION) == 0 && strcmp(tape_object_spelled(compiled, sym), wanted) == 0)
+                {
+                    const uint32_t keeper = tape_object_label_keeper(compiled, kept, k);
+                    if (keeper == 0)
+                    {
+                        tape_cc_bail(cc, "an asm label naming a symbol of the unit that its declaration can't be");
+                    }
+                    else
+                    {
+                        const uint32_t joined = keeper == kept ? k : kept;
+                        syms[keeper].flags |= (uint8_t)(syms[joined].flags & BUSTER_TAPE_SYM_REFERENCED);
+                        syms[joined].flags = (uint8_t)(syms[joined].flags & ~(BUSTER_TAPE_SYM_REFERENCED | BUSTER_TAPE_SYM_TENTATIVE));
+                        joins[2u * join_count] = joined;
+                        joins[2u * join_count + 1u] = keeper;
+                        join_count += 1;
+                        local_call = local_call || (syms[keeper].flags & local) == local;
+                        kept = keeper;
+                    }
+                }
+            }
+        }
+    }
+    // A symbol joined to one later joined to another is that other's.
+    for (uint32_t p = 0; p < join_count; p += 1)
+    {
+        for (uint32_t q = p + 1u; q < join_count; q += 1)
+        {
+            joins[2u * p + 1u] = joins[2u * q] == joins[2u * p + 1u] ? joins[2u * q + 1u] : joins[2u * p + 1u];
+        }
+    }
+    if (local_call && cc->bail == NULL)
+    {
+        TapeReloc* const relocs = compiled->relocs[TAPE_SECTION_TEXT];
+        uint8_t* const text = compiled->sections[TAPE_SECTION_TEXT].bytes;
+        const uint32_t count = compiled->reloc_counts[TAPE_SECTION_TEXT];
+        uint32_t kept = 0;
+        for (uint32_t i = 0; i < count; i += 1)
+        {
+            const TapeReloc reloc = relocs[i];
+            uint32_t target = 0;
+            for (uint32_t p = 0; p < join_count; p += 1)
+            {
+                target = joins[2u * p] == reloc.sym ? joins[2u * p + 1u] : target;
+            }
+            if (target != 0 && reloc.type == R_X86_64_PLT32 && (syms[target].flags & local) == local && syms[target].section == TAPE_SECTION_TEXT)
+            {
+                const int32_t rel = (int32_t)((int64_t)syms[target].value + reloc.addend - (int64_t)reloc.offset);
+                memcpy(text + reloc.offset, &rel, 4);
+            }
+            else
+            {
+                relocs[kept] = reloc;
+                kept += 1;
+            }
+        }
+        compiled->reloc_counts[TAPE_SECTION_TEXT] = kept;
+    }
+    compiled->joins = joins;
+    compiled->join_count = cc->bail == NULL ? join_count : 0u;
+}
+
 static bool tape_cc_finish_unit(TapeCC* cc, Tape* tape, const CTapeRequest* request, TapeCompiled* compiled)
 {
     if (cc->bail == NULL)
@@ -12339,6 +12454,10 @@ static bool tape_cc_finish_unit(TapeCC* cc, Tape* tape, const CTapeRequest* requ
 #else
     (void)request;
 #endif
+    if (__builtin_expect(compiled->labels != 0, 0) && cc->bail == NULL)
+    {
+        tape_cc_labels(cc);
+    }
     if (cc->bail == NULL && !tape_object_finish(compiled))
     {
         cc->bail = compiled->bail != NULL ? compiled->bail : "the object can't be laid out";
@@ -12604,6 +12723,9 @@ static bool tape_cc_snap_capture_cc(const TapeCC* cc, CTapeLaneCache* cache, Tap
     snap->obj_fixup_count = obj->fixup_count;
     snap->obj_function_count = obj->function_count;
     snap->obj_alias_count = obj->alias_count;
+    snap->obj_labels = obj->labels;
+    _Static_assert(sizeof(snap->obj_labeled) == sizeof(obj->labeled), "a snapshot holds the unit's list of labels");
+    memcpy(snap->obj_labeled, obj->labeled, sizeof(obj->labeled));
     snap->obj_tls = (uint8_t)obj->tls;
     memcpy(snap->obj_section_align, obj->section_align, sizeof(obj->section_align));
     memcpy(snap->obj_section_syms, obj->section_syms, sizeof(obj->section_syms));
@@ -12802,6 +12924,8 @@ static void tape_cc_snap_restore_cc(TapeCC* cc, const CTapeLaneCache* cache, con
     obj->fixup_count = snap->obj_fixup_count;
     obj->function_count = snap->obj_function_count;
     obj->alias_count = snap->obj_alias_count;
+    obj->labels = snap->obj_labels;
+    memcpy(obj->labeled, snap->obj_labeled, sizeof(obj->labeled));
     obj->tls = snap->obj_tls != 0;
     memcpy(obj->section_align, snap->obj_section_align, sizeof(obj->section_align));
     memcpy(obj->section_syms, snap->obj_section_syms, sizeof(obj->section_syms));

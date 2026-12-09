@@ -1523,6 +1523,14 @@ is one test where the code is hot, without a branch inside, and a cold function 
   variable (ignored, with a warning); an asm label that spells clang's name of a function's static object
   (`f.n`, in either order: the asm labels with a '.' and the statics are kept, and the full pipeline refuses the
   pair); a tag new in a parameter list (`-Wvisibility`: the declarators count the lists they have open).
+- **Asm labels that spell another symbol's name** (#4620, `tape_cc_labels`): at the unit's end, a labeled symbol the
+  unit uses is joined with the symbol of the identifier its label spells and with each other label of that name, so
+  the object has one symbol of the name, as clang's: the defined one, else a tentative object, else the first. The
+  others' relocations name it, and a call of a static function the unit defines is resolved in place. Two definitions
+  (clang's error), two tentative objects of different sizes (clang's has the first's), an object's label naming a
+  function (clang reads its bytes), and thread-local storage, binding, visibility or linkage that differ (but for
+  clang's local symbol for an external declaration) leave. Only the labels are visited, from a list of 64
+  (`TapeCompiled.labeled`; past it, every symbol): glibc's headers label 49 declarations of `sqlite3.c`, which uses 9.
 - **`#if`'s conversions**: a negative signed operand the usual conversions make unsigned where it is evaluated
   (the front's `front_reduce`, behind the rare unsigned operand; a shift's operands and the logical operators'
   aren't converted).

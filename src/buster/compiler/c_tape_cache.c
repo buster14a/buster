@@ -286,6 +286,8 @@ struct TapePreambleSnap
     uint32_t obj_fixup_count;
     uint32_t obj_function_count;
     uint32_t obj_alias_count;
+    uint32_t obj_labels;
+    uint32_t obj_labeled[64];  // TapeCompiled.labeled
     uint8_t obj_tls;
     uint32_t obj_section_align[9];
     uint32_t obj_section_syms[9];

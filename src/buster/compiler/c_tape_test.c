@@ -105,6 +105,33 @@ static const TapeTestOrder tape_test_orders[] = {
 
 static const TapeTestRefusal tape_test_refusals[] = {
     {
+        // Two definitions of one name, the second's by its asm label: clang's error.
+        .name = "an asm label that defines a name the unit defines (#4620)",
+        .source = "int target(int x) { return x + 1; }\n"
+                  "int f(int x) __asm__(\"target\");\n"
+                  "int f(int x) { return x; }\n",
+        .reason = "an asm label naming a symbol of the unit that its declaration can't be",
+        .loud_too = true,
+    },
+    {
+        // clang reads the function's bytes through the object's name.
+        .name = "an object's asm label naming a function the unit defines (#4620)",
+        .source = "int target(int x) { return x + 1; }\n"
+                  "extern int v __asm__(\"target\");\n"
+                  "int g(void) { return v; }\n",
+        .reason = "an asm label naming a symbol of the unit that its declaration can't be",
+        .loud_too = true,
+    },
+    {
+        // clang's object has the first one's size.
+        .name = "two tentative objects of one name, by an asm label, of different sizes (#4620)",
+        .source = "char small[8] __asm__(\"t\");\n"
+                  "int t;\n"
+                  "int g(void) { return small[0] + t; }\n",
+        .reason = "an asm label naming a symbol of the unit that its declaration can't be",
+        .loud_too = true,
+    },
+    {
         .name = "_Alignas below an array local's type alignment (#4330)",
         .source_path = "tests/tape/alignas-atomic/local-array.c",
         .reason = "_Alignas asking less than the type's alignment",
@@ -5515,6 +5542,38 @@ static bool tape_test_typed_symbol(const uint8_t* object, uint64_t size, const c
     return result;
 }
 
+// How many entries of the object's symbol table are named `name`, of any kind.
+static uint32_t tape_test_named_symbols(const uint8_t* object, uint64_t size, const char* name)
+{
+    uint32_t count = 0;
+    Elf64_Ehdr header;
+    const uint64_t name_bytes = strlen(name) + 1u;
+    if (size >= sizeof(header))
+    {
+        memcpy(&header, object, sizeof(header));
+        const bool readable = header.e_shentsize == sizeof(Elf64_Shdr) && header.e_shoff <= size && (size - header.e_shoff) / sizeof(Elf64_Shdr) >= header.e_shnum;
+        for (uint32_t i = 0; i < header.e_shnum && readable; i += 1)
+        {
+            Elf64_Shdr symbols;
+            memcpy(&symbols, object + header.e_shoff + i * sizeof(Elf64_Shdr), sizeof(symbols));
+            if (symbols.sh_type == SHT_SYMTAB && symbols.sh_link < header.e_shnum && symbols.sh_offset <= size && size - symbols.sh_offset >= symbols.sh_size)
+            {
+                Elf64_Shdr strings;
+                memcpy(&strings, object + header.e_shoff + symbols.sh_link * sizeof(Elf64_Shdr), sizeof(strings));
+                const bool named = strings.sh_offset <= size && size - strings.sh_offset >= strings.sh_size;
+                for (uint64_t k = 0; k < symbols.sh_size / sizeof(Elf64_Sym) && named; k += 1)
+                {
+                    Elf64_Sym symbol;
+                    memcpy(&symbol, object + symbols.sh_offset + k * sizeof(Elf64_Sym), sizeof(symbol));
+                    const bool fits = symbol.st_name < strings.sh_size && strings.sh_size - symbol.st_name >= name_bytes;
+                    count += (uint32_t)(fits && memcmp(object + strings.sh_offset + symbol.st_name, name, (size_t)name_bytes) == 0);
+                }
+            }
+        }
+    }
+    return count;
+}
+
 // The function `name`'s entry in the object's symbol table: false where it has none.
 static bool tape_test_function_symbol(const uint8_t* object, uint64_t size, const char* name, Elf64_Sym* found)
 {
@@ -9563,6 +9622,62 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         if (object != NULL && !passed)
         {
             fprintf(stderr, "test-tape: #pragma weak clones: %s\n", found ? "an alias isn't its target's, or the run isn't clang's" : "a symbol is missing or of another kind");
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    // Asm labels that spell the name of another symbol of the unit (#4620): a function's before and after its definition, a
+    // labeled definition called by its label, a static function's and a static object's (clang's local symbols, the
+    // call resolved in place), an object's, and two tentative objects of one type. Each name is one symbol of the
+    // object, and a declaration's own name none; the symbols and the run's 72496 are clang's (at -O0, at -O2 and
+    // under its undefined-behaviour sanitizer).
+    if (started)
+    {
+        static const char source[] =
+            "long target(long x) { return x + 1; }\n"
+            "extern long first(long) __asm__(\"target\");\n"
+            "extern long second(long) __asm__(\"later\");\n"
+            "static long tripled(long x) { return x * 3; }\n"
+            "extern long third(long) __asm__(\"tripled\");\n"
+            "long labeled(long x) __asm__(\"named\");\n"
+            "long labeled(long x) { return x + 100; }\n"
+            "long named(long);\n"
+            "long value = 5;\n"
+            "extern long alias_value __asm__(\"value\");\n"
+            "static long local_value = 11;\n"
+            "extern long alias_local __asm__(\"local_value\");\n"
+            "long counted[4] __asm__(\"common_one\");\n"
+            "long common_one[4];\n"
+            "long (*pointer)(long) = first;\n"
+            "long run(long x)\n"
+            "{\n"
+            "    counted[0] = 2;\n"
+            "    common_one[3] = 7;\n"
+            "    alias_value += 1;\n"
+            "    return first(x) + second(x) * 2 + third(x) + named(x) + alias_value * 10 + value + alias_local * 3 + local_value + pointer(x) +\n"
+            "           common_one[0] * 1000 + counted[3] * 10000 + target(x) + labeled(x) + tripled(1);\n"
+            "}\n"
+            "long later(long x) { return x * 5; }\n";
+        static const char* const once[] = { "target", "later", "tripled", "named", "value", "local_value", "common_one", "pointer", "run" };
+        static const char* const none[] = { "first", "second", "third", "labeled", "alias_value", "alias_local", "counted" };
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, source, sizeof(source) - 1u) ? tape_test_objects(&paths, "asm labels of the unit's symbols", &size) : NULL;
+        bool single = object != NULL;
+        for (uint32_t i = 0; i < sizeof(once) / sizeof(once[0]) && single; i += 1)
+        {
+            single = tape_test_named_symbols(object, size, once[i]) == 1u;
+        }
+        for (uint32_t i = 0; i < sizeof(none) / sizeof(none[0]) && single; i += 1)
+        {
+            single = tape_test_named_symbols(object, size, none[i]) == 0u;
+        }
+        Elf64_Sym tripled;
+        Elf64_Sym common;
+        const bool found = single && tape_test_function_symbol(object, size, "tripled", &tripled) && tape_test_typed_symbol(object, size, "common_one", STT_OBJECT, &common);
+        const bool passed = found && ELF64_ST_BIND(tripled.st_info) == STB_LOCAL && common.st_size == 32u && tape_test_call(object, size, "asm labels of the unit's symbols", 10, 72496);
+        if (object != NULL && !passed)
+        {
+            fprintf(stderr, "test-tape: asm labels of the unit's symbols: %s\n", single ? "a symbol isn't clang's, or the run isn't" : "a name isn't one symbol of the object");
         }
         free(object);
         ok = ok && passed;
