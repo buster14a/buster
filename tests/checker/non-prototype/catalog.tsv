@@ -13,3 +13,11 @@ library-builtin-declaration.c	4	0	0	an unprototyped declaration of a library bui
 redefinition.c	3	1	1	a K&R redefinition of a K&R definition warns at both definitions, and at the first one in the declaration form
 library-builtin-redefinition.c	4	2	2	a K&R redefinition of a library builtin merged with its implicit declaration warns as a user-named one
 redefinition-variants.c	19	5	6	K&R redefinitions: a third, a static one, an intervening empty list, a block extern, conflicting types and an inherited prototype
+written-prototype-promoted.c	11	0	5	K&R definitions whose promoted parameters written prototypes don't accept merge by the GNU rule, warned at each parameter with a note at the prototype's
+written-prototype-conflict.c	5	2	2	a K&R definition's warning at its merge with a written prototype precedes conflicting types and its body's warnings
+written-prototype-redefinition.c	2	1	1	a K&R redefinition of a prototyped definition warns at the merge, before the redefinition's error
+written-prototype-block.c	3	0	1	a block-scope prototype merges with a K&R definition, which warns again after its body
+empty-list-redefinition.c	11	5	5	an empty-list definition after a K&R definition is a redefinition with both completion warnings
+block-possible-prototype.c	3	0	0	a block-scope declaration without a prototype is no K&R definition's possible prototype
+library-builtin-unprototyped-redeclaration.c	4	0	1	an unprototyped redeclaration of a library builtin after its prototype warns, without the note
+inherited-parameters-definition.c	3	0	1	an unprototyped declaration that inherited parameters is conflicting with a subsequent K&R definition

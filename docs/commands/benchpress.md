@@ -75,6 +75,17 @@ owner's tailnet; a cloud session doesn't need a CI job or the owner to measure.
   (`1282-claude`, `615-codex`): a clone of the repository at the commit it
   measures, its scripts and its results. Don't build in another session's
   directory.
+- `/tmp` is a 31 GB tmpfs with 1,048,576 inodes that sessions share with the
+  runner, and the nightly's blocks write there (`time-runs`' copies,
+  `--directory /tmp`, every here-document). On 9 December it ran out during
+  the window and two of the snapshot's blocks failed (#2029). Build trees and
+  variants go in your task's directory, as the item above says, not in `/tmp`,
+  and each variant goes when its gate ends (the root filesystem had 15 GB free
+  that day); remove what a run put in `/tmp` when it ends; and on `No space
+  left on device` read `df -i /tmp` as well as `df -h /tmp`. Each job on the
+  runner first removes what its earlier jobs left there (the runner user's
+  entries, its own socket and pipes aside); nothing removes a session's files
+  but the session.
 - Start a run longer than a tool call's timeout detached, and poll it:
   `tailscale ssh david@benchpress 'cd DIR && (setsid nohup ./run.sh > run.log 2>&1 < /dev/null &)'`.
   Copy a script there through standard input

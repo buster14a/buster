@@ -678,7 +678,7 @@ static int c_tape_compile_cached(const CTapeRequest* request, const char* output
                 if (compiled_ok)
                 {
                     const TapeElfImage* const image = compiled.image;
-                    status = request->object_sink != NULL ? request->object_sink(request->object_sink_context, (const CTapePiece*)image->vectors, image->vector_count, image->file_size, &bail) :
+                    status = request->object_sink != NULL ? request->object_sink(request->object_sink_context, (const CTapePiece*)image->vector_list, image->vector_count, image->file_size, &bail) :
                              request->object_memory != NULL ? tape_object_copy(&compiled, request) :
                                                               tape_object_write(&compiled, output) == 0 ? 0 : -1;
                     if (request->mark_stage != NULL)
@@ -991,7 +991,7 @@ static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, u
                 // -S (#3817's step 2): the file's pieces (iovecs, CTapePiece's layout) to the driver's writer of its
                 // text, which may still leave the unit; a link's unit (object_memory): its bytes in memory.
                 const TapeElfImage* const image = compiled.image;
-                status = request->object_sink != NULL ? request->object_sink(request->object_sink_context, (const CTapePiece*)image->vectors, image->vector_count, image->file_size, &bail) :
+                status = request->object_sink != NULL ? request->object_sink(request->object_sink_context, (const CTapePiece*)image->vector_list, image->vector_count, image->file_size, &bail) :
                          request->object_memory != NULL ? tape_object_copy(&compiled, request) :
                                                           tape_object_write(&compiled, output) == 0 ? 0 : -1;
                 if (request->mark_stage != NULL)
