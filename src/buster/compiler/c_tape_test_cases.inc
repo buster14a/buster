@@ -7490,6 +7490,13 @@
         .loud = true,
     },
     {
+        .name = "array sizes whose constant condition skips an operand: variable where it isn't a constant, constant where it is (#4671)",
+        .argument = 5,
+        .expected = 318165,
+        .source_path = "tests/tape/folded-sizes/skipped.c",
+        .loud = true,
+    },
+    {
         .name = "complex floating layout, union CMPLX, ABI pass/return, arithmetic, compare, casts (#4596)",
         .argument = 3,
         .expected = 1016,

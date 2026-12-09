@@ -4523,6 +4523,29 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a floating constant inside a type's constant",
     },
     {
+        .name = "a file-scope array's size whose || skips an object's name, which only folds (-Wgnu-folding-constant, #4671)",
+        .source_path = "tests/tape/folded-sizes/or.c",
+        .reason = "an array's size that only folds to a constant (-Wgnu-folding-constant)",
+        .loud = true,
+    },
+    {
+        .name = "a file-scope typedef's array size whose conditional skips a call, which only folds (-Wgnu-folding-constant, #4671)",
+        .source_path = "tests/tape/folded-sizes/conditional.c",
+        .reason = "an array's size that only folds to a constant (-Wgnu-folding-constant)",
+        .loud = true,
+    },
+    {
+        .name = "a block's static array size whose && skips an object's name, which only folds (-Wgnu-folding-constant, #4671)",
+        .source_path = "tests/tape/folded-sizes/block-static.c",
+        .reason = "an array's size that only folds to a constant (-Wgnu-folding-constant)",
+        .loud = true,
+    },
+    {
+        .name = "a block's array whose size only folds is variable: with an initializer it leaves (#4671)",
+        .source_path = "tests/tape/folded-sizes/initialized.c",
+        .reason = "a variable length array with an initializer",
+    },
+    {
         .name = "a zero array bound in a type name in an enumerator",
         .source = "enum { A = sizeof(int[0]) + 1 };\nlong run(long x)\n{\n    return x + A;\n}\n",
     },
