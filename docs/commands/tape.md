@@ -2461,6 +2461,19 @@ code is instruction for instruction what it was (G2), and run its checks (`c_tap
   clang's CFG builder's tautologies, read from the tokens beside a logical operator or an equality and decided at the
   operand's own type (`-Wtautological-negation-compare`, `-overlap-compare`, `-bitwise-compare`, and a | of a nonzero
   constant as a truth); and in the front, a pragma no handler knows (`-Wunknown-pragmas`, `fenv_access` among them).
+- **The forms #4731 added.** A write counts for `-Wuninitialized` only where the flow analysis keeps it
+  (`tape_wall_reaches`): not in a constant condition's branch never taken, an operand a short circuit or ?: doesn't
+  evaluate, sizeof's or typeof's operand, nor in code nothing reaches (after a return, a goto, a break or a continue,
+  before a switch's first case), so a read the text order puts after such a write still leaves; a read in code nothing
+  reaches doesn't, and a declaration's own initializer always counts. A label makes what follows reached, except where
+  the function's outermost level is already code nothing reaches and no goto nor label's address in reached code came
+  before it (`tape_wall_label`: musl's `recvmsg.c`, whose `if (SCM_TIMESTAMP == SCM_TIMESTAMP_OLD) return;` leaves the
+  rest to a `goto` before any case). A << converted to `_Bool` anywhere a conversion reads its shape: an initializer, an
+  assignment, a return, a call's argument to a `_Bool` parameter (`tape_wall_argument`) and a ?: arm
+  (`-Wint-in-bool-context`); a subscript by a bit-field of plain char (`-Wchar-subscripts`); a parenthesized name
+  assigned to itself, `(x) = x` and `((p)) = (p)` (`-Wself-assign`); a | of a nonzero constant whose parentheses make it
+  a truth, `!(x | 2)`, `y && (x | 2)`, a do statement's condition (`BUSTER_TAPE_LAST_WALL_OR` passes through them).
+  `tests/tape/wall/` has a unit each leaves and `forms-fine.c` and `uninitialized-dead-tail.c`, which it writes.
 - **Wider than the full pipeline**, so the unit leaves where clang is quiet: an assignment to itself a macro wrote
   (musl's `regcomp.c` and `strsignal.c`), a static object's or function's in a header, a tautology's shape the window
   doesn't hold whole.

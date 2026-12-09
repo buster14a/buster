@@ -8704,6 +8704,7 @@ static TapeControl* tape_cc_control_push(TapeCC* cc, uint32_t kind)
     control->place = 0;
 #endif
     BUSTER_TAPE_STREAM_CONTROL(cc, control);
+    BUSTER_TAPE_WALL_CONTROL(cc);
     return control;
 }
 
@@ -12655,6 +12656,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                     label->fixups = 0;
                     // (A label inside a loop is a way into its body past what came before it.)
                     BUSTER_TAPE_WALL_CONTINUE(cc, NULL);
+                    BUSTER_TAPE_WALL_LABEL(cc);
                     // A label may be a jump's target: reached (#3820).
                     cc->unreachable = 0;
                     if (__builtin_expect(cc->aligned_init_undo != 0, 0))

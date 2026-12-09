@@ -2266,6 +2266,11 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
     // the fifteenth, any one's mark is every constant 0's: wider).
     const uint32_t last_slot = BUSTER_TAPE_ARGUMENT_BIT(argc - 1u);
     const uint32_t made_zeros = BUSTER_TAPE_CALL_MARKS(op) | (((uint32_t)(argc != 0) & BUSTER_TAPE_ARGUMENT_MARK(cc->vtop, cc->last)) << last_slot);
+    if (__builtin_expect((cc->last & BUSTER_TAPE_LAST_WALL_SHIFT) != 0, 0) && argc != 0)
+    {
+        // (The last argument's shape is the current one: a << for a _Bool parameter, #4731.)
+        BUSTER_TAPE_WALL_ARGUMENT(cc, callee, argc - 1u, cc->last);
+    }
     cc->last = (calls & (BUSTER_TAPE_CALL_PURE | BUSTER_TAPE_CALL_NORETURN | BUSTER_TAPE_CALL_MUST_USE)) ^ BUSTER_TAPE_LAST_EFFECT;
     if (__builtin_expect((calls & (BUSTER_TAPE_CALL_FORMAT | BUSTER_TAPE_CALL_DEPRECATED | BUSTER_TAPE_CALL_ABS | BUSTER_TAPE_CALL_PLAIN)) != 0 || named != NULL, 0))
     {
@@ -5337,7 +5342,8 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
             uint32_t known = first & second;
             // (Both arms truths: a truth, as clang's isKnownToHaveBooleanValue has it.)
             const uint32_t truth = (op.c >> 17) & BUSTER_TAPE_TRUTH(cc, before, cc->vtop);
-            cc->last = ((before | (op.c >> 16)) & BUSTER_TAPE_LAST_EFFECT) | known * BUSTER_TAPE_LAST_CONSTANT_TRUTH | truth * BUSTER_TAPE_LAST_TRUTH;
+            cc->last = ((before | (op.c >> 16)) & BUSTER_TAPE_LAST_EFFECT) | known * BUSTER_TAPE_LAST_CONSTANT_TRUTH | truth * BUSTER_TAPE_LAST_TRUTH |
+                       ((before & BUSTER_TAPE_LAST_WALL_SHIFT) | ((op.c >> 18) & 1u) * BUSTER_TAPE_LAST_WALL_SHIFT);
             if ((op.flags & BUSTER_TAPE_OP_ELSE) == 0)
             {
                 tape_cc_bail(cc, "a conditional without its colon");
@@ -6096,6 +6102,10 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeC
         const uint32_t argument = (uint32_t)(cc->vtop - cc->values) - cc->otop->a - 1u;
         const uint32_t slot = BUSTER_TAPE_ARGUMENT_BIT(argument);
         const uint32_t mark = BUSTER_TAPE_ARGUMENT_MARK(cc->vtop, cc->last) << slot;
+        if (__builtin_expect((cc->last & BUSTER_TAPE_LAST_WALL_SHIFT) != 0, 0))
+        {
+            BUSTER_TAPE_WALL_ARGUMENT(cc, cc->values + cc->otop->a, argument, cc->last);
+        }
         cc->otop->flags |= (uint8_t)mark;
         cc->otop->token |= (uint8_t)(mark >> 8);
         cc->last = 0;
@@ -6495,6 +6505,8 @@ static __attribute__((noinline)) TapeExprState tape_expr_colon(TapeCC* cc)
         // The first arm's effect and whether it is a truth beside what op->c holds, for the value's (#3820); the second
         // arm's are its own.
         op->c |= ((cc->last & BUSTER_TAPE_LAST_EFFECT) << 16) | (first_truth << 17);
+        // (And, in the -Wall variant, whether it is a <<, which the value's conversion to _Bool asks about, #4731.)
+        op->c |= (uint32_t)((cc->last & BUSTER_TAPE_LAST_WALL_SHIFT) != 0) << 18;
         cc->last = 0;
     }
     return state;

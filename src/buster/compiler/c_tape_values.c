@@ -115,7 +115,8 @@ _Static_assert(BUSTER_TAPE_LAST_MODIFIED == 1u << BUSTER_TAPE_LAST_MODIFIED_SHIF
 #define BUSTER_TAPE_LAST_UNARY_PLUS 0x20000000u
 // The -Wall variant's (#4250, c_tape_wall.c): a << made the value, through parentheses, which a truth's operand is
 // -Wint-in-bool-context's. 0, and so no shape, in the other units.
-// And a | of one nonzero constant (no parentheses keep it: clang's look is at the operator itself).
+// And a | of one nonzero constant, through parentheses too: clang's look at a truth's operand passes over them, as under
+// ! and as a logical operator's operand (#4731).
 #if BUSTER_TAPE_WALL
 #define BUSTER_TAPE_LAST_WALL_SHIFT 0x10000000u
 #define BUSTER_TAPE_LAST_WALL_OR 0x8000000u
@@ -134,7 +135,8 @@ _Static_assert(BUSTER_TAPE_LAST_MODIFIED == 1u << BUSTER_TAPE_LAST_MODIFIED_SHIF
 #define BUSTER_TAPE_LAST_THROUGH_PARENS (BUSTER_TAPE_LAST_EFFECT | BUSTER_TAPE_LAST_NORETURN | BUSTER_TAPE_LAST_MUST_USE | BUSTER_TAPE_LAST_SIGN_BITS | BUSTER_TAPE_LAST_TRUTH | \
                                          BUSTER_TAPE_LAST_CAST | BUSTER_TAPE_LAST_ADDRESS | BUSTER_TAPE_LAST_CONSTANT_TRUTH | BUSTER_TAPE_LAST_FROM_FLOAT | \
                                          BUSTER_TAPE_LAST_FROM_DOUBLE | BUSTER_TAPE_LAST_MODIFIED | BUSTER_TAPE_LAST_PACKED | BUSTER_TAPE_LAST_BIT_PATTERN | \
-                                         BUSTER_TAPE_LAST_COMMA | BUSTER_TAPE_LAST_ARRAY_DECAY | BUSTER_TAPE_LAST_WALL_SHIFT | BUSTER_TAPE_LAST_UNARY_PLUS)
+                                         BUSTER_TAPE_LAST_COMMA | BUSTER_TAPE_LAST_ARRAY_DECAY | BUSTER_TAPE_LAST_WALL_SHIFT | BUSTER_TAPE_LAST_UNARY_PLUS | \
+                                         BUSTER_TAPE_LAST_WALL_OR)
 
 // Whether a value an expression statement or a comma's left operand discards is the full pipeline's -Wunused-value (an
 // operation without an effect) or -Wunused-result (a warn_unused_result call's) where it is evaluated, which leaves
@@ -694,6 +696,12 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
     const bool pattern = (shape & BUSTER_TAPE_LAST_BIT_PATTERN) != 0 && to != TAPE_CLASS_BITFIELD;
     const bool listed = (shape & (BUSTER_TAPE_LAST_LISTED | BUSTER_TAPE_LAST_COMMA)) == BUSTER_TAPE_LAST_LISTED && to != TAPE_CLASS_BITFIELD && tape_cc_character_type(to_type);
     shape &= ~BUSTER_TAPE_LAST_LISTED;
+#if BUSTER_TAPE_WALL
+    if (to == TAPE_CLASS_BOOL)
+    {
+        BUSTER_TAPE_WALL_BOOL(cc, shape);
+    }
+#endif
     const char* reason = NULL;
     bool gated = false;
     bool same_width = false;
@@ -893,15 +901,18 @@ static const int64_t tape_conversion_high[TAPE_CLASS_COUNT] = {
 #define BUSTER_TAPE_TARGETS_16 (BUSTER_TAPE_TARGETS_8 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I16) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U16))
 #define BUSTER_TAPE_TARGETS_32 (BUSTER_TAPE_TARGETS_16 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U32))
 #define BUSTER_TAPE_TARGETS_64 (BUSTER_TAPE_TARGETS_32 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I64) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U64))
+// In the -Wall variant an int's or a long's conversion to _Bool is questioned too: a << made it is -Wint-in-bool-context's
+// (#4731, tape_wall_bool). Nothing in the other units.
+#define BUSTER_TAPE_TARGETS_WALL_BOOL (BUSTER_TAPE_WALL ? BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL) : 0u)
 static const uint32_t tape_conversion_targets[TAPE_CLASS_COUNT] = {
     [TAPE_CLASS_I8] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR)),
     [TAPE_CLASS_U8] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR)),
     [TAPE_CLASS_I16] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_8 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR)),
     [TAPE_CLASS_U16] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_8 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR)),
-    [TAPE_CLASS_I32] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_16 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR)),
-    [TAPE_CLASS_U32] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_16 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR)),
-    [TAPE_CLASS_I64] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_32 | BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR)),
-    [TAPE_CLASS_U64] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_32 | BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR)),
+    [TAPE_CLASS_I32] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_16 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR) | BUSTER_TAPE_TARGETS_WALL_BOOL),
+    [TAPE_CLASS_U32] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_16 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR) | BUSTER_TAPE_TARGETS_WALL_BOOL),
+    [TAPE_CLASS_I64] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_32 | BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR) | BUSTER_TAPE_TARGETS_WALL_BOOL),
+    [TAPE_CLASS_U64] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_32 | BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR) | BUSTER_TAPE_TARGETS_WALL_BOOL),
     [TAPE_CLASS_PTR] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_64 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL) | BUSTER_TAPE_CLASSES_WIDE128),
     [TAPE_CLASS_BOOL] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR)),
     [TAPE_CLASS_F32] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_64 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL)),
@@ -923,14 +934,15 @@ static const uint32_t tape_conversion_targets[TAPE_CLASS_COUNT] = {
 
 // Whether `v`'s implicit conversion from class `from` to class `to` needs tape_cc_conversion_check: a constant out of
 // the range the target holds whatever its type (or whose bits the range can't read), or a conditional with constant
-// arms.
+// arms; in the -Wall variant, a << made _Bool (#4731; BUSTER_TAPE_LAST_WALL_SHIFT is 0 in the other units).
 #define BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, shape) \
     ((((v)->kind == TAPE_VALUE_IMM) & (((v)->imm < tape_conversion_low[(to)]) | ((v)->imm > tape_conversion_high[(to)]) | (((BUSTER_TAPE_CLASSES_UNREAD >> (from)) & 1u) != 0))) | \
      BUSTER_TAPE_CONST_READ(v) | \
      (((v)->kind != TAPE_VALUE_IMM) & (((v)->flags & BUSTER_TAPE_VALUE_ARMS) != 0)) | \
      (((((BUSTER_TAPE_KINDS_ADDRESS >> (v)->kind) & 1u) != 0) | ((from) == TAPE_CLASS_ARRAY) | ((from) == TAPE_CLASS_FUNCTION) | (((shape) & BUSTER_TAPE_LAST_ADDRESS) != 0)) & ((to) == TAPE_CLASS_BOOL)) | \
      (((to) == TAPE_CLASS_PTR) & !(((v)->kind == TAPE_VALUE_IMM) & ((v)->imm == 0) & ((shape) == 0u))) | \
-     (((((BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_WIDE128) >> (to)) & 1u) != 0) & ((to) != TAPE_CLASS_BOOL) & (((from) == TAPE_CLASS_PTR) | ((from) == TAPE_CLASS_ARRAY) | ((from) == TAPE_CLASS_FUNCTION))))
+     (((((BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_WIDE128) >> (to)) & 1u) != 0) & ((to) != TAPE_CLASS_BOOL) & (((from) == TAPE_CLASS_PTR) | ((from) == TAPE_CLASS_ARRAY) | ((from) == TAPE_CLASS_FUNCTION))) | \
+     ((((shape) & BUSTER_TAPE_LAST_WALL_SHIFT) != 0) & ((to) == TAPE_CLASS_BOOL)))
 
 static inline bool tape_cc_record_copy_compatible(const TapeCC* cc, uint32_t a, uint32_t b)
 {
