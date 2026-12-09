@@ -752,6 +752,9 @@ struct TapeDeclRec
     uint32_t static_cnt_start;
     uint32_t local_stat_start;
     uint32_t dotted_start;
+    uint32_t placed_start;     // #4252's placed symbols and named sections, and the bytes and relocations the latter hold
+    uint32_t extra_start;
+    uint64_t extra_used_start;
     uint32_t sec_used_start[9];
     uint32_t reloc_start[9];
     uint8_t decl_align_start;

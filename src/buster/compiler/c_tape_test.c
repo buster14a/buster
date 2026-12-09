@@ -1468,11 +1468,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    static const long gap = &&second - &&first;\nfirst:\n    x += 1;\nsecond:\n    return x + gap;\n}\n",
     },
     {
-        .name = "a named label reached without entering an over-aligned local's initializer",
-        .source = "long run(long x)\n{\n    if (x != 0) goto after;\n    _Alignas(64) long n = 7;\n    return n;\nafter:\n    n = 1;\n    return n;\n}\n",
-        .reason = "a label that can bypass an initialized over-aligned local",
-    },
-    {
         .name = "a computed goto of an integer",
         .source = "long run(long x)\n{\n    goto *x;\n    return x;\n}\n",
     },
@@ -1611,8 +1606,18 @@ static const TapeTestRefusal tape_test_refusals[] = {
     },
     // typeof and __auto_type (#4249): what isn't read ahead of its specifiers, and clang's errors.
     {
-        .name = "typeof of an expression in a member's type",
-        .source = "long run(long x)\n{\n    struct { __typeof__(x + 1) m; } s = { x };\n    return s.m;\n}\n",
+        .name = "typeof of an expression in a _Generic association's type",
+        .source = "long run(long x)\n{\n    return _Generic(x, __typeof__(x + 1): 1, default: 0);\n}\n",
+        .reason = "where it isn't read ahead",
+    },
+    {
+        .name = "typeof of an expression in a record's member, the record declared before its definition (#4622: its tag isn't the read's)",
+        .source = "struct holder;\nstruct holder* later;\nlong v;\nstruct holder { long a; __typeof__((char)v) n; };\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a record with two members of one name",
+    },
+    {
+        .name = "typeof's type name holding a typeof of an expression, in a cast (an expression's frame reads one at a time)",
+        .source = "long run(long x)\n{\n    return (__typeof__(__typeof__(x + 1)*))0 == 0;\n}\n",
         .reason = "where it isn't read ahead",
     },
     {
@@ -1626,9 +1631,24 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "where it isn't read ahead",
     },
     {
-        .name = "__auto_type with two declarators (clang takes them where both deduce one type)",
-        .source = "long run(long x)\n{\n    __auto_type a = x, b = x + 1;\n    return a + b;\n}\n",
-        .reason = "__auto_type with more than one declarator",
+        .name = "__auto_type with two declarators that deduce other types (clang's error)",
+        .source = "long run(long x)\n{\n    __auto_type a = x, b = 1;\n    return a + b;\n}\n",
+        .reason = "__auto_type's declarators deducing other types",
+    },
+    {
+        .name = "__auto_type's second declarator naming the first's object (clang takes it; the path hasn't declared it yet)",
+        .source = "long run(long x)\n{\n    __auto_type a = x, b = a + 1;\n    return a + b;\n}\n",
+        .reason = "an __auto_type initializer naming an earlier declarator's object",
+    },
+    {
+        .name = "__auto_type with a pointer declarator whose initializer isn't a pointer (clang's error)",
+        .source = "long run(long x)\n{\n    __auto_type* p = x;\n    return *p;\n}\n",
+        .reason = "an __auto_type declarator whose pointers its initializer's type doesn't have",
+    },
+    {
+        .name = "an __auto_type object named in its own initializer inside a statement expression that declares another name (clang's error, #4623)",
+        .source = "long run(long x)\n{\n    {\n        __auto_type x = ({ long y = 2; x + y; });\n        return x;\n    }\n}\n",
+        .reason = "an __auto_type object named in its own initializer",
     },
     {
         .name = "__auto_type with two declarators in a statement expression",
@@ -5373,7 +5393,7 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a deprecated typedef used leaves (#4344)",
         .source_path = "tests/tape/deprecated/typedef.c",
-        .reason = "a deprecated declaration that isn't a function's",
+        .reason = "a deprecated typedef's name (-Wdeprecated-declarations)",
         .loud = true,
     },
     {
@@ -5432,6 +5452,170 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source_path = "tests/tape/nonnull/compare.c",
         .reason = "a definition of a function with a nonnull parameter",
         .loud = true,
+    },
+    {
+        .name = "a declaration of an x86 intrinsic's function of another type (conflicting types, #4252)",
+        .source = "int _mm_pause(int);\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    return x;\n"
+                  "}\n",
+        .reason = "conflicting types",
+        .loud_too = true,
+    },
+    {
+        .name = "an object named as an x86 intrinsic's function (#4252)",
+        .source = "int __rdtsc;\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    return x + __rdtsc;\n"
+                  "}\n",
+        .reason = "redefinition as different kind of symbol",
+        .loud_too = true,
+    },
+    {
+        .name = "an x86 builtin of one instruction without its argument (#4252)",
+        .source = "long run(long x)\n"
+                  "{\n"
+                  "    return x + __builtin_ia32_lzcnt_u32();\n"
+                  "}\n",
+        .reason = "an x86 builtin's argument count",
+        .loud_too = true,
+    },
+    {
+        .name = "a discarded count of leading zeros (-Wunused-value, #4252)",
+        .source = "long run(long x)\n"
+                  "{\n"
+                  "    __builtin_ia32_lzcnt_u32((unsigned)x);\n"
+                  "    return x;\n"
+                  "}\n",
+        .reason = "-Wunused-value",
+        .loud = true,
+    },
+    {
+        .name = "a count of zeros of a constant, which clang folds and warns of (#4252)",
+        .source = "unsigned char f(void)\n"
+                  "{\n"
+                  "    unsigned char c = __builtin_ia32_lzcnt_u64(0) * 8;\n"
+                  "    return c;\n"
+                  "}\n",
+        .reason = "a count of zeros of a constant",
+        .loud_too = true,
+    },
+    {
+        // clang's -Wgcc-compat for an attribute GCC knows; on a declaration that isn't a definition, and for clang's own
+        // attributes (no_builtin), it says nothing.
+        .name = "an attribute GCC knows between a function definition's declarator and its body (#4252)",
+        .source = "int f(int x) __attribute__((noinline));\n"
+                  "int g(int x) __attribute__((no_builtin(\"memcpy\"), no_sanitize(\"address\")))\n"
+                  "{\n"
+                  "    return x;\n"
+                  "}\n"
+                  "int f(int x) __attribute__((__no_builtin__(\"memset\"), noinline))\n"
+                  "{\n"
+                  "    return x + 1;\n"
+                  "}\n",
+        .reason = "an attribute GCC knows after a function definition's declarator (-Wgcc-compat)",
+        .loud = true,
+    },
+    {
+        .name = "a call of _mm_prefetch's function, not its header's macro (#4252)",
+        .source = "void _mm_prefetch(const char*, int);\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    _mm_prefetch((const char*)&x, 0);\n"
+                  "    return x;\n"
+                  "}\n",
+        .reason = "_mm_prefetch's function",
+        .loud_too = true,
+    },
+    {
+        .name = "no_builtin on a declaration that defines nothing (#4252)",
+        .source = "__attribute__((no_builtin(\"memset\"))) long run(long x);\n",
+        .reason = "a no_builtin attribute on something that isn't a function's definition",
+        .loud_too = true,
+    },
+    {
+        .name = "a library function called in a function with no_builtin (#4252)",
+        .source = "void exit(int);\n"
+                  "__attribute__((no_builtin(\"exit\"))) long run(long x)\n"
+                  "{\n"
+                  "    if (x == 0)\n"
+                  "    {\n"
+                  "        exit(1);\n"
+                  "    }\n"
+                  "    return x;\n"
+                  "}\n",
+        .reason = "a library function's use in a function with a no_builtin attribute",
+        .loud_too = true,
+    },
+    {
+        .name = "a const and a writable object in one named section (section type conflict, #4252)",
+        .source = "int writable __attribute__((section(\"tape_mixed\"))) = 1;\n"
+                  "const int fixed __attribute__((section(\"tape_mixed\"))) = 2;\n",
+        .reason = "a named section used for objects of two kinds",
+        .loud_too = true,
+    },
+    {
+        .name = "a const pointer and a writable object in one named section (#4252)",
+        .source = "int writable __attribute__((section(\"tape_mixed\"))) = 1;\n"
+                  "int* const fixed __attribute__((section(\"tape_mixed\"))) = 0;\n",
+        .reason = "a named section used for objects of two kinds",
+        .loud_too = true,
+    },
+    {
+        .name = "a section on a local without static storage (#4252)",
+        .source = "long run(long x)\n"
+                  "{\n"
+                  "    long y __attribute__((section(\"tape_local\"))) = x;\n"
+                  "    return y;\n"
+                  "}\n",
+        .reason = "on something without static storage",
+        .loud_too = true,
+    },
+    {
+        .name = "a constructor's priority past 65535 (#4252)",
+        .source = "void early(void) __attribute__((constructor(70000)));\n"
+                  "void early(void)\n"
+                  "{\n"
+                  "}\n",
+        .reason = "priority outside 0 to 65535",
+        .loud_too = true,
+    },
+    {
+        .name = "two sections on one declaration (#4252)",
+        .source = "int both __attribute__((section(\"tape_one\"), section(\"tape_two\")));\n",
+        .reason = "two section attributes on one declaration",
+        .loud_too = true,
+    },
+    {
+        .name = "a function's own section (#4252)",
+        .source = "long run(long x) __attribute__((section(\"tape_code\")));\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    return x;\n"
+                  "}\n",
+        .reason = "a function's section",
+        .loud_too = true,
+    },
+    {
+        .name = "a 128-bit division by a constant zero (#4252)",
+        .source = "long run(long x)\n"
+                  "{\n"
+                  "    __int128 a = x;\n"
+                  "    return (long)(a / 0);\n"
+                  "}\n",
+        .reason = "a division or a remainder by a constant zero",
+        .loud_too = true,
+    },
+    {
+        .name = "a function aligned past a page (#4252)",
+        .source = "__attribute__((aligned(8192))) long run(long x)\n"
+                  "{\n"
+                  "    return x;\n"
+                  "}\n",
+        .reason = "an alignment the path doesn't make",
+        .loud_too = true,
     },
 };
 
@@ -8240,6 +8424,448 @@ static bool tape_test_lean_outputs(TapeTestPaths* paths, const char* tape_log)
     return ok;
 }
 
+// A lane's units (#4252, #4599): tests/tape/lanes/'s units compiled in one lane (`-c --lanes 1`, with and without -w),
+// the wide pair in both orders and the three placed units in order, each object byte for byte the unit's compiled alone
+// by the tape path. A lane keeps one TapeCC from unit to unit and replays a header's declarations in the next unit: the
+// symbols of libgcc's helpers (128-bit division, __float128's operators) or a placed object's section that one unit
+// leaves behind must reach no later unit.
+static bool tape_test_lanes(const TapeTestPaths* paths, const char* tape_log)
+{
+    static const char* const units[] = { "wide-a", "wide-b", "placed-1", "placed-2", "placed-3" };
+    static const struct
+    {
+        const char* name;
+        uint32_t order[3];
+        uint32_t count;
+    } lanes[] = {
+        { "wide-a.c then wide-b.c", { 0, 1, 0 }, 2 },
+        { "wide-b.c then wide-a.c", { 1, 0, 0 }, 2 },
+        { "placed-1.c, placed-2.c and placed-3.c", { 2, 3, 4 }, 3 },
+    };
+    enum
+    {
+        tape_test_lane_units = sizeof(units) / sizeof(units[0]),
+    };
+    char directory[sizeof(paths->object) + 16];
+    char here[512];
+    char sources[tape_test_lane_units][sizeof(here) + 64];
+    char alone[tape_test_lane_units][sizeof(directory) + 32];
+    char laned[tape_test_lane_units][sizeof(directory) + 32];
+    const int directory_length = snprintf(directory, sizeof(directory), "%s.lanes", paths->object);
+    bool ok = directory_length > 0 && (size_t)directory_length < sizeof(directory) && getcwd(here, sizeof(here)) != NULL && (mkdir(directory, 0700) == 0 || errno == EEXIST);
+    for (uint32_t u = 0; ok && u < tape_test_lane_units; u += 1)
+    {
+        const int source_length = snprintf(sources[u], sizeof(sources[u]), "%s/tests/tape/lanes/%s.c", here, units[u]);
+        const int alone_length = snprintf(alone[u], sizeof(alone[u]), "%s/alone-%s.o", directory, units[u]);
+        const int laned_length = snprintf(laned[u], sizeof(laned[u]), "%s/%s.o", directory, units[u]);
+        ok = source_length > 0 && (size_t)source_length < sizeof(sources[u]) && alone_length > 0 && (size_t)alone_length < sizeof(alone[u]) && laned_length > 0 &&
+             (size_t)laned_length < sizeof(laned[u]);
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "test-tape: the lanes' units: their directory %s could not be made or a path is too long\n", directory);
+    }
+    for (uint32_t quiet = 0; ok && quiet < 2u; quiet += 1)
+    {
+        uint8_t* objects[tape_test_lane_units] = { 0 };
+        uint64_t sizes[tape_test_lane_units] = { 0 };
+        for (uint32_t u = 0; ok && u < tape_test_lane_units; u += 1)
+        {
+            char* arguments[8];
+            int count = 0;
+            arguments[count++] = (char*)"buster";
+            arguments[count++] = (char*)"-c";
+            if (quiet != 0)
+            {
+                arguments[count++] = (char*)"-w";
+            }
+            arguments[count++] = sources[u];
+            arguments[count++] = (char*)"-o";
+            arguments[count++] = alone[u];
+            arguments[count] = NULL;
+            (void)unlink(alone[u]);
+            const int status = tape_test_driver(arguments, count, tape_log);
+            bool logged = false;
+            const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+            objects[u] = status == 0 ? tape_test_read(alone[u], &sizes[u]) : NULL;
+            ok = objects[u] != NULL && memmem(objects[u], (size_t)sizes[u], "buster tape", 11) != NULL && lines == 0;
+            if (!ok)
+            {
+                fprintf(stderr, "test-tape: the lanes' %s.c alone%s: status %d, the object %s, %u lines of the tape path's reasons (expected 0)\n", units[u], quiet != 0 ? " with -w" : "",
+                        status, objects[u] == NULL ? "is missing" : "isn't the tape path's", lines);
+            }
+            (void)unlink(alone[u]);
+        }
+        for (uint32_t l = 0; ok && l < sizeof(lanes) / sizeof(lanes[0]); l += 1)
+        {
+            char* arguments[12];
+            int count = 0;
+            arguments[count++] = (char*)"buster";
+            arguments[count++] = (char*)"-c";
+            if (quiet != 0)
+            {
+                arguments[count++] = (char*)"-w";
+            }
+            arguments[count++] = (char*)"--lanes";
+            arguments[count++] = (char*)"1";
+            for (uint32_t i = 0; i < lanes[l].count; i += 1)
+            {
+                arguments[count++] = sources[lanes[l].order[i]];
+                (void)unlink(laned[lanes[l].order[i]]);
+            }
+            arguments[count] = NULL;
+            // The units' objects are written in the working directory, named by each unit.
+            const int back = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            const bool moved = back >= 0 && chdir(directory) == 0;
+            const int status = moved ? tape_test_driver(arguments, count, tape_log) : -1;
+            const bool returned = back >= 0 && fchdir(back) == 0;
+            if (back >= 0)
+            {
+                (void)close(back);
+            }
+            bool logged = false;
+            const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+            ok = moved && returned && status == 0 && lines == 0;
+            if (!ok)
+            {
+                fprintf(stderr, "test-tape: the lane of %s%s: status %d, %u lines of the tape path's reasons (expected 0)%s\n", lanes[l].name, quiet != 0 ? " with -w" : "", status, lines,
+                        moved && returned ? "" : ", the working directory could not be changed");
+            }
+            for (uint32_t i = 0; i < lanes[l].count; i += 1)
+            {
+                const uint32_t u = lanes[l].order[i];
+                uint64_t size = 0;
+                uint8_t* const object = tape_test_read(laned[u], &size);
+                const bool same = object != NULL && size == sizes[u] && memcmp(object, objects[u], (size_t)size) == 0;
+                if (ok && !same)
+                {
+                    fprintf(stderr, "test-tape: the lane of %s%s: %s.o %s\n", lanes[l].name, quiet != 0 ? " with -w" : "", units[u],
+                            object == NULL ? "is missing" : "isn't the object the unit has alone");
+                }
+                ok = ok && same;
+                free(object);
+                (void)unlink(laned[u]);
+            }
+        }
+        for (uint32_t u = 0; u < tape_test_lane_units; u += 1)
+        {
+            free(objects[u]);
+        }
+    }
+    (void)rmdir(directory);
+    return ok;
+}
+
+// The sections of the object named `name`: how many there are; `index` and `found` are the last one's.
+static uint32_t tape_test_named_sections(const uint8_t* object, uint64_t size, const char* name, uint32_t* index, Elf64_Shdr* found)
+{
+    uint32_t count = 0;
+    Elf64_Ehdr header;
+    const uint64_t name_bytes = strlen(name) + 1u;
+    if (size >= sizeof(header))
+    {
+        memcpy(&header, object, sizeof(header));
+        const bool readable = header.e_shentsize == sizeof(Elf64_Shdr) && header.e_shoff <= size && (size - header.e_shoff) / sizeof(Elf64_Shdr) >= header.e_shnum &&
+                              header.e_shstrndx < header.e_shnum;
+        Elf64_Shdr names;
+        memset(&names, 0, sizeof(names));
+        if (readable)
+        {
+            memcpy(&names, object + header.e_shoff + header.e_shstrndx * sizeof(Elf64_Shdr), sizeof(names));
+        }
+        const bool named = readable && names.sh_offset <= size && size - names.sh_offset >= names.sh_size;
+        for (uint32_t i = 1; i < header.e_shnum && named; i += 1)
+        {
+            Elf64_Shdr section;
+            memcpy(&section, object + header.e_shoff + i * sizeof(Elf64_Shdr), sizeof(section));
+            const bool fits = section.sh_name < names.sh_size && names.sh_size - section.sh_name >= name_bytes;
+            if (section.sh_type != SHT_NULL && fits && memcmp(object + names.sh_offset + section.sh_name, name, (size_t)name_bytes) == 0)
+            {
+                *index = i;
+                *found = section;
+                count += 1;
+            }
+        }
+    }
+    return count;
+}
+
+// #4252's named sections under #4251's options: tests/tape/selfhost/placed-options.c names five sections, two with
+// relocations, which the tape's object places after the sections the options add (the thread-local ones,
+// -fcf-protection's note, -fpatchable-function-entry's table and its relocations). Under each set the path writes the
+// object; each named section is there once, with clang's type, flags and alignment and no link, and each relocation
+// section is aimed at its own section; no two sections' bytes overlap; the note is there where asked; the table is allocated, writable and
+// linked to an executable section, with an entry a function; `tentative` is common under -fcommon and `run` hidden
+// under -fvisibility=hidden; and the program runs. With PLACED_TLS the thread-local object is in .tdata (its
+// structure only: the loader has no thread-local storage). A lane (--lanes 1) of the unit and placed.c, in both orders
+// and under the same options, gives each unit the object it has alone.
+static bool tape_test_placed_options(TapeTestPaths* paths, const char* tape_log)
+{
+    static const struct
+    {
+        const char* name;
+        const char* options[4];
+        const char* table;   // -fpatchable-function-entry's, NULL for none
+        bool note;
+        bool common;
+        bool hidden;
+    } sets[] = {
+        { "no option", { NULL }, NULL, false, false, false },
+        { "-fcommon", { "-fcommon", NULL }, NULL, false, true, false },
+        { "-fcf-protection=full", { "-fcf-protection=full", NULL }, NULL, true, false, false },
+        { "-fpatchable-function-entry=2,1", { "-fpatchable-function-entry=2,1", NULL }, "__patchable_function_entries", false, false, false },
+        { "-fpatchable-function-entry=3,1,opt_entries", { "-fpatchable-function-entry=3,1,opt_entries", NULL }, "opt_entries", false, false, false },
+        { "-fvisibility=hidden -fPIC", { "-fvisibility=hidden", "-fPIC", NULL }, NULL, false, false, true },
+        { "all three", { "-fcf-protection=full", "-fpatchable-function-entry=4,2", "-fcommon", NULL }, "__patchable_function_entries", true, true, false },
+    };
+    static const struct
+    {
+        const char* name;
+        uint32_t type;
+        uint64_t flags;
+        uint64_t align;
+        const char* relocations;   // its relocation section, NULL for none
+    } named[] = {
+        { "opt_one", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, 8, ".relaopt_one" },
+        { "opt_table", SHT_PROGBITS, SHF_ALLOC, 16, NULL },
+        { "opt_pairs", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, 16, ".relaopt_pairs" },
+        { ".bss.opt_zeros", SHT_NOBITS, SHF_ALLOC | SHF_WRITE, 16, NULL },
+        { "opt_text", SHT_PROGBITS, SHF_ALLOC, 1, NULL },
+    };
+    char here[512];
+    char source[sizeof(here) + 64];
+    char placed[sizeof(here) + 64];
+    char directory[sizeof(paths->object) + 16];
+    char laned[2][sizeof(directory) + 32];
+    const int directory_length = snprintf(directory, sizeof(directory), "%s.placed", paths->object);
+    bool ok = directory_length > 0 && (size_t)directory_length < sizeof(directory) && getcwd(here, sizeof(here)) != NULL && (mkdir(directory, 0700) == 0 || errno == EEXIST);
+    if (ok)
+    {
+        const int source_length = snprintf(source, sizeof(source), "%s/tests/tape/selfhost/placed-options.c", here);
+        const int placed_length = snprintf(placed, sizeof(placed), "%s/tests/tape/selfhost/placed.c", here);
+        const int first_length = snprintf(laned[0], sizeof(laned[0]), "%s/placed-options.o", directory);
+        const int second_length = snprintf(laned[1], sizeof(laned[1]), "%s/placed.o", directory);
+        ok = source_length > 0 && (size_t)source_length < sizeof(source) && placed_length > 0 && (size_t)placed_length < sizeof(placed) && first_length > 0 &&
+             (size_t)first_length < sizeof(laned[0]) && second_length > 0 && (size_t)second_length < sizeof(laned[1]);
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "test-tape: the placed units under options: their directory %s could not be made or a path is too long\n", directory);
+    }
+    for (uint32_t tls = 0; ok && tls < 2u; tls += 1)
+    {
+        for (uint32_t s = 0; ok && s < sizeof(sets) / sizeof(sets[0]); s += 1)
+        {
+            char* arguments[12] = { (char*)"buster", (char*)"-c" };
+            int count = 2;
+            for (uint32_t o = 0; o < 4u && sets[s].options[o] != NULL; o += 1)
+            {
+                arguments[count++] = (char*)sets[s].options[o];
+            }
+            if (tls != 0)
+            {
+                arguments[count++] = (char*)"-DPLACED_TLS";
+            }
+            const int common_count = count;
+            arguments[count++] = source;
+            arguments[count++] = (char*)"-o";
+            arguments[count++] = paths->object;
+            arguments[count] = NULL;
+            (void)unlink(paths->object);
+            const int status = tape_test_driver_quiet(arguments, count, tape_log);
+            uint64_t size = 0;
+            uint8_t* const object = tape_test_read(paths->object, &size);
+            const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+            bool logged = false;
+            const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+            bool passed = status == 0 && by_tape && lines == 0;
+            if (!passed)
+            {
+                fprintf(stderr, "test-tape: placed-options.c under %s%s: status %d, the object %s, %u lines of the tape path's reasons (expected 0)\n", sets[s].name,
+                        tls != 0 ? " with PLACED_TLS" : "", status, object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines);
+            }
+            Elf64_Ehdr header;
+            memset(&header, 0, sizeof(header));
+            if (passed)
+            {
+                memcpy(&header, object, sizeof(header));
+                passed = header.e_shentsize == sizeof(Elf64_Shdr) && header.e_shoff <= size && (size - header.e_shoff) / sizeof(Elf64_Shdr) >= header.e_shnum;
+            }
+            // The named sections and their relocation sections.
+            uint32_t symbols_index = 0;
+            Elf64_Shdr symbols;
+            const bool symbol_table = passed && tape_test_named_sections(object, size, ".symtab", &symbols_index, &symbols) == 1u;
+            bool sections = symbol_table;
+            for (uint32_t n = 0; sections && n < sizeof(named) / sizeof(named[0]); n += 1)
+            {
+                uint32_t index = 0;
+                Elf64_Shdr section;
+                // (clang's type, flags and alignment, and no link or info: a section a fixed one's place has, PATCH's
+                // say, takes nothing of that one's.)
+                sections = tape_test_named_sections(object, size, named[n].name, &index, &section) == 1u && section.sh_type == named[n].type && section.sh_flags == named[n].flags &&
+                           section.sh_addralign == named[n].align && section.sh_link == 0 && section.sh_info == 0;
+                uint32_t relocations_index = 0;
+                Elf64_Shdr relocations;
+                memset(&relocations, 0, sizeof(relocations));
+                const uint32_t relocation_count = named[n].relocations != NULL ? tape_test_named_sections(object, size, named[n].relocations, &relocations_index, &relocations) : 0u;
+                sections = sections && (named[n].relocations == NULL ? true : relocation_count == 1u && relocations.sh_type == SHT_RELA && relocations.sh_info == index &&
+                                                                              relocations.sh_link == symbols_index && relocations.sh_size != 0);
+                if (!sections)
+                {
+                    fprintf(stderr, "test-tape: placed-options.c under %s%s: %s or its relocations aren't clang's\n", sets[s].name, tls != 0 ? " with PLACED_TLS" : "", named[n].name);
+                }
+            }
+            // No two sections' bytes overlap, nor the header table's, and each is in the file.
+            bool disjoint = passed;
+            for (uint32_t i = 1; disjoint && i < header.e_shnum; i += 1)
+            {
+                Elf64_Shdr a;
+                memcpy(&a, object + header.e_shoff + i * sizeof(Elf64_Shdr), sizeof(a));
+                const bool has_bytes = a.sh_type != SHT_NULL && a.sh_type != SHT_NOBITS && a.sh_size != 0;
+                disjoint = !has_bytes || (a.sh_offset <= size && size - a.sh_offset >= a.sh_size &&
+                                          (a.sh_offset + a.sh_size <= header.e_shoff || a.sh_offset >= header.e_shoff + header.e_shnum * sizeof(Elf64_Shdr)));
+                for (uint32_t j = i + 1; disjoint && has_bytes && j < header.e_shnum; j += 1)
+                {
+                    Elf64_Shdr b;
+                    memcpy(&b, object + header.e_shoff + j * sizeof(Elf64_Shdr), sizeof(b));
+                    const bool other_has_bytes = b.sh_type != SHT_NULL && b.sh_type != SHT_NOBITS && b.sh_size != 0;
+                    disjoint = !other_has_bytes || a.sh_offset + a.sh_size <= b.sh_offset || b.sh_offset + b.sh_size <= a.sh_offset;
+                }
+            }
+            if (passed && !disjoint)
+            {
+                fprintf(stderr, "test-tape: placed-options.c under %s%s: two sections' bytes overlap\n", sets[s].name, tls != 0 ? " with PLACED_TLS" : "");
+            }
+            // The options' own sections and symbols.
+            uint32_t index = 0;
+            Elf64_Shdr section;
+            const bool note = tape_test_named_sections(object, size, ".note.gnu.property", &index, &section) == (sets[s].note ? 1u : 0u);
+            bool table = sets[s].table == NULL;
+            if (sets[s].table != NULL && tape_test_named_sections(object, size, sets[s].table, &index, &section) == 1u && section.sh_link < header.e_shnum)
+            {
+                Elf64_Shdr linked;
+                memcpy(&linked, object + header.e_shoff + section.sh_link * sizeof(Elf64_Shdr), sizeof(linked));
+                table = section.sh_type == SHT_PROGBITS && section.sh_flags == (SHF_ALLOC | SHF_WRITE | SHF_LINK_ORDER) && (linked.sh_flags & SHF_EXECINSTR) != 0 && section.sh_size == 16u;
+            }
+            Elf64_Sym symbol;
+            const bool common = passed && tape_test_named_symbols(object, size, "tentative", &symbol) == 1u && (symbol.st_shndx == SHN_COMMON) == sets[s].common;
+            const bool hidden = passed && tape_test_function_symbol(object, size, "run", &symbol) && (ELF64_ST_VISIBILITY(symbol.st_other) == STV_HIDDEN) == sets[s].hidden;
+            const bool tls_object = tls == 0 || (passed && tape_test_named_symbols(object, size, "per_thread", &symbol) == 1u && ELF64_ST_TYPE(symbol.st_info) == STT_TLS &&
+                                                   symbol.st_shndx < header.e_shnum && tape_test_named_sections(object, size, ".tdata", &index, &section) == 1u &&
+                                                   symbol.st_shndx == index && (section.sh_flags & SHF_TLS) != 0);
+            if (passed && !(note && table && common && hidden && tls_object))
+            {
+                fprintf(stderr, "test-tape: placed-options.c under %s%s: the note %s, the table %s, tentative %s, run %s, per_thread %s\n", sets[s].name, tls != 0 ? " with PLACED_TLS" : "",
+                        note ? "as asked" : "not as asked", table ? "as asked" : "not as asked", common ? "as asked" : "not as asked", hidden ? "as asked" : "not as asked",
+                        tls_object ? "as asked" : "not as asked");
+            }
+            passed = passed && sections && disjoint && note && table && common && hidden && tls_object;
+            passed = passed && (tls != 0 || tape_test_call(object, size, "placed-options.c", 7, 98875242));
+            // The unit and placed.c in one lane, in both orders: each unit's object is the one it has alone.
+            for (uint32_t order = 0; passed && order < 2u; order += 1)
+            {
+                char* lane[16];
+                int lane_count = 0;
+                lane[lane_count++] = (char*)"buster";
+                lane[lane_count++] = (char*)"-c";
+                lane[lane_count++] = (char*)"--lanes";
+                lane[lane_count++] = (char*)"1";
+                for (int a = 2; a < common_count; a += 1)
+                {
+                    lane[lane_count++] = arguments[a];
+                }
+                lane[lane_count++] = order == 0 ? source : placed;
+                lane[lane_count++] = order == 0 ? placed : source;
+                lane[lane_count] = NULL;
+                (void)unlink(laned[0]);
+                (void)unlink(laned[1]);
+                const int back = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+                const bool moved = back >= 0 && chdir(directory) == 0;
+                const int lane_status = moved ? tape_test_driver_quiet(lane, lane_count, tape_log) : -1;
+                const bool returned = back >= 0 && fchdir(back) == 0;
+                if (back >= 0)
+                {
+                    (void)close(back);
+                }
+                const uint32_t lane_lines = tape_test_log_lines(tape_log, NULL, &logged);
+                uint64_t lane_size = 0;
+                uint8_t* const lane_object = tape_test_read(laned[0], &lane_size);
+                const bool same = lane_object != NULL && lane_size == size && memcmp(lane_object, object, (size_t)size) == 0;
+                // placed.c alone, under the same options.
+                char* alone[16];
+                int alone_count = 0;
+                for (int a = 0; a < common_count; a += 1)
+                {
+                    alone[alone_count++] = arguments[a];
+                }
+                alone[alone_count++] = placed;
+                alone[alone_count++] = (char*)"-o";
+                alone[alone_count++] = paths->object;
+                alone[alone_count] = NULL;
+                const int alone_status = tape_test_driver_quiet(alone, alone_count, tape_log);
+                uint64_t placed_size = 0;
+                uint8_t* const placed_object = alone_status == 0 ? tape_test_read(paths->object, &placed_size) : NULL;
+                uint64_t second_size = 0;
+                uint8_t* const second_object = tape_test_read(laned[1], &second_size);
+                const bool second_same = placed_object != NULL && second_object != NULL && second_size == placed_size && memcmp(second_object, placed_object, (size_t)placed_size) == 0;
+                passed = moved && returned && lane_status == 0 && lane_lines == 0 && same && second_same;
+                if (!passed)
+                {
+                    fprintf(stderr, "test-tape: a lane of placed-options.c and placed.c (%s first) under %s%s: status %d, %u lines of the tape path's reasons, placed-options.o %s, placed.o %s\n",
+                            order == 0 ? "placed-options.c" : "placed.c", sets[s].name, tls != 0 ? " with PLACED_TLS" : "", lane_status, lane_lines, same ? "the unit's alone" : "not the unit's alone",
+                            second_same ? "the unit's alone" : "not the unit's alone");
+                }
+                free(lane_object);
+                free(placed_object);
+                free(second_object);
+                (void)unlink(laned[0]);
+                (void)unlink(laned[1]);
+            }
+            free(object);
+            ok = ok && passed;
+        }
+    }
+    // A unit with named sections and no function under a patch table's name: the object has no table, so its named
+    // sections take the table's places in the file, and none of them is named as the table.
+    static const char data_only[] =
+        "static long one __attribute__((section(\"data_one\"))) = 5;\n"
+        "long* one_place __attribute__((section(\"data_one\"))) = &one;\n"
+        "const char* data_names[] __attribute__((section(\"data_two\"))) = { \"a\", \"bb\" };\n"
+        "long* data_places[] __attribute__((section(\"data_three\"))) = { &one, 0 };\n";
+    static const char* const data_sections[] = { "data_one", ".reladata_one", "data_two", ".reladata_two", "data_three", ".reladata_three" };
+    if (ok)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-fpatchable-function-entry=3,1,data_entries", paths->source, (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        const int status = tape_test_write(paths->source, data_only, sizeof(data_only) - 1) ? tape_test_driver_quiet(arguments, 6, tape_log) : -1;
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        bool named_right = status == 0 && by_tape && lines == 0;
+        for (uint32_t n = 0; named_right && n < sizeof(data_sections) / sizeof(data_sections[0]); n += 1)
+        {
+            uint32_t index = 0;
+            Elf64_Shdr section;
+            named_right = tape_test_named_sections(object, size, data_sections[n], &index, &section) == 1u && section.sh_size != 0;
+        }
+        uint32_t index = 0;
+        Elf64_Shdr section;
+        named_right = named_right && tape_test_named_sections(object, size, "data_entries", &index, &section) == 0 &&
+                      tape_test_named_sections(object, size, ".reladata_entries", &index, &section) == 0;
+        if (!named_right)
+        {
+            fprintf(stderr, "test-tape: named sections without a function under -fpatchable-function-entry=3,1,data_entries: status %d, the object %s, %u lines of the tape path's reasons, its sections %s\n",
+                    status, object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, "not clang's");
+        }
+        free(object);
+        ok = named_right;
+    }
+    (void)rmdir(directory);
+    return ok;
+}
+
 // -g by default (#4262): every option that asks for source lines sends a plain -c to the tape path, which writes its
 // debug information. The full pipeline writes the same DWARF 5 for each of them (the level, the version, -gsplit-dwarf,
 // -gz and the rest change none of its bytes; the options that would remap paths or directories are refused before
@@ -8435,6 +9061,7 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
         bool quiet;
         const char* source;
         const char* reason;    // NULL: the tape path writes the unit
+        int64_t result;        // nonzero: run(7)'s, the unit's functions its own (#4252)
     } cases[] = {
         { "a 32-byte vector without AVX", "-march=x86-64", true, BUSTER_TAPE_TEST_V8 "v8 twice(v8 x) { return x + x; }\n", "target features don't allow" },
         { "a 32-byte vector with AVX2", "-march=x86-64-v3", true, BUSTER_TAPE_TEST_V8 "v8 twice(v8 x) { return x + x; }\n", NULL },
@@ -8454,6 +9081,29 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
           "__attribute__((target(\"avx2\"))) int one(void) { return 1; }\n__attribute__((flatten)) int call(void) { return one(); }\n", NULL },
         { "a target attribute clang ignores", "-march=x86-64", false, "__attribute__((target(\"nonesuch\"))) int same(int a) { return a; }\n", "clang ignores" },
         { "the same under -w", "-march=x86-64", true, "__attribute__((target(\"nonesuch\"))) int same(int a) { return a; }\n", NULL },
+        // #4252: xgetbv of a constant, as the header's _xgetbv makes it, is no constant to clang (its result is the
+        // machine's), so the path writes it where XSAVE is on.
+        { "xgetbv of a constant, which clang doesn't evaluate", "-march=znver5", true, "#include <immintrin.h>\nunsigned long long f(void) { return _xgetbv(0); }\n", NULL },
+        { "the same without XSAVE", "-march=x86-64", true, "#include <immintrin.h>\nunsigned long long f(void) { return __builtin_ia32_xgetbv(0); }\n", "target features don't allow" },
+        // An x86 builtin's constant operand must be an integer constant expression, which a comma expression of a constant
+        // isn't, though its value is known (#4252).
+        { "an x86 builtin's immediate that isn't an integer constant expression", "-march=znver5", true,
+          BUSTER_TAPE_TEST_V16 "v16 f(v16 a, int* p) { return __builtin_ia32_alignd512(a, a, ((*p)++, 3)); }\n", "isn't an integer constant expression" },
+        { "the same after a compound literal's commas", "-march=znver5", true,
+          "typedef int v4 __attribute__((vector_size(16)));\nv4 f(int* p) { return __builtin_ia32_vec_set_v4si((v4){1, 2, 3, 4}, 5, ((*p)++, 3)); }\n",
+          "isn't an integer constant expression" },
+        { "the same after a subscript's comma", "-march=znver5", true,
+          "typedef int v4 __attribute__((vector_size(16)));\nv4 f(v4* b, int* p, int i) { return __builtin_ia32_vec_set_v4si(b[(void)i, 0], 5, ((*p)++, 3)); }\n",
+          "isn't an integer constant expression" },
+        { "the same of an enumerator and a cast", "-march=znver5", true,
+          BUSTER_TAPE_TEST_V16 "enum { SHIFT = 3 };\nv16 f(v16 a) { return __builtin_ia32_alignd512(a, a, (int)(SHIFT + 1)); }\n", NULL },
+        // An x86 builtin bound by its row beside a library builtin (#4253) in one unit: the rows' numbers lie below the
+        // library builtins', so each call is its own (#4252).
+        { "an x86 row beside a library builtin", "-march=znver5", true,
+          "typedef short v8hi __attribute__((vector_size(16)));\ntypedef int v4si __attribute__((vector_size(16)));\nint abs(int v) { return v < 0 ? -v : v; }\n"
+          "long run(long x)\n{\n    v4si m = __builtin_ia32_pmaddwd128((v8hi){ (short)x, 2, -3, 4, 5, -6, 7, 9 }, (v8hi){ 3, (short)x, 5, 7, -11, 13, 17, 19 });\n"
+          "    return __builtin_abs(m[1] - 100) * 1000 + __builtin_abs(m[2]) + (long)m[0] * 1000000;\n}\n",
+          NULL, 35087133 },
     };
 #undef BUSTER_TAPE_TEST_V8
 #undef BUSTER_TAPE_TEST_V16
@@ -8487,11 +9137,15 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
         const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
         bool has_reason = false;
         const uint32_t lines = tape_test_log_lines(tape_log, cases[i].reason, &has_reason);
-        const bool passed = cases[i].reason == NULL ? status == 0 && by_tape && lines == 0 : !by_tape && lines == 1u && has_reason;
+        bool passed = cases[i].reason == NULL ? status == 0 && by_tape && lines == 0 : !by_tape && lines == 1u && has_reason;
         if (!passed)
         {
             fprintf(stderr, "test-tape: target features, %s: status %d, the object %s, %u lines of the tape path's reasons%s\n", cases[i].name, status,
                     object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, has_reason ? "" : " (not the expected one)");
+        }
+        else if (cases[i].result != 0)
+        {
+            passed = tape_test_call(object, size, cases[i].name, 7, cases[i].result);
         }
         free(object);
         ok = ok && passed;
@@ -8626,6 +9280,7 @@ static bool tape_test_no_builtin(TapeTestPaths* paths, const char* tape_log)
 #define BUSTER_TAPE_TEST_CONST "int abs(int);\nvoid f(int x) { abs(x); }\n"
 #define BUSTER_TAPE_TEST_EXIT "void exit(int);\nint f(void) { exit(1); }\n"
 #define BUSTER_TAPE_TEST_HAS "long run(long x) { return x + 10 * __has_builtin(abs) + 100 * __has_builtin(strlen) + 1000 * __has_builtin(__builtin_abs); }\n"
+#define BUSTER_TAPE_TEST_NO_BUILTIN(name) "__attribute__((no_builtin(\"" name "\"))) long run(long x) { return x + 1; }\n"
     static const struct
     {
         const char* name;
@@ -8650,12 +9305,16 @@ static bool tape_test_no_builtin(TapeTestPaths* paths, const char* tape_log)
         { "__has_builtin of library names", NULL, BUSTER_TAPE_TEST_HAS, NULL, 1115 },
         { "the same with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_HAS, NULL, 1005 },
         { "the same with -fno-builtin-abs", "-fno-builtin-abs", BUSTER_TAPE_TEST_HAS, NULL, 1105 },
+        // clang's no_builtin attribute names the library's builtins as the driver has them (#4252).
+        { "no_builtin naming memset", NULL, BUSTER_TAPE_TEST_NO_BUILTIN("memset"), NULL, 6 },
+        { "no_builtin naming no builtin", NULL, BUSTER_TAPE_TEST_NO_BUILTIN("no_such_function"), "-Winvalid-no-builtin-names", 0 },
     };
 #undef BUSTER_TAPE_TEST_ABS
 #undef BUSTER_TAPE_TEST_PRINTF
 #undef BUSTER_TAPE_TEST_CONST
 #undef BUSTER_TAPE_TEST_EXIT
 #undef BUSTER_TAPE_TEST_HAS
+#undef BUSTER_TAPE_TEST_NO_BUILTIN
     bool ok = true;
     for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
     {
@@ -12137,6 +12796,8 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_dependency_rules(&paths, tape_log);
         driver = driver && tape_test_array_alignment(&paths, tape_log);
         driver = driver && tape_test_lean_outputs(&paths, tape_log);
+        driver = driver && tape_test_lanes(&paths, tape_log);
+        driver = driver && tape_test_placed_options(&paths, tape_log);
         driver = driver && tape_test_debug_options(&paths, tape_log);
         ok = ok && driver;
     }
@@ -12161,7 +12822,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     {
         printf("test-tape: %u programs ran with their frozen results at %u window sizes, %u units were refused, %u pairs of functions kept their size in another order, %u generated units of %u functions ran, and the census's of %u, %u units grew their tables%s\n",
                ran, (uint32_t)(sizeof(tape_test_windows) / sizeof(tape_test_windows[0])) + 1u, refused, ordered, generated, BUSTER_TAPE_TEST_FUNCTIONS, BUSTER_TAPE_TEST_CENSUS_FUNCTIONS, grew,
-               driver ? ", the driver checked fallback routing, target-specific popcount, target features and --tape's outputs past its lean arenas" : "");
+               driver ? ", the driver checked fallback routing, target-specific popcount, target features, --tape's outputs past its lean arenas and a lane's units" : "");
         if (piped)
         {
             printf("test-tape: with the front on a thread of its own every object and refusal was the same: %llu compiles started %llu threads, and took %llu windows in place, %llu behind kept tokens, %llu as copies, %llu of them grown past their buffers\n",

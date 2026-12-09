@@ -91,7 +91,13 @@ requirements. [Command index](README.md).
   listing names for the versioned ones, a lister that a later round needs (for
   an `--as-needed` library's late references or a member's), and GNU ld's
   `DT_NEEDED` search (`-lm`'s `libm.so.6`, `-rpath`, `DT_RUNPATH` and `$ORIGIN`,
-  a dependency no search finds, a found library's own references).
+  a dependency no search finds, a found library's own references), an
+  archive member that loads past a namesake GNU ld passes over (#4630: the
+  issue's line, a member refused for its own undefined reference, no later
+  exporter, the member between two namesakes, and a regular reference that
+  needs the namesake), and a provider with a name of its own needed for a
+  reference a later member or object defines, and its own provider in turn
+  (#4631).
   `SHF_LINK_ORDER` sections (#4305) are ordered by their linked sections'
   addresses, and kept by section GC exactly when those are, as lld keeps them;
   `foreign_link_order_test.c` (`tests/foreign/link-order`) links the issue's
