@@ -157,17 +157,6 @@ typedef enum IrOptimizeFoldOp
     IROPT_FOLD_SLE,
 } IrOptimizeFoldOp;
 
-typedef struct IrOptimizeFoldBatch IrOptimizeFoldBatch;
-struct IrOptimizeFoldBatch
-{
-    uint32_t count;
-    const uint32_t* operation;
-    const uint32_t* width;
-    const uint64_t* left;
-    const uint64_t* right;
-    uint64_t* result;
-};
-
 static uint64_t ir_optimize_width_mask(uint32_t width)
 {
     const uint64_t result = UINT64_MAX >> (64 - width);
@@ -176,7 +165,7 @@ static uint64_t ir_optimize_width_mask(uint32_t width)
 
 // All operations take normalized unsigned bit patterns. Signed comparisons use the sign-bit-biased ordering;
 // signed division works on magnitudes, so neither signed overflow nor implementation-defined casts enter folding.
-static __attribute__((unused)) bool ir_optimize_fold_one(uint32_t operation, uint32_t width, uint64_t left, uint64_t right, uint64_t* output)
+static bool ir_optimize_fold_one(uint32_t operation, uint32_t width, uint64_t left, uint64_t right, uint64_t* output)
 {
     bool folded = width != 0 && width <= 64;
     uint64_t result = 0;
@@ -258,23 +247,6 @@ static __attribute__((unused)) bool ir_optimize_fold_one(uint32_t operation, uin
     if (folded)
     {
         *output = result;
-    }
-    return folded;
-}
-
-// A returned bit authorizes its result slot. Inactive or refused slots are left unchanged.
-static __attribute__((unused)) uint16_t ir_optimize_fold_batch(IrOptimizeFoldBatch batch, uint16_t active)
-{
-    uint16_t folded = 0;
-    if (batch.count <= BUSTER_IR_OPTIMIZE_BATCH)
-    {
-        for (uint32_t i = 0; i < batch.count; i += 1)
-        {
-            if ((active & (UINT32_C(1) << i)) != 0 && ir_optimize_fold_one(batch.operation[i], batch.width[i], batch.left[i], batch.right[i], &batch.result[i]))
-            {
-                folded |= UINT32_C(1) << i;
-            }
-        }
     }
     return folded;
 }
@@ -664,7 +636,7 @@ static const uint8_t ir_optimize_transfer_kinds[BUSTER_IR_OP_TABLE] = {
     [IR_FTRUNC] = 7,
 };
 
-static bool ir_optimize_simd_float(uint32_t op, uint32_t width, uint32_t bits, uint32_t predicate, const IrSimdValue* left, const IrSimdValue* right, IrSimdValue* output);
+static bool ir_optimize_simd_float(uint32_t op, uint32_t width, uint32_t bits, uint32_t predicate, __m512i a, __m512i b, IrSimdValue* output);
 static bool ir_optimize_simd_float_encode(uint64_t sign, unsigned __int128 m, int32_t e, uint32_t width, uint64_t* value);
 
 // Scalar floating operations (#2720) fold as a one-lane vector of ir_optimize_simd_float, where every floating
@@ -679,10 +651,12 @@ static bool ir_optimize_float_binary(uint32_t op, uint32_t width, uint32_t predi
     const uint64_t magnitude = exponent | fraction;
     const bool operand_nan = (a & magnitude) > exponent || (b & magnitude) > exponent;
     const bool divisor_zero = op == IR_FDIV && (b & magnitude) == 0;
-    const IrSimdValue left = { .words = { a } };
-    const IrSimdValue right = { .words = { b } };
+    // The operands go in registers: a word stored into a zeroed 64-byte value is two stores, and the fold's load of
+    // the value would wait for both to commit.
+    const __m512i left = _mm512_zextsi128_si512(_mm_cvtsi64_si128((int64_t)a));
+    const __m512i right = _mm512_zextsi128_si512(_mm_cvtsi64_si128((int64_t)b));
     IrSimdValue output = { 0 };
-    bool result = !operand_nan && !divisor_zero && ir_optimize_simd_float(op == IR_FCMP ? IR_VCMP : op, width, width, predicate, &left, &right, &output);
+    bool result = !operand_nan && !divisor_zero && ir_optimize_simd_float(op == IR_FCMP ? IR_VCMP : op, width, width, predicate, left, right, &output);
     if (result)
     {
         *value = op == IR_FCMP ? output.words[0] & 1 : output.words[0];

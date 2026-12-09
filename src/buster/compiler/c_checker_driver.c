@@ -14977,7 +14977,7 @@ struct CheckDriverCommand
     bool deferred_lowering;
     // The tape path for the units of a command of several inputs or of a link (#3817): each C unit goes to it first, on
     // its lane, and to the full pipeline where the path leaves it (check_units_tape); with tape_debug, the path with
-    // its debug information (--tape's -g).
+    // its debug information (-g's, c_tape_g.c).
     bool tape_units;
     bool tape_debug;
     // A link some of whose units the path compiled is the foreign objects' (check_driver_mixed_link), whose failure
@@ -16131,10 +16131,11 @@ static BUSTER_START_DATA uint64_t check_units_attested_last[CHECK_ATTESTED_SUMMA
 static Arena check_driver_type_arena(Arena* workspace, uint64_t bytes, uint64_t small)
 {
     Arena result = { 0 };
-    if (workspace != NULL && workspace->length <= workspace->small && bytes <= BUSTER_ARENA_SMALL_BYTES)
+    if (workspace != NULL && bytes <= (UINT64_C(4) << 20))
     {
         const uint64_t aligned = (workspace->length + BUSTER_TYPE_COLUMN_ALIGNMENT - 1) & ~(uint64_t)(BUSTER_TYPE_COLUMN_ALIGNMENT - 1);
-        if (aligned + bytes <= workspace->small)
+        const uint64_t limit = workspace->small > (UINT64_C(16) << 20) ? workspace->small : (UINT64_C(16) << 20);
+        if (aligned + bytes <= limit)
         {
             result.base = arena_push(workspace, bytes, BUSTER_TYPE_COLUMN_ALIGNMENT);
             result.capacity = bytes;
@@ -18499,8 +18500,10 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // (#3743). A link and -S keep the reservations: the path puts a link's object, and -S's copy of the object and its
     // text, on `arena` and `scratch`, a unit's size that a stack buffer leaves to the full pipeline (#4473).
     bool tape_hint = getenv("BUSTER_TAPE") != NULL && strcmp(getenv("BUSTER_TAPE"), "0") != 0;
+    bool tape_disabled = false;
     bool compile_only = false;
     bool assembly = false;
+    bool dependency_opt = false;
     uint64_t arg_bytes = 0;
     for (int i = 0; i < count; i += 1)
     {
@@ -18508,11 +18511,26 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         {
             tape_hint = true;
         }
+        if (c_option_is(arguments[i], "--no-tape") || strcmp(arguments[i], "-") == 0 ||
+            c_option_is(arguments[i], "-fsyntax-only") || c_option_is(arguments[i], "-E") ||
+            c_option_is(arguments[i], "--tier1") || c_option_is(arguments[i], "--verify") ||
+            c_option_is(arguments[i], "--dump-typed") || c_option_is(arguments[i], "--dump-static") ||
+            c_option_is(arguments[i], "--poison-arenas") || c_option_is(arguments[i], "--lower-all") ||
+            c_option_is(arguments[i], "--lanes") ||
+            strncmp(arguments[i], "--attested", 10) == 0 || strncmp(arguments[i], "--root-image", 12) == 0)
+        {
+            tape_disabled = true;
+        }
         compile_only = compile_only || c_option_is(arguments[i], "-c");
         assembly = assembly || c_option_is(arguments[i], "-S");
+        if (arguments[i][0] == '-' && arguments[i][1] == 'M')
+        {
+            dependency_opt = true;
+        }
         arg_bytes += strlen(arguments[i]) + 1u;
     }
-    const bool lean_arenas = tape_hint && compile_only && !assembly && !BUSTER_SANITIZER_RESOURCES && (warm_directory == NULL || warm_directory[0] == 0) &&
+    const bool lean_arenas = tape_hint && !tape_disabled && compile_only && !assembly && !dependency_opt && !BUSTER_SANITIZER_RESOURCES &&
+                             (warm_directory == NULL || warm_directory[0] == 0) &&
                              warm_flags == 0 && count <= 128 && arg_bytes <= 8192u && getenv("BUSTER_NO_DIRECT") == NULL;
     _Alignas(64) uint8_t lean_arena_buf[65536];
     _Alignas(64) uint8_t lean_scratch_buf[131072];
@@ -18524,7 +18542,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     Arena output_arena = lean_arenas ? (Arena){ 0 } : arena_reserve_warm(reservation_bytes, CHECK_DRIVER_WARM_OUTPUT);
     clock_storage.warm_arenas = (arena.warm != 0 ? 1 : 0) + (scratch.warm != 0 ? 1 : 0) + (output_arena.warm != 0 ? 1 : 0);
     // The command fails at once if one of them can't be reserved, though a command of several units uses only the first.
-    const bool reserved = arena.base != NULL && scratch.base != NULL && (lean_arenas || output_arena.base != NULL);
+    bool reserved = arena.base != NULL && scratch.base != NULL && (lean_arenas || output_arena.base != NULL);
     // (Room for one more argument than the command's: the language the assembly exemption gives, below.)
     char** filtered = arena_push_array(&arena, (uint64_t)count + 2, sizeof(char*), _Alignof(char*));
     uint32_t filtered_count = 0;
@@ -18552,13 +18570,12 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // --node-bodies (#2850): the function bodies the node machine's producer takes before the reader's walk are written
     // from its tapes, where the unit is compiled to an object on one lane without -g.
     bool node_bodies = false;
-    // A plain -c goes to the tape path first (#3820): --no-tape (or BUSTER_NO_TAPE) sends it to the full pipeline alone,
-    // the control, and --tape sends a -g compile to it too (#3817's step 2).
+    // A plain -c goes to the tape path first (#3820), with -g too (#4262): --no-tape (or BUSTER_NO_TAPE) sends it to the
+    // full pipeline alone, the control. --tape, which once sent a -g compile there, is the default and asks nothing.
     bool no_tape = false;
     // The tape path with its front on a thread of its own (c_tape_pipe.c, #3743): --tape-pipe, or BUSTER_TAPE_PIPE set
-    // to anything but 0. Either asks as --tape does too.
+    // to anything but 0.
     bool tape_pipe = getenv("BUSTER_TAPE_PIPE") != NULL && strcmp(getenv("BUSTER_TAPE_PIPE"), "0") != 0;
-    bool tape_asked = tape_pipe;
     bool dump = false;
     bool dump_static = false;
     bool emit_object = false;
@@ -18889,11 +18906,10 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         }
         else if (c_option_is(arguments[i], "--tape"))
         {
-            tape_asked = true;
+            // The default (#4262), kept for the commands that still spell it.
         }
         else if (c_option_is(arguments[i], "--tape-pipe"))
         {
-            tape_asked = true;
             tape_pipe = true;
         }
         else if (match.exact == C_OPTION_CHECK_TRANSITIONS)
@@ -19388,14 +19404,33 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // waiting for input that a caller may keep open.
     const bool sources_wanted = parsed && libraries_ready && !inputs_missing && refusal.error == CHECK_REQUEST_ACCEPTED && !invalid_tier1 &&
                                 !(emit_assembly && mixed_inputs);
-    if (sources_wanted && stdin_count != 0)
+    Arena stream_arena = { 0 };
+    if (lean_arenas && reserved && sources_wanted)
     {
-        parsed = driver_read_stdin(&arena, &options.stdin_source);
+        bool needs_stream = stdin_count != 0;
+        for (uint32_t i = 0; !needs_stream && i < input_count; i += 1)
+        {
+            if (input_kinds[i].kind == CHECK_DRIVER_INPUT_C || input_kinds[i].kind == CHECK_DRIVER_INPUT_ASSEMBLY_CPP)
+            {
+                struct stat st;
+                needs_stream = stat(inputs[i], &st) == 0 && !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode) && !S_ISBLK(st.st_mode);
+            }
+        }
+        if (needs_stream)
+        {
+            stream_arena = arena_reserve_warm(reservation_bytes, CHECK_DRIVER_WARM_ARENA);
+            reserved = stream_arena.base != NULL;
+        }
+    }
+    Arena* const read_arena = stream_arena.base != NULL ? &stream_arena : &arena;
+    if (reserved && sources_wanted && stdin_count != 0)
+    {
+        parsed = driver_read_stdin(read_arena, &options.stdin_source);
         options.stdin_ready = parsed;
     }
-    if (sources_wanted && parsed)
+    if (reserved && sources_wanted && parsed)
     {
-        parsed = driver_cache_streams(&arena, inputs, input_kinds, input_count, &options);
+        parsed = driver_cache_streams(read_arena, inputs, input_kinds, input_count, &options);
     }
     options.node_window_constants = node_window_constants;
     options.skip_expression_profile = !time_stages;
@@ -19645,7 +19680,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             getenv("BUSTER_NO_TAPE") == NULL && getenv("SOURCE_DATE_EPOCH") == NULL &&
             !options.stdin_ready &&
             (output == NULL || strcmp(output, "-") != 0 || emit_assembly) &&
-            !scalar && !verify && !check_transitions && !dump && !dump_static && (!source_rows || tape_asked) &&
+            !scalar && !verify && !check_transitions && !dump && !dump_static &&
             !lanes->tier1 && !lazy_system_headers && !deferred_bodies && !node_bodies &&
             !node_window && !node_window_constants && !node_window_assignments && !default_path_checked &&
             attested_memo == NULL && command_attested != CHECK_ATTESTED_MODE_VERIFY &&
@@ -19731,7 +19766,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 tape_request.input_path = path;
                 tape_request.output_path = output;
                 tape_request.release = release;
-                tape_request.huge_way = !release ? (arena_pages_unadvised ? 2u : 1u) : 0u;
+                tape_request.huge_way = (!release && !lean_arenas) ? (arena_pages_unadvised ? 2u : 1u) : 0u;
                 tape_request.tape_pipe = tape_pipe;
                 tape_request.tape_pipe_thread = tape_piped != NULL && tape_piped[0] != 0;
                 tape_request.mark_stage = stage_clock != NULL ? check_driver_tape_mark_stage : NULL;
@@ -19829,7 +19864,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             bool full_ready = true;
             if (lean_arenas)
             {
-                full_arena = arena_reserve_warm(reservation_bytes, CHECK_DRIVER_WARM_ARENA);
+                full_arena = stream_arena.base != NULL ? stream_arena : arena_reserve_warm(reservation_bytes, CHECK_DRIVER_WARM_ARENA);
+                stream_arena = (Arena){ 0 };
                 full_scratch = arena_reserve_warm(reservation_bytes, CHECK_DRIVER_WARM_SCRATCH);
                 full_output = arena_reserve_warm(reservation_bytes, CHECK_DRIVER_WARM_OUTPUT);
                 full_ready = full_arena.base != NULL && full_scratch.base != NULL && full_output.base != NULL;
@@ -19881,6 +19917,10 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 arena_release(&full_arena);
             }
         }
+    }
+    if (release && stream_arena.base != NULL)
+    {
+        arena_release(&stream_arena);
     }
     if (release && !lean_arenas)
     {

@@ -2883,7 +2883,7 @@ static void tape_stream_member(TapeCC* cc, const TapeValue* value, uint32_t name
         const uint32_t record = arrow && pointer ? tape_cc_pointee(cc, type) : type;
         const uint64_t member = (record & BUSTER_TAPE_TYPE_DEPTH) == 0 && arrow == pointer ? tape_cc_member_find(cc, record >> BUSTER_TAPE_TYPE_SHIFT, name) : 0u;
         const uint32_t member_type = (uint32_t)member;
-        const uint32_t member_offset = (uint32_t)(member >> 32);
+        const uint32_t member_offset = (uint32_t)(member >> 32) & BUSTER_TAPE_MEMBER_OFFSET_MASK;
         TapeStreamSlot* const slot = s->slots + top;
         uint32_t symbol = 0;
         int64_t offset = 0;

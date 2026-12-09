@@ -306,7 +306,8 @@ unused-warning fixtures also check exact scope-completion tokens.
   The shared harness checks suppression/promotion, scalar/default readers, one/three
   requested lanes, syntax/object modes, rejected-output preservation and accepted object twins.
   `--initializer-diagnostics-only` runs the runtime `tests/checker/initializer-comma/`
-  and `tests/driver/warnings/pointer-initializers/` catalogues in GNU17 and C23 (#2441, #3563).
+  and `tests/driver/warnings/pointer-initializers/` catalogues in GNU17 and C23 (#2441, #3563),
+  and `tests/checker/char-braces/`'s (#4529).
   The pointer catalogue covers qualifier loss in braced scalar, array and member initializers,
   array arguments, typedef spelling, GNU ranges, compound literals, pointer sign and nested
   qualifiers, with explicit casts, qualification additions and null pointers as quiet controls.
@@ -542,6 +543,10 @@ unused-warning fixtures also check exact scope-completion tokens.
   `--embed-initializers` selects real C23 resource files, independent and Clang object bytes, automatic native
   initialization and an 8 MiB resource whose parser tokens, graph nodes and initializer parts stay bounded. It also
   exercises the source driver and three deferred/function lanes; grant it at least three cores where `cores` is used.
+  A character array takes a resource's bytes as one borrowed part; any other scalar element or member (`int`,
+  `long`, floating, `_Bool`, volatile: #4374) converts each byte as the int constant C23 makes it, one constant
+  part without a source expression, which local lowering stores as a CONST. Bit-fields (Clang's per-element
+  truncation warnings) and pointer elements are refused.
   `--requests` selects #1057's request tests (`c_check_request_test.c`), with #1444's option IDs and option forms
   (`c_option_table_test.c`, the driver guide's "Option matching"), and the source benchmarks' preparation tests.
   `c_check_self_assign_driver_test.c` checks #1391's macro self-assignment boundary. The warning is suppressed
@@ -1161,13 +1166,13 @@ scalar/vector comparisons.
 | `integer-extension-sources` | 13 | Stages each source as `oracle.c` |
 | `context-selections` | 8 | Stages each source as `selection-N.c` |
 | `atomic-vector-constraints` | 2 | Individual Clang and checker runs |
-| `function-name-objects` | 20 | `FILE.c.expected` supplies the plain name and pretty signature on two newline-terminated lines |
+| `function-name-objects` | 25 | `FILE.c.expected` supplies the plain name and pretty signature on two newline-terminated lines |
 
 Add an ordinary regression by adding a catalog row and its files. In suites
 with generators or independently modeled inputs, the FILE column can also name
 a C-defined `@name`. Each binding must occur exactly once. Generated inputs
 stay at the catalog positions the original oracle used. The deep function-name
-case still follows the 20 ordinary cases. The integer fold operation/operand
+case still follows the 25 ordinary cases. The integer fold operation/operand
 model and its generated expected bits remain in the integer checker.
 
 `tests/checker/overload-placeholders` (#2935) is a warning catalog of
@@ -1219,6 +1224,13 @@ order (`c_check_common_cfg.c`).
 `tests/checker/int-float-conversions` (#3339) is one too: `-Wimplicit-const-int-float-conversion`
 at the default flags, and `-Wimplicit-int-float-conversion` and `-Wdouble-promotion` under pragmas, whole
 ([the c-checker section](../c-checker.md#integer-to-floating-conversions-and-floating-promotions-3339)).
+
+`tests/checker/char-braces` (#4529) is one too: a same-width constant given to a
+char element, quiet directly inside braces written in the source (a scalar's
+and a conditional's arms included) and warned in an elided brace's list, a
+multi-level designator's and a comma's value, as clang's
+isSameWidthConstantConversion decides by its context's `{` (`CheckInitPart`'s
+`listed`, `check_common_conversion_leaf`).
 
 `tests/checker/system-macros` (#3338) is one too: common warnings at a system
 header's macro expanded in user code, which the expansion location decides as
@@ -1600,6 +1612,20 @@ type. An object with that name is the error "redefinition of 'X' as different ki
 at the name (`CHECK_INPUT_LIBRARY_KIND_REDEFINITION`). A `static` declaration, a typedef, a block-scope object without
 `extern`, and every library name under `-ffreestanding` or `-fno-builtin[-NAME]` are silent, as clang's are.
 
+A K&R definition the prototype doesn't accept merges with it all the same where clang's GNU rule in `MergeFunctionDecl`
+lets it (`check_input_kr_library_promoted`, #4535; from both the first-declaration path and an implicit call's linked
+one): as many parameters, compatible results, and each parameter's promoted type compatible with the builtin's
+parameter (with the qualifiers its row writes on it, `restrict` and `const`) or else its declared type compatible up to
+qualifiers at every pointer level. Each parameter of the second kind gets `-Wknr-promoted-parameter`, an extension
+warning on by default (so `-pedantic-errors` makes it an error), at its declaration list's declarator (the identifier
+list's name where none declares it): "promoted type 'char *' of K&R function parameter is not compatible with the
+parameter type 'const char *' declared in a previous prototype", the builtin's parameter spelled from its row
+(`cbuiltin_library_spell_parameter`: `restrict`, `_Nonnull` from its `N:mode:<list>` attribute, `__size_t`), the promoted
+type with its typedef's sugar where the promotion keeps it, and no note (the builtin's parameter has no location); there
+is no `-Wincompatible-library-redeclaration` then. The definition keeps its own promoted type (clang keeps the declared
+ones: a `float` parameter's ABI differs). `int abs(a, b)` (another count) and `long strlen(s)` (another result) stay
+incompatible redeclarations.
+
 Clang's `Sema::CheckMain` warnings for a hosted `main`, at file scope or in a block (`check_input_main_warnings`, after
 `check_input_main`'s verdict, which is unchanged): "'main' should not be declared static" at its `static`, underlined
 as the fix-it that removes it, then "'main' is not allowed to be declared variadic" and "only one parameter on 'main'
@@ -1613,6 +1639,9 @@ warn, `sqrt()` doesn't, C23's `()` does), a compatible definition, `jmp_buf` and
 without a type, `va_list`, a thread-local object, GNU-only rows in and out of GNU mode, typedef'd function types, a second
 declaration, and the silent ones (compatible prototypes, static and block-scope objects, typedefs, `-fno-builtin`,
 `-ffreestanding`, `main` with argc and argv or three parameters). Units 0065–0073 are #4426's: `FILE` rows declared
-without `FILE`, functions and objects, at file scope and in blocks, warned once, and their silent kin. It compiles each by `-fsyntax-only` and by `-c`, whose
+without `FILE`, functions and objects, at file scope and in blocks, warned once, and their silent kin. Units 0074–0088 are
+#4535's K&R definitions: promoted pointers and a `float`, several parameters, `restrict` and `_Nonnull` (C89's
+`__restrict` too), a typedef's sugar, a register declarator on another line, after an implicit call, under
+`-pedantic-errors` and `-Wno-knr-promoted-parameter`, and the incompatible and compatible shapes around them. It compiles each by `-fsyntax-only` and by `-c`, whose
 single lane is the tape path's (`tape.md`'s Strictness contract): both must print clang's diagnostics.
 `tests/tape/library-redeclaration/` holds `test-tape`'s refusals of the `-Wmain` shapes.

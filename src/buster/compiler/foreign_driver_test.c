@@ -1890,8 +1890,8 @@ static bool foreign_driver_test_large(ForeignTestTally* tally, const char* direc
 // lanes) and the phases of the resolution, the conversion and the writer on standard error, at 1 and 3 lanes and by
 // default, and still writes the program; a link that fails reports no stages, only its diagnostic; one of 8 lanes
 // started on one CPU runs on one lane, the most the command takes (foreign_driver_cpus), on a session of one; and by
-// default, a link of one small object runs on one lane of a session of the most its objects may pay for, at most one per
-// core (#905), and its opening reports the objects' bytes that chose it.
+// default, a link of one small object chooses one lane before any worker starts (#4273), on a session of one, and its
+// opening reports the objects' bytes that chose it.
 static void foreign_driver_test_time(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
 {
     static const char* const expected[] = {
@@ -1965,12 +1965,8 @@ static void foreign_driver_test_time(ForeignTestTally* tally, const char* direct
         snprintf(opened, sizeof(opened), " objects %llu bytes\n", sized ? (unsigned long long)object.st_size : 0ull);
         const bool counted = report.pointer != 0 && memmem(report.pointer, report.length, " objects ", strlen(" objects ")) != 0;
         complete = complete && (chosen ? sized && memmem(report.pointer, report.length, opened, strlen(opened)) != 0 : !counted);
-        // The session's lanes (#905): as many as the link may take, the most its objects may pay for by default, at most
-        // one per core (by /proc/cpuinfo, or sysfs where it doesn't list them), though it runs on fewer.
-        const uint32_t most = cpus < BUSTER_FOREIGN_DRIVER_LANES ? cpus : BUSTER_FOREIGN_DRIVER_LANES;
-        const uint32_t listed = chosen ? lane_test_process_cores() : 0;
-        const uint32_t cores = listed != 0 ? listed : lane_core_count();
-        const uint32_t session = way == 1 ? lanes : chosen ? (cores < most ? cores : most) : 1;
+        // The session's lanes (#905, #4273): a small default link runs on 1 lane with no session threads (1 of 1).
+        const uint32_t session = way == 1 ? lanes : 1;
         char sessioned[64];
         snprintf(sessioned, sizeof(sessioned), " session %u of %u\n", session, session);
         complete = complete && (fails || memmem(report.pointer, report.length, sessioned, strlen(sessioned)) != 0);
@@ -2134,13 +2130,21 @@ static void foreign_driver_test_threads(ForeignTestTally* tally, const char* dir
         const bool chosen = way == 4 || way == 5;
         const bool on_large = way == 5 || way == 6;
         const uint32_t most = BUSTER_FOREIGN_DRIVER_LANES < cpus ? BUSTER_FOREIGN_DRIVER_LANES : cpus;
-        // By default one lane per core of the most it takes (by /proc/cpuinfo, or sysfs where it doesn't list them): its
-        // session's lane 1, created from 2 lanes on, counts them, and runs alone where they leave it no other lane.
-        const uint32_t listed = chosen ? lane_test_process_cores() : 0;
+        // Without --lanes, small links pick 1 lane before any worker starts (0 threads); large links start only what their bytes pay for (#4273).
+        uint32_t paid = 1;
+        if (on_large && large)
+        {
+            struct stat large_stat;
+            if (stat(files->large, &large_stat) == 0)
+            {
+                paid = foreign_driver_lanes((uint64_t)large_stat.st_size, most);
+            }
+        }
+        const uint32_t listed = chosen && on_large ? lane_test_process_cores() : 0;
         const uint32_t cores = listed != 0 ? listed : lane_core_count();
-        const uint32_t per_core = cores < most ? cores : most;
-        const uint32_t lanes = way == 0 || way == 6 ? 1 : chosen ? per_core : cpus < 3 ? cpus : 3;
-        const uint32_t threads = chosen && most > 1 && per_core < 2 ? 1 : lanes - 1;
+        const uint32_t per_core = cores < paid ? cores : paid;
+        const uint32_t lanes = way == 0 || way == 6 ? 1 : chosen ? (on_large ? per_core : 1) : cpus < 3 ? cpus : 3;
+        const uint32_t threads = chosen && on_large && paid > 1 && per_core < 2 ? 1 : lanes - 1;
         ForeignTestPath executable;
         ForeignTestPath counted;
         ForeignTestPath lanes_counted;

@@ -2511,6 +2511,37 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
         case CHECK_WARNING_EVENT_LIBRARY_REDECLARATION:
             result = check_warning_text(scratch, "incompatible redeclaration of library function '%.*s'", (int)name.length, name.pointer);
             break;
+        case CHECK_WARNING_EVENT_KNR_PROMOTED_PARAMETER:
+        {
+            // The builtin's parameter as clang's TypePrinter spells its declaration's (cbuiltin_library_spell_parameter:
+            // restrict, _Nonnull, __size_t with its aka), else the type's own spelling.
+            const String8 function = check_driver_warning_name(pp, payload->name);
+            const BuiltinIntrinsicInfo* info = builtin_intrinsic_lookup(function.pointer, (uint32_t)function.length);
+            const bool c99 = pp->options.language.standard >= 1999;
+            const bool needs = info != NULL && (memchr(info->encoding, 'P', info->encoding_length) != NULL || memchr(info->encoding, 'J', info->encoding_length) != NULL ||
+                                                memchr(info->encoding, 'K', info->encoding_length) != NULL);
+            const uint64_t mark = scratch->length;
+            const CBuiltinLibraryNamed named = needs ? check_driver_library_named(pp, types, input, scratch) : (CBuiltinLibraryNamed){ 0 };
+            char sugared[256];
+            char plain[256];
+            bool sized = false;
+            bool unsugared = false;
+            const bool spelled = info != NULL &&
+                                 cbuiltin_library_spell_parameter(info->encoding, info->encoding_length, info->attributes, info->attributes_length, event->detail, true, c99,
+                                                                  &named, sugared, sizeof(sugared), &sized) &&
+                                 cbuiltin_library_spell_parameter(info->encoding, info->encoding_length, info->attributes, info->attributes_length, event->detail, false, c99,
+                                                                  &named, plain, sizeof(plain), &unsugared);
+            scratch->length = mark;
+            const String8 promoted = check_driver_warning_type(parser, pp, input, types, spell, scratch, payload->first_type, payload->data);
+            const String8 declared = spelled ? (String8){ 0 } : check_driver_warning_type(parser, pp, input, types, spell, scratch, payload->second_type, 0);
+            const char* builtin = spelled && sized ? check_warning_text(scratch, "'%s' (aka '%s')", sugared, plain) :
+                                  spelled          ? check_warning_text(scratch, "'%s'", sugared) :
+                                  declared.length != 0 ? check_warning_text(scratch, "%.*s", (int)declared.length, declared.pointer) : NULL;
+            result = promoted.length != 0 && builtin != NULL ?
+                check_warning_text(scratch, "promoted type %.*s of K&R function parameter is not compatible with the parameter type %s declared in a previous prototype",
+                                   (int)promoted.length, promoted.pointer, builtin) : NULL;
+            break;
+        }
         case CHECK_WARNING_EVENT_BUILTIN_HEADER:
             // Clang names the row's header. Only FILE rows reach here: every jmp_buf or ucontext_t library row has attribute T,
             // which clang's allowTypeMismatch declares without this warning (check_input_implicit_function), so <stdio.h>.

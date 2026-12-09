@@ -193,6 +193,9 @@ typedef enum TapeTypeKind
 // What a type's copy is for: a packed record's member's view (tape_cc_packed_view), whose address only a cast to an
 // integer or to a pointer to bytes or void takes without clang's -Waddress-of-packed-member (#4109).
 #define BUSTER_TAPE_MARK_PACKED_VIEW 0x01u
+// An array whose size isn't in the type (#4244): a declaration's whose size waits to be read (c_tape_constants.c), or a
+// variable length array's, its size in bytes in the frame's slot its count names (c_tape_vla.c).
+#define BUSTER_TAPE_MARK_VARIABLE 0x04u
 // A typedef's aligned(N) below its type's alignment (tape_cc_aligned_view, #4329): the type's copy with the smaller
 // alignment, compatible with the type; an array of such copies carries the mark too.
 #define BUSTER_TAPE_MARK_ALIGNED_VIEW 0x02u
@@ -723,6 +726,16 @@ struct TapeCC
     uint32_t live_gp;          // and the registers free there
     uint32_t live_xmm;
     uint32_t constant;         // nesting of constant expressions: a GOT object's name stays its symbol
+    // A declaration's array size the folder doesn't read (c_tape_constants.c, #4244): the reason it gave, which
+    // tape_cc_const_int may take back; the suffix being read is the declaration's own outermost (1); a size waits for
+    // tape_cc_declaration, its first token's place past the hold, and the hold before it and the one it took.
+    const char* const_unread;
+    uint8_t array_declaration; // a declaration's own declarator is being read (tape_cc_declaration)
+    uint8_t array_suffix;
+    uint8_t const_pending;
+    uint32_t const_pending_start;
+    uint32_t const_pending_outer;
+    uint32_t const_pending_held;
     // What code that isn't kept did that its bytes don't show (#4122): a volatile object's read it skipped, a comma's
     // left operand that isn't a constant. __builtin_constant_p's argument starts it at 0 (tape_cc_constant_p).
     uint32_t unseen;
@@ -1048,6 +1061,7 @@ struct TapeCC
     bool nonnull;              // inside a #pragma clang assume_nonnull region: a function's type or a typedef leaves
     uint8_t visibility;        // #pragma GCC visibility's pushed BUSTER_TAPE_VISIBILITY_*, 0 for none (#4248)
     bool visibility_used;      // a visibility was pushed: tape_cc_pragma_visibility_apply looks at each declaration
+    uint16_t sec_huge_mask;    // bitmask of sections + cc tables promoted to 2 MB huge pages past 1.5 MB (#3743)
     uint32_t visibility_depth;
     uint8_t visibility_stack[16];
     // Static nodebug functions' bodies, set aside as tokens at their definitions and compiled at the unit's end
@@ -1086,6 +1100,12 @@ struct TapeCC
     uint32_t compound_frame_count;
     TapeStmtExpr stmt_exprs[BUSTER_TAPE_STMT_EXPR_OPEN];
     uint32_t stmt_expr_count;
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+    CTapeLaneCache* lane_cache;
+    uint32_t decl_rec_ridx;
+    bool decl_rec_active;
+    uint64_t typedef_bloom[64]; // 4096-bit monotonic L1D bloom filter of file-scope typedef name hashes
+#endif
     // The fixed tables of the fields above (asm labels, forward enums and typedefs, static locals, dotted labels, the
     // target cache, wide offsets, checked calls), here so that a unit that uses none of them writes no page of them:
     // the state's pages it writes are its first fields' and the stacks' (#3820).
@@ -1120,7 +1140,14 @@ struct TapeCC
     // compiled has something to say at its end.
     struct TapeReport* report;
     uint32_t report_pending;
+    uint32_t report_str_plus_count;
+    uint32_t report_str_plus_types[8];
 #endif
+    // Variable length arrays (c_tape_vla.c, #4244): their state, made at a unit's first; a parameter's array suffix:
+    // the names of the parameters before it in its list.
+    struct TapeVlas* vlas;
+    const uint32_t* vla_names;
+    uint32_t vla_name_count;
     TapeLiteralSlot literal_sets[1u << BUSTER_TAPE_LITERAL_SET_BITS][2];
 #if !BUSTER_TAPE_DWARF
     // What a push on the full stack of open statements writes (tape_cc_control_push), which nothing reads: the unit's
@@ -1167,10 +1194,11 @@ static __attribute__((noinline, cold)) void tape_cc_bail_warning(TapeCC* cc, con
 }
 
 #if BUSTER_TAPE_REPORT
-// The reporting variant's (c_tape_report.c): the full expression being compiled has a shift to say, and what a full
-// expression says at its end.
+// The reporting variant's (c_tape_report.c): the full expression being compiled has a shift or string+int to say,
+// and what a full expression says at its end.
 typedef struct TapeReport TapeReport;
 static void tape_report_pending(TapeCC* cc, uint32_t token, uint32_t left, uint32_t right);
+static void tape_report_string_plus_pending(TapeCC* cc, uint32_t bare_type);
 static void tape_report_expression(TapeCC* cc, uint32_t start, uint32_t end);
 #endif
 

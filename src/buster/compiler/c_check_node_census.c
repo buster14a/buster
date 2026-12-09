@@ -414,6 +414,7 @@ static const uint8_t node_census_warning_classes[CHECK_WARNING_ID_COUNT] = {
     [CHECK_WARNING_ID_MAIN_ONE_PARAMETER] = NODE_CENSUS_WARNING_EVENTS,
     [CHECK_WARNING_ID_MAIN_VARIABLE] = NODE_CENSUS_WARNING_EVENTS,
     [CHECK_WARNING_ID_BITWISE_CONDITIONAL_PARENTHESES] = NODE_CENSUS_WARNING_TESTED,
+    [CHECK_WARNING_ID_KNR_PROMOTED_PARAMETER] = NODE_CENSUS_WARNING_OUTSIDE,
 };
 
 // Which of the warnings the silence tests stand for the unit enables anywhere (check_common_enabled): the actions' warning
