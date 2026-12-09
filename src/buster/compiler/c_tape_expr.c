@@ -6741,6 +6741,14 @@ static uint32_t tape_cc_type_name(TapeCC* cc)
             tape_cc_type_name_attributes(cc);
         }
     }
+    // A storage class (the single reader takes `static T` and `extern T`), _Thread_local, a function specifier or
+    // _Alignas in a type name (a _Generic association's, offsetof's, va_arg's): clang's error, _Alignas's a warning
+    // (#4711).
+    if (__builtin_expect(((uint32_t)spec.storage | (spec.flags & (BUSTER_TAPE_SPEC_THREAD | BUSTER_TAPE_SPEC_INLINE)) |
+                          (spec.attributes.flags & (BUSTER_TAPE_ATTR_NORETURN_SPEC | BUSTER_TAPE_ATTR_ALIGNAS))) != 0, 0))
+    {
+        tape_cc_bail(cc, "a storage class, a function specifier or _Alignas in a type name");
+    }
     TapeDeclarator declarator;
     tape_cc_declarator(cc, spec.type, &declarator);
     if (declarator.name != 0)

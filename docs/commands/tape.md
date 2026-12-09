@@ -1396,6 +1396,17 @@ that the path has no type for still gives an unsupported type); an asm clobber t
 `pop_macro` of a prefixed string. The refusals under `tests/tape/invalid-units/` check each, and the cases under
 `tests/tape/valid-units/` the forms beside them that the path still takes.
 
+Specifier sequences clang refuses leave too (#4706, #4711). A tag's specifier or definition after another tag or a
+typedef's name (`struct S {..} struct T {..} x`, `T struct S x`, in declarations, members and type names) sets the
+specifiers' repeat mark, as a keyword again does; so do `_Atomic(T)`, `_Float16` and `__bf16` beside another type's
+keyword, and `_Complex` with `void` or `_Bool`. `_Alignas` between a record's or an enum's keyword and its tag, or
+right after a record's body; `_Atomic( )`; a storage class, `_Thread_local`, a function specifier or `_Alignas` in a
+type name (`tape_cc_type_name`: `_Generic`'s associations, `offsetof`, `va_arg`); and `_Thread_local` or `_Atomic` on
+a tag's declaration alone (-Wmissing-declarations) leave. A qualifier again on one pointer or in a parameter's
+brackets (`int *const const p`, `int a[const const]`) is -Wduplicate-decl-specifier's, which `-w` keeps
+(`tape_cc_qualifier_again`; the fast declarators' scans hand such a shape to the complex reader). The refusals are
+under `tests/tape/specifier-sequences/`, and `tests/tape/valid-units/specifier-neighbours.c` has the forms beside them.
+
 #3817's step 1 makes the path leave every unit the full pipeline would print something for, so that a unit it writes
 is one the full pipeline would write silently. A check is the full pipeline's rule where the path holds what the rule
 reads, and wider where it doesn't (the unit leaves; the floor above says how many silent units that costs). Each check
