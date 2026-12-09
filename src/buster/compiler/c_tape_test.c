@@ -8652,18 +8652,20 @@ static bool tape_test_stack_protector(TapeTestPaths* paths, const char* tape_log
         "static long small(long x) { int a[2] = { (int)x, 1 }; return a[0] + a[1]; }\n"
         "long bytes(long n) { char buf[16]; char* p = buf; char* end = buf + n; while (p < end) { *p = 'x'; p += 1; } return buf[0] == 'x' ? n : 0; }\n"
         "static long many(long x) { if (x > 30) return 1; if (x > 20) return 2; char b[8]; b[0] = (char)x; return b[0]; }\n"
-        "long run(long x) { return plain(x) + addressed(x) + small(x) + bytes(x) + many(x); }\n";
-    static const char* const functions[] = { "plain", "addressed", "small", "bytes", "many", "run" };
+        "static long sized(long x) { char s[] = \"abcdefghij\"; s[0] = (char)x; return s[0]; }\n"
+        "static long tiny(long x) { char s[] = \"ab\"; s[0] = (char)x; return s[0]; }\n"
+        "long run(long x) { return plain(x) + addressed(x) + small(x) + bytes(x) + many(x) + sized(x) + tiny(x); }\n";
+    static const char* const functions[] = { "plain", "addressed", "small", "bytes", "many", "sized", "tiny", "run" };
     static const struct
     {
         const char* option;
         const char* guarded;   // a letter a function, functions[]'s order: g guarded, - not
     } cases[] = {
-        { "-fstack-protector", "---gg-" },
-        { "-fstack-protector-strong", "-gggg-" },
-        { "-fstack-protector-all", "gggggg" },
-        { "-fno-stack-protector", "------" },
-        { "-fstack-protector-all -fno-stack-protector", "------" },
+        { "-fstack-protector", "---ggg--" },
+        { "-fstack-protector-strong", "-gggggg-" },
+        { "-fstack-protector-all", "gggggggg" },
+        { "-fno-stack-protector", "--------" },
+        { "-fstack-protector-all -fno-stack-protector", "--------" },
     };
     static const uint8_t load_canary[9] = { 0x64, 0x4c, 0x8b, 0x1c, 0x25, 0x28, 0, 0, 0 };
     bool ok = tape_test_write(paths->source, source, sizeof(source) - 1);
@@ -8712,8 +8714,9 @@ static bool tape_test_stack_protector(TapeTestPaths* paths, const char* tape_log
             fprintf(stderr, "test-tape: %s: status %d, the object %s, %u lines of the tape path's reasons, guarded %s (expected %s)\n", cases[i].option, status,
                     object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, seen, cases[i].guarded);
         }
-        // run(5): 6 + 6 + 6 + 5 + 5.
-        passed = passed && tape_test_call(object, size, cases[i].option, 5, 28);
+        // run(5): 6 + 6 + 6 + 5 + 5 + 5 + 5 (an array without a size has its initializer's: sized's 11 bytes are
+        // -fstack-protector's, tiny's 3 -strong's).
+        passed = passed && tape_test_call(object, size, cases[i].option, 5, 38);
         free(object);
         ok = ok && passed;
     }

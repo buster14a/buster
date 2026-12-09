@@ -887,7 +887,7 @@ struct TapeCC
     bool guard_addressed;      // a local's address was taken in the function (tape_cc_address): -strong's guard
     uint32_t guard_store;
     uint32_t guard_site_count;
-    uint32_t guard_sites[BUSTER_TAPE_GUARD_SITES];
+    uint32_t* guard_sites;     // BUSTER_TAPE_GUARD_SITES of them, from the arena with a stack protector alone
     int32_t guard_slot;
     uint32_t id_stack_chk_fail;
     uint32_t guard_sym;
