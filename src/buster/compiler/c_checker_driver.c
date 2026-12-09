@@ -18079,7 +18079,10 @@ typedef enum CheckDriverWarm
 // them not; _PLAIN where they are none or `-w` (#3592: `-w` suppresses every warning, the path then prints none, and a
 // unit with an error leaves it for the full pipeline anyway), or ask for -Wall beside -w; _ALL where they ask for -Wall
 // (#4250), which the -Wall variant takes (c_tape_w.c): it leaves a unit wherever a warning -Wall turns on could be
-// printed, as the plain unit does for the default ones.
+// printed, as the plain unit does for the default ones. Options that only change a printed diagnostic's severity
+// change nothing the path writes: `-Werror` and `-Wno-error`, `-Wno-error=` of a group the catalogue knows (an unknown
+// one is a warning of its own), and `-Werror=` of a group -Wall holds, beside -Wall and without `-w` (it also turns
+// the group on, and clang keeps it an error through `-w`).
 typedef enum CheckDriverTapeWarnings
 {
     CHECK_DRIVER_TAPE_WARNINGS_NONE,
@@ -18092,15 +18095,26 @@ static CheckDriverTapeWarnings check_driver_tape_warnings(const PPOptions* optio
     bool taken = true;
     bool quiet = options->suppress_warnings;
     bool all = false;
+    bool raised = true;
+    bool named_error = false;
+    const uint32_t wall_group = pp_warning_group_index("all");
     for (uint32_t i = 0; i < options->semantic_warning_option_count; i += 1)
     {
         const char* const option = options->semantic_warning_options[i];
         const bool w = strcmp(option, "-w") == 0;
         const bool wall = strcmp(option, "-Wall") == 0;
-        taken = taken && (w || wall);
+        const bool errors = strcmp(option, "-Werror") == 0 || strcmp(option, "-Wno-error") == 0;
+        const bool demoted = strncmp(option, "-Wno-error=", 11) == 0;
+        const bool error = strncmp(option, "-Werror=", 8) == 0;
+        const bool known = (demoted || error) && pp_warning_option_known(pp_warning_option(option));
+        const uint32_t group = error ? pp_warning_group_index(option + 8) : UINT32_MAX;
+        taken = taken && (w || wall || errors || known);
         quiet = quiet || w;
         all = all || wall;
+        raised = raised && (!error || (group != UINT32_MAX && pp_warning_group_holds(wall_group, group) && pp_warning_unimplemented_index(option + 8) == UINT32_MAX));
+        named_error = named_error || error;
     }
+    taken = taken && raised && (!named_error || (all && !quiet));
     return !taken ? CHECK_DRIVER_TAPE_WARNINGS_NONE : all && !quiet ? CHECK_DRIVER_TAPE_WARNINGS_ALL : CHECK_DRIVER_TAPE_WARNINGS_PLAIN;
 }
 
@@ -19671,7 +19685,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             !options.dependencies.only && !options.show_includes && !options.no_external_files && !options.assembly &&
             !options.system_header_warnings && tape_warnings != CHECK_DRIVER_TAPE_WARNINGS_NONE &&
             !(tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL && (source_rows || check_driver_tape_streams != NULL)) &&
-            !command.warning_errors && command.return_error == 0 && !id_ordered &&
+            !id_ordered &&
             !worker_budget_seen && !worker_budget.dry_run &&
             units_memory == 0 && !poison_arenas && !lower_all && !pinned_cpus_seen &&
             !emit_window_seen && !parse_tile_seen && !lanes->deferred_lowering &&

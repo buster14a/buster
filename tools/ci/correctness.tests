@@ -370,9 +370,13 @@ cat "$directory/run.txt"
 grep -q "^test-tape: with --tape-pipe: 0 files not the default compile; the same object for \([0-9]*\) of the tape path's \1, \1 of those piped$" "$directory/run.txt"
 # -Wall (#4250): the same files and musl's src/ again with -Wall, which the tape path's -Wall variant (c_tape_w.c) takes.
 # It leaves a unit wherever a warning -Wall turns on could be printed, so a unit it writes is one the full pipeline
-# compiles silently with -Wall too (tests/tape/wall/ has a unit each family leaves and one it writes).
+# compiles silently with -Wall too (tests/tape/wall/ has a unit each family leaves and one it writes). tests/'s set adds
+# the options that only change a printed diagnostic's severity, which leave the path its units: the same 654.
 for set in "654 tests" "181 build/c-testsuite/tests/single-exec" "1140 $musl/src"; do
     options=("${corpus[@]}")
+    if [ "${set#* }" = "tests" ]; then
+        options+=(-Werror -Wno-error=unused-variable -Werror=unused-label)
+    fi
     if [ "${set#* }" = "$musl/src" ]; then
         options=(-std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 -I "$musl/arch/x86_64" -I "$musl/arch/generic" -I "$BUSTER_CORPUS/musl-generated/obj/src/internal"
                  -I "$musl/src/include" -I "$musl/src/internal" -I "$BUSTER_CORPUS/musl-generated/obj/include" -I "$musl/include")

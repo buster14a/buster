@@ -7917,6 +7917,90 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
     return ok;
 }
 
+// The options that only change a printed diagnostic's severity (#4250): -Werror, -Wno-error, -Wno-error= of a group
+// the catalogue knows and -Werror= of one -Wall holds, beside -Wall and without -w, leave the path its units; -Werror=
+// of a group they don't already turn on, of a family the full pipeline doesn't implement, beside -w, and -Wno-error= of
+// an unknown name leave a unit to the full pipeline before the path reads it. A unit with a warning is the full
+// pipeline's either way. (Its diagnostics aren't shown.)
+static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
+{
+#define BUSTER_TAPE_TEST_CLEAN "int twice(int x) { return x + x; }\n"
+#define BUSTER_TAPE_TEST_UNUSED "int twice(int x) { int unused; return x + x; }\n"
+    static const struct
+    {
+        const char* options[4];
+        const char* source;
+        uint32_t leaves;    // 0: the path writes the unit; 1: it reads it and leaves; 2: it doesn't read it
+    } cases[] = {
+        { { "-Werror" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wno-error" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wall", "-Werror" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wall", "-Werror", "-Wno-error=unused-variable", "-Werror=unused-label" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wall", "-Werror=return-type" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wno-error=int-conversion" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wall", "-Werror" }, BUSTER_TAPE_TEST_UNUSED, 1 },
+        { { "-Werror" }, BUSTER_TAPE_TEST_UNUSED, 0 },
+        { { "-Werror=unused-variable" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        { { "-w", "-Wall", "-Werror=unused-variable" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        { { "-Wall", "-Werror=shadow" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        { { "-Wno-error=nonesuch" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+    };
+#undef BUSTER_TAPE_TEST_CLEAN
+#undef BUSTER_TAPE_TEST_UNUSED
+    bool ok = true;
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[10] = { (char*)"buster", (char*)"-c" };
+        int count = 2;
+        for (uint32_t o = 0; o < 4u && cases[i].options[o] != NULL; o += 1)
+        {
+            arguments[count++] = (char*)cases[i].options[o];
+        }
+        arguments[count++] = paths->source;
+        arguments[count++] = (char*)"-o";
+        arguments[count++] = paths->object;
+        arguments[count] = NULL;
+        (void)unlink(paths->object);
+        int status = -1;
+        if (tape_test_write(paths->source, cases[i].source, strlen(cases[i].source)))
+        {
+            fflush(stderr);
+            const int saved = dup(2);
+            const int quiet = open("/dev/null", O_WRONLY);
+            if (saved >= 0 && quiet >= 0 && dup2(quiet, 2) == 2)
+            {
+                status = tape_test_driver(arguments, count, tape_log);
+                (void)dup2(saved, 2);
+            }
+            if (saved >= 0)
+            {
+                close(saved);
+            }
+            if (quiet >= 0)
+            {
+                close(quiet);
+            }
+        }
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool has_reason = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &has_reason);
+        const bool passed = by_tape == (cases[i].leaves == 0) && (!by_tape || status == 0) && lines == (cases[i].leaves == 1 ? 1u : 0u);
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: warning errors, case %u (%s%s%s%s%s%s%s): status %d, %u lines of the path's reasons, the object %s\n", i, cases[i].options[0],
+                    cases[i].options[1] != NULL ? " " : "", cases[i].options[1] != NULL ? cases[i].options[1] : "",
+                    cases[i].options[2] != NULL ? " " : "", cases[i].options[2] != NULL ? cases[i].options[2] : "",
+                    cases[i].options[3] != NULL ? " " : "", cases[i].options[3] != NULL ? cases[i].options[3] : "", status, lines,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's");
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    return ok;
+}
+
 // -fno-builtin and -fno-builtin-NAME (#4251): the path takes the command, and a library function's name is a builtin's
 // only where the unit's builtins have it, as clang's are: -Wabsolute-value, a library printf's -Wformat and a const
 // function's unused value are clang's of a builtin's declaration alone, and exit returns but as a builtin. Each unit
@@ -10199,6 +10283,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         (void)unlink(rule);
         driver = driver && tape_test_popcount_target(&paths, tape_log);
         driver = driver && tape_test_target_features(&paths, tape_log);
+        driver = driver && tape_test_warning_errors(&paths, tape_log);
         driver = driver && tape_test_no_builtin(&paths, tape_log);
         driver = driver && tape_test_dependency_rules(&paths, tape_log);
         driver = driver && tape_test_array_alignment(&paths, tape_log);

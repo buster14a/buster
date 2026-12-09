@@ -1961,6 +1961,16 @@ with the full pipeline on tests/'s and c-testsuite's C files") runs the differen
 and 654, c-testsuite's programs at 0 and 181, musl's `src/` with its build's options at 0 and 1,140.
 `tests/tape/wall/` has, for each family, a unit the variant leaves and one it writes.
 
+**Severity options.** `-Werror` and `-Wno-error`, `-Wno-error=` of a group the catalogue knows, and `-Werror=` of a
+group -Wall holds, beside -Wall and without `-w`, change only how a printed diagnostic is printed, and the path prints
+none: the driver lets them through to the plain unit or the -Wall variant (the gate's old `-Werror`/`-Werror=return-type`
+term is gone). `-Werror=` of a group they don't already turn on, of a family the full pipeline doesn't implement or
+beside `-w` (clang keeps such a group an error through it), and `-Wno-error=` of an unknown name (a warning of its own)
+still send the unit to the full pipeline first. A unit the reporting variant would write and print a warning for
+(#4403) is the full pipeline's under `-Werror`: tests/'s two `tape/reports/` units, of the plain `-c`'s 767. test-tape's
+`tape_test_warning_errors` holds each form to the unit it writes or leaves; the correctness row's `-Wall` run over
+`tests/` adds `-Werror -Wno-error=unused-variable -Werror=unused-label` and still writes 654.
+
 ```sh
 ./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 654 tests -- "${H[@]}" -Wall
 ```
