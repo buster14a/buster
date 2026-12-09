@@ -3836,8 +3836,9 @@ static __attribute__((noinline, cold)) void tape_cc_function_aligned(TapeCC* cc,
     }
 }
 
-// Where a function's code starts, in a unit with placed symbols: 16, or its aligned attribute's.
-static __attribute__((noinline, cold)) uint32_t tape_cc_function_place(TapeCC* cc, uint32_t sym)
+// Where a function's code starts, in a unit with placed symbols: at a multiple of its aligned attribute's alignment
+// past 16, the gap to it filled with int3 (tape_cc_function aligns to 16 after).
+static __attribute__((noinline, cold)) void tape_cc_function_place(TapeCC* cc, uint32_t sym)
 {
     const TapePlaced* const placed = tape_cc_placed_of(cc, sym);
     const uint32_t align = placed != NULL && placed->align > 16u ? placed->align : 16u;
@@ -3845,7 +3846,10 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_function_place(TapeCC* c
     {
         cc->compiled->section_align[TAPE_SECTION_TEXT] = align;
     }
-    return align;
+    while (((uintptr_t)(cc->cp - cc->text) & (align - 1u)) != 0)
+    {
+        *cc->cp++ = 0xcc;
+    }
 }
 
 static bool tape_cc_section_same(const TapeCC* cc, uint32_t a, uint32_t b)
@@ -9462,11 +9466,17 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         tape_cc_bail(cc, "a function whose result's type the path doesn't return");
         return;
     }
-    // Its place: aligned to 16 (or as its aligned attribute asked, #4252), the gap filled with int3.
-    const uintptr_t place = __builtin_expect(cc->placed_count != 0, 0) ? tape_cc_function_place(cc, sym) : 16u;
-    while (((uintptr_t)(cc->cp - cc->text) & (place - 1u)) != 0)
+    // Its place: aligned to 16, the gap filled with int3: one store of 16 bytes and a step over the gap, not a store and a
+    // test of cc->cp a byte (the prologue's own writes already reach past cp + 16). One aligned past 16 (#4252) fills its
+    // larger gap first.
+    if (__builtin_expect(cc->placed_count != 0, 0))
     {
-        *cc->cp++ = 0xcc;
+        tape_cc_function_place(cc, sym);
+    }
+    {
+        uint8_t* const at = cc->cp;
+        memset(at, 0xcc, 16);
+        cc->cp = at + ((0u - (uint32_t)(at - cc->text)) & 15u);
     }
     const uint32_t start = tape_cc_here(cc);
     compiled->syms[sym].section = TAPE_SECTION_TEXT;

@@ -1171,6 +1171,7 @@ int main_unit_check_builtins(int argc, char** argv, bool* found);
 int main_unit_backend(int argc, char** argv, bool* found);
 int run_source_check_command(int count, char** arguments);
 int main_preprocessor_command(int count, char** arguments);
+int main_foreign_link_command(int count, char** arguments);
 // Their modes that release what they map before returning, and main_source_command's work through them, for a caller
 // that goes on running: the driver tests' in-process runs (#2071).
 int run_source_check_command_reusable(int count, char** arguments);
@@ -2756,7 +2757,8 @@ static int main_driver(int argc, char** argv)
     // keeps its .bss as the kernel gives it.
     const bool source = argc >= 2 && main_source_first(argv[1]);
     const bool compiles = argc >= 2 && (strcmp(argv[1], "check") == 0 || strcmp(argv[1], "parse") == 0 || strcmp(argv[1], "measure-attested") == 0);
-    if (source || compiles)
+    const bool links = argc >= 2 && strcmp(argv[1], "link-foreign") == 0;
+    if (source || compiles || links)
     {
         arena_static_base_pages();
     }
@@ -2768,7 +2770,6 @@ static int main_driver(int argc, char** argv)
     // huge pages unadvised where the host gives them to every mapping (#1213), and a link's of other compilers' objects
     // (#4273), whose advised arenas' faults compacted the 9700X's memory for 18% of a debug link's samples on one lane
     // and 24% on eight.
-    const bool links = argc >= 2 && strcmp(argv[1], "link-foreign") == 0;
     arena_page_policy(getenv("BUSTER_HUGE_PAGES"), source || compiles || links);
 #if BUSTER_SANITIZER_RESOURCES
     const char* no_threads = getenv("BUSTER_TEST_NO_LANE_THREADS");
@@ -2794,6 +2795,13 @@ static int main_driver(int argc, char** argv)
     if (!found && source)
     {
         result = main_source_command(argc, argv, true);
+        found = true;
+    }
+    if (!found && links)
+    {
+        arena_limits_fix();
+        result = main_foreign_link_command(argc - 2, argv + 2);
+        lane_exit_helper_start();
         found = true;
     }
     if (!found)
@@ -2934,6 +2942,11 @@ int main_unit_link(int argc, char** argv, bool* found)
 int main_unit_executable(int argc, char** argv, bool* found)
 {
     return main_command(argc, argv, found);
+}
+
+int main_foreign_link_command(int count, char** arguments)
+{
+    return run_foreign_link(count, arguments);
 }
 #elif BUSTER_UNIT == BUSTER_UNIT_DYNAMIC
 int main_unit_dynamic(int argc, char** argv, bool* found)

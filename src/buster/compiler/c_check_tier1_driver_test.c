@@ -8893,8 +8893,8 @@ static void check_test_driver_tier1_sweeps(CheckTest* test, const char* clang, c
         text = NULL;
     }
     // back:FIRST-LAST:MASK, the prototype's aid: the sweeps for a range of bodies alone, the others counted as the
-    // option's; and with the 16-byte vectors' bit, the copies fixture's functions, which they refuse for those vectors
-    // without it, built and run against clang's.
+    // option's; and by default the copies fixture's 16-byte aggregate copy vectors, which bit 20 turns off to refuse
+    // them by type, built and run against clang's.
     {
         char copies[512];
         char reference[512];
@@ -8933,8 +8933,8 @@ static void check_test_driver_tier1_sweeps(CheckTest* test, const char* clang, c
             uint64_t failed = 0;
             const bool reported = built && check_test_tier1_work_field(text, "tier1-sweeps\t", "functions", &functions) && check_test_tier1_work_field(text, "tier1-sweeps\t", "taken", &taken) &&
                                   check_test_tier1_work_field(text, "tier1-sweeps\t", "refused.type", &typed) && check_test_tier1_work_field(text, "tier1-sweeps\t", "failed", &failed);
-            check_test_expect(test, reported && failed == 0 && (vectors != 0 ? typed == 0 && taken == functions : typed != 0),
-                              "the sweeps take the copies' 16-byte vectors with their bit, and refuse them by type without it");
+            check_test_expect(test, reported && failed == 0 && (vectors == 0 ? typed == 0 && taken == functions : typed != 0),
+                              "the sweeps take the copies' 16-byte vectors by default, and refuse them by type when bit 20 turns them off");
             free(text);
             text = NULL;
         }
