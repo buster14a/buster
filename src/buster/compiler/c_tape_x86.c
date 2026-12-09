@@ -876,7 +876,6 @@ struct TapeCC
     const char* bail;
     bool pic;
     bool cf_branch;            // -fcf-protection=branch (#4251): endbr64 at every function's entry (CTapeRequest.cf_protection)
-    bool census_twice;         // the function's census saw setjmp's family's name, or couldn't read the body (tape_cc_census)
     bool unsigned_char;
     bool pending_function;     // a function's definition read up to its body (tape_cc_declaration)
     uint32_t pending_sym;

@@ -8769,8 +8769,6 @@ static __attribute__((noinline)) void tape_cc_census(TapeCC* cc, const TapeType*
     const uint32_t end = pos + ((scan->closers[closer] - pos) & (0u - found));
     // A body with no end (the unit's end, without its brace) or one too long has no census.
     uint32_t halt = (found ^ 1u) | (uint32_t)(end - pos >= BUSTER_TAPE_CENSUS_TOKENS);
-    // (Whether it read the body's names at all: an asm's stop, below, takes the homes away and counts on.)
-    const uint32_t unread = halt;
     // Its names and its marks: the scan's lists between its braces.
     const TapeScanBlock* const last = scan->blocks + (end >> 6);
     const uint64_t below = _bzhi_u64(~UINT64_C(0), pos & 63u);
@@ -8934,7 +8932,6 @@ static __attribute__((noinline)) void tape_cc_census(TapeCC* cc, const TapeType*
         census[param_list[i]] &= BUSTER_TAPE_CENSUS_SPECIAL;
     }
     // No homes where the body calls setjmp's family or the census stopped.
-    cc->census_twice = (special | unread) != 0;
     keys &= (uint32_t)((special | halt) != 0) - 1u;
     top = _mm512_maskz_mov_epi32(BUSTER_TAPE_CENSUS_LANES(keys), top);
     uint32_t chosen = keys;
@@ -9025,6 +9022,23 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_homes_trim(TapeCC* cc)
                                          ((uint64_t)TAPE_LPAREN << 32) | ((uint64_t)TAPE_INT << 40) | ((uint64_t)TAPE_RPAREN << 48) | ((uint64_t)TAPE_RPAREN << 56))
 _Static_assert(BUSTER_TAPE_WINDOW_PAD >= 9u, "a statement's first nine kinds are read past the window's end");
 
+// Under -fcf-protection=branch (#4251), whether the body at the current token (its `{`, after its census) names
+// setjmp's family, which the census's words keep marked, or is one the census couldn't read (the window's end, or
+// BUSTER_TAPE_CENSUS_TOKENS tokens or more). Its own pass over the body, so that a plain unit's census keeps nothing.
+static __attribute__((noinline, cold)) bool tape_cc_cf_returns_twice(const TapeCC* cc)
+{
+    const TapeScan* const scan = cc->scan;
+    const uint32_t pos = cc->pos;
+    const uint32_t closer = BUSTER_TAPE_CENSUS_CLOSERS(scan, pos);
+    bool twice = closer >= scan->closer_count || scan->closers[closer] - pos >= BUSTER_TAPE_CENSUS_TOKENS;
+    const uint32_t end = twice ? pos : scan->closers[closer];
+    for (uint32_t at = pos; at < end && !twice; at += 1)
+    {
+        twice = cc->kinds[at] == TAPE_IDENT && (cc->census[cc->data[at]] & BUSTER_TAPE_CENSUS_SPECIAL) != 0;
+    }
+    return twice;
+}
+
 static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t name)
 {
     TapeCompiled* const compiled = cc->compiled;
@@ -9104,7 +9118,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         static const uint8_t endbr64[4] = { 0xf3, 0x0f, 0x1e, 0xfa };
         memcpy(cc->cp, endbr64, 4);
         cc->cp += 4;
-        if (cc->census_twice)
+        if (tape_cc_cf_returns_twice(cc))
         {
             tape_cc_bail(cc, "a call of setjmp's family (or a body the census can't read) under -fcf-protection=branch");
         }

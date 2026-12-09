@@ -877,10 +877,6 @@ static bool tape_object_finish(TapeCompiled* compiled)
         else
         {
             memcpy(eh_frame, tape_elf_cie, sizeof(tape_elf_cie));
-            // The FDEs' instructions, their first advance past endbr64 with -fcf-protection=branch (#4251), once a unit.
-            uint8_t fde_tail[sizeof(tape_elf_fde_tail)];
-            memcpy(fde_tail, tape_elf_fde_tail, sizeof(fde_tail));
-            fde_tail[1] = (uint8_t)(fde_tail[1] + ((compiled->cf_protection & 1u) != 0 ? 4u : 0u));
             const uint32_t text_symbol = number[compiled->section_syms[TAPE_SECTION_TEXT]];
             uint32_t at = (uint32_t)sizeof(tape_elf_cie);
             for (uint32_t i = 0; i < function_count; i += 1)
@@ -895,7 +891,7 @@ static bool tape_object_finish(TapeCompiled* compiled)
                 memcpy(fde + 4, &cie_pointer, 4);
                 memcpy(fde + 8, &pc_begin, 4);
                 memcpy(fde + 12, &compiled->functions[i].length, 4);
-                memcpy(fde + 16, fde_tail, sizeof(fde_tail));
+                memcpy(fde + 16, tape_elf_fde_tail, sizeof(tape_elf_fde_tail));
                 fde[25] = tape_elf_fde_advances[homes];
                 memcpy(fde + 26, tape_elf_fde_homes, 16);
                 memset(fde + 26u + 2u * homes, 0, bytes - 26u - 2u * homes);
@@ -905,6 +901,17 @@ static bool tape_object_finish(TapeCompiled* compiled)
                 at += bytes;
             }
             eh_frame_size = at;
+            if (__builtin_expect((compiled->cf_protection & 1u) != 0, 0))
+            {
+                // With -fcf-protection=branch (#4251) each FDE's first advance passes endbr64 too: a pass of its own,
+                // which leaves the plain unit's loop as it was.
+                uint32_t fix = (uint32_t)sizeof(tape_elf_cie);
+                for (uint32_t i = 0; i < function_count; i += 1)
+                {
+                    eh_frame[fix + 17u] = (uint8_t)(eh_frame[fix + 17u] + 4u);
+                    fix += compiled->functions[i].homes > 3u ? BUSTER_TAPE_FDE_HOMES_BYTES : BUSTER_TAPE_FDE_BYTES;
+                }
+            }
         }
     }
 
