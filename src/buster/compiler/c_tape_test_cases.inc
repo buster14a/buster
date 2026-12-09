@@ -7331,6 +7331,13 @@
         .loud = true,
     },
     {
+        .name = "steps inside their objects and exact fits from them stay on the path, a global's through its register address (#4507)",
+        .argument = 5,
+        .expected = 20,
+        .source_path = "tests/tape/fortify/derived-fit.c",
+        .loud = true,
+    },
+    {
         .name = "a static object's flexible array member initialized, and an automatic one's by an empty list (#4332)",
         .argument = 17,
         .expected = 27,

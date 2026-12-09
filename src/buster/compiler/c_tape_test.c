@@ -1121,6 +1121,42 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "a memset of five bytes from one past a local array whose neighbour starts there leaves (#4507)",
+        .source_path = "tests/tape/fortify/adjacent-one-past.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "a memset from one past a global array reached through its register address leaves (#4507)",
+        .source_path = "tests/tape/fortify/global-step-past.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "a memset from past the end of a global array reached through its register address leaves (#4507)",
+        .source_path = "tests/tape/fortify/global-step-beyond.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "a memset from before a global array reached through its register address leaves (#4507)",
+        .source_path = "tests/tape/fortify/global-step-before.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "a memset from before a static array leaves (#4507)",
+        .source_path = "tests/tape/fortify/static-step-before.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "a strcpy of a literal longer than what a step leaves of a global array leaves (#4507)",
+        .source_path = "tests/tape/fortify/global-step-overrun.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
         .name = "a memset of one byte from one past an array leaves (#4293)",
         .source_path = "tests/tape/fortify/one-past-alone.c",
         .reason = "a memory or string function's length past its destination's object",

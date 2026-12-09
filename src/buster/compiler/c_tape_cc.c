@@ -10972,6 +10972,8 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     cc->locals = 0;
     cc->frame_count = 0;
     cc->frame_overflow = false;
+    cc->step_valid = false;
+    cc->decayed_sym = 0;
     cc->temps = 0;
     cc->frame_max = 0;
     cc->out_args_max = 0;

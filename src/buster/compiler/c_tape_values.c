@@ -1336,6 +1336,9 @@ static __attribute__((noinline)) uint32_t tape_cc_decay_slow(TapeCC* cc, TapeVal
                 {
                     tape_cc_collapse(cc, v);
                     v->kind = v->disp == 0 ? TAPE_VALUE_REG : TAPE_VALUE_REG_DISP;
+                    // (The register's object, a global's array its IND kept the symbol of, for the fortify check: #4507.)
+                    cc->decayed_reg = v->reg;
+                    cc->decayed_sym = v->sym;
                 }
                 break;
             default: tape_cc_bail(cc, "an array or function value the path doesn't address"); break;
@@ -3473,6 +3476,10 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
                 const int64_t disp = (int64_t)a->disp + delta;
                 if (disp == (int64_t)(int32_t)disp)
                 {
+                    // A frame address's step, whose object the fortify check reads by where it started (#4507).
+                    cc->step_from = a->disp;
+                    cc->step_to = (int32_t)disp;
+                    cc->step_valid = a->kind == TAPE_VALUE_ADDR_LOCAL;
                     a->disp = (int32_t)disp;
                 }
                 else if (__builtin_expect(cc->constant != 0, 0) && a->kind == TAPE_VALUE_ADDR_GLOBAL)
@@ -3487,12 +3494,15 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
             }
             else
             {
+                // A global's array decayed to its register keeps its symbol through the step (#4507): no other register's
+                // address does.
+                const uint32_t object = a->kind == TAPE_VALUE_REG && a->reg == cc->decayed_reg && a->sym == cc->decayed_sym ? a->sym : 0u;
                 tape_cc_to_reg(cc, a, ca);
                 if (delta != 0)
                 {
                     a->kind = TAPE_VALUE_REG_DISP;
                     a->disp = (int32_t)delta;
-                    a->sym = 0;
+                    a->sym = object;
                 }
             }
         }
