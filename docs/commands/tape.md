@@ -1010,10 +1010,8 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   attribute units, 709 after them, 711 with #4377's atomic-alignment units `void-pointer-cast.c` and
   `cas16-aligned-list.c`, in 5,715 files, and 713 with #4345's two, its `tests/tape/pretty-function/signatures.c`
   among them, 725 with 11 of #4293's writing fortify fixtures, 727 when #4244's array sizes read by the expression's
-  engine took one and its fixture `tests/tape/type-constants/engine.c` one, 741 when its variable length arrays took
-  13 and their fixture `tests/tape/variable-length-arrays/scopes.c` one, and 789 now, with #4250's 41
-  `tests/tape/wall/` units, which say nothing without -Wall, and its six `tests/tape/extra/` units, which say nothing
-  without -Wextra) and c-testsuite's programs at 0 and 198 (197 until #4244's variable length arrays took `00207.c`): since step 1's checks
+  engine took one and its fixture `tests/tape/type-constants/engine.c` one, and 741 now: its variable length arrays took
+  13 and their fixture `tests/tape/variable-length-arrays/scopes.c` one) and c-testsuite's programs at 0 and 198 (197 until #4244's variable length arrays took `00207.c`): since step 1's checks
   (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
@@ -1040,7 +1038,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
   `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
   file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
-  path's -S text to its -c object") holds `tests/` at 0, 788 and 1 (705 until #4351's attribute units, 708 after them, 710 until #4345's two, 724 until #4244's array sizes, 726 until its variable length arrays, 740 until #4250's `tests/tape/wall/` and `tests/tape/extra/` units; an inline definition beside an external
+  path's -S text to its -c object") holds `tests/` at 0, 740 and 1 (705 until #4351's attribute units, 708 after them, 710 until #4345's two, 724 until #4244's array sizes, 726 until its variable length arrays; an inline definition beside an external
   reference of its own name: two symbols of one name, which an assembler can't make), c-testsuite's programs at 0
   and 198 (with `-g --tape` too; 198 until #4383's `00025.c` left, as above, 197 until #4244's `00207.c`), musl's
   `src/` at 0 and 1,378 with its build's options (1,372 until #4244's variable length arrays took six; 1,153 silent
