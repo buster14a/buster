@@ -93,6 +93,13 @@ static unsigned long sizeof_member(void)
     return sizeof((p + 1)->y);
 }
 
+// A later + of the sum's pointer: clang reads only the outer operator, whose operand is no array.
+static unsigned long sizeof_later_sum(void)
+{
+    short a[4];
+    return sizeof(a + 0 + 1);
+}
+
 long run(long x)
 {
     int k = 0;
@@ -113,5 +120,6 @@ long run(long x)
     sum += (long)sizeof_subscript(x);
     sum += (long)sizeof_subscript_bare();
     sum += (long)sizeof_member();
+    sum += (long)sizeof_later_sum();
     return sum;
 }

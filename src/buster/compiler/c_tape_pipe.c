@@ -526,6 +526,8 @@ static bool tape_pipe_start(TapePipe* pipe, uint32_t first)
     pipe->scratch_files = ok ? (uint16_t*)tape_arena_span(arena, scratch * 2u) : NULL;
     ok = pipe->scratch_lines != NULL && pipe->scratch_files != NULL;
 #endif
+    // Resolve the arena's huge-page mode before spawning the front thread so both threads read an immutable huge_way.
+    (void)tape_arena_huge_way(arena);
     // What the thread reads first, before it is made (its creation orders them before its start): where it starts,
     // and the ring's windows it may fill, from there. The windows before are taken and published, as the generator's.
     pipe->first = first;

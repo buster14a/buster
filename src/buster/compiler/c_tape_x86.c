@@ -943,11 +943,6 @@ struct TapeCC
     // BUSTER_TAPE_TYPE_VOLATILES while a hint's operand is open, else 0: a binary operator's one rare test takes a
     // volatile operand's type there (tape_cc_binary), whose read in place is an effect (#4196, #4207).
     uint32_t hint_volatiles;
-    // A sizeof whose parenthesized operand an array's + or - made a pointer in (tape_cc_binary_designators): its place
-    // on the operator stack plus one (0: none), and that pointer's type. Its reduction leaves where its operand is
-    // still that pointer (-Wsizeof-array-decay, #4333), not where a postfix operator took it (#4604).
-    uint32_t decayed_sizeof;
-    uint32_t decayed_type;
     // Where a call's comma looks further (tape_expr_comma): at the value stack's end, or lower while a __builtin_expect's
     // first argument is being read, whose comma opens the second (tape_cc_argument_watch).
     TapeValue* argument_limit;
@@ -1049,6 +1044,7 @@ struct TapeCC
     bool nonnull;              // inside a #pragma clang assume_nonnull region: a function's type or a typedef leaves
     uint8_t visibility;        // #pragma GCC visibility's pushed BUSTER_TAPE_VISIBILITY_*, 0 for none (#4248)
     bool visibility_used;      // a visibility was pushed: tape_cc_pragma_visibility_apply looks at each declaration
+    uint16_t sec_huge_mask;    // bitmask of sections + cc tables promoted to 2 MB huge pages past 1.5 MB (#3743)
     uint32_t visibility_depth;
     uint8_t visibility_stack[16];
     // Static nodebug functions' bodies, set aside as tokens at their definitions and compiled at the unit's end
@@ -1087,6 +1083,12 @@ struct TapeCC
     uint32_t compound_frame_count;
     TapeStmtExpr stmt_exprs[BUSTER_TAPE_STMT_EXPR_OPEN];
     uint32_t stmt_expr_count;
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+    CTapeLaneCache* lane_cache;
+    uint32_t decl_rec_ridx;
+    bool decl_rec_active;
+    uint64_t typedef_bloom[64]; // 4096-bit monotonic L1D bloom filter of file-scope typedef name hashes
+#endif
     // The fixed tables of the fields above (asm labels, forward enums and typedefs, static locals, dotted labels, the
     // target cache, wide offsets, checked calls), here so that a unit that uses none of them writes no page of them:
     // the state's pages it writes are its first fields' and the stacks' (#3820).
@@ -1121,6 +1123,8 @@ struct TapeCC
     // compiled has something to say at its end.
     struct TapeReport* report;
     uint32_t report_pending;
+    uint32_t report_str_plus_count;
+    uint32_t report_str_plus_types[8];
 #endif
     TapeLiteralSlot literal_sets[1u << BUSTER_TAPE_LITERAL_SET_BITS][2];
 #if !BUSTER_TAPE_DWARF
@@ -1168,10 +1172,11 @@ static __attribute__((noinline, cold)) void tape_cc_bail_warning(TapeCC* cc, con
 }
 
 #if BUSTER_TAPE_REPORT
-// The reporting variant's (c_tape_report.c): the full expression being compiled has a shift to say, and what a full
-// expression says at its end.
+// The reporting variant's (c_tape_report.c): the full expression being compiled has a shift or string+int to say,
+// and what a full expression says at its end.
 typedef struct TapeReport TapeReport;
 static void tape_report_pending(TapeCC* cc, uint32_t token, uint32_t left, uint32_t right);
+static void tape_report_string_plus_pending(TapeCC* cc, uint32_t bare_type);
 static void tape_report_expression(TapeCC* cc, uint32_t start, uint32_t end);
 #endif
 

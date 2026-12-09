@@ -1455,11 +1455,12 @@ is one test where the code is hot, without a branch inside, and a cold function 
   integer narrower than it, but `_Bool` and a constant (`-Wint-to-pointer-cast`; wider: an enumeration's value);
   `-INT_MIN` or `-LLONG_MIN` of constants where it is evaluated (`-Winteger-overflow`, in the constant evaluator too,
   which leaves under `-w` as its binary operators' overflow does); `+` or `-` of an array and an integer that is the
-  whole of sizeof's parenthesized operand (`-Wsizeof-array-decay`: the sum marks the sizeof with its pointer's type, and
-  the sizeof leaves where its operand is still that pointer, so a postfix operator after the parentheses, Lua's
-  `sizeof((buff + DIBS - n)[0])`, stays, #4604; wider: a later `+` or `-` of that pointer, `sizeof(a + 0 + 1)`);
-  `#pragma once` in the main file (`-Wpragma-once-outside-header`; under `-w` the main file isn't marked, as the full
-  pipeline marks none); a `#pragma clang diagnostic` of a warning group the full pipeline's catalog doesn't know
+  whole of sizeof's parenthesized operand (`-Wsizeof-array-decay`: the sum marks its value with
+  `BUSTER_TAPE_LAST_ARRAY_DECAY`, which parentheses keep and any other operation drops, and sizeof leaves where its
+  operand still has it; a postfix operator after the parentheses, Lua's `sizeof((buff + DIBS - n)[0])` (#4604), and a
+  later `+` or `-` of that pointer, `sizeof(a + 0 + 1)`, stay, as clang is quiet on both); `#pragma once` in the main
+  file (`-Wpragma-once-outside-header`; under `-w` the main file isn't marked, as the full pipeline marks none); a
+  `#pragma clang diagnostic` of a warning group the full pipeline's catalog doesn't know
   (`-Wunknown-warning-option`: the driver's `C_TAPE_QUERY_HAS_WARNING`, `-Weverything` beside it; without the query
   every group leaves). `tests/tape/warnings/` has the units, `test-tape`'s refusals and a run case of quiet controls;
   the differential compiles them too, the unknown group's among them, which `test-tape` (no query) can't tell.

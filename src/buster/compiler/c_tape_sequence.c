@@ -64,10 +64,10 @@ static __attribute__((noinline, cold)) void tape_cc_sequence_check(TapeCC* cc, u
 
 // The reporting variant's (#4403): what the full expression that ends here has to say (c_tape_report.c).
 #if BUSTER_TAPE_REPORT
-#define BUSTER_TAPE_SEQ_REPORT(cc, seq)                                                        \
-    if (__builtin_expect((cc)->report_pending != 0, 0))                                        \
-    {                                                                                          \
-        tape_report_expression((cc), (cc)->seq_start + (seq).offset, (cc)->pos);               \
+#define BUSTER_TAPE_SEQ_REPORT(cc, seq)                                                                       \
+    if (__builtin_expect((cc)->report_pending != 0 || (cc)->report_str_plus_count != 0, 0))                   \
+    {                                                                                                         \
+        tape_report_expression((cc), (cc)->seq_start + (seq).offset, (cc)->pos);                              \
     }
 #else
 #define BUSTER_TAPE_SEQ_REPORT(cc, seq)
