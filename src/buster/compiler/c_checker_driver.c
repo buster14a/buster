@@ -2615,11 +2615,24 @@ static void check_driver_kr_report_at(const Parser* parser, Preprocessor* pp, co
                                        severity == CHECK_WARNING_ERROR ? PP_SEVERITY_MAPPED_ERROR : PP_SEVERITY_WARNING;
         if (warning == CHECK_WARNING_KR_TOO_FEW || warning == CHECK_WARNING_KR_TOO_MANY)
         {
+            // Under the callee's expression, as clang's Fn->getSourceRange() (#4629): from its subtree's first token to the
+            // one before the call's `(`, the `)` at `place`'s partner.
+            uint32_t open = place;
+            while (open != 0 && !(parser->tokens.kinds[open] == PARSE_KIND_L_PAREN && parser->tree.parents[open] == place))
+            {
+                open -= 1;
+            }
+            if (open != 0 && open <= place)
+            {
+                const uint32_t last = open - 1;
+                pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, check_common_subtree_start(parser, last)), parse_source_index(&parser->tokens, last));
+            }
             const uint32_t name = parser->tokens.names[token];
             // These warnings have no flag of their own: -Werror's error says only that (#1994).
             pp_diagnose_output(pp, pp_severity, parse_source_index(&parser->tokens, place), "%s to '%.*s'%s",
                                check_diagnostic_message(warning), (int)intern_length(pp->table, name), intern_bytes(pp->table, name),
                                severity == CHECK_WARNING_ERROR ? " [-Werror]" : "");
+            pp_diagnostic_ranges_clear(pp);
         }
         else
         {
@@ -18332,6 +18345,348 @@ static bool check_driver_tape_target_covers(void* context, const uint8_t* caller
     return covers;
 }
 
+// The function's features and instruction set for the tape path's rows: predefines_function_target's of its target
+// attribute's string, or the unit's. A function without AVX-512F and AVX512VL, whose rows are the baseline's forms, is
+// the full pipeline's.
+static const char* check_driver_tape_x86_target(const PPOptions* options, const uint8_t* text, uint32_t length, PredefinesFeatures* map, X86Target* target)
+{
+    const PredefinesHost host = predefines_host_of(&options->predefines);
+    const uint64_t evex = BUSTER_X86_FEATURE(AVX512F) | BUSTER_X86_FEATURE(AVX512VL);
+    const char* reason = NULL;
+    *map = predefines_apply(&options->predefines, &host, host.cpu, 0, 0);
+    *target = options->target;
+    if (text != NULL)
+    {
+        int32_t cpu = -1;
+        if (predefines_target_attribute((const char*)text, length, &cpu) == PREDEFINES_TARGET_ATTRIBUTE_VERSION)
+        {
+            *map = predefines_apply(&options->predefines, &host, cpu >= 0 ? cpu : host.cpu, (const char*)text, length);
+            *target = predefines_function_target(&options->predefines, &host, options->target, (const char*)text, length, cpu);
+        }
+        else
+        {
+            reason = "an x86 row in a function whose target attribute the path doesn't read";
+        }
+    }
+    if (reason == NULL && (target->features & evex) != evex)
+    {
+        reason = "an x86 row in a function without AVX-512F and AVX512VL";
+    }
+    return reason;
+}
+
+// A row as the tape path takes it (CTapeX86Row): its operands' kinds, its result's, and the registers it reaches. Its
+// masks stay integers, moved to and from the opmask registers the row names by number (no check_x86_lower_masks).
+static const char* check_driver_tape_x86_out(const Tier0Operation* input, CTapeX86Row* out)
+{
+    _Static_assert(sizeof(Tier0Operation) <= sizeof(out->records), "a row fits in CTapeX86Row.records");
+    _Static_assert(BUSTER_TIER0_OPERATION_OPERANDS == BUSTER_C_TAPE_X86_OPERANDS && BUSTER_TIER0_OPERATION_VECTORS == BUSTER_C_TAPE_X86_VECTORS &&
+                   BUSTER_TIER0_SCRATCH == BUSTER_C_TAPE_X86_SCRATCH, "the path's registers are a row's roles");
+    _Static_assert(BUSTER_X86_MAX_INSTRUCTION_BYTES * BUSTER_TIER0_OPERATION_RECORDS <= BUSTER_C_TAPE_X86_CODE, "a row's code fits");
+    const Tier0Operation row = *input;
+    const char* reason = NULL;
+    memset(out, 0, sizeof(*out));
+    const Tier0Reach reach = tier0_operation_reach(&row);
+    const uint8_t result = row.result_class;
+    memcpy(out->records, &row, sizeof(row));
+    out->operand_count = row.operand_count;
+    out->vectors = (uint8_t)reach.vectors;
+    out->scratch = (uint8_t)reach.scratch;
+    for (uint32_t j = 0; j < row.operand_count; j += 1)
+    {
+        const uint8_t class = row.operand_classes[j];
+        const bool floating = class == BUSTER_TYPED_CLASS_F32 || class == BUSTER_TYPED_CLASS_F64;
+        out->operand_bytes[j] = class == BUSTER_TYPED_CLASS_VECTOR ? row.operand_bytes[j] : 0;
+        out->operand_floating |= (uint8_t)(floating ? 1u << j : 0u);
+        reason = class == BUSTER_TYPED_CLASS_VECTOR || floating || tier0_class_integer(class) ? reason : "an x86 row of an operand the path doesn't place";
+    }
+    if (result == BUSTER_TYPED_CLASS_VECTOR)
+    {
+        out->result = C_TAPE_X86_RESULT_VECTOR;
+        out->result_bytes = row.result_bytes;
+    }
+    else if (tier0_class_integer(result))
+    {
+        const bool wide = result == BUSTER_TYPED_CLASS_I64 || result == BUSTER_TYPED_CLASS_U64;
+        const bool word = result == BUSTER_TYPED_CLASS_I32 || result == BUSTER_TYPED_CLASS_U32;
+        const bool half = result == BUSTER_TYPED_CLASS_I16 || result == BUSTER_TYPED_CLASS_U16;
+        out->result = C_TAPE_X86_RESULT_INTEGER;
+        out->result_bytes = wide ? 8 : word ? 4 : half ? 2 : 1;
+        out->result_signed = result == BUSTER_TYPED_CLASS_I8 || result == BUSTER_TYPED_CLASS_I16 || result == BUSTER_TYPED_CLASS_I32 || result == BUSTER_TYPED_CLASS_I64;
+    }
+    else if (result == BUSTER_TYPED_CLASS_F32 || result == BUSTER_TYPED_CLASS_F64)
+    {
+        out->result = result == BUSTER_TYPED_CLASS_F32 ? C_TAPE_X86_RESULT_FLOAT : C_TAPE_X86_RESULT_DOUBLE;
+    }
+    else if (result != BUSTER_TYPED_CLASS_VOID)
+    {
+        reason = "an x86 row of a result the path doesn't place";
+    }
+    reason = reason == NULL && (reach.vectors > BUSTER_C_TAPE_X86_VECTORS || reach.scratch > BUSTER_C_TAPE_X86_SCRATCH) ? "an x86 row of more registers than the path places" : reason;
+    return reason;
+}
+
+// The tape path's x86 builtins (#4252, CTapeRequest.x86_builtin): clang's record of the name where a rule of the
+// lowering's table has its row (c_builtin_x86_rows.inc). A reduction's, which is two rows, is the full pipeline's.
+static bool check_driver_tape_x86_builtin(void* context, const uint8_t* name, uint32_t length, CTapeX86Builtin* builtin)
+{
+    (void)context;
+    const BuiltinIntrinsicInfo* info = builtin_intrinsic_lookup((const char*)name, length);
+    const CheckX86LowerRule* rule = info != NULL ? check_x86_lower_rule(info->name, info->name_length) : NULL;
+    const bool taken = rule != NULL && rule->family != CHECK_X86_LOWER_REDUCE && !info->custom_typechecking;
+    if (taken)
+    {
+        bool pure = false;
+        for (uint32_t i = 0; i < info->attributes_length; i += 1)
+        {
+            pure = pure || info->attributes[i] == 'c' || info->attributes[i] == 'U';
+        }
+        *builtin = (CTapeX86Builtin){
+            .descriptor = info->encoding,
+            .descriptor_length = info->encoding_length,
+            .rule = (uint32_t)(rule - check_x86_lower_rules),
+            .info = info,
+            .pure = pure,
+        };
+    }
+    return taken;
+}
+
+// CTapeRequest.x86_row: the row check_x86_lower_row_of makes of the call's rule in the function's target
+// (predefines_function_target's of its attribute's string, or the unit's), its immediates taken as
+// check_lower_x86_row_builtin takes them: the rule's own, a rounding control at the end, a second immediate byte, and
+// a MASK_UNARY's or MASK_MERGE's constant mask. The masks stay integers, moved to and from the opmask registers the
+// row names by number (no check_x86_lower_masks). clang's check of the builtin's features is made here, for every
+// call: one clang folds first, and so doesn't check, leaves the path where the function lacks them (wider). A function
+// without AVX-512F and AVX512VL, whose rows are the baseline's forms, is the full pipeline's.
+static const char* check_driver_tape_x86_row(void* context, const CTapeX86Builtin* builtin, const uint8_t* target_text, uint32_t target_length, const int64_t* constants,
+                                             uint32_t constant_bits, uint32_t argc, CTapeX86Row* out)
+{
+    const PPOptions* options = (const PPOptions*)context;
+    const BuiltinIntrinsicInfo* info = (const BuiltinIntrinsicInfo*)builtin->info;
+    const CheckX86LowerRule* rule = check_x86_lower_rules + builtin->rule;
+    const char* reason = NULL;
+    memset(out, 0, sizeof(*out));
+    PredefinesFeatures map;
+    X86Target target;
+    reason = check_driver_tape_x86_target(options, target_text, target_length, &map, &target);
+    if (reason == NULL && info->features_length != 0)
+    {
+        CBuiltinIntrinsicFeature table[BUSTER_ARRAY_LENGTH(predefines_features)];
+        for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(predefines_features); i += 1)
+        {
+            table[i] = (CBuiltinIntrinsicFeature){
+                .name = predefines_features[i].name,
+                .name_length = (uint32_t)strlen(predefines_features[i].name),
+                .available = predefines_has(map, i),
+            };
+        }
+        CBuiltinIntrinsicFeatureFrame frames[8];
+        const CBuiltinIntrinsicFeatureStatus status =
+            c_builtin_intrinsic_features_evaluate_valid(info->features, info->features_length, table, BUSTER_ARRAY_LENGTH(table), frames, BUSTER_ARRAY_LENGTH(frames));
+        reason = status != CBUILTIN_INTRINSIC_FEATURE_AVAILABLE ? "an x86 builtin whose target features the function lacks" : NULL;
+    }
+    // clang's constraints of the builtin's immediates (check_builtin_x86_rules: a rounding control's, an SAE's and a
+    // scale's sets, and a range): a call that breaks one is clang's error or its default-error warning.
+    uint32_t constraint = 0;
+    uint32_t constraint_end = (uint32_t)BUSTER_ARRAY_LENGTH(check_builtin_x86_rules);
+    while (constraint < constraint_end)
+    {
+        const uint32_t middle = constraint + (constraint_end - constraint) / 2;
+        if (check_builtin_x86_compare(info->name, info->name_length, check_builtin_x86_rules + middle) > 0)
+        {
+            constraint = middle + 1;
+        }
+        else
+        {
+            constraint_end = middle;
+        }
+    }
+    while (reason == NULL && constraint < BUSTER_ARRAY_LENGTH(check_builtin_x86_rules) && check_builtin_x86_compare(info->name, info->name_length, check_builtin_x86_rules + constraint) == 0)
+    {
+        const CheckBuiltinX86Rule* constrained = check_builtin_x86_rules + constraint;
+        const uint32_t a = constrained->argument;
+        if (a >= argc || a >= BUSTER_C_TAPE_X86_ARGUMENTS || ((constant_bits >> a) & 1u) == 0)
+        {
+            reason = "an x86 builtin's immediate that isn't a constant";
+        }
+        else if (constrained->kind == CHECK_BUILTIN_X86_CONSTRAINT_RANGE)
+        {
+            reason = constants[a] < (int64_t)constrained->low || constants[a] > (int64_t)constrained->high ? "an x86 builtin's immediate outside its range" : NULL;
+        }
+        else
+        {
+            reason = constants[a] < 0 || constants[a] >= 16 || ((constrained->accepted >> constants[a]) & 1u) == 0 ? "an x86 builtin's immediate outside its set" : NULL;
+        }
+        constraint += 1;
+    }
+    // The immediates.
+    const uint32_t skipped = rule->immediate;
+    const uint32_t rounded = rule->rounding != CHECK_X86_ROUND_NONE && rule->rounding != CHECK_X86_ROUND_IMMEDIATE_SAE && argc != 0 ? argc - 1u : BUSTER_CHECK_X86_NO_IMMEDIATE;
+    const uint32_t paired = rule->immediate_extra != 0 ? rule->immediate_extra - 1u : BUSTER_CHECK_X86_NO_IMMEDIATE;
+    int64_t immediates[3] = { 0, 0, 0 };
+    uint32_t taken = 0;
+    for (uint32_t i = 0; reason == NULL && i < BUSTER_ARRAY_LENGTH(immediates); i += 1)
+    {
+        const uint32_t a = i == 0 ? skipped : i == 1 ? rounded : paired;
+        if (a < argc && a < BUSTER_C_TAPE_X86_ARGUMENTS)
+        {
+            immediates[i] = constants[a];
+            taken |= 1u << a;
+            reason = ((constant_bits >> a) & 1u) == 0 ? "an x86 builtin's immediate that isn't a constant" : NULL;
+        }
+        else if (a != BUSTER_CHECK_X86_NO_IMMEDIATE)
+        {
+            reason = "an x86 builtin without its immediate's argument";
+        }
+    }
+    uint64_t mask = 0;
+    if (reason == NULL && (rule->family == CHECK_X86_LOWER_MASK_UNARY || rule->family == CHECK_X86_LOWER_MASK_MERGE) && argc >= 3)
+    {
+        const uint32_t last = argc - 1u - (rounded != BUSTER_CHECK_X86_NO_IMMEDIATE ? 1u : 0u);
+        const uint32_t a = last == skipped ? last - 1u : last;
+        mask = a < BUSTER_C_TAPE_X86_ARGUMENTS && ((constant_bits >> a) & 1u) != 0 ? (uint64_t)constants[a] : 0;
+    }
+    Tier0Operation row;
+    memset(&row, 0, sizeof(row));
+    if (reason == NULL)
+    {
+        const uint64_t immediate = paired != BUSTER_CHECK_X86_NO_IMMEDIATE ? ((uint64_t)immediates[0] & 0xff) | (((uint64_t)immediates[2] & 0xff) << 8) : (uint64_t)immediates[0];
+        reason = check_x86_lower_row_of(&target, rule, immediate, rounded != BUSTER_CHECK_X86_NO_IMMEDIATE ? (uint64_t)immediates[1] : 4, mask, false, &row);
+    }
+    if (reason == NULL)
+    {
+        reason = check_driver_tape_x86_out(&row, out);
+        out->immediates = (uint8_t)taken;
+        out->zero_test = rule->zero_test;
+    }
+    return reason;
+}
+
+// CTapeRequest.x86_vector: the row of a vector operator at an element and a size (check_vector_lower_element_row), or
+// of a scalar's splat; one the full pipeline runs element by element (a division, a product or a shift of bytes) is its
+// own.
+static const char* check_driver_tape_x86_vector(void* context, const CTapeX86Vector* operation, const uint8_t* target_text, uint32_t target_length, CTapeX86Row* out)
+{
+    static const uint8_t ops[C_TAPE_X86_OPERATION_COUNT] = {
+        [C_TAPE_X86_ADD] = CHECK_OP_ADD,
+        [C_TAPE_X86_SUBTRACT] = CHECK_OP_SUBTRACT,
+        [C_TAPE_X86_MULTIPLY] = CHECK_OP_MULTIPLY,
+        [C_TAPE_X86_DIVIDE] = CHECK_OP_DIVIDE,
+        [C_TAPE_X86_REMAINDER] = CHECK_OP_REMAINDER,
+        [C_TAPE_X86_SHIFT_LEFT] = CHECK_OP_SHIFT_LEFT,
+        [C_TAPE_X86_SHIFT_RIGHT] = CHECK_OP_SHIFT_RIGHT,
+        [C_TAPE_X86_AND] = CHECK_OP_BIT_AND,
+        [C_TAPE_X86_OR] = CHECK_OP_BIT_OR,
+        [C_TAPE_X86_XOR] = CHECK_OP_BIT_XOR,
+        [C_TAPE_X86_LESS] = CHECK_OP_LESS,
+        [C_TAPE_X86_LESS_EQUAL] = CHECK_OP_LESS_EQUAL,
+        [C_TAPE_X86_GREATER] = CHECK_OP_GREATER,
+        [C_TAPE_X86_GREATER_EQUAL] = CHECK_OP_GREATER_EQUAL,
+        [C_TAPE_X86_EQUAL] = CHECK_OP_EQUAL,
+        [C_TAPE_X86_NOT_EQUAL] = CHECK_OP_NOT_EQUAL,
+    };
+    const PPOptions* options = (const PPOptions*)context;
+    PredefinesFeatures map;
+    X86Target target;
+    const char* reason = check_driver_tape_x86_target(options, target_text, target_length, &map, &target);
+    const CheckVectorElement element = {
+        .bytes = operation->element_bytes,
+        .floating = operation->floating,
+        .is_signed = operation->is_signed,
+    };
+    const bool splat = operation->operation == C_TAPE_X86_SPLAT;
+    const uint32_t op = splat ? (uint32_t)BUSTER_CHECK_VECTOR_SPLAT : operation->operation < C_TAPE_X86_OPERATION_COUNT ? ops[operation->operation] : 0u;
+    // A splat's scalar: the element's own type, an integer's widened to 32 bits by its sign (check_lower_vector_splat).
+    const uint8_t scalar_class = !splat ? (uint8_t)0 :
+                                 operation->floating ? (operation->element_bytes == 4 ? BUSTER_TYPED_CLASS_F32 : BUSTER_TYPED_CLASS_F64) :
+                                 operation->element_bytes == 8 ? (operation->is_signed ? BUSTER_TYPED_CLASS_I64 : BUSTER_TYPED_CLASS_U64) :
+                                                                 (operation->is_signed ? BUSTER_TYPED_CLASS_I32 : BUSTER_TYPED_CLASS_U32);
+    Tier0Operation row;
+    memset(&row, 0, sizeof(row));
+    memset(out, 0, sizeof(*out));
+    if (reason != NULL)
+    {
+    }
+    else if (op == 0 || (operation->bytes != 16 && operation->bytes != 32 && operation->bytes != 64) || (operation->floating && operation->element_bytes != 4 && operation->element_bytes != 8))
+    {
+        reason = "a vector operation the path has no row for";
+    }
+    else if (!splat && (check_vector_lower_lanewise(&target, op, element, operation->bytes) || check_vector_baseline_complement(&target, op, element) != 0))
+    {
+        reason = "a vector operator the full pipeline runs element by element";
+    }
+    else
+    {
+        reason = check_vector_lower_element_row(&target, false, op, element, operation->bytes, scalar_class, &row);
+    }
+    if (reason == NULL)
+    {
+        reason = check_driver_tape_x86_out(&row, out);
+    }
+    return reason;
+}
+
+// A row's role as the path's register (tier0_operation_register's, with a register for each vector role).
+static uint8_t check_driver_tape_x86_register(uint8_t role, uint32_t class, const CTapeX86Registers* registers)
+{
+    uint8_t reg = role;
+    if (tier0_vector_register_class(class))
+    {
+        reg = role < BUSTER_TIER0_ROLE_FLOATING(0)        ? registers->vectors[role & 15]
+              : role == BUSTER_TIER0_ROLE_FLOATING_RESULT ? registers->floating_result
+                                                          : registers->operands[role & 7];
+    }
+    else if (tier0_general_register_class(class))
+    {
+        reg = role == BUSTER_TIER0_ROLE_INTEGER_RESULT ? registers->integer_result
+              : role >= BUSTER_TIER0_ROLE_SCRATCH(0)   ? registers->scratch[role & 3]
+                                                       : registers->operands[role & 7];
+    }
+    return reg;
+}
+
+// CTapeRequest.x86_code: the row's records with their roles placed (tier0_operation_place's), checked and encoded.
+static int32_t check_driver_tape_x86_code(void* context, const CTapeX86Row* row, const CTapeX86Registers* registers, uint8_t* code)
+{
+    (void)context;
+    Tier0Operation operation;
+    memcpy(&operation, row->records, sizeof(operation));
+    X86Instruction placed[BUSTER_TIER0_OPERATION_RECORDS];
+    bool valid = operation.record_count <= BUSTER_TIER0_OPERATION_RECORDS && (x86_encoder_initialized || x86_encoder_initialize());
+    for (uint32_t r = 0; valid && r < operation.record_count; r += 1)
+    {
+        X86Instruction record = operation.records[r];
+        Tier0Fields fields = tier0_operation_fields(&record);
+        for (uint32_t k = 0; k < fields.count; k += 1)
+        {
+            // An opmask register is named by its number: a role there is a row of Tier 0's mask class, which the path
+            // doesn't ask for.
+            valid = valid && (fields.classes[k] != BUSTER_X86_CLASS_OPMASK || *fields.bytes[k] < 8) &&
+                    (tier0_vector_register_class(fields.classes[k]) || tier0_general_register_class(fields.classes[k]) || fields.classes[k] == BUSTER_X86_CLASS_OPMASK);
+            *fields.bytes[k] = check_driver_tape_x86_register(*fields.bytes[k], fields.classes[k], registers);
+        }
+        if (fields.is4)
+        {
+            const uint32_t reg = registers->vectors[(uint32_t)record.immediate >> 4 & 15];
+            record.immediate = (int32_t)((reg << 4) | ((uint32_t)record.immediate & 15));
+        }
+        valid = valid && (record.decorations & BUSTER_TIER0_DECORATION_ROLE) == 0;
+        placed[r] = record;
+    }
+    uint8_t bytes[BUSTER_X86_ENCODER_CAPACITY(BUSTER_TIER0_OPERATION_RECORDS)];
+    int64_t length = -1;
+    if (valid && x86_validate(placed, operation.record_count) == operation.record_count)
+    {
+        length = operation.record_count != 0 ? x86_encode(placed, operation.record_count, bytes, sizeof(bytes), NULL, NULL) : 0;
+    }
+    if (length >= 0 && length <= (int64_t)BUSTER_C_TAPE_X86_CODE)
+    {
+        memcpy(code, bytes, (size_t)length);
+    }
+    return length >= 0 && length <= (int64_t)BUSTER_C_TAPE_X86_CODE ? (int32_t)length : -1;
+}
+
 // The tape path's library functions (#4383, CTapeRequest.library_prototype): the catalogue's row of the name with
 // attribute f where the unit's language and options enable it, as the full pipeline's check of a declaration of the name
 // finds it (check_input_library_first_declaration). The catalogue's filter answers most names, and its exact table the
@@ -18724,6 +19079,10 @@ static CTapeRequest check_driver_tape_request(const PPOptions* options, const PP
         .feature_context = (void*)(uintptr_t)options,
         .library_prototype = check_driver_tape_library_prototype,
         .target_covers = check_driver_tape_target_covers,
+        .x86_builtin = check_driver_tape_x86_builtin,
+        .x86_row = check_driver_tape_x86_row,
+        .x86_code = check_driver_tape_x86_code,
+        .x86_vector = check_driver_tape_x86_vector,
         .assemble = c_tape_assemble,
     };
     return request;

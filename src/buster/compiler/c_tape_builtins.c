@@ -44,6 +44,173 @@
 
 static uint32_t tape_cc_builtin_library(TapeCC* cc, uint32_t ident);
 
+// An x86 builtin bound by its row (#4252, tape_cc_x86_bind): TAPE_BUILTIN_ROW + its place among the unit's, with
+// TAPE_BUILTIN_ROW_PURE where clang's record of it says const or pure. Below the library builtins' numbers, which a
+// test of a row's (`>= TAPE_BUILTIN_ROW`) excludes where a library builtin's value can reach it.
+#define TAPE_BUILTIN_ROW 0x10000000u
+#define TAPE_BUILTIN_ROW_PURE 0x08000000u
+#define TAPE_BUILTIN_ROW_INDEX 0xffffu
+
+// An x86 builtin of one instruction that names its registers or has no row (#4252): TAPE_BUILTIN_LEAF + its TapeLeaf,
+// with TAPE_BUILTIN_LEAF_PURE where clang's record says const (a count's). Past the late builtins' numbers.
+#define TAPE_BUILTIN_LEAF 0x20000u
+#define TAPE_BUILTIN_LEAF_PURE 0x100u
+#define TAPE_BUILTIN_LEAF_INDEX 0xffu
+_Static_assert((uint32_t)CBUILTIN_COUNT <= TAPE_BUILTIN_LEAF - TAPE_BUILTIN_LATE && TAPE_BUILTIN_LATE_DEBUGTRAP < TAPE_BUILTIN_LEAF - TAPE_BUILTIN_LATE,
+               "the late builtins' numbers end before the leaves'");
+_Static_assert((TAPE_BUILTIN_ROW | TAPE_BUILTIN_ROW_PURE | TAPE_BUILTIN_ROW_INDEX) < TAPE_BUILTIN_LIBRARY, "the rows' numbers end before the library builtins'");
+
+typedef enum TapeLeaf
+{
+    TAPE_LEAF_PAUSE,
+    TAPE_LEAF_LFENCE,
+    TAPE_LEAF_MFENCE,
+    TAPE_LEAF_SFENCE,
+    TAPE_LEAF_GETCSR,
+    TAPE_LEAF_SETCSR,
+    TAPE_LEAF_CLFLUSH,
+    TAPE_LEAF_RDTSC,
+    TAPE_LEAF_RDPMC,
+    TAPE_LEAF_LZCNT32,
+    TAPE_LEAF_LZCNT64,
+    TAPE_LEAF_TZCNT32,
+    TAPE_LEAF_TZCNT64,
+    TAPE_LEAF_PREFETCH,        // _mm_prefetch's function, which its header's macro stands before: declared, and no call's
+    TAPE_LEAF_COUNT
+} TapeLeaf;
+
+typedef struct TapeLeafName TapeLeafName;
+struct TapeLeafName
+{
+    const char* text;
+    uint8_t leaf;
+    uint8_t declared;          // clang's builtin of a function its header declares, and no name's without the declaration
+};
+
+// The names clang 23 takes for them: __builtin_ia32_ ones and __rdtsc without a declaration, and the functions that
+// xmmintrin.h and emmintrin.h declare (clang's library builtins of the target: a declaration of another type is its
+// error, and a call is the instruction, no function's).
+static const TapeLeafName tape_leaf_names[] = {
+    { "_mm_pause", TAPE_LEAF_PAUSE, 1 },
+    { "_mm_lfence", TAPE_LEAF_LFENCE, 1 },
+    { "_mm_mfence", TAPE_LEAF_MFENCE, 1 },
+    { "_mm_sfence", TAPE_LEAF_SFENCE, 1 },
+    { "_mm_getcsr", TAPE_LEAF_GETCSR, 1 },
+    { "_mm_setcsr", TAPE_LEAF_SETCSR, 1 },
+    { "_mm_clflush", TAPE_LEAF_CLFLUSH, 1 },
+    { "_mm_prefetch", TAPE_LEAF_PREFETCH, 1 },
+    { "__rdtsc", TAPE_LEAF_RDTSC, 1 },
+    { "__builtin_ia32_pause", TAPE_LEAF_PAUSE, 0 },
+    { "__builtin_ia32_lfence", TAPE_LEAF_LFENCE, 0 },
+    { "__builtin_ia32_mfence", TAPE_LEAF_MFENCE, 0 },
+    { "__builtin_ia32_sfence", TAPE_LEAF_SFENCE, 0 },
+    { "__builtin_ia32_stmxcsr", TAPE_LEAF_GETCSR, 0 },
+    { "__builtin_ia32_ldmxcsr", TAPE_LEAF_SETCSR, 0 },
+    { "__builtin_ia32_clflush", TAPE_LEAF_CLFLUSH, 0 },
+    { "__rdtsc", TAPE_LEAF_RDTSC, 0 },
+    { "__builtin_ia32_rdtsc", TAPE_LEAF_RDTSC, 0 },
+    { "__builtin_ia32_rdpmc", TAPE_LEAF_RDPMC, 0 },
+    { "__builtin_ia32_lzcnt_u32", TAPE_LEAF_LZCNT32, 0 },
+    { "__builtin_ia32_lzcnt_u64", TAPE_LEAF_LZCNT64, 0 },
+    { "__builtin_ia32_tzcnt_u32", TAPE_LEAF_TZCNT32, 0 },
+    { "__builtin_ia32_tzcnt_u64", TAPE_LEAF_TZCNT64, 0 },
+};
+
+// A leaf's prototype: its result, and its one parameter where it has one (0: none). The pointer is clflush's, a
+// `const void*`, made where it is asked.
+typedef struct TapeLeafInfo TapeLeafInfo;
+struct TapeLeafInfo
+{
+    uint32_t result;
+    uint32_t param;
+    bool pointer;
+    bool pure;
+};
+
+static const TapeLeafInfo tape_leaf_infos[TAPE_LEAF_COUNT] = {
+    [TAPE_LEAF_PAUSE] = { BUSTER_TAPE_T_VOID, 0, false, false },
+    [TAPE_LEAF_LFENCE] = { BUSTER_TAPE_T_VOID, 0, false, false },
+    [TAPE_LEAF_MFENCE] = { BUSTER_TAPE_T_VOID, 0, false, false },
+    [TAPE_LEAF_SFENCE] = { BUSTER_TAPE_T_VOID, 0, false, false },
+    [TAPE_LEAF_GETCSR] = { BUSTER_TAPE_T_UINT, 0, false, false },
+    [TAPE_LEAF_SETCSR] = { BUSTER_TAPE_T_VOID, BUSTER_TAPE_T_UINT, false, false },
+    [TAPE_LEAF_CLFLUSH] = { BUSTER_TAPE_T_VOID, 0, true, false },
+    [TAPE_LEAF_RDTSC] = { BUSTER_TAPE_T_ULLONG, 0, false, false },
+    [TAPE_LEAF_RDPMC] = { BUSTER_TAPE_T_LLONG, BUSTER_TAPE_T_INT, false, false },
+    [TAPE_LEAF_LZCNT32] = { BUSTER_TAPE_T_UINT, BUSTER_TAPE_T_UINT, false, true },
+    [TAPE_LEAF_LZCNT64] = { BUSTER_TAPE_T_ULLONG, BUSTER_TAPE_T_ULLONG, false, true },
+    [TAPE_LEAF_TZCNT32] = { BUSTER_TAPE_T_UINT, BUSTER_TAPE_T_UINT, false, true },
+    [TAPE_LEAF_TZCNT64] = { BUSTER_TAPE_T_ULLONG, BUSTER_TAPE_T_ULLONG, false, true },
+    [TAPE_LEAF_PREFETCH] = { BUSTER_TAPE_T_VOID, BUSTER_TAPE_T_INT, true, false },
+};
+
+// The leaf a name is, a declared function's or not; TAPE_LEAF_COUNT for none.
+static __attribute__((noinline, cold)) uint32_t tape_leaf_of(const char* text, uint32_t length, bool declared)
+{
+    uint32_t leaf = TAPE_LEAF_COUNT;
+    for (uint32_t i = 0; i < sizeof(tape_leaf_names) / sizeof(tape_leaf_names[0]) && leaf == TAPE_LEAF_COUNT; i += 1)
+    {
+        const TapeLeafName* const name = tape_leaf_names + i;
+        if ((name->declared != 0) == declared && strlen(name->text) == length && memcmp(name->text, text, length) == 0)
+        {
+            leaf = name->leaf;
+        }
+    }
+    return leaf;
+}
+
+static TapeValue tape_leaf_value(uint32_t leaf)
+{
+    return (TapeValue){ .type = BUSTER_TAPE_T_UNSUPPORTED, .kind = TAPE_VALUE_BUILTIN,
+                        .imm = (int64_t)(TAPE_BUILTIN_LEAF | (tape_leaf_infos[leaf].pure ? TAPE_BUILTIN_LEAF_PURE : 0u) | leaf) };
+}
+
+// A first declaration, with external linkage, of a name `_mm_...` or `__rdtsc` (tape_cc_library_declaration): where
+// the name is one of the target's library builtins above, a function's declaration of its type binds the name to the
+// leaf for the rest of the unit, and makes no symbol (a call is the instruction; the path declared an undefined
+// function before, which no library has). One of another type is clang's error ("conflicting types"), and so is an
+// object ("redefinition as different kind of symbol"). Whether the name was one.
+static __attribute__((noinline, cold)) bool tape_cc_leaf_declared(TapeCC* cc, uint32_t name, uint32_t type, bool is_function)
+{
+    const TapeIdents* const names = cc->tape->names;
+    const uint32_t leaf = tape_leaf_of(tape_ident_text(names, name), tape_ident_length(names, name), true);
+    if (leaf != TAPE_LEAF_COUNT && !is_function)
+    {
+        tape_cc_bail(cc, "an object named as an x86 intrinsic's function (redefinition as different kind of symbol)");
+    }
+    else if (leaf != TAPE_LEAF_COUNT && cc->scope_depth != 0)
+    {
+        // (The binding is the unit's, and a block's declaration ends with its block.)
+        tape_cc_bail(cc, "a block's declaration of an x86 intrinsic's function");
+    }
+    else if (leaf != TAPE_LEAF_COUNT)
+    {
+        const TapeLeafInfo* const info = tape_leaf_infos + leaf;
+        const TapeType* const function = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+        const uint32_t pointee = (leaf == TAPE_LEAF_PREFETCH ? BUSTER_TAPE_T_CHAR : BUSTER_TAPE_T_VOID) | BUSTER_TAPE_TYPE_CONST;
+        const uint32_t count = (info->pointer ? 1u : 0u) + (info->param != 0 ? 1u : 0u);
+        bool same = (function->flags & (BUSTER_TAPE_TYPE_VARIADIC | BUSTER_TAPE_TYPE_OLD_STYLE)) == 0 && function->count == count &&
+                    tape_cc_types_compatible(cc, tape_cc_unqualified(function->inner), info->result);
+        if (same && info->pointer)
+        {
+            same = tape_cc_types_compatible(cc, tape_cc_unqualified(cc->params[function->first]), tape_cc_pointer_to(cc, pointee));
+        }
+        if (same && info->param != 0)
+        {
+            same = tape_cc_types_compatible(cc, tape_cc_unqualified(cc->params[function->first + count - 1u]), info->param);
+        }
+        if (!same)
+        {
+            tape_cc_bail(cc, "a declaration of an x86 intrinsic's function with another type (conflicting types)");
+        }
+        else
+        {
+            cc->bindings[name] = tape_leaf_value(leaf);
+        }
+    }
+    return leaf != TAPE_LEAF_COUNT;
+}
+
 static bool tape_builtin_late_taken(uint32_t id)
 {
     bool taken = false;
@@ -109,10 +276,19 @@ static __attribute__((noinline, cold)) void tape_cc_builtin_late(TapeCC* cc, Tap
         cc->bindings[ident] = bound;
         *v = bound;
     }
-    else
+    else if (!tape_cc_x86_bind(cc, v, ident))
     {
-        tape_cc_bail(cc, "a name that isn't declared");
-        *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
+        const uint32_t leaf = tape_leaf_of(tape_ident_text(names, ident), tape_ident_length(names, ident), false);
+        if (leaf != TAPE_LEAF_COUNT)
+        {
+            cc->bindings[ident] = tape_leaf_value(leaf);
+            *v = cc->bindings[ident];
+        }
+        else
+        {
+            tape_cc_bail(cc, "a name that isn't declared");
+            *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
+        }
     }
 }
 
@@ -192,12 +368,21 @@ static inline uint32_t tape_builtin_calls(uint32_t builtin)
                           (UINT64_C(1) << TAPE_BUILTIN_BSWAP16) | (UINT64_C(1) << TAPE_BUILTIN_BSWAP32) | (UINT64_C(1) << TAPE_BUILTIN_BSWAP64) |
                           (UINT64_C(1) << TAPE_BUILTIN_POPCOUNT) | (UINT64_C(1) << TAPE_BUILTIN_POPCOUNTLL) | (UINT64_C(1) << TAPE_BUILTIN_ROTL32) |
                           (UINT64_C(1) << TAPE_BUILTIN_ROTL64) | (UINT64_C(1) << TAPE_BUILTIN_ROTR32) | (UINT64_C(1) << TAPE_BUILTIN_ROTR64) |
-                          (UINT64_C(1) << TAPE_BUILTIN_INFL) | (UINT64_C(1) << TAPE_BUILTIN_NANL) | (UINT64_C(1) << TAPE_BUILTIN_ISNAN);
+                          (UINT64_C(1) << TAPE_BUILTIN_INFL) | (UINT64_C(1) << TAPE_BUILTIN_NANL) | (UINT64_C(1) << TAPE_BUILTIN_ISNAN) |
+                          (UINT64_C(1) << TAPE_BUILTIN_BIT_CAST);
     const uint64_t noreturn = (UINT64_C(1) << TAPE_BUILTIN_UNREACHABLE) | (UINT64_C(1) << TAPE_BUILTIN_TRAP);
     uint32_t calls = 0;
     if (builtin < TAPE_BUILTIN_VECTOR)
     {
         calls = (((pure >> builtin) & 1u) != 0 ? BUSTER_TAPE_CALL_PURE : 0u) | (((noreturn >> builtin) & 1u) != 0 ? BUSTER_TAPE_CALL_NORETURN : 0u);
+    }
+    else if (builtin >= TAPE_BUILTIN_ROW)
+    {
+        calls = (builtin & TAPE_BUILTIN_ROW_PURE) != 0 ? BUSTER_TAPE_CALL_PURE : 0u;
+    }
+    else if (builtin >= TAPE_BUILTIN_LEAF)
+    {
+        calls = (builtin & TAPE_BUILTIN_LEAF_PURE) != 0 ? BUSTER_TAPE_CALL_PURE : 0u;
     }
     else if (builtin >= TAPE_BUILTIN_LATE)
     {
@@ -877,6 +1062,161 @@ static TapeValue tape_cc_builtin_machine(TapeCC* cc, uint32_t id, TapeValue* arg
 }
 
 // A call of a builtin bound here (tape_cc_builtin): `id` its catalog identity.
+// A leaf's call (#4252): its argument against its prototype as a call's is against its parameter, then its
+// instruction, as clang's code for the builtin computes it on any x86-64:
+//   pause, lfence, mfence, sfence      the instruction
+//   stmxcsr, ldmxcsr                   of a slot of the frame, the control word's value there
+//   clflush                            of the line at the pointer
+//   rdtsc, rdpmc                       edx:eax as one value in rax (rdpmc's counter in ecx)
+//   lzcnt, tzcnt                       the count from bsr or bsf, and the width for 0 (clang lowers them to llvm.ctlz and
+//                                      llvm.cttz with a defined zero): 2 * width - 1 in the register where bsr found no
+//                                      bit, then its xor with width - 1 (the highest bit's index gives the count, and
+//                                      2 * width - 1 the width); bsf's, the width itself. A unit that includes the
+//                                      intrinsic headers has tzcnt bound to c_tape_vector.c's TAPE_VB_TZCNT_* first;
+//                                      one that doesn't, here.
+static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_leaf(TapeCC* cc, uint32_t leaf, TapeValue* args, uint32_t argc)
+{
+    BUSTER_TAPE_STREAM_REFUSE(cc, "an x86 builtin of one instruction (c_tape_builtins.c)");
+    TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
+    const TapeLeafInfo* const info = tape_leaf_infos + leaf;
+    const uint32_t count = info->param != 0 || info->pointer ? 1u : 0u;
+    uint32_t from = TAPE_CLASS_VOID;
+    if (cc->constant != 0)
+    {
+        tape_cc_bail(cc, "an x86 builtin in a constant expression");
+    }
+    else if (leaf == TAPE_LEAF_PREFETCH)
+    {
+        tape_cc_bail(cc, "a call of _mm_prefetch's function, and not of its header's macro");
+    }
+    else if (info->pure && argc == 1u && (args->kind == TAPE_VALUE_IMM || (args->flags & BUSTER_TAPE_VALUE_KNOWN) != 0))
+    {
+        // clang evaluates lzcnt and tzcnt of a constant (constexpr builtins) and may warn of the count it gets
+        // (-Wconstant-conversion), which the path, counting at run time, can't do.
+        tape_cc_bail(cc, "a count of zeros of a constant, which clang folds");
+    }
+    else if (argc != count)
+    {
+        tape_cc_bail(cc, "an x86 builtin's argument count");
+    }
+    else if (count != 0)
+    {
+        from = tape_cc_decay(cc, args);
+        if (args->kind == TAPE_VALUE_FLAGS)
+        {
+            tape_cc_flags_to_reg(cc, args);
+        }
+        if (info->pointer)
+        {
+            const uint32_t to_type = tape_cc_pointer_to(cc, BUSTER_TAPE_T_VOID | BUSTER_TAPE_TYPE_CONST);
+            if (from != TAPE_CLASS_PTR)
+            {
+                tape_cc_bail(cc, "an x86 builtin's argument that isn't a pointer, for a pointer's parameter");
+            }
+            else if (BUSTER_TAPE_POINTERS_DIFFER(args->type, to_type, from))
+            {
+                tape_cc_qualifier_check(cc, args, to_type);
+            }
+        }
+        else if (!tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER))
+        {
+            tape_cc_bail(cc, "an x86 builtin's argument that isn't an integer, for an integer's parameter");
+        }
+        else if (BUSTER_TAPE_TYPES_DIFFER(args->type, info->param))
+        {
+            const uint32_t to = tape_cc_class(cc, info->param);
+            if (BUSTER_TAPE_CONVERSION_TARGET(from, to) && BUSTER_TAPE_CONVERSION_SUSPECT(args, from, to, 0u))
+            {
+                tape_cc_conversion_check(cc, args, info->param, 0u, BUSTER_TAPE_GATE_EVALUATED);
+            }
+            if (BUSTER_TAPE_ENUMS_DIFFER(args->type, info->param))
+            {
+                tape_cc_enum_conversion(cc, args->type, info->param);
+            }
+        }
+    }
+    if (cc->bail == NULL)
+    {
+        switch (leaf)
+        {
+            case TAPE_LEAF_PAUSE:
+                tape_x_byte(cc, 0xf3);
+                tape_x_byte(cc, 0x90);
+                break;
+            case TAPE_LEAF_LFENCE:
+            case TAPE_LEAF_MFENCE:
+            case TAPE_LEAF_SFENCE:
+                tape_x_byte(cc, 0x0f);
+                tape_x_byte(cc, 0xae);
+                tape_x_byte(cc, leaf == TAPE_LEAF_LFENCE ? 0xe8u : leaf == TAPE_LEAF_MFENCE ? 0xf0u : 0xf8u);
+                break;
+            case TAPE_LEAF_GETCSR:
+            {
+                const int32_t slot = tape_cc_temp_slot(cc, 4, 4);
+                tape_x_rb(cc, 0xae | BUSTER_TAPE_X_0F, 3, TAPE_RBP, slot);
+                result = (TapeValue){ .type = info->result, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
+                break;
+            }
+            case TAPE_LEAF_SETCSR:
+            {
+                const int32_t slot = tape_cc_temp_slot(cc, 4, 4);
+                tape_cc_load_into(cc, args, from, TAPE_CLASS_U32, TAPE_R11);
+                args->kind = TAPE_VALUE_VOID;
+                tape_x_rb(cc, 0x89, TAPE_R11, TAPE_RBP, slot);
+                tape_x_rb(cc, 0xae | BUSTER_TAPE_X_0F, 2, TAPE_RBP, slot);
+                break;
+            }
+            case TAPE_LEAF_CLFLUSH:
+                tape_cc_load_into(cc, args, from, TAPE_CLASS_U64, TAPE_R11);
+                args->kind = TAPE_VALUE_VOID;
+                tape_x_rb(cc, 0xae | BUSTER_TAPE_X_0F, 7, TAPE_R11, 0);
+                break;
+            case TAPE_LEAF_RDTSC:
+            case TAPE_LEAF_RDPMC:
+                // rax and rdx are the instruction's, and rcx the counter's: each taken as it is evicted.
+                tape_cc_gp_evict(cc, TAPE_RAX);
+                tape_cc_gp_take(cc, TAPE_RAX);
+                tape_cc_gp_evict(cc, TAPE_RDX);
+                tape_cc_gp_take(cc, TAPE_RDX);
+                if (leaf == TAPE_LEAF_RDPMC)
+                {
+                    tape_cc_gp_evict(cc, TAPE_RCX);
+                    tape_cc_gp_take(cc, TAPE_RCX);
+                    tape_cc_load_into(cc, args, from, TAPE_CLASS_I32, TAPE_RCX);
+                    args->kind = TAPE_VALUE_VOID;
+                }
+                tape_x_byte(cc, 0x0f);
+                tape_x_byte(cc, leaf == TAPE_LEAF_RDTSC ? 0x31u : 0x33u);
+                tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 4, TAPE_RDX);
+                tape_x_imm8(cc, 32);
+                tape_x_rr(cc, 0x09 | BUSTER_TAPE_X_W, TAPE_RDX, TAPE_RAX);
+                cc->gp_free |= (1u << TAPE_RDX) | (leaf == TAPE_LEAF_RDPMC ? 1u << TAPE_RCX : 0u);
+                result = (TapeValue){ .type = info->result, .kind = TAPE_VALUE_REG, .reg = TAPE_RAX };
+                break;
+            default:
+            {
+                const bool wide = leaf == TAPE_LEAF_LZCNT64 || leaf == TAPE_LEAF_TZCNT64;
+                const bool leading = leaf == TAPE_LEAF_LZCNT32 || leaf == TAPE_LEAF_LZCNT64;
+                const uint32_t width = wide ? 64u : 32u;
+                const uint32_t w = wide ? BUSTER_TAPE_X_W : 0u;
+                tape_cc_load_into(cc, args, from, wide ? TAPE_CLASS_U64 : TAPE_CLASS_U32, TAPE_R11);
+                args->kind = TAPE_VALUE_VOID;
+                const uint32_t reg = tape_cc_gp_alloc(cc);
+                tape_x_rr(cc, (leading ? 0xbdu : 0xbcu) | BUSTER_TAPE_X_0F | w, reg, TAPE_R11);
+                tape_x_mov_ri(cc, TAPE_R11, leading ? (int64_t)(2u * width - 1u) : (int64_t)width, true);
+                tape_x_rr(cc, 0x44 | BUSTER_TAPE_X_0F | w, reg, TAPE_R11);
+                if (leading)
+                {
+                    tape_x_alu_ri(cc, TAPE_ALU_XOR, reg, (int32_t)(width - 1u), wide);
+                }
+                result = (TapeValue){ .type = info->result, .kind = TAPE_VALUE_REG, .reg = (uint8_t)reg };
+                break;
+            }
+        }
+    }
+    return result;
+}
+
 static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_late_call(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc)
 {
     // The typed stream's sink (#4191) writes none of these: the function is the lowering's.

@@ -136,6 +136,154 @@ static __attribute__((noinline, cold)) bool tape_cc_record_holds_vector_walk(con
     return holds;
 }
 
+// How the System V convention passes and returns a record that holds a vector (#4252), as clang's X86_64ABIInfo
+// classifies it: whole in one vector register, like the vector, where every member that takes room is a vector as
+// large as the record, at its start (SSE then SSEUP: `struct { __m256i v; }`, a union of an __m512i and an __m512d,
+// one of those in a record or an array of one); in memory where it is longer than 16 bytes otherwise. A record of 16
+// bytes whose eightbytes meet another class (a union of an __m128i and four ints is two INTEGERs) the path leaves.
+// (BUSTER_TAPE_VECTOR_RECORD_MEMORY, _OTHER, or the vector's bytes: c_tape_values.c.)
+static __attribute__((noinline, cold)) uint32_t tape_cc_vector_record(const TapeCC* cc, uint32_t type)
+{
+    // An explicit stack of the records to look into (no recursion over the input's types).
+    uint32_t stack[32];
+    uint32_t depth = 0;
+    const uint32_t size = tape_cc_size(cc, type);
+    bool whole = size == 16u || size == 32u || size == 64u;
+    bool found = false;
+    stack[depth++] = type;
+    while (depth != 0 && whole)
+    {
+        const TapeType* const record = cc->types + (stack[--depth] >> BUSTER_TAPE_TYPE_SHIFT);
+        for (uint32_t m = 0; m < record->count && whole; m += 1)
+        {
+            uint32_t member = cc->members[record->first + m].type;
+            const uint32_t offset = cc->members[record->first + m].offset;
+            uint64_t count = 1;
+            while (tape_cc_class(cc, member) == TAPE_CLASS_ARRAY)
+            {
+                count *= cc->types[member >> BUSTER_TAPE_TYPE_SHIFT].count;
+                member = cc->types[member >> BUSTER_TAPE_TYPE_SHIFT].inner;
+            }
+            const uint32_t member_size = tape_cc_size(cc, member);
+            if (count == 0 || member_size == 0)
+            {
+                // (A member of no bytes is no eightbyte's.)
+            }
+            else if (count != 1u || offset != 0 || member_size != size || tape_cc_class(cc, member) != TAPE_CLASS_RECORD)
+            {
+                whole = false;
+            }
+            else if (tape_cc_is_vector(cc, member))
+            {
+                found = true;
+            }
+            else if (depth < 32u)
+            {
+                stack[depth++] = member;
+            }
+            else
+            {
+                whole = false;
+            }
+        }
+    }
+    return whole && found ? size : (size > 16u ? BUSTER_TAPE_VECTOR_RECORD_MEMORY : BUSTER_TAPE_VECTOR_RECORD_OTHER);
+}
+
+// Whether a type is a vector or holds one: in a record's member, or an array's element.
+static __attribute__((noinline, cold)) bool tape_cc_holds_vector(const TapeCC* cc, uint32_t type)
+{
+    for (uint32_t steps = 0; steps < 8u && tape_cc_class(cc, type) == TAPE_CLASS_ARRAY; steps += 1)
+    {
+        type = cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner;
+    }
+    return tape_cc_class(cc, type) == TAPE_CLASS_ARRAY || tape_cc_is_vector(cc, type) || tape_cc_record_holds_vector_walk(cc, type);
+}
+
+// What clang may know (#4252). It folds an operation on vectors it knows (an element at a constant index, an x86
+// builtin, an operator) and may warn of the scalar it gets (-Wconstant-conversion, -Warray-bounds, -Wdivision-by-zero),
+// which the path, making the scalar at run time, can't do: where a scalar is read out of operands clang may know, the
+// unit leaves. It may know a constant; a compound literal's object, a const vector an initializer it knows set, and a
+// result made of such alone (BUSTER_TAPE_VALUE_KNOWN); and a const object in a function, or a unit's static one, where
+// a const array or record holding vectors was initialized so (TapeCC.vector_const_function, vector_const_unit: their
+// elements and members carry no mark). Not known: what a pointer the program made reaches, a call's result (a header's
+// inline function's too), a statement expression's, an object that isn't const.
+static inline bool tape_cc_vector_known(const TapeCC* cc, const TapeValue* v)
+{
+    bool known = v->kind == TAPE_VALUE_IMM;
+    if (!known && ((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) != 0)
+    {
+        const bool is_const = (v->type & BUSTER_TAPE_TYPE_CONST) != 0;
+        known = (v->flags & BUSTER_TAPE_VALUE_KNOWN) != 0 ||
+                (is_const && (v->kind == TAPE_VALUE_GLOBAL ? cc->vector_const_unit != 0 : cc->vector_const_function == cc->function_start + 1u));
+    }
+    return known;
+}
+
+// Whether clang may know every one of a builtin's operands, and so its result.
+static bool tape_cc_vector_all_known(const TapeCC* cc, const TapeValue* operands, uint32_t count)
+{
+    bool known = count != 0;
+    for (uint32_t i = 0; i < count && known; i += 1)
+    {
+        known = tape_cc_vector_known(cc, operands + i);
+    }
+    return known;
+}
+
+// A value marked as one clang may know.
+static inline void tape_cc_vector_mark(TapeCC* cc, TapeValue* v)
+{
+    if (((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) != 0 && tape_cc_class(cc, v->type) == TAPE_CLASS_RECORD)
+    {
+        v->flags |= BUSTER_TAPE_VALUE_KNOWN;
+    }
+}
+
+// A compound literal's object, where it holds a vector: one clang may know (whatever its elements are).
+static __attribute__((noinline, cold)) void tape_cc_vector_literal(TapeCC* cc, TapeValue* value)
+{
+    if (tape_cc_holds_vector(cc, value->type))
+    {
+        if (tape_cc_class(cc, value->type) == TAPE_CLASS_RECORD)
+        {
+            tape_cc_vector_mark(cc, value);
+        }
+        else
+        {
+            // (An array's elements carry no mark.)
+            cc->vector_const_function = cc->function_start + 1u;
+        }
+    }
+}
+
+// An object declared with an initializer, `known` where clang may know what it set (constants alone, or a value marked
+// so, its own or the value it copied; a static object's always): a const vector's binding is marked, and a const array or record that holds vectors
+// marks its function, or the unit.
+static __attribute__((noinline, cold)) void tape_cc_vector_declared(TapeCC* cc, uint32_t name, uint32_t type, bool known, bool is_static)
+{
+    uint32_t element = type;
+    for (uint32_t steps = 0; steps < 8u && tape_cc_class(cc, element) == TAPE_CLASS_ARRAY; steps += 1)
+    {
+        element = cc->types[element >> BUSTER_TAPE_TYPE_SHIFT].inner;
+    }
+    if (known && tape_cc_class(cc, element) == TAPE_CLASS_RECORD && (element & BUSTER_TAPE_TYPE_CONST) != 0 && tape_cc_holds_vector(cc, element))
+    {
+        if (element == type && tape_cc_is_vector(cc, type))
+        {
+            cc->bindings[name].flags |= BUSTER_TAPE_VALUE_KNOWN;
+        }
+        else if (is_static)
+        {
+            cc->vector_const_unit = 1;
+        }
+        else
+        {
+            cc->vector_const_function = cc->function_start + 1u;
+        }
+    }
+}
+
 // The signed integer basic type of `size` bytes: a comparison's lanes.
 static uint32_t tape_cc_vector_signed(uint32_t size)
 {
@@ -366,11 +514,156 @@ static void tape_v_ones(TapeCC* cc, uint32_t reg, uint32_t bytes)
 
 // `a op b` on two vectors of one size (c_tape_values.c's refusal of non-scalar operands): the result replaces `a`.
 // False where they aren't vectors.
+static TapeValue tape_cc_row_run(TapeCC* cc, const CTapeX86Row* row, TapeValue** operands, const uint32_t* types, uint32_t count, uint32_t result_type);
+static inline const uint8_t* tape_cc_row_target(const TapeCC* cc, uint32_t* length);
+
+// The driver's row of an operation (CTapeX86Operation) on vectors of `vector`'s type (CTapeRequest.x86_vector), run on
+// `operands`: its value of `result_type`, or the unit leaves where the full pipeline has no row for it.
+static __attribute__((noinline, cold)) TapeValue tape_cc_vector_row(TapeCC* cc, uint32_t operation, uint32_t vector, TapeValue** operands, const uint32_t* types, uint32_t count, uint32_t result_type)
+{
+    const uint32_t element = tape_cc_vector_element(cc, vector);
+    const uint32_t cls = tape_cc_class(cc, element);
+    const CTapeX86Vector request = {
+        .operation = (uint8_t)operation,
+        .element_bytes = (uint8_t)tape_cc_size(cc, element),
+        .bytes = (uint8_t)tape_cc_size(cc, vector),
+        .floating = tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT),
+        .is_signed = tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED),
+    };
+    TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
+    CTapeX86Row row;
+    uint32_t target_length = 0;
+    const uint8_t* const target = tape_cc_row_target(cc, &target_length);
+    const char* const reason = cc->request->x86_vector == NULL || operation == C_TAPE_X86_NONE ? "a vector operator the path doesn't make" :
+        cc->request->x86_vector(cc->request->feature_context, &request, target, target_length, &row);
+    if (reason != NULL)
+    {
+        tape_cc_bail(cc, reason);
+    }
+    else
+    {
+        result = tape_cc_row_run(cc, &row, operands, types, count, result_type);
+    }
+    return result;
+}
+
+// A basic integer type's conversion rank, from a char's 1 to a long long's 5; 0 for any other type.
+static uint32_t tape_integer_rank(uint32_t type)
+{
+    const uint32_t basic = tape_cc_unqualified(type) >> BUSTER_TAPE_TYPE_SHIFT;
+    uint32_t rank = 0;
+    if ((type & BUSTER_TAPE_TYPE_DEPTH) == 0)
+    {
+        rank = basic >= TAPE_BASIC_CHAR && basic <= TAPE_BASIC_UCHAR ? 1u : (basic >= TAPE_BASIC_SHORT && basic <= TAPE_BASIC_ULLONG ? 2u + (basic - TAPE_BASIC_SHORT) / 2u : 0u);
+    }
+    return rank;
+}
+
+// An operator's scalar operand `scalar` beside a vector of type `vector`, made a vector of that type with the scalar
+// in every element, as clang's GNU vectors have it: a shift's count, any integer, converted to the element's type from
+// its own bits (LLVM's shift promotion extends it with zeros); another operator's operand only where it converts to the
+// element's type without loss (clang's tryGCCVectorConvertAndSplat, read narrowly: an integer no wider than the
+// element, or a constant that is no negative number and takes fewer bits; a floating one of the element's type, or a
+// constant the element holds exactly). Anything else leaves, a shift of a scalar by a vector too.
+static __attribute__((noinline, cold)) void tape_cc_vector_splat(TapeCC* cc, uint32_t token, TapeValue* scalar, uint32_t vector, bool scalar_left)
+{
+    const uint32_t element = tape_cc_vector_element(cc, vector);
+    const uint32_t to = tape_cc_class(cc, element);
+    const uint32_t from = tape_cc_class(cc, scalar->type);
+    const uint32_t bits = tape_class_sizes[to] * 8u;
+    const bool shift = token == TAPE_SHL || token == TAPE_SHR;
+    const bool integers = tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER) && from != TAPE_CLASS_BOOL && tape_class_in(to, BUSTER_TAPE_CLASSES_INTEGER);
+    bool converts = false;
+    if (scalar->kind == TAPE_VALUE_FLAGS)
+    {
+        tape_cc_flags_to_reg(cc, scalar);
+    }
+    if (shift)
+    {
+        converts = integers && !scalar_left;
+    }
+    else if (integers)
+    {
+        const int64_t value = tape_imm_normalize(from, scalar->imm);
+        converts = scalar->kind == TAPE_VALUE_IMM ? (value >= 0 && (bits >= 64u || value < (INT64_C(1) << (bits - 1u)))) && from != TAPE_CLASS_U64 :
+                                                    tape_class_sizes[from] < tape_class_sizes[to] || (tape_integer_rank(scalar->type) != 0u && tape_integer_rank(scalar->type) <= tape_integer_rank(element));
+    }
+    else if (tape_class_in(from, BUSTER_TAPE_CLASSES_FLOAT) && tape_class_in(to, BUSTER_TAPE_CLASSES_FLOAT))
+    {
+        const double value = scalar->kind == TAPE_VALUE_IMM ? tape_imm_double(scalar->imm) : 0.0;
+        converts = from == to || (scalar->kind == TAPE_VALUE_IMM ? (double)(float)value == value : to == TAPE_CLASS_F64);
+    }
+    if (!converts)
+    {
+        tape_cc_bail(cc, "a vector operator's scalar operand the path doesn't splat");
+    }
+    else
+    {
+        if (shift && tape_class_in(from, BUSTER_TAPE_CLASSES_SIGNED))
+        {
+            // The count's own bits, extended with zeros.
+            const uint32_t plain = from == TAPE_CLASS_I8 ? TAPE_CLASS_U8 : (from == TAPE_CLASS_I16 ? TAPE_CLASS_U16 : (from == TAPE_CLASS_I32 ? TAPE_CLASS_U32 : TAPE_CLASS_U64));
+            tape_cc_convert(cc, scalar, from, tape_class_types[plain]);
+        }
+        tape_cc_convert(cc, scalar, tape_cc_class(cc, scalar->type), element);
+        TapeValue* operands[1] = { scalar };
+        const uint32_t types[1] = { element };
+        const TapeValue splat = tape_cc_vector_row(cc, C_TAPE_X86_SPLAT, vector, operands, types, 1, vector);
+        if (cc->bail == NULL)
+        {
+            *scalar = splat;
+        }
+    }
+}
+
+static uint32_t tape_vector_operation(uint32_t token)
+{
+    uint32_t operation = C_TAPE_X86_NONE;
+    switch (token)
+    {
+        case TAPE_PLUS: operation = C_TAPE_X86_ADD; break;
+        case TAPE_MINUS: operation = C_TAPE_X86_SUBTRACT; break;
+        case TAPE_STAR: operation = C_TAPE_X86_MULTIPLY; break;
+        case TAPE_SLASH: operation = C_TAPE_X86_DIVIDE; break;
+        case TAPE_PERCENT: operation = C_TAPE_X86_REMAINDER; break;
+        case TAPE_SHL: operation = C_TAPE_X86_SHIFT_LEFT; break;
+        case TAPE_SHR: operation = C_TAPE_X86_SHIFT_RIGHT; break;
+        case TAPE_AMP: operation = C_TAPE_X86_AND; break;
+        case TAPE_PIPE: operation = C_TAPE_X86_OR; break;
+        case TAPE_CARET: operation = C_TAPE_X86_XOR; break;
+        case TAPE_LT: operation = C_TAPE_X86_LESS; break;
+        case TAPE_LE: operation = C_TAPE_X86_LESS_EQUAL; break;
+        case TAPE_GT: operation = C_TAPE_X86_GREATER; break;
+        case TAPE_GE: operation = C_TAPE_X86_GREATER_EQUAL; break;
+        case TAPE_EQ: operation = C_TAPE_X86_EQUAL; break;
+        case TAPE_NE: operation = C_TAPE_X86_NOT_EQUAL; break;
+        default: break;
+    }
+    return operation;
+}
+
 static __attribute__((noinline, cold)) bool tape_cc_vector_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b)
 {
-    if (!tape_cc_is_vector(cc, a->type) || !tape_cc_is_vector(cc, b->type))
+    const bool a_vector = tape_cc_is_vector(cc, a->type);
+    const bool b_vector = tape_cc_is_vector(cc, b->type);
+    if (!a_vector && !b_vector)
     {
         return false;
+    }
+    const bool known = tape_cc_vector_known(cc, a) && tape_cc_vector_known(cc, b);
+    if (a_vector != b_vector)
+    {
+        // A scalar beside a vector: in every element of a vector of the other's type first.
+        TapeValue* const scalar = a_vector ? b : a;
+        if (!tape_class_in(tape_cc_class(cc, scalar->type), BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_FLOAT))
+        {
+            return false;
+        }
+        tape_cc_vector_splat(cc, token, scalar, a_vector ? a->type : b->type, !a_vector);
+        if (cc->bail != NULL)
+        {
+            return true;
+        }
     }
     const uint32_t bytes = tape_cc_size(cc, a->type);
     const uint32_t element = tape_cc_vector_element(cc, a->type);
@@ -437,9 +730,24 @@ static __attribute__((noinline, cold)) bool tape_cc_vector_binary(TapeCC* cc, ui
         default:
             break;
     }
-    if (op == 0u || tape_cc_size(cc, b->type) != bytes || tape_cc_vector_element(cc, b->type) >> BUSTER_TAPE_TYPE_SHIFT != element >> BUSTER_TAPE_TYPE_SHIFT)
+    if (tape_cc_size(cc, b->type) != bytes || tape_cc_vector_element(cc, b->type) >> BUSTER_TAPE_TYPE_SHIFT != element >> BUSTER_TAPE_TYPE_SHIFT)
     {
         tape_cc_bail(cc, "a vector operator the path doesn't make");
+    }
+    else if (op == 0u)
+    {
+        // The full pipeline's row of the operator (#4252).
+        const uint32_t operation = tape_vector_operation(token);
+        const bool compared = operation >= C_TAPE_X86_LESS && operation <= C_TAPE_X86_NOT_EQUAL;
+        const uint32_t type = compared ? tape_cc_vector_type(cc, tape_cc_vector_signed(size), bytes / size) : a->type;
+        TapeValue* operands[2] = { a, b };
+        const uint32_t types[2] = { a->type, a->type };
+        const TapeValue value = tape_cc_vector_row(cc, operation, a->type, operands, types, 2, type);
+        if (cc->bail == NULL)
+        {
+            *a = value;
+            b->kind = TAPE_VALUE_VOID;
+        }
     }
     else
     {
@@ -467,6 +775,10 @@ static __attribute__((noinline, cold)) bool tape_cc_vector_binary(TapeCC* cc, ui
             tape_cc_fma_product(cc, (uint32_t)(a - cc->values));
         }
     }
+    if (known && cc->bail == NULL)
+    {
+        tape_cc_vector_mark(cc, a);
+    }
     return true;
 }
 
@@ -481,6 +793,7 @@ static __attribute__((noinline, cold)) bool tape_cc_vector_unary(TapeCC* cc, uin
     const uint32_t element = tape_cc_vector_element(cc, v->type);
     const uint32_t cls = tape_cc_class(cc, element);
     const uint32_t size = tape_cc_size(cc, element);
+    const bool known = tape_cc_vector_known(cc, v);
     if (token == TAPE_PLUS)
     {
         // Its value as it is.
@@ -511,6 +824,10 @@ static __attribute__((noinline, cold)) bool tape_cc_vector_unary(TapeCC* cc, uin
             cc->xmm_free |= 1u << value;
         }
     }
+    if (known && cc->bail == NULL)
+    {
+        tape_cc_vector_mark(cc, v);
+    }
     return true;
 }
 
@@ -538,6 +855,10 @@ static __attribute__((noinline, cold)) bool tape_cc_vector_index(TapeCC* cc, Tap
         if (!near || disp != (int64_t)(int32_t)disp || a->kind == TAPE_VALUE_IND_SLOT)
         {
             tape_cc_bail(cc, "a vector's index too far for the path");
+        }
+        if (tape_cc_vector_known(cc, a))
+        {
+            tape_cc_bail(cc, "an element at a constant index of a vector clang may know, and fold");
         }
         a->disp = (int32_t)disp;
         a->type = element;
@@ -576,7 +897,8 @@ static __attribute__((noinline, cold)) bool tape_cc_vector_cast(TapeCC* cc, Tape
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The calling convention: a vector of 16, 32 or 64 bytes in xmm, ymm or zmm 0 to 7, as an SSE class's whole; a result in
-// the first. A record that holds a vector, or a vector past the eighth register, leaves the path.
+// the first. A record that holds a vector goes as tape_cc_vector_record says, and a vector past the eighth register in
+// memory: in the stack's arguments at its own alignment, which a call makes rsp's (tape_cc_call_general).
 
 // An argument into its register.
 static __attribute__((noinline, cold)) void tape_cc_vector_arg_load(TapeCC* cc, TapeValue* v, uint32_t reg)
@@ -1024,6 +1346,7 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_vector(TapeCC* 
 {
     TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
     BUSTER_TAPE_TARGET_NEEDS(cc, tape_vector_builtin_needs[builtin]);
+    const bool known = tape_cc_vector_all_known(cc, args, argc);
     switch (builtin)
     {
         case TAPE_VB_SHUFFLEVECTOR:
@@ -1366,6 +1689,502 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_vector(TapeCC* 
     if (result.kind == TAPE_VALUE_VOID && builtin != TAPE_VB_COUNT && cc->bail == NULL && builtin != TAPE_VB_NONDETERMINISTIC)
     {
         tape_cc_bail(cc, "a vector builtin with arguments the path doesn't take");
+    }
+    else if (result.kind != TAPE_VALUE_VOID && known && tape_cc_class(cc, result.type) == TAPE_CLASS_RECORD)
+    {
+        tape_cc_vector_mark(cc, &result);
+    }
+    else if (result.kind != TAPE_VALUE_VOID && known && builtin != TAPE_VB_XGETBV)
+    {
+        // (xgetbv reads the processor's state, which clang doesn't evaluate: #4252, main.c's AVX-512 check.)
+        tape_cc_bail(cc, "a scalar a vector builtin gives of operands clang may know, and fold");
+    }
+    return result;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The x86 builtins of the lowering's rows (#4252).
+//
+// A name no declaration binds that clang's record and the full pipeline's table of rows know (CTapeRequest.x86_builtin)
+// is bound for the rest of the unit. Its call checks its arguments against clang's prototype, asks for its row with
+// the constants among them (CTapeRequest.x86_row: the records the full pipeline makes of it, in the function's target),
+// puts each operand in a register of its own, and writes the records' code with those registers (CTapeRequest.x86_code).
+// So a builtin's instructions are the full pipeline's, and the path knows none of them.
+
+#define BUSTER_TAPE_X86_BOUND 2048u
+
+typedef struct TapeX86Bound TapeX86Bound;
+struct TapeX86Bound
+{
+    CTapeX86Builtin builtin;
+    uint32_t result;
+    uint32_t params[BUSTER_C_TAPE_X86_ARGUMENTS];
+    uint8_t count;
+    uint8_t constants;         // the parameters whose argument clang wants an integer constant expression for
+    uint8_t read;              // 0 the prototype isn't read yet, 1 it is, 2 the path doesn't read it
+};
+
+static __attribute__((noinline, cold)) bool tape_cc_x86_bind(TapeCC* cc, TapeValue* v, uint32_t ident)
+{
+    const TapeIdents* const names = cc->tape->names;
+    CTapeX86Builtin builtin;
+    bool bound = false;
+    if (cc->request->x86_builtin != NULL && cc->request->x86_builtin(cc->request->feature_context, (const uint8_t*)tape_ident_text(names, ident), tape_ident_length(names, ident), &builtin))
+    {
+        if (cc->x86_bound == NULL)
+        {
+            cc->x86_bound = (TapeX86Bound*)tape_arena_span(cc->arena, BUSTER_TAPE_X86_BOUND * sizeof(TapeX86Bound));
+        }
+        if (cc->x86_bound == NULL || cc->x86_bound_count >= BUSTER_TAPE_X86_BOUND)
+        {
+            tape_cc_bail(cc, "more x86 builtins than the path binds");
+        }
+        else
+        {
+            const uint32_t index = cc->x86_bound_count;
+            const TapeValue value = { .type = BUSTER_TAPE_T_UNSUPPORTED, .kind = TAPE_VALUE_BUILTIN, .imm = (int64_t)(TAPE_BUILTIN_ROW | (builtin.pure ? TAPE_BUILTIN_ROW_PURE : 0u) | index) };
+            cc->x86_bound[index] = (TapeX86Bound){ .builtin = builtin };
+            cc->x86_bound_count = index + 1u;
+            cc->bindings[ident] = value;
+            *v = value;
+            bound = true;
+        }
+    }
+    return bound;
+}
+
+// clang's prototype of a builtin (Builtins.def's encoding) as the path's types: the result, then each parameter. A
+// type is its prefixes (V and a count: a vector of as many; I: an integer constant expression is required; U, S: the
+// sign; O: long long), its base (v void, c char, s short, i int, f float, d double) and its suffixes (C: const, *: a
+// pointer to it). Any other letter is a type the path doesn't read.
+static __attribute__((noinline, cold)) void tape_cc_x86_prototype(TapeCC* cc, TapeX86Bound* entry)
+{
+    const char* const text = entry->builtin.descriptor;
+    const uint32_t length = entry->builtin.descriptor_length;
+    uint32_t at = 0;
+    uint32_t count = 0;
+    bool read = length != 0;
+    while (read && at < length)
+    {
+        uint32_t lanes = 0;
+        bool is_unsigned = false;
+        bool is_signed = false;
+        bool is_wide = false;
+        bool constant = false;
+        bool prefix = true;
+        while (prefix && at < length)
+        {
+            const char c = text[at];
+            if (c == 'V' && lanes == 0)
+            {
+                at += 1;
+                while (at < length && text[at] >= '0' && text[at] <= '9' && lanes < 1024u)
+                {
+                    lanes = lanes * 10u + (uint32_t)(text[at] - '0');
+                    at += 1;
+                }
+                read = read && lanes != 0;
+                prefix = lanes != 0;
+            }
+            else if (c == 'I' || c == 'U' || c == 'S' || c == 'O')
+            {
+                constant = constant || c == 'I';
+                is_unsigned = is_unsigned || c == 'U';
+                is_signed = is_signed || c == 'S';
+                is_wide = is_wide || c == 'O';
+                at += 1;
+            }
+            else
+            {
+                prefix = false;
+            }
+        }
+        const char base = at < length ? text[at] : 0;
+        uint32_t type = BUSTER_TAPE_T_UNSUPPORTED;
+        at += 1;
+        switch (base)
+        {
+            case 'v': type = BUSTER_TAPE_T_VOID; break;
+            case 'c': type = BUSTER_TAPE_TYPE(is_unsigned ? TAPE_BASIC_UCHAR : (is_signed ? TAPE_BASIC_SCHAR : TAPE_BASIC_CHAR)); break;
+            case 's': type = BUSTER_TAPE_TYPE(is_unsigned ? TAPE_BASIC_USHORT : TAPE_BASIC_SHORT); break;
+            case 'i': type = is_wide ? (is_unsigned ? BUSTER_TAPE_T_ULLONG : BUSTER_TAPE_T_LLONG) : (is_unsigned ? BUSTER_TAPE_T_UINT : BUSTER_TAPE_T_INT); break;
+            case 'f': type = BUSTER_TAPE_T_FLOAT; break;
+            case 'd': type = BUSTER_TAPE_T_DOUBLE; break;
+            default: read = false; break;
+        }
+        // (A sign or a width only an int's or a char's has.)
+        read = read && (!is_wide || base == 'i') && (!(is_unsigned || is_signed) || base == 'c' || base == 's' || base == 'i');
+        if (read && lanes != 0)
+        {
+            type = base == 'v' ? BUSTER_TAPE_T_UNSUPPORTED : tape_cc_vector_type(cc, type, lanes);
+            read = type != BUSTER_TAPE_T_UNSUPPORTED && tape_cc_class(cc, type) == TAPE_CLASS_RECORD;
+        }
+        bool suffix = true;
+        while (read && suffix && at < length)
+        {
+            if (text[at] == 'C')
+            {
+                type = tape_cc_qualify(cc, type, BUSTER_TAPE_QUALIFIER_CONST);
+                at += 1;
+            }
+            else if (text[at] == '*')
+            {
+                type = tape_cc_pointer_to(cc, type);
+                at += 1;
+            }
+            else
+            {
+                suffix = false;
+            }
+        }
+        const uint32_t cls = read ? tape_cc_class(cc, type) : (uint32_t)TAPE_CLASS_UNSUPPORTED;
+        if (count == 0)
+        {
+            entry->result = type;
+            read = read && !constant && (cls == TAPE_CLASS_VOID || cls == TAPE_CLASS_RECORD || tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR));
+        }
+        else if (count - 1u < BUSTER_C_TAPE_X86_ARGUMENTS)
+        {
+            entry->params[count - 1u] = type;
+            entry->constants |= (uint8_t)(constant ? 1u << (count - 1u) : 0u);
+            read = read && (cls == TAPE_CLASS_RECORD || tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR)) && (!constant || tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER));
+        }
+        else
+        {
+            read = false;
+        }
+        count += 1;
+    }
+    entry->count = (uint8_t)(count != 0 ? count - 1u : 0u);
+    entry->read = read && count != 0 && cc->bail == NULL ? 1u : 2u;
+}
+
+// A row's code (CTapeX86Row), its operands the values `operands`, each at its type `types` (a vector's, an integer's, a
+// pointer's or a floating one's): the value of `result_type` it leaves, or the unit leaves where the row isn't one of
+// those operands and that result, or takes more registers than the temporaries.
+static __attribute__((noinline, cold)) TapeValue tape_cc_row_run(TapeCC* cc, const CTapeX86Row* row, TapeValue** operands, const uint32_t* types, uint32_t count, uint32_t result_type)
+{
+    TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
+    uint8_t classes[BUSTER_C_TAPE_X86_OPERANDS] = { 0 };
+    uint32_t general = 0;
+    uint32_t floating = 0;
+    bool matches = count == row->operand_count && count <= BUSTER_C_TAPE_X86_OPERANDS && row->vectors <= BUSTER_C_TAPE_X86_VECTORS && row->scratch <= BUSTER_C_TAPE_X86_SCRATCH;
+    for (uint32_t j = 0; j < count && matches; j += 1)
+    {
+        const uint32_t to = tape_cc_class(cc, types[j]);
+        const bool is_floating = ((row->operand_floating >> j) & 1u) != 0;
+        const uint32_t bytes = row->operand_bytes[j];
+        matches = to == TAPE_CLASS_RECORD ? (bytes == tape_cc_size(cc, types[j]) && tape_cc_is_vector(cc, types[j])) :
+                                            (bytes == 0u && tape_class_in(to, BUSTER_TAPE_CLASSES_SCALAR) && is_floating == tape_class_in(to, BUSTER_TAPE_CLASSES_FLOAT));
+        general += (uint32_t)tape_class_in(to, BUSTER_TAPE_CLASSES_GP);
+        floating += (uint32_t)tape_class_in(to, BUSTER_TAPE_CLASSES_FLOAT);
+        classes[j] = (uint8_t)to;
+    }
+    const uint32_t result_class = tape_cc_class(cc, result_type);
+    const uint32_t result_bytes = row->result_bytes;
+    switch (row->result)
+    {
+        case C_TAPE_X86_RESULT_VOID: matches = matches && result_class == TAPE_CLASS_VOID; break;
+        case C_TAPE_X86_RESULT_VECTOR: matches = matches && result_class == TAPE_CLASS_RECORD && tape_cc_size(cc, result_type) == result_bytes && row->vectors != 0; break;
+        case C_TAPE_X86_RESULT_INTEGER: matches = matches && tape_class_in(result_class, BUSTER_TAPE_CLASSES_INTEGER) && (result_bytes == 1u || result_bytes == 2u || result_bytes == 4u || result_bytes == 8u); break;
+        case C_TAPE_X86_RESULT_FLOAT: matches = matches && result_class == TAPE_CLASS_F32; break;
+        case C_TAPE_X86_RESULT_DOUBLE: matches = matches && result_class == TAPE_CLASS_F64; break;
+        default: matches = false; break;
+    }
+    const bool scalar = row->result == C_TAPE_X86_RESULT_INTEGER || row->result == C_TAPE_X86_RESULT_FLOAT || row->result == C_TAPE_X86_RESULT_DOUBLE;
+    bool known = count != 0;
+    for (uint32_t j = 0; j < count && known; j += 1)
+    {
+        known = tape_cc_vector_known(cc, operands[j]);
+    }
+    if (!matches)
+    {
+        tape_cc_bail(cc, "an x86 row whose operands and result aren't its operation's");
+    }
+    else if (general + row->scratch + 1u > 7u || row->vectors + floating + 1u > 15u)
+    {
+        tape_cc_bail(cc, "an x86 row that takes more registers than the path's temporaries");
+    }
+    else if (known && scalar)
+    {
+        tape_cc_bail(cc, "a scalar an x86 row gives of operands clang may know, and fold");
+    }
+    else if (cc->request->x86_code == NULL)
+    {
+        tape_cc_bail(cc, "an x86 row without the driver's encoder");
+    }
+    if (cc->bail == NULL)
+    {
+        // Each operand in a register of its own: a vector's by its operand's number, the row's vector role; an
+        // integer's at its type, widened to 32 bits (the full pipeline's check_lower_x86_operand_class), with the
+        // register's other bits its extension; a floating one's as it is.
+        CTapeX86Registers registers;
+        memset(&registers, 0, sizeof(registers));
+        uint32_t vectors_held = 0;
+        uint32_t xmm_held = 0;
+        uint32_t gp_held = 0;
+        uint32_t first_general = UINT32_MAX;
+        uint32_t first_floating = UINT32_MAX;
+        for (uint32_t j = 0; j < count && cc->bail == NULL; j += 1)
+        {
+            TapeValue* const v = operands[j];
+            const uint32_t to = classes[j];
+            if (to == TAPE_CLASS_RECORD)
+            {
+                const uint32_t reg = tape_v_to_reg(cc, v, row->operand_bytes[j]);
+                registers.vectors[j] = (uint8_t)reg;
+                vectors_held |= 1u << j;
+                xmm_held |= 1u << reg;
+            }
+            else if (tape_class_in(to, BUSTER_TAPE_CLASSES_FLOAT))
+            {
+                tape_cc_to_xmm(cc, v, to);
+                registers.operands[j] = v->reg;
+                xmm_held |= 1u << v->reg;
+                first_floating = first_floating == UINT32_MAX ? v->reg : first_floating;
+                v->kind = TAPE_VALUE_VOID;
+            }
+            else
+            {
+                const uint32_t from = tape_cc_class(cc, v->type);
+                const uint32_t narrow = to == TAPE_CLASS_PTR ? (uint32_t)TAPE_CLASS_U64 : to;
+                const uint32_t wide = tape_class_sizes[narrow] == 8u ? narrow : (tape_class_in(narrow, BUSTER_TAPE_CLASSES_SIGNED) ? (uint32_t)TAPE_CLASS_I32 : (uint32_t)TAPE_CLASS_U32);
+                if (to != TAPE_CLASS_PTR && from != to)
+                {
+                    tape_cc_convert(cc, v, from, types[j]);
+                }
+                tape_cc_arith_reg(cc, v, narrow, wide);
+                if (v->kind == TAPE_VALUE_REG)
+                {
+                    tape_cc_clean(cc, v, wide);
+                    registers.operands[j] = v->reg;
+                    gp_held |= 1u << v->reg;
+                    first_general = first_general == UINT32_MAX ? v->reg : first_general;
+                    v->kind = TAPE_VALUE_VOID;
+                }
+                else if (cc->bail == NULL)
+                {
+                    tape_cc_bail(cc, "an x86 row's integer operand the path doesn't put in a register");
+                }
+            }
+        }
+        // The row's other registers: its vector roles that are no operand's, its scratch, and its result's where no
+        // operand's register is the result's (Tier 0's: an integer result takes the first integer operand's, a floating
+        // one the first floating operand's).
+        for (uint32_t k = 0; k < row->vectors && cc->bail == NULL; k += 1)
+        {
+            if (((vectors_held >> k) & 1u) == 0)
+            {
+                const uint32_t reg = tape_cc_xmm_alloc(cc);
+                registers.vectors[k] = (uint8_t)reg;
+                xmm_held |= 1u << reg;
+            }
+        }
+        for (uint32_t k = 0; k < row->scratch && cc->bail == NULL; k += 1)
+        {
+            const uint32_t reg = tape_cc_gp_alloc(cc);
+            registers.scratch[k] = (uint8_t)reg;
+            gp_held |= 1u << reg;
+        }
+        if (row->result == C_TAPE_X86_RESULT_INTEGER && cc->bail == NULL)
+        {
+            const uint32_t reg = first_general != UINT32_MAX ? first_general : tape_cc_gp_alloc(cc);
+            registers.integer_result = (uint8_t)reg;
+            gp_held |= 1u << reg;
+        }
+        if ((row->result == C_TAPE_X86_RESULT_FLOAT || row->result == C_TAPE_X86_RESULT_DOUBLE) && cc->bail == NULL)
+        {
+            const uint32_t reg = first_floating != UINT32_MAX ? first_floating : tape_cc_xmm_alloc(cc);
+            registers.floating_result = (uint8_t)reg;
+            xmm_held |= 1u << reg;
+        }
+        uint8_t code[BUSTER_C_TAPE_X86_CODE];
+        const int32_t length = cc->bail == NULL ? cc->request->x86_code(cc->request->feature_context, row, &registers, code) : 0;
+        if (length < 0)
+        {
+            tape_cc_bail(cc, "an x86 row the path doesn't encode");
+        }
+        else if (cc->bail == NULL)
+        {
+            memcpy(cc->cp, code, (size_t)length);
+            cc->cp += length;
+            // The result; every other register is free again.
+            if (row->result == C_TAPE_X86_RESULT_VECTOR)
+            {
+                xmm_held &= ~(1u << registers.vectors[0]);
+                tape_v_result(cc, &result, result_type, registers.vectors[0], result_bytes);
+                if (known)
+                {
+                    tape_cc_vector_mark(cc, &result);
+                }
+            }
+            else if (row->result == C_TAPE_X86_RESULT_INTEGER)
+            {
+                // The row's integer: of its bytes and sign, the register's bits past it unspecified.
+                const uint32_t reg = registers.integer_result;
+                const uint32_t row_class = result_bytes == 8u ? (row->result_signed ? TAPE_CLASS_I64 : TAPE_CLASS_U64) : (result_bytes == 4u ? (row->result_signed ? TAPE_CLASS_I32 : TAPE_CLASS_U32) :
+                                           (result_bytes == 2u ? (row->result_signed ? TAPE_CLASS_I16 : TAPE_CLASS_U16) : (row->result_signed ? TAPE_CLASS_I8 : TAPE_CLASS_U8)));
+                gp_held &= ~(1u << reg);
+                result = (TapeValue){ .type = tape_class_types[row_class], .kind = TAPE_VALUE_REG, .reg = (uint8_t)reg, .flags = (uint8_t)(result_bytes <= 4u ? BUSTER_TAPE_VALUE_DIRTY : 0u) };
+                if (row->zero_test)
+                {
+                    // Whether the row's value is 0, as an int: test, sete, movzx.
+                    tape_cc_clean(cc, &result, row_class);
+                    tape_x_rr(cc, 0x85 | (result_bytes == 8u ? BUSTER_TAPE_X_W : 0u), reg, reg);
+                    tape_x_rr(cc, 0x94 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_BYTE_RM, 0, reg);
+                    tape_x_rr(cc, 0xb6 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_BYTE_RM, reg, reg);
+                    result = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_REG, .reg = (uint8_t)reg };
+                    tape_cc_convert(cc, &result, TAPE_CLASS_I32, result_type);
+                }
+                else
+                {
+                    tape_cc_convert(cc, &result, row_class, result_type);
+                }
+            }
+            else if (row->result == C_TAPE_X86_RESULT_FLOAT || row->result == C_TAPE_X86_RESULT_DOUBLE)
+            {
+                xmm_held &= ~(1u << registers.floating_result);
+                result = (TapeValue){ .type = result_type, .kind = TAPE_VALUE_XMM, .reg = registers.floating_result };
+            }
+            cc->xmm_free |= xmm_held;
+            cc->gp_free |= gp_held & BUSTER_TAPE_GP_TEMPS;
+        }
+    }
+    return result;
+}
+
+// The function's target attribute's string for the driver's rows (none: the unit's target).
+static inline const uint8_t* tape_cc_row_target(const TapeCC* cc, uint32_t* length)
+{
+    const uint32_t string = (uint32_t)(cc->function_target >> 32);
+    const TapeString* const target = string != 0 ? cc->tape->strings + (string - 1u) : NULL;
+    *length = target != NULL ? target->length : 0u;
+    return target != NULL ? (const uint8_t*)cc->tape->string_bytes + target->offset : NULL;
+}
+
+static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_row(TapeCC* cc, uint32_t index, TapeValue* args, uint32_t argc, uint32_t ice)
+{
+    TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
+    TapeX86Bound* const entry = cc->x86_bound + index;
+    if (entry->read == 0)
+    {
+        tape_cc_x86_prototype(cc, entry);
+    }
+    int64_t constants[BUSTER_C_TAPE_X86_ARGUMENTS] = { 0 };
+    uint32_t constant_bits = 0;
+    if (entry->read != 1u)
+    {
+        tape_cc_bail(cc, "an x86 builtin whose prototype the path doesn't read");
+    }
+    else if (cc->constant != 0)
+    {
+        tape_cc_bail(cc, "an x86 builtin in a constant expression");
+    }
+    else if (argc != entry->count)
+    {
+        tape_cc_bail(cc, "an x86 builtin's argument count");
+    }
+    // The arguments against the prototype, as a call's are against its parameters; a constant converted to its
+    // parameter's type.
+    for (uint32_t i = 0; i < argc && cc->bail == NULL; i += 1)
+    {
+        TapeValue* const v = args + i;
+        const uint32_t from = tape_cc_decay(cc, v);
+        const uint32_t to_type = entry->params[i];
+        const uint32_t to = tape_cc_class(cc, to_type);
+        if (v->kind == TAPE_VALUE_FLAGS)
+        {
+            tape_cc_flags_to_reg(cc, v);
+        }
+        if (to == TAPE_CLASS_RECORD)
+        {
+            if (from != TAPE_CLASS_RECORD || !tape_cc_is_vector(cc, v->type) || tape_cc_size(cc, v->type) != tape_cc_size(cc, to_type))
+            {
+                tape_cc_bail(cc, "an x86 builtin's argument that isn't a vector of its parameter's size");
+            }
+        }
+        else if (to == TAPE_CLASS_PTR)
+        {
+            if (from != TAPE_CLASS_PTR)
+            {
+                tape_cc_bail(cc, "an x86 builtin's argument that isn't a pointer, for a pointer's parameter");
+            }
+            else if (BUSTER_TAPE_POINTERS_DIFFER(v->type, to_type, from))
+            {
+                tape_cc_qualifier_check(cc, v, to_type);
+            }
+        }
+        else if (tape_class_in(to, BUSTER_TAPE_CLASSES_FLOAT))
+        {
+            if (from != to)
+            {
+                tape_cc_bail(cc, "an x86 builtin's argument of another type than its floating parameter's");
+            }
+        }
+        else if (!tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER))
+        {
+            tape_cc_bail(cc, "an x86 builtin's argument that isn't an integer, for an integer's parameter");
+        }
+        else
+        {
+            if (BUSTER_TAPE_TYPES_DIFFER(v->type, to_type))
+            {
+                if (BUSTER_TAPE_CONVERSION_TARGET(from, to) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, 0u))
+                {
+                    tape_cc_conversion_check(cc, v, to_type, 0u, BUSTER_TAPE_GATE_EVALUATED);
+                }
+                if (BUSTER_TAPE_ENUMS_DIFFER(v->type, to_type))
+                {
+                    tape_cc_enum_conversion(cc, v->type, to_type);
+                }
+            }
+            if (v->kind == TAPE_VALUE_IMM)
+            {
+                tape_cc_convert(cc, v, from, to_type);
+                constants[i] = tape_imm_normalize(to, v->imm);
+                constant_bits |= v->kind == TAPE_VALUE_IMM ? 1u << i : 0u;
+            }
+            if (((entry->constants >> i) & 1u) != 0 && ((constant_bits >> i) & 1u) == 0)
+            {
+                tape_cc_bail(cc, "an x86 builtin's argument that isn't the integer constant its parameter wants");
+            }
+            else if (((entry->constants >> i) & 1u) != 0 && ((ice >> i) & 1u) == 0)
+            {
+                // A constant the path folds that is no integer constant expression (tape_cc_ice_scan): clang's error.
+                tape_cc_bail(cc, "an x86 builtin's constant argument that isn't an integer constant expression");
+            }
+        }
+    }
+    // The row, in the function's target.
+    CTapeX86Row row;
+    memset(&row, 0, sizeof(row));
+    if (cc->bail == NULL)
+    {
+        uint32_t target_length = 0;
+        const uint8_t* const target = tape_cc_row_target(cc, &target_length);
+        const char* const reason = cc->request->x86_row == NULL ? "an x86 builtin without the driver's rows" :
+            cc->request->x86_row(cc->request->feature_context, &entry->builtin, target, target_length, constants, constant_bits, argc, &row);
+        if (reason != NULL)
+        {
+            tape_cc_bail(cc, reason);
+        }
+    }
+    // Its operands are the arguments but its immediates, in order.
+    TapeValue* operands[BUSTER_C_TAPE_X86_ARGUMENTS] = { 0 };
+    uint32_t types[BUSTER_C_TAPE_X86_ARGUMENTS] = { 0 };
+    uint32_t operand_count = 0;
+    for (uint32_t i = 0; i < argc; i += 1)
+    {
+        if (((row.immediates >> i) & 1u) == 0)
+        {
+            operands[operand_count] = args + i;
+            types[operand_count] = entry->params[i];
+            operand_count += 1;
+        }
+    }
+    if (cc->bail == NULL)
+    {
+        result = tape_cc_row_run(cc, &row, operands, types, operand_count, entry->result);
     }
     return result;
 }

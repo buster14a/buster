@@ -869,6 +869,28 @@ jobs:
           fi
           # The identity's end.
 
+      - name: Remove what earlier jobs left in /tmp
+        # Agent sessions share /tmp, a 31 GB tmpfs with 1,048,576 inodes, with this runner, whose jobs' tests leave
+        # their directories there (fixed /tmp/...-XXXXXX templates, not TMPDIR): 2,431 of them, about 7 GB, on
+        # 9 December, when the nightly snapshot's paired and vectors blocks ran out of room there (#2029). The runner
+        # runs one job at a time, so what its user owns in /tmp before a job's work is an earlier job's; the runner's
+        # own .NET socket and pipes stay. A directory a test left unwritable is opened first. Whatever can't be
+        # removed stays, and the job goes on.
+        # Only the self-hosted runner's own user sweeps: run anywhere else (a fixture running the job's first steps, a
+        # session as root), the same find would take that user's whole /tmp.
+        run: |
+          if [ "$(id -u)" -eq 0 ] || [ "${RUNNER_ENVIRONMENT:-}" != self-hosted ]; then
+              echo "/tmp: not a self-hosted runner's own user; nothing removed"
+              exit 0
+          fi
+          mapfile -d '' -t stale < <(find /tmp -mindepth 1 -maxdepth 1 -user "$(id -un)" ! -type s ! -type p -print0)
+          before=$(df --output=used,iused -B1M /tmp | tail -n 1)
+          if [ "${#stale[@]}" -gt 0 ]; then
+              find "${stale[@]}" -type d ! -perm -u=rwx -exec chmod u+rwx -- {} + 2> /dev/null || true
+              rm -rf -- "${stale[@]}" 2> /dev/null || true
+          fi
+          printf '/tmp: %s entries earlier jobs left; MiB and inodes used before %s, after %s\n' "${#stale[@]}" "$before" "$(df --output=used,iused -B1M /tmp | tail -n 1)"
+
       - name: Use the runner's private cache for verified inputs
         # The frozen corpus's archive and c-testsuite's commit, each kept under what identifies it and verified on every
         # use (docs/ci.md, on the job's private cache). Measured on 2026-11-03 PR jobs, their fetches took 0 to 1 s each:
@@ -1226,6 +1248,28 @@ jobs:
               printf '::warning title=Host identity::kernel %s, microcode %s, GCC %s, glibc %s, software %s: incomplete, so none is recorded and no reuse can match it%s\n' "${kernel:-?}" "${microcode:-?}" "${gcc_version:-?}" "${glibc_version:-?}" "${software:-?}" "${incomplete:+ (software: ${incomplete%; })}"
           fi
           # The identity's end.
+
+      - name: Remove what earlier jobs left in /tmp
+        # Agent sessions share /tmp, a 31 GB tmpfs with 1,048,576 inodes, with this runner, whose jobs' tests leave
+        # their directories there (fixed /tmp/...-XXXXXX templates, not TMPDIR): 2,431 of them, about 7 GB, on
+        # 9 December, when the nightly snapshot's paired and vectors blocks ran out of room there (#2029). The runner
+        # runs one job at a time, so what its user owns in /tmp before a job's work is an earlier job's; the runner's
+        # own .NET socket and pipes stay. A directory a test left unwritable is opened first. Whatever can't be
+        # removed stays, and the job goes on.
+        # Only the self-hosted runner's own user sweeps: run anywhere else (a fixture running the job's first steps, a
+        # session as root), the same find would take that user's whole /tmp.
+        run: |
+          if [ "$(id -u)" -eq 0 ] || [ "${RUNNER_ENVIRONMENT:-}" != self-hosted ]; then
+              echo "/tmp: not a self-hosted runner's own user; nothing removed"
+              exit 0
+          fi
+          mapfile -d '' -t stale < <(find /tmp -mindepth 1 -maxdepth 1 -user "$(id -un)" ! -type s ! -type p -print0)
+          before=$(df --output=used,iused -B1M /tmp | tail -n 1)
+          if [ "${#stale[@]}" -gt 0 ]; then
+              find "${stale[@]}" -type d ! -perm -u=rwx -exec chmod u+rwx -- {} + 2> /dev/null || true
+              rm -rf -- "${stale[@]}" 2> /dev/null || true
+          fi
+          printf '/tmp: %s entries earlier jobs left; MiB and inodes used before %s, after %s\n' "${#stale[@]}" "$before" "$(df --output=used,iused -B1M /tmp | tail -n 1)"
 
       - name: Check out the campaign controller
         id: campaign_checkout
@@ -2908,6 +2952,28 @@ jobs:
                   exit 1
               fi
           fi
+      - name: Remove what earlier jobs left in /tmp
+        # Agent sessions share /tmp, a 31 GB tmpfs with 1,048,576 inodes, with this runner, whose jobs' tests leave
+        # their directories there (fixed /tmp/...-XXXXXX templates, not TMPDIR): 2,431 of them, about 7 GB, on
+        # 9 December, when the nightly snapshot's paired and vectors blocks ran out of room there (#2029). The runner
+        # runs one job at a time, so what its user owns in /tmp before a job's work is an earlier job's; the runner's
+        # own .NET socket and pipes stay. A directory a test left unwritable is opened first. Whatever can't be
+        # removed stays, and the job goes on.
+        # Only the self-hosted runner's own user sweeps: run anywhere else (a fixture running the job's first steps, a
+        # session as root), the same find would take that user's whole /tmp.
+        run: |
+          if [ "$(id -u)" -eq 0 ] || [ "${RUNNER_ENVIRONMENT:-}" != self-hosted ]; then
+              echo "/tmp: not a self-hosted runner's own user; nothing removed"
+              exit 0
+          fi
+          mapfile -d '' -t stale < <(find /tmp -mindepth 1 -maxdepth 1 -user "$(id -un)" ! -type s ! -type p -print0)
+          before=$(df --output=used,iused -B1M /tmp | tail -n 1)
+          if [ "${#stale[@]}" -gt 0 ]; then
+              find "${stale[@]}" -type d ! -perm -u=rwx -exec chmod u+rwx -- {} + 2> /dev/null || true
+              rm -rf -- "${stale[@]}" 2> /dev/null || true
+          fi
+          printf '/tmp: %s entries earlier jobs left; MiB and inodes used before %s, after %s\n' "${#stale[@]}" "$before" "$(df --output=used,iused -B1M /tmp | tail -n 1)"
+
       - name: Check out the exact native campaign controller
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:

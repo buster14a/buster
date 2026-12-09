@@ -151,7 +151,23 @@ static void tape_cc_vector_return(TapeCC* cc, TapeValue* v);
 static TapeValue tape_cc_builtin_vector(TapeCC* cc, uint32_t builtin, TapeValue* args, uint32_t argc);
 static void tape_cc_vector_builtins_bind(TapeCC* cc);
 static uint32_t tape_cc_vector_make(TapeCC* cc, uint32_t element, uint32_t bytes);
+static bool tape_cc_x86_bind(TapeCC* cc, TapeValue* v, uint32_t ident);
+static void tape_cc_vector_literal(TapeCC* cc, TapeValue* value);
+static void tape_cc_vector_declared(TapeCC* cc, uint32_t name, uint32_t type, bool known, bool is_static);
+static TapeValue tape_cc_builtin_row(TapeCC* cc, uint32_t index, TapeValue* args, uint32_t argc, uint32_t ice);
 static bool tape_cc_record_holds_vector_walk(const TapeCC* cc, uint32_t type);
+// How a record that holds a vector is passed and returned (tape_cc_vector_record, c_tape_vector.c): in memory, in a
+// way the path leaves, or whole in a vector register (the vector's bytes: 16, 32 or 64).
+#define BUSTER_TAPE_VECTOR_RECORD_MEMORY 0u
+#define BUSTER_TAPE_VECTOR_RECORD_OTHER 1u
+static uint32_t tape_cc_vector_record(const TapeCC* cc, uint32_t type);
+
+// How a record that is a vector or holds one is passed: the vector's bytes, or one of the two above.
+static inline uint32_t tape_cc_vector_passed(const TapeCC* cc, uint32_t type)
+{
+    const TapeType* const record = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+    return record->kind == TAPE_TYPE_VECTOR ? record->size : tape_cc_vector_record(cc, type);
+}
 static void tape_cc_target_call(TapeCC* cc, uint32_t sym, const TapeValue* args, uint32_t argc, const uint32_t* params, uint32_t param_count, uint32_t result_type);
 
 // Whether a record holds a vector (tape_cc_record_holds_vector_walk), cached on TapeType.vector_state once complete
@@ -177,6 +193,15 @@ static inline bool tape_cc_record_holds_vector(const TapeCC* cc, uint32_t type)
         }
     }
     return holds;
+}
+
+// Whether a function's record result comes back in memory the caller gives, its address in rdi: a record of memory's
+// class that isn't a vector, nor one a vector register returns whole (tape_cc_vector_record, #4252).
+static inline bool tape_cc_result_in_memory(const TapeCC* cc, uint32_t result_type)
+{
+    const TapeType* const record = cc->types + (result_type >> BUSTER_TAPE_TYPE_SHIFT);
+    return record->abi == BUSTER_TAPE_ABI_MEMORY && record->kind != TAPE_TYPE_VECTOR &&
+           !(tape_cc_record_holds_vector(cc, result_type) && tape_cc_vector_record(cc, result_type) >= 16u);
 }
 
 #define BUSTER_TAPE_VALUE_DIRTY 0x01u
@@ -2742,6 +2767,8 @@ static void tape_cc_store_classes(TapeCC* cc, TapeValue* target, TapeValue* valu
             }
             else
             {
+                // (A value clang may know, #4252: a declaration's initializer counts those stored.)
+                cc->vector_known_stored += (uint32_t)(value->flags / BUSTER_TAPE_VALUE_KNOWN) & 1u;
                 tape_cc_copy_record(cc, target, value, tape_cc_size(cc, to_type));
                 tape_cc_release(cc, value);
                 cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
