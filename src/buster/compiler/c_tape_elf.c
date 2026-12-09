@@ -892,9 +892,13 @@ static bool tape_object_finish(TapeCompiled* compiled)
     const uint64_t span_bytes = strtab_in_small ? small_need
                                                 : finish_huge ? ((strtab_start + (UINT64_C(1) << 21) + BUSTER_TAPE_HUGE_PAGE - 1u) & ~(BUSTER_TAPE_HUGE_PAGE - 1u))
                                                               : ((strtab_start + 64u + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u));
-    uint8_t* const tables = strtab_in_small ? (uint8_t*)tape_arena_bump(arena, span_bytes, 64u)
-                                            : finish_huge ? (uint8_t*)tape_arena_span_huge(arena, span_bytes)
-                                                          : (uint8_t*)tape_arena_span(arena, span_bytes);
+    uint8_t* tables = strtab_in_small ? (uint8_t*)tape_arena_bump(arena, span_bytes, 64u)
+                                      : finish_huge ? (uint8_t*)tape_arena_span_aligned(arena, span_bytes)
+                                                    : (uint8_t*)tape_arena_span(arena, span_bytes);
+    if (finish_huge && tables != NULL && !tape_huge_span(tables, span_bytes, tape_arena_huge_way(arena)))
+    {
+        tables = NULL;
+    }
     uint32_t* const number = tables != NULL ? (uint32_t*)(tables + image_bytes) : NULL;
     Elf64_Sym* const elf_syms = tables != NULL ? (Elf64_Sym*)(tables + image_bytes + number_bytes) : NULL;
     // The string table is the last arena allocation until both symbol passes finish. Extend it by whole pages

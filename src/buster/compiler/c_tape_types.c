@@ -39,7 +39,7 @@ static void tape_cc_window(TapeCC* cc)
 {
     Tape* const tape = cc->tape;
     if (__builtin_expect((cc->sec_huge_mask & (1u << 11)) == 0 && tape->pipe == NULL && tape->names != NULL &&
-                         (uint64_t)tape->names->count * sizeof(TapeValue) >= (UINT64_C(3) << 19), 0))
+                         (uint64_t)tape->names->count * sizeof(TapeValue) >= (UINT64_C(1) << 20), 0))
     {
         cc->sec_huge_mask |= (uint16_t)(1u << 11);
         const uint64_t safe_bind = (uint64_t)(BUSTER_TAPE_IDENT_SLOTS_MAX - 64u) * sizeof(TapeValue);
@@ -1069,7 +1069,7 @@ static __attribute__((noinline)) bool tape_cc_member_grow(TapeCC* cc)
         const uint32_t* const old_indexes = cc->member_indexes;
         TapeMemberBucket* const buckets = cc->member_buckets_other;
         uint32_t* const indexes = cc->member_indexes_other;
-        if (old_capacity >= 16384u && cc->arena->spans == NULL && cc->arena->huge_way != BUSTER_TAPE_HUGE_NONE &&
+        if (old_capacity >= 8192u && cc->arena->spans == NULL && cc->arena->huge_way != BUSTER_TAPE_HUGE_NONE &&
             (((uintptr_t)buckets) & (BUSTER_TAPE_HUGE_PAGE - 1u)) == 0)
         {
             const uint64_t used_bytes = (uint64_t)cc->member_buckets_other_used * sizeof(TapeMemberBucket);
@@ -1081,6 +1081,20 @@ static __attribute__((noinline)) bool tape_cc_member_grow(TapeCC* cc)
             else
             {
                 tape_arena_promote_huge_tail(cc->arena, buckets, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * sizeof(TapeMemberBucket), used_bytes);
+            }
+        }
+        if (old_capacity >= 32768u && cc->arena->spans == NULL && cc->arena->huge_way != BUSTER_TAPE_HUGE_NONE &&
+            (((uintptr_t)indexes) & (BUSTER_TAPE_HUGE_PAGE - 1u)) == 0)
+        {
+            const uint64_t used_idx = (uint64_t)cc->member_buckets_other_used * 16u;
+            const uint64_t grow_idx = ((uint64_t)(old_capacity * 2u) * 16u + BUSTER_TAPE_HUGE_PAGE - 1u) & ~(BUSTER_TAPE_HUGE_PAGE - 1u);
+            if (used_idx == 0)
+            {
+                (void)tape_huge_span(indexes, grow_idx, tape_arena_huge_way(cc->arena));
+            }
+            else
+            {
+                tape_arena_promote_huge_tail(cc->arena, indexes, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * 16u, used_idx);
             }
         }
         if (cc->member_buckets_other_used != 0)
