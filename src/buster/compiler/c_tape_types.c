@@ -770,10 +770,6 @@ static uint32_t tape_cc_array_of(TapeCC* cc, uint32_t element, uint64_t count, b
     }
     else
     {
-        if (count == 0 && !flexible)
-        {
-            BUSTER_TAPE_WALL_PEDANTIC(cc, "a zero-length array (-Wzero-length-array)");
-        }
         type = tape_cc_type_new(cc, (TapeType){ .kind = TAPE_TYPE_ARRAY, .flags = (uint8_t)(flexible ? BUSTER_TAPE_TYPE_FLEXIBLE : BUSTER_TAPE_TYPE_COMPLETE), .abi = BUSTER_TAPE_ABI_MEMORY,
                                                 .marks = (uint8_t)(tape_cc_is_aligned_view(cc, element) ? BUSTER_TAPE_MARK_ALIGNED_VIEW : 0u), .size = (uint32_t)(element_size * count),
                                                 .align = element_align, .inner = element, .count = (uint32_t)count },
@@ -5153,6 +5149,11 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                 else if (size.value < 0 || size.value > 0x7fffffff)
                 {
                     tape_cc_bail(cc, "an array size out of range");
+                }
+                else if (size.value == 0)
+                {
+                    // (A size written 0, #4648; not an array an empty initializer completes.)
+                    BUSTER_TAPE_WALL_PEDANTIC(cc, "a zero-length array (-Wzero-length-array)");
                 }
                 suffix.count = (uint32_t)size.value;
             }

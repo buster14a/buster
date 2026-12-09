@@ -162,6 +162,10 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_const_resolve(TapeCC* cc
     }
     else
     {
+        if (count == 0)
+        {
+            BUSTER_TAPE_WALL_PEDANTIC(cc, "a zero-length array (-Wzero-length-array)");
+        }
         type = tape_cc_array_of(cc, element, (uint64_t)count, false);
 #if BUSTER_TAPE_DWARF
         const uint32_t spelled = cc->dwarf->inners[placeholder >> BUSTER_TAPE_TYPE_SHIFT];
