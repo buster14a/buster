@@ -109,6 +109,13 @@ struct CTapePiece
     uint64_t size;
 };
 
+// A per-lane reusable cache across multi-file compiles (--lanes): persistent arena spans, predefines index, header
+// file bytes/resolutions, and sound leading-#include preamble snapshots. Opaque to callers; one per lane (never shared
+// across threads concurrently).
+typedef struct CTapeLaneCache CTapeLaneCache;
+CTapeLaneCache* c_tape_lane_cache_create(void);
+void c_tape_lane_cache_destroy(CTapeLaneCache* cache);
+
 typedef struct CTapeRequest CTapeRequest;
 struct CTapeRequest
 {
@@ -230,6 +237,9 @@ struct CTapeRequest
     // the call returns; a false return leaves the unit to the full pipeline. The plain unit never calls it.
     bool (*say)(void* context, const char* text, uint64_t length);
     void* say_context;
+    // Optional per-lane persistent cache (c_tape_lane_cache_create): reuses arena pages, predefines, header files,
+    // and sound preamble snapshots across multi-file units on the same lane. NULL for single-unit compiles.
+    CTapeLaneCache* lane_cache;
 };
 
 // Returns 0 on success (object written), 1 on a clean bailout (nothing written: the caller runs the full pipeline),

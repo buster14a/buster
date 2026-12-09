@@ -238,6 +238,8 @@ struct CheckUnitsLane
     PPRoot* root;
     // Its counts, kept past its release for --time-stages' report (check_units_root_counts).
     uint64_t root_counts[CHECK_UNITS_ROOT_COUNTS];
+    // Per-lane persistent tape-path cache (arena spans, predefines, headers, preamble snapshots).
+    CTapeLaneCache* tape_cache;
 };
 
 #include "c_driver_mixed.c"
@@ -2386,6 +2388,11 @@ static void check_units_lane_release(CheckUnitsLane* lane)
     check_attested_summary(lane->attested, lane->attested_counts);
     check_attested_lane_close(lane->attested);
     lane->attested = NULL;
+    if (lane->tape_cache != NULL)
+    {
+        c_tape_lane_cache_destroy(lane->tape_cache);
+        lane->tape_cache = NULL;
+    }
     lane->attested_tried = false;
     lane->ready = false;
     arena_release(&lane->output);
@@ -2457,6 +2464,21 @@ static uint8_t* check_units_tape_object(void* context, uint64_t bytes)
 // rule made for the command to publish with the others, by the lane alone, with none of the lane's own setup. The path
 // prints nothing: false, with nothing written and nothing kept, for a unit it leaves or whose object it couldn't
 // write, which the full pipeline then compiles as it would have.
+static bool check_units_tape_say(void* context, const char* text, uint64_t length)
+{
+    CheckUnitsUnit* const unit = (CheckUnitsUnit*)context;
+    char* const copy = length != 0 ? (char*)malloc(length) : NULL;
+    bool ok = length == 0 || copy != NULL;
+    if (length != 0 && copy != NULL)
+    {
+        memcpy(copy, text, length);
+        free(unit->diagnostics);
+        unit->diagnostics = copy;
+        unit->diagnostic_bytes = length;
+    }
+    return ok;
+}
+
 static bool check_units_tape(CheckUnitsRun* run, CheckUnitsLane* lane, CheckUnitsUnit* unit)
 {
     const CheckDriverCommand* command = run->command;
@@ -2477,15 +2499,37 @@ static bool check_units_tape(CheckUnitsRun* run, CheckUnitsLane* lane, CheckUnit
         request.input_path = unit->path;
         request.input_text = check_driver_tape_stdin(&command->options, unit->path, &request.input_length);
         request.output_path = command->output != NULL ? command->output : unit->object;
-        // Its tables go back as it ends: the lane's next unit maps its own.
-        request.release = true;
+        if (!command->tape_debug && lane->tape_cache == NULL)
+        {
+            lane->tape_cache = c_tape_lane_cache_create();
+        }
+        request.lane_cache = command->tape_debug ? NULL : lane->tape_cache;
+        // Release arenas immediately unless owned by the lane's persistent cache.
+        request.release = request.lane_cache == NULL;
         request.out_bail_reason = &reason;
         request.dependencies = command->options.dependencies.enabled ? check_driver_tape_dependencies : NULL;
         request.dependency_context = &dependencies;
         request.object_memory = command->link ? check_units_tape_object : NULL;
         request.linked = command->link;
         request.object_context = &object;
-        const int status = command->tape_debug ? c_tape_try_compile_g(&request) : c_tape_try_compile(&request);
+        bool reportable = false;
+        request.out_bail_reportable = &reportable;
+        int status = command->tape_debug ? c_tape_try_compile_g(&request) : c_tape_try_compile(&request);
+        if (status == 1 && reportable && !command->tape_debug && check_driver_tape_reports(&command->options))
+        {
+            request.out_bail_reportable = NULL;
+            request.lane_cache = lane->tape_cache;
+            request.release = request.lane_cache == NULL;
+            request.say = check_units_tape_say;
+            request.say_context = unit;
+            status = c_tape_try_compile_r(&request);
+            if (status != 0 && unit->diagnostics != NULL)
+            {
+                free(unit->diagnostics);
+                unit->diagnostics = NULL;
+                unit->diagnostic_bytes = 0;
+            }
+        }
         taken = status == 0;
         if (taken)
         {
@@ -2553,19 +2597,24 @@ static void check_units_tape_lane(void* argument)
 static void check_units_compile(CheckUnitsRun* run, CheckUnitsLane* lane, CheckUnitsUnit* unit)
 {
     const CheckDriverCommand* command = run->command;
-    FILE* errors = open_memstream(&unit->diagnostics, &unit->diagnostic_bytes);
-    unit->unbuffered = errors == NULL;
+    FILE* errors = NULL;
+    unit->unbuffered = false;
     unit->status = 1;
     unit->compiled = true;
-    if (errors != NULL && unit->kind == CHECK_DRIVER_INPUT_LINK)
+    if (unit->kind == CHECK_DRIVER_INPUT_LINK)
     {
         unit->status = 0;
     }
-    else if (errors != NULL && check_units_tape(run, lane, unit))
+    else if (check_units_tape(run, lane, unit))
     {
         unit->status = 0;
     }
-    else if (errors != NULL && !check_units_lane_ready(lane, command))
+    else
+    {
+        errors = open_memstream(&unit->diagnostics, &unit->diagnostic_bytes);
+        unit->unbuffered = errors == NULL;
+    }
+    if (errors != NULL && !check_units_lane_ready(lane, command))
     {
         fprintf(errors, "fatal error: can't reserve the lane's memory\n");
         unit->fatal = true;
@@ -2775,6 +2824,7 @@ static void check_units_lane(void* argument)
     CheckUnitsLane* lane = run->lanes + index;
     // The thread's own pool, if any, back after the lane's (a test's in-process runs keep one, #2658).
     ArenaPool* const caller_pool = arena_pool;
+    lane->pool.zero_small = true;
     arena_pool = &lane->pool;
     for (uint64_t taken = lane_take(run->count); taken < run->count; taken = lane_take(run->count))
     {
@@ -3136,6 +3186,7 @@ static int check_driver_units_once(const CheckDriverCommand* command, char** inp
             // A unit no lane took compiles on lane 0 alone, whose memory goes as the last lane's does.
             const Lane caller = lane_alone();
             ArenaPool* const caller_pool = arena_pool;
+            states->pool.zero_small = true;
             arena_pool = &states->pool;
             for (uint32_t i = 0; i < count; i += 1)
             {

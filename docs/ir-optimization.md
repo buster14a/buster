@@ -338,7 +338,11 @@ restores the public call's arenas.
 SCCP folds 8-, 16-, 32- and 64-bit wrapping lane arithmetic, total packed shifts,
 bitwise operations, integer comparisons, lane selects, raw-bit
 scalar splats, copies, phis, scalar selects and 128-bit scalar/vector bitcasts.
-Integer lanes feed the existing bounded 16-item fold batches; oversized packed
+Integer lanes fold every lane at once (`ir_optimize_simd_integer`): add,
+subtract and multiply by the lane's width (bytes as the low bytes of 16-bit
+products), and a comparison as three compares (equal, less as signed lanes,
+less as unsigned ones) with the predicate's choice among them. Bitwise
+operations take the vector's words whatever the lanes. Oversized packed
 shifts produce zero or the sign fill, rather than
 using scalar shift refusal. Tests compare the folds against
 `ir_simd_model.c` and execute complete before/after functions through the
@@ -362,9 +366,13 @@ Vector `fma`, `sitofp`, `uitofp`, `fptosi` and `fptoui` (#2806) use the
 stricter exact-and-quiet rule of the scalar conversion folder. A conversion
 must be exact and in range, with no subnormal input; a fractional float-to-int
 conversion stays at run time even when its truncated value is in range. FMA
-forms the unrounded significand product and sum in bounded 128-bit integer
-arithmetic, then checks the final result's representability once. A rounded
-multiply followed by a rounded add is never used as its fold. NaNs,
+takes the fused result rounded down and rounded up and folds where the two
+agree and the result is normal, or the zero of a zero product added to a zero
+of its sign. A rounded
+multiply followed by a rounded add is never used as its fold. An
+integer-to-float conversion likewise folds where its two directed results
+agree, and a float-to-integer one where the integer converts back to the
+operand's bits. NaNs,
 subnormals, invalid operations, inexact results and cancellation to a
 rounding-dependent signed zero remain unfolded. The whole vector folds only
 when every lane qualifies, and the original operation and its operands remain
@@ -374,13 +382,21 @@ packed hardware operations under all four rounding modes and all four DAZ/FTZ
 combinations, including fused cancellation, unsigned limits, and exact normal
 results whose intermediate product alone would overflow or underflow.
 
-The folds never read or write the compiler's own MXCSR: a lane
-(`ir_optimize_simd_float_lane`) is integer arithmetic on significands and
-exponents: a sum aligned in 128 bits, a product of significands, a quotient's
-divisibility of odd parts, each refused past the format's precision or range.
-Comparisons are integer operations on ordered keys. (#2924 removed the vector
-form beside it, which rounded every lane down and up by AVX-512's embedded
-rounding.) `test-ir-optimize` checks the folds against a rule taken from the model alone:
+The folds work on every lane at once and never write the compiler's own MXCSR
+or depend on it. `ir_optimize_simd_float` runs the operation twice by AVX-512's
+embedded rounding, down and up, with exceptions suppressed: the instruction
+names its rounding, sets no flag and traps on nothing, and a lane whose two
+results agree is exact. The compiler's own FTZ and DAZ would still apply to
+those instructions, so subnormal operands are refused from their bits, and so
+is a subnormal result or a zero that no zero (or, for a division, infinite)
+operand explains. NaNs come from the operands in source order, not from the
+instruction. Comparisons are integer operations on ordered keys. (This vector
+form is the only one: #2924 first removed it for a lane-at-a-time one of
+integer arithmetic on significands, and #3445 brought it back alone once it
+measured faster in every cell on the 9700X, a scalar operation's one lane
+included: the
+[record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/simd-constant-folds-3445-2026-12-08).)
+`test-ir-optimize` checks the folds against a rule taken from the model alone:
 a lane folds exactly where `ir_simd_model.c` gives the default environment's bits
 when rounding down, up and toward zero and under FTZ with DAZ, and has no
 subnormal operand without a NaN. It runs the lane fixtures over
@@ -421,7 +437,7 @@ operations, each of which both folds and refuses.
 
 The fold boundary receives complete `IrSimdValue` cells with all 64 bytes
 readable, independently of logical vector width. No function column needs
-padding; per-lane batches use bounded masks. Inputs are immutable during a
+padding; a fold's masks bound the lanes it takes. Inputs are immutable during a
 transfer and output is staged before publication. The sparse map and payloads
 belong to scratch and do not survive the pass; folded `vconst` payloads append
 to the fresh output's vector-constant table. These changes make no throughput
@@ -461,24 +477,8 @@ operand are refused. Shift counts retain their own width; a wide count is not
 truncated to the shifted value's width. Refusal leaves the output untouched. Refusing to fold an
 operation does not authorize its removal or its motion to a different block.
 
-`ir_optimize_fold_batch` handles at most 16 independent ready transfers, one at
-a time by `ir_optimize_fold_one`.
-
-The producer supplies contiguous operation and width columns of `uint32_t`
-and left/right/result columns of `uint64_t`. The operation column is a transfer
-classification internal to this module, not a second IR opcode catalogue.
-`count` is the logical length and cannot exceed 16. The caller owns all storage;
-the columns remain valid for the call and result storage cannot overlap any
-input. No alignment or padding is required. Only active lanes below `count`
-are read. Only bits returned in the folded mask authorize writes to the result
-column. Zero length permits null pointers. An invalid count returns an empty
-mask without accessing columns. Partial batches flush at every block boundary
-or dependency barrier; a semantic dependency must never wait for a full batch.
-
-The independent test arithmetic uses 128-bit signed C calculations, checks
-fault refusal separately, and places every column against inaccessible guard
-pages. It checks all tail lengths from zero to 16, inactive stores, invalid
-widths and counts, signed extremes, and random mixtures of operations.
+The independent test arithmetic uses 128-bit signed C calculations over signed
+extremes and invalid widths, and checks fault refusal separately.
 
 ## Transformation safety
 

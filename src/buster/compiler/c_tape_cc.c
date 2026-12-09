@@ -124,7 +124,12 @@ static bool tape_cc_scan_init(TapeScan* scan, TapeArena* arena, uint32_t tokens)
 {
     const uint64_t scratch = tokens < BUSTER_TAPE_CENSUS_TOKENS ? tokens : BUSTER_TAPE_CENSUS_TOKENS;
     scan->capacity = tokens;
-    scan->blocks = (TapeScanBlock*)tape_arena_span(arena, ((uint64_t)tokens / 64u + 2u) * sizeof(TapeScanBlock) + (16u + 3u * ((uint64_t)tokens + BUSTER_TAPE_SCAN_ROOM) + 2u * (scratch + BUSTER_TAPE_SCAN_ROOM)) * 4u);
+    const uint64_t scan_bytes = ((uint64_t)tokens / 64u + 2u) * sizeof(TapeScanBlock) + (16u + 3u * ((uint64_t)tokens + BUSTER_TAPE_SCAN_ROOM) + 2u * (scratch + BUSTER_TAPE_SCAN_ROOM)) * 4u;
+    scan->blocks = (arena->spans != NULL && tokens == BUSTER_TAPE_WINDOW_PAIRS_MAX)
+                       ? (TapeScanBlock*)arena->spans->window_scan_blocks
+                       : (arena->spans != NULL && tokens == BUSTER_TAPE_DEFERRED_TOKENS)
+                             ? (TapeScanBlock*)arena->spans->deferred_scan_blocks
+                             : (TapeScanBlock*)tape_arena_span(arena, scan_bytes);
     scan->names = NULL;
     scan->marks = NULL;
     scan->closers = NULL;
@@ -137,7 +142,7 @@ static bool tape_cc_scan_init(TapeScan* scan, TapeArena* arena, uint32_t tokens)
 
 #include "buster/compiler/c_tape_cleanup.c"
 
-static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRequest* request, TapeCompiled* compiled, uint32_t compact_tokens)
+static bool tape_cc_init_tables(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRequest* request, TapeCompiled* compiled, uint32_t compact_tokens)
 {
     cc->tape = tape;
     cc->compiled = compiled;
@@ -162,7 +167,8 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
     }
     cc->unsigned_char = request != NULL && request->unsigned_char;
     cc->brace_base = NULL;
-    const bool compact = compact_tokens != 0 && arena->small_base != NULL;
+    TapeLaneSpans* const ls = arena->spans;
+    const bool compact = ls == NULL && compact_tokens != 0 && arena->small_base != NULL;
     const uint32_t id_cap = compact ? tape->names->count + 1024u : BUSTER_TAPE_IDENT_SLOTS_MAX;
     const uint32_t type_cap = compact ? compact_tokens * 2u + 256u : BUSTER_TAPE_TYPES_MAX;
     const uint32_t member_cap = compact ? compact_tokens + 128u : BUSTER_TAPE_MEMBERS_MAX;
@@ -172,30 +178,48 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
     const uint32_t case_cap = compact ? compact_tokens / 2u + 64u : BUSTER_TAPE_CASES_MAX;
     const uint32_t replay_cap = compact ? compact_tokens + 64u : BUSTER_TAPE_REPLAY_MAX;
     cc->ident_capacity = id_cap;
-    cc->bindings = compact ? (TapeValue*)tape_arena_bump(arena, (uint64_t)id_cap * sizeof(TapeValue), 64u)
-                           : (TapeValue*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeValue));
-    cc->tags = compact ? (uint32_t*)tape_arena_bump(arena, (uint64_t)id_cap * 4u, 64u)
-                       : (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * 4u);
-    cc->tag_marks = compact ? (uint32_t*)tape_arena_bump(arena, (uint64_t)id_cap * 4u, 64u)
-                            : (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * 4u);
-    cc->frame_idents = compact ? (uint32_t*)tape_arena_bump(arena, (uint64_t)id_cap * 4u, 64u)
-                               : (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * 4u);
+    cc->bindings = ls != NULL ? (TapeValue*)ls->bindings
+                 : (compact ? (TapeValue*)tape_arena_bump(arena, (uint64_t)id_cap * sizeof(TapeValue), 64u)
+                            : (TapeValue*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeValue)));
+    cc->tags = ls != NULL ? ls->tags
+             : (compact ? (uint32_t*)tape_arena_bump(arena, (uint64_t)id_cap * 4u, 64u)
+                        : (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * 4u));
+    cc->tag_marks = ls != NULL ? ls->tag_marks
+                  : (compact ? (uint32_t*)tape_arena_bump(arena, (uint64_t)id_cap * 4u, 64u)
+                             : (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * 4u));
+    cc->frame_idents = ls != NULL ? ls->frame_idents
+                     : (compact ? (uint32_t*)tape_arena_bump(arena, (uint64_t)id_cap * 4u, 64u)
+                                : (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * 4u));
     cc->frame_capacity = id_cap;
     cc->frame_count = 0;
     cc->frame_overflow = false;
-    cc->attribute_actions = compact ? (uint8_t*)tape_arena_bump(arena, id_cap, 64u)
-                                    : (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_IDENT_SLOTS_MAX);
-    cc->globals = compact ? (uint32_t*)tape_arena_bump(arena, (uint64_t)id_cap * 4u, 64u)
-                          : (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * 4u);
-    cc->types = compact ? (TapeType*)tape_arena_bump(arena, (uint64_t)type_cap * sizeof(TapeType), 64u)
-                        : (TapeType*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_TYPES_MAX * sizeof(TapeType));
-    cc->type_classes = compact ? (uint8_t*)tape_arena_bump(arena, type_cap, 64u)
-                               : (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_TYPES_MAX);
+    cc->attribute_actions = ls != NULL ? ls->attribute_actions
+                          : (compact ? (uint8_t*)tape_arena_bump(arena, id_cap, 64u)
+                                     : (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_IDENT_SLOTS_MAX));
+    cc->globals = ls != NULL ? ls->globals
+                : (compact ? (uint32_t*)tape_arena_bump(arena, (uint64_t)id_cap * 4u, 64u)
+                           : (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * 4u));
+    cc->types = ls != NULL ? (TapeType*)ls->types
+              : (compact ? (TapeType*)tape_arena_bump(arena, (uint64_t)type_cap * sizeof(TapeType), 64u)
+                         : (TapeType*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_TYPES_MAX * sizeof(TapeType)));
+    cc->type_classes = ls != NULL ? ls->type_classes
+                     : (compact ? (uint8_t*)tape_arena_bump(arena, type_cap, 64u)
+                                : (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_TYPES_MAX));
     cc->type_capacity = type_cap;
-    cc->members = compact ? (TapeMember*)tape_arena_bump(arena, (uint64_t)member_cap * sizeof(TapeMember), 64u)
-                          : (TapeMember*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBERS_MAX * sizeof(TapeMember));
+    cc->members = ls != NULL ? (TapeMember*)ls->members
+                : (compact ? (TapeMember*)tape_arena_bump(arena, (uint64_t)member_cap * sizeof(TapeMember), 64u)
+                           : (TapeMember*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBERS_MAX * sizeof(TapeMember)));
     cc->member_capacity = member_cap;
-    if (compact)
+    if (ls != NULL)
+    {
+        cc->member_buckets = (TapeMemberBucket*)ls->member_buckets;
+        cc->member_buckets_other = (TapeMemberBucket*)ls->member_buckets_other;
+        cc->member_buckets_spare = NULL;
+        cc->member_indexes = ls->member_indexes;
+        cc->member_indexes_other = ls->member_indexes_other;
+        cc->member_indexes_spare = NULL;
+    }
+    else if (compact)
     {
         cc->member_buckets = (TapeMemberBucket*)tape_arena_bump(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_FIRST * sizeof(TapeMemberBucket), 64u);
         cc->member_buckets_other = (TapeMemberBucket*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * sizeof(TapeMemberBucket));
@@ -206,63 +230,73 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
     }
     else
     {
-        cc->member_buckets = (TapeMemberBucket*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * sizeof(TapeMemberBucket));
-        cc->member_buckets_other = (TapeMemberBucket*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * sizeof(TapeMemberBucket));
+        cc->member_buckets = (TapeMemberBucket*)tape_arena_span_aligned(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * sizeof(TapeMemberBucket));
+        cc->member_buckets_other = (TapeMemberBucket*)tape_arena_span_aligned(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * sizeof(TapeMemberBucket));
         cc->member_buckets_spare = NULL;
         cc->member_indexes = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * 4u * 4u);
         cc->member_indexes_other = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * 4u * 4u);
         cc->member_indexes_spare = NULL;
     }
     cc->member_bucket_mask = BUSTER_TAPE_MEMBER_BUCKETS_FIRST - 1u;
-    cc->params = compact ? (uint32_t*)tape_arena_bump(arena, (uint64_t)param_cap * 4u, 64u)
-                         : (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_PARAMS_MAX * 4u);
+    cc->params = ls != NULL ? ls->params
+               : (compact ? (uint32_t*)tape_arena_bump(arena, (uint64_t)param_cap * 4u, 64u)
+                          : (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_PARAMS_MAX * 4u));
     cc->param_capacity = param_cap;
-    cc->param_names = (uint32_t*)tape_arena_bump(arena, BUSTER_TAPE_PARAM_NAMES * 4u, 64u);
-    cc->header_kinds = (uint8_t*)tape_arena_bump(arena, BUSTER_TAPE_PRETTY_HEADER, 64u);
-    cc->header_data = (uint32_t*)tape_arena_bump(arena, BUSTER_TAPE_PRETTY_HEADER * 4u, 64u);
+    cc->param_names = ls != NULL ? ls->param_names : (uint32_t*)tape_arena_bump(arena, BUSTER_TAPE_PARAM_NAMES * 4u, 64u);
+    cc->header_kinds = ls != NULL ? ls->header_kinds : (uint8_t*)tape_arena_bump(arena, BUSTER_TAPE_PRETTY_HEADER, 64u);
+    cc->header_data = ls != NULL ? ls->header_data : (uint32_t*)tape_arena_bump(arena, BUSTER_TAPE_PRETTY_HEADER * 4u, 64u);
     cc->header_count = 0;
     cc->header_missing = BUSTER_TAPE_PRETTY_LEAVE_SHAPE;
     cc->header_held = 0;
     cc->header_declared = 0;
     cc->pretty_ready = 0;
     cc->pretty = NULL;
-    cc->undo = compact ? (TapeUndo*)tape_arena_bump(arena, (uint64_t)undo_cap * sizeof(TapeUndo), 64u)
-                       : (TapeUndo*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_UNDO_MAX * sizeof(TapeUndo));
+    cc->undo = ls != NULL ? (TapeUndo*)ls->undo
+             : (compact ? (TapeUndo*)tape_arena_bump(arena, (uint64_t)undo_cap * sizeof(TapeUndo), 64u)
+                        : (TapeUndo*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_UNDO_MAX * sizeof(TapeUndo)));
     cc->undo_capacity = undo_cap;
-    cc->controls = (TapeControl*)tape_arena_bump(arena, BUSTER_TAPE_CONTROL_STACK * sizeof(TapeControl), 64u);
-    cc->labels = compact ? (TapeLabel*)tape_arena_bump(arena, (uint64_t)label_cap * sizeof(TapeLabel), 64u)
-                         : (TapeLabel*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_LABELS_MAX * sizeof(TapeLabel));
-    cc->label_indices = compact ? (uint16_t*)tape_arena_bump(arena, (uint64_t)id_cap * sizeof(uint16_t), 64u)
-                                : (uint16_t*)tape_arena_span(arena, (uint64_t)cc->ident_capacity * sizeof(uint16_t));
-    cc->label_refs = compact ? (TapeLabelRef*)tape_arena_bump(arena, (uint64_t)label_cap * sizeof(TapeLabelRef), 64u)
-                             : (TapeLabelRef*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_LABEL_REFS_MAX * sizeof(TapeLabelRef));
+    cc->controls = ls != NULL ? (TapeControl*)ls->controls : (TapeControl*)tape_arena_bump(arena, BUSTER_TAPE_CONTROL_STACK * sizeof(TapeControl), 64u);
+    cc->labels = ls != NULL ? (TapeLabel*)ls->labels
+               : (compact ? (TapeLabel*)tape_arena_bump(arena, (uint64_t)label_cap * sizeof(TapeLabel), 64u)
+                          : (TapeLabel*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_LABELS_MAX * sizeof(TapeLabel)));
+    cc->label_indices = ls != NULL ? ls->label_indices
+                      : (compact ? (uint16_t*)tape_arena_bump(arena, (uint64_t)id_cap * sizeof(uint16_t), 64u)
+                                 : (uint16_t*)tape_arena_span(arena, (uint64_t)cc->ident_capacity * sizeof(uint16_t)));
+    cc->label_refs = ls != NULL ? (TapeLabelRef*)ls->label_refs
+                   : (compact ? (TapeLabelRef*)tape_arena_bump(arena, (uint64_t)label_cap * sizeof(TapeLabelRef), 64u)
+                              : (TapeLabelRef*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_LABEL_REFS_MAX * sizeof(TapeLabelRef)));
     cc->label_ref_capacity = label_cap;
-    cc->cases = compact ? (TapeCase*)tape_arena_bump(arena, (uint64_t)case_cap * sizeof(TapeCase), 64u)
-                        : (TapeCase*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_CASES_MAX * sizeof(TapeCase));
+    cc->cases = ls != NULL ? (TapeCase*)ls->cases
+              : (compact ? (TapeCase*)tape_arena_bump(arena, (uint64_t)case_cap * sizeof(TapeCase), 64u)
+                         : (TapeCase*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_CASES_MAX * sizeof(TapeCase)));
     cc->case_capacity = case_cap;
     // The long double constants: the first entry is zero as the reservation gives it, untouched (a unit without a
     // long double constant never faults the span's first page in).
-    cc->f80_values = (TapeF80*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_F80_MAX * sizeof(TapeF80));
+    cc->f80_values = ls != NULL ? (TapeF80*)ls->f80_values : (TapeF80*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_F80_MAX * sizeof(TapeF80));
     cc->f80_capacity = BUSTER_TAPE_F80_MAX;
     cc->f80_count = 1;
     // Beside each symbol, its target attributes (#3820): a unit without one never faults the span's first page in.
-    cc->sym_targets = (uint64_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_SYMS_MAX * 8u);
-    cc->replay_kinds = compact ? (uint8_t*)tape_arena_bump(arena, (uint64_t)replay_cap + BUSTER_TAPE_WINDOW_PAD, 64u)
-                               : (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_REPLAY_MAX + BUSTER_TAPE_WINDOW_PAD);
-    cc->replay_data = compact ? (uint32_t*)tape_arena_bump(arena, ((uint64_t)replay_cap + BUSTER_TAPE_WINDOW_PAD) * 4u, 64u)
-                              : (uint32_t*)tape_arena_span(arena, ((uint64_t)BUSTER_TAPE_REPLAY_MAX + BUSTER_TAPE_WINDOW_PAD) * 4u);
+    cc->sym_targets = ls != NULL ? ls->sym_targets : (uint64_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_SYMS_MAX * 8u);
+    cc->replay_kinds = ls != NULL ? ls->replay_kinds
+                     : (compact ? (uint8_t*)tape_arena_bump(arena, (uint64_t)replay_cap + BUSTER_TAPE_WINDOW_PAD, 64u)
+                                : (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_REPLAY_MAX + BUSTER_TAPE_WINDOW_PAD));
+    cc->replay_data = ls != NULL ? ls->replay_data
+                    : (compact ? (uint32_t*)tape_arena_bump(arena, ((uint64_t)replay_cap + BUSTER_TAPE_WINDOW_PAD) * 4u, 64u)
+                               : (uint32_t*)tape_arena_span(arena, ((uint64_t)BUSTER_TAPE_REPLAY_MAX + BUSTER_TAPE_WINDOW_PAD) * 4u));
     cc->replay_capacity = replay_cap;
-    cc->replay_pairs = compact ? (uint8_t*)tape_arena_bump(arena, (uint64_t)replay_cap + 2u * BUSTER_TAPE_WINDOW_PAD, 64u)
-                               : (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_REPLAY_MAX + 2u * BUSTER_TAPE_WINDOW_PAD);
-    cc->window_pairs = compact ? (uint8_t*)tape_arena_bump(arena, (uint64_t)compact_tokens + 2u * BUSTER_TAPE_WINDOW_PAD, 64u)
-                               : (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_WINDOW_PAIRS_MAX + 2u * BUSTER_TAPE_WINDOW_PAD);
+    cc->replay_pairs = ls != NULL ? ls->replay_pairs
+                     : (compact ? (uint8_t*)tape_arena_bump(arena, (uint64_t)replay_cap + 2u * BUSTER_TAPE_WINDOW_PAD, 64u)
+                                : (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_REPLAY_MAX + 2u * BUSTER_TAPE_WINDOW_PAD));
+    cc->window_pairs = ls != NULL ? ls->window_pairs
+                     : (compact ? (uint8_t*)tape_arena_bump(arena, (uint64_t)compact_tokens + 2u * BUSTER_TAPE_WINDOW_PAD, 64u)
+                                : (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_WINDOW_PAIRS_MAX + 2u * BUSTER_TAPE_WINDOW_PAD));
     // Homes' census (#3820): a word a name (the padding's 16 and the stop's after the identifiers'), a body's
     // distinct names and its candidates, the parameters it marked, and the window's scan.
-    cc->census = (uint32_t*)tape_arena_span(arena, ((uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX + 32u) * 4u);
-    cc->census_params = (uint32_t*)tape_arena_bump(arena, ((uint64_t)BUSTER_TAPE_PARAM_NAMES + 16u) * 4u, 64u);
+    cc->census = ls != NULL ? ls->census : (uint32_t*)tape_arena_span(arena, ((uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX + 32u) * 4u);
+    cc->census_params = ls != NULL ? ls->census_params : (uint32_t*)tape_arena_bump(arena, ((uint64_t)BUSTER_TAPE_PARAM_NAMES + 16u) * 4u, 64u);
     const bool scanned = tape_cc_scan_init(&cc->window_scan, arena, BUSTER_TAPE_WINDOW_PAIRS_MAX);
     cc->scan = &cc->window_scan;
-    bool ok = cc->replay_pairs != NULL && cc->window_pairs != NULL && cc->bindings != NULL && cc->tags != NULL && cc->tag_marks != NULL && cc->attribute_actions != NULL && cc->globals != NULL && cc->types != NULL && cc->type_classes != NULL && cc->members != NULL && cc->member_buckets != NULL && cc->member_buckets_other != NULL && (!compact || cc->member_buckets_spare != NULL) && cc->member_indexes != NULL && cc->member_indexes_other != NULL && (!compact || cc->member_indexes_spare != NULL) &&
+    bool ok = cc->replay_pairs != NULL && cc->window_pairs != NULL && cc->bindings != NULL && cc->tags != NULL && cc->tag_marks != NULL && cc->frame_idents != NULL && cc->attribute_actions != NULL && cc->globals != NULL && cc->types != NULL && cc->type_classes != NULL && cc->members != NULL && cc->member_buckets != NULL && cc->member_buckets_other != NULL && (!compact || cc->member_buckets_spare != NULL) && cc->member_indexes != NULL && cc->member_indexes_other != NULL && (!compact || cc->member_indexes_spare != NULL) &&
               cc->params != NULL && cc->param_names != NULL && cc->header_kinds != NULL && cc->header_data != NULL && cc->undo != NULL && cc->controls != NULL && cc->labels != NULL && cc->label_indices != NULL && cc->label_refs != NULL && cc->cases != NULL && cc->replay_kinds != NULL && cc->replay_data != NULL &&
               cc->f80_values != NULL && cc->sym_targets != NULL && cc->census != NULL && cc->census_params != NULL && scanned;
 #if BUSTER_TAPE_DWARF
@@ -273,7 +307,6 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
     if (ok)
     {
         cc->tape = tape;
-        tape_cc_window(cc);
         cc->pos = 0;
         cc->hold = UINT32_MAX;
         cc->seq_start = UINT32_MAX;
@@ -288,6 +321,16 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
         cc->gp_free = BUSTER_TAPE_GP_TEMPS;
         cc->xmm_free = BUSTER_TAPE_XMM_TEMPS;
         cc->arena = arena;
+    }
+    return ok;
+}
+
+static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRequest* request, TapeCompiled* compiled, uint32_t compact_tokens)
+{
+    bool ok = tape_cc_init_tables(cc, tape, arena, request, compiled, compact_tokens);
+    if (ok)
+    {
+        tape_cc_window(cc);
 
         // The basic types, at their indices.
         static const struct
@@ -357,6 +400,19 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
             cc->bindings[cc->id_va_list] = (TapeValue){ .type = BUSTER_TAPE_T_VA_LIST, .kind = TAPE_VALUE_TYPEDEF };
             cc->bindings[id_int128] = (TapeValue){ .type = BUSTER_TAPE_T_INT128, .kind = TAPE_VALUE_TYPEDEF };
             cc->bindings[id_uint128] = (TapeValue){ .type = BUSTER_TAPE_T_UINT128, .kind = TAPE_VALUE_TYPEDEF };
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+            {
+                const uint32_t b_ids[3] = { cc->id_va_list, id_int128, id_uint128 };
+                for (uint32_t bi = 0; bi < 3u; bi += 1u)
+                {
+                    const uint32_t th = tape_ident_slot_hash(names, names->slots + names->slot_of[b_ids[bi]]);
+                    const uint32_t b0 = th & 4095u;
+                    const uint32_t b1 = (th >> 12) & 4095u;
+                    cc->typedef_bloom[b0 >> 6] |= UINT64_C(1) << (b0 & 63u);
+                    cc->typedef_bloom[b1 >> 6] |= UINT64_C(1) << (b1 & 63u);
+                }
+            }
+#endif
 #if BUSTER_TAPE_DWARF
             // (Typedefs' names in the debug information too, as clang has them: declared on no line.)
             cc->bindings[cc->id_va_list].sym = tape_dwarf_typedef(cc, cc->id_va_list, BUSTER_TAPE_T_VA_LIST, 0);
@@ -581,7 +637,13 @@ static uint8_t* tape_cc_static_bytes(TapeCC* cc, TapeInitTarget* target, uint64_
             target->size = end;
             if (target->offset + end > section->used)
             {
+                const uint64_t prev_used = section->used;
                 section->used = target->offset + end;
+                if (__builtin_expect(section->used >= (UINT64_C(3) << 19) && (cc->sec_huge_mask & (1u << target->section)) == 0, 0))
+                {
+                    cc->sec_huge_mask |= (uint16_t)(1u << target->section);
+                    tape_arena_promote_huge_tail(cc->arena, section->bytes, section->capacity, prev_used);
+                }
             }
         }
     }
@@ -727,42 +789,74 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
                 const uint64_t value = tape_cc_class(cc, field->inner) == TAPE_CLASS_BOOL ? (uint64_t)(v.imm != 0) : (uint64_t)v.imm;
                 const uint64_t keep = ~(mask << field->bit_offset);
                 const uint64_t put = (value & mask) << field->bit_offset;
-                if (__builtin_expect(field->count != 0, 0))
+                const uint32_t cnt = field->count != 0 ? field->count : field->size;
+                uint8_t* const unit_bytes = tape_cc_static_bytes(cc, target, offset + cnt) + offset;
+                if (cnt == 4u)
                 {
-                    uint8_t* const span_bytes = tape_cc_static_bytes(cc, target, offset + field->count) + offset;
-                    uint64_t unit = 0;
-                    memcpy(&unit, span_bytes, field->count);
+                    uint32_t unit;
+                    memcpy(&unit, unit_bytes, 4);
+                    unit = (uint32_t)((unit & keep) | put);
+                    memcpy(unit_bytes, &unit, 4);
+                }
+                else if (cnt == 8u)
+                {
+                    uint64_t unit;
+                    memcpy(&unit, unit_bytes, 8);
                     unit = (unit & keep) | put;
-                    memcpy(span_bytes, &unit, field->count);
+                    memcpy(unit_bytes, &unit, 8);
+                }
+                else if (cnt == 2u)
+                {
+                    uint16_t unit;
+                    memcpy(&unit, unit_bytes, 2);
+                    unit = (uint16_t)((unit & keep) | put);
+                    memcpy(unit_bytes, &unit, 2);
+                }
+                else if (cnt == 1u)
+                {
+                    unit_bytes[0] = (uint8_t)((unit_bytes[0] & keep) | put);
                 }
                 else
                 {
-                    uint8_t* const unit_bytes = tape_cc_static_bytes(cc, target, offset + field->size) + offset;
-                    if (field->size == 4u)
+                    // Exact-width bit-decomposed load/store for packed 3/5/6/7-byte bitfield spans (zero memcpy calls,
+                    // zero stack store-forwarding stalls on Zydis packed tables).
+                    uint64_t unit = 0;
+                    uint32_t off = 0;
+                    if ((cnt & 4u) != 0)
                     {
-                        uint32_t unit;
-                        memcpy(&unit, unit_bytes, 4);
-                        unit = (uint32_t)((unit & keep) | put);
-                        memcpy(unit_bytes, &unit, 4);
+                        uint32_t w4;
+                        memcpy(&w4, unit_bytes, 4);
+                        unit = w4;
+                        off = 4u;
                     }
-                    else if (field->size == 8u)
+                    if ((cnt & 2u) != 0)
                     {
-                        uint64_t unit;
-                        memcpy(&unit, unit_bytes, 8);
-                        unit = (unit & keep) | put;
-                        memcpy(unit_bytes, &unit, 8);
+                        uint16_t w2;
+                        memcpy(&w2, unit_bytes + off, 2);
+                        unit |= (uint64_t)w2 << (off * 8u);
+                        off += 2u;
                     }
-                    else if (field->size == 2u)
+                    if ((cnt & 1u) != 0)
                     {
-                        uint16_t unit;
-                        memcpy(&unit, unit_bytes, 2);
-                        unit = (uint16_t)((unit & keep) | put);
-                        memcpy(unit_bytes, &unit, 2);
+                        unit |= (uint64_t)unit_bytes[off] << (off * 8u);
                     }
-                    else
+                    unit = (unit & keep) | put;
+                    off = 0;
+                    if ((cnt & 4u) != 0)
                     {
-                        // (One byte.)
-                        unit_bytes[0] = (uint8_t)((unit_bytes[0] & keep) | put);
+                        const uint32_t w4 = (uint32_t)unit;
+                        memcpy(unit_bytes, &w4, 4);
+                        off = 4u;
+                    }
+                    if ((cnt & 2u) != 0)
+                    {
+                        const uint16_t w2 = (uint16_t)(unit >> (off * 8u));
+                        memcpy(unit_bytes + off, &w2, 2);
+                        off += 2u;
+                    }
+                    if ((cnt & 1u) != 0)
+                    {
+                        unit_bytes[off] = (uint8_t)(unit >> (off * 8u));
                     }
                 }
             }
@@ -1817,6 +1911,22 @@ static inline bool tape_cc_init_row_parse_val(const TapeCC* cc, const uint8_t* k
         value = -(int64_t)data[pos + 1u];
         pos += 2;
     }
+    else if (k0 == TAPE_KW_SIZEOF && kinds[pos + 1u] == TAPE_LPAREN && kinds[pos + 2u] == TAPE_STRING &&
+             kinds[pos + 3u] == TAPE_RPAREN && cc->tape->strings[data[pos + 2u]].prefix == 0)
+    {
+        const uint32_t slen = cc->tape->strings[data[pos + 2u]].length;
+        vtype = BUSTER_TAPE_T_ULONG;
+        if (kinds[pos + 4u] == TAPE_MINUS && BUSTER_TAPE_KIND_INT(kinds[pos + 5u]) && data[pos + 5u] == 1u)
+        {
+            value = (int64_t)slen;
+            pos += 6;
+        }
+        else
+        {
+            value = (int64_t)(slen + 1u);
+            pos += 4;
+        }
+    }
     else
     {
         ok = false;
@@ -1897,10 +2007,145 @@ static inline bool tape_cc_init_row_parse_val(const TapeCC* cc, const uint8_t* k
     return ok;
 }
 
+typedef struct TapeRowReloc TapeRowReloc;
+struct TapeRowReloc
+{
+    uint32_t offset;
+    uint32_t str_id;    // non-zero: narrow string literal index + 1
+    uint32_t sym;       // non-zero: global/function symbol index
+    int64_t addend;
+};
+
+// Parse a static pointer initializer (`0`, `((void*)0)`, `"..."`, `(T*)("...")`, `fn`, `&sym`) without mutating
+// section bytes or relocations so any later field failure in the same row rolls back atomically (#3743).
+static bool tape_cc_init_row_parse_ptr(const TapeCC* cc, uint32_t target_type, uint32_t field_off,
+                                       const uint8_t* kinds, const uint32_t* data, const TapeValue* bindings,
+                                       uint32_t* pos_io, TapeRowReloc* relocs, uint32_t* reloc_count)
+{
+    uint32_t pos = *pos_io;
+    const uint8_t k0 = kinds[pos];
+    bool ok = false;
+    const uint32_t depth = target_type & BUSTER_TAPE_TYPE_DEPTH;
+    const uint32_t pointee = depth != 0 ? tape_cc_unqualified(target_type) - 1u : 0u;
+    if (BUSTER_TAPE_KIND_INT(k0) && data[pos] == 0 && (kinds[pos + 1u] == TAPE_COMMA || kinds[pos + 1u] == TAPE_RBRACE))
+    {
+        pos += 1;
+        ok = true;
+    }
+    else if (k0 == TAPE_LPAREN && kinds[pos + 1u] == TAPE_LPAREN && kinds[pos + 2u] == TAPE_KW_VOID &&
+             kinds[pos + 3u] == TAPE_STAR && kinds[pos + 4u] == TAPE_RPAREN &&
+             BUSTER_TAPE_KIND_INT(kinds[pos + 5u]) && data[pos + 5u] == 0 && kinds[pos + 6u] == TAPE_RPAREN &&
+             (kinds[pos + 7u] == TAPE_COMMA || kinds[pos + 7u] == TAPE_RBRACE))
+    {
+        pos += 7;
+        ok = true;
+    }
+    else if (k0 == TAPE_STRING && kinds[pos + 1u] != TAPE_STRING && (kinds[pos + 1u] == TAPE_COMMA || kinds[pos + 1u] == TAPE_RBRACE))
+    {
+        const TapeString* const st = cc->tape->strings + data[pos];
+        const uint32_t pbase = pointee & ~BUSTER_TAPE_TYPE_QUALIFIERS;
+        if (st->prefix == 0 && *reloc_count < 32u && depth == 1u && (pbase == BUSTER_TAPE_T_CHAR || pbase == BUSTER_TAPE_T_VOID))
+        {
+            relocs[*reloc_count] = (TapeRowReloc){ .offset = field_off, .str_id = data[pos] + 1u, .sym = 0, .addend = 0 };
+            *reloc_count += 1;
+            pos += 1;
+            ok = true;
+        }
+    }
+    else if (k0 == TAPE_LPAREN && kinds[pos + 1u] == TAPE_IDENT && kinds[pos + 2u] == TAPE_STAR && kinds[pos + 3u] == TAPE_RPAREN)
+    {
+        // `(U8*)"..."` or `(U8*)("...")` (RAD Debugger's str8_lit_comp).
+        const TapeValue* const td = bindings + data[pos + 1u];
+        uint32_t spos = pos + 4u;
+        uint32_t after = spos + 1u;
+        bool parens = false;
+        if (kinds[spos] == TAPE_LPAREN && kinds[spos + 1u] == TAPE_STRING && kinds[spos + 2u] == TAPE_RPAREN)
+        {
+            spos += 1u;
+            after = spos + 2u;
+            parens = true;
+        }
+        if ((parens || kinds[spos] == TAPE_STRING) && kinds[spos + 1u] != TAPE_STRING &&
+            (kinds[after] == TAPE_COMMA || kinds[after] == TAPE_RBRACE) &&
+            td->kind == TAPE_VALUE_TYPEDEF && cc->tape->strings[data[spos]].prefix == 0 && *reloc_count < 32u)
+        {
+            const uint32_t td_q = td->type & (BUSTER_TAPE_TYPE_CONST | BUSTER_TAPE_TYPE_VOLATILE);
+            const uint32_t pt_q = pointee & (BUSTER_TAPE_TYPE_CONST | BUSTER_TAPE_TYPE_VOLATILE);
+            const uint32_t pbase = pointee & ~BUSTER_TAPE_TYPE_QUALIFIERS;
+            const bool compat = depth == 1u && (td_q & ~pt_q) == 0 &&
+                                (pbase == BUSTER_TAPE_T_VOID || pbase == (td->type & ~BUSTER_TAPE_TYPE_QUALIFIERS));
+            if (compat)
+            {
+                relocs[*reloc_count] = (TapeRowReloc){ .offset = field_off, .str_id = data[spos] + 1u, .sym = 0, .addend = 0 };
+                *reloc_count += 1;
+                pos = after;
+                ok = true;
+            }
+        }
+    }
+    else if (k0 == TAPE_IDENT && (kinds[pos + 1u] == TAPE_COMMA || kinds[pos + 1u] == TAPE_RBRACE))
+    {
+        const TapeValue* const b = bindings + data[pos];
+        if ((b->kind == TAPE_VALUE_GLOBAL || b->kind == TAPE_VALUE_GLOBAL_GOT) && b->sym != 0 && *reloc_count < 32u)
+        {
+            const uint8_t sec = cc->compiled->syms[b->sym].section;
+            const uint32_t bcls = tape_cc_class(cc, b->type);
+            if (sec != TAPE_SECTION_TDATA && sec != TAPE_SECTION_TBSS && depth == 1u)
+            {
+                bool compat = false;
+                if (bcls == TAPE_CLASS_FUNCTION)
+                {
+                    compat = pointee == b->type;
+                }
+                else if (bcls == TAPE_CLASS_ARRAY)
+                {
+                    const uint32_t inner = cc->types[b->type >> BUSTER_TAPE_TYPE_SHIFT].inner;
+                    const uint32_t in_q = inner & (BUSTER_TAPE_TYPE_CONST | BUSTER_TAPE_TYPE_VOLATILE);
+                    const uint32_t pt_q = pointee & (BUSTER_TAPE_TYPE_CONST | BUSTER_TAPE_TYPE_VOLATILE);
+                    const uint32_t pbase = pointee & ~BUSTER_TAPE_TYPE_QUALIFIERS;
+                    compat = (in_q & ~pt_q) == 0 && (pbase == BUSTER_TAPE_T_VOID || pbase == (inner & ~BUSTER_TAPE_TYPE_QUALIFIERS));
+                }
+                if (compat)
+                {
+                    relocs[*reloc_count] = (TapeRowReloc){ .offset = field_off, .str_id = 0, .sym = b->sym, .addend = b->disp };
+                    *reloc_count += 1;
+                    pos += 1;
+                    ok = true;
+                }
+            }
+        }
+    }
+    else if (k0 == TAPE_AMP && kinds[pos + 1u] == TAPE_IDENT && (kinds[pos + 2u] == TAPE_COMMA || kinds[pos + 2u] == TAPE_RBRACE))
+    {
+        const TapeValue* const b = bindings + data[pos + 1u];
+        if ((b->kind == TAPE_VALUE_GLOBAL || b->kind == TAPE_VALUE_GLOBAL_GOT) && b->sym != 0 && *reloc_count < 32u)
+        {
+            const uint8_t sec = cc->compiled->syms[b->sym].section;
+            const uint32_t b_q = b->type & (BUSTER_TAPE_TYPE_CONST | BUSTER_TAPE_TYPE_VOLATILE);
+            const uint32_t pt_q = pointee & (BUSTER_TAPE_TYPE_CONST | BUSTER_TAPE_TYPE_VOLATILE);
+            const uint32_t pbase = pointee & ~BUSTER_TAPE_TYPE_QUALIFIERS;
+            if (sec != TAPE_SECTION_TDATA && sec != TAPE_SECTION_TBSS && depth == 1u &&
+                (b_q & ~pt_q) == 0 && (pbase == BUSTER_TAPE_T_VOID || pbase == (b->type & ~BUSTER_TAPE_TYPE_QUALIFIERS)))
+            {
+                relocs[*reloc_count] = (TapeRowReloc){ .offset = field_off, .str_id = 0, .sym = b->sym, .addend = b->disp };
+                *reloc_count += 1;
+                pos += 2;
+                ok = true;
+            }
+        }
+    }
+    if (ok)
+    {
+        *pos_io = pos;
+    }
+    return ok;
+}
+
 // Bounded-depth non-recursive sub-record initializer `{ ... }` (handles nested structs/unions with `.field =`
-// designators such as ZydisOperandDefinition.op, #3743).
+// designators such as ZydisOperandDefinition.op and String8 `{ (U8*)("..."), sizeof("...") - 1, }`, #3743).
 static __attribute__((noinline)) bool tape_cc_init_row_subrecord(const TapeCC* cc, uint8_t* buf, uint32_t stride, uint32_t rec_type, uint32_t base_off,
-                                                                 const uint8_t* kinds, const uint32_t* data, const TapeValue* bindings, uint32_t* pos_io
+                                                                 const uint8_t* kinds, const uint32_t* data, const TapeValue* bindings, uint32_t* pos_io,
+                                                                 TapeRowReloc* relocs, uint32_t* reloc_count
 #if BUSTER_TAPE_DWARF
                                                                  , uint32_t* used_enums, uint32_t* used_enum_count
 #endif
@@ -1949,7 +2194,7 @@ static __attribute__((noinline)) bool tape_cc_init_row_subrecord(const TapeCC* c
                 if (slot != 0)
                 {
                     mem_type = (uint32_t)slot;
-                    mem_off = sf->offset + (uint32_t)(slot >> 32);
+                    mem_off = sf->offset + ((uint32_t)(slot >> 32) & BUSTER_TAPE_MEMBER_OFFSET_MASK);
                     sf->desig_only = true;
                     pos += 3;
                 }
@@ -1981,6 +2226,24 @@ static __attribute__((noinline)) bool tape_cc_init_row_subrecord(const TapeCC* c
                         stk[depth] = (TapeRowSubFrame){ .type = mem_type, .offset = mem_off, .idx = 0, .count = sub->count, .is_union = sub->kind == TAPE_TYPE_UNION, .desig_only = false };
                         depth += 1;
                         pos += 1;
+                    }
+                    else
+                    {
+                        ok = false;
+                    }
+                }
+                else if (mcls == TAPE_CLASS_PTR && mem_off + 8u <= stride)
+                {
+                    if (tape_cc_init_row_parse_ptr(cc, mem_type, mem_off, kinds, data, bindings, &pos, relocs, reloc_count))
+                    {
+                        if (kinds[pos] == TAPE_COMMA)
+                        {
+                            pos += 1;
+                        }
+                        else if (kinds[pos] != TAPE_RBRACE)
+                        {
+                            ok = false;
+                        }
                     }
                     else
                     {
@@ -2046,7 +2309,7 @@ static __attribute__((noinline)) bool tape_cc_init_struct_rows(TapeCC* cc, TapeI
         const TapeType* const record = cc->types + (elem_type >> BUSTER_TAPE_TYPE_SHIFT);
         const uint32_t mcount = record->count;
         const uint32_t stride = record->size;
-        bool ok = record->kind == TAPE_TYPE_STRUCT && mcount >= 1u && mcount <= 64u && stride >= 1u && stride <= 64u;
+        bool ok = record->kind == TAPE_TYPE_STRUCT && mcount >= 1u && mcount <= 64u && stride >= 1u && stride <= 256u;
         for (uint32_t i = 0; i < mcount && ok; i += 1)
         {
             const TapeMember* const mem = cc->members + record->first + i;
@@ -2099,6 +2362,18 @@ static __attribute__((noinline)) bool tape_cc_init_struct_rows(TapeCC* cc, TapeI
                         ok = false;
                     }
                 }
+                else if (to == TAPE_CLASS_PTR && mem->offset + 8u <= stride)
+                {
+                    cc->row_cache_fields[i] = (TapeRowField){
+                        .mask = 0,
+                        .lo = 0,
+                        .hi = 0,
+                        .target_type = mem->type,
+                        .offset = (uint16_t)mem->offset,
+                        .shift = 0,
+                        .flags = 0x20u,
+                    };
+                }
                 else
                 {
                     ok = false;
@@ -2122,8 +2397,8 @@ static __attribute__((noinline)) bool tape_cc_init_struct_rows(TapeCC* cc, TapeI
         const TapeValue* const bindings = cc->bindings;
         uint32_t pos = cc->pos;
         uint64_t row_off = start_offset;
-        TapeSectionBytes* const section = cc->compiled->sections + target->section;
-        uint8_t* dst_bytes = tape_cc_static_bytes(cc, target, row_off + stride);
+        TapeSectionBytes* section = cc->compiled->sections + target->section;
+        uint8_t* dst_bytes = section->bytes + target->offset;
         uint64_t dst_limit = target->size;
         const __m512i zzero = _mm512_setzero_si512();
         bool looping = true;
@@ -2137,10 +2412,19 @@ static __attribute__((noinline)) bool tape_cc_init_struct_rows(TapeCC* cc, TapeI
             else
             {
                 pos += 1;
-                uint64_t buf_words[9] __attribute__((aligned(64)));
+                uint64_t buf_words[33] __attribute__((aligned(64)));
                 _mm512_store_si512(buf_words, zzero);
-                buf_words[8] = 0;
+                if (__builtin_expect(stride > 64u, 0))
+                {
+                    memset(buf_words + 8, 0, ((stride - 64u) + 15u) & ~UINT32_C(7));
+                }
+                else
+                {
+                    buf_words[8] = 0;
+                }
                 uint8_t* const buf = (uint8_t*)buf_words;
+                TapeRowReloc row_relocs[32];
+                uint32_t row_reloc_count = 0;
                 bool row_ok = true;
                 bool closed = false;
 #if BUSTER_TAPE_DWARF
@@ -2158,7 +2442,7 @@ static __attribute__((noinline)) bool tape_cc_init_struct_rows(TapeCC* cc, TapeI
                     else
                     {
                         const TapeRowField* const rf = fields + i;
-                        if (__builtin_expect((rf->flags & 0x18u) == 0, 1))
+                        if (__builtin_expect((rf->flags & 0x38u) == 0, 1))
                         {
                             int64_t value = 0;
                             uint32_t vtype = BUSTER_TAPE_T_INT;
@@ -2332,9 +2616,29 @@ static __attribute__((noinline)) bool tape_cc_init_struct_rows(TapeCC* cc, TapeI
                                 }
                             }
                         }
+                        else if ((rf->flags & 0x20u) != 0)
+                        {
+                            row_ok = tape_cc_init_row_parse_ptr(cc, rf->target_type, rf->offset, kinds, data, bindings, &pos, row_relocs, &row_reloc_count);
+                            if (row_ok)
+                            {
+                                if (kinds[pos] == TAPE_COMMA)
+                                {
+                                    pos += 1;
+                                }
+                                else if (kinds[pos] == TAPE_RBRACE)
+                                {
+                                    pos += 1;
+                                    closed = true;
+                                }
+                                else
+                                {
+                                    row_ok = false;
+                                }
+                            }
+                        }
                         else
                         {
-                            row_ok = tape_cc_init_row_subrecord(cc, buf, stride, rf->target_type, rf->offset, kinds, data, bindings, &pos
+                            row_ok = tape_cc_init_row_subrecord(cc, buf, stride, rf->target_type, rf->offset, kinds, data, bindings, &pos, row_relocs, &row_reloc_count
 #if BUSTER_TAPE_DWARF
                                                                 , used_enums, &used_enum_count
 #endif
@@ -2384,14 +2688,62 @@ static __attribute__((noinline)) bool tape_cc_init_struct_rows(TapeCC* cc, TapeI
                             target->size = next_end;
                             if (target->offset + next_end > section->used)
                             {
+                                const uint64_t prev_used = section->used;
                                 section->used = target->offset + next_end;
+                                if (__builtin_expect(section->used >= (UINT64_C(3) << 19) && (cc->sec_huge_mask & (1u << target->section)) == 0, 0))
+                                {
+                                    cc->sec_huge_mask |= (uint16_t)(1u << target->section);
+                                    tape_arena_promote_huge_tail(cc->arena, section->bytes, section->capacity, prev_used);
+                                }
                             }
                             dst_limit = next_end;
+                        }
+                    }
+                    if (cc->bail == NULL && row_reloc_count != 0 && target->movable && target->section == TAPE_SECTION_RODATA)
+                    {
+                        TapeSectionBytes* const rodata = cc->compiled->sections + TAPE_SECTION_RODATA;
+                        const uint32_t align = target->array_align != 0 ? target->array_align : (target->offset & 15u) == 0 ? 16u : 8u;
+                        const uint64_t relro_prev = cc->compiled->sections[TAPE_SECTION_RELRO].used;
+                        const uint64_t moved = tape_object_reserve(cc->compiled, TAPE_SECTION_RELRO, target->size, align);
+                        if (moved != UINT64_MAX)
+                        {
+                            section = cc->compiled->sections + TAPE_SECTION_RELRO;
+                            if (__builtin_expect(section->used >= (UINT64_C(3) << 19) && (cc->sec_huge_mask & (1u << TAPE_SECTION_RELRO)) == 0, 0))
+                            {
+                                cc->sec_huge_mask |= (uint16_t)(1u << TAPE_SECTION_RELRO);
+                                tape_arena_promote_huge_tail(cc->arena, section->bytes, section->capacity, relro_prev);
+                            }
+                            memcpy(section->bytes + moved, rodata->bytes + target->offset, target->size);
+                            memset(rodata->bytes + target->offset, 0, target->size);
+                            rodata->used = target->offset;
+                            target->section = TAPE_SECTION_RELRO;
+                            target->offset = moved;
+                            dst_bytes = section->bytes + target->offset;
+                        }
+                        else
+                        {
+                            tape_cc_bail(cc, "a section is full");
                         }
                     }
                     if (cc->bail == NULL)
                     {
                         memcpy(dst_bytes + row_off, buf, stride);
+                        for (uint32_t r = 0; r < row_reloc_count && cc->bail == NULL; r += 1)
+                        {
+                            const TapeRowReloc* const rr = row_relocs + r;
+                            if (rr->str_id != 0)
+                            {
+                                const TapeString* const st = cc->tape->strings + (rr->str_id - 1u);
+                                const uint32_t str_off = tape_cc_store_literal(cc, cc->tape->string_bytes + st->offset, st->length, true);
+                                tape_object_reloc(cc->compiled, target->section, target->offset + row_off + rr->offset, cc->compiled->section_syms[TAPE_SECTION_STRINGS], (int64_t)str_off, R_X86_64_64);
+                            }
+                            else
+                            {
+                                cc->compiled->syms[rr->sym].flags |= BUSTER_TAPE_SYM_REFERENCED;
+                                tape_object_reloc(cc->compiled, target->section, target->offset + row_off + rr->offset, rr->sym, rr->addend, R_X86_64_64);
+                            }
+                        }
+                        cc->init_kept += row_reloc_count;
 #if BUSTER_TAPE_DWARF
                         for (uint32_t e = 0; e < used_enum_count; e += 1)
                         {
@@ -5184,8 +5536,8 @@ static const uint8_t tape_home_registers[8] = { TAPE_RBX, 12, 13, 14, 15, 0, 0, 
 #define BUSTER_TAPE_HOME_TAKE(cc, name, allowed, home) \
     do \
     { \
-        const __m256i ids_ = _mm256_loadu_si256((const __m256i*)(cc)->home_ids); \
-        const uint32_t hits_ = (uint32_t)_mm256_cmpeq_epi32_mask(ids_, _mm256_set1_epi32((int32_t)(name))) & ((1u << (cc)->home_count) - 1u); \
+        const __m128i ids_ = _mm_loadu_si128((const __m128i*)(cc)->home_ids); \
+        const uint32_t hits_ = ((uint32_t)_mm_cmpeq_epi32_mask(ids_, _mm_set1_epi32((int32_t)(name))) | ((uint32_t)((cc)->home_ids[4] == (name)) << 4)) & ((1u << (cc)->home_count) - 1u); \
         (home) = 0; \
         if (__builtin_expect(hits_ != 0, 0)) \
         { \
@@ -5464,7 +5816,8 @@ static __attribute__((noinline)) bool tape_cc_library_declaration(TapeCC* cc, ui
     const bool function = cls == TAPE_CLASS_FUNCTION;
     uint32_t length = 0;
     bool unchecked = false;
-    const char* const descriptor = name == cc->id_main || request == NULL || request->library_prototype == NULL ? NULL :
+    const bool quiet_fn = request != NULL && request->quiet && function;
+    const char* const descriptor = quiet_fn || name == cc->id_main || request == NULL || request->library_prototype == NULL ? NULL :
                                    request->library_prototype(request->feature_context, (const uint8_t*)tape_ident_text(cc->tape->names, name),
                                                               tape_ident_length(cc->tape->names, name), &length, &unchecked);
     const bool hosted = request == NULL || !request->freestanding;
@@ -5515,6 +5868,16 @@ static __attribute__((noinline)) bool tape_cc_library_declaration(TapeCC* cc, ui
     return left;
 }
 
+// Whether a file-scope declaration changes its name's kind (#4332): an enumerator's name declared again, a typedef's
+// as an object or a function, or an object's or a function's as a typedef, clang's "redefinition as different kind of
+// symbol". (A builtin's name, and one not yet bound, may be declared.)
+static inline bool tape_cc_kind_changes(TapeValueKind bound, bool is_typedef)
+{
+    const bool object = (uint32_t)(bound == TAPE_VALUE_GLOBAL) | (uint32_t)(bound == TAPE_VALUE_GLOBAL_GOT) | (uint32_t)(bound == TAPE_VALUE_TLS);
+    const bool typedef_bound = bound == TAPE_VALUE_TYPEDEF;
+    return (uint32_t)(bound == TAPE_VALUE_IMM) | (uint32_t)(is_typedef ? object : typedef_bound);
+}
+
 // A declaration with _Thread_local (or __thread): objects with linkage at file scope or a block's extern ones, and a
 // function's static ones. Each is bound as TAPE_VALUE_TLS, whose uses compute its address from the thread pointer
 // (tape_cc_operand_ident_slow).
@@ -5534,6 +5897,11 @@ static __attribute__((noinline, cold)) void tape_cc_thread_declaration(TapeCC* c
             ((declarator.attributes.mode | spec->attributes.mode) != 0) || ((declarator.attributes.flags | spec->attributes.flags) & BUSTER_TAPE_ATTR_RODATA) != 0)
         {
             tape_cc_bail(cc, "a thread-local declaration the path doesn't make");
+        }
+        else if (__builtin_expect(!local && tape_cc_kind_changes(cc->bindings[name].kind, false), 0))
+        {
+            // (As tape_cc_declaration's, #4520: an enumerator's or a typedef's name declared again as an object.)
+            tape_cc_bail(cc, "a file-scope name declared again as another kind of symbol");
         }
         else if (spec->storage != TAPE_STORAGE_STATIC && cc->globals[name] == 0 && tape_cc_library_declaration(cc, name, type, tape_cc_class(cc, type)))
         {
@@ -5630,15 +5998,16 @@ static __attribute__((noinline, cold)) void tape_cc_defer_ensure(TapeCC* cc)
 {
     if (cc->deferred == NULL)
     {
-        cc->deferred = (TapeDeferred*)tape_arena_span(cc->arena, (uint64_t)BUSTER_TAPE_DEFERRED_MAX * sizeof(TapeDeferred));
-        cc->deferred_kinds = (uint8_t*)tape_arena_span(cc->arena, BUSTER_TAPE_DEFERRED_TOKENS);
-        cc->deferred_data = (uint32_t*)tape_arena_span(cc->arena, (uint64_t)BUSTER_TAPE_DEFERRED_TOKENS * 4u);
-        cc->deferred_names = (uint32_t*)tape_arena_span(cc->arena, (uint64_t)BUSTER_TAPE_DEFERRED_NAMES * 4u);
-        cc->deferred_body_kinds = (uint8_t*)tape_arena_span(cc->arena, BUSTER_TAPE_DEFERRED_TOKENS + 2u * BUSTER_TAPE_WINDOW_PAD);
-        cc->deferred_body_data = (uint32_t*)tape_arena_span(cc->arena, ((uint64_t)BUSTER_TAPE_DEFERRED_TOKENS + 2u * BUSTER_TAPE_WINDOW_PAD) * 4u);
-        cc->deferred_body_pairs = (uint8_t*)tape_arena_span(cc->arena, BUSTER_TAPE_DEFERRED_TOKENS + 3u * BUSTER_TAPE_WINDOW_PAD);
-        cc->raw_func_kinds = (uint8_t*)tape_arena_span(cc->arena, BUSTER_TAPE_RAW_FUNC_TOKENS + 256u);
-        cc->raw_func_data = (uint32_t*)tape_arena_span(cc->arena, ((uint64_t)BUSTER_TAPE_RAW_FUNC_TOKENS + 256u) * 4u);
+        TapeLaneSpans* const ls = cc->arena->spans;
+        cc->deferred = ls != NULL ? (TapeDeferred*)ls->deferred : (TapeDeferred*)tape_arena_span(cc->arena, (uint64_t)BUSTER_TAPE_DEFERRED_MAX * sizeof(TapeDeferred));
+        cc->deferred_kinds = ls != NULL ? ls->deferred_kinds : (uint8_t*)tape_arena_span(cc->arena, BUSTER_TAPE_DEFERRED_TOKENS);
+        cc->deferred_data = ls != NULL ? ls->deferred_data : (uint32_t*)tape_arena_span(cc->arena, (uint64_t)BUSTER_TAPE_DEFERRED_TOKENS * 4u);
+        cc->deferred_names = ls != NULL ? ls->deferred_names : (uint32_t*)tape_arena_span(cc->arena, (uint64_t)BUSTER_TAPE_DEFERRED_NAMES * 4u);
+        cc->deferred_body_kinds = ls != NULL ? ls->deferred_body_kinds : (uint8_t*)tape_arena_span(cc->arena, BUSTER_TAPE_DEFERRED_TOKENS + 2u * BUSTER_TAPE_WINDOW_PAD);
+        cc->deferred_body_data = ls != NULL ? ls->deferred_body_data : (uint32_t*)tape_arena_span(cc->arena, ((uint64_t)BUSTER_TAPE_DEFERRED_TOKENS + 2u * BUSTER_TAPE_WINDOW_PAD) * 4u);
+        cc->deferred_body_pairs = ls != NULL ? ls->deferred_body_pairs : (uint8_t*)tape_arena_span(cc->arena, BUSTER_TAPE_DEFERRED_TOKENS + 3u * BUSTER_TAPE_WINDOW_PAD);
+        cc->raw_func_kinds = ls != NULL ? ls->raw_func_kinds : (uint8_t*)tape_arena_span(cc->arena, BUSTER_TAPE_RAW_FUNC_TOKENS + 256u);
+        cc->raw_func_data = ls != NULL ? ls->raw_func_data : (uint32_t*)tape_arena_span(cc->arena, ((uint64_t)BUSTER_TAPE_RAW_FUNC_TOKENS + 256u) * 4u);
         const bool scanned = tape_cc_scan_init(&cc->deferred_scan, cc->arena, BUSTER_TAPE_DEFERRED_TOKENS);
         cc->deferred_scan.whole = 1;
         const bool ready = cc->deferred != NULL && cc->deferred_kinds != NULL && cc->deferred_data != NULL && cc->deferred_names != NULL && cc->deferred_body_kinds != NULL &&
@@ -6325,16 +6694,6 @@ static __attribute__((noinline, cold)) void tape_cc_check_main(TapeCC* cc, uint3
     }
 }
 
-// Whether a file-scope declaration changes its name's kind (#4332): an enumerator's name declared again, a typedef's
-// as an object or a function, or an object's or a function's as a typedef, clang's "redefinition as different kind of
-// symbol". (A builtin's name, and one not yet bound, may be declared.)
-static inline bool tape_cc_kind_changes(TapeValueKind bound, bool is_typedef)
-{
-    const bool object = (uint32_t)(bound == TAPE_VALUE_GLOBAL) | (uint32_t)(bound == TAPE_VALUE_GLOBAL_GOT) | (uint32_t)(bound == TAPE_VALUE_TLS);
-    const bool typedef_bound = bound == TAPE_VALUE_TYPEDEF;
-    return (uint32_t)(bound == TAPE_VALUE_IMM) | (uint32_t)(is_typedef ? object : typedef_bound);
-}
-
 // A file-scope declaration's first declarator read. Where a body follows, the tokens from the declaration's first,
 // held since tape_cc_compile began it (cc->hold), are the definition's for __PRETTY_FUNCTION__ (c_tape_pretty.c);
 // either way the window lets them go here, before an initializer or the next declarator, as a definition's body is
@@ -6593,7 +6952,8 @@ static bool tape_cc_declaration(TapeCC* cc)
             tape_cc_bail(cc, "a file-scope name declared again as another kind of symbol");
         }
         else if (spec.storage != TAPE_STORAGE_TYPEDEF && spec.storage != TAPE_STORAGE_STATIC && (!local || cls == TAPE_CLASS_FUNCTION || spec.storage == TAPE_STORAGE_EXTERN) &&
-                 cc->globals[name] == 0 && tape_cc_library_declaration(cc, name, type, cls))
+                 cc->globals[name] == 0 && (cls != TAPE_CLASS_FUNCTION || cc->request == NULL || !cc->request->quiet) &&
+                 tape_cc_library_declaration(cc, name, type, cls))
         {
             // A first declaration with external linkage that the full pipeline checks against the library or as main (#4383):
             // it left, with its reason.
@@ -6994,35 +7354,400 @@ static bool tape_cc_declaration(TapeCC* cc)
 // ---------------------------------------------------------------------------------------------------------------------
 // Statements.
 
+static inline __attribute__((always_inline)) bool tape_cc_fast_modifiable(uint32_t type)
+{
+    return (type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) != BUSTER_TAPE_TYPE_CONST && (type & BUSTER_TAPE_TYPE_VOLATILES) == 0;
+}
+
+static inline __attribute__((always_inline)) bool tape_cc_fast_int_fits(uint32_t cls, uint32_t val)
+{
+    bool fits = false;
+    switch (cls)
+    {
+        case TAPE_CLASS_I32:
+        case TAPE_CLASS_U32:
+        case TAPE_CLASS_I64:
+        case TAPE_CLASS_U64:
+            fits = val <= 0x7fffffffu;
+            break;
+        case TAPE_CLASS_PTR:
+            fits = val == 0;
+            break;
+        case TAPE_CLASS_U8:
+            fits = val <= 255u;
+            break;
+        case TAPE_CLASS_I8:
+            fits = val <= 127u;
+            break;
+        case TAPE_CLASS_U16:
+            fits = val <= 65535u;
+            break;
+        case TAPE_CLASS_I16:
+            fits = val <= 32767u;
+            break;
+        default:
+            break;
+    }
+    return fits;
+}
+
+// Resolve `p->field` for direct statement/condition/return fast paths: requires non-volatile LOCAL pointer `p`
+// pointing directly to a record, non-volatile GP member (never a bit-field). When `for_write` is true, also requires
+// a non-const record and modifiable member type.
+static inline __attribute__((always_inline)) bool tape_cc_fast_arrow(const TapeCC* cc, uint32_t ptr_id, uint32_t field_id, bool for_write,
+                                                                     const TapeValue** out_p, uint32_t* out_type, uint32_t* out_cls, uint32_t* out_off)
+{
+    bool ok = false;
+    const TapeValue* const p = cc->bindings + ptr_id;
+    if (p->kind == TAPE_VALUE_LOCAL && (p->type & BUSTER_TAPE_TYPE_DEPTH) == 1u && (p->type & BUSTER_TAPE_TYPE_VOLATILES) == 0)
+    {
+        const uint32_t rec_type = p->type - 1u;
+        if ((!for_write || ((rec_type & BUSTER_TAPE_TYPE_BASE_QUALIFIERS) == 0 &&
+                            (cc->types[rec_type >> BUSTER_TAPE_TYPE_SHIFT].qualified & BUSTER_TAPE_RECORD_CONST_ASSIGN) == 0)) &&
+            tape_cc_class(cc, rec_type) == TAPE_CLASS_RECORD)
+        {
+            const uint64_t member = tape_cc_member_find(cc, rec_type >> BUSTER_TAPE_TYPE_SHIFT, field_id);
+            if (member != 0 && (member >> 63) == 0)
+            {
+                const uint32_t mtype = (uint32_t)member;
+                const uint32_t mcls = tape_cc_class(cc, mtype);
+                if (tape_class_in(mcls, BUSTER_TAPE_CLASSES_GP) && (mtype & BUSTER_TAPE_TYPE_VOLATILES) == 0 &&
+                    (!for_write || tape_cc_fast_modifiable(mtype)))
+                {
+                    *out_p = p;
+                    *out_type = mtype;
+                    *out_cls = mcls;
+                    *out_off = (uint32_t)(member >> 32) & BUSTER_TAPE_MEMBER_OFFSET_MASK;
+                    ok = true;
+                }
+            }
+        }
+    }
+    return ok;
+}
+
+// Resolve `s.field` on a local non-volatile struct/union for direct condition/statement fast paths (#3743).
+static inline __attribute__((always_inline)) bool tape_cc_fast_dot(const TapeCC* cc, uint32_t rec_id, uint32_t field_id, bool for_write,
+                                                                   const TapeValue** out_s, uint32_t* out_type, uint32_t* out_cls, uint32_t* out_off)
+{
+    bool ok = false;
+    const TapeValue* const s = cc->bindings + rec_id;
+    if (s->kind == TAPE_VALUE_LOCAL && (s->type & BUSTER_TAPE_TYPE_DEPTH) == 0 && (s->type & BUSTER_TAPE_TYPE_VOLATILES) == 0 &&
+        (!for_write || ((s->flags & BUSTER_TAPE_VALUE_OWN_CONST) == 0 && (s->type & BUSTER_TAPE_TYPE_BASE_QUALIFIERS) == 0 &&
+                        (cc->types[s->type >> BUSTER_TAPE_TYPE_SHIFT].qualified & BUSTER_TAPE_RECORD_CONST_ASSIGN) == 0)) &&
+        tape_cc_class(cc, s->type) == TAPE_CLASS_RECORD)
+    {
+        const uint64_t member = tape_cc_member_find(cc, s->type >> BUSTER_TAPE_TYPE_SHIFT, field_id);
+        if (member != 0 && (member >> 63) == 0)
+        {
+            const uint32_t mtype = (uint32_t)member;
+            const uint32_t mcls = tape_cc_class(cc, mtype);
+            if (tape_class_in(mcls, BUSTER_TAPE_CLASSES_GP) && (mtype & BUSTER_TAPE_TYPE_VOLATILES) == 0 &&
+                (!for_write || tape_cc_fast_modifiable(mtype)))
+            {
+                *out_s = s;
+                *out_type = mtype;
+                *out_cls = mcls;
+                *out_off = (uint32_t)(member >> 32) & BUSTER_TAPE_MEMBER_OFFSET_MASK;
+                ok = true;
+            }
+        }
+    }
+    return ok;
+}
+
+// Whether an enumerator/immediate identifier binding `y` fits `lhs_type`/`lhs_cls` cleanly without diagnostics (#3743).
+static inline __attribute__((always_inline)) bool tape_cc_fast_imm_compat(const TapeCC* cc, uint32_t lhs_type, uint32_t lhs_cls, const TapeValue* y, uint32_t* out_val)
+{
+    bool ok = false;
+    if (y->kind == TAPE_VALUE_IMM && (y->flags & BUSTER_TAPE_VALUE_WIDE_POOL) == 0 && y->imm >= 0 && y->imm <= 0x7fffffff)
+    {
+        const uint32_t val = (uint32_t)y->imm;
+        const uint32_t lbase = lhs_type & ~BUSTER_TAPE_TYPE_BASE_QUALIFIERS;
+        const uint32_t rbase = y->type & ~BUSTER_TAPE_TYPE_BASE_QUALIFIERS;
+        const bool same_enum = lbase == rbase && lhs_cls != TAPE_CLASS_PTR && lhs_cls != TAPE_CLASS_BOOL && tape_cc_fast_int_fits(lhs_cls, val);
+        const bool plain_int = lhs_cls != TAPE_CLASS_PTR && lhs_cls != TAPE_CLASS_BOOL && lhs_type < BUSTER_TAPE_ENUM_HANDLE &&
+                               tape_cc_class(cc, y->type) == TAPE_CLASS_I32 && tape_cc_fast_int_fits(lhs_cls, val);
+        if (same_enum || plain_int)
+        {
+            *out_val = val;
+            ok = true;
+        }
+    }
+    return ok;
+}
+
 // A condition in parentheses at the current token: the chain of the jumps taken where it is false. Its constant, if it
 // is one, in cc->condition.
 static uint32_t tape_cc_condition(TapeCC* cc)
 {
-    tape_cc_expect(cc, TAPE_LPAREN, "expected ( before a condition");
-    TapeSeq seq;
-    BUSTER_TAPE_SEQ_BEGIN(cc, seq);
-    tape_cc_expr(cc, 0);
-    BUSTER_TAPE_SEQ_END(cc, seq, BUSTER_TAPE_SEQ_SOLE(cc));
-    if (__builtin_expect(BUSTER_TAPE_CONDITION_QUESTIONED(cc), 0))
-    {
-        tape_cc_bail_warning(cc, BUSTER_TAPE_CONDITION_QUESTIONED_REASON);
-    }
-    BUSTER_TAPE_STREAM_CONDITION(cc, NULL);
-    TapeValue* const v = cc->vtop;
-    const uint32_t cls = tape_cc_decay_truth(cc, v);
     uint32_t chain = 0;
-    if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_TRUTH))
+    bool handled = false;
+#if !BUSTER_TAPE_STREAM
+    if (__builtin_expect(cc->kinds[cc->pos] == TAPE_LPAREN && cc->dead == 0, 1))
     {
-        tape_cc_bail(cc, "a condition that isn't scalar");
+        uint64_t ks;
+        memcpy(&ks, cc->kinds + cc->pos + 1u, 8);
+        const uint32_t k0 = (uint8_t)ks;
+        const uint32_t k1 = (uint8_t)(ks >> 8);
+        const uint32_t k2 = (uint8_t)(ks >> 16);
+        const uint32_t k3 = (uint8_t)(ks >> 24);
+        const uint32_t k4 = (uint8_t)(ks >> 32);
+        const uint32_t k5 = (uint8_t)(ks >> 40);
+        if (k0 == TAPE_IDENT && k1 == TAPE_RPAREN)
+        {
+            const TapeValue* const x = cc->bindings + cc->data[cc->pos + 1u];
+            if (x->kind == TAPE_VALUE_LOCAL && (x->type & BUSTER_TAPE_TYPE_VOLATILES) == 0)
+            {
+                const uint32_t cls = tape_cc_class(cc, x->type);
+                if (tape_class_in(cls, BUSTER_TAPE_CLASSES_GP))
+                {
+                    tape_x_alu_mi(cc, TAPE_ALU_CMP, x, 0, tape_class_sizes[cls]);
+                    chain = tape_cc_jump_if(cc, TAPE_CC_E, 0);
+                    cc->pos += 3u;
+                    handled = true;
+                }
+            }
+        }
+        else if (k0 == TAPE_BANG && k1 == TAPE_IDENT && k2 == TAPE_RPAREN)
+        {
+            const TapeValue* const x = cc->bindings + cc->data[cc->pos + 2u];
+            if (x->kind == TAPE_VALUE_LOCAL && (x->type & BUSTER_TAPE_TYPE_VOLATILES) == 0)
+            {
+                const uint32_t cls = tape_cc_class(cc, x->type);
+                if (tape_class_in(cls, BUSTER_TAPE_CLASSES_GP))
+                {
+                    tape_x_alu_mi(cc, TAPE_ALU_CMP, x, 0, tape_class_sizes[cls]);
+                    chain = tape_cc_jump_if(cc, TAPE_CC_NE, 0);
+                    cc->pos += 4u;
+                    handled = true;
+                }
+            }
+        }
+        else if (k0 == TAPE_IDENT && k1 >= TAPE_LT && k1 <= TAPE_NE && k3 == TAPE_RPAREN)
+        {
+            const uint32_t x_id = cc->data[cc->pos + 1u];
+            const TapeValue* const x = cc->bindings + x_id;
+            if (x->kind == TAPE_VALUE_LOCAL && (x->type & BUSTER_TAPE_TYPE_VOLATILES) == 0)
+            {
+                const uint32_t cls = tape_cc_class(cc, x->type);
+                if (BUSTER_TAPE_KIND_INT(k2))
+                {
+                    const uint32_t val = cc->data[cc->pos + 3u];
+                    const bool ptr_ok = cls == TAPE_CLASS_PTR && val == 0 && (k1 == TAPE_EQ || k1 == TAPE_NE);
+                    const bool int_ok = cls != TAPE_CLASS_PTR && cls != TAPE_CLASS_BOOL && tape_class_in(cls, BUSTER_TAPE_CLASSES_GP) &&
+                                        x->type < BUSTER_TAPE_ENUM_HANDLE && tape_cc_fast_int_fits(cls, val) &&
+                                        !(!tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED) && val == 0 && (k1 == TAPE_LT || k1 == TAPE_GE));
+                    if (ptr_ok || int_ok)
+                    {
+                        const uint32_t cc_true = tape_cc_of_token[k1][!tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED)];
+                        tape_x_alu_mi(cc, TAPE_ALU_CMP, x, (int32_t)val, tape_class_sizes[cls]);
+                        chain = tape_cc_jump_if(cc, cc_true ^ 1u, 0);
+                        cc->pos += 5u;
+                        handled = true;
+                    }
+                }
+                else if (k2 == TAPE_IDENT)
+                {
+                    const uint32_t y_id = cc->data[cc->pos + 3u];
+                    const TapeValue* const y = cc->bindings + y_id;
+                    uint32_t eval = 0;
+                    if (y_id != x_id && y->kind == TAPE_VALUE_LOCAL && (y->type & BUSTER_TAPE_TYPE_VOLATILES) == 0 &&
+                        ((cls >= TAPE_CLASS_I32 && cls <= TAPE_CLASS_U64) || cls == TAPE_CLASS_PTR) &&
+                        tape_cc_class(cc, y->type) == cls &&
+                        (x->type == y->type || (cls != TAPE_CLASS_PTR && x->type < BUSTER_TAPE_ENUM_HANDLE && y->type < BUSTER_TAPE_ENUM_HANDLE) ||
+                         (cls == TAPE_CLASS_PTR && (x->type & ~BUSTER_TAPE_TYPE_CONST) == (y->type & ~BUSTER_TAPE_TYPE_CONST))))
+                    {
+                        const bool wide = tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE);
+                        const bool is_signed = tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED);
+                        tape_x_rm(cc, tape_x_load_ops[cls], TAPE_RAX, x, 0);
+                        tape_x_rm(cc, 0x3b | (wide ? BUSTER_TAPE_X_W : 0u), TAPE_RAX, y, 0);
+                        chain = tape_cc_jump_if(cc, tape_cc_of_token[k1][!is_signed] ^ 1u, 0);
+                        cc->pos += 5u;
+                        handled = true;
+                    }
+                    else if (tape_cc_fast_imm_compat(cc, x->type, cls, y, &eval) &&
+                             !(!tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED) && eval == 0 && (k1 == TAPE_LT || k1 == TAPE_GE)))
+                    {
+#if BUSTER_TAPE_DWARF
+                        tape_dwarf_enumerator_used(cc, y_id);
+#endif
+                        const uint32_t cc_true = tape_cc_of_token[k1][!tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED)];
+                        tape_x_alu_mi(cc, TAPE_ALU_CMP, x, (int32_t)eval, tape_class_sizes[cls]);
+                        chain = tape_cc_jump_if(cc, cc_true ^ 1u, 0);
+                        cc->pos += 5u;
+                        handled = true;
+                    }
+                }
+            }
+        }
+        else if (k0 == TAPE_IDENT && k1 == TAPE_ARROW && k2 == TAPE_IDENT)
+        {
+            const TapeValue* p = NULL;
+            uint32_t mtype = 0;
+            uint32_t mcls = 0;
+            uint32_t moff = 0;
+            if (k3 == TAPE_RPAREN && tape_cc_fast_arrow(cc, cc->data[cc->pos + 1u], cc->data[cc->pos + 3u], false, &p, &mtype, &mcls, &moff))
+            {
+                tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RAX, p, 0);
+                TapeValue mem = { .type = mtype, .kind = TAPE_VALUE_IND, .reg = TAPE_RAX, .disp = (int32_t)moff };
+                tape_x_alu_mi(cc, TAPE_ALU_CMP, &mem, 0, tape_class_sizes[mcls]);
+                chain = tape_cc_jump_if(cc, TAPE_CC_E, 0);
+                cc->pos += 5u;
+                handled = true;
+            }
+            else if (k3 >= TAPE_LT && k3 <= TAPE_NE && k5 == TAPE_RPAREN &&
+                     (BUSTER_TAPE_KIND_INT(k4) || k4 == TAPE_IDENT) &&
+                     tape_cc_fast_arrow(cc, cc->data[cc->pos + 1u], cc->data[cc->pos + 3u], false, &p, &mtype, &mcls, &moff))
+            {
+                if (BUSTER_TAPE_KIND_INT(k4))
+                {
+                    const uint32_t val = cc->data[cc->pos + 5u];
+                    const bool ptr_ok = mcls == TAPE_CLASS_PTR && val == 0 && (k3 == TAPE_EQ || k3 == TAPE_NE);
+                    const bool int_ok = mcls != TAPE_CLASS_PTR && mcls != TAPE_CLASS_BOOL && mtype < BUSTER_TAPE_ENUM_HANDLE && tape_cc_fast_int_fits(mcls, val) &&
+                                        !(!tape_class_in(mcls, BUSTER_TAPE_CLASSES_SIGNED) && val == 0 && (k3 == TAPE_LT || k3 == TAPE_GE));
+                    if (ptr_ok || int_ok)
+                    {
+                        const uint32_t cc_true = tape_cc_of_token[k3][!tape_class_in(mcls, BUSTER_TAPE_CLASSES_SIGNED)];
+                        tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RAX, p, 0);
+                        TapeValue mem = { .type = mtype, .kind = TAPE_VALUE_IND, .reg = TAPE_RAX, .disp = (int32_t)moff };
+                        tape_x_alu_mi(cc, TAPE_ALU_CMP, &mem, (int32_t)val, tape_class_sizes[mcls]);
+                        chain = tape_cc_jump_if(cc, cc_true ^ 1u, 0);
+                        cc->pos += 7u;
+                        handled = true;
+                    }
+                }
+                else
+                {
+                    const uint32_t y_id = cc->data[cc->pos + 5u];
+                    const TapeValue* const y = cc->bindings + y_id;
+                    uint32_t eval = 0;
+                    if (tape_cc_fast_imm_compat(cc, mtype, mcls, y, &eval) &&
+                        !(!tape_class_in(mcls, BUSTER_TAPE_CLASSES_SIGNED) && eval == 0 && (k3 == TAPE_LT || k3 == TAPE_GE)))
+                    {
+#if BUSTER_TAPE_DWARF
+                        tape_dwarf_enumerator_used(cc, y_id);
+#endif
+                        const uint32_t cc_true = tape_cc_of_token[k3][!tape_class_in(mcls, BUSTER_TAPE_CLASSES_SIGNED)];
+                        tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RAX, p, 0);
+                        TapeValue mem = { .type = mtype, .kind = TAPE_VALUE_IND, .reg = TAPE_RAX, .disp = (int32_t)moff };
+                        tape_x_alu_mi(cc, TAPE_ALU_CMP, &mem, (int32_t)eval, tape_class_sizes[mcls]);
+                        chain = tape_cc_jump_if(cc, cc_true ^ 1u, 0);
+                        cc->pos += 7u;
+                        handled = true;
+                    }
+                    else if (y->kind == TAPE_VALUE_LOCAL && (y->type & BUSTER_TAPE_TYPE_VOLATILES) == 0 &&
+                             ((mcls >= TAPE_CLASS_I32 && mcls <= TAPE_CLASS_U64) || mcls == TAPE_CLASS_PTR) &&
+                             tape_cc_class(cc, y->type) == mcls &&
+                             (mtype == y->type || (mcls != TAPE_CLASS_PTR && mtype < BUSTER_TAPE_ENUM_HANDLE && y->type < BUSTER_TAPE_ENUM_HANDLE) ||
+                              (mcls == TAPE_CLASS_PTR && (mtype & ~BUSTER_TAPE_TYPE_CONST) == (y->type & ~BUSTER_TAPE_TYPE_CONST))))
+                    {
+                        const bool wide = tape_class_in(mcls, BUSTER_TAPE_CLASSES_WIDE);
+                        const bool is_signed = tape_class_in(mcls, BUSTER_TAPE_CLASSES_SIGNED);
+                        tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RAX, p, 0);
+                        tape_x_rb_any(cc, tape_x_load_ops[mcls], TAPE_RAX, TAPE_RAX, (int32_t)moff, 0u);
+                        tape_x_rm(cc, 0x3b | (wide ? BUSTER_TAPE_X_W : 0u), TAPE_RAX, y, 0);
+                        chain = tape_cc_jump_if(cc, tape_cc_of_token[k3][!is_signed] ^ 1u, 0);
+                        cc->pos += 7u;
+                        handled = true;
+                    }
+                }
+            }
+        }
+        else if (k0 == TAPE_IDENT && k1 == TAPE_DOT && k2 == TAPE_IDENT)
+        {
+            const TapeValue* s = NULL;
+            uint32_t mtype = 0;
+            uint32_t mcls = 0;
+            uint32_t moff = 0;
+            if (k3 == TAPE_RPAREN && tape_cc_fast_dot(cc, cc->data[cc->pos + 1u], cc->data[cc->pos + 3u], false, &s, &mtype, &mcls, &moff))
+            {
+                TapeValue mem = { .type = mtype, .kind = TAPE_VALUE_LOCAL, .reg = s->reg, .disp = s->disp + (int32_t)moff };
+                tape_x_alu_mi(cc, TAPE_ALU_CMP, &mem, 0, tape_class_sizes[mcls]);
+                chain = tape_cc_jump_if(cc, TAPE_CC_E, 0);
+                cc->pos += 5u;
+                handled = true;
+            }
+            else if (k3 >= TAPE_LT && k3 <= TAPE_NE && k5 == TAPE_RPAREN &&
+                     (BUSTER_TAPE_KIND_INT(k4) || k4 == TAPE_IDENT) &&
+                     tape_cc_fast_dot(cc, cc->data[cc->pos + 1u], cc->data[cc->pos + 3u], false, &s, &mtype, &mcls, &moff))
+            {
+                uint32_t val = 0;
+                bool imm_ok = false;
+                if (BUSTER_TAPE_KIND_INT(k4))
+                {
+                    val = cc->data[cc->pos + 5u];
+                    const bool ptr_ok = mcls == TAPE_CLASS_PTR && val == 0 && (k3 == TAPE_EQ || k3 == TAPE_NE);
+                    const bool int_ok = mcls != TAPE_CLASS_PTR && mcls != TAPE_CLASS_BOOL && mtype < BUSTER_TAPE_ENUM_HANDLE && tape_cc_fast_int_fits(mcls, val) &&
+                                        !(!tape_class_in(mcls, BUSTER_TAPE_CLASSES_SIGNED) && val == 0 && (k3 == TAPE_LT || k3 == TAPE_GE));
+                    imm_ok = ptr_ok || int_ok;
+                }
+                else
+                {
+                    const uint32_t y_id = cc->data[cc->pos + 5u];
+                    const TapeValue* const y = cc->bindings + y_id;
+                    imm_ok = tape_cc_fast_imm_compat(cc, mtype, mcls, y, &val) &&
+                             !(!tape_class_in(mcls, BUSTER_TAPE_CLASSES_SIGNED) && val == 0 && (k3 == TAPE_LT || k3 == TAPE_GE));
+#if BUSTER_TAPE_DWARF
+                    if (imm_ok) { tape_dwarf_enumerator_used(cc, y_id); }
+#endif
+                }
+                if (imm_ok)
+                {
+                    const uint32_t cc_true = tape_cc_of_token[k3][!tape_class_in(mcls, BUSTER_TAPE_CLASSES_SIGNED)];
+                    TapeValue mem = { .type = mtype, .kind = TAPE_VALUE_LOCAL, .reg = s->reg, .disp = s->disp + (int32_t)moff };
+                    tape_x_alu_mi(cc, TAPE_ALU_CMP, &mem, (int32_t)val, tape_class_sizes[mcls]);
+                    chain = tape_cc_jump_if(cc, cc_true ^ 1u, 0);
+                    cc->pos += 7u;
+                    handled = true;
+                }
+            }
+        }
+        else if (k0 == TAPE_BANG && k1 == TAPE_IDENT && k2 == TAPE_ARROW && k3 == TAPE_IDENT && k4 == TAPE_RPAREN)
+        {
+            const TapeValue* p = NULL;
+            uint32_t mtype = 0;
+            uint32_t mcls = 0;
+            uint32_t moff = 0;
+            if (tape_cc_fast_arrow(cc, cc->data[cc->pos + 2u], cc->data[cc->pos + 4u], false, &p, &mtype, &mcls, &moff))
+            {
+                tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RAX, p, 0);
+                TapeValue mem = { .type = mtype, .kind = TAPE_VALUE_IND, .reg = TAPE_RAX, .disp = (int32_t)moff };
+                tape_x_alu_mi(cc, TAPE_ALU_CMP, &mem, 0, tape_class_sizes[mcls]);
+                chain = tape_cc_jump_if(cc, TAPE_CC_NE, 0);
+                cc->pos += 6u;
+                handled = true;
+            }
+        }
     }
-    else
+#endif
+    if (!handled)
     {
-        tape_cc_to_flags(cc, v, cls);
-        cc->condition = BUSTER_TAPE_CONDITION_CONSTANT(v);
-        chain = tape_cc_flags_branch_false(cc, v);
+        tape_cc_expect(cc, TAPE_LPAREN, "expected ( before a condition");
+        TapeSeq seq;
+        BUSTER_TAPE_SEQ_BEGIN(cc, seq);
+        tape_cc_expr(cc, 0);
+        BUSTER_TAPE_SEQ_END(cc, seq, BUSTER_TAPE_SEQ_SOLE(cc));
+        if (__builtin_expect(BUSTER_TAPE_CONDITION_QUESTIONED(cc), 0))
+        {
+            tape_cc_bail_warning(cc, BUSTER_TAPE_CONDITION_QUESTIONED_REASON);
+        }
+        BUSTER_TAPE_STREAM_CONDITION(cc, NULL);
+        TapeValue* const v = cc->vtop;
+        const uint32_t cls = tape_cc_decay_truth(cc, v);
+        if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_TRUTH))
+        {
+            tape_cc_bail(cc, "a condition that isn't scalar");
+        }
+        else
+        {
+            tape_cc_to_flags(cc, v, cls);
+            cc->condition = BUSTER_TAPE_CONDITION_CONSTANT(v);
+            chain = tape_cc_flags_branch_false(cc, v);
+        }
+        cc->vtop -= 1;
+        tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a condition");
     }
-    cc->vtop -= 1;
-    tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a condition");
     return chain;
 }
 
@@ -7187,7 +7912,249 @@ static __attribute__((noinline, cold)) void tape_cc_pragma_loop(TapeCC* cc)
     }
 }
 
-static void tape_cc_expression_statement(TapeCC* cc)
+static inline __attribute__((always_inline)) bool tape_cc_expr_stmt_fast(TapeCC* cc)
+{
+    bool handled = false;
+#if !BUSTER_TAPE_STREAM
+    if (__builtin_expect(cc->dead == 0, 1))
+    {
+        uint64_t ks;
+        memcpy(&ks, cc->kinds + cc->pos, 8);
+        const uint32_t k0 = (uint8_t)ks;
+        const uint32_t k1 = (uint8_t)(ks >> 8);
+        const uint32_t k2 = (uint8_t)(ks >> 16);
+        const uint32_t k3 = (uint8_t)(ks >> 24);
+        const uint32_t k4 = (uint8_t)(ks >> 32);
+        const uint32_t k5 = (uint8_t)(ks >> 40);
+        if (k0 == TAPE_IDENT)
+        {
+            const uint32_t x_id = cc->data[cc->pos];
+            const TapeValue* const x = cc->bindings + x_id;
+            if (k1 == TAPE_ASSIGN)
+            {
+                if (k3 == TAPE_SEMI)
+                {
+                    if (x->kind == TAPE_VALUE_LOCAL && (x->flags & BUSTER_TAPE_VALUE_OWN_CONST) == 0 && tape_cc_fast_modifiable(x->type))
+                    {
+                        const uint32_t cls = tape_cc_class(cc, x->type);
+                        if (tape_class_in(cls, BUSTER_TAPE_CLASSES_PLAIN_STORE))
+                        {
+                            if (BUSTER_TAPE_KIND_INT(k2))
+                            {
+                                const uint32_t val = cc->data[cc->pos + 2u];
+                                if ((cls == TAPE_CLASS_PTR ? val == 0 : x->type < BUSTER_TAPE_ENUM_HANDLE && tape_cc_fast_int_fits(cls, val)))
+                                {
+                                    tape_x_mov_mi(cc, x, (int32_t)val, tape_class_sizes[cls]);
+                                    cc->pos += 3u;
+                                    handled = true;
+                                }
+                            }
+                            else if (k2 == TAPE_IDENT)
+                            {
+                                const uint32_t y_id = cc->data[cc->pos + 2u];
+                                const TapeValue* const y = cc->bindings + y_id;
+                                uint32_t eval = 0;
+                                if (y_id != x_id && y->kind == TAPE_VALUE_LOCAL && y->type == x->type)
+                                {
+                                    tape_x_rb_any(cc, tape_x_load_ops[cls], TAPE_RAX, y->reg, y->disp, BUSTER_TAPE_X_HOME(y));
+                                    tape_x_rb_any(cc, tape_x_store_ops[cls], TAPE_RAX, x->reg, x->disp, BUSTER_TAPE_X_HOME(x));
+                                    cc->pos += 3u;
+                                    handled = true;
+                                }
+                                else if (tape_cc_fast_imm_compat(cc, x->type, cls, y, &eval))
+                                {
+#if BUSTER_TAPE_DWARF
+                                    tape_dwarf_enumerator_used(cc, y_id);
+#endif
+                                    tape_x_mov_mi(cc, x, (int32_t)eval, tape_class_sizes[cls]);
+                                    cc->pos += 3u;
+                                    handled = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                else if (k2 == TAPE_IDENT && k3 == TAPE_ARROW && k4 == TAPE_IDENT && k5 == TAPE_SEMI)
+                {
+                    const TapeValue* p = NULL;
+                    uint32_t mtype = 0;
+                    uint32_t mcls = 0;
+                    uint32_t moff = 0;
+                    if (x->kind == TAPE_VALUE_LOCAL && (x->flags & BUSTER_TAPE_VALUE_OWN_CONST) == 0 && tape_cc_fast_modifiable(x->type) &&
+                        tape_cc_fast_arrow(cc, cc->data[cc->pos + 2u], cc->data[cc->pos + 4u], false, &p, &mtype, &mcls, &moff) &&
+                        mtype == x->type && tape_class_in(mcls, BUSTER_TAPE_CLASSES_PLAIN_STORE))
+                    {
+                        tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RAX, p, 0);
+                        tape_x_rb_any(cc, tape_x_load_ops[mcls], TAPE_RAX, TAPE_RAX, (int32_t)moff, 0u);
+                        tape_x_rb_any(cc, tape_x_store_ops[mcls], TAPE_RAX, x->reg, x->disp, BUSTER_TAPE_X_HOME(x));
+                        cc->pos += 5u;
+                        handled = true;
+                    }
+                }
+                else if (k2 == TAPE_IDENT && k3 == TAPE_DOT && k4 == TAPE_IDENT && k5 == TAPE_SEMI)
+                {
+                    const TapeValue* s = NULL;
+                    uint32_t mtype = 0;
+                    uint32_t mcls = 0;
+                    uint32_t moff = 0;
+                    if (x->kind == TAPE_VALUE_LOCAL && (x->flags & BUSTER_TAPE_VALUE_OWN_CONST) == 0 && tape_cc_fast_modifiable(x->type) &&
+                        tape_cc_fast_dot(cc, cc->data[cc->pos + 2u], cc->data[cc->pos + 4u], false, &s, &mtype, &mcls, &moff) &&
+                        mtype == x->type && tape_class_in(mcls, BUSTER_TAPE_CLASSES_PLAIN_STORE))
+                    {
+                        tape_x_rb_any(cc, tape_x_load_ops[mcls], TAPE_RAX, s->reg, s->disp + (int32_t)moff, 0u);
+                        tape_x_rb_any(cc, tape_x_store_ops[mcls], TAPE_RAX, x->reg, x->disp, BUSTER_TAPE_X_HOME(x));
+                        cc->pos += 5u;
+                        handled = true;
+                    }
+                }
+            }
+            else if ((k1 == TAPE_INC || k1 == TAPE_DEC) && k2 == TAPE_SEMI)
+            {
+                if (x->kind == TAPE_VALUE_LOCAL && (x->flags & BUSTER_TAPE_VALUE_OWN_CONST) == 0 && tape_cc_fast_modifiable(x->type) && x->type < BUSTER_TAPE_ENUM_HANDLE)
+                {
+                    const uint32_t cls = tape_cc_class(cc, x->type);
+                    if (cls >= TAPE_CLASS_I32 && cls <= TAPE_CLASS_U64)
+                    {
+                        tape_x_alu_mi(cc, k1 == TAPE_INC ? TAPE_ALU_ADD : TAPE_ALU_SUB, x, 1, tape_class_sizes[cls]);
+                        cc->pos += 2u;
+                        handled = true;
+                    }
+                }
+            }
+            else if ((k1 == TAPE_PLUS_ASSIGN || k1 == TAPE_MINUS_ASSIGN) && BUSTER_TAPE_KIND_INT(k2) && k3 == TAPE_SEMI)
+            {
+                if (x->kind == TAPE_VALUE_LOCAL && (x->flags & BUSTER_TAPE_VALUE_OWN_CONST) == 0 && tape_cc_fast_modifiable(x->type) && x->type < BUSTER_TAPE_ENUM_HANDLE)
+                {
+                    const uint32_t cls = tape_cc_class(cc, x->type);
+                    const uint32_t val = cc->data[cc->pos + 2u];
+                    if (cls >= TAPE_CLASS_I32 && cls <= TAPE_CLASS_U64 && val <= 0x7fffffffu)
+                    {
+                        tape_x_alu_mi(cc, k1 == TAPE_PLUS_ASSIGN ? TAPE_ALU_ADD : TAPE_ALU_SUB, x, (int32_t)val, tape_class_sizes[cls]);
+                        cc->pos += 3u;
+                        handled = true;
+                    }
+                }
+            }
+            else if (k1 == TAPE_ARROW && k2 == TAPE_IDENT && k3 == TAPE_ASSIGN && k5 == TAPE_SEMI)
+            {
+                const TapeValue* p = NULL;
+                uint32_t mtype = 0;
+                uint32_t mcls = 0;
+                uint32_t moff = 0;
+                if (tape_cc_fast_arrow(cc, x_id, cc->data[cc->pos + 2u], true, &p, &mtype, &mcls, &moff) &&
+                    tape_class_in(mcls, BUSTER_TAPE_CLASSES_PLAIN_STORE))
+                {
+                    if (BUSTER_TAPE_KIND_INT(k4))
+                    {
+                        const uint32_t val = cc->data[cc->pos + 4u];
+                        if ((mcls == TAPE_CLASS_PTR ? val == 0 : mtype < BUSTER_TAPE_ENUM_HANDLE && tape_cc_fast_int_fits(mcls, val)))
+                        {
+                            tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RAX, p, 0);
+                            const uint32_t sz = tape_class_sizes[mcls];
+                            tape_x_rb_any(cc, sz == 1u ? 0xc6u : (sz == 8u ? 0xc7u | BUSTER_TAPE_X_W : 0xc7u), 0, TAPE_RAX, (int32_t)moff, 0u);
+                            const int32_t imm = (int32_t)val;
+                            memcpy(cc->cp, &imm, 4);
+                            cc->cp += sz == 1u ? 1 : 4;
+                            cc->pos += 5u;
+                            handled = true;
+                        }
+                    }
+                    else if (k4 == TAPE_IDENT)
+                    {
+                        const uint32_t y_id = cc->data[cc->pos + 4u];
+                        const TapeValue* const y = cc->bindings + y_id;
+                        uint32_t eval = 0;
+                        if (y->kind == TAPE_VALUE_LOCAL && y->type == mtype)
+                        {
+                            tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RAX, p, 0);
+                            tape_x_rb_any(cc, tape_x_load_ops[mcls], TAPE_RCX, y->reg, y->disp, BUSTER_TAPE_X_HOME(y));
+                            tape_x_rb_any(cc, tape_x_store_ops[mcls], TAPE_RCX, TAPE_RAX, (int32_t)moff, 0u);
+                            cc->pos += 5u;
+                            handled = true;
+                        }
+                        else if (tape_cc_fast_imm_compat(cc, mtype, mcls, y, &eval))
+                        {
+#if BUSTER_TAPE_DWARF
+                            tape_dwarf_enumerator_used(cc, y_id);
+#endif
+                            tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RAX, p, 0);
+                            const uint32_t sz = tape_class_sizes[mcls];
+                            tape_x_rb_any(cc, sz == 1u ? 0xc6u : (sz == 8u ? 0xc7u | BUSTER_TAPE_X_W : 0xc7u), 0, TAPE_RAX, (int32_t)moff, 0u);
+                            const int32_t imm = (int32_t)eval;
+                            memcpy(cc->cp, &imm, 4);
+                            cc->cp += sz == 1u ? 1 : 4;
+                            cc->pos += 5u;
+                            handled = true;
+                        }
+                    }
+                }
+            }
+            else if (k1 == TAPE_DOT && k2 == TAPE_IDENT && k3 == TAPE_ASSIGN && k5 == TAPE_SEMI)
+            {
+                const TapeValue* s = NULL;
+                uint32_t mtype = 0;
+                uint32_t mcls = 0;
+                uint32_t moff = 0;
+                if (tape_cc_fast_dot(cc, x_id, cc->data[cc->pos + 2u], true, &s, &mtype, &mcls, &moff) &&
+                    tape_class_in(mcls, BUSTER_TAPE_CLASSES_PLAIN_STORE))
+                {
+                    if (BUSTER_TAPE_KIND_INT(k4))
+                    {
+                        const uint32_t val = cc->data[cc->pos + 4u];
+                        if ((mcls == TAPE_CLASS_PTR ? val == 0 : mtype < BUSTER_TAPE_ENUM_HANDLE && tape_cc_fast_int_fits(mcls, val)))
+                        {
+                            TapeValue mem = { .type = mtype, .kind = TAPE_VALUE_LOCAL, .reg = s->reg, .disp = s->disp + (int32_t)moff };
+                            tape_x_mov_mi(cc, &mem, (int32_t)val, tape_class_sizes[mcls]);
+                            cc->pos += 5u;
+                            handled = true;
+                        }
+                    }
+                    else if (k4 == TAPE_IDENT)
+                    {
+                        const uint32_t y_id = cc->data[cc->pos + 4u];
+                        const TapeValue* const y = cc->bindings + y_id;
+                        uint32_t eval = 0;
+                        if (y->kind == TAPE_VALUE_LOCAL && y->type == mtype)
+                        {
+                            tape_x_rb_any(cc, tape_x_load_ops[mcls], TAPE_RAX, y->reg, y->disp, BUSTER_TAPE_X_HOME(y));
+                            tape_x_rb_any(cc, tape_x_store_ops[mcls], TAPE_RAX, s->reg, s->disp + (int32_t)moff, 0u);
+                            cc->pos += 5u;
+                            handled = true;
+                        }
+                        else if (tape_cc_fast_imm_compat(cc, mtype, mcls, y, &eval))
+                        {
+#if BUSTER_TAPE_DWARF
+                            tape_dwarf_enumerator_used(cc, y_id);
+#endif
+                            TapeValue mem = { .type = mtype, .kind = TAPE_VALUE_LOCAL, .reg = s->reg, .disp = s->disp + (int32_t)moff };
+                            tape_x_mov_mi(cc, &mem, (int32_t)eval, tape_class_sizes[mcls]);
+                            cc->pos += 5u;
+                            handled = true;
+                        }
+                    }
+                }
+            }
+        }
+        else if ((k0 == TAPE_INC || k0 == TAPE_DEC) && k1 == TAPE_IDENT && k2 == TAPE_SEMI)
+        {
+            const TapeValue* const x = cc->bindings + cc->data[cc->pos + 1u];
+            if (x->kind == TAPE_VALUE_LOCAL && (x->flags & BUSTER_TAPE_VALUE_OWN_CONST) == 0 && tape_cc_fast_modifiable(x->type) && x->type < BUSTER_TAPE_ENUM_HANDLE)
+            {
+                const uint32_t cls = tape_cc_class(cc, x->type);
+                if (cls >= TAPE_CLASS_I32 && cls <= TAPE_CLASS_U64)
+                {
+                    tape_x_alu_mi(cc, k0 == TAPE_INC ? TAPE_ALU_ADD : TAPE_ALU_SUB, x, 1, tape_class_sizes[cls]);
+                    cc->pos += 2u;
+                    handled = true;
+                }
+            }
+        }
+    }
+#endif
+    return handled;
+}
+
+static __attribute__((noinline)) void tape_cc_expression_statement_slow(TapeCC* cc)
 {
     TapeSeq seq;
     BUSTER_TAPE_SEQ_BEGIN(cc, seq);
@@ -7206,6 +8173,14 @@ static void tape_cc_expression_statement(TapeCC* cc)
     BUSTER_TAPE_STREAM_DISCARD(cc, cc->vtop);
     tape_cc_discard(cc, cc->vtop);
     cc->vtop -= 1;
+}
+
+static void tape_cc_expression_statement(TapeCC* cc)
+{
+    if (!tape_cc_expr_stmt_fast(cc))
+    {
+        tape_cc_expression_statement_slow(cc);
+    }
 }
 
 // Adjacent case labels at one address share a destination. A small span of labels is one unsigned range test,
@@ -7761,14 +8736,71 @@ static void tape_cc_return_value(TapeCC* cc)
         // A noreturn function's return, wherever it is (-Winvalid-noreturn, #3820).
         tape_cc_bail(cc, "a return in a noreturn function (-Winvalid-noreturn)");
     }
-    // A return without a value in a function that has one, and one with a non-void value in a void function, are clang's
-    // -Wreturn-mismatch (an error in C99 and after): the unit is the full pipeline's (#3820).
-    if ((tape_cc_peek(cc, 0) == TAPE_SEMI) != (result_class == TAPE_CLASS_VOID))
+    bool ret_fast = false;
+#if !BUSTER_TAPE_STREAM
+    if (__builtin_expect(cc->bail == NULL && cc->dead == 0, 1))
     {
-        tape_cc_return_mismatch(cc, result_class);
+        uint32_t rk;
+        memcpy(&rk, cc->kinds + cc->pos, 4);
+        const uint32_t k0 = (uint8_t)rk;
+        const uint32_t k1 = (uint8_t)(rk >> 8);
+        const uint32_t k2 = (uint8_t)(rk >> 16);
+        const uint32_t k3 = (uint8_t)(rk >> 24);
+        if (k0 == TAPE_SEMI && result_class == TAPE_CLASS_VOID)
+        {
+            cc->pos += 1u;
+            ret_fast = true;
+        }
+        else if (BUSTER_TAPE_KIND_INT(k0) && k1 == TAPE_SEMI && tape_class_in(result_class, BUSTER_TAPE_CLASSES_GP))
+        {
+            const uint32_t val = cc->data[cc->pos];
+            const bool ptr_ok = result_class == TAPE_CLASS_PTR && val == 0;
+            const bool int_ok = result_class != TAPE_CLASS_PTR && result_class != TAPE_CLASS_BOOL && result_type < BUSTER_TAPE_ENUM_HANDLE && tape_cc_fast_int_fits(result_class, val);
+            if (ptr_ok || int_ok)
+            {
+                tape_x_mov_ri(cc, TAPE_RAX, (int64_t)(uint32_t)val, true);
+                cc->pos += 2u;
+                ret_fast = true;
+            }
+        }
+        else if (k0 == TAPE_IDENT && k1 == TAPE_SEMI && tape_class_in(result_class, BUSTER_TAPE_CLASSES_GP))
+        {
+            const TapeValue* const x = cc->bindings + cc->data[cc->pos];
+            if (x->kind == TAPE_VALUE_LOCAL && x->type == result_type)
+            {
+                const bool wide = tape_class_in(result_class, BUSTER_TAPE_CLASSES_WIDE);
+                BUSTER_TAPE_X_LOCAL(cc, tape_x_extend_ops[wide][result_class], TAPE_RAX, x);
+                cc->pos += 2u;
+                ret_fast = true;
+            }
+        }
+        else if (k0 == TAPE_IDENT && k1 == TAPE_ARROW && k2 == TAPE_IDENT && k3 == TAPE_SEMI && tape_class_in(result_class, BUSTER_TAPE_CLASSES_GP))
+        {
+            const TapeValue* p = NULL;
+            uint32_t mtype = 0;
+            uint32_t mcls = 0;
+            uint32_t moff = 0;
+            if (tape_cc_fast_arrow(cc, cc->data[cc->pos], cc->data[cc->pos + 2u], false, &p, &mtype, &mcls, &moff) && mtype == result_type)
+            {
+                const bool wide = tape_class_in(result_class, BUSTER_TAPE_CLASSES_WIDE);
+                tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RAX, p, 0);
+                tape_x_rb_any(cc, tape_x_extend_ops[wide][result_class], TAPE_RAX, TAPE_RAX, (int32_t)moff, 0u);
+                cc->pos += 4u;
+                ret_fast = true;
+            }
+        }
     }
-    if (tape_cc_peek(cc, 0) != TAPE_SEMI)
+#endif
+    if (!ret_fast)
     {
+        // A return without a value in a function that has one, and one with a non-void value in a void function, are clang's
+        // -Wreturn-mismatch (an error in C99 and after): the unit is the full pipeline's (#3820).
+        if ((tape_cc_peek(cc, 0) == TAPE_SEMI) != (result_class == TAPE_CLASS_VOID))
+        {
+            tape_cc_return_mismatch(cc, result_class);
+        }
+        if (tape_cc_peek(cc, 0) != TAPE_SEMI)
+        {
         TapeSeq seq;
         BUSTER_TAPE_SEQ_BEGIN(cc, seq);
         tape_cc_expr(cc, 0);
@@ -7911,48 +8943,103 @@ static void tape_cc_return_value(TapeCC* cc)
         }
         cc->vtop -= 1;
     }
-    tape_cc_expect(cc, TAPE_SEMI, "expected ; after return");
+        tape_cc_expect(cc, TAPE_SEMI, "expected ; after return");
+    }
     cc->gp_free = BUSTER_TAPE_GP_TEMPS;
     cc->xmm_free = BUSTER_TAPE_XMM_TEMPS;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-static inline __attribute__((always_inline)) bool tape_cc_fast_modifiable(uint32_t type)
+// Direct local scalar/pointer declaration fast path (`T x;`, `T x = c;`, `T x = y;`, `T *p;`, `T *p = 0;`, `T *p = y;`
+// where T is int/long/char or an unqualified typedef): emits byte-identical frame offsets, homes, and init stores (#3743).
+#if !BUSTER_TAPE_STREAM && !BUSTER_TAPE_DWARF
+static inline __attribute__((always_inline)) bool tape_cc_declaration_local_fast(TapeCC* cc, uint32_t base_type)
 {
-    return (type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) != BUSTER_TAPE_TYPE_CONST && (type & BUSTER_TAPE_TYPE_VOLATILES) == 0;
-}
-
-static inline __attribute__((always_inline)) bool tape_cc_fast_int_fits(uint32_t cls, uint32_t val)
-{
-    bool fits = false;
-    switch (cls)
+    bool handled = false;
+    uint64_t ks;
+    memcpy(&ks, cc->kinds + cc->pos + 1u, 8);
+    const uint32_t a0 = (uint8_t)ks;
+    const uint32_t ptr = (uint32_t)(a0 == TAPE_STAR);
+    const uint32_t k_name = (uint8_t)(ks >> (ptr * 8u));
+    const uint32_t k_after = (uint8_t)(ks >> ((ptr + 1u) * 8u));
+    const uint32_t k_init = (uint8_t)(ks >> ((ptr + 2u) * 8u));
+    const uint32_t k_end = (uint8_t)(ks >> ((ptr + 3u) * 8u));
+    if (k_name == TAPE_IDENT && (k_after == TAPE_SEMI || (k_after == TAPE_ASSIGN && k_end == TAPE_SEMI && (BUSTER_TAPE_KIND_INT(k_init) || k_init == TAPE_IDENT))) &&
+        (!ptr || (base_type & BUSTER_TAPE_TYPE_DEPTH) < BUSTER_TAPE_TYPE_DEPTH))
     {
-        case TAPE_CLASS_I32:
-        case TAPE_CLASS_U32:
-        case TAPE_CLASS_I64:
-        case TAPE_CLASS_U64:
-            fits = val <= 0x7fffffffu;
-            break;
-        case TAPE_CLASS_PTR:
-            fits = val == 0;
-            break;
-        case TAPE_CLASS_U8:
-            fits = val <= 255u;
-            break;
-        case TAPE_CLASS_I8:
-            fits = val <= 127u;
-            break;
-        case TAPE_CLASS_U16:
-            fits = val <= 65535u;
-            break;
-        case TAPE_CLASS_I16:
-            fits = val <= 32767u;
-            break;
-        default:
-            break;
+        const uint32_t type = base_type + ptr;
+        const uint32_t cls = tape_cc_class(cc, type);
+        if (tape_class_in(cls, BUSTER_TAPE_CLASSES_GP) && tape_cc_fast_modifiable(type))
+        {
+            const uint32_t name = cc->data[cc->pos + 1u + ptr];
+            const TapeValue* const existing = cc->bindings + name;
+            const TapeValueKind bound = existing->kind;
+            if (bound != TAPE_VALUE_LOCAL && bound != TAPE_VALUE_IND_SLOT && !tape_cc_linkage_binding(existing, cc->globals[name]))
+            {
+                const bool initialized = k_after == TAPE_ASSIGN;
+                bool init_ok = !initialized;
+                bool init_is_int = false;
+                uint32_t init_val = 0;
+                const TapeValue* init_src = NULL;
+                if (initialized && tape_class_in(cls, BUSTER_TAPE_CLASSES_PLAIN_STORE))
+                {
+                    if (BUSTER_TAPE_KIND_INT(k_init))
+                    {
+                        init_val = cc->data[cc->pos + 3u + ptr];
+                        init_ok = cls == TAPE_CLASS_PTR ? init_val == 0 : (type < BUSTER_TAPE_ENUM_HANDLE && tape_cc_fast_int_fits(cls, init_val));
+                        init_is_int = true;
+                    }
+                    else
+                    {
+                        const uint32_t src_id = cc->data[cc->pos + 3u + ptr];
+                        init_src = cc->bindings + src_id;
+                        init_ok = src_id != name && init_src->kind == TAPE_VALUE_LOCAL && init_src->type == type;
+                    }
+                }
+                if (init_ok)
+                {
+                    const uint32_t size = tape_class_sizes[cls];
+                    const uint32_t align = tape_cc_align(cc, type);
+                    const uint32_t allowed = BUSTER_TAPE_HOME_ALLOWED(cls, type) & (uint32_t)(align <= size);
+                    uint32_t home;
+                    BUSTER_TAPE_HOME_TAKE(cc, name, allowed, home);
+                    const uint32_t homed = 0u - (uint32_t)(home != 0);
+                    const uint32_t room = (size & ~homed) | (1u & homed);
+                    const uint32_t room_align = (align & ~homed) | (1u & homed);
+                    cc->locals = (int32_t)(((uint32_t)cc->locals + room + room_align - 1u) & ~(room_align - 1u));
+                    if (cc->locals > cc->frame_max)
+                    {
+                        cc->frame_max = cc->locals;
+                    }
+                    if (cc->temps < cc->locals)
+                    {
+                        cc->temps = cc->locals;
+                    }
+                    const int32_t at = -cc->locals;
+                    tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .reg = (uint8_t)(home | (TAPE_RBP & ~homed)), .disp = at });
+                    if (initialized)
+                    {
+                        const TapeValue* const dst = cc->bindings + name;
+                        if (init_is_int)
+                        {
+                            tape_x_mov_mi(cc, dst, (int32_t)init_val, size);
+                        }
+                        else
+                        {
+                            tape_x_rb_any(cc, tape_x_load_ops[cls], TAPE_RAX, init_src->reg, init_src->disp, BUSTER_TAPE_X_HOME(init_src));
+                            tape_x_rb_any(cc, tape_x_store_ops[cls], TAPE_RAX, dst->reg, dst->disp, BUSTER_TAPE_X_HOME(dst));
+                        }
+                        cc->last = 0;
+                    }
+                    cc->pos += initialized ? (5u + ptr) : (3u + ptr);
+                    handled = true;
+                }
+            }
+        }
     }
-    return fits;
+    return handled;
 }
+#endif
 
 // A for statement's head: its first clause compiled, its condition, its third expression set aside (or direct-encoded).
 // Kept out of line so its replay-pad memset never injects ZMM/vzeroupper across tape_cc_function (#3743).
@@ -8209,7 +9296,7 @@ static __attribute__((noinline)) void tape_cc_for_head(TapeCC* cc)
 // Functions.
 
 // The function's parameters leave their registers for the frame, and its names are bound.
-static void tape_cc_parameters(TapeCC* cc, const TapeType* function)
+static __attribute__((noinline)) void tape_cc_parameters(TapeCC* cc, const TapeType* function)
 {
     const uint32_t* const params = cc->params + function->first;
     const uint32_t result_type = function->inner;
@@ -8962,12 +10049,16 @@ static __attribute__((noinline)) void tape_cc_census(TapeCC* cc, const TapeType*
         held -= 16u & full;
         counted += 16;
     } while (counted < names);
+    _mm512_storeu_si512(first_list + listed, pending);
 
     // The candidates: each distinct name, counted often enough, not marked, bound to nothing else now (a file-scope
     // name a local would hide stays in the frame). Its word is read and given back. A key is the count above the
-    // name. The first 16 keys stay in a register.
+    // reversed first-appearance index so tie-breaking depends strictly on the function's own tokens (never on header
+    // identifier numbering). The first 16 keys stay in a register.
     const uint32_t distinct = listed + held;
     uint32_t* const key_list = first_list + listed + 16;
+    const __m512i lane_step = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    const __m512i key_mask = _mm512_set1_epi32(0x1fffff);
     __m512i top = _mm512_setzero_si512();
     uint32_t keys = 0;
     uint32_t special = 0;
@@ -9002,7 +10093,8 @@ static __attribute__((noinline)) void tape_cc_census(TapeCC* cc, const TapeType*
         // (The word is its two flags less the count's fours: taken from all the flags, the count's fours are left.)
         const __m512i count = _mm512_srli_epi32(_mm512_sub_epi32(_mm512_set1_epi32((int32_t)(BUSTER_TAPE_CENSUS_ONE - 1u)), words), BUSTER_TAPE_CENSUS_COUNT_SHIFT);
         const __mmask16 eligible = k & _mm512_testn_epi32_mask(words, _mm512_set1_epi32(BUSTER_TAPE_CENSUS_MARK)) & _mm512_cmpge_epu32_mask(count, _mm512_set1_epi32(BUSTER_TAPE_HOME_USES)) & _mm512_testn_epi32_mask(bound, _mm512_set1_epi32(0xff));
-        const __m512i key = _mm512_maskz_compress_epi32(eligible, _mm512_or_si512(_mm512_slli_epi32(_mm512_min_epu32(count, _mm512_set1_epi32(BUSTER_TAPE_CENSUS_KEY_COUNT)), 21), ids));
+        const __m512i rev_pos = _mm512_sub_epi32(key_mask, _mm512_add_epi32(_mm512_set1_epi32((int32_t)read), lane_step));
+        const __m512i key = _mm512_maskz_compress_epi32(eligible, _mm512_or_si512(_mm512_slli_epi32(_mm512_min_epu32(count, _mm512_set1_epi32(BUSTER_TAPE_CENSUS_KEY_COUNT)), 21), rev_pos));
         _mm512_storeu_si512(key_list + keys, key);
         top = _mm512_mask_expand_epi32(top, (__mmask16)~BUSTER_TAPE_CENSUS_LANES(keys), key);
         keys += (uint32_t)__builtin_popcount(eligible);
@@ -9041,7 +10133,10 @@ static __attribute__((noinline)) void tape_cc_census(TapeCC* cc, const TapeType*
     }
     // Five candidates or fewer (82% of sqlite3.c's functions) are all chosen. A slot's order doesn't matter: a
     // declaration takes the next register whatever slot its name has (BUSTER_TAPE_HOME_TAKE).
-    _mm256_storeu_si256((__m256i*)cc->home_ids, _mm256_and_si256(_mm512_castsi512_si256(top), _mm256_set1_epi32((int32_t)(BUSTER_TAPE_IDENT_SLOTS_MAX - 1u))));
+    const __m256i chosen_idx = _mm256_sub_epi32(_mm256_set1_epi32(0x1fffff), _mm256_and_si256(_mm512_castsi512_si256(top), _mm256_set1_epi32(0x1fffff)));
+    const __mmask8 chosen_mask = (__mmask8)((1u << chosen) - 1u);
+    const __m256i chosen_ids = _mm256_mmask_i32gather_epi32(_mm256_setzero_si256(), chosen_mask, chosen_idx, first_list, 4);
+    _mm256_storeu_si256((__m256i*)cc->home_ids, chosen_ids);
     cc->home_count = chosen;
 }
 
@@ -9308,11 +10403,13 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         tape_cc_bail(cc, "a function whose result's type the path doesn't return");
         return;
     }
-    // Its place: aligned to 16, the gap filled with int3; -fpatchable-function-entry's nops before its symbol after
-    // them (#4251).
-    while (((uintptr_t)(cc->cp - cc->text) & 15u) != 0)
+    // Its place: aligned to 16, the gap filled with int3: one store of 16 bytes and a step over the gap, not a store and a
+    // test of cc->cp a byte (the prologue's own writes already reach past cp + 16); -fpatchable-function-entry's nops
+    // before its symbol after them (#4251).
     {
-        *cc->cp++ = 0xcc;
+        uint8_t* const at = cc->cp;
+        memset(at, 0xcc, 16);
+        cc->cp = at + ((0u - (uint32_t)(at - cc->text)) & 15u);
     }
     if (__builtin_expect(compiled->patchable_offset != 0, 0))
     {
@@ -9799,7 +10896,9 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 ended = true;
                 break;
             case TAPE_IDENT:
-                if (tape_cc_peek(cc, 1) == TAPE_COLON)
+            {
+                const uint32_t k1 = cc->kinds[cc->pos + 1u];
+                if (__builtin_expect(k1 == TAPE_COLON || (k1 == TAPE_END && tape_cc_peek(cc, 1) == TAPE_COLON), 0))
                 {
                     if (__builtin_expect(cc->aligned_init_undo != 0, 0))
                     {
@@ -9820,22 +10919,36 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
 #endif
                     cc->pos += 2;
                 }
-                else if (cc->bindings[cc->data[cc->pos]].kind == TAPE_VALUE_TYPEDEF)
-                {
-                    (void)tape_cc_declaration(cc);
-                    ended = true;
-                }
                 else
                 {
-                    tape_cc_expression_statement(cc);
-                    tape_cc_expect(cc, TAPE_SEMI, "expected ; after an expression");
+                    const TapeValue* const x = cc->bindings + cc->data[cc->pos];
+                    if (x->kind == TAPE_VALUE_TYPEDEF)
+                    {
+#if !BUSTER_TAPE_STREAM && !BUSTER_TAPE_DWARF
+                        if (!((x->flags & BUSTER_TAPE_VALUE_OWN_CONST) == 0 && (x->type & BUSTER_TAPE_TYPE_BASE_QUALIFIERS) == 0 && tape_cc_declaration_local_fast(cc, x->type)))
+#endif
+                        {
+                            (void)tape_cc_declaration(cc);
+                        }
+                    }
+                    else
+                    {
+                        tape_cc_expression_statement(cc);
+                        tape_cc_expect(cc, TAPE_SEMI, "expected ; after an expression");
+                    }
                     ended = true;
                 }
                 break;
+            }
             case TAPE_KW_INT:
             case TAPE_KW_LONG:
             case TAPE_KW_CHAR:
-                (void)tape_cc_declaration(cc);
+#if !BUSTER_TAPE_STREAM && !BUSTER_TAPE_DWARF
+                if (!tape_cc_declaration_local_fast(cc, kind == TAPE_KW_INT ? BUSTER_TAPE_T_INT : (kind == TAPE_KW_LONG ? BUSTER_TAPE_T_LONG : BUSTER_TAPE_T_CHAR)))
+#endif
+                {
+                    (void)tape_cc_declaration(cc);
+                }
                 ended = true;
                 break;
             case TAPE_KW_ATTRIBUTE:
@@ -10114,16 +11227,1441 @@ static bool tape_cc_file_declaration(TapeCC* cc)
     return declared;
 }
 
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+// ---------------------------------------------------------------------------------------------------------------------
+// Layer 6: TapeCC file-scope declaration delta cache (record, relocate, verify, replay).
+
+static inline uint32_t tape_decl_reloc_type(uint32_t ref, uint32_t base_type, uint32_t base_enum, const uint32_t* ext_bases)
+{
+    uint32_t out = ref;
+    if ((ref & UINT32_C(0xe0000000)) != 0)
+    {
+        const uint32_t deco = ref & BUSTER_TAPE_TYPE_DECORATION;
+        const uint32_t idx = (ref & UINT32_C(0x1fffffff)) >> BUSTER_TAPE_TYPE_SHIFT;
+        if ((ref & UINT32_C(0x80000000)) != 0)
+        {
+            out = BUSTER_TAPE_TYPE(base_type + idx) | deco;
+        }
+        else if ((ref & UINT32_C(0x40000000)) != 0)
+        {
+            out = BUSTER_TAPE_TYPE(BUSTER_TAPE_ENUM_FIRST + base_enum + idx) | deco;
+        }
+        else
+        {
+            out = BUSTER_TAPE_TYPE(ext_bases[idx]) | deco;
+        }
+    }
+    return out;
+}
+
+static inline uint32_t tape_decl_need_slot(TapeDeclRec* rec, uint32_t lid, uint32_t* need_count)
+{
+    uint32_t slot = rec->lid_to_slot[lid];
+    if (slot == UINT32_MAX)
+    {
+        slot = *need_count;
+        *need_count = slot + 1u;
+        rec->lid_to_slot[lid] = slot;
+        rec->need_lids[slot] = lid;
+    }
+    return slot;
+}
+
+static inline uint32_t tape_decl_rev_lookup(const uint16_t* rev_hash, const uint32_t* ids, uint32_t orig_id)
+{
+    uint32_t found = UINT32_MAX;
+    uint32_t slot = (orig_id * UINT32_C(2654435761)) & 8191u;
+    while (rev_hash[slot] != 0)
+    {
+        const uint32_t lid = (uint32_t)rev_hash[slot] - 1u;
+        if (ids[lid] == orig_id)
+        {
+            found = lid;
+            break;
+        }
+        slot = (slot + 1u) & 8191u;
+    }
+    return found;
+}
+
+static uint32_t tape_decl_encode_type(const TapeDeclRec* rec, uint32_t ext_type_count, uint32_t cc_type_count, uint32_t cc_enum_count, uint32_t th)
+{
+    uint32_t out = UINT32_MAX;
+    const uint32_t base = th >> BUSTER_TAPE_TYPE_SHIFT;
+    const uint32_t deco = th & BUSTER_TAPE_TYPE_DECORATION;
+    if (base < TAPE_BASIC_COUNT)
+    {
+        out = th;
+    }
+    else if (base >= rec->type_start && base < cc_type_count)
+    {
+        out = UINT32_C(0x80000000) | ((base - rec->type_start) << BUSTER_TAPE_TYPE_SHIFT) | deco;
+    }
+    else if (base >= BUSTER_TAPE_ENUM_FIRST + rec->enum_type_start && base < BUSTER_TAPE_ENUM_FIRST + cc_enum_count)
+    {
+        out = UINT32_C(0x40000000) | ((base - (BUSTER_TAPE_ENUM_FIRST + rec->enum_type_start)) << BUSTER_TAPE_TYPE_SHIFT) | deco;
+    }
+    else
+    {
+        for (uint32_t i = 0; i < ext_type_count; i += 1u)
+        {
+            if (rec->ext_type_bases[i] == base)
+            {
+                out = UINT32_C(0x20000000) | (i << BUSTER_TAPE_TYPE_SHIFT) | deco;
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+static __attribute__((noinline, cold)) void tape_cc_decl_begin(TapeCC* cc, uint32_t ridx)
+{
+    CTapeLaneCache* const cache = cc->lane_cache;
+    if (cache != NULL && !cc->decl_rec_active && ridx < cache->decl_replay_count)
+    {
+        const TapeDeclReplaySlot rs = cache->decl_replays[ridx];
+        const bool clean = cc->scope_depth == 0 && !cc->pending_function &&
+                           cc->pack == 0 && cc->visibility == 0 && !cc->nonnull &&
+                           cc->fp_depth == 0 && !cc->fp_used && !cc->visibility_used &&
+                           rs.id_count <= BUSTER_TAPE_HREC_IDENTS_MAX;
+        if (clean)
+        {
+            TapeDeclRec* const rec = cache->decl_rec;
+            const TapeCompiled* const obj = cc->compiled;
+            _Static_assert(sizeof(TapeValue) == 16u, "TapeValue is 16 bytes");
+            _Static_assert(sizeof(TapeType) == 32u, "TapeType is 32 bytes");
+            rec->entry_idx = rs.entry_idx;
+            rec->id_off = rs.id_off;
+            rec->id_count = rs.id_count;
+            rec->type_start = cc->type_count;
+            rec->enum_type_start = cc->enum_type_count;
+            rec->enum_val_start = cc->enum_value_count;
+            rec->member_start = cc->member_count;
+            rec->param_start = cc->param_count;
+            rec->sym_start = obj->sym_count;
+            rec->obj_names_start = obj->names_used;
+            rec->deferred_start = cc->deferred_count;
+            rec->inline_start = cc->inline_definitions;
+            rec->tentative_start = cc->incomplete_tentatives;
+            rec->weak_name_start = cc->weak_name_count;
+            rec->weak_alias_start = cc->weak_alias_count;
+            rec->discarded_start = cc->discarded_count;
+            rec->format_start = cc->format_count;
+            rec->transparent_start = cc->transparent_count;
+            rec->packed_view_start = cc->packed_view_count;
+            rec->fwd_enum_start = cc->forward_enum_count;
+            rec->fwd_td_start = cc->forward_typedef_count;
+            rec->vec_made_start = cc->vectors_made;
+            rec->vec_pend_start = cc->vector_pending;
+            rec->f80_start = cc->f80_count;
+            rec->wide_start = cc->wide_offset_count;
+            rec->fixup_start = obj->fixup_count;
+            rec->func_start = obj->function_count;
+            rec->alias_start = obj->alias_count;
+            rec->static_cnt_start = cc->static_counter;
+            rec->local_stat_start = cc->local_static_count;
+            rec->dotted_start = cc->dotted_label_count;
+            for (uint32_t s = 0; s < TAPE_SECTION_COUNT; s += 1u)
+            {
+                rec->sec_used_start[s] = s == TAPE_SECTION_TEXT ? (uint32_t)(cc->cp - cc->text) : (uint32_t)obj->sections[s].used;
+                rec->reloc_start[s] = obj->reloc_counts[s];
+            }
+            rec->decl_align_start = (uint8_t)cc->declared_alignment;
+            rec->underaligned_start = (uint8_t)cc->underaligned_members;
+            rec->packed_rec_start = (uint8_t)cc->packed_records;
+            rec->symbol_hooks_start = (uint8_t)cc->symbol_hooks;
+            rec->obj_tls_start = (uint8_t)obj->tls;
+            const uint32_t* const ids = cache->decl_replay_ids + rs.id_off;
+            TapeValue* const pre_b = (TapeValue*)rec->pre_bindings;
+            TapeType* const pre_tt = (TapeType*)rec->pre_tag_types;
+            for (uint32_t i = 0; i < rs.id_count; i += 1u)
+            {
+                const uint32_t id = ids[i];
+                pre_b[i] = cc->bindings[id];
+                const uint32_t tg = cc->tags[id];
+                rec->pre_tags[i] = tg;
+                rec->pre_tag_marks[i] = cc->tag_marks[id];
+                rec->pre_globals[i] = cc->globals[id];
+                rec->pre_attr_actions[i] = cc->attribute_actions[id];
+                if (tg != 0u)
+                {
+                    pre_tt[i] = cc->types[tg >> BUSTER_TAPE_TYPE_SHIFT];
+                }
+            }
+            cc->decl_rec_ridx = ridx;
+            cc->decl_rec_active = true;
+        }
+        else
+        {
+            cache->headers[rs.entry_idx].decl_state = BUSTER_TAPE_HDECL_DISABLED;
+        }
+    }
+}
+
+static __attribute__((noinline, cold)) void tape_cc_decl_end(TapeCC* cc, uint32_t ridx)
+{
+    CTapeLaneCache* const cache = cc->lane_cache;
+    if (cache != NULL && cc->decl_rec_active && cc->decl_rec_ridx == ridx)
+    {
+        cc->decl_rec_active = false;
+        TapeDeclRec* const rec = cache->decl_rec;
+        TapeHeaderEntry* const e = cache->headers + rec->entry_idx;
+        const TapeCompiled* const obj = cc->compiled;
+        bool ok = cc->bail == NULL && cc->tape->bail == NULL && obj->bail == NULL &&
+                  cache->decl_count < BUSTER_TAPE_CACHE_DECLS_MAX &&
+                  cc->scope_depth == 0 && !cc->pending_function &&
+                  cc->pack == 0 && cc->visibility == 0 && !cc->nonnull &&
+                  cc->fp_depth == 0 && !cc->fp_used && !cc->visibility_used &&
+                  cc->deferred_count == rec->deferred_start &&
+                  cc->inline_definitions == rec->inline_start &&
+                  cc->incomplete_tentatives == rec->tentative_start &&
+                  cc->weak_name_count == rec->weak_name_start &&
+                  cc->weak_alias_count == rec->weak_alias_start &&
+                  cc->discarded_count == rec->discarded_start &&
+                  cc->transparent_count == rec->transparent_start &&
+                  cc->packed_view_count == rec->packed_view_start &&
+                  cc->forward_enum_count == rec->fwd_enum_start &&
+                  cc->forward_typedef_count == rec->fwd_td_start &&
+                  cc->vectors_made == rec->vec_made_start &&
+                  cc->vector_pending == rec->vec_pend_start &&
+                  cc->f80_count == rec->f80_start &&
+                  cc->wide_offset_count == rec->wide_start &&
+                  obj->fixup_count == rec->fixup_start &&
+                  obj->function_count == rec->func_start &&
+                  obj->alias_count == rec->alias_start &&
+                  cc->static_counter == rec->static_cnt_start &&
+                  cc->local_static_count == rec->local_stat_start &&
+                  cc->dotted_label_count == rec->dotted_start &&
+                  cc->cleanups == NULL && cc->pretty == NULL;
+        for (uint32_t s = 0; ok && s < TAPE_SECTION_COUNT; s += 1u)
+        {
+            const uint32_t cur_sec = s == TAPE_SECTION_TEXT ? (uint32_t)(cc->cp - cc->text) : (uint32_t)obj->sections[s].used;
+            ok = cur_sec == rec->sec_used_start[s] && obj->reloc_counts[s] == rec->reloc_start[s];
+        }
+        const uint32_t nt = ok ? cc->type_count - rec->type_start : 0u;
+        const uint32_t net = ok ? cc->enum_type_count - rec->enum_type_start : 0u;
+        const uint32_t nev = ok ? cc->enum_value_count - rec->enum_val_start : 0u;
+        const uint32_t nm = ok ? cc->member_count - rec->member_start : 0u;
+        const uint32_t np = ok ? cc->param_count - rec->param_start : 0u;
+        const uint32_t ns = ok ? obj->sym_count - rec->sym_start : 0u;
+        const uint32_t non = ok ? obj->names_used - rec->obj_names_start : 0u;
+        const uint32_t nfmt = ok ? cc->format_count - rec->format_start : 0u;
+        ok = ok && nt <= BUSTER_TAPE_DECL_TYPES_MAX && net <= BUSTER_TAPE_DECL_ENUMS_MAX &&
+             nm <= BUSTER_TAPE_DECL_MEMBERS_MAX && np <= BUSTER_TAPE_DECL_PARAMS_MAX &&
+             ns <= BUSTER_TAPE_DECL_SYMS_MAX && nfmt <= 256u;
+
+        if (ok)
+        {
+            const uint32_t* const ids = cache->decl_replay_ids + rec->id_off;
+            const uint32_t icount = rec->id_count;
+            uint16_t rev_hash[8192];
+            memset(rev_hash, 0, sizeof(rev_hash));
+            for (uint32_t i = 0; i < icount; i += 1u)
+            {
+                rec->lid_to_slot[i] = UINT32_MAX;
+                uint32_t sl = (ids[i] * UINT32_C(2654435761)) & 8191u;
+                while (rev_hash[sl] != 0)
+                {
+                    sl = (sl + 1u) & 8191u;
+                }
+                rev_hash[sl] = (uint16_t)(i + 1u);
+            }
+
+            uint32_t need_count = 0u;
+            uint32_t ext_type_count = 0u;
+            uint32_t ext_val_count = 0u;
+            uint32_t bw_count = 0u;
+            uint32_t tw_count = 0u;
+            uint32_t gw_count = 0u;
+            uint32_t tc_count = 0u;
+            const TapeValue* const pre_b = (const TapeValue*)rec->pre_bindings;
+            const TapeType* const pre_tt = (const TapeType*)rec->pre_tag_types;
+
+            // Pass 1: Collect external dependencies (pre-existing typedefs, tags, enumerators) and clean in-place forward-tag completions.
+            for (uint32_t i = 0; ok && i < icount; i += 1u)
+            {
+                const uint32_t id = ids[i];
+                const TapeValue pb = pre_b[i];
+                const TapeValue nb = cc->bindings[id];
+                const uint32_t pt = rec->pre_tags[i];
+                const uint32_t nt_id = cc->tags[id];
+                const uint32_t pg = rec->pre_globals[i];
+                const uint32_t ng = cc->globals[id];
+                if (cc->attribute_actions[id] != rec->pre_attr_actions[i])
+                {
+                    ok = false;
+                }
+                if (ok && pt != 0u)
+                {
+                    const uint32_t tb = pt >> BUSTER_TAPE_TYPE_SHIFT;
+                    const bool unchanged = memcmp(&pre_tt[i], cc->types + tb, sizeof(TapeType)) == 0;
+                    const TapeType* const cur_t = cc->types + tb;
+                    const bool completed = !unchanged &&
+                                           (pre_tt[i].kind == TAPE_TYPE_STRUCT || pre_tt[i].kind == TAPE_TYPE_UNION) &&
+                                           (pre_tt[i].flags & BUSTER_TAPE_TYPE_COMPLETE) == 0u &&
+                                           (cur_t->flags & BUSTER_TAPE_TYPE_COMPLETE) != 0u &&
+                                           cur_t->kind == pre_tt[i].kind && cur_t->marks == 0u &&
+                                           (cur_t->count == 0u || cur_t->first >= rec->member_start) &&
+                                           tb >= TAPE_BASIC_COUNT && tc_count < 64u;
+                    ok = nt_id == pt && cc->tag_marks[id] == rec->pre_tag_marks[i] && (unchanged || completed);
+                    if (ok && tb >= TAPE_BASIC_COUNT)
+                    {
+                        ok = ext_type_count < BUSTER_TAPE_DECL_EXT_MAX;
+                        if (ok)
+                        {
+                            const uint32_t slot = tape_decl_need_slot(rec, i, &need_count);
+                            const TapeType* const tt = &pre_tt[i];
+                            const uint32_t eidx_t = ext_type_count;
+                            rec->ext_type_bases[eidx_t] = tb;
+                            rec->ext_types[eidx_t] = (TapeDeclExtType){
+                                .slot = slot,
+                                .size = tt->size,
+                                .align = tt->align,
+                                .type_deco = pt & BUSTER_TAPE_TYPE_DECORATION,
+                                .is_tag = 1u,
+                                .kind = tt->kind,
+                                .flags = tt->flags,
+                                .abi = tt->abi,
+                                .cls = completed ? (uint8_t)TAPE_CLASS_RECORD : cc->type_classes[tb],
+                                .qualified = tt->qualified,
+                                .marks = tt->marks,
+                                .vector_state = tt->vector_state,
+                            };
+                            ext_type_count += 1u;
+                            if (completed)
+                            {
+                                uint32_t tag_slot_p1 = 0u;
+                                if (cur_t->tag != 0u)
+                                {
+                                    const uint32_t tlid = tape_decl_rev_lookup(rev_hash, ids, cur_t->tag);
+                                    ok = tlid != UINT32_MAX;
+                                    if (ok)
+                                    {
+                                        tag_slot_p1 = tape_decl_need_slot(rec, tlid, &need_count) + 1u;
+                                    }
+                                }
+                                if (ok)
+                                {
+                                    rec->tag_complete_bases[tc_count] = tb;
+                                    rec->tag_completes[tc_count] = (TapeDeclTagComplete){
+                                        .ext_idx = eidx_t,
+                                        .size = cur_t->size,
+                                        .align = cur_t->align,
+                                        .rel_first = cur_t->count != 0u ? cur_t->first - rec->member_start : 0u,
+                                        .count = cur_t->count,
+                                        .tag_slot_p1 = tag_slot_p1,
+                                        .kind = cur_t->kind,
+                                        .flags = cur_t->flags,
+                                        .abi = cur_t->abi,
+                                        .cls = cc->type_classes[tb],
+                                        .qualified = cur_t->qualified,
+                                        .marks = cur_t->marks,
+                                        .vector_state = cur_t->vector_state,
+                                    };
+                                    tc_count += 1u;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (ok && pb.kind != TAPE_VALUE_NONE)
+                {
+                    // Pre-existing binding: must be unchanged and only TYPEDEF / IMM / BUILTIN.
+                    ok = memcmp(&pb, &nb, sizeof(TapeValue)) == 0 && ng == pg &&
+                         (pb.kind == TAPE_VALUE_TYPEDEF || pb.kind == TAPE_VALUE_IMM || pb.kind == TAPE_VALUE_BUILTIN);
+                    if (ok && pb.kind == TAPE_VALUE_TYPEDEF)
+                    {
+                        const uint32_t tb = pb.type >> BUSTER_TAPE_TYPE_SHIFT;
+                        ok = ext_type_count < BUSTER_TAPE_DECL_EXT_MAX;
+                        if (ok)
+                        {
+                            const uint32_t slot = tape_decl_need_slot(rec, i, &need_count);
+                            const TapeType* const tt = cc->types + tb;
+                            rec->ext_type_bases[ext_type_count] = tb;
+                            rec->ext_types[ext_type_count] = (TapeDeclExtType){
+                                .slot = slot,
+                                .size = tt->size,
+                                .align = tt->align,
+                                .type_deco = pb.type & BUSTER_TAPE_TYPE_DECORATION,
+                                .is_tag = 0u,
+                                .kind = tt->kind,
+                                .flags = tt->flags,
+                                .abi = tt->abi,
+                                .cls = cc->type_classes[tb],
+                                .qualified = tt->qualified,
+                                .marks = tt->marks,
+                                .vector_state = tt->vector_state,
+                            };
+                            ext_type_count += 1u;
+                        }
+                    }
+                }
+            }
+            // Also record pre-existing IMM enumerator values (after ext_types is populated so their enum type encodes).
+            for (uint32_t i = 0; ok && i < icount; i += 1u)
+            {
+                const TapeValue pb = pre_b[i];
+                if (pb.kind == TAPE_VALUE_IMM)
+                {
+                    const uint32_t tref = tape_decl_encode_type(rec, ext_type_count, cc->type_count, cc->enum_type_count, pb.type);
+                    ok = tref != UINT32_MAX && ext_val_count < BUSTER_TAPE_DECL_EXT_MAX;
+                    if (ok)
+                    {
+                        const uint32_t slot = tape_decl_need_slot(rec, i, &need_count);
+                        rec->ext_vals[ext_val_count] = (TapeDeclExtVal){
+                            .slot = slot,
+                            .type_ref = tref,
+                            .imm = pb.imm,
+                            .flags = pb.flags,
+                        };
+                        ext_val_count += 1u;
+                    }
+                }
+            }
+            // Pass 2: Collect new binding/tag/global writes.
+            for (uint32_t i = 0; ok && i < icount; i += 1u)
+            {
+                const uint32_t id = ids[i];
+                if (pre_b[i].kind == TAPE_VALUE_NONE && cc->bindings[id].kind != TAPE_VALUE_NONE)
+                {
+                    const TapeValue nb = cc->bindings[id];
+                    const bool has_sym = nb.kind == TAPE_VALUE_GLOBAL || nb.kind == TAPE_VALUE_GLOBAL_GOT || nb.kind == TAPE_VALUE_TLS;
+                    const bool allowed_k = nb.kind == TAPE_VALUE_TYPEDEF || nb.kind == TAPE_VALUE_IMM || has_sym;
+                    const uint32_t tref = allowed_k ? tape_decl_encode_type(rec, ext_type_count, cc->type_count, cc->enum_type_count, nb.type) : UINT32_MAX;
+                    ok = allowed_k && tref != UINT32_MAX && (!has_sym || (nb.sym >= rec->sym_start && nb.sym < obj->sym_count)) &&
+                         bw_count < BUSTER_TAPE_DECL_WRITES_MAX;
+                    if (ok)
+                    {
+                        const uint32_t slot = tape_decl_need_slot(rec, i, &need_count);
+                        rec->binding_writes[bw_count] = (TapeDeclBinding){
+                            .slot = slot,
+                            .type_ref = tref,
+                            .rel_sym = has_sym ? nb.sym - rec->sym_start : nb.sym,
+                            .disp = nb.disp,
+                            .imm = nb.imm,
+                            .kind = nb.kind,
+                            .flags = nb.flags,
+                            .reg = nb.reg,
+                            .index = nb.index,
+                        };
+                        bw_count += 1u;
+                    }
+                }
+                if (ok && rec->pre_tags[i] == 0u && cc->tags[id] != 0u)
+                {
+                    const uint32_t tref = tape_decl_encode_type(rec, ext_type_count, cc->type_count, cc->enum_type_count, cc->tags[id]);
+                    ok = tref != UINT32_MAX && tw_count < BUSTER_TAPE_DECL_WRITES_MAX;
+                    if (ok)
+                    {
+                        const uint32_t slot = tape_decl_need_slot(rec, i, &need_count);
+                        rec->tag_writes[tw_count] = (TapeDeclTag){
+                            .slot = slot,
+                            .type_ref = tref,
+                            .tag_mark = cc->tag_marks[id],
+                        };
+                        tw_count += 1u;
+                    }
+                }
+                if (ok && rec->pre_globals[i] == 0u && cc->globals[id] != 0u)
+                {
+                    ok = cc->globals[id] >= rec->sym_start && cc->globals[id] < obj->sym_count && gw_count < BUSTER_TAPE_DECL_WRITES_MAX;
+                    if (ok)
+                    {
+                        const uint32_t slot = tape_decl_need_slot(rec, i, &need_count);
+                        rec->global_writes[gw_count] = (TapeDeclGlobal){
+                            .slot = slot,
+                            .rel_sym = cc->globals[id] - rec->sym_start,
+                        };
+                        gw_count += 1u;
+                    }
+                }
+            }
+            // Pass 3: Collect newly inserted member_buckets entries for records created by this slice.
+            uint32_t bucket_entry_count = 0u;
+            if (ok && nm != 0u && cc->member_slot_count != 0u)
+            {
+                const uint32_t nmask = cc->member_bucket_mask + 1u;
+                for (uint32_t b = 0; ok && b < nmask; b += 1u)
+                {
+                    const TapeMemberBucket* const bk = cc->member_buckets + b;
+                    for (uint32_t w = 0; ok && w < 4u; w += 1u)
+                    {
+                        const uint64_t key = bk->keys[w];
+                        if (key != 0u)
+                        {
+                            const uint32_t rec_idx = (uint32_t)key;
+                            uint32_t rec_rel = UINT32_MAX;
+                            if (rec_idx >= rec->type_start)
+                            {
+                                rec_rel = rec_idx - rec->type_start;
+                            }
+                            else
+                            {
+                                for (uint32_t tc = 0u; tc < tc_count; tc += 1u)
+                                {
+                                    if (rec->tag_complete_bases[tc] == rec_idx)
+                                    {
+                                        rec_rel = 0x80000000u | rec->tag_completes[tc].ext_idx;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (rec_rel != UINT32_MAX)
+                            {
+                                const uint32_t mname = (uint32_t)(key >> 32);
+                                const uint32_t mlid = tape_decl_rev_lookup(rev_hash, ids, mname);
+                                const uint32_t tref = mlid != UINT32_MAX ? tape_decl_encode_type(rec, ext_type_count, cc->type_count, cc->enum_type_count, bk->types[w]) : UINT32_MAX;
+                                ok = mlid != UINT32_MAX && tref != UINT32_MAX && bucket_entry_count < BUSTER_TAPE_DECL_MEMBERS_MAX;
+                                if (ok)
+                                {
+                                    rec->bucket_entries[bucket_entry_count] = (TapeDeclBucketEntry){
+                                        .rec_rel = rec_rel,
+                                        .slot = tape_decl_need_slot(rec, mlid, &need_count),
+                                        .type_ref = tref,
+                                        .offset = bk->offsets[w],
+                                        .member_index = cc->member_indexes[(uint64_t)b * 4u + w],
+                                    };
+                                    bucket_entry_count += 1u;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Pass 4: Collect newly inserted format_syms entries.
+            uint32_t fmt_found = 0u;
+            if (ok && nfmt != 0u)
+            {
+                for (uint32_t f = 0; ok && f < BUSTER_TAPE_CALL_TABLE; f += 1u)
+                {
+                    const uint32_t fsym = cc->format_syms[f];
+                    if (fsym != 0u && fsym >= rec->sym_start && fsym < obj->sym_count)
+                    {
+                        ok = fmt_found < 256u;
+                        if (ok)
+                        {
+                            rec->formats[fmt_found] = (TapeDeclFormat){
+                                .rel_sym = fsym - rec->sym_start,
+                                .mark = cc->format_marks[f],
+                                .nonnull = cc->format_nonnull[f],
+                            };
+                            fmt_found += 1u;
+                        }
+                    }
+                }
+                ok = ok && fmt_found == nfmt;
+            }
+            // Pass 5: Allocate and pack blob arrays, relocating types, enums, members, params, and syms.
+            if (ok && cache->blob_used + 4096u < cache->blob_cap)
+            {
+                const uint64_t blob_base = (cache->blob_used + 63u) & ~UINT64_C(63);
+                uint8_t* const blob = cache->blob_pool + blob_base;
+                const uint32_t blob_cap = (uint32_t)((cache->blob_cap - blob_base) < UINT32_MAX ? (cache->blob_cap - blob_base) : UINT32_MAX);
+                uint32_t boff = 0u;
+
+                const uint32_t types_off = nt != 0u ? tape_snap_push(blob, &boff, blob_cap, cc->types + rec->type_start, nt * (uint32_t)sizeof(TapeType), 8u) : 0u;
+                const uint32_t type_classes_off = nt != 0u ? tape_snap_push(blob, &boff, blob_cap, cc->type_classes + rec->type_start, nt, 8u) : 0u;
+                const uint32_t enum_types_off = net != 0u ? tape_snap_push(blob, &boff, blob_cap, cc->types + BUSTER_TAPE_ENUM_FIRST + rec->enum_type_start, net * (uint32_t)sizeof(TapeType), 8u) : 0u;
+                const uint32_t enum_type_classes_off = net != 0u ? tape_snap_push(blob, &boff, blob_cap, cc->type_classes + BUSTER_TAPE_ENUM_FIRST + rec->enum_type_start, net, 8u) : 0u;
+                const uint32_t enum_values_off = nev != 0u && cc->enum_values != NULL ? tape_snap_push(blob, &boff, blob_cap, cc->enum_values + rec->enum_val_start, nev * 8u, 8u) : 0u;
+                const uint32_t members_off = nm != 0u ? tape_snap_push(blob, &boff, blob_cap, cc->members + rec->member_start, nm * (uint32_t)sizeof(TapeMember), 8u) : 0u;
+                const uint32_t params_off = np != 0u ? tape_snap_push(blob, &boff, blob_cap, cc->params + rec->param_start, np * 4u, 8u) : 0u;
+                const uint32_t syms_off = ns != 0u ? tape_snap_push(blob, &boff, blob_cap, obj->syms + rec->sym_start, ns * (uint32_t)sizeof(TapeObjSym), 8u) : 0u;
+                const uint32_t sym_calls_off = ns != 0u ? tape_snap_push(blob, &boff, blob_cap, obj->sym_calls + rec->sym_start, ns, 8u) : 0u;
+                const uint32_t obj_names_off = non != 0u ? tape_snap_push(blob, &boff, blob_cap, obj->names + rec->obj_names_start, non, 8u) : 0u;
+                ok = types_off != UINT32_MAX && type_classes_off != UINT32_MAX && enum_types_off != UINT32_MAX &&
+                     enum_type_classes_off != UINT32_MAX && enum_values_off != UINT32_MAX && members_off != UINT32_MAX &&
+                     params_off != UINT32_MAX && syms_off != UINT32_MAX && sym_calls_off != UINT32_MAX && obj_names_off != UINT32_MAX;
+
+                // Encode types[].
+                if (ok && nt != 0u)
+                {
+                    TapeType* const tout = (TapeType*)(blob + types_off);
+                    for (uint32_t i = 0; ok && i < nt; i += 1u)
+                    {
+                        TapeType* const t = tout + i;
+                        if (t->marks != 0u || t->kind == TAPE_TYPE_VECTOR)
+                        {
+                            ok = false;
+                        }
+                        else if (t->kind == TAPE_TYPE_STRUCT || t->kind == TAPE_TYPE_UNION)
+                        {
+                            if (t->count != 0u)
+                            {
+                                ok = t->first >= rec->member_start;
+                                t->first -= rec->member_start;
+                            }
+                            if (ok && t->tag != 0u)
+                            {
+                                const uint32_t tlid = tape_decl_rev_lookup(rev_hash, ids, t->tag);
+                                ok = tlid != UINT32_MAX;
+                                if (ok)
+                                {
+                                    t->tag = tape_decl_need_slot(rec, tlid, &need_count) + 1u;
+                                }
+                            }
+                        }
+                        else if (t->kind == TAPE_TYPE_ARRAY || t->kind == TAPE_TYPE_BITFIELD)
+                        {
+                            const uint32_t iref = tape_decl_encode_type(rec, ext_type_count, cc->type_count, cc->enum_type_count, t->inner);
+                            ok = iref != UINT32_MAX;
+                            t->inner = iref;
+                        }
+                        else if (t->kind == TAPE_TYPE_FUNCTION)
+                        {
+                            const uint32_t rref = tape_decl_encode_type(rec, ext_type_count, cc->type_count, cc->enum_type_count, t->inner);
+                            ok = rref != UINT32_MAX && (t->count == 0u || t->first >= rec->param_start);
+                            t->inner = rref;
+                            if (t->count != 0u)
+                            {
+                                t->first -= rec->param_start;
+                            }
+                        }
+                    }
+                }
+                // Encode enum_types[].
+                if (ok && net != 0u)
+                {
+                    TapeType* const eout = (TapeType*)(blob + enum_types_off);
+                    for (uint32_t i = 0; ok && i < net; i += 1u)
+                    {
+                        TapeType* const t = eout + i;
+                        const uint32_t orig_idx = BUSTER_TAPE_ENUM_FIRST + rec->enum_type_start + i;
+                        const uint32_t iref = tape_decl_encode_type(rec, ext_type_count, cc->type_count, cc->enum_type_count, t->inner);
+                        ok = iref != UINT32_MAX && t->count >= BUSTER_TAPE_ENUM_FIRST + rec->enum_type_start &&
+                             t->count < BUSTER_TAPE_ENUM_FIRST + cc->enum_type_count;
+                        if (ok)
+                        {
+                            const bool is_enumerators = t->count == orig_idx;
+                            t->inner = iref;
+                            t->count = t->count - (BUSTER_TAPE_ENUM_FIRST + rec->enum_type_start);
+                            if (is_enumerators)
+                            {
+                                ok = t->first >= rec->enum_val_start;
+                                t->first -= rec->enum_val_start;
+                            }
+                            if (ok && t->tag != 0u)
+                            {
+                                const uint32_t tlid = tape_decl_rev_lookup(rev_hash, ids, t->tag);
+                                ok = tlid != UINT32_MAX;
+                                if (ok)
+                                {
+                                    t->tag = tape_decl_need_slot(rec, tlid, &need_count) + 1u;
+                                }
+                            }
+                        }
+                    }
+                }
+                // Encode members[].
+                if (ok && nm != 0u)
+                {
+                    TapeMember* const mout = (TapeMember*)(blob + members_off);
+                    for (uint32_t i = 0; ok && i < nm; i += 1u)
+                    {
+                        const uint32_t tref = tape_decl_encode_type(rec, ext_type_count, cc->type_count, cc->enum_type_count, mout[i].type);
+                        ok = tref != UINT32_MAX;
+                        mout[i].type = tref;
+                        if (ok && mout[i].name != 0u)
+                        {
+                            const uint32_t mlid = tape_decl_rev_lookup(rev_hash, ids, mout[i].name);
+                            ok = mlid != UINT32_MAX;
+                            if (ok)
+                            {
+                                mout[i].name = tape_decl_need_slot(rec, mlid, &need_count) + 1u;
+                            }
+                        }
+                    }
+                }
+                // Encode params[].
+                if (ok && np != 0u)
+                {
+                    uint32_t* const pout = (uint32_t*)(blob + params_off);
+                    for (uint32_t i = 0; ok && i < np; i += 1u)
+                    {
+                        const uint32_t tref = tape_decl_encode_type(rec, ext_type_count, cc->type_count, cc->enum_type_count, pout[i]);
+                        ok = tref != UINT32_MAX;
+                        pout[i] = tref;
+                    }
+                }
+                // Encode syms[].
+                if (ok && ns != 0u)
+                {
+                    TapeObjSym* const sout = (TapeObjSym*)(blob + syms_off);
+                    for (uint32_t i = 0; ok && i < ns; i += 1u)
+                    {
+                        TapeObjSym* const s = sout + i;
+                        const uint32_t tref = tape_decl_encode_type(rec, ext_type_count, cc->type_count, cc->enum_type_count, s->type);
+                        ok = s->section == TAPE_SECTION_UNDEFINED && tref != UINT32_MAX;
+                        s->type = tref;
+                        if (ok && s->ident != 0u)
+                        {
+                            const uint32_t slid = tape_decl_rev_lookup(rev_hash, ids, s->ident);
+                            ok = slid != UINT32_MAX;
+                            if (ok)
+                            {
+                                s->ident = tape_decl_need_slot(rec, slid, &need_count) + 1u;
+                            }
+                        }
+                        if (ok && s->name != 0u)
+                        {
+                            ok = s->name >= rec->obj_names_start;
+                            s->name -= rec->obj_names_start;
+                        }
+                    }
+                }
+                // Push remaining metadata arrays now that need_count is finalized.
+                const uint32_t need_lids_off = ok && need_count != 0u ? tape_snap_push(blob, &boff, blob_cap, rec->need_lids, need_count * 4u, 4u) : 0u;
+                const uint32_t ext_types_off = ok && ext_type_count != 0u ? tape_snap_push(blob, &boff, blob_cap, rec->ext_types, ext_type_count * (uint32_t)sizeof(TapeDeclExtType), 8u) : 0u;
+                const uint32_t ext_vals_off = ok && ext_val_count != 0u ? tape_snap_push(blob, &boff, blob_cap, rec->ext_vals, ext_val_count * (uint32_t)sizeof(TapeDeclExtVal), 8u) : 0u;
+                const uint32_t bucket_entries_off = ok && bucket_entry_count != 0u ? tape_snap_push(blob, &boff, blob_cap, rec->bucket_entries, bucket_entry_count * (uint32_t)sizeof(TapeDeclBucketEntry), 8u) : 0u;
+                const uint32_t formats_off = ok && nfmt != 0u ? tape_snap_push(blob, &boff, blob_cap, rec->formats, nfmt * (uint32_t)sizeof(TapeDeclFormat), 8u) : 0u;
+                const uint32_t bindings_off = ok && bw_count != 0u ? tape_snap_push(blob, &boff, blob_cap, rec->binding_writes, bw_count * (uint32_t)sizeof(TapeDeclBinding), 8u) : 0u;
+                const uint32_t tags_off = ok && tw_count != 0u ? tape_snap_push(blob, &boff, blob_cap, rec->tag_writes, tw_count * (uint32_t)sizeof(TapeDeclTag), 8u) : 0u;
+                const uint32_t globals_off = ok && gw_count != 0u ? tape_snap_push(blob, &boff, blob_cap, rec->global_writes, gw_count * (uint32_t)sizeof(TapeDeclGlobal), 8u) : 0u;
+                const uint32_t tag_completes_off = ok && tc_count != 0u ? tape_snap_push(blob, &boff, blob_cap, rec->tag_completes, tc_count * (uint32_t)sizeof(TapeDeclTagComplete), 8u) : 0u;
+                ok = ok && need_lids_off != UINT32_MAX && ext_types_off != UINT32_MAX && ext_vals_off != UINT32_MAX &&
+                     bucket_entries_off != UINT32_MAX && formats_off != UINT32_MAX && bindings_off != UINT32_MAX &&
+                     tags_off != UINT32_MAX && globals_off != UINT32_MAX && tag_completes_off != UINT32_MAX;
+
+                // Mark required idents & external typedefs on e->idents[] and build compact AVX-512 replay tables.
+                TapeHeaderIdent* const eidents = (TapeHeaderIdent*)(cache->blob_pool + e->blob_offset + e->idents_off);
+                uint32_t active_count = 0u;
+                uint32_t tok_only_count = 0u;
+                uint32_t tok_predef_count = 0u;
+                uint32_t td_check_count = 0u;
+                if (ok)
+                {
+                    for (uint32_t k = 0; k < need_count; k += 1u)
+                    {
+                        eidents[rec->need_lids[k]].flags |= BUSTER_HIDENT_DECL_NEED;
+                    }
+                    for (uint32_t k = 0; k < ext_type_count; k += 1u)
+                    {
+                        if (rec->ext_types[k].is_tag == 0u)
+                        {
+                            eidents[rec->need_lids[rec->ext_types[k].slot]].flags |= BUSTER_HIDENT_EXT_TD;
+                        }
+                    }
+                    for (uint32_t i = 0u; i < icount; i += 1u)
+                    {
+                        const uint8_t fl = eidents[i].flags;
+                        if ((fl & (BUSTER_HIDENT_OP_NEED | BUSTER_HIDENT_DECL_NEED)) != 0u)
+                        {
+                            rec->active_lids[active_count++] = (uint16_t)i;
+                        }
+                        else if ((fl & (BUSTER_HIDENT_TOKEN | BUSTER_HIDENT_OP_NOCOLLIDE)) != 0u)
+                        {
+                            if ((fl & BUSTER_HIDENT_MAY_PREDEF) != 0u)
+                            {
+                                rec->tok_predef_lids[tok_predef_count++] = (uint16_t)i;
+                            }
+                            else
+                            {
+                                rec->tok_only_hashes[tok_only_count] = eidents[i].name_hash;
+                                rec->tok_only_lids[tok_only_count] = (uint16_t)i;
+                                tok_only_count += 1u;
+                            }
+                        }
+                        if ((fl & BUSTER_HIDENT_TOKEN) != 0u && (fl & BUSTER_HIDENT_EXT_TD) == 0u)
+                        {
+                            rec->td_check_hashes[td_check_count] = eidents[i].name_hash;
+                            rec->td_check_lids[td_check_count] = (uint16_t)i;
+                            td_check_count += 1u;
+                        }
+                    }
+                }
+                const uint32_t active_lids_off = ok && active_count != 0u ? tape_snap_push(blob, &boff, blob_cap, rec->active_lids, active_count * 2u, 4u) : 0u;
+                const uint32_t tok_only_hashes_off = ok && tok_only_count != 0u ? tape_snap_push(blob, &boff, blob_cap, rec->tok_only_hashes, tok_only_count * 4u, 32u) : 0u;
+                const uint32_t tok_only_lids_off = ok && tok_only_count != 0u ? tape_snap_push(blob, &boff, blob_cap, rec->tok_only_lids, tok_only_count * 2u, 4u) : 0u;
+                const uint32_t tok_predef_lids_off = ok && tok_predef_count != 0u ? tape_snap_push(blob, &boff, blob_cap, rec->tok_predef_lids, tok_predef_count * 2u, 4u) : 0u;
+                const uint32_t td_check_hashes_off = ok && td_check_count != 0u ? tape_snap_push(blob, &boff, blob_cap, rec->td_check_hashes, td_check_count * 4u, 32u) : 0u;
+                const uint32_t td_check_lids_off = ok && td_check_count != 0u ? tape_snap_push(blob, &boff, blob_cap, rec->td_check_lids, td_check_count * 2u, 4u) : 0u;
+                ok = ok && active_lids_off != UINT32_MAX && tok_only_hashes_off != UINT32_MAX && tok_only_lids_off != UINT32_MAX &&
+                     tok_predef_lids_off != UINT32_MAX && td_check_hashes_off != UINT32_MAX && td_check_lids_off != UINT32_MAX;
+
+                if (ok)
+                {
+                    cache->blob_used = blob_base + boff;
+                    const uint32_t didx = cache->decl_count;
+                    cache->decl_count = didx + 1u;
+                    cache->decls[didx] = (TapeHeaderDecl){
+                        .blob_offset = blob_base,
+                        .entry_idx = rec->entry_idx,
+                        .need_count = need_count,
+                        .ext_type_count = ext_type_count,
+                        .ext_val_count = ext_val_count,
+                        .type_count = nt,
+                        .enum_type_count = net,
+                        .enum_value_count = nev,
+                        .member_count = nm,
+                        .bucket_entry_count = bucket_entry_count,
+                        .param_count = np,
+                        .sym_count = ns,
+                        .obj_names_bytes = non,
+                        .format_count = nfmt,
+                        .binding_write_count = bw_count,
+                        .tag_write_count = tw_count,
+                        .global_write_count = gw_count,
+                        .tag_complete_count = tc_count,
+                        .need_lids_off = need_lids_off,
+                        .ext_types_off = ext_types_off,
+                        .ext_vals_off = ext_vals_off,
+                        .types_off = types_off,
+                        .type_classes_off = type_classes_off,
+                        .enum_types_off = enum_types_off,
+                        .enum_type_classes_off = enum_type_classes_off,
+                        .enum_values_off = enum_values_off,
+                        .members_off = members_off,
+                        .bucket_entries_off = bucket_entries_off,
+                        .params_off = params_off,
+                        .syms_off = syms_off,
+                        .sym_calls_off = sym_calls_off,
+                        .obj_names_off = obj_names_off,
+                        .formats_off = formats_off,
+                        .bindings_off = bindings_off,
+                        .tags_off = tags_off,
+                        .globals_off = globals_off,
+                        .tag_completes_off = tag_completes_off,
+                        .active_count = active_count,
+                        .tok_only_count = tok_only_count,
+                        .tok_predef_count = tok_predef_count,
+                        .td_check_count = td_check_count,
+                        .active_lids_off = active_lids_off,
+                        .tok_only_hashes_off = tok_only_hashes_off,
+                        .tok_only_lids_off = tok_only_lids_off,
+                        .tok_predef_lids_off = tok_predef_lids_off,
+                        .td_check_hashes_off = td_check_hashes_off,
+                        .td_check_lids_off = td_check_lids_off,
+                        .declared_alignment = (uint8_t)(cc->declared_alignment != rec->decl_align_start),
+                        .underaligned_members = (uint8_t)(cc->underaligned_members != rec->underaligned_start),
+                        .packed_records = (uint8_t)(cc->packed_records != rec->packed_rec_start),
+                        .symbol_hooks = (uint8_t)(cc->symbol_hooks != rec->symbol_hooks_start),
+                        .obj_tls = (uint8_t)(obj->tls != rec->obj_tls_start),
+                    };
+                    e->decl_index = didx;
+                    e->decl_state = BUSTER_TAPE_HDECL_READY;
+                }
+            }
+            else
+            {
+                ok = false;
+            }
+        }
+        if (!ok)
+        {
+            e->decl_state = BUSTER_TAPE_HDECL_DISABLED;
+        }
+    }
+}
+
+static bool tape_cc_decl_try_replay(TapeCC* cc, uint32_t ridx)
+{
+    CTapeLaneCache* const cache = cc->lane_cache;
+    bool ok = cache != NULL && ridx < cache->decl_replay_count &&
+              cc->scope_depth == 0 && !cc->pending_function &&
+              cc->pack == 0 && cc->visibility == 0 && !cc->nonnull &&
+              cc->fp_depth == 0 && !cc->fp_used && !cc->visibility_used;
+    const TapeDeclReplaySlot rs = ok ? cache->decl_replays[ridx] : (TapeDeclReplaySlot){ 0 };
+    const TapeHeaderEntry* const e = ok ? cache->headers + rs.entry_idx : NULL;
+    const TapeHeaderDecl* const decl = ok && e->decl_state == BUSTER_TAPE_HDECL_READY ? cache->decls + e->decl_index : NULL;
+    ok = decl != NULL;
+    TapeCompiled* const obj = cc->compiled;
+    if (ok)
+    {
+        ok = cc->type_count + decl->type_count < BUSTER_TAPE_ENUM_FIRST &&
+             cc->enum_type_count + decl->enum_type_count <= BUSTER_TAPE_ENUM_TYPES &&
+             cc->enum_value_count + decl->enum_value_count <= BUSTER_TAPE_ENUM_VALUES &&
+             cc->member_count + decl->member_count <= BUSTER_TAPE_MEMBERS_MAX &&
+             cc->param_count + decl->param_count <= BUSTER_TAPE_PARAMS_MAX &&
+             obj->sym_count + decl->sym_count <= BUSTER_TAPE_SYMS_MAX &&
+             obj->names_used + decl->obj_names_bytes < BUSTER_TAPE_NAMES_MAX &&
+             cc->format_count + decl->format_count < BUSTER_TAPE_CALL_TABLE - 1u;
+    }
+    uint32_t ext_bases[BUSTER_TAPE_DECL_EXT_MAX];
+    const uint8_t* const dblob = ok ? cache->blob_pool + decl->blob_offset : NULL;
+    const uint32_t* const ids = ok ? cache->decl_replay_ids + rs.id_off : NULL;
+    // 1. Validate external types (typedefs & tags).
+    if (ok && decl->ext_type_count != 0u)
+    {
+        const TapeDeclExtType* const ets = (const TapeDeclExtType*)(dblob + decl->ext_types_off);
+        for (uint32_t i = 0; ok && i < decl->ext_type_count; i += 1u)
+        {
+            const TapeDeclExtType* const et = ets + i;
+            const uint32_t id = ids[et->slot];
+            uint32_t th = 0u;
+            if (et->is_tag != 0u)
+            {
+                th = cc->tags[id];
+                ok = th != 0u && (th & BUSTER_TAPE_TYPE_DECORATION) == et->type_deco;
+            }
+            else
+            {
+                const TapeValue* const b = cc->bindings + id;
+                th = b->type;
+                ok = b->kind == TAPE_VALUE_TYPEDEF && (th & BUSTER_TAPE_TYPE_DECORATION) == et->type_deco;
+            }
+            if (ok)
+            {
+                const uint32_t base = th >> BUSTER_TAPE_TYPE_SHIFT;
+                const TapeType* const tt = cc->types + base;
+                ok = tt->kind == et->kind && tt->flags == et->flags && tt->abi == et->abi &&
+                     tt->size == et->size && tt->align == et->align && tt->qualified == et->qualified &&
+                     tt->marks == et->marks && tt->vector_state == et->vector_state &&
+                     cc->type_classes[base] == et->cls;
+                ext_bases[i] = base;
+            }
+        }
+    }
+    // 2. Validate external enum/constant values.
+    if (ok && decl->ext_val_count != 0u)
+    {
+        const TapeDeclExtVal* const evs = (const TapeDeclExtVal*)(dblob + decl->ext_vals_off);
+        for (uint32_t i = 0; ok && i < decl->ext_val_count; i += 1u)
+        {
+            const TapeValue* const b = cc->bindings + ids[evs[i].slot];
+            const uint32_t want_t = tape_decl_reloc_type(evs[i].type_ref, cc->type_count, cc->enum_type_count, ext_bases);
+            ok = b->kind == TAPE_VALUE_IMM && b->imm == evs[i].imm && b->flags == evs[i].flags && b->type == want_t;
+        }
+    }
+    // 3. Validate no collisions on written bindings, tags, or globals.
+    const TapeDeclBinding* const bws = ok && decl->binding_write_count != 0u ? (const TapeDeclBinding*)(dblob + decl->bindings_off) : NULL;
+    const TapeDeclTag* const tws = ok && decl->tag_write_count != 0u ? (const TapeDeclTag*)(dblob + decl->tags_off) : NULL;
+    const TapeDeclGlobal* const gws = ok && decl->global_write_count != 0u ? (const TapeDeclGlobal*)(dblob + decl->globals_off) : NULL;
+    for (uint32_t i = 0; ok && i < decl->binding_write_count; i += 1u)
+    {
+        ok = cc->bindings[ids[bws[i].slot]].kind == TAPE_VALUE_NONE;
+    }
+    for (uint32_t i = 0; ok && i < decl->tag_write_count; i += 1u)
+    {
+        ok = cc->tags[ids[tws[i].slot]] == 0u;
+    }
+    for (uint32_t i = 0; ok && i < decl->global_write_count; i += 1u)
+    {
+        ok = cc->globals[ids[gws[i].slot]] == 0u;
+    }
+    // 4. L1D 8-wide AVX-512 typedef bloom filter check: verify no non-ext token ident became a typedef on this unit.
+    if (ok && decl->td_check_count != 0u)
+    {
+        const TapeHeaderIdent* const eidents = (const TapeHeaderIdent*)(cache->blob_pool + e->blob_offset + e->idents_off);
+        const TapeIdents* const names = cc->tape->names;
+        const uint32_t* const th = (const uint32_t*)(dblob + decl->td_check_hashes_off);
+        const uint16_t* const tl = (const uint16_t*)(dblob + decl->td_check_lids_off);
+        const uint32_t tcnt = decl->td_check_count;
+        const __m256i v_4095 = _mm256_set1_epi32(4095);
+        const __m256i v_63 = _mm256_set1_epi32(63);
+        const __m512i v_one = _mm512_set1_epi64(1);
+        uint32_t k = 0u;
+        for (; ok && k + 8u <= tcnt; k += 8u)
+        {
+            const __m256i vh = _mm256_loadu_si256((const __m256i*)(th + k));
+            const __m256i b0 = _mm256_and_si256(vh, v_4095);
+            const __m256i b1 = _mm256_and_si256(_mm256_srli_epi32(vh, 12), v_4095);
+            const __m512i v0 = _mm512_i32gather_epi64(_mm256_srli_epi32(b0, 6), (const long long*)cc->typedef_bloom, 8);
+            const __m512i v1 = _mm512_i32gather_epi64(_mm256_srli_epi32(b1, 6), (const long long*)cc->typedef_bloom, 8);
+            const __m512i s0 = _mm512_cvtepu32_epi64(_mm256_and_si256(b0, v_63));
+            const __m512i s1 = _mm512_cvtepu32_epi64(_mm256_and_si256(b1, v_63));
+            uint32_t m = (uint32_t)_mm512_test_epi64_mask(_mm512_and_si512(_mm512_srlv_epi64(v0, s0), _mm512_srlv_epi64(v1, s1)), v_one);
+            while (ok && m != 0u)
+            {
+                const uint32_t idx = k + (uint32_t)_tzcnt_u32(m);
+                const TapeHeaderIdent* const hi = eidents + tl[idx];
+                const uint32_t fid = tape_ident_find(names, cache->names + hi->name_off, hi->name_len);
+                if (fid != 0u && cc->bindings[fid].kind == TAPE_VALUE_TYPEDEF)
+                {
+                    ok = false;
+                }
+                m = _blsr_u32(m);
+            }
+        }
+        for (; ok && k < tcnt; k += 1u)
+        {
+            const uint32_t h = th[k];
+            const uint32_t b0 = h & 4095u;
+            const uint32_t b1 = (h >> 12) & 4095u;
+            if ((((cc->typedef_bloom[b0 >> 6] >> (b0 & 63u)) & (cc->typedef_bloom[b1 >> 6] >> (b1 & 63u))) & 1u) != 0u)
+            {
+                const TapeHeaderIdent* const hi = eidents + tl[k];
+                const uint32_t fid = tape_ident_find(names, cache->names + hi->name_off, hi->name_len);
+                if (fid != 0u && cc->bindings[fid].kind == TAPE_VALUE_TYPEDEF)
+                {
+                    ok = false;
+                }
+            }
+        }
+    }
+    // 5. Verified 100% sound — apply declaration delta directly to TapeCC & TapeCompiled!
+    if (ok)
+    {
+        const uint32_t base_type = cc->type_count;
+        const uint32_t base_enum = cc->enum_type_count;
+        const uint32_t base_eval = cc->enum_value_count;
+        const uint32_t base_member = cc->member_count;
+        const uint32_t base_param = cc->param_count;
+        const uint32_t base_sym = obj->sym_count;
+        const uint32_t base_oname = obj->names_used;
+
+        if (decl->type_count != 0u)
+        {
+            TapeType* const dst_t = cc->types + base_type;
+            memcpy(dst_t, dblob + decl->types_off, (size_t)decl->type_count * sizeof(TapeType));
+            memcpy(cc->type_classes + base_type, dblob + decl->type_classes_off, decl->type_count);
+            for (uint32_t i = 0; i < decl->type_count; i += 1u)
+            {
+                TapeType* const t = dst_t + i;
+                if (t->kind == TAPE_TYPE_STRUCT || t->kind == TAPE_TYPE_UNION)
+                {
+                    if (t->count != 0u)
+                    {
+                        t->first += base_member;
+                    }
+                    if (t->tag != 0u)
+                    {
+                        t->tag = ids[t->tag - 1u];
+                    }
+                }
+                else if (t->kind == TAPE_TYPE_ARRAY || t->kind == TAPE_TYPE_BITFIELD)
+                {
+                    t->inner = tape_decl_reloc_type(t->inner, base_type, base_enum, ext_bases);
+                }
+                else if (t->kind == TAPE_TYPE_FUNCTION)
+                {
+                    t->inner = tape_decl_reloc_type(t->inner, base_type, base_enum, ext_bases);
+                    if (t->count != 0u)
+                    {
+                        t->first += base_param;
+                    }
+                }
+            }
+            cc->type_count = base_type + decl->type_count;
+        }
+        if (decl->enum_type_count != 0u)
+        {
+            TapeType* const dst_e = cc->types + BUSTER_TAPE_ENUM_FIRST + base_enum;
+            memcpy(dst_e, dblob + decl->enum_types_off, (size_t)decl->enum_type_count * sizeof(TapeType));
+            memcpy(cc->type_classes + BUSTER_TAPE_ENUM_FIRST + base_enum, dblob + decl->enum_type_classes_off, decl->enum_type_count);
+            for (uint32_t i = 0; i < decl->enum_type_count; i += 1u)
+            {
+                TapeType* const t = dst_e + i;
+                const bool is_enumerators = t->count == i;
+                t->inner = tape_decl_reloc_type(t->inner, base_type, base_enum, ext_bases);
+                t->count = BUSTER_TAPE_ENUM_FIRST + base_enum + t->count;
+                if (is_enumerators)
+                {
+                    t->first += base_eval;
+                }
+                if (t->tag != 0u)
+                {
+                    t->tag = ids[t->tag - 1u];
+                }
+            }
+            cc->enum_type_count = base_enum + decl->enum_type_count;
+        }
+        if (decl->enum_value_count != 0u)
+        {
+            if (cc->enum_values == NULL)
+            {
+                cc->enum_values = cache->spans.enum_values;
+            }
+            memcpy(cc->enum_values + base_eval, dblob + decl->enum_values_off, (size_t)decl->enum_value_count * 8u);
+            cc->enum_value_count = base_eval + decl->enum_value_count;
+        }
+        if (decl->member_count != 0u)
+        {
+            TapeMember* const dst_m = cc->members + base_member;
+            memcpy(dst_m, dblob + decl->members_off, (size_t)decl->member_count * sizeof(TapeMember));
+            for (uint32_t i = 0; i < decl->member_count; i += 1u)
+            {
+                dst_m[i].type = tape_decl_reloc_type(dst_m[i].type, base_type, base_enum, ext_bases);
+                if (dst_m[i].name != 0u)
+                {
+                    dst_m[i].name = ids[dst_m[i].name - 1u];
+                }
+            }
+            cc->member_count = base_member + decl->member_count;
+        }
+        if (decl->bucket_entry_count != 0u)
+        {
+            const TapeDeclBucketEntry* const bes = (const TapeDeclBucketEntry*)(dblob + decl->bucket_entries_off);
+            for (uint32_t i = 0; i < decl->bucket_entry_count; i += 1u)
+            {
+                const uint32_t rtype = tape_decl_reloc_type(bes[i].type_ref, base_type, base_enum, ext_bases);
+                const uint32_t rec_idx = (bes[i].rec_rel & 0x80000000u) != 0u ? ext_bases[bes[i].rec_rel & 0x7fffffffu] : base_type + bes[i].rec_rel;
+                tape_cc_member_insert(cc, rec_idx, ids[bes[i].slot], rtype, bes[i].offset, bes[i].member_index);
+            }
+        }
+        if (decl->tag_complete_count != 0u)
+        {
+            const TapeDeclTagComplete* const tcs = (const TapeDeclTagComplete*)(dblob + decl->tag_completes_off);
+            for (uint32_t i = 0u; i < decl->tag_complete_count; i += 1u)
+            {
+                const TapeDeclTagComplete* const tc = tcs + i;
+                const uint32_t tb = ext_bases[tc->ext_idx];
+                cc->types[tb] = (TapeType){
+                    .size = tc->size,
+                    .align = tc->align,
+                    .first = tc->count != 0u ? base_member + tc->rel_first : 0u,
+                    .count = tc->count,
+                    .tag = tc->tag_slot_p1 != 0u ? ids[tc->tag_slot_p1 - 1u] : 0u,
+                    .kind = tc->kind,
+                    .flags = tc->flags,
+                    .abi = tc->abi,
+                    .qualified = tc->qualified,
+                    .marks = tc->marks,
+                    .vector_state = tc->vector_state,
+                };
+                cc->type_classes[tb] = tc->cls;
+            }
+        }
+        if (decl->param_count != 0u)
+        {
+            const uint32_t* const src_p = (const uint32_t*)(dblob + decl->params_off);
+            uint32_t* const dst_p = cc->params + base_param;
+            for (uint32_t i = 0; i < decl->param_count; i += 1u)
+            {
+                dst_p[i] = tape_decl_reloc_type(src_p[i], base_type, base_enum, ext_bases);
+            }
+            cc->param_count = base_param + decl->param_count;
+        }
+        if (decl->obj_names_bytes != 0u)
+        {
+            memcpy(obj->names + base_oname, dblob + decl->obj_names_off, decl->obj_names_bytes);
+            obj->names_used = base_oname + decl->obj_names_bytes;
+        }
+        if (decl->sym_count != 0u)
+        {
+            TapeObjSym* const dst_s = obj->syms + base_sym;
+            memcpy(dst_s, dblob + decl->syms_off, (size_t)decl->sym_count * sizeof(TapeObjSym));
+            memcpy(obj->sym_calls + base_sym, dblob + decl->sym_calls_off, decl->sym_count);
+            for (uint32_t i = 0; i < decl->sym_count; i += 1u)
+            {
+                dst_s[i].type = tape_decl_reloc_type(dst_s[i].type, base_type, base_enum, ext_bases);
+                if (dst_s[i].ident != 0u)
+                {
+                    dst_s[i].ident = ids[dst_s[i].ident - 1u];
+                }
+                if (dst_s[i].name != 0u)
+                {
+                    dst_s[i].name += base_oname;
+                }
+            }
+            obj->sym_count = base_sym + decl->sym_count;
+        }
+        if (decl->format_count != 0u)
+        {
+            const TapeDeclFormat* const fmts = (const TapeDeclFormat*)(dblob + decl->formats_off);
+            for (uint32_t i = 0; i < decl->format_count; i += 1u)
+            {
+                const uint32_t sym = base_sym + fmts[i].rel_sym;
+                uint32_t at = (sym * 2654435761u) >> 22;
+                while (cc->format_syms[at] != sym && cc->format_syms[at] != 0u)
+                {
+                    at = (at + 1u) & (BUSTER_TAPE_CALL_TABLE - 1u);
+                }
+                const bool fresh = cc->format_syms[at] == 0u;
+                cc->format_syms[at] = sym;
+                cc->format_marks[at] = fmts[i].mark;
+                cc->format_nonnull[at] = fmts[i].nonnull;
+                cc->format_count += (uint32_t)fresh;
+            }
+        }
+        const TapeHeaderIdent* const eidents = e->ident_count != 0u ? (const TapeHeaderIdent*)(cache->blob_pool + e->blob_offset + e->idents_off) : NULL;
+        const uint32_t* const need_lids = decl->need_count != 0u ? (const uint32_t*)(dblob + decl->need_lids_off) : NULL;
+        for (uint32_t i = 0; i < decl->binding_write_count; i += 1u)
+        {
+            const TapeDeclBinding* const bw = bws + i;
+            const uint32_t id = ids[bw->slot];
+            const bool has_sym = bw->kind == TAPE_VALUE_GLOBAL || bw->kind == TAPE_VALUE_GLOBAL_GOT || bw->kind == TAPE_VALUE_TLS;
+            TapeValue tv = {
+                .type = tape_decl_reloc_type(bw->type_ref, base_type, base_enum, ext_bases),
+                .kind = bw->kind,
+                .flags = bw->flags,
+                .reg = bw->reg,
+                .index = bw->index,
+            };
+            if (bw->kind == TAPE_VALUE_IMM)
+            {
+                tv.imm = bw->imm;
+            }
+            else
+            {
+                tv.sym = has_sym ? base_sym + bw->rel_sym : bw->rel_sym;
+                tv.disp = bw->disp;
+            }
+            cc->bindings[id] = tv;
+            if (bw->kind == TAPE_VALUE_TYPEDEF)
+            {
+                const uint32_t th = eidents[need_lids[bw->slot]].name_hash;
+                const uint32_t b0 = th & 4095u;
+                const uint32_t b1 = (th >> 12) & 4095u;
+                cc->typedef_bloom[b0 >> 6] |= UINT64_C(1) << (b0 & 63u);
+                cc->typedef_bloom[b1 >> 6] |= UINT64_C(1) << (b1 & 63u);
+            }
+        }
+        for (uint32_t i = 0; i < decl->tag_write_count; i += 1u)
+        {
+            const uint32_t id = ids[tws[i].slot];
+            cc->tags[id] = tape_decl_reloc_type(tws[i].type_ref, base_type, base_enum, ext_bases);
+            cc->tag_marks[id] = tws[i].tag_mark;
+        }
+        for (uint32_t i = 0; i < decl->global_write_count; i += 1u)
+        {
+            cc->globals[ids[gws[i].slot]] = base_sym + gws[i].rel_sym;
+        }
+        cc->declared_alignment |= decl->declared_alignment;
+        cc->underaligned_members |= decl->underaligned_members;
+        cc->packed_records |= decl->packed_records;
+        cc->symbol_hooks |= decl->symbol_hooks;
+        obj->tls |= decl->obj_tls != 0u;
+        TapeHeaderEntry* const he = cache->headers + rs.entry_idx;
+        if (he->decl_hits < UINT16_MAX)
+        {
+            he->decl_hits += 1u;
+        }
+    }
+    return ok;
+}
+#endif // BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+
+static void tape_cc_run_until_eof(TapeCC* cc)
+{
+    bool running = true;
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+    bool in_decl_replay = false;
+    const uint8_t* saved_kinds = NULL;
+    const uint32_t* saved_data = NULL;
+    const uint8_t* saved_pairs = NULL;
+    TapeScan* saved_scan = NULL;
+    uint32_t saved_pos = 0u;
+#endif
+    while (running && cc->bail == NULL)
+    {
+        const uint32_t kind = tape_cc_peek(cc, 0);
+        if (kind == TAPE_EOF)
+        {
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+            if (in_decl_replay)
+            {
+                cc->kinds = saved_kinds;
+                cc->data = saved_data;
+                cc->pairs = saved_pairs;
+                cc->scan = saved_scan;
+                cc->pos = saved_pos;
+                in_decl_replay = false;
+            }
+            else
+#endif
+            {
+                running = false;
+            }
+        }
+        else if (kind == TAPE_SEMI)
+        {
+            cc->pos += 1;
+        }
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+        else if (kind == TAPE_CACHE_DECL_REPLAY)
+        {
+            const uint32_t ridx = cc->data[cc->pos];
+            cc->pos += 1;
+            if (!tape_cc_decl_try_replay(cc, ridx))
+            {
+                CTapeLaneCache* const cache = cc->lane_cache;
+                if (cache != NULL && !in_decl_replay && ridx < cache->decl_replay_count)
+                {
+                    TapeHeaderEntry* const fe = cache->headers + cache->decl_replays[ridx].entry_idx;
+                    if (fe->decl_fallbacks < 255u)
+                    {
+                        fe->decl_fallbacks += 1u;
+                    }
+                    if (fe->decl_fallbacks >= 4u && (uint32_t)fe->decl_fallbacks > (uint32_t)fe->decl_hits * 2u + 3u)
+                    {
+                        fe->decl_state = BUSTER_TAPE_HDECL_DISABLED;
+                    }
+                    TapeLaneSpans* const ls = cc->arena->spans;
+                    if (cc->deferred_body_kinds == NULL && ls != NULL)
+                    {
+                        cc->deferred_body_kinds = ls->deferred_body_kinds;
+                        cc->deferred_body_data = ls->deferred_body_data;
+                        cc->deferred_body_pairs = ls->deferred_body_pairs;
+                    }
+                    if (cc->deferred_scan.blocks == NULL)
+                    {
+                        (void)tape_cc_scan_init(&cc->deferred_scan, cc->arena, BUSTER_TAPE_DEFERRED_TOKENS);
+                        cc->deferred_scan.whole = 1;
+                    }
+                    uint32_t ntoks = 0u;
+                    if (cc->deferred_body_kinds != NULL && cc->deferred_scan.blocks != NULL &&
+                        tape_front_decl_prepare_tokens(cc->tape, cache->decl_replays[ridx].entry_idx,
+                                                       cc->deferred_body_kinds, cc->deferred_body_data,
+                                                       BUSTER_TAPE_DEFERRED_TOKENS, &ntoks))
+                    {
+                        tape_cc_scan(&cc->deferred_scan, cc->deferred_body_kinds, cc->deferred_body_data, cc->deferred_body_pairs, ntoks + 1u);
+                        saved_kinds = cc->kinds;
+                        saved_data = cc->data;
+                        saved_pairs = cc->pairs;
+                        saved_scan = cc->scan;
+                        saved_pos = cc->pos;
+                        cc->kinds = cc->deferred_body_kinds;
+                        cc->data = cc->deferred_body_data;
+                        cc->pairs = cc->deferred_body_pairs;
+                        cc->scan = &cc->deferred_scan;
+                        cc->pos = 0u;
+                        in_decl_replay = true;
+                    }
+                    else
+                    {
+                        tape_cc_bail(cc, "cached declaration fallback could not materialize tokens");
+                    }
+                }
+                else
+                {
+                    tape_cc_bail(cc, "cached declaration replay could not run");
+                }
+            }
+        }
+        else if (kind == TAPE_CACHE_DECL_BEGIN)
+        {
+            const uint32_t ridx = cc->data[cc->pos];
+            cc->pos += 1;
+            tape_cc_decl_begin(cc, ridx);
+        }
+        else if (kind == TAPE_CACHE_DECL_END)
+        {
+            const uint32_t ridx = cc->data[cc->pos];
+            cc->pos += 1;
+            tape_cc_decl_end(cc, ridx);
+        }
+#endif
+        else if (kind == TAPE_RAW_FUNC)
+        {
+            cc->raw_funcs_visible = cc->data[cc->pos];
+            cc->pos += 1;
+        }
+        else if (kind == TAPE_KW_ASM)
+        {
+            tape_cc_bail(cc, "assembly at file scope");
+        }
+        else if (!tape_cc_file_declaration(cc))
+        {
+            if (kind == TAPE_PRAGMA_PACK)
+            {
+                cc->pack = cc->data[cc->pos];
+                cc->declared_alignment = 1;
+                cc->pos += 1;
+            }
+            else if (kind == TAPE_PRAGMA_WEAK)
+            {
+                tape_cc_pragma_weak(cc);
+            }
+            else if (kind == TAPE_PRAGMA_FP)
+            {
+                tape_cc_pragma_fp(cc, true);
+            }
+            else if (kind == TAPE_PRAGMA_VISIBILITY)
+            {
+                tape_cc_pragma_visibility(cc);
+            }
+            else if (kind == TAPE_PRAGMA_NONNULL)
+            {
+                cc->nonnull = cc->data[cc->pos] != 0;
+                cc->pos += 1;
+            }
+            else
+            {
+                tape_cc_bail(cc, "expected a declaration at file scope");
+            }
+        }
+        else if (cc->pending_function)
+        {
+            cc->pending_function = false;
+            tape_cc_function(cc, cc->pending_sym, cc->pending_type, cc->pending_name);
+        }
+    }
+}
+
+static bool tape_cc_finish_unit(TapeCC* cc, Tape* tape, const CTapeRequest* request, TapeCompiled* compiled)
+{
+    if (cc->bail == NULL)
+    {
+        if (cc->deferred_count != 0)
+        {
+            tape_cc_deferred_run(cc);
+        }
+        if ((cc->weak_name_count | cc->weak_alias_count) != 0)
+        {
+            tape_cc_weak_end(cc);
+        }
+        if (cc->inline_definitions != 0)
+        {
+            tape_cc_inline_definitions_end(cc);
+        }
+        if (cc->incomplete_tentatives != 0)
+        {
+            tape_cc_incomplete_tentatives_end(cc);
+        }
+        if (cc->discarded_count != 0)
+        {
+            tape_cc_discarded_end(cc);
+        }
+        if (cc->vector_pending != 0)
+        {
+            tape_cc_bail(cc, "a vector_size attribute the path doesn't apply (on anything but a typedef)");
+        }
+        if (cc->cleanups != NULL)
+        {
+            tape_cc_cleanups_end(cc);
+        }
+    }
+    compiled->sections[TAPE_SECTION_TEXT].used = (uint64_t)(cc->cp - cc->text);
+#if BUSTER_TAPE_DWARF
+    if (cc->bail == NULL && tape->bail == NULL && compiled->bail == NULL && !tape_dwarf_finish(cc))
+    {
+        cc->bail = "debug information larger than the path's tables";
+    }
+#endif
+#ifdef BUSTER_TAPE_DEBUG_STATS
+    tape_cc_debug_last = cc;
+#endif
+    if (cc->bail == NULL && tape->bail != NULL)
+    {
+        cc->bail = tape->bail;
+    }
+    if (cc->bail == NULL && compiled->bail != NULL)
+    {
+        cc->bail = compiled->bail;
+    }
+#if BUSTER_TAPE_REPORT
+    // What the unit said, to the driver, once nothing has made it leave.
+    if (cc->bail == NULL && !tape_report_finish(cc, request))
+    {
+        tape_cc_bail(cc, BUSTER_TAPE_REPORT_REASON("what it said could not be handed over"));
+    }
+#else
+    (void)request;
+#endif
+    if (cc->bail == NULL && !tape_object_finish(compiled))
+    {
+        cc->bail = compiled->bail != NULL ? compiled->bail : "the object can't be laid out";
+    }
+    const bool ok = cc->bail == NULL;
+    if (!ok)
+    {
+        tape->bail = cc->bail;
+    }
+    return ok;
+}
+
 static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CTapeRequest* request, TapeCompiled* compiled)
 {
-    if (tape->pipe == NULL)
+    if (tape->pipe == NULL && arena->spans == NULL)
     {
         tape_front_lend_tail(tape, arena);
     }
-    const uint32_t compact_tokens = (tape->pipe == NULL && arena->small_base != NULL && tape->count <= 16384u && tape->names->count <= 6144u && tape->raw_funcs_count == 0)
+    const uint32_t compact_tokens = (tape->pipe == NULL && arena->spans == NULL && arena->small_base != NULL && tape->count <= 16384u && tape->names->count <= 6144u && tape->raw_funcs_count == 0)
                                         ? (tape->count + 64u)
                                         : 0u;
-    TapeCC* const cc = (TapeCC*)tape_arena_bump(arena, sizeof(TapeCC), 64u);
+    TapeCC* const cc = arena->spans != NULL ? (TapeCC*)arena->spans->cc : (TapeCC*)tape_arena_bump(arena, sizeof(TapeCC), 64u);
     bool ok = cc != NULL && tape_object_init(compiled, arena, tape->names, request == NULL || request->unwind_tables, compact_tokens) && tape_cc_init(cc, tape, arena, request, compiled, compact_tokens);
     if (!ok)
     {
@@ -10134,127 +12672,664 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CTapeRequest* re
     }
     else
     {
-        bool running = true;
-        while (running && cc->bail == NULL)
+        tape_cc_run_until_eof(cc);
+        ok = tape_cc_finish_unit(cc, tape, request, compiled);
+    }
+    return ok;
+}
+
+#if BUSTER_TAPE_CACHE
+// ---------------------------------------------------------------------------------------------------------------------
+// Layer 1 & 4 cached CC/Compiled snapshot capture, restore, and fast exact-dirty-prefix reset.
+
+static inline uint32_t tape_cc_snap_push(uint8_t* blob, uint32_t* off_io, uint32_t cap, const void* src, uint32_t bytes, uint32_t align)
+{
+    const uint32_t start = (*off_io + align - 1u) & ~(align - 1u);
+    uint32_t out = UINT32_MAX;
+    if (start + bytes <= cap)
+    {
+        if (bytes != 0)
         {
-            const uint32_t kind = tape_cc_peek(cc, 0);
-            if (kind == TAPE_EOF)
-            {
-                running = false;
-                if (cc->deferred_count != 0)
-                {
-                    tape_cc_deferred_run(cc);
-                }
-                if ((cc->weak_name_count | cc->weak_alias_count) != 0)
-                {
-                    tape_cc_weak_end(cc);
-                }
-                if (cc->inline_definitions != 0)
-                {
-                    tape_cc_inline_definitions_end(cc);
-                }
-                if (cc->incomplete_tentatives != 0)
-                {
-                    tape_cc_incomplete_tentatives_end(cc);
-                }
-                if (cc->discarded_count != 0)
-                {
-                    tape_cc_discarded_end(cc);
-                }
-                if (cc->vector_pending != 0)
-                {
-                    tape_cc_bail(cc, "a vector_size attribute the path doesn't apply (on anything but a typedef)");
-                }
-                if (cc->cleanups != NULL)
-                {
-                    tape_cc_cleanups_end(cc);
-                }
-            }
-            else if (kind == TAPE_SEMI)
-            {
-                cc->pos += 1;
-            }
-            else if (kind == TAPE_RAW_FUNC)
-            {
-                cc->raw_funcs_visible = cc->data[cc->pos];
-                cc->pos += 1;
-            }
-            else if (kind == TAPE_KW_ASM)
-            {
-                tape_cc_bail(cc, "assembly at file scope");
-            }
-            else if (!tape_cc_file_declaration(cc))
-            {
-                if (kind == TAPE_PRAGMA_PACK)
-                {
-                    cc->pack = cc->data[cc->pos];
-                    cc->declared_alignment = 1;
-                    cc->pos += 1;
-                }
-                else if (kind == TAPE_PRAGMA_WEAK)
-                {
-                    tape_cc_pragma_weak(cc);
-                }
-                else if (kind == TAPE_PRAGMA_FP)
-                {
-                    tape_cc_pragma_fp(cc, true);
-                }
-                else if (kind == TAPE_PRAGMA_VISIBILITY)
-                {
-                    tape_cc_pragma_visibility(cc);
-                }
-                else if (kind == TAPE_PRAGMA_NONNULL)
-                {
-                    cc->nonnull = cc->data[cc->pos] != 0;
-                    cc->pos += 1;
-                }
-                else
-                {
-                    tape_cc_bail(cc, "expected a declaration at file scope");
-                }
-            }
-            else if (cc->pending_function)
-            {
-                cc->pending_function = false;
-                tape_cc_function(cc, cc->pending_sym, cc->pending_type, cc->pending_name);
-            }
+            memcpy(blob + start, src, bytes);
         }
-        compiled->sections[TAPE_SECTION_TEXT].used = (uint64_t)(cc->cp - cc->text);
-#if BUSTER_TAPE_DWARF
-        if (cc->bail == NULL && tape->bail == NULL && compiled->bail == NULL && !tape_dwarf_finish(cc))
+        *off_io = start + bytes;
+        out = start;
+    }
+    return out;
+}
+
+static bool tape_cc_snap_eligible(const TapeCC* cc)
+{
+    const TapeCompiled* const obj = cc->compiled;
+    const uint64_t text_used = (uint64_t)(cc->cp - cc->text);
+    uint64_t total_sec = text_used;
+    for (uint32_t s = TAPE_SECTION_RODATA; s < TAPE_SECTION_COUNT; s += 1u)
+    {
+        if (s != TAPE_SECTION_BSS && s != TAPE_SECTION_TBSS)
         {
-            cc->bail = "debug information larger than the path's tables";
+            total_sec += obj->sections[s].used;
         }
-#endif
-#ifdef BUSTER_TAPE_DEBUG_STATS
-        tape_cc_debug_last = cc;
-#endif
-        if (cc->bail == NULL && tape->bail != NULL)
-        {
-            cc->bail = tape->bail;
-        }
-        if (cc->bail == NULL && compiled->bail != NULL)
-        {
-            cc->bail = compiled->bail;
-        }
+    }
+    uint32_t rej = 0;
+    if (cc->bail != NULL) { rej |= 1u << 0; }
+    if (cc->tape->bail != NULL) { rej |= 1u << 1; }
+    if (obj->bail != NULL) { rej |= 1u << 2; }
+    if (cc->scope_depth != 0) { rej |= 1u << 3; }
+    if (cc->pending_function) { rej |= 1u << 4; }
+    if (cc->deferred_count > 256u || cc->deferred_used > 65536u || cc->deferred_names_used > 4096u) { rej |= 1u << 5; }
+    if (cc->inline_definitions != 0) { rej |= 1u << 6; }
+    if (cc->incomplete_tentatives != 0) { rej |= 1u << 7; }
+    if (cc->weak_name_count != 0) { rej |= 1u << 8; }
+    if (cc->weak_alias_count != 0) { rej |= 1u << 9; }
+    if (cc->discarded_count != 0) { rej |= 1u << 10; }
+    if (cc->vectors_made != 0) { rej |= 1u << 11; }
+    if (cc->vector_pending != 0) { rej |= 1u << 12; }
+    if (cc->target_calls) { rej |= 1u << 13; }
+    if (cc->wide_offset_count != 0) { rej |= 1u << 14; }
+    if (cc->f80_count > 1u) { rej |= 1u << 15; }
+    if (cc->cleanups != NULL || cc->pretty != NULL || cc->overaligned_locals != 0) { rej |= 1u << 16; }
+    if (cc->member_buckets_other_used != 0) { rej |= 1u << 17; }
+    if (cc->member_bucket_mask > 1023u) { rej |= 1u << 18; }
+    if (cc->type_count > 8192u) { rej |= 1u << 19; }
+    if (cc->enum_type_count > 1024u) { rej |= 1u << 20; }
+    if (cc->enum_value_count > 8192u) { rej |= 1u << 21; }
+    if (cc->member_count > 8192u) { rej |= 1u << 22; }
+    if (cc->param_count > 8192u) { rej |= 1u << 23; }
+    if (obj->sym_count > 4096u) { rej |= 1u << 24; }
+    if (obj->names_used > 16384u) { rej |= 1u << 25; }
+    if (obj->fixup_count > 1024u) { rej |= 1u << 26; }
+    if (obj->function_count > 512u) { rej |= 1u << 27; }
+    if (obj->alias_count > 64u) { rej |= 1u << 28; }
+    if (total_sec > 65536u) { rej |= 1u << 29; }
 #if BUSTER_TAPE_REPORT
-        // What the unit said, to the driver, once nothing has made it leave.
-        if (cc->bail == NULL && !tape_report_finish(cc, request))
-        {
-            tape_cc_bail(cc, BUSTER_TAPE_REPORT_REASON("what it said could not be handed over"));
-        }
+    if (cc->report_pending != 0 || cc->report_str_plus_count != 0) { rej |= 1u << 30; }
 #endif
-        if (cc->bail == NULL && !tape_object_finish(compiled))
+    return rej == 0;
+}
+
+static bool tape_cc_snap_capture_cc(const TapeCC* cc, CTapeLaneCache* cache, TapePreambleSnap* snap, uint8_t* blob, uint32_t blob_cap, uint32_t* off_io)
+{
+    const TapeCompiled* const obj = cc->compiled;
+    const uint32_t id_n = cc->tape->names->count + 1u;
+    // Save fixed builtin ID block once (from root snap[0]).
+    if (cache->cc_builtin_ids_len == 0)
+    {
+        const uint32_t b_start = (uint32_t)offsetof(TapeCC, id_va_start);
+        const uint32_t b_end = (uint32_t)(offsetof(TapeCC, mode_ids) + sizeof(cc->mode_ids));
+        if (b_end - b_start <= sizeof(cache->cc_builtin_ids))
         {
-            cc->bail = compiled->bail != NULL ? compiled->bail : "the object can't be laid out";
+            memcpy(cache->cc_builtin_ids, (const uint8_t*)cc + b_start, b_end - b_start);
+            cache->cc_builtin_ids_len = b_end - b_start;
         }
-        ok = cc->bail == NULL;
-        if (!ok)
+    }
+    snap->cc_type_count = cc->type_count;
+    snap->cc_enum_type_count = cc->enum_type_count;
+    snap->cc_enum_value_count = cc->enum_value_count;
+    snap->cc_member_count = cc->member_count;
+    snap->cc_member_bucket_mask = cc->member_bucket_mask;
+    snap->cc_member_slot_count = cc->member_slot_count;
+    snap->cc_param_count = cc->param_count;
+    snap->cc_static_counter = cc->static_counter;
+    snap->cc_local_static_count = cc->local_static_count;
+    snap->cc_dotted_label_count = cc->dotted_label_count;
+    snap->cc_forward_enum_count = cc->forward_enum_count;
+    snap->cc_forward_typedef_count = cc->forward_typedef_count;
+    snap->cc_format_count = cc->format_count;
+    snap->cc_transparent_count = cc->transparent_count;
+    memcpy(snap->cc_transparent_types, cc->transparent_types, sizeof(snap->cc_transparent_types));
+    memcpy(snap->cc_transparent_unions, cc->transparent_unions, sizeof(snap->cc_transparent_unions));
+    memcpy(snap->cc_transparent_names, cc->transparent_names, sizeof(snap->cc_transparent_names));
+    snap->cc_declared_alignment = cc->declared_alignment;
+    snap->cc_atomic_alignment_limit = cc->atomic_alignment_limit;
+    snap->cc_underaligned_members = cc->underaligned_members;
+    snap->cc_packed_records = cc->packed_records;
+    snap->cc_packed_view_count = cc->packed_view_count;
+    memcpy(snap->cc_packed_view_bases, cc->packed_view_bases, sizeof(snap->cc_packed_view_bases));
+    memcpy(snap->cc_packed_views, cc->packed_views, sizeof(snap->cc_packed_views));
+    snap->cc_pack = cc->pack;
+    snap->cc_symbol_hooks = cc->symbol_hooks;
+    snap->cc_fp_depth = cc->fp_depth;
+    memcpy(snap->cc_fp_stack, cc->fp_stack, sizeof(snap->cc_fp_stack));
+    snap->cc_fp_used = (uint8_t)cc->fp_used;
+    snap->cc_nonnull = (uint8_t)cc->nonnull;
+    snap->cc_visibility = cc->visibility;
+    snap->cc_visibility_used = (uint8_t)cc->visibility_used;
+    snap->cc_visibility_depth = cc->visibility_depth;
+    memcpy(snap->cc_visibility_stack, cc->visibility_stack, sizeof(snap->cc_visibility_stack));
+    snap->cc_census_ready = cc->census_ready;
+    snap->cc_seq_mods = cc->seq_mods;
+    snap->cc_calls = cc->calls;
+    snap->cc_last = cc->last;
+    snap->cc_last_sizeof_type = cc->last_sizeof_type;
+#if !BUSTER_TAPE_VARIANT
+    memcpy(snap->cc_typedef_bloom, cc->typedef_bloom, sizeof(snap->cc_typedef_bloom));
+#else
+    memset(snap->cc_typedef_bloom, 0xff, sizeof(snap->cc_typedef_bloom));
+#endif
+
+    snap->cc_bindings_off = tape_cc_snap_push(blob, off_io, blob_cap, cc->bindings, id_n * (uint32_t)sizeof(TapeValue), 16u);
+    snap->cc_tags_off = tape_cc_snap_push(blob, off_io, blob_cap, cc->tags, id_n * 4u, 8u);
+    snap->cc_tag_marks_off = tape_cc_snap_push(blob, off_io, blob_cap, cc->tag_marks, id_n * 4u, 8u);
+    snap->cc_attr_actions_off = tape_cc_snap_push(blob, off_io, blob_cap, cc->attribute_actions, id_n, 8u);
+    snap->cc_globals_off = tape_cc_snap_push(blob, off_io, blob_cap, cc->globals, id_n * 4u, 8u);
+    snap->cc_types_off = tape_cc_snap_push(blob, off_io, blob_cap, cc->types, cc->type_count * (uint32_t)sizeof(TapeType), 8u);
+    snap->cc_type_classes_off = tape_cc_snap_push(blob, off_io, blob_cap, cc->type_classes, cc->type_count, 8u);
+    snap->cc_enum_types_off = cc->enum_type_count != 0
+                                ? tape_cc_snap_push(blob, off_io, blob_cap, cc->types + BUSTER_TAPE_ENUM_FIRST, cc->enum_type_count * (uint32_t)sizeof(TapeType), 8u)
+                                : 0u;
+    snap->cc_enum_type_classes_off = cc->enum_type_count != 0
+                                       ? tape_cc_snap_push(blob, off_io, blob_cap, cc->type_classes + BUSTER_TAPE_ENUM_FIRST, cc->enum_type_count, 8u)
+                                       : 0u;
+    snap->cc_enum_values_off = cc->enum_value_count != 0 && cc->enum_values != NULL
+                                 ? tape_cc_snap_push(blob, off_io, blob_cap, cc->enum_values, cc->enum_value_count * 8u, 8u)
+                                 : 0u;
+    snap->cc_members_off = cc->member_count != 0 ? tape_cc_snap_push(blob, off_io, blob_cap, cc->members, cc->member_count * (uint32_t)sizeof(TapeMember), 8u) : 0u;
+    snap->cc_member_bucket_count = 0;
+    snap->cc_member_bucket_idx_off = 0;
+    snap->cc_member_buckets_off = 0;
+    snap->cc_member_indexes_off = 0;
+    if (cc->member_slot_count != 0)
+    {
+        uint16_t bidxs[1024];
+        uint32_t nb = 0;
+        const uint32_t nmask = cc->member_bucket_mask + 1u;
+        for (uint32_t b = 0; b < nmask && nb < 1024u; b += 1u)
         {
-            tape->bail = cc->bail;
+            const TapeMemberBucket* const bk = cc->member_buckets + b;
+            if ((bk->keys[0] | bk->keys[1] | bk->keys[2] | bk->keys[3]) != 0)
+            {
+                bidxs[nb++] = (uint16_t)b;
+            }
+        }
+        snap->cc_member_bucket_count = nb;
+        if (nb != 0)
+        {
+            snap->cc_member_bucket_idx_off = tape_cc_snap_push(blob, off_io, blob_cap, bidxs, nb * (uint32_t)sizeof(uint16_t), 4u);
+            const uint32_t bstart = (*off_io + 63u) & ~63u;
+            const uint32_t bbytes = nb * (uint32_t)sizeof(TapeMemberBucket);
+            if (bstart + bbytes <= blob_cap)
+            {
+                TapeMemberBucket* const dst = (TapeMemberBucket*)(blob + bstart);
+                for (uint32_t i = 0; i < nb; i += 1u)
+                {
+                    dst[i] = cc->member_buckets[bidxs[i]];
+                }
+                *off_io = bstart + bbytes;
+                snap->cc_member_buckets_off = bstart;
+            }
+            else
+            {
+                snap->cc_member_buckets_off = UINT32_MAX;
+            }
+            const uint32_t istart = (*off_io + 15u) & ~15u;
+            const uint32_t ibytes = nb * 4u * (uint32_t)sizeof(uint32_t);
+            if (istart + ibytes <= blob_cap)
+            {
+                uint32_t* const idst = (uint32_t*)(blob + istart);
+                for (uint32_t i = 0; i < nb; i += 1u)
+                {
+                    memcpy(idst + (uint64_t)i * 4u, cc->member_indexes + (uint64_t)bidxs[i] * 4u, 4u * sizeof(uint32_t));
+                }
+                *off_io = istart + ibytes;
+                snap->cc_member_indexes_off = istart;
+            }
+            else
+            {
+                snap->cc_member_indexes_off = UINT32_MAX;
+            }
+        }
+    }
+    snap->cc_deferred_count = cc->deferred_count;
+    snap->cc_deferred_used = cc->deferred_used;
+    snap->cc_deferred_names_used = cc->deferred_names_used;
+    snap->cc_deferred_off = cc->deferred_count != 0 ? tape_cc_snap_push(blob, off_io, blob_cap, cc->deferred, cc->deferred_count * (uint32_t)sizeof(TapeDeferred), 8u) : 0u;
+    snap->cc_deferred_kinds_off = cc->deferred_used != 0 ? tape_cc_snap_push(blob, off_io, blob_cap, cc->deferred_kinds, cc->deferred_used, 8u) : 0u;
+    snap->cc_deferred_data_off = cc->deferred_used != 0 ? tape_cc_snap_push(blob, off_io, blob_cap, cc->deferred_data, cc->deferred_used * 4u, 8u) : 0u;
+    snap->cc_deferred_names_off = cc->deferred_names_used != 0 ? tape_cc_snap_push(blob, off_io, blob_cap, cc->deferred_names, cc->deferred_names_used * 4u, 8u) : 0u;
+    snap->cc_params_off = cc->param_count != 0 ? tape_cc_snap_push(blob, off_io, blob_cap, cc->params, cc->param_count * 4u, 8u) : 0u;
+    snap->cc_local_statics_off = cc->local_static_count != 0
+                                   ? tape_cc_snap_push(blob, off_io, blob_cap, cc->local_statics, (cc->local_static_count < BUSTER_TAPE_LOCAL_STATICS ? cc->local_static_count : BUSTER_TAPE_LOCAL_STATICS) * 8u, 8u)
+                                   : 0u;
+    snap->cc_dotted_labels_off = cc->dotted_label_count != 0
+                                   ? tape_cc_snap_push(blob, off_io, blob_cap, cc->dotted_labels, (cc->dotted_label_count < BUSTER_TAPE_DOTTED_LABELS ? cc->dotted_label_count : BUSTER_TAPE_DOTTED_LABELS) * 4u, 8u)
+                                   : 0u;
+    snap->cc_forward_enums_off = cc->forward_enum_count != 0 ? tape_cc_snap_push(blob, off_io, blob_cap, cc->forward_enums, cc->forward_enum_count * 4u, 8u) : 0u;
+    snap->cc_forward_typedefs_off = cc->forward_typedef_count != 0 ? tape_cc_snap_push(blob, off_io, blob_cap, cc->forward_typedefs, cc->forward_typedef_count * 4u, 8u) : 0u;
+    snap->cc_format_off = cc->format_count != 0 ? tape_cc_snap_push(blob, off_io, blob_cap, cc->format_syms, (uint32_t)(sizeof(cc->format_syms) + sizeof(cc->format_marks) + sizeof(cc->format_nonnull)), 8u) : 0u;
+    snap->cc_literal_sets_off = obj->sections[TAPE_SECTION_STRINGS].used != 0 ? tape_cc_snap_push(blob, off_io, blob_cap, cc->literal_sets, (uint32_t)sizeof(cc->literal_sets), 8u) : 0u;
+    snap->cc_census_off = cc->census_ready != 0 ? tape_cc_snap_push(blob, off_io, blob_cap, cc->census, id_n * 4u, 8u) : 0u;
+
+    // TapeCompiled state.
+    snap->obj_sym_count = obj->sym_count;
+    snap->obj_names_used = obj->names_used;
+    snap->obj_fixup_count = obj->fixup_count;
+    snap->obj_function_count = obj->function_count;
+    snap->obj_alias_count = obj->alias_count;
+    snap->obj_tls = (uint8_t)obj->tls;
+    memcpy(snap->obj_section_align, obj->section_align, sizeof(obj->section_align));
+    memcpy(snap->obj_section_syms, obj->section_syms, sizeof(obj->section_syms));
+    snap->obj_syms_off = tape_cc_snap_push(blob, off_io, blob_cap, obj->syms, obj->sym_count * (uint32_t)sizeof(TapeObjSym), 16u);
+    snap->obj_sym_calls_off = tape_cc_snap_push(blob, off_io, blob_cap, obj->sym_calls, obj->sym_count, 8u);
+    snap->obj_names_off = obj->names_used != 0 ? tape_cc_snap_push(blob, off_io, blob_cap, obj->names, obj->names_used, 8u) : 0u;
+    snap->obj_fixups_off = obj->fixup_count != 0 ? tape_cc_snap_push(blob, off_io, blob_cap, obj->fixups, obj->fixup_count * (uint32_t)sizeof(TapeReloc), 8u) : 0u;
+    snap->obj_functions_off = obj->function_count != 0 ? tape_cc_snap_push(blob, off_io, blob_cap, obj->functions, obj->function_count * (uint32_t)sizeof(TapeFunctionRange), 8u) : 0u;
+    snap->obj_aliases_off = obj->alias_count != 0 ? tape_cc_snap_push(blob, off_io, blob_cap, obj->aliases, obj->alias_count * (uint32_t)sizeof(TapeReloc), 8u) : 0u;
+    bool ok = snap->cc_bindings_off != UINT32_MAX && snap->cc_tags_off != UINT32_MAX && snap->cc_tag_marks_off != UINT32_MAX &&
+              snap->cc_attr_actions_off != UINT32_MAX && snap->cc_globals_off != UINT32_MAX && snap->cc_types_off != UINT32_MAX &&
+              snap->cc_type_classes_off != UINT32_MAX && snap->cc_enum_types_off != UINT32_MAX && snap->cc_enum_type_classes_off != UINT32_MAX &&
+              snap->cc_enum_values_off != UINT32_MAX && snap->cc_members_off != UINT32_MAX &&
+              snap->cc_member_bucket_idx_off != UINT32_MAX && snap->cc_member_buckets_off != UINT32_MAX && snap->cc_member_indexes_off != UINT32_MAX &&
+              snap->cc_deferred_off != UINT32_MAX && snap->cc_deferred_kinds_off != UINT32_MAX &&
+              snap->cc_deferred_data_off != UINT32_MAX && snap->cc_deferred_names_off != UINT32_MAX &&
+              snap->cc_params_off != UINT32_MAX && snap->cc_local_statics_off != UINT32_MAX && snap->cc_dotted_labels_off != UINT32_MAX &&
+              snap->cc_forward_enums_off != UINT32_MAX && snap->cc_forward_typedefs_off != UINT32_MAX && snap->cc_format_off != UINT32_MAX &&
+              snap->cc_literal_sets_off != UINT32_MAX && snap->cc_census_off != UINT32_MAX &&
+              snap->obj_syms_off != UINT32_MAX && snap->obj_sym_calls_off != UINT32_MAX && snap->obj_names_off != UINT32_MAX &&
+              snap->obj_fixups_off != UINT32_MAX && snap->obj_functions_off != UINT32_MAX && snap->obj_aliases_off != UINT32_MAX;
+    for (uint32_t s = 0; ok && s < TAPE_SECTION_COUNT; s += 1u)
+    {
+        const uint32_t used = s == TAPE_SECTION_TEXT ? (uint32_t)(cc->cp - cc->text) : (uint32_t)obj->sections[s].used;
+        snap->obj_sec_used[s] = used;
+        snap->obj_reloc_counts[s] = obj->reloc_counts[s];
+        snap->obj_sec_off[s] = 0;
+        snap->obj_reloc_off[s] = 0;
+        if (used != 0 && s != TAPE_SECTION_BSS && s != TAPE_SECTION_TBSS)
+        {
+            snap->obj_sec_off[s] = tape_cc_snap_push(blob, off_io, blob_cap, obj->sections[s].bytes, used, 16u);
+            ok = snap->obj_sec_off[s] != UINT32_MAX;
+        }
+        if (ok && obj->reloc_counts[s] != 0)
+        {
+            snap->obj_reloc_off[s] = tape_cc_snap_push(blob, off_io, blob_cap, obj->relocs[s], obj->reloc_counts[s] * (uint32_t)sizeof(TapeReloc), 8u);
+            ok = snap->obj_reloc_off[s] != UINT32_MAX;
         }
     }
     return ok;
 }
+
+static void tape_cc_snap_restore_cc(TapeCC* cc, const CTapeLaneCache* cache, const TapePreambleSnap* snap)
+{
+    TapeCompiled* const obj = cc->compiled;
+    const uint8_t* const blob = cache->blob_pool + snap->blob_offset;
+    const uint32_t id_n = snap->id_count + 1u;
+
+    // Restore fixed builtin IDs block in one memcpy.
+    memcpy((uint8_t*)cc + offsetof(TapeCC, id_va_start), cache->cc_builtin_ids, cache->cc_builtin_ids_len);
+    // Restore TapeCC fields.
+    cc->type_count = snap->cc_type_count;
+    cc->enum_type_count = snap->cc_enum_type_count;
+    cc->enum_value_count = snap->cc_enum_value_count;
+    cc->member_count = snap->cc_member_count;
+    cc->member_bucket_mask = snap->cc_member_bucket_mask;
+    cc->member_slot_count = snap->cc_member_slot_count;
+    cc->param_count = snap->cc_param_count;
+    cc->static_counter = snap->cc_static_counter;
+    cc->local_static_count = snap->cc_local_static_count;
+    cc->dotted_label_count = snap->cc_dotted_label_count;
+    cc->forward_enum_count = snap->cc_forward_enum_count;
+    cc->forward_typedef_count = snap->cc_forward_typedef_count;
+    cc->format_count = snap->cc_format_count;
+    cc->transparent_count = snap->cc_transparent_count;
+    memcpy(cc->transparent_types, snap->cc_transparent_types, sizeof(cc->transparent_types));
+    memcpy(cc->transparent_unions, snap->cc_transparent_unions, sizeof(cc->transparent_unions));
+    memcpy(cc->transparent_names, snap->cc_transparent_names, sizeof(cc->transparent_names));
+    cc->declared_alignment = snap->cc_declared_alignment;
+    cc->atomic_alignment_limit = snap->cc_atomic_alignment_limit;
+    cc->underaligned_members = snap->cc_underaligned_members;
+    cc->packed_records = snap->cc_packed_records;
+    cc->packed_view_count = snap->cc_packed_view_count;
+    memcpy(cc->packed_view_bases, snap->cc_packed_view_bases, sizeof(cc->packed_view_bases));
+    memcpy(cc->packed_views, snap->cc_packed_views, sizeof(cc->packed_views));
+    cc->pack = snap->cc_pack;
+    cc->symbol_hooks = snap->cc_symbol_hooks;
+    cc->fp_depth = snap->cc_fp_depth;
+    memcpy(cc->fp_stack, snap->cc_fp_stack, sizeof(cc->fp_stack));
+    cc->fp_used = snap->cc_fp_used != 0;
+    cc->nonnull = snap->cc_nonnull != 0;
+    cc->visibility = snap->cc_visibility;
+    cc->visibility_used = snap->cc_visibility_used != 0;
+    cc->visibility_depth = snap->cc_visibility_depth;
+    memcpy(cc->visibility_stack, snap->cc_visibility_stack, sizeof(cc->visibility_stack));
+    cc->census_ready = snap->cc_census_ready;
+    cc->seq_mods = snap->cc_seq_mods;
+    cc->calls = snap->cc_calls;
+    cc->last = snap->cc_last;
+    cc->last_sizeof_type = snap->cc_last_sizeof_type;
+#if !BUSTER_TAPE_VARIANT
+    memcpy(cc->typedef_bloom, snap->cc_typedef_bloom, sizeof(cc->typedef_bloom));
+#endif
+
+    memcpy(cc->bindings, blob + snap->cc_bindings_off, (size_t)id_n * sizeof(TapeValue));
+    memcpy(cc->tags, blob + snap->cc_tags_off, (size_t)id_n * 4u);
+    memcpy(cc->tag_marks, blob + snap->cc_tag_marks_off, (size_t)id_n * 4u);
+    memcpy(cc->attribute_actions, blob + snap->cc_attr_actions_off, id_n);
+    memcpy(cc->globals, blob + snap->cc_globals_off, (size_t)id_n * 4u);
+    memcpy(cc->types, blob + snap->cc_types_off, (size_t)snap->cc_type_count * sizeof(TapeType));
+    memcpy(cc->type_classes, blob + snap->cc_type_classes_off, snap->cc_type_count);
+    if (snap->cc_enum_type_count != 0)
+    {
+        memcpy(cc->types + BUSTER_TAPE_ENUM_FIRST, blob + snap->cc_enum_types_off, (size_t)snap->cc_enum_type_count * sizeof(TapeType));
+        memcpy(cc->type_classes + BUSTER_TAPE_ENUM_FIRST, blob + snap->cc_enum_type_classes_off, snap->cc_enum_type_count);
+    }
+    if (snap->cc_enum_value_count != 0)
+    {
+        cc->enum_values = cache->spans.enum_values;
+        memcpy(cc->enum_values, blob + snap->cc_enum_values_off, (size_t)snap->cc_enum_value_count * 8u);
+    }
+    if (snap->cc_member_count != 0)
+    {
+        memcpy(cc->members, blob + snap->cc_members_off, (size_t)snap->cc_member_count * sizeof(TapeMember));
+    }
+    if (snap->cc_member_bucket_count != 0)
+    {
+        const uint16_t* const bidxs = (const uint16_t*)(blob + snap->cc_member_bucket_idx_off);
+        const TapeMemberBucket* const bks = (const TapeMemberBucket*)(blob + snap->cc_member_buckets_off);
+        const uint32_t* const idxs = (const uint32_t*)(blob + snap->cc_member_indexes_off);
+        for (uint32_t i = 0; i < snap->cc_member_bucket_count; i += 1u)
+        {
+            cc->member_buckets[bidxs[i]] = bks[i];
+            memcpy(cc->member_indexes + (uint64_t)bidxs[i] * 4u, idxs + (uint64_t)i * 4u, 4u * sizeof(uint32_t));
+        }
+    }
+    if (snap->cc_deferred_count != 0)
+    {
+        const TapeLaneSpans* const ls = &cache->spans;
+        cc->deferred = (TapeDeferred*)ls->deferred;
+        cc->deferred_kinds = ls->deferred_kinds;
+        cc->deferred_data = ls->deferred_data;
+        cc->deferred_names = ls->deferred_names;
+        cc->deferred_body_kinds = ls->deferred_body_kinds;
+        cc->deferred_body_data = ls->deferred_body_data;
+        cc->deferred_body_pairs = ls->deferred_body_pairs;
+        cc->raw_func_kinds = ls->raw_func_kinds;
+        cc->raw_func_data = ls->raw_func_data;
+        cc->deferred_scan.capacity = BUSTER_TAPE_DEFERRED_TOKENS;
+        cc->deferred_scan.blocks = (TapeScanBlock*)ls->deferred_scan_blocks;
+        cc->deferred_scan.whole = 1;
+        cc->deferred_capacity = BUSTER_TAPE_DEFERRED_MAX;
+        cc->deferred_token_capacity = BUSTER_TAPE_DEFERRED_TOKENS;
+        cc->deferred_count = snap->cc_deferred_count;
+        cc->deferred_used = snap->cc_deferred_used;
+        cc->deferred_names_used = snap->cc_deferred_names_used;
+        memcpy(cc->deferred, blob + snap->cc_deferred_off, (size_t)snap->cc_deferred_count * sizeof(TapeDeferred));
+        if (snap->cc_deferred_used != 0)
+        {
+            memcpy(cc->deferred_kinds, blob + snap->cc_deferred_kinds_off, snap->cc_deferred_used);
+            memcpy(cc->deferred_data, blob + snap->cc_deferred_data_off, (size_t)snap->cc_deferred_used * 4u);
+        }
+        if (snap->cc_deferred_names_used != 0)
+        {
+            memcpy(cc->deferred_names, blob + snap->cc_deferred_names_off, (size_t)snap->cc_deferred_names_used * 4u);
+        }
+    }
+    if (snap->cc_param_count != 0)
+    {
+        memcpy(cc->params, blob + snap->cc_params_off, (size_t)snap->cc_param_count * 4u);
+    }
+    if (snap->cc_local_static_count != 0)
+    {
+        const uint32_t lc = snap->cc_local_static_count < BUSTER_TAPE_LOCAL_STATICS ? snap->cc_local_static_count : BUSTER_TAPE_LOCAL_STATICS;
+        memcpy(cc->local_statics, blob + snap->cc_local_statics_off, (size_t)lc * 8u);
+    }
+    if (snap->cc_dotted_label_count != 0)
+    {
+        const uint32_t dc = snap->cc_dotted_label_count < BUSTER_TAPE_DOTTED_LABELS ? snap->cc_dotted_label_count : BUSTER_TAPE_DOTTED_LABELS;
+        memcpy(cc->dotted_labels, blob + snap->cc_dotted_labels_off, (size_t)dc * 4u);
+    }
+    if (snap->cc_forward_enum_count != 0)
+    {
+        memcpy(cc->forward_enums, blob + snap->cc_forward_enums_off, (size_t)snap->cc_forward_enum_count * 4u);
+    }
+    if (snap->cc_forward_typedef_count != 0)
+    {
+        memcpy(cc->forward_typedefs, blob + snap->cc_forward_typedefs_off, (size_t)snap->cc_forward_typedef_count * 4u);
+    }
+    if (snap->cc_format_count != 0)
+    {
+        memcpy(cc->format_syms, blob + snap->cc_format_off, sizeof(cc->format_syms) + sizeof(cc->format_marks) + sizeof(cc->format_nonnull));
+    }
+    if (snap->cc_literal_sets_off != 0)
+    {
+        memcpy(cc->literal_sets, blob + snap->cc_literal_sets_off, sizeof(cc->literal_sets));
+    }
+    if (snap->cc_census_ready != 0)
+    {
+        memcpy(cc->census, blob + snap->cc_census_off, (size_t)id_n * 4u);
+    }
+
+    // Restore TapeCompiled state.
+    obj->sym_count = snap->obj_sym_count;
+    obj->names_used = snap->obj_names_used;
+    obj->fixup_count = snap->obj_fixup_count;
+    obj->function_count = snap->obj_function_count;
+    obj->alias_count = snap->obj_alias_count;
+    obj->tls = snap->obj_tls != 0;
+    memcpy(obj->section_align, snap->obj_section_align, sizeof(obj->section_align));
+    memcpy(obj->section_syms, snap->obj_section_syms, sizeof(obj->section_syms));
+    memcpy(obj->syms, blob + snap->obj_syms_off, (size_t)snap->obj_sym_count * sizeof(TapeObjSym));
+    memcpy(obj->sym_calls, blob + snap->obj_sym_calls_off, snap->obj_sym_count);
+    if (snap->obj_names_used != 0)
+    {
+        memcpy(obj->names, blob + snap->obj_names_off, snap->obj_names_used);
+    }
+    if (snap->obj_fixup_count != 0)
+    {
+        memcpy(obj->fixups, blob + snap->obj_fixups_off, (size_t)snap->obj_fixup_count * sizeof(TapeReloc));
+    }
+    if (snap->obj_function_count != 0)
+    {
+        memcpy(obj->functions, blob + snap->obj_functions_off, (size_t)snap->obj_function_count * sizeof(TapeFunctionRange));
+    }
+    if (snap->obj_alias_count != 0)
+    {
+        memcpy(obj->aliases, blob + snap->obj_aliases_off, (size_t)snap->obj_alias_count * sizeof(TapeReloc));
+    }
+    for (uint32_t s = 0; s < TAPE_SECTION_COUNT; s += 1u)
+    {
+        obj->sections[s].used = snap->obj_sec_used[s];
+        obj->reloc_counts[s] = snap->obj_reloc_counts[s];
+        if (snap->obj_sec_used[s] != 0 && s != TAPE_SECTION_BSS && s != TAPE_SECTION_TBSS)
+        {
+            memcpy(obj->sections[s].bytes, blob + snap->obj_sec_off[s], snap->obj_sec_used[s]);
+        }
+        if (snap->obj_reloc_counts[s] != 0)
+        {
+            memcpy(obj->relocs[s], blob + snap->obj_reloc_off[s], (size_t)snap->obj_reloc_counts[s] * sizeof(TapeReloc));
+        }
+    }
+    cc->cp = cc->text + snap->obj_sec_used[TAPE_SECTION_TEXT];
+}
+
+static void tape_cc_reset_cached(TapeCC* cc, TapeCompiled* obj, const Tape* tape, CTapeLaneCache* cache)
+{
+    TapeLaneSpans* const ls = &cache->spans;
+    const uint32_t id_n = tape->names != NULL ? tape->names->count + 32u : 64u;
+    const uint64_t cp_used = (cc != NULL && cc->text != NULL && cc->cp > cc->text) ? (uint64_t)(cc->cp - cc->text) : 0u;
+    if (cc != NULL)
+    {
+        memset(ls->bindings, 0, (size_t)id_n * sizeof(TapeValue));
+        memset(ls->tags, 0, (size_t)id_n * 4u);
+        memset(ls->tag_marks, 0, (size_t)id_n * 4u);
+        memset(ls->attribute_actions, 0, id_n);
+        memset(ls->globals, 0, (size_t)id_n * 4u);
+        if (cc->label_count != 0)
+        {
+            memset(ls->label_indices, 0, (size_t)id_n * sizeof(uint16_t));
+        }
+        if (cc->census_ready != 0)
+        {
+            memset(ls->census, 0, (size_t)id_n * 4u);
+        }
+        if (cc->type_count != 0)
+        {
+            memset(ls->types, 0, (size_t)(cc->type_count + 1u) * sizeof(TapeType));
+            memset(ls->type_classes, 0, cc->type_count + 1u);
+        }
+        if (cc->enum_type_count != 0)
+        {
+            memset((TapeType*)ls->types + BUSTER_TAPE_ENUM_FIRST, 0, (size_t)cc->enum_type_count * sizeof(TapeType));
+            memset(ls->type_classes + BUSTER_TAPE_ENUM_FIRST, 0, cc->enum_type_count);
+        }
+        if (cc->enum_value_count != 0)
+        {
+            memset(ls->enum_values, 0, (size_t)cc->enum_value_count * 8u);
+        }
+        if (cc->member_count != 0)
+        {
+            memset(ls->members, 0, (size_t)(cc->member_count + 1u) * sizeof(TapeMember));
+        }
+        if (cc->member_slot_count != 0)
+        {
+            memset(ls->member_buckets, 0, (size_t)(cc->member_bucket_mask + 1u) * sizeof(TapeMemberBucket));
+            memset(ls->member_indexes, 0, (size_t)(cc->member_bucket_mask + 1u) * 4u * 4u);
+        }
+        if (cc->member_buckets_other_used != 0)
+        {
+            (void)madvise(ls->member_buckets_other, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * sizeof(TapeMemberBucket), MADV_DONTNEED);
+            (void)madvise(ls->member_indexes_other, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * 4u * 4u, MADV_DONTNEED);
+        }
+        if (cc->param_count != 0)
+        {
+            memset(ls->params, 0, (size_t)(cc->param_count + 1u) * 4u);
+        }
+        if (cc->f80_count > 1u)
+        {
+            memset(ls->f80_values, 0, (size_t)cc->f80_count * sizeof(TapeF80));
+        }
+        if (obj != NULL && obj->sym_count != 0)
+        {
+            memset(ls->sym_targets, 0, (size_t)obj->sym_count * 8u);
+        }
+        // Zero TapeCC header + used tail tables without faulting untouched tail arrays.
+        if (cc->asm_local_count != 0)
+        {
+            memset(cc->asm_locals, 0, sizeof(cc->asm_locals));
+        }
+        if (cc->forward_enum_count != 0)
+        {
+            memset(cc->forward_enums, 0, sizeof(cc->forward_enums));
+        }
+        if (cc->forward_typedef_count != 0)
+        {
+            memset(cc->forward_typedefs, 0, sizeof(cc->forward_typedefs));
+        }
+        if (cc->local_static_count != 0)
+        {
+            memset(cc->local_statics, 0, sizeof(cc->local_statics));
+        }
+        if (cc->dotted_label_count != 0)
+        {
+            memset(cc->dotted_labels, 0, sizeof(cc->dotted_labels));
+        }
+        if (cc->target_calls)
+        {
+            memset(cc->target_hashes, 0, sizeof(cc->target_hashes));
+            memset(cc->target_answers, 0, sizeof(cc->target_answers));
+            memset(cc->target_pair_callers, 0, sizeof(cc->target_pair_callers));
+            memset(cc->target_pair_callees, 0, sizeof(cc->target_pair_callees));
+            memset(cc->target_pair_answers, 0, sizeof(cc->target_pair_answers));
+        }
+        if (cc->wide_offset_count != 0)
+        {
+            memset(cc->wide_offsets, 0, sizeof(cc->wide_offsets));
+            memset(cc->wide_owners, 0, sizeof(cc->wide_owners));
+            memset(cc->wide_relocs, 0, sizeof(cc->wide_relocs));
+        }
+        if (cc->format_count != 0)
+        {
+            memset(cc->format_syms, 0, sizeof(cc->format_syms));
+            memset(cc->format_marks, 0, sizeof(cc->format_marks));
+            memset(cc->format_nonnull, 0, sizeof(cc->format_nonnull));
+        }
+        if (obj != NULL && obj->sections[TAPE_SECTION_STRINGS].used != 0)
+        {
+            memset(cc->literal_sets, 0, sizeof(cc->literal_sets));
+        }
+        cc->cleanups = NULL;
+        cc->pretty = NULL;
+#if BUSTER_TAPE_REPORT
+        if (cc->report != NULL && cc->report->used != 0)
+        {
+            memset(cc->report->text, 0, cc->report->used);
+        }
+        cc->report = NULL;
+        cc->report_pending = 0;
+        cc->report_str_plus_count = 0;
+#endif
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+        if (cc->decl_rec_active)
+        {
+            cache->headers[cache->decl_rec->entry_idx].decl_state = BUSTER_TAPE_HDECL_DISABLED;
+            cc->decl_rec_active = false;
+        }
+        for (uint32_t ri = 0; ri < cache->decl_replay_count; ri += 1u)
+        {
+            const uint32_t eidx = cache->decl_replays[ri].entry_idx;
+            if (eidx < cache->header_count && cache->headers[eidx].decl_state == BUSTER_TAPE_HDECL_IN_PROGRESS)
+            {
+                cache->headers[eidx].decl_state = BUSTER_TAPE_HDECL_UNTRIED;
+            }
+        }
+#endif
+        memset(cc, 0, offsetof(TapeCC, values));
+        memset((uint8_t*)cc + offsetof(TapeCC, vector_pending), 0, offsetof(TapeCC, asm_locals) - offsetof(TapeCC, vector_pending));
+    }
+    if (obj != NULL)
+    {
+        if (obj->sym_count != 0)
+        {
+            memset(ls->syms, 0, (size_t)obj->sym_count * sizeof(TapeObjSym));
+            memset(ls->sym_calls, 0, obj->sym_count);
+        }
+        if (obj->names_used != 0)
+        {
+            memset(ls->obj_names, 0, (size_t)obj->names_used + 16u);
+        }
+        for (uint32_t s = TAPE_SECTION_TEXT; s < TAPE_SECTION_COUNT; s += 1u)
+        {
+            if (s != TAPE_SECTION_BSS && s != TAPE_SECTION_TBSS)
+            {
+                uint64_t dirty = obj->sections[s].used;
+                if (s == TAPE_SECTION_TEXT && cp_used > dirty)
+                {
+                    dirty = cp_used;
+                }
+                if (dirty != 0)
+                {
+                    const uint64_t pad = s == TAPE_SECTION_TEXT ? 256u : 4096u;
+                    const uint64_t z = dirty + pad;
+                    if (z <= (UINT64_C(1) << 19))
+                    {
+                        memset(ls->section_bytes[s], 0, z);
+                    }
+                    else
+                    {
+                        (void)madvise(ls->section_bytes[s], (z + 4095u) & ~UINT64_C(4095), MADV_DONTNEED);
+                    }
+                }
+            }
+        }
+    }
+    // Reset any dynamic extra spans allocated past persistent_end: keep <=256 KB warm via memset (zero page faults).
+    if (cache->arena.used > ls->persistent_end)
+    {
+        const uint64_t dirty = cache->arena.used - ls->persistent_end;
+        if (dirty <= (UINT64_C(1) << 18))
+        {
+            memset(cache->arena.base + ls->persistent_end, 0, dirty);
+        }
+        else
+        {
+            const uint64_t extra = (dirty + 4095u) & ~UINT64_C(4095);
+            (void)madvise(cache->arena.base + ls->persistent_end, extra, MADV_DONTNEED);
+        }
+        cache->arena.used = ls->persistent_end;
+    }
+    cache->arena.small_base = NULL;
+    cache->arena.small_size = 0;
+    cache->arena.small_used = 0;
+    cache->arena.huge = false;
+}
+#endif // BUSTER_TAPE_CACHE
 
 #endif
