@@ -1,0 +1,6 @@
+# The tape path's semantic gaps with clang (#4590, #4451, #4591, #4601, #4642). sqlite3.c's compile pays for code clang
+# -O0 doesn't emit (#4590): every call of a static function is a fixup now, so that the unit's end has the call graph,
+# and the graph's search of the internal functions nothing reaches (sqlite3.c has seven, one called only after a
+# return), whose relocations it drops; and contraction's marks of floating products (#4451), which the tape path now
+# fuses as clang does (sqlite3.c's nine FMAs on -march=znver5) instead of writing them unfused.
++1.24 unreached code's relocations dropped (#4590) and floating products fused (#4451) on the tape path

@@ -441,6 +441,10 @@ typedef enum TapeValueKind
 #define BUSTER_TAPE_LOCAL_REGISTER 1u
 #define BUSTER_TAPE_LOCAL_ARRAY_PARAM 2u
 #define BUSTER_TAPE_LOCAL_CONST_ZERO 4u
+// A const object with an initializer (#4584): clang folds a read of it in an implicit conversion's check where the
+// initializer's value is one it can fold (other const objects' reads too), which the path doesn't keep
+// (tape_cc_conversion_check leaves where it narrows).
+#define BUSTER_TAPE_LOCAL_CONST_KNOWN 8u
 
 typedef struct TapeValue TapeValue;
 struct TapeValue
@@ -510,6 +514,20 @@ struct TapePlaced
 };
 typedef struct TapePlaced TapePlaced;
 
+// A declaration's rarer attributes, which TapeAttributes holds by an index from 1 (TapeAttributes.rare,
+// tape_cc_rare_make) so that it stays 48 bytes and TapeSpec 64 (#4252): the unit's table only grows, and a copy of
+// the attributes shares its record.
+#define BUSTER_TAPE_RARE_MAX 4096u
+struct TapeRareAttributes
+{
+    uint32_t string_params;    // the parameters format_arg names, a bit each from 0: pointers to a character (#4351)
+    uint32_t section;          // 0, or a section attribute's string's index (Tape.strings) from 1 (#4252)
+    uint32_t constructor;      // 0, or a constructor attribute's priority from 1 (65536: none given), and
+    uint32_t destructor;       // a destructor's (#4252)
+    uint32_t no_builtin;       // 1 where clang's no_builtin attribute is (#4252)
+};
+typedef struct TapeRareAttributes TapeRareAttributes;
+
 typedef struct TapeOp TapeOp;
 struct TapeOp
 {
@@ -570,6 +588,7 @@ enum
 // The discarded addresses of symbols a link's unit keeps for its end (TapeCC.discarded): one vector of them. A unit
 // with more that its object neither defines nor refers to, all at once, leaves.
 #define BUSTER_TAPE_DISCARDED_MAX 16u
+#define BUSTER_TAPE_USED_SYMBOLS 16u
 #define BUSTER_TAPE_CONTROL_STACK 256u
 
 typedef struct TapeUndo TapeUndo;
@@ -965,7 +984,6 @@ struct TapeCC
     uint32_t header_count;
     const char* header_missing; // why the function being compiled has no tokens kept, NULL where it has
     uint8_t header_held;
-    uint8_t header_declared;    // the definition's name was declared before it
     uint8_t pretty_ready;       // the function being compiled has its __PRETTY_FUNCTION__ spelled (TapeCC.pretty)
 
     uint8_t* replay_kinds;     // tokens set aside to compile later (a for statement's third expression)
@@ -1091,6 +1109,15 @@ struct TapeCC
     uint32_t frame_count;            // the entries of frame_idents used
     uint32_t frame_capacity;         // frame_idents' capacity (the identifier capacity: a function's frame bindings fit, else it overflows)
     bool frame_overflow;             // a frame binding did not fit in frame_idents: the scans visit every identifier instead
+    // The provenance the fortify check reads (#4507), which pointer arithmetic folds away: the last constant step of a
+    // frame address, from `step_from` to `step_to` (`step_valid`), and the last array a global's register address
+    // decayed from (`decayed_sym` in `decayed_reg`). Stores on paths already taken, read only by the cold check: a stale
+    // record can only make a unit leave.
+    int32_t step_from;
+    int32_t step_to;
+    uint32_t decayed_sym;
+    uint8_t decayed_reg;
+    bool step_valid;
 
     // Identifiers the generator knows by name.
     uint32_t id_va_start;
@@ -1145,6 +1172,40 @@ struct TapeCC
 
     // What a unit that uses none of it never touches, after everything else so that nothing above moves.
     uint32_t vector_pending;   // vector_size attributes read and not yet applied by a typedef (tape_cc_declaration)
+    // Code clang's -O0 doesn't emit (#4590, tape_cc_unreached_span): the statements no path reaches from a function's
+    // entry (after a return, a jump or a noreturn call, a branch a constant condition never takes) and the internal
+    // functions nothing emitted calls. Their code stays, but their relocations are dropped, so that the object refers to
+    // nothing they name. While a span of such statements is open, its first text relocation's and fixup's indices plus 1.
+    uint32_t unreached_relocs;
+    uint32_t unreached_fixups;
+    uint32_t unreached_drops;  // relocations and fixups dropped: the unit's end removes them (tape_cc_unreached_end)
+    uint32_t unreached_calls;  // a dropped reference named an internal function (tape_cc_unreached_end's graph matters)
+    uint32_t unreached_kept;   // nesting of the statements whose constant branches clang keeps (BUSTER_TAPE_REACH_KEPT)
+    uint32_t unreached_condition; // the condition just read is a constant clang doesn't fold (tape_cc_condition)
+    // Contraction (#4451): clang fuses a floating product and the sum or difference it is an operand of where the target
+    // has FMA and contraction is on; the path doesn't, and leaves such a unit (tape_cc_fma_operands). Whether any place
+    // of the value stack is marked, this statement, as one that may hold a product (tape_cc_fma_product).
+    uint32_t fma_marked;
+    uint32_t fma_pragma;       // a pragma that may set contraction was read (BUSTER_TAPE_FP_CONTRACT)
+    uint64_t fma_marks[BUSTER_TAPE_VALUE_STACK / 64u];
+    uint32_t fma_types[BUSTER_TAPE_VALUE_STACK]; // a marked place's product's type: a conversion since ends the mark
+    // The last floating product made (tape_cc_binary_float): its instruction's place in .text and its relocations'
+    // (before and after it), the value stack's place and register of its result, its other operand (as the
+    // instruction read it); and, for the operator about to apply, which operand to fuse with it (1 left, 2 right; 3 the
+    // left one made again from its operands' sources, tape_cc_fma_again).
+    uint32_t fma_at;
+    uint32_t fma_end;
+    uint32_t fma_relocs_at;
+    uint32_t fma_relocs_end;
+    uint32_t fma_slot;
+    uint32_t fma_reg;
+    uint32_t fma_fuse;
+    uint32_t fma_effects;      // the unit's effects (tape_cc_init_effects) when the product was made
+    TapeValue fma_b;
+    TapeValue fma_a_source;    // the product's operands as they were before the instruction loaded them
+    TapeValue fma_b_source;
+    uint32_t used_symbol_count; // symbols declared with the used attribute, which clang emits whatever names them
+    uint32_t used_symbols[BUSTER_TAPE_USED_SYMBOLS];
     // In a link's unit (CTapeRequest.linked), the symbols whose addresses were discarded while the object neither
     // defined nor referred to them (tape_cc_keep_symbol); the unit's end leaves if one stayed so.
     uint32_t discarded_count;
@@ -1270,6 +1331,8 @@ struct TapeCC
     uint32_t builtin_made_zeros; // a builtin's call's marks, as a function's call has them (tape_cc_call)
     struct TapePlaced* placed; // the symbols a section, constructor or destructor attribute placed (tape_cc_placed, #4252)
     uint32_t placed_count;
+    uint32_t rare_count;       // the records of rarer attributes (TapeAttributes.rare, #4252), the unit's
+    struct TapeRareAttributes* rare;
     uint32_t format_arm_top;
     uint32_t format_arm_stack[BUSTER_TAPE_FORMAT_ARMS * 2u];
     uint32_t format_set_count;

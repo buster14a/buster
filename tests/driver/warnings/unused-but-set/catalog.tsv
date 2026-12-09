@@ -12,3 +12,8 @@ variables-set-but-not-used-in-control-statements	variables-set-but-not-used-in-c
 variables-stepped-in-argument-and-initializer-lists	variables-stepped-in-argument-and-initializer-lists.c	1	0	0	warning-text	-Wall	variables stepped in argument and initializer lists
 variables-set-but-not-used-in-a-rejected-unit	variables-set-but-not-used-in-a-rejected-unit.c	1	1	0	syntax-only	-Wall	variables set but not used in a rejected unit
 variables-set-but-not-used-by-default	variables-set-but-not-used-by-default.c	0	0	0	warning-text	-	variables set but not used by default
+# Parameters marked unused before or after their names (GNU's unused, C23's [[maybe_unused]]) are quiet; an earlier
+# declaration's mark or a parameter's ignored used attribute is not (#4675).
+parameters-marked-unused	parameters-marked-unused.c	11	0	0	warning-text	-Wall -Wextra	parameters marked unused
+parameters-marked-unused-alone	parameters-marked-unused.c	9	0	0	warning-text	-Wunused-but-set-parameter -Wunused-parameter	parameters marked unused under their own options
+parameters-marked-maybe-unused	parameters-marked-maybe-unused.c	2	0	0	c23,warning-text	-Wall -Wextra	parameters marked maybe_unused

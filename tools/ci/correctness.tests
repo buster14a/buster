@@ -380,9 +380,10 @@ cat "$directory/run.txt"
 grep -q "^test-tape: with --tape-pipe: 0 files not the default compile; the same object for \([0-9]*\) of the tape path's \1, \1 of those piped$" "$directory/run.txt"
 # -Wall (#4250): the same files and musl's src/ again with -Wall, which the tape path's -Wall variant (c_tape_w.c) takes.
 # It leaves a unit wherever a warning -Wall turns on could be printed, so a unit it writes is one the full pipeline
-# compiles silently with -Wall too (tests/tape/wall/ has a unit each family leaves and one it writes). tests/'s set adds
+# compiles silently with -Wall too (tests/tape/wall/ has a unit each family leaves and one it writes), but one the -Wall
+# variant that reports (c_tape_wr.c, #4647) says: musl's src/ (1162 before it) has include/endian.h's -Wshift-op-parentheses. tests/'s set adds
 # the options that only change a printed diagnostic's severity, which leave the path its units: the same 805.
-for set in "805 tests" "181 build/c-testsuite/tests/single-exec" "1162 $musl/src"; do
+for set in "805 tests" "181 build/c-testsuite/tests/single-exec" "1190 $musl/src"; do
     options=("${corpus[@]}")
     if [ "${set#* }" = "tests" ]; then
         options+=(-Werror -Wno-error=unused-variable -Werror=unused-label)
@@ -398,9 +399,10 @@ for set in "805 tests" "181 build/c-testsuite/tests/single-exec" "1162 $musl/src
 done
 # -Wextra (#4250's third slice): the same again with -Wall -Wextra, which the -Wall variant takes with -Wextra's checks
 # (-Wunused-parameter, -Wunused-but-set-parameter, -Wsign-compare; tests/tape/extra/ has units they leave and ones they
-# write). Then tests/ and musl's src/ with two of them turned off, whose units the variant writes where the full pipeline
+# write). Since #4647 the -Wall variant that reports (c_tape_wr.c) says an unused parameter where the -Wall variant leaves
+# for it (tests/ 788 and musl's src/ 550 before it). Then tests/ and musl's src/ with two of them turned off, whose units the variant writes where the full pipeline
 # is quiet (CTapeRequest.wall_families): musl's at -Wall's count.
-for set in "788 tests" "179 build/c-testsuite/tests/single-exec" "550 $musl/src"; do
+for set in "803 tests" "179 build/c-testsuite/tests/single-exec" "1099 $musl/src"; do
     options=("${corpus[@]}")
     if [ "${set#* }" = "$musl/src" ]; then
         options=(-std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 -I "$musl/arch/x86_64" -I "$musl/arch/generic" -I "$BUSTER_CORPUS/musl-generated/obj/src/internal"
@@ -411,7 +413,7 @@ for set in "788 tests" "179 build/c-testsuite/tests/single-exec" "550 $musl/src"
     cat "$directory/run.txt"
     grep -q "^test-tape: with --tape-pipe: 0 files not the default compile; the same object for \([0-9]*\) of the tape path's \1, \1 of those piped$" "$directory/run.txt"
 done
-for set in "803 tests" "1162 $musl/src"; do
+for set in "809 tests" "1190 $musl/src"; do
     options=("${corpus[@]}")
     if [ "${set#* }" = "$musl/src" ]; then
         options=(-std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 -I "$musl/arch/x86_64" -I "$musl/arch/generic" -I "$BUSTER_CORPUS/musl-generated/obj/src/internal"

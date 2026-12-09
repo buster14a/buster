@@ -1840,7 +1840,20 @@ turns its warning on (`CTapeRequest.wall_families`; [the guide](commands/tape.md
 With `-Wall -Wextra` the variant writes 533 of musl's 1,355 units and leaves the rest, most for an unused parameter
 (the full pipeline gives `-Wunused-parameter` in 618 of them): each pays the path's attempt and the full pipeline,
 which takes what the written ones save. Gaining there needs the path to say -Wextra's warnings where it now leaves,
-as the [reporting variant](#what-the-path-says-4403) says one family's. A plain `-c` doesn't change at any slice (the
+as the [reporting variant](#what-the-path-says-4403) says one family's.
+
+**Saying an unused parameter (#4647).** The -Wall variant that reports (`c_tape_wr.c`, [the
+guide](commands/tape.md#-wall-4250)) compiles a unit the -Wall variant left for an unused parameter again and says it,
+and `-Wshift-op-parentheses` too. Its parameter names' places come from the definition's header, which
+`tape_cc_header_take` already copies, so the -Wall variant's code doesn't change. On the 9700X (2026-12-09, Release,
+CPU 2 under the lock, medians of 11 rounds, musl 5; buster-performance's
+[tape-wextra-say-4647-2026-12-09](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-wextra-say-4647-2026-12-09)),
+`-Wall -Wextra -c` against `--no-tape`: the empty unit 290 / 687 us, `sqlite3.c` 16.5 / 129.1 ms, Lua's 33 units
+37.6 / 127.7 ms, **musl's 1,355 units 1,440 / 1,901 ms** (-24%, the tie before). A plain `-c` of `sqlite3.c` runs
+170,720,484 user instructions against the base's 170,720,527 (medians of 15, within each other's ranges). Over musl's
+`src/` the differential with `-Wall -Wextra` writes 1,099 units (550 before), and with `-Wall` 1,190 (1,165). What
+musl's units still leave for with `-Wall -Wextra` is mostly -Wall's: `-Wunused-but-set-variable` (`libm.h`'s volatile
+`y`, 261 of `src/`'s files) before `-Wsign-compare` (96). A plain `-c` doesn't change at any slice (the
 plain `c_tape.c` object's functions are the base's; `sqlite3.c`'s user instructions within the rounds' ranges, and CI's
 instrumented count -1 at the second slice). Records: buster-performance's
 [tape-werror-4250-2026-12-09](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-werror-4250-2026-12-09),

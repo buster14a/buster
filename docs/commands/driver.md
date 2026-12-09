@@ -269,7 +269,10 @@ of one C file without `-g`, with the diagnostics' default layout (no
 or `-Wfatal-errors`). `-Wall` without `-g` goes to the path's -Wall variant
 (`c_tape_w.c`, #4250, [its section](tape.md#-wall-4250)), as do `-Wextra`,
 `-WNAME` of a group -Wall or -Wextra holds and `-Wno-NAME` of a known group,
-each family leaving the unit only where the full pipeline's policy turns it on;
+each family leaving the unit only where the full pipeline's policy turns it on,
+and a unit it leaves for an unused parameter (or `-Wshift-op-parentheses`) is
+compiled again by the -Wall variant that reports (`c_tape_wr.c`,
+`c_tape_try_compile_wr`, #4647), which says those as the reporting variant does;
 the options that only change a printed diagnostic's severity (`-Werror`,
 `-Wno-error`, `-Wno-error=` of a known group, `-Werror=` of a group -Wall or
 -Wextra holds) leave the path its units. Any other `-W` option but `-w` sends the unit to the
@@ -726,7 +729,10 @@ list names, which loads for a library's reference as GNU ld loads it, also
 refused for its own undefined reference, without a later exporter, and
 between two namesakes, but not past one an object's reference needs (#4630);
 a provider with a name of its own needed for a reference that a later member
-or object defines, and its own provider in turn (#4631); a reference left to the
+or object defines, and its own provider in turn (#4631); a library of a soname of
+its own that a needed library's `DT_NEEDED` list names, passed over for a later
+exporter or a member, left to the listing library without one, and needed
+for a regular reference (#4652); a reference left to the
 loader where the needed library of its name lists a library off the line,
 where only a shadowed library has it, where the referrer's closure reaches
 one, and in a `-shared` output, but refused where only another library

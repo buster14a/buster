@@ -307,7 +307,8 @@ unused-warning fixtures also check exact scope-completion tokens.
   requested lanes, syntax/object modes, rejected-output preservation and accepted object twins.
   `--initializer-diagnostics-only` runs the runtime `tests/checker/initializer-comma/`
   and `tests/driver/warnings/pointer-initializers/` catalogues in GNU17 and C23 (#2441, #3563),
-  and `tests/checker/char-braces/`'s (#4529).
+  and `tests/checker/char-braces/`'s (#4529), `tests/checker/width-unreached/`'s (#4530),
+  `tests/checker/const-conversion/`'s (#4584) and `tests/checker/pointer-bounds/`'s (#4526).
   The pointer catalogue covers qualifier loss in braced scalar, array and member initializers,
   array arguments, typedef spelling, GNU ranges, compound literals, pointer sign and nested
   qualifiers, with explicit casts, qualification additions and null pointers as quiet controls.
@@ -1231,6 +1232,31 @@ and a conditional's arms included) and warned in an elided brace's list, a
 multi-level designator's and a comma's value, as clang's
 isSameWidthConstantConversion decides by its context's `{` (`CheckInitPart`'s
 `listed`, `check_common_conversion_leaf`).
+
+`-Wbraced-scalar-init` (#4531, `check_init_braced_scalar`): a scalar member's or element's one value in braces of its own,
+which the initializer walker reports where the braces open a scalar sub-object's list of one value that is no list (not a
+top-level object's braces, not `{}`, not `{1, 2}`); `c_check_initializer_warning_test.c` has its fixtures beside
+`-Wmany-braces-around-scalar-init`'s.
+
+`tests/checker/width-unreached` (#4530) is one too: a positive constant exactly as wide as its signed target
+(isSameWidthConstantConversion) warns where no path reaches it, in a short-circuited operand and in an arm a constant
+condition skips, as clang's plain Diag does, where a wider one's DiagRuntimeBehavior is quiet
+(`check_common_reach_leaves`, `check_common_width_value`, the literal-only source context's candidates).
+
+`tests/checker/const-conversion` (#4584) is one too: a read of a const, non-volatile object whose initializer clang
+folds, converted implicitly (an initialization, an assignment, a return, a prototyped argument), by the value its
+receipt gives (`check_common_integer_const_read`, `check_const_load`), at clang's place (a member's name, a subscript's
+base: `check_common_read_location`); and a 0 unary `+` made, which is no null pointer constant. The reach filter's
+address trait holds only for a const, non-volatile type (`BUSTER_CHECK_TRAIT_ADDRESS`), which lets these sources
+through without keeping every variable's read. Not yet: a vector element read through a const pointer, expressions
+folded over const objects (`n + 0`), a bit-field's target and a conditional's arm.
+
+`tests/checker/pointer-bounds` (#4526) is one too: clang's -Warray-bounds of pointer arithmetic, a constant step past
+the last possible element of the 64-bit address space ("the pointer incremented by"), for `+` either way, `+=`, and a
+step back whose index negated in its width is positive (`check_common_pointer_step`); a constant array's is
+-Warray-bounds-pointer-arithmetic's, off by default, and a flexible array member's emulation is unbounded, as for a
+subscript. `+`, `-`, `+=` and `-=` are reach candidates with the subscript's lane test (`BUSTER_CHECK_FAMILY_STEP`),
+only where their own type isn't a builtin one, a vector test of the TypeId's index.
 
 `tests/checker/system-macros` (#3338) is one too: common warnings at a system
 header's macro expanded in user code, which the expansion location decides as

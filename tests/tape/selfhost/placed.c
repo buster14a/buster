@@ -28,6 +28,12 @@ static __attribute__((noinline, aligned(64), no_builtin("memset"))) long clear(l
     return s;
 }
 
+// clang's own attribute after a declarator whose parameters hold parentheses: no -Wgcc-compat (#4252).
+static long placed_apply(long x, long (*step)(long)) __attribute__((no_builtin("memcpy")))
+{
+    return step(step(x));
+}
+
 __attribute__((aligned(256))) long placed_next(long x)
 {
     return x + 1;
@@ -56,7 +62,7 @@ long run(long x)
     {
         total = total * 5 + items[i].id + items[i].name[0];
     }
-    total += label[1] + seeded + placed_next(x) + placed_twice(x);
+    total += label[1] + seeded + placed_next(x) + placed_twice(x) + placed_apply(x, placed_next);
     const long misplaced = (long)((unsigned long)&clear & 63u) + (long)((unsigned long)&placed_next & 255u) + (long)((unsigned long)&placed_twice & 31u);
     return total + misplaced * 1000000000;
 }

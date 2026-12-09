@@ -67,10 +67,16 @@ whole compiler, none built.
   `c_tape_report.c` says the warnings it knows, as clang does
   ([What the path says](#what-the-path-says-4403)). Every hook is under that
   macro, so the unit a silent compile runs has none of it.
+- `c_tape_wr.c` is the unit compiled a sixth time, with `BUSTER_TAPE_WALL`
+  and `BUSTER_TAPE_REPORT` both set: the -Wall variant that reports (#4647),
+  entered by `c_tape_try_compile_wr` for a unit the -Wall variant left with
+  `CTapeRequest.out_bail_reportable` set. It says an unused parameter and the
+  reporting variant's families ([-Wextra](#-wall-4250)).
 - `c_tape_test.c` and `c_tape_test_cases.inc` are `test-tape`;
   `c_tape_debug_test.c` and `c_tape_debug_test_cases.inc` are its `-g` half,
   `c_tape_report_test.c` and `c_tape_report_test_cases.inc` the reporting
-  variant's.
+  variant's, and `c_tape_wall_report_test_cases.inc` the -Wall variant that
+  reports.
 
 ## Compiling with it
 
@@ -1632,9 +1638,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
   time), the path folds no floating operation or conversion, which then raise their flags and read the rounding mode
   at run time, as clang's constrained operations at -O0 and the full pipeline's `BUSTER_CHECK_FP_ENVIRONMENT` do, and it
   compares `<`, `<=`, `>` and `>=` with the signaling `comisd` and `fcomip` (`==` and `!=` stay quiet). A static
-  function deferred to the unit's end is compiled in its definition's state (`TapeDeferred.fp`). Contraction, the
-  complex range and precise on change nothing the path writes: it never contracts (#4451), and its complex arithmetic
-  keeps the full range. `clang fp eval_method` (source, double or extended; an object-like macro whose body is one of
+  function deferred to the unit's end is compiled in its definition's state (`TapeDeferred.fp`). The complex range
+  and precise on change nothing the path writes (its complex arithmetic keeps the full range); the path never contracts,
+  so a contraction pragma (`BUSTER_TAPE_FP_CONTRACT`) makes contraction possible from there on where the target has
+  FMA, and a product's sum leaves ([Contraction](#contraction-4451)). `clang fp eval_method` (source, double or extended; an object-like macro whose body is one of
   those names gives it, as clang expands the word) sets the state's evaluation method (`tape_cc_fp_eval`), as clang's
   `UsualUnaryConversions` applies it: a float operand of an arithmetic operator, a comparison, a unary `+` or `-` or a
   conditional's arm is promoted to a double, or a float or a double to a long double, and the result has that type
@@ -1800,9 +1807,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
   typedef or a function (the declarations' existing attribute tests), and `_Alignas` asking less than a file-scope
   object's type's alignment (beside the weak attribute's test). An attribute GCC knows (a GCC spelling in clang's
   `Attr.td`) between a function definition's declarator and its body is clang's `-Wgcc-compat`, and clang's own
-  there (`no_builtin`, `no_sanitize`, ...) aren't (#4252, `tape_cc_definition_attributes`, cold: the outermost
-  declarator holds its trailing attributes' tokens and reads their names where a `{` follows); under `-w` the path
-  takes either.
+  there (`no_builtin`, `no_sanitize`, ...) aren't (#4252, `tape_cc_definition_attributes`, cold: a declarator that
+  attributes end after its own parameters clears `TapeDeclarator.function_params`, which a definition tests already,
+  and sets `attributes_after`; the refused path reads the names back from the header `tape_cc_header_take` keeps, and
+  a header longer than it keeps, `BUSTER_TAPE_PRETTY_HEADER`'s tokens, leaves); under `-w` the path takes either.
 - **Objects and builtins**: `*` of a null pointer constant where clang's run-time diagnostics speak
   (`-Wnull-dereference`: the dereference's own case for a constant, from the unary operator alone, not `->`), an
   atomic builtin that changes a const object, and a builtin function's name cast to void instead of called.
@@ -2009,10 +2017,17 @@ is one test where the code is hot, without a branch inside, and a cold function 
   the function's address to `.init_array[.N]` or `.fini_array[.N]` at the unit's end, in the functions' order in
   `.text`; one on an object is `-Wignored-attributes`'. Every check is behind the attribute's own flag
   (`BUSTER_TAPE_ATTR_PLACED`) and `TapeCC.placed_count`, so a unit without one pays a test per declaration and
-  per function. `tests/tape/selfhost/placed.c` runs, and `tests/tape/linked/structors-*.c` crosses a section both
-  units name and both units' constructors and destructors with clang's objects. The named sections' headers follow
-  the object's fixed ones, those #4251's options add included (the thread-local sections, the CET note, the patch
-  table and its relocations), and their bytes follow those sections' (`tape_object_finish`). `test-tape`'s
+  per function. A section, the priorities, `no_builtin` and `format_arg`'s string parameters live in a unit's
+  `TapeRareAttributes` record, made on first use, which a `TapeAttributes` names by its `rare` index, so
+  `TapeAttributes` stays 48 bytes and `TapeSpec` 64 (as fields of their own they cost sqlite3.c's plain `-c` about
+  50,000 instructions); `constructor`, `destructor`, `no_builtin` and `weakref` are the attribute chain's last four
+  actions, which one test takes (`tape_cc_attribute_last`). A unit past the table's 4,096 records leaves, and
+  `tests/tape/selfhost/rare-records.c` fills all but six of them: `tape_test_rare_lane`'s lane of it and `placed.c`,
+  in both orders, checks that each unit starts its own table. `tests/tape/selfhost/placed.c` runs, and
+  `tests/tape/linked/structors-*.c` crosses a section both units name and both units' constructors and destructors
+  with clang's objects. The named sections' headers follow the object's fixed ones, those #4251's options add
+  included (the thread-local sections, the CET note, the patch table and its relocations), and their bytes follow
+  those sections' (`tape_object_finish`). `test-tape`'s
   `tape_test_placed_options` compiles `tests/tape/selfhost/placed-options.c` under seven sets of those options, with a
   thread-local object and without: each named section has clang's type and flags and its relocations their own
   section, no two sections' bytes overlap, the options' sections and symbols are as asked and the program runs; a
@@ -2248,6 +2263,38 @@ forward enum declarations, multiversioned functions, a warning a `#pragma clang 
 count that a comma or an assignment makes a constant (`x << (f(), 32)`, which clang doesn't fold), and the expressions
 whose macro origin or volatile reads the path doesn't keep.
 
+### Warnings the path wrote past (#4519, #4526, #4530, #4531, #4584, #4507)
+
+Units clang warns of, or refuses, that the path wrote; each leaves now, the warnings but under `-w`, with refusals
+under `tests/tape/warnings/`, `tests/tape/invalid-units/` and `tests/tape/fortify/`, and controls the path writes
+(`tests/tape/valid-units/`, `tests/tape/fortify/derived-fit.c`):
+
+- A static object's nested flexible array member set by a string (#4519): `tape_cc_init_string` leaves for a flexible
+  member below the top level, whatever the storage, as `tape_cc_init_sub_frame` does for a braced list.
+- A scalar member or element in braces of its own, clang's `-Wbraced-scalar-init` (#4531); under `-w` its value is a
+  listed one, as clang's conversion is quiet in its braces. `{}` is quiet.
+- A positive constant exactly as wide as its signed target, clang's plain Diag (#4530): the conversion check's reach
+  gate no longer silences it, and a constant conditional whose skipped arm is such a decimal constant leaves
+  (`tape_cc_skipped_width_arm`), as its discarded code can't say what the result converts to (`int c = 0 ? 226 : 1`
+  leaves too, a silent unit).
+- A 0 unary `+` made, made a pointer (#4584, `BUSTER_TAPE_LAST_UNARY_PLUS`); a const object's read an implicit conversion
+  narrows (`BUSTER_TAPE_CONST_READ`): a const symbol's bytes are read and checked as a constant's
+  (`tape_cc_const_value`), a const local with an initializer (`BUSTER_TAPE_LOCAL_CONST_KNOWN`), whose value the path
+  doesn't keep, leaves where the conversion narrows (`const long t = 1; return t;` from an `int` function leaves, a
+  silent unit: `tests/checker/source-extensions/0074.c`).
+- A pointer's constant step past its last possible element, clang's -Warray-bounds of pointer arithmetic (#4526,
+  `tape_cc_bounds_step`, from `tape_cc_binary_pointer` and the compound assignments' in-place path), but from a bounded
+  array's start (`tape_cc_bounded_array`).
+- A fortified call whose destination a constant step moved (#4507): TapeCC keeps the last constant step of a frame
+  address (`step_from`, `step_to`) and the last register a global's array decayed to (`decayed_reg`, `decayed_sym`),
+  stores on paths already taken; a step from that register keeps the symbol on its `REG_DISP`. The cold check sizes
+  the destination by the object the step came from, and a global's address past its end or before its start leaves
+  nothing (`buf + 8`, `buf - 1`). A stale record can only make a unit leave.
+
+`tests/`'s differential wrote 939 units with these (934 at main `5edd8062`: the six new controls, less one of main's
+units, the const local's above); c-testsuite's, musl's and SQLite's rows, with `-Wall` and `-Wextra` too, write what
+main does. The pins stay main's.
+
 ### Initializer overrides under `-w` (#4203, #4218)
 
 Under `-w` clang prints nothing for an override, and its object is the later entry's, so the path stays only where it
@@ -2304,6 +2351,87 @@ went back, which `sqlite3.c`'s initializers never do (G2's count moved by 315 of
 a histogram's and a scatter's over the bytes that vary, and each sweep's union-find depends on the one before it.
 
 
+## Code clang doesn't emit (#4590)
+
+Clang -O0 makes no code for a statement no path reaches from the function's entry (after a `return`, `break`,
+`continue`, `goto` or a noreturn call, until a label; the branch a constant condition never takes, where the condition
+is an integer constant it folds), and its backend drops the blocks the entry doesn't reach; nor does it emit an internal
+function that nothing it emits calls or takes the address of (`static`, `static inline`, one only dead code calls, one
+only an unused internal object names) unless it is `used`. The path compiles all of them (their checks are the unit's)
+but drops their relocations and fixups, so that the object names nothing only that code names and a program that calls
+an undefined function only there links, as clang's does:
+
+- A span of statements no path reaches opens at a statement's start where the reachability (`TapeCC.unreachable`) says
+  so and closes at the next statement that is reached, before a statement's end makes code (a `for`'s step and a `do`'s
+  condition, which a `continue` reaches; a switch's dispatch) and at the function's end (`tape_cc_unreached_span`); a
+  constant-false `while` or `for` body, and the branches of an `if` whose constant clang doesn't fold (a pointer's, a
+  floating one's, `x && 0`), are kept, as clang keeps them (`BUSTER_TAPE_REACH_KEPT`). A dropped relocation's type is 0
+  and a dropped fixup's 1 until the unit's end takes them out, so that `label_refs`' indices hold.
+- Every call of a static function is a fixup now, defined yet or not (the unit's end patches it as before), its
+  addend the caller's index, so that the unit's end (`tape_cc_unreached_end`) has every call: a function of external
+  linkage, a `used` one (`TapeCC.used_symbols`) and one a data section's relocation names (not from inside an internal
+  object nothing names) are the roots, and calls, then `.text`'s addresses (scanned only where an unreached function
+  is named at all), reach the rest. An unreached function's relocations and fixups are dropped, and an undefined
+  symbol only dropped ones named isn't referred to. The graph runs only where it can matter
+  (`tape_cc_unreached_matters`: an unnamed internal function's call or undefined reference, or a dropped reference to
+  an internal function). A unit where a symbol may be joined by name to an internal function (an alias, a weakref, a
+  labeled internal function, a label that spells one's name: `tape_cc_unreached_joined`) keeps its functions; glibc's
+  labeled declarations join none.
+- Its cost: sqlite3.c's hosted count moves +1.24% (`tools/ci/compile-count/tape-semantic-gaps.txt`, with #4451's
+  marks): the fixups of calls of defined functions and the graph, which sqlite3.c needs (`allocateSpace` is called only
+  after a return).
+- Not modeled: a label that only a jump from dead code reaches (clang's backend drops it; the path, like the full
+  pipeline, keeps it); a span's statements in a constant-false loop's body, which are kept; a closing brace's code (a
+  cleanup's call), which is kept. A lane's snapshot refuses a preamble that dropped any or declared a `used` symbol.
+
+`test-tape`'s `tape_test_unreached` compiles `tests/tape/unreached/dropped.c` (the shapes clang drops, after which code
+a jump reaches runs) and `kept.c` (eight that clang keeps, each its own undefined name).
+
+## Contraction (#4451)
+
+Clang's default `-ffp-contract=on` fuses a floating product and the sum or difference it is an operand of (`a * b + c`,
+`c - a * b`, `-(a * b) + c`, `x += a * b`, of scalars and floating vectors) into one FMA where the target has it, which
+rounds once. The driver's answer for the unit's target features has `BUSTER_C_TAPE_FEATURE_FMA` and
+`BUSTER_C_TAPE_FEATURE_CONTRACT` (clang's `on`); where both hold, or the function has a target attribute, or a
+contraction pragma was read, each floating product the reducer makes marks its place on the value stack with its type
+(`tape_cc_fma_product`); a unary operator, a cast to the same type, a conditional's arms and a comma's right operand
+carry the mark, and an expression, a compound literal's element and a comma's right operand start above the marks. A
+conversion between (to a wider or an integer type) ends it, as it does clang's. At a `+` or `-` of a marked operand
+(`tape_cc_fma_operands`):
+
+- **Fused** (`tape_cc_fma_fuse`), for scalars where the unit's target has FMA, no pragma or evaluation method or
+  floating environment is in play, and clang's operand is the one the path can take (the left product where both are):
+  where the product's `mulsd` is the last instruction made, it is taken back (its relocations too) and one
+  `vfmadd213`, `vfmsub213` or `vfnmadd213` makes the sum in the product's register; where the other operand's code
+  followed it, a left product whose operands are constants, static objects or named locals, none volatile, with no
+  assignment, `++`, `--` or call since (`tape_cc_fma_again`), is made again into the FMA from them and the first product
+  is left unused. The sum's other operand is converted first where it is an integer (`ms * 10.0 + *z - '0'`). A
+  product a unary operator, a cast or a conditional took since is another value, which no fusion takes
+  (`TapeCC.fma_slot` forgets it): such a sum leaves.
+- **Left** to the full pipeline (#1239), which fuses as clang does: every other shape (a negated product's sum, a
+  compound assignment's, a vector's, a left product of computed operands that other code followed).
+
+Without FMA (`-march` unset), with `-ffp-contract=off` or `fast` (whose -O0 code clang leaves unfused) nothing is
+marked and the path writes the unit as before. Under the differential's `-march=znver5`, sqlite3.c keeps the path with
+clang's nine FMAs (`setRawDateNumber`'s and the date functions'), and its run agrees with clang's build; shell.c's
+`timeDiff` (a computed operand) leaves. `test-tape`'s `tape_test_contraction` holds `tests/tape/contraction/`: fused.c's
+six shapes fused on znver5 and unfused without FMA or contraction, each run clang's; leaves.c's shapes and a pragma's
+unit leave; converted.c's products clang doesn't fuse written.
+
+## Smaller semantic gaps (#4591, #4601, #4642)
+
+- **u8 literals** (#4591): in C23 a `u8` string literal is an array of `unsigned char` (char8_t), clang's
+  (`tape_cc_string_element`), before C23 of `char`: `_Generic`, `sizeof`, a decayed element's sign, and C23's
+  `-Wpointer-sign` of one converted to a pointer to `char`, which leaves. `tape_test_utf8_strings` compiles
+  `tests/tape/utf8-strings/` with `-std=c17` and `-std=c23`.
+- **`__PRETTY_FUNCTION__` after a prototype** (#4601): a definition with an empty parameter list after a declaration
+  with a prototype spells clang's `()`, as the full pipeline does since #4554;
+  `tests/tape/pretty-function/signatures.c` has two.
+- **A lane's preamble with library builtins** (#4642): a snapshot refuses a preamble that made a library builtin's
+  symbol (`TapeCC.library_builtins`, which a later declaration of its name reads), so that a unit restored from it
+  leaves as it does alone; `tape_test_lane_library_builtins` compiles three such units on one lane, in both orders,
+  against their objects alone.
+
 ## -Wall (#4250)
 
 #4243's list 3 sends a command to the full pipeline before the path is tried when it has any warning option but
@@ -2341,7 +2469,7 @@ Where the variant writes a unit, its object is the plain unit's, byte for byte: 
 at the path's window sizes and the tests' (`the -Wall variant wrote N of its M compiles (K of the L with -Wextra's
 checks), each the plain unit's object`), and sqlite3.c's and Lua's 34 files' objects are the plain ones. The correctness row ("Compare the tape path
 with the full pipeline on tests/'s and c-testsuite's C files") runs the differential again with `-Wall`: `tests/` at 0
-and 805, c-testsuite's programs at 0 and 181, musl's `src/` with its build's options at 0 and 1,162.
+and 805, c-testsuite's programs at 0 and 181, musl's `src/` with its build's options at 0 and 1,190 (1,162 before #4647's variant said `endian.h`'s shift under -Wall).
 `tests/tape/wall/` has, for each family, a unit the variant leaves and one it writes.
 
 **Severity options.** `-Werror` and `-Wno-error`, `-Wno-error=` of a group the catalogue knows, and `-Werror=` of a
@@ -2360,8 +2488,9 @@ a group -Wextra holds goes beside it. Of -Wextra's groups the full pipeline give
 and the variant leaves for each:
 
 - **`-Wunused-parameter`**: a definition's named parameter its body never names. Its binding is tracked as a block's
-  object is (`tape_wall_parameter`, after `tape_cc_bind` in `tape_cc_parameters`), and the body's end asks. Wider for
-  a parameter marked `unused`, whose attribute the path doesn't keep.
+  object is (`tape_wall_parameter`, after `tape_cc_bind` in `tape_cc_parameters`), and the body's end asks. The -Wall
+  variant leaves for it, wider for a parameter marked `unused`, and marks the unit reportable where it is the first
+  reason: the path then says it (below).
 - **`-Wunused-but-set-parameter`**: one every use of sets, by `-Wunused-but-set-variable`'s rule.
 - **`-Wsign-compare`**: an integer comparison whose common type is unsigned and whose promoted operands differ in sign
   (`tape_wall_compare`, from `tape_cc_binary` before its branches), quiet where the signed operand can't be negative (a
@@ -2375,8 +2504,41 @@ The `(n) =` rule (a macro's assignment to its argument) now asks that no unary o
 `*(p) = v` reads `p` (Lua's `lua_numbertointeger`), which `-Wunused-but-set-parameter` and `-variable` need. test-tape
 runs every other window size of the -Wall variant's compiles with -Wextra's checks (`(K of the N with -Wextra's
 checks)`), each written object the plain one. The correctness row runs the differential once more with `-Wall
--Wextra`: `tests/` at 0 and 788, c-testsuite's programs at 0 and 179, musl's `src/` at 0 and 550. `tests/tape/extra/` has a unit for each family
+-Wextra`: `tests/` at 0 and 803, c-testsuite's programs at 0 and 179, musl's `src/` at 0 and 1,099 (788 and 550 before
+#4647 said an unused parameter). `tests/tape/extra/` has a unit for each family
 and ones they write.
+
+**Saying an unused parameter (#4647).** Most of musl's units with `-Wextra` warn for an unused parameter, a stub's, and
+each paid the -Wall variant's attempt and then the full pipeline. Where the -Wall variant leaves for one first
+(`Tape.bail_reportable`), the driver compiles the unit again by the -Wall variant that reports, `c_tape_wr.c`
+(`BUSTER_TAPE_WALL` and `BUSTER_TAPE_REPORT`, `c_tape_try_compile_wr`), as it compiles a plain unit's reportable one by
+the reporting variant ([What the path says](#what-the-path-says-4403)). Its checks are the -Wall variant's; an unused
+parameter it says, and the reporting variant's families too, so `-Wall`'s `endian.h` units are written as well:
+
+- **Where its name is.** `tape_cc_header_take`, which copies a file-scope definition's tokens before its body for
+  `__PRETTY_FUNCTION__`, gives the variant their places (`tape_wall_header`). At the first parameter bound, the
+  parameter list is the header's last `)` and its partner (`tape_wall_parameter_list`); each parameter's name is the
+  list's first identifier that is it before a `,`, the `)`, a `[` or an attribute (`tape_wall_parameter_spot`).
+- **What it says**, at the body's end (`tape_wall_function_end`), after what the body said and in the parameters'
+  order: `unused parameter 'NAME' [-Wunused-parameter]` and the line with the caret under the name, the full pipeline's
+  bytes. Nothing for one with the unused attribute (`unused`, `maybe_unused`, with or without underscores) between the
+  list's commas around it, one a later parameter's type names (`int n, int a[n]`, which the full pipeline counts as a
+  use), or one in a system header.
+- **What it leaves**, with `a warning the reporting variant can't say exactly (an unused parameter whose name it can't
+  place)`: a name a macro's expansion wrote, a definition whose list isn't its header's last brackets (an old-style
+  one, an attribute or an asm label before the body), a header past 512 tokens, a set-aside body compiled at the
+  unit's end, a function of more than 64 parameters.
+- **When the driver asks it**: the reporting variant's layout options (`check_driver_tape_wall_reports`), and each
+  family it says a warning, not an error: `-Wshift-op-parentheses` and `-Wstring-plus-int` on, and none of the three
+  made an error by `-Werror` or `-Werror=`. A command of several files asks it too (`check_units_tape`), without the
+  lane's cache.
+
+The full pipeline says `-Wunused-but-set-parameter` of a parameter with the unused attribute, which clang doesn't; the
+variant still leaves for it. test-tape holds the variant with `c_tape_report_test.c`'s second table
+(`c_tape_wall_report_test_cases.inc`, clang's standard error under `-Wall -Wextra`): units the -Wall variant must leave
+as reportable, said at every window size and written as the plain unit's object under `-w`, and two it must leave.
+`tests/tape/extra/said-parameters.c` and `included-parameter.c` are the driver's. With `-Wall -Wextra` the
+correctness row's counts are `tests/` 803, musl's `src/` 1,099 (550 before); with `-Wall`, musl's `src/` 1,190.
 
 **Warning groups.** Each family the variant leaves for is a bit of `CTapeRequest.wall_families`
 (`BUSTER_C_TAPE_WALL_*`), and the variant leaves only for the families the command turns on (`tape_wall_on`). The driver
@@ -2393,13 +2555,13 @@ takes, besides `-w` and the severity options:
 
 Any other `-W` option (`-Weverything`, `-Wpedantic`, `-Wshadow`, `-Wconversion`, `-Wimplicit-fallthrough`,
 `-Wsystem-headers`, an unknown one) and `-pedantic` still send the unit to the full pipeline first. With
-`-Wall -Wextra -Wno-unused-parameter -Wno-sign-compare`, musl's `src/` is written at -Wall's 1,162 and `tests/` at 803;
+`-Wall -Wextra -Wno-unused-parameter -Wno-sign-compare`, musl's `src/` is written at -Wall's 1,190 and `tests/` at 809;
 the correctness row runs both. `tape_test_warning_errors` holds each kind of option to what it writes or leaves.
 
 ```sh
 ./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 805 tests -- "${H[@]}" -Wall
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 788 tests -- "${H[@]}" -Wall -Wextra
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 803 tests -- "${H[@]}" -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 803 tests -- "${H[@]}" -Wall -Wextra
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 809 tests -- "${H[@]}" -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare
 ```
 
 What -Wall costs and gains, and the counts of the corpora it takes, are in [the design](../tape-path.md#-wall-4250).

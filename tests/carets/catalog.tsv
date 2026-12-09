@@ -66,6 +66,8 @@ ranges-vector-logical-no-carets	ranges-vector-logical.c	-	-std=gnu17 -fsyntax-on
 ranges-vector-logical-object	ranges-vector-logical.c	-	-std=gnu23 -c -o /dev/null -ferror-limit=0	vector logical diagnostics and later errors in object mode
 ranges-vector-logical-valid	ranges-vector-logical.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	compatible extended vectors and scalar logical operands
 ranges-literals	ranges-literals.c	-	-fsyntax-only	an escape sequence's characters in a literal
+ranges-sign-compare	ranges-sign-compare.c	-	-std=gnu17 -c -o /dev/null -Wsign-compare	-Wsign-compare operands on either side of the caret, inside their parentheses and through macros
+ranges-sign-compare-syntax	ranges-sign-compare.c	-	-std=gnu23 -fsyntax-only -Wall -Wextra	-Wsign-compare operand ranges under -Wall -Wextra in syntax mode
 rejected-array-element-types	rejected-array-element-types.c	-	-std=gnu23 -fsyntax-only	an incompatible element leaves an array incomplete for later queries and redeclarations
 rejected-array-element-types-object	rejected-array-element-types.c	-	-std=gnu17 -c -o /dev/null	incompatible array element ranges and subsequent diagnostics in object mode
 rejected-array-element-types-valid	rejected-array-element-types.c	-	-std=gnu23 -DVALID_ONLY -c -o /dev/null	valid record and scalar arrays keep their deduced extents
@@ -341,4 +343,18 @@ dropped-typedef-use-object	dropped-typedef-use.c	-	-std=gnu17 -c -o /dev/null -f
 dependent-compound-typeof	dependent-compound-typeof.c	-	-std=gnu23 -fsyntax-only	an invalid compound literal type query retains its initializer spelling and later diagnostics
 dependent-compound-typeof-object	dependent-compound-typeof.c	-	-std=gnu17 -c -o /dev/null	invalid compound type queries retain binary operand ranges and independent block errors in object mode
 dependent-compound-typeof-valid	dependent-compound-typeof.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	a valid compound literal type query keeps its array type and emits an object
+main-redefinition-one-parameter	main-redefinition-warnings.c	-	-std=gnu17 -fsyntax-only	a redefined main's one-parameter -Wmain warning precedes its redefinition error (#4634)
+main-redefinition-kr	main-redefinition-warnings.c	-	-std=gnu17 -fsyntax-only -DKR_FORM	a K&R main's -Wmain warning precedes the redefinition error and its deprecated-non-prototype warnings (#4634)
+main-redefinition-return	main-redefinition-warnings.c	-	-std=gnu17 -fsyntax-only -DRETURN_FORM	a redefined main's -Wmain-return-type warning and fix-it note precede its redefinition error (#4634)
+main-redefinition-static	main-redefinition-warnings.c	-	-std=gnu17 -fsyntax-only -DSTATIC_FORM	a redefined static main's -Wmain warning precedes its redefinition error (#4634)
+main-redefinition-variadic	main-redefinition-warnings.c	-	-std=gnu17 -fsyntax-only -DVARIADIC_FORM	a redefined variadic main's -Wmain warning precedes its redefinition error (#4634)
+block-static-function	block-static-function.c	-	-std=gnu17 -fsyntax-only	a block's static function declaration is an error at its keyword, recovered as one without a storage class (#4627)
+builtin-count-note	builtin-count-note.c	-	-std=gnu17 -fsyntax-only	argument count errors note no library builtin's declaration, but a user-named or static one's (#4625)
+builtin-count-note-no-builtin	builtin-count-note.c	-	-std=gnu17 -fsyntax-only -fno-builtin	with builtins disabled, every argument count error notes its callee's declaration (#4625)
+literal-conversion-call	literal-conversion-call.c	-	-std=gnu17 -fsyntax-only	a call argument's literal conversion ranges the literal and follows the call's absolute-value warning (#4626)
+initializer-ranges	initializer-ranges.c	-	-std=gnu17 -fsyntax-only	scalar braces range their list and constant conversions their expression (#4635)
+c89-for-scope	c89-for-scope.c	-	-std=c89 -fsyntax-only	before C99 a for statement's declaration is in the enclosing scope, with -Wgcc-compat (#4644)
+gnu89-for-scope	c89-for-scope.c	-	-std=gnu89 -fsyntax-only	GNU89's for statement declarations share the enclosing scope (#4644)
+gnu89-for-scope-object	c89-for-scope.c	-	-std=gnu89 -c -o /dev/null	GNU89's for statement scope through the object path, the tape's included (#4644)
+c99-for-scope	c89-for-scope.c	-	-std=gnu99 -fsyntax-only	from C99 each for statement's declaration has the loop's own scope (#4644)
 kr-call-count-callee	kr-call-count-callee.c	-	-std=gnu17 -fsyntax-only	K&R calls with too many or too few arguments underline the callee (#4629)

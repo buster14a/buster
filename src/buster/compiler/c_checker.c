@@ -4014,6 +4014,11 @@ static void check_graph_report_arguments(TypeTable* types, const CheckGraph* gra
     {
         TypeId function = type_strip_aligned(types, stream->conversions[node].operands[0].type);
         function = type_kind(types, function) == BUSTER_TYPE_KIND_POINTER ? type_strip_aligned(types, type_element(types, function)) : function;
+        // A known K&R definition's call converts its arguments to the signature its node retains (check_action_call), and
+        // clang reports each failed one (#4655).
+        const bool kr = type_kind(types, function) == BUSTER_TYPE_KIND_FUNCTION && (types->types.flags[type_index(function)] & BUSTER_TYPE_FLAG_PROTOTYPE) == 0 &&
+                        type_kind(types, graph->types[node]) == BUSTER_TYPE_KIND_FUNCTION;
+        function = kr ? type_strip_aligned(types, graph->types[node]) : function;
         uint32_t parameter_count = 0;
         const TypeId* parameters = type_kind(types, function) == BUSTER_TYPE_KIND_FUNCTION ? type_parameters(types, function, &parameter_count) : NULL;
         const uint32_t offset = graph->argument_offsets[node];

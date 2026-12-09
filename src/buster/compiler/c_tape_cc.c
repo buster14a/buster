@@ -256,7 +256,6 @@ static bool tape_cc_init_tables(TapeCC* cc, Tape* tape, TapeArena* arena, const 
     cc->header_count = 0;
     cc->header_missing = BUSTER_TAPE_PRETTY_LEAVE_SHAPE;
     cc->header_held = 0;
-    cc->header_declared = 0;
     cc->pretty_ready = 0;
     cc->pretty = NULL;
     cc->undo = ls != NULL ? (TapeUndo*)ls->undo
@@ -1032,9 +1031,9 @@ static bool tape_cc_init_string_rebuild(TapeCC* cc, TapeInitTarget* target, Tape
     return whole;
 }
 
-// String literals at the current token initialize the char array of `type` at `offset`. Returns the array's
-// element count (the literal's, with its NUL, for an array without a size).
-static uint32_t tape_cc_init_string(TapeCC* cc, TapeInitTarget* target, uint32_t type, uint64_t offset, TapeInitTrack* track)
+// String literals at the current token initialize the char array of `type` at `offset`, a member of a sub-object where
+// `nested` says so. Returns the array's element count (the literal's, with its NUL, for an array without a size).
+static uint32_t tape_cc_init_string(TapeCC* cc, TapeInitTarget* target, uint32_t type, uint64_t offset, TapeInitTrack* track, bool nested)
 {
     const TapeType* const array = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
     const bool flexible = (array->flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0;
@@ -1047,10 +1046,10 @@ static uint32_t tape_cc_init_string(TapeCC* cc, TapeInitTarget* target, uint32_t
     {
         tape_cc_bail(cc, "a string longer than the array it initializes");
     }
-    else if (__builtin_expect(flexible && offset != 0 && !target->is_static, 0))
+    else if (__builtin_expect(flexible && (nested || (offset != 0 && !target->is_static)), 0))
     {
         // An automatic object's flexible array member (a sub-object's is at an offset past 0) initialized is clang's
-        // error (#4332), as tape_cc_init_sub_frame says.
+        // error (#4332), and so is a static object's sub-object's (#4519), as tape_cc_init_sub_frame says.
         tape_cc_bail(cc, "a flexible array member initialized in an automatic object or a sub-object");
     }
     else if (cc->bail == NULL)
@@ -3123,7 +3122,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
     {
         const bool braced = first == TAPE_LBRACE;
         cc->pos += braced;
-        const uint32_t elements = tape_cc_init_string(cc, target, type, 0, NULL);
+        const uint32_t elements = tape_cc_init_string(cc, target, type, 0, NULL, false);
         if (count != NULL)
         {
             *count = elements;
@@ -3342,7 +3341,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                             if (tape_cc_is_char_array(cc, sub_type) && tape_cc_peek(cc, 1) == TAPE_STRING)
                             {
                                 cc->pos += 1;
-                                (void)tape_cc_init_string(cc, target, sub_type, sub_offset, &track);
+                                (void)tape_cc_init_string(cc, target, sub_type, sub_offset, &track, depth > 1u);
                                 (void)tape_cc_accept(cc, TAPE_COMMA);
                                 tape_cc_expect(cc, TAPE_RBRACE, "expected } after a string initializer");
                             }
@@ -3365,17 +3364,21 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                             }
                             else
                             {
-                                // A scalar in braces. (Its value is no listed one, though clang's conversion is quiet
-                                // in its braces: clang warns of the braces, -Wbraced-scalar-init, which the path doesn't
-                                // say, and a constant that needs the mark leaves with the unit, #4514.)
+                                // A scalar in braces: clang warns of the braces (-Wbraced-scalar-init, #4531), which the
+                                // path doesn't say, but for an empty list's (`{}`, no warning). Under -w it is written,
+                                // its value a listed one, as clang's conversion is quiet in its braces (#4514).
                                 cc->pos += 1;
+                                if (tape_cc_peek(cc, 0) != TAPE_RBRACE)
+                                {
+                                    tape_cc_bail_warning(cc, "a scalar member or element in braces of its own (-Wbraced-scalar-init)");
+                                }
                                 const TapeOp* const earlier = tape_cc_brace_element(cc);
                                 if (target->is_static)
                                 {
                                     TapeValue constant;
                                     if (tape_cc_constant(cc, &constant))
                                     {
-                                        tape_cc_init_store(cc, target, sub_type, sub_offset, &constant, 0u);
+                                        tape_cc_init_store(cc, target, sub_type, sub_offset, &constant, BUSTER_TAPE_LISTED(true));
                                     }
                                 }
                                 else
@@ -3384,7 +3387,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                                     tape_cc_expr(cc, BUSTER_TAPE_EXPR_NO_COMMA);
                                     // (A value whose expression had an effect, `(f(), 1)` too: an override can't take it back.)
                                     cc->init_kept += (uint32_t)(tape_cc_init_effects(cc) != effects);
-                                    tape_cc_init_store(cc, target, sub_type, sub_offset, NULL, 0u);
+                                    tape_cc_init_store(cc, target, sub_type, sub_offset, NULL, BUSTER_TAPE_LISTED(true));
                                 }
                                 cc->brace_base = earlier;
                                 (void)tape_cc_accept(cc, TAPE_COMMA);
@@ -3399,7 +3402,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                         {
                             f->high = f->index;
                         }
-                        (void)tape_cc_init_string(cc, target, sub_type, sub_offset, &track);
+                        (void)tape_cc_init_string(cc, target, sub_type, sub_offset, &track, depth > 1u);
                     }
                     else if (token == TAPE_AMPAMP && sub_class == TAPE_CLASS_PTR && tape_cc_init_label(cc, target, sub_type, sub_offset))
                     {
@@ -4438,16 +4441,18 @@ static bool tape_cc_section_same(const TapeCC* cc, uint32_t a, uint32_t b)
 // -Wignored-attributes', and two priorities for one function leave (wider: clang takes the later).
 static __attribute__((noinline, cold)) void tape_cc_placed(TapeCC* cc, uint32_t sym, const TapeSpec* spec, const TapeAttributes* attributes, bool is_function)
 {
-    const uint32_t section = attributes->section != 0 ? attributes->section : spec->attributes.section;
-    const uint32_t constructor = attributes->constructor != 0 ? attributes->constructor : spec->attributes.constructor;
-    const uint32_t destructor = attributes->destructor != 0 ? attributes->destructor : spec->attributes.destructor;
-    const uint32_t no_builtin = attributes->no_builtin | spec->attributes.no_builtin;
+    const TapeRareAttributes* const own = tape_cc_rare(cc, attributes);
+    const TapeRareAttributes* const specified = tape_cc_rare(cc, &spec->attributes);
+    const uint32_t section = own->section != 0 ? own->section : specified->section;
+    const uint32_t constructor = own->constructor != 0 ? own->constructor : specified->constructor;
+    const uint32_t destructor = own->destructor != 0 ? own->destructor : specified->destructor;
+    const uint32_t no_builtin = own->no_builtin | specified->no_builtin;
     const TapeString* const string = cc->tape->strings + (section != 0 ? section - 1u : 0u);
     const bool rodata = section != 0 && string->length == 7u && memcmp(cc->tape->string_bytes + string->offset, ".rodata", 7) == 0;
     TapeObjSym* const symbol = cc->compiled->syms + sym;
-    if ((attributes->section != 0 && spec->attributes.section != 0 && !tape_cc_section_same(cc, attributes->section, spec->attributes.section)) ||
-        (attributes->constructor != 0 && spec->attributes.constructor != 0 && attributes->constructor != spec->attributes.constructor) ||
-        (attributes->destructor != 0 && spec->attributes.destructor != 0 && attributes->destructor != spec->attributes.destructor))
+    if ((own->section != 0 && specified->section != 0 && !tape_cc_section_same(cc, own->section, specified->section)) ||
+        (own->constructor != 0 && specified->constructor != 0 && own->constructor != specified->constructor) ||
+        (own->destructor != 0 && specified->destructor != 0 && own->destructor != specified->destructor))
     {
         tape_cc_bail(cc, "a section or a priority that differs from another of the declaration's");
     }
@@ -4702,6 +4707,17 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
     if (__builtin_expect(cc->transparent_count != 0, 0) && is_function && sym != 0)
     {
         tape_cc_transparent_spelling(cc, symbol, type);
+    }
+    if (__builtin_expect(((uint32_t)((flags & BUSTER_TAPE_ATTR_USED) != 0) & (uint32_t)(sym != 0)) != 0, 0))
+    {
+        // A used function or object clang emits whatever names it (#4590): past the list's room, the unit's end keeps
+        // every function.
+        const uint32_t count = cc->used_symbol_count;
+        if (count < BUSTER_TAPE_USED_SYMBOLS)
+        {
+            cc->used_symbols[count] = sym;
+        }
+        cc->used_symbol_count = count + (uint32_t)(count <= BUSTER_TAPE_USED_SYMBOLS);
     }
     return sym;
 }
@@ -5297,7 +5313,7 @@ static TapeExprState tape_cc_compound_elements(TapeCC* cc)
                     if (tape_cc_is_char_array(cc, sub_type) && tape_cc_peek(cc, 1) == TAPE_STRING)
                     {
                         cc->pos += 1;
-                        (void)tape_cc_init_string(cc, &target, sub_type, sub_offset, &c->track);
+                        (void)tape_cc_init_string(cc, &target, sub_type, sub_offset, &c->track, c->depth > 1u);
                         (void)tape_cc_accept(cc, TAPE_COMMA);
                         tape_cc_expect(cc, TAPE_RBRACE, "expected } after a string initializer");
                     }
@@ -5320,7 +5336,7 @@ static TapeExprState tape_cc_compound_elements(TapeCC* cc)
                 {
                     f->index += 1;
                     f->high = f->index > f->high ? f->index : f->high;
-                    (void)tape_cc_init_string(cc, &target, sub_type, sub_offset, &c->track);
+                    (void)tape_cc_init_string(cc, &target, sub_type, sub_offset, &c->track, c->depth > 1u);
                 }
                 else
                 {
@@ -5439,6 +5455,11 @@ static __attribute__((noinline, cold)) void tape_cc_compound_open(TapeCC* cc, ui
 // gone into aggregates down to the scalar it is for (a record's value fills a whole record), and the elements go on.
 static __attribute__((noinline, cold)) TapeExprState tape_cc_compound_next(TapeCC* cc)
 {
+    if (__builtin_expect(cc->fma_marked != 0, 0))
+    {
+        // (The element is stored: its place holds no product for the next one's, #4451.)
+        tape_cc_fma_clear_from(cc, (uint32_t)(cc->vtop - cc->values));
+    }
     TapeCompound* const c = cc->compounds + cc->compound_count - 1u;
     TapeInitFrame* const frames = cc->compound_frames + c->frame_base;
     TapeInitTarget target = { .is_static = false, .reg = TAPE_RBP, .base = c->base };
@@ -7385,11 +7406,105 @@ static __attribute__((noinline, cold)) void tape_cc_check_main(TapeCC* cc, uint3
     }
 }
 
+// The GNU attributes between a function definition's declarator and its body (#4252): one GCC knows (a GCC spelling
+// in clang's Attr.td) is clang's -Wgcc-compat there, since GCC doesn't take an attribute in that place; clang's own
+// (no_builtin, no_sanitize, ...) and the names it doesn't know say nothing. The declaration's tokens up to the body are
+// the ones tape_cc_header_take kept (cc->header_kinds): the attributes are the groups at their end, each a parenthesized
+// operand of __attribute__, an asm label's asm or _Alignas, walked back from it. An attribute's name is a token right
+// inside its `((` or after a comma there; an asm label's string never is. A header the path doesn't keep leaves (wider).
+static __attribute__((noinline, cold)) void tape_cc_definition_attributes(TapeCC* cc)
+{
+    static const char* const clang_own[] = {
+        "align_value",
+        "min_vector_width",
+        "no_builtin",
+        "no_sanitize",
+        "noescape",
+        "unavailable",
+        "maybe_unused",
+        "nodiscard",
+        "access",
+        "optimize",
+    };
+    const uint8_t* const kinds = cc->header_kinds;
+    const uint32_t* const data = cc->header_data;
+    const uint32_t end = cc->header_missing == NULL ? cc->header_count : 0u;
+    uint32_t start = end;
+    bool more = start != 0 && kinds[start - 1u] == TAPE_RPAREN;
+    while (more)
+    {
+        // (The group's close, then its open where the depth returns to 0.)
+        uint32_t at = start - 1u;
+        uint32_t open = 1;
+        while (open != 0 && at != 0)
+        {
+            at -= 1u;
+            open += (uint32_t)(kinds[at] == TAPE_RPAREN) - (uint32_t)(kinds[at] == TAPE_LPAREN);
+        }
+        const uint32_t keyword = open == 0 && at != 0 ? kinds[at - 1u] : TAPE_EOF;
+        more = keyword == TAPE_KW_ATTRIBUTE || keyword == TAPE_KW_ASM || keyword == TAPE_KW_ALIGNAS;
+        start = more ? at - 1u : start;
+        more = more && start != 0 && kinds[start - 1u] == TAPE_RPAREN;
+    }
+    bool gcc = false;
+    uint32_t depth = 0;
+    uint32_t previous = TAPE_EOF;
+    for (uint32_t at = start; at < end && !gcc; at += 1u)
+    {
+        const uint32_t kind = kinds[at];
+        if (depth == 2u && (previous == TAPE_LPAREN || previous == TAPE_COMMA) && kind != TAPE_RPAREN && kind != TAPE_COMMA)
+        {
+            gcc = true;
+            if (kind == TAPE_IDENT)
+            {
+                const char* name = tape_ident_text(cc->tape->names, data[at]);
+                uint32_t length = tape_ident_length(cc->tape->names, data[at]);
+                if (length > 4u && name[0] == '_' && name[1] == '_' && name[length - 2u] == '_' && name[length - 1u] == '_')
+                {
+                    name += 2u;
+                    length -= 4u;
+                }
+                for (uint32_t i = 0; i < sizeof(clang_own) / sizeof(clang_own[0]) && gcc; i += 1u)
+                {
+                    gcc = strlen(clang_own[i]) != length || memcmp(clang_own[i], name, length) != 0;
+                }
+            }
+        }
+        depth += (uint32_t)(kind == TAPE_LPAREN) - (uint32_t)(kind == TAPE_RPAREN);
+        previous = kind;
+    }
+    if (cc->header_missing != NULL)
+    {
+        tape_cc_bail(cc, "attributes after a function definition's declarator whose tokens the path doesn't keep");
+    }
+    else if (gcc)
+    {
+        tape_cc_bail_warning(cc, "an attribute GCC knows after a function definition's declarator (-Wgcc-compat)");
+    }
+}
+
+// A function definition's declarator without TapeDeclarator.function_params: the path refuses a block's, and one
+// through a typedef; else attributes ended a declarator after its own suffix (attributes_after), the declarator's own
+// perhaps (tape_cc_definition_attributes). Whether it was refused.
+static __attribute__((noinline, cold)) bool tape_cc_definition_refused(TapeCC* cc, bool local, uint32_t attributes_after)
+{
+    const bool refused = local || attributes_after == 0;
+    if (refused)
+    {
+        tape_cc_bail(cc, "a function defined inside a function, or through a typedef");
+    }
+    else
+    {
+        tape_cc_definition_attributes(cc);
+    }
+    return refused;
+}
+
 // A file-scope declaration's first declarator read. Where a body follows, the tokens from the declaration's first,
 // held since tape_cc_compile began it (cc->hold), are the definition's for __PRETTY_FUNCTION__ (c_tape_pretty.c);
 // either way the window lets them go here, before an initializer or the next declarator, as a definition's body is
 // compiled after the declaration returns.
-static void tape_cc_header_take(TapeCC* cc, uint32_t name)
+static void tape_cc_header_take(TapeCC* cc)
 {
     cc->header_held = 0;
     cc->pretty_ready = 0;
@@ -7399,10 +7514,12 @@ static void tape_cc_header_take(TapeCC* cc, uint32_t name)
         // (Read after the peek, which may have moved the window.)
         const uint32_t first = cc->hold;
         const uint32_t count = cc->pos - first;
-        cc->header_declared = (uint8_t)(cc->bindings[name].kind != TAPE_VALUE_NONE);
         if (count > BUSTER_TAPE_PRETTY_HEADER)
         {
             cc->header_missing = BUSTER_TAPE_PRETTY_LEAVE_SIZE;
+#if BUSTER_TAPE_WALL && BUSTER_TAPE_REPORT
+            tape_wall_header(cc, 0, 0);
+#endif
         }
         else
         {
@@ -7410,8 +7527,18 @@ static void tape_cc_header_take(TapeCC* cc, uint32_t name)
             memcpy(cc->header_data, cc->data + first, (size_t)count * 4u);
             cc->header_count = count;
             cc->header_missing = NULL;
+#if BUSTER_TAPE_WALL && BUSTER_TAPE_REPORT
+            // (The -Wall variant that reports, #4647: their places, for the parameters' names it says.)
+            tape_wall_header(cc, first, count);
+#endif
         }
     }
+#if BUSTER_TAPE_WALL && BUSTER_TAPE_REPORT
+    else
+    {
+        tape_wall_header(cc, 0, 0);
+    }
+#endif
     cc->hold = UINT32_MAX;
 }
 
@@ -7435,7 +7562,7 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_refusals(TapeCC* c
     const TapeType* const shape = function ? cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT) : NULL;
     const bool fixed = function && (shape->flags & (BUSTER_TAPE_TYPE_VARIADIC | BUSTER_TAPE_TYPE_OLD_STYLE)) == 0;
     const uint32_t integers = spec->attributes.integer_params | attributes->integer_params;
-    const uint32_t strings = spec->attributes.string_params | attributes->string_params;
+    const uint32_t strings = tape_cc_rare(cc, &spec->attributes)->string_params | tape_cc_rare(cc, attributes)->string_params;
     bool valid = (flags & (BUSTER_TAPE_ATTR_HOT | BUSTER_TAPE_ATTR_COLD)) != (BUSTER_TAPE_ATTR_HOT | BUSTER_TAPE_ATTR_COLD) &&
                  (function || (flags & (BUSTER_TAPE_ATTR_FUNCTION_ALONE | BUSTER_TAPE_ATTR_UNAVAILABLE)) == 0);
     if (valid && (flags & BUSTER_TAPE_ATTR_PARAMETERS) != 0)
@@ -7527,7 +7654,7 @@ static bool tape_cc_declaration(TapeCC* cc)
         tape_cc_declaration_declarator(cc, spec.type, &declarator, &spec);
         if (cc->header_held != 0)
         {
-            tape_cc_header_take(cc, declarator.name);
+            tape_cc_header_take(cc);
         }
         const uint32_t name = declarator.name;
         uint32_t type = declarator.type;
@@ -7776,9 +7903,9 @@ static bool tape_cc_declaration(TapeCC* cc)
                     {
                         tape_cc_nonnull_definition(cc, sym, type);
                     }
-                    if (local || !declarator.function_params)
+                    if ((local || !declarator.function_params) && tape_cc_definition_refused(cc, local, declarator.attributes_after))
                     {
-                        tape_cc_bail(cc, "a function defined inside a function, or through a typedef");
+                        // A block's definition, or one through a typedef.
                     }
                     else if (cc->star_arrays != star_arrays)
                     {
@@ -8018,7 +8145,9 @@ static bool tape_cc_declaration(TapeCC* cc)
                         }
                         const uint32_t scalar = ((BUSTER_TAPE_CLASSES_INTEGER >> cls) & 1u) & cc->init_zero;
                         const uint32_t aggregate = (uint32_t)(cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_RECORD) & (cc->init_runtime ^ 1u);
-                        cc->bindings[name].sym |= (uint32_t)((element & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_BASE_QUALIFIERS)) == BUSTER_TAPE_TYPE_CONST) * (scalar | aggregate) * BUSTER_TAPE_LOCAL_CONST_ZERO;
+                        const uint32_t constant = (uint32_t)((element & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_BASE_QUALIFIERS)) == BUSTER_TAPE_TYPE_CONST);
+                        cc->bindings[name].sym |= constant * (scalar | aggregate) * BUSTER_TAPE_LOCAL_CONST_ZERO |
+                                                  constant * BUSTER_TAPE_LOCAL_CONST_KNOWN;
                     }
                 }
             }
@@ -8258,6 +8387,7 @@ static uint32_t tape_cc_condition(TapeCC* cc)
 {
     uint32_t chain = 0;
     bool handled = false;
+    cc->unreached_condition = 0;
 #if !BUSTER_TAPE_STREAM && !BUSTER_TAPE_WALL
     if (__builtin_expect(cc->kinds[cc->pos] == TAPE_LPAREN && cc->dead == 0, 1))
     {
@@ -8499,6 +8629,7 @@ static uint32_t tape_cc_condition(TapeCC* cc)
     if (!handled)
     {
         tape_cc_expect(cc, TAPE_LPAREN, "expected ( before a condition");
+        const uint8_t* const start = cc->cp;
         TapeSeq seq;
         BUSTER_TAPE_SEQ_BEGIN(cc, seq);
         tape_cc_expr(cc, 0);
@@ -8519,6 +8650,10 @@ static uint32_t tape_cc_condition(TapeCC* cc)
         {
             tape_cc_to_flags(cc, v, cls);
             cc->condition = BUSTER_TAPE_CONDITION_CONSTANT(v);
+            // A constant clang's code doesn't fold (#4590): one of a pointer or a floating type, or one the path made
+            // code for (`x && 0`): clang branches on it, and its branches are reached.
+            const uint32_t integer = (uint32_t)tape_class_in(cls, BUSTER_TAPE_CLASSES_GP) & (uint32_t)(cls != TAPE_CLASS_PTR);
+            cc->unreached_condition = (uint32_t)(cc->condition != BUSTER_TAPE_CONDITION_NONE) & ((integer ^ 1u) | (uint32_t)(cc->cp != start));
             chain = tape_cc_flags_branch_false(cc, v);
         }
         cc->vtop -= 1;
@@ -8754,6 +8889,7 @@ static __attribute__((noinline, cold)) void tape_cc_pragma_fp(TapeCC* cc, bool f
 {
     const uint32_t data = cc->data[cc->pos];
     const uint32_t old = (uint32_t)cc->bindings[BUSTER_TAPE_FP_SLOT].imm;
+    cc->fma_pragma |= (uint32_t)((data & BUSTER_TAPE_FP_CONTRACT) != 0);
     uint32_t state = old;
     if (!(file_scope || ((data & (BUSTER_TAPE_FP_PUSH | BUSTER_TAPE_FP_POP)) == 0 && tape_cc_block_start(cc))))
     {
@@ -9445,9 +9581,522 @@ static void tape_cc_replay(TapeCC* cc, uint32_t first)
 }
 
 // A statement ended: every control whose body it was ends too, or goes on to its next part.
+// ---------------------------------------------------------------------------------------------------------------------
+// Code clang's -O0 doesn't emit (#4590). Clang makes no code for a statement no path reaches from the function's entry
+// (after a return, a break, a continue, a goto or a noreturn call, until a label; a branch a constant condition never
+// takes), and its backend drops what the entry doesn't reach; nor for an internal function that nothing it emits calls
+// or takes the address of. The path compiles them all the same (their checks are the unit's), but drops their
+// relocations and fixups, so that the object refers to nothing only they name: a unit that calls an undefined function
+// only there links, as clang's does. A dropped relocation's type is 0 (R_X86_64_NONE) and a dropped fixup's 1; the
+// unit's end takes them out (tape_cc_unreached_end), whose indices label_refs may hold until then.
+
+// Drop the text relocations and fixups made from the indices given on.
+static void tape_cc_unreached_drop(TapeCC* cc, uint32_t relocs, uint32_t fixups)
+{
+    TapeCompiled* const compiled = cc->compiled;
+    TapeReloc* const text = compiled->relocs[TAPE_SECTION_TEXT];
+    const uint32_t reloc_count = compiled->reloc_counts[TAPE_SECTION_TEXT];
+    const uint8_t internal = BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_FUNCTION;
+    for (uint32_t i = relocs; i < reloc_count; i += 1)
+    {
+        text[i].type = 0;
+        cc->unreached_calls |= (uint32_t)((compiled->syms[text[i].sym].flags & internal) == internal);
+    }
+    for (uint32_t i = fixups; i < compiled->fixup_count; i += 1)
+    {
+        compiled->fixups[i].type = 1;
+        cc->unreached_calls = 1;
+    }
+    cc->unreached_drops += (reloc_count - relocs) + (compiled->fixup_count - fixups);
+}
+
+// A span of code no path reaches opens at a statement's start where the reachability says so (TapeCC.unreachable, but
+// in a constant-false loop's body, which clang keeps), and closes at the next statement that is reached, or before a
+// statement's end makes code (a loop's step or condition, a switch's dispatch, which a jump may reach), or at the
+// function's end: what was made in it is dropped.
+static __attribute__((noinline, cold)) void tape_cc_unreached_span(TapeCC* cc)
+{
+    if (cc->unreached_relocs != 0)
+    {
+        tape_cc_unreached_drop(cc, cc->unreached_relocs - 1u, cc->unreached_fixups - 1u);
+        cc->unreached_relocs = 0;
+        cc->unreached_fixups = 0;
+    }
+    else
+    {
+        cc->unreached_relocs = cc->compiled->reloc_counts[TAPE_SECTION_TEXT] + 1u;
+        cc->unreached_fixups = cc->compiled->fixup_count + 1u;
+    }
+}
+
+// The function whose code holds a .text offset: its index plus 1, or 0 for none. `cursor` is the last answer's index:
+// references come in the order of the code, so the next one is mostly there or past it (a binary search where not).
+static uint32_t tape_cc_unreached_function_at(const TapeFunctionRange* functions, uint32_t count, uint32_t offset, uint32_t* cursor)
+{
+    uint32_t at = *cursor;
+    if (at >= count || offset < functions[at].start)
+    {
+        uint32_t low = 0;
+        uint32_t span = count;
+        while (span > 1u)
+        {
+            const uint32_t half = span / 2u;
+            low = functions[low + half].start <= offset ? low + half : low;
+            span -= half;
+        }
+        at = low;
+    }
+    while (at + 1u < count && functions[at + 1u].start <= offset)
+    {
+        at += 1u;
+    }
+    *cursor = at;
+    const bool inside = count != 0 && offset >= functions[at].start && offset - functions[at].start < functions[at].length;
+    return inside ? at + 1u : 0u;
+}
+
+// The first of `count` references (in the code's order) at or past `offset`.
+static uint32_t tape_cc_unreached_first(const TapeReloc* references, uint32_t count, uint32_t offset)
+{
+    uint32_t low = 0;
+    uint32_t span = count;
+    while (span > 0)
+    {
+        const uint32_t half = span / 2u;
+        const bool before = references[low + half].offset < offset;
+        low = before ? low + half + 1u : low;
+        span = before ? span - half - 1u : half;
+    }
+    return low;
+}
+
+// Whether an internal function nothing names (no reference, no call, sets its mark) makes a reference the graph's
+// drops would show: of an undefined symbol, or a call of another internal function (which it may alone reach).
+static __attribute__((noinline, cold)) bool tape_cc_unreached_matters(const TapeCC* cc)
+{
+    const TapeCompiled* const compiled = cc->compiled;
+    const TapeReloc* const text = compiled->relocs[TAPE_SECTION_TEXT];
+    const uint32_t text_count = compiled->reloc_counts[TAPE_SECTION_TEXT];
+    const uint8_t unnamed = BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_REFERENCED;
+    const uint8_t undefined = BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_TENTATIVE | BUSTER_TAPE_SYM_SECTION;
+    bool matters = false;
+    for (uint32_t f = 0; f < compiled->function_count && !matters; f += 1)
+    {
+        const TapeFunctionRange range = compiled->functions[f];
+        if (__builtin_expect((compiled->syms[range.sym].flags & unnamed) == BUSTER_TAPE_SYM_STATIC, 0))
+        {
+            const uint32_t call = tape_cc_unreached_first(compiled->fixups, compiled->fixup_count, range.start);
+            matters = call < compiled->fixup_count && compiled->fixups[call].offset - range.start < range.length;
+            for (uint32_t r = tape_cc_unreached_first(text, text_count, range.start); !matters && r < text_count && text[r].offset - range.start < range.length; r += 1)
+            {
+                matters = (compiled->syms[text[r].sym].flags & undefined) == 0;
+            }
+        }
+    }
+    return matters;
+}
+
+// A symbol's name as the object spells it (an asm label's, a local static's, or its identifier's), and its length.
+static const char* tape_cc_unreached_spelling(const TapeCC* cc, const TapeObjSym* symbol, uint32_t* length)
+{
+    const TapeCompiled* const compiled = cc->compiled;
+    const bool own = symbol->name != 0 || symbol->ident == 0;
+    const char* const text = own ? (const char*)compiled->names + symbol->name : tape_ident_text(compiled->identifiers, symbol->ident);
+    *length = own ? (uint32_t)strlen(text) : tape_ident_length(compiled->identifiers, symbol->ident);
+    return text;
+}
+
+// Whether symbols may be joined by name to an internal function (tape_cc_labels, tape_object_weakrefs), which this
+// graph can't see: an alias or a weakref in the unit, more asm labels than it lists, a labeled internal function, or a
+// label that spells a file-scope name that is an internal function's. Labels of declarations alone (glibc's
+// redirections) join none.
+static bool tape_cc_unreached_joined(const TapeCC* cc)
+{
+    const TapeCompiled* const compiled = cc->compiled;
+    const uint8_t internal = BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_FUNCTION;
+    bool joined = compiled->alias_count != 0 || compiled->weakrefs != 0 || compiled->labels > BUSTER_TAPE_LABELED_MAX;
+    for (uint32_t l = 0; !joined && l < compiled->labels; l += 1)
+    {
+        const TapeObjSym* const symbol = compiled->syms + compiled->labeled[l];
+        uint32_t length = 0;
+        const char* const label = tape_cc_unreached_spelling(cc, symbol, &length);
+        const uint32_t ident = tape_ident_find(compiled->identifiers, (const uint8_t*)label, length);
+        const uint32_t named = ident != 0 ? cc->globals[ident] : 0u;
+        joined = (symbol->flags & internal) == internal || (named != 0 && (compiled->syms[named].flags & internal) == internal);
+    }
+    return joined;
+}
+
+// The internal objects nothing names and that aren't used, which clang doesn't emit (tape_cc_unreached_end): their
+// sections and places above their symbols' indices, sorted, and their count; NULL for none.
+static __attribute__((noinline, cold)) uint64_t* tape_cc_unreached_objects(TapeCC* cc, uint32_t* count_out)
+{
+    const TapeObjSym* const syms = cc->compiled->syms;
+    const uint32_t sym_count = cc->compiled->sym_count;
+    const uint32_t used = cc->used_symbol_count;
+    uint64_t* objects = NULL;
+    uint32_t object_count = 0;
+    uint64_t* const keys = (uint64_t*)tape_arena_bump(cc->arena, (uint64_t)sym_count * 16u + 16u, 64u);
+    if (keys != NULL)
+    {
+        const uint8_t mask = BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_FUNCTION | BUSTER_TAPE_SYM_REFERENCED | BUSTER_TAPE_SYM_SECTION;
+        for (uint32_t i = 1; i < sym_count; i += 1)
+        {
+            const TapeObjSym* const symbol = syms + i;
+            uint32_t unnamed = (uint32_t)((symbol->flags & mask) == (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_DEFINED)) & (uint32_t)(symbol->section != TAPE_SECTION_TEXT) &
+                               (uint32_t)(symbol->section < TAPE_SECTION_COUNT) & (uint32_t)(symbol->size != 0);
+            for (uint32_t u = 0; u < used; u += 1)
+            {
+                unnamed &= (uint32_t)(cc->used_symbols[u] != i);
+            }
+            keys[object_count] = (uint64_t)symbol->section << 56 | symbol->value << BUSTER_TAPE_INIT_KEY_BITS | i;
+            object_count += unnamed;
+        }
+        objects = object_count != 0 ? tape_cc_init_sort(keys, keys + object_count, object_count) : NULL;
+    }
+    *count_out = object_count;
+    return objects;
+}
+
+// The functions those on the stack (marked live) call, transitively: caller f's callees are sorted[firsts[f]] to
+// sorted[firsts[f + 1] - 1].
+static void tape_cc_unreached_walk(uint8_t* live, uint32_t* stack, uint32_t top, const uint32_t* firsts, const uint32_t* sorted)
+{
+    while (top != 0)
+    {
+        top -= 1u;
+        const uint32_t f = stack[top];
+        for (uint32_t e = firsts[f]; e < firsts[f + 1u]; e += 1)
+        {
+            const uint32_t t = sorted[e];
+            stack[top] = t;
+            top += (uint32_t)(live[t] == 0);
+            live[t] = 1;
+        }
+    }
+}
+
+// The unit's end (#4590). Clang emits an internal function where something it emits calls it or takes its address,
+// or it is used (the attribute): the functions of external linkage, the used ones and those a data section's
+// relocation names (but from inside an internal object nothing names) are the roots, and a function's calls (its
+// fixups, each with its caller's index) and addresses (its .text relocations) reach others. A function no root reaches
+// has its relocations and fixups dropped, as code no path reaches had (the spans); then the dropped ones are taken out,
+// and an undefined symbol that only they named isn't referred to: the object doesn't name it. A unit where a symbol
+// may be joined by name to an internal function (tape_cc_unreached_joined) keeps its functions. (A graph's search, cold: the calls first, and the
+// .text relocations only where a function the calls don't reach is named at all.)
+static __attribute__((noinline, cold)) void tape_cc_unreached_end(TapeCC* cc)
+{
+    TapeCompiled* const compiled = cc->compiled;
+    TapeObjSym* const syms = compiled->syms;
+    const uint32_t sym_count = compiled->sym_count;
+    const TapeFunctionRange* const functions = compiled->functions;
+    const uint32_t function_count = compiled->function_count;
+    TapeReloc* const text = compiled->relocs[TAPE_SECTION_TEXT];
+    const uint32_t text_count = compiled->reloc_counts[TAPE_SECTION_TEXT];
+    const uint32_t fixup_count = compiled->fixup_count;
+    uint32_t internal = 0;
+    uint32_t ordered = 1;
+    for (uint32_t f = 0; f < function_count; f += 1)
+    {
+        internal |= (uint32_t)((syms[functions[f].sym].flags & BUSTER_TAPE_SYM_STATIC) != 0);
+        ordered &= (uint32_t)(f == 0 || functions[f].start >= functions[f - 1u].start + functions[f - 1u].length);
+    }
+    // (Where no internal function nothing names makes a reference that matters, an undefined symbol's or a call of
+    // another internal function, and no dropped code named one, the graph would drop nothing the object shows.)
+    const uint32_t matters = (internal & ordered) != 0 && (cc->unreached_calls != 0 || tape_cc_unreached_matters(cc)) ? 1u : 0u;
+    const uint32_t joined = matters != 0 ? (uint32_t)tape_cc_unreached_joined(cc) : 1u;
+    TapeArena* const arena = cc->arena;
+    const uint32_t used = cc->used_symbol_count;
+    uint32_t* const of_sym = (internal & ordered & (joined ^ 1u) & (uint32_t)(used <= BUSTER_TAPE_USED_SYMBOLS)) != 0 ? (uint32_t*)tape_arena_bump(arena, (uint64_t)sym_count * 4u, 64u) : NULL;
+    uint8_t* const live = of_sym != NULL ? (uint8_t*)tape_arena_bump(arena, (uint64_t)function_count, 64u) : NULL;
+    uint32_t* const stack = of_sym != NULL ? (uint32_t*)tape_arena_bump(arena, (uint64_t)function_count * 4u, 64u) : NULL;
+    uint32_t* const firsts = of_sym != NULL ? (uint32_t*)tape_arena_bump(arena, ((uint64_t)function_count + 2u) * 4u, 64u) : NULL;
+    uint32_t* const targets = of_sym != NULL ? (uint32_t*)tape_arena_bump(arena, ((uint64_t)text_count + fixup_count) * 4u + 4u, 64u) : NULL;
+    uint32_t* const sources = of_sym != NULL ? (uint32_t*)tape_arena_bump(arena, ((uint64_t)text_count + fixup_count) * 4u + 4u, 64u) : NULL;
+    uint32_t* const sorted = of_sym != NULL ? (uint32_t*)tape_arena_bump(arena, ((uint64_t)text_count + fixup_count) * 4u + 4u, 64u) : NULL;
+    if (of_sym != NULL && (live == NULL || stack == NULL || firsts == NULL || targets == NULL || sources == NULL || sorted == NULL))
+    {
+        tape_cc_bail(cc, "the unit's functions' references don't fit the path's tables");
+    }
+    else if (of_sym != NULL)
+    {
+        memset(of_sym, 0, (size_t)sym_count * 4u);
+        memset(live, 0, function_count);
+        for (uint32_t f = 0; f < function_count; f += 1)
+        {
+            of_sym[functions[f].sym] = f + 1u;
+        }
+        uint32_t top = 0;
+        for (uint32_t f = 0; f < function_count; f += 1)
+        {
+            const uint32_t root = (uint32_t)((syms[functions[f].sym].flags & BUSTER_TAPE_SYM_STATIC) == 0);
+            stack[top] = f;
+            top += root;
+            live[f] = (uint8_t)root;
+        }
+        for (uint32_t u = 0; u < used; u += 1)
+        {
+            const uint32_t f = of_sym[cc->used_symbols[u]];
+            if (f != 0 && live[f - 1u] == 0)
+            {
+                live[f - 1u] = 1;
+                stack[top] = f - 1u;
+                top += 1u;
+            }
+        }
+        // An internal object nothing names, and not used, clang doesn't emit: its relocations name no root. Its
+        // section and place above its symbol's index, sorted; made at the first data relocation that names a function.
+        uint64_t* objects = NULL;
+        uint32_t object_count = 0;
+        bool objects_made = false;
+        for (uint32_t section = TAPE_SECTION_TEXT + 1u; section < TAPE_SECTION_COUNT; section += 1)
+        {
+            const TapeReloc* const relocs = compiled->relocs[section];
+            for (uint32_t i = 0; i < compiled->reloc_counts[section]; i += 1)
+            {
+                uint32_t f = of_sym[relocs[i].sym];
+                if (__builtin_expect(f != 0, 0))
+                {
+                    if (!objects_made)
+                    {
+                        objects_made = true;
+                        objects = tape_cc_unreached_objects(cc, &object_count);
+                    }
+                    if (objects != NULL)
+                    {
+                        // The last object at or before the place, in this section: the relocation is its where it lies inside.
+                        const uint64_t place = (uint64_t)section << 56 | (uint64_t)relocs[i].offset << BUSTER_TAPE_INIT_KEY_BITS | ((UINT64_C(1) << BUSTER_TAPE_INIT_KEY_BITS) - 1u);
+                        uint32_t low = 0;
+                        uint32_t span = object_count;
+                        while (span > 1u)
+                        {
+                            const uint32_t half = span / 2u;
+                            low = objects[low + half] <= place ? low + half : low;
+                            span -= half;
+                        }
+                        const TapeObjSym* const object = syms + (objects[low] & ((UINT64_C(1) << BUSTER_TAPE_INIT_KEY_BITS) - 1u));
+                        const bool inside = objects[low] <= place && object->section == section && relocs[i].offset - object->value < object->size;
+                        f = inside ? 0u : f;
+                    }
+                    if (f != 0 && live[f - 1u] == 0)
+                    {
+                        live[f - 1u] = 1;
+                        stack[top] = f - 1u;
+                        top += 1u;
+                    }
+                }
+            }
+        }
+        // The calls: each fixup's caller (its addend, the function's index when it was made) and callee, by caller
+        // (a counting sort). Then the functions the roots reach by them.
+        uint32_t edge_count = 0;
+        memset(firsts, 0, ((size_t)function_count + 2u) * 4u);
+        for (uint32_t r = 0; r < fixup_count; r += 1)
+        {
+            const TapeReloc fixup = compiled->fixups[r];
+            const uint32_t target = of_sym[fixup.sym] & (0u - (uint32_t)(fixup.type == 0));
+            const uint32_t source = (uint32_t)fixup.addend;
+            const uint32_t edge = (uint32_t)(target != 0) & (uint32_t)(source < function_count) & (uint32_t)(source + 1u != target);
+            sources[edge_count] = source;
+            targets[edge_count] = target - 1u;
+            firsts[source + 2u] += edge;
+            edge_count += edge;
+        }
+        // (firsts[s + 1] the first of caller s's calls, then past them as each is placed: firsts[s] its first.)
+        for (uint32_t f = 0; f < function_count; f += 1)
+        {
+            firsts[f + 2u] += firsts[f + 1u];
+        }
+        for (uint32_t e = 0; e < edge_count; e += 1)
+        {
+            sorted[firsts[sources[e] + 1u]] = targets[e];
+            firsts[sources[e] + 1u] += 1u;
+        }
+        tape_cc_unreached_walk(live, stack, top, firsts, sorted);
+        // A function the calls don't reach that something names (an address of it, or a call dead code made, sets its
+        // mark): the addresses .text's relocations take, each its function's, reach on from the live ones.
+        uint32_t named = 0;
+        for (uint32_t f = 0; f < function_count; f += 1)
+        {
+            named |= (uint32_t)(live[f] == 0) & (uint32_t)((syms[functions[f].sym].flags & BUSTER_TAPE_SYM_REFERENCED) != 0);
+        }
+        if (named != 0)
+        {
+            // Once: each address's function (or none, code outside every function's, a root) and target, sorted by
+            // function as the calls are; then the walk again from the roots, by both.
+            uint32_t* const address_firsts = (uint32_t*)tape_arena_bump(arena, ((uint64_t)function_count + 2u) * 4u, 64u);
+            uint32_t* const address_sorted = (uint32_t*)tape_arena_bump(arena, (uint64_t)text_count * 4u + 4u, 64u);
+            if (address_firsts == NULL || address_sorted == NULL)
+            {
+                tape_cc_bail(cc, "the unit's functions' references don't fit the path's tables");
+            }
+            else
+            {
+                memset(address_firsts, 0, ((size_t)function_count + 2u) * 4u);
+                uint32_t address_count = 0;
+                uint32_t cursor = 0;
+                for (uint32_t r = 0; r < text_count; r += 1)
+                {
+                    const uint32_t target = of_sym[text[r].sym] & (0u - (uint32_t)(text[r].type != 0));
+                    if (__builtin_expect(target != 0, 0))
+                    {
+                        // (A function's own index plus 1, or 0 outside every function: the root's place, function_count.)
+                        const uint32_t source = tape_cc_unreached_function_at(functions, function_count, text[r].offset, &cursor);
+                        const uint32_t from = source != 0 ? source - 1u : function_count;
+                        sources[address_count] = from;
+                        targets[address_count] = target - 1u;
+                        address_firsts[from + 2u] += (uint32_t)(from < function_count);
+                        address_count += (uint32_t)(from < function_count);
+                        if (from == function_count && live[target - 1u] == 0)
+                        {
+                            live[target - 1u] = 1;
+                        }
+                    }
+                }
+                for (uint32_t f = 0; f < function_count; f += 1)
+                {
+                    address_firsts[f + 2u] += address_firsts[f + 1u];
+                }
+                for (uint32_t e = 0; e < address_count; e += 1)
+                {
+                    address_sorted[address_firsts[sources[e] + 1u]] = targets[e];
+                    address_firsts[sources[e] + 1u] += 1u;
+                }
+                // Every function reached so far is on the stack once more, and the walk takes both lists.
+                top = 0;
+                for (uint32_t f = 0; f < function_count; f += 1)
+                {
+                    stack[top] = f;
+                    top += live[f];
+                }
+                while (top != 0)
+                {
+                    top -= 1u;
+                    const uint32_t f = stack[top];
+                    for (uint32_t list = 0; list < 2u; list += 1)
+                    {
+                        const uint32_t* const bounds = list == 0 ? firsts : address_firsts;
+                        const uint32_t* const callees = list == 0 ? sorted : address_sorted;
+                        for (uint32_t e = bounds[f]; e < bounds[f + 1u]; e += 1)
+                        {
+                            const uint32_t t = callees[e];
+                            stack[top] = t;
+                            top += (uint32_t)(live[t] == 0);
+                            live[t] = 1;
+                        }
+                    }
+                }
+            }
+        }
+        // Each unreached function's references, found by its range in the two lists, which are in the code's order
+        // (one out of it is kept: never wrong, only what was).
+        for (uint32_t f = 0; f < function_count && cc->bail == NULL; f += 1)
+        {
+            for (uint32_t list = 0; list < 2u && live[f] == 0; list += 1)
+            {
+                TapeReloc* const references = list == 0 ? text : compiled->fixups;
+                const uint32_t count = list == 0 ? text_count : fixup_count;
+                for (uint32_t r = tape_cc_unreached_first(references, count, functions[f].start); r < count && references[r].offset - functions[f].start < functions[f].length; r += 1)
+                {
+                    const bool kept = list == 0 ? references[r].type != 0 : references[r].type == 0;
+                    references[r].type = list == 0 ? 0u : 1u;
+                    cc->unreached_drops += (uint32_t)kept;
+                }
+            }
+        }
+    }
+    if (cc->unreached_drops != 0 && cc->bail == NULL)
+    {
+        // Take the dropped relocations out; an undefined symbol only they (or dropped fixups) named isn't referred to.
+        uint8_t* const named = (uint8_t*)tape_arena_bump(cc->arena, (uint64_t)sym_count + 1u, 64u);
+        if (named == NULL)
+        {
+            tape_cc_bail(cc, "the unit's functions' references don't fit the path's tables");
+        }
+        else
+        {
+            memset(named, 0, (size_t)sym_count + 1u);
+            const uint8_t undefined = BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_TENTATIVE | BUSTER_TAPE_SYM_SECTION;
+            uint32_t kept = 0;
+            uint32_t candidates = 0;
+            for (uint32_t i = 0; i < text_count; i += 1)
+            {
+                const TapeReloc reloc = text[i];
+                const uint8_t candidate = (uint8_t)(reloc.type == 0 && (syms[reloc.sym].flags & undefined) == 0);
+                named[reloc.sym] = (uint8_t)(named[reloc.sym] | candidate);
+                candidates |= candidate;
+                text[kept] = reloc;
+                kept += (uint32_t)(reloc.type != 0);
+            }
+            compiled->reloc_counts[TAPE_SECTION_TEXT] = kept;
+            for (uint32_t i = 0; i < fixup_count; i += 1)
+            {
+                const TapeReloc fixup = compiled->fixups[i];
+                const uint8_t candidate = (uint8_t)(fixup.type != 0 && (syms[fixup.sym].flags & undefined) == 0);
+                named[fixup.sym] = (uint8_t)(named[fixup.sym] | candidate);
+                candidates |= candidate;
+            }
+            for (uint32_t section = TAPE_SECTION_TEXT; section < TAPE_SECTION_COUNT && candidates != 0; section += 1)
+            {
+                const TapeReloc* const relocs = compiled->relocs[section];
+                for (uint32_t i = 0; i < compiled->reloc_counts[section]; i += 1)
+                {
+                    named[relocs[i].sym] = 0;
+                }
+            }
+            for (uint32_t i = 0; i < fixup_count && candidates != 0; i += 1)
+            {
+                named[compiled->fixups[i].sym] = (uint8_t)(named[compiled->fixups[i].sym] & (uint8_t)(compiled->fixups[i].type != 0));
+            }
+            for (uint32_t i = 1; i < sym_count && candidates != 0; i += 1)
+            {
+                syms[i].flags = (uint8_t)(syms[i].flags & ~(named[i] != 0 ? BUSTER_TAPE_SYM_REFERENCED : 0u));
+            }
+        }
+    }
+}
+
+// A statement's start, where a span of unreached code opens or closes, or a product's marks are left (#4590, #4451).
+static __attribute__((noinline, cold)) void tape_cc_statement_marks(TapeCC* cc, uint32_t unreached)
+{
+    if (unreached != (uint32_t)(cc->unreached_relocs != 0))
+    {
+        tape_cc_unreached_span(cc);
+    }
+    if (cc->fma_marked != 0)
+    {
+        memset(cc->fma_marks, 0, sizeof(cc->fma_marks));
+        cc->fma_marked = 0;
+    }
+}
+
+// A while's or a for's condition read: a constant false one where the loop is reached keeps its body reached for this.
+static inline void tape_cc_unreached_loop(TapeCC* cc, TapeControl* control)
+{
+    if (__builtin_expect(((uint32_t)(cc->condition == BUSTER_TAPE_CONDITION_FALSE) & (uint32_t)(cc->unreachable == 0)) != 0, 0))
+    {
+        control->flags = (uint8_t)(control->flags | BUSTER_TAPE_REACH_KEPT);
+        cc->unreached_kept += 1;
+    }
+}
+
+// An if's condition read: a constant one clang's code doesn't fold keeps both its branches reached for this.
+static inline void tape_cc_unreached_if(TapeCC* cc, TapeControl* control)
+{
+    if (__builtin_expect((cc->unreached_condition & (uint32_t)(cc->unreachable == 0)) != 0, 0))
+    {
+        control->flags = (uint8_t)(control->flags | BUSTER_TAPE_REACH_KEPT);
+        cc->unreached_kept += 1;
+    }
+}
+
 static void tape_cc_statement_end(TapeCC* cc)
 {
     bool closing = true;
+    if (__builtin_expect(cc->unreached_relocs != 0, 0))
+    {
+        tape_cc_unreached_span(cc);
+    }
     while (closing && cc->control_count != 0 && cc->bail == NULL)
     {
         TapeControl* const control = cc->controls + cc->control_count - 1u;
@@ -9485,6 +10134,7 @@ static void tape_cc_statement_end(TapeCC* cc)
                     }
                     tape_cc_patch_chain(cc, control->a, tape_cc_here(cc));
                     cc->unreachable = (uint32_t)(cc->unreachable != 0) & (entry | (uint32_t)(condition == BUSTER_TAPE_CONDITION_TRUE));
+                    cc->unreached_kept -= (uint32_t)((control->flags & BUSTER_TAPE_REACH_KEPT) != 0);
                     BUSTER_TAPE_STREAM_CLOSE(cc);
                     cc->control_count -= 1;
                 }
@@ -9493,10 +10143,12 @@ static void tape_cc_statement_end(TapeCC* cc)
             case TAPE_CONTROL_ELSE:
                 tape_cc_patch_chain(cc, control->a, tape_cc_here(cc));
                 cc->unreachable = (uint32_t)(cc->unreachable != 0) & (uint32_t)((control->flags & BUSTER_TAPE_REACH_THEN) != 0);
+                cc->unreached_kept -= (uint32_t)((control->flags & BUSTER_TAPE_REACH_KEPT) != 0);
                 BUSTER_TAPE_STREAM_CLOSE(cc);
                 cc->control_count -= 1;
                 break;
             case TAPE_CONTROL_WHILE:
+                cc->unreached_kept -= (uint32_t)((control->flags & BUSTER_TAPE_REACH_KEPT) != 0);
                 tape_cc_jump_back(cc, control->top);
                 tape_cc_patch_chain(cc, control->break_list, tape_cc_here(cc));
                 // Past a loop: reached where it was, but for one whose condition is always true and that no break leaves.
@@ -9561,6 +10213,7 @@ static void tape_cc_statement_end(TapeCC* cc)
                 break;
             }
             case TAPE_CONTROL_FOR:
+                cc->unreached_kept -= (uint32_t)((control->flags & BUSTER_TAPE_REACH_KEPT) != 0);
                 BUSTER_TAPE_WALL_FOR_BODY(cc, control);
                 BUSTER_TAPE_STREAM_CONTINUE(cc);
                 tape_cc_patch_chain(cc, control->continue_list, tape_cc_here(cc));
@@ -10023,6 +10676,12 @@ static __attribute__((noinline)) void tape_cc_for_head(TapeCC* cc)
     }
     else if (tape_cc_starts_type(cc, first, cc->data[cc->pos]) || (first >= TAPE_KW_TYPEDEF && first <= TAPE_KW_ALIGNAS))
     {
+        // Before C99 the declaration is in the enclosing block's scope, with clang's -Wgcc-compat warning (#4644),
+        // which the checker gives.
+        if (cc->request->c89)
+        {
+            tape_cc_bail(cc, "a for statement's declaration before C99");
+        }
         (void)tape_cc_declaration(cc);
     }
     else
@@ -10146,6 +10805,7 @@ static __attribute__((noinline)) void tape_cc_for_head(TapeCC* cc)
         cc->pos += 1;
     }
     control->flags = (uint8_t)(cc->unreachable | (cc->condition << BUSTER_TAPE_REACH_CONDITION_SHIFT));
+    tape_cc_unreached_loop(cc, control);
     if (cc->condition == BUSTER_TAPE_CONDITION_FALSE)
     {
         cc->unreachable = 1;
@@ -11477,6 +12137,8 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     cc->locals = 0;
     cc->frame_count = 0;
     cc->frame_overflow = false;
+    cc->step_valid = false;
+    cc->decayed_sym = 0;
     cc->temps = 0;
     cc->frame_max = 0;
     cc->out_args_max = 0;
@@ -11557,16 +12219,27 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     (void)body;
     tape_cc_parameters(cc, function);
     cc->unreachable = 0;
+    cc->unreached_kept = 0;
 
     bool final_return = false;
     bool running = true;
     while (running && cc->bail == NULL)
     {
         cc->temps = cc->locals;
-        // .text's room, and a statement while a cleanup is in scope (c_tape_cleanup.c): one test.
-        if (__builtin_expect((uintptr_t)cc->cp > cc->statement_limit, 0))
+        // .text's room, and a statement while a cleanup is in scope (c_tape_cleanup.c); a statement no path reaches,
+        // which opens a span of code clang doesn't emit, or one reached that closes it (#4590); a product's marks, which
+        // last a statement (#4451): one test.
+        // (A closing brace opens none: the most it makes is a cleanup's call, which is kept. So `return x; }`, the
+        // most common, toggles nothing.)
+        const uint32_t unreached = (uint32_t)(cc->unreachable != 0) & (uint32_t)(cc->unreached_kept == 0) & (uint32_t)(cc->kinds[cc->pos] != TAPE_RBRACE);
+        const uint32_t room = (uint32_t)((uintptr_t)cc->cp > cc->statement_limit);
+        if (__builtin_expect((room | cc->fma_marked | (unreached ^ (uint32_t)(cc->unreached_relocs != 0))) != 0, 0))
         {
-            tape_cc_statement_rare(cc);
+            if (room != 0)
+            {
+                tape_cc_statement_rare(cc);
+            }
+            tape_cc_statement_marks(cc, unreached);
         }
         const uint32_t kind = tape_cc_peek(cc, 0);
         bool ended = false;
@@ -11641,6 +12314,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 control->a = chain;
                 // A branch a constant condition never takes is reached by no path (#3820).
                 control->flags = (uint8_t)(cc->unreachable | (cc->condition << BUSTER_TAPE_REACH_CONDITION_SHIFT));
+                tape_cc_unreached_if(cc, control);
                 cc->unreachable |= (uint32_t)(cc->condition == BUSTER_TAPE_CONDITION_FALSE);
                 break;
             }
@@ -11654,6 +12328,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 control->top = top;
                 control->break_list = chain;
                 control->flags = (uint8_t)(cc->unreachable | (cc->condition << BUSTER_TAPE_REACH_CONDITION_SHIFT));
+                tape_cc_unreached_loop(cc, control);
                 cc->unreachable |= (uint32_t)(cc->condition == BUSTER_TAPE_CONDITION_FALSE);
                 break;
             }
@@ -12116,6 +12791,11 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         }
     }
 
+    // (Before the function's end makes code: an open span of code no path reaches ends with its statements, #4590.)
+    if (__builtin_expect(cc->unreached_relocs != 0, 0))
+    {
+        tape_cc_unreached_span(cc);
+    }
     // Control that reaches the end of a function with a result but main is clang's -Wreturn-type, and of a noreturn
     // function its -Winvalid-noreturn (#3820).
     if (__builtin_expect(cc->unreachable == 0 && ((result_class != TAPE_CLASS_VOID && name != cc->id_main) || cc->function_noreturn), 0))
@@ -12199,7 +12879,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     BUSTER_TAPE_STREAM_FUNCTION_END(cc, sym, type, name);
     if (compiled->function_count < compiled->function_capacity)
     {
-        compiled->functions[compiled->function_count] = (TapeFunctionRange){ .start = start, .length = end - start, .homes = homes };
+        compiled->functions[compiled->function_count] = (TapeFunctionRange){ .start = start, .length = end - start, .homes = homes, .sym = sym };
         compiled->function_count += 1;
     }
     else
@@ -13900,6 +14580,7 @@ static bool tape_cc_finish_unit(TapeCC* cc, Tape* tape, const CTapeRequest* requ
             tape_cc_cleanups_end(cc);
         }
         BUSTER_TAPE_WALL_UNIT_END(cc);
+        tape_cc_unreached_end(cc);
     }
     compiled->sections[TAPE_SECTION_TEXT].used = (uint64_t)(cc->cp - cc->text);
 #if BUSTER_TAPE_DWARF
@@ -14042,8 +14723,11 @@ static bool tape_cc_snap_eligible(const TapeCC* cc)
 #if BUSTER_TAPE_REPORT
     if (cc->report_pending != 0 || cc->report_str_plus_count != 0) { rej |= 1u << 30; }
 #endif
-    // (A helper's symbol, c_tape_i128.c, which the snapshot doesn't keep the index of: #4246.)
-    if (cc->wide_helper_count != 0) { rej |= 1u << 31; }
+    // (A helper's symbol, c_tape_i128.c, which the snapshot doesn't keep the index of: #4246; and a library builtin's,
+    // whose record a later declaration of its name reads, tape_cc_library_builtin_declared: #4642.)
+    if (cc->wide_helper_count != 0 || cc->library_builtin_count != 0) { rej |= 1u << 31; }
+    // (Code clang doesn't emit, dropped, and used functions, which the snapshot doesn't keep: #4590.)
+    if (cc->unreached_drops != 0 || cc->used_symbol_count != 0 || cc->fma_pragma != 0 || cc->fma_marked != 0) { rej |= 1u << 30; }
     return rej == 0;
 }
 

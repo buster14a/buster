@@ -13,7 +13,9 @@
 // whose entry is c_tape_try_compile_g. This unit, which every compile without -g runs, has none of them.
 // c_tape_r.c is it again with BUSTER_TAPE_REPORT set (#4403): the reporting variant, whose entry is
 // c_tape_try_compile_r, for a unit this one left for a warning that one says. c_tape_w.c is it with BUSTER_TAPE_WALL
-// set (#4250): the -Wall variant, whose entry is c_tape_try_compile_w, for a command that asks for -Wall.
+// set (#4250): the -Wall variant, whose entry is c_tape_try_compile_w, for a command that asks for -Wall. c_tape_wr.c
+// is it with both (#4647): the -Wall variant that reports, whose entry is c_tape_try_compile_wr, for a unit the -Wall
+// variant left for a warning that one says.
 
 #define _GNU_SOURCE
 
@@ -889,6 +891,8 @@ void c_tape_lane_cache_destroy(CTapeLaneCache* cache)
 // not depend on where its tokens fall in the windows.
 #if BUSTER_TAPE_DWARF
 int c_tape_compile_g(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens)
+#elif BUSTER_TAPE_REPORT && BUSTER_TAPE_WALL
+int c_tape_compile_wr(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens)
 #elif BUSTER_TAPE_REPORT
 int c_tape_compile_r(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens)
 #elif BUSTER_TAPE_WALL
@@ -1033,6 +1037,11 @@ static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, u
 int c_tape_try_compile_g(const CTapeRequest* request)
 {
     return c_tape_compile_g(request, 0, 0);
+}
+#elif BUSTER_TAPE_REPORT && BUSTER_TAPE_WALL
+int c_tape_try_compile_wr(const CTapeRequest* request)
+{
+    return c_tape_compile_wr(request, 0, 0);
 }
 #elif BUSTER_TAPE_REPORT
 int c_tape_try_compile_r(const CTapeRequest* request)

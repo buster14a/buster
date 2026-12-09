@@ -33,6 +33,11 @@ struct CheckCommonCandidates
 static const uint8_t check_common_candidate_classes[128] =
 {
     [CHECK_OP_NOT] = 1u << CHECK_COMMON_CANDIDATE_REACH,
+    // A pointer's step by a constant past the last possible element (#4526): + and - and their assignments.
+    [CHECK_OP_ADD] = 1u << CHECK_COMMON_CANDIDATE_REACH,
+    [CHECK_OP_SUBTRACT] = 1u << CHECK_COMMON_CANDIDATE_REACH,
+    [CHECK_OP_ADD_ASSIGN] = 1u << CHECK_COMMON_CANDIDATE_REACH,
+    [CHECK_OP_SUBTRACT_ASSIGN] = 1u << CHECK_COMMON_CANDIDATE_REACH,
     [CHECK_OP_DIVIDE] = 1u << CHECK_COMMON_CANDIDATE_REACH,
     [CHECK_OP_REMAINDER] = 1u << CHECK_COMMON_CANDIDATE_REACH,
     [CHECK_OP_SHIFT_LEFT] = (1u << CHECK_COMMON_CANDIDATE_REACH) | (1u << CHECK_COMMON_CANDIDATE_SHIFT),

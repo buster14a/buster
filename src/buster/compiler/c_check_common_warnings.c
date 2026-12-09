@@ -1758,6 +1758,14 @@ static bool check_common_unselected_roots_indexed(const CheckGraph* graph, const
 #define BUSTER_CHECK_LEAVES_BOOL 0x10u
 #define BUSTER_CHECK_LEAVES_ALL 0x17u
 
+// The leaves a conversion reports where its value is reached (all), and where it isn't (#4530): only the same-width
+// constant's, which clang reports with a plain Diag where the wider constant's DiagRuntimeBehavior drops it, in code
+// no path reaches and in an arm or operand a constant skips.
+static uint8_t check_common_reach_leaves(bool reached, uint8_t leaves)
+{
+    return reached ? leaves : (uint8_t)(leaves & (BUSTER_CHECK_LEAVES_WIDTH | BUSTER_CHECK_LEAVES_LISTED));
+}
+
 static void check_common_conversion_warning(const Parser* parser, Preprocessor* pp, const CheckInput* input, const CheckStream* stream,
                                             TypeTable* types, CheckWarningSpelling* spell, uint32_t source, const CheckValue* value,
                                             TypeId target, bool evaluated, const uint32_t* parents, uint32_t at_once, Arena* scratch);
@@ -3211,8 +3219,13 @@ static void check_common_sign_own(CheckCommonEmission* emission, uint32_t node)
                 const char* message = check_warning_text(scratch, "comparison of integers of different signs: %.*s and %.*s",
                                                           (int)left_name.length, left_name.pointer, (int)right_name.length, right_name.pointer);
                 const PPDiagnosticRecord* previous = emission->pp->diagnostic_last;
+                // AnalyzeComparison's diagnostic highlights both operands around the operator's caret, inside their
+                // parentheses (IgnoreParenImpCasts).
+                check_semantic_range(parser, emission->pp, graph->tokens[left], false);
+                check_semantic_range(parser, emission->pp, graph->tokens[right], false);
                 check_common_report_deferred(parser, emission->pp, emission->input, graph->tokens[node], CHECK_WARNING_ID_SIGN_COMPARE, true,
                                              message, NULL, 0, scratch);
+                pp_diagnostic_ranges_clear(emission->pp);
                 check_common_queue(parser, emission->pp, previous, graph, emission->parents, node, true);
             }
         }
@@ -3545,6 +3558,35 @@ static bool check_common_float_constant(const CheckInput* input, const CheckStre
         result = check_const_load(types, &input->const_values, own.object, own.offset, own.object_bit_offset, own.bit_width, own.type,
                                   graph->source_positions[leaf], &loaded) &&
                  (loaded.constant_kind == CHECK_CONSTANT_FLOATING || loaded.constant_kind == CHECK_CONSTANT_COMPLEX);
+        *value = loaded;
+    }
+    return result;
+}
+
+// The integer value clang's EvaluateAsInt finds for the implicit conversion of `source`, a read of a const non-volatile
+// object (#4584): its completed initializer's (CheckInput.const_values), a member's or an element's at a constant place
+// too, as check_common_float_constant reads a floating one. The value keeps the object's type, `const int`, which clang
+// names. A constant the stream holds is the ordinary conversion's.
+static bool check_common_integer_const_read(const CheckInput* input, const CheckStream* stream, const TypeTable* types, uint32_t source,
+                                            CheckValue* value)
+{
+    const CheckGraph* graph = &input->graph;
+    const CheckValue own = check_stream_value(stream, source);
+    const uint32_t qualifiers = type_qualifiers(own.type);
+    uint32_t width = 0;
+    bool sign = false;
+    bool result = own.category == CHECK_LVALUE && own.constant_kind == CHECK_CONSTANT_ADDRESS && own.fault == CHECK_FAULT_NONE &&
+                  (qualifiers & BUSTER_TYPE_CONST) != 0 && (qualifiers & BUSTER_TYPE_VOLATILE) == 0 &&
+                  (own.flags & (BUSTER_CHECK_VOLATILE_PART | BUSTER_CHECK_INACTIVE_UNION_READ | BUSTER_CHECK_CONST_READ_RESTRICTED |
+                                BUSTER_CHECK_MODIFICATION)) == 0 &&
+                  check_common_integer(types, own.type, &width, &sign);
+    if (result)
+    {
+        CheckValue loaded = { 0 };
+        result = check_const_load(types, &input->const_values, own.object, own.offset, own.object_bit_offset, own.bit_width, own.type,
+                                  graph->source_positions[source], &loaded) &&
+                 loaded.constant_kind == CHECK_CONSTANT_INTEGER;
+        loaded.type = own.type;
         *value = loaded;
     }
     return result;
@@ -4743,6 +4785,23 @@ static void check_common_float_argument(CheckCommonEmission* emission, uint32_t 
 // only a prototype converts directly to the declared parameter type.
 static uint32_t check_common_enum_cast_arms(const CheckCommonEmission* emission, uint32_t owner);
 static bool check_common_constant_arms(const CheckCommonEmission* emission, uint32_t owner);
+static bool check_common_same_width(const TypeTable* types, const CheckValue* value, TypeId target);
+static bool check_common_integer_const_read(const CheckInput* input, const CheckStream* stream, const TypeTable* types, uint32_t source,
+                                            CheckValue* value);
+
+// Whether `source`'s implicit conversion to `target` is the same-width constant's (#4530, check_common_reach_leaves),
+// which clang reports where no path reaches it too. (An unprototyped argument's target is its promoted type, which no
+// constant's conversion narrows.)
+static bool check_common_width_value(const TypeTable* types, const CheckStream* stream, uint32_t source, TypeId target)
+{
+    const CheckValue value = check_stream_value(stream, source);
+    return value.constant_kind == CHECK_CONSTANT_INTEGER && check_common_same_width(types, &value, target);
+}
+
+static bool check_common_width_source(const CheckCommonEmission* emission, uint32_t source, TypeId target)
+{
+    return check_common_width_value(emission->types, emission->stream, source, target);
+}
 
 static void check_common_call_argument(CheckCommonEmission* emission, uint32_t index, bool prototype)
 {
@@ -4787,13 +4846,25 @@ static void check_common_call_argument(CheckCommonEmission* emission, uint32_t i
             (conversion.flags & (BUSTER_CHECK_CONVERT_CAST | BUSTER_CHECK_CONVERT_ATOMIC)) == 0 &&
             check_common_conversion_source(check_stream_constant_kind(stream, argument), arms) && !(conditional && check_common_constant_arms(emission, owner)) &&
             (check_common_emit_evaluated(emission, argument) || ((emission->emitted[argument] & BUSTER_CHECK_EMITTED_LITERAL_CONTEXT) != 0 &&
-             (check_stream_constant_kind(stream, argument) == CHECK_CONSTANT_FLOATING || arms))))
+             (check_stream_constant_kind(stream, argument) == CHECK_CONSTANT_FLOATING || arms ||
+              check_common_width_source(emission, argument, prototype ? conversion.type : type_default_argument_promote(emission->types, conversion.type))))))
         {
             const TypeId destination = prototype ? conversion.type : type_default_argument_promote(emission->types, conversion.type);
             const CheckValue value = check_stream_value(stream, argument);
             check_common_conversion_warning(emission->parser, emission->pp, emission->input, stream, emission->types, emission->spell,
                                             argument, &value, destination, check_common_emit_evaluated(emission, argument), emission->parents,
                                             emission->at_once, emission->scratch);
+        }
+        else if (argument < graph->count && prototype && !arms && check_common_emit_evaluated(emission, argument) &&
+                 (conversion.flags & (BUSTER_CHECK_CONVERT_ASSIGNMENT | BUSTER_CHECK_CONVERT_CAST | BUSTER_CHECK_CONVERT_ATOMIC)) == BUSTER_CHECK_CONVERT_ASSIGNMENT)
+        {
+            // A const object's read passed to a narrower parameter (#4584, check_common_integer_const_read).
+            CheckValue loaded = { 0 };
+            if (check_common_integer_const_read(emission->input, stream, emission->types, argument, &loaded))
+            {
+                check_common_conversion_warning(emission->parser, emission->pp, emission->input, stream, emission->types, emission->spell,
+                                                argument, &loaded, conversion.type, true, emission->parents, emission->at_once, emission->scratch);
+            }
         }
     }
 }
@@ -4973,12 +5044,25 @@ static void check_common_conversion_own(CheckCommonEmission* emission, uint32_t 
             check_common_conversion_source(check_stream_constant_kind(stream, source), arms) && !(arms && check_common_constant_arms(emission, node)) &&
             (flags & BUSTER_CHECK_CONVERT_ATOMIC) == 0 &&
             (evaluated || ((emission->emitted[node] & BUSTER_CHECK_EMITTED_LITERAL_CONTEXT) != 0 &&
-             (check_stream_constant_kind(stream, source) == CHECK_CONSTANT_FLOATING || arms))))
+             (check_stream_constant_kind(stream, source) == CHECK_CONSTANT_FLOATING || arms ||
+              check_common_width_source(emission, source, check_stream_type(stream, node))))))
         {
             const CheckValue value = check_stream_value(stream, source);
             const TypeId target = check_stream_type(stream, node);
             check_common_conversion_warning(emission->parser, emission->pp, emission->input, stream, emission->types, emission->spell,
                                             source, &value, target, evaluated, emission->parents, emission->at_once, emission->scratch);
+        }
+        else if (!bitfield && evaluated && source < graph->count && (flags & (BUSTER_CHECK_CONVERT_ASSIGNMENT | BUSTER_CHECK_CONVERT_CAST | BUSTER_CHECK_CONVERT_ATOMIC)) ==
+                 BUSTER_CHECK_CONVERT_ASSIGNMENT && !arms)
+        {
+            // A read of a const object whose initializer clang folds (#4584): its value's conversion, as a constant's.
+            CheckValue loaded = { 0 };
+            if (check_common_integer_const_read(emission->input, stream, emission->types, source, &loaded))
+            {
+                check_common_conversion_warning(emission->parser, emission->pp, emission->input, stream, emission->types, emission->spell,
+                                                source, &loaded, check_stream_type(stream, node), true, emission->parents, emission->at_once,
+                                                emission->scratch);
+            }
         }
     }
     else if ((evaluated || (emission->emitted[node] & BUSTER_CHECK_EMITTED_LITERAL_CONTEXT) != 0) &&
@@ -5296,8 +5380,9 @@ static bool check_common_bounds_past(__int128 value, uint32_t width, bool sign, 
 }
 
 // check_common_bounds_past's message: the index, the element's bits (an unsigned 32-bit count, as clang's argument),
-// its bytes and the most elements an array of it can have; `NULL` where it is quiet.
-static const char* check_common_bounds_unbounded(Arena* scratch, __int128 value, uint32_t width, bool sign, uint64_t size)
+// its bytes and the most elements an array of it can have; `NULL` where it is quiet. A pointer's arithmetic (#4526,
+// clang's warn_ptr_arith_exceeds_max_addressable_bounds) names the offset as "the pointer incremented by".
+static const char* check_common_bounds_unbounded(Arena* scratch, __int128 value, uint32_t width, bool sign, uint64_t size, bool pointer)
 {
     const char* result = NULL;
     const unsigned __int128 index = sign ? (unsigned __int128)value : (unsigned __int128)value & check_action_mask(width);
@@ -5310,9 +5395,9 @@ static const char* check_common_bounds_unbounded(Arena* scratch, __int128 value,
         check_common_grouped(bytes, sizeof(bytes), size);
         check_common_grouped(most, sizeof(most), ((unsigned __int128)1 << 64) / size);
         result = check_warning_text(scratch,
-                                    "array index %s refers past the last possible element for an array in 64-bit address space containing "
+                                    "%s %s refers past the last possible element for an array in 64-bit address space containing "
                                     "%u-bit (%s-byte) elements (max possible %s elements)",
-                                    number, (uint32_t)(size * 8), bytes, most);
+                                    pointer ? "the pointer incremented by" : "array index", number, (uint32_t)(size * 8), bytes, most);
     }
     return result;
 }
@@ -5430,11 +5515,49 @@ static uint64_t check_common_bounds_element_size(const TypeTable* types, TypeId 
     return result;
 }
 
+// A pointer's step by an integer constant (#4526), clang's CheckArrayAccess from CheckAdditionOperands with no subscript:
+// `p + i`, `i + p`, `p - i`, `p += i` and `p -= i`, whose node's type is the pointer's. Its pointer operand and its index
+// operand, the index's value as its type's `width` bits hold it, a subtraction's negated as clang's IndexNegated has it
+// (made signed, then negated in its width: an unsigned constant's step back is negative, and quiet), and the size of the
+// element the pointer reaches. False for any other node, an index that is no integer constant, an element of no size.
+static bool check_common_pointer_step(const CheckGraph* graph, const CheckStream* stream, const TypeTable* types, uint32_t node, uint32_t* pointer,
+                                      uint32_t* index, __int128* value, uint32_t* width, bool* sign, uint64_t* size)
+{
+    const CheckOp op = graph->ops[node];
+    const bool subtraction = op == CHECK_OP_SUBTRACT || op == CHECK_OP_SUBTRACT_ASSIGN;
+    const bool step = op == CHECK_OP_ADD || op == CHECK_OP_ADD_ASSIGN || subtraction;
+    const TypeId type = step ? type_unqualified(type_strip_aligned(types, check_stream_type(stream, node))) : 0;
+    bool result = false;
+    if (type != 0 && type_kind(types, type) == BUSTER_TYPE_KIND_POINTER && graph->operand0[node] < graph->count && graph->operand1[node] < graph->count)
+    {
+        // (`i + p`: the pointer is the operand of a pointer's or an array's type.)
+        const bool reversed = op == CHECK_OP_ADD && !check_common_bounds_pointer_operand(types, check_stream_type(stream, graph->operand0[node]));
+        *pointer = reversed ? graph->operand1[node] : graph->operand0[node];
+        *index = reversed ? graph->operand0[node] : graph->operand1[node];
+        *size = check_common_bounds_element_size(types, type_element(types, type));
+        if (check_common_integer_constant(stream, *index) && check_common_integer(types, check_stream_type(stream, *index), width, sign) && *size != 0 &&
+            *width <= 128)
+        {
+            TypeId index_type = 0;
+            const __int128 own = check_common_integer_bits(check_common_stream_integer(stream, *index, &index_type), *width, *sign);
+            // (Negated as a signed number of the index's width, which wraps at its smallest.)
+            const unsigned __int128 mask = check_action_mask(*width);
+            const unsigned __int128 negated = (0u - (unsigned __int128)own) & mask;
+            const __int128 back = *width >= 128 ? (__int128)negated :
+                                  (negated >> (*width - 1)) != 0 ? (__int128)(negated | ~mask) : (__int128)negated;
+            *value = subtraction ? back : own;
+            *sign = *sign || subtraction;
+            result = true;
+        }
+    }
+    return result;
+}
+
 // Clang's -Warray-bounds of a constant subscript `node` whose base `stripped` (past its casts) is no constant array
 // (#4461, check_common_bounds_unbounded): at the base's first token, the index's range, and the note at the declaration
 // it names, through subscripts' bases, as the bounded case's.
 static void check_common_own_unbounded(CheckCommonEmission* emission, uint32_t node, uint32_t index, uint32_t stripped, __int128 value,
-                                       uint32_t width, bool sign)
+                                       uint32_t width, bool sign, uint64_t size, bool pointer)
 {
     const Parser* parser = emission->parser;
     Preprocessor* pp = emission->pp;
@@ -5442,8 +5565,7 @@ static void check_common_own_unbounded(CheckCommonEmission* emission, uint32_t n
     const CheckStream* stream = emission->stream;
     Arena* scratch = emission->scratch;
     const CheckGraph* graph = &input->graph;
-    const uint64_t size = check_common_bounds_element_size(emission->types, check_stream_type(stream, node));
-    const char* message = check_common_bounds_unbounded(scratch, value, width, sign, size);
+    const char* message = check_common_bounds_unbounded(scratch, value, width, sign, size, pointer);
     if (message != NULL)
     {
         CheckCommonNote note = { 0 };
@@ -5481,6 +5603,33 @@ static void check_common_own(CheckCommonEmission* emission, uint32_t node)
     const CheckGraph* graph = &input->graph;
     const CheckOp op = graph->ops[node];
     const bool evaluated = check_common_emit_evaluated(emission, node);
+    uint32_t step_pointer = BUSTER_CHECK_NONE;
+    uint32_t step_index = BUSTER_CHECK_NONE;
+    __int128 step_value = 0;
+    uint32_t step_width = 0;
+    bool step_sign = false;
+    uint64_t step_size = 0;
+    if (evaluated && op != CHECK_OP_SUBSCRIPT &&
+        check_common_pointer_step(graph, stream, types, node, &step_pointer, &step_index, &step_value, &step_width, &step_sign, &step_size) &&
+        check_common_bounds_past(step_value, step_width, step_sign, step_size))
+    {
+        // A pointer's step past the last possible element (#4526): clang's unbounded case alone, as a constant array's
+        // pointer arithmetic is -Warray-bounds-pointer-arithmetic's, off by default; a flexible array member's emulation
+        // is unbounded, as a subscript's is.
+        const uint32_t root = check_common_bounds_base(graph, step_pointer);
+        const TypeId root_type = root < graph->count ? type_unqualified(type_strip_aligned(types, check_stream_type(stream, root))) : 0;
+        const uint64_t extent = root_type != 0 && type_kind(types, root_type) == BUSTER_TYPE_KIND_ARRAY ? types->types.extent[type_index(root_type)] : 0;
+        const bool bounded = extent != 0 && !check_common_bounds_flexible(parser, pp, input, stream, types, root, extent);
+        const uint32_t stripped = root < graph->count ? check_common_bounds_stripped(graph, root) : BUSTER_CHECK_NONE;
+        const TypeId stripped_type = stripped < graph->count ? type_unqualified(type_strip_aligned(types, check_stream_type(stream, stripped))) : 0;
+        const uint64_t stripped_extent =
+            stripped_type != 0 && type_kind(types, stripped_type) == BUSTER_TYPE_KIND_ARRAY ? types->types.extent[type_index(stripped_type)] : 0;
+        if (!bounded && stripped < graph->count &&
+            (stripped_extent == 0 || check_common_bounds_flexible(parser, pp, input, stream, types, stripped, stripped_extent)))
+        {
+            check_common_own_unbounded(emission, node, step_index, stripped, step_value, step_width, step_sign, step_size, true);
+        }
+    }
     if (op == CHECK_OP_SUBSCRIPT && evaluated)
     {
         // Clang's CheckArrayAccess (#4109): the base, reversed or not, through its conversions, of a constant array
@@ -5596,7 +5745,8 @@ static void check_common_own(CheckCommonEmission* emission, uint32_t node)
                     checked = checked && (emission->parents == NULL || !check_common_brace_element(emission, node));
                     if (unbounded && checked)
                     {
-                        check_common_own_unbounded(emission, node, index, stripped, value, width, sign);
+                        check_common_own_unbounded(emission, node, index, stripped, value, width, sign,
+                                                   check_common_bounds_element_size(types, check_stream_type(stream, node)), false);
                     }
                     const bool past = bounded && checked && value >= 0 && (relaxed ? (unsigned __int128)value > extent : (unsigned __int128)value >= extent) &&
                                       !check_common_bounds_system(parser, pp, graph->tokens[node], graph->tokens[index]);
@@ -6283,10 +6433,12 @@ static void check_common_emit_run(CheckCommonEmission* emission)
                                                      emission->at_once, emission->scratch);
                         }
                         const CheckValue leaf = check_stream_value(emission->stream, node);
-                        if (kind == BUSTER_CHECK_EMIT_ARM_LEAF || leaf.constant_kind == CHECK_CONSTANT_FLOATING)
+                        const uint8_t leaves = check_common_reach_leaves(kind == BUSTER_CHECK_EMIT_ARM_LEAF || leaf.constant_kind == CHECK_CONSTANT_FLOATING,
+                                                                         BUSTER_CHECK_LEAVES_ALL);
+                        if (leaves != 0)
                         {
                             check_common_conversion_leaf(emission->parser, emission->pp, emission->input, emission->stream, emission->types, emission->spell, node,
-                                                         &leaf, target, emission->parents, emission->at_once, BUSTER_CHECK_LEAVES_ALL, emission->scratch);
+                                                         &leaf, target, emission->parents, emission->at_once, leaves, emission->scratch);
                         }
                     }
                     if (check_common_enum_cast_arms(emission, owner) != BUSTER_CHECK_NONE)
@@ -9139,6 +9291,8 @@ static void check_common_floating_conversion(const Parser* parser, Preprocessor*
                                              (int)source_name.length, source_name.pointer, (int)target_name.length, target_name.pointer, original, converted_text);
             }
             const bool spans = check_common_conversion_range(parser, pp, token);
+            // The converted expression's own range (#4626), clang's E->getSourceRange(), inside its parentheses.
+            check_semantic_range(parser, pp, token, false);
             if (construction)
             {
                 check_common_report_constructed(parser, pp, input, token, publication, CHECK_WARNING_ID_LITERAL_CONVERSION, false, message, scratch);
@@ -9151,6 +9305,36 @@ static void check_common_floating_conversion(const Parser* parser, Preprocessor*
             check_common_conversion_range_end(pp, spans);
         }
     }
+}
+
+// Where clang reports the conversion of a const object's read `read` (#4584), its expression's getExprLoc: a member's
+// name; a subscript's base's (the operand that is an array or a pointer, either order), whose implicit conversion starts
+// where it does, at the parentheses around it too; a name's own token.
+static uint32_t check_common_read_location(const Parser* parser, const CheckGraph* graph, const CheckStream* stream, const TypeTable* types,
+                                           uint32_t read)
+{
+    const CheckOp op = graph->ops[read];
+    const uint32_t token = graph->tokens[read];
+    uint32_t result = check_warning_graph_first(graph, parser, read);
+    if (op == CHECK_OP_SUBSCRIPT && graph->operand0[read] < graph->count && graph->operand1[read] < graph->count)
+    {
+        const uint32_t base = graph->operand0[read];
+        const TypeId type = type_strip_aligned(types, check_stream_type(stream, base));
+        const uint8_t kind = type != 0 ? type_kind(types, type) : BUSTER_TYPE_KIND_VOID;
+        const uint32_t operand = type_kind_is_array(kind) || kind == BUSTER_TYPE_KIND_POINTER ? base : graph->operand1[read];
+        result = check_warning_graph_first(graph, parser, operand);
+        // (The parentheses around the base, that close before the subscript's own token.)
+        for (uint32_t steps = 0; result != 0 && parser->tokens.kinds[result - 1] == PARSE_KIND_L_PAREN && parser->tree.roles[result - 1] == PARSE_ROLE_OPEN_GROUP &&
+                                 parser->tree.parents[result - 1] < token && steps < parser->tokens.count; steps += 1)
+        {
+            result -= 1;
+        }
+    }
+    else if ((op == CHECK_OP_MEMBER || op == CHECK_OP_ARROW) && token + 1 < parser->tokens.count && parser->tree.roles[token] == PARSE_ROLE_MEMBER_OPERATOR)
+    {
+        result = token + 1;
+    }
+    return result;
 }
 
 static void check_common_conversion_leaf(const Parser* parser, Preprocessor* pp, const CheckInput* input, const CheckStream* stream,
@@ -9204,13 +9388,18 @@ static void check_common_conversion_leaf(const Parser* parser, Preprocessor* pp,
                                                      original_text, changed_text);
             const CheckGraph* graph = &input->graph;
             const uint32_t condition = graph->ops[source] == CHECK_OP_CONDITIONAL ? graph->operand0[source] : BUSTER_CHECK_NONE;
-            const uint32_t token = condition < graph->count ? graph->tokens[condition] : graph->tokens[source];
+            // (A const object's read, #4584, at its expression's first token: a member's or an element's base.)
+            const bool read = check_stream_constant_kind(stream, source) == CHECK_CONSTANT_ADDRESS;
+            const uint32_t token = condition < graph->count ? graph->tokens[condition] : read ? check_common_read_location(parser, graph, stream, types, source) :
+                                                                                         graph->tokens[source];
             // A same-width conversion is clang's Diag, at once, as its full expression completes (a literal's place).
             const bool body = !width && check_common_function_end(parser, token) != token;
             const uint32_t publication = body ? check_common_function_boundary(parser, token) :
                                          at_once != BUSTER_CHECK_NONE ? at_once : check_common_full_expression_end(parser, graph, parents, source);
             const PPDiagnosticRecord* previous = pp->diagnostic_last;
             const bool spans = check_common_conversion_range(parser, pp, graph_token);
+            // The converted expression's own range (#4635), clang's E->getSourceRange(), inside its parentheses.
+            check_semantic_range(parser, pp, graph_token, false);
             check_common_report_evaluated(parser, pp, input, token, publication, body || width ? PP_DIAGNOSTIC_DEFERRED : PP_DIAGNOSTIC_RUNTIME,
                                         CHECK_WARNING_ID_CONSTANT_CONVERSION, false, message, NULL, 0, scratch);
             check_common_conversion_range_end(pp, spans);
@@ -9717,9 +9906,10 @@ static void check_common_conversion_warning_at(const Parser* parser, Preprocesso
                 if (leaf_node < graph_count)
                 {
                     const CheckValue leaf = check_stream_value(stream, leaf_node);
-                    if (reached || leaf.constant_kind == CHECK_CONSTANT_FLOATING)
+                    const uint8_t reach_leaves = check_common_reach_leaves(reached || leaf.constant_kind == CHECK_CONSTANT_FLOATING, leaf_leaves);
+                    if (reach_leaves != 0)
                     {
-                        check_common_conversion_leaf(parser, pp, input, stream, types, spell, leaf_node, &leaf, target, parents, at_once, leaf_leaves,
+                        check_common_conversion_leaf(parser, pp, input, stream, types, spell, leaf_node, &leaf, target, parents, at_once, reach_leaves,
                                                      scratch);
                     }
                 }
@@ -9757,9 +9947,10 @@ static void check_common_conversion_warning_at(const Parser* parser, Preprocesso
         {
             check_common_int_in_bool(parser, pp, input, stream, types, source, parents, at_once, scratch);
         }
-        if (evaluated || value->constant_kind == CHECK_CONSTANT_FLOATING)
+        const uint8_t reach_leaves = check_common_reach_leaves(evaluated || value->constant_kind == CHECK_CONSTANT_FLOATING, leaves);
+        if (reach_leaves != 0)
         {
-            check_common_conversion_leaf(parser, pp, input, stream, types, spell, source, value, target, parents, at_once, leaves, scratch);
+            check_common_conversion_leaf(parser, pp, input, stream, types, spell, source, value, target, parents, at_once, reach_leaves, scratch);
         }
     }
 }
@@ -10159,6 +10350,21 @@ static bool check_common_bitfield_assignment(const CheckGraph* graph, const Chec
 // outside its array or past the address space's last element (#4461), a comma the source writes. What their tests read
 // past them only takes warnings away, so that a node it rejects can't warn, and the walks needn't visit a subtree without
 // one.
+// Whether `source` is a read of a const non-volatile integer object (an address constant, an lvalue) whose conversion to
+// `target` narrows it: the candidates of check_common_integer_const_read (#4584), whose initializer only the emission reads.
+static bool check_common_const_read_narrows(const CheckStream* stream, const TypeTable* types, uint32_t source, TypeId target)
+{
+    const CheckValue own = check_stream_value(stream, source);
+    uint32_t source_width = 0;
+    uint32_t target_width = 0;
+    bool source_signed = false;
+    bool target_signed = false;
+    return own.category == CHECK_LVALUE && own.constant_kind == CHECK_CONSTANT_ADDRESS &&
+           (type_qualifiers(own.type) & (BUSTER_TYPE_CONST | BUSTER_TYPE_VOLATILE)) == BUSTER_TYPE_CONST &&
+           check_common_integer(types, own.type, &source_width, &source_signed) && check_common_integer(types, target, &target_width, &target_signed) &&
+           target_width < source_width;
+}
+
 static uint8_t check_common_candidate_bits(const Parser* parser, const CheckGraph* graph, const CheckStream* stream, const TypeTable* types,
                                            uint32_t node, bool self_assign, bool enum_names, bool float_precision)
 {
@@ -10189,6 +10395,11 @@ static uint8_t check_common_candidate_bits(const Parser* parser, const CheckGrap
                                             (op == CHECK_OP_ASSIGN &&
                                              check_common_bitfield_assignment(graph, stream, types, node, &bit_width, &original, &truncated)));
             }
+            // A const object's read its conversion narrows (#4584, check_common_integer_const_read).
+            const uint32_t source_flags = stream->conversions[node].operands[op == CHECK_OP_ASSIGN ? 1u : 0u].flags;
+            conversion = conversion || ((source_flags & (BUSTER_CHECK_CONVERT_ASSIGNMENT | BUSTER_CHECK_CONVERT_CAST | BUSTER_CHECK_CONVERT_ATOMIC)) ==
+                                            BUSTER_CHECK_CONVERT_ASSIGNMENT &&
+                                        check_common_const_read_narrows(stream, types, source, check_stream_type(stream, node)));
             // A conversion between enumerations (#1447, check_common_enum_cast).
             conversion = conversion || (enum_names && check_common_enum_cast_edge(parser, graph, stream, types, source,
                                                                                     stream->conversions[node].operands[op == CHECK_OP_ASSIGN ? 1u : 0u].flags,
@@ -10245,6 +10456,10 @@ static uint8_t check_common_candidate_bits(const Parser* parser, const CheckGrap
                                                                                            type_default_argument_promote(types, edge.type)));
                 }
                 conversion |= enum_cast;
+                // A const object's read a prototype's parameter narrows (#4584); an unprototyped call's promotion narrows none.
+                conversion |= (stream->argument_conversions[offset + i].flags & (BUSTER_CHECK_CONVERT_ASSIGNMENT | BUSTER_CHECK_CONVERT_CAST |
+                                                                                 BUSTER_CHECK_CONVERT_ATOMIC)) == BUSTER_CHECK_CONVERT_ASSIGNMENT &&
+                              check_common_const_read_narrows(stream, types, source, stream->argument_conversions[offset + i].type);
                 // A floating argument to a prototype's parameter of a lower floating rank (#1875, check_common_float_precision).
                 conversion |= float_precision && check_common_float_argument_narrows(graph, stream, types, offset + i);
                 if (!conversion && check_common_bool_candidate(graph, source))
@@ -10308,6 +10523,21 @@ static uint8_t check_common_candidate_bits(const Parser* parser, const CheckGrap
     {
         // (A static assertion's operand, a root, takes its bit after the facts' pass: check_common_assertion_reach.)
         conversion = check_common_truth_candidate(graph, stream, node);
+    }
+    if (op == CHECK_OP_ADD || op == CHECK_OP_SUBTRACT || op == CHECK_OP_ADD_ASSIGN || op == CHECK_OP_SUBTRACT_ASSIGN)
+    {
+        // A pointer's step past the last possible element (#4526, check_common_pointer_step), which check_common_own
+        // decides by its base: through its casts, no constant array, or a flexible array member's emulation. (Beside a
+        // compound assignment's floating precision above, which a pointer's step never has.)
+        uint32_t pointer = 0;
+        uint32_t index = 0;
+        __int128 value = 0;
+        uint32_t width = 0;
+        bool sign = false;
+        uint64_t size = 0;
+        own = check_common_pointer_step(graph, stream, types, node, &pointer, &index, &value, &width, &sign, &size) &&
+              check_common_bounds_past(value, width, sign, size);
+        bound = own;
     }
     const uint8_t result = (uint8_t)((own ? BUSTER_CHECK_REACH_TREE : 0u) | (conversion ? BUSTER_CHECK_REACH_CONVERSION : 0u) |
                                      (bound ? BUSTER_CHECK_REACH_BOUND : 0u));
@@ -11196,6 +11426,8 @@ static void check_common_graph_warnings(const Parser* parser, Preprocessor* pp, 
                 candidate |= source < graph->count &&
                              (check_stream_constant_kind(stream, source) == CHECK_CONSTANT_FLOATING || check_common_conversion_arms(graph, source) ||
                               check_common_bool_candidate(graph, source));
+                // A same-width constant's conversion, clang's Diag too (#4530, check_common_reach_leaves).
+                candidate |= source < graph->count && check_common_width_value(types, stream, source, check_stream_type(stream, node));
                 // A bit-field's truncation, which clang's Diag gives in unreachable code too (#1447).
                 uint32_t bit_width = 0;
                 __int128 original = 0;
@@ -11218,6 +11450,8 @@ static void check_common_graph_warnings(const Parser* parser, Preprocessor* pp, 
                     candidate |= argument < graph->count &&
                                  (check_stream_constant_kind(stream, argument) == CHECK_CONSTANT_FLOATING || check_common_conversion_arms(graph, argument) ||
                                   check_common_bool_candidate(graph, argument));
+                    candidate |= argument < graph->count && stream->argument_conversions != NULL &&
+                                 check_common_width_value(types, stream, argument, stream->argument_conversions[graph->argument_offsets[node] + i].type);
                     candidate |= stream->argument_conversions != NULL &&
                                  check_common_enum_cast_candidate(input->enum_names, parser, graph, stream, types, argument,
                                                                   stream->argument_conversions[graph->argument_offsets[node] + i].type);
@@ -16135,8 +16369,10 @@ static void check_common_uninitialized(const Parser* parser, Preprocessor* pp, c
                 }
             }
             else if (parameter && scalar && !addressed[declaration] && first_use_read[declaration] == BUSTER_CHECK_NONE &&
-                     written[declaration] != 0 && statement_write[declaration] != 0 && (analysed || facts->flushed[declared_body] != 2))
+                     written[declaration] != 0 && statement_write[declaration] != 0 && (analysed || facts->flushed[declared_body] != 2) &&
+                     !check_input_unused_suppressed(input, declaration, C_BINDING_OBJECT))
             {
+                // (Clang's DiagnoseUnusedButSetDecl skips a parameter its definition marks unused, GNU or [[maybe_unused]] (#4675).)
                 const char* message = check_warning_text(scratch, "parameter '%.*s' set but not used",
                                                           (int)intern_length(pp->table, name), intern_bytes(pp->table, name));
                 // Clang pops the parameter's set-but-unused warning at the closing `}` itself, before the

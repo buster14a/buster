@@ -152,7 +152,10 @@ static bool check_input_unused_suppressed(const CheckInput* input, uint32_t toke
         // An applied cleanup takes its variable's address, so clang's ShouldDiagnoseUnusedDecl skips it (#1881); one
         // ignored at file scope still leaves the variable unused.
         const bool cleanup = attribute == CHECK_ATTRIBUTE_CLEANUP && !attributes->records[i].ignored;
-        marked = marked || attribute == CHECK_ATTRIBUTE_UNUSED || attribute == CHECK_ATTRIBUTE_USED || interrupt || cleanup;
+        // A used attribute on a block's object or a parameter is ignored ("only applies to variables with non-local
+        // storage"), and leaves its subject unused.
+        const bool used = attribute == CHECK_ATTRIBUTE_USED && !attributes->records[i].ignored && !attributes->records[i].subject_ignored;
+        marked = marked || attribute == CHECK_ATTRIBUTE_UNUSED || used || interrupt || cleanup;
     }
     const bool result = kind != C_BINDING_OBJECT && kind != C_BINDING_FUNCTION && kind != C_BINDING_TYPEDEF ? true : marked;
     return result;

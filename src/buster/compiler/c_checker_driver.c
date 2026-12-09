@@ -143,6 +143,7 @@ static const char* check_driver_input_message(CheckInputMessage message)
         case CHECK_INPUT_AMBIGUOUS: result = "reference to identifier is ambiguous"; break;
         case CHECK_INPUT_ASM_LABEL_CONFLICT: result = "conflicting asm label"; break;
         case CHECK_INPUT_THREAD_NON_GLOBAL: result = "'_Thread_local' variables must have global storage"; break;
+        case CHECK_INPUT_BLOCK_STATIC_FUNCTION: result = "function declared in block scope cannot have 'static' storage class"; break;
         case CHECK_INPUT_TYPE_SPECIFIER_MISSING: result = "type name requires a specifier or qualifier"; break;
         case CHECK_INPUT_INVALID_USE: result = "use of an invalid declaration"; break;
         case CHECK_INPUT_RECOVERED_SUBSCRIPT: result = "array subscript is not an integer"; break;
@@ -2237,7 +2238,7 @@ static bool check_driver_initializer_warning_events(const Parser* parser, Prepro
             const PPDiagnosticRecord* previous = pp->diagnostic_last;
             valid = check_driver_warning_events(parser, pp, input, types, &one, repair, scratch);
             if (event->kind == CHECK_WARNING_EVENT_INITIALIZER_OVERRIDES || event->kind == CHECK_WARNING_EVENT_MANY_SCALAR_BRACES ||
-                event->kind == CHECK_WARNING_EVENT_COMPLEX_COMPONENT_INIT)
+                event->kind == CHECK_WARNING_EVENT_COMPLEX_COMPONENT_INIT || event->kind == CHECK_WARNING_EVENT_BRACED_SCALAR_INIT)
             {
                 check_driver_initializer_order(parser, pp, previous, event->token);
             }
@@ -2668,9 +2669,17 @@ static void check_driver_kr_call_at(const Parser* parser, Preprocessor* pp, cons
     }
 }
 
+// Clang gives it as it builds the call, before converting the arguments (#4655): ahead of the call's failed argument
+// conversions' errors, which share its publication and are ordered by their arguments' first tokens, so by the callee's.
 static void check_driver_kr_call(const Parser* parser, Preprocessor* pp, const CheckInput* input, uint32_t node, uint32_t warning)
 {
-    check_driver_kr_call_at(parser, pp, input, check_diagnostic_kr_call_token(input, node), check_diagnostic_kr_call_place(input, parser, node, warning), warning);
+    const uint32_t token = check_diagnostic_kr_call_token(input, node);
+    const PPDiagnosticRecord* previous = pp->diagnostic_last;
+    check_driver_kr_call_at(parser, pp, input, token, check_diagnostic_kr_call_place(input, parser, node, warning), warning);
+    if (pp->diagnostic_last != previous && token < parser->tokens.count)
+    {
+        pp_diagnostic_suborder(pp, previous, (uint64_t)parse_source_index(&parser->tokens, token) + 1u);
+    }
 }
 
 // Clang completes a K&R definition's warning when the function's checking does, including the lookahead past its
@@ -3798,6 +3807,11 @@ static bool check_driver_report_default_error(const Parser* parser, const CheckS
         const uint32_t callee = library != 0 ? BUSTER_CHECK_NONE : graph->operand0[node];
         TypeId function = library != 0 ? library : callee < stream->count ? type_strip_aligned(types, check_stream_type(stream, callee)) : 0;
         function = function != 0 && type_kind(types, function) == BUSTER_TYPE_KIND_POINTER ? type_strip_aligned(types, type_element(types, function)) : function;
+        // A known K&R definition's call's arguments convert to its retained promoted signature (#4655).
+        const bool kr = op == CHECK_OP_CALL && function != 0 && type_kind(types, function) == BUSTER_TYPE_KIND_FUNCTION &&
+                        (types->types.flags[type_index(function)] & BUSTER_TYPE_FLAG_PROTOTYPE) == 0 &&
+                        type_kind(types, graph->types[node]) == BUSTER_TYPE_KIND_FUNCTION;
+        function = kr ? type_strip_aligned(types, graph->types[node]) : function;
         uint32_t parameter_count = 0;
         const TypeId* parameters = function != 0 && type_kind(types, function) == BUSTER_TYPE_KIND_FUNCTION ? type_parameters(types, function, &parameter_count) : NULL;
         target = parameters != NULL && index < parameter_count ? parameters[index] : 0;
@@ -4430,6 +4444,13 @@ static const char* check_driver_conversion_error(const Parser* parser, Preproces
         TypeId function = library != 0 ? library : chosen != NULL ? type_strip_aligned(types, chosen->selected.type) :
                           callee < stream->count ? type_strip_aligned(types, check_driver_conversion_source(types, stream, callee)) : 0;
         function = function != 0 && type_kind(types, function) == BUSTER_TYPE_KIND_POINTER ? type_strip_aligned(types, type_element(types, function)) : function;
+        // A known K&R definition's call (#4655): its designator has no prototype, and the call node retains the
+        // definition's promoted signature, whose parameters the arguments were converted to (check_action_call). Clang's
+        // entity for such an argument has no parameter declaration, so its error is worded by the kind and has no note.
+        const bool kr = op == CHECK_OP_CALL && chosen == NULL && function != 0 && type_kind(types, function) == BUSTER_TYPE_KIND_FUNCTION &&
+                        (types->types.flags[type_index(function)] & BUSTER_TYPE_FLAG_PROTOTYPE) == 0 &&
+                        type_kind(types, graph->types[node]) == BUSTER_TYPE_KIND_FUNCTION;
+        function = kr ? type_strip_aligned(types, graph->types[node]) : function;
         uint32_t parameter_count = 0;
         const TypeId* parameters = function != 0 && type_kind(types, function) == BUSTER_TYPE_KIND_FUNCTION ? type_parameters(types, function, &parameter_count) : NULL;
         target = parameters != NULL && index < parameter_count ? parameters[index] : 0;
@@ -4438,7 +4459,7 @@ static const char* check_driver_conversion_error(const Parser* parser, Preproces
         const uint32_t named = callee < stream->count && graph->ops[callee] == CHECK_OP_ADDRESS ? graph->operand0[callee] : callee;
         const uint32_t name = named < stream->count ? graph->tokens[named] : BUSTER_CHECK_NONE;
         const uint32_t declaration = chosen != NULL ? chosen->selected.declaration : check_driver_callee_declaration(input, name);
-        const bool direct = named < stream->count && graph->ops[named] == CHECK_OP_VALUE && declaration < input->token_count &&
+        const bool direct = !kr && named < stream->count && graph->ops[named] == CHECK_OP_VALUE && declaration < input->token_count &&
                             input->declaration_kinds != NULL && input->declaration_kinds[declaration] == C_BINDING_FUNCTION;
         // A pointer parameter's note is where the declarator reader puts it (check_driver_parameter_source), any other's at
         // its name or its declarator's end (check_driver_parameter_place), as is a pointer parameter's that has none.
@@ -5562,7 +5583,12 @@ static const char* check_driver_call_count(const Parser* parser, Preprocessor* p
             result = check_warning_text(scratch, "too %s arguments to function call, expected %s%u, have %u", few ? "few" : "many", variadic ? "at least " : "",
                                         expected, have);
         }
-        if (result != NULL && direct)
+        // Clang notes the callee's declaration only where it has no builtin ID (#4625, Sema::ConvertArgumentsForCall): a
+        // library builtin's declaration, written or implicit, has none.
+        const bool library_builtin = direct && ((check_sparse_present(input->library_builtins) &&
+                                                 check_sparse_get(input->library_builtins, declaration) != BUSTER_CHECK_NONE) ||
+                                                (input->function_flags != NULL && (input->function_flags[declaration] & CHECK_INPUT_FUNCTION_IMPLICIT_LIBRARY) != 0));
+        if (result != NULL && direct && !library_builtin)
         {
             const String8 function_name = check_semantic_name(parser, pp, name);
             *note_token = declaration;
@@ -18811,6 +18837,12 @@ static uint32_t check_driver_tape_feature(void* context, uint32_t query, const u
         {
             result |= predefines_has(map, features[f][0]) ? 1u << features[f][1] : 0u;
         }
+        if (name == NULL)
+        {
+            // (#4451: the unit's FMA and contraction, which together make clang fuse a product and a sum.)
+            result |= predefines_has(map, PREDEFINES_FEATURE_FMA) ? BUSTER_C_TAPE_FEATURE_FMA : 0u;
+            result |= predefines_fp_contract(&options->predefines) == BUSTER_PREDEFINES_CONTRACT_ON ? BUSTER_C_TAPE_FEATURE_CONTRACT : 0u;
+        }
     }
     else if (query < BUSTER_ARRAY_LENGTH(builtins))
     {
@@ -18982,6 +19014,33 @@ static bool check_driver_tape_reports(const PPOptions* options)
 {
     return options->carets && !options->no_line_numbers && !options->caret_lines_given && !options->no_diagnostic_summary && !options->fatal_errors &&
            !options->suppress_warnings && options->error_limit == BUSTER_PP_DEFAULT_ERROR_LIMIT && options->semantic_warning_option_count == 0;
+}
+
+// Whether a unit the -Wall variant left for a warning it says goes to the -Wall variant that reports (c_tape_wr.c,
+// #4647): the layout the reporting variant asks for, under the -W options the -Wall variant takes, with each warning
+// it says printed as the warning it is. The reporting variant's families must be on, as they are by default (-Wno-NAME
+// of one turns it off, which that variant doesn't ask), and none an error (-Werror, -Werror=NAME); an unused parameter
+// it says only where the command turns it on (CTapeRequest.wall_families), as a warning too.
+static bool check_driver_tape_wall_reports(const PPOptions* options)
+{
+    static const struct
+    {
+        uint32_t id;
+        bool default_ignored;
+    } said[] = {
+        { CHECK_WARNING_ID_SHIFT_OP_PARENTHESES, false },
+        { CHECK_WARNING_ID_STRING_PLUS_INT, false },
+        { CHECK_WARNING_ID_UNUSED_PARAMETER, true },
+    };
+    bool ok = options->carets && !options->no_line_numbers && !options->caret_lines_given && !options->no_diagnostic_summary && !options->fatal_errors &&
+              !options->suppress_warnings && options->error_limit == BUSTER_PP_DEFAULT_ERROR_LIMIT &&
+              check_driver_tape_warnings(options) == CHECK_DRIVER_TAPE_WARNINGS_ALL;
+    for (uint32_t i = 0; ok && i < sizeof(said) / sizeof(said[0]); i += 1)
+    {
+        const CheckWarningCommandLine command = check_warning_command_line(options, said[i].id, said[i].default_ignored, false);
+        ok = !command.quiet && (command.severity == CHECK_WARNING_WARNING || (said[i].default_ignored && command.severity == CHECK_WARNING_IGNORE));
+    }
+    return ok;
 }
 
 // A unit the tape path didn't compile (`status`, c_tape_try_compile's, not 0) is the full pipeline's: one the path left
@@ -20424,7 +20483,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 tape_status = __builtin_expect(check_driver_tape_streams != NULL, 0) ? c_tape_stream_compile(&tape_request, check_driver_tape_stream_reader, check_driver_tape_streams) :
                               source_rows ? c_tape_try_compile_g(&tape_request) :
                               tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL ? c_tape_try_compile_w(&tape_request) : c_tape_try_compile(&tape_request);
-                if (tape_status == 1 && tape_reportable && !source_rows && check_driver_tape_streams == NULL && check_driver_tape_reports(&options))
+                if (tape_status == 1 && tape_reportable && !source_rows && check_driver_tape_streams == NULL &&
+                    (tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL ? check_driver_tape_wall_reports(&options) : check_driver_tape_reports(&options)))
                 {
                     // The unit again by the reporting variant (c_tape_r.c), which says the warning and writes the
                     // object; what it can't say exactly it leaves, with its own reason, for the full pipeline. It
@@ -20433,7 +20493,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                     tape_request.out_bail_reportable = NULL;
                     tape_request.say = check_driver_tape_say;
                     tape_request.say_context = &tape_said;
-                    tape_status = c_tape_try_compile_r(&tape_request);
+                    // (Under -Wall, the -Wall variant that reports, c_tape_wr.c, #4647.)
+                    tape_status = tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL ? c_tape_try_compile_wr(&tape_request) : c_tape_try_compile_r(&tape_request);
                 }
                 if (tape_status != 0)
                 {
