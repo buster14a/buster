@@ -75,6 +75,11 @@
 #define BUSTER_TAPE_CACHE_DECLS_MAX        1024u
 #define BUSTER_TAPE_CACHE_DECL_REPLAYS_MAX 4096u
 #define BUSTER_TAPE_CACHE_DECL_IDS_MAX     131072u
+#define BUSTER_TAPE_CACHE_CONDS_MAX        16u
+#define BUSTER_TAPE_CH_ITEMS_MAX           256u
+#define BUSTER_TAPE_CH_CONDS_MAX           192u
+#define BUSTER_TAPE_CH_SPAN                0u
+#define BUSTER_TAPE_CH_DEF_NOTDEF          1u
 #define BUSTER_TAPE_DECL_EXT_MAX           512u
 #define BUSTER_TAPE_DECL_TYPES_MAX         2048u
 #define BUSTER_TAPE_DECL_ENUMS_MAX         256u
@@ -209,6 +214,7 @@ struct TapePreambleSnap
     uint32_t front_string_bytes_off;
     uint32_t front_predef_slots_off;
     uint32_t front_predef_bloom_off;
+    uint32_t front_info_to_cache_off;
 
     // TapeCC summary.
     uint32_t cc_type_count;
@@ -504,6 +510,64 @@ struct TapeHeaderEntry
     uint32_t numbers_off;
     uint32_t strings_off;
     uint32_t string_bytes_off;
+    uint32_t nc_bloom_count;        // count of (TOKEN | OP_NOCOLLIDE) idents for upfront 8-wide bloom check
+    uint32_t nc_predef_count;       // subset of (TOKEN | OP_NOCOLLIDE) idents with BUSTER_HIDENT_MAY_PREDEF
+    uint32_t nc_hashes_off;         // uint32_t[nc_bloom_count]
+    uint32_t nc_lids_off;           // uint16_t[nc_bloom_count]
+    uint32_t nc_predef_lids_off;    // uint16_t[nc_predef_count]
+};
+
+// Layer 5b: AVX-512 bloom-indexed conditional-dispatch header (for unguarded multi-include headers).
+#define BUSTER_TAPE_CH_DU_MAX              16u
+
+typedef struct TapeCondBlock TapeCondBlock;
+struct TapeCondBlock
+{
+    uint8_t pos_name16[16];
+    uint8_t neg_name16[16];
+    uint32_t pos_hash;
+    uint32_t pos_off;
+    uint16_t pos_len;
+    uint16_t pos_sym;
+    uint32_t neg_hash;
+    uint32_t neg_off;
+    uint16_t neg_len;
+    uint16_t neg_sym;
+    uint32_t body_start;
+    uint32_t body_end;
+    uint8_t pos_predef;
+    uint8_t neg_predef;
+    uint8_t has_neg;
+    uint8_t item_slot;
+};
+
+typedef struct TapeCondItem TapeCondItem;
+struct TapeCondItem
+{
+    uint8_t kind;
+    uint8_t pad[3];
+    uint32_t a;
+    uint32_t b;
+};
+
+typedef struct TapeCondHeader TapeCondHeader;
+struct TapeCondHeader
+{
+    uint32_t item_count;
+    uint32_t cond_count;
+    uint32_t items_off;
+    uint32_t blocks_off;
+    uint32_t pos_hashes_off;
+    uint32_t predef_count;
+    uint32_t predef_idxs_off;
+    uint64_t blob_offset;
+    uint32_t du_count;              // >0: every CH_SPAN contains only simple #define/#undef over these symbols
+    uint8_t du_predef[BUSTER_TAPE_CH_DU_MAX];
+    uint16_t du_syms[BUSTER_TAPE_CH_DU_MAX];
+    uint32_t du_hashes[BUSTER_TAPE_CH_DU_MAX];
+    uint32_t du_offs[BUSTER_TAPE_CH_DU_MAX];
+    uint16_t du_lens[BUSTER_TAPE_CH_DU_MAX];
+    uint8_t du_name16[BUSTER_TAPE_CH_DU_MAX][16];
 };
 
 // Layer 5: per-lane transient recorder state active while recording one header.
@@ -885,6 +949,18 @@ struct CTapeLaneCache
     TapeDeclReplaySlot* decl_replays;
     uint32_t* decl_replay_ids;
 
+    // Layer 5b: bloom-indexed conditional-dispatch headers (#4638).
+    uint32_t cond_header_count;
+    uint8_t file_cond_idx[BUSTER_TAPE_CACHE_FILES_MAX];        // 0: untried, 1..CONDS_MAX: index+1, 255: ineligible
+    TapeCondHeader cond_headers[BUSTER_TAPE_CACHE_CONDS_MAX];
+    uint32_t cond_span_starts[BUSTER_TAPE_CH_ITEMS_MAX];
+    uint32_t cond_span_ends[BUSTER_TAPE_CH_ITEMS_MAX];
+    uint32_t cond_span_pos;
+    uint32_t cond_span_count;
+    uint32_t cond_span_cidx;
+    uint32_t cond_ran_mask;
+    uint32_t cond_ran_du_m[BUSTER_TAPE_CACHE_CONDS_MAX][BUSTER_TAPE_CH_DU_MAX];
+
     // Persistent string/name arena inside cache mmap (with packed 1-cache-line O(1) intern hash table).
     uint32_t names_used;
     uint32_t name_intern_count;
@@ -1093,6 +1169,8 @@ static void tape_cache_snaps_reset(CTapeLaneCache* cache)
     memset(cache->seen_edges, 0, sizeof(cache->seen_edges));
     cache->header_count = 0;
     cache->decl_count = 0;
+    cache->cond_header_count = 0;
+    memset(cache->file_cond_idx, 0, sizeof(cache->file_cond_idx));
     memset(cache->header_slice_head, 0, sizeof(cache->header_slice_head));
     memset(cache->header_taints, 0, sizeof(cache->header_taints));
     memset(cache->header_whole_taints, 0, sizeof(cache->header_whole_taints));

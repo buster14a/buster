@@ -188,7 +188,7 @@ static uint32_t tape_cache_capture_snap(CTapeLaneCache* cache, Tape* tape, const
         uint8_t* const blob = cache->blob_pool + blob_start;
         uint32_t off = 0;
         if (ok &&
-            tape_front_snap_capture_front(tape, snap, blob, blob_cap, &off, unread_ids, unread_count) &&
+            tape_front_snap_capture_front(tape, cache, snap, blob, blob_cap, &off, unread_ids, unread_count) &&
             tape_cc_snap_capture_cc(cc, cache, snap, blob, blob_cap, &off))
         {
             bool rep_ok = true;
@@ -381,6 +381,7 @@ static int c_tape_compile_cached(const CTapeRequest* request, const char* output
 #if !BUSTER_TAPE_VARIANT
             cache->decl_replay_count = 0u;
             cache->decl_replay_ids_used = 0u;
+            cache->cond_ran_mask = 0u;
 #endif
 
             Tape tape = { 0 };

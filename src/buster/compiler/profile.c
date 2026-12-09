@@ -1657,7 +1657,7 @@ static bool profile_start_unit(String8 file)
 {
     const String8 suffix = profile_string(".c");
     const bool source = file.length > suffix.length && memcmp(file.pointer + file.length - suffix.length, suffix.pointer, suffix.length) == 0;
-    return source && (profile_equal(file, profile_string("main.c")) || profile_starts_with(file, profile_string("main_unit_")));
+    return source && (profile_equal(file, profile_string("main.c")) || profile_starts_with(file, profile_string("main_unit_")) || profile_equal(file, profile_string("c_tape.c")));
 }
 
 // The field of `line` at *position, the blanks before it skipped, and *position past it.
