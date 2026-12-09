@@ -6142,7 +6142,7 @@ static const uint8_t tape_home_registers[8] = { TAPE_RBX, 12, 13, 14, 15, 0, 0, 
 // (fallthrough, musttail) starts a statement; any other attribute list there leaves, wider.
 static __attribute__((noinline, cold)) void tape_cc_substatement_declaration(TapeCC* cc, uint32_t kind)
 {
-    bool declaration = kind != TAPE_KW_EXTENSION && kind != TAPE_KW_ATTRIBUTE;
+    bool declaration = kind != TAPE_KW_EXTENSION && kind != TAPE_KW_ATTRIBUTE && !(kind == TAPE_IDENT && tape_cc_peek(cc, 1) == TAPE_COLON);
     if (kind == TAPE_KW_EXTENSION)
     {
         declaration = tape_cc_starts_type_at(cc, 1) || (tape_cc_peek(cc, 1) >= TAPE_KW_TYPEDEF && tape_cc_peek(cc, 1) <= TAPE_KW_STATIC_ASSERT);
@@ -6160,13 +6160,16 @@ static __attribute__((noinline, cold)) void tape_cc_substatement_declaration(Tap
 }
 
 // The first token of an if's, an else's, a loop's or a switch's body: a declaration's keyword or a typedef's name
-// (not as a label's) leaves (#4710). One test where the statement is a common one.
+// (not as a label's, which the cold path tells) leaves (#4710). One test, without a branch before it, where the
+// statement is a common one: a token that isn't a name reads the binding of identifier 0, the floating-point pragmas'
+// slot (BUSTER_TAPE_FP_SLOT), whose kind is always none.
 static inline void tape_cc_substatement(TapeCC* cc)
 {
     const uint32_t kind = tape_cc_peek(cc, 0);
-    const bool keyword = kind - TAPE_KW_VOID <= (uint32_t)(TAPE_KW_ALIGNAS - TAPE_KW_VOID) || kind == TAPE_KW_STATIC_ASSERT || kind == TAPE_KW_EXTENSION || kind == TAPE_KW_ATTRIBUTE;
-    const bool named = kind == TAPE_IDENT && cc->bindings[cc->data[cc->pos]].kind == TAPE_VALUE_TYPEDEF && tape_cc_peek(cc, 1) != TAPE_COLON;
-    if (__builtin_expect(keyword || named, 0))
+    const uint32_t name = cc->data[cc->pos] & (0u - (uint32_t)(kind == TAPE_IDENT));
+    const uint32_t declares = (uint32_t)(kind - TAPE_KW_VOID <= (uint32_t)(TAPE_KW_ALIGNAS - TAPE_KW_VOID)) | (uint32_t)(kind == TAPE_KW_STATIC_ASSERT) | (uint32_t)(kind == TAPE_KW_EXTENSION) |
+                              (uint32_t)(kind == TAPE_KW_ATTRIBUTE) | (uint32_t)(cc->bindings[name].kind == TAPE_VALUE_TYPEDEF);
+    if (__builtin_expect(declares != 0, 0))
     {
         tape_cc_substatement_declaration(cc, kind);
     }
@@ -6651,27 +6654,21 @@ static inline bool tape_cc_kind_changes(TapeValueKind bound, bool is_typedef)
     return ((changing >> bound) & 1u) != 0;
 }
 
-// Whether a block's declaration of a name bound as `bound` asks if that binding is its block's (#4713): a typedef's or a
-// static object's name bound at all; an automatic object's bound as a typedef, an enumerator or an object with
-// linkage or a static (an automatic one's is tape_cc_local_again's). An extern's or a function's is
-// tape_cc_block_linkage's.
-static inline bool tape_cc_block_rebound(TapeValueKind bound, uint32_t storage, uint32_t cls)
+// A block's declaration of a name bound already (#4713). It asks whether the binding is its block's for a typedef's or
+// a static object's name bound at all, and an automatic object's bound as a typedef, an enumerator, or an object with
+// linkage or a static (one bound as a local is tape_cc_local_again's); an extern's or a function's is
+// tape_cc_block_linkage's. In its block, a typedef again of the same type, but a variably modified one, is C11's
+// (tape_cc_typedef_again, as a file-scope one's); anything else is clang's redefinition. Whether it left.
+static __attribute__((noinline, cold)) bool tape_cc_block_again(TapeCC* cc, uint32_t name, uint32_t storage, uint32_t type, uint32_t cls)
 {
+    const TapeValue* const binding = cc->bindings + name;
     const uint32_t linked = (1u << TAPE_VALUE_TYPEDEF) | (1u << TAPE_VALUE_IMM) | (1u << TAPE_VALUE_DEPRECATED) | (1u << TAPE_VALUE_GLOBAL) | (1u << TAPE_VALUE_GLOBAL_GOT) |
                             (1u << TAPE_VALUE_TLS);
     const bool any = storage == TAPE_STORAGE_TYPEDEF || (storage == TAPE_STORAGE_STATIC && cls != TAPE_CLASS_FUNCTION);
     const bool automatic = !any && storage != TAPE_STORAGE_EXTERN && cls != TAPE_CLASS_FUNCTION;
     const uint32_t asked = any ? ~(1u << TAPE_VALUE_NONE) : automatic ? linked : 0u;
-    return ((asked >> bound) & 1u) != 0;
-}
-
-// A block's name declared again in that block: a typedef again of the same type, but a variably modified one, is
-// C11's (tape_cc_typedef_again, as a file-scope one's); anything else is clang's redefinition (#4713). Whether it left.
-static __attribute__((noinline, cold)) bool tape_cc_block_again(TapeCC* cc, uint32_t name, uint32_t storage, uint32_t type)
-{
-    const TapeValue* const binding = cc->bindings + name;
     const bool typedefs = storage == TAPE_STORAGE_TYPEDEF && binding->kind == TAPE_VALUE_TYPEDEF && !tape_cc_is_variable(cc, type) && !tape_cc_is_variable(cc, binding->type);
-    const bool again = tape_cc_binding_in_block(cc, name);
+    const bool again = ((asked >> binding->kind) & 1u) != 0 && tape_cc_binding_in_block(cc, name);
     if (again && typedefs)
     {
         if (binding->type != type)
@@ -7894,7 +7891,7 @@ static bool tape_cc_declaration(TapeCC* cc)
         {
             tape_cc_bail(cc, "a file-scope name declared again as another kind of symbol");
         }
-        else if (__builtin_expect(local && tape_cc_block_rebound(cc->bindings[name].kind, spec.storage, cls), 0) && tape_cc_block_again(cc, name, spec.storage, type))
+        else if (__builtin_expect((uint32_t)local & (uint32_t)(cc->bindings[name].kind != TAPE_VALUE_NONE), 0) && tape_cc_block_again(cc, name, spec.storage, type, cls))
         {
             // A block's name declared again in its block as another kind, or a typedef or a static again (#4713): it left.
         }
