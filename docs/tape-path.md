@@ -1198,7 +1198,9 @@ two causes:
 
 - **Carriage returns.** The RAD Debugger's own files end their lines with `\r\n`, and the reading took the `\r` for no
   white space: every condition in them (`#if COMPILER_MSVC`, `#if OS_WINDOWS`) went the full way. Its blanks are now
-  `front_is_blank`'s, C's. The full path's lines fell to 707-883 a unit.
+  `front_is_blank`'s, C's. The full path's lines fell to 707-883 a unit. A carriage return no newline follows ends a
+  line for clang (a line comment, a directive's line, a literal, `__LINE__`'s count): a file that has one leaves
+  (`front_has_lone_cr`, a 64-byte scan when the file is entered, #4689).
 - **Parentheses and the other operators.** `defined(__cplusplus) && (__cplusplus >= 201103L)`, lines continued by a
   splice, a comment after the condition. Such a line's tokens are now made straight from its text as the full path's
   expansion would give them (`front_condition_tokens`), and handed to `front_evaluate`, which the full path ends with

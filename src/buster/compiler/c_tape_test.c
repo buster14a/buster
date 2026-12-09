@@ -105,6 +105,34 @@ static const TapeTestOrder tape_test_orders[] = {
 
 static const TapeTestRefusal tape_test_refusals[] = {
     {
+        // A carriage return no newline follows ends a line for clang (#4689): the comment ends there and `r = 2;` is code.
+        .name = "a lone carriage return ending a line comment (#4689)",
+        .source = "int f(void)\n{\n    int r = 1; // one\r    r = 2;\n    return r;\n}\n",
+        .reason = "a carriage return that no newline follows",
+        .loud_too = true,
+    },
+    {
+        // The #define's line ends at the carriage return: `r = 2;` is code, not the macro's body.
+        .name = "a lone carriage return ending a #define (#4689)",
+        .source = "int f(void)\n{\n    int r = 1;\n#define UNUSED 1\r    r = 2;\n    return r;\n}\n",
+        .reason = "a carriage return that no newline follows",
+        .loud_too = true,
+    },
+    {
+        // The #else after the carriage return is its own line's directive: the group after it is read.
+        .name = "a lone carriage return before a skipped group's #else (#4689)",
+        .source = "int f(void)\n{\n    int r = 1;\n#if 0\n    r = 3;\r#else\n    r = 2;\n#endif\n    return r;\n}\n",
+        .reason = "a carriage return that no newline follows",
+        .loud_too = true,
+    },
+    {
+        // Two lines' ends for __LINE__.
+        .name = "lone carriage returns counted by __LINE__ (#4689)",
+        .source = "int a = __LINE__;\r\rint b = __LINE__;\n",
+        .reason = "a carriage return that no newline follows",
+        .loud_too = true,
+    },
+    {
         // Two definitions of one name, the second's by its asm label: clang's error.
         .name = "an asm label that defines a name the unit defines (#4620)",
         .source = "int target(int x) { return x + 1; }\n"
