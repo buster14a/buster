@@ -4633,6 +4633,12 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
     {
         tape_cc_call_record(cc, sym, attributes->format != 0 ? attributes->format : spec->attributes.format, attributes->nonnull | spec->attributes.nonnull);
     }
+    else if (__builtin_expect((attributes->format | spec->attributes.format) != 0, 0) && sym != 0)
+    {
+        // A format on a pointer to a function with static storage: a call through it names the pointer's symbol as a
+        // function's names its own, so its mark is the pointer's (#4725: clang checks those calls).
+        tape_cc_call_record(cc, sym, attributes->format != 0 ? attributes->format : spec->attributes.format, 0u);
+    }
     if (__builtin_expect((flags & (BUSTER_TAPE_ATTR_TARGET | BUSTER_TAPE_ATTR_ALWAYS_INLINE | BUSTER_TAPE_ATTR_FLATTEN)) != 0, 0) && is_function && sym != 0)
     {
         const bool own = attributes->target != 0;
@@ -7761,6 +7767,12 @@ static bool tape_cc_declaration(TapeCC* cc)
                                         spec.storage == TAPE_STORAGE_EXTERN ? TAPE_SUBJECT_EXTERN :
                                         local && spec.storage != TAPE_STORAGE_STATIC ? TAPE_SUBJECT_AUTOMATIC : TAPE_SUBJECT_OBJECT;
             tape_cc_attribute_subject(cc, declared_flags, type, subject, (spec.flags & BUSTER_TAPE_SPEC_INLINE) != 0);
+        }
+        // A format on a block's pointer to a function: clang checks the calls through it, which name no symbol the
+        // path keeps a mark for (#4725; wider: one never called).
+        if (__builtin_expect((spec.attributes.format | declarator.attributes.format) != 0, 0) && !declares_function && local && spec.storage != TAPE_STORAGE_TYPEDEF)
+        {
+            tape_cc_bail_warning(cc, "a format attribute on a block's pointer to a function, whose calls the path doesn't check (-Wformat)");
         }
         if (__builtin_expect(((spec.attributes.flags | declarator.attributes.flags) & BUSTER_TAPE_ATTR_ALIGNAS) != 0, 0) && spec.storage != TAPE_STORAGE_TYPEDEF &&
             cls != TAPE_CLASS_FUNCTION && wanted_align != 0 && wanted_align < tape_cc_align(cc, type))
