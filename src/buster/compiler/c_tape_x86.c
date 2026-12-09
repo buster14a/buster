@@ -510,6 +510,20 @@ struct TapePlaced
 };
 typedef struct TapePlaced TapePlaced;
 
+// A declaration's rarer attributes, which TapeAttributes holds by an index from 1 (TapeAttributes.rare,
+// tape_cc_rare_make) so that it stays 48 bytes and TapeSpec 64 (#4252): the unit's table only grows, and a copy of
+// the attributes shares its record.
+#define BUSTER_TAPE_RARE_MAX 4096u
+struct TapeRareAttributes
+{
+    uint32_t string_params;    // the parameters format_arg names, a bit each from 0: pointers to a character (#4351)
+    uint32_t section;          // 0, or a section attribute's string's index (Tape.strings) from 1 (#4252)
+    uint32_t constructor;      // 0, or a constructor attribute's priority from 1 (65536: none given), and
+    uint32_t destructor;       // a destructor's (#4252)
+    uint32_t no_builtin;       // 1 where clang's no_builtin attribute is (#4252)
+};
+typedef struct TapeRareAttributes TapeRareAttributes;
+
 typedef struct TapeOp TapeOp;
 struct TapeOp
 {
@@ -1267,6 +1281,8 @@ struct TapeCC
     uint32_t builtin_made_zeros; // a builtin's call's marks, as a function's call has them (tape_cc_call)
     struct TapePlaced* placed; // the symbols a section, constructor or destructor attribute placed (tape_cc_placed, #4252)
     uint32_t placed_count;
+    uint32_t rare_count;       // the records of rarer attributes (TapeAttributes.rare, #4252), the unit's
+    struct TapeRareAttributes* rare;
     uint32_t format_arm_top;
     uint32_t format_arm_stack[BUSTER_TAPE_FORMAT_ARMS * 2u];
     uint32_t format_set_count;

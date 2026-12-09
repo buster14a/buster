@@ -1785,9 +1785,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
   typedef or a function (the declarations' existing attribute tests), and `_Alignas` asking less than a file-scope
   object's type's alignment (beside the weak attribute's test). An attribute GCC knows (a GCC spelling in clang's
   `Attr.td`) between a function definition's declarator and its body is clang's `-Wgcc-compat`, and clang's own
-  there (`no_builtin`, `no_sanitize`, ...) aren't (#4252, `tape_cc_definition_attributes`, cold: the outermost
-  declarator holds its trailing attributes' tokens and reads their names where a `{` follows); under `-w` the path
-  takes either.
+  there (`no_builtin`, `no_sanitize`, ...) aren't (#4252, `tape_cc_definition_attributes`, cold: a declarator that
+  attributes end after its own parameters clears `TapeDeclarator.function_params`, which a definition tests already,
+  and sets `attributes_after`; the refused path reads the names back from the header `tape_cc_header_take` keeps, and
+  a header longer than it keeps, `BUSTER_TAPE_PRETTY_HEADER`'s tokens, leaves); under `-w` the path takes either.
 - **Objects and builtins**: `*` of a null pointer constant where clang's run-time diagnostics speak
   (`-Wnull-dereference`: the dereference's own case for a constant, from the unary operator alone, not `->`), an
   atomic builtin that changes a const object, and a builtin function's name cast to void instead of called.
@@ -1994,10 +1995,17 @@ is one test where the code is hot, without a branch inside, and a cold function 
   the function's address to `.init_array[.N]` or `.fini_array[.N]` at the unit's end, in the functions' order in
   `.text`; one on an object is `-Wignored-attributes`'. Every check is behind the attribute's own flag
   (`BUSTER_TAPE_ATTR_PLACED`) and `TapeCC.placed_count`, so a unit without one pays a test per declaration and
-  per function. `tests/tape/selfhost/placed.c` runs, and `tests/tape/linked/structors-*.c` crosses a section both
-  units name and both units' constructors and destructors with clang's objects. The named sections' headers follow
-  the object's fixed ones, those #4251's options add included (the thread-local sections, the CET note, the patch
-  table and its relocations), and their bytes follow those sections' (`tape_object_finish`). `test-tape`'s
+  per function. A section, the priorities, `no_builtin` and `format_arg`'s string parameters live in a unit's
+  `TapeRareAttributes` record, made on first use, which a `TapeAttributes` names by its `rare` index, so
+  `TapeAttributes` stays 48 bytes and `TapeSpec` 64 (as fields of their own they cost sqlite3.c's plain `-c` about
+  50,000 instructions); `constructor`, `destructor`, `no_builtin` and `weakref` are the attribute chain's last four
+  actions, which one test takes (`tape_cc_attribute_last`). A unit past the table's 4,096 records leaves, and
+  `tests/tape/selfhost/rare-records.c` fills all but six of them: `tape_test_rare_lane`'s lane of it and `placed.c`,
+  in both orders, checks that each unit starts its own table. `tests/tape/selfhost/placed.c` runs, and
+  `tests/tape/linked/structors-*.c` crosses a section both units name and both units' constructors and destructors
+  with clang's objects. The named sections' headers follow the object's fixed ones, those #4251's options add
+  included (the thread-local sections, the CET note, the patch table and its relocations), and their bytes follow
+  those sections' (`tape_object_finish`). `test-tape`'s
   `tape_test_placed_options` compiles `tests/tape/selfhost/placed-options.c` under seven sets of those options, with a
   thread-local object and without: each named section has clang's type and flags and its relocations their own
   section, no two sections' bytes overlap, the options' sections and symbols are as asked and the program runs; a
