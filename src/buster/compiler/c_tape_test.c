@@ -5480,10 +5480,14 @@ static uint32_t tape_test_pipe_ways[BUSTER_TAPE_PIPE_WAYS];
 static bool tape_test_pipe_thread;
 static uint64_t tape_test_pipe_total[BUSTER_TAPE_PIPE_WAYS];
 static uint64_t tape_test_pipe_compiles;
-// The -Wall variant's (#4250, c_tape_w.c): compiles by it, where tape_test_compile asks, and how many it wrote.
+// The -Wall variant's (#4250, c_tape_w.c): compiles by it, where tape_test_compile asks, and how many it wrote; with
+// -Wextra's checks too (CTapeRequest.wall_extra) where tape_test_wall_extra says, and how many of those it wrote.
 static bool tape_test_wall_variant;
+static bool tape_test_wall_extra;
 static uint64_t tape_test_wall_compiles;
 static uint64_t tape_test_wall_written;
+static uint64_t tape_test_wall_extra_compiles;
+static uint64_t tape_test_wall_extra_written;
 
 // The directories the compiles search, each for quoted and angled names alike: none, but for the search's own tests,
 // and which of them are system directories (NULL: none).
@@ -5517,6 +5521,7 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
         .avoid_huge_pages = tape_test_avoid_huge_pages,
         .tape_pipe = tape_test_pipe,
         .tape_pipe_thread = tape_test_pipe_thread,
+        .wall_extra = tape_test_wall_extra,
         .out_bail_reason = bail,
         .out_pipe_windows = tape_test_pipe_ways,
     };
@@ -5574,7 +5579,8 @@ static bool tape_test_piped(const TapeTestPaths* paths, const char* name, uint32
 }
 
 // The -Wall variant (#4250) at the path's window sizes and the tests': where it writes the source (it leaves one for a
-// warning -Wall turns on), its object is the plain unit's, byte for byte; its checks only ever leave.
+// warning -Wall turns on), its object is the plain unit's, byte for byte; its checks only ever leave. Every other window
+// size runs -Wextra's checks too (CTapeRequest.wall_extra), whose written objects are the plain ones as well.
 static bool tape_test_wall(const TapeTestPaths* paths, const char* name, const uint8_t* object, uint64_t size)
 {
     bool same = true;
@@ -5583,17 +5589,22 @@ static bool tape_test_wall(const TapeTestPaths* paths, const char* name, const u
     {
         const char* bail = NULL;
         uint64_t other_size = 0;
+        const bool extra = (w & 1u) != 0;
         tape_test_wall_variant = true;
+        tape_test_wall_extra = extra;
         const int status = tape_test_compile(paths, w == 0 ? 0u : tape_test_windows[w - 1u][0], w == 0 ? 0u : tape_test_windows[w - 1u][1], &bail);
         tape_test_wall_variant = false;
         tape_test_wall_compiles += 1;
+        tape_test_wall_extra_compiles += extra;
+        tape_test_wall_extra_written += extra && status == 0;
+        tape_test_wall_extra = false;
         uint8_t* const other = status == 0 ? tape_test_read(paths->object, &other_size) : NULL;
         same = status == 1 || (other != NULL && other_size == size && memcmp(other, object, (size_t)size) == 0);
         tape_test_wall_written += status == 0;
         if (!same)
         {
-            fprintf(stderr, "test-tape: %s: the -Wall variant, with windows of %u tokens, answered %d (%s) and its object differs from the plain unit's\n", name,
-                    w == 0 ? 0u : tape_test_windows[w - 1u][0], status, bail != NULL ? bail : "no reason");
+            fprintf(stderr, "test-tape: %s: the -Wall variant%s, with windows of %u tokens, answered %d (%s) and its object differs from the plain unit's\n", name,
+                    extra ? " with -Wextra's checks" : "", w == 0 ? 0u : tape_test_windows[w - 1u][0], status, bail != NULL ? bail : "no reason");
         }
         free(other);
     }
@@ -7921,11 +7932,13 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
 // the catalogue knows and -Werror= of one -Wall holds, beside -Wall and without -w, leave the path its units; -Werror=
 // of a group they don't already turn on, of a family the full pipeline doesn't implement, beside -w, and -Wno-error= of
 // an unknown name leave a unit to the full pipeline before the path reads it. A unit with a warning is the full
-// pipeline's either way. (Its diagnostics aren't shown.)
+// pipeline's either way. -Wextra (and -W) goes to the -Wall variant with -Wextra's checks, whose unused parameter
+// leaves. (Its diagnostics aren't shown.)
 static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
 {
 #define BUSTER_TAPE_TEST_CLEAN "int twice(int x) { return x + x; }\n"
 #define BUSTER_TAPE_TEST_UNUSED "int twice(int x) { int unused; return x + x; }\n"
+#define BUSTER_TAPE_TEST_PARAMETER "int first(int x, int y) { return x; }\n"
     static const struct
     {
         const char* options[4];
@@ -7944,9 +7957,17 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
         { { "-w", "-Wall", "-Werror=unused-variable" }, BUSTER_TAPE_TEST_CLEAN, 2 },
         { { "-Wall", "-Werror=shadow" }, BUSTER_TAPE_TEST_CLEAN, 2 },
         { { "-Wno-error=nonesuch" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        // -Wextra and -W, its old spelling, with -Wextra's checks (#4250's third slice).
+        { { "-Wextra" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-W" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wall", "-Wextra", "-Werror=sign-compare", "-Werror=unused-parameter" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wall", "-Wextra" }, BUSTER_TAPE_TEST_PARAMETER, 1 },
+        { { "-Wall" }, BUSTER_TAPE_TEST_PARAMETER, 0 },
+        { { "-Wall", "-Werror=sign-compare" }, BUSTER_TAPE_TEST_CLEAN, 2 },
     };
 #undef BUSTER_TAPE_TEST_CLEAN
 #undef BUSTER_TAPE_TEST_UNUSED
+#undef BUSTER_TAPE_TEST_PARAMETER
     bool ok = true;
     for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
     {
@@ -10322,8 +10343,9 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         {
             printf("test-tape: the tests may run on one CPU alone, where a compile has no thread for its front: the pipe was not tested\n");
         }
-        printf("test-tape: the -Wall variant wrote %llu of its %llu compiles, each the plain unit's object\n", (unsigned long long)tape_test_wall_written,
-               (unsigned long long)tape_test_wall_compiles);
+        printf("test-tape: the -Wall variant wrote %llu of its %llu compiles (%llu of the %llu with -Wextra's checks), each the plain unit's object\n",
+               (unsigned long long)tape_test_wall_written, (unsigned long long)tape_test_wall_compiles, (unsigned long long)tape_test_wall_extra_written,
+               (unsigned long long)tape_test_wall_extra_compiles);
         printf("test-tape: %u volatile programs accessed their objects as counted, each access at the object's width%s\n", (uint32_t)(sizeof(tape_test_volatiles) / sizeof(tape_test_volatiles[0])),
                cross_check ? " (and so did clang -O2's objects and the full pipeline's)" : "");
         printf("test-tape: -g: %u programs' objects are the plain ones with debug sections that read as they must%s, %u of them stopped at their marked lines with the frozen objects in scope\n", debugged,

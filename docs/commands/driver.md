@@ -267,10 +267,10 @@ says](tape.md#what-the-path-says-4403)). That is a plain `-c`, `-S` or link
 of one C file without `-g`, with the diagnostics' default layout (no
 `-fno-caret-diagnostics`, `-fno-diagnostics-show-line-numbers`, `-ferror-limit`
 or `-Wfatal-errors`). `-Wall` without `-g` goes to the path's -Wall variant
-(`c_tape_w.c`, #4250, [its section](tape.md#-wall-4250)), and the options that
-only change a printed diagnostic's severity (`-Werror`, `-Wno-error`,
-`-Wno-error=` of a known group, `-Werror=` of a group -Wall holds beside -Wall)
-leave the path its units. Any other `-W` option but `-w` sends the unit to the
+(`c_tape_w.c`, #4250, [its section](tape.md#-wall-4250)), `-Wextra` too, with
+its checks, and the options that only change a printed diagnostic's severity
+(`-Werror`, `-Wno-error`, `-Wno-error=` of a known group, `-Werror=` of a group
+-Wall or -Wextra holds beside it) leave the path its units. Any other `-W` option but `-w` sends the unit to the
 full pipeline before the path reads it, as do the options the driver lists beside the path's call
 (`c_checker_driver.c`). `--no-tape` (and `BUSTER_NO_TAPE`) sends the unit to the
 full pipeline alone, the control the tape path is compared with. `-g` goes to

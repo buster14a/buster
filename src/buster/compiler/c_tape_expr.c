@@ -4858,7 +4858,14 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
         {
             tape_cc_bail_warning(cc, "literal XOR the full pipeline checks (-Wxor-used-as-pow)");
         }
+#if BUSTER_TAPE_WALL
+        // (Which operands are truths, for -Wsign-compare's check in the comparison: tape_wall_compare.)
+        tape_wall_truths(cc, BUSTER_TAPE_TRUTH(cc, op.a, a) | (BUSTER_TAPE_TRUTH(cc, before, b) << 1));
+#endif
         tape_cc_binary(cc, op.token, cc->vtop - 1, cc->vtop);
+#if BUSTER_TAPE_WALL
+        tape_wall_truths(cc, 0);
+#endif
         cc->vtop -= 1;
         // (A signed << alone is -Wint-in-bool-context's: an unsigned one's truth is quiet.)
         cc->last = shape | (uint32_t)(op.token == TAPE_SHL && BUSTER_TAPE_LAST_WALL_SHIFT != 0 && tape_class_in(tape_cc_class(cc, cc->vtop->type), BUSTER_TAPE_CLASSES_SIGNED)) *

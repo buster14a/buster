@@ -995,8 +995,9 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   declarations it took with the units written since, 673 until the units written since then took 33, 706 until #4351's
   attribute units, 709 after them, 711 with #4377's atomic-alignment units `void-pointer-cast.c` and
   `cas16-aligned-list.c`, in 5,715 files, and 713 with #4345's two, its `tests/tape/pretty-function/signatures.c`
-  among them, 725 with 11 of #4293's writing fortify fixtures, and 767 now, with #4250's 41 `tests/tape/wall/` units,
-  which say nothing without -Wall) and c-testsuite's programs at 0 and 197: since step 1's checks
+  among them, 725 with 11 of #4293's writing fortify fixtures, 767 with #4250's 41 `tests/tape/wall/` units,
+  which say nothing without -Wall, and 773 now, with its six `tests/tape/extra/` units, which say nothing without
+  -Wextra) and c-testsuite's programs at 0 and 197: since step 1's checks
   (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
@@ -1023,7 +1024,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
   `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
   file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
-  path's -S text to its -c object") holds `tests/` at 0, 766 and 1 (705 until #4351's attribute units, 708 after them, 710 until #4345's two, 724 until #4250's `tests/tape/wall/` units; an inline definition beside an external
+  path's -S text to its -c object") holds `tests/` at 0, 772 and 1 (705 until #4351's attribute units, 708 after them, 710 until #4345's two, 724 until #4250's `tests/tape/wall/` units, 766 until its `tests/tape/extra/` units; an inline definition beside an external
   reference of its own name: two symbols of one name, which an assembler can't make), c-testsuite's programs at 0
   and 197 (with `-g --tape` too; 198 until #4383's `00025.c` left, as above), musl's `src/` at 0 and 1,372 with its
   build's options (1,153 silent units and the 219 whose `-S` says what their `-c` says, #4403), and SQLite's
@@ -1955,10 +1956,11 @@ code is instruction for instruction what it was (G2), and run its checks (`c_tap
   doesn't hold whole.
 
 Where the variant writes a unit, its object is the plain unit's, byte for byte: `test-tape` compiles every case by it
-at the path's window sizes and the tests' (`the -Wall variant wrote N of its M compiles, each the plain unit's
-object`), and sqlite3.c's and Lua's 34 files' objects are the plain ones. The correctness row ("Compare the tape path
+at the path's window sizes and the tests' (`the -Wall variant wrote N of its M compiles (K of the L with -Wextra's
+checks), each the plain unit's object`), and sqlite3.c's and Lua's 34 files' objects are the plain ones. The correctness row ("Compare the tape path
 with the full pipeline on tests/'s and c-testsuite's C files") runs the differential again with `-Wall`: `tests/` at 0
-and 654, c-testsuite's programs at 0 and 181, musl's `src/` with its build's options at 0 and 1,140.
+and 660 (654 until `tests/tape/extra/`'s six, which say nothing without -Wextra), c-testsuite's programs at 0 and 181,
+musl's `src/` with its build's options at 0 and 1,140.
 `tests/tape/wall/` has, for each family, a unit the variant leaves and one it writes.
 
 **Severity options.** `-Werror` and `-Wno-error`, `-Wno-error=` of a group the catalogue knows, and `-Werror=` of a
@@ -1969,10 +1971,37 @@ beside `-w` (clang keeps such a group an error through it), and `-Wno-error=` of
 still send the unit to the full pipeline first. A unit the reporting variant would write and print a warning for
 (#4403) is the full pipeline's under `-Werror`: tests/'s two `tape/reports/` units, of the plain `-c`'s 767. test-tape's
 `tape_test_warning_errors` holds each form to the unit it writes or leaves; the correctness row's `-Wall` run over
-`tests/` adds `-Werror -Wno-error=unused-variable -Werror=unused-label` and still writes 654.
+`tests/` adds `-Werror -Wno-error=unused-variable -Werror=unused-label` and still writes the `-Wall` count.
+
+**-Wextra.** `-Wextra` and `-W`, its old spelling, go to the -Wall variant too, with -Wextra's checks
+(`CTapeRequest.wall_extra`, set by `check_driver_tape_request`; -Wextra without -Wall runs -Wall's checks as well, which
+is wider), and `-Werror=` of a group -Wextra holds goes beside it. Of -Wextra's groups the full pipeline gives three
+(c_check_warning_policy.c's `wextra`; the others it doesn't implement, and `-Winitializer-overrides` is on by default),
+and the variant leaves for each:
+
+- **`-Wunused-parameter`**: a definition's named parameter its body never names. Its binding is tracked as a block's
+  object is (`tape_wall_parameter`, after `tape_cc_bind` in `tape_cc_parameters`), and the body's end asks. Wider for
+  a parameter marked `unused`, whose attribute the path doesn't keep.
+- **`-Wunused-but-set-parameter`**: one every use of sets, by `-Wunused-but-set-variable`'s rule.
+- **`-Wsign-compare`**: an integer comparison whose common type is unsigned and whose promoted operands differ in sign
+  (`tape_wall_compare`, from `tape_cc_binary` before its branches), quiet where the signed operand can't be negative (a
+  constant that isn't, a narrower unsigned type's value or a _Bool's, a truth: a comparison's, a logical operator's, a
+  `!`'s, which the reduction passes as `TapeWall.truths`), for `==` and `!=` with an unsigned constant below the common
+  type's sign bit, and for `s < 0u` and `s >= 0u`. Wider where the full pipeline's ranges prove more, as clang's do: a
+  sum or difference of non-negative operands (three of musl's units: `strverscmp.c`, `crypt_sha256.c`,
+  `crypt_sha512.c`), a mask, and two constants compared.
+
+The `(n) =` rule (a macro's assignment to its argument) now asks that no unary operator is under the parentheses:
+`*(p) = v` reads `p` (Lua's `lua_numbertointeger`), which `-Wunused-but-set-parameter` and `-variable` need. test-tape
+runs every other window size of the -Wall variant's compiles with -Wextra's checks (`(K of the N with -Wextra's
+checks)`), each written object the plain one. The correctness row runs the differential once more with `-Wall
+-Wextra`: `tests/` at 0 and 647, c-testsuite's programs at 0 and 179, musl's `src/` at 0 and 533 (of the 536 units the
+full pipeline compiles silently with them and the plain unit writes). `tests/tape/extra/` has a unit for each family
+and ones they write.
 
 ```sh
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 654 tests -- "${H[@]}" -Wall
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 660 tests -- "${H[@]}" -Wall
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 647 tests -- "${H[@]}" -Wall -Wextra
 ```
 
 What -Wall costs and gains, and the counts of the corpora it takes, are in [the design](../tape-path.md#-wall-4250).

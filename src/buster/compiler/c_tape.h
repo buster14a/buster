@@ -134,6 +134,7 @@ struct CTapeRequest
     bool tape_pipe;                  // the front on a thread of its own (c_tape_pipe.c, #3743), where the compile may run on two CPUs
     bool tape_pipe_thread;           // a test's, with tape_pipe: the front's thread started before the unit's first window, so that
                                      // a unit of one window, which starts none otherwise, runs through it too
+    bool wall_extra;                 // the -Wall variant's (c_tape_w.c) with -Wextra's checks too (#4250)
     void (*mark_stage)(void* context, uint32_t stage_id);
     void* clock_context;
     uint32_t stage_setup;

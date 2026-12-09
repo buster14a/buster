@@ -8309,6 +8309,7 @@ static void tape_cc_parameters(TapeCC* cc, const TapeType* function)
         if (name != 0)
         {
             tape_cc_bind(cc, name, binding);
+            BUSTER_TAPE_WALL_PARAMETER(cc, name);
         }
 #if BUSTER_TAPE_DWARF
         if (cc->bail == NULL)

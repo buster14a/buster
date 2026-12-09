@@ -4235,6 +4235,12 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
         ca = ca >= TAPE_CLASS_F80 ? tape_cc_decay_slow(cc, a, ca) : ca;
         cb = cb >= TAPE_CLASS_F80 ? tape_cc_decay_slow(cc, b, cb) : cb;
     }
+#if BUSTER_TAPE_WALL
+    if (token >= TAPE_LT && token <= TAPE_NE)
+    {
+        BUSTER_TAPE_WALL_COMPARE(cc, token, a, b, ca, cb);
+    }
+#endif
     if (__builtin_expect(!tape_class_in(ca, BUSTER_TAPE_CLASSES_INTEGER) || !tape_class_in(cb, BUSTER_TAPE_CLASSES_INTEGER), 0))
     {
         if (ca == TAPE_CLASS_F80 || cb == TAPE_CLASS_F80)

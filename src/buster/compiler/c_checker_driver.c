@@ -18082,7 +18082,9 @@ typedef enum CheckDriverWarm
 // printed, as the plain unit does for the default ones. Options that only change a printed diagnostic's severity
 // change nothing the path writes: `-Werror` and `-Wno-error`, `-Wno-error=` of a group the catalogue knows (an unknown
 // one is a warning of its own), and `-Werror=` of a group -Wall holds, beside -Wall and without `-w` (it also turns
-// the group on, and clang keeps it an error through `-w`).
+// the group on, and clang keeps it an error through `-w`). `-Wextra` (and `-W`, its old spelling) goes to the -Wall
+// variant too, with -Wextra's checks (CTapeRequest.wall_extra, check_driver_tape_extra), and `-Werror=` of a group it
+// holds beside it.
 typedef enum CheckDriverTapeWarnings
 {
     CHECK_DRIVER_TAPE_WARNINGS_NONE,
@@ -18095,6 +18097,7 @@ static CheckDriverTapeWarnings check_driver_tape_warnings(const PPOptions* optio
     bool taken = true;
     bool quiet = options->suppress_warnings;
     bool all = false;
+    bool extra = false;
     bool raised = true;
     bool named_error = false;
     for (uint32_t i = 0; i < options->semantic_warning_option_count; i += 1)
@@ -18102,19 +18105,39 @@ static CheckDriverTapeWarnings check_driver_tape_warnings(const PPOptions* optio
         const char* const option = options->semantic_warning_options[i];
         const bool w = strcmp(option, "-w") == 0;
         const bool wall = strcmp(option, "-Wall") == 0;
+        const bool wextra = strcmp(option, "-Wextra") == 0 || strcmp(option, "-W") == 0;
         const bool errors = strcmp(option, "-Werror") == 0 || strcmp(option, "-Wno-error") == 0;
         const bool demoted = strncmp(option, "-Wno-error=", 11) == 0;
         const bool error = strncmp(option, "-Werror=", 8) == 0;
         const bool known = (demoted || error) && pp_warning_option_known(pp_warning_option(option));
-        const uint32_t group = error ? pp_warning_group_index(option + 8) : UINT32_MAX;
-        taken = taken && (w || wall || errors || known);
+        taken = taken && (w || wall || wextra || errors || known);
         quiet = quiet || w;
         all = all || wall;
-        raised = raised && (!error || (group != UINT32_MAX && pp_warning_group_holds(pp_warning_group_index("all"), group) && pp_warning_unimplemented_index(option + 8) == UINT32_MAX));
+        extra = extra || wextra;
         named_error = named_error || error;
     }
-    taken = taken && raised && (!named_error || (all && !quiet));
-    return !taken ? CHECK_DRIVER_TAPE_WARNINGS_NONE : all && !quiet ? CHECK_DRIVER_TAPE_WARNINGS_ALL : CHECK_DRIVER_TAPE_WARNINGS_PLAIN;
+    // Which group holds a -Werror='s, once the command's -Wall and -Wextra are known.
+    for (uint32_t i = 0; taken && named_error && i < options->semantic_warning_option_count; i += 1)
+    {
+        const char* const option = options->semantic_warning_options[i];
+        const uint32_t group = strncmp(option, "-Werror=", 8) == 0 ? pp_warning_group_index(option + 8) : UINT32_MAX;
+        const bool held = group != UINT32_MAX && pp_warning_unimplemented_index(option + 8) == UINT32_MAX &&
+                          ((all && pp_warning_group_holds(pp_warning_group_index("all"), group)) || (extra && pp_warning_group_holds(pp_warning_group_index("extra"), group)));
+        raised = raised && (strncmp(option, "-Werror=", 8) != 0 || held);
+    }
+    taken = taken && raised && (!named_error || ((all || extra) && !quiet));
+    return !taken ? CHECK_DRIVER_TAPE_WARNINGS_NONE : (all || extra) && !quiet ? CHECK_DRIVER_TAPE_WARNINGS_ALL : CHECK_DRIVER_TAPE_WARNINGS_PLAIN;
+}
+
+// Whether the command asks for -Wextra (or -W): the -Wall variant then runs -Wextra's checks too (CTapeRequest.wall_extra).
+static bool check_driver_tape_extra(const PPOptions* options)
+{
+    bool extra = false;
+    for (uint32_t i = 0; i < options->semantic_warning_option_count; i += 1)
+    {
+        extra = extra || strcmp(options->semantic_warning_options[i], "-Wextra") == 0 || strcmp(options->semantic_warning_options[i], "-W") == 0;
+    }
+    return extra;
 }
 
 static void check_driver_tape_mark_stage(void* context, uint32_t stage_id)
@@ -18476,6 +18499,7 @@ static CTapeRequest check_driver_tape_request(const PPOptions* options, const PP
         .trigraphs = options->trigraphs,
         .raw_strings = (uint8_t)(((raw_strings & C_TOKENIZER_RAW_STRINGS) != 0 ? 1u : 0u) + ((raw_strings & C_TOKENIZER_UTF_RAW_STRINGS) != 0 ? 1u : 0u)),
         .quiet = quiet || options->suppress_warnings,
+        .wall_extra = check_driver_tape_extra(options),
         .freestanding = options->freestanding,
         .avoid_huge_pages = arena_pages_busy,
         .feature_query = check_driver_tape_feature,

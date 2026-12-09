@@ -33,6 +33,19 @@
 //       builder's: read from the tokens beside a logical operator or an equality (below, tape_wall_logic)
 //   -Wunknown-pragmas  in the front: a #pragma no handler knows (front_pragma_unknown), which leaves there
 //
+// With -Wextra too (CTapeRequest.wall_extra, #4250's third slice; -Wextra alone runs -Wall's checks as well, wider), its
+// three the full pipeline gives (c_check_warning_policy.c's `wextra`):
+//
+//   -Wunused-parameter  a definition's named parameter its body never names (check_input_binding_answers' `parameter`),
+//       wider for one marked unused, whose attribute the path doesn't keep
+//   -Wunused-but-set-parameter  one every use of sets, by -Wunused-but-set-variable's rule (the full pipeline's asks a
+//       scalar whose address isn't taken, which the path's reading of a setting gives, and leaves a record's too)
+//   -Wsign-compare  a comparison of integers whose common type is unsigned and whose operands' promoted types differ in
+//       sign (check_common_sign_compare), but where the signed operand can't be negative: a constant that isn't, a value
+//       of a narrower unsigned type or _Bool, a truth (a comparison's, a logical operator's, a `!`'s); for == and != an unsigned constant whose bits the common
+//       type's sign bit doesn't reach, and a relational operator's unsigned 0 that makes it clang's tautology (wider
+//       where the full pipeline's ranges prove more: a mask's, a cast's, a remainder's)
+//
 // The words: one a name (TapeWall.words), the block's binding's, which a binding in a block saves beside its undo
 // record (TapeWall.undone) and its scope's end checks and gives back.
 
@@ -41,6 +54,7 @@
 
 #define BUSTER_TAPE_WALL_TRACKED 0x01u // a block's object or typedef its scope's end asks about
 #define BUSTER_TAPE_WALL_NAMED 0x02u   // named since its declaration
+#define BUSTER_TAPE_WALL_PARAM 0x04u // a definition's parameter (-Wextra's)
 #define BUSTER_TAPE_WALL_UNSET 0x08u   // a plain scalar automatic object nothing has written yet
 #define BUSTER_TAPE_WALL_STATIC 0x10u  // a file-scope function or object with internal linkage
 #define BUSTER_TAPE_WALL_LISTED 0x20u  // in TapeWall.statics
@@ -86,6 +100,8 @@ struct TapeWall
     uint32_t last_set;         // the name whose setting by the last assignment, ++ or -- counted a read (0: none)
     uint32_t target_counted;   // the name just read is an assignment's target whose setting counted a read
     uint32_t jumps;            // the returns, breaks and gotos read
+    bool extra;                // -Wextra's checks too (CTapeRequest.wall_extra)
+    uint32_t truths;           // a comparison's operands that are truths, 1 the left's and 2 the right's, while it reduces
     uint32_t loop_count;
     TapeWallLoop loops[BUSTER_TAPE_WALL_LOOPS];
 };
@@ -103,6 +119,7 @@ static bool tape_wall_init(TapeCC* cc, TapeArena* arena)
         wall->undone = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_UNDO_MAX * 4u);
         wall->statics = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * 4u);
         ok = wall->words != NULL && wall->undone != NULL && wall->statics != NULL;
+        wall->extra = cc->request->wall_extra;
     }
     cc->wall = wall;
     return ok;
@@ -193,8 +210,10 @@ static __attribute__((noinline)) void tape_wall_named(TapeCC* cc, const uint8_t*
     const bool part = next == TAPE_LBRACKET || next == TAPE_DOT || next == TAPE_ARROW || next == TAPE_LPAREN;
     const bool unary = op->kind == TAPE_OP_UNARY;
     const uint32_t prefix = unary && !part ? op->token : 0u;
-    // `(n) = `, a macro's assignment to its argument: the name alone in parentheses is the target.
-    const bool parenthesized = next == TAPE_RPAREN && op->kind == TAPE_OP_PAREN && op->token == 0 && at[2] >= TAPE_ASSIGN && at[2] <= TAPE_PIPE_ASSIGN;
+    // `(n) = `, a macro's assignment to its argument: the name alone in parentheses is the target, but under a unary
+    // operator, `*(p) = `, which sets what it points to and reads p.
+    const bool parenthesized = next == TAPE_RPAREN && op->kind == TAPE_OP_PAREN && op->token == 0 && op[-1].kind != TAPE_OP_UNARY &&
+                               at[2] >= TAPE_ASSIGN && at[2] <= TAPE_PIPE_ASSIGN;
     const uint32_t setting = parenthesized ? at[2] : next;
     const bool assigned = setting == TAPE_ASSIGN && !unary;
     const bool compound = setting > TAPE_ASSIGN && setting <= TAPE_PIPE_ASSIGN && !unary;
@@ -280,9 +299,69 @@ static inline void tape_wall_bind(TapeCC* cc, uint32_t ident, uint32_t undo)
 
 static __attribute__((noinline, cold)) void tape_wall_unused(TapeCC* cc, uint32_t word)
 {
+    const bool named = (word & BUSTER_TAPE_WALL_NAMED) != 0;
     tape_cc_bail_warning(cc, (word & BUSTER_TAPE_WALL_TYPEDEF) != 0 ? "a block's typedef its scope never names (-Wunused-local-typedef)" :
-                             (word & BUSTER_TAPE_WALL_NAMED) == 0 ? "a block's object its scope never names (-Wunused-variable)" :
-                                                                    "a block's object its scope only sets (-Wunused-but-set-variable)");
+                             (word & BUSTER_TAPE_WALL_PARAM) != 0 ? (named ? "a parameter its function only sets (-Wunused-but-set-parameter)" :
+                                                                                 "a parameter its function never names (-Wunused-parameter)") :
+                             !named ? "a block's object its scope never names (-Wunused-variable)" :
+                                      "a block's object its scope only sets (-Wunused-but-set-variable)");
+}
+
+// A definition's named parameter, just bound (tape_cc_parameters): with -Wextra, its body's end asks about it as about a
+// block's object.
+static void tape_wall_parameter(TapeCC* cc, uint32_t ident)
+{
+    TapeWall* const wall = cc->wall;
+    wall->words[ident] = wall->extra ? (BUSTER_TAPE_WALL_TRACKED | BUSTER_TAPE_WALL_PARAM) : 0u;
+}
+
+// The operands of the binary operator about to reduce that are truths (1 the left one, 2 the right one), 0 after it.
+static inline void tape_wall_truths(TapeCC* cc, uint32_t truths)
+{
+    cc->wall->truths = truths;
+}
+
+// An integer comparison's operands `a` and `b`, of classes `ca` and `cb`, before their promotions (tape_cc_binary):
+// with -Wextra, one whose common type is unsigned and whose promoted operands differ in sign leaves (-Wsign-compare),
+// but where the signed operand can't be negative, or the unsigned one or the operator makes clang quiet (above).
+static __attribute__((noinline)) void tape_wall_compare(TapeCC* cc, uint32_t token, const TapeValue* a, const TapeValue* b, uint32_t ca, uint32_t cb)
+{
+    const uint64_t integers = BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_WIDE128;
+    const uint64_t signs = BUSTER_TAPE_CLASSES_SIGNED | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I128);
+    if (cc->wall->extra && tape_class_in(ca, integers) && tape_class_in(cb, integers))
+    {
+        const uint32_t pa = tape_class_promote(ca);
+        const uint32_t pb = tape_class_promote(cb);
+        const bool sa = tape_class_in(pa, signs);
+        const bool sb = tape_class_in(pb, signs);
+        const uint32_t size_a = tape_class_sizes[pa];
+        const uint32_t size_b = tape_class_sizes[pb];
+        // The usual conversions: the wider operand's sign, at one width a signed type only where both are.
+        const bool common_signed = size_a != size_b ? (size_a > size_b ? sa : sb) : (sa && sb);
+        if (!common_signed && sa != sb)
+        {
+            const TapeValue* const s = sa ? a : b;
+            const TapeValue* const u = sa ? b : a;
+            const bool truth = ((cc->wall->truths >> (sa ? 0u : 1u)) & 1u) != 0;
+            const uint32_t original = sa ? ca : cb;
+            const uint32_t bits = (size_a > size_b ? size_a : size_b) * 8u;
+            const uint64_t mask = bits >= 64u ? UINT64_MAX : (UINT64_C(1) << bits) - 1u;
+            const bool narrow_unsigned = original == TAPE_CLASS_U8 || original == TAPE_CLASS_U16 || original == TAPE_CLASS_BOOL;
+            bool quiet = (s->kind == TAPE_VALUE_IMM && s->imm >= 0) || narrow_unsigned || s->kind == TAPE_VALUE_FLAGS || truth;
+            if (!quiet && u->kind == TAPE_VALUE_IMM && bits <= 64u)
+            {
+                const uint64_t value = (uint64_t)u->imm & mask;
+                // (With the signed operand on the left: `s < 0u` and `s >= 0u` are clang's unsigned zero's tautology.)
+                const uint32_t op = sa ? token : tape_token_swapped[token];
+                quiet = (token == TAPE_EQ || token == TAPE_NE) ? value < (UINT64_C(1) << (bits - 1u)) :
+                                                                 value == 0 && (op == TAPE_LT || op == TAPE_GE);
+            }
+            if (!quiet)
+            {
+                tape_cc_bail_warning(cc, "a comparison of integers of different signs (-Wsign-compare)");
+            }
+        }
+    }
 }
 
 // The binding goes at its scope's end: an object never named or only set, a typedef never named, leaves.

@@ -13,7 +13,8 @@
 // scope's end; a block's declaration and a file-scope one; a plain assignment's operator and its end; a function's
 // start and end and the unit's end; a label's use, a jump; a for statement's condition, step, body and end; && and ||, a
 // subscript, a truth's operand; a typedef's name read as a specifier; an expression's bottom (its mode), and a comma's
-// left operand discarded.
+// left operand discarded. With -Wextra (#4250's third slice, CTapeRequest.wall_extra): a definition's parameter bound, and
+// an integer comparison's operands.
 
 #ifndef BUSTER_C_TAPE_WALL_H
 #define BUSTER_C_TAPE_WALL_H
@@ -68,10 +69,15 @@ static void tape_wall_index(TapeCC* cc, const TapeValue* base, const TapeValue* 
 static void tape_wall_truth(TapeCC* cc, uint32_t shape);
 static void tape_wall_typedef_named(TapeCC* cc, uint32_t ident);
 static void tape_wall_discarded(TapeCC* cc, uint32_t shape);
+static void tape_wall_parameter(TapeCC* cc, uint32_t ident);
+static void tape_wall_compare(TapeCC* cc, uint32_t token, const TapeValue* a, const TapeValue* b, uint32_t ca, uint32_t cb);
+static inline void tape_wall_truths(TapeCC* cc, uint32_t truths);
 
 #define BUSTER_TAPE_WALL_NAME(cc, at, data) tape_wall_name((cc), (at), (data))
 #define BUSTER_TAPE_WALL_USE(cc, ident, use) tape_wall_use((cc), (ident), (use))
 #define BUSTER_TAPE_WALL_BIND(cc, ident, undo) tape_wall_bind((cc), (ident), (undo))
+#define BUSTER_TAPE_WALL_PARAMETER(cc, ident) tape_wall_parameter((cc), (ident))
+#define BUSTER_TAPE_WALL_COMPARE(cc, token, a, b, ca, cb) tape_wall_compare((cc), (token), (a), (b), (ca), (cb))
 #define BUSTER_TAPE_WALL_UNBIND(cc, ident, undo) tape_wall_unbind((cc), (ident), (undo))
 #define BUSTER_TAPE_WALL_LOCAL(cc, ident, declare, type, initialized, attributes) tape_wall_local((cc), (ident), (declare), (type), (initialized), (attributes))
 #define BUSTER_TAPE_WALL_INITIALIZED(cc, ident) tape_wall_initialized((cc), (ident))
@@ -101,6 +107,8 @@ static void tape_wall_discarded(TapeCC* cc, uint32_t shape);
 #define BUSTER_TAPE_WALL_NAME(cc, at, data) ((void)0)
 #define BUSTER_TAPE_WALL_USE(cc, ident, use) ((void)0)
 #define BUSTER_TAPE_WALL_BIND(cc, ident, undo) ((void)0)
+#define BUSTER_TAPE_WALL_PARAMETER(cc, ident) ((void)0)
+#define BUSTER_TAPE_WALL_COMPARE(cc, token, a, b, ca, cb) ((void)0)
 #define BUSTER_TAPE_WALL_UNBIND(cc, ident, undo) ((void)0)
 #define BUSTER_TAPE_WALL_LOCAL(cc, ident, declare, type, initialized, attributes) ((void)0)
 #define BUSTER_TAPE_WALL_INITIALIZED(cc, ident) ((void)0)
