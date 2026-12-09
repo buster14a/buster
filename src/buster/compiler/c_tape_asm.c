@@ -167,7 +167,13 @@ static void tape_asm_cache(TapeCC* cc, const char* text, uint32_t length, const 
 {
     if (cc->asm_cache == NULL)
     {
+        // (A lane's arena is reused unit after unit, so its pages may hold an earlier unit's bytes.)
         cc->asm_cache = (TapeAsmCache*)tape_arena_span(cc->arena, sizeof(TapeAsmCache));
+        if (cc->asm_cache != NULL)
+        {
+            cc->asm_cache->count = 0;
+            cc->asm_cache->used = 0;
+        }
     }
     TapeAsmCache* const cache = cc->asm_cache;
     if (cache != NULL && cache->count < BUSTER_TAPE_ASM_CACHE && (uint64_t)cache->used + length + code->size <= BUSTER_TAPE_ASM_CACHE_BYTES)

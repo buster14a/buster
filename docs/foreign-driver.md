@@ -54,11 +54,15 @@ the rest, and the scripts' inputs. A link of a few objects so runs on one lane
 and opens each input once, as with `--lanes 1`.
 
 The command's threads are its session's (#905, "The session owns the threads"
-in the linker's design): started once, right after its arguments and before any
-input is opened, as many as the link may take (`--lanes N`'s, at most one per
-CPU, or 8, at most one per core), none for one; lane 0 creates lane 1, which
-without `--lanes` counts the cores from sysfs' sibling lists, a read per core
-off lane 0's path (`lane_core_count`), creates the others
+in the linker's design): started once as many as the link will take
+(`--lanes N`'s, at most one per CPU, or without `--lanes` the lanes its first
+inputs' objects paid for, at most 8 and one per core), none for one; without
+`--lanes`, lane 0 probes the first inputs (`foreign_open_first` up to
+`BUSTER_FOREIGN_DRIVER_LANE_BYTES`) before creating any session threads so
+small links spawn zero worker threads, and otherwise continues opening while
+workers start (#4273). When more than one lane is asked for, lane 0 creates
+lane 1, which without `--lanes` counts the cores from sysfs' sibling lists, a
+read per core off lane 0's path (`lane_core_count`), creates the others
 (`BUSTER_LANE_SESSION_LAZY`), and lane 0 learns how they started before the
 link sets its lanes up. The three stages are rounds of the link's flow on them
 in turn (a `LaneFlow`, `lane.c`): lane 0 links alone and runs its part of each

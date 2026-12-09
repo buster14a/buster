@@ -128,6 +128,13 @@ struct CTapeAsmCode
     uint32_t fixup_count;
 };
 
+// A per-lane reusable cache across multi-file compiles (--lanes): persistent arena spans, predefines index, header
+// file bytes/resolutions, and sound leading-#include preamble snapshots. Opaque to callers; one per lane (never shared
+// across threads concurrently).
+typedef struct CTapeLaneCache CTapeLaneCache;
+CTapeLaneCache* c_tape_lane_cache_create(void);
+void c_tape_lane_cache_destroy(CTapeLaneCache* cache);
+
 typedef struct CTapeRequest CTapeRequest;
 struct CTapeRequest
 {
@@ -224,6 +231,9 @@ struct CTapeRequest
     // symbol but the statement's asm goto labels (BUSTER_C_TAPE_ASM_GOTO_PREFIX). NULL: a template of any instruction
     // leaves the unit. c_tape_assemble is the compiler's.
     bool (*assemble)(const uint8_t* text, uint64_t length, CTapeAsmCode* code, const char** reason);
+    // Optional per-lane persistent cache (c_tape_lane_cache_create): reuses arena pages, predefines, header files,
+    // and sound preamble snapshots across multi-file units on the same lane. NULL for single-unit compiles.
+    CTapeLaneCache* lane_cache;
 };
 
 // CTapeRequest.assemble's function: the template assembled by assembler.c's asm_assemble, on a scratch arena of the
