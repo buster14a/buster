@@ -736,11 +736,6 @@ struct TapeCC
     uint32_t const_pending_start;
     uint32_t const_pending_outer;
     uint32_t const_pending_held;
-    // Variable length arrays (c_tape_vla.c, #4244): their state, made at a unit's first; a parameter's array suffix:
-    // the names of the parameters before it in its list.
-    struct TapeVlas* vlas;
-    const uint32_t* vla_names;
-    uint32_t vla_name_count;
     // What code that isn't kept did that its bytes don't show (#4122): a volatile object's read it skipped, a comma's
     // left operand that isn't a constant. __builtin_constant_p's argument starts it at 0 (tape_cc_constant_p).
     uint32_t unseen;
@@ -1135,6 +1130,11 @@ struct TapeCC
     struct TapeReport* report;
     uint32_t report_pending;
 #endif
+    // Variable length arrays (c_tape_vla.c, #4244): their state, made at a unit's first; a parameter's array suffix:
+    // the names of the parameters before it in its list.
+    struct TapeVlas* vlas;
+    const uint32_t* vla_names;
+    uint32_t vla_name_count;
     TapeLiteralSlot literal_sets[1u << BUSTER_TAPE_LITERAL_SET_BITS][2];
 #if !BUSTER_TAPE_DWARF
     // What a push on the full stack of open statements writes (tape_cc_control_push), which nothing reads: the unit's

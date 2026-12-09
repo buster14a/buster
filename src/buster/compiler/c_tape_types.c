@@ -5340,8 +5340,9 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_const_resolve(TapeCC* cc
 // tape_cc_declaration's declarator past the plain ones: its own outermost array's size the folder doesn't read waits
 // (TapeCC.array_declaration) and is read here by the expression's engine (c_tape_constants.c). Only tape_cc_declaration
 // calls it, which the engine never does. `variable`: the size may be a variable length array's (c_tape_vla.c).
-static __attribute__((noinline)) void tape_cc_declaration_complex(TapeCC* cc, uint32_t base, TapeDeclarator* out, bool variable)
+static __attribute__((noinline)) void tape_cc_declaration_complex(TapeCC* cc, uint32_t base, TapeDeclarator* out, const TapeSpec* spec)
 {
+    const bool variable = cc->scope_depth != 0 && spec->storage != TAPE_STORAGE_STATIC && spec->storage != TAPE_STORAGE_EXTERN;
     cc->array_declaration = 1;
     tape_cc_declarator_complex(cc, base, out);
     cc->array_declaration = 0;
@@ -5355,7 +5356,7 @@ static __attribute__((noinline)) void tape_cc_declaration_complex(TapeCC* cc, ui
 }
 
 // A declaration's declarator (tape_cc_declaration): tape_cc_declarator's, but for the complex one's sizes.
-static inline void tape_cc_declaration_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out, bool variable)
+static inline void tape_cc_declaration_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out, const TapeSpec* spec)
 {
     memset(out, 0, sizeof(*out));
     out->type = base;
@@ -5372,7 +5373,7 @@ static inline void tape_cc_declaration_declarator(TapeCC* cc, uint32_t base, Tap
     }
     else if (!tape_cc_fast_fn_declarator(cc, base, out))
     {
-        tape_cc_declaration_complex(cc, base, out, variable);
+        tape_cc_declaration_complex(cc, base, out, spec);
     }
 }
 

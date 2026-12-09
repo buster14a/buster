@@ -6380,8 +6380,7 @@ static bool tape_cc_declaration(TapeCC* cc)
         const uint32_t star_arrays = cc->star_arrays;
         // (Its outermost array's size the folder doesn't read is read by the engine there, c_tape_constants.c; a block's
         // object's or typedef's may be variable, c_tape_vla.c.)
-        // (Without a branch: every declaration passes here.)
-        tape_cc_declaration_declarator(cc, spec.type, &declarator, (bool)((uint32_t)local & (uint32_t)(spec.storage != TAPE_STORAGE_STATIC) & (uint32_t)(spec.storage != TAPE_STORAGE_EXTERN)));
+        tape_cc_declaration_declarator(cc, spec.type, &declarator, &spec);
         if (cc->header_held != 0)
         {
             tape_cc_header_take(cc, declarator.name);
