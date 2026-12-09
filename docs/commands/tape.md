@@ -100,8 +100,8 @@ BUSTER_TEST_TAPE_BAILS=bails.txt ./build/compiler -c file.c -o file.o
 each unit the path leaves. With `-MD` and its kin the path writes the dependency rule itself, the full
 pipeline's byte for byte (and a unit it leaves goes to the full pipeline with
 them). `-Wall` goes to the path's -Wall variant (#4250, [-Wall](#-wall-4250)), which
-leaves a unit wherever a warning -Wall turns on could be printed; any other `-W`
-option but `-w` sends a unit to the full pipeline before this path is tried.
+leaves a unit wherever a warning -Wall turns on could be printed, as with `-Wextra`, `-Wpedantic` and `-Wformat=2`
+(#4648); any other `-W` option but `-w` sends a unit to the full pipeline before this path is tried.
 
 ```sh
 ./build/compiler -Wall -c file.c -o file.o   # the -Wall variant: the plain unit's object, or the full pipeline's
@@ -1337,6 +1337,21 @@ type names, which read specifiers and declarators, so **types never call the eng
 - **Integer constant expressions:** the engine folds floating arithmetic, which C's integer constants don't have
   (`int a[(int)(1.0 + 2.0)]` is a variable length array to clang): a floating constant leaves unless it is a cast's
   immediate operand, the cast to integer keywords alone, or sizeof's or `_Generic`'s whole operand.
+- **Operands a constant condition skips** (#4671): the engine folds `1 || g`, `0 && f()` and `1 ? 2 : g`, whose
+  skipped operand names an object or calls a function, but none is an integer constant expression (C11 6.6p3, clang's
+  `CheckICE`: an operand that isn't a constant's counts whether it is evaluated or not; inside sizeof it doesn't).
+  Where `tape_cc_const_resolve` reads the size (`TapeCC.const_ice`), the engine's three skips (`&&` and `||`'s right
+  operand, `?:`'s other arm) check the operand they discard (`tape_cc_const_skipped`, cold, behind a byte that only
+  those branches test): one that isn't a constant makes a block's object or typedef a variable length array, as
+  clang's is (`long a[1 || g] = { 0 };` then leaves as any initialized one does: the full pipeline refuses it), and
+  any other array, which clang folds with `-Wgnu-folding-constant`, leaves the unit (`tape_cc_bail_warning`; under
+  `-w` the path folds it as the full pipeline does). The other constant contexts agree with the full pipeline as they
+  are: an enumerator's value, a bit-field's width, a member's array and a type name's array are the folder's alone,
+  which leaves at the name; a case label and `_Static_assert` fold silently in clang, the full pipeline and the path
+  alike (clang says `-Wgnu-folding-constant` there only under `-pedantic` or the option, which send the unit to the
+  full pipeline before the path is tried). `tests/tape/folded-sizes/` holds a run case (block arrays made variable
+  beside sizes whose skipped operands are constants, and static initializers, which may only fold) and four refusals.
+  sqlite3.c's instrumented count (`compile-count.sh`) is the base's to the instruction.
 - **Fixed on the way**, each also wrong before in a function's body: `__alignof__` of a function is 4, as clang's (the
   engine gave 1); the folder's `sizeof(L"hi")` counted bytes, not `wchar_t`s (it leaves the folder now); a parameter
   list's comma after its `(` or after another comma (`int (*)(int, , int)`) is clang's error, which the path took; and
@@ -2526,8 +2541,10 @@ parameter it says, and the reporting variant's families too, so `-Wall`'s `endia
   made an error by `-Werror` or `-Werror=`. A command of several files asks it too (`check_units_tape`), without the
   lane's cache.
 
-The full pipeline says `-Wunused-but-set-parameter` of a parameter with the unused attribute, which clang doesn't; the
-variant still leaves for it. test-tape holds the variant with `c_tape_report_test.c`'s second table
+A parameter with the unused attribute is neither family's (#4675): the full pipeline, as clang, says neither
+`-Wunused-parameter` nor `-Wunused-but-set-parameter` of it, so the variant leaves it untracked
+(`tape_wall_parameter`), and a `-Wunused-but-set-parameter` leave marks the unit reportable too, for the variant to
+find the attribute (`tests/tape/extra/marked-set-parameters.c`). test-tape holds the variant with `c_tape_report_test.c`'s second table
 (`c_tape_wall_report_test_cases.inc`, clang's standard error under `-Wall -Wextra`): units the -Wall variant must leave
 as reportable, said at every window size and written as the plain unit's object under `-w`, and two it must leave.
 `tests/tape/extra/said-parameters.c` and `included-parameter.c` are the driver's. With `-Wall -Wextra` the
@@ -2546,8 +2563,11 @@ takes, besides `-w` and the severity options:
   pipeline compiles quietly;
 - `-Wfatal-errors`, `-Wno-fatal-errors` and `-Wno-system-headers`.
 
-Any other `-W` option (`-Weverything`, `-Wpedantic`, `-Wshadow`, `-Wconversion`, `-Wimplicit-fallthrough`,
-`-Wsystem-headers`, an unknown one) and `-pedantic` still send the unit to the full pipeline first. With
+- `-Wpedantic`, `-pedantic`, `-pedantic-errors`, `-Wformat=2` and `-Wformat-nonliteral` (#4648, below).
+
+Any other `-W` option (`-Weverything`, `-Wshadow`, `-Wconversion`, `-Wimplicit-fallthrough`, `-Wsystem-headers`, an
+unknown one) still sends the unit to the full pipeline first; of those, `-Wshadow`, `-Wconversion`,
+`-Wimplicit-fallthrough` and the others `pp_warning_unimplemented` names are the full pipeline's error. With
 `-Wall -Wextra -Wno-unused-parameter -Wno-sign-compare`, musl's `src/` is written at -Wall's 1,190 and `tests/` at 809;
 the correctness row runs both. `tape_test_warning_errors` holds each kind of option to what it writes or leaves.
 
@@ -2556,6 +2576,39 @@ the correctness row runs both. `tape_test_warning_errors` holds each kind of opt
 ./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 803 tests -- "${H[@]}" -Wall -Wextra
 ./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 809 tests -- "${H[@]}" -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare
 ```
+
+**-Wpedantic and -Wformat=2 (#4648).** What `-Wpedantic`, `-pedantic` and `-pedantic-errors` turn on, the plain unit
+leaves for already where it meets most of it (a GNU line marker, a delimited escape, a cast to a union, `[[]]`
+attributes, a range designator, a complex initializer's components, a `vla` folded to a constant). For the rest the
+-Wall variant leaves, under one family bit (`BUSTER_C_TAPE_WALL_PEDANTIC`, on wherever the full pipeline's policy gives
+any of them: `check_driver_tape_families` asks its checker's ids and the preprocessor's `pp_tape_pedantic_warnings`),
+but in a system header's text, where clang is quiet: the front's checks read the file's flag, and the generator's leave
+as reportable, so that the -Wall variant that reports, which knows each token's file, is quiet on glibc's
+`f_handle[0]` and leaves elsewhere (`tape_wall_pedantic`):
+
+- a unit without a token (`-Wempty-translation-unit`, its own bit, `BUSTER_C_TAPE_WALL_EMPTY_UNIT`, from the
+  preprocessor's policy): `BUSTER_TAPE_WALL_FILE_TOKEN` at each file-scope token. The unit leaves as reportable, and the
+  -Wall variant that reports says it (`tape_wall_say_empty_unit`): at the main file's end before a final newline, with
+  that line and the caret, nothing shown of a file of no bytes. The driver asks it only where the warning isn't an error
+  (`-pedantic-errors` makes it one);
+- a directive between a macro's arguments (`-Wembedded-directive`), in the front (`front_directive`'s `inside`; wider:
+  one a skipped group holds);
+- GNU's `\e` in a literal, in the front's literal lexer;
+- a cast of a record to a record (wider than clang's "C99 forbids casting nonscalar type to the same type": a vector's
+  too);
+- a zero-length array (`-Wzero-length-array`, `tape_cc_array_of`) and an empty record (`-Wgnu-empty-struct`,
+  `-pedantic`'s);
+- a name that isn't a constant's in a constant expression's operand a short circuit or a `?:` doesn't evaluate
+  (`_Static_assert(1 || f(), "")`, `-Wgnu-folding-constant`): `tape_wall_folded`, from the name's hook, inside
+  `tape_cc_constant` (`TapeWall.constant_dead`), but under `sizeof`.
+
+`-Wformat=2` and `-Wformat-nonliteral` turn on `BUSTER_C_TAPE_WALL_FORMAT_NONLITERAL`: a format-checked call whose
+format isn't a string literal leaves (`tape_cc_format_check`; wider than the full pipeline, which says
+`-Wformat-nonliteral` and `-Wmissing-format-attribute` in fewer places than clang). The correctness row runs
+`-Wpedantic -Wformat=2` over `tests/` (961) and c-testsuite's programs (198), and `-Wall -Wpedantic -Wformat=2` over
+musl's `src/` (1,190, -Wall's own count), each at 0 differ; `tests/tape/pedantic/` has a unit each check leaves and ones
+they write, an empty one among them, and `c_tape_wall_report_test_cases.inc` four empty units the reporting -Wall unit
+says under `-Wpedantic`.
 
 What -Wall costs and gains, and the counts of the corpora it takes, are in [the design](../tape-path.md#-wall-4250).
 

@@ -5173,6 +5173,11 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                 {
                     tape_cc_bail(cc, "an array size out of range");
                 }
+                else if (size.value == 0)
+                {
+                    // (A size written 0, #4648; not an array an empty initializer completes.)
+                    BUSTER_TAPE_WALL_PEDANTIC(cc, "a zero-length array (-Wzero-length-array)");
+                }
                 suffix.count = (uint32_t)size.value;
             }
             tape_cc_expect(cc, TAPE_RBRACKET, "expected ] after an array's size");
@@ -6939,6 +6944,10 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                                       (BUSTER_TAPE_CLASS_BIT(tape_cc_class(cc, last)) & (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_ARRAY) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_RECORD))) != 0 &&
                                       (cc->types[last >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0;
                 record->flags |= BUSTER_TAPE_TYPE_COMPLETE | (f->packed ? BUSTER_TAPE_TYPE_PACKED : 0) | (flexible ? BUSTER_TAPE_TYPE_FLEXIBLE : 0);
+                if (count == 0)
+                {
+                    BUSTER_TAPE_WALL_PEDANTIC(cc, "an empty record (-Wgnu-empty-struct)");
+                }
                 cc->packed_records += (uint32_t)(f->packed && !cc->request->quiet);
                 record->qualified = f->qualified;
                 // A record with a flexible array member (a union's too), or a struct that ends with such a struct, is
