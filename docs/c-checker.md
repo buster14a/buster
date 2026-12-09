@@ -1136,7 +1136,14 @@ their count, are the reader's `CHECK_INPUT_BUILTIN_ARGUMENT_COUNT`. A K&R call's
 warnings are clang's places: passing arguments without a prototype at the
 call's `(`, naming a direct callee (`'knr'`) and "a function" otherwise; a
 known definition's too few or too many at the `)`, with `[-Werror]` under
-`-Werror`. Differences left: the diagnostics of an argument's own
+`-Werror`, ordered before the call's argument conversions' errors, which clang
+gives after it as it builds the call. Those arguments convert to the known
+definition's parameters, whose signature the call's node retains: a refusal is
+worded as a prototyped call's (`-Wint-conversion`, the pointer conversions'
+words), with no "passing argument to parameter" note, since clang's entity has
+no parameter declaration there, and each later failed argument is reported too
+(`check_driver_conversion_error`, `check_graph_report_arguments`, #4655).
+Differences left: the diagnostics of an argument's own
 subexpressions (a comma's `-Wunused-value`) are dropped with a call's count
 error, and after a declaration constant's error in a body, the body's later
 errors are not given.

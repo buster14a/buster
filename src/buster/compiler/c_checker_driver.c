@@ -2655,9 +2655,17 @@ static void check_driver_kr_call_at(const Parser* parser, Preprocessor* pp, cons
     }
 }
 
+// Clang gives it as it builds the call, before converting the arguments (#4655): ahead of the call's failed argument
+// conversions' errors, which share its publication and are ordered by their arguments' first tokens, so by the callee's.
 static void check_driver_kr_call(const Parser* parser, Preprocessor* pp, const CheckInput* input, uint32_t node, uint32_t warning)
 {
-    check_driver_kr_call_at(parser, pp, input, check_diagnostic_kr_call_token(input, node), check_diagnostic_kr_call_place(input, parser, node, warning), warning);
+    const uint32_t token = check_diagnostic_kr_call_token(input, node);
+    const PPDiagnosticRecord* previous = pp->diagnostic_last;
+    check_driver_kr_call_at(parser, pp, input, token, check_diagnostic_kr_call_place(input, parser, node, warning), warning);
+    if (pp->diagnostic_last != previous && token < parser->tokens.count)
+    {
+        pp_diagnostic_suborder(pp, previous, (uint64_t)parse_source_index(&parser->tokens, token) + 1u);
+    }
 }
 
 // Clang completes a K&R definition's warning when the function's checking does, including the lookahead past its
@@ -3785,6 +3793,11 @@ static bool check_driver_report_default_error(const Parser* parser, const CheckS
         const uint32_t callee = library != 0 ? BUSTER_CHECK_NONE : graph->operand0[node];
         TypeId function = library != 0 ? library : callee < stream->count ? type_strip_aligned(types, check_stream_type(stream, callee)) : 0;
         function = function != 0 && type_kind(types, function) == BUSTER_TYPE_KIND_POINTER ? type_strip_aligned(types, type_element(types, function)) : function;
+        // A known K&R definition's call's arguments convert to its retained promoted signature (#4655).
+        const bool kr = op == CHECK_OP_CALL && function != 0 && type_kind(types, function) == BUSTER_TYPE_KIND_FUNCTION &&
+                        (types->types.flags[type_index(function)] & BUSTER_TYPE_FLAG_PROTOTYPE) == 0 &&
+                        type_kind(types, graph->types[node]) == BUSTER_TYPE_KIND_FUNCTION;
+        function = kr ? type_strip_aligned(types, graph->types[node]) : function;
         uint32_t parameter_count = 0;
         const TypeId* parameters = function != 0 && type_kind(types, function) == BUSTER_TYPE_KIND_FUNCTION ? type_parameters(types, function, &parameter_count) : NULL;
         target = parameters != NULL && index < parameter_count ? parameters[index] : 0;
@@ -4417,6 +4430,13 @@ static const char* check_driver_conversion_error(const Parser* parser, Preproces
         TypeId function = library != 0 ? library : chosen != NULL ? type_strip_aligned(types, chosen->selected.type) :
                           callee < stream->count ? type_strip_aligned(types, check_driver_conversion_source(types, stream, callee)) : 0;
         function = function != 0 && type_kind(types, function) == BUSTER_TYPE_KIND_POINTER ? type_strip_aligned(types, type_element(types, function)) : function;
+        // A known K&R definition's call (#4655): its designator has no prototype, and the call node retains the
+        // definition's promoted signature, whose parameters the arguments were converted to (check_action_call). Clang's
+        // entity for such an argument has no parameter declaration, so its error is worded by the kind and has no note.
+        const bool kr = op == CHECK_OP_CALL && chosen == NULL && function != 0 && type_kind(types, function) == BUSTER_TYPE_KIND_FUNCTION &&
+                        (types->types.flags[type_index(function)] & BUSTER_TYPE_FLAG_PROTOTYPE) == 0 &&
+                        type_kind(types, graph->types[node]) == BUSTER_TYPE_KIND_FUNCTION;
+        function = kr ? type_strip_aligned(types, graph->types[node]) : function;
         uint32_t parameter_count = 0;
         const TypeId* parameters = function != 0 && type_kind(types, function) == BUSTER_TYPE_KIND_FUNCTION ? type_parameters(types, function, &parameter_count) : NULL;
         target = parameters != NULL && index < parameter_count ? parameters[index] : 0;
@@ -4425,7 +4445,7 @@ static const char* check_driver_conversion_error(const Parser* parser, Preproces
         const uint32_t named = callee < stream->count && graph->ops[callee] == CHECK_OP_ADDRESS ? graph->operand0[callee] : callee;
         const uint32_t name = named < stream->count ? graph->tokens[named] : BUSTER_CHECK_NONE;
         const uint32_t declaration = chosen != NULL ? chosen->selected.declaration : check_driver_callee_declaration(input, name);
-        const bool direct = named < stream->count && graph->ops[named] == CHECK_OP_VALUE && declaration < input->token_count &&
+        const bool direct = !kr && named < stream->count && graph->ops[named] == CHECK_OP_VALUE && declaration < input->token_count &&
                             input->declaration_kinds != NULL && input->declaration_kinds[declaration] == C_BINDING_FUNCTION;
         // A pointer parameter's note is where the declarator reader puts it (check_driver_parameter_source), any other's at
         // its name or its declarator's end (check_driver_parameter_place), as is a pointer parameter's that has none.

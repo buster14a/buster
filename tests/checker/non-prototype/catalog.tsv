@@ -13,3 +13,4 @@ library-builtin-declaration.c	4	0	0	an unprototyped declaration of a library bui
 redefinition.c	3	1	1	a K&R redefinition of a K&R definition warns at both definitions, and at the first one in the declaration form
 library-builtin-redefinition.c	4	2	2	a K&R redefinition of a library builtin merged with its implicit declaration warns as a user-named one
 redefinition-variants.c	19	5	6	K&R redefinitions: a third, a static one, an intervening empty list, a block extern, conflicting types and an inherited prototype
+call-conversions.c	10	11	0	calls of K&R definitions convert their arguments to the definitions' parameters: -Wint-conversion and the pointer conversions' words without a parameter note, each failed argument, and the count warnings before them
