@@ -120,6 +120,9 @@ struct TapeSectionBytes
 // The driver was asked whether the function is one of the library's builtins that are const or pure (`abs`, `isalpha`).
 #define BUSTER_TAPE_CALL_ASKED    0x80u
 
+// The labeled symbols a unit lists (TapeCompiled.labeled): more, and its end looks for them among all its symbols.
+#define BUSTER_TAPE_LABELED_MAX 64u
+
 typedef struct TapeObjSym TapeObjSym;
 struct TapeObjSym
 {
@@ -218,6 +221,10 @@ struct TapeCompiled
                                // type: 0, or BUSTER_TAPE_ALIAS_TYPE_WEAKREF for a weakref's (tape_object_weakrefs)}
     uint32_t alias_count;
     uint32_t alias_capacity;
+    uint32_t labels;           // asm labels on symbols with linkage: nonzero sends the unit's end to tape_cc_labels
+    uint32_t labeled[BUSTER_TAPE_LABELED_MAX]; // their symbols, while there are no more (tape_object_label_record)
+    uint32_t* joins;           // tape_cc_labels's: pairs of a symbol joined to another by its name and the one kept
+    uint32_t join_count;
     uint32_t weakrefs;         // the aliases' weakref entries: nonzero sends the unit's end to tape_object_weakrefs
     const TapeReloc* wide_relocs; // relocations whose addends pass 32 bits (#3820): {offset: the relocation's index in
     uint32_t wide_reloc_count;    // its section's, sym: the section, addend: the addend's high half}
@@ -786,6 +793,47 @@ static __attribute__((noinline, cold)) uint32_t* tape_object_weakrefs(TapeCompil
     return forward;
 }
 
+// An asm label on the symbol: counted, and listed while the list has room (tape_cc_labels).
+static inline void tape_object_label_record(TapeCompiled* compiled, uint32_t sym)
+{
+    if (compiled->labels < BUSTER_TAPE_LABELED_MAX)
+    {
+        compiled->labeled[compiled->labels] = sym;
+    }
+    compiled->labels += 1u;
+}
+
+// Of two symbols one name spells (tape_cc_labels), the one the object keeps: the defined one, else a tentative
+// object, else the first. 0 where the two can't be one symbol: two definitions (clang's error), two tentative objects
+// of different sizes or alignments (clang's has the first's), a function and an object (clang reads the function's
+// bytes through the object's name), thread-local storage on one alone, linkage the kept one's doesn't cover (an
+// internal symbol kept for an external declaration is clang's local symbol; the other way the path leaves), binding
+// or visibility that differs, or an alias's name.
+static uint32_t tape_object_label_keeper(const TapeCompiled* compiled, uint32_t a, uint32_t b)
+{
+    const TapeObjSym* const sa = compiled->syms + a;
+    const TapeObjSym* const sb = compiled->syms + b;
+    const uint8_t tentative_a = (uint8_t)((sa->flags & (BUSTER_TAPE_SYM_TENTATIVE | BUSTER_TAPE_SYM_DEFINED)) == BUSTER_TAPE_SYM_TENTATIVE);
+    const uint8_t tentative_b = (uint8_t)((sb->flags & (BUSTER_TAPE_SYM_TENTATIVE | BUSTER_TAPE_SYM_DEFINED)) == BUSTER_TAPE_SYM_TENTATIVE);
+    const bool defined_a = (sa->flags & BUSTER_TAPE_SYM_DEFINED) != 0;
+    const bool defined_b = (sb->flags & BUSTER_TAPE_SYM_DEFINED) != 0;
+    const uint32_t first = a < b ? a : b;
+    const uint32_t kept = defined_b ? b : defined_a ? a : tentative_b > tentative_a ? b : tentative_a > tentative_b ? a : first;
+    const TapeObjSym* const keep = compiled->syms + kept;
+    const TapeObjSym* const other = compiled->syms + (kept == a ? b : a);
+    bool aliased = false;
+    for (uint32_t i = 0; i < compiled->alias_count; i += 1)
+    {
+        aliased = aliased || compiled->aliases[i].offset == a || compiled->aliases[i].offset == b;
+    }
+    const bool unequal = (tentative_a & tentative_b) != 0 && (sa->size != sb->size || sa->align != sb->align);
+    const bool apart = (defined_a && defined_b) || unequal || ((sa->flags ^ sb->flags) & (BUSTER_TAPE_SYM_FUNCTION | BUSTER_TAPE_SYM_WEAK | BUSTER_TAPE_SYM_HIDDEN)) != 0 ||
+                       ((sa->extra_flags ^ sb->extra_flags) & BUSTER_TAPE_SYM_PROTECTED) != 0 || sa->tls != sb->tls ||
+                       ((other->flags & BUSTER_TAPE_SYM_STATIC) != 0 && (keep->flags & BUSTER_TAPE_SYM_STATIC) == 0) ||
+                       ((keep->flags & BUSTER_TAPE_SYM_STATIC) != 0 && !(defined_a || defined_b)) || aliased;
+    return apart ? 0u : kept;
+}
+
 // The unit's end: fixups resolved, tentative objects placed, the file's tables made and its layout fixed. False
 // with compiled->bail set when the object can't be made.
 static bool tape_object_finish(TapeCompiled* compiled)
@@ -1078,6 +1126,11 @@ static bool tape_object_finish(TapeCompiled* compiled)
                     out->st_info = (uint8_t)((out->st_info & 0xf0u) | STT_TLS);
                 }
             }
+        }
+        for (uint32_t i = 0; i < compiled->join_count; i += 1)
+        {
+            // A symbol joined to another by an asm label is that one in its relocations (tape_cc_labels).
+            number[compiled->joins[2u * i]] = number[compiled->joins[2u * i + 1u]];
         }
         if (weakref_forward != NULL && compiled->bail == NULL)
         {

@@ -7421,6 +7421,13 @@
         .source_path = "tests/tape/selfhost/placed.c",
     },
     {
+        .name = "named sections holding the addresses of symbols that asm labels join (#4252 with #4620)",
+        .argument = 1,
+        .expected = 42084002,
+        .loud = true,
+        .source_path = "tests/tape/selfhost/placed-labels.c",
+    },
+    {
         .name = "an unused deprecated typedef stays on the path (#4252: clang's avx512bf16intrin.h has one)",
         .argument = 5,
         .expected = 5,
