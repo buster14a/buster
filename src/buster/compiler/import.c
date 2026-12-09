@@ -1301,10 +1301,21 @@ static ImportResult import_object_groups(const ImportElf* elf, const ImportSymbo
 
 // Extracts and validates COMDAT groups using precollected SHT_GROUP section indices and SHF_GROUP bitset, avoiding
 // repeated section-header scans, and checks orphan SHF_GROUP flags 64 bytes (512 sections) at a time with AVX-512.
-static __attribute__((unused)) ImportResult import_vector_groups(const ImportElf* elf, const ImportSymbols* symbols,
-                                                                 const uint32_t* group_headers, uint32_t group_count,
-                                                                 uint64_t member_words, const uint8_t* shf_group_bits,
-                                                                 ImportObject* object, Arena* arena)
+typedef struct ImportGroupGlobalCache ImportGroupGlobalCache;
+struct ImportGroupGlobalCache
+{
+    const uint8_t* const* names;
+    const uint32_t* lengths;
+    const uint64_t* hashes;
+    uint32_t first_global;
+    uint32_t count;
+};
+
+static ImportResult import_vector_groups_cached(const ImportElf* elf, const ImportSymbols* symbols,
+                                                const uint32_t* group_headers, uint32_t group_count,
+                                                uint64_t member_words, const uint8_t* shf_group_bits,
+                                                const ImportGroupGlobalCache* global_cache,
+                                                ImportObject* object, uint64_t* out_hashes, uint8_t* out_hashed, Arena* arena)
 {
     ImportResult result = { 0 };
     const uint32_t count = elf->section_count;
@@ -1325,6 +1336,24 @@ static __attribute__((unused)) ImportResult import_vector_groups(const ImportElf
     uint32_t placed = 0;
     for (uint32_t g = 0; result.error == IMPORT_ERROR_NONE && g < group_count; g += 1)
     {
+        if (g + 16 < group_count)
+        {
+            _mm_prefetch((const char*)(elf->bytes.pointer + elf->section_offset + (uint64_t)group_headers[g + 16] * sizeof(Elf64_Shdr)), _MM_HINT_T0);
+        }
+        if (g + 8 < group_count)
+        {
+            const Elf64_Shdr pf_hdr = import_section_header(elf, group_headers[g + 8]);
+            if (pf_hdr.sh_type != SHT_NOBITS && pf_hdr.sh_size >= sizeof(uint32_t))
+            {
+                _mm_prefetch((const char*)(elf->bytes.pointer + pf_hdr.sh_offset), _MM_HINT_T0);
+            }
+            const bool cached_pf = global_cache != 0 && pf_hdr.sh_info >= global_cache->first_global &&
+                                   pf_hdr.sh_info - global_cache->first_global < global_cache->count;
+            if (!cached_pf && pf_hdr.sh_info != 0 && pf_hdr.sh_info < symbols->count)
+            {
+                _mm_prefetch((const char*)(symbols->entries.pointer + (uint64_t)pf_hdr.sh_info * sizeof(Elf64_Sym)), _MM_HINT_T0);
+            }
+        }
         const uint32_t index = group_headers[g];
         const Elf64_Shdr header = import_section_header(elf, index);
         const uint64_t header_offset = elf->section_offset + (uint64_t)index * sizeof(Elf64_Shdr);
@@ -1337,20 +1366,35 @@ static __attribute__((unused)) ImportResult import_vector_groups(const ImportElf
             memcpy(&flags, contents.pointer, sizeof(flags));
         }
         String8 signature = { 0 };
+        bool cached_hash = false;
+        uint64_t signature_hash = 0;
         if (linked)
         {
-            const Elf64_Sym symbol = import_symbol(symbols, header.sh_info);
-            uint32_t section = 0;
-            const bool section_symbol = ELF64_ST_TYPE(symbol.st_info) == STT_SECTION;
-            const bool indexed = import_symbol_section(symbols, header.sh_info, &symbol, &section);
-            if (section_symbol && indexed && section != 0 && section < count)
+            if (global_cache != 0 && header.sh_info >= global_cache->first_global && header.sh_info - global_cache->first_global < global_cache->count)
             {
-                const Elf64_Shdr named = import_section_header(elf, section);
-                import_section_name(elf, &named, &signature);
+                const uint32_t gi = header.sh_info - global_cache->first_global;
+                signature = (String8){
+                    .pointer = (char*)(uintptr_t)global_cache->names[gi],
+                    .length = global_cache->lengths[gi],
+                };
+                signature_hash = global_cache->hashes[gi];
+                cached_hash = true;
             }
-            else if (!section_symbol)
+            else
             {
-                import_string(symbols->names, symbol.st_name, &signature);
+                const Elf64_Sym symbol = import_symbol(symbols, header.sh_info);
+                uint32_t section = 0;
+                const bool section_symbol = ELF64_ST_TYPE(symbol.st_info) == STT_SECTION;
+                const bool indexed = section_symbol ? import_symbol_section(symbols, header.sh_info, &symbol, &section) : true;
+                if (section_symbol && indexed && section != 0 && section < count)
+                {
+                    const Elf64_Shdr named = import_section_header(elf, section);
+                    import_section_name(elf, &named, &signature);
+                }
+                else if (!section_symbol)
+                {
+                    import_string(symbols->names, symbol.st_name, &signature);
+                }
             }
         }
         if (!linked || contents.length % sizeof(uint32_t) != 0 || words == 0 || signature.length == 0)
@@ -1370,8 +1414,17 @@ static __attribute__((unused)) ImportResult import_vector_groups(const ImportElf
                 .first = placed,
                 .count = 0,
             };
+            if (out_hashes != 0 && cached_hash)
+            {
+                out_hashes[g] = signature_hash;
+            }
+            if (out_hashed != 0)
+            {
+                out_hashed[g] = cached_hash ? 1 : 0;
+            }
             object->group_count += 1;
         }
+        const bool has_group_bits = shf_group_bits != 0;
         for (uint64_t w = 1; result.error == IMPORT_ERROR_NONE && w < words; w += 1)
         {
             uint32_t member = 0;
@@ -1379,7 +1432,7 @@ static __attribute__((unused)) ImportResult import_vector_groups(const ImportElf
             const uint32_t byte_index = member >> 3;
             const uint8_t bit = (uint8_t)(1u << (member & 7));
             const bool valid = member != 0 && member < count && member != index && (grouped_bits[byte_index] & bit) == 0 &&
-                               shf_group_bits != 0 && (shf_group_bits[byte_index] & bit) != 0;
+                               has_group_bits && (shf_group_bits[byte_index] & bit) != 0;
             if (!valid)
             {
                 result = import_fail(IMPORT_ERROR_BOUNDS, header_offset);
@@ -1414,6 +1467,14 @@ static __attribute__((unused)) ImportResult import_vector_groups(const ImportElf
     }
     scratch_end(scratch);
     return result;
+}
+
+static __attribute__((unused)) ImportResult import_vector_groups(const ImportElf* elf, const ImportSymbols* symbols,
+                                                                 const uint32_t* group_headers, uint32_t group_count,
+                                                                 uint64_t member_words, const uint8_t* shf_group_bits,
+                                                                 ImportObject* object, Arena* arena)
+{
+    return import_vector_groups_cached(elf, symbols, group_headers, group_count, member_words, shf_group_bits, 0, object, 0, 0, arena);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1725,14 +1786,42 @@ _Static_assert(IMPORT_PATTERNS <= 8 * sizeof(ImportNameMatches), "a bit for each
 static void import_section_name_rows(String8 names, const __m512i* rows, uint32_t active, __m512i* first, __m512i* second)
 {
     __m128i name_rows[BUSTER_IMPORT_BATCH];
-    for (uint32_t r = 0; r < BUSTER_IMPORT_BATCH; r += 1)
+    bool fast_loaded = false;
+    if (__builtin_expect(active == 0xff && names.length >= 16, 1))
     {
-        const uint32_t name = (uint32_t)_mm_cvtsi128_si32(_mm512_castsi512_si128(rows[r]));
-        const bool within = (active >> r & 1) != 0 && name < names.length;
-        const uint64_t place = within ? name : 0;
-        const uint64_t remaining = names.length - place;
-        const __mmask16 loaded = within ? (__mmask16)_bzhi_u32(0xffff, (uint32_t)(remaining < 16 ? remaining : 16)) : 0;
-        name_rows[r] = _mm_maskz_loadu_epi8(loaded, names.pointer + place);
+        const uint64_t safe_end = names.length - 16;
+        const uint32_t n0 = (uint32_t)_mm_cvtsi128_si32(_mm512_castsi512_si128(rows[0]));
+        const uint32_t n1 = (uint32_t)_mm_cvtsi128_si32(_mm512_castsi512_si128(rows[1]));
+        const uint32_t n2 = (uint32_t)_mm_cvtsi128_si32(_mm512_castsi512_si128(rows[2]));
+        const uint32_t n3 = (uint32_t)_mm_cvtsi128_si32(_mm512_castsi512_si128(rows[3]));
+        const uint32_t n4 = (uint32_t)_mm_cvtsi128_si32(_mm512_castsi512_si128(rows[4]));
+        const uint32_t n5 = (uint32_t)_mm_cvtsi128_si32(_mm512_castsi512_si128(rows[5]));
+        const uint32_t n6 = (uint32_t)_mm_cvtsi128_si32(_mm512_castsi512_si128(rows[6]));
+        const uint32_t n7 = (uint32_t)_mm_cvtsi128_si32(_mm512_castsi512_si128(rows[7]));
+        if (__builtin_expect((n0 | n1 | n2 | n3 | n4 | n5 | n6 | n7) <= safe_end, 1))
+        {
+            name_rows[0] = _mm_loadu_si128((const __m128i*)(const void*)(names.pointer + n0));
+            name_rows[1] = _mm_loadu_si128((const __m128i*)(const void*)(names.pointer + n1));
+            name_rows[2] = _mm_loadu_si128((const __m128i*)(const void*)(names.pointer + n2));
+            name_rows[3] = _mm_loadu_si128((const __m128i*)(const void*)(names.pointer + n3));
+            name_rows[4] = _mm_loadu_si128((const __m128i*)(const void*)(names.pointer + n4));
+            name_rows[5] = _mm_loadu_si128((const __m128i*)(const void*)(names.pointer + n5));
+            name_rows[6] = _mm_loadu_si128((const __m128i*)(const void*)(names.pointer + n6));
+            name_rows[7] = _mm_loadu_si128((const __m128i*)(const void*)(names.pointer + n7));
+            fast_loaded = true;
+        }
+    }
+    if (!fast_loaded)
+    {
+        for (uint32_t r = 0; r < BUSTER_IMPORT_BATCH; r += 1)
+        {
+            const uint32_t name = (uint32_t)_mm_cvtsi128_si32(_mm512_castsi512_si128(rows[r]));
+            const bool within = (active >> r & 1) != 0 && name < names.length;
+            const uint64_t place = within ? name : 0;
+            const uint64_t remaining = names.length - place;
+            const __mmask16 loaded = within ? (__mmask16)_bzhi_u32(0xffff, (uint32_t)(remaining < 16 ? remaining : 16)) : 0;
+            name_rows[r] = _mm_maskz_loadu_epi8(loaded, names.pointer + place);
+        }
     }
     // Names 0 to 3 and 4 to 7, each in a 128-bit chunk; then the chunks' low words and their high words.
     __m512i low = _mm512_castsi128_si512(name_rows[0]);
@@ -1747,14 +1836,66 @@ static void import_section_name_rows(String8 names, const __m512i* rows, uint32_
     *second = _mm512_permutex2var_epi64(low, _mm512_set_epi64(15, 13, 11, 9, 7, 5, 3, 1), high);
 }
 
+static inline __m512i import_apply_pattern(__m512i result, __m512i first, __m512i second, uint32_t p)
+{
+    const __mmask8 matched = import_match_names(first, second, import_section_patterns[p], import_section_pattern_masks[p], import_section_pattern_bytes[p]);
+    return _mm512_mask_or_epi64(result, matched, result, _mm512_set1_epi64(1ll << p));
+}
+
 // The ImportNameMatches of 8 names (import_section_name_rows), one in each 64-bit lane.
 static __m512i import_name_matches(__m512i first, __m512i second)
 {
-    __m512i result = _mm512_setzero_si512();
-    for (uint32_t p = 0; p < IMPORT_PATTERNS; p += 1)
+    const __mmask8 dot_lanes = _mm512_cmpeq_epi64_mask(_mm512_and_si512(first, _mm512_set1_epi64(0xff)), _mm512_set1_epi64('.'));
+    __m512i result = _mm512_maskz_set1_epi64(dot_lanes, 1ll << IMPORT_PATTERN_DOT);
+    const __m512i p3 = _mm512_and_si512(first, _mm512_set1_epi64(0xffffff));
+    const __mmask8 m_in = _mm512_cmpeq_epi64_mask(p3, _mm512_set1_epi64((long long)((uint64_t)'.' | ((uint64_t)'i' << 8) | ((uint64_t)'n' << 16))));
+    const __mmask8 m_fi = _mm512_cmpeq_epi64_mask(p3, _mm512_set1_epi64((long long)((uint64_t)'.' | ((uint64_t)'f' << 8) | ((uint64_t)'i' << 16))));
+    const __mmask8 m_eh = _mm512_cmpeq_epi64_mask(p3, _mm512_set1_epi64((long long)((uint64_t)'.' | ((uint64_t)'e' << 8) | ((uint64_t)'h' << 16))));
+    const __mmask8 m_sf = _mm512_cmpeq_epi64_mask(p3, _mm512_set1_epi64((long long)((uint64_t)'.' | ((uint64_t)'s' << 8) | ((uint64_t)'f' << 16))));
+    const __mmask8 m_da = _mm512_cmpeq_epi64_mask(p3, _mm512_set1_epi64((long long)((uint64_t)'.' | ((uint64_t)'d' << 8) | ((uint64_t)'a' << 16))));
+    const __mmask8 m_ct = _mm512_cmpeq_epi64_mask(p3, _mm512_set1_epi64((long long)((uint64_t)'.' | ((uint64_t)'c' << 8) | ((uint64_t)'t' << 16))));
+    const __mmask8 m_dt = _mm512_cmpeq_epi64_mask(p3, _mm512_set1_epi64((long long)((uint64_t)'.' | ((uint64_t)'d' << 8) | ((uint64_t)'t' << 16))));
+    const __mmask8 m_no = _mm512_cmpeq_epi64_mask(p3, _mm512_set1_epi64((long long)((uint64_t)'.' | ((uint64_t)'n' << 8) | ((uint64_t)'o' << 16))));
+    if (__builtin_expect((m_in | m_fi | m_eh | m_sf | m_da | m_ct | m_dt | m_no) != 0, 0))
     {
-        const __mmask8 matched = import_match_names(first, second, import_section_patterns[p], import_section_pattern_masks[p], import_section_pattern_bytes[p]);
-        result = _mm512_mask_or_epi64(result, matched, result, _mm512_set1_epi64(1ll << p));
+        if (m_in != 0)
+        {
+            result = import_apply_pattern(result, first, second, IMPORT_PATTERN_INIT);
+            result = import_apply_pattern(result, first, second, IMPORT_PATTERN_INIT_ARRAY);
+        }
+        if (m_fi != 0)
+        {
+            result = import_apply_pattern(result, first, second, IMPORT_PATTERN_FINI);
+            result = import_apply_pattern(result, first, second, IMPORT_PATTERN_FINI_ARRAY);
+        }
+        if (m_eh != 0)
+        {
+            result = import_apply_pattern(result, first, second, IMPORT_PATTERN_EH_FRAME);
+        }
+        if (m_sf != 0)
+        {
+            result = import_apply_pattern(result, first, second, IMPORT_PATTERN_SFRAME);
+        }
+        if (m_da != 0)
+        {
+            result = import_apply_pattern(result, first, second, IMPORT_PATTERN_DATA_RELRO);
+            result = import_apply_pattern(result, first, second, IMPORT_PATTERN_DATA_RELRO_DOT);
+        }
+        if (m_ct != 0)
+        {
+            result = import_apply_pattern(result, first, second, IMPORT_PATTERN_CTORS);
+            result = import_apply_pattern(result, first, second, IMPORT_PATTERN_CTORS_DOT);
+        }
+        if (m_dt != 0)
+        {
+            result = import_apply_pattern(result, first, second, IMPORT_PATTERN_DTORS);
+            result = import_apply_pattern(result, first, second, IMPORT_PATTERN_DTORS_DOT);
+        }
+        if (m_no != 0)
+        {
+            result = import_apply_pattern(result, first, second, IMPORT_PATTERN_GNU_STACK);
+            result = import_apply_pattern(result, first, second, IMPORT_PATTERN_NOTE);
+        }
     }
     return result;
 }
@@ -1795,8 +1936,9 @@ static __attribute__((noinline)) ImportResult import_vector_section_refusal(cons
 // returns whether it took them all and writes `refusal` only when it didn't: a result returned by value is copied
 // through the stack by loads that the stores before them don't forward to, a wait of some hundred cycles a call on
 // the 9700X ("The object reader" in docs/commands/import.md).
-static bool import_vector_sections(Link* link, const ImportElf* elf, uint32_t unit, const uint8_t* discarded, const ImportNameMatches* name_matches,
-                                   const uint8_t* classed_bits, bool sections_validated, ImportObject* object, ImportVectorSections* found, ImportResult* refusal)
+static bool import_vector_sections_mode(Link* link, const ImportElf* elf, uint32_t unit, const uint8_t* discarded, const ImportNameMatches* name_matches,
+                                        const uint8_t* classed_bits, bool sections_validated, ImportObject* object, ImportVectorSections* found, ImportResult* refusal,
+                                        bool skip_zero_columns, AtomId lane_atom_base)
 {
     LinkAtoms* atoms = &link->atoms;
     const char* table = elf->bytes.pointer + elf->section_offset;
@@ -1980,16 +2122,27 @@ static bool import_vector_sections(Link* link, const ImportElf* elf, uint32_t un
             import_store32(atoms->unit + at, _mm512_set1_epi64(unit), atom_count);
             import_store64(atoms->size + at, _mm512_maskz_compress_epi64((__mmask8)kept, size), atom_count);
             import_store64(atoms->bytes + at, _mm512_maskz_compress_epi64((__mmask8)kept, bytes), atom_count);
-            import_store32(atoms->fixup_begin + at, zero, atom_count);
-            import_store32(atoms->fixup_count + at, zero, atom_count);
-            import_store64(atoms->address + at, zero, atom_count);
+            if (!skip_zero_columns)
+            {
+                import_store32(atoms->fixup_begin + at, zero, atom_count);
+                import_store32(atoms->fixup_count + at, zero, atom_count);
+                import_store64(atoms->address + at, zero, atom_count);
+            }
             import_store32(object->section_atoms + first, _mm512_maskz_expand_epi64((__mmask8)kept, _mm512_add_epi64(lane_index, _mm512_set1_epi64(at))), n);
             atoms->count += atom_count;
             // The names the atoms keep (import_section_name_is_kept) and the arrays' priorities, a section at a time, in
             // the sections' order: there are a few in an object, where a section a function has thousands of the others.
             // An atom without a name has none.
-            import_clear_strings(atoms->section + at, atom_count);
             const uint32_t named_atoms = kept & (~matches[IMPORT_PATTERN_DOT] | matches[IMPORT_PATTERN_NOTE]);
+            if (!skip_zero_columns || link->has_section_names)
+            {
+                import_clear_strings(atoms->section + at, atom_count);
+            }
+            else if (named_atoms != 0)
+            {
+                const AtomId clear_at = lane_atom_base != 0 && lane_atom_base <= at ? lane_atom_base : at;
+                import_clear_strings(atoms->section + clear_at, at + atom_count - clear_at);
+            }
             for (uint32_t rare = named_atoms | (kept & prioritized); rare != 0; rare &= rare - 1)
             {
                 const uint32_t lane = (uint32_t)__builtin_ctz(rare);
@@ -2040,6 +2193,12 @@ static bool import_vector_sections(Link* link, const ImportElf* elf, uint32_t un
         }
     }
     return result;
+}
+
+static bool import_vector_sections(Link* link, const ImportElf* elf, uint32_t unit, const uint8_t* discarded, const ImportNameMatches* name_matches,
+                                   const uint8_t* classed_bits, bool sections_validated, ImportObject* object, ImportVectorSections* found, ImportResult* refusal)
+{
+    return import_vector_sections_mode(link, elf, unit, discarded, name_matches, classed_bits, sections_validated, object, found, refusal, false, 0);
 }
 
 // import_symbols, from the lists the section pass made: the same table where import_symbols succeeds, and false with
@@ -2283,23 +2442,20 @@ static __attribute__((noinline)) uint32_t import_vector_name_stop(Arena* name_ar
 // one out of bounds, found before any record is made; one that is unsupported, or whose record or common symbol's atom
 // the link's tables don't take; or one whose name they don't. Returns whether it took them all; `refusal` is written
 // only when it didn't.
-static bool import_vector_symbols(Link* link, const ImportElf* elf, const ImportSymbols* symbols, uint32_t unit, uint8_t source, bool borrow_names, ImportObject* object,
-                                  Arena* scratch, ImportResult* refusal)
+static bool import_vector_symbols_mode(Link* link, const ImportElf* elf, const ImportSymbols* symbols, uint32_t unit, uint8_t source, bool borrow_names, ImportObject* object,
+                                       Arena* scratch, ImportResult* refusal, bool skip_zero_columns, bool skip_name_hashes)
 {
     LinkSymbols* table = &link->symbols;
     LinkNames* link_names = &link->names;
     const uint32_t count = symbols->count;
     const String8 names = symbols->names;
     const __m512i zero = _mm512_setzero_si512();
+    const __m256i zero256 = _mm256_setzero_si256();
     const __m512i lane_index = _mm512_set_epi64(7, 6, 5, 4, 3, 2, 1, 0);
     const __m512i low32 = _mm512_set1_epi64(BUSTER_IMPORT_LOW32);
-    // Per symbol, its atom (first its section index), the atom's class and size, and its name's offset if it gets one.
-    // The sections and the names' offsets are stored a whole batch at a time (import_store32_batch).
-    AtomId* atoms = BUSTER_ARENA_PUSH_ARRAY(scratch, AtomId, (uint64_t)count + BUSTER_IMPORT_BATCH);
-    uint8_t* classes = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, count);
-    uint64_t* sizes = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, count);
+    // Per record, its name's offset if it gets one.
     uint32_t* name_offsets = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + BUSTER_IMPORT_BATCH);
-    const bool pushed = atoms != 0 && classes != 0 && sizes != 0 && name_offsets != 0;
+    const bool pushed = name_offsets != 0;
     // An offset starts a name of the table when a NUL follows it (import_vector_sections).
     const uint64_t names_end = names.length == 0 || names.pointer[names.length - 1] == 0 ? names.length : import_strings_end(names);
     // A source no symbol of an atom can have.
@@ -2314,51 +2470,17 @@ static bool import_vector_symbols(Link* link, const ImportElf* elf, const Import
     const uint32_t unindexed = symbols->extended.length == 0 ? 0xff : 0;
     const __m512i section_count = _mm512_set1_epi64(elf->section_count);
     const __m512i names_limit = _mm512_set1_epi64((long long)names_end);
-    // The symbols the loops read: all of them, until one is refused, then the ones before it. Symbol 0 is the null
+    // The symbols the loop reads: all of them, until one is refused, then the ones before it. Symbol 0 is the null
     // symbol, which none refuses.
     uint32_t limit = pushed ? count : 0;
     uint32_t refused = 0;
     ImportError error = pushed ? IMPORT_ERROR_NONE : IMPORT_ERROR_MEMORY;
-    // The sections: each one checked, and the index of an ordinary one kept for its atom (0 for the others). The first
-    // batch with a symbol out of bounds ends them: the loops carry a batch's refusals, and what they mean is told after
-    // them, so that a batch without one pays a test.
-    uint32_t checked = 0;
-    uint32_t malformed = 0;
-    while (malformed == 0 && checked < limit)
-    {
-        const uint32_t first = checked;
-        const uint32_t n = limit - first < BUSTER_IMPORT_BATCH ? limit - first : BUSTER_IMPORT_BATCH;
-        const uint32_t active = import_lane_mask(n) & (first == 0 ? 0xfe : 0xff);
-        __m512i words[3];
-        uint32_t indirect = 0;
-        import_load_records3(entries + (uint64_t)first * sizeof(Elf64_Sym), n, words);
-        const __m512i section = import_vector_symbol_sections(words[0], symbols, first, n, &indirect);
-        const __m512i name = _mm512_and_si512(words[0], low32);
-        const uint32_t reserved = _mm512_cmpge_epu64_mask(section, _mm512_set1_epi64(SHN_LORESERVE)) & ~indirect;
-        const uint32_t ordinary = ~reserved & _mm512_test_epi64_mask(section, section);
-        const uint32_t outside = ordinary & _mm512_cmpge_epu64_mask(section, section_count);
-        const uint32_t unnamed = _mm512_test_epi64_mask(name, name) & _mm512_cmpge_epu64_mask(name, names_limit);
-        malformed = active & ((indirect & unindexed) | outside | unnamed);
-        import_store32_batch(atoms + first, _mm512_maskz_mov_epi64((__mmask8)(active & ordinary & ~outside), section));
-        checked += BUSTER_IMPORT_BATCH;
-    }
-    if (malformed != 0)
-    {
-        refused = checked - BUSTER_IMPORT_BATCH + (uint32_t)__builtin_ctz(malformed);
-        error = IMPORT_ERROR_BOUNDS;
-        limit = refused;
-    }
-    // Each one's atom, and the atom's class and size: atom 0, record 0, has class NONE and size 0.
     const AtomId* section_atoms = object->section_atoms;
     const uint8_t* atom_classes = link->atoms.class;
     const uint64_t* atom_sizes = link->atoms.size;
-    for (uint32_t s = 0; s < limit; s += 1)
-    {
-        const AtomId atom = section_atoms[atoms[s]];
-        atoms[s] = atom;
-        classes[s] = atom_classes[atom];
-        sizes[s] = atom_sizes[atom];
-    }
+    const uintptr_t class_misalign = (uintptr_t)atom_classes & 3;
+    const int* class_words = (const int*)(uintptr_t)((uintptr_t)atom_classes - class_misalign);
+    const __m512i class_misalign_vec = _mm512_set1_epi64((long long)class_misalign);
     // The records, in symbol order: `added` of them from record `base`, in the table's columns.
     NameId* record_names = table->name;
     AtomId* record_atoms = table->atom;
@@ -2376,116 +2498,145 @@ static bool import_vector_symbols(Link* link, const ImportElf* elf, const Import
     uint32_t added = 0;
     for (uint32_t first = 0; first < limit; first += BUSTER_IMPORT_BATCH)
     {
-        const uint32_t n = limit - first < BUSTER_IMPORT_BATCH ? limit - first : BUSTER_IMPORT_BATCH;
-        const uint32_t active = import_lane_mask(n) & (first == 0 ? 0xfe : 0xff);
-        const __mmask8 loaded = (__mmask8)import_lane_mask(n);
+        uint32_t n = limit - first < BUSTER_IMPORT_BATCH ? limit - first : BUSTER_IMPORT_BATCH;
+        uint32_t active = import_lane_mask(n) & (first == 0 ? 0xfe : 0xff);
         __m512i words[3];
         uint32_t indirect = 0;
         import_load_records3(entries + (uint64_t)first * sizeof(Elf64_Sym), n, words);
         // Elf64_Sym's words: st_name, st_info, st_other and st_shndx; st_value; st_size.
         const __m512i section = import_vector_symbol_sections(words[0], symbols, first, n, &indirect);
         const __m512i name = _mm512_and_si512(words[0], low32);
-        const __m512i info = _mm512_and_si512(_mm512_srli_epi64(words[0], 32), _mm512_set1_epi64(0xff));
-        const __m512i type = _mm512_and_si512(info, _mm512_set1_epi64(0x0f));
-        const __m512i binding = _mm512_srli_epi64(info, 4);
-        const __m512i visibility = _mm512_and_si512(_mm512_srli_epi64(words[0], 40), _mm512_set1_epi64(0x03));
-        const __m512i value = words[1];
-        const __m512i size = words[2];
-        const __m512i atom = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32(loaded, atoms + first));
-        const __m512i class = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(loaded, classes + first));
-        const __m512i atom_size = _mm512_maskz_loadu_epi64(loaded, sizes + first);
         const uint32_t reserved = _mm512_cmpge_epu64_mask(section, _mm512_set1_epi64(SHN_LORESERVE)) & ~indirect;
         const uint32_t undefined = _mm512_testn_epi64_mask(section, section);
         const uint32_t ordinary = ~reserved & ~undefined;
-        const uint32_t has_atom = _mm512_test_epi64_mask(atom, atom);
-        const uint32_t local = import_lanes_equal(binding, STB_LOCAL);
-        const uint32_t section_type = import_lanes_equal(type, STT_SECTION);
-        const uint32_t dropped_globals = active & ordinary & ~has_atom & ~local;
-        uint32_t excluded = 0;
-        if (dropped_globals != 0)
+        const uint32_t outside = ordinary & _mm512_cmpge_epu64_mask(section, section_count);
+        const uint32_t unnamed = _mm512_test_epi64_mask(name, name) & _mm512_cmpge_epu64_mask(name, names_limit);
+        const uint32_t malformed = active & ((indirect & unindexed) | outside | unnamed);
+        if (__builtin_expect(malformed != 0, 0))
         {
-            const __m512i offsets = _mm512_slli_epi64(section, 6);
-            const __m512i section_flags = _mm512_mask_i64gather_epi64(zero, (__mmask8)dropped_globals, offsets, section_flags_base, 1);
-            excluded = import_lanes_have(section_flags, SHF_EXCLUDE);
+            const uint32_t stop = (uint32_t)__builtin_ctz(malformed);
+            refused = first + stop;
+            error = IMPORT_ERROR_BOUNDS;
+            limit = refused;
+            active &= _bzhi_u32(0xff, stop);
+            n = stop;
         }
-        // import_object_symbols' order: FILE symbols and those of dropped sections are skipped, a section's symbol is a
-        // local at its atom's start, and the others are records or unsupported.
-        const uint32_t skipped = excluded | import_lanes_equal(type, STT_FILE) | (section_type & ~has_atom) | (local & ordinary & ~has_atom);
-        uint32_t section_symbols = active & section_type & ~skipped;
-        uint32_t regular = active & ~skipped & ~section_type;
-        const uint32_t tls_type = import_lanes_equal(type, STT_TLS);
-        const uint32_t ifunc_type = import_lanes_equal(type, STT_GNU_IFUNC);
-        const uint32_t known = (import_lanes_equal(type, STT_NOTYPE) | import_lanes_equal(type, STT_OBJECT) | import_lanes_equal(type, STT_FUNC) | tls_type | ifunc_type) &
-                               _mm512_cmple_epu64_mask(binding, _mm512_set1_epi64(STB_WEAK));
-        // An absolute symbol (SHN_ABS) is its value, and can't be a TLS variable or an IFUNC (link_absolute_fits). A
-        // common one (SHN_COMMON) is told from the other reserved indices where a batch has one
-        // (import_vector_symbol_refusals).
-        const uint32_t absolute = reserved & import_lanes_equal(section, SHN_ABS);
-        const uint32_t unsupported = ~known | (reserved & ~absolute) | (absolute & (tls_type | ifunc_type)) | (ordinary & ~has_atom) | (undefined & local);
-        const uint32_t tls_atom = import_lanes_equal(class, BUSTER_LINK_CLASS_TDATA) | import_lanes_equal(class, BUSTER_LINK_CLASS_TBSS);
-        // link_symbol_fits: within the atom, and a TLS symbol exactly in a TLS atom.
-        const uint32_t fits = _mm512_cmple_epu64_mask(value, atom_size) & _mm512_cmple_epu64_mask(size, _mm512_sub_epi64(atom_size, value)) & ~(tls_type ^ tls_atom);
-        // What isn't a record as it stands: an object's symbols have none, but for its common symbols.
-        const uint32_t unfit = regular & (unsupported | (has_atom & ~fits));
-        const SymbolId at = base + added;
-        uint32_t commons = 0;
-        if (__builtin_expect((unfit | wary) != 0, 0))
+        if (n != 0)
         {
-            const ImportSymbolLanes lanes = {
-                .section_symbols = section_symbols,
-                .regular = regular,
-                .reserved = reserved,
-                .unsupported = unsupported,
-                .has_atom = has_atom,
-                .fits = fits,
-                .sourceless = sourceless,
-                .room = capacity - at,
-            };
-            const ImportSymbolBatch batch = import_vector_symbol_refusals(symbols, first, &lanes, words[0], section, value);
-            section_symbols = batch.section_symbols;
-            regular = batch.regular;
-            commons = batch.commons;
-            if (batch.stop != BUSTER_IMPORT_BATCH)
+            const __m512i info = _mm512_and_si512(_mm512_srli_epi64(words[0], 32), _mm512_set1_epi64(0xff));
+            const __m512i type = _mm512_and_si512(info, _mm512_set1_epi64(0x0f));
+            const __m512i binding = _mm512_srli_epi64(info, 4);
+            const __m512i visibility = _mm512_and_si512(_mm512_srli_epi64(words[0], 40), _mm512_set1_epi64(0x03));
+            const __m512i value = words[1];
+            const __m512i size = words[2];
+            const __mmask8 ord_m = (__mmask8)(active & ordinary);
+            const __m512i atom = _mm512_cvtepu32_epi64(_mm512_mask_i64gather_epi32(zero256, ord_m, section, (const int*)section_atoms, 4));
+            const uint32_t has_atom = active & _mm512_test_epi64_mask(atom, atom);
+            const uint32_t local = import_lanes_equal(binding, STB_LOCAL);
+            const SymbolId at = base + added;
+            if (has_atom != 0 || (active & ~(ordinary & local)) != 0)
             {
-                refused = first + batch.stop;
-                error = batch.error;
-                limit = refused;
+                const __mmask8 atom_m = (__mmask8)has_atom;
+                const __m512i atom_size = _mm512_mask_i64gather_epi64(zero, atom_m, atom, (const long long*)atom_sizes, 8);
+                const __m512i class_at = _mm512_add_epi64(atom, class_misalign_vec);
+                const __m256i class_loaded = _mm512_mask_i64gather_epi32(zero256, atom_m, _mm512_srli_epi64(class_at, 2), class_words, 4);
+                const __m512i class_shift = _mm512_slli_epi64(_mm512_and_si512(class_at, _mm512_set1_epi64(3)), 3);
+                const __m512i class = _mm512_maskz_and_epi64(atom_m, _mm512_srlv_epi64(_mm512_cvtepu32_epi64(class_loaded), class_shift), _mm512_set1_epi64(0xff));
+                const uint32_t section_type = import_lanes_equal(type, STT_SECTION);
+                const uint32_t dropped_globals = active & ordinary & ~has_atom & ~local;
+                uint32_t excluded = 0;
+                if (dropped_globals != 0)
+                {
+                    const __m512i offsets = _mm512_slli_epi64(section, 6);
+                    const __m512i section_flags = _mm512_mask_i64gather_epi64(zero, (__mmask8)dropped_globals, offsets, section_flags_base, 1);
+                    excluded = import_lanes_have(section_flags, SHF_EXCLUDE);
+                }
+                // import_object_symbols' order: FILE symbols and those of dropped sections are skipped, a section's symbol is a
+                // local at its atom's start, and the others are records or unsupported.
+                const uint32_t skipped = excluded | import_lanes_equal(type, STT_FILE) | (section_type & ~has_atom) | (local & ordinary & ~has_atom);
+                uint32_t section_symbols = active & section_type & ~skipped;
+                uint32_t regular = active & ~skipped & ~section_type;
+                const uint32_t tls_type = import_lanes_equal(type, STT_TLS);
+                const uint32_t ifunc_type = import_lanes_equal(type, STT_GNU_IFUNC);
+                const uint32_t known = (import_lanes_equal(type, STT_NOTYPE) | import_lanes_equal(type, STT_OBJECT) | import_lanes_equal(type, STT_FUNC) | tls_type | ifunc_type) &
+                                       _mm512_cmple_epu64_mask(binding, _mm512_set1_epi64(STB_WEAK));
+                // An absolute symbol (SHN_ABS) is its value, and can't be a TLS variable or an IFUNC (link_absolute_fits). A
+                // common one (SHN_COMMON) is told from the other reserved indices where a batch has one
+                // (import_vector_symbol_refusals).
+                const uint32_t absolute = reserved & import_lanes_equal(section, SHN_ABS);
+                const uint32_t unsupported = ~known | (reserved & ~absolute) | (absolute & (tls_type | ifunc_type)) | (ordinary & ~has_atom) | (undefined & local);
+                const uint32_t tls_atom = import_lanes_equal(class, BUSTER_LINK_CLASS_TDATA) | import_lanes_equal(class, BUSTER_LINK_CLASS_TBSS);
+                // link_symbol_fits: within the atom, and a TLS symbol exactly in a TLS atom.
+                const uint32_t fits = _mm512_cmple_epu64_mask(value, atom_size) & _mm512_cmple_epu64_mask(size, _mm512_sub_epi64(atom_size, value)) & ~(tls_type ^ tls_atom);
+                // What isn't a record as it stands: an object's symbols have none, but for its common symbols.
+                const uint32_t unfit = regular & (unsupported | (has_atom & ~fits));
+                uint32_t commons = 0;
+                if (__builtin_expect((unfit | wary) != 0, 0))
+                {
+                    const ImportSymbolLanes lanes = {
+                        .section_symbols = section_symbols,
+                        .regular = regular,
+                        .reserved = reserved,
+                        .unsupported = unsupported,
+                        .has_atom = has_atom,
+                        .fits = fits,
+                        .sourceless = sourceless,
+                        .room = capacity - at,
+                    };
+                    const ImportSymbolBatch batch = import_vector_symbol_refusals(symbols, first, &lanes, words[0], section, value);
+                    section_symbols = batch.section_symbols;
+                    regular = batch.regular;
+                    commons = batch.commons;
+                    if (batch.stop != BUSTER_IMPORT_BATCH)
+                    {
+                        refused = first + batch.stop;
+                        error = batch.error;
+                        limit = refused;
+                    }
+                }
+                const uint32_t defined = regular & has_atom;
+                const uint32_t valued = defined | (regular & absolute);
+                const uint32_t records = section_symbols | regular;
+                uint32_t record_count = (uint32_t)__builtin_popcount(records);
+                const __mmask8 kept = (__mmask8)records;
+                const __m512i flags = _mm512_mask_mov_epi64(_mm512_or_si512(_mm512_or_si512(type, _mm512_slli_epi64(binding, 4)), _mm512_slli_epi64(visibility, BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT)),
+                                                            (__mmask8)section_symbols, _mm512_maskz_mov_epi64((__mmask8)tls_atom, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_TLS)));
+                const uint32_t in_atom = defined | section_symbols;
+                import_store32(object_symbols + first, _mm512_maskz_expand_epi64(kept, _mm512_add_epi64(lane_index, _mm512_set1_epi64(at))), n);
+                import_store32(record_names + at, zero, record_count);
+                import_store32(record_atoms + at, _mm512_maskz_compress_epi64(kept, _mm512_maskz_mov_epi64((__mmask8)in_atom, atom)), record_count);
+                import_store64(record_values + at, _mm512_maskz_compress_epi64(kept, _mm512_maskz_mov_epi64((__mmask8)valued, value)), record_count);
+                import_store64(record_sizes + at, _mm512_maskz_compress_epi64(kept, _mm512_maskz_mov_epi64((__mmask8)valued, size)), record_count);
+                import_store8(record_flags + at, _mm512_maskz_compress_epi64(kept, flags), record_count);
+                const __m512i sources = _mm512_mask_mov_epi64(_mm512_maskz_mov_epi64((__mmask8)in_atom, sources_in_atoms), (__mmask8)(regular & absolute), _mm512_set1_epi64(BUSTER_LINK_SOURCE_ABSOLUTE));
+                import_store8(record_sources + at, _mm512_maskz_compress_epi64(kept, sources), record_count);
+                if (!skip_zero_columns)
+                {
+                    import_store32(record_got_slots + at, zero, record_count);
+                    import_store32(record_dynamic_indices + at, zero, record_count);
+                    import_store16(record_versions + at, zero, record_count);
+                    import_store32(record_references + at, zero, record_count);
+                }
+                import_store32_batch(name_offsets + added, _mm512_maskz_compress_epi64(kept, _mm512_maskz_mov_epi64((__mmask8)regular, name)));
+                if (__builtin_expect(commons != 0, 0))
+                {
+                    // One whose atom the table doesn't take ends the pass at its record.
+                    const uint32_t lane = import_vector_symbol_commons(link, symbols, first, commons, records, at, unit, source);
+                    if (lane != BUSTER_IMPORT_BATCH)
+                    {
+                        refused = first + lane;
+                        error = IMPORT_ERROR_LINK;
+                        limit = refused;
+                        record_count = (uint32_t)__builtin_popcount(records & ((1u << lane) - 1));
+                    }
+                }
+                added += record_count;
+            }
+            else
+            {
+                import_store32(object_symbols + first, zero, n);
             }
         }
-        const uint32_t defined = regular & has_atom;
-        const uint32_t valued = defined | (regular & absolute);
-        const uint32_t records = section_symbols | regular;
-        uint32_t record_count = (uint32_t)__builtin_popcount(records);
-        const __mmask8 kept = (__mmask8)records;
-        const __m512i flags = _mm512_mask_mov_epi64(_mm512_or_si512(_mm512_or_si512(type, _mm512_slli_epi64(binding, 4)), _mm512_slli_epi64(visibility, BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT)),
-                                                    (__mmask8)section_symbols, _mm512_maskz_mov_epi64((__mmask8)tls_atom, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_TLS)));
-        const uint32_t in_atom = defined | section_symbols;
-        import_store32(object_symbols + first, _mm512_maskz_expand_epi64(kept, _mm512_add_epi64(lane_index, _mm512_set1_epi64(at))), n);
-        import_store32(record_names + at, zero, record_count);
-        import_store32(record_atoms + at, _mm512_maskz_compress_epi64(kept, _mm512_maskz_mov_epi64((__mmask8)in_atom, atom)), record_count);
-        import_store64(record_values + at, _mm512_maskz_compress_epi64(kept, _mm512_maskz_mov_epi64((__mmask8)valued, value)), record_count);
-        import_store64(record_sizes + at, _mm512_maskz_compress_epi64(kept, _mm512_maskz_mov_epi64((__mmask8)valued, size)), record_count);
-        import_store8(record_flags + at, _mm512_maskz_compress_epi64(kept, flags), record_count);
-        const __m512i sources = _mm512_mask_mov_epi64(_mm512_maskz_mov_epi64((__mmask8)in_atom, sources_in_atoms), (__mmask8)(regular & absolute), _mm512_set1_epi64(BUSTER_LINK_SOURCE_ABSOLUTE));
-        import_store8(record_sources + at, _mm512_maskz_compress_epi64(kept, sources), record_count);
-        import_store32(record_got_slots + at, zero, record_count);
-        import_store32(record_dynamic_indices + at, zero, record_count);
-        import_store16(record_versions + at, zero, record_count);
-        import_store32(record_references + at, zero, record_count);
-        import_store32_batch(name_offsets + added, _mm512_maskz_compress_epi64(kept, _mm512_maskz_mov_epi64((__mmask8)regular, name)));
-        if (__builtin_expect(commons != 0, 0))
-        {
-            // One whose atom the table doesn't take ends the pass at its record.
-            const uint32_t lane = import_vector_symbol_commons(link, symbols, first, commons, records, at, unit, source);
-            if (lane != BUSTER_IMPORT_BATCH)
-            {
-                refused = first + lane;
-                error = IMPORT_ERROR_LINK;
-                limit = refused;
-                record_count = (uint32_t)__builtin_popcount(records & ((1u << lane) - 1));
-            }
-        }
-        added += record_count;
     }
     table->count = base + added;
     // The names, in their symbols' order: each one's length first, a masked 64-byte load per name; then eight at a
@@ -2495,102 +2646,234 @@ static bool import_vector_symbols(Link* link, const ImportElf* elf, const Import
     // would put them. A name past 63 bytes takes memchr, link_hash and memcpy. The first record whose name the tables
     // don't take (`nameless`) ends them: the loops carry what would refuse one, and which one is told between them, so
     // that a name pays no test of its own.
-    uint32_t* name_lengths_scratch = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, added);
-    uint32_t named = name_lengths_scratch != 0 ? added : 0;
     uint32_t nameless = UINT32_MAX;
-    error = name_lengths_scratch != 0 ? error : IMPORT_ERROR_MEMORY;
-    uint64_t oversized = 0;
-    for (uint32_t i = 0; i < named; i += 1)
-    {
-        const uint32_t offset = name_offsets[i];
-        const uint64_t length = offset != 0 ? import_name_length(names, offset) : 0;
-        name_lengths_scratch[i] = (uint32_t)length;
-        oversized |= length >> 32;
-    }
-    if (__builtin_expect(oversized != 0, 0))
-    {
-        // The first name of 4 GiB or more: no table has one.
-        uint32_t i = 0;
-        while (name_offsets[i] == 0 || import_name_length(names, name_offsets[i]) >> 32 == 0)
-        {
-            i += 1;
-        }
-        nameless = i;
-        named = i;
-    }
-    // The names that aren't empty and their copies' bytes, a NUL after each.
-    __m512i name_counts = zero;
-    __m512i copy_bytes = zero;
-    for (uint32_t first = 0; first < named; first += BUSTER_IMPORT_BATCH)
-    {
-        const uint32_t n = named - first < BUSTER_IMPORT_BATCH ? named - first : BUSTER_IMPORT_BATCH;
-        const __m512i length = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32((__mmask8)import_lane_mask(n), name_lengths_scratch + first));
-        const __mmask8 nonempty = _mm512_test_epi64_mask(length, length);
-        name_counts = _mm512_mask_add_epi64(name_counts, nonempty, name_counts, _mm512_set1_epi64(1));
-        copy_bytes = _mm512_add_epi64(copy_bytes, length);
-    }
-    const uint64_t name_total = (uint64_t)_mm512_reduce_add_epi64(name_counts);
-    Arena* name_arena = link->name_arena;
-    const NameId name_base = link_names->count;
-    const uint32_t name_room = link_names->capacity - name_base;
-    uint8_t* copies = name_total <= name_room && !borrow_names ? arena_push(name_arena, (uint64_t)_mm512_reduce_add_epi64(copy_bytes) + name_total, 1) : 0;
-    if (__builtin_expect(name_total > name_room || (!borrow_names && copies == 0 && name_total != 0), 0))
-    {
-        nameless = import_vector_name_stop(name_arena, name_lengths_scratch, named, name_room, borrow_names, &copies);
-        named = nameless;
-    }
     const uint8_t** name_bytes = link_names->bytes;
     uint32_t* name_lengths = link_names->length;
     uint64_t* name_hashes = link_names->hash;
-    NameId at = name_base;
-    for (uint32_t first = 0; first < named; first += BUSTER_IMPORT_BATCH)
+    NameId at = link_names->count;
+    if (borrow_names)
     {
-        const uint32_t n = named - first < BUSTER_IMPORT_BATCH ? named - first : BUSTER_IMPORT_BATCH;
-        const uint32_t* offsets = name_offsets + first;
-        const uint32_t* lengths = name_lengths_scratch + first;
-        __m512i rows[BUSTER_IMPORT_BATCH];
-        uint64_t hashes[BUSTER_IMPORT_BATCH];
-        const uint32_t long_names = import_name_rows(names.pointer, offsets, lengths, n, rows);
-        const __m512i length = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32((__mmask8)import_lane_mask(n), lengths));
-        const __mmask8 nonempty = _mm512_test_epi64_mask(length, length);
-        _mm512_storeu_si512(hashes, link_hash_rows(rows, length));
-        import_store32(record_names + base + first, _mm512_maskz_expand_epi64(nonempty, _mm512_add_epi64(lane_index, _mm512_set1_epi64(at))), n);
-        uint32_t rank = 0;
-        for (uint32_t lane = 0; lane < n; lane += 1)
+        const uint32_t name_cap = link_names->capacity;
+        const bool has_safe = names.length >= 64;
+        const uint64_t safe_end = has_safe ? names.length - 64 : 0;
+        for (uint32_t first = 0; nameless == UINT32_MAX && first < added; first += BUSTER_IMPORT_BATCH)
         {
-            const uint32_t name_length = lengths[lane];
-            const char* name_source = names.pointer + offsets[lane];
-            const bool long_name = (long_names >> lane & 1) != 0;
-            const uint8_t* kept = (const uint8_t*)name_source;
-            if (name_length != 0 && long_name)
+            const uint32_t n = added - first < BUSTER_IMPORT_BATCH ? added - first : BUSTER_IMPORT_BATCH;
+            const uint32_t* offsets = name_offsets + first;
+            __m512i rows[BUSTER_IMPORT_BATCH];
+            const uint8_t* ptrs[BUSTER_IMPORT_BATCH];
+            uint32_t lengths[BUSTER_IMPORT_BATCH];
+            uint32_t nonempty_mask = 0;
+            uint32_t bad_lane = UINT32_MAX;
+            uint32_t room_left = name_cap - at;
+            for (uint32_t lane = 0; lane < n; lane += 1)
             {
-                hashes[lane] = link_hash((const uint8_t*)name_source, name_length);
-            }
-            if (name_length != 0 && !borrow_names)
-            {
-                if (long_name)
+                const uint32_t offset = offsets[lane];
+                const char* ptr = names.pointer + offset;
+                ptrs[lane] = (const uint8_t*)ptr;
+                uint64_t len = 0;
+                if (offset != 0)
                 {
-                    memcpy(copies, name_source, (uint64_t)name_length + 1);
+                    if (has_safe && offset <= safe_end)
+                    {
+                        const __m512i r0 = _mm512_loadu_si512(ptr);
+                        const uint64_t nuls0 = _mm512_testn_epi8_mask(r0, r0);
+                        if (nuls0 != 0)
+                        {
+                            len = _tzcnt_u64(nuls0);
+                            if (!skip_name_hashes)
+                            {
+                                rows[lane] = _mm512_maskz_mov_epi8(_bzhi_u64(~0ull, (uint32_t)len), r0);
+                            }
+                        }
+                        else
+                        {
+                            if (!skip_name_hashes)
+                            {
+                                rows[lane] = r0;
+                            }
+                            len = import_name_length(names, offset);
+                        }
+                    }
+                    else
+                    {
+                        const uint64_t remaining = names.length - offset;
+                        const __mmask64 m0 = _bzhi_u64(~0ull, (uint32_t)remaining);
+                        const __m512i r0 = _mm512_maskz_loadu_epi8(m0, ptr);
+                        const uint64_t nuls0 = _mm512_mask_testn_epi8_mask(m0, r0, r0);
+                        if (nuls0 != 0)
+                        {
+                            len = _tzcnt_u64(nuls0);
+                            if (!skip_name_hashes)
+                            {
+                                rows[lane] = _mm512_maskz_mov_epi8(_bzhi_u64(~0ull, (uint32_t)len), r0);
+                            }
+                        }
+                        else
+                        {
+                            if (!skip_name_hashes)
+                            {
+                                rows[lane] = r0;
+                            }
+                            len = import_name_length(names, offset);
+                        }
+                    }
                 }
-                else
+                else if (!skip_name_hashes)
                 {
-                    // The row's bytes past the length are zero: its NUL among them.
-                    _mm512_mask_storeu_epi8(copies, _bzhi_u64(~0ull, name_length + 1), rows[lane]);
+                    rows[lane] = zero;
                 }
-                kept = copies;
-                copies += (uint64_t)name_length + 1;
+                if (len >> 32 != 0 || (len != 0 && room_left == 0))
+                {
+                    if (bad_lane == UINT32_MAX)
+                    {
+                        bad_lane = lane;
+                    }
+                }
+                else if (len != 0)
+                {
+                    room_left -= 1;
+                    nonempty_mask |= 1u << lane;
+                }
+                lengths[lane] = (uint32_t)len;
             }
-            if (name_length != 0)
+            const uint32_t valid_n = bad_lane != UINT32_MAX ? bad_lane : n;
+            if (bad_lane != UINT32_MAX)
             {
-                name_bytes[at + rank] = kept;
-                name_lengths[at + rank] = name_length;
-                name_hashes[at + rank] = hashes[lane];
+                nameless = first + bad_lane;
+                for (uint32_t l = valid_n; l < n; l += 1)
+                {
+                    lengths[l] = 0;
+                    if (!skip_name_hashes)
+                    {
+                        rows[l] = zero;
+                    }
+                }
+            }
+            if (!skip_name_hashes)
+            {
+                for (uint32_t lane = n; lane < BUSTER_IMPORT_BATCH; lane += 1)
+                {
+                    rows[lane] = zero;
+                }
+            }
+            const __mmask8 nonempty = (__mmask8)(nonempty_mask & import_lane_mask(valid_n));
+            uint64_t hashes[BUSTER_IMPORT_BATCH] = { 0 };
+            if (nonempty != 0 && !skip_name_hashes)
+            {
+                const __m512i length_vec = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32((__mmask8)import_lane_mask(valid_n), lengths));
+                _mm512_storeu_si512(hashes, link_hash_batch_rows(rows, length_vec, ptrs, lengths, valid_n));
+            }
+            import_store32(record_names + base + first, _mm512_maskz_expand_epi64(nonempty, _mm512_add_epi64(lane_index, _mm512_set1_epi64(at))), valid_n);
+            uint32_t rank = 0;
+            for (uint32_t m = nonempty; m != 0; m &= m - 1)
+            {
+                const uint32_t lane = (uint32_t)__builtin_ctz(m);
+                name_bytes[at + rank] = ptrs[lane];
+                name_lengths[at + rank] = lengths[lane];
+                if (!skip_name_hashes)
+                {
+                    name_hashes[at + rank] = hashes[lane];
+                }
                 rank += 1;
             }
+            at += rank;
         }
-        at += rank;
+        link_names->count = at;
     }
-    link_names->count = at;
+    else
+    {
+        uint32_t* name_lengths_scratch = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, added);
+        uint32_t named = name_lengths_scratch != 0 ? added : 0;
+        error = name_lengths_scratch != 0 ? error : IMPORT_ERROR_MEMORY;
+        uint64_t oversized = 0;
+        for (uint32_t i = 0; i < named; i += 1)
+        {
+            const uint32_t offset = name_offsets[i];
+            const uint64_t length = offset != 0 ? import_name_length(names, offset) : 0;
+            name_lengths_scratch[i] = (uint32_t)length;
+            oversized |= length >> 32;
+        }
+        if (__builtin_expect(oversized != 0, 0))
+        {
+            // The first name of 4 GiB or more: no table has one.
+            uint32_t i = 0;
+            while (name_offsets[i] == 0 || import_name_length(names, name_offsets[i]) >> 32 == 0)
+            {
+                i += 1;
+            }
+            nameless = i;
+            named = i;
+        }
+        // The names that aren't empty and their copies' bytes, a NUL after each.
+        __m512i name_counts = zero;
+        __m512i copy_bytes = zero;
+        for (uint32_t first = 0; first < named; first += BUSTER_IMPORT_BATCH)
+        {
+            const uint32_t n = named - first < BUSTER_IMPORT_BATCH ? named - first : BUSTER_IMPORT_BATCH;
+            const __m512i length = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32((__mmask8)import_lane_mask(n), name_lengths_scratch + first));
+            const __mmask8 nonempty = _mm512_test_epi64_mask(length, length);
+            name_counts = _mm512_mask_add_epi64(name_counts, nonempty, name_counts, _mm512_set1_epi64(1));
+            copy_bytes = _mm512_add_epi64(copy_bytes, length);
+        }
+        const uint64_t name_total = (uint64_t)_mm512_reduce_add_epi64(name_counts);
+        Arena* name_arena = link->name_arena;
+        const uint32_t name_room = link_names->capacity - at;
+        uint8_t* copies = name_total <= name_room ? arena_push(name_arena, (uint64_t)_mm512_reduce_add_epi64(copy_bytes) + name_total, 1) : 0;
+        if (__builtin_expect(name_total > name_room || (copies == 0 && name_total != 0), 0))
+        {
+            nameless = import_vector_name_stop(name_arena, name_lengths_scratch, named, name_room, false, &copies);
+            named = nameless;
+        }
+        for (uint32_t first = 0; first < named; first += BUSTER_IMPORT_BATCH)
+        {
+            const uint32_t n = named - first < BUSTER_IMPORT_BATCH ? named - first : BUSTER_IMPORT_BATCH;
+            const uint32_t* offsets = name_offsets + first;
+            const uint32_t* lengths = name_lengths_scratch + first;
+            __m512i rows[BUSTER_IMPORT_BATCH];
+            uint64_t hashes[BUSTER_IMPORT_BATCH];
+            const uint32_t long_names = import_name_rows(names.pointer, offsets, lengths, n, rows);
+            const __m512i length = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32((__mmask8)import_lane_mask(n), lengths));
+            const __mmask8 nonempty = _mm512_test_epi64_mask(length, length);
+            _mm512_storeu_si512(hashes, link_hash_rows(rows, length));
+            import_store32(record_names + base + first, _mm512_maskz_expand_epi64(nonempty, _mm512_add_epi64(lane_index, _mm512_set1_epi64(at))), n);
+            uint32_t rank = 0;
+            for (uint32_t lane = 0; lane < n; lane += 1)
+            {
+                const uint32_t name_length = lengths[lane];
+                const char* name_source = names.pointer + offsets[lane];
+                const bool long_name = (long_names >> lane & 1) != 0;
+                const uint8_t* kept = (const uint8_t*)name_source;
+                if (name_length != 0 && long_name)
+                {
+                    hashes[lane] = link_hash((const uint8_t*)name_source, name_length);
+                }
+                if (name_length != 0)
+                {
+                    if (long_name)
+                    {
+                        memcpy(copies, name_source, (uint64_t)name_length + 1);
+                    }
+                    else
+                    {
+                        // The row's bytes past the length are zero: its NUL among them.
+                        _mm512_mask_storeu_epi8(copies, _bzhi_u64(~0ull, name_length + 1), rows[lane]);
+                    }
+                    kept = copies;
+                    copies += (uint64_t)name_length + 1;
+                }
+                if (name_length != 0)
+                {
+                    name_bytes[at + rank] = kept;
+                    name_lengths[at + rank] = name_length;
+                    name_hashes[at + rank] = hashes[lane];
+                    rank += 1;
+                }
+            }
+            at += rank;
+        }
+        link_names->count = at;
+    }
     if (nameless != UINT32_MAX && error != IMPORT_ERROR_MEMORY)
     {
         // The symbol of that record: before any the records' loop refused, whose names come after it.
@@ -2609,6 +2892,12 @@ static bool import_vector_symbols(Link* link, const ImportElf* elf, const Import
     return error == IMPORT_ERROR_NONE;
 }
 
+static bool import_vector_symbols(Link* link, const ImportElf* elf, const ImportSymbols* symbols, uint32_t unit, uint8_t source, bool borrow_names, ImportObject* object,
+                                  Arena* scratch, ImportResult* refusal)
+{
+    return import_vector_symbols_mode(link, elf, symbols, unit, source, borrow_names, object, scratch, refusal, false, false);
+}
+
 // Where a pass of import_vector_fixups stores: the fixups' columns from the first free record, the link's or a
 // scratch copy's, and the side table of wide addends from its first free entry, which is entry `wide_base` of the
 // link's.
@@ -2623,9 +2912,106 @@ struct ImportFixupColumns
     uint32_t wide_base;
 };
 
+typedef struct ImportFixupCheck ImportFixupCheck;
+struct ImportFixupCheck
+{
+    const uint32_t* special_bits;
+    const uint32_t* shared_func_bits;
+    const uint8_t* sym_flags;
+    const uint8_t* sym_source;
+    uint32_t* copied;
+    SymbolId min_special_sym;
+    SymbolId max_special_sym;
+    uint32_t obj_special_count;
+    SymbolId obj_special_sym[8];
+    uint8_t obj_special_shared_func;
+    uint8_t obj_special_scanned;
+    bool atomic_copied;
+};
+
+// Pre-scans one object's mapped symbol table for special (TLS or shared) symbols so import_vector_fixups avoids per-batch gathers.
+static inline __attribute__((unused)) void import_fixup_check_for_object(const ImportFixupCheck* base, const SymbolId* symbols, uint32_t symbol_count, ImportFixupCheck* out)
+{
+    *out = *base;
+    out->obj_special_count = 0;
+    out->obj_special_shared_func = 0;
+    out->obj_special_scanned = 1;
+    if (base->min_special_sym != UINT32_MAX && base->min_special_sym <= base->max_special_sym && base->special_bits != 0 && symbols != 0 && symbol_count != 0)
+    {
+        uint32_t count = 0;
+        const __m256i min_v = _mm256_set1_epi32((int)base->min_special_sym);
+        const __m256i max_v = _mm256_set1_epi32((int)base->max_special_sym);
+        const __m256i one_v = _mm256_set1_epi32(1);
+        const __m256i mask31 = _mm256_set1_epi32(31);
+        for (uint32_t i = 0; count <= 8 && i < symbol_count; i += 8)
+        {
+            const uint32_t rem = symbol_count - i;
+            const __mmask8 lanes = rem >= 8 ? 0xff : (__mmask8)_bzhi_u32(0xff, rem);
+            const __m256i s = _mm256_maskz_loadu_epi32(lanes, symbols + i);
+            const __mmask8 cand = _mm256_mask_cmp_epu32_mask(lanes, s, min_v, _MM_CMPINT_GE) &
+                                _mm256_mask_cmp_epu32_mask(lanes, s, max_v, _MM_CMPINT_LE);
+            if (cand != 0)
+            {
+                uint32_t spec = 0;
+                if ((cand & (cand - 1)) == 0)
+                {
+                    const uint32_t lane = (uint32_t)__builtin_ctz((uint32_t)cand);
+                    const SymbolId sym = symbols[i + lane];
+                    if ((base->special_bits[sym >> 5] & (UINT32_C(1) << (sym & 31))) != 0)
+                    {
+                        spec = (uint32_t)cand;
+                    }
+                }
+                else
+                {
+                    const __m256i word_idx = _mm256_srli_epi32(s, 5);
+                    const __m256i spec_words = _mm256_mmask_i32gather_epi32(_mm256_setzero_si256(), cand, word_idx, (const int*)base->special_bits, 4);
+                    const __m256i spec_mask = _mm256_sllv_epi32(one_v, _mm256_and_si256(s, mask31));
+                    spec = (uint32_t)_mm256_mask_test_epi32_mask(cand, spec_words, spec_mask);
+                }
+                for (; spec != 0 && count <= 8; spec &= spec - 1)
+                {
+                    const uint32_t lane = (uint32_t)__builtin_ctz(spec);
+                    const SymbolId sym = symbols[i + lane];
+                    bool seen = false;
+                    for (uint32_t k = 0; k < count; k += 1)
+                    {
+                        if (out->obj_special_sym[k] == sym)
+                        {
+                            seen = true;
+                        }
+                    }
+                    if (!seen)
+                    {
+                        if (count < 8)
+                        {
+                            out->obj_special_sym[count] = sym;
+                            const uint8_t sym_flags = base->sym_flags[sym];
+                            const uint8_t sym_source = base->sym_source[sym];
+                            const bool is_shared = sym_source == BUSTER_LINK_SOURCE_RUNTIME_SHARED || sym_source == BUSTER_LINK_SOURCE_FOREIGN_SHARED;
+                            const bool is_func = (sym_flags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION;
+                            if (is_shared && is_func)
+                            {
+                                out->obj_special_shared_func |= (uint8_t)(1u << count);
+                            }
+                            count += 1;
+                        }
+                        else
+                        {
+                            count = 9;
+                        }
+                    }
+                }
+            }
+        }
+        out->obj_special_count = count;
+    }
+}
+
 // What a pass of import_vector_fixups stored: `added` fixups and `wide` wide addends, and the lanes of the entries that
 // can't be fixups (`failed`) and of the fields that start before the end of the one before them (`unordered`), each
-// nonzero if a batch had one, which ends the pass; and whether a fixup's symbol has no record (`missing`).
+// nonzero if a batch had one, which ends the pass; whether a fixup's symbol has no record (`missing`); and whether
+// any checked target rule failed (`binding_failed`).
 typedef struct ImportVectorFixups ImportVectorFixups;
 struct ImportVectorFixups
 {
@@ -2634,6 +3020,7 @@ struct ImportVectorFixups
     uint32_t failed;
     uint32_t unordered;
     uint32_t missing;
+    uint32_t binding_failed;
 };
 
 // The batches of the relocation pass over `count` entries at `records`, the section's or their sorted copy: each entry
@@ -2644,7 +3031,7 @@ struct ImportVectorFixups
 // the ordinary, so that each has it with its own constants.
 static inline __attribute__((always_inline)) ImportVectorFixups import_vector_fixups(const ImportFixupColumns* columns, const char* records, uint64_t count, uint64_t atom_size,
                                                                                      const uint8_t* atom_bytes, const SymbolId* imported, uint32_t symbol_count, uint64_t fields_end,
-                                                                                     __m512i kinds)
+                                                                                     __m512i kinds, const ImportFixupCheck* check)
 {
     const __m512i lane_index = _mm512_set_epi64(7, 6, 5, 4, 3, 2, 1, 0);
     const __m512i size = _mm512_set1_epi64((long long)atom_size);
@@ -2662,6 +3049,10 @@ static inline __attribute__((always_inline)) ImportVectorFixups import_vector_fi
     const __m512i wide_base = _mm512_set1_epi64(columns->wide_base);
     for (uint64_t first = 0; (result.failed | result.unordered) == 0 && first < count; first += BUSTER_IMPORT_BATCH)
     {
+        if (first + 32 < count)
+        {
+            _mm_prefetch(records + (first + 32) * sizeof(Elf64_Rela), _MM_HINT_T0);
+        }
         const uint32_t n = (uint32_t)(count - first < BUSTER_IMPORT_BATCH ? count - first : BUSTER_IMPORT_BATCH);
         const char* batch = records + first * sizeof(Elf64_Rela);
         __m512i words[3];
@@ -2691,15 +3082,37 @@ static inline __attribute__((always_inline)) ImportVectorFixups import_vector_fi
         // slot as GOTPCREL does.
         const uint32_t got = _mm512_mask_test_epi64_mask(kept, entry, _mm512_set1_epi64(BUSTER_IMPORT_KIND_GOT));
         uint32_t plain = 0;
-        if (result.failed == 0)
+        if (got != 0 && result.failed == 0)
         {
-            for (uint32_t lanes = got; lanes != 0; lanes &= lanes - 1)
+            if (atom_bytes == 0)
             {
-                const uint32_t lane = (uint32_t)__builtin_ctz(lanes);
-                Elf64_Rela relocation;
-                memcpy(&relocation, batch + lane * sizeof(Elf64_Rela), sizeof(relocation));
-                const uint8_t named_kind = ELF64_R_TYPE(relocation.r_info) == object_relocation_types[BUSTER_LINK_FIXUP_CALL_GOT] ? BUSTER_LINK_FIXUP_CALL_GOT : BUSTER_LINK_FIXUP_LOAD_GOT;
-                plain |= (uint32_t)(import_got_kind(named_kind, atom_bytes, relocation.r_offset, relocation.r_addend) == BUSTER_LINK_FIXUP_GOTPCREL) << lane;
+                plain = got;
+            }
+            else
+            {
+                const __mmask8 got_m = (__mmask8)got;
+                const __mmask8 is_call = _mm512_mask_cmpeq_epi64_mask(got_m, kind, _mm512_set1_epi64(BUSTER_LINK_FIXUP_CALL_GOT));
+                const __mmask8 is_load = got_m & (__mmask8)~is_call;
+                const __mmask8 addend_ok = _mm512_mask_cmpeq_epi64_mask(got_m, words[2], _mm512_set1_epi64(-4));
+                const __mmask8 call_off = _mm512_mask_cmpge_epu64_mask(is_call & addend_ok, offset, _mm512_set1_epi64(2));
+                const __mmask8 load_off = _mm512_mask_cmpge_epu64_mask(is_load & addend_ok, offset, _mm512_set1_epi64(3));
+                const __mmask8 check_m = call_off | load_off;
+                __mmask8 relaxable = 0;
+                if (check_m != 0)
+                {
+                    for (uint32_t m = check_m; m != 0; m &= m - 1)
+                    {
+                        const uint32_t lane = (uint32_t)__builtin_ctz(m);
+                        uint64_t r_off = 0;
+                        memcpy(&r_off, batch + (uint64_t)lane * sizeof(Elf64_Rela), sizeof(r_off));
+                        const bool is_ld = ((load_off >> lane) & 1u) != 0;
+                        uint32_t code = 0;
+                        memcpy(&code, atom_bytes + r_off - (is_ld ? 3 : 2), sizeof(code));
+                        const bool ok = is_ld ? (code & 0x00c7fff8u) == 0x00058b48u : ((code & 0xffffu) == 0x15ffu || (code & 0xffffu) == 0x25ffu);
+                        relaxable |= (__mmask8)(ok ? (1u << lane) : 0u);
+                    }
+                }
+                plain = got & ~(uint32_t)relaxable;
             }
         }
         const __m512i fixup_kind = _mm512_mask_blend_epi64((__mmask8)plain, kind, _mm512_set1_epi64(BUSTER_LINK_FIXUP_GOTPCREL));
@@ -2726,6 +3139,118 @@ static inline __attribute__((always_inline)) ImportVectorFixups import_vector_fi
         const __m512i previous = _mm512_alignr_epi64(ends, last_end, 7);
         result.unordered = _mm512_mask_cmplt_epu64_mask(stored, fields, previous);
         last_end = batch_end;
+        if (check != 0 && result.failed == 0 && result.missing == 0 && stored != 0)
+        {
+            const uint64_t tls_kinds = (1ull << BUSTER_LINK_FIXUP_TPOFF32) | (1ull << BUSTER_LINK_FIXUP_GOTTPOFF) |
+                                       (1ull << BUSTER_LINK_FIXUP_TLSGD) | (1ull << BUSTER_LINK_FIXUP_TLSLD) |
+                                       (1ull << BUSTER_LINK_FIXUP_DTPOFF32) | (1ull << BUSTER_LINK_FIXUP_TPOFF64) |
+                                       (1ull << BUSTER_LINK_FIXUP_DTPOFF64);
+            const __mmask8 tls_k = _mm512_mask_test_epi64_mask(stored, _mm512_srlv_epi64(_mm512_set1_epi64((long long)tls_kinds), kept_kinds), _mm512_set1_epi64(1));
+            const uint64_t shared_func_ok_kinds = (1ull << BUSTER_LINK_FIXUP_CALL) | (1ull << BUSTER_LINK_FIXUP_CALL_GOT) |
+                                                  (1ull << BUSTER_LINK_FIXUP_LOAD_GOT) | (1ull << BUSTER_LINK_FIXUP_GOTPCREL) |
+                                                  (1ull << BUSTER_LINK_FIXUP_ABS64);
+            __mmask8 special = 0;
+            if (check->obj_special_count == 0)
+            {
+            }
+            else if (check->obj_special_count <= 8)
+            {
+                for (uint32_t k = 0; k < check->obj_special_count; k += 1)
+                {
+                    __mmask8 hit = _mm256_mask_cmpeq_epi32_mask(stored, kept_targets, _mm256_set1_epi32((int)check->obj_special_sym[k]));
+                    if (hit != 0 && ((check->obj_special_shared_func >> k) & 1u) != 0)
+                    {
+                        const __mmask8 ok_kind = _mm512_mask_test_epi64_mask(hit, _mm512_srlv_epi64(_mm512_set1_epi64((long long)shared_func_ok_kinds), kept_kinds),
+                                                                             _mm512_set1_epi64(1));
+                        hit = (__mmask8)(hit & ~ok_kind);
+                    }
+                    special |= hit;
+                }
+            }
+            else if (check->min_special_sym <= check->max_special_sym)
+            {
+                const __mmask8 spec_cand = _mm256_mask_cmp_epu32_mask(stored, kept_targets, _mm256_set1_epi32((int)check->min_special_sym), _MM_CMPINT_GE) &
+                                           _mm256_mask_cmp_epu32_mask(stored, kept_targets, _mm256_set1_epi32((int)check->max_special_sym), _MM_CMPINT_LE);
+                if (spec_cand != 0)
+                {
+                    const __m256i word_idx = _mm256_srli_epi32(kept_targets, 5);
+                    const __m256i spec_words = _mm256_mmask_i32gather_epi32(_mm256_setzero_si256(), spec_cand, word_idx, (const int*)check->special_bits, 4);
+                    const __m256i spec_mask = _mm256_sllv_epi32(_mm256_set1_epi32(1), _mm256_and_si256(kept_targets, _mm256_set1_epi32(31)));
+                    special = _mm256_mask_test_epi32_mask(spec_cand, spec_words, spec_mask);
+                    if (special != 0 && check->shared_func_bits != 0)
+                    {
+                        const __m256i sf_words = _mm256_mmask_i32gather_epi32(_mm256_setzero_si256(), special, word_idx, (const int*)check->shared_func_bits, 4);
+                        const __mmask8 sf_lanes = _mm256_mask_test_epi32_mask(special, sf_words, spec_mask);
+                        if (sf_lanes != 0)
+                        {
+                            const __mmask8 ok_kind = _mm512_mask_test_epi64_mask(sf_lanes, _mm512_srlv_epi64(_mm512_set1_epi64((long long)shared_func_ok_kinds), kept_kinds),
+                                                                                 _mm512_set1_epi64(1));
+                            special = (__mmask8)(special & ~(sf_lanes & ok_kind));
+                        }
+                    }
+                }
+            }
+            uint32_t check_lanes = (uint32_t)(tls_k | special);
+            if (__builtin_expect(check_lanes != 0, 0))
+            {
+                const uint64_t size_kinds = (1ull << BUSTER_LINK_FIXUP_SIZE32) | (1ull << BUSTER_LINK_FIXUP_SIZE64);
+                const uint64_t shared_reaching_kinds = (1ull << BUSTER_LINK_FIXUP_CALL_GOT) | (1ull << BUSTER_LINK_FIXUP_LOAD_GOT) |
+                                                       (1ull << BUSTER_LINK_FIXUP_GOTPCREL) | (1ull << BUSTER_LINK_FIXUP_GOTTPOFF) |
+                                                       (1ull << BUSTER_LINK_FIXUP_TLSGD) | (1ull << BUSTER_LINK_FIXUP_ABS64);
+                const uint64_t direct_copy_kinds = (1ull << BUSTER_LINK_FIXUP_CALL) | (1ull << BUSTER_LINK_FIXUP_PC32) |
+                                                   (1ull << BUSTER_LINK_FIXUP_PC64) | (1ull << BUSTER_LINK_FIXUP_ABS32) |
+                                                   (1ull << BUSTER_LINK_FIXUP_ABS32S);
+                SymbolId batch_targets[BUSTER_IMPORT_BATCH];
+                uint64_t batch_kinds[BUSTER_IMPORT_BATCH];
+                _mm256_storeu_si256((__m256i*)(void*)batch_targets, kept_targets);
+                _mm512_storeu_si512(batch_kinds, kept_kinds);
+                for (; check_lanes != 0; check_lanes &= check_lanes - 1)
+                {
+                    const uint32_t lane = (uint32_t)__builtin_ctz(check_lanes);
+                    const SymbolId target_sym = batch_targets[lane];
+                    const uint8_t fk = (uint8_t)batch_kinds[lane];
+                    const uint8_t sym_flags = check->sym_flags[target_sym];
+                    const uint8_t sym_source = check->sym_source[target_sym];
+                    const bool is_tls = (sym_flags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_TLS;
+                    const bool is_tls_kind = fk < 64 && ((tls_kinds >> fk) & 1) != 0;
+                    const bool is_size_kind = fk < 64 && ((size_kinds >> fk) & 1) != 0;
+                    const bool typed = is_size_kind || (is_tls_kind == is_tls);
+                    const bool is_shared = sym_source == BUSTER_LINK_SOURCE_RUNTIME_SHARED || sym_source == BUSTER_LINK_SOURCE_FOREIGN_SHARED;
+                    bool need_copy = false;
+                    bool shared_ok = true;
+                    if (is_shared)
+                    {
+                        const bool is_func = (sym_flags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION;
+                        need_copy = check->copied != 0 && sym_source == BUSTER_LINK_SOURCE_FOREIGN_SHARED &&
+                                    fk < 64 && ((direct_copy_kinds >> fk) & 1) != 0 && (fk != BUSTER_LINK_FIXUP_CALL || !is_func);
+                        if (need_copy)
+                        {
+                            const uint32_t word = target_sym / 32;
+                            const uint32_t bit = UINT32_C(1) << (target_sym % 32);
+                            if (check->atomic_copied)
+                            {
+                                if ((__atomic_load_n(&check->copied[word], __ATOMIC_RELAXED) & bit) == 0)
+                                {
+                                    __atomic_fetch_or(&check->copied[word], bit, __ATOMIC_RELAXED);
+                                }
+                            }
+                            else
+                            {
+                                check->copied[word] |= bit;
+                            }
+                        }
+                        else
+                        {
+                            shared_ok = fk < 64 && (((shared_reaching_kinds >> fk) & 1) != 0 || (fk == BUSTER_LINK_FIXUP_CALL && is_func));
+                        }
+                    }
+                    if (!typed || !shared_ok)
+                    {
+                        result.binding_failed = 1;
+                    }
+                }
+            }
+        }
         // An addend outside int32 goes to the side table, and the fixup gets its index there.
         const uint32_t wides = _mm512_mask_cmpgt_epu64_mask(stored, _mm512_add_epi64(addends, _mm512_set1_epi64(1ll << 31)), _mm512_set1_epi64(UINT32_MAX));
         __m512i field_addends = addends;
@@ -3004,7 +3529,7 @@ static bool import_vector_relocation_entries(Link* link, const ImportSymbols* sy
             }
             if (taken)
             {
-                pass = import_vector_fixups(&columns, records, record_count, atoms->size[atom], atoms->bytes[atom], object->symbols, symbols->count, fields_end, kinds);
+                pass = import_vector_fixups(&columns, records, record_count, atoms->size[atom], atoms->bytes[atom], object->symbols, symbols->count, fields_end, kinds, 0);
             }
             sort = taken && !sorted && pass.failed == 0 && pass.unordered != 0;
             again = sort;
@@ -3095,8 +3620,12 @@ struct ImportFixupPass
     int64_t* wide_addends;
     const uint64_t* atom_sizes;
     uint8_t* const* atom_bytes;
+    const uint32_t* atom_units;
     FixupId* fixup_begins;
     uint32_t* fixup_counts;
+    const ImportFixupCheck* check;
+    uint32_t unit;
+    bool all_checked;
     uint32_t capacity;
     uint32_t wide_capacity;
     uint32_t section_count;
@@ -3123,6 +3652,7 @@ static inline __attribute__((always_inline)) ImportFixupPass import_fixup_pass_b
         .wide_addends = fixups->wide_addends,
         .atom_sizes = link->atoms.size,
         .atom_bytes = link->atoms.bytes,
+        .atom_units = link->atoms.unit,
         .fixup_begins = link->atoms.fixup_begin,
         .fixup_counts = link->atoms.fixup_count,
         .capacity = fixups->capacity,
@@ -3159,6 +3689,7 @@ static inline __attribute__((always_inline)) bool import_fixup_pass_section(Impo
 {
     bool taken = false;
     *unordered = false;
+    const bool unit_ok = pass->check == 0 || pass->atom_units[atom] == pass->unit;
     if (count <= pass->capacity - pass->next && count <= pass->wide_capacity - pass->wide_next && pass->fixup_counts[atom] == 0 && pass->atom_bytes[atom] != 0)
     {
         const ImportFixupColumns columns = {
@@ -3169,9 +3700,15 @@ static inline __attribute__((always_inline)) bool import_fixup_pass_section(Impo
             .wide_addends = pass->wide_addends + pass->wide_next,
             .wide_base = pass->wide_next,
         };
-        const ImportVectorFixups stored = import_vector_fixups(&columns, entries, count, pass->atom_sizes[atom], pass->atom_bytes[atom], pass->imported, pass->symbol_count, 0, kinds);
+        const ImportFixupCheck* row_check = unit_ok ? pass->check : 0;
+        const ImportVectorFixups stored = import_vector_fixups(&columns, entries, count, pass->atom_sizes[atom], pass->atom_bytes[atom], pass->imported, pass->symbol_count, 0,
+                                                               kinds, row_check);
         taken = (stored.failed | stored.unordered | stored.missing) == 0;
         *unordered = stored.failed == 0 && stored.unordered != 0;
+        if (pass->check != 0 && (!taken || !unit_ok || stored.binding_failed != 0))
+        {
+            pass->all_checked = false;
+        }
         if (taken && stored.added != 0)
         {
             pass->fixup_begins[atom] = pass->next;
@@ -3179,6 +3716,10 @@ static inline __attribute__((always_inline)) bool import_fixup_pass_section(Impo
         }
         pass->next += taken ? stored.added : 0;
         pass->wide_next += taken ? stored.wide : 0;
+    }
+    else if (pass->check != 0)
+    {
+        pass->all_checked = false;
     }
     return taken;
 }
@@ -3213,6 +3754,7 @@ static inline __attribute__((always_inline)) bool import_fixup_pass_relocations(
     bool result = empty || (table && import_fixup_pass_section(pass, atom, pass->file + entries_offset, count, kinds, &unordered));
     if (!result)
     {
+        pass->all_checked = false;
         import_fixup_pass_end(pass);
         result = import_vector_relocations(link, elf, symbols, index, object, unordered, kinds, scratch, refusal);
         import_fixup_pass_resume(pass);
@@ -3234,6 +3776,7 @@ static inline __attribute__((always_inline)) bool import_fixup_pass_entries(Impo
     bool result = empty || (table && import_fixup_pass_section(pass, atom, entries.pointer, count, kinds, &unordered));
     if (!result)
     {
+        pass->all_checked = false;
         import_fixup_pass_end(pass);
         result = import_vector_relocation_entries(link, symbols, object, atom, entries, 0, unordered, kinds, scratch, refusal);
         import_fixup_pass_resume(pass);

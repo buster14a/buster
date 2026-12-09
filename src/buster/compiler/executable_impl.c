@@ -2141,7 +2141,7 @@ static FixupId executable_patch_chunk(const Link* link, const ExecutablePatch* p
 
 // The bytes of [begin, end) of the file into `staged`, as executable_chunk_runs gives them (the pieces' bytes and the
 // gaps' fill: int3 for a gap that starts in .text, zeros for another), with the fixups whose fields are in it patched
-// there, as executable_patch_chunk patches them in place. Returns the smallest fixup whose value doesn't fit, or 0.
+// there, as executable_patch_chunk patches them in place.
 static FixupId executable_stage_chunk(const Link* link, const ExecutableLayout* layout, const ExecutablePatch* patch, const ExecutablePiece* pieces,
                                       uint64_t piece_count, uint64_t begin, uint64_t end, uint8_t* staged)
 {
@@ -7172,9 +7172,10 @@ static bool executable_debug_sections_valid(const ExecutableOptions* options)
     for (uint32_t s = 0; valid && debug != 0 && s < debug->string_count; s += 1)
     {
         const ExecutableDebugStrings* strings = &debug->strings[s];
+        const bool valid_strings = (strings->strings != 0 && (strings->strings[0] >> 32) == 0) ||
+                                   (strings->compact_strings != 0 && (strings->compact_strings[0] >> 25) == 0);
         // A section's first string starts it.
-        valid = strings->size < 0xfffffff0u &&
-                (strings->size == 0 || (strings->index != 0 && strings->strings != 0 && strings->index[0] == 0 && strings->strings[0] >> 32 == 0));
+        valid = strings->size < 0xfffffff0u && (strings->size == 0 || (strings->index != 0 && strings->index[0] == 0 && valid_strings));
     }
     return valid;
 }
@@ -7193,14 +7194,38 @@ static bool executable_debug_string_place(const ExecutableDebugStrings* strings,
         const uint64_t bucket = byte / BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET;
         const uint64_t end = strings->index[bucket + 1];
         uint64_t ordinal = strings->index[bucket];
-        while (ordinal < end && strings->strings[ordinal] >> 32 <= byte)
+        if (strings->compact_strings != 0)
         {
-            ordinal += 1;
+            const uint32_t byte_low = (uint32_t)(byte & 127u);
+            while (ordinal < end && (strings->compact_strings[ordinal] >> 25) <= byte_low)
+            {
+                ordinal += 1;
+            }
+            // The section's first string starts it, so one is before any byte.
+            result = ordinal != 0;
+            if (result)
+            {
+                uint64_t prev_bucket = bucket;
+                while (prev_bucket > 0 && strings->index[prev_bucket] >= ordinal)
+                {
+                    prev_bucket -= 1;
+                }
+                const uint32_t entry = strings->compact_strings[ordinal - 1];
+                const uint64_t start = (prev_bucket << 7) | (entry >> 25);
+                *place = (entry & BUSTER_EXECUTABLE_DEBUG_STRING_COMPACT_MASK) + (at - start);
+            }
         }
-        // The section's first string starts it, so one is before any byte.
-        result = ordinal != 0;
-        const uint64_t string = result ? strings->strings[ordinal - 1] : 0;
-        *place = (string & UINT32_MAX) + (at - (string >> 32));
+        else
+        {
+            while (ordinal < end && strings->strings[ordinal] >> 32 <= byte)
+            {
+                ordinal += 1;
+            }
+            // The section's first string starts it, so one is before any byte.
+            result = ordinal != 0;
+            const uint64_t string = result ? strings->strings[ordinal - 1] : 0;
+            *place = (string & UINT32_MAX) + (at - (string >> 32));
+        }
     }
     return result;
 }
@@ -7371,32 +7396,37 @@ static bool executable_debug_exact(const ExecutableDebugPatch* patch, const Exec
     return valid;
 }
 
-// Applies the relocations of `part` (in `section`, its first byte at `file_offset` of the file) whose fields have bytes
-// in [lo, hi) of it, to `bytes`, where the part's byte at offset o is bytes[o]: only the bytes in the range are written.
-// The first such relocation by a binary search of the offsets, which go up; then eight at a time (the last ones under
-// a mask), each batch's simple lanes by gathers and scatters and its others by executable_debug_exact, until one starts
-// at or past hi. A relocation that can't be applied fails in `error`.
-static void executable_debug_apply(const ExecutableDebugPatch* patch, const ExecutableDebugPart* part, uint32_t section, uint64_t file_offset, uint8_t* bytes, uint64_t lo,
-                                   uint64_t hi, ExecutableLaneError* error)
+typedef struct ExecutableDebugBatch ExecutableDebugBatch;
+struct ExecutableDebugBatch
 {
-    const uint8_t* entries = part->relocations;
-    const uint64_t total = part->relocation_count;
-    // A field is at most 8 bytes: the relocations before the first whose offset is within 8 of lo end before it.
-    uint64_t low = 0;
-    uint64_t high = total;
-    while (low < high)
-    {
-        const uint64_t middle = low + (high - low) / 2;
-        uint64_t offset;
-        memcpy(&offset, entries + middle * sizeof(Elf64_Rela), sizeof(offset));
-        const bool ends_before = offset < lo && lo - offset >= 8;
-        low = ends_before ? middle + 1 : low;
-        high = ends_before ? high : middle;
-    }
-    const __m512i tombstone = _mm512_set1_epi64((long long)executable_debug_tombstone(section, EXECUTABLE_DEBUG_ABS64));
-    const __m512i tombstone32 = _mm512_set1_epi64((long long)executable_debug_tombstone(section, EXECUTABLE_DEBUG_ABS32));
-    // Lane r of each permute's result is relocation r's offset, info or addend: quadwords 3r, 3r + 1 and 3r + 2 of the
-    // three loads.
+    const uint8_t* at;
+    const ExecutableDebugStrings* strings_map;
+    __m512i offsets;
+    __m512i addends;
+    __m512i written;
+    uint64_t at_lanes[8];
+    uint32_t bucket_lanes[8];
+    uint32_t first_lanes[8];
+    uint32_t limit_lanes[8];
+    __mmask8 present;
+    __mmask8 absolute64;
+    __mmask8 absolute32;
+    __mmask8 named;
+    __mmask8 symbolized;
+    __mmask8 placed;
+    __mmask8 linked;
+    __mmask8 addressed;
+    __mmask8 stringed;
+    __mmask8 inside;
+    __mmask8 own;
+    __mmask8 before;
+    __mmask8 reaching;
+    __mmask8 whole;
+};
+
+static inline void executable_debug_prepare_batch(const ExecutableDebugPatch* patch, const ExecutableDebugPart* part, uint32_t section, const uint8_t* at, uint32_t count,
+                                                  uint64_t lo, uint64_t hi, ExecutableDebugBatch* b, __m512i low32)
+{
     const __m512i offsets_first = _mm512_set_epi64(0, 0, 15, 12, 9, 6, 3, 0);
     const __m512i offsets_last = _mm512_set_epi64(13, 10, 5, 4, 3, 2, 1, 0);
     const __m512i infos_first = _mm512_set_epi64(0, 0, 0, 13, 10, 7, 4, 1);
@@ -7408,239 +7438,556 @@ static void executable_debug_apply(const ExecutableDebugPatch* patch, const Exec
     const __m512i meaning_count = _mm512_set1_epi64((long long)part->meaning_count);
     const __m512i symbol_count = _mm512_set1_epi64((long long)patch->link->symbols.count);
     const __m512i value_mask = _mm512_set1_epi64((long long)BUSTER_EXECUTABLE_DEBUG_VALUE_MASK);
-    const __m512i low32 = _mm512_set1_epi64(UINT32_MAX);
-    bool more = true;
-    for (uint64_t i = low; more && i < total; i += 8)
+    const __m512i tombstone = _mm512_set1_epi64((long long)executable_debug_tombstone(section, EXECUTABLE_DEBUG_ABS64));
+    const __m512i tombstone32 = _mm512_set1_epi64((long long)executable_debug_tombstone(section, EXECUTABLE_DEBUG_ABS32));
+
+    b->at = at;
+    b->strings_map = 0;
+    b->inside = 0;
+    __m512i first;
+    __m512i middle;
+    __m512i last;
+    if (count == 8)
     {
-        const uint32_t count = total - i < 8 ? (uint32_t)(total - i) : 8;
-        const uint8_t* at = entries + i * sizeof(Elf64_Rela);
-        __m512i first;
-        __m512i middle;
-        __m512i last;
-        if (count == 8)
+        first = _mm512_loadu_si512(at);
+        middle = _mm512_loadu_si512(at + 64);
+        last = _mm512_loadu_si512(at + 128);
+    }
+    else
+    {
+        const uint32_t quads = 3 * count;
+        first = _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads), at);
+        middle = quads > 8 ? _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads - 8), at + 64) : _mm512_setzero_si512();
+        last = quads > 16 ? _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads - 16), at + 128) : _mm512_setzero_si512();
+    }
+    const __m512i offsets = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(first, offsets_first, middle), offsets_last, last);
+    const __m512i infos = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(first, infos_first, middle), infos_last, last);
+    const __m512i addends = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(first, addends_first, middle), addends_last, last);
+    const __mmask8 present = (__mmask8)_bzhi_u32(0xff, count);
+    const __m512i types = _mm512_and_si512(infos, low32);
+    const __m512i indices = _mm512_srli_epi64(infos, 32);
+    const __mmask8 absolute64 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_64));
+    const __mmask8 absolute32 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_32));
+    const __mmask8 module64 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_DTPOFF64));
+    const __m512i widths = _mm512_mask_blend_epi64(absolute64 | module64, _mm512_set1_epi64(4), _mm512_set1_epi64(8));
+    const __m512i ends = _mm512_add_epi64(offsets, widths);
+    const __mmask8 before = _mm512_mask_cmplt_epu64_mask(present, offsets, range_high);
+    const __mmask8 reaching = _mm512_mask_cmpgt_epu64_mask(before, ends, range_low);
+    const __mmask8 whole = _mm512_mask_cmpge_epu64_mask(reaching, offsets, range_low) & _mm512_cmple_epu64_mask(ends, range_high);
+    const __mmask8 named = _mm512_mask_test_epi64_mask(whole, indices, indices);
+    const __mmask8 symbolized = _mm512_mask_cmplt_epu64_mask(named, indices, meaning_count);
+    __m512i meanings = _mm512_setzero_si512();
+    if (symbolized != 0)
+    {
+        const __m512i first_idx = _mm512_permutexvar_epi64(_mm512_setzero_si512(), indices);
+        if (symbolized == 0xff && _mm512_cmpeq_epi64_mask(indices, first_idx) == 0xff)
         {
-            first = _mm512_loadu_si512(at);
-            middle = _mm512_loadu_si512(at + 64);
-            last = _mm512_loadu_si512(at + 128);
+            const uint64_t idx0 = (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(indices));
+            meanings = _mm512_set1_epi64((long long)part->meanings[idx0]);
         }
         else
         {
-            const uint32_t quads = 3 * count;
-            first = _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads), at);
-            middle = quads > 8 ? _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads - 8), at + 64) : _mm512_setzero_si512();
-            last = quads > 16 ? _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads - 16), at + 128) : _mm512_setzero_si512();
-        }
-        const __m512i offsets = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(first, offsets_first, middle), offsets_last, last);
-        const __m512i infos = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(first, infos_first, middle), infos_last, last);
-        const __m512i addends = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(first, addends_first, middle), addends_last, last);
-        const __mmask8 present = (__mmask8)_bzhi_u32(0xff, count);
-        const __m512i types = _mm512_and_si512(infos, _mm512_set1_epi64(0xffffffff));
-        const __m512i indices = _mm512_srli_epi64(infos, 32);
-        const __mmask8 absolute64 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_64));
-        const __mmask8 absolute32 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_32));
-        const __mmask8 module64 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_DTPOFF64));
-        const __m512i widths = _mm512_mask_blend_epi64(absolute64 | module64, _mm512_set1_epi64(4), _mm512_set1_epi64(8));
-        // The relocations that start before hi (the others end the walk), those of them whose fields reach past lo,
-        // and those whose fields are whole in the range. A lane before hi is below 2^32, so its end doesn't wrap.
-        const __m512i ends = _mm512_add_epi64(offsets, widths);
-        const __mmask8 before = _mm512_mask_cmplt_epu64_mask(present, offsets, range_high);
-        const __mmask8 reaching = _mm512_mask_cmpgt_epu64_mask(before, ends, range_low);
-        const __mmask8 whole = _mm512_mask_cmpge_epu64_mask(reaching, offsets, range_low) & _mm512_cmple_epu64_mask(ends, range_high);
-        const __mmask8 named = _mm512_mask_test_epi64_mask(whole, indices, indices);
-        const __mmask8 symbolized = _mm512_mask_cmplt_epu64_mask(named, indices, meaning_count);
-        __m512i meanings = _mm512_setzero_si512();
-        if (symbolized != 0)
-        {
             uint64_t idx_lanes[8];
+            uint64_t meaning_lanes[8] = { 0 };
             _mm512_storeu_si512(idx_lanes, indices);
-            if (symbolized == 0xff && _mm512_cmpeq_epi64_mask(indices, _mm512_set1_epi64((long long)idx_lanes[0])) == 0xff)
-            {
-                meanings = _mm512_set1_epi64((long long)part->meanings[idx_lanes[0]]);
-            }
-            else
-            {
-                uint64_t meaning_lanes[8] = { 0 };
-                for (uint32_t m = symbolized; m != 0; m &= m - 1)
-                {
-                    const uint32_t lane = (uint32_t)__builtin_ctz(m);
-                    meaning_lanes[lane] = part->meanings[idx_lanes[lane]];
-                }
-                meanings = _mm512_loadu_si512(meaning_lanes);
-            }
-        }
-        const __m512i classes = _mm512_srli_epi64(meanings, BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT);
-        const __m512i held = _mm512_and_si512(meanings, value_mask);
-        const __mmask8 placed = _mm512_mask_cmpeq_epi64_mask(symbolized, classes, _mm512_set1_epi64((long long)EXECUTABLE_DEBUG_PLACE));
-        // The link's symbols: one of id 0 is discarded code's, which gets the tombstone, as a symbol that means nothing.
-        const __mmask8 linked = _mm512_mask_cmpeq_epi64_mask(symbolized, classes, _mm512_set1_epi64((long long)EXECUTABLE_DEBUG_SYMBOL)) & _mm512_test_epi64_mask(held, held);
-        const __mmask8 addressed = _mm512_mask_cmplt_epu64_mask(linked, held, symbol_count);
-        __m512i written = _mm512_mask_blend_epi64(absolute32, tombstone, tombstone32);
-        written = _mm512_mask_mov_epi64(written, (__mmask8)~named, addends);
-        written = _mm512_mask_add_epi64(written, placed, held, addends);
-        if (addressed != 0)
-        {
-            uint64_t held_addr[8];
-            uint64_t addr_lanes[8] = { 0 };
-            _mm512_storeu_si512(held_addr, held);
-            for (uint32_t m = addressed; m != 0; m &= m - 1)
+            for (uint32_t m = symbolized; m != 0; m &= m - 1)
             {
                 const uint32_t lane = (uint32_t)__builtin_ctz(m);
-                addr_lanes[lane] = patch->addresses[held_addr[lane]];
+                meaning_lanes[lane] = part->meanings[idx_lanes[lane]];
             }
-            const __m512i addresses = _mm512_loadu_si512(addr_lanes);
-            written = _mm512_mask_add_epi64(written, addressed, addresses, addends);
+            meanings = _mm512_loadu_si512(meaning_lanes);
         }
-        // A place in an input section of merged strings (ExecutableDebugStrings): the lanes whose place starts a string,
-        // as a compiler's references do, take that string's place in the output: their buckets' bounds by one gather;
-        // for each, the strings of its bucket that start before it counted, sixteen compared at once, which is where
-        // its string is among them; and those strings by another gather, each the lane's if it starts at the place.
-        // That is two reads from memory a reference, the bucket's bounds and its strings; the starts as a bit a byte
-        // with the strings before each 64 took three, and 63 MB against 36 for #4273's 333 MB of them. The section's
-        // symbol's addend is part of the place; another symbol's (BUSTER_EXECUTABLE_DEBUG_STRING_OWN) is added to the
-        // place's place. A part's references are into its own object's sections, so the batch takes the map of its
-        // first such lane; a lane of another map, a place inside a string, one past its bucket's first sixteen strings
-        // (strings of under eight bytes) and one at or past the section's end are executable_debug_exact's.
-        const __mmask8 stringed = _mm512_mask_cmpeq_epi64_mask(symbolized, classes, _mm512_set1_epi64((long long)EXECUTABLE_DEBUG_STRING));
-        __mmask8 started = 0;
-        if (stringed != 0)
+    }
+    const __m512i classes = _mm512_srli_epi64(meanings, BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT);
+    const __m512i held = _mm512_and_si512(meanings, value_mask);
+    const __mmask8 placed = _mm512_mask_cmpeq_epi64_mask(symbolized, classes, _mm512_set1_epi64((long long)EXECUTABLE_DEBUG_PLACE));
+    const __mmask8 linked = _mm512_mask_cmpeq_epi64_mask(symbolized, classes, _mm512_set1_epi64((long long)EXECUTABLE_DEBUG_SYMBOL)) & _mm512_test_epi64_mask(held, held);
+    const __mmask8 addressed = _mm512_mask_cmplt_epu64_mask(linked, held, symbol_count);
+    __m512i written = _mm512_mask_blend_epi64(absolute32, tombstone, tombstone32);
+    written = _mm512_mask_mov_epi64(written, (__mmask8)~named, addends);
+    written = _mm512_mask_add_epi64(written, placed, held, addends);
+    if (addressed != 0)
+    {
+        uint64_t held_addr[8];
+        uint64_t addr_lanes[8] = { 0 };
+        _mm512_storeu_si512(held_addr, held);
+        for (uint32_t m = addressed; m != 0; m &= m - 1)
         {
-            const __m512i own_bit = _mm512_set1_epi64((long long)BUSTER_EXECUTABLE_DEBUG_STRING_OWN);
-            const __mmask8 own = _mm512_mask_test_epi64_mask(stringed, held, own_bit);
-            const __m512i map = _mm512_srli_epi64(_mm512_andnot_si512(own_bit, held), BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT);
-            uint64_t held_lanes[8];
-            _mm512_storeu_si512(held_lanes, map);
-            const uint64_t first_map = held_lanes[__builtin_ctz(stringed)];
-            if (first_map < patch->debug->string_count)
-            {
-                const ExecutableDebugStrings* strings = &patch->debug->strings[first_map];
-                const __mmask8 mapped = _mm512_mask_cmpeq_epi64_mask(stringed, map, _mm512_set1_epi64((long long)first_map));
-                const __m512i symbol_place = _mm512_and_si512(held, low32);
-                const __m512i at = _mm512_mask_add_epi64(symbol_place, (__mmask8)~own, symbol_place, addends);
-                const __mmask8 inside = _mm512_mask_cmplt_epu64_mask(mapped, at, _mm512_set1_epi64((long long)strings->size));
-                if (inside != 0)
-                {
-                    uint64_t at_lanes[8];
-                    uint32_t bucket_lanes[8];
-                    uint32_t first_lanes[8];
-                    uint32_t limit_lanes[8];
-                    uint64_t resolved_places[8] = { 0 };
-                    _mm512_storeu_si512(at_lanes, at);
-                    for (uint32_t m = inside; m != 0; m &= m - 1)
-                    {
-                        const uint32_t lane = (uint32_t)__builtin_ctz(m);
-                        bucket_lanes[lane] = (uint32_t)(at_lanes[lane] >> __builtin_ctz(BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET));
-                        _mm_prefetch((const char*)&strings->index[bucket_lanes[lane]], _MM_HINT_T0);
-                    }
-                    for (uint32_t m = inside; m != 0; m &= m - 1)
-                    {
-                        const uint32_t lane = (uint32_t)__builtin_ctz(m);
-                        const uint32_t b = bucket_lanes[lane];
-                        first_lanes[lane] = strings->index[b];
-                        limit_lanes[lane] = strings->index[b + 1];
-                        _mm_prefetch((const char*)&strings->strings[first_lanes[lane]], _MM_HINT_T0);
-                    }
-                    for (uint32_t m = inside; m != 0; m &= m - 1)
-                    {
-                        const uint32_t lane = (uint32_t)__builtin_ctz(m);
-                        const uint32_t first_entry = first_lanes[lane];
-                        const uint32_t count_entries = limit_lanes[lane] - first_entry;
-                        const __mmask8 low = (__mmask8)_bzhi_u32(0xff, count_entries < 8 ? count_entries : 8);
-                        const __m512i key_start = _mm512_set1_epi64((long long)at_lanes[lane]);
-                        const __m512i s0 = _mm512_maskz_loadu_epi64(low, strings->strings + first_entry);
-                        const __mmask8 eq0 = _mm512_mask_cmpeq_epi64_mask(low, _mm512_srli_epi64(s0, 32), key_start);
-                        if (eq0 != 0)
-                        {
-                            started |= (__mmask8)(1u << lane);
-                            resolved_places[lane] = strings->strings[first_entry + (uint32_t)__builtin_ctz(eq0)] & UINT32_MAX;
-                        }
-                        else if (count_entries > 8)
-                        {
-                            const uint32_t rem = count_entries - 8 < 8 ? count_entries - 8 : 8;
-                            const __mmask8 high = (__mmask8)_bzhi_u32(0xff, rem);
-                            const __m512i s1 = _mm512_maskz_loadu_epi64(high, strings->strings + first_entry + 8);
-                            const __mmask8 eq1 = _mm512_mask_cmpeq_epi64_mask(high, _mm512_srli_epi64(s1, 32), key_start);
-                            if (eq1 != 0)
-                            {
-                                started |= (__mmask8)(1u << lane);
-                                resolved_places[lane] = strings->strings[first_entry + 8 + (uint32_t)__builtin_ctz(eq1)] & UINT32_MAX;
-                            }
-                        }
-                    }
-                    const __m512i place_vec = _mm512_loadu_si512(resolved_places);
-                    written = _mm512_mask_blend_epi64(started, written, place_vec);
-                    written = _mm512_mask_add_epi64(written, started & own, written, addends);
-                }
-            }
+            const uint32_t lane = (uint32_t)__builtin_ctz(m);
+            addr_lanes[lane] = patch->addresses[held_addr[lane]];
         }
-        // A 4-byte field's value must fit 32 unsigned bits, but a tombstone's, which is its 32 bits.
-        const __mmask8 valued = (__mmask8)~named | placed | addressed | started;
-        const __mmask8 unfit = _mm512_mask_cmpgt_epu64_mask(valued & absolute32, written, _mm512_set1_epi64(0xffffffff));
-        const __mmask8 taken = whole & (absolute64 | absolute32) & ((__mmask8)~named | symbolized) & (__mmask8)~(linked & (__mmask8)~addressed) & (__mmask8)~unfit &
-                               (__mmask8)~(stringed & (__mmask8)~started);
-        if ((taken & (absolute64 | absolute32)) != 0)
+        const __m512i addresses = _mm512_loadu_si512(addr_lanes);
+        written = _mm512_mask_add_epi64(written, addressed, addresses, addends);
+    }
+    const __mmask8 stringed = _mm512_mask_cmpeq_epi64_mask(symbolized, classes, _mm512_set1_epi64((long long)EXECUTABLE_DEBUG_STRING));
+    if (stringed != 0)
+    {
+        const __m512i own_bit = _mm512_set1_epi64((long long)BUSTER_EXECUTABLE_DEBUG_STRING_OWN);
+        const __mmask8 own = _mm512_mask_test_epi64_mask(stringed, held, own_bit);
+        const __m512i map = _mm512_srli_epi64(_mm512_andnot_si512(own_bit, held), BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT);
+        const __m512i first_map_vec = _mm512_permutexvar_epi64(_mm512_set1_epi64(__builtin_ctz(stringed)), map);
+        const uint64_t first_map = (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(first_map_vec));
+        if (first_map < patch->debug->string_count)
         {
-            uint64_t off_lanes[8];
-            uint64_t val_lanes[8];
-            _mm512_storeu_si512(off_lanes, offsets);
-            _mm512_storeu_si512(val_lanes, written);
-            if ((taken & absolute32) == 0xff)
+            const ExecutableDebugStrings* strings = &patch->debug->strings[first_map];
+            const __mmask8 mapped = _mm512_mask_cmpeq_epi64_mask(stringed, map, first_map_vec);
+            const __m512i symbol_place = _mm512_and_si512(held, low32);
+            const __m512i at_vec = _mm512_mask_add_epi64(symbol_place, (__mmask8)~own, symbol_place, addends);
+            const __mmask8 inside = _mm512_mask_cmplt_epu64_mask(mapped, at_vec, _mm512_set1_epi64((long long)strings->size));
+            if (inside != 0)
             {
-                for (uint32_t lane = 0; lane < 8; lane += 1)
-                {
-                    const uint32_t v = (uint32_t)val_lanes[lane];
-                    memcpy(bytes + off_lanes[lane], &v, 4);
-                }
-            }
-            else if ((taken & absolute64) == 0xff)
-            {
-                for (uint32_t lane = 0; lane < 8; lane += 1)
-                {
-                    const uint64_t v = val_lanes[lane];
-                    memcpy(bytes + off_lanes[lane], &v, 8);
-                }
-            }
-            else
-            {
-                for (uint32_t m = taken & absolute64; m != 0; m &= m - 1)
+                b->strings_map = strings;
+                b->own = own;
+                b->inside = inside;
+                _mm512_storeu_si512(b->at_lanes, at_vec);
+                for (uint32_t m = inside; m != 0; m &= m - 1)
                 {
                     const uint32_t lane = (uint32_t)__builtin_ctz(m);
-                    const uint64_t v = val_lanes[lane];
-                    memcpy(bytes + off_lanes[lane], &v, 8);
-                }
-                for (uint32_t m = taken & absolute32; m != 0; m &= m - 1)
-                {
-                    const uint32_t lane = (uint32_t)__builtin_ctz(m);
-                    const uint32_t v = (uint32_t)val_lanes[lane];
-                    memcpy(bytes + off_lanes[lane], &v, 4);
+                    b->bucket_lanes[lane] = (uint32_t)(b->at_lanes[lane] >> __builtin_ctz(BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET));
+                    _mm_prefetch((const char*)&strings->index[b->bucket_lanes[lane]], _MM_HINT_T0);
                 }
             }
         }
-        for (uint32_t rest = reaching & (__mmask8)~taken; rest != 0; rest &= rest - 1)
+    }
+    b->offsets = offsets;
+    b->addends = addends;
+    b->written = written;
+    b->present = present;
+    b->absolute64 = absolute64;
+    b->absolute32 = absolute32;
+    b->named = named;
+    b->symbolized = symbolized;
+    b->placed = placed;
+    b->linked = linked;
+    b->addressed = addressed;
+    b->stringed = stringed;
+    b->before = before;
+    b->reaching = reaching;
+    b->whole = whole;
+}
+
+static inline void executable_debug_prefetch_strings(ExecutableDebugBatch* b)
+{
+    if (b->inside != 0)
+    {
+        const ExecutableDebugStrings* strings = b->strings_map;
+        const uint32_t* index = strings->index;
+        if (strings->compact_strings != 0)
         {
-            Elf64_Rela relocation;
-            memcpy(&relocation, at + (uint64_t)__builtin_ctz(rest) * sizeof(Elf64_Rela), sizeof(relocation));
-            SymbolId symbol = 0;
-            if (!executable_debug_exact(patch, part, section, relocation, bytes, lo, hi, &symbol))
+            const uint32_t* compact = strings->compact_strings;
+            for (uint32_t m = b->inside; m != 0; m &= m - 1)
             {
-                executable_lane_fail_debug(error, file_offset + relocation.r_offset, symbol);
+                const uint32_t lane = (uint32_t)__builtin_ctz(m);
+                const uint32_t buck = b->bucket_lanes[lane];
+                b->first_lanes[lane] = index[buck];
+                b->limit_lanes[lane] = index[buck + 1];
+                _mm_prefetch((const char*)&compact[b->first_lanes[lane]], _MM_HINT_T0);
             }
         }
-        more = before == 0xff;
+        else
+        {
+            const uint64_t* entries64 = strings->strings;
+            for (uint32_t m = b->inside; m != 0; m &= m - 1)
+            {
+                const uint32_t lane = (uint32_t)__builtin_ctz(m);
+                const uint32_t buck = b->bucket_lanes[lane];
+                b->first_lanes[lane] = index[buck];
+                b->limit_lanes[lane] = index[buck + 1];
+                _mm_prefetch((const char*)&entries64[b->first_lanes[lane]], _MM_HINT_T0);
+            }
+        }
     }
 }
 
+static inline void executable_debug_finish_batch(const ExecutableDebugPatch* patch, const ExecutableDebugPart* part, uint32_t section, uint64_t file_offset,
+                                                 uint8_t* bytes, uint64_t lo, uint64_t hi, ExecutableDebugBatch* b, ExecutableLaneError* error)
+{
+    __m512i written = b->written;
+    __mmask8 started = 0;
+    if (b->inside != 0)
+    {
+        const ExecutableDebugStrings* strings = b->strings_map;
+        uint64_t resolved_places[8] = { 0 };
+        if (strings->compact_strings != 0)
+        {
+            const uint32_t* compact = strings->compact_strings;
+            for (uint32_t m = b->inside; m != 0; m &= m - 1)
+            {
+                const uint32_t lane = (uint32_t)__builtin_ctz(m);
+                const uint32_t first_entry = b->first_lanes[lane];
+                const uint32_t count_entries = b->limit_lanes[lane] - first_entry;
+                const uint32_t key_low = (uint32_t)(b->at_lanes[lane] & 127u);
+                if (count_entries != 0 && (compact[first_entry] >> 25) == key_low)
+                {
+                    started |= (__mmask8)(1u << lane);
+                    resolved_places[lane] = compact[first_entry] & BUSTER_EXECUTABLE_DEBUG_STRING_COMPACT_MASK;
+                }
+                else if (count_entries > 1 && (compact[first_entry + 1] >> 25) == key_low)
+                {
+                    started |= (__mmask8)(1u << lane);
+                    resolved_places[lane] = compact[first_entry + 1] & BUSTER_EXECUTABLE_DEBUG_STRING_COMPACT_MASK;
+                }
+                else if (count_entries > 2)
+                {
+                    const uint32_t rem = count_entries < 16 ? count_entries : 16;
+                    const __mmask16 vmask = (__mmask16)_bzhi_u32(0xffff, rem);
+                    const __m512i sv = _mm512_maskz_loadu_epi32(vmask, compact + first_entry);
+                    const __mmask16 eq = _mm512_mask_cmpeq_epi32_mask(vmask, _mm512_srli_epi32(sv, 25), _mm512_set1_epi32((int)key_low));
+                    if (eq != 0)
+                    {
+                        started |= (__mmask8)(1u << lane);
+                        resolved_places[lane] = compact[first_entry + (uint32_t)__builtin_ctz(eq)] & BUSTER_EXECUTABLE_DEBUG_STRING_COMPACT_MASK;
+                    }
+                }
+            }
+        }
+        else
+        {
+            const uint64_t* entries64 = strings->strings;
+            for (uint32_t m = b->inside; m != 0; m &= m - 1)
+            {
+                const uint32_t lane = (uint32_t)__builtin_ctz(m);
+                const uint32_t first_entry = b->first_lanes[lane];
+                const uint32_t count_entries = b->limit_lanes[lane] - first_entry;
+                const __mmask8 low = (__mmask8)_bzhi_u32(0xff, count_entries < 8 ? count_entries : 8);
+                const __m512i key_start = _mm512_set1_epi64((long long)b->at_lanes[lane]);
+                const __m512i s0 = _mm512_maskz_loadu_epi64(low, entries64 + first_entry);
+                const __mmask8 eq0 = _mm512_mask_cmpeq_epi64_mask(low, _mm512_srli_epi64(s0, 32), key_start);
+                if (eq0 != 0)
+                {
+                    started |= (__mmask8)(1u << lane);
+                    resolved_places[lane] = entries64[first_entry + (uint32_t)__builtin_ctz(eq0)] & UINT32_MAX;
+                }
+                else if (count_entries > 8)
+                {
+                    const uint32_t rem = count_entries - 8 < 8 ? count_entries - 8 : 8;
+                    const __mmask8 high = (__mmask8)_bzhi_u32(0xff, rem);
+                    const __m512i s1 = _mm512_maskz_loadu_epi64(high, entries64 + first_entry + 8);
+                    const __mmask8 eq1 = _mm512_mask_cmpeq_epi64_mask(high, _mm512_srli_epi64(s1, 32), key_start);
+                    if (eq1 != 0)
+                    {
+                        started |= (__mmask8)(1u << lane);
+                        resolved_places[lane] = entries64[first_entry + 8 + (uint32_t)__builtin_ctz(eq1)] & UINT32_MAX;
+                    }
+                }
+            }
+        }
+        const __m512i place_vec = _mm512_loadu_si512(resolved_places);
+        written = _mm512_mask_blend_epi64(started, written, place_vec);
+        written = _mm512_mask_add_epi64(written, started & b->own, written, b->addends);
+    }
+    const __mmask8 valued = (__mmask8)~b->named | b->placed | b->addressed | started;
+    const __mmask8 unfit = _mm512_mask_cmpgt_epu64_mask(valued & b->absolute32, written, _mm512_set1_epi64(0xffffffff));
+    const __mmask8 taken = b->whole & (b->absolute64 | b->absolute32) & ((__mmask8)~b->named | b->symbolized) & (__mmask8)~(b->linked & (__mmask8)~b->addressed) &
+                           (__mmask8)~unfit & (__mmask8)~(b->stringed & (__mmask8)~started);
+    if ((taken & (b->absolute64 | b->absolute32)) != 0)
+    {
+        uint64_t off_lanes[8];
+        uint64_t val_lanes[8];
+        _mm512_storeu_si512(off_lanes, b->offsets);
+        _mm512_storeu_si512(val_lanes, written);
+        if ((taken & b->absolute32) == 0xff)
+        {
+            for (uint32_t lane = 0; lane < 8; lane += 1)
+            {
+                const uint32_t v = (uint32_t)val_lanes[lane];
+                memcpy(bytes + off_lanes[lane], &v, 4);
+            }
+        }
+        else if ((taken & b->absolute64) == 0xff)
+        {
+            for (uint32_t lane = 0; lane < 8; lane += 1)
+            {
+                const uint64_t v = val_lanes[lane];
+                memcpy(bytes + off_lanes[lane], &v, 8);
+            }
+        }
+        else
+        {
+            for (uint32_t m = taken & b->absolute64; m != 0; m &= m - 1)
+            {
+                const uint32_t lane = (uint32_t)__builtin_ctz(m);
+                const uint64_t v = val_lanes[lane];
+                memcpy(bytes + off_lanes[lane], &v, 8);
+            }
+            for (uint32_t m = taken & b->absolute32; m != 0; m &= m - 1)
+            {
+                const uint32_t lane = (uint32_t)__builtin_ctz(m);
+                const uint32_t v = (uint32_t)val_lanes[lane];
+                memcpy(bytes + off_lanes[lane], &v, 4);
+            }
+        }
+    }
+    for (uint32_t rest = b->reaching & (__mmask8)~taken; rest != 0; rest &= rest - 1)
+    {
+        Elf64_Rela relocation;
+        memcpy(&relocation, b->at + (uint64_t)__builtin_ctz(rest) * sizeof(Elf64_Rela), sizeof(relocation));
+        SymbolId symbol = 0;
+        if (!executable_debug_exact(patch, part, section, relocation, bytes, lo, hi, &symbol))
+        {
+            executable_lane_fail_debug(error, file_offset + relocation.r_offset, symbol);
+        }
+    }
+}
+
+static uint64_t executable_debug_apply_compact_str_run(const ExecutableDebugPatch* patch, const ExecutableDebugPart* part, uint32_t section, uint64_t file_offset, uint8_t* bytes,
+                                                       uint64_t lo, uint64_t hi, uint64_t i, uint64_t total, ExecutableLaneError* error)
+{
+    const uint8_t* entries = part->relocations;
+    uint64_t first_info = 0;
+    memcpy(&first_info, entries + i * sizeof(Elf64_Rela) + offsetof(Elf64_Rela, r_info), sizeof(first_info));
+    const uint32_t first_type = (uint32_t)first_info;
+    const uint32_t first_sym = (uint32_t)(first_info >> 32);
+    if (first_type == R_X86_64_32 && first_sym != 0 && first_sym < part->meaning_count)
+    {
+        const uint64_t meaning = part->meanings[first_sym];
+        const uint64_t m_class = meaning >> BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT;
+        const uint64_t m_held = meaning & BUSTER_EXECUTABLE_DEBUG_VALUE_MASK;
+        const uint64_t map_idx = m_held >> BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT;
+        if (m_class == EXECUTABLE_DEBUG_STRING && (m_held & BUSTER_EXECUTABLE_DEBUG_STRING_OWN) == 0 && map_idx < patch->debug->string_count &&
+            patch->debug->strings[map_idx].compact_strings != 0)
+        {
+            const ExecutableDebugStrings* strings = &patch->debug->strings[map_idx];
+            const uint32_t* str_index = strings->index;
+            const uint32_t* compact = strings->compact_strings;
+            const uint32_t buck_shift = (uint32_t)__builtin_ctz(BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET);
+            const __m512i first_info_vec = _mm512_set1_epi64((long long)first_info);
+            const __m512i range_low = _mm512_set1_epi64((long long)lo);
+            const __m512i range_high = _mm512_set1_epi64((long long)hi);
+            const __m512i four_vec = _mm512_set1_epi64(4);
+            const __m512i sym_base_vec = _mm512_set1_epi64((long long)(m_held & UINT32_MAX));
+            const __m512i str_size_vec = _mm512_set1_epi64((long long)strings->size);
+            const __m512i offsets_first = _mm512_set_epi64(0, 0, 15, 12, 9, 6, 3, 0);
+            const __m512i offsets_last = _mm512_set_epi64(13, 10, 5, 4, 3, 2, 1, 0);
+            const __m512i infos_first = _mm512_set_epi64(0, 0, 0, 13, 10, 7, 4, 1);
+            const __m512i infos_last = _mm512_set_epi64(14, 11, 8, 4, 3, 2, 1, 0);
+            const __m512i addends_first = _mm512_set_epi64(0, 0, 0, 14, 11, 8, 5, 2);
+            const __m512i addends_last = _mm512_set_epi64(15, 12, 9, 4, 3, 2, 1, 0);
+            uint64_t off_buf[4][8];
+            uint64_t at_buf[4][8];
+            uint32_t buck_buf[4][8];
+            uint32_t first_buf[4][8];
+            uint32_t limit_buf[4][8];
+            while (i + 32 <= total)
+            {
+                uint32_t ok_batches = 0;
+                for (uint32_t s = 0; s < 4; s += 1)
+                {
+                    const uint8_t* at = entries + (i + (uint64_t)s * 8) * sizeof(Elf64_Rela);
+                    const __m512i r0 = _mm512_loadu_si512(at);
+                    const __m512i r1 = _mm512_loadu_si512(at + 64);
+                    const __m512i r2 = _mm512_loadu_si512(at + 128);
+                    const __m512i infos = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(r0, infos_first, r1), infos_last, r2);
+                    const __m512i offsets = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(r0, offsets_first, r1), offsets_last, r2);
+                    const __m512i addends = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(r0, addends_first, r1), addends_last, r2);
+                    const __m512i at_vec = _mm512_add_epi64(sym_base_vec, addends);
+                    const __mmask8 uniform = _mm512_cmpeq_epi64_mask(infos, first_info_vec);
+                    const __mmask8 inside = _mm512_cmpge_epu64_mask(offsets, range_low) & _mm512_cmple_epu64_mask(_mm512_add_epi64(offsets, four_vec), range_high);
+                    const __mmask8 valid_at = _mm512_cmplt_epu64_mask(at_vec, str_size_vec);
+                    if ((uniform & inside & valid_at) != 0xff)
+                    {
+                        break;
+                    }
+                    _mm512_storeu_si512(off_buf[s], offsets);
+                    _mm512_storeu_si512(at_buf[s], at_vec);
+                    for (uint32_t lane = 0; lane < 8; lane += 1)
+                    {
+                        buck_buf[s][lane] = (uint32_t)(at_buf[s][lane] >> buck_shift);
+                        _mm_prefetch((const char*)&str_index[buck_buf[s][lane]], _MM_HINT_T0);
+                    }
+                    ok_batches += 1;
+                }
+                if (ok_batches == 0)
+                {
+                    break;
+                }
+                for (uint32_t s = 0; s < ok_batches; s += 1)
+                {
+                    for (uint32_t lane = 0; lane < 8; lane += 1)
+                    {
+                        const uint32_t buck = buck_buf[s][lane];
+                        first_buf[s][lane] = str_index[buck];
+                        limit_buf[s][lane] = str_index[buck + 1];
+                        _mm_prefetch((const char*)&compact[first_buf[s][lane]], _MM_HINT_T0);
+                    }
+                }
+                for (uint32_t s = 0; s < ok_batches; s += 1)
+                {
+                    for (uint32_t lane = 0; lane < 8; lane += 1)
+                    {
+                        const uint32_t first_entry = first_buf[s][lane];
+                        const uint32_t count_entries = limit_buf[s][lane] - first_entry;
+                        const uint32_t key_low = (uint32_t)(at_buf[s][lane] & 127u);
+                        uint32_t resolved = 0;
+                        bool found = false;
+                        if (count_entries != 0 && (compact[first_entry] >> 25) == key_low)
+                        {
+                            resolved = compact[first_entry] & BUSTER_EXECUTABLE_DEBUG_STRING_COMPACT_MASK;
+                            found = true;
+                        }
+                        else if (count_entries > 1 && (compact[first_entry + 1] >> 25) == key_low)
+                        {
+                            resolved = compact[first_entry + 1] & BUSTER_EXECUTABLE_DEBUG_STRING_COMPACT_MASK;
+                            found = true;
+                        }
+                        else if (count_entries > 2)
+                        {
+                            const uint32_t rem = count_entries < 16 ? count_entries : 16;
+                            const __mmask16 vmask = (__mmask16)_bzhi_u32(0xffff, rem);
+                            const __m512i sv = _mm512_maskz_loadu_epi32(vmask, compact + first_entry);
+                            const __mmask16 eq = _mm512_mask_cmpeq_epi32_mask(vmask, _mm512_srli_epi32(sv, 25), _mm512_set1_epi32((int)key_low));
+                            if (eq != 0)
+                            {
+                                resolved = compact[first_entry + (uint32_t)__builtin_ctz(eq)] & BUSTER_EXECUTABLE_DEBUG_STRING_COMPACT_MASK;
+                                found = true;
+                            }
+                        }
+                        if (found)
+                        {
+                            memcpy(bytes + off_buf[s][lane], &resolved, 4);
+                        }
+                        else
+                        {
+                            Elf64_Rela relocation;
+                            memcpy(&relocation, entries + (i + (uint64_t)s * 8 + lane) * sizeof(Elf64_Rela), sizeof(relocation));
+                            SymbolId sym = 0;
+                            if (!executable_debug_exact(patch, part, section, relocation, bytes, lo, hi, &sym))
+                            {
+                                executable_lane_fail_debug(error, file_offset + relocation.r_offset, sym);
+                            }
+                        }
+                    }
+                }
+                i += (uint64_t)ok_batches * 8;
+                if (ok_batches < 4)
+                {
+                    break;
+                }
+            }
+        }
+    }
+    return i;
+}
+
+// Applies the relocations of `part` (in `section`, its first byte at `file_offset` of the file) whose fields have bytes
+// in [lo, hi) of it, to `bytes`, where the part's byte at offset o is bytes[o]: only the bytes in the range are written.
+// When `reloc_cursor` is non-null, reuses *reloc_cursor on entry (when != UINT64_MAX) and updates it for the next
+// monotonically increasing tile, rewinding across any relocation overlapping `hi`.
+static void executable_debug_apply_cursor(const ExecutableDebugPatch* patch, const ExecutableDebugPart* part, uint32_t section, uint64_t file_offset, uint8_t* bytes,
+                                          uint64_t lo, uint64_t hi, uint64_t* reloc_cursor, ExecutableLaneError* error)
+{
+    const uint8_t* entries = part->relocations;
+    const uint64_t total = part->relocation_count;
+    uint64_t low = 0;
+    if (reloc_cursor != 0 && *reloc_cursor != UINT64_MAX)
+    {
+        low = *reloc_cursor < total ? *reloc_cursor : total;
+    }
+    else
+    {
+        // A field is at most 8 bytes: the relocations before the first whose offset is within 8 of lo end before it.
+        uint64_t high = total;
+        while (low < high)
+        {
+            const uint64_t middle = low + (high - low) / 2;
+            uint64_t offset;
+            memcpy(&offset, entries + middle * sizeof(Elf64_Rela), sizeof(offset));
+            const bool ends_before = offset < lo && lo - offset >= 8;
+            low = ends_before ? middle + 1 : low;
+            high = ends_before ? high : middle;
+        }
+    }
+    const __m512i low32 = _mm512_set1_epi64(UINT32_MAX);
+    uint64_t i = low;
+    bool more = true;
+    uint64_t stop_idx = total;
+    ExecutableDebugBatch batches[4];
+    for (; more && i < total;)
+    {
+        if (i + 32 <= total && part->meaning_count != 0)
+        {
+            const uint64_t after_str = executable_debug_apply_compact_str_run(patch, part, section, file_offset, bytes, lo, hi, i, total, error);
+            if (after_str != i)
+            {
+                i = after_str;
+                continue;
+            }
+        }
+        if (i + 32 <= total)
+        {
+            uint32_t active = 0;
+            for (uint32_t s = 0; more && s < 4; s += 1)
+            {
+                const uint64_t base_idx = i + (uint64_t)s * 8;
+                executable_debug_prepare_batch(patch, part, section, entries + base_idx * sizeof(Elf64_Rela), 8, lo, hi, &batches[s], low32);
+                active += 1;
+                if (batches[s].before != 0xff)
+                {
+                    stop_idx = base_idx + (uint32_t)__builtin_ctz((uint32_t)(0xffu & ~(uint32_t)batches[s].before));
+                    more = false;
+                }
+            }
+            for (uint32_t s = 0; s < active; s += 1)
+            {
+                executable_debug_prefetch_strings(&batches[s]);
+            }
+            for (uint32_t s = 0; s < active; s += 1)
+            {
+                executable_debug_finish_batch(patch, part, section, file_offset, bytes, lo, hi, &batches[s], error);
+            }
+            i += 32;
+        }
+        else
+        {
+            const uint32_t count = total - i < 8 ? (uint32_t)(total - i) : 8;
+            executable_debug_prepare_batch(patch, part, section, entries + i * sizeof(Elf64_Rela), count, lo, hi, &batches[0], low32);
+            executable_debug_prefetch_strings(&batches[0]);
+            executable_debug_finish_batch(patch, part, section, file_offset, bytes, lo, hi, &batches[0], error);
+            if (batches[0].before != batches[0].present)
+            {
+                stop_idx = i + (uint32_t)__builtin_ctz((uint32_t)(batches[0].present & ~(uint32_t)batches[0].before));
+                more = false;
+            }
+            i += 8;
+        }
+    }
+    if (reloc_cursor != 0)
+    {
+        uint64_t next = stop_idx;
+        while (next > low)
+        {
+            uint64_t prev_off;
+            memcpy(&prev_off, entries + (next - 1) * sizeof(Elf64_Rela), sizeof(prev_off));
+            if (prev_off < hi && hi - prev_off < 8)
+            {
+                next -= 1;
+            }
+            else
+            {
+                break;
+            }
+        }
+        *reloc_cursor = next;
+    }
+}
+
+static __attribute__((unused)) void executable_debug_apply(const ExecutableDebugPatch* patch, const ExecutableDebugPart* part, uint32_t section, uint64_t file_offset,
+                                                           uint8_t* bytes, uint64_t lo, uint64_t hi, ExecutableLaneError* error)
+{
+    executable_debug_apply_cursor(patch, part, section, file_offset, bytes, lo, hi, 0, error);
+}
+
 // The relocations of the producer's debug sections' parts whose fields have bytes in [begin, end) of the file, applied
-// to the chunk's staged bytes, or without them (an output written in order) to the pieces' own, the writer's copies
-// (executable_debug_copies).
-static void executable_debug_chunk(const ExecutableDebugPatch* patch, const ExecutablePiece* pieces, uint64_t piece_count, uint64_t begin, uint64_t end, uint8_t* staged,
-                                   ExecutableLaneError* error)
+// starting from piece `piece_start` and reusing `cached_reloc` when the active `cached_part` continues across tiles.
+static void executable_debug_chunk_from(const ExecutableDebugPatch* patch, const ExecutablePiece* pieces, uint64_t piece_count, uint64_t piece_start,
+                                        uint32_t* cached_part, uint64_t* cached_reloc, uint64_t begin, uint64_t end, uint8_t* staged, ExecutableLaneError* error)
 {
     const ExecutableDebugSections* debug = patch->debug;
-    for (uint64_t i = executable_piece_after(pieces, piece_count, begin); i < piece_count && pieces[i].offset < end; i += 1)
+    for (uint64_t i = piece_start; i < piece_count && pieces[i].offset < end; i += 1)
     {
         const ExecutablePiece* piece = &pieces[i];
         const ExecutableDebugPart* part = piece->part != 0 ? &debug->parts[piece->part - 1] : 0;
-        if (part != 0 && part->relocation_count != 0)
+        if (part != 0 && part->relocation_count != 0 && piece->offset + piece->size > begin)
         {
             // The part's kind: the first whose parts end past it.
             uint32_t kind = 0;
@@ -7650,12 +7997,32 @@ static void executable_debug_chunk(const ExecutableDebugPatch* patch, const Exec
             }
             const uint64_t from = piece->offset > begin ? piece->offset : begin;
             const uint64_t to = piece->offset + piece->size < end ? piece->offset + piece->size : end;
+            uint64_t* reloc_cursor = 0;
+            if (cached_part != 0 && cached_reloc != 0)
+            {
+                if (*cached_part != piece->part)
+                {
+                    *cached_part = piece->part;
+                    *cached_reloc = UINT64_MAX;
+                }
+                reloc_cursor = cached_reloc;
+            }
             // The part's start in the staged bytes, before them for a part the chunk cuts: only the bytes in the chunk
             // are written.
             uint8_t* bytes = staged != 0 ? (uint8_t*)(uintptr_t)((uintptr_t)staged + piece->offset - begin) : piece->bytes;
-            executable_debug_apply(patch, part, EXECUTABLE_SECTION_DEBUG_INFO + kind, piece->offset, bytes, from - piece->offset, to - piece->offset, error);
+            executable_debug_apply_cursor(patch, part, EXECUTABLE_SECTION_DEBUG_INFO + kind, piece->offset, bytes, from - piece->offset, to - piece->offset, reloc_cursor,
+                                          error);
         }
     }
+}
+
+// The relocations of the producer's debug sections' parts whose fields have bytes in [begin, end) of the file, applied
+// to the chunk's staged bytes, or without them (an output written in order) to the pieces' own, the writer's copies
+// (executable_debug_copies).
+static void executable_debug_chunk(const ExecutableDebugPatch* patch, const ExecutablePiece* pieces, uint64_t piece_count, uint64_t begin, uint64_t end, uint8_t* staged,
+                                   ExecutableLaneError* error)
+{
+    executable_debug_chunk_from(patch, pieces, piece_count, executable_piece_after(pieces, piece_count, begin), 0, 0, begin, end, staged, error);
 }
 
 // Lane 0, for an output written in order, whose chunks are patched in place before any is written: a copy from `arena`
@@ -7708,6 +8075,73 @@ static bool executable_chunk_borrows(const ExecutablePiece* pieces, uint64_t pie
     return result;
 }
 
+static void executable_copy_debug_tile(const ExecutablePiece* pieces, uint64_t piece_count, uint64_t* piece_idx, uint64_t tile_begin, uint64_t tile_end,
+                                       uint8_t* dst)
+{
+    uint64_t cursor = tile_begin;
+    uint64_t i = *piece_idx;
+    while (i < piece_count && pieces[i].offset + pieces[i].size <= tile_begin)
+    {
+        i += 1;
+    }
+    *piece_idx = i;
+    for (; i < piece_count && pieces[i].offset < tile_end; i += 1)
+    {
+        const ExecutablePiece* piece = &pieces[i];
+        const uint64_t from = piece->offset > tile_begin ? piece->offset : tile_begin;
+        const uint64_t to = piece->offset + piece->size < tile_end ? piece->offset + piece->size : tile_end;
+        if (from > cursor)
+        {
+            memset(dst + (cursor - tile_begin), 0, from - cursor);
+        }
+        const uint8_t* source = piece->bytes + (from - piece->offset);
+        uint8_t* destination = dst + (from - tile_begin);
+        const uint64_t length = to - from;
+        if (length <= 64)
+        {
+            const __mmask64 lanes = _bzhi_u64(UINT64_MAX, length);
+            _mm512_mask_storeu_epi8(destination, lanes, _mm512_maskz_loadu_epi8(lanes, source));
+        }
+        else
+        {
+            memcpy(destination, source, length);
+        }
+        cursor = to;
+        if (piece->offset + piece->size <= tile_end)
+        {
+            *piece_idx = i + 1;
+        }
+    }
+    if (cursor < tile_end)
+    {
+        memset(dst + (cursor - tile_begin), 0, tile_end - cursor);
+    }
+}
+
+static bool executable_chunk_needs_patch(const Link* link, const ExecutableDebugPatch* debug, const ExecutablePiece* pieces, uint64_t piece_count,
+                                         uint64_t begin, uint64_t end, uint64_t* out_hits)
+{
+    bool needs = false;
+    uint64_t hits = 0;
+    for (uint64_t i = executable_piece_after(pieces, piece_count, begin); i < piece_count && pieces[i].offset < end; i += 1)
+    {
+        const ExecutablePiece* piece = &pieces[i];
+        if (piece->offset + piece->size > begin)
+        {
+            hits += 1;
+            const bool fixups = piece->atom != 0 && link->atoms.fixup_count[piece->atom] != 0;
+            const bool relocs = piece->part != 0 && debug->debug != 0 && debug->debug->parts[piece->part - 1].relocation_count != 0;
+            if (fixups || relocs)
+            {
+                needs = true;
+                break;
+            }
+        }
+    }
+    *out_hits = hits;
+    return needs;
+}
+
 // Patches and hashes chunk `chunk`, and writes it while it is in L2, unless `file` is -1: patched in place and written
 // from its pieces, or staged (with ExecutableOptions.stage, a piece of ExecutableOptions.borrowed's in the chunk, or
 // bytes of a producer's debug sections, whose parts' relocations are applied to the staged bytes), copied into the
@@ -7720,14 +8154,18 @@ static void executable_chunk(Link* link, ExecutableShared* shared, const Executa
     const bool parts = debug->debug != 0 && begin < shared->debug_end && end > shared->debug_begin;
     const bool staged = file >= 0 &&
                         (options->stage || parts || executable_chunk_borrows(shared->pieces, layout->piece_count, begin, end, options->borrowed, options->borrowed_bytes));
-    Arena* workspace = lane_count() == 1 && staged ? options->workspace : NULL;
+    uint64_t piece_hits = 0;
+    const bool skip_stage = staged && !executable_chunk_needs_patch(link, debug, shared->pieces, layout->piece_count, begin, end, &piece_hits) && piece_hits <= 64;
+    const bool do_stage = staged && !skip_stage;
+    Arena* workspace = lane_count() == 1 && do_stage ? options->workspace : NULL;
     const uint64_t room = workspace != NULL ? workspace->capacity - workspace->length : 0;
     const bool reuse = room >= 64 + _Alignof(struct iovec) + sizeof(struct iovec) && end - begin <= room - 64 - _Alignof(struct iovec) - sizeof(struct iovec);
     Scratch scratch = reuse ? (Scratch){ .arena = workspace, .length = workspace->length } : scratch_begin(0);
-    uint8_t* staged_bytes = staged ? arena_push(scratch.arena, end - begin, 64) : 0;
-    const FixupId failed = staged ? (staged_bytes != 0 ? executable_stage_chunk(link, layout, patch, shared->pieces, layout->piece_count, begin, end, staged_bytes) : 0)
-                                  : executable_patch_chunk(link, patch, shared->pieces, layout->piece_count, begin, end);
-    if (parts && (!staged || staged_bytes != 0))
+    uint8_t* staged_bytes = do_stage ? arena_push(scratch.arena, end - begin, 64) : 0;
+    const bool debug_tiled = do_stage && staged_bytes != 0 && parts && begin >= shared->debug_begin && end <= shared->debug_end;
+    const FixupId failed = !do_stage ? (skip_stage ? 0 : executable_patch_chunk(link, patch, shared->pieces, layout->piece_count, begin, end))
+                                     : (staged_bytes == 0 || debug_tiled ? 0 : executable_stage_chunk(link, layout, patch, shared->pieces, layout->piece_count, begin, end, staged_bytes));
+    if (!skip_stage && !debug_tiled && parts && (!do_stage || staged_bytes != 0))
     {
         executable_debug_chunk(debug, shared->pieces, layout->piece_count, begin, end, staged_bytes, error);
     }
@@ -7740,27 +8178,45 @@ static void executable_chunk(Link* link, ExecutableShared* shared, const Executa
             .fixup = smallest,
         };
     }
-    const uint64_t capacity = staged ? 1 : executable_run_capacity(shared->pieces, layout->piece_count, begin, end);
+    const uint64_t capacity = do_stage ? 1 : executable_run_capacity(shared->pieces, layout->piece_count, begin, end);
     struct iovec* runs = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, struct iovec, capacity);
-    if (runs == 0 || (staged && staged_bytes == 0))
+    if (runs == 0 || (do_stage && staged_bytes == 0))
     {
         executable_lane_fail(error, EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
     }
     else
     {
-        if (staged)
+        if (do_stage)
         {
             runs[0] = (struct iovec){
                 .iov_base = staged_bytes,
                 .iov_len = end - begin,
             };
         }
-        const uint64_t count = staged ? (end > begin ? 1 : 0) : executable_chunk_runs(layout, shared->pieces, layout->piece_count, begin, end, runs);
+        const uint64_t count = do_stage ? (end > begin ? 1 : 0) : executable_chunk_runs(layout, shared->pieces, layout->piece_count, begin, end, runs);
         ExecutableHash hash;
         executable_hash_begin(&hash);
-        for (uint64_t run = 0; run < count; run += 1)
+        if (debug_tiled)
         {
-            executable_hash_bytes(&hash, runs[run].iov_base, runs[run].iov_len);
+            uint64_t tile_piece = executable_piece_after(shared->pieces, layout->piece_count, begin);
+            uint32_t cached_part = 0;
+            uint64_t cached_reloc = UINT64_MAX;
+            for (uint64_t t_lo = begin; t_lo < end; t_lo += BUSTER_EXECUTABLE_DEBUG_TILE_BYTES)
+            {
+                const uint64_t t_hi = end - t_lo < BUSTER_EXECUTABLE_DEBUG_TILE_BYTES ? end : t_lo + BUSTER_EXECUTABLE_DEBUG_TILE_BYTES;
+                uint8_t* tile_dst = staged_bytes + (t_lo - begin);
+                const uint64_t dbg_piece = tile_piece;
+                executable_copy_debug_tile(shared->pieces, layout->piece_count, &tile_piece, t_lo, t_hi, tile_dst);
+                executable_debug_chunk_from(debug, shared->pieces, layout->piece_count, dbg_piece, &cached_part, &cached_reloc, t_lo, t_hi, tile_dst, error);
+                executable_hash_bytes(&hash, tile_dst, t_hi - t_lo);
+            }
+        }
+        else
+        {
+            for (uint64_t run = 0; run < count; run += 1)
+            {
+                executable_hash_bytes(&hash, runs[run].iov_base, runs[run].iov_len);
+            }
         }
         executable_hash_end(&hash, shared->hashes + BUSTER_EXECUTABLE_BUILD_ID_BYTES * chunk);
         const int written = file >= 0 && error->error == EXECUTABLE_ERROR_NONE ? executable_write_all(file, runs, count, begin, false) : 0;
@@ -7790,7 +8246,8 @@ static int executable_write_in_order(int file, const ExecutableLayout* layout, c
     return result;
 }
 
-// Stages, patches, hashes in L2, and non-temporally streams one chunk to mapped output memory when aligned and sized.
+// Stages, patches, and hashes one chunk into mapped output memory, using a single-pass fused kernel on unpatched
+// whole-chunk pieces and L2 scratch + non-temporal streaming for patched chunks on warm mapped pages.
 static void executable_chunk_mapped(const Link* link, ExecutableShared* shared, const ExecutableLayout* layout, const ExecutablePatch* patch, const ExecutableDebugPatch* debug,
                                     uint64_t chunk, uint8_t* mapped, uint8_t* stage, bool* streamed, ExecutableLaneError* error)
 {
@@ -7798,40 +8255,61 @@ static void executable_chunk_mapped(const Link* link, ExecutableShared* shared, 
     const uint64_t end = shared->boundaries[chunk + 1];
     const uint64_t length = end - begin;
     uint8_t* dest = mapped + begin;
-    const bool use_stage = stage != 0 && end <= shared->mapped_existing && length >= 4096 && length <= BUSTER_EXECUTABLE_STAGE_LIMIT;
-    uint8_t* target = use_stage ? stage : dest;
     const bool parts = debug->debug != 0 && begin < shared->debug_end && end > shared->debug_begin;
-    const FixupId failed = executable_stage_chunk(link, layout, patch, shared->pieces, layout->piece_count, begin, end, target);
-    if (parts)
-    {
-        executable_debug_chunk(debug, shared->pieces, layout->piece_count, begin, end, target, error);
-    }
-    if (failed != 0)
-    {
-        const FixupId smallest = error->error == EXECUTABLE_ERROR_FIXUP && error->fixup < failed ? error->fixup : failed;
-        *error = (ExecutableLaneError){
-            .error = EXECUTABLE_ERROR_FIXUP,
-            .fixup = smallest,
-        };
-    }
     ExecutableHash hash;
     executable_hash_begin(&hash);
-    if (use_stage)
+    const uint64_t piece_idx = executable_piece_after(shared->pieces, layout->piece_count, begin);
+    const ExecutablePiece* p = piece_idx < layout->piece_count ? &shared->pieces[piece_idx] : 0;
+    const bool unpatched_direct = p != 0 && p->bytes != 0 && p->offset <= begin && p->offset + p->size >= end &&
+                                  (p->atom == 0 || link->atoms.fixup_count[p->atom] == 0) &&
+                                  (p->part == 0 || debug->debug == 0 || debug->debug->parts[p->part - 1].relocation_count == 0);
+    if (unpatched_direct)
     {
-        if (((uintptr_t)dest & 63) == 0)
+        const uint8_t* src = p->bytes + (begin - p->offset);
+        if (end <= shared->mapped_existing && ((uintptr_t)dest & 63) == 0 && length >= BUSTER_EXECUTABLE_HASH_BLOCK_BYTES)
         {
-            executable_hash_stream_aligned(&hash, dest, stage, length);
+            executable_hash_stream_continue(&hash, dest, src, length);
+            *streamed = true;
         }
         else
         {
-            executable_hash_bytes(&hash, stage, length);
-            executable_stream_copy(dest, stage, length);
+            executable_hash_copy_regular(&hash, dest, src, length);
         }
-        *streamed = true;
     }
     else
     {
-        executable_hash_bytes(&hash, dest, length);
+        const bool use_stage = stage != 0 && end <= shared->mapped_existing && length >= 4096 && length <= BUSTER_EXECUTABLE_STAGE_LIMIT;
+        uint8_t* target = use_stage ? stage : dest;
+        const FixupId failed = executable_stage_chunk(link, layout, patch, shared->pieces, layout->piece_count, begin, end, target);
+        if (parts)
+        {
+            executable_debug_chunk(debug, shared->pieces, layout->piece_count, begin, end, target, error);
+        }
+        if (failed != 0)
+        {
+            const FixupId smallest = error->error == EXECUTABLE_ERROR_FIXUP && error->fixup < failed ? error->fixup : failed;
+            *error = (ExecutableLaneError){
+                .error = EXECUTABLE_ERROR_FIXUP,
+                .fixup = smallest,
+            };
+        }
+        if (use_stage)
+        {
+            if (((uintptr_t)dest & 63) == 0)
+            {
+                executable_hash_stream_aligned(&hash, dest, stage, length);
+            }
+            else
+            {
+                executable_hash_bytes(&hash, stage, length);
+                executable_stream_copy(dest, stage, length);
+            }
+            *streamed = true;
+        }
+        else
+        {
+            executable_hash_bytes(&hash, dest, length);
+        }
     }
     executable_hash_end(&hash, shared->hashes + BUSTER_EXECUTABLE_BUILD_ID_BYTES * chunk);
 }
@@ -8767,7 +9245,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         {
             executable_lane_fail(executable_error(shared, EXECUTABLE_PHASE_OPEN, lane, lanes), EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
         }
-        if (opened && copied && !shared->sequential && lanes >= 2 && layout->file_size >= BUSTER_EXECUTABLE_MAP_MIN_BYTES)
+        if (opened && copied && !shared->sequential && lanes > 1 && layout->file_size >= BUSTER_EXECUTABLE_MAP_MIN_BYTES)
         {
             struct statvfs vfs;
             const uint64_t existing = file->write == EXECUTABLE_WRITE_IN_PLACE ? file->old_size : 0;

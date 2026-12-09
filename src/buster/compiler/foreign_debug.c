@@ -347,6 +347,18 @@ static ForeignLinkResult foreign_debug_check_vector_range(const ForeignDebugSect
         // `checked`'s end, which each batch writes there, also in a register for the next one's test: the batches' only
         // dependence on each other stays out of memory.
         uint64_t end = checked->end;
+        uint64_t cached_info = UINT64_MAX;
+        uint64_t cached_width = 0;
+        uint64_t cached_string_size = 0;
+        uint64_t cached_string_base = 0;
+        uint64_t cached_place_val = 0;
+        bool cached_valid = false;
+        bool cached_named = false;
+        bool cached_wide = false;
+        bool cached_module32 = false;
+        bool cached_is_place = false;
+        bool cached_is_string = false;
+        bool cached_string_own = false;
         for (uint64_t i = first_index; result.error == FOREIGN_LINK_ERROR_NONE && i < limit; i += 8)
         {
             const uint32_t count = limit - i < 8 ? (uint32_t)(limit - i) : 8;
@@ -370,93 +382,166 @@ static ForeignLinkResult foreign_debug_check_vector_range(const ForeignDebugSect
             const __m512i offsets = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(first, offsets_first, middle), offsets_last, last);
             const __m512i infos = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(first, infos_first, middle), infos_last, last);
             const __m512i addends = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(first, addends_first, middle), addends_last, last);
-            const __mmask8 present = (__mmask8)_bzhi_u32(0xff, count);
-            const __m512i types = _mm512_and_si512(infos, _mm512_set1_epi64(0xffffffff));
-            const __m512i indices = _mm512_srli_epi64(infos, 32);
-            const __mmask8 absolute64 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_64));
-            const __mmask8 absolute32 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_32));
-            const __mmask8 module64 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_DTPOFF64));
-            const __mmask8 module32 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_DTPOFF32));
-            const __mmask8 wide = absolute64 | module64;
-            const __m512i widths = _mm512_mask_blend_epi64(wide, _mm512_set1_epi64(4), _mm512_set1_epi64(8));
-            const __mmask8 inside = _mm512_mask_cmple_epu64_mask(present, offsets, size) & _mm512_cmple_epu64_mask(widths, _mm512_sub_epi64(size, offsets));
-            const __mmask8 symbolized = _mm512_mask_cmplt_epu64_mask(present, indices, _mm512_set1_epi64(input->symbols.count));
-            // Each field ends at or before the next one's start; the batch's last has none after it here.
-            const __m512i ends = _mm512_add_epi64(offsets, widths);
-            const __mmask8 followed = (__mmask8)(present >> 1);
-            const __mmask8 ordered = _mm512_mask_cmple_epu64_mask(followed, ends, _mm512_permutexvar_epi64(next_lane, offsets));
-            const __mmask8 named = _mm512_mask_test_epi64_mask(present, indices, indices);
-            bool pass = (uint8_t)(absolute64 | absolute32 | module64 | module32) == present && inside == present && symbolized == present;
-            __m512i meanings = _mm512_setzero_si512();
-            if (pass && named != 0)
+            bool fast_done = false;
+            if (count == 8)
             {
-                uint64_t idx_lanes[8];
-                _mm512_storeu_si512(idx_lanes, indices);
-                if (named == 0xff && _mm512_cmpeq_epi64_mask(indices, _mm512_set1_epi64((long long)idx_lanes[0])) == 0xff)
+                const uint64_t info0 = (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(infos));
+                if (_mm512_cmpeq_epi64_mask(infos, _mm512_set1_epi64((long long)info0)) == 0xff)
                 {
-                    meanings = _mm512_set1_epi64((long long)section->meanings[idx_lanes[0]]);
+                    if (info0 != cached_info)
+                    {
+                        cached_info = info0;
+                        const uint32_t type0 = (uint32_t)info0;
+                        const uint64_t sym0 = info0 >> 32;
+                        const bool is_abs64 = type0 == R_X86_64_64;
+                        const bool is_abs32 = type0 == R_X86_64_32;
+                        const bool is_mod64 = type0 == R_X86_64_DTPOFF64;
+                        const bool is_mod32 = type0 == R_X86_64_DTPOFF32;
+                        const bool known_type = is_abs64 || is_abs32 || is_mod64 || is_mod32;
+                        const bool is_module = is_mod64 || is_mod32;
+                        cached_wide = is_abs64 || is_mod64;
+                        cached_module32 = is_mod32;
+                        cached_width = cached_wide ? 8 : 4;
+                        cached_named = sym0 != 0;
+                        const uint64_t meaning0 = sym0 != 0 && sym0 < input->symbols.count ? section->meanings[sym0] : 0;
+                        const uint64_t class0 = meaning0 >> BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT;
+                        const uint64_t val0 = meaning0 & BUSTER_EXECUTABLE_DEBUG_VALUE_MASK;
+                        cached_is_place = cached_named && class0 == EXECUTABLE_DEBUG_PLACE;
+                        cached_is_string = cached_named && class0 == EXECUTABLE_DEBUG_STRING;
+                        const bool is_left = cached_named && class0 == BUSTER_FOREIGN_DEBUG_LEFT;
+                        cached_valid = known_type && sym0 < input->symbols.count && !is_left && (!is_module || (!cached_is_place && !cached_is_string));
+                        if (cached_valid && cached_is_string)
+                        {
+                            cached_string_own = (val0 & BUSTER_EXECUTABLE_DEBUG_STRING_OWN) != 0;
+                            const uint64_t map0 = (val0 & ~BUSTER_EXECUTABLE_DEBUG_STRING_OWN) >> BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT;
+                            cached_string_base = val0 & 0xffffffffu;
+                            cached_string_size = section->string_sections[map0].size;
+                        }
+                        else if (cached_valid && cached_is_place)
+                        {
+                            cached_place_val = val0;
+                        }
+                    }
+                    if (cached_valid)
+                    {
+                        const __m512i widths = _mm512_set1_epi64((int64_t)cached_width);
+                        const __m512i ends = _mm512_add_epi64(offsets, widths);
+                        const __mmask8 inside = _mm512_cmple_epu64_mask(offsets, size) & _mm512_cmple_epu64_mask(widths, _mm512_sub_epi64(size, offsets));
+                        bool fast_ok = inside == 0xff;
+                        if (fast_ok && cached_is_string)
+                        {
+                            const __m512i base_vec = _mm512_set1_epi64((int64_t)cached_string_base);
+                            const __m512i places = cached_string_own ? base_vec : _mm512_add_epi64(base_vec, addends);
+                            fast_ok = _mm512_cmple_epu64_mask(places, _mm512_set1_epi64((int64_t)cached_string_size)) == 0xff;
+                        }
+                        else if (fast_ok && !cached_wide && (!cached_named || cached_is_place))
+                        {
+                            const __m512i written = cached_is_place ? _mm512_add_epi64(_mm512_set1_epi64((int64_t)cached_place_val), addends) : addends;
+                            const __m512i biased = cached_module32 ? _mm512_add_epi64(written, _mm512_set1_epi64(INT64_C(0x80000000))) : written;
+                            fast_ok = _mm512_cmpgt_epu64_mask(biased, _mm512_set1_epi64(0xffffffff)) == 0;
+                        }
+                        if (fast_ok)
+                        {
+                            const __mmask8 ordered = _mm512_mask_cmple_epu64_mask(0x7f, ends, _mm512_permutexvar_epi64(next_lane, offsets));
+                            uint64_t start;
+                            uint64_t last_offset;
+                            memcpy(&start, at, sizeof(start));
+                            memcpy(&last_offset, at + 7 * sizeof(Elf64_Rela), sizeof(last_offset));
+                            if (checked->first_offset == UINT64_MAX)
+                            {
+                                checked->first_offset = start;
+                            }
+                            const uint64_t stop = last_offset + cached_width;
+                            end = end != UINT64_MAX && ordered == 0x7f && start >= end ? stop : UINT64_MAX;
+                            checked->end = end;
+                            fast_done = true;
+                        }
+                    }
+                }
+            }
+            if (!fast_done)
+            {
+                const __mmask8 present = (__mmask8)_bzhi_u32(0xff, count);
+                const __m512i types = _mm512_and_si512(infos, _mm512_set1_epi64(0xffffffff));
+                const __m512i indices = _mm512_srli_epi64(infos, 32);
+                const __mmask8 absolute64 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_64));
+                const __mmask8 absolute32 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_32));
+                const __mmask8 module64 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_DTPOFF64));
+                const __mmask8 module32 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_DTPOFF32));
+                const __mmask8 wide = absolute64 | module64;
+                const __m512i widths = _mm512_mask_blend_epi64(wide, _mm512_set1_epi64(4), _mm512_set1_epi64(8));
+                const __mmask8 inside = _mm512_mask_cmple_epu64_mask(present, offsets, size) & _mm512_cmple_epu64_mask(widths, _mm512_sub_epi64(size, offsets));
+                const __mmask8 symbolized = _mm512_mask_cmplt_epu64_mask(present, indices, _mm512_set1_epi64(input->symbols.count));
+                // Each field ends at or before the next one's start; the batch's last has none after it here.
+                const __m512i ends = _mm512_add_epi64(offsets, widths);
+                const __mmask8 followed = (__mmask8)(present >> 1);
+                const __mmask8 ordered = _mm512_mask_cmple_epu64_mask(followed, ends, _mm512_permutexvar_epi64(next_lane, offsets));
+                const __mmask8 named = _mm512_mask_test_epi64_mask(present, indices, indices);
+                bool pass = (uint8_t)(absolute64 | absolute32 | module64 | module32) == present && inside == present && symbolized == present;
+                __m512i meanings = _mm512_setzero_si512();
+                if (pass && named != 0)
+                {
+                    const __m512i first_idx = _mm512_permutexvar_epi64(_mm512_setzero_si512(), indices);
+                    if (named == 0xff && _mm512_cmpeq_epi64_mask(indices, first_idx) == 0xff)
+                    {
+                        const uint64_t idx0 = (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(indices));
+                        meanings = _mm512_set1_epi64((long long)section->meanings[idx0]);
+                    }
+                    else
+                    {
+                        meanings = _mm512_mask_i64gather_epi64(_mm512_setzero_si512(), named, indices, section->meanings, sizeof(uint64_t));
+                    }
+                }
+                const __m512i classes = _mm512_srli_epi64(meanings, BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT);
+                const __m512i values = _mm512_and_si512(meanings, value_mask);
+                const __mmask8 module = module64 | module32;
+                const __mmask8 sectioned = _mm512_mask_cmpeq_epi64_mask(named, classes, _mm512_set1_epi64((int64_t)EXECUTABLE_DEBUG_PLACE));
+                // A place in a section of merged strings is in it or at its end: the section's own symbol's with the addend,
+                // another symbol's by itself. A relocation section's references are into its own object's sections, so a
+                // batch's are taken against its first such lane's section's size; one into another section of strings leaves
+                // the batch to the check one at a time.
+                const __mmask8 stringed = _mm512_mask_cmpeq_epi64_mask(named, classes, _mm512_set1_epi64((int64_t)EXECUTABLE_DEBUG_STRING));
+                if (pass && stringed != 0)
+                {
+                    const __mmask8 own = _mm512_mask_test_epi64_mask(stringed, values, _mm512_set1_epi64((int64_t)BUSTER_EXECUTABLE_DEBUG_STRING_OWN));
+                    const __m512i maps = _mm512_srli_epi64(_mm512_andnot_si512(_mm512_set1_epi64((int64_t)BUSTER_EXECUTABLE_DEBUG_STRING_OWN), values), BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT);
+                    const __m512i first_map = _mm512_permutexvar_epi64(_mm512_set1_epi64(__builtin_ctz(stringed)), maps);
+                    const uint64_t map = (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(first_map));
+                    const __m512i places = _mm512_mask_add_epi64(_mm512_and_si512(values, _mm512_set1_epi64(0xffffffff)), (__mmask8)~own, _mm512_and_si512(values, _mm512_set1_epi64(0xffffffff)), addends);
+                    const __mmask8 same = _mm512_mask_cmpeq_epi64_mask(stringed, maps, first_map);
+                    const __mmask8 inside_string = _mm512_mask_cmple_epu64_mask(stringed, places, _mm512_set1_epi64((int64_t)section->string_sections[map].size));
+                    pass = same == stringed && inside_string == stringed && (stringed & module) == 0;
+                }
+                pass = pass && _mm512_mask_cmpeq_epi64_mask(named, classes, _mm512_set1_epi64((int64_t)BUSTER_FOREIGN_DEBUG_LEFT)) == 0 && (sectioned & module) == 0;
+                // The values known here: an addend alone, and a place's with it. A 4-byte field's fits 32 unsigned bits
+                // (R_X86_64_32), or 32 signed bits (R_X86_64_DTPOFF32): biased by 2^31.
+                const __mmask8 valued = present & ((__mmask8)~named | sectioned);
+                __m512i written = _mm512_maskz_mov_epi64((__mmask8)~named, addends);
+                written = _mm512_mask_add_epi64(written, sectioned, values, addends);
+                const __m512i biased = _mm512_mask_add_epi64(written, module32, written, _mm512_set1_epi64(INT64_C(0x80000000)));
+                pass = pass && _mm512_mask_cmpgt_epu64_mask(valued & (__mmask8)~wide, biased, _mm512_set1_epi64(0xffffffff)) == 0;
+                if (!pass)
+                {
+                    result = foreign_debug_check(section, i, i + count, checked);
+                    end = checked->end;
                 }
                 else
                 {
-                    uint64_t meaning_lanes[8] = { 0 };
-                    for (uint32_t m = named; m != 0; m &= m - 1)
+                    // Where the batch's fields follow each other (`ordered`) and the first follows the batch before's last, the
+                    // last one's end, both read from the records; fields out of order are the batch's as any others, and the
+                    // section's from there on.
+                    uint64_t start;
+                    uint64_t last_offset;
+                    memcpy(&start, at, sizeof(start));
+                    memcpy(&last_offset, at + (count - 1) * sizeof(Elf64_Rela), sizeof(last_offset));
+                    if (checked->first_offset == UINT64_MAX)
                     {
-                        const uint32_t lane = (uint32_t)__builtin_ctz(m);
-                        meaning_lanes[lane] = section->meanings[idx_lanes[lane]];
+                        checked->first_offset = start;
                     }
-                    meanings = _mm512_loadu_si512(meaning_lanes);
+                    const uint64_t stop = last_offset + (((wide >> (count - 1)) & 1) != 0 ? 8 : 4);
+                    end = end != UINT64_MAX && ordered == followed && start >= end ? stop : UINT64_MAX;
+                    checked->end = end;
                 }
-            }
-            const __m512i classes = _mm512_srli_epi64(meanings, BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT);
-            const __m512i values = _mm512_and_si512(meanings, value_mask);
-            const __mmask8 module = module64 | module32;
-            const __mmask8 sectioned = _mm512_mask_cmpeq_epi64_mask(named, classes, _mm512_set1_epi64((int64_t)EXECUTABLE_DEBUG_PLACE));
-            // A place in a section of merged strings is in it or at its end: the section's own symbol's with the addend,
-            // another symbol's by itself. A relocation section's references are into its own object's sections, so a
-            // batch's are taken against its first such lane's section's size; one into another section of strings leaves
-            // the batch to the check one at a time.
-            const __mmask8 stringed = _mm512_mask_cmpeq_epi64_mask(named, classes, _mm512_set1_epi64((int64_t)EXECUTABLE_DEBUG_STRING));
-            if (pass && stringed != 0)
-            {
-                uint64_t held[8];
-                _mm512_storeu_si512(held, values);
-                const __mmask8 own = _mm512_mask_test_epi64_mask(stringed, values, _mm512_set1_epi64((int64_t)BUSTER_EXECUTABLE_DEBUG_STRING_OWN));
-                const __m512i maps = _mm512_srli_epi64(_mm512_andnot_si512(_mm512_set1_epi64((int64_t)BUSTER_EXECUTABLE_DEBUG_STRING_OWN), values), BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT);
-                const uint64_t map = (held[__builtin_ctz(stringed)] & ~BUSTER_EXECUTABLE_DEBUG_STRING_OWN) >> BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT;
-                const __m512i places = _mm512_mask_add_epi64(_mm512_and_si512(values, _mm512_set1_epi64(0xffffffff)), (__mmask8)~own, _mm512_and_si512(values, _mm512_set1_epi64(0xffffffff)), addends);
-                const __mmask8 same = _mm512_mask_cmpeq_epi64_mask(stringed, maps, _mm512_set1_epi64((int64_t)map));
-                const __mmask8 inside_string = _mm512_mask_cmple_epu64_mask(stringed, places, _mm512_set1_epi64((int64_t)section->string_sections[map].size));
-                pass = same == stringed && inside_string == stringed && (stringed & module) == 0;
-            }
-            pass = pass && _mm512_mask_cmpeq_epi64_mask(named, classes, _mm512_set1_epi64((int64_t)BUSTER_FOREIGN_DEBUG_LEFT)) == 0 && (sectioned & module) == 0;
-            // The values known here: an addend alone, and a place's with it. A 4-byte field's fits 32 unsigned bits
-            // (R_X86_64_32), or 32 signed bits (R_X86_64_DTPOFF32): biased by 2^31.
-            const __mmask8 valued = present & ((__mmask8)~named | sectioned);
-            __m512i written = _mm512_maskz_mov_epi64((__mmask8)~named, addends);
-            written = _mm512_mask_add_epi64(written, sectioned, values, addends);
-            const __m512i biased = _mm512_mask_add_epi64(written, module32, written, _mm512_set1_epi64(INT64_C(0x80000000)));
-            pass = pass && _mm512_mask_cmpgt_epu64_mask(valued & (__mmask8)~wide, biased, _mm512_set1_epi64(0xffffffff)) == 0;
-            if (!pass)
-            {
-                result = foreign_debug_check(section, i, i + count, checked);
-                end = checked->end;
-            }
-            else
-            {
-                // Where the batch's fields follow each other (`ordered`) and the first follows the batch before's last, the
-                // last one's end, both read from the records; fields out of order are the batch's as any others, and the
-                // section's from there on.
-                uint64_t start;
-                uint64_t last_offset;
-                memcpy(&start, at, sizeof(start));
-                memcpy(&last_offset, at + (count - 1) * sizeof(Elf64_Rela), sizeof(last_offset));
-                if (checked->first_offset == UINT64_MAX)
-                {
-                    checked->first_offset = start;
-                }
-                const uint64_t stop = last_offset + (((wide >> (count - 1)) & 1) != 0 ? 8 : 4);
-                end = end != UINT64_MAX && ordered == followed && start >= end ? stop : UINT64_MAX;
-                checked->end = end;
             }
         }
     }
@@ -975,6 +1060,7 @@ static ForeignLinkResult foreign_debug_plan(ForeignDebugPlan* plan, const Foreig
                 .base = plan->sizes[kind],
                 .limit = 0xffffffefu - plan->sizes[kind],
                 .arena = arena,
+                .allow_compact = true,
             };
         }
     }
@@ -1192,7 +1278,7 @@ static ForeignLinkError foreign_debug_finish(ForeignDebugPlan* plan, const Forei
     for (uint32_t s = 0; result == FOREIGN_LINK_ERROR_NONE && s < string_count; s += 1)
     {
         const ForeignDebugStringSection* section = &plan->string_sections[s];
-        plan->strings[s] = (ExecutableDebugStrings){ .index = section->index, .strings = section->strings, .size = section->size };
+        plan->strings[s] = (ExecutableDebugStrings){ .index = section->index, .strings = section->strings, .compact_strings = section->compact_strings, .size = section->size };
     }
     if (result == FOREIGN_LINK_ERROR_NONE)
     {
