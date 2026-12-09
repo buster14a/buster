@@ -710,46 +710,67 @@ static __m512i link_hash_finish_vector(__m512i hash)
     return _mm512_xor_si512(result, _mm512_srli_epi64(result, 31));
 }
 
-// Transposes eight rows of eight 64-bit words, so that words[j] holds word j of rows 0 to 7: unpacks within 128-bit
-// chunks, then two-input permutes of chunk pairs, then 256-bit halves (24 shuffles).
-static void link_transpose_words(const __m512i* rows, __m512i* words)
+// Transposes `word_count` 64-bit words across eight rows so that words[j] holds word j of rows 0 to 7.
+static void link_transpose_words_n(const __m512i* rows, __m512i* words, uint64_t word_count)
 {
     const __m512i t0 = _mm512_unpacklo_epi64(rows[0], rows[1]);
-    const __m512i t1 = _mm512_unpackhi_epi64(rows[0], rows[1]);
     const __m512i t2 = _mm512_unpacklo_epi64(rows[2], rows[3]);
-    const __m512i t3 = _mm512_unpackhi_epi64(rows[2], rows[3]);
     const __m512i t4 = _mm512_unpacklo_epi64(rows[4], rows[5]);
-    const __m512i t5 = _mm512_unpackhi_epi64(rows[4], rows[5]);
     const __m512i t6 = _mm512_unpacklo_epi64(rows[6], rows[7]);
-    const __m512i t7 = _mm512_unpackhi_epi64(rows[6], rows[7]);
     // Words 0, 1, 8, 9, 4, 5, 12, 13 and 2, 3, 10, 11, 6, 7, 14, 15 of the pair (_mm512_set_epi64 lists the last first).
     const __m512i even = _mm512_set_epi64(13, 12, 5, 4, 9, 8, 1, 0);
-    const __m512i odd = _mm512_set_epi64(15, 14, 7, 6, 11, 10, 3, 2);
     const __m512i s0 = _mm512_permutex2var_epi64(t0, even, t2);
-    const __m512i s1 = _mm512_permutex2var_epi64(t0, odd, t2);
-    const __m512i s2 = _mm512_permutex2var_epi64(t1, even, t3);
-    const __m512i s3 = _mm512_permutex2var_epi64(t1, odd, t3);
     const __m512i s4 = _mm512_permutex2var_epi64(t4, even, t6);
-    const __m512i s5 = _mm512_permutex2var_epi64(t4, odd, t6);
-    const __m512i s6 = _mm512_permutex2var_epi64(t5, even, t7);
-    const __m512i s7 = _mm512_permutex2var_epi64(t5, odd, t7);
     words[0] = _mm512_shuffle_i64x2(s0, s4, 0x44);
-    words[1] = _mm512_shuffle_i64x2(s2, s6, 0x44);
-    words[2] = _mm512_shuffle_i64x2(s1, s5, 0x44);
-    words[3] = _mm512_shuffle_i64x2(s3, s7, 0x44);
-    words[4] = _mm512_shuffle_i64x2(s0, s4, 0xee);
-    words[5] = _mm512_shuffle_i64x2(s2, s6, 0xee);
-    words[6] = _mm512_shuffle_i64x2(s1, s5, 0xee);
-    words[7] = _mm512_shuffle_i64x2(s3, s7, 0xee);
+    if (word_count > 1)
+    {
+        const __m512i t1 = _mm512_unpackhi_epi64(rows[0], rows[1]);
+        const __m512i t3 = _mm512_unpackhi_epi64(rows[2], rows[3]);
+        const __m512i t5 = _mm512_unpackhi_epi64(rows[4], rows[5]);
+        const __m512i t7 = _mm512_unpackhi_epi64(rows[6], rows[7]);
+        const __m512i s2 = _mm512_permutex2var_epi64(t1, even, t3);
+        const __m512i s6 = _mm512_permutex2var_epi64(t5, even, t7);
+        words[1] = _mm512_shuffle_i64x2(s2, s6, 0x44);
+        if (word_count > 2)
+        {
+            const __m512i odd = _mm512_set_epi64(15, 14, 7, 6, 11, 10, 3, 2);
+            const __m512i s1 = _mm512_permutex2var_epi64(t0, odd, t2);
+            const __m512i s3 = _mm512_permutex2var_epi64(t1, odd, t3);
+            const __m512i s5 = _mm512_permutex2var_epi64(t4, odd, t6);
+            const __m512i s7 = _mm512_permutex2var_epi64(t5, odd, t7);
+            words[2] = _mm512_shuffle_i64x2(s1, s5, 0x44);
+            words[3] = _mm512_shuffle_i64x2(s3, s7, 0x44);
+            if (word_count > 4)
+            {
+                words[4] = _mm512_shuffle_i64x2(s0, s4, 0xee);
+                words[5] = _mm512_shuffle_i64x2(s2, s6, 0xee);
+                words[6] = _mm512_shuffle_i64x2(s1, s5, 0xee);
+                words[7] = _mm512_shuffle_i64x2(s3, s7, 0xee);
+            }
+        }
+    }
+}
+
+static inline void link_transpose_words(const __m512i* rows, __m512i* words)
+{
+    link_transpose_words_n(rows, words, BUSTER_LINK_HASH_BATCH);
 }
 
 // `steps` words of eight names mixed into their hashes: words[j] holds the names' word `first + j`, and each is mixed
-// into the lanes whose names have it (word_counts).
+// into the lanes whose names have it (word_counts). Every lane has word_count >= 1, so first == 0 step 0 is always live.
 static __m512i link_hash_mix_steps(__m512i hash, const __m512i* words, __m512i word_counts, uint64_t first, uint64_t steps)
 {
     const __m512i multiplier = _mm512_set1_epi64((long long)BUSTER_LINK_HASH_MULTIPLIER);
+    const uint64_t min_words = _mm512_reduce_min_epu64(word_counts);
+    const uint64_t unconditional = min_words > first ? (min_words - first < steps ? min_words - first : steps) : 0;
     __m512i result = hash;
-    for (uint64_t j = 0; j < steps; j += 1)
+    uint64_t j = 0;
+    for (; j < unconditional; j += 1)
+    {
+        result = _mm512_mullo_epi64(_mm512_xor_si512(result, words[j]), multiplier);
+        result = _mm512_xor_si512(result, _mm512_srli_epi64(result, 32));
+    }
+    for (; j < steps; j += 1)
     {
         const __mmask8 active = _mm512_cmpgt_epu64_mask(word_counts, _mm512_set1_epi64((long long)(first + j)));
         __m512i mixed = _mm512_mullo_epi64(_mm512_xor_si512(result, words[j]), multiplier);
@@ -761,7 +782,7 @@ static __m512i link_hash_mix_steps(__m512i hash, const __m512i* words, __m512i w
 
 // Eight words of eight names mixed into their hashes, as link_hash_mix_steps does: as many of them as the longest of
 // the names has past `first` (word_counts, at least one of which is past it).
-static __m512i link_hash_mix(__m512i hash, const __m512i* words, __m512i word_counts, uint64_t first)
+static inline __m512i link_hash_mix(__m512i hash, const __m512i* words, __m512i word_counts, uint64_t first)
 {
     const uint64_t most = _mm512_reduce_max_epu64(word_counts) - first;
     return link_hash_mix_steps(hash, words, word_counts, first, most < BUSTER_LINK_HASH_BATCH ? most : BUSTER_LINK_HASH_BATCH);
@@ -779,49 +800,142 @@ static __m512i link_hash_word_counts(__m512i lengths)
 static __attribute__((unused)) __m512i link_hash_rows(const __m512i* rows, __m512i lengths)
 {
     __m512i words[BUSTER_LINK_HASH_BATCH];
-    link_transpose_words(rows, words);
+    const __m512i word_counts = link_hash_word_counts(lengths);
+    const uint64_t max_words = _mm512_reduce_max_epu64(word_counts);
+    link_transpose_words_n(rows, words, max_words);
     const __m512i seeded = _mm512_xor_si512(_mm512_set1_epi64((long long)BUSTER_LINK_HASH_SEED), lengths);
-    return link_hash_finish_vector(link_hash_mix(seeded, words, link_hash_word_counts(lengths), 0));
+    return link_hash_finish_vector(link_hash_mix_steps(seeded, words, word_counts, 0, max_words < BUSTER_LINK_HASH_BATCH ? max_words : BUSTER_LINK_HASH_BATCH));
 }
 
-// Mixes remaining 64-byte chunks beyond byte 64 across up to `batch` active lanes without reading past lengths[lane].
-static __m512i link_hash_batch_tail(__m512i hash, __m512i word_counts, uint64_t max_words, const uint8_t* const* names, const uint32_t* lengths, uint32_t batch)
+// Finishes one lane's remaining 8-byte words starting at `word_offset` and any trailing bytes, before link_hash_finish.
+static inline uint64_t link_hash_tail_scalar(uint64_t hash, const uint8_t* ptr, uint32_t length, uint64_t word_offset)
 {
-    for (uint64_t word_offset = BUSTER_LINK_HASH_BATCH, offset = BUSTER_LINK_HASH_VECTOR_BYTES; word_offset < max_words;
+    const uint64_t full_words = length / 8;
+    const uint64_t tail = length % 8;
+    for (uint64_t i = word_offset; i < full_words; i += 1)
+    {
+        uint64_t word = 0;
+        memcpy(&word, ptr + i * 8, 8);
+        hash = (hash ^ word) * BUSTER_LINK_HASH_MULTIPLIER;
+        hash ^= hash >> 32;
+    }
+    if (tail != 0)
+    {
+        const uint64_t word = link_hash_tail_word(ptr + full_words * 8, tail);
+        hash = (hash ^ word) * BUSTER_LINK_HASH_MULTIPLIER;
+        hash ^= hash >> 32;
+    }
+    return hash;
+}
+
+// Mixes remaining 64-byte chunks from `(start_word_offset, start_offset)` across up to `batch` active lanes without reading past lengths[lane].
+static inline __m512i link_hash_batch_tail_from(__m512i hash, __m512i word_counts, uint64_t max_words, const uint8_t* const* names, const uint32_t* lengths, uint32_t batch,
+                                                  uint64_t start_word_offset, uint64_t start_offset)
+{
+    bool done = false;
+    for (uint64_t word_offset = start_word_offset, offset = start_offset; !done && word_offset < max_words;
          word_offset += BUSTER_LINK_HASH_BATCH, offset += BUSTER_LINK_HASH_VECTOR_BYTES)
     {
-        __m512i rows[BUSTER_LINK_HASH_BATCH];
-        for (uint32_t lane = 0; lane < batch; lane += 1)
+        const __mmask8 active_mask = _mm512_cmpgt_epu64_mask(word_counts, _mm512_set1_epi64((long long)word_offset));
+        if (__builtin_popcount((uint32_t)active_mask) <= 3)
         {
-            const uint32_t length = lengths[lane];
-            const uint64_t remaining = length > offset ? length - offset : 0;
-            rows[lane] = remaining >= BUSTER_LINK_HASH_VECTOR_BYTES ? _mm512_loadu_si512(names[lane] + offset) :
-                         remaining != 0                           ? _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, (uint32_t)remaining), names[lane] + offset) :
-                                                                    _mm512_setzero_si512();
+            uint64_t state[BUSTER_LINK_HASH_BATCH];
+            _mm512_storeu_si512(state, hash);
+            for (uint32_t m = active_mask; m != 0; m &= m - 1)
+            {
+                const uint32_t lane = (uint32_t)__builtin_ctz(m);
+                state[lane] = link_hash_tail_scalar(state[lane], names[lane], lengths[lane], word_offset);
+            }
+            hash = _mm512_loadu_si512(state);
+            done = true;
         }
-        for (uint32_t lane = batch; lane < BUSTER_LINK_HASH_BATCH; lane += 1)
+        else
         {
-            rows[lane] = _mm512_setzero_si512();
+            __m512i rows[BUSTER_LINK_HASH_BATCH];
+            for (uint32_t lane = 0; lane < batch; lane += 1)
+            {
+                const uint32_t length = lengths[lane];
+                const uint64_t remaining = length > offset ? length - offset : 0;
+                rows[lane] = remaining >= BUSTER_LINK_HASH_VECTOR_BYTES ? _mm512_loadu_si512(names[lane] + offset) :
+                             remaining != 0                           ? _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, (uint32_t)remaining), names[lane] + offset) :
+                                                                        _mm512_setzero_si512();
+            }
+            for (uint32_t lane = batch; lane < BUSTER_LINK_HASH_BATCH; lane += 1)
+            {
+                rows[lane] = _mm512_setzero_si512();
+            }
+            __m512i words[BUSTER_LINK_HASH_BATCH];
+            const uint64_t chunk_words = max_words - word_offset < BUSTER_LINK_HASH_BATCH ? max_words - word_offset : BUSTER_LINK_HASH_BATCH;
+            link_transpose_words_n(rows, words, chunk_words);
+            hash = link_hash_mix_steps(hash, words, word_counts, word_offset, chunk_words);
         }
-        __m512i words[BUSTER_LINK_HASH_BATCH];
-        link_transpose_words(rows, words);
-        hash = link_hash_mix(hash, words, word_counts, word_offset);
     }
     return link_hash_finish_vector(hash);
 }
 
-// Hashes up to `batch` names starting from preloaded chunk-0 `rows` and continues with 64-byte SIMD tail chunks if any
-// name exceeds 64 bytes.
-static __m512i link_hash_batch_rows(const __m512i* rows, __m512i lengths, const uint8_t* const* names, const uint32_t* scalar_lengths, uint32_t batch)
+// Mixes remaining 64-byte chunks beyond byte 64 across up to `batch` active lanes without reading past lengths[lane].
+static __attribute__((unused)) inline __m512i link_hash_batch_tail(__m512i hash, __m512i word_counts, uint64_t max_words, const uint8_t* const* names,
+                                                                   const uint32_t* lengths, uint32_t batch)
+{
+    return link_hash_batch_tail_from(hash, word_counts, max_words, names, lengths, batch, BUSTER_LINK_HASH_BATCH, BUSTER_LINK_HASH_VECTOR_BYTES);
+}
+
+// Hashes up to `batch` names starting from preloaded chunk-0 `rows0` (and optional chunk-1 `rows1`) and continues past it when needed.
+static __m512i link_hash_batch_rows2(const __m512i* rows0, const __m512i* rows1, __m512i lengths, const uint8_t* const* names, const uint32_t* scalar_lengths, uint32_t batch)
 {
     __m512i words[BUSTER_LINK_HASH_BATCH];
-    link_transpose_words(rows, words);
     const __m512i word_counts = link_hash_word_counts(lengths);
     const uint64_t max_words = _mm512_reduce_max_epu64(word_counts);
+    link_transpose_words_n(rows0, words, max_words);
     const __m512i seeded = _mm512_xor_si512(_mm512_set1_epi64((long long)BUSTER_LINK_HASH_SEED), lengths);
-    const __m512i mixed = link_hash_mix(seeded, words, word_counts, 0);
-    return max_words <= BUSTER_LINK_HASH_BATCH ? link_hash_finish_vector(mixed) :
-                                                 link_hash_batch_tail(mixed, word_counts, max_words, names, scalar_lengths, batch);
+    const uint64_t first_steps = max_words < BUSTER_LINK_HASH_BATCH ? max_words : BUSTER_LINK_HASH_BATCH;
+    __m512i mixed = link_hash_mix_steps(seeded, words, word_counts, 0, first_steps);
+    __m512i result;
+    if (__builtin_expect(max_words <= BUSTER_LINK_HASH_BATCH, 1))
+    {
+        result = link_hash_finish_vector(mixed);
+    }
+    else
+    {
+        const __mmask8 long_mask = _mm512_cmpgt_epu64_mask(word_counts, _mm512_set1_epi64(BUSTER_LINK_HASH_BATCH));
+        if (__builtin_popcount(long_mask) <= 3)
+        {
+            uint64_t state[BUSTER_LINK_HASH_BATCH];
+            _mm512_storeu_si512(state, mixed);
+            for (uint32_t m = long_mask; m != 0; m &= m - 1)
+            {
+                const uint32_t lane = (uint32_t)__builtin_ctz(m);
+                state[lane] = link_hash_tail_scalar(state[lane], names[lane], scalar_lengths[lane], BUSTER_LINK_HASH_BATCH);
+            }
+            result = link_hash_finish_vector(_mm512_loadu_si512(state));
+        }
+        else if (rows1 != 0)
+        {
+            const uint64_t chunk1_words = max_words - BUSTER_LINK_HASH_BATCH < BUSTER_LINK_HASH_BATCH ? max_words - BUSTER_LINK_HASH_BATCH : BUSTER_LINK_HASH_BATCH;
+            link_transpose_words_n(rows1, words, chunk1_words);
+            mixed = link_hash_mix_steps(mixed, words, word_counts, BUSTER_LINK_HASH_BATCH, chunk1_words);
+            if (max_words <= 2 * BUSTER_LINK_HASH_BATCH)
+            {
+                result = link_hash_finish_vector(mixed);
+            }
+            else
+            {
+                result = link_hash_batch_tail_from(mixed, word_counts, max_words, names, scalar_lengths, batch, 2 * BUSTER_LINK_HASH_BATCH,
+                                                   2 * BUSTER_LINK_HASH_VECTOR_BYTES);
+            }
+        }
+        else
+        {
+            result = link_hash_batch_tail_from(mixed, word_counts, max_words, names, scalar_lengths, batch, BUSTER_LINK_HASH_BATCH, BUSTER_LINK_HASH_VECTOR_BYTES);
+        }
+    }
+    return result;
+}
+
+// Hashes up to `batch` names starting from preloaded chunk-0 `rows` and continues past 64 bytes when any name exceeds it.
+static __m512i link_hash_batch_rows(const __m512i* rows, __m512i lengths, const uint8_t* const* names, const uint32_t* scalar_lengths, uint32_t batch)
+{
+    return link_hash_batch_rows2(rows, 0, lengths, names, scalar_lengths, batch);
 }
 
 // Hashes 1 to 8 arbitrary-length names eight lanes at a time in 64-byte SIMD chunks without scalar fallback.
@@ -1954,6 +2068,107 @@ static LinkError link_check_symbols_range(const Link* link, uint64_t* targets, c
 static LinkError link_check_symbols(const Link* link, uint64_t* targets, const LinkCheckedRange* ranges, uint32_t range_count)
 {
     return link_check_symbols_range(link, targets, ranges, range_count, 1, link->symbols.count);
+}
+
+static __attribute__((unused)) LinkError link_check_symbols_and_mark_special(const Link* link, uint32_t* special_bits, uint32_t* shared_func_bits, uint64_t qword_begin,
+                                                                             uint64_t qword_end, uint32_t global_sym_begin, bool* out_globals_nonlocal,
+                                                                             SymbolId* out_min_special, SymbolId* out_max_special)
+{
+    const LinkSymbols* symbols = &link->symbols;
+    const LinkAtoms* atoms = &link->atoms;
+    const __m512i name_count = _mm512_set1_epi64(link->names.count);
+    const __m512i atom_count = _mm512_set1_epi64(atoms->count);
+    const __m512i zero = _mm512_setzero_si512();
+    const uint64_t in_atom_sources = (1ull << BUSTER_LINK_SOURCE_PROGRAM) | (1ull << BUSTER_LINK_SOURCE_RUNTIME_ARCHIVE) | (1ull << BUSTER_LINK_SOURCE_FOREIGN_OBJECT);
+    const uint64_t shared_sources = (1ull << BUSTER_LINK_SOURCE_RUNTIME_SHARED) | (1ull << BUSTER_LINK_SOURCE_FOREIGN_SHARED);
+    const uint64_t tls_classes = (1ull << BUSTER_LINK_CLASS_TDATA) | (1ull << BUSTER_LINK_CLASS_TBSS);
+    LinkError result = LINK_ERROR_NONE;
+    bool globals_nonlocal = out_globals_nonlocal != 0 ? *out_globals_nonlocal : true;
+    SymbolId min_special = UINT32_MAX;
+    SymbolId max_special = 0;
+    for (uint64_t q = qword_begin; result == LINK_ERROR_NONE && q < qword_end; q += 1)
+    {
+        const uint64_t q_first = q * 64;
+        const uint64_t sym_end = q_first + 64 < symbols->count ? q_first + 64 : symbols->count;
+        uint64_t spec_qw = 0;
+        uint64_t sf_qw = 0;
+        for (uint64_t at = q_first, b = 0; result == LINK_ERROR_NONE && at < sym_end; at += BUSTER_LINK_CHECK_BATCH, b += 1)
+        {
+            __mmask8 lanes = link_check_lanes_below(sym_end - at);
+            if (at == 0)
+            {
+                lanes &= 0xfe;
+            }
+            if (lanes != 0)
+            {
+                const __m128i bindings = _mm_maskz_loadu_epi8(lanes, symbols->flags + at);
+                const __m512i names = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32(lanes, symbols->name + at));
+                const __m512i atom = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32(lanes, symbols->atom + at));
+                const __m512i source = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(lanes, symbols->source + at));
+                const __m512i flags = _mm512_cvtepu8_epi64(bindings);
+                const __m512i value = _mm512_maskz_loadu_epi64(lanes, symbols->value + at);
+                const __m512i size = _mm512_maskz_loadu_epi64(lanes, symbols->size + at);
+                const __mmask8 id = _mm512_mask_cmpge_epu64_mask(lanes, names, name_count) | _mm512_mask_cmpge_epu64_mask(lanes, atom, atom_count) |
+                                    _mm512_mask_cmpge_epu64_mask(lanes, source, _mm512_set1_epi64(BUSTER_LINK_SOURCE_COUNT));
+                const __mmask8 in_atom_source = link_check_in_set(source, in_atom_sources);
+                const __mmask8 absolute = _mm512_cmpeq_epi64_mask(source, _mm512_set1_epi64(BUSTER_LINK_SOURCE_ABSOLUTE));
+                const __mmask8 local = _mm512_testn_epi64_mask(flags, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_BINDING));
+                const __mmask8 in_atom = _mm512_test_epi64_mask(atom, atom);
+                const __mmask8 program = _mm512_cmpeq_epi64_mask(source, _mm512_set1_epi64(BUSTER_LINK_SOURCE_PROGRAM));
+                const __mmask8 binding = lanes & (__mmask8)~id &
+                                         (__mmask8)((program & (__mmask8)~in_atom) | ((__mmask8)~in_atom_source & in_atom) | (local & (__mmask8)~in_atom_source & (__mmask8)~absolute));
+                const __mmask8 placed = lanes & (__mmask8)~id & in_atom;
+                const __m512i atom_size = _mm512_mask_i64gather_epi64(zero, placed, atom, (const long long*)atoms->size, 8);
+                const __m512i class = link_check_gather_bytes(atoms->class, atom, placed);
+                const __m512i type = _mm512_and_si512(flags, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_TYPE));
+                const __mmask8 tls = _mm512_cmpeq_epi64_mask(type, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_TLS));
+                const __mmask8 fits = _mm512_cmple_epu64_mask(value, atom_size) & _mm512_cmple_epu64_mask(size, _mm512_sub_epi64(atom_size, value)) &
+                                      (__mmask8)~(tls ^ link_check_in_set(class, tls_classes));
+                const __mmask8 ifunc = _mm512_cmpeq_epi64_mask(type, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_IFUNC));
+                const __mmask8 record = lanes & (__mmask8)~id & (__mmask8)~binding & (__mmask8)((placed & (__mmask8)~fits) | (absolute & (__mmask8)(tls | ifunc)));
+                result = link_check_first(id, binding, record);
+                const __mmask8 is_shared = lanes & link_check_in_set(source, shared_sources);
+                const __mmask8 spec = (lanes & tls) | is_shared;
+                const __mmask8 sf = is_shared & _mm512_cmpeq_epi64_mask(type, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_FUNCTION));
+                spec_qw |= ((uint64_t)(uint8_t)spec) << (b * 8);
+                sf_qw |= ((uint64_t)(uint8_t)sf) << (b * 8);
+                if (spec != 0)
+                {
+                    if (min_special == UINT32_MAX)
+                    {
+                        min_special = (SymbolId)(at + (uint32_t)__builtin_ctz((uint32_t)spec));
+                    }
+                    max_special = (SymbolId)(at + 31u - (uint32_t)__builtin_clz((uint32_t)spec));
+                }
+                if (globals_nonlocal && at + BUSTER_LINK_CHECK_BATCH > global_sym_begin)
+                {
+                    const __mmask8 gm = at >= global_sym_begin ? lanes : (lanes & (__mmask8)~_bzhi_u32(0xff, (unsigned)(global_sym_begin - at)));
+                    if ((gm & local & (__mmask8)~absolute) != 0)
+                    {
+                        globals_nonlocal = false;
+                    }
+                }
+            }
+        }
+        memcpy(special_bits + q * 2, &spec_qw, sizeof(spec_qw));
+        if (shared_func_bits != 0)
+        {
+            memcpy(shared_func_bits + q * 2, &sf_qw, sizeof(sf_qw));
+        }
+    }
+    if (out_globals_nonlocal != 0)
+    {
+        *out_globals_nonlocal = globals_nonlocal;
+    }
+    if (out_min_special != 0)
+    {
+        *out_min_special = min_special;
+    }
+    if (out_max_special != 0)
+    {
+        *out_max_special = max_special;
+    }
+    return result;
 }
 
 // link_check's priorities, eight at a time: by atom in id order, each an init or fini array's. The first error.

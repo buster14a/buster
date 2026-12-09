@@ -411,6 +411,8 @@ struct ForeignObject
     // conversion's tables need room for (foreign_link_capacity), counted while the headers are read.
     uint32_t relocation_count;
     uint32_t* relocations;
+    uint32_t* reloc_targets;
+    uint64_t* reloc_sizes;
     uint64_t relocation_bytes;
     // The index of its first .gnu.lto_* or .llvm.lto section, which only an LTO plugin can link, or 0 for none. The
     // header passes find it; the vector one compares the first 16 bytes of each section's name in its section pass.
@@ -464,8 +466,6 @@ struct ForeignSymbols
     const uint8_t** name;
     uint32_t* length;
     uint64_t* hash;
-    uint64_t* value;
-    uint64_t* size;
     uint32_t* section;
     uint8_t* info;
     uint8_t* other;
@@ -544,6 +544,43 @@ struct ForeignGroupEntry
     uint64_t position;
 };
 
+typedef struct ForeignCommonWinner ForeignCommonWinner;
+struct ForeignCommonWinner
+{
+    uint64_t size;
+    uint32_t symbol;
+    uint32_t object;
+    uint8_t alignment;
+};
+
+typedef struct ForeignCommonPool ForeignCommonPool;
+struct ForeignCommonPool
+{
+    ForeignCommonWinner* entries;
+    uint32_t count;
+    uint32_t capacity;
+    Arena* arena;
+    bool failed;
+};
+
+// One name's winners, as the records of it come.
+typedef struct ForeignWinner ForeignWinner;
+struct ForeignWinner
+{
+    // The first regular symbol, else the first library reference: class in bit 31, checked global ordinal + 1
+    // in bits 0..30. Zero is unset. foreign_parse rejects a total >= 0x7fffffffu before any record reaches this pass.
+    uint32_t first;
+    uint32_t strong;
+    uint32_t second;
+    uint32_t strong_count;
+    uint32_t strong_object;
+    uint32_t weak;
+    uint32_t weak_object;
+    // Low 8 bits: BUSTER_FOREIGN_NAME_* flags. High 24 bits: 1-based index into ForeignCommonPool, or 0 if none.
+    uint32_t common_and_flags;
+};
+_Static_assert(sizeof(ForeignWinner) == 32, "ForeignWinner fits in half a cache line");
+
 // A partition's tables, which its lane owns: names and group signatures, each open addressing on the hash's low bits
 // (slot i holds an entry's index plus 1, or 0 when empty) over entries in the order their first records came; the
 // entries this round touched; and in the end the id of its first name.
@@ -573,6 +610,18 @@ struct ForeignTable
 // one's symbol); a common symbol's size and alignment (log2), the largest of its commons'; the most constraining
 // visibility (STV_*) among its symbols; and whether a strong or a weak reference refers to it, and whether a regular
 // object's (or the command line's) does, rather than only a shared library's (BUSTER_FOREIGN_NAME_*).
+typedef struct ForeignWinnerMeta ForeignWinnerMeta;
+struct ForeignWinnerMeta
+{
+    _Alignas(32) uint64_t value;
+    uint64_t size;
+    uint32_t object;
+    uint32_t section;
+    uint8_t info;
+    uint8_t other;
+};
+_Static_assert(sizeof(ForeignWinnerMeta) == 32 && _Alignof(ForeignWinnerMeta) == 32, "ForeignWinnerMeta fits aligned two per cache line");
+
 typedef struct ForeignNames ForeignNames;
 struct ForeignNames
 {
@@ -585,12 +634,7 @@ struct ForeignNames
     uint8_t* resolution;
     uint32_t* symbol;
     uint32_t* library;
-    uint32_t* winner_object;
-    uint32_t* winner_section;
-    uint64_t* winner_value;
-    uint64_t* winner_size;
-    uint8_t* winner_info;
-    uint8_t* winner_other;
+    ForeignWinnerMeta* winner;
     uint32_t* definitions;
     uint32_t* second;
     uint64_t* common_size;
@@ -2224,12 +2268,14 @@ static ImportResult foreign_section_failure(ImportError error, const ImportElf* 
 // Elf64_Rela table linked to the symbol table, for a section of the object, at most one per section. An SHT_REL
 // section, which no x86-64 compiler writes, isn't linked here (import.c doesn't read one either): the first of it and a
 // bad relocation section in section order is reported.
-static ImportResult foreign_check_tables(ForeignObject* object, uint32_t rel_section, Arena* scratch)
+static ImportResult foreign_check_tables(ForeignObject* object, uint32_t rel_section, Arena* arena, Arena* scratch)
 {
     const ImportElf* elf = &object->elf;
     const ImportSymbols* symbols = &object->symbols;
     ImportResult result = { 0 };
     object->first_global = 0;
+    object->reloc_targets = 0;
+    object->reloc_sizes = 0;
     if (symbols->section != 0)
     {
         const Elf64_Shdr header = import_section_header(elf, symbols->section);
@@ -2240,7 +2286,9 @@ static ImportResult foreign_check_tables(ForeignObject* object, uint32_t rel_sec
         }
     }
     uint64_t* targets = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, elf->section_count / 64 + 1);
-    if (targets == 0)
+    uint32_t* reloc_targets = object->relocation_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, object->relocation_count) : 0;
+    uint64_t* reloc_sizes = object->relocation_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, object->relocation_count) : 0;
+    if (targets == 0 || (object->relocation_count != 0 && (reloc_targets == 0 || reloc_sizes == 0)))
     {
         result = result.error == IMPORT_ERROR_NONE ? import_fail(IMPORT_ERROR_MEMORY, 0) : result;
     }
@@ -2272,11 +2320,18 @@ static ImportResult foreign_check_tables(ForeignObject* object, uint32_t rel_sec
         else
         {
             targets[target / 64] |= 1ull << (target % 64);
+            reloc_targets[r] = target;
+            reloc_sizes[r] = header.sh_size;
             if (object->eh_frame_section != 0 && object->eh_frame_section != UINT32_MAX && target == object->eh_frame_section)
             {
                 object->eh_frame_rela_section = index;
             }
         }
+    }
+    if (result.error == IMPORT_ERROR_NONE)
+    {
+        object->reloc_targets = reloc_targets;
+        object->reloc_sizes = reloc_sizes;
     }
     if (result.error == IMPORT_ERROR_NONE && rel_section != 0)
     {
@@ -2284,6 +2339,64 @@ static ImportResult foreign_check_tables(ForeignObject* object, uint32_t rel_sec
         result.type = SHT_REL;
     }
     object->global_count = result.error == IMPORT_ERROR_NONE && symbols->section != 0 ? symbols->count - object->first_global : 0;
+    return result;
+}
+
+static bool foreign_check_tables_vector(ForeignObject* object, const uint32_t* rela_links, const uint32_t* rela_infos, const uint64_t* rela_sizes, Arena* arena,
+                                        Arena* scratch, bool* memory_failed)
+{
+    const ImportElf* elf = &object->elf;
+    const ImportSymbols* symbols = &object->symbols;
+    *memory_failed = false;
+    bool result = true;
+    object->first_global = 0;
+    object->reloc_targets = 0;
+    object->reloc_sizes = 0;
+    if (symbols->section != 0)
+    {
+        const Elf64_Shdr header = import_section_header(elf, symbols->section);
+        object->first_global = header.sh_info;
+        result = header.sh_info != 0 && header.sh_info <= symbols->count;
+    }
+    uint64_t* targets = result ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, elf->section_count / 64 + 1) : 0;
+    uint32_t* reloc_targets = result && object->relocation_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, object->relocation_count) : 0;
+    uint64_t* reloc_sizes = result && object->relocation_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, object->relocation_count) : 0;
+    if (result && (targets == 0 || (object->relocation_count != 0 && (reloc_targets == 0 || reloc_sizes == 0))))
+    {
+        *memory_failed = true;
+        result = false;
+    }
+    else if (result)
+    {
+        memset(targets, 0, (elf->section_count / 64 + 1) * sizeof(uint64_t));
+    }
+    for (uint32_t r = 0; result && r < object->relocation_count; r += 1)
+    {
+        const uint64_t sz = rela_sizes[r];
+        const uint32_t target = rela_infos[r];
+        const bool valid_size = sz % sizeof(Elf64_Rela) == 0 && sz / sizeof(Elf64_Rela) <= UINT32_MAX;
+        if (!valid_size || symbols->section == 0 || rela_links[r] != symbols->section || target == SHN_UNDEF || target >= elf->section_count ||
+            (targets[target / 64] >> (target % 64) & 1) != 0)
+        {
+            result = false;
+        }
+        else
+        {
+            targets[target / 64] |= 1ull << (target % 64);
+            reloc_targets[r] = target;
+            reloc_sizes[r] = sz;
+            if (object->eh_frame_section != 0 && object->eh_frame_section != UINT32_MAX && target == object->eh_frame_section)
+            {
+                object->eh_frame_rela_section = object->relocations[r];
+            }
+        }
+    }
+    if (result)
+    {
+        object->reloc_targets = reloc_targets;
+        object->reloc_sizes = reloc_sizes;
+        object->global_count = symbols->section != 0 ? symbols->count - object->first_global : 0;
+    }
     return result;
 }
 
@@ -2328,6 +2441,8 @@ static ImportResult foreign_headers_exact(ForeignObject* object, Arena* arena)
     object->discarded_alloc_count = 0;
     object->priority_section_count = 0;
     object->relocation_count = 0;
+    object->reloc_targets = 0;
+    object->reloc_sizes = 0;
     object->relocation_bytes = 0;
     object->lto_section = 0;
     object->excluded_section = 0;
@@ -2403,7 +2518,7 @@ static ImportResult foreign_headers_exact(ForeignObject* object, Arena* arena)
         object->debug_section_begin = debug_begin;
         object->debug_section_end = debug_end;
         Scratch scratch = scratch_begin(arena);
-        result = foreign_check_tables(object, rel_section, scratch.arena);
+        result = foreign_check_tables(object, rel_section, arena, scratch.arena);
         if (result.error == IMPORT_ERROR_NONE)
         {
             object->debug_relocations_known = true;
@@ -2420,8 +2535,8 @@ static ImportResult foreign_headers_exact(ForeignObject* object, Arena* arena)
                     for (uint32_t r = 0; r < object->relocation_count; r += 1)
                     {
                         const uint32_t section = object->relocations[r];
-                        const Elf64_Shdr header = import_section_header(&object->elf, section);
-                        if (header.sh_info >= debug_begin && header.sh_info < debug_end)
+                        const uint32_t target = object->reloc_targets[r];
+                        if (target >= debug_begin && target < debug_end)
                         {
                             dbg_relocs[dbg_count] = section;
                             dbg_count += 1;
@@ -2538,6 +2653,8 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
     object->discarded_alloc_count = 0;
     object->priority_section_count = 0;
     object->relocation_count = 0;
+    object->reloc_targets = 0;
+    object->reloc_sizes = 0;
     object->relocation_bytes = 0;
     object->lto_section = 0;
     object->excluded_section = 0;
@@ -2562,20 +2679,23 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
     const uint64_t room = (uint64_t)count + BUSTER_IMPORT_BATCH;
     const uint64_t shf_group_bytes = ((uint64_t)count + 7) / 8;
     const uint64_t shf_group_words = (shf_group_bytes + sizeof(uint32_t) - 1) / sizeof(uint32_t);
-    uint32_t* lists = header ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, 3 * room + 3 * shf_group_words) : 0;
+    uint32_t* lists = header ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, 5 * room + 3 * shf_group_words) : 0;
+    uint64_t* rela_sizes = header ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, room) : 0;
     _Static_assert(2 * sizeof(ImportNameMatches) == sizeof(uint32_t), "two sections' name matches a word of the kept push");
     uint32_t* kept = header ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, room + (room + 1) / 2) : 0;
     uint32_t* symbol_tables = lists;
     uint32_t* extended = lists != 0 ? lists + room : 0;
     uint32_t* group_headers = lists != 0 ? lists + 2 * room : 0;
-    uint8_t* shf_group_bits = lists != 0 ? (uint8_t*)(lists + 3 * room) : 0;
+    uint32_t* rela_links = lists != 0 ? lists + 3 * room : 0;
+    uint32_t* rela_infos = lists != 0 ? lists + 4 * room : 0;
+    uint8_t* shf_group_bits = lists != 0 ? (uint8_t*)(lists + 5 * room) : 0;
     uint8_t* alloc_bits = lists != 0 ? shf_group_bits + shf_group_words * sizeof(uint32_t) : 0;
     uint8_t* classed_bits = lists != 0 ? alloc_bits + shf_group_words * sizeof(uint32_t) : 0;
     object->relocations = kept;
     object->eh_frame_section = 0;
     object->eh_frame_rela_section = 0;
     ImportNameMatches* name_matches = kept != 0 ? (ImportNameMatches*)(kept + room) : 0;
-    const bool room_made = lists != 0 && kept != 0;
+    const bool room_made = lists != 0 && rela_sizes != 0 && kept != 0;
     ImportVectorSections found = {
         .symbol_tables = symbol_tables,
         .extended = extended,
@@ -2598,6 +2718,7 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
     // and what failed is told after it.
     uint32_t outside = 0;
     bool sections_validated = named;
+    bool rela_entsizes_ok = true;
     bool found_debug = false;
     uint32_t debug_begin = 0;
     uint32_t debug_end = 0;
@@ -2640,22 +2761,32 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
         import_section_name_rows(strings, rows, active, &first_bytes, &second_bytes);
         const __m512i name_bits = import_name_matches(first_bytes, second_bytes);
         import_store16(name_matches + first, name_bits, n);
-        uint32_t matches[IMPORT_PATTERNS];
-        for (uint32_t p = 0; p < IMPORT_PATTERNS; p += 1)
+        uint32_t matches[IMPORT_PATTERNS] = { 0 };
+        const __mmask8 any_special = _mm512_test_epi64_mask(name_bits, _mm512_set1_epi64(~(1ll << IMPORT_PATTERN_DOT)));
+        if (__builtin_expect(any_special != 0, 0))
         {
-            matches[p] = _mm512_test_epi64_mask(name_bits, _mm512_set1_epi64(1ll << p));
+            for (uint32_t p = 0; p < IMPORT_PATTERNS; p += 1)
+            {
+                matches[p] = _mm512_test_epi64_mask(name_bits, _mm512_set1_epi64(1ll << p));
+            }
         }
         if (object->lto_section == 0)
         {
-            uint32_t lto_matches = 0;
-            for (uint32_t p = 0; p < BUSTER_FOREIGN_LTO_PATTERNS; p += 1)
+            const __m512i prefix4 = _mm512_and_si512(first_bytes, _mm512_set1_epi64(0xffffffffll));
+            const __mmask8 lto_cand = (__mmask8)active & (_mm512_cmpeq_epi64_mask(prefix4, _mm512_set1_epi64(0x756e672ell)) |
+                                                          _mm512_cmpeq_epi64_mask(prefix4, _mm512_set1_epi64(0x766c6c2ell)));
+            if (__builtin_expect(lto_cand != 0, 0))
             {
-                lto_matches |= import_match_names(first_bytes, second_bytes, foreign_lto_patterns[p], foreign_lto_pattern_masks[p], foreign_lto_pattern_bytes[p]);
-            }
-            lto_matches &= active;
-            if (lto_matches != 0)
-            {
-                object->lto_section = first + (uint32_t)__builtin_ctz(lto_matches);
+                uint32_t lto_matches = 0;
+                for (uint32_t p = 0; p < BUSTER_FOREIGN_LTO_PATTERNS; p += 1)
+                {
+                    lto_matches |= import_match_names(first_bytes, second_bytes, foreign_lto_patterns[p], foreign_lto_pattern_masks[p], foreign_lto_pattern_bytes[p]);
+                }
+                lto_matches &= active;
+                if (lto_matches != 0)
+                {
+                    object->lto_section = first + (uint32_t)__builtin_ctz(lto_matches);
+                }
             }
         }
         // Elf64_Shdr's words: sh_name and sh_type, sh_flags, sh_addr, sh_offset, sh_size, sh_link and sh_info,
@@ -2759,6 +2890,11 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
         {
             const uint32_t count_rela = (uint32_t)__builtin_popcount(rela);
             import_store32(object->relocations + found.relocation_count, _mm512_maskz_compress_epi64((__mmask8)rela, index), count_rela);
+            import_store32(rela_links + found.relocation_count, _mm512_maskz_compress_epi64((__mmask8)rela, words[5]), count_rela);
+            import_store32(rela_infos + found.relocation_count, _mm512_maskz_compress_epi64((__mmask8)rela, _mm512_srli_epi64(words[5], 32)), count_rela);
+            import_store64(rela_sizes + found.relocation_count, _mm512_maskz_compress_epi64((__mmask8)rela, size), count_rela);
+            const uint32_t es_ok = import_lanes_equal(words[7], sizeof(Elf64_Rela)) | _mm512_testn_epi64_mask(words[7], words[7]);
+            rela_entsizes_ok = rela_entsizes_ok && (rela & ~es_ok) == 0;
             found.relocation_count += count_rela;
             object->relocation_bytes += (uint64_t)_mm512_mask_reduce_add_epi64((__mmask8)rela, size);
         }
@@ -2783,11 +2919,26 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
         result = import_vector_symbol_table(elf, &found, &object->symbols, failure);
         if (result)
         {
-            const ImportResult tables = foreign_check_tables(object, rel_section, scratch.arena);
-            result = tables.error == IMPORT_ERROR_NONE;
-            if (!result)
+            bool tables_ok = false;
+            bool memory_failed = false;
+            if (rel_section == 0 && rela_entsizes_ok)
             {
-                *failure = tables;
+                tables_ok = foreign_check_tables_vector(object, rela_links, rela_infos, rela_sizes, arena, scratch.arena, &memory_failed);
+            }
+            if (memory_failed)
+            {
+                result = false;
+                *failure = import_fail(IMPORT_ERROR_MEMORY, 0);
+            }
+            else if (!tables_ok)
+            {
+                object->eh_frame_rela_section = 0;
+                const ImportResult tables = foreign_check_tables(object, rel_section, arena, scratch.arena);
+                result = tables.error == IMPORT_ERROR_NONE;
+                if (!result)
+                {
+                    *failure = tables;
+                }
             }
         }
         if (result && object->group_count != 0)
@@ -2845,8 +2996,8 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
                     for (uint32_t r = 0; r < object->relocation_count; r += 1)
                     {
                         const uint32_t section = object->relocations[r];
-                        const Elf64_Shdr rel_header = import_section_header(elf, section);
-                        if (rel_header.sh_info >= debug_begin && rel_header.sh_info < debug_end)
+                        const uint32_t target = object->reloc_targets[r];
+                        if (target >= debug_begin && target < debug_end)
                         {
                             dbg_relocs[dbg_count] = section;
                             dbg_count += 1;
@@ -3023,8 +3174,6 @@ static bool foreign_symbol_exact(const ForeignObject* object, uint32_t index, ui
         symbols->name[at] = copy;
         symbols->length[at] = (uint32_t)name.length;
         symbols->hash[at] = link_hash((const uint8_t*)name.pointer, name.length);
-        symbols->value[at] = symbol.st_value;
-        symbols->size[at] = symbol.st_size;
         const bool excluded = object->excluded_section != 0 && !reserved && section != SHN_UNDEF &&
                               (import_section_header(&object->elf, section).sh_flags & SHF_EXCLUDE) != 0;
         symbols->section[at] = excluded ? BUSTER_FOREIGN_SECTION_EXCLUDED : reserved ? BUSTER_FOREIGN_SECTION_RESERVED | section : section;
@@ -3092,6 +3241,7 @@ static bool foreign_symbols_vector(const ForeignObject* object, uint32_t first, 
         .pointer = table->names.pointer,
         .length = terminated ? table->names.length : import_strings_end(table->names),
     };
+    const uint64_t safe_end = names.length >= 64 ? names.length - 64 : 0;
     const uint32_t sections = object->elf.section_count;
     const __m512i low32 = _mm512_set1_epi64(BUSTER_IMPORT_LOW32);
     bool result = true;
@@ -3101,6 +3251,20 @@ static bool foreign_symbols_vector(const ForeignObject* object, uint32_t first, 
         const uint32_t index = first + stored;
         const uint32_t n = count - stored < BUSTER_IMPORT_BATCH ? count - stored : BUSTER_IMPORT_BATCH;
         const uint32_t active = import_lane_mask(n);
+        if (stored + 16 < count)
+        {
+            const uint32_t pf_base = index + 16;
+            const uint32_t pf_n = count - (stored + 16) < BUSTER_IMPORT_BATCH ? count - (stored + 16) : BUSTER_IMPORT_BATCH;
+            for (uint32_t k = 0; k < pf_n; k += 1)
+            {
+                uint32_t st_name = 0;
+                memcpy(&st_name, table->entries.pointer + (uint64_t)(pf_base + k) * sizeof(Elf64_Sym), sizeof(st_name));
+                if (st_name < names.length)
+                {
+                    _mm_prefetch(names.pointer + st_name, _MM_HINT_T0);
+                }
+            }
+        }
         __m512i words[3];
         uint32_t indirect = 0;
         import_load_records3(table->entries.pointer + (uint64_t)index * sizeof(Elf64_Sym), n, words);
@@ -3131,18 +3295,30 @@ static bool foreign_symbols_vector(const ForeignObject* object, uint32_t first, 
         uint32_t offsets[BUSTER_IMPORT_BATCH];
         uint32_t lengths[BUSTER_IMPORT_BATCH];
         __m512i rows[BUSTER_IMPORT_BATCH];
+        __m512i rows1[BUSTER_IMPORT_BATCH];
         const uint8_t* name_pointers[BUSTER_IMPORT_BATCH];
         import_store32(offsets, name, n);
         uint32_t empty = 0;
+        uint32_t has_rows1 = 0;
         for (uint32_t lane = 0; (bad & active) == 0 && lane < n; lane += 1)
         {
             const uint32_t offset = offsets[lane];
             const char* ptr = names.pointer + offset;
             name_pointers[lane] = (const uint8_t*)ptr;
             const uint64_t remaining = names.length - offset;
-            const __mmask64 m0 = remaining >= 64 ? ~0ull : _bzhi_u64(~0ull, (uint32_t)remaining);
-            const __m512i r0 = remaining >= 64 ? _mm512_loadu_si512(ptr) : _mm512_maskz_loadu_epi8(m0, ptr);
-            const uint64_t nuls0 = _mm512_mask_testn_epi8_mask(m0, r0, r0);
+            __m512i r0;
+            uint64_t nuls0 = 0;
+            if (offset <= safe_end)
+            {
+                r0 = _mm512_loadu_si512(ptr);
+                nuls0 = _mm512_testn_epi8_mask(r0, r0);
+            }
+            else
+            {
+                const __mmask64 m0 = _bzhi_u64(~0ull, (uint32_t)remaining);
+                r0 = _mm512_maskz_loadu_epi8(m0, ptr);
+                nuls0 = _mm512_mask_testn_epi8_mask(m0, r0, r0);
+            }
             uint64_t length = 0;
             if (nuls0 != 0)
             {
@@ -3156,10 +3332,24 @@ static bool foreign_symbols_vector(const ForeignObject* object, uint32_t first, 
                 uint64_t found_nul = 0;
                 while (at < remaining && found_nul == 0)
                 {
-                    const uint64_t left = remaining - at;
-                    const __mmask64 mk = left >= 64 ? ~0ull : _bzhi_u64(~0ull, (uint32_t)left);
-                    const __m512i chunk = left >= 64 ? _mm512_loadu_si512(ptr + at) : _mm512_maskz_loadu_epi8(mk, ptr + at);
-                    found_nul = _mm512_mask_testn_epi8_mask(mk, chunk, chunk);
+                    __m512i chunk;
+                    if ((uint64_t)offset + at <= safe_end)
+                    {
+                        chunk = _mm512_loadu_si512(ptr + at);
+                        found_nul = _mm512_testn_epi8_mask(chunk, chunk);
+                    }
+                    else
+                    {
+                        const uint64_t left = remaining - at;
+                        const __mmask64 mk = _bzhi_u64(~0ull, (uint32_t)left);
+                        chunk = _mm512_maskz_loadu_epi8(mk, ptr + at);
+                        found_nul = _mm512_mask_testn_epi8_mask(mk, chunk, chunk);
+                    }
+                    if (at == 64)
+                    {
+                        rows1[lane] = found_nul != 0 ? _mm512_maskz_mov_epi8(_bzhi_u64(~0ull, (uint32_t)_tzcnt_u64(found_nul)), chunk) : chunk;
+                        has_rows1 |= 1u << lane;
+                    }
                     if (found_nul != 0)
                     {
                         length = at + _tzcnt_u64(found_nul);
@@ -3186,13 +3376,22 @@ static bool foreign_symbols_vector(const ForeignObject* object, uint32_t first, 
             }
             uint64_t hashes[BUSTER_IMPORT_BATCH];
             const __m512i length = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32((__mmask8)active, lengths));
-            _mm512_storeu_si512(hashes, link_hash_batch_rows(rows, length, name_pointers, lengths, n));
+            if (has_rows1 != 0)
+            {
+                for (uint32_t m = 0xffu & ~has_rows1; m != 0; m &= m - 1)
+                {
+                    rows1[(uint32_t)__builtin_ctz(m)] = _mm512_setzero_si512();
+                }
+                _mm512_storeu_si512(hashes, link_hash_batch_rows2(rows, rows1, length, name_pointers, lengths, n));
+            }
+            else
+            {
+                _mm512_storeu_si512(hashes, link_hash_batch_rows(rows, length, name_pointers, lengths, n));
+            }
             const uint32_t place = at + stored;
             memcpy((void*)(symbols->name + place), name_pointers, n * sizeof(const uint8_t*));
             memcpy(symbols->length + place, lengths, n * sizeof(uint32_t));
             memcpy(symbols->hash + place, hashes, n * sizeof(uint64_t));
-            import_store64(symbols->value + place, value, n);
-            import_store64(symbols->size + place, words[2], n);
             __m512i indices = _mm512_mask_or_epi64(section, (__mmask8)reserved, section, _mm512_set1_epi64(BUSTER_FOREIGN_SECTION_RESERVED));
             if (object->excluded_section != 0)
             {
@@ -3227,8 +3426,6 @@ static void foreign_library_symbols(const ForeignLibrary* library, uint32_t firs
         symbols->name[at + k] = references->name[reference];
         symbols->length[at + k] = references->length[reference];
         symbols->hash[at + k] = references->hash[reference];
-        symbols->value[at + k] = 0;
-        symbols->size[at + k] = 0;
         symbols->section[at + k] = SHN_UNDEF;
         symbols->info[at + k] = ELF64_ST_INFO(references->weak[reference] != 0 ? STB_WEAK : STB_GLOBAL, STT_NOTYPE);
         symbols->other[at + k] = STV_DEFAULT;
@@ -3304,10 +3501,30 @@ static void foreign_object_groups(Foreign* foreign, ForeignRound* round, uint32_
 {
     ForeignObject* object = &foreign->objects[id];
     ImportObject imported = { 0 };
-    const ImportResult read = foreign->path == FOREIGN_PATH_VECTOR && object->group_headers != 0 ?
-                                  import_vector_groups(&object->elf, &object->symbols, object->group_headers, object->group_count,
-                                                       object->group_member_words, object->shf_group_bits, &imported, &lane->arena) :
-                                  import_object_groups(&object->elf, &object->symbols, &imported, &lane->arena);
+    ForeignGroups* groups = &round->groups;
+    const uint32_t first_at = object->group_begin - round->first_group;
+    uint8_t stack_hashed[512];
+    Scratch scratch = { 0 };
+    uint8_t* hashed = object->group_count <= BUSTER_ARRAY_LENGTH(stack_hashed) ? stack_hashed : 0;
+    if (hashed == 0)
+    {
+        scratch = scratch_begin(0);
+        hashed = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, object->group_count);
+    }
+    const ImportGroupGlobalCache global_cache = {
+        .names = object->global_count != 0 ? round->symbols.name + (object->global_begin - round->first_symbol) : 0,
+        .lengths = object->global_count != 0 ? round->symbols.length + (object->global_begin - round->first_symbol) : 0,
+        .hashes = object->global_count != 0 ? round->symbols.hash + (object->global_begin - round->first_symbol) : 0,
+        .first_global = object->first_global,
+        .count = object->global_count,
+    };
+    const bool use_vector = foreign->path == FOREIGN_PATH_VECTOR && object->group_headers != 0;
+    const ImportResult read = hashed == 0 ? import_fail(IMPORT_ERROR_MEMORY, 0) :
+                              use_vector  ? import_vector_groups_cached(&object->elf, &object->symbols, object->group_headers, object->group_count,
+                                                                        object->group_member_words, object->shf_group_bits,
+                                                                        global_cache.names != 0 ? &global_cache : 0,
+                                                                        &imported, groups->hash + first_at, hashed, &lane->arena) :
+                                            import_object_groups(&object->elf, &object->symbols, &imported, &lane->arena);
     if (read.error != IMPORT_ERROR_NONE || imported.group_count != object->group_count)
     {
         foreign_fail(lane, foreign_import_failure(read, object->position, object->input, object->member));
@@ -3316,8 +3533,7 @@ static void foreign_object_groups(Foreign* foreign, ForeignRound* round, uint32_
     {
         object->group_list = imported.groups;
         object->group_sections = imported.group_sections;
-        ForeignGroups* groups = &round->groups;
-        const uint32_t first_at = object->group_begin - round->first_group;
+        uint32_t unhashed = 0;
         for (uint32_t g = 0; g < object->group_count; g += 1)
         {
             const uint32_t at = first_at + g;
@@ -3326,11 +3542,33 @@ static void foreign_object_groups(Foreign* foreign, ForeignRound* round, uint32_
             groups->length[at] = (uint32_t)signature.length;
             groups->object[at] = id;
             groups->kept[at] = 0;
+            if (!use_vector || hashed[g] == 0)
+            {
+                unhashed += 1;
+            }
         }
-        if (object->group_count != 0)
+        if (object->group_count != 0 && unhashed != 0)
         {
-            link_hash_names(groups->signature + first_at, groups->length + first_at, object->group_count, groups->hash + first_at);
+            if (unhashed == object->group_count)
+            {
+                link_hash_names(groups->signature + first_at, groups->length + first_at, object->group_count, groups->hash + first_at);
+            }
+            else
+            {
+                for (uint32_t g = 0; g < object->group_count; g += 1)
+                {
+                    if (hashed[g] == 0)
+                    {
+                        const uint32_t at = first_at + g;
+                        groups->hash[at] = link_hash(groups->signature[at], groups->length[at]);
+                    }
+                }
+            }
         }
+    }
+    if (scratch.arena != 0)
+    {
+        scratch_end(scratch);
     }
 }
 
@@ -3382,8 +3620,6 @@ static bool foreign_round_columns(Foreign* foreign, ForeignRound* round)
     columns->name = BUSTER_ARENA_PUSH_ARRAY(arena, const uint8_t*, symbols + 1);
     columns->length = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, symbols + 1);
     columns->hash = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, symbols + 1);
-    columns->value = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, symbols + 1);
-    columns->size = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, symbols + 1);
     columns->section = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, symbols + 1);
     columns->info = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, symbols + 1);
     columns->other = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, symbols + 1);
@@ -3399,7 +3635,7 @@ static bool foreign_round_columns(Foreign* foreign, ForeignRound* round)
     const uint64_t lane_partitions = (uint64_t)foreign->lanes * foreign->partition_count;
     round->lane_partition_begin = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, lane_partitions + 1);
     round->lane_partition_count = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, lane_partitions + 1);
-    bool result = columns->name != 0 && columns->length != 0 && columns->hash != 0 && columns->value != 0 && columns->size != 0 && columns->section != 0 &&
+    bool result = columns->name != 0 && columns->length != 0 && columns->hash != 0 && columns->section != 0 &&
                   columns->info != 0 && columns->other != 0 && columns->name_id != 0 && group_columns->signature != 0 && group_columns->length != 0 &&
                   group_columns->hash != 0 && group_columns->object != 0 && group_columns->kept != 0 && round->records != 0 && round->partition_begin != 0 &&
                   round->lane_partition_begin != 0 && round->lane_partition_count != 0;
@@ -3422,8 +3658,6 @@ static bool foreign_round_columns(Foreign* foreign, ForeignRound* round)
             columns->name[u] = copy;
             columns->length[u] = (uint32_t)name.length;
             columns->hash[u] = link_hash(copy, name.length);
-            columns->value[u] = 0;
-            columns->size[u] = 0;
             columns->section[u] = SHN_UNDEF;
             columns->info[u] = ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE);
             columns->other[u] = STV_DEFAULT;
@@ -3506,7 +3740,7 @@ static void foreign_parse(Foreign* foreign, uint32_t index, ForeignLane* lane)
         global += object->global_count;
         group += object->group_count;
     }
-    if (!failed && (global >= UINT32_MAX || group >= UINT32_MAX))
+    if (!failed && (global >= 0x7fffffffu || group >= UINT32_MAX))
     {
         foreign_fail(lane, foreign_failure(FOREIGN_ERROR_UNSUPPORTED, 0, 0, 0));
     }
@@ -3528,12 +3762,19 @@ static void foreign_parse(Foreign* foreign, uint32_t index, ForeignLane* lane)
         const uint64_t begin = index == 0 ? foreign->objects[0].global_count : 0;
         const Range64 symbols = lane_range(round->symbol_count - begin);
         foreign_fill_symbols(foreign, round, begin + symbols.begin, begin + symbols.end, lane);
-        for (uint64_t i = objects.begin; i < objects.end; i += 1)
+        if (round->group_count != 0)
         {
-            const uint32_t id = first_object + (uint32_t)i;
-            if (id != 0 && foreign->objects[id].group_count != 0)
+            lane_sync();
+        }
+        if (!foreign_failed(foreign))
+        {
+            for (uint64_t i = objects.begin; i < objects.end; i += 1)
             {
-                foreign_object_groups(foreign, round, id, lane);
+                const uint32_t id = first_object + (uint32_t)i;
+                if (id != 0 && foreign->objects[id].group_count != 0)
+                {
+                    foreign_object_groups(foreign, round, id, lane);
+                }
             }
         }
     }
@@ -3733,9 +3974,62 @@ static inline void foreign_stage_record(ForeignRecord* records, uint64_t* next, 
     foreign_stage_half(records, next, stage, fill, _mm256_loadu_si256((const __m256i*)(const void*)&record), partition);
 }
 
-// The round's items [begin, end), its symbols then its groups, stored into the exchange. The symbols go object by
-// object, eight at a time on the vector path.
-static void foreign_exchange_items(const Foreign* foreign, ForeignRound* round, uint64_t begin, uint64_t end, uint64_t* next, ForeignRecord* stage, uint8_t* fill)
+// The round's items [begin, end) staged in L1 per partition (4 records / 2 cache lines flushed together).
+static void foreign_exchange_items_staged(const Foreign* foreign, ForeignRound* round, uint64_t begin, uint64_t end, uint64_t* next, ForeignRecord* stage, uint8_t* fill)
+{
+    const uint64_t symbols = round->symbol_count;
+    const uint64_t symbol_end = end < symbols ? end : symbols;
+    uint64_t item = begin;
+    uint32_t object = item < symbol_end ? foreign_round_object(foreign, round, round->first_symbol + item) : round->end_object;
+    while (item < symbol_end)
+    {
+        const ForeignObject* holder = &foreign->objects[object];
+        const uint64_t object_end = (uint64_t)holder->global_begin + holder->global_count - round->first_symbol;
+        const uint64_t stretch = object_end < symbol_end ? object_end : symbol_end;
+        while (item + BUSTER_IMPORT_BATCH <= stretch)
+        {
+            __m512i pairs[4];
+            uint32_t partitions[BUSTER_IMPORT_BATCH];
+            foreign_records_vector(foreign, round, (uint32_t)item, BUSTER_IMPORT_BATCH, object, pairs, partitions);
+            foreign_stage_pair(round->records, next, stage, fill, pairs[0], partitions[0], partitions[1]);
+            foreign_stage_pair(round->records, next, stage, fill, pairs[1], partitions[2], partitions[3]);
+            foreign_stage_pair(round->records, next, stage, fill, pairs[2], partitions[4], partitions[5]);
+            foreign_stage_pair(round->records, next, stage, fill, pairs[3], partitions[6], partitions[7]);
+            item += BUSTER_IMPORT_BATCH;
+        }
+        if (item < stretch)
+        {
+            const uint32_t n = (uint32_t)(stretch - item);
+            __m512i pairs[4];
+            uint32_t partitions[BUSTER_IMPORT_BATCH];
+            ForeignRecord batch[BUSTER_IMPORT_BATCH];
+            foreign_records_vector(foreign, round, (uint32_t)item, n, object, pairs, partitions);
+            memcpy(batch, pairs, sizeof(batch));
+            for (uint32_t k = 0; k < n; k += 1)
+            {
+                foreign_stage_record(round->records, next, stage, fill, batch[k], partitions[k]);
+            }
+            item += n;
+        }
+        object += 1;
+    }
+    for (item = item > symbols ? item : symbols; item < end; item += 1)
+    {
+        const ForeignRecord record = foreign_group_record(round, (uint32_t)(item - symbols));
+        const uint32_t partition = foreign_partition(foreign, record.hash);
+        foreign_stage_record(round->records, next, stage, fill, record, partition);
+    }
+    for (uint32_t p = 0; p < foreign->partition_count; p += 1)
+    {
+        for (uint32_t k = 0; k < fill[p]; k += 1)
+        {
+            foreign_place_record(round->records, next, stage[(uint64_t)p * 4 + k], p);
+        }
+    }
+}
+
+// The round's items [begin, end), its symbols then its groups, stored directly into the exchange.
+static void foreign_exchange_items_direct(const Foreign* foreign, ForeignRound* round, uint64_t begin, uint64_t end, uint64_t* next)
 {
     const uint64_t symbols = round->symbol_count;
     const uint64_t symbol_end = end < symbols ? end : symbols;
@@ -3751,20 +4045,10 @@ static void foreign_exchange_items(const Foreign* foreign, ForeignRound* round, 
             __m512i pairs[4];
             uint32_t partitions[BUSTER_IMPORT_BATCH];
             foreign_records_vector(foreign, round, (uint32_t)item, BUSTER_IMPORT_BATCH, object, pairs, partitions);
-            if (stage != 0)
-            {
-                foreign_stage_pair(round->records, next, stage, fill, pairs[0], partitions[0], partitions[1]);
-                foreign_stage_pair(round->records, next, stage, fill, pairs[1], partitions[2], partitions[3]);
-                foreign_stage_pair(round->records, next, stage, fill, pairs[2], partitions[4], partitions[5]);
-                foreign_stage_pair(round->records, next, stage, fill, pairs[3], partitions[6], partitions[7]);
-            }
-            else
-            {
-                foreign_place_pair(round->records, next, pairs[0], partitions[0], partitions[1]);
-                foreign_place_pair(round->records, next, pairs[1], partitions[2], partitions[3]);
-                foreign_place_pair(round->records, next, pairs[2], partitions[4], partitions[5]);
-                foreign_place_pair(round->records, next, pairs[3], partitions[6], partitions[7]);
-            }
+            foreign_place_pair(round->records, next, pairs[0], partitions[0], partitions[1]);
+            foreign_place_pair(round->records, next, pairs[1], partitions[2], partitions[3]);
+            foreign_place_pair(round->records, next, pairs[2], partitions[4], partitions[5]);
+            foreign_place_pair(round->records, next, pairs[3], partitions[6], partitions[7]);
             item += BUSTER_IMPORT_BATCH;
         }
         // An object's last few symbols: a part batch, through memory.
@@ -3778,14 +4062,7 @@ static void foreign_exchange_items(const Foreign* foreign, ForeignRound* round, 
             memcpy(batch, pairs, sizeof(batch));
             for (uint32_t k = 0; k < n; k += 1)
             {
-                if (stage != 0)
-                {
-                    foreign_stage_record(round->records, next, stage, fill, batch[k], partitions[k]);
-                }
-                else
-                {
-                    foreign_place_record(round->records, next, batch[k], partitions[k]);
-                }
+                foreign_place_record(round->records, next, batch[k], partitions[k]);
             }
             item += n;
         }
@@ -3793,14 +4070,7 @@ static void foreign_exchange_items(const Foreign* foreign, ForeignRound* round, 
         {
             const ForeignRecord record = foreign_symbol_record(foreign, round, (uint32_t)item, object);
             const uint32_t partition = foreign_partition(foreign, record.hash);
-            if (stage != 0)
-            {
-                foreign_stage_record(round->records, next, stage, fill, record, partition);
-            }
-            else
-            {
-                foreign_place_record(round->records, next, record, partition);
-            }
+            foreign_place_record(round->records, next, record, partition);
         }
         object += 1;
     }
@@ -3808,24 +4078,7 @@ static void foreign_exchange_items(const Foreign* foreign, ForeignRound* round, 
     {
         const ForeignRecord record = foreign_group_record(round, (uint32_t)(item - symbols));
         const uint32_t partition = foreign_partition(foreign, record.hash);
-        if (stage != 0)
-        {
-            foreign_stage_record(round->records, next, stage, fill, record, partition);
-        }
-        else
-        {
-            foreign_place_record(round->records, next, record, partition);
-        }
-    }
-    if (stage != 0)
-    {
-        for (uint32_t p = 0; p < foreign->partition_count; p += 1)
-        {
-            for (uint32_t k = 0; k < fill[p]; k += 1)
-            {
-                foreign_place_record(round->records, next, stage[(uint64_t)p * 4 + k], p);
-            }
-        }
+        foreign_place_record(round->records, next, record, partition);
     }
 }
 
@@ -3846,22 +4099,37 @@ static void foreign_exchange(Foreign* foreign, uint32_t index, ForeignLane* lane
     uint64_t* next = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, partitions + 1);
     const Range64 written = lane_range(partitions + 1);
     uint64_t offset = 0;
-    for (uint32_t p = 0; next != 0 && p < partitions; p += 1)
+    if (lanes == 1)
     {
-        if (p >= written.begin && p < written.end)
+        for (uint32_t p = 0; next != 0 && p < partitions; p += 1)
         {
+            const uint32_t count = counts[p];
             round->partition_begin[p] = offset;
-        }
-        for (uint32_t l = 0; l < lanes; l += 1)
-        {
-            const uint32_t count = foreign->counts[(uint64_t)l * partitions + p];
-            if (l == me)
-            {
-                next[p] = offset;
-                round->lane_partition_begin[(uint64_t)me * partitions + p] = offset;
-                round->lane_partition_count[(uint64_t)me * partitions + p] = count;
-            }
+            next[p] = offset;
+            round->lane_partition_begin[p] = offset;
+            round->lane_partition_count[p] = count;
             offset += count;
+        }
+    }
+    else
+    {
+        for (uint32_t p = 0; next != 0 && p < partitions; p += 1)
+        {
+            if (p >= written.begin && p < written.end)
+            {
+                round->partition_begin[p] = offset;
+            }
+            for (uint32_t l = 0; l < lanes; l += 1)
+            {
+                const uint32_t count = foreign->counts[(uint64_t)l * partitions + p];
+                if (l == me)
+                {
+                    next[p] = offset;
+                    round->lane_partition_begin[(uint64_t)me * partitions + p] = offset;
+                    round->lane_partition_count[(uint64_t)me * partitions + p] = count;
+                }
+                offset += count;
+            }
         }
     }
     if (next == 0)
@@ -3878,15 +4146,15 @@ static void foreign_exchange(Foreign* foreign, uint32_t index, ForeignLane* lane
         const bool use_stage = foreign->path == FOREIGN_PATH_VECTOR && partitions <= 128 && mine.end - mine.begin >= 512;
         ForeignRecord* stage = use_stage ? (ForeignRecord*)arena_push(scratch.arena, (uint64_t)partitions * 4 * sizeof(ForeignRecord), 64) : 0;
         uint8_t* fill = stage != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, partitions) : 0;
-        if (fill == 0)
+        if (stage != 0 && fill != 0)
         {
-            stage = 0;
+            memset(fill, 0, partitions);
+            foreign_exchange_items_staged(foreign, round, mine.begin, mine.end, next, stage, fill);
         }
         else
         {
-            memset(fill, 0, partitions);
+            foreign_exchange_items_direct(foreign, round, mine.begin, mine.end, next);
         }
-        foreign_exchange_items(foreign, round, mine.begin, mine.end, next, stage, fill);
     }
     scratch_end(scratch);
     start = foreign_time(lane, FOREIGN_PHASE_EXCHANGE, start);
@@ -4175,6 +4443,114 @@ static bool foreign_touched_room(ForeignTable* table, uint64_t records, Arena* a
     return result;
 }
 
+static bool foreign_common_grow(ForeignCommonPool* pool)
+{
+    bool result = !pool->failed && pool->count < 0xffffffu;
+    if (result && pool->count == pool->capacity)
+    {
+        const uint32_t next = pool->capacity != 0 ? pool->capacity * 2 : 64;
+        const uint32_t capped = next <= 0xffffffu ? next : 0xffffffu;
+        ForeignCommonWinner* entries = BUSTER_ARENA_PUSH_ARRAY(pool->arena, ForeignCommonWinner, capped);
+        result = entries != 0;
+        if (result && pool->count != 0)
+        {
+            memcpy(entries, pool->entries, (uint64_t)pool->count * sizeof(ForeignCommonWinner));
+        }
+        if (result)
+        {
+            pool->entries = entries;
+            pool->capacity = capped;
+        }
+    }
+    if (!result)
+    {
+        pool->failed = true;
+    }
+    return result;
+}
+
+// Folds a record of round `round` into its name's winners (symbols as global ids plus 1, 0 for none).
+static inline void foreign_win_record(ForeignWinner* winner, ForeignCommonPool* commons, const Foreign* foreign, const ForeignRound* round,
+                                      const ForeignRecord* record, bool check_discard)
+{
+    const uint32_t at = record->item;
+    const uint32_t symbol = round->first_symbol + at;
+    const uint32_t first = ((uint32_t)((record->tag & BUSTER_FOREIGN_TAG_LIBRARY) != 0) << 31) | (symbol + 1);
+    winner->first = winner->first == 0 || first < winner->first ? first : winner->first;
+    const uint32_t object = record->tag >> BUSTER_FOREIGN_TAG_OBJECT_SHIFT;
+    const uint64_t position = foreign->positions[object];
+    bool discarded = false;
+    if (check_discard && foreign->discarding[object] != 0)
+    {
+        const uint32_t section = record->section;
+        const ForeignObject* holder = &foreign->objects[object];
+        discarded = section != SHN_UNDEF && section < holder->elf.section_count && holder->discarded[section] != 0;
+    }
+    ForeignClass class = (ForeignClass)(record->tag & BUSTER_FOREIGN_TAG_CLASS);
+    if ((class == FOREIGN_CLASS_STRONG || class == FOREIGN_CLASS_WEAK) && discarded)
+    {
+        class = class == FOREIGN_CLASS_STRONG ? FOREIGN_CLASS_REFERENCE : FOREIGN_CLASS_WEAK_REFERENCE;
+    }
+    // Excluded definitions blocked archive extraction but cannot win final definitions. A retained relocation must
+    // still observe their binding: an excluded global plus a live weak reference is a strong undefined name. A live
+    // direct definition can win instead, following GNU ld (lld retains a discarded-section reference in that case).
+    if (class == FOREIGN_CLASS_EXCLUDED || class == FOREIGN_CLASS_EXCLUDED_WEAK)
+    {
+        class = class == FOREIGN_CLASS_EXCLUDED ? FOREIGN_CLASS_REFERENCE : FOREIGN_CLASS_WEAK_REFERENCE;
+    }
+    if (class == FOREIGN_CLASS_STRONG)
+    {
+        const uint64_t cur_pos = winner->strong != 0 ? foreign->positions[winner->strong_object] : 0;
+        const bool earlier = winner->strong == 0 || position < cur_pos || (position == cur_pos && symbol + 1 < winner->strong);
+        // The second earliest, for a duplicate's report: the displaced first, or this one if it isn't earlier.
+        const uint32_t displaced = earlier ? winner->strong : symbol + 1;
+        const bool second = displaced != 0 && (winner->second == 0 || earlier || displaced < winner->second);
+        winner->second = second ? displaced : winner->second;
+        winner->strong = earlier ? symbol + 1 : winner->strong;
+        winner->strong_object = earlier ? object : winner->strong_object;
+        winner->strong_count += 1;
+    }
+    else if (class == FOREIGN_CLASS_COMMON)
+    {
+        uint32_t cidx = winner->common_and_flags >> 8;
+        if (cidx == 0 && foreign_common_grow(commons))
+        {
+            cidx = commons->count + 1;
+            commons->entries[cidx - 1] = (ForeignCommonWinner){ 0 };
+            commons->count = cidx;
+            winner->common_and_flags = (cidx << 8) | (winner->common_and_flags & 0xffu);
+        }
+        if (cidx != 0)
+        {
+            const ForeignObject* holder = &foreign->objects[object];
+            const uint32_t obj_sym = holder->first_global + (symbol - holder->global_begin);
+            const Elf64_Sym raw = import_symbol(&holder->symbols, obj_sym);
+            const uint64_t size = raw.st_size;
+            const uint8_t alignment = (uint8_t)__builtin_ctzll(raw.st_value);
+            ForeignCommonWinner* cw = &commons->entries[cidx - 1];
+            const bool better = cw->symbol == 0 || size > cw->size || (size == cw->size && position < foreign->positions[cw->object]);
+            cw->size = better ? size : cw->size;
+            cw->symbol = better ? symbol + 1 : cw->symbol;
+            cw->object = better ? object : cw->object;
+            cw->alignment = alignment > cw->alignment ? alignment : cw->alignment;
+        }
+    }
+    else if (class == FOREIGN_CLASS_WEAK)
+    {
+        const uint64_t cur_pos = winner->weak != 0 ? foreign->positions[winner->weak_object] : 0;
+        const bool earlier = winner->weak == 0 || position < cur_pos || (position == cur_pos && symbol + 1 < winner->weak);
+        winner->weak = earlier ? symbol + 1 : winner->weak;
+        winner->weak_object = earlier ? object : winner->weak_object;
+    }
+    else
+    {
+        const bool regular = (record->tag & BUSTER_FOREIGN_TAG_LIBRARY) == 0;
+        uint8_t flags = (uint8_t)(class == FOREIGN_CLASS_REFERENCE ? BUSTER_FOREIGN_NAME_REFERENCED : BUSTER_FOREIGN_NAME_WEAK_REFERENCED);
+        flags |= (uint8_t)(!regular ? 0 : class == FOREIGN_CLASS_REFERENCE ? BUSTER_FOREIGN_NAME_REGULAR_REFERENCED : BUSTER_FOREIGN_NAME_REGULAR_WEAK_REFERENCED);
+        winner->common_and_flags |= flags;
+    }
+}
+
 // A record folded into its entry, whose index then takes the record's length's place.
 static void foreign_fold(Foreign* foreign, ForeignRound* round, ForeignTable* table, uint32_t e, ForeignRecord* record, uint32_t index)
 {
@@ -4221,41 +4597,94 @@ static void foreign_fold(Foreign* foreign, ForeignRound* round, ForeignTable* ta
 static bool foreign_resolve_records(Foreign* foreign, ForeignRound* round, uint32_t index, ForeignTable* table, ForeignRecord* records, uint64_t count, Arena* arena)
 {
     bool result = true;
-    // Names from earlier rounds, whose entries are cold; a table with no room yet has no slots.
     const bool earlier = table->count != 0;
-    for (uint64_t i = 0; result && i < count; i += 1)
+    const bool prefetch_table = earlier && count >= 256 && table->slots != 0;
+    if (!prefetch_table)
     {
-        if (i + BUSTER_FOREIGN_PREFETCH_NAME < count)
+        if (round->group_count == 0)
         {
-            _mm_prefetch((const char*)records[i + BUSTER_FOREIGN_PREFETCH_NAME].name, _MM_HINT_T0);
-        }
-        if (earlier && i + BUSTER_FOREIGN_PREFETCH_SLOT < count)
-        {
-            _mm_prefetch((const char*)(table->slots + ((uint32_t)records[i + BUSTER_FOREIGN_PREFETCH_SLOT].hash & table->slot_mask)), _MM_HINT_T0);
-        }
-        if (earlier && i + BUSTER_FOREIGN_PREFETCH_ENTRY < count)
-        {
-            const uint32_t slot = table->slots[(uint32_t)records[i + BUSTER_FOREIGN_PREFETCH_ENTRY].hash & table->slot_mask];
-            if (slot != 0)
+            for (uint64_t i = 0; result && i < count; i += 1)
             {
-                _mm_prefetch((const char*)(table->entries + slot - 1), _MM_HINT_T0);
+                if (i + BUSTER_FOREIGN_PREFETCH_NAME < count)
+                {
+                    _mm_prefetch((const char*)records[i + BUSTER_FOREIGN_PREFETCH_NAME].name, _MM_HINT_T0);
+                }
+                ForeignRecord* record = &records[i];
+                const uint32_t e = foreign_entry(table, record->hash, record->name, record->length, arena);
+                result = e != UINT32_MAX;
+                if (result)
+                {
+                    foreign_fold(foreign, round, table, e, record, index);
+                }
             }
         }
-        if (earlier && i + BUSTER_FOREIGN_PREFETCH_ENTRY_NAME < count)
+        else
         {
-            const uint32_t slot = table->slots[(uint32_t)records[i + BUSTER_FOREIGN_PREFETCH_ENTRY_NAME].hash & table->slot_mask];
-            if (slot != 0)
+            for (uint64_t i = 0; result && i < count; i += 1)
             {
-                _mm_prefetch((const char*)table->entries[slot - 1].name, _MM_HINT_T0);
+                if (i + BUSTER_FOREIGN_PREFETCH_NAME < count)
+                {
+                    _mm_prefetch((const char*)records[i + BUSTER_FOREIGN_PREFETCH_NAME].name, _MM_HINT_T0);
+                }
+                ForeignRecord* record = &records[i];
+                const bool group = (record->tag & BUSTER_FOREIGN_TAG_CLASS) == FOREIGN_CLASS_GROUP;
+                const uint32_t e = group ? foreign_group_entry(table, record->hash, record->name, record->length, arena) : foreign_entry(table, record->hash, record->name, record->length, arena);
+                result = e != UINT32_MAX;
+                if (result)
+                {
+                    foreign_fold(foreign, round, table, e, record, index);
+                }
             }
         }
-        ForeignRecord* record = &records[i];
-        const bool group = (record->tag & BUSTER_FOREIGN_TAG_CLASS) == FOREIGN_CLASS_GROUP;
-        const uint32_t e = group ? foreign_group_entry(table, record->hash, record->name, record->length, arena) : foreign_entry(table, record->hash, record->name, record->length, arena);
-        result = e != UINT32_MAX;
-        if (result)
+    }
+    else
+    {
+        for (uint64_t i = 0; result && i < count; i += 1)
         {
-            foreign_fold(foreign, round, table, e, record, index);
+            if (i + BUSTER_FOREIGN_PREFETCH_NAME < count)
+            {
+                _mm_prefetch((const char*)records[i + BUSTER_FOREIGN_PREFETCH_NAME].name, _MM_HINT_T0);
+            }
+            if (i + BUSTER_FOREIGN_PREFETCH_SLOT < count)
+            {
+                const ForeignRecord* pf_slot = &records[i + BUSTER_FOREIGN_PREFETCH_SLOT];
+                if ((pf_slot->tag & BUSTER_FOREIGN_TAG_CLASS) != FOREIGN_CLASS_GROUP)
+                {
+                    _mm_prefetch((const char*)(table->slots + ((uint32_t)pf_slot->hash & table->slot_mask)), _MM_HINT_T0);
+                }
+            }
+            if (i + BUSTER_FOREIGN_PREFETCH_ENTRY < count)
+            {
+                const ForeignRecord* pf_entry = &records[i + BUSTER_FOREIGN_PREFETCH_ENTRY];
+                if ((pf_entry->tag & BUSTER_FOREIGN_TAG_CLASS) != FOREIGN_CLASS_GROUP)
+                {
+                    const uint32_t slot = table->slots[(uint32_t)pf_entry->hash & table->slot_mask];
+                    if (slot != 0 && slot <= table->count)
+                    {
+                        _mm_prefetch((const char*)(table->entries + slot - 1), _MM_HINT_T0);
+                    }
+                }
+            }
+            if (i + BUSTER_FOREIGN_PREFETCH_ENTRY_NAME < count)
+            {
+                const ForeignRecord* pf_ename = &records[i + BUSTER_FOREIGN_PREFETCH_ENTRY_NAME];
+                if ((pf_ename->tag & BUSTER_FOREIGN_TAG_CLASS) != FOREIGN_CLASS_GROUP)
+                {
+                    const uint32_t slot = table->slots[(uint32_t)pf_ename->hash & table->slot_mask];
+                    if (slot != 0 && slot <= table->count)
+                    {
+                        _mm_prefetch((const char*)table->entries[slot - 1].name, _MM_HINT_T0);
+                    }
+                }
+            }
+            ForeignRecord* record = &records[i];
+            const bool group = (record->tag & BUSTER_FOREIGN_TAG_CLASS) == FOREIGN_CLASS_GROUP;
+            const uint32_t e = group ? foreign_group_entry(table, record->hash, record->name, record->length, arena) : foreign_entry(table, record->hash, record->name, record->length, arena);
+            result = e != UINT32_MAX;
+            if (result)
+            {
+                foreign_fold(foreign, round, table, e, record, index);
+            }
         }
     }
     return result;
@@ -6116,12 +6545,7 @@ static uint32_t foreign_load(Foreign* foreign, uint32_t index, ForeignLane* lane
             columns->resolution = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, capacity + 1);
             columns->symbol = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, capacity + 1);
             columns->library = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, capacity + 1);
-            columns->winner_object = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, capacity + 1);
-            columns->winner_section = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, capacity + 1);
-            columns->winner_value = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, capacity + 1);
-            columns->winner_size = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, capacity + 1);
-            columns->winner_info = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, capacity + 1);
-            columns->winner_other = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, capacity + 1);
+            columns->winner = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignWinnerMeta, capacity + 1);
             columns->definitions = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, capacity + 1);
             columns->second = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, capacity + 1);
             columns->common_size = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, capacity + 1);
@@ -6131,8 +6555,7 @@ static uint32_t foreign_load(Foreign* foreign, uint32_t index, ForeignLane* lane
             columns->capacity = (uint32_t)capacity;
         }
         const bool pushed = names < UINT32_MAX && columns->order != 0 && columns->bytes != 0 && columns->length != 0 && columns->hash != 0 && columns->resolution != 0 && columns->symbol != 0 &&
-                            columns->library != 0 && columns->winner_object != 0 && columns->winner_section != 0 && columns->winner_value != 0 && columns->winner_size != 0 &&
-                            columns->winner_info != 0 && columns->winner_other != 0 && columns->definitions != 0 && columns->second != 0 && columns->common_size != 0 &&
+                            columns->library != 0 && columns->winner != 0 && columns->definitions != 0 && columns->second != 0 && columns->common_size != 0 &&
                             columns->common_alignment != 0 && columns->visibility != 0 && columns->flags != 0;
         if (!pushed)
         {
@@ -6280,101 +6703,6 @@ static void foreign_groups(Foreign* foreign, ForeignLane* lane)
     start = foreign_time(lane, FOREIGN_PHASE_GROUPS, start);
     (void)start;
     lane_sync();
-}
-
-// One name's winners, as the records of it come.
-typedef struct ForeignWinner ForeignWinner;
-struct ForeignWinner
-{
-    // The first regular symbol, else the first library reference: class in bit 32, checked global ordinal + 1
-    // below it. Zero is unset. foreign_parse rejects a total >= UINT32_MAX before any record reaches this pass.
-    uint64_t first;
-    uint64_t strong_position;
-    uint64_t common_position;
-    uint64_t weak_position;
-    uint64_t common_size;
-    uint32_t strong;
-    uint32_t second;
-    uint32_t strong_count;
-    uint32_t strong_object;
-    uint32_t strong_round;
-    uint32_t common;
-    uint32_t common_object;
-    uint32_t common_round;
-    uint32_t weak;
-    uint32_t weak_object;
-    uint32_t weak_round;
-    uint8_t common_alignment;
-    uint8_t flags;
-};
-
-// Folds a record of round `round` into its name's winners (symbols as global ids plus 1, 0 for none).
-static void foreign_win(ForeignWinner* winner, const Foreign* foreign, const ForeignRound* round, uint32_t round_index, const ForeignRecord* record)
-{
-    const uint32_t at = record->item;
-    const uint32_t symbol = round->first_symbol + at;
-    const uint64_t first = ((uint64_t)((record->tag & BUSTER_FOREIGN_TAG_LIBRARY) != 0) << 32) | ((uint64_t)symbol + 1);
-    winner->first = winner->first == 0 || first < winner->first ? first : winner->first;
-    const uint32_t object = record->tag >> BUSTER_FOREIGN_TAG_OBJECT_SHIFT;
-    const uint64_t position = foreign->positions[object];
-    const uint32_t section = record->section;
-    bool discarded = false;
-    if (foreign->discarding[object] != 0)
-    {
-        const ForeignObject* holder = &foreign->objects[object];
-        discarded = section != SHN_UNDEF && section < holder->elf.section_count && holder->discarded[section] != 0;
-    }
-    ForeignClass class = (ForeignClass)(record->tag & BUSTER_FOREIGN_TAG_CLASS);
-    if ((class == FOREIGN_CLASS_STRONG || class == FOREIGN_CLASS_WEAK) && discarded)
-    {
-        class = class == FOREIGN_CLASS_STRONG ? FOREIGN_CLASS_REFERENCE : FOREIGN_CLASS_WEAK_REFERENCE;
-    }
-    // Excluded definitions blocked archive extraction but cannot win final definitions. A retained relocation must
-    // still observe their binding: an excluded global plus a live weak reference is a strong undefined name. A live
-    // direct definition can win instead, following GNU ld (lld retains a discarded-section reference in that case).
-    if (class == FOREIGN_CLASS_EXCLUDED || class == FOREIGN_CLASS_EXCLUDED_WEAK)
-    {
-        class = class == FOREIGN_CLASS_EXCLUDED ? FOREIGN_CLASS_REFERENCE : FOREIGN_CLASS_WEAK_REFERENCE;
-    }
-    if (class == FOREIGN_CLASS_STRONG)
-    {
-        const bool earlier = winner->strong == 0 || position < winner->strong_position || (position == winner->strong_position && symbol + 1 < winner->strong);
-        // The second earliest, for a duplicate's report: the displaced first, or this one if it isn't earlier.
-        const uint32_t displaced = earlier ? winner->strong : symbol + 1;
-        const bool second = displaced != 0 && (winner->second == 0 || earlier || displaced < winner->second);
-        winner->second = second ? displaced : winner->second;
-        winner->strong_position = earlier ? position : winner->strong_position;
-        winner->strong = earlier ? symbol + 1 : winner->strong;
-        winner->strong_object = earlier ? object : winner->strong_object;
-        winner->strong_round = earlier ? round_index : winner->strong_round;
-        winner->strong_count += 1;
-    }
-    else if (class == FOREIGN_CLASS_COMMON)
-    {
-        const uint64_t size = round->symbols.size[at];
-        const uint8_t alignment = (uint8_t)__builtin_ctzll(round->symbols.value[at]);
-        const bool better = winner->common == 0 || size > winner->common_size || (size == winner->common_size && position < winner->common_position);
-        winner->common_position = better ? position : winner->common_position;
-        winner->common_size = better ? size : winner->common_size;
-        winner->common = better ? symbol + 1 : winner->common;
-        winner->common_object = better ? object : winner->common_object;
-        winner->common_round = better ? round_index : winner->common_round;
-        winner->common_alignment = alignment > winner->common_alignment ? alignment : winner->common_alignment;
-    }
-    else if (class == FOREIGN_CLASS_WEAK)
-    {
-        const bool earlier = winner->weak == 0 || position < winner->weak_position || (position == winner->weak_position && symbol + 1 < winner->weak);
-        winner->weak_position = earlier ? position : winner->weak_position;
-        winner->weak = earlier ? symbol + 1 : winner->weak;
-        winner->weak_object = earlier ? object : winner->weak_object;
-        winner->weak_round = earlier ? round_index : winner->weak_round;
-    }
-    else
-    {
-        const bool regular = (record->tag & BUSTER_FOREIGN_TAG_LIBRARY) == 0;
-        winner->flags |= class == FOREIGN_CLASS_REFERENCE ? BUSTER_FOREIGN_NAME_REFERENCED : BUSTER_FOREIGN_NAME_WEAK_REFERENCED;
-        winner->flags |= !regular ? 0 : class == FOREIGN_CLASS_REFERENCE ? BUSTER_FOREIGN_NAME_REGULAR_REFERENCED : BUSTER_FOREIGN_NAME_REGULAR_WEAK_REFERENCED;
-    }
 }
 
 #include "buster/compiler/foreign_order.c"
@@ -6564,12 +6892,18 @@ static void foreign_winners(Foreign* foreign, ForeignLane* lane)
         }
         base += foreign->tables[p].count;
     }
+    bool any_discarded = false;
+    for (uint32_t o = 1; !any_discarded && o < foreign->object_count; o += 1)
+    {
+        any_discarded = foreign->discarding[o] != 0;
+    }
     ForeignNames* names = &foreign->names;
     for (uint64_t p = mine.begin; p < mine.end; p += 1)
     {
         ForeignTable* table = &foreign->tables[p];
         Scratch scratch = scratch_begin(&lane->arena);
         ForeignWinner* winners = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, ForeignWinner, (uint64_t)table->count + 1);
+        ForeignCommonPool commons = { .arena = scratch.arena };
         if (winners == 0)
         {
             foreign_fail(lane, foreign_failure(FOREIGN_ERROR_MEMORY, 0, 0, 0));
@@ -6580,87 +6914,149 @@ static void foreign_winners(Foreign* foreign, ForeignLane* lane)
             for (uint32_t r = 0; r < foreign->round_count; r += 1)
             {
                 const ForeignRound* round = &foreign->rounds[r];
-                for (uint64_t i = round->partition_begin[p]; i < round->partition_begin[p + 1]; i += 1)
+                const uint64_t record_end = round->partition_begin[p + 1];
+                if (!any_discarded)
                 {
-                    const ForeignRecord* record = &round->records[i];
-                    if ((record->tag & BUSTER_FOREIGN_TAG_CLASS) != FOREIGN_CLASS_GROUP)
+                    for (uint64_t i = round->partition_begin[p]; i < record_end; i += 1)
                     {
-                        foreign_win(&winners[record->entry], foreign, round, r, record);
-                        if (lanes <= 1)
+                        if (i + 16 < record_end)
                         {
-                            // Single lane: write directly; multiple lanes scatter per source slice after the sync so
-                            // each cache line of round->symbols.name_id is written by one lane.
-                            round->symbols.name_id[record->item] = table->name_base + record->entry;
+                            _mm_prefetch((const char*)&winners[round->records[i + 16].entry], _MM_HINT_T0);
+                        }
+                        const ForeignRecord* record = &round->records[i];
+                        if ((record->tag & BUSTER_FOREIGN_TAG_CLASS) != FOREIGN_CLASS_GROUP)
+                        {
+                            foreign_win_record(&winners[record->entry], &commons, foreign, round, record, false);
+                            if (lanes <= 1)
+                            {
+                                // Single lane: write directly; multiple lanes scatter per source slice after the sync so
+                                // each cache line of round->symbols.name_id is written by one lane.
+                                round->symbols.name_id[record->item] = table->name_base + record->entry;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    for (uint64_t i = round->partition_begin[p]; i < record_end; i += 1)
+                    {
+                        if (i + 16 < record_end)
+                        {
+                            _mm_prefetch((const char*)&winners[round->records[i + 16].entry], _MM_HINT_T0);
+                        }
+                        const ForeignRecord* record = &round->records[i];
+                        if ((record->tag & BUSTER_FOREIGN_TAG_CLASS) != FOREIGN_CLASS_GROUP)
+                        {
+                            foreign_win_record(&winners[record->entry], &commons, foreign, round, record, true);
+                            if (lanes <= 1)
+                            {
+                                // Single lane: write directly; multiple lanes scatter per source slice after the sync so
+                                // each cache line of round->symbols.name_id is written by one lane.
+                                round->symbols.name_id[record->item] = table->name_base + record->entry;
+                            }
                         }
                     }
                 }
             }
-            for (uint32_t e = 0; e < table->count; e += 1)
+            if (commons.failed)
             {
-                ForeignEntry* entry = &table->entries[e];
-                const ForeignWinner* winner = &winners[e];
-                const uint32_t id = table->name_base + e;
-                // Until foreign_name_order runs after the join, this column holds the first-record keys by ID.
-                names->order[id] = winner->first;
-                ForeignResolution resolution = FOREIGN_RESOLUTION_UNDEFINED;
-                uint32_t symbol = 0;
-                uint32_t library = 0;
-                uint32_t winner_object = 0;
-                uint32_t winner_section = 0;
-                uint64_t winner_value = 0;
-                uint64_t winner_size = 0;
-                uint8_t winner_info = 0;
-                uint8_t winner_other = 0;
-                if (winner->strong != 0 || winner->common != 0 || winner->weak != 0)
+                foreign_fail(lane, foreign_failure(FOREIGN_ERROR_MEMORY, 0, 0, 0));
+            }
+            else
+            {
+                for (uint32_t e = 0; e < table->count; e += 1)
                 {
-                    const bool strong = winner->strong != 0;
-                    const bool common = !strong && winner->common != 0;
-                    resolution = strong ? FOREIGN_RESOLUTION_STRONG : common ? FOREIGN_RESOLUTION_COMMON : FOREIGN_RESOLUTION_WEAK;
-                    symbol = (strong ? winner->strong : common ? winner->common : winner->weak) - 1;
-                    winner_object = strong ? winner->strong_object : common ? winner->common_object : winner->weak_object;
-                    const ForeignRound* win_round = &foreign->rounds[strong ? winner->strong_round : common ? winner->common_round : winner->weak_round];
-                    const uint32_t win_at = symbol - win_round->first_symbol;
-                    winner_section = win_round->symbols.section[win_at];
-                    winner_value = win_round->symbols.value[win_at];
-                    winner_size = win_round->symbols.size[win_at];
-                    winner_info = win_round->symbols.info[win_at];
-                    winner_other = win_round->symbols.other[win_at];
-                }
-                else
-                {
-                    if (entry->visibility == 0)
+                    if (e + 16 < table->count)
                     {
-                        foreign_probe_libraries(foreign, entry, BUSTER_FOREIGN_NO_POSITION);
+                        const ForeignWinner* pf = &winners[e + 16];
+                        const uint32_t pf_cidx = pf->common_and_flags >> 8;
+                        if (pf->strong != 0 || pf_cidx != 0 || pf->weak != 0)
+                        {
+                            const bool pf_s = pf->strong != 0;
+                            const bool pf_c = !pf_s && pf_cidx != 0;
+                            const ForeignCommonWinner* pf_cw = pf_c ? &commons.entries[pf_cidx - 1] : 0;
+                            const uint32_t pf_sym = (pf_s ? pf->strong : pf_c ? pf_cw->symbol : pf->weak) - 1;
+                            const uint32_t pf_obj = pf_s ? pf->strong_object : pf_c ? pf_cw->object : pf->weak_object;
+                            const ForeignObject* pf_holder = &foreign->objects[pf_obj];
+                            const uint32_t pf_idx = pf_holder->first_global + (pf_sym - pf_holder->global_begin);
+                            _mm_prefetch((const char*)(pf_holder->symbols.entries.pointer + (uint64_t)pf_idx * sizeof(Elf64_Sym)), _MM_HINT_T0);
+                        }
                     }
-                    uint32_t bound = foreign_shared_position(foreign, entry) != BUSTER_FOREIGN_NO_POSITION ? entry->shared_library : 0;
-                    uint32_t export = entry->shared_export;
-                    if (bound != 0 && !foreign->libraries[bound - 1].needed)
+                    ForeignEntry* entry = &table->entries[e];
+                    const ForeignWinner* winner = &winners[e];
+                    const uint32_t id = table->name_base + e;
+                    // Until foreign_name_order runs after the join, this column holds the first-record keys by ID.
+                    names->order[id] = winner->first != 0 ? (((uint64_t)(winner->first >> 31) << 32) | (winner->first & 0x7fffffffu)) : 0;
+                    const uint32_t cidx = winner->common_and_flags >> 8;
+                    const ForeignCommonWinner* cw = cidx != 0 ? &commons.entries[cidx - 1] : 0;
+                    const uint8_t wflags = (uint8_t)(winner->common_and_flags & 0xffu);
+                    ForeignResolution resolution = FOREIGN_RESOLUTION_UNDEFINED;
+                    uint32_t symbol = 0;
+                    uint32_t library = 0;
+                    uint32_t winner_object = 0;
+                    uint32_t winner_section = 0;
+                    uint64_t winner_value = 0;
+                    uint64_t winner_size = 0;
+                    uint8_t winner_info = 0;
+                    uint8_t winner_other = 0;
+                    if (winner->strong != 0 || cw != 0 || winner->weak != 0)
                     {
-                        bound = foreign_bound_library(foreign, entry, &export);
+                        const bool strong = winner->strong != 0;
+                        const bool common = !strong && cw != 0;
+                        resolution = strong ? FOREIGN_RESOLUTION_STRONG : common ? FOREIGN_RESOLUTION_COMMON : FOREIGN_RESOLUTION_WEAK;
+                        symbol = (strong ? winner->strong : common ? cw->symbol : winner->weak) - 1;
+                        winner_object = strong ? winner->strong_object : common ? cw->object : winner->weak_object;
+                        const ForeignObject* holder = &foreign->objects[winner_object];
+                        const uint32_t obj_sym = holder->first_global + (symbol - holder->global_begin);
+                        const Elf64_Sym raw = import_symbol(&holder->symbols, obj_sym);
+                        uint32_t sec = 0;
+                        import_symbol_section(&holder->symbols, obj_sym, &raw, &sec);
+                        const bool reserved = sec >= SHN_LORESERVE && raw.st_shndx != SHN_XINDEX;
+                        winner_section = reserved ? BUSTER_FOREIGN_SECTION_RESERVED | sec : sec;
+                        winner_value = raw.st_value;
+                        winner_size = raw.st_size;
+                        winner_info = raw.st_info;
+                        winner_other = raw.st_other;
                     }
-                    const bool shared = bound != 0;
-                    resolution = shared ? FOREIGN_RESOLUTION_SHARED : (winner->flags & BUSTER_FOREIGN_NAME_REFERENCED) != 0 ? FOREIGN_RESOLUTION_UNDEFINED : FOREIGN_RESOLUTION_WEAK_UNDEFINED;
-                    symbol = shared ? export : 0;
-                    library = shared ? bound - 1 : 0;
+                    else
+                    {
+                        if (entry->visibility == 0)
+                        {
+                            foreign_probe_libraries(foreign, entry, BUSTER_FOREIGN_NO_POSITION);
+                        }
+                        uint32_t bound = foreign_shared_position(foreign, entry) != BUSTER_FOREIGN_NO_POSITION ? entry->shared_library : 0;
+                        uint32_t export = entry->shared_export;
+                        if (bound != 0 && !foreign->libraries[bound - 1].needed)
+                        {
+                            bound = foreign_bound_library(foreign, entry, &export);
+                        }
+                        const bool shared = bound != 0;
+                        resolution = shared ? FOREIGN_RESOLUTION_SHARED : (wflags & BUSTER_FOREIGN_NAME_REFERENCED) != 0 ? FOREIGN_RESOLUTION_UNDEFINED :
+                                     FOREIGN_RESOLUTION_WEAK_UNDEFINED;
+                        symbol = shared ? export : 0;
+                        library = shared ? bound - 1 : 0;
+                    }
+                    names->bytes[id] = entry->name;
+                    names->length[id] = entry->length;
+                    names->hash[id] = entry->hash;
+                    names->resolution[id] = (uint8_t)resolution;
+                    names->symbol[id] = symbol;
+                    names->library[id] = library;
+                    names->winner[id] = (ForeignWinnerMeta){
+                        .value = winner_value,
+                        .size = winner_size,
+                        .object = winner_object,
+                        .section = winner_section,
+                        .info = winner_info,
+                        .other = winner_other,
+                    };
+                    names->definitions[id] = winner->strong_count;
+                    names->second[id] = winner->second != 0 ? winner->second - 1 : 0;
+                    names->common_size[id] = cw != 0 ? cw->size : 0;
+                    names->common_alignment[id] = cw != 0 ? cw->alignment : 0;
+                    names->visibility[id] = foreign_rank_visibilities[entry->visibility];
+                    names->flags[id] = wflags;
                 }
-                names->bytes[id] = entry->name;
-                names->length[id] = entry->length;
-                names->hash[id] = entry->hash;
-                names->resolution[id] = (uint8_t)resolution;
-                names->symbol[id] = symbol;
-                names->library[id] = library;
-                names->winner_object[id] = winner_object;
-                names->winner_section[id] = winner_section;
-                names->winner_value[id] = winner_value;
-                names->winner_size[id] = winner_size;
-                names->winner_info[id] = winner_info;
-                names->winner_other[id] = winner_other;
-                names->definitions[id] = winner->strong_count;
-                names->second[id] = winner->second != 0 ? winner->second - 1 : 0;
-                names->common_size[id] = winner->common != 0 ? winner->common_size : 0;
-                names->common_alignment[id] = winner->common != 0 ? winner->common_alignment : 0;
-                names->visibility[id] = foreign_rank_visibilities[entry->visibility];
-                names->flags[id] = winner->flags;
             }
         }
         scratch_end(scratch);

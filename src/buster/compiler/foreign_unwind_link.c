@@ -66,7 +66,7 @@ static ForeignLinkResult foreign_link_object_unwind(const ForeignLink* output, c
                         .sections = object->section_atoms,
                         .section_count = object->section_count,
                     };
-                    const ForeignUnwindResult pruned = foreign_unwind_prune(&source, foreign->path, arena, &frame->plan);
+                    const ForeignUnwindResult pruned = foreign_unwind_prune_mode(&source, foreign->path, true, arena, &frame->plan);
                     if (pruned.error != FOREIGN_UNWIND_ERROR_NONE)
                     {
                         result.error = pruned.error == FOREIGN_UNWIND_ERROR_MEMORY ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_UNSUPPORTED;
@@ -120,12 +120,13 @@ static ForeignLinkResult foreign_link_prepare_unwind(ForeignLink* output, const 
 }
 
 // How many bytes foreign_link_unwind_copy pushes for a frame: its record and its plan's three arrays, each from an
-// 8-byte boundary.
+// 8-byte boundary (omitting bytes and relocations when borrowed directly from input).
 static __attribute__((unused)) uint64_t foreign_link_unwind_bytes(const ForeignLinkUnwind* frame)
 {
     const uint64_t records = (uint64_t)frame->plan.record_count * sizeof(ForeignUnwindRecord);
-    const uint64_t relocations = (uint64_t)frame->plan.relocation_count * sizeof(Elf64_Rela);
-    return sizeof(ForeignLinkUnwind) + records + relocations + ((frame->plan.bytes.length + 7) & ~UINT64_C(7));
+    const uint64_t relocations = frame->plan.borrowed ? 0 : (uint64_t)frame->plan.relocation_count * sizeof(Elf64_Rela);
+    const uint64_t bytes = frame->plan.borrowed ? 0 : (frame->plan.bytes.length + 7) & ~UINT64_C(7);
+    return sizeof(ForeignLinkUnwind) + records + relocations + bytes;
 }
 
 // A copy of a frame in `arena`, which has room for it (foreign_link_unwind_bytes): what a lane pruned into its scratch,
@@ -136,11 +137,23 @@ static __attribute__((unused)) ForeignLinkUnwind* foreign_link_unwind_copy(const
     *copy = *frame;
     copy->next = 0;
     copy->plan.records = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignUnwindRecord, frame->plan.record_count);
-    copy->plan.relocations = BUSTER_ARENA_PUSH_ARRAY(arena, Elf64_Rela, frame->plan.relocation_count);
-    copy->plan.bytes.pointer = arena_push(arena, (frame->plan.bytes.length + 7) & ~UINT64_C(7), 8);
-    memcpy(copy->plan.records, frame->plan.records, (uint64_t)frame->plan.record_count * sizeof(ForeignUnwindRecord));
-    memcpy(copy->plan.relocations, frame->plan.relocations, (uint64_t)frame->plan.relocation_count * sizeof(Elf64_Rela));
-    memcpy(copy->plan.bytes.pointer, frame->plan.bytes.pointer, frame->plan.bytes.length);
+    if (frame->plan.record_count != 0)
+    {
+        memcpy(copy->plan.records, frame->plan.records, (uint64_t)frame->plan.record_count * sizeof(ForeignUnwindRecord));
+    }
+    if (!frame->plan.borrowed)
+    {
+        copy->plan.relocations = BUSTER_ARENA_PUSH_ARRAY(arena, Elf64_Rela, frame->plan.relocation_count);
+        copy->plan.bytes.pointer = arena_push(arena, (frame->plan.bytes.length + 7) & ~UINT64_C(7), 8);
+        if (frame->plan.relocation_count != 0)
+        {
+            memcpy(copy->plan.relocations, frame->plan.relocations, (uint64_t)frame->plan.relocation_count * sizeof(Elf64_Rela));
+        }
+        if (frame->plan.bytes.length != 0)
+        {
+            memcpy(copy->plan.bytes.pointer, frame->plan.bytes.pointer, frame->plan.bytes.length);
+        }
+    }
     return copy;
 }
 
@@ -233,7 +246,7 @@ static ForeignLinkResult foreign_link_finish_unwind(ForeignLink* output, const F
                     const SymbolId surviving = object->symbols[index];
                     if (frame_changed && result.error == FOREIGN_LINK_ERROR_NONE && surviving != 0 && link->symbols.atom[surviving] == atom)
                     {
-                        if (link->atoms.unit[atom] != id || (link->symbols.flags[surviving] & BUSTER_LINK_SYMBOL_LOCAL) == 0)
+                        if (link->atoms.unit[atom] != id || (link->symbols.flags[surviving] & BUSTER_LINK_SYMBOL_BINDING) != BUSTER_LINK_SYMBOL_LOCAL)
                         {
                             output->unwind_has_global_changed = true;
                         }

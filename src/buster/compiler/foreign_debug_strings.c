@@ -53,6 +53,7 @@ struct ForeignDebugStringSection
     // The map's strings: each one's start and, in place of its slot, its place in the output section (pass 3), `count`
     // of them.
     uint64_t* strings;
+    uint32_t* compact_strings;
     uint32_t count;
     // Where the section's kept strings start in the block, and their bytes.
     uint64_t kept_base;
@@ -71,6 +72,7 @@ struct ForeignDebugStringCandidate
 };
 
 #define BUSTER_FOREIGN_DEBUG_STRING_BATCH 32
+#define BUSTER_FOREIGN_DEBUG_STRING_BATCH_1T 32
 // A tile's 64 bytes: 32 KB of a section, a whole number of the map's buckets.
 #define BUSTER_FOREIGN_DEBUG_STRING_TILE 512
 // A slot's word: the hash's top bits as a tag, never zero, then the occurrence: its section's index in the pool and its
@@ -97,10 +99,10 @@ struct ForeignDebugStringPool
     uint64_t limit;
     // The link's arena, lane 0's between syncs.
     Arena* arena;
+    bool allow_compact;
     // For a test: the table's first slots (0: by the sections' bytes).
     uint64_t first_capacity;
-    // The table: its words, each slot's hash's low half (its first holder's to write: where a larger table has the
-    // slot's word), and its mask.
+    // The table: its slots, each slot's hash's low half, and its mask.
     uint64_t* table;
     uint32_t* hashes;
     uint64_t mask;
@@ -127,7 +129,7 @@ struct ForeignDebugStringPool
 
 // The hash of `length` bytes at `bytes`, none past them read: each 64 bytes whitened and through two AES rounds at once,
 // the four lanes folded into one, and the chunks chained by a round each.
-static uint64_t foreign_debug_string_hash(const uint8_t* bytes, uint64_t length)
+static inline uint64_t foreign_debug_string_hash(const uint8_t* bytes, uint64_t length)
 {
     const __m128i key0 = _mm_set_epi64x(0x243f6a8885a308d3ll, 0x13198a2e03707344ll);
     const __m128i key1 = _mm_set_epi64x(0x452821e638d01377ll, 0x082efa98ec4e6c89ll);
@@ -149,12 +151,37 @@ static uint64_t foreign_debug_string_hash(const uint8_t* bytes, uint64_t length)
         state = _mm_aesenc_si128(_mm_xor_si128(state, folded), key0);
         state = _mm_aesenc_si128(state, key1);
     }
+    else if (length <= 128)
+    {
+        const __m512i secret = _mm512_set_epi64((long long)0x9e3779b97f4a7c15ull, 0x3c6ef372fe94f82bll, 0x1f83d9abfb41bd6bll, 0x5be0cd19137e2179ll, 0x243f6a8885a308d3ll,
+                                                0x13198a2e03707344ll, 0x452821e638d01377ll, 0x082efa98ec4e6c89ll);
+        const __m512i secret1 = _mm512_xor_si512(secret, _mm512_set1_epi64((long long)length));
+        const __m512i c0 = _mm512_loadu_si512(bytes);
+        const __m512i c1 = _mm512_loadu_si512(bytes + length - 64);
+        const __m512i l0 = _mm512_aesenc_epi128(_mm512_xor_si512(c0, secret), secret);
+        const __m512i l1 = _mm512_aesenc_epi128(_mm512_xor_si512(c1, secret1), secret1);
+        const __m512i acc = _mm512_xor_si512(l0, l1);
+        const __m256i halves = _mm256_xor_si256(_mm512_castsi512_si256(acc), _mm512_extracti64x4_epi64(acc, 1));
+        const __m128i folded = _mm_xor_si128(_mm256_castsi256_si128(halves), _mm256_extracti128_si256(halves, 1));
+        state = _mm_aesenc_si128(_mm_xor_si128(state, folded), key0);
+        state = _mm_aesenc_si128(state, key1);
+    }
     else
     {
         const __m512i secret = _mm512_set_epi64((long long)0x9e3779b97f4a7c15ull, 0x3c6ef372fe94f82bll, 0x1f83d9abfb41bd6bll, 0x5be0cd19137e2179ll, 0x243f6a8885a308d3ll,
                                                 0x13198a2e03707344ll, 0x452821e638d01377ll, 0x082efa98ec4e6c89ll);
         __m512i acc = _mm512_xor_si512(secret, _mm512_set1_epi64((long long)length));
         uint64_t at = 0;
+        if (length > 128)
+        {
+            __m512i acc1 = secret;
+            for (; at + 128 <= length; at += 128)
+            {
+                acc = _mm512_aesenc_epi128(_mm512_xor_si512(acc, _mm512_loadu_si512(bytes + at)), secret);
+                acc1 = _mm512_aesenc_epi128(_mm512_xor_si512(acc1, _mm512_loadu_si512(bytes + at + 64)), secret);
+            }
+            acc = _mm512_xor_si512(acc, acc1);
+        }
         for (; at + 64 <= length; at += 64)
         {
             acc = _mm512_aesenc_epi128(_mm512_xor_si512(acc, _mm512_loadu_si512(bytes + at)), secret);
@@ -172,19 +199,21 @@ static uint64_t foreign_debug_string_hash(const uint8_t* bytes, uint64_t length)
     return (uint64_t)_mm_cvtsi128_si64(state) ^ (uint64_t)_mm_extract_epi64(state, 1);
 }
 
-// Whether the `length` bytes and their NUL at `mine` are the string that occurrence `word` of the pool holds.
-static bool foreign_debug_string_same(const ForeignDebugStringPool* pool, const uint8_t* mine, uint64_t length, uint64_t word)
+// Whether the `length` bytes and their NUL at `mine` equal the NUL-terminated string at `theirs` within `remaining` bytes.
+static inline bool foreign_debug_string_same_ptr(const uint8_t* mine, uint64_t length, const uint8_t* theirs, uint64_t remaining)
 {
-    const ForeignDebugStringSection* other = &pool->sections[(word >> 32) & (BUSTER_FOREIGN_DEBUG_STRING_SECTIONS - 1)];
-    const uint64_t offset = word & UINT32_MAX;
-    // A string that the other section has no room for isn't it, and none of its bytes past its section is read.
     const uint64_t total = length + 1;
-    bool result = other->size - offset > length;
-    const uint8_t* theirs = other->bytes + offset;
+    bool result = remaining > length;
     if (result && total <= 64)
     {
         const __mmask64 loaded = _bzhi_u64(~0ull, (uint32_t)total);
         result = _mm512_mask_cmpneq_epi8_mask(loaded, _mm512_maskz_loadu_epi8(loaded, mine), _mm512_maskz_loadu_epi8(loaded, theirs)) == 0;
+    }
+    else if (result && total <= 128)
+    {
+        const __mmask64 d0 = _mm512_cmpneq_epi8_mask(_mm512_loadu_si512(mine), _mm512_loadu_si512(theirs));
+        const __mmask64 d1 = _mm512_cmpneq_epi8_mask(_mm512_loadu_si512(mine + total - 64), _mm512_loadu_si512(theirs + total - 64));
+        result = (d0 | d1) == 0;
     }
     else if (result)
     {
@@ -202,6 +231,15 @@ static bool foreign_debug_string_same(const ForeignDebugStringPool* pool, const 
     return result;
 }
 
+// Whether the `length` bytes and their NUL at `mine` are the string that occurrence `word` of the pool holds.
+static inline bool foreign_debug_string_same(const ForeignDebugStringPool* pool, const uint8_t* mine, uint64_t length, uint64_t word)
+{
+    const ForeignDebugStringSection* other = &pool->sections[(word >> 32) & (BUSTER_FOREIGN_DEBUG_STRING_SECTIONS - 1)];
+    const uint64_t offset = word & UINT32_MAX;
+    // A string that the other section has no room for isn't it, and none of its bytes past its section is read.
+    return foreign_debug_string_same_ptr(mine, length, other->bytes + offset, other->size - offset);
+}
+
 // Where a lane is in pass 1, which it leaves for a larger table and comes back to: the section of its range and the
 // tile of it that comes next (its first 64 bytes), whether that tile's starts are found already, and the section's state
 // between tiles: the carry of the starts (a NUL at a word's end), the strings found, and those put in the table. Then
@@ -215,6 +253,9 @@ struct ForeignDebugStringLane
     uint64_t carry;
     uint32_t found;
     uint32_t done;
+    uint32_t tile_base;
+    uint32_t pending_start;
+    uint32_t* tile_starts;
     uint64_t budget_cache;
     uint64_t inserted_cache;
     Arena* strings;
@@ -232,6 +273,7 @@ static uint32_t foreign_debug_string_insert(ForeignDebugStringPool* pool, Foreig
     uint64_t* table = pool->table;
     const uint64_t mask = pool->mask;
     const uint8_t* bytes = section->bytes;
+    const uint32_t* tile_starts = lane->tile_starts + (lane->done - lane->tile_base);
     uint64_t* found = section->found + lane->done;
     uint32_t starts[BUSTER_FOREIGN_DEBUG_STRING_BATCH + 1];
     uint64_t hashes[BUSTER_FOREIGN_DEBUG_STRING_BATCH];
@@ -239,7 +281,7 @@ static uint32_t foreign_debug_string_insert(ForeignDebugStringPool* pool, Foreig
     uint32_t inserted = 0;
     for (uint32_t k = 0; k < count; k += 1)
     {
-        starts[k] = (uint32_t)(found[k] >> 32);
+        starts[k] = tile_starts[k];
     }
     starts[count] = stop;
     for (uint32_t k = 0; k < count; k += 1)
@@ -249,9 +291,11 @@ static uint32_t foreign_debug_string_insert(ForeignDebugStringPool* pool, Foreig
     }
     for (uint32_t k = 0; k < count; k += 1)
     {
-        const uint64_t word = __atomic_load_n(&table[hashes[k] & mask], __ATOMIC_RELAXED);
+        const uint64_t slot = hashes[k] & mask;
+        const uint64_t word = __atomic_load_n(&table[slot], __ATOMIC_RELAXED);
         probed[k] = word;
-        if (word != 0)
+        const uint64_t tag = (hashes[k] >> BUSTER_FOREIGN_DEBUG_STRING_TAG_SHIFT) | 1;
+        if (word != 0 && (word >> BUSTER_FOREIGN_DEBUG_STRING_TAG_SHIFT) == tag)
         {
             const ForeignDebugStringSection* other = &pool->sections[(word >> 32) & (BUSTER_FOREIGN_DEBUG_STRING_SECTIONS - 1)];
             const char* theirs = (const char*)other->bytes + (word & UINT32_MAX);
@@ -301,7 +345,8 @@ static uint32_t foreign_debug_string_insert(ForeignDebugStringPool* pool, Foreig
                 won = true;
             }
             // `word` is the slot's, which another lane may have just taken.
-            if (!placed && word >> BUSTER_FOREIGN_DEBUG_STRING_TAG_SHIFT == me >> BUSTER_FOREIGN_DEBUG_STRING_TAG_SHIFT && foreign_debug_string_same(pool, bytes + starts[k], length, word))
+            if (!placed && (word >> BUSTER_FOREIGN_DEBUG_STRING_TAG_SHIFT) == (me >> BUSTER_FOREIGN_DEBUG_STRING_TAG_SHIFT) &&
+                foreign_debug_string_same(pool, bytes + starts[k], length, word))
             {
                 // The string's slot keeps its smallest occurrence.
                 while (me < word && !won)
@@ -335,6 +380,29 @@ static void foreign_debug_string_lane_fail(ForeignDebugStringPool* pool, uint32_
     __atomic_store_n(&pool->stop, 1, __ATOMIC_RELAXED);
 }
 
+// Record string start offsets for each set bit in `starts` (including zero, branchlessly).
+static inline void foreign_debug_string_emit_starts(uint32_t* tile_starts, uint32_t* tile_idx_io, uint32_t base_offset, uint64_t starts, __m512i numbers)
+{
+    const uint32_t tile_idx = *tile_idx_io;
+    const uint32_t count = (uint32_t)__builtin_popcountll(starts);
+    if (__builtin_expect(count <= 16, 1))
+    {
+        const __m512i packed = _mm512_maskz_compress_epi8(starts, numbers);
+        const __m512i offsets = _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_castsi512_si128(packed)), _mm512_set1_epi32((int)base_offset));
+        _mm512_storeu_si512(tile_starts + tile_idx, offsets);
+    }
+    else
+    {
+        uint32_t at = tile_idx;
+        for (uint64_t bits = starts; bits != 0; bits &= bits - 1)
+        {
+            tile_starts[at] = base_offset + (uint32_t)__builtin_ctzll(bits);
+            at += 1;
+        }
+    }
+    *tile_idx_io = tile_idx + count;
+}
+
 // Pass 1 for a lane, from where it is to the end of its sections [..., `end`) advancing by `step`, or to a tile it
 // can't reserve the insertions of, or that follows another lane's request for a larger table: then it returns false,
 // to come back.
@@ -349,58 +417,76 @@ static bool foreign_debug_string_work(ForeignDebugStringPool* pool, ForeignDebug
         const uint64_t size = section->size;
         const uint64_t words = (size + 63) / 64;
         const uint64_t tile_end = lane->word + BUSTER_FOREIGN_DEBUG_STRING_TILE < words ? lane->word + BUSTER_FOREIGN_DEBUG_STRING_TILE : words;
+        if (lane->tile_starts == 0)
+        {
+            foreign_debug_string_lane_fail(pool, index, true);
+            break;
+        }
         if (!lane->tokenized)
         {
-            // The tile's strings' starts, after the section's others in the lane's scratch: room for one a byte, and
-            // for the eight that a word's are written as.
             uint32_t* index_entries = section->index;
-            uint64_t* room = BUSTER_ARENA_PUSH_ARRAY(lane->strings, uint64_t, (tile_end - lane->word) * 64 + 8);
-            section->found = lane->word == 0 ? room : section->found;
+            uint32_t* tile_starts = lane->tile_starts;
+            uint32_t tile_idx = 0;
             uint32_t found = lane->found;
+            if (lane->word != 0)
+            {
+                tile_starts[0] = lane->pending_start;
+                tile_idx = 1;
+            }
+            const uint32_t found_offset = found - tile_idx;
+            uint64_t carry = lane->word == 0 ? 1 : lane->carry;
+            const __m512i numbers = _mm512_set_epi8(63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 34, 33, 32,
+                                                    31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+            const uint64_t full_end = (tile_end < words || (size & 63) == 0) ? tile_end : tile_end - 1;
+            uint64_t w = lane->word;
+            for (; w + 2 <= full_end; w += 2)
+            {
+                index_entries[w >> 1] = found_offset + tile_idx;
+                const uint8_t* p = bytes + w * 64;
+                const __m512i b0 = _mm512_loadu_si512(p);
+                const __m512i b1 = _mm512_loadu_si512(p + 64);
+                const uint64_t n0 = _mm512_testn_epi8_mask(b0, b0);
+                const uint64_t n1 = _mm512_testn_epi8_mask(b1, b1);
+                const uint64_t s0 = (n0 << 1) | carry;
+                const uint64_t s1 = (n1 << 1) | (n0 >> 63);
+                carry = n1 >> 63;
+                foreign_debug_string_emit_starts(tile_starts, &tile_idx, (uint32_t)(w * 64), s0, numbers);
+                foreign_debug_string_emit_starts(tile_starts, &tile_idx, (uint32_t)((w + 1) * 64), s1, numbers);
+            }
+            for (; w < tile_end; w += 1)
+            {
+                // Every word but a section's last is whole.
+                const uint64_t left = size - w * 64;
+                const __mmask64 loaded = left >= 64 ? ~0ull : _bzhi_u64(~0ull, (uint32_t)left);
+                const __m512i block = left >= 64 ? _mm512_loadu_si512(bytes + w * 64) : _mm512_maskz_loadu_epi8(loaded, bytes + w * 64);
+                const uint64_t nuls = _mm512_mask_testn_epi8_mask(loaded, block, block);
+                // A string starts after each NUL, and at the section's start.
+                const uint64_t starts = ((nuls << 1) | carry) & loaded;
+                carry = nuls >> 63;
+                // The strings before each bucket, a bucket two words.
+                if ((w & 1) == 0)
+                {
+                    index_entries[w / 2] = found_offset + tile_idx;
+                }
+                foreign_debug_string_emit_starts(tile_starts, &tile_idx, (uint32_t)(w * 64), starts, numbers);
+            }
+            found = found_offset + tile_idx;
+            const uint32_t new_strings = tile_idx - (lane->word != 0 ? 1u : 0u);
+            uint64_t* room = (lane->word == 0 || new_strings != 0) ? BUSTER_ARENA_PUSH_ARRAY(lane->strings, uint64_t, new_strings != 0 ? new_strings : 1) : section->found;
             if (room != 0)
             {
-                uint64_t* starts_out = section->found;
-                uint64_t carry = lane->word == 0 ? 1 : lane->carry;
-                const __m512i numbers = _mm512_set_epi8(63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 34, 33, 32,
-                                                        31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
-                for (uint64_t w = lane->word; w < tile_end; w += 1)
+                if (lane->word == 0)
                 {
-                    // Every word but a section's last is whole.
-                    const uint64_t left = size - w * 64;
-                    const __mmask64 loaded = left >= 64 ? ~0ull : _bzhi_u64(~0ull, (uint32_t)left);
-                    const __m512i block = left >= 64 ? _mm512_loadu_si512(bytes + w * 64) : _mm512_maskz_loadu_epi8(loaded, bytes + w * 64);
-                    const uint64_t nuls = _mm512_mask_testn_epi8_mask(loaded, block, block);
-                    // A string starts after each NUL, and at the section's start.
-                    const uint64_t starts = ((nuls << 1) | carry) & loaded;
-                    carry = nuls >> 63;
-                    // The strings before each bucket, a bucket two words.
-                    if ((w & 1) == 0)
-                    {
-                        index_entries[w / 2] = found;
-                    }
-                    const uint32_t count = (uint32_t)__builtin_popcountll(starts);
-                    if (__builtin_expect(count <= 8, 1))
-                    {
-                        const __m512i packed = _mm512_maskz_compress_epi8(starts, numbers);
-                        const __m512i first = _mm512_add_epi64(_mm512_cvtepu8_epi64(_mm512_castsi512_si128(packed)), _mm512_set1_epi64((long long)(w * 64)));
-                        _mm512_storeu_si512(starts_out + found, _mm512_slli_epi64(first, 32));
-                    }
-                    else
-                    {
-                        uint32_t at = found;
-                        for (uint64_t bits = starts; bits != 0; bits &= bits - 1)
-                        {
-                            starts_out[at] = (w * 64 + (uint64_t)__builtin_ctzll(bits)) << 32;
-                            at += 1;
-                        }
-                    }
-                    found += count;
+                    section->found = room;
                 }
                 lane->carry = carry;
                 lane->found = found;
+                lane->tile_base = lane->done;
+                if (tile_idx != 0)
+                {
+                    lane->pending_start = tile_starts[tile_idx - 1];
+                }
                 lane->tokenized = true;
-                // The room past the starts found goes back: the next tile's follow them.
-                arena_pop_to(lane->strings, (uint64_t)((uint8_t*)(starts_out + found) - lane->strings->base));
             }
             else
             {
@@ -454,7 +540,7 @@ static bool foreign_debug_string_work(ForeignDebugStringPool* pool, ForeignDebug
             while (lane->done < target)
             {
                 const uint32_t count = target - lane->done < BUSTER_FOREIGN_DEBUG_STRING_BATCH ? target - lane->done : BUSTER_FOREIGN_DEBUG_STRING_BATCH;
-                const uint32_t stop = lane->done + count < lane->found ? (uint32_t)(section->found[lane->done + count] >> 32) : (uint32_t)size;
+                const uint32_t stop = lane->done + count < lane->found ? lane->tile_starts[(lane->done - lane->tile_base) + count] : (uint32_t)size;
                 inserted += foreign_debug_string_insert(pool, lane, index, count, stop);
             }
             // The candidates' room past the ones the tile made goes back, so that the lane's are one array; and so do
@@ -477,6 +563,8 @@ static bool foreign_debug_string_work(ForeignDebugStringPool* pool, ForeignDebug
                 lane->word = 0;
                 lane->found = 0;
                 lane->done = 0;
+                lane->tile_base = 0;
+                lane->pending_start = 0;
             }
         }
     }
@@ -535,8 +623,8 @@ static bool foreign_debug_string_table(ForeignDebugStringPool* pool, uint64_t ca
         memset(table, 0, capacity * sizeof(uint64_t));
         for (uint64_t old = 0; old < old_capacity; old += 1)
         {
-            const uint64_t word = pool->table[old];
-            if (word != 0)
+            const uint64_t entry = pool->table[old];
+            if (entry != 0)
             {
                 const uint32_t hash = pool->hashes[old];
                 uint64_t slot = hash & (capacity - 1);
@@ -544,7 +632,7 @@ static bool foreign_debug_string_table(ForeignDebugStringPool* pool, uint64_t ca
                 {
                     slot = (slot + 1) & (capacity - 1);
                 }
-                table[slot] = word;
+                table[slot] = entry;
                 hashes[slot] = hash;
                 moved[old] = (uint32_t)slot;
             }
@@ -579,7 +667,7 @@ static bool foreign_debug_string_proceed(const ForeignDebugStringPool* pool)
 }
 
 // Lane 0, once the lanes have met in pass 1: the first failure, the arena's before a section's and then by section;
-// else a larger table if one was asked for (bit 1), of four times the slots and more until each lane can reserve the
+// else a larger table if one was asked for (bit 1), four times the slots and more until each lane can reserve the
 // most that one wanted; and whether lanes have sections left (bit 0). Zero ends the pass: every lane is through, or
 // the pool has failed.
 static uint64_t foreign_debug_string_decide(ForeignDebugStringPool* pool, uint32_t lanes)
@@ -603,7 +691,7 @@ static uint64_t foreign_debug_string_decide(ForeignDebugStringPool* pool, uint32
     }
     else if (pool->grow != 0)
     {
-        const uint64_t needed = 2 * (pool->inserted + (uint64_t)lanes * pool->wanted);
+        const uint64_t needed = 2 * (pool->inserted + (uint64_t)lanes * pool->wanted) + 2;
         uint64_t capacity = 4 * (pool->mask + 1);
         while (capacity < needed && capacity < BUSTER_FOREIGN_DEBUG_STRING_SLOTS)
         {
@@ -640,191 +728,603 @@ static void foreign_debug_string_move(const ForeignDebugStringPool* pool, uint64
     }
 }
 
+static bool foreign_debug_string_upgrade_compact(ForeignDebugStringPool* pool, uint32_t current_section, uint32_t current_written, uint64_t current_tile_end,
+                                                 uint64_t current_cap)
+{
+    bool ok = true;
+    for (uint32_t p = 0; ok && p <= current_section; p += 1)
+    {
+        ForeignDebugStringSection* sec = &pool->sections[p];
+        const uint32_t written = p < current_section ? sec->count : current_written;
+        const uint64_t alloc_count = p < current_section ? sec->count : current_cap;
+        uint64_t* wide = alloc_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(pool->arena, uint64_t, alloc_count) : 0;
+        if (alloc_count != 0 && wide == 0)
+        {
+            ok = false;
+        }
+        else if (alloc_count != 0)
+        {
+            const uint32_t* compact = sec->compact_strings;
+            const uint64_t words = (sec->size + 63) / 64;
+            const uint64_t bucket_limit = p < current_section ? (words + 1) / 2 : (current_tile_end + 1) / 2;
+            uint64_t bucket = 0;
+            for (uint32_t i = 0; i < written; i += 1)
+            {
+                while (bucket + 1 < bucket_limit && sec->index[bucket + 1] <= i)
+                {
+                    bucket += 1;
+                }
+                const uint32_t c = compact[i];
+                const uint64_t start = (bucket << 7) | (c >> 25);
+                wide[i] = (start << 32) | (c & BUSTER_EXECUTABLE_DEBUG_STRING_COMPACT_MASK);
+            }
+            sec->strings = wide;
+            sec->compact_strings = 0;
+        }
+    }
+    return ok;
+}
+
+static uint64_t foreign_debug_string_estimate_capacity(const ForeignDebugStringPool* pool)
+{
+    const uint64_t bytes = pool->costs[pool->count - 1];
+    const uint64_t every = foreign_debug_string_capacity(2 * bytes + 2);
+    uint64_t largest = 0;
+    uint32_t sample = 0;
+    for (uint32_t s = 0; s < pool->count; s += 1)
+    {
+        const uint64_t size = pool->costs[s] - (s != 0 ? pool->costs[s - 1] : 0);
+        sample = size > largest ? s : sample;
+        largest = size > largest ? size : largest;
+    }
+    const uint64_t sampled = largest < 32768 ? largest : 32768;
+    uint64_t nuls = 0;
+    for (uint64_t at = 0; at < sampled; at += 64)
+    {
+        const __mmask64 loaded = sampled - at >= 64 ? ~0ull : _bzhi_u64(~0ull, (uint32_t)(sampled - at));
+        const __m512i block = _mm512_maskz_loadu_epi8(loaded, pool->sections[sample].bytes + at);
+        nuls += (uint64_t)__builtin_popcountll(_mm512_mask_testn_epi8_mask(loaded, block, block));
+    }
+    const uint64_t strings = (nuls + 1) * (largest + (bytes - largest) / 32) / (sampled != 0 ? sampled : 1);
+    const uint64_t first = foreign_debug_string_capacity(pool->first_capacity != 0 ? pool->first_capacity : strings * 5 / 2);
+    return pool->first_capacity == 0 && every < first ? every : first;
+}
+
+typedef struct ForeignDebugStringSlot1t ForeignDebugStringSlot1t;
+struct ForeignDebugStringSlot1t
+{
+    uint64_t hash;
+    uint32_t out_offset;
+    uint32_t length;
+};
+
+static void foreign_debug_strings_merge_1t(ForeignDebugStringPool* pool)
+{
+    for (uint32_t s = 0; s < pool->count; s += 1)
+    {
+        const ForeignDebugStringSection* sec = &pool->sections[s];
+        if (sec->size != 0 && sec->bytes[sec->size - 1] != 0)
+        {
+            foreign_debug_string_fail(pool, FOREIGN_LINK_ERROR_UNSUPPORTED, s);
+            break;
+        }
+    }
+    if (pool->result.error == FOREIGN_LINK_ERROR_NONE)
+    {
+        Scratch scratch = scratch_begin(pool->arena);
+        Scratch candidates = scratch_begin(scratch.arena);
+        const bool apart = scratch.arena != candidates.arena && candidates.arena != pool->arena;
+        uint64_t capacity = foreign_debug_string_estimate_capacity(pool);
+        uint32_t* tile_starts = apart ? BUSTER_ARENA_PUSH_ARRAY(candidates.arena, uint32_t, BUSTER_FOREIGN_DEBUG_STRING_TILE * 64 + 16) : 0;
+        ForeignDebugStringSlot1t* table = apart ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, ForeignDebugStringSlot1t, capacity) : 0;
+        if (!apart || tile_starts == 0 || table == 0)
+        {
+            foreign_debug_string_fail(pool, FOREIGN_LINK_ERROR_MEMORY, UINT32_MAX);
+        }
+        else
+        {
+            memset(table, 0, capacity * sizeof(ForeignDebugStringSlot1t));
+            uint64_t mask = capacity - 1;
+            uint64_t grow_at = capacity / 2;
+            uint64_t inserted = 0;
+            uint8_t* merged_buf = 0;
+            uint64_t merged_bytes = 0;
+            uint64_t merged_cap = 0;
+            bool compact = pool->allow_compact && pool->base < BUSTER_EXECUTABLE_DEBUG_STRING_COMPACT_LIMIT;
+            const __m512i numbers = _mm512_set_epi8(63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 34, 33, 32,
+                                                    31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+            for (uint32_t s = 0; pool->result.error == FOREIGN_LINK_ERROR_NONE && s < pool->count; s += 1)
+            {
+                ForeignDebugStringSection* sec = &pool->sections[s];
+                sec->strings = 0;
+                sec->compact_strings = 0;
+                if (sec->size == 0)
+                {
+                    sec->index[0] = 0;
+                    sec->count = 0;
+                }
+                else
+                {
+                    if (arena_push(pool->arena, 0, 8) == 0)
+                    {
+                        foreign_debug_string_fail(pool, FOREIGN_LINK_ERROR_MEMORY, UINT32_MAX);
+                        break;
+                    }
+                    const uint8_t* bytes = sec->bytes;
+                    const uint64_t size = sec->size;
+                    const uint64_t words = (size + 63) / 64;
+                    uint32_t* index_entries = sec->index;
+                    uint64_t carry = 1;
+                    uint32_t found = 0;
+                    uint32_t done = 0;
+                    uint32_t pending_start = 0;
+                    uint64_t sec_cap = 0;
+                    for (uint64_t word = 0; pool->result.error == FOREIGN_LINK_ERROR_NONE && word < words; word += BUSTER_FOREIGN_DEBUG_STRING_TILE)
+                    {
+                        const uint64_t tile_end = word + BUSTER_FOREIGN_DEBUG_STRING_TILE < words ? word + BUSTER_FOREIGN_DEBUG_STRING_TILE : words;
+                        uint32_t tile_idx = 0;
+                        if (word != 0)
+                        {
+                            tile_starts[0] = pending_start;
+                            tile_idx = 1;
+                        }
+                        const uint32_t found_offset = found - tile_idx;
+                        const uint64_t full_end = (tile_end < words || (size & 63) == 0) ? tile_end : tile_end - 1;
+                        uint64_t w = word;
+                        for (; w + 2 <= full_end; w += 2)
+                        {
+                            index_entries[w >> 1] = found_offset + tile_idx;
+                            const uint8_t* p = bytes + w * 64;
+                            const __m512i b0 = _mm512_loadu_si512(p);
+                            const __m512i b1 = _mm512_loadu_si512(p + 64);
+                            const uint64_t n0 = _mm512_testn_epi8_mask(b0, b0);
+                            const uint64_t n1 = _mm512_testn_epi8_mask(b1, b1);
+                            const uint64_t s0 = (n0 << 1) | carry;
+                            const uint64_t s1 = (n1 << 1) | (n0 >> 63);
+                            carry = n1 >> 63;
+                            foreign_debug_string_emit_starts(tile_starts, &tile_idx, (uint32_t)(w * 64), s0, numbers);
+                            foreign_debug_string_emit_starts(tile_starts, &tile_idx, (uint32_t)((w + 1) * 64), s1, numbers);
+                        }
+                        for (; w < tile_end; w += 1)
+                        {
+                            const uint64_t left = size - w * 64;
+                            const __mmask64 loaded = left >= 64 ? ~0ull : _bzhi_u64(~0ull, (uint32_t)left);
+                            const __m512i block = left >= 64 ? _mm512_loadu_si512(bytes + w * 64) : _mm512_maskz_loadu_epi8(loaded, bytes + w * 64);
+                            const uint64_t nuls = _mm512_mask_testn_epi8_mask(loaded, block, block);
+                            const uint64_t starts = ((nuls << 1) | carry) & loaded;
+                            carry = nuls >> 63;
+                            if ((w & 1) == 0)
+                            {
+                                index_entries[w / 2] = found_offset + tile_idx;
+                            }
+                            foreign_debug_string_emit_starts(tile_starts, &tile_idx, (uint32_t)(w * 64), starts, numbers);
+                        }
+                        found = found_offset + tile_idx;
+                        const uint32_t tile_base = done;
+                        if (tile_idx != 0)
+                        {
+                            pending_start = tile_starts[tile_idx - 1];
+                        }
+                        const bool last = tile_end == words;
+                        const uint32_t target = last ? found : found - 1;
+                        const uint32_t need = target - done;
+                        if (need != 0)
+                        {
+                            const uint64_t elem_size = compact ? sizeof(uint32_t) : sizeof(uint64_t);
+                            void* added = arena_push(pool->arena, (uint64_t)need * elem_size, 1);
+                            if (added == 0)
+                            {
+                                foreign_debug_string_fail(pool, FOREIGN_LINK_ERROR_MEMORY, UINT32_MAX);
+                                break;
+                            }
+                            if (sec_cap == 0)
+                            {
+                                if (compact)
+                                {
+                                    sec->compact_strings = (uint32_t*)added;
+                                }
+                                else
+                                {
+                                    sec->strings = (uint64_t*)added;
+                                }
+                            }
+                            sec_cap += need;
+                        }
+                        while (pool->result.error == FOREIGN_LINK_ERROR_NONE && done < target)
+                        {
+                            const uint32_t count = target - done < BUSTER_FOREIGN_DEBUG_STRING_BATCH_1T ? target - done : BUSTER_FOREIGN_DEBUG_STRING_BATCH_1T;
+                            const uint32_t stop = done + count < found ? tile_starts[(done - tile_base) + count] : (uint32_t)size;
+                            if (inserted + count > grow_at)
+                            {
+                                const uint64_t needed = (inserted + count) * 2 + 2;
+                                uint64_t next_cap = capacity * 4;
+                                while (next_cap < needed && next_cap < BUSTER_FOREIGN_DEBUG_STRING_SLOTS)
+                                {
+                                    next_cap *= 2;
+                                }
+                                ForeignDebugStringSlot1t* next_table =
+                                    next_cap >= needed && next_cap <= BUSTER_FOREIGN_DEBUG_STRING_SLOTS ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, ForeignDebugStringSlot1t, next_cap) : 0;
+                                if (next_table == 0)
+                                {
+                                    foreign_debug_string_fail(pool, FOREIGN_LINK_ERROR_MEMORY, UINT32_MAX);
+                                    break;
+                                }
+                                memset(next_table, 0, next_cap * sizeof(ForeignDebugStringSlot1t));
+                                const uint64_t next_mask = next_cap - 1;
+                                for (uint64_t q = 0; q < capacity; q += 1)
+                                {
+                                    const ForeignDebugStringSlot1t old = table[q];
+                                    if (old.out_offset != 0)
+                                    {
+                                        uint64_t slot = old.hash & next_mask;
+                                        while (next_table[slot].out_offset != 0)
+                                        {
+                                            slot = (slot + 1) & next_mask;
+                                        }
+                                        next_table[slot] = old;
+                                    }
+                                }
+                                table = next_table;
+                                capacity = next_cap;
+                                mask = next_mask;
+                                grow_at = capacity / 2;
+                            }
+                            const uint32_t* local_starts = tile_starts + (done - tile_base);
+                            uint32_t starts[BUSTER_FOREIGN_DEBUG_STRING_BATCH_1T + 1];
+                            uint64_t hashes[BUSTER_FOREIGN_DEBUG_STRING_BATCH_1T];
+                            ForeignDebugStringSlot1t probed[BUSTER_FOREIGN_DEBUG_STRING_BATCH_1T];
+                            for (uint32_t k = 0; k < count; k += 1)
+                            {
+                                starts[k] = local_starts[k];
+                            }
+                            starts[count] = stop;
+                            for (uint32_t k = 0; k < count; k += 1)
+                            {
+                                hashes[k] = foreign_debug_string_hash(bytes + starts[k], starts[k + 1] - starts[k] - 1);
+                                _mm_prefetch((const char*)&table[hashes[k] & mask], _MM_HINT_T0);
+                            }
+                            for (uint32_t k = 0; k < count; k += 1)
+                            {
+                                const ForeignDebugStringSlot1t first_slot = table[hashes[k] & mask];
+                                probed[k] = first_slot;
+                                const uint32_t slen = starts[k + 1] - starts[k] - 1;
+                                if (first_slot.out_offset != 0 && first_slot.hash == hashes[k] && first_slot.length == slen && slen != 0)
+                                {
+                                    const uint8_t* theirs = merged_buf + (first_slot.out_offset - 1);
+                                    _mm_prefetch((const char*)theirs, _MM_HINT_T0);
+                                    if (slen + 1 > 64)
+                                    {
+                                        _mm_prefetch((const char*)theirs + 64, _MM_HINT_T0);
+                                    }
+                                    if (slen + 1 > 128)
+                                    {
+                                        _mm_prefetch((const char*)theirs + 128, _MM_HINT_T0);
+                                    }
+                                }
+                            }
+                            for (uint32_t k = 0; k < count; k += 1)
+                            {
+                                const uint64_t h = hashes[k];
+                                const uint64_t len = starts[k + 1] - starts[k] - 1;
+                                const uint8_t* mine = bytes + starts[k];
+                                uint64_t slot = h & mask;
+                                uint64_t out_offset = UINT64_MAX;
+                                const ForeignDebugStringSlot1t initial = probed[k];
+                                if (initial.out_offset != 0 && initial.hash == h && initial.length == len &&
+                                    (len == 0 || foreign_debug_string_same_ptr(mine, len, merged_buf + (initial.out_offset - 1), merged_bytes - (initial.out_offset - 1))))
+                                {
+                                    out_offset = initial.out_offset - 1;
+                                }
+                                else
+                                {
+                                    for (;;)
+                                    {
+                                        const ForeignDebugStringSlot1t entry = table[slot];
+                                        if (entry.out_offset == 0)
+                                        {
+                                            break;
+                                        }
+                                        if (entry.hash == h && entry.length == len &&
+                                            (len == 0 || foreign_debug_string_same_ptr(mine, len, merged_buf + (entry.out_offset - 1), merged_bytes - (entry.out_offset - 1))))
+                                        {
+                                            out_offset = entry.out_offset - 1;
+                                            break;
+                                        }
+                                        slot = (slot + 1) & mask;
+                                    }
+                                }
+                                if (out_offset == UINT64_MAX)
+                                {
+                                    if (len + 1 > pool->limit - merged_bytes || merged_bytes + len + 1 >= UINT32_MAX)
+                                    {
+                                        foreign_debug_string_fail(pool, FOREIGN_LINK_ERROR_CAPACITY, 0);
+                                        break;
+                                    }
+                                    const uint64_t need_buf = merged_bytes + len + 1;
+                                    if (need_buf > merged_cap)
+                                    {
+                                        uint64_t grow = need_buf - merged_cap;
+                                        grow = grow < (1ull << 20) ? (1ull << 20) : grow;
+                                        uint8_t* more_buf = arena_push(candidates.arena, grow, 1);
+                                        if (more_buf == 0 || (merged_cap != 0 && more_buf != merged_buf + merged_cap))
+                                        {
+                                            foreign_debug_string_fail(pool, FOREIGN_LINK_ERROR_MEMORY, UINT32_MAX);
+                                            break;
+                                        }
+                                        if (merged_cap == 0)
+                                        {
+                                            merged_buf = more_buf;
+                                        }
+                                        merged_cap += grow;
+                                    }
+                                    out_offset = merged_bytes;
+                                    memcpy(merged_buf + out_offset, mine, len + 1);
+                                    merged_bytes = need_buf;
+                                    table[slot] = (ForeignDebugStringSlot1t){
+                                        .hash = h,
+                                        .out_offset = (uint32_t)(out_offset + 1),
+                                        .length = (uint32_t)len,
+                                    };
+                                    inserted += 1;
+                                    if (compact && pool->base + merged_bytes >= BUSTER_EXECUTABLE_DEBUG_STRING_COMPACT_LIMIT)
+                                    {
+                                        if (!foreign_debug_string_upgrade_compact(pool, s, done + k, tile_end, sec_cap))
+                                        {
+                                            foreign_debug_string_fail(pool, FOREIGN_LINK_ERROR_MEMORY, UINT32_MAX);
+                                            break;
+                                        }
+                                        compact = false;
+                                    }
+                                }
+                                const uint32_t place = (uint32_t)(pool->base + out_offset);
+                                if (compact)
+                                {
+                                    sec->compact_strings[done + k] = (((uint32_t)starts[k] & 127u) << 25) | place;
+                                }
+                                else
+                                {
+                                    sec->strings[done + k] = ((uint64_t)starts[k] << 32) | place;
+                                }
+                            }
+                            done += count;
+                        }
+                        if (last && pool->result.error == FOREIGN_LINK_ERROR_NONE)
+                        {
+                            index_entries[(words + 1) / 2] = found;
+                            sec->count = found;
+                        }
+                    }
+                }
+            }
+            if (pool->result.error == FOREIGN_LINK_ERROR_NONE)
+            {
+                pool->merged_bytes = merged_bytes;
+                pool->merged = arena_push(pool->arena, merged_bytes, 1);
+                if (pool->merged == 0)
+                {
+                    foreign_debug_string_fail(pool, FOREIGN_LINK_ERROR_MEMORY, UINT32_MAX);
+                }
+                else if (merged_bytes != 0)
+                {
+                    memcpy(pool->merged, merged_buf, merged_bytes);
+                }
+            }
+        }
+        scratch_end(candidates);
+        scratch_end(scratch);
+    }
+}
+
 // A pool's strings merged (see the file's comment), by every lane of the calling thread's group: the sections' maps,
 // and the block (pool->merged, pool->merged_bytes) from the pool's arena. Lane 0 reads pool->result after it.
 static void foreign_debug_strings_merge(ForeignDebugStringPool* pool)
 {
     const uint32_t lane = lane_index();
     const uint32_t lanes = lane_count();
-    const Range64 range = lane_range_by_cost(pool->costs, pool->count);
-    // A lane's strings in one of its scratch arenas, a section's one array, and its candidates in another.
-    Scratch scratch = scratch_begin(pool->arena);
-    Scratch candidates = scratch_begin(scratch.arena);
-    if (lane == 0)
+    if (lanes == 1)
     {
-        // The first table, by an estimate of the distinct strings: the largest section's, which a compiler emits once
-        // each, at the rate of the NULs in its first 32 KB; and a 32nd of the other sections' at that rate (of #4273's
-        // C++ objects' strings a 27th aren't in an object before, 140,000 of 3.16 million; of its C objects' a 4th,
-        // which take a larger table once). Two and a half slots a string keep the estimate's table under half full,
-        // but no more than every byte could need; a larger one follows where that is too few.
-        const uint64_t bytes = pool->costs[pool->count - 1];
-        const uint64_t every = foreign_debug_string_capacity(2 * bytes + 2);
-        uint64_t largest = 0;
-        uint32_t sample = 0;
-        for (uint32_t s = 0; s < pool->count; s += 1)
-        {
-            const uint64_t size = pool->costs[s] - (s != 0 ? pool->costs[s - 1] : 0);
-            sample = size > largest ? s : sample;
-            largest = size > largest ? size : largest;
-        }
-        const uint64_t sampled = largest < 32768 ? largest : 32768;
-        uint64_t nuls = 0;
-        for (uint64_t at = 0; at < sampled; at += 64)
-        {
-            const __mmask64 loaded = sampled - at >= 64 ? ~0ull : _bzhi_u64(~0ull, (uint32_t)(sampled - at));
-            const __m512i block = _mm512_maskz_loadu_epi8(loaded, pool->sections[sample].bytes + at);
-            nuls += (uint64_t)__builtin_popcountll(_mm512_mask_testn_epi8_mask(loaded, block, block));
-        }
-        const uint64_t strings = (nuls + 1) * (largest + (bytes - largest) / 32) / (sampled != 0 ? sampled : 1);
-        const uint64_t first = foreign_debug_string_capacity(pool->first_capacity != 0 ? pool->first_capacity : strings * 5 / 2);
-        const uint64_t capacity = pool->first_capacity == 0 && every < first ? every : first;
-        pool->failed_section = BUSTER_ARENA_PUSH_ARRAY(pool->arena, uint32_t, lanes);
-        pool->failed_memory = BUSTER_ARENA_PUSH_ARRAY(pool->arena, uint8_t, lanes);
-        // The two scratch arenas are the thread's, and neither is the pool's, which the tables come from.
-        const bool apart = scratch.arena != candidates.arena && candidates.arena != pool->arena;
-        const bool held = pool->failed_section != 0 && pool->failed_memory != 0 && apart && foreign_debug_string_table_alloc(pool, capacity);
-        for (uint32_t other = 0; held && other < lanes; other += 1)
-        {
-            pool->failed_section[other] = UINT32_MAX;
-            pool->failed_memory[other] = 0;
-        }
-        pool->budget = capacity / 2;
-        foreign_debug_string_fail(pool, held ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY, UINT32_MAX);
+        foreign_debug_strings_merge_1t(pool);
     }
-    // Pass 1, in rounds: a round ends when every lane is through its sections or has stopped for a larger table.
-    bool more = foreign_debug_string_proceed(pool);
-    if (more)
+    else
     {
-        const Range64 zero_range = lane_range(pool->mask + 1);
-        if (zero_range.begin < zero_range.end)
+        const Range64 range = lane_range_by_cost(pool->costs, pool->count);
+        // A lane's strings in one of its scratch arenas, a section's one array, and its candidates in another.
+        Scratch scratch = scratch_begin(pool->arena);
+        Scratch candidates = scratch_begin(scratch.arena);
+        if (lane == 0)
         {
-            memset(pool->table + zero_range.begin, 0, (zero_range.end - zero_range.begin) * sizeof(uint64_t));
-        }
-        lane_sync();
-    }
-    const uint64_t begin = range.begin;
-    const uint64_t end = range.end;
-    const uint64_t step = 1;
-    ForeignDebugStringLane mine = { .section = begin, .strings = scratch.arena, .arena = candidates.arena };
-    while (more)
-    {
-        if (!foreign_debug_string_work(pool, &mine, end, step, lanes))
-        {
-            __atomic_fetch_add(&pool->unfinished, 1, __ATOMIC_RELAXED);
-        }
-        lane_sync();
-        const uint64_t decision = lane_broadcast(lane == 0 ? foreign_debug_string_decide(pool, lanes) : 0, 0);
-        if ((decision & 2) != 0)
-        {
-            // The slots the lane has recorded, to the larger table's: its sections before the one it is in, and that
-            // one's strings so far.
-            for (uint64_t s = begin; s < end && s <= mine.section; s += step)
+            const uint64_t capacity = foreign_debug_string_estimate_capacity(pool);
+            pool->failed_section = BUSTER_ARENA_PUSH_ARRAY(pool->arena, uint32_t, lanes);
+            pool->failed_memory = BUSTER_ARENA_PUSH_ARRAY(pool->arena, uint8_t, lanes);
+            // The two scratch arenas are the thread's, and neither is the pool's, which the tables come from.
+            const bool apart = scratch.arena != candidates.arena && candidates.arena != pool->arena;
+            const bool held = pool->failed_section != 0 && pool->failed_memory != 0 && apart && foreign_debug_string_table_alloc(pool, capacity);
+            for (uint32_t other = 0; held && other < lanes; other += 1)
             {
-                const ForeignDebugStringSection* section = &pool->sections[s];
-                foreign_debug_string_move(pool, section->found, s < mine.section ? section->count : mine.done);
+                pool->failed_section[other] = UINT32_MAX;
+                pool->failed_memory[other] = 0;
+            }
+            pool->budget = capacity / 2;
+            foreign_debug_string_fail(pool, held ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY, UINT32_MAX);
+        }
+        // Pass 1, in rounds: a round ends when every lane is through its sections or has stopped for a larger table.
+        bool more = foreign_debug_string_proceed(pool);
+        uint32_t* tile_starts = BUSTER_ARENA_PUSH_ARRAY(candidates.arena, uint32_t, BUSTER_FOREIGN_DEBUG_STRING_TILE * 64 + 16);
+        if (more)
+        {
+            const Range64 zero_range = lane_range(pool->mask + 1);
+            if (zero_range.begin < zero_range.end)
+            {
+                memset(pool->table + zero_range.begin, 0, (zero_range.end - zero_range.begin) * sizeof(uint64_t));
             }
             lane_sync();
         }
-        more = (decision & 1) != 0;
-    }
-    // Pass 2: the candidates that kept their slots, each section's in the order of its strings; their bytes.
-    const bool inserted = foreign_debug_string_proceed(pool);
-    if (inserted)
-    {
-        uint64_t kept = 0;
-        for (uint64_t c = 0; c < mine.candidate_count; c += 1)
+        const uint64_t begin = range.begin;
+        const uint64_t end = range.end;
+        const uint64_t step = 1;
+        ForeignDebugStringLane mine = {
+            .section = begin,
+            .strings = scratch.arena,
+            .arena = candidates.arena,
+            .tile_starts = tile_starts,
+        };
+        while (more)
         {
-            const ForeignDebugStringCandidate candidate = mine.candidates[c];
-            ForeignDebugStringSection* section = &pool->sections[candidate.section];
-            const uint64_t word = __atomic_load_n(&pool->table[section->found[candidate.ordinal] & UINT32_MAX], __ATOMIC_RELAXED);
-            if ((word & BUSTER_FOREIGN_DEBUG_STRING_OCCURRENCE_MASK) == ((uint64_t)candidate.section << 32 | candidate.start))
+            if (!foreign_debug_string_work(pool, &mine, end, step, lanes))
             {
-                mine.candidates[kept] = candidate;
-                kept += 1;
-                section->kept_bytes += (uint64_t)candidate.length + 1;
+                __atomic_fetch_add(&pool->unfinished, 1, __ATOMIC_RELAXED);
             }
+            lane_sync();
+            const uint64_t decision = lane_broadcast(lane == 0 ? foreign_debug_string_decide(pool, lanes) : 0, 0);
+            if ((decision & 2) != 0)
+            {
+                // The slots the lane has recorded, to the larger table's: its sections before the one it is in, and that
+                // one's strings so far.
+                for (uint64_t s = begin; s < end && s <= mine.section; s += step)
+                {
+                    const ForeignDebugStringSection* section = &pool->sections[s];
+                    foreign_debug_string_move(pool, section->found, s < mine.section ? section->count : mine.done);
+                }
+                lane_sync();
+            }
+            more = (decision & 1) != 0;
         }
-        mine.candidate_count = kept;
-    }
-    lane_sync();
-    if (lane == 0 && inserted)
-    {
-        uint64_t bytes = 0;
-        uint64_t strings = 0;
-        for (uint32_t s = 0; s < pool->count; s += 1)
+        // Pass 2: the candidates that kept their slots, each section's in the order of its strings; their bytes.
+        const bool inserted = foreign_debug_string_proceed(pool);
+        if (inserted)
         {
-            pool->sections[s].kept_base = bytes;
-            bytes += pool->sections[s].kept_bytes;
-            strings += pool->sections[s].count;
-        }
-        // The block, and the maps' strings (the sections' in one push).
-        const bool fits = bytes <= pool->limit;
-        pool->merged_bytes = bytes;
-        pool->merged = fits ? arena_push(pool->arena, bytes, 1) : 0;
-        uint64_t* placed = fits ? BUSTER_ARENA_PUSH_ARRAY(pool->arena, uint64_t, strings) : 0;
-        pool->slot_places = pool->hashes;
-        const bool held = pool->merged != 0 && placed != 0;
-        for (uint32_t s = 0; held && s < pool->count; s += 1)
-        {
-            pool->sections[s].strings = placed;
-            placed += pool->sections[s].count;
-        }
-        if (!fits)
-        {
-            foreign_debug_string_fail(pool, FOREIGN_LINK_ERROR_CAPACITY, 0);
-        }
-        else if (!held)
-        {
-            foreign_debug_string_fail(pool, FOREIGN_LINK_ERROR_MEMORY, UINT32_MAX);
-        }
-    }
-    if (foreign_debug_string_proceed(pool) && inserted)
-    {
-        uint32_t current = UINT32_MAX;
-        uint64_t at = 0;
-        for (uint64_t c = 0; c < mine.candidate_count; c += 1)
-        {
-            const ForeignDebugStringCandidate candidate = mine.candidates[c];
-            const ForeignDebugStringSection* section = &pool->sections[candidate.section];
-            at = candidate.section != current ? section->kept_base : at;
-            current = candidate.section;
-            memcpy(pool->merged + at, section->bytes + candidate.start, (uint64_t)candidate.length + 1);
-            pool->slot_places[section->found[candidate.ordinal] & UINT32_MAX] = (uint32_t)(pool->base + at);
-            at += (uint64_t)candidate.length + 1;
+            uint64_t kept = 0;
+            for (uint64_t c = 0; c < mine.candidate_count; c += 1)
+            {
+                const ForeignDebugStringCandidate candidate = mine.candidates[c];
+                ForeignDebugStringSection* section = &pool->sections[candidate.section];
+                const uint64_t word = __atomic_load_n(&pool->table[section->found[candidate.ordinal] & UINT32_MAX], __ATOMIC_RELAXED);
+                if ((word & BUSTER_FOREIGN_DEBUG_STRING_OCCURRENCE_MASK) == ((uint64_t)candidate.section << 32 | candidate.start))
+                {
+                    mine.candidates[kept] = candidate;
+                    kept += 1;
+                    section->kept_bytes += (uint64_t)candidate.length + 1;
+                }
+            }
+            mine.candidate_count = kept;
         }
         lane_sync();
-        // Pass 3: each string's start and its place, its slot's, with prefetch ahead instead of vpgather.
-        const uint32_t* slot_places = pool->slot_places;
-        for (uint64_t s = begin; s < end; s += step)
+        if (lane == 0 && inserted)
         {
-            const ForeignDebugStringSection* section = &pool->sections[s];
-            const uint64_t* found = section->found;
-            uint64_t* strings = section->strings;
-            const uint32_t count = section->count;
-            uint32_t i = 0;
-            for (; i + 8 <= count; i += 8)
+            uint64_t bytes = 0;
+            uint64_t strings = 0;
+            for (uint32_t s = 0; s < pool->count; s += 1)
             {
-                if (i + 40 <= count)
+                pool->sections[s].kept_base = bytes;
+                bytes += pool->sections[s].kept_bytes;
+                strings += pool->sections[s].count;
+            }
+            // The block, and the maps' strings (the sections' in one push).
+            const bool fits = bytes <= pool->limit;
+            const bool compact = fits && pool->allow_compact && pool->base + bytes < BUSTER_EXECUTABLE_DEBUG_STRING_COMPACT_LIMIT;
+            pool->merged_bytes = bytes;
+            pool->merged = fits ? arena_push(pool->arena, bytes, 1) : 0;
+            uint64_t* placed = fits && !compact ? BUSTER_ARENA_PUSH_ARRAY(pool->arena, uint64_t, strings) : 0;
+            uint32_t* compact_placed = fits && compact ? BUSTER_ARENA_PUSH_ARRAY(pool->arena, uint32_t, strings) : 0;
+            pool->slot_places = pool->hashes;
+            const bool held = pool->merged != 0 && (compact ? compact_placed != 0 : placed != 0);
+            for (uint32_t s = 0; held && s < pool->count; s += 1)
+            {
+                pool->sections[s].strings = placed;
+                pool->sections[s].compact_strings = compact_placed;
+                if (compact)
                 {
-                    for (uint32_t k = 0; k < 8; k += 1)
-                    {
-                        _mm_prefetch((const char*)&slot_places[found[i + 32 + k] & UINT32_MAX], _MM_HINT_T0);
-                    }
+                    compact_placed += pool->sections[s].count;
                 }
-                for (uint32_t k = 0; k < 8; k += 1)
+                else
                 {
-                    const uint64_t entry = found[i + k];
-                    strings[i + k] = (entry & ~UINT64_C(0xffffffff)) | slot_places[entry & UINT32_MAX];
+                    placed += pool->sections[s].count;
                 }
             }
-            for (; i < count; i += 1)
+            if (!fits)
             {
-                const uint64_t entry = found[i];
-                strings[i] = (entry & ~UINT64_C(0xffffffff)) | slot_places[entry & UINT32_MAX];
+                foreign_debug_string_fail(pool, FOREIGN_LINK_ERROR_CAPACITY, 0);
+            }
+            else if (!held)
+            {
+                foreign_debug_string_fail(pool, FOREIGN_LINK_ERROR_MEMORY, UINT32_MAX);
             }
         }
+        if (foreign_debug_string_proceed(pool) && inserted)
+        {
+            uint32_t current = UINT32_MAX;
+            uint64_t at = 0;
+            for (uint64_t c = 0; c < mine.candidate_count; c += 1)
+            {
+                const ForeignDebugStringCandidate candidate = mine.candidates[c];
+                const ForeignDebugStringSection* section = &pool->sections[candidate.section];
+                at = candidate.section != current ? section->kept_base : at;
+                current = candidate.section;
+                memcpy(pool->merged + at, section->bytes + candidate.start, (uint64_t)candidate.length + 1);
+                pool->slot_places[section->found[candidate.ordinal] & UINT32_MAX] = (uint32_t)(pool->base + at);
+                at += (uint64_t)candidate.length + 1;
+            }
+            lane_sync();
+            // Pass 3: each string's start and its place, its slot's, with prefetch ahead instead of vpgather.
+            const uint32_t* slot_places = pool->slot_places;
+            for (uint64_t s = begin; s < end; s += step)
+            {
+                const ForeignDebugStringSection* section = &pool->sections[s];
+                const uint64_t* found = section->found;
+                uint64_t* strings = section->strings;
+                uint32_t* compact = section->compact_strings;
+                const uint32_t count = section->count;
+                uint32_t i = 0;
+                if (compact != 0)
+                {
+                    for (; i + 8 <= count; i += 8)
+                    {
+                        if (i + 40 <= count)
+                        {
+                            for (uint32_t k = 0; k < 8; k += 1)
+                            {
+                                _mm_prefetch((const char*)&slot_places[found[i + 32 + k] & UINT32_MAX], _MM_HINT_T0);
+                            }
+                        }
+                        for (uint32_t k = 0; k < 8; k += 1)
+                        {
+                            const uint64_t entry = found[i + k];
+                            compact[i + k] = (((uint32_t)(entry >> 32) & 127u) << 25) | slot_places[entry & UINT32_MAX];
+                        }
+                    }
+                    for (; i < count; i += 1)
+                    {
+                        const uint64_t entry = found[i];
+                        compact[i] = (((uint32_t)(entry >> 32) & 127u) << 25) | slot_places[entry & UINT32_MAX];
+                    }
+                }
+                else
+                {
+                    for (; i + 8 <= count; i += 8)
+                    {
+                        if (i + 40 <= count)
+                        {
+                            for (uint32_t k = 0; k < 8; k += 1)
+                            {
+                                _mm_prefetch((const char*)&slot_places[found[i + 32 + k] & UINT32_MAX], _MM_HINT_T0);
+                            }
+                        }
+                        for (uint32_t k = 0; k < 8; k += 1)
+                        {
+                            const uint64_t entry = found[i + k];
+                            strings[i + k] = (entry & ~UINT64_C(0xffffffff)) | slot_places[entry & UINT32_MAX];
+                        }
+                    }
+                    for (; i < count; i += 1)
+                    {
+                        const uint64_t entry = found[i];
+                        strings[i] = (entry & ~UINT64_C(0xffffffff)) | slot_places[entry & UINT32_MAX];
+                    }
+                }
+            }
+        }
+        lane_sync();
+        scratch_end(candidates);
+        scratch_end(scratch);
     }
-    lane_sync();
-    scratch_end(candidates);
-    scratch_end(scratch);
 }

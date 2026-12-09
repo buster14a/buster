@@ -69,6 +69,7 @@ struct ForeignUnwind
     uint32_t record_count;
     uint64_t old_length;
     uint32_t fde_count;
+    bool borrowed;
 };
 
 typedef struct ForeignUnwindResult ForeignUnwindResult;
@@ -233,14 +234,27 @@ static bool foreign_unwind_past_record(const ForeignUnwind* output, uint32_t ind
 
 static bool foreign_unwind_offset(const ForeignUnwind* output, uint64_t old_offset, uint64_t* new_offset)
 {
-    const uint32_t index = foreign_unwind_record_at(output, old_offset);
-    const bool endpoint = old_offset == output->old_length;
-    const bool retained = index < output->record_count && output->records[index].new_offset != UINT64_MAX;
-    if (endpoint || retained)
+    bool result = false;
+    if (output->borrowed)
     {
-        *new_offset = endpoint ? output->bytes.length : output->records[index].new_offset + old_offset - output->records[index].old_offset;
+        result = old_offset <= output->old_length;
+        if (result)
+        {
+            *new_offset = old_offset;
+        }
     }
-    return endpoint || retained;
+    else
+    {
+        const uint32_t index = foreign_unwind_record_at(output, old_offset);
+        const bool endpoint = old_offset == output->old_length;
+        const bool retained = index < output->record_count && output->records[index].new_offset != UINT64_MAX;
+        result = endpoint || retained;
+        if (result)
+        {
+            *new_offset = endpoint ? output->bytes.length : output->records[index].new_offset + old_offset - output->records[index].old_offset;
+        }
+    }
+    return result;
 }
 
 // Bounded columns -> interleaved ELF records. The source vectors have already been compressed to count lanes.
@@ -266,7 +280,7 @@ static void foreign_unwind_store(Elf64_Rela* output, __m512i offsets, __m512i in
     }
 }
 
-static ForeignUnwindResult foreign_unwind_prune(const ForeignUnwindInput* input, ForeignPath path, Arena* arena, ForeignUnwind* output)
+static ForeignUnwindResult foreign_unwind_prune_mode(const ForeignUnwindInput* input, ForeignPath path, bool borrow_unchanged, Arena* arena, ForeignUnwind* output)
 {
     ForeignUnwindResult result = { 0 };
     const bool arguments = input != 0 && arena != 0 && output != 0 && input->symbols != 0 && input->sections != 0 &&
@@ -286,8 +300,23 @@ static ForeignUnwindResult foreign_unwind_prune(const ForeignUnwindInput* input,
         result.error = FOREIGN_UNWIND_ERROR_UNSUPPORTED;
     }
     ForeignUnwind built = { 0 };
+    built.old_length = valid ? input->bytes.length : 0;
     const uint8_t* bytes = valid ? (const uint8_t*)input->bytes.pointer : 0;
+    Scratch scratch = { 0 };
+    ForeignUnwindState* states = 0;
+    ForeignUnwindRecord* scratch_records = 0;
+    uint32_t record_capacity = 0;
+    if (result.error == FOREIGN_UNWIND_ERROR_NONE && input->bytes.length != 0)
+    {
+        scratch = scratch_begin(arena);
+        record_capacity = (uint32_t)(input->bytes.length / 24 + 16);
+        scratch_records = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, ForeignUnwindRecord, record_capacity);
+        states = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, ForeignUnwindState, record_capacity);
+        result.error = scratch_records == 0 || states == 0 ? FOREIGN_UNWIND_ERROR_MEMORY : FOREIGN_UNWIND_ERROR_NONE;
+    }
     uint64_t offset = 0;
+    uint64_t last_cie_offset = UINT64_MAX;
+    uint32_t last_cie_index = UINT32_MAX;
     while (result.error == FOREIGN_UNWIND_ERROR_NONE && offset < input->bytes.length)
     {
         const uint64_t left = input->bytes.length - offset;
@@ -302,7 +331,38 @@ static ForeignUnwindResult foreign_unwind_prune(const ForeignUnwindInput* input,
         }
         else
         {
+            if (built.record_count == record_capacity)
+            {
+                const uint32_t grown = record_capacity * 2;
+                ForeignUnwindRecord* next_records = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, ForeignUnwindRecord, grown);
+                ForeignUnwindState* next_states = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, ForeignUnwindState, grown);
+                if (next_records == 0 || next_states == 0)
+                {
+                    result.error = FOREIGN_UNWIND_ERROR_MEMORY;
+                    break;
+                }
+                memcpy(next_records, scratch_records, (uint64_t)built.record_count * sizeof(ForeignUnwindRecord));
+                memcpy(next_states, states, (uint64_t)built.record_count * sizeof(ForeignUnwindState));
+                scratch_records = next_records;
+                states = next_states;
+                record_capacity = grown;
+            }
+            const uint32_t r = built.record_count;
             built.record_count += 1;
+            built.records = scratch_records;
+            const uint32_t id = length != 0 ? executable_load32(bytes + offset + 4) : 0;
+            ForeignUnwindRecord* record = &scratch_records[r];
+            *record = (ForeignUnwindRecord){
+                .old_offset = offset,
+                .new_offset = UINT64_MAX,
+                .length = length != 0 ? (uint64_t)length + 4 : input->bytes.length - offset,
+                .cie_offset = UINT64_MAX,
+                .kind = length == 0 ? FOREIGN_UNWIND_TERMINATOR : id == 0 ? FOREIGN_UNWIND_CIE : FOREIGN_UNWIND_FDE,
+            };
+            states[r] = (ForeignUnwindState){
+                .auxiliary = UINT64_MAX,
+                .lsda = 0xff,
+            };
             if (length == 0)
             {
                 for (uint64_t at = offset + 4; at < input->bytes.length; at += 1)
@@ -314,88 +374,72 @@ static ForeignUnwindResult foreign_unwind_prune(const ForeignUnwindInput* input,
                 }
                 offset = input->bytes.length;
             }
+            else if (record->kind == FOREIGN_UNWIND_CIE)
+            {
+                result.error = foreign_unwind_cie(bytes, record, &states[r]);
+                last_cie_offset = offset;
+                last_cie_index = r;
+                if (result.error != FOREIGN_UNWIND_ERROR_NONE)
+                {
+                    result.offset = offset;
+                }
+                offset += record->length;
+            }
             else
             {
-                offset += (uint64_t)length + 4;
+                const uint64_t cie = offset + 4 >= id ? offset + 4 - id : UINT64_MAX;
+                uint32_t parent = last_cie_index;
+                if (cie != last_cie_offset || last_cie_index >= r)
+                {
+                    ForeignUnwind prefix = built;
+                    prefix.record_count = r;
+                    parent = foreign_unwind_record_at(&prefix, cie);
+                }
+                valid = parent < r && scratch_records[parent].old_offset == cie && scratch_records[parent].kind == FOREIGN_UNWIND_CIE && length >= 13;
+                if (valid)
+                {
+                    states[r].cie = parent;
+                    record->cie_offset = cie;
+                    uint64_t position = offset + 16;
+                    uint64_t augmentation = 0;
+                    const uint64_t end = offset + record->length;
+                    if (position < end && bytes[position] < 0x80)
+                    {
+                        augmentation = bytes[position];
+                        position += 1;
+                        valid = augmentation <= end - position;
+                    }
+                    else
+                    {
+                        valid = foreign_unwind_leb(bytes, end, &position, false, &augmentation) && augmentation <= end - position;
+                    }
+                    states[r].instructions = valid ? position + augmentation : 0;
+                    const uint8_t encoding = states[parent].lsda;
+                    states[r].auxiliary_encoding = encoding;
+                    states[r].auxiliary_width = encoding == 0xff ? 0 : foreign_unwind_pointer_width(encoding);
+                    states[r].auxiliary = states[r].auxiliary_width != 0 ? position : UINT64_MAX;
+                    valid = valid && augmentation == states[r].auxiliary_width;
+                }
+                result.error = valid ? FOREIGN_UNWIND_ERROR_NONE : FOREIGN_UNWIND_ERROR_MALFORMED;
+                if (result.error != FOREIGN_UNWIND_ERROR_NONE)
+                {
+                    result.offset = offset;
+                }
+                offset += record->length;
             }
         }
     }
-    if (result.error == FOREIGN_UNWIND_ERROR_NONE)
-    {
-        built.old_length = input->bytes.length;
-        built.records = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignUnwindRecord, built.record_count);
-        result.error = built.records == 0 ? FOREIGN_UNWIND_ERROR_MEMORY : FOREIGN_UNWIND_ERROR_NONE;
-    }
-    Scratch scratch = { 0 };
-    ForeignUnwindState* states = 0;
     uint32_t* owners = 0;
     uint64_t* widths = 0;
-    if (result.error == FOREIGN_UNWIND_ERROR_NONE)
+    if (result.error == FOREIGN_UNWIND_ERROR_NONE && input->relocation_count != 0)
     {
-        scratch = scratch_begin(arena);
-        states = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, ForeignUnwindState, built.record_count);
+        if (scratch.arena == 0)
+        {
+            scratch = scratch_begin(arena);
+        }
         owners = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, input->relocation_count);
         widths = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, input->relocation_count);
-        result.error = states == 0 || owners == 0 || widths == 0 ? FOREIGN_UNWIND_ERROR_MEMORY : FOREIGN_UNWIND_ERROR_NONE;
-    }
-    offset = 0;
-    uint64_t last_cie_offset = UINT64_MAX;
-    uint32_t last_cie_index = UINT32_MAX;
-    for (uint32_t r = 0; result.error == FOREIGN_UNWIND_ERROR_NONE && r < built.record_count; r += 1)
-    {
-        const uint32_t length = executable_load32(bytes + offset);
-        const uint32_t id = length != 0 ? executable_load32(bytes + offset + 4) : 0;
-        ForeignUnwindRecord* record = &built.records[r];
-        *record = (ForeignUnwindRecord){
-            .old_offset = offset,
-            .new_offset = UINT64_MAX,
-            .length = length != 0 ? (uint64_t)length + 4 : input->bytes.length - offset,
-            .cie_offset = UINT64_MAX,
-            .kind = length == 0 ? FOREIGN_UNWIND_TERMINATOR : id == 0 ? FOREIGN_UNWIND_CIE : FOREIGN_UNWIND_FDE,
-        };
-        states[r] = (ForeignUnwindState){
-            .auxiliary = UINT64_MAX,
-            .lsda = 0xff,
-        };
-        if (record->kind == FOREIGN_UNWIND_CIE)
-        {
-            result.error = foreign_unwind_cie(bytes, record, &states[r]);
-            last_cie_offset = offset;
-            last_cie_index = r;
-        }
-        else if (record->kind == FOREIGN_UNWIND_FDE)
-        {
-            const uint64_t cie = offset + 4 >= id ? offset + 4 - id : UINT64_MAX;
-            uint32_t parent = last_cie_index;
-            if (cie != last_cie_offset || last_cie_index >= r)
-            {
-                ForeignUnwind prefix = built;
-                prefix.record_count = r;
-                parent = foreign_unwind_record_at(&prefix, cie);
-            }
-            valid = parent < r && built.records[parent].old_offset == cie && built.records[parent].kind == FOREIGN_UNWIND_CIE && length >= 13;
-            if (valid)
-            {
-                states[r].cie = parent;
-                record->cie_offset = cie;
-                uint64_t position = offset + 16;
-                uint64_t augmentation = 0;
-                const uint64_t end = offset + record->length;
-                valid = foreign_unwind_leb(bytes, end, &position, false, &augmentation) && augmentation <= end - position;
-                states[r].instructions = valid ? position + augmentation : 0;
-                const uint8_t encoding = states[parent].lsda;
-                states[r].auxiliary_encoding = encoding;
-                states[r].auxiliary_width = encoding == 0xff ? 0 : foreign_unwind_pointer_width(encoding);
-                states[r].auxiliary = states[r].auxiliary_width != 0 ? position : UINT64_MAX;
-                valid = valid && augmentation == states[r].auxiliary_width;
-            }
-            result.error = valid ? FOREIGN_UNWIND_ERROR_NONE : FOREIGN_UNWIND_ERROR_MALFORMED;
-        }
-        if (result.error != FOREIGN_UNWIND_ERROR_NONE)
-        {
-            result.offset = offset;
-        }
-        offset += record->length;
+        result.error = owners == 0 || widths == 0 ? FOREIGN_UNWIND_ERROR_MEMORY : FOREIGN_UNWIND_ERROR_NONE;
     }
     // Consecutive fields usually belong to the same or the next record. Crossing a record end proves order.
     // Search across larger gaps so a sparse or reversed table cannot make its first field walk every record.
@@ -406,6 +450,19 @@ static ForeignUnwindResult foreign_unwind_prune(const ForeignUnwindInput* input,
     bool disjoint_inline = true;
     for (uint64_t first = 0; result.error == FOREIGN_UNWIND_ERROR_NONE && first < input->relocation_count; first += BUSTER_IMPORT_BATCH)
     {
+        if (path == FOREIGN_PATH_VECTOR && first + 16 < input->relocation_count)
+        {
+            for (uint32_t k = 0; k < BUSTER_IMPORT_BATCH && first + 16 + k < input->relocation_count; k += 1)
+            {
+                uint64_t pf_info = 0;
+                memcpy(&pf_info, (const char*)input->relocations + (first + 16 + k) * sizeof(Elf64_Rela) + offsetof(Elf64_Rela, r_info), sizeof(pf_info));
+                const uint64_t pf_sym = ELF64_R_SYM(pf_info);
+                if (pf_sym != 0 && pf_sym < input->symbols->count)
+                {
+                    _mm_prefetch(input->symbols->entries.pointer + pf_sym * sizeof(Elf64_Sym), _MM_HINT_T0);
+                }
+            }
+        }
         const uint32_t n = input->relocation_count - first < BUSTER_IMPORT_BATCH ? (uint32_t)(input->relocation_count - first) : BUSTER_IMPORT_BATCH;
         uint64_t batch_offsets[BUSTER_IMPORT_BATCH];
         uint64_t batch_infos[BUSTER_IMPORT_BATCH];
@@ -488,10 +545,17 @@ static ForeignUnwindResult foreign_unwind_prune(const ForeignUnwindInput* input,
                     }
                     if (valid && pc)
                     {
-                        const Elf64_Sym target = import_symbol(input->symbols, (uint32_t)symbol);
-                        uint32_t section = 0;
-                        valid = type == R_X86_64_PC32 && state->pc == 0 && import_symbol_section(input->symbols, (uint32_t)symbol, &target, &section) &&
-                                section != SHN_UNDEF && section < input->section_count && (section < SHN_LORESERVE || target.st_shndx == SHN_XINDEX);
+                        uint16_t raw_shndx = 0;
+                        memcpy(&raw_shndx, input->symbols->entries.pointer + (uint64_t)symbol * sizeof(Elf64_Sym) + offsetof(Elf64_Sym, st_shndx), sizeof(raw_shndx));
+                        uint32_t section = raw_shndx;
+                        bool indexed = raw_shndx != SHN_XINDEX;
+                        if (!indexed && input->symbols->extended.length != 0)
+                        {
+                            memcpy(&section, input->symbols->extended.pointer + (uint64_t)symbol * sizeof(uint32_t), sizeof(section));
+                            indexed = true;
+                        }
+                        valid = type == R_X86_64_PC32 && state->pc == 0 && indexed && section != SHN_UNDEF && section < input->section_count &&
+                                (section < SHN_LORESERVE || raw_shndx == SHN_XINDEX);
                         if (valid)
                         {
                             state->pc = i + 1;
@@ -575,6 +639,12 @@ static ForeignUnwindResult foreign_unwind_prune(const ForeignUnwindInput* input,
             }
         }
     }
+    uint32_t* kept_records = result.error == FOREIGN_UNWIND_ERROR_NONE && built.record_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, built.record_count) : 0;
+    if (result.error == FOREIGN_UNWIND_ERROR_NONE && built.record_count != 0 && kept_records == 0)
+    {
+        result.error = FOREIGN_UNWIND_ERROR_MEMORY;
+    }
+    uint32_t kept_count = 0;
     for (uint32_t r = 0; result.error == FOREIGN_UNWIND_ERROR_NONE && r < built.record_count; r += 1)
     {
         ForeignUnwindRecord* record = &built.records[r];
@@ -583,9 +653,11 @@ static ForeignUnwindResult foreign_unwind_prune(const ForeignUnwindInput* input,
         {
             record->new_offset = built.bytes.length;
             built.bytes.length += record->length;
+            kept_records[kept_count] = r;
+            kept_count += 1;
         }
     }
-    for (uint32_t i = 0; result.error == FOREIGN_UNWIND_ERROR_NONE && i < input->relocation_count; i += 1)
+    for (uint32_t i = 0; result.error == FOREIGN_UNWIND_ERROR_NONE && kept_count != 0 && i < input->relocation_count; i += 1)
     {
         const uint32_t owner = owners[i];
         if (owner != UINT32_MAX && states[owner].kept)
@@ -605,14 +677,35 @@ static ForeignUnwindResult foreign_unwind_prune(const ForeignUnwindInput* input,
             built.relocation_count += 1;
         }
     }
+    const bool unchanged = result.error == FOREIGN_UNWIND_ERROR_NONE && built.bytes.length == built.old_length && built.relocation_count == input->relocation_count;
+    const bool borrowing = borrow_unchanged && unchanged;
     if (result.error == FOREIGN_UNWIND_ERROR_NONE)
     {
-        built.bytes.pointer = BUSTER_ARENA_PUSH_ARRAY(arena, char, built.bytes.length);
-        built.relocations = BUSTER_ARENA_PUSH_ARRAY(arena, Elf64_Rela, built.relocation_count);
-        result.error = built.bytes.pointer == 0 || built.relocations == 0 ? FOREIGN_UNWIND_ERROR_MEMORY : FOREIGN_UNWIND_ERROR_NONE;
+        ForeignUnwindRecord* final_records = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignUnwindRecord, built.record_count);
+        bool alloc_ok = final_records != 0;
+        if (alloc_ok && built.record_count != 0)
+        {
+            memcpy(final_records, scratch_records, (uint64_t)built.record_count * sizeof(ForeignUnwindRecord));
+        }
+        if (alloc_ok)
+        {
+            if (borrowing)
+            {
+                built.bytes = input->bytes;
+                built.relocations = (Elf64_Rela*)(uintptr_t)input->relocations;
+                built.borrowed = true;
+            }
+            else
+            {
+                built.bytes.pointer = BUSTER_ARENA_PUSH_ARRAY(arena, char, built.bytes.length);
+                built.relocations = BUSTER_ARENA_PUSH_ARRAY(arena, Elf64_Rela, built.relocation_count);
+                alloc_ok = built.bytes.pointer != 0 && built.relocations != 0;
+            }
+        }
+        built.records = final_records;
+        result.error = alloc_ok ? FOREIGN_UNWIND_ERROR_NONE : FOREIGN_UNWIND_ERROR_MEMORY;
     }
-    const bool unchanged = result.error == FOREIGN_UNWIND_ERROR_NONE && built.bytes.length == built.old_length && built.relocation_count == input->relocation_count;
-    if (result.error == FOREIGN_UNWIND_ERROR_NONE && unchanged)
+    if (result.error == FOREIGN_UNWIND_ERROR_NONE && !borrowing && unchanged)
     {
         if (built.bytes.length != 0)
         {
@@ -623,23 +716,21 @@ static ForeignUnwindResult foreign_unwind_prune(const ForeignUnwindInput* input,
             memcpy(built.relocations, (const char*)input->relocations, (uint64_t)built.relocation_count * sizeof(Elf64_Rela));
         }
     }
-    else
+    else if (result.error == FOREIGN_UNWIND_ERROR_NONE && !unchanged)
     {
-        for (uint32_t r = 0; result.error == FOREIGN_UNWIND_ERROR_NONE && r < built.record_count; r += 1)
+        for (uint32_t k = 0; result.error == FOREIGN_UNWIND_ERROR_NONE && k < kept_count; k += 1)
         {
+            const uint32_t r = kept_records[k];
             const ForeignUnwindRecord* record = &built.records[r];
-            if (states[r].kept)
+            memcpy(built.bytes.pointer + record->new_offset, bytes + record->old_offset, record->length);
+            if (record->kind == FOREIGN_UNWIND_FDE)
             {
-                memcpy(built.bytes.pointer + record->new_offset, bytes + record->old_offset, record->length);
-                if (record->kind == FOREIGN_UNWIND_FDE)
-                {
-                    const uint32_t distance = (uint32_t)(record->new_offset + 4 - built.records[states[r].cie].new_offset);
-                    memcpy(built.bytes.pointer + record->new_offset + 4, &distance, sizeof(distance));
-                }
+                const uint32_t distance = (uint32_t)(record->new_offset + 4 - built.records[states[r].cie].new_offset);
+                memcpy(built.bytes.pointer + record->new_offset + 4, &distance, sizeof(distance));
             }
         }
         uint32_t copied = 0;
-        for (uint64_t first = 0; result.error == FOREIGN_UNWIND_ERROR_NONE && first < input->relocation_count; first += BUSTER_IMPORT_BATCH)
+        for (uint64_t first = 0; result.error == FOREIGN_UNWIND_ERROR_NONE && built.relocation_count != 0 && first < input->relocation_count; first += BUSTER_IMPORT_BATCH)
         {
             const uint32_t n = input->relocation_count - first < BUSTER_IMPORT_BATCH ? (uint32_t)(input->relocation_count - first) : BUSTER_IMPORT_BATCH;
             uint64_t offsets[BUSTER_IMPORT_BATCH] = { 0 };
@@ -691,4 +782,9 @@ static ForeignUnwindResult foreign_unwind_prune(const ForeignUnwindInput* input,
         arena_pop_to(arena, saved);
     }
     return result;
+}
+
+static __attribute__((unused)) ForeignUnwindResult foreign_unwind_prune(const ForeignUnwindInput* input, ForeignPath path, Arena* arena, ForeignUnwind* output)
+{
+    return foreign_unwind_prune_mode(input, path, false, arena, output);
 }

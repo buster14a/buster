@@ -232,6 +232,7 @@
 // Patching, hashing and writing go a chunk at a time: a quarter of Zen 5's 1 MB L2.
 #define BUSTER_EXECUTABLE_CHUNK_BYTES (256ull << 10)
 #define BUSTER_EXECUTABLE_STAGE_LIMIT (512ull << 10)
+#define BUSTER_EXECUTABLE_DEBUG_TILE_BYTES (32ull << 10)
 // The build ID's hash, and its note: Elf64_Nhdr, "GNU" and its NUL, and the hash.
 #define BUSTER_EXECUTABLE_BUILD_ID_BYTES 16
 #define BUSTER_EXECUTABLE_NOTE_BYTES (sizeof(Elf64_Nhdr) + 4 + BUSTER_EXECUTABLE_BUILD_ID_BYTES)
@@ -400,11 +401,14 @@ struct ExecutableDebug
 // entry counts the section's. A reference to a string's start, which a compiler's are, is found by two reads from
 // memory: its bucket's bounds, and the bucket's strings, eight to a cache line, compared at once.
 #define BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET 128
+#define BUSTER_EXECUTABLE_DEBUG_STRING_COMPACT_LIMIT (1u << 25)
+#define BUSTER_EXECUTABLE_DEBUG_STRING_COMPACT_MASK (BUSTER_EXECUTABLE_DEBUG_STRING_COMPACT_LIMIT - 1u)
 typedef struct ExecutableDebugStrings ExecutableDebugStrings;
 struct ExecutableDebugStrings
 {
     const uint32_t* index;
     const uint64_t* strings;
+    const uint32_t* compact_strings;
     uint64_t size;
 };
 
@@ -1082,6 +1086,214 @@ static inline void executable_stream_copy(uint8_t* dest, const uint8_t* src, uin
         if (limit < length)
         {
             memcpy(dest + limit, src + limit, length - limit);
+        }
+    }
+}
+
+// Hashes and non-temporally streams `src` into mapped `dest`, advancing an active chunk hash across tiles.
+// Produces the exact same hash as executable_hash_bytes(hash, src, length) followed by memcpy(dest, src, length).
+static inline void executable_hash_stream_continue(ExecutableHash* hash, uint8_t* dest, const uint8_t* src, uint64_t length)
+{
+    if ((((uintptr_t)dest ^ hash->length) & (BUSTER_EXECUTABLE_HASH_BLOCK_BYTES - 1)) == 0 && length >= BUSTER_EXECUTABLE_HASH_BLOCK_BYTES)
+    {
+        const uint64_t carried = hash->length % BUSTER_EXECUTABLE_HASH_BLOCK_BYTES;
+        if (carried != 0)
+        {
+            const uint64_t head = BUSTER_EXECUTABLE_HASH_BLOCK_BYTES - carried;
+            memcpy(hash->carry + carried, src, head);
+            memcpy(dest, src, head);
+            executable_hash_block(hash, hash->carry, hash->length / BUSTER_EXECUTABLE_HASH_BLOCK_BYTES);
+            hash->length += head;
+            dest += head;
+            src += head;
+            length -= head;
+        }
+        const __m512i key = executable_hash_key();
+        uint64_t used = 0;
+        uint64_t block = hash->length / BUSTER_EXECUTABLE_HASH_BLOCK_BYTES;
+        while (length - used >= BUSTER_EXECUTABLE_HASH_BLOCK_BYTES && block % BUSTER_EXECUTABLE_HASH_LANES != 0)
+        {
+            const __m512i v = _mm512_loadu_si512(src + used);
+            const uint64_t i = block % BUSTER_EXECUTABLE_HASH_LANES;
+            hash->accumulators[i] = executable_hash_round(hash->accumulators[i], v, key);
+            _mm512_stream_si512((void*)(dest + used), v);
+            used += BUSTER_EXECUTABLE_HASH_BLOCK_BYTES;
+            block += 1;
+        }
+        __m512i a0 = hash->accumulators[0];
+        __m512i a1 = hash->accumulators[1];
+        __m512i a2 = hash->accumulators[2];
+        __m512i a3 = hash->accumulators[3];
+        __m512i a4 = hash->accumulators[4];
+        __m512i a5 = hash->accumulators[5];
+        __m512i a6 = hash->accumulators[6];
+        __m512i a7 = hash->accumulators[7];
+        const uint64_t strides = (length - used) / BUSTER_EXECUTABLE_HASH_STRIDE_BYTES;
+#pragma clang loop unroll(disable)
+        for (uint64_t s = 0; s < strides; s += 1)
+        {
+            const uint8_t* stride = src + used + s * BUSTER_EXECUTABLE_HASH_STRIDE_BYTES;
+            uint8_t* out = dest + used + s * BUSTER_EXECUTABLE_HASH_STRIDE_BYTES;
+            const __m512i b0 = _mm512_loadu_si512(stride + 0 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES);
+            const __m512i b1 = _mm512_loadu_si512(stride + 1 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES);
+            const __m512i b2 = _mm512_loadu_si512(stride + 2 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES);
+            const __m512i b3 = _mm512_loadu_si512(stride + 3 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES);
+            const __m512i b4 = _mm512_loadu_si512(stride + 4 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES);
+            const __m512i b5 = _mm512_loadu_si512(stride + 5 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES);
+            const __m512i b6 = _mm512_loadu_si512(stride + 6 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES);
+            const __m512i b7 = _mm512_loadu_si512(stride + 7 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES);
+            a0 = executable_hash_round(a0, b0, key);
+            a1 = executable_hash_round(a1, b1, key);
+            a2 = executable_hash_round(a2, b2, key);
+            a3 = executable_hash_round(a3, b3, key);
+            a4 = executable_hash_round(a4, b4, key);
+            a5 = executable_hash_round(a5, b5, key);
+            a6 = executable_hash_round(a6, b6, key);
+            a7 = executable_hash_round(a7, b7, key);
+            _mm512_stream_si512((void*)(out + 0 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES), b0);
+            _mm512_stream_si512((void*)(out + 1 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES), b1);
+            _mm512_stream_si512((void*)(out + 2 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES), b2);
+            _mm512_stream_si512((void*)(out + 3 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES), b3);
+            _mm512_stream_si512((void*)(out + 4 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES), b4);
+            _mm512_stream_si512((void*)(out + 5 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES), b5);
+            _mm512_stream_si512((void*)(out + 6 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES), b6);
+            _mm512_stream_si512((void*)(out + 7 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES), b7);
+        }
+        hash->accumulators[0] = a0;
+        hash->accumulators[1] = a1;
+        hash->accumulators[2] = a2;
+        hash->accumulators[3] = a3;
+        hash->accumulators[4] = a4;
+        hash->accumulators[5] = a5;
+        hash->accumulators[6] = a6;
+        hash->accumulators[7] = a7;
+        used += strides * BUSTER_EXECUTABLE_HASH_STRIDE_BYTES;
+        block += strides * BUSTER_EXECUTABLE_HASH_LANES;
+        while (length - used >= BUSTER_EXECUTABLE_HASH_BLOCK_BYTES)
+        {
+            const __m512i v = _mm512_loadu_si512(src + used);
+            const uint64_t i = block % BUSTER_EXECUTABLE_HASH_LANES;
+            hash->accumulators[i] = executable_hash_round(hash->accumulators[i], v, key);
+            _mm512_stream_si512((void*)(dest + used), v);
+            used += BUSTER_EXECUTABLE_HASH_BLOCK_BYTES;
+            block += 1;
+        }
+        const uint64_t tail = length - used;
+        if (tail != 0)
+        {
+            memcpy(hash->carry, src + used, tail);
+            memcpy(dest + used, src + used, tail);
+        }
+        hash->length += length;
+    }
+    else
+    {
+        executable_hash_bytes(hash, src, length);
+        executable_stream_copy(dest, src, length);
+    }
+}
+
+// Single-pass AVX-512 load + AES hash + temporal stores for unpatched mapped chunks on freshly populated pages.
+static inline void executable_hash_copy_regular(ExecutableHash* hash, uint8_t* dest, const uint8_t* src, uint64_t length)
+{
+    if (length >= BUSTER_EXECUTABLE_HASH_BLOCK_BYTES)
+    {
+        const uint64_t carried = hash->length % BUSTER_EXECUTABLE_HASH_BLOCK_BYTES;
+        if (carried != 0)
+        {
+            const uint64_t head = BUSTER_EXECUTABLE_HASH_BLOCK_BYTES - carried;
+            memcpy(hash->carry + carried, src, head);
+            memcpy(dest, src, head);
+            executable_hash_block(hash, hash->carry, hash->length / BUSTER_EXECUTABLE_HASH_BLOCK_BYTES);
+            hash->length += head;
+            dest += head;
+            src += head;
+            length -= head;
+        }
+        const __m512i key = executable_hash_key();
+        uint64_t used = 0;
+        uint64_t block = hash->length / BUSTER_EXECUTABLE_HASH_BLOCK_BYTES;
+        while (length - used >= BUSTER_EXECUTABLE_HASH_BLOCK_BYTES && block % BUSTER_EXECUTABLE_HASH_LANES != 0)
+        {
+            const __m512i v = _mm512_loadu_si512(src + used);
+            const uint64_t i = block % BUSTER_EXECUTABLE_HASH_LANES;
+            hash->accumulators[i] = executable_hash_round(hash->accumulators[i], v, key);
+            _mm512_storeu_si512((void*)(dest + used), v);
+            used += BUSTER_EXECUTABLE_HASH_BLOCK_BYTES;
+            block += 1;
+        }
+        __m512i a0 = hash->accumulators[0];
+        __m512i a1 = hash->accumulators[1];
+        __m512i a2 = hash->accumulators[2];
+        __m512i a3 = hash->accumulators[3];
+        __m512i a4 = hash->accumulators[4];
+        __m512i a5 = hash->accumulators[5];
+        __m512i a6 = hash->accumulators[6];
+        __m512i a7 = hash->accumulators[7];
+        const uint64_t strides = (length - used) / BUSTER_EXECUTABLE_HASH_STRIDE_BYTES;
+#pragma clang loop unroll(disable)
+        for (uint64_t s = 0; s < strides; s += 1)
+        {
+            const uint8_t* stride = src + used + s * BUSTER_EXECUTABLE_HASH_STRIDE_BYTES;
+            uint8_t* out = dest + used + s * BUSTER_EXECUTABLE_HASH_STRIDE_BYTES;
+            const __m512i b0 = _mm512_loadu_si512(stride + 0 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES);
+            const __m512i b1 = _mm512_loadu_si512(stride + 1 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES);
+            const __m512i b2 = _mm512_loadu_si512(stride + 2 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES);
+            const __m512i b3 = _mm512_loadu_si512(stride + 3 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES);
+            const __m512i b4 = _mm512_loadu_si512(stride + 4 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES);
+            const __m512i b5 = _mm512_loadu_si512(stride + 5 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES);
+            const __m512i b6 = _mm512_loadu_si512(stride + 6 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES);
+            const __m512i b7 = _mm512_loadu_si512(stride + 7 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES);
+            a0 = executable_hash_round(a0, b0, key);
+            a1 = executable_hash_round(a1, b1, key);
+            a2 = executable_hash_round(a2, b2, key);
+            a3 = executable_hash_round(a3, b3, key);
+            a4 = executable_hash_round(a4, b4, key);
+            a5 = executable_hash_round(a5, b5, key);
+            a6 = executable_hash_round(a6, b6, key);
+            a7 = executable_hash_round(a7, b7, key);
+            _mm512_storeu_si512((void*)(out + 0 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES), b0);
+            _mm512_storeu_si512((void*)(out + 1 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES), b1);
+            _mm512_storeu_si512((void*)(out + 2 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES), b2);
+            _mm512_storeu_si512((void*)(out + 3 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES), b3);
+            _mm512_storeu_si512((void*)(out + 4 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES), b4);
+            _mm512_storeu_si512((void*)(out + 5 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES), b5);
+            _mm512_storeu_si512((void*)(out + 6 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES), b6);
+            _mm512_storeu_si512((void*)(out + 7 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES), b7);
+        }
+        hash->accumulators[0] = a0;
+        hash->accumulators[1] = a1;
+        hash->accumulators[2] = a2;
+        hash->accumulators[3] = a3;
+        hash->accumulators[4] = a4;
+        hash->accumulators[5] = a5;
+        hash->accumulators[6] = a6;
+        hash->accumulators[7] = a7;
+        used += strides * BUSTER_EXECUTABLE_HASH_STRIDE_BYTES;
+        block += strides * BUSTER_EXECUTABLE_HASH_LANES;
+        while (length - used >= BUSTER_EXECUTABLE_HASH_BLOCK_BYTES)
+        {
+            const __m512i v = _mm512_loadu_si512(src + used);
+            const uint64_t i = block % BUSTER_EXECUTABLE_HASH_LANES;
+            hash->accumulators[i] = executable_hash_round(hash->accumulators[i], v, key);
+            _mm512_storeu_si512((void*)(dest + used), v);
+            used += BUSTER_EXECUTABLE_HASH_BLOCK_BYTES;
+            block += 1;
+        }
+        const uint64_t tail = length - used;
+        if (tail != 0)
+        {
+            memcpy(hash->carry, src + used, tail);
+            memcpy(dest + used, src + used, tail);
+        }
+        hash->length += length;
+    }
+    else
+    {
+        executable_hash_bytes(hash, src, length);
+        if (length != 0)
+        {
+            memcpy(dest, src, length);
         }
     }
 }
