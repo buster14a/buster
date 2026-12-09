@@ -2372,6 +2372,15 @@ static __attribute__((noinline, cold)) void tape_cc_static_label_check(TapeCC* c
     }
 }
 
+// Zero or more `__attribute__((...))` lists and asm labels at the current token.
+// Whether the string at `at` names a processor, as a target attribute's `arch=` does (#3820).
+static __attribute__((noinline, cold)) bool tape_cc_target_arch(const TapeCC* cc, uint32_t at)
+{
+    const TapeString* const string = cc->tape->strings + cc->data[at];
+    const char* const text = (const char*)cc->tape->string_bytes + string->offset;
+    return memmem(text, string->length, "arch=", 5) != NULL;
+}
+
 // An attribute's string arguments at its `(` where `arguments` says it has one (#4717): from `least` to `most` of them,
 // each one or more adjacent string literals (deprecated's message and replacement, error's, warn_unused_result's).
 // Anything else is clang's error ("expected string literal as argument", "takes one argument"). Past its `)`.
@@ -2409,15 +2418,6 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_strings(TapeCC* cc
     {
         tape_cc_bail(cc, "an attribute whose arguments aren't its string literals");
     }
-}
-
-// Zero or more `__attribute__((...))` lists and asm labels at the current token.
-// Whether the string at `at` names a processor, as a target attribute's `arch=` does (#3820).
-static __attribute__((noinline, cold)) bool tape_cc_target_arch(const TapeCC* cc, uint32_t at)
-{
-    const TapeString* const string = cc->tape->strings + cc->data[at];
-    const char* const text = (const char*)cc->tape->string_bytes + string->offset;
-    return memmem(text, string->length, "arch=", 5) != NULL;
 }
 
 // constructor, destructor, no_builtin and weakref, the last actions (#4252): one test in tape_cc_attributes' chain, in
