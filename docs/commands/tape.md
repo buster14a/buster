@@ -2219,14 +2219,22 @@ an undefined function only there links, as clang's does:
   constant-false `while` or `for` body, and the branches of an `if` whose constant clang doesn't fold (a pointer's, a
   floating one's, `x && 0`), are kept, as clang keeps them (`BUSTER_TAPE_REACH_KEPT`). A dropped relocation's type is 0
   and a dropped fixup's 1 until the unit's end takes them out, so that `label_refs`' indices hold.
-- Every call of a static function is a fixup now, defined yet or not (the unit's end patches it as before), so that the
-  unit's end (`tape_cc_unreached_end`) has every call: a function of external linkage, a `used` one
-  (`TapeCC.used_symbols`) and one a data section's relocation names (not from inside an internal object nothing names)
-  are the roots, and calls and addresses reach the rest. An unreached function's relocations and fixups are dropped,
-  and an undefined symbol only dropped ones named isn't referred to. A unit with aliases, weakrefs or asm labels keeps
-  its functions.
+- Every call of a static function is a fixup now, defined yet or not (the unit's end patches it as before), its
+  addend the caller's index, so that the unit's end (`tape_cc_unreached_end`) has every call: a function of external
+  linkage, a `used` one (`TapeCC.used_symbols`) and one a data section's relocation names (not from inside an internal
+  object nothing names) are the roots, and calls, then `.text`'s addresses (scanned only where an unreached function
+  is named at all), reach the rest. An unreached function's relocations and fixups are dropped, and an undefined
+  symbol only dropped ones named isn't referred to. The graph runs only where it can matter
+  (`tape_cc_unreached_matters`: an unnamed internal function's call or undefined reference, or a dropped reference to
+  an internal function). A unit where a symbol may be joined by name to an internal function (an alias, a weakref, a
+  labeled internal function, a label that spells one's name: `tape_cc_unreached_joined`) keeps its functions; glibc's
+  labeled declarations join none.
+- Its cost: sqlite3.c's hosted count moves +1.24% (`tools/ci/compile-count/tape-semantic-gaps.txt`, with #4451's
+  marks): the fixups of calls of defined functions and the graph, which sqlite3.c needs (`allocateSpace` is called only
+  after a return).
 - Not modeled: a label that only a jump from dead code reaches (clang's backend drops it; the path, like the full
-  pipeline, keeps it). A lane's snapshot refuses a preamble that dropped any or declared a `used` symbol.
+  pipeline, keeps it); a span's statements in a constant-false loop's body, which are kept; a closing brace's code (a
+  cleanup's call), which is kept. A lane's snapshot refuses a preamble that dropped any or declared a `used` symbol.
 
 `test-tape`'s `tape_test_unreached` compiles `tests/tape/unreached/dropped.c` (the shapes clang drops, after which code
 a jump reaches runs) and `kept.c` (eight that clang keeps, each its own undefined name).
@@ -2249,7 +2257,9 @@ conversion between (to a wider or an integer type) ends it, as it does clang's. 
   `vfmadd213`, `vfmsub213` or `vfnmadd213` makes the sum in the product's register; where the other operand's code
   followed it, a left product whose operands are constants, static objects or named locals, none volatile, with no
   assignment, `++`, `--` or call since (`tape_cc_fma_again`), is made again into the FMA from them and the first product
-  is left unused. The sum's other operand is converted first where it is an integer (`ms * 10.0 + *z - '0'`).
+  is left unused. The sum's other operand is converted first where it is an integer (`ms * 10.0 + *z - '0'`). A
+  product a unary operator, a cast or a conditional took since is another value, which no fusion takes
+  (`TapeCC.fma_slot` forgets it): such a sum leaves.
 - **Left** to the full pipeline (#1239), which fuses as clang does: every other shape (a negated product's sum, a
   compound assignment's, a vector's, a left product of computed operands that other code followed).
 
