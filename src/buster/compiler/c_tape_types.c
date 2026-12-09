@@ -39,7 +39,7 @@ static void tape_cc_window(TapeCC* cc)
 {
     Tape* const tape = cc->tape;
     if (__builtin_expect((cc->sec_huge_mask & (1u << 11)) == 0 && tape->pipe == NULL && tape->names != NULL &&
-                         (uint64_t)tape->names->count * sizeof(TapeValue) >= (UINT64_C(3) << 19), 0))
+                         (uint64_t)tape->names->count * sizeof(TapeValue) >= (UINT64_C(1) << 20), 0))
     {
         cc->sec_huge_mask |= (uint16_t)(1u << 11);
         const uint64_t safe_bind = (uint64_t)(BUSTER_TAPE_IDENT_SLOTS_MAX - 64u) * sizeof(TapeValue);
@@ -926,6 +926,9 @@ static const uint32_t tape_class_types[TAPE_CLASS_COUNT] = {
     [TAPE_CLASS_U64] = BUSTER_TAPE_T_ULONG,
     [TAPE_CLASS_F32] = BUSTER_TAPE_T_FLOAT,
     [TAPE_CLASS_F64] = BUSTER_TAPE_T_DOUBLE,
+    [TAPE_CLASS_CF32] = BUSTER_TAPE_T_CFLOAT,
+    [TAPE_CLASS_CF64] = BUSTER_TAPE_T_CDOUBLE,
+    [TAPE_CLASS_CF80] = BUSTER_TAPE_T_CLDOUBLE,
 };
 
 #if BUSTER_TAPE_DWARF
@@ -1066,11 +1069,33 @@ static __attribute__((noinline)) bool tape_cc_member_grow(TapeCC* cc)
         const uint32_t* const old_indexes = cc->member_indexes;
         TapeMemberBucket* const buckets = cc->member_buckets_other;
         uint32_t* const indexes = cc->member_indexes_other;
-        if (old_capacity >= 16384u && cc->member_buckets_other_used == 0 && cc->arena->spans == NULL && cc->arena->huge_way != BUSTER_TAPE_HUGE_NONE &&
+        if (old_capacity >= 8192u && cc->arena->spans == NULL && cc->arena->huge_way != BUSTER_TAPE_HUGE_NONE &&
             (((uintptr_t)buckets) & (BUSTER_TAPE_HUGE_PAGE - 1u)) == 0)
         {
+            const uint64_t used_bytes = (uint64_t)cc->member_buckets_other_used * sizeof(TapeMemberBucket);
             const uint64_t grow_bytes = ((uint64_t)(old_capacity * 2u) * sizeof(TapeMemberBucket) + BUSTER_TAPE_HUGE_PAGE - 1u) & ~(BUSTER_TAPE_HUGE_PAGE - 1u);
-            (void)tape_huge_span(buckets, grow_bytes, tape_arena_huge_way(cc->arena));
+            if (used_bytes == 0)
+            {
+                (void)tape_huge_span(buckets, grow_bytes, tape_arena_huge_way(cc->arena));
+            }
+            else
+            {
+                tape_arena_promote_huge_tail(cc->arena, buckets, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * sizeof(TapeMemberBucket), used_bytes);
+            }
+        }
+        if (old_capacity >= 32768u && cc->arena->spans == NULL && cc->arena->huge_way != BUSTER_TAPE_HUGE_NONE &&
+            (((uintptr_t)indexes) & (BUSTER_TAPE_HUGE_PAGE - 1u)) == 0)
+        {
+            const uint64_t used_idx = (uint64_t)cc->member_buckets_other_used * 16u;
+            const uint64_t grow_idx = ((uint64_t)(old_capacity * 2u) * 16u + BUSTER_TAPE_HUGE_PAGE - 1u) & ~(BUSTER_TAPE_HUGE_PAGE - 1u);
+            if (used_idx == 0)
+            {
+                (void)tape_huge_span(indexes, grow_idx, tape_arena_huge_way(cc->arena));
+            }
+            else
+            {
+                tape_arena_promote_huge_tail(cc->arena, indexes, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * 16u, used_idx);
+            }
         }
         if (cc->member_buckets_other_used != 0)
         {
@@ -2745,6 +2770,7 @@ static __attribute__((noinline, cold)) void tape_cc_atomic_type_name(TapeCC* cc)
 #define BUSTER_TAPE_SPEC_REFUSED   0x1000u // _Complex, _Atomic, _Float16 and __bf16: no layout on Tape
 #define BUSTER_TAPE_SPEC_INT128    0x2000u
 #define BUSTER_TAPE_SPEC_ATOMIC    0x4000u // _Atomic as a qualifier, with BUSTER_TAPE_SPEC_REFUSED (#4343)
+#define BUSTER_TAPE_SPEC_COMPLEX   0x8000u // _Complex: floating complex types lower on Tape (#4596)
 
 #define BUSTER_TAPE_SPEC_CONST     0x01u
 #define BUSTER_TAPE_SPEC_INLINE    0x02u
@@ -2869,7 +2895,20 @@ static uint32_t tape_cc_spec_type(TapeCC* cc, const TapeSpec* spec)
             case BUSTER_TAPE_SPEC_FLOAT: type = BUSTER_TAPE_T_FLOAT; signless = is_signed_or_unsigned; break;
             case BUSTER_TAPE_SPEC_DOUBLE: type = BUSTER_TAPE_T_DOUBLE; signless = is_signed_or_unsigned; break;
             case BUSTER_TAPE_SPEC_LONG | BUSTER_TAPE_SPEC_DOUBLE: type = BUSTER_TAPE_T_LDOUBLE; signless = is_signed_or_unsigned; break;
-            default: tape_cc_bail(cc, "type specifiers that don't combine"); break;
+            case BUSTER_TAPE_SPEC_COMPLEX | BUSTER_TAPE_SPEC_FLOAT: type = BUSTER_TAPE_T_CFLOAT; signless = is_signed_or_unsigned; break;
+            case BUSTER_TAPE_SPEC_COMPLEX | BUSTER_TAPE_SPEC_DOUBLE: type = BUSTER_TAPE_T_CDOUBLE; signless = is_signed_or_unsigned; break;
+            case BUSTER_TAPE_SPEC_COMPLEX | BUSTER_TAPE_SPEC_LONG | BUSTER_TAPE_SPEC_DOUBLE: type = BUSTER_TAPE_T_CLDOUBLE; signless = is_signed_or_unsigned; break;
+            default:
+                if ((bits & BUSTER_TAPE_SPEC_COMPLEX) != 0)
+                {
+                    // Integer _Complex (e.g. _Complex short) or bare _Complex: layout stays with the full pipeline.
+                    type = BUSTER_TAPE_T_UNKNOWN_LAYOUT;
+                }
+                else
+                {
+                    tape_cc_bail(cc, "type specifiers that don't combine");
+                }
+                break;
         }
         if (__builtin_expect(signless, 0))
         {
@@ -2929,6 +2968,10 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
             cc->pos += 1;
             break;
         case TAPE_KW_COMPLEX:
+            BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & BUSTER_TAPE_SPEC_COMPLEX) != 0);
+            spec->bits |= BUSTER_TAPE_SPEC_COMPLEX;
+            cc->pos += 1;
+            break;
         case TAPE_KW_SMALL_FLOAT:
         case TAPE_KW_ATOMIC:
             spec->bits |= BUSTER_TAPE_SPEC_REFUSED;
@@ -5792,13 +5835,13 @@ static bool tape_cc_abi_merge(const TapeCC* cc, uint8_t* abi, uint32_t type, uin
                 }
             }
         }
-        else if (cls == TAPE_CLASS_F80 || cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_F128)
+        else if (cls == TAPE_CLASS_F80 || cls == TAPE_CLASS_CF80 || cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_F128)
         {
             ok = false;
         }
         else
         {
-            const uint32_t part = tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT) ? BUSTER_TAPE_ABI_SSE : BUSTER_TAPE_ABI_INTEGER;
+            const uint32_t part = tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_CF32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_CF64)) ? BUSTER_TAPE_ABI_SSE : BUSTER_TAPE_ABI_INTEGER;
             for (uint64_t b = at; b < at + size; b += 4u - (b & 3u))
             {
                 const uint32_t shift = (uint32_t)(b / 4u) * 2u;
