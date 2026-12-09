@@ -16131,10 +16131,11 @@ static BUSTER_START_DATA uint64_t check_units_attested_last[CHECK_ATTESTED_SUMMA
 static Arena check_driver_type_arena(Arena* workspace, uint64_t bytes, uint64_t small)
 {
     Arena result = { 0 };
-    if (workspace != NULL && workspace->length <= workspace->small && bytes <= BUSTER_ARENA_SMALL_BYTES)
+    if (workspace != NULL && bytes <= (UINT64_C(4) << 20))
     {
         const uint64_t aligned = (workspace->length + BUSTER_TYPE_COLUMN_ALIGNMENT - 1) & ~(uint64_t)(BUSTER_TYPE_COLUMN_ALIGNMENT - 1);
-        if (aligned + bytes <= workspace->small)
+        const uint64_t limit = workspace->small > (UINT64_C(16) << 20) ? workspace->small : (UINT64_C(16) << 20);
+        if (aligned + bytes <= limit)
         {
             result.base = arena_push(workspace, bytes, BUSTER_TYPE_COLUMN_ALIGNMENT);
             result.capacity = bytes;
@@ -18498,21 +18499,27 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // arenas and defer the three 64 GB reservations (and 16 TB pool setup) until the full pipeline is actually entered
     // (#3743). A link and -S keep the reservations: the path puts a link's object, and -S's copy of the object and its
     // text, on `arena` and `scratch`, a unit's size that a stack buffer leaves to the full pipeline (#4473).
-    bool tape_hint = getenv("BUSTER_TAPE") != NULL && strcmp(getenv("BUSTER_TAPE"), "0") != 0;
+    bool tape_hint = getenv("BUSTER_NO_TAPE") == NULL;
     bool compile_only = false;
     bool assembly = false;
+    bool dependency_opt = false;
     uint64_t arg_bytes = 0;
     for (int i = 0; i < count; i += 1)
     {
-        if (!tape_hint && c_option_is(arguments[i], "--tape"))
+        if (c_option_is(arguments[i], "--no-tape"))
         {
-            tape_hint = true;
+            tape_hint = false;
         }
         compile_only = compile_only || c_option_is(arguments[i], "-c");
         assembly = assembly || c_option_is(arguments[i], "-S");
+        if (arguments[i][0] == '-' && arguments[i][1] == 'M')
+        {
+            dependency_opt = true;
+        }
         arg_bytes += strlen(arguments[i]) + 1u;
     }
-    const bool lean_arenas = tape_hint && compile_only && !assembly && !BUSTER_SANITIZER_RESOURCES && (warm_directory == NULL || warm_directory[0] == 0) &&
+    const bool lean_arenas = tape_hint && compile_only && !assembly && !dependency_opt && !BUSTER_SANITIZER_RESOURCES &&
+                             (warm_directory == NULL || warm_directory[0] == 0) &&
                              warm_flags == 0 && count <= 128 && arg_bytes <= 8192u && getenv("BUSTER_NO_DIRECT") == NULL;
     _Alignas(64) uint8_t lean_arena_buf[65536];
     _Alignas(64) uint8_t lean_scratch_buf[131072];
@@ -19731,7 +19738,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 tape_request.input_path = path;
                 tape_request.output_path = output;
                 tape_request.release = release;
-                tape_request.huge_way = !release ? (arena_pages_unadvised ? 2u : 1u) : 0u;
+                tape_request.huge_way = (!release && !lean_arenas) ? (arena_pages_unadvised ? 2u : 1u) : 0u;
                 tape_request.tape_pipe = tape_pipe;
                 tape_request.tape_pipe_thread = tape_piped != NULL && tape_piped[0] != 0;
                 tape_request.mark_stage = stage_clock != NULL ? check_driver_tape_mark_stage : NULL;
