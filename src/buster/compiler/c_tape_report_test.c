@@ -29,11 +29,11 @@ static const TapeTestReport tape_test_report_cases[] = {
 
 // The -Wall variant that reports (#4647, c_tape_wr.c): units the -Wall variant leaves, under -Wall -Wextra's families,
 // for an unused parameter (and the reporting variant's family) and that one says (c_tape_wall_report_test_cases.inc:
-// clang's standard error under -Wall -Wextra, frozen, as above), or leaves.
+// clang's standard error under -Wall -Wextra, frozen, as above), or leaves; and an empty unit (#4648), with -Wpedantic.
 static const TapeTestReport tape_test_wall_report_cases[] = {
 #include "buster/compiler/c_tape_wall_report_test_cases.inc"
 };
-#define BUSTER_TAPE_TEST_WALL_FAMILIES ((BUSTER_C_TAPE_WALL_SIGN_COMPARE << 1) - 1u)
+#define BUSTER_TAPE_TEST_WALL_FAMILIES ((BUSTER_C_TAPE_WALL_EMPTY_UNIT << 1) - 1u)
 
 // The headers the cases include, under the cases' directory: beside the unit, through two more includes into a
 // search directory, and in a system directory, of which clang says nothing.
