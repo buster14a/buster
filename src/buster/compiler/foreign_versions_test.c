@@ -47,8 +47,10 @@ static bool foreign_versions_test_build(const char* directory, ForeignTestTally*
         { "int foo(void);\nint a_func(void) { return foo(); }\n", "", "libNeeded.so", "libfv_p.so", "libfv_needed.so" },
         { "int foo(void);\nint bar(void);\nint a_func(void) { return foo() + bar(); }\n", "", "libNeededTwo.so", "libfv_p.so", "libfv_needed_two.so" },
         { "int helper(void);\nint foo(void) { return helper(); }\nint bar(void) { return 61; }\n", "", "libHelper.so", "", "libfv_helper.so" },
+        // libP.so by its soname's file, off the line, where GNU ld's DT_NEEDED search finds it through -rpath (#4325).
+        { "int foo(void) { return 19; }\n", "", "libP.so", "", "fv_search/libP.so" },
     };
-    static const char* const directories[] = { "fv_old", "fv_v1only", "fv_v2only", "fv_c" };
+    static const char* const directories[] = { "fv_old", "fv_v1only", "fv_v2only", "fv_c", "fv_search" };
     ForeignTestPath path;
     ForeignTestPath output;
     ForeignTestPath errors;
@@ -183,7 +185,9 @@ static ForeignVersionsTestOutcome foreign_versions_test_outcome(const Foreign* f
     };
     if (foreign->failure.error == FOREIGN_ERROR_LIBRARY_UNDEFINED)
     {
-        const ForeignLibrary* library = &foreign->libraries[foreign->failure.library];
+        // A library GNU ld's search loaded off the line (Foreign.searched) comes past the line's.
+        const uint32_t l = foreign->failure.library;
+        const ForeignLibrary* library = l < foreign->library_count ? &foreign->libraries[l] : &foreign->searched[l - foreign->library_count];
         const ImportReferences* references = &library->library.references;
         const String8 version = library->versions.reference_versions[foreign->failure.reference];
         snprintf(result.reference, sizeof(result.reference), "%.*s%s%.*s", (int)references->length[foreign->failure.reference],
@@ -230,6 +234,8 @@ static void foreign_versions_test_unversioned(const char* directory, Arena* aren
         // An archive after the libraries, whose member cannot load for foo while a preceding library exports it.
         const char* archive;
         bool unchecked;
+        // -rpath's directory under the test's, or 0 for none (ForeignCommand.runpath).
+        const char* runpath;
         ForeignError error;
         uint32_t library;
         const char* reference;
@@ -292,15 +298,31 @@ static void foreign_versions_test_unversioned(const char* directory, Arena* aren
             .libraries = { "libfv_needed.so", "libfv_p.so" },
             .needed = "10",
         },
+        // GNU ld's DT_NEEDED search (#4325) finds no libP.so here, warns, and refuses the reference all the same.
         {
-            .name = "a DT_NEEDED dependency absent from the link exempts the missing reference",
+            .name = "a DT_NEEDED dependency no search finds leaves the missing reference an error",
             .libraries = { "libfv_needed.so" },
+            .error = FOREIGN_ERROR_LIBRARY_UNDEFINED,
+            .reference = "foo",
+        },
+        {
+            .name = "a missing dependency exempts no reference",
+            .libraries = { "libfv_needed_two.so" },
+            .error = FOREIGN_ERROR_LIBRARY_UNDEFINED,
+            .reference = "foo",
+        },
+        {
+            .name = "a DT_NEEDED dependency the search finds through -rpath provides the reference",
+            .libraries = { "libfv_needed.so" },
+            .runpath = "fv_search",
             .needed = "1",
         },
         {
-            .name = "a missing dependency exempts every reference, including one it did not satisfy",
+            .name = "a dependency the search finds leaves a name it lacks an error",
             .libraries = { "libfv_needed_two.so" },
-            .needed = "1",
+            .runpath = "fv_search",
+            .error = FOREIGN_ERROR_LIBRARY_UNDEFINED,
+            .reference = "bar",
         },
         {
             .name = "a present DT_NEEDED dependency leaves an unrelated missing reference an error",
@@ -487,6 +509,8 @@ static void foreign_versions_test_unversioned(const char* directory, Arena* aren
         foreign_test_expect(tally, ready, "prepare the unversioned command", cases[k].name);
         command.library_versions = !cases[k].unchecked;
         command.partition_records = BUSTER_FOREIGN_TEST_PARTITION_RECORDS;
+        char* runpath = cases[k].runpath != 0 ? foreign_test_path(directory, cases[k].runpath, arena) : 0;
+        command.runpath = runpath != 0 ? (String8){ .pointer = runpath, .length = strlen(runpath) } : (String8){ 0 };
         for (uint32_t path = 0; ready && path < 2; path += 1)
         {
             for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
@@ -534,7 +558,8 @@ static bool foreign_versions_test(const char* directory, Arena* arena)
         { "libA's foo@V1, a libB of foo@@V2 alone: refused", false, false, "fv_v2only", true, FOREIGN_ERROR_LIBRARY_UNDEFINED, "foo@V1", 0 },
         { "libA's foo@V1, libC's foo@@V1, a libB of foo@@V2 alone, which lacks V1: refused", false, true, "fv_v2only", true, FOREIGN_ERROR_LIBRARY_VERSION, "V1", 0 },
         { "the same without library_versions: linked, as link-foreign links it", false, true, "fv_v2only", false, FOREIGN_ERROR_NONE, "", "100" },
-        { "libA's foo@V1 without a libB on the line: linked, libA's references unchecked", false, false, 0, true, FOREIGN_ERROR_NONE, "", "1" },
+        // GNU ld's DT_NEEDED search finds no libB.so (#4325): refused, as GNU ld refuses it.
+        { "libA's foo@V1 without a libB on the line or found: refused", false, false, 0, true, FOREIGN_ERROR_LIBRARY_UNDEFINED, "foo@V1", 0 },
     };
     ForeignTestPath detail;
     char copies_needed[BUSTER_FOREIGN_VERSIONS_TEST_COPIES + 8] = { 0 };

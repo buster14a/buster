@@ -68,6 +68,38 @@ static unsigned long sizeof_difference(void)
     return sizeof(a - a);
 }
 
+// A postfix operator takes the sum's parentheses (#4604): Lua's ldump.c's dumpVector, `sizeof((buff + DIBS - n)[0])`.
+static unsigned long sizeof_subscript(long n)
+{
+    char buff[8];
+    return sizeof((buff + 8 - n)[0]);
+}
+
+static unsigned long sizeof_subscript_bare(void)
+{
+    short a[4];
+    return sizeof (a + 1)[0];
+}
+
+struct pair
+{
+    int x;
+    char y;
+};
+
+static unsigned long sizeof_member(void)
+{
+    struct pair p[2];
+    return sizeof((p + 1)->y);
+}
+
+// A later + of the sum's pointer: clang reads only the outer operator, whose operand is no array.
+static unsigned long sizeof_later_sum(void)
+{
+    short a[4];
+    return sizeof(a + 0 + 1);
+}
+
 long run(long x)
 {
     int k = 0;
@@ -85,5 +117,9 @@ long run(long x)
     sum += (long)sizeof_array();
     sum += (long)sizeof_element();
     sum += (long)sizeof_difference();
+    sum += (long)sizeof_subscript(x);
+    sum += (long)sizeof_subscript_bare();
+    sum += (long)sizeof_member();
+    sum += (long)sizeof_later_sum();
     return sum;
 }

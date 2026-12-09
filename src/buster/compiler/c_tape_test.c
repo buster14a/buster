@@ -285,6 +285,12 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "sizeof of an array + 1 in two more parentheses (#4604)",
+        .source_path = "tests/tape/warnings/sizeof-array-decay-parens.c",
+        .reason = "an array + or - made a pointer, as sizeof's operand (-Wsizeof-array-decay)",
+        .loud = true,
+    },
+    {
         .name = "#pragma once in the main file (#4333)",
         .source_path = "tests/tape/warnings/pragma-once.c",
         .reason = "#pragma once in the main file (-Wpragma-once-outside-header)",
@@ -838,6 +844,30 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source_path = "tests/tape/specifiers/packed-arguments.c",
         .reason = "a packed attribute with arguments",
         .loud_too = true,
+    },
+    {
+        .name = "a quiet comparison builtin of an int leaves (#4253)",
+        .source_path = "tests/tape/machine-builtins/compare-int.c",
+        .reason = "a quiet comparison builtin of something but two floats or doubles",
+        .loud_too = true,
+    },
+    {
+        .name = "__builtin_frame_address of a variable level leaves (#4253)",
+        .source_path = "tests/tape/machine-builtins/frame-variable.c",
+        .reason = "a machine builtin's arguments the path doesn't take",
+        .loud_too = true,
+    },
+    {
+        .name = "__builtin_frame_address of a caller's frame leaves (#4253)",
+        .source_path = "tests/tape/machine-builtins/frame-caller.c",
+        .reason = "a machine builtin's arguments the path doesn't take",
+        .loud_too = true,
+    },
+    {
+        .name = "a quiet comparison builtin's unused value is -Wunused-value (#4253)",
+        .source_path = "tests/tape/machine-builtins/compare-unused.c",
+        .reason = "a statement's value without an effect",
+        .loud = true,
     },
     {
         .name = "memcpy of four bytes into a two-byte array leaves (#4293)",
@@ -1420,16 +1450,34 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    goto *x;\n    return x;\n}\n",
     },
     {
-        .name = "inline assembly of a template the path has no row for",
-        .source = "long run(long x)\n{\n    __asm__(\"nop\");\n    return x;\n}\n",
+        .name = "inline assembly whose template the assembler refuses (#4247)",
+        .source = "long run(long x)\n{\n    __asm__ volatile(\"outb %%al, %%dx\" : : \"a\"(x), \"d\"(x));\n    return x;\n}\n",
+        .reason = "inline assembly the assembler refuses",
     },
     {
-        .name = "inline assembly whose operands aren't its template's",
-        .source = "long run(long x)\n{\n    unsigned long r;\n    __asm__(\"syscall\" : \"=a\"(r) : \"D\"(x) : \"rcx\", \"r11\");\n    return (long)r;\n}\n",
+        .name = "inline assembly with an x87 operand of any register, f (#4247)",
+        .source = "double run(double x)\n{\n    __asm__(\"fadd %1, %0\" : \"+t\"(x) : \"f\"(x));\n    return x;\n}\n",
+        .reason = "an asm constraint the path doesn't place",
     },
     {
-        .name = "inline assembly with a register output that isn't a local",
-        .source = "long kept;\nlong run(long x)\n{\n    __asm__(\"mov %%fs:0,%0\" : \"=r\"(kept));\n    return x + kept;\n}\n",
+        .name = "inline assembly that calls a symbol (#4247)",
+        .source = "long elsewhere(long);\nlong run(long x)\n{\n    long r;\n    __asm__ volatile(\"call elsewhere\" : \"=a\"(r) : \"D\"(x) : \"rcx\", \"rdx\", \"rsi\", \"r8\", \"r9\", \"r10\", \"r11\", \"memory\");\n    return r;\n}\n",
+        .reason = "names a symbol the path doesn't place",
+    },
+    {
+        .name = "inline assembly that defines a label the object would name (#4247)",
+        .source = "long run(long x)\n{\n    __asm__ volatile(\"named_here:\");\n    return x;\n}\n",
+        .reason = "names a symbol the path doesn't place",
+    },
+    {
+        .name = "inline assembly with a register variable of a register the path doesn't place (#4247)",
+        .source = "long run(long x)\n{\n    register char r __asm__(\"ah\") = (char)x;\n    __asm__(\"incb %0\" : \"+q\"(r));\n    return r;\n}\n",
+        .reason = "an operand of inline assembly the path doesn't take",
+    },
+    {
+        .name = "an asm goto under a cleanup (#4247)",
+        .source = "static void done(long* p) { (void)p; }\nlong run(long x)\n{\n    {\n        long k __attribute__((cleanup(done))) = x;\n        __asm__ goto(\"jmp %l0\" : : : : out);\n        return k;\n    }\nout:\n    return x;\n}\n",
+        .reason = "an asm goto under a cleanup",
     },
     {
         .name = "an alias of a name the unit only declares",
@@ -1444,20 +1492,168 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long target(long) __asm__(\"renamed_target\");\nlong target(long v) { return v; }\nlong other(long) __attribute__((alias(\"target\")));\nlong run(long x)\n{\n    return other(x);\n}\n",
     },
     {
+        .name = "an alias on a tentative definition with external linkage (clang's error, #4245)",
+        .source = "long kept = 1;\nlong view __attribute__((alias(\"kept\")));\nlong run(long x)\n{\n    return x + view;\n}\n",
+        .reason = "an alias on an object's definition with external linkage (clang's error)",
+    },
+    {
+        .name = "an alias's tentative definition declared again (clang's error, #4245)",
+        .source = "long kept = 1;\nlong view;\nlong view __attribute__((alias(\"kept\")));\nlong run(long x)\n{\n    return x + view;\n}\n",
+        .reason = "an alias on an object's definition with external linkage (clang's error)",
+    },
+    {
+        .name = "a weakref declared in a block (clang's error, #4245)",
+        .source = "long run(long x)\n{\n    extern long here(long) __attribute__((weakref(\"there\")));\n    return x;\n}\n",
+    },
+    {
+        .name = "a weakref of a name with external linkage (clang's error, #4245)",
+        .source = "long here(long) __attribute__((weakref(\"there\")));\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a weakref of a name with external linkage (clang's error)",
+    },
+    {
+        .name = "a weakref without the name it stands for (clang's error, #4245)",
+        .source = "static long here(long) __attribute__((weakref));\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a weakref without the name it stands for (clang's error)",
+    },
+    {
+        .name = "a weakref's definition (clang's error, #4245)",
+        .source = "static long here __attribute__((weakref(\"there\"))) = 3;\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a weakref's definition (clang's error)",
+    },
+    {
+        .name = "a weakref beside weak (clang's error, #4245)",
+        .source = "static long here(long) __attribute__((weakref(\"there\"), weak));\nlong run(long x)\n{\n    return x;\n}\n",
+    },
+    {
+        .name = "a weakref of a name used before it (#4245)",
+        .source = "static long here(long);\nlong run(long x)\n{\n    return x + (here != 0);\n}\nstatic long here(long) __attribute__((weakref(\"there\")));\n",
+    },
+    {
+        .name = "a declaration of a weakref's name after the weakref (#4245)",
+        .source = "static long here(long) __attribute__((weakref(\"there\")));\nstatic long here(long);\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a declaration of a weakref's name after the weakref",
+    },
+    {
+        .name = "a weakref of an object of an incomplete array type (clang's error, #4245)",
+        .source = "static long here[] __attribute__((weakref(\"there\")));\nlong run(long x)\n{\n    return x + here[0];\n}\n",
+        .reason = "a weakref of an object of a type the path doesn't lay out (an incomplete type)",
+    },
+    {
+        .name = "an object's weakref of a function (#4245)",
+        .source = "long there(long v) { return v; }\nstatic long here __attribute__((weakref(\"there\")));\nlong run(long x)\n{\n    return x + here;\n}\n",
+        .reason = "a weakref of a function by an object, or of an object by a function, or of a thread-local",
+    },
+    {
+        .name = "a musttail call of another signature (clang's error, #4245)",
+        .source = "long f(long, long);\nlong run(long x)\n{\n    __attribute__((musttail)) return f(x, 1);\n}\n",
+        .reason = "a musttail call of a function whose type isn't the caller's",
+    },
+    {
+        .name = "a musttail return past a cleanup (clang's error, #4245)",
+        .source = "long f(long);\nstatic void done(long* p) { (void)p; }\nlong run(long x)\n{\n    long c __attribute__((cleanup(done))) = x;\n    __attribute__((musttail)) return f(c);\n}\n",
+        .reason = "a musttail return past a cleanup (clang's error)",
+    },
+    {
+        .name = "a musttail attribute on a declaration (#4245)",
+        .source = "long f(long) __attribute__((musttail));\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a musttail attribute on a declaration",
+    },
+    {
+        .name = "a musttail return of something but a call (clang's error, #4245)",
+        .source = "long f(long);\nlong run(long x)\n{\n    __attribute__((musttail)) return f(x) + 1;\n}\n",
+        .reason = "a musttail return whose expression isn't one call the path makes a jump",
+    },
+    {
+        .name = "a musttail return with a call in an argument (#4245)",
+        .source = "long f(long);\nlong run(long x)\n{\n    __attribute__((musttail)) return f(f(x));\n}\n",
+        .reason = "a musttail return whose expression isn't one call the path makes a jump",
+    },
+    {
+        .name = "a musttail return through an indexed table, the general call's (#4245)",
+        .source = "typedef long fn(long);\nextern fn* table[2];\nlong run(long x)\n{\n    __attribute__((musttail)) return table[x & 1](x);\n}\n",
+        .reason = "a musttail return whose call the path doesn't make a jump",
+    },
+    {
+        .name = "a musttail attribute on a statement but a return (clang's error, #4245)",
+        .source = "long f(long);\nlong run(long x)\n{\n    __attribute__((musttail)) f(x);\n    return x;\n}\n",
+        .reason = "a musttail attribute on anything but a return of a call (clang's error)",
+    },
+    {
         .name = "a computed goto in a function that takes no label's address",
         .source = "long run(long x)\n{\n    void* place = (void*)x;\n    goto *place;\n}\n",
     },
+    // typeof and __auto_type (#4249): what isn't read ahead of its specifiers, and clang's errors.
     {
-        .name = "typeof of an expression",
-        .source = "long run(long x)\n{\n    __typeof__(x + 1) y = x;\n    return y;\n}\n",
+        .name = "typeof of an expression in a member's type",
+        .source = "long run(long x)\n{\n    struct { __typeof__(x + 1) m; } s = { x };\n    return s.m;\n}\n",
+        .reason = "where it isn't read ahead",
     },
     {
-        .name = "typeof of a type name that isn't a typedef's",
-        .source = "long run(long x)\n{\n    __typeof__(long) y = x;\n    return y;\n}\n",
+        .name = "typeof of an expression after a qualifier in a cast",
+        .source = "long run(long x)\n{\n    long y = (const __typeof__(x + 1))x;\n    return y;\n}\n",
+        .reason = "where it isn't read ahead",
     },
     {
-        .name = "__auto_type",
-        .source = "long run(long x)\n{\n    __auto_type y = x;\n    return y;\n}\n",
+        .name = "typeof of an expression in a parameter's type",
+        .source = "static long g;\nstatic long f(__typeof__(g + 1) a)\n{\n    return a;\n}\nlong run(long x)\n{\n    return f(x);\n}\n",
+        .reason = "where it isn't read ahead",
+    },
+    {
+        .name = "__auto_type with two declarators (clang takes them where both deduce one type)",
+        .source = "long run(long x)\n{\n    __auto_type a = x, b = x + 1;\n    return a + b;\n}\n",
+        .reason = "__auto_type with more than one declarator",
+    },
+    {
+        .name = "__auto_type with two declarators in a statement expression",
+        .source = "long run(long x)\n{\n    long y = ({ __auto_type a = x, b = 2L; a + b; });\n    return y;\n}\n",
+        .reason = "__auto_type with more than one declarator",
+    },
+    {
+        .name = "__auto_type without an initializer (clang's error)",
+        .source = "long run(long x)\n{\n    __auto_type y;\n    y = x;\n    return y;\n}\n",
+        .reason = "where it isn't read ahead",
+    },
+    {
+        .name = "an effect in typeof's operand inside sizeof's (wider than clang, which questions sizeof's own operand alone)",
+        .source = "long run(long x)\n{\n    return (long)sizeof((__typeof__(x++))1) + x;\n}\n",
+        .reason = "-Wunevaluated-expression",
+    },
+    {
+        .name = "an __auto_type object named in its own initializer (clang's error), an outer one of its name in scope",
+        .source = "long run(long x)\n{\n    {\n        __auto_type x = x + 1;\n        return x;\n    }\n}\n",
+        .reason = "an __auto_type object named in its own initializer",
+    },
+    {
+        .name = "typeof of a bit-field (clang's error)",
+        .source = "struct S { int b : 3; };\nlong run(long x)\n{\n    struct S s = { 1 };\n    __typeof__(s.b) y = 2;\n    return y + x;\n}\n",
+        .reason = "typeof of a bit-field",
+    },
+    {
+        .name = "__auto_type of a bit-field (clang's error)",
+        .source = "struct S { int b : 3; };\nlong run(long x)\n{\n    struct S s = { 1 };\n    __auto_type y = s.b;\n    return y + x;\n}\n",
+        .reason = "__auto_type of a bit-field",
+    },
+    {
+        .name = "typeof of a type name whose pointer is const itself, assigned (clang's error)",
+        .source = "long run(long x)\n{\n    __typeof__(long* const) p = &x;\n    p = 0;\n    return x;\n}\n",
+        .reason = "typeof of a type name with a pointer const itself",
+    },
+    {
+        .name = "a comma operator in typeof's operand in a cast",
+        .source = "long run(long x)\n{\n    return (__typeof__(x, 1))x;\n}\n",
+        .reason = "a comma operator in typeof's operand",
+    },
+    {
+        // (#4296: clang evaluates an operand of a variably modified type, whose effects the full pipeline drops. The
+        // path reads typeof's operand ahead, unevaluated: it leaves.)
+        .name = "typeof of an operand of a variably modified type, with an effect",
+        .source = "long run(long n)\n{\n    int a[n];\n    int i = 0;\n    __typeof__(*(i++, &a)) b;\n    return (long)sizeof b + 100 * i;\n}\n",
+        .reason = "typeof of an operand of a variably modified type",
+    },
+    {
+        .name = "__auto_type of a pointer to a variable length array",
+        .source = "long run(long n)\n{\n    int a[n];\n    __auto_type p = &a;\n    return (long)sizeof *p;\n}\n",
+        .reason = "__auto_type of a variably modified type",
     },
     {
         .name = "a long double constant past the type's largest value",
@@ -1700,8 +1896,9 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "typedef int v4qi __attribute__((mode(QI), vector_size(4)));\nlong run(long x)\n{\n    return x + (long)sizeof(v4qi);\n}\n",
     },
     {
-        .name = "inline assembly the path doesn't recognize",
-        .source = "long run(long x)\n{\n    __asm__ __volatile__(\"nop\");\n    return x;\n}\n",
+        .name = "inline assembly that moves to another section (#4247)",
+        .source = "long run(long x)\n{\n    __asm__ __volatile__(\".pushsection .rodata.tape_test\\n\\t.byte 1\\n\\t.popsection\\n\\tnop\");\n    return x;\n}\n",
+        .reason = "inline assembly with directives the path doesn't place",
     },
     {
         .name = "a packed bit-field across more than eight bytes",
@@ -3073,12 +3270,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "__builtin_nan of a payload that isn't a number, in a static initializer",
         .source = "double value = __builtin_nan(\"1.5\");\n",
         .reason = "a NaN builtin whose payload string clang doesn't read: a call at run time",
-    },
-    {
-        // (#4208: the full pipeline converts a 128-bit integer to a float with one rounding.)
-        .name = "an __int128 constant converted to float",
-        .source = "float f(void) { return (float)(__int128)0x4000004000000001LL; }\n",
-        .reason = "a conversion of a 128-bit integer the path doesn't make",
     },
     {
         .name = "__builtin_infl given an argument",
@@ -5554,6 +5745,42 @@ static bool tape_test_typed_symbol(const uint8_t* object, uint64_t size, const c
     return result;
 }
 
+// How many entries of the object's symbol table are named `name`, of any type, defined or not; `found` is the last.
+static uint32_t tape_test_named_symbols(const uint8_t* object, uint64_t size, const char* name, Elf64_Sym* found)
+{
+    uint32_t count = 0;
+    Elf64_Ehdr header;
+    const uint64_t name_bytes = strlen(name) + 1u;
+    if (size >= sizeof(header))
+    {
+        memcpy(&header, object, sizeof(header));
+        const bool readable = header.e_shentsize == sizeof(Elf64_Shdr) && header.e_shoff <= size && (size - header.e_shoff) / sizeof(Elf64_Shdr) >= header.e_shnum;
+        for (uint32_t i = 0; i < header.e_shnum && readable; i += 1)
+        {
+            Elf64_Shdr symbols;
+            memcpy(&symbols, object + header.e_shoff + i * sizeof(Elf64_Shdr), sizeof(symbols));
+            if (symbols.sh_type == SHT_SYMTAB && symbols.sh_link < header.e_shnum && symbols.sh_offset <= size && size - symbols.sh_offset >= symbols.sh_size)
+            {
+                Elf64_Shdr strings;
+                memcpy(&strings, object + header.e_shoff + symbols.sh_link * sizeof(Elf64_Shdr), sizeof(strings));
+                const bool named = strings.sh_offset <= size && size - strings.sh_offset >= strings.sh_size;
+                for (uint64_t k = 0; k < symbols.sh_size / sizeof(Elf64_Sym) && named; k += 1)
+                {
+                    Elf64_Sym symbol;
+                    memcpy(&symbol, object + symbols.sh_offset + k * sizeof(Elf64_Sym), sizeof(symbol));
+                    const bool fits = symbol.st_name < strings.sh_size && strings.sh_size - symbol.st_name >= name_bytes;
+                    if (fits && memcmp(object + strings.sh_offset + symbol.st_name, name, (size_t)name_bytes) == 0)
+                    {
+                        *found = symbol;
+                        count += 1;
+                    }
+                }
+            }
+        }
+    }
+    return count;
+}
+
 // The function `name`'s entry in the object's symbol table: false where it has none.
 static bool tape_test_function_symbol(const uint8_t* object, uint64_t size, const char* name, Elf64_Sym* found)
 {
@@ -5631,6 +5858,7 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
         .tape_pipe_thread = tape_test_pipe_thread,
         .out_bail_reason = bail,
         .out_pipe_windows = tape_test_pipe_ways,
+        .assemble = c_tape_assemble,
     };
     *bail = NULL;
     (void)unlink(paths->object);
@@ -8292,6 +8520,74 @@ static bool tape_test_no_builtin(TapeTestPaths* paths, const char* tape_log)
     return ok;
 }
 
+// Library builtins (#4253): `__builtin_memset` and its kin called as the library function, by the driver, whose
+// library prototypes (CTapeRequest.library_prototype) the path reads them by. The program's functions are its own
+// (the loader resolves no library) and its result clang 23.1's at -O0, at -O2 -fwrapv and under UBSan; each other unit
+// leaves for the reason given: the checks of the library function's call, and the builtins that aren't its call.
+static bool tape_test_library_builtins(TapeTestPaths* paths, const char* tape_log)
+{
+    static const struct
+    {
+        const char* source;
+        const char* reason;
+        int64_t result;
+    } cases[] = {
+        { "tests/tape/library-builtins/calls.c", NULL, INT64_C(2983776400295112766) },
+        { "tests/tape/library-builtins/file.c", NULL, 0 },
+        { "tests/tape/library-builtins/file-format.c", "-Wformat", 0 },
+        { "tests/tape/library-builtins/declared-after.c", "a library function declared after its builtin's call", 0 },
+        { "tests/tape/library-builtins/comparison.c", "a name that isn't declared", 0 },
+        { "tests/tape/library-builtins/alloca.c", "a name that isn't declared", 0 },
+        { "tests/tape/library-builtins/fortify.c", "-Wfortify-source", 0 },
+        { "tests/tape/library-builtins/format.c", "-Wformat", 0 },
+        { "tests/tape/library-builtins/sizeof-pointer.c", "-Wsizeof-pointer-memaccess", 0 },
+        { "tests/tape/library-builtins/zero-size.c", "a memset call with a zero size", 0 },
+        { "tests/tape/library-builtins/absolute.c", "-Wabsolute-value", 0 },
+        { "tests/tape/library-builtins/not-called.c", "the address of something that isn't an object", 0 },
+    };
+    bool ok = true;
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-O0", (char*)cases[i].source, (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        int status = -1;
+        fflush(stderr);
+        const int saved = dup(2);
+        const int quiet = open("/dev/null", O_WRONLY);
+        if (saved >= 0 && quiet >= 0 && dup2(quiet, 2) == 2)
+        {
+            status = tape_test_driver(arguments, 6, tape_log);
+            (void)dup2(saved, 2);
+        }
+        if (saved >= 0)
+        {
+            close(saved);
+        }
+        if (quiet >= 0)
+        {
+            close(quiet);
+        }
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool has_reason = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, cases[i].reason, &has_reason);
+        bool passed = cases[i].reason == NULL ? status == 0 && by_tape && lines == 0 : !by_tape && lines == 1u && has_reason;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: library builtins, %s: status %d, the object %s, %u lines of the tape path's reasons%s\n", cases[i].source, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, has_reason ? "" : " (not the expected one)");
+        }
+        else if (cases[i].result != 0)
+        {
+            passed = tape_test_call(object, size, cases[i].source, 7, cases[i].result);
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    return ok;
+}
+
 // The driver's gate (#4251): the options it no longer names. The instrumentation and layout options check_request_refusal
 // refuses where code is emitted are refused before the gate, by either path: no object, no reason in the log. A command
 // with -fno-omit-frame-pointer (or -mno-omit-leaf-frame-pointer) is the path's, whose every function begins with
@@ -10512,6 +10808,79 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         free(object);
         ok = ok && passed;
     }
+    // weakref (#4245): weakrefs of a static function, of a global one (weakref beside alias), of a static object
+    // through its address, of two names (the first is the one), of a function defined after a static declaration
+    // and an extern one, compared with null; and a static alias of a static tentative object. The run's 2101713 is
+    // clang's at -O0, at -O2 with -fwrapv and under its undefined-behaviour sanitizer. A weakref's name has no symbol
+    // of its own: its uses are the target's.
+    if (started)
+    {
+        static const char source[] =
+            "static long local_target(long v) { return v + 3; }\n"
+            "long global_target(long v) { return v * 2; }\n"
+            "static long storage = 5;\n"
+            "static long call_local(long) __attribute__((weakref(\"local_target\")));\n"
+            "static long call_global(long) __attribute__((weakref, alias(\"global_target\")));\n"
+            "static long view __attribute__((weakref(\"storage\")));\n"
+            "static long counter;\n"
+            "static long counter_copy __attribute__((alias(\"counter\")));\n"
+            "static long twice(long) __attribute__((weakref(\"local_target\"), weakref(\"global_target\")));\n"
+            "static long later(long);\n"
+            "extern long later(long) __attribute__((weakref(\"defined_later\")));\n"
+            "long defined_later(long v) { return v - 1; }\n"
+            "long run(long x)\n"
+            "{\n"
+            "    long (*p)(long) = call_global;\n"
+            "    long *where = &view;\n"
+            "    *where += x;\n"
+            "    counter_copy = x * 7;\n"
+            "    return call_local(x) + p(x) * 10 + storage * 100 + counter * 1000 + twice(x) * 10000 + later(x) * 100000 + (call_local != 0) * 1000000;\n"
+            "}\n";
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, source, sizeof(source) - 1u) ? tape_test_objects(&paths, "weakref", &size) : NULL;
+        Elf64_Sym symbol;
+        const bool unnamed = object != NULL && tape_test_named_symbols(object, size, "call_local", &symbol) == 0 && tape_test_named_symbols(object, size, "call_global", &symbol) == 0 &&
+                             tape_test_named_symbols(object, size, "view", &symbol) == 0 && tape_test_named_symbols(object, size, "twice", &symbol) == 0 &&
+                             tape_test_named_symbols(object, size, "later", &symbol) == 0;
+        const bool passed = unnamed && tape_test_call(object, size, "weakref", 10, 2101713);
+        if (object != NULL && !passed)
+        {
+            fprintf(stderr, "test-tape: weakref: %s\n", unnamed ? "the run's result" : "a weakref's name has a symbol");
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    // weakref's symbols (#4245): weakrefs of names the unit doesn't define are one weak undefined symbol a name (two
+    // weakrefs of one, an object's), a name the unit also refers to by a declaration of its own is a global one, and
+    // an unused weakref's name has none, as clang's object has them.
+    if (started)
+    {
+        static const char source[] =
+            "static long helper(long) __attribute__((weakref(\"weak_helper\")));\n"
+            "static long helper_again(long) __attribute__((weakref(\"weak_helper\")));\n"
+            "static long data __attribute__((weakref(\"weak_data\")));\n"
+            "static long direct_ref(long) __attribute__((weakref(\"strong_helper\")));\n"
+            "long strong_helper(long);\n"
+            "static long unused(long) __attribute__((weakref(\"never_named\")));\n"
+            "long use(long x) { return helper(x) + helper_again(x) + data + direct_ref(x) + strong_helper(x) + (helper != 0); }\n";
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, source, sizeof(source) - 1u) ? tape_test_objects(&paths, "weakref's symbols", &size) : NULL;
+        Elf64_Sym weak_helper;
+        Elf64_Sym weak_data;
+        Elf64_Sym strong_helper;
+        Elf64_Sym other;
+        const bool passed = object != NULL && tape_test_named_symbols(object, size, "weak_helper", &weak_helper) == 1 && tape_test_named_symbols(object, size, "weak_data", &weak_data) == 1 &&
+                            tape_test_named_symbols(object, size, "strong_helper", &strong_helper) == 1 && tape_test_named_symbols(object, size, "never_named", &other) == 0 &&
+                            tape_test_named_symbols(object, size, "helper", &other) == 0 && tape_test_named_symbols(object, size, "data", &other) == 0 &&
+                            ELF64_ST_BIND(weak_helper.st_info) == STB_WEAK && weak_helper.st_shndx == SHN_UNDEF && ELF64_ST_BIND(weak_data.st_info) == STB_WEAK &&
+                            weak_data.st_shndx == SHN_UNDEF && ELF64_ST_BIND(strong_helper.st_info) == STB_GLOBAL && strong_helper.st_shndx == SHN_UNDEF;
+        if (object != NULL && !passed)
+        {
+            fprintf(stderr, "test-tape: weakref's symbols: a symbol's binding, place or count is not clang's\n");
+        }
+        free(object);
+        ok = ok && passed;
+    }
     // #pragma weak (#4248): a name made weak before its declaration and after one, an object's tentative definition,
     // aliases of a function declared after their pragma and by their pragma alone, an object's alias declared again
     // after its clone, and pragmas clang and the full pipeline pass over. The run's 86 is clang's at -O0, at -O2 and
@@ -11438,12 +11807,12 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     // The driver's order (c_checker_driver.c, #3820): a plain -c goes to the path first, and a unit it reads and leaves
     // goes to the full pipeline, which writes the dependency rule where one is wanted too (the path writes one of a
     // unit it compiles); --no-tape sends it to the full pipeline alone. -g goes to the path as a plain -c does (#4262),
-    // --tape or not. The unit is one the path leaves and the full pipeline compiles: an asm statement that is no
-    // template of this path's table.
+    // --tape or not. The unit is one the path leaves and the full pipeline compiles: an asm statement whose
+    // template moves to another section, which the path doesn't place (#4247).
     bool driver = false;
     if (ok && main_source_command_pooled != NULL)
     {
-        static const char source[] = "long run(long x)\n{\n    __asm__ volatile(\"nop; xchg %r11, %r11; nop\");\n    return x + 1;\n}\n";
+        static const char source[] = "long run(long x)\n{\n    __asm__ volatile(\".pushsection .rodata.tape_test\\n.byte 1\\n.popsection\\n\\tnop; xchg %r11, %r11; nop\");\n    return x + 1;\n}\n";
         static const struct
         {
             const char* name;
@@ -11515,6 +11884,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_popcount_target(&paths, tape_log);
         driver = driver && tape_test_target_features(&paths, tape_log);
         driver = driver && tape_test_no_builtin(&paths, tape_log);
+        driver = driver && tape_test_library_builtins(&paths, tape_log);
         driver = driver && tape_test_gate_options(&paths, tape_log);
         driver = driver && tape_test_standard_streams(tape_log);
         driver = driver && tape_test_layout_options(&paths, tape_log);

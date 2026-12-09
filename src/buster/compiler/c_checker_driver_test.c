@@ -5082,6 +5082,8 @@ static void check_test_driver_unversioned_libraries(CheckTest* test, const char*
         const char* needed;
         const char* refusing;
         const char* reference;
+        // Whether the mixed route refuses what the direct route links (`needed`), naming `refusing` and `reference`.
+        bool mixed_refuses;
     } cases[] = {
         {
             "unversioned: a needed library's missing strong reference is refused",
@@ -5203,15 +5205,18 @@ static void check_test_driver_unversioned_libraries(CheckTest* test, const char*
             NULL,
             NULL,
         },
+        // The direct route leaves the reference to the loader, as lld does; the mixed route refuses it, as GNU ld does:
+        // its DT_NEEDED search finds no libUP.so outside -L's directories (#4325).
         {
-            "unversioned: a dependency absent from the line leaves resolution to the loader",
+            "unversioned: a dependency absent from the line: the direct route leaves it to the loader, the mixed one refuses it",
             CHECK_TEST_LIBRARY_CALL,
             "-lUD",
             NULL,
             NULL,
             "libUD.so libc.so.6",
-            NULL,
-            NULL,
+            "UD",
+            "u_value",
+            true,
         },
         {
             "unversioned: an unneeded library's references retain no provider and are unchecked",
@@ -5349,15 +5354,15 @@ static void check_test_driver_unversioned_libraries(CheckTest* test, const char*
         const char* main_source = cases[c].source == CHECK_TEST_LIBRARY_UNUSED ? unused : cases[c].source == CHECK_TEST_LIBRARY_HIDDEN ? calls_hidden : calls;
         const int length = snprintf(program, sizeof(program), "%s%s", definitions[cases[c].source], main_source);
         const bool written = length > 0 && (uint32_t)length < sizeof(program) && parse_test_write(source, program, (uint32_t)length);
-        const bool linking = cases[c].needed != NULL;
         char expected[352] = { 0 };
-        if (!linking)
+        if (cases[c].refusing != NULL)
         {
             snprintf(expected, sizeof(expected), "%s/lib%s.so: undefined reference to '%s'", directory, cases[c].refusing, cases[c].reference);
         }
         char route_needed[2][512] = { 0 };
         for (uint32_t route = 0; route < 2; route += 1)
         {
+            const bool linking = cases[c].needed != NULL && !(route != 0 && cases[c].mixed_refuses);
             bool right = written;
             for (uint32_t scalar = 0; scalar < 2; scalar += 1)
             {

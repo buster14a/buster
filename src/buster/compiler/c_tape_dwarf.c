@@ -1208,6 +1208,7 @@ static const struct
     [TAPE_BASIC_LDOUBLE] = { "long double", 0x04 },
     [TAPE_BASIC_INT128] = { "__int128", 0x05 },
     [TAPE_BASIC_UINT128] = { "unsigned __int128", 0x07 },
+    [TAPE_BASIC_FLOAT128] = { "__float128", 0x04 },
 };
 
 // A dtype's entry starts at `offset` of the unit: the fields that waited for it get that, and its state is that.

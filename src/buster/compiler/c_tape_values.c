@@ -1025,14 +1025,18 @@ static __attribute__((noinline, cold)) bool tape_cc_imm_truth_floating(TapeCC* c
         cc->fp_folded = 1;
     }
     const TapeF80* const wide = cc->f80_values + ((uint64_t)v->imm < cc->f80_count ? (uint64_t)v->imm : 0u);
-    return cls == TAPE_CLASS_F80 ? (wide->significand | (wide->exponent & 0x7fffu)) != 0 : tape_imm_double(v->imm) != 0.0;
+    uint64_t halves[2];
+    memcpy(halves, wide, 16);
+    // (A __float128's: any bit but its sign's, #4246.)
+    return cls == TAPE_CLASS_F80 ? (wide->significand | (wide->exponent & 0x7fffu)) != 0
+                                 : (cls == TAPE_CLASS_F128 ? (halves[0] | (halves[1] & INT64_MAX)) != 0 : tape_imm_double(v->imm) != 0.0);
 }
 
 // Whether the constant `v` of the arithmetic or pointer class `cls` is true. (The floating ones out of line: this is
 // inlined into the expression loop, whose registers a rare case's code would cost.)
 static inline bool tape_cc_imm_truth(TapeCC* cc, const TapeValue* v, uint32_t cls)
 {
-    return __builtin_expect(tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80)), 0) ? tape_cc_imm_truth_floating(cc, v, cls) : v->imm != 0;
+    return __builtin_expect(tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F128)), 0) ? tape_cc_imm_truth_floating(cc, v, cls) : v->imm != 0;
 }
 
 // A spilled indirect value's pointer back in a register.
@@ -1141,9 +1145,10 @@ static __attribute__((noinline, cold)) void tape_cc_volatile_load(TapeCC* cc, Ta
         cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
         tape_cc_f80_pop_temp(cc, v);
     }
-    else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE128))
+    else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE128) || cls == TAPE_CLASS_F128)
     {
-        // Its two halves, each read once (the high one first: the low one's register may be the address's own).
+        // Its two halves, each read once (the high one first: the low one's register may be the address's own; a
+        // __float128's too, #4246).
         const int32_t slot = tape_cc_temp_slot(cc, 16, 16);
         tape_cc_ready(cc, v);
         TapeValue high = *v;
@@ -2302,6 +2307,16 @@ static __attribute__((noinline)) void tape_cc_convert_float(TapeCC* cc, TapeValu
 }
 
 static void tape_cc_convert_wide(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to, uint32_t to_type);
+// A 128-bit division, a shift by a count known at run time and the conversions with the floating types (c_tape_i128.c,
+// included by c_tape_expr.c).
+static void tape_cc_wide_divide(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t cls, uint32_t type);
+static void tape_cc_wide_shift_variable(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t cls, uint32_t cb);
+static void tape_cc_wide_convert_float(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to, uint32_t to_type);
+// __float128's conversions and operators (c_tape_f128.c, included by c_tape_expr.c after c_tape_i128.c).
+static void tape_cc_convert_f128(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to, uint32_t to_type);
+static void tape_cc_binary_f128(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t ca, uint32_t cb);
+static void tape_cc_f128_to_flags(TapeCC* cc, TapeValue* v);
+static void tape_cc_f128_negate(TapeCC* cc, TapeValue* v);
 static void tape_cc_wide_write(TapeCC* cc, TapeValue* target, TapeValue* v);
 
 // The value converted to `to_type`, as C's cast and its implicit conversions do. The value has decayed; `from` is its
@@ -2419,7 +2434,8 @@ static bool tape_cc_convert_narrow(TapeCC* cc, TapeValue* v, uint32_t from, uint
         }
         v->type = to_type;
     }
-    else if (tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE128) || tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE128) || from == TAPE_CLASS_F80 || to == TAPE_CLASS_F80)
+    else if (tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE128) || tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE128) || from == TAPE_CLASS_F80 || to == TAPE_CLASS_F80 ||
+             from == TAPE_CLASS_F128 || to == TAPE_CLASS_F128)
     {
         done = false;
     }
@@ -2695,8 +2711,22 @@ static void tape_cc_store_classes(TapeCC* cc, TapeValue* target, TapeValue* valu
             }
             tape_cc_wide_write(cc, target, value);
         }
+        else if (to == TAPE_CLASS_F128)
+        {
+            // __float128's 16 bytes, converted to it first (c_tape_f128.c).
+            if (from != TAPE_CLASS_F128)
+            {
+                tape_cc_convert_f128(cc, value, from, to, to_type);
+            }
+            tape_cc_wide_write(cc, target, value);
+        }
         else if (to == TAPE_CLASS_F80)
         {
+            if (from == TAPE_CLASS_F128)
+            {
+                tape_cc_convert_f128(cc, value, from, to, to_type);
+                from = TAPE_CLASS_F80;
+            }
             if (!tape_class_in(from, BUSTER_TAPE_CLASSES_ARITHMETIC | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80)))
             {
                 tape_cc_bail(cc, "an assignment to a long double of a value that isn't arithmetic");
@@ -3607,7 +3637,18 @@ static __attribute__((noinline)) void tape_cc_convert_wide(TapeCC* cc, TapeValue
 {
     const bool from_wide = tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE128);
     const bool to_wide = tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE128);
-    if (from == TAPE_CLASS_F80 || to == TAPE_CLASS_F80)
+    const uint32_t floating = BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80);
+    if (__builtin_expect(from == TAPE_CLASS_F128 || to == TAPE_CLASS_F128, 0))
+    {
+        // __float128's own (c_tape_f128.c).
+        tape_cc_convert_f128(cc, v, from, to, to_type);
+    }
+    else if (__builtin_expect((from_wide && tape_class_in(to, floating)) || (to_wide && tape_class_in(from, floating)), 0))
+    {
+        // Between a 128-bit integer and a floating type: libgcc's helpers (c_tape_i128.c).
+        tape_cc_wide_convert_float(cc, v, from, to, to_type);
+    }
+    else if (from == TAPE_CLASS_F80 || to == TAPE_CLASS_F80)
     {
         // A long double's conversions are their own (c_tape_f80.c); they come this way so that tape_cc_convert,
         // which is everywhere, is one test and one call.
@@ -3913,6 +3954,20 @@ static __attribute__((noinline)) void tape_cc_wide_fold(TapeCC* cc, uint32_t tok
             r = x * y;
             questioned = is_signed && __builtin_mul_overflow((__int128)x, (__int128)y, &signed_result) ? BUSTER_TAPE_QUESTION_EVALUATED : questioned;
             break;
+        case TAPE_SLASH:
+        case TAPE_PERCENT:
+        {
+            // A zero divisor is -Wdivision-by-zero's; the signed quotient of the least value by -1 overflows.
+            const bool zero = y == 0;
+            const bool overflow = is_signed && x == ((TapeU128)1 << 127) && y == ~(TapeU128)0;
+            questioned = zero ? BUSTER_TAPE_QUESTION_ALWAYS : (overflow ? BUSTER_TAPE_QUESTION_EVALUATED : questioned);
+            if (!zero && !overflow)
+            {
+                const TapeU128 q = is_signed ? (TapeU128)((__int128)x / (__int128)y) : x / y;
+                r = token == TAPE_SLASH ? q : x - q * y;
+            }
+            break;
+        }
         case TAPE_AMP: r = x & y; break;
         case TAPE_PIPE: r = x | y; break;
         case TAPE_CARET: r = x ^ y; break;
@@ -3945,9 +4000,15 @@ static __attribute__((noinline)) void tape_cc_binary_wide(TapeCC* cc, uint32_t t
     const uint32_t type = cls == TAPE_CLASS_U128 ? BUSTER_TAPE_T_UINT128 : BUSTER_TAPE_T_INT128;
     if (shift)
     {
-        if (!tape_class_in(ca, BUSTER_TAPE_CLASSES_WIDE128) || b->kind != TAPE_VALUE_IMM || b->imm < 0 || b->imm > 127 || (b->flags & BUSTER_TAPE_VALUE_WIDE_POOL & -(uint32_t)tape_class_in(cb, BUSTER_TAPE_CLASSES_WIDE128)) != 0)
+        const bool constant = b->kind == TAPE_VALUE_IMM;
+        if (!tape_class_in(ca, BUSTER_TAPE_CLASSES_WIDE128) || !tape_class_in(cb, BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_WIDE128) ||
+            (constant && (b->imm < 0 || b->imm > 127 || (b->flags & BUSTER_TAPE_VALUE_WIDE_POOL & -(uint32_t)tape_class_in(cb, BUSTER_TAPE_CLASSES_WIDE128)) != 0)))
         {
-            tape_cc_bail(cc, "a shift of or by a 128-bit integer that isn't one by a constant");
+            tape_cc_bail(cc, "a shift of a narrower integer by a 128-bit one, or of a 128-bit one by a constant past its width");
+        }
+        else if (!constant)
+        {
+            tape_cc_wide_shift_variable(cc, token, a, b, ca, cb);
         }
         else if (a->kind == TAPE_VALUE_IMM)
         {
@@ -4032,10 +4093,33 @@ static __attribute__((noinline)) void tape_cc_binary_wide(TapeCC* cc, uint32_t t
         }
         tape_cc_compare_wide(cc, token, a, b, ca, cb, cls);
     }
+    else if ((token == TAPE_SLASH || token == TAPE_PERCENT) && tape_class_in(ca, BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_WIDE128) &&
+             tape_class_in(cb, BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_WIDE128))
+    {
+        // A division or a remainder: folded where both are constants, else libgcc's helper's call (c_tape_i128.c).
+        if (b->kind == TAPE_VALUE_FLAGS)
+        {
+            tape_cc_flags_to_reg(cc, b);
+        }
+        if (a->kind == TAPE_VALUE_FLAGS)
+        {
+            tape_cc_flags_to_reg(cc, a);
+        }
+        tape_cc_convert_wide(cc, a, ca, cls, type);
+        tape_cc_convert_wide(cc, b, cb, cls, type);
+        if (a->kind == TAPE_VALUE_IMM && b->kind == TAPE_VALUE_IMM)
+        {
+            tape_cc_wide_fold(cc, token, a, b, cls, type);
+        }
+        else
+        {
+            tape_cc_wide_divide(cc, token, a, b, cls, type);
+        }
+    }
     else if (!(token == TAPE_STAR || token == TAPE_PLUS || token == TAPE_MINUS || token == TAPE_AMP || token == TAPE_CARET || token == TAPE_PIPE) ||
              !(tape_class_in(ca, BUSTER_TAPE_CLASSES_GP) || tape_class_in(ca, BUSTER_TAPE_CLASSES_WIDE128)) || !(tape_class_in(cb, BUSTER_TAPE_CLASSES_GP) || tape_class_in(cb, BUSTER_TAPE_CLASSES_WIDE128)))
     {
-        tape_cc_bail(cc, "an operator on 128-bit integers that the path doesn't make (a division)");
+        tape_cc_bail(cc, "an operator on 128-bit integers that the path doesn't make");
     }
     else
     {
@@ -4240,7 +4324,11 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
     }
     if (__builtin_expect(!tape_class_in(ca, BUSTER_TAPE_CLASSES_INTEGER) || !tape_class_in(cb, BUSTER_TAPE_CLASSES_INTEGER), 0))
     {
-        if (ca == TAPE_CLASS_F80 || cb == TAPE_CLASS_F80)
+        if (__builtin_expect(ca == TAPE_CLASS_F128 || cb == TAPE_CLASS_F128, 0))
+        {
+            tape_cc_binary_f128(cc, token, a, b, ca, cb);
+        }
+        else if (ca == TAPE_CLASS_F80 || cb == TAPE_CLASS_F80)
         {
             tape_cc_binary_f80(cc, token, a, b, ca, cb);
         }
@@ -4539,6 +4627,17 @@ static void tape_cc_unary(TapeCC* cc, uint32_t token, TapeValue* v)
         if (token == TAPE_MINUS)
         {
             tape_cc_f80_negate(cc, v);
+        }
+        else if (token != TAPE_PLUS)
+        {
+            tape_cc_bail(cc, "~ of a floating value");
+        }
+    }
+    else if (cls == TAPE_CLASS_F128)
+    {
+        if (token == TAPE_MINUS)
+        {
+            tape_cc_f128_negate(cc, v);
         }
         else if (token != TAPE_PLUS)
         {
