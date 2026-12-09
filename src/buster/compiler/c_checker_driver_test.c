@@ -793,6 +793,26 @@ static bool check_test_driver_run(const char* executable, const char* source, co
     return check_test_driver_run_with(executable, source, object, scalar, dump_static, quiet, lazy, NULL, 0, outcome, warnings);
 }
 
+#if !((__has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)) && !defined(BUSTER_SANITIZER_RESOURCES)) && \
+    !(defined(BUSTER_SANITIZER_RESOURCES) && BUSTER_SANITIZER_RESOURCES)
+// The stack check_test_driver_reservation_failure's child grows before it lowers RLIMIT_AS to 0 (#4527). Under that
+// limit the kernel grows no mapping, the stack's included, so the child has only the stack pages its parent had already
+// mapped: 140 KB in a cloud container, where check_driver_command's frame alone (its lean arenas, #3743) is 212 KB and
+// its prologue faulted. An exec'd compiler starts under no such limit, so every command has the stack it grows; 1 MiB
+// covers the driver's path to the reservation's failure several times over.
+#define CHECK_TEST_DRIVER_RESERVATION_STACK (UINT64_C(1) << 20)
+
+// Maps CHECK_TEST_DRIVER_RESERVATION_STACK bytes of stack below the caller's frame, a page at a time from the top.
+static __attribute__((noinline)) void check_test_driver_grow_stack(void)
+{
+    volatile uint8_t pages[CHECK_TEST_DRIVER_RESERVATION_STACK];
+    for (uint64_t page = CHECK_TEST_DRIVER_RESERVATION_STACK / 4096; page > 0; page -= 1)
+    {
+        pages[(page - 1) * 4096] = 0;
+    }
+}
+#endif
+
 // Exercise the real reservation failure in a child so its address-space limit cannot affect the test process.
 static void check_test_driver_reservation_failure(CheckTest* test)
 {
@@ -817,6 +837,7 @@ static void check_test_driver_reservation_failure(CheckTest* test)
                 lane_test_resources.arena_limit = 0;
                 const bool limited = true;
 #else
+                check_test_driver_grow_stack();
                 const struct rlimit limit = { 0, 0 };
                 const bool limited = setrlimit(RLIMIT_AS, &limit) == 0;
 #endif
@@ -836,10 +857,16 @@ static void check_test_driver_reservation_failure(CheckTest* test)
         char* output = NULL;
         size_t length = 0;
         const bool read = errors != NULL && waited == child && pp_test_read_output(errors, &output, &length);
+        // A child a signal ended (#4527's faults printed nothing) is named, with its signal, rather than left to the
+        // output's absent message.
+        const bool signaled = read && WIFSIGNALED(status);
+        char description[192] = { 0 };
+        snprintf(description, sizeof(description), "driver reservation failures report the requested size instead of usage%s%s%s",
+                 signaled ? " (command's child killed by " : "", signaled ? strsignal(WTERMSIG(status)) : "", signaled ? ")" : "");
         check_test_expect(test, read && WIFEXITED(status) && WEXITSTATUS(status) == 1 &&
                                 strstr(output, "fatal error: can't reserve checker memory") != NULL &&
                                 strstr(output, "68719476736 bytes") != NULL && strstr(output, "usage:") == NULL,
-                          "driver reservation failures report the requested size instead of usage");
+                          description);
         free(output);
         if (errors != NULL)
         {
@@ -5055,6 +5082,8 @@ static void check_test_driver_unversioned_libraries(CheckTest* test, const char*
         const char* needed;
         const char* refusing;
         const char* reference;
+        // Whether the mixed route refuses what the direct route links (`needed`), naming `refusing` and `reference`.
+        bool mixed_refuses;
     } cases[] = {
         {
             "unversioned: a needed library's missing strong reference is refused",
@@ -5176,15 +5205,18 @@ static void check_test_driver_unversioned_libraries(CheckTest* test, const char*
             NULL,
             NULL,
         },
+        // The direct route leaves the reference to the loader, as lld does; the mixed route refuses it, as GNU ld does:
+        // its DT_NEEDED search finds no libUP.so outside -L's directories (#4325).
         {
-            "unversioned: a dependency absent from the line leaves resolution to the loader",
+            "unversioned: a dependency absent from the line: the direct route leaves it to the loader, the mixed one refuses it",
             CHECK_TEST_LIBRARY_CALL,
             "-lUD",
             NULL,
             NULL,
             "libUD.so libc.so.6",
-            NULL,
-            NULL,
+            "UD",
+            "u_value",
+            true,
         },
         {
             "unversioned: an unneeded library's references retain no provider and are unchecked",
@@ -5322,15 +5354,15 @@ static void check_test_driver_unversioned_libraries(CheckTest* test, const char*
         const char* main_source = cases[c].source == CHECK_TEST_LIBRARY_UNUSED ? unused : cases[c].source == CHECK_TEST_LIBRARY_HIDDEN ? calls_hidden : calls;
         const int length = snprintf(program, sizeof(program), "%s%s", definitions[cases[c].source], main_source);
         const bool written = length > 0 && (uint32_t)length < sizeof(program) && parse_test_write(source, program, (uint32_t)length);
-        const bool linking = cases[c].needed != NULL;
         char expected[352] = { 0 };
-        if (!linking)
+        if (cases[c].refusing != NULL)
         {
             snprintf(expected, sizeof(expected), "%s/lib%s.so: undefined reference to '%s'", directory, cases[c].refusing, cases[c].reference);
         }
         char route_needed[2][512] = { 0 };
         for (uint32_t route = 0; route < 2; route += 1)
         {
+            const bool linking = cases[c].needed != NULL && !(route != 0 && cases[c].mixed_refuses);
             bool right = written;
             for (uint32_t scalar = 0; scalar < 2; scalar += 1)
             {
@@ -10741,6 +10773,7 @@ static int run_checker_driver_tests(int argc, char** argv)
         check_test_driver_warning_catalog(&test, clang, executable != NULL ? executable : "./build/compiler", directory, "checker/initializer-comma");
         check_test_driver_warning_catalog_run(&test, clang, executable != NULL ? executable : "./build/compiler", directory,
                                                    "checker/initializer-comma", false, true);
+        check_test_driver_warning_catalog(&test, clang, executable != NULL ? executable : "./build/compiler", directory, "checker/char-braces");
     }
     if (temporary && auto_qualifiers_only)
     {
@@ -11558,6 +11591,13 @@ static int run_checker_driver_tests(int argc, char** argv)
             if (!lazy && check_test_driver_takes())
             {
                 check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/int-float-conversions");
+            }
+            // A same-width constant given to a char element (#4529): quiet directly inside braces written in the source, and
+            // warned in an elided brace's list, a multi-level designator's and a comma's value, as clang's
+            // isSameWidthConstantConversion decides by its context's `{`, whole, in each policy, mode, lane request and reader.
+            if (!lazy && check_test_driver_takes())
+            {
+                check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/char-braces");
             }
             if (check_test_driver_takes_weighing(200))
             {

@@ -186,6 +186,8 @@ static bool check_driver_mixed_link(const CheckDriverCommand* command, const Che
                 // A shared library under the user's -static refused, needed or not, as GNU ld refuses it.
                 .static_refuses_libraries = true,
                 .output_shared = shared,
+                // GNU ld's DT_NEEDED search looks in -rpath's directories first (#4325).
+                .runpath = libraries->linker.runpath,
             },
             .output = foreign_string(command->output != NULL ? command->output : "a.out"),
             .entry = entry_name,

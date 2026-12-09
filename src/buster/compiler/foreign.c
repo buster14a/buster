@@ -25,7 +25,8 @@
 //      lanes need, and the next round parses the members and the libraries' references: a frontier walk in rounds,
 //      until a round loads nothing.
 //   5. COMDAT groups and the winners (foreign_groups, foreign_winners): each signature's group earliest by position
-//      kept, the others' sections discarded; then each name's winner, its id, and each symbol's name id.
+//      kept, the others' sections discarded, with the SHF_LINK_ORDER sections that link to them; then each name's
+//      winner, its id, and each symbol's name id.
 //
 // Positions: an input's place in link order (scripts' inputs where the script is), and an archive member's at its
 // archive's place, in member order (foreign_position). Every comparison of definitions goes by position, so ties go to
@@ -89,10 +90,13 @@
 //     and foreign_load.
 //   - Shared libraries' references and versions (#1590, #2910): foreign_library_exports_at, foreign_library_export_at,
 //     foreign_list_names, foreign_library_lists, foreign_library_retains, foreign_library_unplaced,
-//     foreign_library_mentioned, foreign_retain_providers, foreign_retain_unversioned, foreign_keep_libraries,
-//     foreign_decide_providers, foreign_decide_unversioned, foreign_loaded_exports, foreign_exported_offline and
-//     foreign_check_versions.
-//   - COMDAT groups and the winners: foreign_groups, foreign_win and foreign_winners.
+//     foreign_library_mentioned, foreign_follow_library, foreign_wanted_again, foreign_refollow_stale,
+//     foreign_decide_providers, foreign_retain_providers, foreign_retain_unversioned, foreign_keep_libraries,
+//     foreign_decide_unversioned, foreign_loaded_exports, foreign_library_searched, GNU ld's DT_NEEDED search
+//     (foreign_search_conf, foreign_search_try, foreign_search_list, foreign_search_offline,
+//     foreign_searched_exports) and foreign_check_versions.
+//   - COMDAT groups and the winners: foreign_link_order_lanes, foreign_discard_link_orders, foreign_groups, foreign_win and
+//     foreign_winners.
 //   - Running: foreign_lane_main, foreign_run, foreign_release and the accessors.
 
 #include <stdint.h>
@@ -104,6 +108,8 @@
 // OS-dependent includes
 #include <errno.h>
 #include <fcntl.h>
+#include <glob.h>
+#include <stdlib.h>
 #include <time.h>
 #include <unistd.h>
 #include <sys/mman.h>
@@ -247,6 +253,9 @@ struct ForeignCommand
     // With library_versions: whether the output is a shared library (-shared), whose libraries' references GNU ld leaves
     // to the loader where the link has a provider for them that it doesn't load (foreign_check_versions).
     bool output_shared;
+    // With library_versions: -rpath's directories, joined by ':', where GNU ld's DT_NEEDED search looks
+    // (foreign_search_offline, #4325); empty for none.
+    String8 runpath;
 };
 
 // A file by its identity (st_dev and st_ino), or 0 and 0 for none.
@@ -270,8 +279,11 @@ struct ForeignInput
     // The identity of the file mapped (from the open's fstat, so a later rename over the path changes nothing), or 0
     // and 0 for bytes given in memory.
     ForeignFileIdentity identity;
-    // Whether `bytes` are the caller's, which foreign_release leaves alone.
+    int64_t mtime_sec;
+    int64_t mtime_nsec;
+    // Whether `bytes` are the caller's, or borrowed from a daemon file cache, which foreign_release leaves alone.
     bool given;
+    bool borrowed;
     ForeignKind kind;
     uint8_t flags;
     uint32_t item;
@@ -385,9 +397,12 @@ struct ForeignObject
     ImportElf elf;
     ImportSymbols symbols;
     uint32_t first_global;
-    // Its COMDAT groups (import_object_groups), in section order, with their sections.
+    // Its COMDAT groups (import_object_groups or import_vector_groups), in section order, with their sections.
     ImportGroup* group_list;
     uint32_t* group_sections;
+    uint32_t* group_headers;
+    uint8_t* shf_group_bits;
+    uint64_t group_member_words;
     uint32_t global_begin;
     uint32_t global_count;
     uint32_t group_begin;
@@ -404,11 +419,22 @@ struct ForeignObject
     // The existing symbol-reading pass marks excluded definitions, preserving their archive-selection position.
     uint32_t excluded_section;
     bool excluded_allocated;
+    // The first allocated SHF_LINK_ORDER section with a section in sh_link that isn't excluded, or 0 for none: only an
+    // object with one is read again for the sections' links (foreign_groups' discards and foreign_link_orders).
+    uint32_t link_order_section;
     // What each section's name matches of the importer's patterns (ImportNameMatches), from the vector header pass,
     // which reads the names for the LTO sections' anyway: the conversion's section pass then reads none. 0 from the
     // exact pass.
     ImportNameMatches* name_matches;
     uint8_t* discarded;
+    uint8_t* alloc_bits;
+    uint8_t* classed_bits;
+    uint32_t alloc_section_count;
+    uint32_t discarded_alloc_count;
+    uint32_t priority_section_count;
+    uint32_t eh_frame_section;
+    uint32_t eh_frame_rela_section;
+    bool sections_validated;
 };
 
 // A symbol's reserved section indices as the columns and records keep them, out of every section's range (see
@@ -553,6 +579,12 @@ struct ForeignNames
     uint8_t* resolution;
     uint32_t* symbol;
     uint32_t* library;
+    uint32_t* winner_object;
+    uint32_t* winner_section;
+    uint64_t* winner_value;
+    uint64_t* winner_size;
+    uint8_t* winner_info;
+    uint8_t* winner_other;
     uint32_t* definitions;
     uint32_t* second;
     uint64_t* common_size;
@@ -645,6 +677,11 @@ struct ForeignLane
     uint64_t nanoseconds[FOREIGN_PHASES];
     uint32_t decisions;
     uint32_t failed_at;
+    uint32_t order_regular;
+    uint32_t order_library;
+    uint32_t order_any[2];
+    uint32_t order_every[2];
+    bool order_valid;
 };
 
 // The state every lane shares. foreign_run fills it from a command, on a group of `lanes` lanes.
@@ -682,6 +719,13 @@ struct Foreign
     // library (foreign_list_names), and whether it has since the providers' choices were last checked.
     uint32_t list_epoch;
     bool relisted;
+    // With ForeignCommand.library_versions, for an executable: the libraries off the line that GNU ld's DT_NEEDED search
+    // loads (foreign_search_offline, #4325), each read as a library on the line is, with its path and mapping, which
+    // foreign_release unmaps. A failure's library past library_count is one of these.
+    ForeignLibrary* searched;
+    String8* searched_paths;
+    String8* searched_mappings;
+    uint32_t searched_count;
     // The positions of the first archive's first member and of the first library (BUSTER_FOREIGN_NO_POSITION without
     // one): a name defined before them, as most of a program's are, has no member or library to decide about.
     uint64_t archives_begin;
@@ -705,6 +749,12 @@ struct Foreign
     ForeignTable* tables;
     // The output.
     ForeignNames names;
+    uint64_t* order_keys;
+    uint32_t* order_histograms;
+    uint32_t order_regular;
+    uint32_t order_any[2];
+    uint32_t order_every[2];
+    bool order_valid;
     // Each lane's own.
     ForeignLane* lane_states;
     // Whether the lanes ran: lane_run starts none when it can't start them all.
@@ -714,7 +764,13 @@ struct Foreign
     // link-foreign's flow of rounds (#905, foreign_driver.c), whose session's lanes the resolution and the conversion run
     // on as rounds rather than lane_run's group: null elsewhere (the tests' and the benchmarks' calls).
     LaneFlow* flow;
+    // Optional daemon file cache (DaemonFileCache*) when built as buster-ld.
+    void* cache;
 };
+
+#if defined(BUSTER_LD_DAEMON) && BUSTER_LD_DAEMON
+static String8 daemon_cache_map(void* cache, const char* path, int* error, ForeignFileIdentity* identity, int64_t* mtime_sec, int64_t* mtime_nsec);
+#endif
 
 // link-foreign's rounds' kinds (#905): the resolution's (foreign_lane_main), the conversion's (foreign_link_lane) and the
 // writer's (foreign_driver_write_lane), which foreign_driver.c's flow follows.
@@ -1311,7 +1367,21 @@ static void foreign_open_input(Foreign* foreign, uint32_t index, ForeignLane* la
                 .pointer = copy,
                 .length = length,
             };
+#if defined(BUSTER_LD_DAEMON) && BUSTER_LD_DAEMON
+            if (foreign->cache != 0)
+            {
+                input->bytes = daemon_cache_map(foreign->cache, copy, &error, &input->identity, &input->mtime_sec, &input->mtime_nsec);
+                input->borrowed = input->bytes.length != 0 && error == 0;
+            }
+            else
+            {
+                input->bytes = foreign_map(copy, &error, &input->identity);
+                input->borrowed = false;
+            }
+#else
             input->bytes = foreign_map(copy, &error, &input->identity);
+            input->borrowed = false;
+#endif
         }
         if (copy != 0 && error != 0)
         {
@@ -1855,7 +1925,11 @@ static void foreign_list_names(Foreign* foreign, const uint8_t* needed, ForeignL
         {
             const uint32_t m = library->providers[r];
             const ForeignLibrary* provider = m != UINT32_MAX && m != l ? &foreign->libraries[m] : 0;
-            const bool kept = provider != 0 && library->input < provider->input && (provider->needed || (needed != 0 && needed[m] != 0));
+            // An unversioned reference's provider is needed only by the unversioned providers' pass, after the rounds;
+            // GNU ld needs it when it comes, and has its names on the list for the versioned references decided
+            // meanwhile (#4325).
+            const bool unversioned = provider != 0 && library->versions.reference_versions[r].length == 0 && !provider->shadowed;
+            const bool kept = provider != 0 && library->input < provider->input && (provider->needed || (needed != 0 && needed[m] != 0) || unversioned);
             if (kept && !foreign_library_lists(library, foreign_library_name(foreign, provider)))
             {
                 marked[m] |= foreign_defined_before(foreign, library, r, m) ? 4 : 2;
@@ -2190,6 +2264,10 @@ static ImportResult foreign_check_tables(ForeignObject* object, uint32_t rel_sec
         else
         {
             targets[target / 64] |= 1ull << (target % 64);
+            if (object->eh_frame_section != 0 && object->eh_frame_section != UINT32_MAX && target == object->eh_frame_section)
+            {
+                object->eh_frame_rela_section = index;
+            }
         }
     }
     if (result.error == IMPORT_ERROR_NONE && rel_section != 0)
@@ -2232,13 +2310,25 @@ static ImportResult foreign_headers_exact(ForeignObject* object, Arena* arena)
 {
     object->elf = (ImportElf){ 0 };
     object->symbols = (ImportSymbols){ 0 };
+    object->group_headers = 0;
+    object->shf_group_bits = 0;
+    object->alloc_bits = 0;
+    object->classed_bits = 0;
+    object->group_member_words = 0;
     object->group_count = 0;
+    object->alloc_section_count = 0;
+    object->discarded_alloc_count = 0;
+    object->priority_section_count = 0;
     object->relocation_count = 0;
     object->relocation_bytes = 0;
     object->lto_section = 0;
     object->excluded_section = 0;
     object->excluded_allocated = false;
+    object->link_order_section = 0;
     object->name_matches = 0;
+    object->eh_frame_section = UINT32_MAX;
+    object->eh_frame_rela_section = 0;
+    object->sections_validated = false;
     ImportResult result = import_elf(&object->elf, object->bytes, ET_REL);
     if (result.error == IMPORT_ERROR_NONE)
     {
@@ -2255,9 +2345,14 @@ static ImportResult foreign_headers_exact(ForeignObject* object, Arena* arena)
     {
         const Elf64_Shdr header = import_section_header(&object->elf, index);
         const uint32_t type = header.sh_type;
+        const bool alloc = (header.sh_flags & SHF_ALLOC) != 0;
         const bool excluded = (header.sh_flags & SHF_EXCLUDE) != 0;
         object->excluded_section = object->excluded_section == 0 && excluded ? index : object->excluded_section;
-        object->excluded_allocated = object->excluded_allocated || (excluded && (header.sh_flags & SHF_ALLOC) != 0);
+        object->excluded_allocated = object->excluded_allocated || (excluded && alloc);
+        object->alloc_section_count += alloc ? 1 : 0;
+        object->priority_section_count += alloc && (type == SHT_INIT_ARRAY || type == SHT_FINI_ARRAY) ? 1 : 0;
+        const bool link_order = (header.sh_flags & (SHF_ALLOC | SHF_LINK_ORDER | SHF_EXCLUDE)) == (SHF_ALLOC | SHF_LINK_ORDER) && header.sh_link != SHN_UNDEF;
+        object->link_order_section = object->link_order_section == 0 && link_order ? index : object->link_order_section;
         if (object->lto_section == 0)
         {
             String8 name = { 0 };
@@ -2280,6 +2375,27 @@ static ImportResult foreign_headers_exact(ForeignObject* object, Arena* arena)
         Scratch scratch = scratch_begin(arena);
         result = foreign_check_tables(object, rel_section, scratch.arena);
         scratch_end(scratch);
+    }
+    if (result.error == IMPORT_ERROR_NONE && object->group_count != 0)
+    {
+        const uint64_t alloc_bytes = ((uint64_t)count + 7) / 8;
+        object->alloc_bits = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, alloc_bytes);
+        if (object->alloc_bits == 0)
+        {
+            result = import_fail(IMPORT_ERROR_MEMORY, 0);
+        }
+        else
+        {
+            memset(object->alloc_bits, 0, alloc_bytes);
+            for (uint32_t index = 1; index < count; index += 1)
+            {
+                const Elf64_Shdr header = import_section_header(&object->elf, index);
+                if ((header.sh_flags & SHF_ALLOC) != 0)
+                {
+                    object->alloc_bits[index >> 3] |= (uint8_t)(1u << (index & 7));
+                }
+            }
+        }
     }
     return result;
 }
@@ -2343,13 +2459,23 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
     uint32_t names = 0;
     object->elf = (ImportElf){ 0 };
     object->symbols = (ImportSymbols){ 0 };
+    object->group_headers = 0;
+    object->shf_group_bits = 0;
+    object->alloc_bits = 0;
+    object->classed_bits = 0;
+    object->group_member_words = 0;
     object->group_count = 0;
+    object->alloc_section_count = 0;
+    object->discarded_alloc_count = 0;
+    object->priority_section_count = 0;
     object->relocation_count = 0;
     object->relocation_bytes = 0;
     object->lto_section = 0;
     object->excluded_section = 0;
     object->excluded_allocated = false;
+    object->link_order_section = 0;
     object->name_matches = 0;
+    object->sections_validated = false;
     const ImportResult opened = import_elf_header(&object->elf, object->bytes, ET_REL, &names);
     const bool header = opened.error == IMPORT_ERROR_NONE;
     // Without a names' table no name matches; the exact path reports it after the sections, so they are read first.
@@ -2357,15 +2483,22 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
     const ImportElf* elf = &object->elf;
     const uint32_t count = header ? elf->section_count : 0;
     Scratch scratch = scratch_begin(arena);
-    // Each list has room for a batch's stores past its count. The two lists the pass alone reads are one push, and the
-    // two the object keeps another: an object of a few sections pays for its pushes more than for its sections.
+    // Each list has room for a batch's stores past its count, plus bitsets of SHF_GROUP, SHF_ALLOC, and classed atoms.
     const uint64_t room = (uint64_t)count + BUSTER_IMPORT_BATCH;
-    uint32_t* lists = header ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, 2 * room) : 0;
+    const uint64_t shf_group_bytes = ((uint64_t)count + 7) / 8;
+    const uint64_t shf_group_words = (shf_group_bytes + sizeof(uint32_t) - 1) / sizeof(uint32_t);
+    uint32_t* lists = header ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, 3 * room + 3 * shf_group_words) : 0;
     _Static_assert(2 * sizeof(ImportNameMatches) == sizeof(uint32_t), "two sections' name matches a word of the kept push");
     uint32_t* kept = header ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, room + (room + 1) / 2) : 0;
     uint32_t* symbol_tables = lists;
     uint32_t* extended = lists != 0 ? lists + room : 0;
+    uint32_t* group_headers = lists != 0 ? lists + 2 * room : 0;
+    uint8_t* shf_group_bits = lists != 0 ? (uint8_t*)(lists + 3 * room) : 0;
+    uint8_t* alloc_bits = lists != 0 ? shf_group_bits + shf_group_words * sizeof(uint32_t) : 0;
+    uint8_t* classed_bits = lists != 0 ? alloc_bits + shf_group_words * sizeof(uint32_t) : 0;
     object->relocations = kept;
+    object->eh_frame_section = 0;
+    object->eh_frame_rela_section = 0;
     ImportNameMatches* name_matches = kept != 0 ? (ImportNameMatches*)(kept + room) : 0;
     const bool room_made = lists != 0 && kept != 0;
     ImportVectorSections found = {
@@ -2374,6 +2507,7 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
         .relocations = object->relocations,
     };
     const char* table = elf->bytes.pointer + elf->section_offset;
+    const __m512i one = _mm512_set1_epi64(1);
     const __m512i file_bytes = _mm512_set1_epi64((long long)elf->bytes.length);
     const __m512i lane_index = _mm512_set_epi64(7, 6, 5, 4, 3, 2, 1, 0);
     const String8 section_names = elf->section_names;
@@ -2388,6 +2522,7 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
     // The pass stops after a batch with a section outside the file, `outside` its lanes: the loop carries those alone,
     // and what failed is told after it.
     uint32_t outside = 0;
+    bool sections_validated = named;
     uint32_t first = 0;
     for (; room_made && outside == 0 && first < count; first += BUSTER_IMPORT_BATCH)
     {
@@ -2396,10 +2531,20 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
         const uint32_t active = import_lane_mask(n) & (first == 0 ? 0xfe : 0xff);
         __m512i rows[BUSTER_IMPORT_BATCH];
         __m512i words[BUSTER_IMPORT_BATCH];
-        for (uint32_t r = 0; r < BUSTER_IMPORT_BATCH; r += 1)
+        if (n == BUSTER_IMPORT_BATCH)
         {
-            // A row past the last reads the first's place: a load masked to no lanes still reads its lines.
-            rows[r] = _mm512_maskz_loadu_epi64(r < n ? 0xff : 0, table + (uint64_t)(first + (r < n ? r : 0)) * sizeof(Elf64_Shdr));
+            for (uint32_t r = 0; r < BUSTER_IMPORT_BATCH; r += 1)
+            {
+                rows[r] = _mm512_loadu_si512(table + (uint64_t)(first + r) * sizeof(Elf64_Shdr));
+            }
+        }
+        else
+        {
+            for (uint32_t r = 0; r < BUSTER_IMPORT_BATCH; r += 1)
+            {
+                // A row past the last reads the first's place: a load masked to no lanes still reads its lines.
+                rows[r] = _mm512_maskz_loadu_epi64(r < n ? 0xff : 0, table + (uint64_t)(first + (r < n ? r : 0)) * sizeof(Elf64_Shdr));
+            }
         }
         link_transpose_words(rows, words);
         // The names lie all over the string table, and each one's first read misses the caches: the names of the
@@ -2415,26 +2560,37 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
         __m512i first_bytes;
         __m512i second_bytes;
         import_section_name_rows(strings, rows, active, &first_bytes, &second_bytes);
-        import_store16(name_matches + first, import_name_matches(first_bytes, second_bytes), n);
+        const __m512i name_bits = import_name_matches(first_bytes, second_bytes);
+        import_store16(name_matches + first, name_bits, n);
+        uint32_t matches[IMPORT_PATTERNS];
+        for (uint32_t p = 0; p < IMPORT_PATTERNS; p += 1)
+        {
+            matches[p] = _mm512_test_epi64_mask(name_bits, _mm512_set1_epi64(1ll << p));
+        }
         if (object->lto_section == 0)
         {
-            uint32_t matches = 0;
+            uint32_t lto_matches = 0;
             for (uint32_t p = 0; p < BUSTER_FOREIGN_LTO_PATTERNS; p += 1)
             {
-                matches |= import_match_names(first_bytes, second_bytes, foreign_lto_patterns[p], foreign_lto_pattern_masks[p], foreign_lto_pattern_bytes[p]);
+                lto_matches |= import_match_names(first_bytes, second_bytes, foreign_lto_patterns[p], foreign_lto_pattern_masks[p], foreign_lto_pattern_bytes[p]);
             }
-            matches &= active;
-            if (matches != 0)
+            lto_matches &= active;
+            if (lto_matches != 0)
             {
-                object->lto_section = first + (uint32_t)__builtin_ctz(matches);
+                object->lto_section = first + (uint32_t)__builtin_ctz(lto_matches);
             }
         }
         // Elf64_Shdr's words: sh_name and sh_type, sh_flags, sh_addr, sh_offset, sh_size, sh_link and sh_info,
         // sh_addralign, sh_entsize.
         const __m512i type = _mm512_srli_epi64(words[0], 32);
-        const uint32_t excluded = active & import_lanes_have(words[1], SHF_EXCLUDE);
+        const __m512i flags = words[1];
+        const uint32_t excluded = active & import_lanes_have(flags, SHF_EXCLUDE);
         object->excluded_section = object->excluded_section == 0 && excluded != 0 ? first + (uint32_t)__builtin_ctz(excluded) : object->excluded_section;
-        object->excluded_allocated = object->excluded_allocated || (excluded & import_lanes_have(words[1], SHF_ALLOC)) != 0;
+        object->excluded_allocated = object->excluded_allocated || (excluded & import_lanes_have(flags, SHF_ALLOC)) != 0;
+        // sh_link is the low half of words[5].
+        const uint32_t link_order = active & ~excluded & import_lanes_have(flags, SHF_ALLOC) & import_lanes_have(flags, SHF_LINK_ORDER) &
+                                    _mm512_test_epi64_mask(words[5], _mm512_set1_epi64(UINT32_MAX));
+        object->link_order_section = object->link_order_section == 0 && link_order != 0 ? first + (uint32_t)__builtin_ctz(link_order) : object->link_order_section;
         const __m512i offset = words[3];
         const __m512i size = words[4];
         const uint32_t nobits = import_lanes_equal(type, SHT_NOBITS);
@@ -2445,14 +2601,87 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
         const uint32_t shndx = active & import_lanes_equal(type, SHT_SYMTAB_SHNDX);
         const uint32_t rela = active & import_lanes_equal(type, SHT_RELA);
         const uint32_t rel = active & import_lanes_equal(type, SHT_REL);
-        import_store32(symbol_tables + found.symbol_table_count, _mm512_maskz_compress_epi64((__mmask8)symtab, index), (uint32_t)__builtin_popcount(symtab));
-        import_store32(extended + found.extended_count, _mm512_maskz_compress_epi64((__mmask8)shndx, index), (uint32_t)__builtin_popcount(shndx));
-        import_store32(object->relocations + found.relocation_count, _mm512_maskz_compress_epi64((__mmask8)rela, index), (uint32_t)__builtin_popcount(rela));
-        found.symbol_table_count += (uint32_t)__builtin_popcount(symtab);
-        found.extended_count += (uint32_t)__builtin_popcount(shndx);
-        found.relocation_count += (uint32_t)__builtin_popcount(rela);
-        object->relocation_bytes += (uint64_t)_mm512_mask_reduce_add_epi64((__mmask8)rela, size);
-        object->group_count += (uint32_t)__builtin_popcount(active & import_lanes_equal(type, SHT_GROUP));
+        const uint32_t group = active & import_lanes_equal(type, SHT_GROUP);
+        const uint32_t grouped_flag = active & import_lanes_have(flags, SHF_GROUP);
+        const uint32_t alloc = active & import_lanes_have(flags, SHF_ALLOC);
+        const uint32_t init_array = import_lanes_equal(type, SHT_INIT_ARRAY);
+        const uint32_t fini_array = import_lanes_equal(type, SHT_FINI_ARRAY);
+        const uint32_t priority = alloc & (init_array | fini_array);
+        // Pre-validate every batch identically to import_vector_sections and record which sections become atoms.
+        const __m512i alignment = _mm512_max_epu64(words[6], one);
+        const uint32_t named_lanes = _mm512_cmplt_epu64_mask(_mm512_and_si512(words[0], _mm512_set1_epi64(BUSTER_IMPORT_LOW32)),
+                                                              _mm512_set1_epi64((long long)strings.length));
+        const uint32_t power_of_two = _mm512_testn_epi64_mask(alignment, _mm512_sub_epi64(alignment, one));
+        const __m512i alignment_log2 = _mm512_sub_epi64(_mm512_set1_epi64(63), _mm512_lzcnt_epi64(alignment));
+        const uint32_t aligned = power_of_two & _mm512_cmple_epu64_mask(alignment_log2, _mm512_set1_epi64(BUSTER_LINK_MAX_ALIGNMENT_LOG2));
+        const uint32_t unwind = import_lanes_equal(type, SHT_X86_64_UNWIND);
+        const uint32_t contents = import_lanes_equal(type, SHT_PROGBITS) | nobits | init_array | fini_array | unwind;
+        const uint32_t unsupported = ~excluded & (import_lanes_equal(type, SHT_REL) | import_lanes_equal(type, SHT_PREINIT_ARRAY) |
+                                     matches[IMPORT_PATTERN_CTORS] | matches[IMPORT_PATTERN_CTORS_DOT] | matches[IMPORT_PATTERN_DTORS] |
+                                     matches[IMPORT_PATTERN_DTORS_DOT]);
+        const uint32_t dropped = excluded | ~alloc | group | import_lanes_equal(type, SHT_NOTE) |
+                                 import_lanes_equal(type, BUSTER_IMPORT_SHT_GNU_SFRAME) | matches[IMPORT_PATTERN_SFRAME];
+        uint32_t left = active & ~unsupported & ~dropped;
+        const uint32_t no_contents = left & ~contents;
+        left &= contents;
+        const uint32_t eh_frame = left & (unwind | matches[IMPORT_PATTERN_EH_FRAME]);
+        if (eh_frame != 0)
+        {
+            object->eh_frame_section = object->eh_frame_section == 0 && (eh_frame & (eh_frame - 1)) == 0 ? first + (uint32_t)__builtin_ctz(eh_frame) : UINT32_MAX;
+        }
+        left &= ~eh_frame;
+        const uint32_t init_arrays = left & init_array;
+        left &= ~init_arrays;
+        const uint32_t fini_arrays = left & fini_array;
+        left &= ~fini_arrays;
+        const uint32_t tls = left & import_lanes_have(flags, SHF_TLS);
+        left &= ~tls;
+        const uint32_t code = left & import_lanes_have(flags, SHF_EXECINSTR);
+        left &= ~code;
+        const uint32_t data = left & import_lanes_have(flags, SHF_WRITE);
+        left &= ~data;
+        const uint32_t read_only_nobits = left & nobits;
+        left &= ~read_only_nobits;
+        const uint32_t classed = eh_frame | init_arrays | fini_arrays | tls | code | data | left;
+        const uint32_t zero_fill = (tls | data) & nobits;
+        const uint32_t mismatched = classed & ~zero_fill & nobits;
+        const uint32_t malformed = active & ((~within & ~nobits) | ~named_lanes | ~aligned);
+        const uint32_t prioritized = active & named_lanes & ((init_arrays & ~matches[IMPORT_PATTERN_INIT_ARRAY]) |
+                                                             (fini_arrays & ~matches[IMPORT_PATTERN_FINI_ARRAY]));
+        const uint32_t classless = active & (unsupported | no_contents | read_only_nobits | mismatched);
+        const uint32_t exec_stack = active & matches[IMPORT_PATTERN_GNU_STACK] & import_lanes_have(flags, SHF_EXECINSTR);
+        sections_validated = sections_validated && (malformed | classless | prioritized | exec_stack) == 0;
+        classed_bits[first >> 3] = (uint8_t)classed;
+        if (symtab != 0)
+        {
+            const uint32_t count_symtab = (uint32_t)__builtin_popcount(symtab);
+            import_store32(symbol_tables + found.symbol_table_count, _mm512_maskz_compress_epi64((__mmask8)symtab, index), count_symtab);
+            found.symbol_table_count += count_symtab;
+        }
+        if (shndx != 0)
+        {
+            const uint32_t count_shndx = (uint32_t)__builtin_popcount(shndx);
+            import_store32(extended + found.extended_count, _mm512_maskz_compress_epi64((__mmask8)shndx, index), count_shndx);
+            found.extended_count += count_shndx;
+        }
+        if (rela != 0)
+        {
+            const uint32_t count_rela = (uint32_t)__builtin_popcount(rela);
+            import_store32(object->relocations + found.relocation_count, _mm512_maskz_compress_epi64((__mmask8)rela, index), count_rela);
+            found.relocation_count += count_rela;
+            object->relocation_bytes += (uint64_t)_mm512_mask_reduce_add_epi64((__mmask8)rela, size);
+        }
+        if (group != 0)
+        {
+            const uint32_t count_group = (uint32_t)__builtin_popcount(group);
+            import_store32(group_headers + object->group_count, _mm512_maskz_compress_epi64((__mmask8)group, index), count_group);
+            object->group_count += count_group;
+            object->group_member_words += (uint64_t)_mm512_mask_reduce_add_epi64((__mmask8)group, _mm512_srli_epi64(size, 2));
+        }
+        object->alloc_section_count += (uint32_t)__builtin_popcount(alloc);
+        object->priority_section_count += (uint32_t)__builtin_popcount(priority);
+        shf_group_bits[first >> 3] = (uint8_t)grouped_flag;
+        alloc_bits[first >> 3] = (uint8_t)alloc;
         rel_section = rel_section == 0 && rel != 0 ? first + (uint32_t)__builtin_ctz(rel) : rel_section;
     }
     object->relocation_count = found.relocation_count;
@@ -2468,6 +2697,41 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
             if (!result)
             {
                 *failure = tables;
+            }
+        }
+        if (result && object->group_count != 0)
+        {
+            uint32_t* kept_groups = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, object->group_count);
+            uint8_t* kept_bits = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, shf_group_bytes);
+            uint8_t* kept_alloc_bits = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, shf_group_bytes);
+            if (kept_groups == 0 || kept_bits == 0 || kept_alloc_bits == 0)
+            {
+                result = false;
+                *failure = import_fail(IMPORT_ERROR_MEMORY, 0);
+            }
+            else
+            {
+                memcpy(kept_groups, group_headers, (uint64_t)object->group_count * sizeof(uint32_t));
+                memcpy(kept_bits, shf_group_bits, shf_group_bytes);
+                memcpy(kept_alloc_bits, alloc_bits, shf_group_bytes);
+                object->group_headers = kept_groups;
+                object->shf_group_bits = kept_bits;
+                object->alloc_bits = kept_alloc_bits;
+            }
+        }
+        if (result && sections_validated && count != 0)
+        {
+            uint8_t* kept_classed = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, shf_group_bytes);
+            if (kept_classed == 0)
+            {
+                result = false;
+                *failure = import_fail(IMPORT_ERROR_MEMORY, 0);
+            }
+            else
+            {
+                memcpy(kept_classed, classed_bits, shf_group_bytes);
+                object->classed_bits = kept_classed;
+                object->sections_validated = true;
             }
         }
     }
@@ -2684,9 +2948,10 @@ static __attribute__((noinline)) ImportResult foreign_symbols_refusal(const Fore
 // that is malformed or not linked here.
 static bool foreign_symbols_vector(const ForeignObject* object, uint32_t first, uint32_t count, uint32_t at, ForeignSymbols* symbols, Arena* names_arena, ImportResult* failure)
 {
+    (void)names_arena;
     const ImportSymbols* table = &object->symbols;
     // A name is a string of the table up to its last NUL, which is all of a table that ends with one: an offset below
-    // that starts a name.
+    // that starts a name, so borrowed pointers into the mapped input stay valid and NUL-terminated through release.
     const bool terminated = table->names.length != 0 && table->names.pointer[table->names.length - 1] == 0;
     const String8 names = {
         .pointer = table->names.pointer,
@@ -2727,50 +2992,68 @@ static bool foreign_symbols_vector(const ForeignObject* object, uint32_t first, 
         const uint32_t named = _mm512_test_epi64_mask(name, name) & _mm512_cmplt_epu64_mask(name, _mm512_set1_epi64((long long)names.length));
         const uint32_t malformed = (indirect & (table->extended.length == 0 ? 0xff : 0)) | ~named | outside | (common & ~aligned);
         const uint32_t bad = malformed | ~binding_known | ~type_known | (reserved & ~common & ~absolute) | (common & ~global_binding) | (undefined & unique);
-        // The names' lengths: a name past 63 bytes takes memchr, and an empty one is malformed.
+        // The names' lengths and chunk-0 hash rows fused in one pass: every valid table ends with a NUL, and bad == 0 guarantees offset < names.length.
         uint32_t offsets[BUSTER_IMPORT_BATCH];
         uint32_t lengths[BUSTER_IMPORT_BATCH];
+        __m512i rows[BUSTER_IMPORT_BATCH];
+        const uint8_t* name_pointers[BUSTER_IMPORT_BATCH];
         import_store32(offsets, name, n);
         uint32_t empty = 0;
         for (uint32_t lane = 0; (bad & active) == 0 && lane < n; lane += 1)
         {
-            const uint64_t length = import_name_length(names, offsets[lane]);
+            const uint32_t offset = offsets[lane];
+            const char* ptr = names.pointer + offset;
+            name_pointers[lane] = (const uint8_t*)ptr;
+            const uint64_t remaining = names.length - offset;
+            const __mmask64 m0 = remaining >= 64 ? ~0ull : _bzhi_u64(~0ull, (uint32_t)remaining);
+            const __m512i r0 = remaining >= 64 ? _mm512_loadu_si512(ptr) : _mm512_maskz_loadu_epi8(m0, ptr);
+            const uint64_t nuls0 = _mm512_mask_testn_epi8_mask(m0, r0, r0);
+            uint64_t length = 0;
+            if (nuls0 != 0)
+            {
+                length = _tzcnt_u64(nuls0);
+                rows[lane] = _mm512_maskz_mov_epi8(_bzhi_u64(~0ull, (uint32_t)length), r0);
+            }
+            else
+            {
+                rows[lane] = r0;
+                uint64_t at = 64;
+                uint64_t found_nul = 0;
+                while (at < remaining && found_nul == 0)
+                {
+                    const uint64_t left = remaining - at;
+                    const __mmask64 mk = left >= 64 ? ~0ull : _bzhi_u64(~0ull, (uint32_t)left);
+                    const __m512i chunk = left >= 64 ? _mm512_loadu_si512(ptr + at) : _mm512_maskz_loadu_epi8(mk, ptr + at);
+                    found_nul = _mm512_mask_testn_epi8_mask(mk, chunk, chunk);
+                    if (found_nul != 0)
+                    {
+                        length = at + _tzcnt_u64(found_nul);
+                    }
+                    else
+                    {
+                        at += 64;
+                    }
+                }
+                if (found_nul == 0)
+                {
+                    length = remaining;
+                }
+            }
             lengths[lane] = (uint32_t)(length <= UINT32_MAX ? length : 0);
             empty |= (lengths[lane] == 0 ? 1u : 0u) << lane;
         }
-        uint64_t batch_bytes = 0;
-        for (uint32_t lane = 0; lane < n; lane += 1)
-        {
-            batch_bytes += ((bad | empty) & active) == 0 ? (uint64_t)lengths[lane] + 1 : 0;
-        }
-        uint8_t* copies = ((bad | empty) & active) == 0 ? arena_push(names_arena, batch_bytes, 1) : 0;
-        result = ((bad | empty) & active) == 0 && copies != 0;
+        result = ((bad | empty) & active) == 0;
         if (result)
         {
-            __m512i rows[BUSTER_IMPORT_BATCH];
-            uint64_t hashes[BUSTER_IMPORT_BATCH];
-            const uint8_t* copy_pointers[BUSTER_IMPORT_BATCH];
-            const uint32_t long_names = import_name_rows(names.pointer, offsets, lengths, n, rows);
-            const __m512i length = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32((__mmask8)active, lengths));
-            _mm512_storeu_si512(hashes, link_hash_rows(rows, length));
-            for (uint32_t lane = 0; lane < n; lane += 1)
+            for (uint32_t lane = n; lane < BUSTER_IMPORT_BATCH; lane += 1)
             {
-                // The row's bytes past the length are zero, its NUL among them.
-                const char* source = names.pointer + offsets[lane];
-                if ((long_names >> lane & 1) != 0)
-                {
-                    hashes[lane] = link_hash((const uint8_t*)source, lengths[lane]);
-                    memcpy(copies, source, (uint64_t)lengths[lane] + 1);
-                }
-                else
-                {
-                    _mm512_mask_storeu_epi8(copies, _bzhi_u64(~0ull, lengths[lane] + 1), rows[lane]);
-                }
-                copy_pointers[lane] = copies;
-                copies += (uint64_t)lengths[lane] + 1;
+                rows[lane] = _mm512_setzero_si512();
             }
+            uint64_t hashes[BUSTER_IMPORT_BATCH];
+            const __m512i length = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32((__mmask8)active, lengths));
+            _mm512_storeu_si512(hashes, link_hash_batch_rows(rows, length, name_pointers, lengths, n));
             const uint32_t place = at + stored;
-            memcpy((void*)(symbols->name + place), copy_pointers, n * sizeof(const uint8_t*));
+            memcpy((void*)(symbols->name + place), name_pointers, n * sizeof(const uint8_t*));
             memcpy(symbols->length + place, lengths, n * sizeof(uint32_t));
             memcpy(symbols->hash + place, hashes, n * sizeof(uint64_t));
             import_store64(symbols->value + place, value, n);
@@ -2880,13 +3163,16 @@ static void foreign_fill_symbols(Foreign* foreign, ForeignRound* round, uint64_t
     }
 }
 
-// An object's COMDAT groups (import_object_groups), into the round's group columns from its place: each one's signature,
-// with its link_hash, and its object.
+// An object's COMDAT groups (import_vector_groups on vector path, import_object_groups otherwise), into the round's
+// group columns from its place: each one's signature, its batched link_hash, and its object.
 static void foreign_object_groups(Foreign* foreign, ForeignRound* round, uint32_t id, ForeignLane* lane)
 {
     ForeignObject* object = &foreign->objects[id];
     ImportObject imported = { 0 };
-    const ImportResult read = import_object_groups(&object->elf, &object->symbols, &imported, &lane->arena);
+    const ImportResult read = foreign->path == FOREIGN_PATH_VECTOR && object->group_headers != 0 ?
+                                  import_vector_groups(&object->elf, &object->symbols, object->group_headers, object->group_count,
+                                                       object->group_member_words, object->shf_group_bits, &imported, &lane->arena) :
+                                  import_object_groups(&object->elf, &object->symbols, &imported, &lane->arena);
     if (read.error != IMPORT_ERROR_NONE || imported.group_count != object->group_count)
     {
         foreign_fail(lane, foreign_import_failure(read, object->position, object->input, object->member));
@@ -2896,15 +3182,19 @@ static void foreign_object_groups(Foreign* foreign, ForeignRound* round, uint32_
         object->group_list = imported.groups;
         object->group_sections = imported.group_sections;
         ForeignGroups* groups = &round->groups;
+        const uint32_t first_at = object->group_begin - round->first_group;
         for (uint32_t g = 0; g < object->group_count; g += 1)
         {
-            const uint32_t at = object->group_begin - round->first_group + g;
+            const uint32_t at = first_at + g;
             const String8 signature = imported.groups[g].signature;
             groups->signature[at] = (const uint8_t*)signature.pointer;
             groups->length[at] = (uint32_t)signature.length;
-            groups->hash[at] = link_hash((const uint8_t*)signature.pointer, signature.length);
             groups->object[at] = id;
             groups->kept[at] = 0;
+        }
+        if (object->group_count != 0)
+        {
+            link_hash_names(groups->signature + first_at, groups->length + first_at, object->group_count, groups->hash + first_at);
         }
     }
 }
@@ -2967,21 +3257,34 @@ static bool foreign_round_columns(Foreign* foreign, ForeignRound* round)
     group_columns->kept = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, groups + 1);
     round->records = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignRecord, symbols + groups + 1);
     round->partition_begin = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, (uint64_t)foreign->partition_count + 1);
-    const bool result = columns->name != 0 && columns->length != 0 && columns->hash != 0 && columns->value != 0 && columns->size != 0 && columns->section != 0 &&
-                        columns->info != 0 && columns->other != 0 && columns->name_id != 0 && group_columns->signature != 0 && group_columns->length != 0 &&
-                        group_columns->hash != 0 && group_columns->object != 0 && group_columns->kept != 0 && round->records != 0 && round->partition_begin != 0;
+    bool result = columns->name != 0 && columns->length != 0 && columns->hash != 0 && columns->value != 0 && columns->size != 0 && columns->section != 0 &&
+                  columns->info != 0 && columns->other != 0 && columns->name_id != 0 && group_columns->signature != 0 && group_columns->length != 0 &&
+                  group_columns->hash != 0 && group_columns->object != 0 && group_columns->kept != 0 && round->records != 0 && round->partition_begin != 0;
     const ForeignCommand* command = foreign->command;
     for (uint32_t u = 0; result && round->first_object == 0 && u < command->undefined_count; u += 1)
     {
         const String8 name = command->undefined[u];
-        columns->name[u] = (const uint8_t*)name.pointer;
-        columns->length[u] = (uint32_t)name.length;
-        columns->hash[u] = link_hash((const uint8_t*)name.pointer, name.length);
-        columns->value[u] = 0;
-        columns->size[u] = 0;
-        columns->section[u] = SHN_UNDEF;
-        columns->info[u] = ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE);
-        columns->other[u] = STV_DEFAULT;
+        uint8_t* copy = arena_push(arena, name.length + 1, 1);
+        if (copy == 0)
+        {
+            result = false;
+        }
+        else
+        {
+            if (name.length != 0)
+            {
+                memcpy(copy, name.pointer, name.length);
+            }
+            copy[name.length] = 0;
+            columns->name[u] = copy;
+            columns->length[u] = (uint32_t)name.length;
+            columns->hash[u] = link_hash(copy, name.length);
+            columns->value[u] = 0;
+            columns->size[u] = 0;
+            columns->section[u] = SHN_UNDEF;
+            columns->info[u] = ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE);
+            columns->other[u] = STV_DEFAULT;
+        }
     }
     return result;
 }
@@ -2995,7 +3298,42 @@ static void foreign_parse(Foreign* foreign, uint32_t index, ForeignLane* lane)
     ForeignRound* round = &foreign->rounds[index];
     const uint32_t first_object = round->first_object;
     const uint32_t end_object = round->end_object;
-    const Range64 objects = lane_range(end_object - first_object);
+    const uint32_t round_objects = end_object - first_object;
+    Range64 objects = lane_range(round_objects);
+    if (index == 0 && lane_count() > 1 && round_objects > 1)
+    {
+        Scratch scratch = scratch_begin(&lane->arena);
+        uint64_t* costs = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, round_objects);
+        if (costs != 0)
+        {
+            uint64_t sum = 0;
+            for (uint32_t i = 0; i < round_objects; i += 1)
+            {
+                const ForeignObject* object = &foreign->objects[first_object + i];
+                uint64_t size = 0;
+                if (object->input < foreign->input_count && object->library == 0)
+                {
+                    const ForeignInput* input = &foreign->inputs[object->input];
+                    if (object->member == 0)
+                    {
+                        size = input->bytes.length;
+                    }
+                    else if (input->kind == FOREIGN_KIND_ARCHIVE)
+                    {
+                        const ForeignArchive* archive = &foreign->archives[input->item];
+                        if (archive->whole && !archive->thin)
+                        {
+                            size = archive->members[object->member - 1].bytes.length;
+                        }
+                    }
+                }
+                sum += size + 4096;
+                costs[i] = sum;
+            }
+            objects = lane_range_by_cost(costs, round_objects);
+        }
+        scratch_end(scratch);
+    }
     for (uint64_t i = objects.begin; i < objects.end; i += 1)
     {
         const uint32_t id = first_object + (uint32_t)i;
@@ -4153,10 +4491,10 @@ __attribute__((cold, noinline)) static void foreign_settle(Foreign* foreign, For
 //     own references wait for its archive definitions before retaining further unversioned providers.
 //   - With the final winners, retention is rebuilt from the regular roots (foreign_keep_libraries), suppressing
 //     executable-satisfied edges. Archive extraction stays monotone, as elsewhere in this resolver. Then an unmatched
-//     strong reference is refused (FOREIGN_ERROR_LIBRARY_UNDEFINED), unless the library's DT_NEEDED names a library the
-//     link doesn't have, whose exports it can't see, or the DT_NEEDED closure of the library or of the one loaded by
-//     the name of one that exports it does (foreign_check_versions, foreign_exported_offline). Executable definitions
-//     satisfy no versioned reference. Each
+//     strong reference is refused (FOREIGN_ERROR_LIBRARY_UNDEFINED), unless, for an executable, a library that GNU ld's
+//     DT_NEEDED search loads off the line exports it; the references of the libraries that search loads are checked
+//     too (foreign_check_versions, foreign_search_offline, #4325). Executable definitions satisfy no versioned
+//     reference. Each
 //     version need of a loaded library, including the DT_NEEDED closure, is checked against the library its file names,
 //     which must define it by name and vd_hash, unless it defines no versions or the need is weak (VER_FLG_WEAK), both
 //     of which the loader only warns about (FOREIGN_ERROR_LIBRARY_VERSION).
@@ -4206,8 +4544,11 @@ static bool foreign_library_exports_at(const ForeignLibrary* library, const uint
 // needed for it, which then shadows the later one of its name; one that the needed list names is not, and the later
 // one gets the name. So a library after the referrer whose name another one has too, and that the list names, is
 // passed over for a later exporter, eclipsed or not, as GNU ld's on_needed_list leaves it, unless it is needed, or
-// made needed in the round (`needed`, or 0), as for an object's reference; where no later library exports the name,
-// the first such one that isn't eclipsed is taken, whose file the loader gets for the list.
+// made needed in the round (`needed`, or 0), for an object's reference (ForeignLibrary.root) or without --as-needed;
+// where no later library exports the name, the first such one that isn't eclipsed is taken, whose file the loader gets
+// for the list. One needed only for a library's reference is passed over too, once the list names it (#4325): a
+// library that a later round needs for a regular reference, an archive member's say, may list its name, which GNU ld
+// had on the list when it came to it; the keep pass then drops it (foreign_keep_libraries).
 static uint32_t foreign_library_export_at(const Foreign* foreign, const uint8_t* needed, uint32_t referrer, const uint8_t* name, uint32_t length, uint64_t hash, String8 version)
 {
     uint32_t result = UINT32_MAX;
@@ -4220,8 +4561,9 @@ static uint32_t foreign_library_export_at(const Foreign* foreign, const uint8_t*
         const bool after = referrer_input < library->input;
         const bool listed = after && library->listed && foreign_library_twice(foreign, m);
         const bool now = library->needed || (needed != 0 && needed[m] != 0);
-        const bool named = !library->shadowed && (now || (after ? !listed : !library->eclipsed));
-        const bool kept = !library->shadowed && !now && !library->eclipsed && listed && passed == UINT32_MAX;
+        const bool held = now && (!listed || library->root || !library->as_needed);
+        const bool named = !library->shadowed && (held || (after ? !listed : !library->eclipsed));
+        const bool kept = !library->shadowed && !held && !library->eclipsed && listed && passed == UINT32_MAX;
         const bool exports = (named || kept) && foreign_library_exports_at(library, name, length, hash, version);
         result = named && exports ? m : UINT32_MAX;
         passed = kept && exports ? m : passed;
@@ -4280,43 +4622,188 @@ __attribute__((cold, noinline)) static uint64_t foreign_refollow_lapsed(Foreign*
     return refollowed;
 }
 
+// Lane 0, in foreign_retain_providers: library `l`'s strong references followed to their providers
+// (foreign_library_export_at), where it is needed (or made needed in the round, `needed`) and not followed yet or since a
+// choice of it lapsed. A versioned reference's fresh provider, one not needed yet, is wanted (`wanted`, where two
+// libraries share a name) for foreign_decide_providers, or else retained at once where foreign_library_retains says.
+// Returns whether it retained one.
+static bool foreign_follow_library(Foreign* foreign, uint8_t* needed, uint8_t* wanted, uint32_t l, ForeignLane* lane)
+{
+    ForeignLibrary* library = &foreign->libraries[l];
+    const bool follow = !library->followed && !library->shadowed && (library->needed || needed[l] != 0);
+    const ImportReferences* references = &library->library.references;
+    const uint32_t reference_count = references->count;
+    bool more = false;
+    // Found again, a library's providers take the room they had.
+    if (follow && library->providers == 0)
+    {
+        library->providers = BUSTER_ARENA_PUSH_ARRAY(&foreign->arena, uint32_t, (uint64_t)reference_count + 1);
+        if (library->providers == 0)
+        {
+            foreign_fail(lane, foreign_failure(FOREIGN_ERROR_MEMORY, 0, 0, 0));
+        }
+    }
+    for (uint32_t r = 0; follow && library->providers != 0 && r < reference_count; r += 1)
+    {
+        const String8 version = library->versions.reference_versions[r];
+        const uint32_t m = references->weak[r] == 0 ?
+                               foreign_library_export_at(foreign, needed, l, references->name[r], references->length[r], references->hash[r], version) :
+                               UINT32_MAX;
+        library->providers[r] = m;
+        const bool provided = version.length != 0 && m != UINT32_MAX && m != l;
+        ForeignLibrary* provider = &foreign->libraries[provided ? m : l];
+        const bool fresh = provided && !provider->needed && needed[m] == 0;
+        if (fresh && wanted != 0)
+        {
+            const bool by = !foreign_library_lists(library, foreign_library_name(foreign, provider));
+            wanted[m] |= FOREIGN_WANTED | (by ? FOREIGN_WANTED_BY : 0);
+        }
+        else if (fresh && foreign_library_retains(foreign, library, m))
+        {
+            needed[m] = 1;
+            more = true;
+        }
+    }
+    library->followed_at = follow ? foreign->list_epoch : library->followed_at;
+    library->followed = library->followed || (follow && library->providers != 0);
+    return more;
+}
+
+// foreign_retain_providers's `wanted` bits for library `m`, read again from the choices: a followed library that is
+// needed (or made needed in the round, `needed`) and chose it for a versioned reference while it isn't needed. For
+// foreign_decide_providers, after a choice was followed again, which may have moved away from it.
+__attribute__((cold, noinline)) static uint8_t foreign_wanted_again(const Foreign* foreign, const uint8_t* needed, uint32_t m)
+{
+    uint8_t result = 0;
+    const ForeignLibrary* provider = &foreign->libraries[m];
+    const bool fresh = !provider->needed && needed[m] == 0;
+    for (uint32_t l = 0; fresh && l < foreign->library_count; l += 1)
+    {
+        const ForeignLibrary* library = &foreign->libraries[l];
+        const bool live = library->followed && library->providers != 0 && !library->shadowed && (library->needed || needed[l] != 0);
+        const uint32_t reference_count = live && l != m ? library->library.references.count : 0;
+        for (uint32_t r = 0; r < reference_count; r += 1)
+        {
+            if (library->providers[r] == m && library->versions.reference_versions[r].length != 0)
+            {
+                const bool by = !foreign_library_lists(library, foreign_library_name(foreign, provider));
+                result |= FOREIGN_WANTED | (by ? FOREIGN_WANTED_BY : 0);
+            }
+        }
+    }
+    return result;
+}
+
+// In foreign_decide_providers's sweep, where two libraries share a name and the list came to name a library since the
+// choices were last checked (Foreign.relisted): each followed library's choice of a provider after it that the list
+// came to name after it was followed is read again (foreign_library_export_at), and where it moves, the reference takes
+// the new one, whose fresh provider a versioned reference wants, as foreign_follow_library wants it. Only such a
+// reference is read again, not the library's others, which foreign_refollow_lapsed would follow again whole: a sweep
+// reads the list again after each retention, and a library of a thousand references was followed again whole each
+// time. At most `budget` libraries have a choice moved; the libraries past it are read at the next check
+// (Foreign.relisted stays). Returns how many had one moved.
+__attribute__((cold, noinline)) static uint64_t foreign_refollow_stale(Foreign* foreign, uint8_t* needed, uint8_t* wanted, uint64_t budget)
+{
+    uint64_t moved = 0;
+    uint32_t l = 0;
+    for (; moved < budget && l < foreign->library_count; l += 1)
+    {
+        ForeignLibrary* library = &foreign->libraries[l];
+        const bool live = library->followed && library->providers != 0 && !library->shadowed && (library->needed || needed[l] != 0);
+        const ImportReferences* references = &library->library.references;
+        const uint32_t reference_count = live ? references->count : 0;
+        bool chose = false;
+        for (uint32_t r = 0; r < reference_count; r += 1)
+        {
+            const uint32_t m = library->providers[r];
+            const ForeignLibrary* provider = m != UINT32_MAX && m != l ? &foreign->libraries[m] : 0;
+            const bool stale = provider != 0 && provider->listed && provider->listed_at > library->followed_at && library->input < provider->input;
+            const String8 version = library->versions.reference_versions[r];
+            const uint32_t now = stale ? foreign_library_export_at(foreign, needed, l, references->name[r], references->length[r], references->hash[r], version) : m;
+            library->providers[r] = now;
+            chose = chose || now != m;
+            const bool provided = now != m && version.length != 0 && now != UINT32_MAX && now != l;
+            ForeignLibrary* next = provided ? &foreign->libraries[now] : 0;
+            if (next != 0 && !next->needed && needed[now] == 0)
+            {
+                const bool by = !foreign_library_lists(library, foreign_library_name(foreign, next));
+                wanted[now] |= FOREIGN_WANTED | (by ? FOREIGN_WANTED_BY : 0);
+            }
+        }
+        library->followed_at = live ? foreign->list_epoch : library->followed_at;
+        moved += chose ? 1 : 0;
+    }
+    foreign->relisted = l < foreign->library_count;
+    return moved;
+}
+
 // Where two libraries share a name, after a pass of foreign_retain_providers's follows: the fresh providers that the
-// pass's references chose (`wanted`) are decided in link order, as GNU ld comes to them, each with GNU ld's needed list
-// as the libraries before it leave it (foreign_list_names, read again after the pass's follows, which may place a
-// library, and after each retention): one that a referrer that doesn't list its name wants and the list doesn't name
-// is retained (`needed`), as foreign_library_retains decides. A choice of a library that the list came to name since is
-// stale where foreign_library_export_at now passes over it (#4194): the libraries whose choice moves are followed again
-// (foreign_refollow_lapsed). Each follow moves a choice past a library the list came to name, and while the list only
-// grows a library comes to it once, so a call follows again fewer libraries than the square of their count; as the
-// list read again may also drop a name, a call follows again at most that many (`refollows` counts them), and leaves a
-// stale choice past that to the next check: the next round's, or the unversioned providers' pass's, which resumes
-// the rounds. Returns whether there is more to follow.
+// pass's references chose (`wanted`) are decided in one sweep in link order, as GNU ld comes to them, each with GNU
+// ld's needed list as the libraries before it leave it (foreign_list_names, read again after each retention or follow):
+// one that a referrer that doesn't list its name wants and the list doesn't name is retained (`needed`), as
+// foreign_library_retains decides, and claims its name (foreign_shadow_named). As GNU ld has a library's references
+// when it needs it, a retained one's references are followed at once (#4325), and the providers they choose after it
+// are decided later in the same sweep: a library it places there lists its names before GNU ld comes to a later
+// provider. A choice of a library that the list came to name since is stale where foreign_library_export_at now passes
+// over it (#4194): such a choice is read again (foreign_refollow_stale), also at once, so that the later exporter a
+// reference moves to is decided where GNU ld comes to it. Each read moves a choice past a library
+// the list came to name, and while the list only grows a library comes to it once, so a call follows again fewer
+// libraries than the square of their count; as the list read again may also drop a name, a call follows again at most
+// that many (`refollows` counts them), and leaves a stale choice past that to the next check: the next round's, or the
+// unversioned providers' pass's, which resumes the rounds. A provider wanted before the sweep's place, by a reference
+// followed meanwhile, waits for the next pass. Returns whether there is more to follow.
 __attribute__((cold, noinline)) static bool foreign_decide_providers(Foreign* foreign, uint8_t* needed, uint8_t* wanted, uint64_t* refollows, ForeignLane* lane)
 {
     const uint32_t count = foreign->library_count;
+    const uint64_t limit = (uint64_t)count * count;
     bool more = false;
     bool dirty = true;
-    for (uint32_t m = 0; m < count; m += 1)
+    // Whether a choice was followed again in the sweep: a wanted provider is then read again (foreign_wanted_again).
+    bool moved = false;
+    for (uint32_t m = 0; m <= count; m += 1)
     {
-        if ((wanted[m] & FOREIGN_WANTED) != 0)
+        const bool deciding = m == count || (wanted[m] & FOREIGN_WANTED) != 0;
+        if (deciding && dirty)
         {
-            if (dirty)
+            foreign_list_names(foreign, needed, lane);
+        }
+        if (deciding && (dirty || m == count))
+        {
+            const uint64_t refollowed = foreign->relisted && *refollows < limit ? foreign_refollow_stale(foreign, needed, wanted, limit - *refollows) : 0;
+            *refollows += refollowed;
+            if (refollowed != 0)
             {
                 foreign_list_names(foreign, needed, lane);
             }
-            const ForeignLibrary* library = &foreign->libraries[m];
-            const bool listed = library->listed && foreign_library_twice(foreign, m);
-            const bool retained = !listed && (wanted[m] & FOREIGN_WANTED_BY) != 0;
-            needed[m] = retained ? 1 : needed[m];
-            more = more || retained;
-            dirty = retained;
+            more = more || refollowed != 0;
+            moved = moved || refollowed != 0;
         }
+        if (moved && m < count && deciding)
+        {
+            wanted[m] = foreign_wanted_again(foreign, needed, m);
+        }
+        ForeignLibrary* library = m < count ? &foreign->libraries[m] : 0;
+        const bool listed = library != 0 && library->listed && foreign_library_twice(foreign, m);
+        const bool retained = library != 0 && deciding && !listed && !library->shadowed && !library->needed && needed[m] == 0 && (wanted[m] & FOREIGN_WANTED_BY) != 0;
+        if (library != 0 && deciding)
+        {
+            wanted[m] = 0;
+        }
+        // A choice its references make of a library its own DT_NEEDED names put on the list is stale at the next
+        // decision, which reads the list again (foreign_refollow_stale).
+        if (retained)
+        {
+            needed[m] = 1;
+            foreign_shadow_named(foreign, m);
+            more = foreign_follow_library(foreign, needed, wanted, m, lane) || true;
+        }
+        dirty = deciding ? retained : dirty;
     }
-    const uint64_t limit = (uint64_t)count * count;
-    const uint64_t refollowed = foreign->relisted && *refollows < limit ? foreign_refollow_lapsed(foreign, needed, limit - *refollows) : 0;
-    *refollows += refollowed;
-    more = more || refollowed != 0;
-    memset(wanted, 0, (uint64_t)count + 1);
+    // A provider wanted before the sweep's place waits for the next pass.
+    for (uint32_t m = 0; m < count; m += 1)
+    {
+        more = more || (wanted[m] & FOREIGN_WANTED) != 0;
+    }
     return more;
 }
 
@@ -4365,42 +4852,7 @@ static void foreign_retain_providers(Foreign* foreign, uint8_t* needed, ForeignL
         foreign_list_names(foreign, needed, lane);
         for (uint32_t l = 0; l < count; l += 1)
         {
-            ForeignLibrary* library = &foreign->libraries[l];
-            const bool follow = !library->followed && !library->shadowed && (library->needed || needed[l] != 0);
-            const ImportReferences* references = &library->library.references;
-            const uint32_t reference_count = references->count;
-            // Found again, a library's providers take the room they had.
-            if (follow && library->providers == 0)
-            {
-                library->providers = BUSTER_ARENA_PUSH_ARRAY(&foreign->arena, uint32_t, (uint64_t)reference_count + 1);
-                if (library->providers == 0)
-                {
-                    foreign_fail(lane, foreign_failure(FOREIGN_ERROR_MEMORY, 0, 0, 0));
-                }
-            }
-            for (uint32_t r = 0; follow && library->providers != 0 && r < reference_count; r += 1)
-            {
-                const String8 version = library->versions.reference_versions[r];
-                const uint32_t m = references->weak[r] == 0 ?
-                                       foreign_library_export_at(foreign, needed, l, references->name[r], references->length[r], references->hash[r], version) :
-                                       UINT32_MAX;
-                library->providers[r] = m;
-                const bool provided = version.length != 0 && m != UINT32_MAX && m != l;
-                ForeignLibrary* provider = &foreign->libraries[provided ? m : l];
-                const bool fresh = provided && !provider->needed && needed[m] == 0;
-                if (fresh && wanted != 0)
-                {
-                    const bool by = !foreign_library_lists(library, foreign_library_name(foreign, provider));
-                    wanted[m] |= FOREIGN_WANTED | (by ? FOREIGN_WANTED_BY : 0);
-                }
-                else if (fresh && foreign_library_retains(foreign, library, m))
-                {
-                    needed[m] = 1;
-                    more = true;
-                }
-            }
-            library->followed_at = follow ? foreign->list_epoch : library->followed_at;
-            library->followed = library->followed || (follow && library->providers != 0);
+            more = foreign_follow_library(foreign, needed, wanted, l, lane) || more;
         }
         more = (wanted != 0 && foreign_decide_providers(foreign, needed, wanted, &refollows, lane)) || more;
     }
@@ -4668,7 +5120,8 @@ __attribute__((cold, noinline)) static bool foreign_loaded_exports(const Foreign
 // or UINT32_MAX: the first whose file has the name, as the command line gives a path or as a -l search finds it (its
 // basename), or whose soname is the name, and a needed one before one that isn't. It is the file the loader opens
 // for the name beside the program, where a file on the line is named another library's soname, which
-// foreign_library_loaded, by soname alone, passes by. foreign_exported_offline's walk, as rare.
+// foreign_library_loaded, by soname alone, passes by. For foreign_check_versions's closure and GNU ld's DT_NEEDED
+// search (foreign_search_offline), as rare.
 __attribute__((cold, noinline)) static uint32_t foreign_library_searched(const Foreign* foreign, String8 name)
 {
     uint32_t result = UINT32_MAX;
@@ -4695,81 +5148,473 @@ __attribute__((cold, noinline)) static uint32_t foreign_library_searched(const F
     return result;
 }
 
-// Whether a library off the line may export library `referrer`'s reference `reference`, where no library the program
-// loads (`loaded`) on the line does: GNU ld's DT_NEEDED search would find it there. buster has no such search, so it
-// takes the name as exported off the line where a name that isn't on the line is in the DT_NEEDED closure of the
-// referrer, or of a library the program loads by the name of one on the line that exports it, through the libraries
-// GNU ld's search takes for the names (foreign_library_searched): the referrer reaches that library at run time, and
-// the file the loader gets for the exporter's name may have moved the name to a library of its own. A name off the
-// line that another library lists, a system library's, isn't taken so. `seen` and `stack` have room for a library
-// each. The rare case of foreign_check_versions. (The referrer's own DT_NEEDED names are all on the line, or it isn't
-// checked.)
-__attribute__((cold, noinline)) static bool foreign_exported_offline(const Foreign* foreign, const uint8_t* loaded, uint32_t referrer, uint32_t reference, uint8_t* seen, uint32_t* stack)
+// GNU ld's DT_NEEDED search (#4325, ldelf.c's ldelf_after_open). For an executable, GNU ld looks for each DT_NEEDED name
+// of a library the program loads that no file on the line has (foreign_library_searched), loads the first file it
+// finds, adds its exports to the link and its DT_NEEDED names to the search, and refuses a reference of a loaded library,
+// one it found so included, that nothing then defines; a name it finds no file for is only warned about. It looks, in
+// order, in -rpath's directories (ForeignCommand.runpath); without them in LD_RUN_PATH's; in LD_LIBRARY_PATH's; in the
+// DT_RUNPATH, or without one the DT_RPATH, of the library that names it; in /etc/ld.so.conf's; and in its linker
+// script's own SEARCH_DIRs (below), never -L's. $ORIGIN in any of them is the naming library's directory, and $LIB is
+// lib64. A file whose soname, or whose file, is an input's is that input, which adds nothing, as GNU ld's
+// ldelf_check_needed and ldelf_stat_needed find it. All of it runs once, only where a library the program loads names
+// a file the line hasn't, and only for an executable.
+
+// GNU ld 2.42's SEARCH_DIRs for elf_x86_64 on these systems (`ld --verbose`), without a sysroot.
+static const char* const foreign_search_directories[] = {
+    "/usr/local/lib/x86_64-linux-gnu",
+    "/lib/x86_64-linux-gnu",
+    "/usr/lib/x86_64-linux-gnu",
+    "/usr/lib/x86_64-linux-gnu64",
+    "/usr/local/lib64",
+    "/lib64",
+    "/usr/lib64",
+    "/usr/local/lib",
+    "/lib",
+    "/usr/lib",
+    "/usr/x86_64-linux-gnu/lib64",
+    "/usr/x86_64-linux-gnu/lib",
+};
+
+// At most this many DT_NEEDED names searched, and libraries loaded off the line, in a link; ld.so.conf's directories
+// joined into at most this many bytes, and its includes this deep. A link past the names or the libraries is refused as
+// unsupported.
+#define BUSTER_FOREIGN_SEARCH_NAMES 1024
+#define BUSTER_FOREIGN_SEARCH_LIBRARIES 256
+#define BUSTER_FOREIGN_SEARCH_CONF_BYTES 65536
+#define BUSTER_FOREIGN_SEARCH_CONF_DEPTH 8
+#define BUSTER_FOREIGN_SEARCH_PATH_BYTES 4096
+
+// One ld.so.conf file being read in foreign_search_conf: its path, its bytes, the line it is at, and the files the
+// include on that line matched, with the next of them to read.
+typedef struct ForeignSearchConfFile ForeignSearchConfFile;
+struct ForeignSearchConfFile
 {
-    const ForeignLibrary* library = &foreign->libraries[referrer];
-    const ImportReferences* references = &library->library.references;
-    const String8 version = library->versions.reference_versions[reference];
-    const uint32_t count = foreign->library_count;
-    memset(seen, 0, (uint64_t)count + 1);
-    seen[referrer] = 1;
-    stack[0] = referrer;
-    uint32_t depth = 1;
-    for (uint32_t m = 0; m < count; m += 1)
+    char path[BUSTER_FOREIGN_SEARCH_PATH_BYTES];
+    String8 bytes;
+    uint64_t line;
+    glob_t matches;
+    size_t match;
+    bool globbed;
+};
+
+typedef struct ForeignSearch ForeignSearch;
+struct ForeignSearch
+{
+    // The names to search, in GNU ld's order, each with the library that names it: one on the line, or library_count
+    // plus one found off it. Names already queued aren't again.
+    String8 names[BUSTER_FOREIGN_SEARCH_NAMES];
+    uint32_t by[BUSTER_FOREIGN_SEARCH_NAMES];
+    uint32_t count;
+    // ld.so.conf's directories, joined by ':', read on the first name that gets that far.
+    char conf[BUSTER_FOREIGN_SEARCH_CONF_BYTES];
+    uint64_t conf_length;
+    // The files foreign_search_conf has open, the including ones below the included.
+    ForeignSearchConfFile conf_files[BUSTER_FOREIGN_SEARCH_CONF_DEPTH];
+    bool conf_read;
+    bool full;
+};
+
+// Appends the directories of ld.so.conf file `path`, and of the files it includes, to the search's, as GNU ld's
+// ldelf_parse_ld_so_conf reads them: a '#' to the line's end is a comment; "include PATTERN..." reads the files each
+// glob pattern matches, there and in order, one not starting with '/' beside the including file; a "hwcap" line is
+// skipped; any other line's words, split at blanks, ':' and ',', and each cut at '=', are directories. The includes
+// are read depth first from a stack of files, at most BUSTER_FOREIGN_SEARCH_CONF_DEPTH deep, without recursion.
+static void foreign_search_conf(ForeignSearch* search, const char* path)
+{
+    ForeignSearchConfFile* stack = search->conf_files;
+    uint32_t depth = 0;
+    const uint64_t first = strlen(path);
+    if (first < BUSTER_FOREIGN_SEARCH_PATH_BYTES)
     {
-        const ForeignLibrary* exporter = &foreign->libraries[m];
-        const bool exports = foreign_library_exports_at(exporter, references->name[reference], references->length[reference], references->hash[reference], version);
-        const uint32_t n = exports ? foreign_library_loaded(foreign, foreign_library_name(foreign, exporter)) : UINT32_MAX;
-        if (n != UINT32_MAX && loaded[n] != 0 && seen[n] == 0)
-        {
-            seen[n] = 1;
-            stack[depth] = n;
-            depth += 1;
-        }
+        int error = 0;
+        ForeignFileIdentity identity;
+        memcpy(stack[0].path, path, first + 1);
+        stack[0].bytes = foreign_map(stack[0].path, &error, &identity);
+        stack[0].line = 0;
+        stack[0].globbed = false;
+        depth = 1;
     }
-    bool offline = false;
-    while (!offline && depth != 0)
+    while (depth != 0)
     {
-        depth -= 1;
-        const RuntimeLibraryVersions* versions = &foreign->libraries[stack[depth]].versions;
-        for (uint32_t d = 0; !offline && d < versions->dependency_count; d += 1)
+        ForeignSearchConfFile* file = &stack[depth - 1];
+        // An include's next matched file opens above this one before its next line is read.
+        if (file->globbed && file->match < file->matches.gl_pathc)
         {
-            const uint32_t n = foreign_library_searched(foreign, versions->dependencies[d]);
-            offline = n == UINT32_MAX;
-            if (!offline && seen[n] == 0)
+            const char* next = file->matches.gl_pathv[file->match];
+            const uint64_t length = strlen(next);
+            file->match += 1;
+            if (depth < BUSTER_FOREIGN_SEARCH_CONF_DEPTH && length < BUSTER_FOREIGN_SEARCH_PATH_BYTES)
             {
-                seen[n] = 1;
-                stack[depth] = n;
+                int error = 0;
+                ForeignFileIdentity identity;
+                ForeignSearchConfFile* above = &stack[depth];
+                memcpy(above->path, next, length + 1);
+                above->bytes = foreign_map(above->path, &error, &identity);
+                above->line = 0;
+                above->globbed = false;
                 depth += 1;
+            }
+            continue;
+        }
+        if (file->globbed)
+        {
+            globfree(&file->matches);
+            file->globbed = false;
+        }
+        const String8 bytes = file->bytes;
+        if (file->line >= bytes.length)
+        {
+            if (bytes.length != 0)
+            {
+                munmap(bytes.pointer, bytes.length);
+            }
+            depth -= 1;
+            continue;
+        }
+        const uint64_t line = file->line;
+        uint64_t end = line;
+        while (end < bytes.length && bytes.pointer[end] != '\n')
+        {
+            end += 1;
+        }
+        file->line = end + 1;
+        uint64_t stop = line;
+        while (stop < end && bytes.pointer[stop] != '#')
+        {
+            stop += 1;
+        }
+        uint64_t word = line;
+        while (word < stop && (bytes.pointer[word] == ' ' || bytes.pointer[word] == '\t'))
+        {
+            word += 1;
+        }
+        const bool include = stop - word > 8 && memcmp(bytes.pointer + word, "include", 7) == 0 && (bytes.pointer[word + 7] == ' ' || bytes.pointer[word + 7] == '\t');
+        const bool hwcap = stop - word > 6 && memcmp(bytes.pointer + word, "hwcap", 5) == 0 && (bytes.pointer[word + 5] == ' ' || bytes.pointer[word + 5] == '\t');
+        const char* directory_end = strrchr(file->path, '/');
+        word += include ? 7 : 0;
+        // An include line's patterns are globbed together, in order (GLOB_APPEND), and read before the next line.
+        bool appended = false;
+        while (!hwcap && word < stop)
+        {
+            const char c = bytes.pointer[word];
+            const bool separator = c == ' ' || c == '\t' || c == '\r' || (!include && (c == ':' || c == ','));
+            uint64_t after = word;
+            while (!separator && after < stop)
+            {
+                const char d = bytes.pointer[after];
+                const bool ends = d == ' ' || d == '\t' || d == '\r' || (!include && (d == ':' || d == ',' || d == '='));
+                if (ends)
+                {
+                    break;
+                }
+                after += 1;
+            }
+            if (!separator && include)
+            {
+                char pattern[BUSTER_FOREIGN_SEARCH_PATH_BYTES];
+                const uint64_t prefix = bytes.pointer[word] != '/' && directory_end != 0 ? (uint64_t)(directory_end - file->path) + 1 : 0;
+                if (prefix + (after - word) < sizeof(pattern))
+                {
+                    memcpy(pattern, file->path, prefix);
+                    memcpy(pattern + prefix, bytes.pointer + word, after - word);
+                    pattern[prefix + (after - word)] = 0;
+                    const int globbed = glob(pattern, appended ? GLOB_APPEND : 0, 0, &file->matches);
+                    appended = appended || globbed == 0 || globbed == GLOB_NOMATCH;
+                }
+            }
+            else if (!separator && search->conf_length + (after - word) + 1 < sizeof(search->conf))
+            {
+                if (search->conf_length != 0)
+                {
+                    search->conf[search->conf_length] = ':';
+                    search->conf_length += 1;
+                }
+                memcpy(search->conf + search->conf_length, bytes.pointer + word, after - word);
+                search->conf_length += after - word;
+            }
+            // A directory's "=TYPE" is skipped to the next separator.
+            while (!separator && !include && after < stop && bytes.pointer[after] == '=')
+            {
+                while (after < stop && bytes.pointer[after] != ' ' && bytes.pointer[after] != '\t' && bytes.pointer[after] != ':' && bytes.pointer[after] != ',')
+                {
+                    after += 1;
+                }
+            }
+            word = separator ? word + 1 : after;
+        }
+        file->globbed = appended;
+        file->match = 0;
+    }
+}
+
+// The library GNU ld's search finds for a candidate file, `path`: UINT32_MAX for none (no such file, not a shared
+// library this link takes), the input on the line or the library off it that it is (by soname, file or identity), or a
+// new library off the line, plus library_count, read as foreign_read_library reads one on the line. Failure only for
+// memory or past BUSTER_FOREIGN_SEARCH_LIBRARIES.
+static uint32_t foreign_search_try(Foreign* foreign, ForeignSearch* search, const char* path, ForeignLane* lane)
+{
+    int error = 0;
+    ForeignFileIdentity identity;
+    String8 bytes = foreign_map(path, &error, &identity);
+    ForeignLibrary library = { 0 };
+    bool dynamic = bytes.length != 0 && import_library(&library.library, bytes, &foreign->arena).error == IMPORT_ERROR_NONE;
+    uint32_t result = UINT32_MAX;
+    bool kept = false;
+    for (uint32_t i = 0; dynamic && result == UINT32_MAX && i < foreign->input_count; i += 1)
+    {
+        const ForeignInput* input = &foreign->inputs[i];
+        result = input->identity.device == identity.device && input->identity.inode == identity.inode && input->kind == FOREIGN_KIND_LIBRARY ? input->item : UINT32_MAX;
+    }
+    const String8 soname = library.library.soname;
+    result = dynamic && result == UINT32_MAX && soname.length != 0 ? foreign_library_searched(foreign, soname) : result;
+    const uint32_t count = foreign->library_count;
+    for (uint32_t s = 0; dynamic && result == UINT32_MAX && s < foreign->searched_count; s += 1)
+    {
+        const String8 other = foreign->searched[s].library.soname;
+        const bool same = soname.length != 0 && other.length == soname.length && memcmp(other.pointer, soname.pointer, soname.length) == 0;
+        result = same ? count + s : result;
+    }
+    if (dynamic && result == UINT32_MAX)
+    {
+        ImportResult versions = import_fail(IMPORT_ERROR_BOUNDS, 0);
+        RuntimeError read = runtime_library_dependencies(bytes, &foreign->arena, &library.versions);
+        read = read == RUNTIME_ERROR_NONE ? runtime_library_versions(&library.library, bytes, 0, &foreign->arena, &library.versions, &versions) : read;
+        const RuntimeHiddenExports* hidden = &library.versions.hidden;
+        read = read == RUNTIME_ERROR_NONE && !import_index_build(&library.hidden, hidden->hash, hidden->count, &foreign->arena) ? RUNTIME_ERROR_MEMORY : read;
+        const uint64_t length = strlen(path);
+        char* copy = read == RUNTIME_ERROR_NONE ? BUSTER_ARENA_PUSH_ARRAY(&foreign->arena, char, length + 1) : 0;
+        const bool room = foreign->searched_count < BUSTER_FOREIGN_SEARCH_LIBRARIES;
+        if (read == RUNTIME_ERROR_MEMORY || (read == RUNTIME_ERROR_NONE && copy == 0))
+        {
+            foreign_fail(lane, foreign_failure(FOREIGN_ERROR_MEMORY, 0, 0, 0));
+        }
+        else if (read == RUNTIME_ERROR_NONE && !room)
+        {
+            foreign_fail(lane, foreign_failure(FOREIGN_ERROR_UNSUPPORTED, 0, 0, 0));
+        }
+        dynamic = read == RUNTIME_ERROR_NONE && copy != 0 && room;
+        if (dynamic)
+        {
+            memcpy(copy, path, length + 1);
+            const uint32_t s = foreign->searched_count;
+            library.input = UINT32_MAX;
+            library.needed = true;
+            foreign->searched[s] = library;
+            foreign->searched_paths[s] = (String8){ .pointer = copy, .length = length };
+            foreign->searched_mappings[s] = bytes;
+            foreign->searched_count += 1;
+            result = count + s;
+            kept = true;
+            // The library's own DT_NEEDED names join the search, in order.
+            for (uint32_t d = 0; d < library.versions.dependency_count; d += 1)
+            {
+                const String8 name = library.versions.dependencies[d];
+                bool queued = foreign_library_searched(foreign, name) != UINT32_MAX;
+                for (uint32_t q = 0; !queued && q < search->count; q += 1)
+                {
+                    queued = search->names[q].length == name.length && memcmp(search->names[q].pointer, name.pointer, name.length) == 0;
+                }
+                search->full = search->full || (!queued && search->count == BUSTER_FOREIGN_SEARCH_NAMES);
+                if (!queued && search->count < BUSTER_FOREIGN_SEARCH_NAMES)
+                {
+                    search->names[search->count] = name;
+                    search->by[search->count] = result;
+                    search->count += 1;
+                }
             }
         }
     }
-    return offline;
+    if (bytes.length != 0 && !kept)
+    {
+        munmap(bytes.pointer, bytes.length);
+    }
+    return result;
+}
+
+// Looks for DT_NEEDED name `name` in each directory of `list`, joined by ':', as GNU ld's ldelf_search_needed does: an
+// empty one is the working directory, and $ORIGIN (or ${ORIGIN}) is `origin`, the naming library's directory, and $LIB
+// lib64. The first library found (foreign_search_try), or UINT32_MAX.
+static uint32_t foreign_search_list(Foreign* foreign, ForeignSearch* search, String8 list, String8 origin, String8 name, ForeignLane* lane)
+{
+    uint32_t result = UINT32_MAX;
+    uint64_t begin = 0;
+    while (result == UINT32_MAX && begin <= list.length && list.length != 0)
+    {
+        uint64_t end = begin;
+        while (end < list.length && list.pointer[end] != ':')
+        {
+            end += 1;
+        }
+        char path[BUSTER_FOREIGN_SEARCH_PATH_BYTES];
+        uint64_t length = 0;
+        bool fits = true;
+        for (uint64_t i = begin; fits && i < end;)
+        {
+            const String8 rest = { .pointer = list.pointer + i, .length = end - i };
+            const bool brace_origin = rest.length >= 9 && memcmp(rest.pointer, "${ORIGIN}", 9) == 0;
+            const bool plain_origin = rest.length >= 7 && memcmp(rest.pointer, "$ORIGIN", 7) == 0;
+            const bool brace_lib = rest.length >= 6 && memcmp(rest.pointer, "${LIB}", 6) == 0;
+            const bool plain_lib = rest.length >= 4 && memcmp(rest.pointer, "$LIB", 4) == 0;
+            const String8 lib = { .pointer = (char*)"lib64", .length = 5 };
+            const String8 literal = { .pointer = rest.pointer, .length = 1 };
+            const String8 with = brace_origin || plain_origin ? origin : brace_lib || plain_lib ? lib : literal;
+            const uint64_t taken = brace_origin ? 9 : plain_origin ? 7 : brace_lib ? 6 : plain_lib ? 4 : 1;
+            fits = length + with.length < sizeof(path);
+            if (fits)
+            {
+                memcpy(path + length, with.pointer, with.length);
+                length += with.length;
+            }
+            i += taken;
+        }
+        fits = fits && length + 1 + name.length < sizeof(path);
+        if (fits)
+        {
+            path[length] = '/';
+            length += length != 0 ? 1 : 0;
+            memcpy(path + length, name.pointer, name.length);
+            path[length + name.length] = 0;
+            result = foreign_search_try(foreign, search, path, lane);
+        }
+        begin = end + 1;
+    }
+    return result;
+}
+
+// Lane 0, for an executable with ForeignCommand.library_versions: GNU ld's DT_NEEDED search for the names of the
+// libraries the program loads (`loaded`) that no file on the line has, and of the libraries it finds, into
+// Foreign.searched. Only where there is such a name.
+__attribute__((cold, noinline)) static void foreign_search_offline(Foreign* foreign, const uint8_t* loaded, ForeignLane* lane)
+{
+    const uint32_t count = foreign->library_count;
+    bool any = false;
+    for (uint32_t l = 0; !any && l < count; l += 1)
+    {
+        const RuntimeLibraryVersions* versions = &foreign->libraries[l].versions;
+        for (uint32_t d = 0; loaded[l] != 0 && !any && d < versions->dependency_count; d += 1)
+        {
+            any = foreign_library_searched(foreign, versions->dependencies[d]) == UINT32_MAX;
+        }
+    }
+    Arena* arena = &foreign->arena;
+    ForeignSearch* search = any ? BUSTER_ARENA_PUSH_ARRAY(arena, ForeignSearch, 1) : 0;
+    foreign->searched = any ? BUSTER_ARENA_PUSH_ARRAY(arena, ForeignLibrary, BUSTER_FOREIGN_SEARCH_LIBRARIES) : 0;
+    foreign->searched_paths = any ? BUSTER_ARENA_PUSH_ARRAY(arena, String8, BUSTER_FOREIGN_SEARCH_LIBRARIES) : 0;
+    foreign->searched_mappings = any ? BUSTER_ARENA_PUSH_ARRAY(arena, String8, BUSTER_FOREIGN_SEARCH_LIBRARIES) : 0;
+    const bool room = !any || (search != 0 && foreign->searched != 0 && foreign->searched_paths != 0 && foreign->searched_mappings != 0);
+    if (!room)
+    {
+        foreign_fail(lane, foreign_failure(FOREIGN_ERROR_MEMORY, 0, 0, 0));
+    }
+    if (any && room)
+    {
+        search->count = 0;
+        search->conf_length = 0;
+        search->conf_read = false;
+        search->full = false;
+        for (uint32_t l = 0; l < count; l += 1)
+        {
+            const RuntimeLibraryVersions* versions = &foreign->libraries[l].versions;
+            for (uint32_t d = 0; loaded[l] != 0 && d < versions->dependency_count; d += 1)
+            {
+                const String8 name = versions->dependencies[d];
+                bool queued = foreign_library_searched(foreign, name) != UINT32_MAX;
+                for (uint32_t q = 0; !queued && q < search->count; q += 1)
+                {
+                    queued = search->names[q].length == name.length && memcmp(search->names[q].pointer, name.pointer, name.length) == 0;
+                }
+                search->full = search->full || (!queued && search->count == BUSTER_FOREIGN_SEARCH_NAMES);
+                if (!queued && search->count < BUSTER_FOREIGN_SEARCH_NAMES)
+                {
+                    search->names[search->count] = name;
+                    search->by[search->count] = l;
+                    search->count += 1;
+                }
+            }
+        }
+        const char* run_path = foreign->command->runpath.length == 0 ? getenv("LD_RUN_PATH") : 0;
+        const char* library_path = getenv("LD_LIBRARY_PATH");
+        // The names found off the line add theirs as they are found (foreign_search_try).
+        for (uint32_t q = 0; q < search->count && !foreign_failed(foreign); q += 1)
+        {
+            const String8 name = search->names[q];
+            const uint32_t by = search->by[q];
+            const bool online = by < count;
+            const String8 by_path = online ? foreign->inputs[foreign->libraries[by].input].path : foreign->searched_paths[by - count];
+            const RuntimeLibraryVersions* by_versions = online ? &foreign->libraries[by].versions : &foreign->searched[by - count].versions;
+            String8 origin = { .pointer = (char*)".", .length = 1 };
+            for (uint64_t i = by_path.length; i != 0; i -= 1)
+            {
+                if (by_path.pointer[i - 1] == '/')
+                {
+                    origin = (String8){ .pointer = by_path.pointer, .length = i - 1 == 0 ? 1 : i - 1 };
+                    break;
+                }
+            }
+            uint32_t found = foreign_search_list(foreign, search, foreign->command->runpath, origin, name, lane);
+            found = found == UINT32_MAX && run_path != 0 ? foreign_search_list(foreign, search, foreign_string(run_path), origin, name, lane) : found;
+            found = found == UINT32_MAX && library_path != 0 ? foreign_search_list(foreign, search, foreign_string(library_path), origin, name, lane) : found;
+            found = found == UINT32_MAX ? foreign_search_list(foreign, search, by_versions->search_path, origin, name, lane) : found;
+            if (found == UINT32_MAX && !search->conf_read)
+            {
+                foreign_search_conf(search, "/etc/ld.so.conf");
+                search->conf_read = true;
+            }
+            found = found == UINT32_MAX ? foreign_search_list(foreign, search, (String8){ .pointer = search->conf, .length = search->conf_length }, origin, name, lane) : found;
+            for (uint32_t i = 0; found == UINT32_MAX && i < sizeof(foreign_search_directories) / sizeof(foreign_search_directories[0]); i += 1)
+            {
+                found = foreign_search_list(foreign, search, foreign_string(foreign_search_directories[i]), origin, name, lane);
+            }
+        }
+        if (search->full)
+        {
+            foreign_fail(lane, foreign_failure(FOREIGN_ERROR_UNSUPPORTED, 0, 0, 0));
+        }
+    }
+}
+
+// Whether a library GNU ld's DT_NEEDED search loaded off the line (Foreign.searched) exports library `library`'s
+// reference `reference` at its version.
+static bool foreign_searched_exports(const Foreign* foreign, const ForeignLibrary* library, uint32_t reference)
+{
+    const ImportReferences* references = &library->library.references;
+    const String8 version = library->versions.reference_versions[reference];
+    bool found = false;
+    for (uint32_t s = 0; !found && s < foreign->searched_count; s += 1)
+    {
+        found = foreign_library_exports_at(&foreign->searched[s], references->name[reference], references->length[reference], references->hash[reference], version);
+    }
+    return found;
 }
 
 // Lane 0, after the final winners and retention: the needed libraries' strong references that no library the program
 // loads exports at their versions and no visible executable definition satisfies, then the loaded libraries' version
 // needs. Check every reference: an executable-satisfied one must not hide another missing name in the same library.
-// A reference with a provider that the program doesn't load, or that only a shadowed or eclipsed library exports, is
-// checked for an executable only (ForeignCommand.output_shared), and only where no library off the line may export it
-// (foreign_exported_offline); one that no library on the line exports, always.
+// For an executable (not ForeignCommand.output_shared), the libraries GNU ld's DT_NEEDED search loads off the line
+// (foreign_search_offline, #4325) export names too, and their own strong references are checked alike, as GNU ld
+// checks them; a library that names a file nobody finds is checked all the same. For a shared library, only a
+// reference that no library on the line exports is refused, of a library whose DT_NEEDED names are all on the line.
 static void foreign_check_versions(Foreign* foreign, ForeignLane* lane)
 {
     Scratch scratch = scratch_begin(&lane->arena);
     // The libraries the program loads: the needed ones, and those their DT_NEEDED entries name, to the closure; and
-    // room for foreign_exported_offline's walks.
+    // those GNU ld's DT_NEEDED search loads on the line, through the files it takes for the names
+    // (foreign_library_searched), which it checks too (`reached`, 1), and whose names it searches; it searches those of
+    // a library without --as-needed that it skipped for its name too, as it lists them, without loading it (2).
     uint8_t* loaded = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, (uint64_t)foreign->library_count + 1);
-    uint8_t* seen = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, (uint64_t)foreign->library_count + 1);
-    uint32_t* stack = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, (uint64_t)foreign->library_count + 1);
+    uint8_t* reached = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, (uint64_t)foreign->library_count + 1);
     ForeignFailure failure = { 0 };
-    if (loaded == 0 || seen == 0 || stack == 0)
+    if (loaded == 0 || reached == 0)
     {
         failure = foreign_failure(FOREIGN_ERROR_MEMORY, 0, 0, 0);
     }
-    for (uint32_t l = 0; loaded != 0 && l < foreign->library_count; l += 1)
+    for (uint32_t l = 0; loaded != 0 && reached != 0 && l < foreign->library_count; l += 1)
     {
-        loaded[l] = foreign->libraries[l].needed ? 1 : 0;
+        const ForeignLibrary* library = &foreign->libraries[l];
+        loaded[l] = library->needed ? 1 : 0;
+        reached[l] = library->needed ? 1 : !library->as_needed && library->shadowed ? 2 : 0;
     }
-    bool more = loaded != 0;
+    bool more = loaded != 0 && reached != 0;
     while (more)
     {
         more = false;
@@ -4785,15 +5630,31 @@ static void foreign_check_versions(Foreign* foreign, ForeignLane* lane)
                     loaded[m] = 1;
                 }
             }
+            for (uint32_t d = 0; reached[l] != 0 && d < versions->dependency_count; d += 1)
+            {
+                const uint32_t m = foreign_library_searched(foreign, versions->dependencies[d]);
+                const bool fresh = m != UINT32_MAX && reached[m] == 0;
+                more = more || fresh;
+                if (fresh)
+                {
+                    reached[m] = 1;
+                }
+            }
         }
     }
     const bool checked = !foreign->command->output_shared;
+    if (loaded != 0 && reached != 0 && checked)
+    {
+        foreign_search_offline(foreign, reached, lane);
+    }
     for (uint32_t l = 0; loaded != 0 && failure.error == FOREIGN_ERROR_NONE && l < foreign->library_count; l += 1)
     {
         const ForeignLibrary* library = &foreign->libraries[l];
         const RuntimeLibraryVersions* versions = &library->versions;
-        bool known = library->needed;
-        for (uint32_t d = 0; known && d < versions->dependency_count; d += 1)
+        // For an executable, a library GNU ld's search loads by a DT_NEEDED name only, one that --as-needed left out,
+        // too: it checks its references.
+        bool known = library->needed || (checked && reached[l] == 1);
+        for (uint32_t d = 0; !checked && known && d < versions->dependency_count; d += 1)
         {
             known = foreign_library_named(foreign, versions->dependencies[d]) != UINT32_MAX;
         }
@@ -4801,16 +5662,32 @@ static void foreign_check_versions(Foreign* foreign, ForeignLane* lane)
         const uint32_t reference_count = references->count;
         for (uint32_t r = 0; known && failure.error == FOREIGN_ERROR_NONE && r < reference_count; r += 1)
         {
-            const uint32_t provider = library->providers[r];
+            const uint32_t provider = library->providers != 0 ? library->providers[r] : UINT32_MAX;
             const bool unloaded = provider == UINT32_MAX || loaded[provider] == 0;
             // A provider the program doesn't load, or a name that only a shadowed or eclipsed library exports, is
-            // checked where `checked` says and no library off the line may export it (foreign_exported_offline); a
-            // name that no library on the line exports, always.
+            // checked for an executable, where no library GNU ld's search loads exports it either; for a shared
+            // library, a name that no library on the line exports.
             if (references->weak[r] == 0 && unloaded && !foreign_library_satisfied(foreign, library, r) && !foreign_loaded_exports(foreign, loaded, library, r) &&
-                ((checked && !foreign_exported_offline(foreign, loaded, l, r, seen, stack)) || (provider == UINT32_MAX && !foreign_loaded_exports(foreign, 0, library, r))))
+                !foreign_searched_exports(foreign, library, r) && (checked || (provider == UINT32_MAX && !foreign_loaded_exports(foreign, 0, library, r))))
             {
                 failure = foreign_failure(FOREIGN_ERROR_LIBRARY_UNDEFINED, foreign_position(library->input, 0), library->input, 0);
                 failure.library = l;
+                failure.reference = r;
+            }
+        }
+    }
+    // The libraries GNU ld's search loaded: their strong references, as the needed ones'.
+    for (uint32_t s = 0; loaded != 0 && failure.error == FOREIGN_ERROR_NONE && s < foreign->searched_count; s += 1)
+    {
+        const ForeignLibrary* library = &foreign->searched[s];
+        const ImportReferences* references = &library->library.references;
+        for (uint32_t r = 0; failure.error == FOREIGN_ERROR_NONE && r < references->count; r += 1)
+        {
+            if (references->weak[r] == 0 && !foreign_library_satisfied(foreign, library, r) && !foreign_loaded_exports(foreign, loaded, library, r) &&
+                !foreign_searched_exports(foreign, library, r))
+            {
+                failure = foreign_failure(FOREIGN_ERROR_LIBRARY_UNDEFINED, BUSTER_FOREIGN_NO_POSITION - 1, 0, 0);
+                failure.library = foreign->library_count + s;
                 failure.reference = r;
             }
         }
@@ -4962,6 +5839,12 @@ static uint32_t foreign_load(Foreign* foreign, uint32_t index, ForeignLane* lane
             columns->resolution = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, capacity + 1);
             columns->symbol = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, capacity + 1);
             columns->library = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, capacity + 1);
+            columns->winner_object = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, capacity + 1);
+            columns->winner_section = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, capacity + 1);
+            columns->winner_value = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, capacity + 1);
+            columns->winner_size = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, capacity + 1);
+            columns->winner_info = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, capacity + 1);
+            columns->winner_other = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, capacity + 1);
             columns->definitions = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, capacity + 1);
             columns->second = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, capacity + 1);
             columns->common_size = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, capacity + 1);
@@ -4971,8 +5854,9 @@ static uint32_t foreign_load(Foreign* foreign, uint32_t index, ForeignLane* lane
             columns->capacity = (uint32_t)capacity;
         }
         const bool pushed = names < UINT32_MAX && columns->order != 0 && columns->bytes != 0 && columns->length != 0 && columns->hash != 0 && columns->resolution != 0 && columns->symbol != 0 &&
-                            columns->library != 0 && columns->definitions != 0 && columns->second != 0 && columns->common_size != 0 && columns->common_alignment != 0 &&
-                            columns->visibility != 0 && columns->flags != 0;
+                            columns->library != 0 && columns->winner_object != 0 && columns->winner_section != 0 && columns->winner_value != 0 && columns->winner_size != 0 &&
+                            columns->winner_info != 0 && columns->winner_other != 0 && columns->definitions != 0 && columns->second != 0 && columns->common_size != 0 &&
+                            columns->common_alignment != 0 && columns->visibility != 0 && columns->flags != 0;
         if (!pushed)
         {
             foreign_fail(lane, foreign_failure(FOREIGN_ERROR_MEMORY, 0, 0, 0));
@@ -5017,6 +5901,46 @@ static const ForeignRound* foreign_group_round(const Foreign* foreign, uint32_t 
     return &foreign->rounds[low];
 }
 
+// Eight section headers of `elf` from `first`, by lane: the ones that are allocated SHF_LINK_ORDER sections, not
+// excluded, whose sh_link names a section of the table (the mask), and each one's sh_link (`links`). The header table
+// is inside the file (import_elf_header checked it), so the gathers read only its rows.
+static uint32_t foreign_link_order_lanes(const ImportElf* elf, uint32_t first, __m512i* links)
+{
+    const uint32_t count = elf->section_count;
+    const __mmask8 lanes = first < count ? (__mmask8)_bzhi_u32(0xff, count - first < 8 ? count - first : 8) : 0;
+    const char* table = elf->bytes.pointer + elf->section_offset;
+    const __m512i rows = _mm512_mullo_epi64(_mm512_add_epi64(_mm512_set_epi64(7, 6, 5, 4, 3, 2, 1, 0), _mm512_set1_epi64(first)), _mm512_set1_epi64(sizeof(Elf64_Shdr)));
+    const __m512i flags = _mm512_mask_i64gather_epi64(_mm512_setzero_si512(), lanes, _mm512_add_epi64(rows, _mm512_set1_epi64(offsetof(Elf64_Shdr, sh_flags))), table, 1);
+    const __m512i words = _mm512_mask_i64gather_epi64(_mm512_setzero_si512(), lanes, _mm512_add_epi64(rows, _mm512_set1_epi64(offsetof(Elf64_Shdr, sh_link))), table, 1);
+    const __m512i link = _mm512_and_si512(words, _mm512_set1_epi64(UINT32_MAX));
+    const __mmask8 ordered = _mm512_mask_cmpeq_epi64_mask(lanes, _mm512_and_si512(flags, _mm512_set1_epi64(SHF_ALLOC | SHF_LINK_ORDER | SHF_EXCLUDE)),
+                                                          _mm512_set1_epi64(SHF_ALLOC | SHF_LINK_ORDER));
+    *links = link;
+    return ordered & _mm512_test_epi64_mask(link, link) & _mm512_cmplt_epu64_mask(link, _mm512_set1_epi64(count));
+}
+
+// A COMDAT group's discarded copy takes the SHF_LINK_ORDER sections outside it that link to its sections with it, as
+// GNU ld discards them (lld refuses such a link): metadata of a function that isn't in the output. Before the
+// winners, so that a definition in such a section is one in a discarded section. One pass in section order.
+static void foreign_discard_link_orders(ForeignObject* object)
+{
+    for (uint32_t first = object->link_order_section; object->discarded != 0 && first < object->elf.section_count; first += 8)
+    {
+        __m512i links;
+        uint64_t link_lanes[8];
+        uint32_t ordered = foreign_link_order_lanes(&object->elf, first, &links);
+        _mm512_storeu_si512(link_lanes, links);
+        for (; ordered != 0; ordered &= ordered - 1)
+        {
+            const uint32_t lane = (uint32_t)__builtin_ctz(ordered);
+            // Each is allocated: the conversion's capacity counts it out (ForeignObject.discarded_alloc_count).
+            const bool newly = object->discarded[first + lane] == 0 && object->discarded[link_lanes[lane]] != 0;
+            object->discarded[first + lane] = object->discarded[first + lane] | object->discarded[link_lanes[lane]];
+            object->discarded_alloc_count += newly ? 1 : 0;
+        }
+    }
+}
+
 static void foreign_groups(Foreign* foreign, ForeignLane* lane)
 {
     uint64_t start = foreign_now();
@@ -5054,13 +5978,25 @@ static void foreign_groups(Foreign* foreign, ForeignLane* lane)
                 const ImportGroup* group = &object->group_list[g];
                 for (uint32_t k = 0; object->discarded != 0 && k < group->count; k += 1)
                 {
-                    object->discarded[object->group_sections[group->first + k]] = 1;
+                    const uint32_t section = object->group_sections[group->first + k];
+                    if (object->discarded[section] == 0)
+                    {
+                        object->discarded[section] = 1;
+                        if (object->alloc_bits != 0 && ((object->alloc_bits[section >> 3] >> (section & 7)) & 1) != 0)
+                        {
+                            object->discarded_alloc_count += 1;
+                        }
+                    }
                 }
                 if (object->discarded == 0)
                 {
                     foreign_fail(lane, foreign_failure(FOREIGN_ERROR_MEMORY, 0, 0, 0));
                 }
             }
+        }
+        if (object->link_order_section != 0)
+        {
+            foreign_discard_link_orders(object);
         }
         foreign->discarding[id] = object->discarded != 0 ? 1 : 0;
     }
@@ -5083,14 +6019,20 @@ struct ForeignWinner
     uint32_t strong;
     uint32_t second;
     uint32_t strong_count;
+    uint32_t strong_object;
+    uint32_t strong_round;
     uint32_t common;
+    uint32_t common_object;
+    uint32_t common_round;
     uint32_t weak;
+    uint32_t weak_object;
+    uint32_t weak_round;
     uint8_t common_alignment;
     uint8_t flags;
 };
 
 // Folds a record of round `round` into its name's winners (symbols as global ids plus 1, 0 for none).
-static void foreign_win(ForeignWinner* winner, const Foreign* foreign, const ForeignRound* round, const ForeignRecord* record)
+static void foreign_win(ForeignWinner* winner, const Foreign* foreign, const ForeignRound* round, uint32_t round_index, const ForeignRecord* record)
 {
     const uint32_t at = record->item;
     const uint32_t symbol = round->first_symbol + at;
@@ -5126,6 +6068,8 @@ static void foreign_win(ForeignWinner* winner, const Foreign* foreign, const For
         winner->second = second ? displaced : winner->second;
         winner->strong_position = earlier ? position : winner->strong_position;
         winner->strong = earlier ? symbol + 1 : winner->strong;
+        winner->strong_object = earlier ? object : winner->strong_object;
+        winner->strong_round = earlier ? round_index : winner->strong_round;
         winner->strong_count += 1;
     }
     else if (class == FOREIGN_CLASS_COMMON)
@@ -5136,6 +6080,8 @@ static void foreign_win(ForeignWinner* winner, const Foreign* foreign, const For
         winner->common_position = better ? position : winner->common_position;
         winner->common_size = better ? size : winner->common_size;
         winner->common = better ? symbol + 1 : winner->common;
+        winner->common_object = better ? object : winner->common_object;
+        winner->common_round = better ? round_index : winner->common_round;
         winner->common_alignment = alignment > winner->common_alignment ? alignment : winner->common_alignment;
     }
     else if (class == FOREIGN_CLASS_WEAK)
@@ -5143,6 +6089,8 @@ static void foreign_win(ForeignWinner* winner, const Foreign* foreign, const For
         const bool earlier = winner->weak == 0 || position < winner->weak_position || (position == winner->weak_position && symbol + 1 < winner->weak);
         winner->weak_position = earlier ? position : winner->weak_position;
         winner->weak = earlier ? symbol + 1 : winner->weak;
+        winner->weak_object = earlier ? object : winner->weak_object;
+        winner->weak_round = earlier ? round_index : winner->weak_round;
     }
     else
     {
@@ -5153,6 +6101,176 @@ static void foreign_win(ForeignWinner* winner, const Foreign* foreign, const For
 }
 
 #include "buster/compiler/foreign_order.c"
+
+// All lanes together on the vector path when names->count is large: validates keys, partitions regular vs library-only
+// keys in link order across lanes, then runs parallel 4-pass radix sort with L*256 histograms.
+static void foreign_name_order_lanes(Foreign* foreign, ForeignLane* lane)
+{
+    ForeignNames* names = &foreign->names;
+    const uint32_t count = names->count;
+    const uint32_t li = lane_index();
+    const uint32_t lanes = lane_count();
+    const Range64 range = lane_range(count);
+    uint32_t local_regular = 0;
+    uint32_t local_library = 0;
+    uint32_t local_any[2] = { 0, 0 };
+    uint32_t local_every[2] = { UINT32_MAX, UINT32_MAX };
+    bool local_valid = true;
+    for (uint64_t id = range.begin; id < range.end; id += 1)
+    {
+        const uint64_t first = names->order[id];
+        const bool ok = first != 0 && first < (2ull << 32) && (uint32_t)first != 0;
+        local_valid = local_valid && ok;
+        if (ok)
+        {
+            const uint32_t class = (uint32_t)(first >> 32);
+            const uint32_t ordinal = (uint32_t)first - 1;
+            local_regular += class == 0 ? 1 : 0;
+            local_library += class != 0 ? 1 : 0;
+            local_any[class] |= ordinal;
+            local_every[class] &= ordinal;
+        }
+    }
+    lane->order_regular = local_regular;
+    lane->order_library = local_library;
+    lane->order_any[0] = local_any[0];
+    lane->order_any[1] = local_any[1];
+    lane->order_every[0] = local_every[0];
+    lane->order_every[1] = local_every[1];
+    lane->order_valid = local_valid;
+    lane_sync();
+    Scratch scratch = { 0 };
+    if (li == 0)
+    {
+        uint32_t total_regular = 0;
+        uint32_t any[2] = { 0, 0 };
+        uint32_t every[2] = { UINT32_MAX, UINT32_MAX };
+        bool valid = true;
+        for (uint32_t l = 0; l < lanes; l += 1)
+        {
+            const ForeignLane* state = &foreign->lane_states[l];
+            valid = valid && state->order_valid;
+            total_regular += state->order_regular;
+            any[0] |= state->order_any[0];
+            any[1] |= state->order_any[1];
+            every[0] &= state->order_every[0];
+            every[1] &= state->order_every[1];
+        }
+        foreign->order_regular = total_regular;
+        foreign->order_any[0] = any[0];
+        foreign->order_any[1] = any[1];
+        foreign->order_every[0] = every[0];
+        foreign->order_every[1] = every[1];
+        foreign->order_keys = 0;
+        foreign->order_histograms = 0;
+        if (valid)
+        {
+            scratch = scratch_begin(&lane->arena);
+            foreign->order_keys = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, (uint64_t)count + 1);
+            foreign->order_histograms = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, (uint64_t)lanes * 256);
+        }
+        foreign->order_valid = valid && foreign->order_keys != 0 && foreign->order_histograms != 0;
+        if (!foreign->order_valid)
+        {
+            foreign_fail(lane, foreign_failure(FOREIGN_ERROR_MEMORY, 0, 0, 0));
+        }
+    }
+    lane_sync();
+    if (foreign->order_valid)
+    {
+        uint32_t c0 = 0;
+        uint32_t c1 = foreign->order_regular;
+        for (uint32_t l = 0; l < li; l += 1)
+        {
+            const ForeignLane* state = &foreign->lane_states[l];
+            c0 += state->order_regular;
+            c1 += state->order_library;
+        }
+        uint64_t* keys = foreign->order_keys;
+        for (uint64_t id = range.begin; id < range.end; id += 1)
+        {
+            const uint64_t first = names->order[id];
+            const uint32_t class = (uint32_t)(first >> 32);
+            const uint32_t ordinal = (uint32_t)first - 1;
+            const uint64_t pair = ((uint64_t)ordinal << 32) | id;
+            if (class == 0)
+            {
+                keys[c0] = pair;
+                c0 += 1;
+            }
+            else
+            {
+                keys[c1] = pair;
+                c1 += 1;
+            }
+        }
+        lane_sync();
+        const uint32_t regular_count = foreign->order_regular;
+        uint32_t* histograms = foreign->order_histograms;
+        for (uint32_t class = 0; class < 2; class += 1)
+        {
+            const uint32_t begin = class == 0 ? 0 : regular_count;
+            const uint32_t class_count = class == 0 ? regular_count : count - regular_count;
+            if (class_count >= 4096)
+            {
+                const uint32_t varying = foreign->order_any[class] ^ foreign->order_every[class];
+                uint64_t* order = names->order + begin;
+                uint64_t* from = keys + begin;
+                uint64_t* to = order;
+                const Range64 sub = lane_range(class_count);
+                const uint32_t sub_count = (uint32_t)(sub.end - sub.begin);
+                for (uint32_t pass = 0; pass < 4; pass += 1)
+                {
+                    if (((varying >> (pass * 8)) & 255) != 0)
+                    {
+                        const uint32_t shift = 32 + pass * 8;
+                        foreign_order_histogram_vector(from + sub.begin, sub_count, shift, histograms + li * 256);
+                        lane_sync();
+                        uint32_t local_histogram[256];
+                        uint32_t total = 0;
+                        for (uint32_t bucket = 0; bucket < 256; bucket += 1)
+                        {
+                            uint32_t before = 0;
+                            uint32_t bucket_total = 0;
+                            for (uint32_t l = 0; l < lanes; l += 1)
+                            {
+                                const uint32_t freq = histograms[l * 256 + bucket];
+                                before += l < li ? freq : 0;
+                                bucket_total += freq;
+                            }
+                            local_histogram[bucket] = total + before;
+                            total += bucket_total;
+                        }
+                        foreign_order_scatter_vector(from + sub.begin, to, sub_count, shift, local_histogram);
+                        uint64_t* swap = from;
+                        from = to;
+                        to = swap;
+                        lane_sync();
+                    }
+                }
+                if (from != order && sub_count != 0)
+                {
+                    memcpy(order + sub.begin, from + sub.begin, (uint64_t)sub_count * sizeof(*order));
+                }
+            }
+            else if (class_count != 0 && li == 0)
+            {
+                const uint32_t varying = foreign->order_any[class] ^ foreign->order_every[class];
+                uint64_t* order = names->order + begin;
+                const uint64_t* sorted = foreign_order_sort(keys + begin, order, class_count, FOREIGN_PATH_VECTOR, varying);
+                if (sorted != order)
+                {
+                    memcpy(order, sorted, (uint64_t)class_count * sizeof(*order));
+                }
+            }
+            lane_sync();
+        }
+    }
+    if (scratch.arena != 0)
+    {
+        scratch_end(scratch);
+    }
+}
 
 static void foreign_winners(Foreign* foreign, ForeignLane* lane)
 {
@@ -5189,7 +6307,7 @@ static void foreign_winners(Foreign* foreign, ForeignLane* lane)
                     const ForeignRecord* record = &round->records[i];
                     if ((record->tag & BUSTER_FOREIGN_TAG_CLASS) != FOREIGN_CLASS_GROUP)
                     {
-                        foreign_win(&winners[record->entry], foreign, round, record);
+                        foreign_win(&winners[record->entry], foreign, round, r, record);
                         // The symbol's name id: one record per symbol, so every symbol gets one, from its partition's lane.
                         round->symbols.name_id[record->item] = table->name_base + record->entry;
                     }
@@ -5205,10 +6323,26 @@ static void foreign_winners(Foreign* foreign, ForeignLane* lane)
                 ForeignResolution resolution = FOREIGN_RESOLUTION_UNDEFINED;
                 uint32_t symbol = 0;
                 uint32_t library = 0;
+                uint32_t winner_object = 0;
+                uint32_t winner_section = 0;
+                uint64_t winner_value = 0;
+                uint64_t winner_size = 0;
+                uint8_t winner_info = 0;
+                uint8_t winner_other = 0;
                 if (winner->strong != 0 || winner->common != 0 || winner->weak != 0)
                 {
-                    resolution = winner->strong != 0 ? FOREIGN_RESOLUTION_STRONG : winner->common != 0 ? FOREIGN_RESOLUTION_COMMON : FOREIGN_RESOLUTION_WEAK;
-                    symbol = (winner->strong != 0 ? winner->strong : winner->common != 0 ? winner->common : winner->weak) - 1;
+                    const bool strong = winner->strong != 0;
+                    const bool common = !strong && winner->common != 0;
+                    resolution = strong ? FOREIGN_RESOLUTION_STRONG : common ? FOREIGN_RESOLUTION_COMMON : FOREIGN_RESOLUTION_WEAK;
+                    symbol = (strong ? winner->strong : common ? winner->common : winner->weak) - 1;
+                    winner_object = strong ? winner->strong_object : common ? winner->common_object : winner->weak_object;
+                    const ForeignRound* win_round = &foreign->rounds[strong ? winner->strong_round : common ? winner->common_round : winner->weak_round];
+                    const uint32_t win_at = symbol - win_round->first_symbol;
+                    winner_section = win_round->symbols.section[win_at];
+                    winner_value = win_round->symbols.value[win_at];
+                    winner_size = win_round->symbols.size[win_at];
+                    winner_info = win_round->symbols.info[win_at];
+                    winner_other = win_round->symbols.other[win_at];
                 }
                 else
                 {
@@ -5233,6 +6367,12 @@ static void foreign_winners(Foreign* foreign, ForeignLane* lane)
                 names->resolution[id] = (uint8_t)resolution;
                 names->symbol[id] = symbol;
                 names->library[id] = library;
+                names->winner_object[id] = winner_object;
+                names->winner_section[id] = winner_section;
+                names->winner_value[id] = winner_value;
+                names->winner_size[id] = winner_size;
+                names->winner_info[id] = winner_info;
+                names->winner_other[id] = winner_other;
                 names->definitions[id] = winner->strong_count;
                 names->second[id] = winner->second != 0 ? winner->second - 1 : 0;
                 names->common_size[id] = winner->common != 0 ? winner->common_size : 0;
@@ -5244,7 +6384,11 @@ static void foreign_winners(Foreign* foreign, ForeignLane* lane)
         scratch_end(scratch);
     }
     lane_sync();
-    if (lane_index() == 0 && !foreign_failed(foreign) && !foreign_name_order(names, &lane->arena, foreign->path))
+    if (lane_count() > 1 && foreign->path == FOREIGN_PATH_VECTOR && !foreign_failed(foreign) && names->count >= 4096)
+    {
+        foreign_name_order_lanes(foreign, lane);
+    }
+    else if (lane_index() == 0 && !foreign_failed(foreign) && !foreign_name_order(names, &lane->arena, foreign->path))
     {
         foreign_fail(lane, foreign_failure(FOREIGN_ERROR_MEMORY, 0, 0, 0));
     }
@@ -5426,7 +6570,10 @@ static uint64_t foreign_open_first(Foreign* foreign, uint64_t enough)
     for (uint32_t i = 0; going && i < foreign->input_count && bytes < enough; i += 1)
     {
         const ForeignInput* input = &foreign->inputs[i];
-        foreign_open_input(foreign, i, lane);
+        if (input->kind == FOREIGN_KIND_NONE && input->path.length == 0)
+        {
+            foreign_open_input(foreign, i, lane);
+        }
         const bool whole = input->kind == FOREIGN_KIND_ARCHIVE && (input->flags & BUSTER_FOREIGN_INPUT_WHOLE_ARCHIVE) != 0;
         bytes += input->kind == FOREIGN_KIND_OBJECT || whole ? input->bytes.length : 0;
         going = lane->failed_at == UINT32_MAX;
@@ -5483,7 +6630,7 @@ static void foreign_release(Foreign* foreign)
 {
     for (uint32_t i = 0; foreign->inputs != 0 && i < foreign->input_count; i += 1)
     {
-        if (foreign->inputs[i].bytes.length != 0 && !foreign->inputs[i].given)
+        if (foreign->inputs[i].bytes.length != 0 && !foreign->inputs[i].given && !foreign->inputs[i].borrowed)
         {
             munmap(foreign->inputs[i].bytes.pointer, foreign->inputs[i].bytes.length);
         }
@@ -5494,6 +6641,10 @@ static void foreign_release(Foreign* foreign)
         {
             munmap(foreign->objects[id].mapping.pointer, foreign->objects[id].mapping.length);
         }
+    }
+    for (uint32_t s = 0; s < foreign->searched_count; s += 1)
+    {
+        munmap(foreign->searched_mappings[s].pointer, foreign->searched_mappings[s].length);
     }
     for (uint32_t i = 0; foreign->lane_states != 0 && i < foreign->lanes; i += 1)
     {

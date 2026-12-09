@@ -1747,7 +1747,9 @@ static bool check_common_unselected_roots_indexed(const CheckGraph* graph, const
 // constant's runtime one (clang's DiagRuntimeBehavior, past the target's width), a floating literal's, and an integer
 // constant's that fills the target's width exactly (#1447, clang's isSameWidthConstantConversion: a non-negative signed
 // value whose bits the signed target holds as a negative one), which clang's Diag reports at once, as a literal's. LISTED
-// marks a brace initializer's own element conversion, whose character target clang exempts from the same-width warning.
+// marks an element conversion directly inside braces written in the source (CheckInitPart's listed, #4529), whose character
+// target clang exempts from the same-width warning: its context is the list's `{`. An elided brace's or a multi-level
+// designator's implicit list, and a comma's value (check_common_conversion_warning_at), have none.
 #define BUSTER_CHECK_LEAVES_INTEGER 0x01u
 #define BUSTER_CHECK_LEAVES_FLOATING 0x02u
 #define BUSTER_CHECK_LEAVES_WIDTH 0x04u
@@ -7717,7 +7719,12 @@ static void check_common_sizeof_array_decay(const Parser* parser, Preprocessor* 
             at -= 1;
             opener = parser->tree.roles[at] == PARSE_ROLE_OPEN_SIZEOF && parser->tree.parents[at] == close ? at : BUSTER_CHECK_NONE;
         }
-        const bool sized = opener != BUSTER_CHECK_NONE && opener > 0 && parser->tokens.kinds[opener - 1] == PARSE_KIND_SIZEOF &&
+        // A postfix operator past the `)` takes the parentheses as its operand, and sizeof the result (clang's
+        // `sizeof (a + 1)[0]` is quiet; Lua's ldump.c, #4604).
+        const uint8_t after = opener != BUSTER_CHECK_NONE && close + 1 < count ? parser->tokens.kinds[close + 1] : PARSE_KIND_SEMI;
+        const bool postfix = after == PARSE_KIND_L_SQUARE || after == PARSE_KIND_ARROW || after == PARSE_KIND_PERIOD || after == PARSE_KIND_L_PAREN ||
+                             after == PARSE_KIND_PLUSPLUS || after == PARSE_KIND_MINUSMINUS;
+        const bool sized = opener != BUSTER_CHECK_NONE && opener > 0 && !postfix && parser->tokens.kinds[opener - 1] == PARSE_KIND_SIZEOF &&
                            parser->tokens.names[opener - 1] == C_NAME_SIZEOF;
         const uint32_t op_node = sized && token < input->token_count ? input->token_nodes[token] : BUSTER_CHECK_NONE;
         const TypeId result = op_node < stream->count ? type_strip_aligned(types, check_stream_type(stream, op_node)) : 0;
@@ -9700,7 +9707,9 @@ static void check_common_conversion_warning_at(const Parser* parser, Preprocesso
             {
                 // Clang checks a root comma's result as one expression. A comma in a conditional arm is
                 // itself that arm's expression. Neither case recursively distributes its outer conversion.
+                // Its right operand is checked at the comma's own place, so no `{` exempts a character target (#4529).
                 const uint32_t leaf_node = op == CHECK_OP_COMMA && node == source ? graph->operand1[node] : node;
+                const uint8_t leaf_leaves = leaf_node != node ? (uint8_t)(leaves & ~BUSTER_CHECK_LEAVES_LISTED) : leaves;
                 if (leaf_node < graph_count && boolean)
                 {
                     check_common_int_in_bool(parser, pp, input, stream, types, leaf_node, parents, at_once, scratch);
@@ -9710,7 +9719,8 @@ static void check_common_conversion_warning_at(const Parser* parser, Preprocesso
                     const CheckValue leaf = check_stream_value(stream, leaf_node);
                     if (reached || leaf.constant_kind == CHECK_CONSTANT_FLOATING)
                     {
-                        check_common_conversion_leaf(parser, pp, input, stream, types, spell, leaf_node, &leaf, target, parents, at_once, leaves, scratch);
+                        check_common_conversion_leaf(parser, pp, input, stream, types, spell, leaf_node, &leaf, target, parents, at_once, leaf_leaves,
+                                                     scratch);
                     }
                 }
             }
@@ -9763,8 +9773,8 @@ static void check_common_conversion_warning(const Parser* parser, Preprocessor* 
 }
 
 // A brace initializer's part whose conversion reports at once (check_common_initializer_conversions): a floating literal's,
-// an integer constant's that fills a non-character target's width exactly (#1447, check_common_same_width), or a
-// conditional's or a comma's, whose arms carry either.
+// an integer constant's that fills its target's width exactly (#1447, check_common_same_width), but for a character target's
+// directly inside source-written braces (#4529, CheckInitPart's listed), or a conditional's or a comma's, whose arms carry either.
 static bool check_common_initializer_bitfield(const CheckInput* input, const CheckStream* stream, const TypeTable* types, const CheckInitPart* part,
                                               __int128* original, __int128* truncated);
 
@@ -9784,7 +9794,7 @@ static bool check_common_initializer_literal(const Parser* parser, const CheckIn
             (type_kind(types, type_unqualified(type_strip_aligned(types, check_stream_type(stream, part->node)))) == BUSTER_TYPE_KIND_FLOATING &&
              check_common_floating_literal(parser, &input->graph, part->node)) ||
             (value.constant_kind == CHECK_CONSTANT_INTEGER && check_common_same_width(types, &value, part->conversion.type) &&
-             !check_common_character_type(types, part->conversion.type)));
+             (!part->listed || !check_common_character_type(types, part->conversion.type))));
 }
 
 static bool check_common_constant_changes(const TypeTable* types, const CheckStream* stream, uint32_t source, TypeId target);
@@ -10506,7 +10516,8 @@ static void check_common_initializer_conversions(CheckCommonEmission* emission, 
                 const CheckValue value = check_stream_value(stream, root);
                 check_common_conversion_warning_at(parser, pp, input, stream, emission->types, emission->spell, root, &value, part->conversion.type,
                                                    emission->parents, emission->at_once, evaluated == NULL || evaluated[root] != 0,
-                                                   BUSTER_CHECK_LEAVES_FLOATING | BUSTER_CHECK_LEAVES_WIDTH | BUSTER_CHECK_LEAVES_LISTED | BUSTER_CHECK_LEAVES_BOOL,
+                                                   BUSTER_CHECK_LEAVES_FLOATING | BUSTER_CHECK_LEAVES_WIDTH | BUSTER_CHECK_LEAVES_BOOL |
+                                                   (part->listed ? BUSTER_CHECK_LEAVES_LISTED : 0),
                                                    emission->scratch);
             }
             // A plan part can also have a graph parent, such as its declaration's discard wrapper.
@@ -10560,7 +10571,8 @@ static void check_common_initializer_integers(CheckCommonEmission* emission, con
         {
             const CheckValue value = check_stream_value(stream, root);
             check_common_conversion_warning_at(parser, pp, input, stream, emission->types, emission->spell, root, &value, part->conversion.type,
-                                               emission->parents, emission->at_once, true, BUSTER_CHECK_LEAVES_INTEGER | BUSTER_CHECK_LEAVES_LISTED,
+                                               emission->parents, emission->at_once, true,
+                                               BUSTER_CHECK_LEAVES_INTEGER | (part->listed ? BUSTER_CHECK_LEAVES_LISTED : 0),
                                                emission->scratch);
         }
     }
