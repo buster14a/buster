@@ -293,8 +293,9 @@ static bool pp_warning_group_named(uint32_t w, const char* name, uint32_t length
 // last -W or -Wno- of its group's names (pp_warning_group_named), or for an extension off by default -pedantic,
 // -Wpedantic or -pedantic-errors, promoted by -Werror (unless -Werror leaves it alone), -Werror= of the group, or
 // -pedantic-errors of an extension, unless -Wno-error= of it demotes it. Read once a unit, at the warning's first use
-// (pp_warning_command_read), and only for the warnings a unit reaches: each reading compares every option's string.
-static PPSeverity pp_warning_command(const Preprocessor* pp, PPWarning warning)
+// (pp_warning_command_read), and only for the warnings a unit reaches: each reading compares every option's string. The
+// tape path's driver asks it of a command's options (pp_tape_pedantic_warnings, #4648).
+static PPSeverity pp_warning_command_of(const PPOptions* options, PPWarning warning)
 {
     const PPWarningKind* info = pp_warnings + warning;
     bool enabled = info->on;
@@ -302,9 +303,9 @@ static PPSeverity pp_warning_command(const Preprocessor* pp, PPWarning warning)
     bool group_error = false;
     bool demoted = false;
     bool pedantic_errors = false;
-    for (uint32_t i = 0; i < pp->options.semantic_warning_option_count; i += 1)
+    for (uint32_t i = 0; i < options->semantic_warning_option_count; i += 1)
     {
-        const char* option = pp->options.semantic_warning_options[i];
+        const char* option = options->semantic_warning_options[i];
         const uint32_t length = (uint32_t)strlen(option);
         const bool pedantic = strcmp(option, "-pedantic") == 0 || strcmp(option, "-pedantic-errors") == 0 || strcmp(option, "-Wpedantic") == 0;
         const bool on = (length > 2 && option[0] == '-' && option[1] == 'W' && strncmp(option, "-Wno-", 5) != 0 && strncmp(option, "-Werror", 7) != 0 &&
@@ -320,6 +321,20 @@ static PPSeverity pp_warning_command(const Preprocessor* pp, PPWarning warning)
         pedantic_errors |= strcmp(option, "-pedantic-errors") == 0;
     }
     return !enabled ? BUSTER_PP_IGNORED : group_error || ((errors || (pedantic_errors && info->extension)) && !demoted) ? PP_SEVERITY_ERROR : PP_SEVERITY_WARNING;
+}
+
+// The same of a unit's preprocessor (its options').
+static PPSeverity pp_warning_command(const Preprocessor* pp, PPWarning warning)
+{
+    return pp_warning_command_of(&pp->options, warning);
+}
+
+BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) uint32_t pp_tape_pedantic_warnings(const PPOptions* options)
+{
+    const PPSeverity empty = pp_warning_command_of(options, PP_WARNING_EMPTY_TRANSLATION_UNIT);
+    const PPSeverity embedded = pp_warning_command_of(options, PP_WARNING_EMBEDDED_DIRECTIVE);
+    return (empty != BUSTER_PP_IGNORED ? BUSTER_PP_TAPE_EMPTY_UNIT : 0u) | (empty == PP_SEVERITY_ERROR ? BUSTER_PP_TAPE_EMPTY_UNIT_ERROR : 0u) |
+           (embedded != BUSTER_PP_IGNORED ? BUSTER_PP_TAPE_EMBEDDED : 0u);
 }
 
 _Static_assert(BUSTER_PP_WARNINGS <= sizeof(((Preprocessor*)0)->warning_commands), "a command line's severity for each warning");
