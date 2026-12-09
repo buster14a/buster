@@ -231,6 +231,7 @@
 #define BUSTER_EXECUTABLE_INT3 0xcc
 // Patching, hashing and writing go a chunk at a time: a quarter of Zen 5's 1 MB L2.
 #define BUSTER_EXECUTABLE_CHUNK_BYTES (256ull << 10)
+#define BUSTER_EXECUTABLE_STAGE_LIMIT (512ull << 10)
 // The build ID's hash, and its note: Elf64_Nhdr, "GNU" and its NUL, and the hash.
 #define BUSTER_EXECUTABLE_BUILD_ID_BYTES 16
 #define BUSTER_EXECUTABLE_NOTE_BYTES (sizeof(Elf64_Nhdr) + 4 + BUSTER_EXECUTABLE_BUILD_ID_BYTES)
@@ -966,6 +967,123 @@ static inline void executable_hash_bytes(ExecutableHash* hash, const uint8_t* by
     }
     memcpy(hash->carry + (hash->length + used) % BUSTER_EXECUTABLE_HASH_BLOCK_BYTES, bytes + used, length - used);
     hash->length += length;
+}
+
+// Hashes and non-temporally streams 64-byte-aligned `src` to `dest`, equivalent to executable_hash_bytes on a fresh hash
+// followed by copying `src` to `dest`. Both `dest` and `src` must be 64-byte aligned and `hash->length == 0`.
+static inline void executable_hash_stream_aligned(ExecutableHash* hash, uint8_t* dest, const uint8_t* src, uint64_t length)
+{
+    const __m512i key = executable_hash_key();
+    __m512i a0 = hash->accumulators[0];
+    __m512i a1 = hash->accumulators[1];
+    __m512i a2 = hash->accumulators[2];
+    __m512i a3 = hash->accumulators[3];
+    __m512i a4 = hash->accumulators[4];
+    __m512i a5 = hash->accumulators[5];
+    __m512i a6 = hash->accumulators[6];
+    __m512i a7 = hash->accumulators[7];
+    const uint64_t strides = length / BUSTER_EXECUTABLE_HASH_STRIDE_BYTES;
+#pragma clang loop unroll(disable)
+    for (uint64_t i = 0; i < strides; i += 1)
+    {
+        const uint8_t* stride = src + i * BUSTER_EXECUTABLE_HASH_STRIDE_BYTES;
+        uint8_t* out = dest + i * BUSTER_EXECUTABLE_HASH_STRIDE_BYTES;
+        const __m512i b0 = _mm512_load_si512(stride + 0 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES);
+        const __m512i b1 = _mm512_load_si512(stride + 1 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES);
+        const __m512i b2 = _mm512_load_si512(stride + 2 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES);
+        const __m512i b3 = _mm512_load_si512(stride + 3 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES);
+        const __m512i b4 = _mm512_load_si512(stride + 4 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES);
+        const __m512i b5 = _mm512_load_si512(stride + 5 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES);
+        const __m512i b6 = _mm512_load_si512(stride + 6 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES);
+        const __m512i b7 = _mm512_load_si512(stride + 7 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES);
+        a0 = executable_hash_round(a0, b0, key);
+        a1 = executable_hash_round(a1, b1, key);
+        a2 = executable_hash_round(a2, b2, key);
+        a3 = executable_hash_round(a3, b3, key);
+        a4 = executable_hash_round(a4, b4, key);
+        a5 = executable_hash_round(a5, b5, key);
+        a6 = executable_hash_round(a6, b6, key);
+        a7 = executable_hash_round(a7, b7, key);
+        _mm512_stream_si512((void*)(out + 0 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES), b0);
+        _mm512_stream_si512((void*)(out + 1 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES), b1);
+        _mm512_stream_si512((void*)(out + 2 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES), b2);
+        _mm512_stream_si512((void*)(out + 3 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES), b3);
+        _mm512_stream_si512((void*)(out + 4 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES), b4);
+        _mm512_stream_si512((void*)(out + 5 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES), b5);
+        _mm512_stream_si512((void*)(out + 6 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES), b6);
+        _mm512_stream_si512((void*)(out + 7 * BUSTER_EXECUTABLE_HASH_BLOCK_BYTES), b7);
+    }
+    hash->accumulators[0] = a0;
+    hash->accumulators[1] = a1;
+    hash->accumulators[2] = a2;
+    hash->accumulators[3] = a3;
+    hash->accumulators[4] = a4;
+    hash->accumulators[5] = a5;
+    hash->accumulators[6] = a6;
+    hash->accumulators[7] = a7;
+    uint64_t used = strides * BUSTER_EXECUTABLE_HASH_STRIDE_BYTES;
+    uint64_t block = strides * BUSTER_EXECUTABLE_HASH_LANES;
+    while (length - used >= BUSTER_EXECUTABLE_HASH_BLOCK_BYTES)
+    {
+        const __m512i v = _mm512_load_si512(src + used);
+        const uint64_t i = block % BUSTER_EXECUTABLE_HASH_LANES;
+        hash->accumulators[i] = executable_hash_round(hash->accumulators[i], v, key);
+        _mm512_stream_si512((void*)(dest + used), v);
+        used += BUSTER_EXECUTABLE_HASH_BLOCK_BYTES;
+        block += 1;
+    }
+    const uint64_t tail = length - used;
+    if (tail != 0)
+    {
+        memcpy(hash->carry, src + used, tail);
+        memcpy(dest + used, src + used, tail);
+    }
+    hash->length = length;
+}
+
+// Copies `src` to `dest` via non-temporal 64-byte stores for aligned 64-byte interior blocks.
+static inline void executable_stream_copy(uint8_t* dest, const uint8_t* src, uint64_t length)
+{
+    const uint64_t misalign = (uint64_t)((uintptr_t)dest & 63);
+    const uint64_t head = misalign == 0 ? 0 : 64 - misalign;
+    if (length < head + 64)
+    {
+        if (length != 0)
+        {
+            memcpy(dest, src, length);
+        }
+    }
+    else
+    {
+        if (head != 0)
+        {
+            memcpy(dest, src, head);
+        }
+        uint64_t offset = head;
+        const uint64_t limit = head + ((length - head) & ~UINT64_C(63));
+        while (offset + 256 <= limit)
+        {
+            const __m512i v0 = _mm512_loadu_si512(src + offset + 0 * 64);
+            const __m512i v1 = _mm512_loadu_si512(src + offset + 1 * 64);
+            const __m512i v2 = _mm512_loadu_si512(src + offset + 2 * 64);
+            const __m512i v3 = _mm512_loadu_si512(src + offset + 3 * 64);
+            _mm512_stream_si512((void*)(dest + offset + 0 * 64), v0);
+            _mm512_stream_si512((void*)(dest + offset + 1 * 64), v1);
+            _mm512_stream_si512((void*)(dest + offset + 2 * 64), v2);
+            _mm512_stream_si512((void*)(dest + offset + 3 * 64), v3);
+            offset += 256;
+        }
+        while (offset < limit)
+        {
+            const __m512i v = _mm512_loadu_si512(src + offset);
+            _mm512_stream_si512((void*)(dest + offset), v);
+            offset += 64;
+        }
+        if (limit < length)
+        {
+            memcpy(dest + limit, src + limit, length - limit);
+        }
+    }
 }
 
 static inline void executable_hash_end(ExecutableHash* hash, uint8_t* output)

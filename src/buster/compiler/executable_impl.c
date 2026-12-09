@@ -2807,6 +2807,7 @@ struct ExecutableShared
     // When non-null, a MAP_SHARED PROT_READ|PROT_WRITE mapping of the whole output file so multi-lane chunks write
     // disjoint page-aligned regions directly without kernel i_rwsem contention from concurrent pwritev calls.
     uint8_t* mapped_output;
+    uint64_t mapped_existing;
     // For each atom of a bound section's run or a note section's, its bucket + 1 (0 for every other atom, and for the
     // whole link without a note atom or a bound run of more than one atom): the count and the placement place a marked
     // atom where its own alignment puts it inside the run, and not in the bucket its class's alone would give it
@@ -7789,18 +7790,21 @@ static int executable_write_in_order(int file, const ExecutableLayout* layout, c
     return result;
 }
 
-// Stages, patches, and hashes one chunk directly into mapped output memory without scratch buffers or pwritev calls.
+// Stages, patches, hashes in L2, and non-temporally streams one chunk to mapped output memory when aligned and sized.
 static void executable_chunk_mapped(const Link* link, ExecutableShared* shared, const ExecutableLayout* layout, const ExecutablePatch* patch, const ExecutableDebugPatch* debug,
-                                    uint64_t chunk, uint8_t* mapped, ExecutableLaneError* error)
+                                    uint64_t chunk, uint8_t* mapped, uint8_t* stage, bool* streamed, ExecutableLaneError* error)
 {
     const uint64_t begin = shared->boundaries[chunk];
     const uint64_t end = shared->boundaries[chunk + 1];
+    const uint64_t length = end - begin;
     uint8_t* dest = mapped + begin;
+    const bool use_stage = stage != 0 && end <= shared->mapped_existing && length >= 4096 && length <= BUSTER_EXECUTABLE_STAGE_LIMIT;
+    uint8_t* target = use_stage ? stage : dest;
     const bool parts = debug->debug != 0 && begin < shared->debug_end && end > shared->debug_begin;
-    const FixupId failed = executable_stage_chunk(link, layout, patch, shared->pieces, layout->piece_count, begin, end, dest);
+    const FixupId failed = executable_stage_chunk(link, layout, patch, shared->pieces, layout->piece_count, begin, end, target);
     if (parts)
     {
-        executable_debug_chunk(debug, shared->pieces, layout->piece_count, begin, end, dest, error);
+        executable_debug_chunk(debug, shared->pieces, layout->piece_count, begin, end, target, error);
     }
     if (failed != 0)
     {
@@ -7812,7 +7816,23 @@ static void executable_chunk_mapped(const Link* link, ExecutableShared* shared, 
     }
     ExecutableHash hash;
     executable_hash_begin(&hash);
-    executable_hash_bytes(&hash, dest, end - begin);
+    if (use_stage)
+    {
+        if (((uintptr_t)dest & 63) == 0)
+        {
+            executable_hash_stream_aligned(&hash, dest, stage, length);
+        }
+        else
+        {
+            executable_hash_bytes(&hash, stage, length);
+            executable_stream_copy(dest, stage, length);
+        }
+        *streamed = true;
+    }
+    else
+    {
+        executable_hash_bytes(&hash, dest, length);
+    }
     executable_hash_end(&hash, shared->hashes + BUSTER_EXECUTABLE_BUILD_ID_BYTES * chunk);
 }
 
@@ -7829,6 +7849,9 @@ static void executable_chunks(Link* link, ExecutableShared* shared, const Execut
     };
     const uint64_t parts = lane_parts_by_cost(shared->boundaries + 1, layout->chunk_count, shared->part_boundaries, order);
     uint8_t* mapped = shared->mapped_output;
+    Scratch scratch = scratch_begin(0);
+    uint8_t* stage = mapped != 0 && shared->mapped_existing != 0 ? (uint8_t*)arena_push(scratch.arena, BUSTER_EXECUTABLE_STAGE_LIMIT, 64) : 0;
+    bool streamed = false;
     ExecutableLaneError* error = executable_error(shared, EXECUTABLE_PHASE_CHUNKS, lane, lanes);
     for (uint64_t taken = lane_take(parts); taken < parts; taken = lane_take(parts))
     {
@@ -7849,11 +7872,7 @@ static void executable_chunks(Link* link, ExecutableShared* shared, const Execut
             }
             for (uint64_t chunk = first_chunk; populated && chunk < last_chunk; chunk += 1)
             {
-                executable_chunk_mapped(link, shared, layout, patch, &debug, chunk, mapped, error);
-            }
-            if (populated && page_end > page_begin)
-            {
-                madvise(mapped + page_begin, page_end - page_begin, MADV_DONTNEED);
+                executable_chunk_mapped(link, shared, layout, patch, &debug, chunk, mapped, stage, &streamed, error);
             }
         }
         else
@@ -7864,6 +7883,11 @@ static void executable_chunks(Link* link, ExecutableShared* shared, const Execut
             }
         }
     }
+    if (streamed)
+    {
+        _mm_sfence();
+    }
+    scratch_end(scratch);
 }
 
 // This lane's part of .eh_frame_hdr's table (see "Unwind tables"): the entries of its share of the .eh_frame atoms'
@@ -8767,6 +8791,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
                         file->mapped = (uint8_t*)mapped;
                         file->mapped_size = layout->file_size;
                         shared->mapped_output = file->mapped;
+                        shared->mapped_existing = existing;
                     }
                 }
             }
@@ -8821,6 +8846,21 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         executable_chunks(link, shared, layout, &patch, sequential ? -1 : descriptor, options, lane, lanes);
     }
     lane_sync();
+    if (ok && lanes > 1 && shared->mapped_output != 0 && layout->file_size >= BUSTER_EXECUTABLE_MAP_MIN_BYTES)
+    {
+        const uint64_t mb2_blocks = layout->file_size >> 21;
+        const Range64 drop = lane_range(mb2_blocks);
+        if (drop.begin < drop.end)
+        {
+            const uint64_t lo = drop.begin << 21;
+            const uint64_t hi = drop.end == mb2_blocks ? (layout->file_size & ~UINT64_C(4095)) : (drop.end << 21);
+            if (hi > lo)
+            {
+                madvise(shared->mapped_output + lo, hi - lo, MADV_DONTNEED);
+            }
+        }
+        lane_sync();
+    }
     const bool patched = ok && !executable_any_failed(shared, EXECUTABLE_PHASE_CHUNKS, lanes);
     if (lane == 0)
     {
