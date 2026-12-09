@@ -6956,6 +6956,18 @@ static bool tape_test_search(const TapeTestPaths* paths, const char* directory)
     return ok;
 }
 
+// #4748: a nodebug answer stands while the macro it was found through is still its name's. The second function's
+// __DEFAULT_FN_ATTRS no longer says nodebug, so its body isn't set aside as a nodebug function's raw text: kept past
+// INNER's new definition, the answer had the path write it as a nodebug function, without its debug entry
+// (tape_test_lazy_debug). The third's says it again. clang 23.1's run(5) is 151203.
+static const char tape_test_lazy_redefined_header[] =
+    "#define INNER __attribute__((__nodebug__))\n#define __DEFAULT_FN_ATTRS __attribute__((__always_inline__)) INNER\n"
+    "static __inline__ long __DEFAULT_FN_ATTRS _lazy_first(long x) { return x * 3; }\n#undef INNER\n#define INNER __attribute__((__unused__))\n"
+    "static __inline__ long __DEFAULT_FN_ATTRS _lazy_second(long x) { return x + 7; }\n#undef INNER\n#define INNER __attribute__((__nodebug__))\n"
+    "static __inline__ long __DEFAULT_FN_ATTRS _lazy_third(long x) { return x ^ 6; }\n";
+static const char tape_test_lazy_redefined_source[] =
+    "#include <lazy.h>\nlong run(long x) { return _lazy_first(x) * 10000 + _lazy_second(x) * 100 + _lazy_third(x); }\n";
+
 // Macros a system header defines, read where they are first used (#3743, front_define_lazy): only a system header's
 // are, so each unit here has a system directory with two headers, `lazy.h` (small, read) and `lazy_big.h` (past
 // BUSTER_FRONT_MAPPED_BYTES, mapped). The first program is the one "function-like macros read where they are first
@@ -6965,7 +6977,9 @@ static bool tape_test_search(const TapeTestPaths* paths, const char* directory)
 // a run. One is a line a deferral must not take, a comment over two lines. Then four units the path must leave: a
 // header's macro whose backslash and newline are apart, which a deferral must not take either; one defined again with
 // another body in the unit's file; one used with an argument too few; and an unused one whose # stringifies no
-// parameter (clang's error where it is defined).
+// parameter (clang's error where it is defined). A system header's function whose attributes' macro has a name a
+// splice runs through leaves too, and one whose attributes' macro names nodebug through another, which the header
+// defines again between its functions, is the path's (#4748).
 typedef struct TapeTestLazyUnit TapeTestLazyUnit;
 struct TapeTestLazyUnit
 {
@@ -7028,6 +7042,22 @@ static bool tape_test_lazy(const TapeTestPaths* paths, const char* directory)
             .source = "#include <lazy.h>\nlong run(long x) { return x; }\n",
             .reason = "a line splice inside a token",
             .project_header = true,
+        },
+        {
+            // #4748: front_raw_names_next passes over a lazy line's name a splice runs through, which this unit's
+            // function reads where it is declared.
+            .name = "a system header's inline nodebug function whose attributes' macro has a spliced name",
+            .header = "#define ATTRS __attribute__((__always_inline__, __node\\\nbug__))\nstatic __inline__ int ATTRS _lazy_twice(int x) { return x * 2; }\n",
+            .big_tail = "\n",
+            .source = "#include <lazy.h>\nlong run(long x) { return x; }\n",
+            .reason = "a line splice inside a token",
+        },
+        {
+            .name = "a system header's __DEFAULT_FN_ATTRS whose nested macro is defined again between its functions",
+            .header = tape_test_lazy_redefined_header,
+            .big_tail = "\n",
+            .source = tape_test_lazy_redefined_source,
+            .expected = 151203,
         },
         {
             .name = "function-like macros a system header defines, read where they are first used",
@@ -11899,6 +11929,63 @@ static bool tape_test_volatile(const TapeTestPaths* paths, bool cross_check)
 }
 
 #include "buster/compiler/c_tape_debug_test.c"
+
+// tape_test_lazy's #4748 unit with -g (tape_test_lazy_redefined_header): its debug sections as tape_debug_check wants
+// them, a function entry for _lazy_second alone, whose attributes don't say nodebug (clang's object has one for it and
+// none for the other two), and run(5) is 151203.
+static __attribute__((no_sanitize("function"))) bool tape_test_lazy_debug(const TapeTestPaths* paths, const char* directory)
+{
+    static const char name[] = "a system header's nodebug answer through a macro defined again, with -g";
+    char root[512];
+    char header_path[640];
+    const int root_length = snprintf(root, sizeof(root), "%s/buster_tape_test_%ld_lazy_debug", directory, (long)getpid());
+    bool ok = root_length > 0 && (size_t)root_length < sizeof(root) - 64u && mkdir(root, 0700) == 0;
+    (void)snprintf(header_path, sizeof(header_path), "%s/lazy.h", root);
+    ok = ok && tape_test_write(header_path, tape_test_lazy_redefined_header, sizeof(tape_test_lazy_redefined_header) - 1u) &&
+         tape_test_write(paths->source, tape_test_lazy_redefined_source, sizeof(tape_test_lazy_redefined_source) - 1u);
+    const char* const search[1] = { root };
+    static const uint8_t system[1] = { 1 };
+    tape_test_directories = search;
+    tape_test_directory_count = 1;
+    tape_test_directory_system = system;
+    uint64_t size = 0;
+    TapeTestProgram program;
+    TapeDebugInfo info;
+    memset(&program, 0, sizeof(program));
+    memset(&info, 0, sizeof(info));
+    uint8_t* const object = ok ? tape_debug_object(paths, name, NULL, 0, NULL, false, &size, &program, &info) : NULL;
+    // Bit i: the function entries named _lazy_first, _lazy_second and _lazy_third.
+    uint32_t named = 0;
+    for (uint32_t i = 1; object != NULL && i < info.entry_count; i += 1)
+    {
+        const TapeDebugEntry* const entry = &info.entries[i];
+        const bool function = entry->tag == TAPE_DEBUG_FUNCTION && entry->name != NULL;
+        named |= function && strcmp(entry->name, "_lazy_first") == 0 ? 1u : 0u;
+        named |= function && strcmp(entry->name, "_lazy_second") == 0 ? 2u : 0u;
+        named |= function && strcmp(entry->name, "_lazy_third") == 0 ? 4u : 0u;
+    }
+    int64_t result = 0;
+    if (object != NULL)
+    {
+        result = program.run(5);
+        BUSTER_TAPE_TEST_UNPOISON(&result, sizeof(result));
+    }
+    ok = object != NULL && named == 2u && result == 151203;
+    if (!ok)
+    {
+        fprintf(stderr, "test-tape: %s: the object %s, its function entries %u (2: _lazy_second's alone), run(5) %lld\n", name, object != NULL ? "was written" : "is missing", named,
+                (long long)result);
+    }
+    tape_debug_release(&info);
+    tape_test_unload(&program);
+    free(object);
+    tape_test_directories = NULL;
+    tape_test_directory_count = 0;
+    tape_test_directory_system = NULL;
+    (void)unlink(header_path);
+    (void)rmdir(root);
+    return ok;
+}
 #include "buster/compiler/c_tape_report_test.c"
 #include "buster/compiler/c_tape_assembly_test.c"
 #include "buster/compiler/c_paths_differential.c"
@@ -12656,6 +12743,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     {
         ok = tape_test_search(&paths, directory) && ok;
         ok = tape_test_lazy(&paths, directory) && ok;
+        ok = tape_test_lazy_debug(&paths, directory) && ok;
         ok = tape_test_reports(directory) && ok;
         ok = tape_test_file_name(&paths) && ok;
         ok = tape_test_forced_file_name(&paths) && ok;
