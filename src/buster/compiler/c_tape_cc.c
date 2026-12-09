@@ -9027,10 +9027,12 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         tape_cc_bail(cc, "a function whose result's type the path doesn't return");
         return;
     }
-    // Its place: aligned to 16, the gap filled with int3.
-    while (((uintptr_t)(cc->cp - cc->text) & 15u) != 0)
+    // Its place: aligned to 16, the gap filled with int3: one store of 16 bytes and a step over the gap, not a store and a
+    // test of cc->cp a byte (the prologue's own writes already reach past cp + 16).
     {
-        *cc->cp++ = 0xcc;
+        uint8_t* const at = cc->cp;
+        memset(at, 0xcc, 16);
+        cc->cp = at + ((0u - (uint32_t)(at - cc->text)) & 15u);
     }
     const uint32_t start = tape_cc_here(cc);
     compiled->syms[sym].section = TAPE_SECTION_TEXT;
