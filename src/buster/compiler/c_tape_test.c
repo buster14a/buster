@@ -222,6 +222,30 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a vector's index too far for the path",
     },
     {
+        .name = "a member's scalar in braces of its own (#4531)",
+        .source_path = "tests/tape/warnings/braced-scalar-member.c",
+        .reason = "a scalar member or element in braces of its own (-Wbraced-scalar-init)",
+        .loud = true,
+    },
+    {
+        .name = "an element's scalar in braces of its own (#4531)",
+        .source_path = "tests/tape/warnings/braced-scalar-element.c",
+        .reason = "a scalar member or element in braces of its own (-Wbraced-scalar-init)",
+        .loud = true,
+    },
+    {
+        .name = "a designated member's scalar in braces of its own (#4531)",
+        .source_path = "tests/tape/warnings/braced-scalar-designated.c",
+        .reason = "a scalar member or element in braces of its own (-Wbraced-scalar-init)",
+        .loud = true,
+    },
+    {
+        .name = "an automatic object's member in braces of its own (#4531)",
+        .source_path = "tests/tape/warnings/braced-scalar-local.c",
+        .reason = "a scalar member or element in braces of its own (-Wbraced-scalar-init)",
+        .loud = true,
+    },
+    {
         .name = "a conditional of a pointer and a nonzero constant (#4333)",
         .source_path = "tests/tape/warnings/conditional-constant.c",
         .reason = "a conditional of a pointer and an integer that isn't a null pointer constant (-Wconditional-type-mismatch)",
@@ -1091,6 +1115,24 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a static array element's flexible array member initialized (#4332)",
         .source_path = "tests/tape/invalid-units/flexible-nested-static.c",
+        .reason = "a flexible array member initialized",
+        .loud_too = true,
+    },
+    {
+        .name = "a static object's nested flexible array member initialized by a string (#4519)",
+        .source_path = "tests/tape/invalid-units/flexible-nested-string.c",
+        .reason = "a flexible array member initialized",
+        .loud_too = true,
+    },
+    {
+        .name = "a static object's nested flexible array member initialized by a string in braces (#4519)",
+        .source_path = "tests/tape/invalid-units/flexible-nested-braced-string.c",
+        .reason = "a flexible array member initialized",
+        .loud_too = true,
+    },
+    {
+        .name = "a static array element's flexible array member initialized by a string (#4519)",
+        .source_path = "tests/tape/invalid-units/flexible-element-string.c",
         .reason = "a flexible array member initialized",
         .loud_too = true,
     },
@@ -2043,9 +2085,10 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "-Wconstant-conversion",
     },
     {
-        .name = "a decimal constant as wide as a signed char in a scalar's braces inside a list: clang's conversion is quiet there, but it warns of the braces (-Wbraced-scalar-init), which the path doesn't say (#4514)",
+        .name = "a decimal constant as wide as a signed char in a scalar's braces inside a list: clang's conversion is quiet there, but it warns of the braces (-Wbraced-scalar-init), which the path doesn't say; under -w it is written, as a listed value (#4514, #4531)",
         .source = "struct S { signed char a; };\nstatic struct S s = { { 200 } };\nlong run(long x)\n{\n    return x + s.a;\n}\n",
-        .reason = "-Wconstant-conversion",
+        .reason = "a scalar member or element in braces of its own (-Wbraced-scalar-init)",
+        .loud = true,
     },
     {
         .name = "a narrowing value inside a group of signed char initializers (256: a brace's own element takes 255 quietly, #4514)",

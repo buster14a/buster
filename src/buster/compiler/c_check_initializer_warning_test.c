@@ -36,6 +36,33 @@ static const CheckDriverInitWarningFixture check_driver_init_warning_fixtures[] 
         .warnings = 2,
     },
     {
+        .name = "a member's scalar in braces of its own (#4531)",
+        .source = "struct S{int a;};struct S value={{1}};\n",
+        .warnings = 1,
+    },
+    {
+        .name = "an element's, a designated member's, a pointer's, a complex number's and an elided array's scalar in braces (#4531)",
+        .source = "int a[2]={{1},2};\nstruct S{int x;}s={.x={1}};\nstruct P{int*p;}p={{0}};\n_Complex double c[1]={{1}};\n"
+                  "struct E{int a[2];}e={1,{2}};\nstruct T{int a;}t={{1,}};\n",
+        .warnings = 6,
+    },
+    {
+        .name = "an automatic object's and a compound literal's member in braces (#4531)",
+        .source = "int f(void){struct S{int a;}s={{1}};return s.a+((struct S){{2}}).a;}\n",
+        .warnings = 2,
+    },
+    {
+        .name = "an array's own braces, an empty list and a scalar's list of two have no braced-scalar warning (#4531)",
+        .source = "struct S{int a[1];}s={{1}};\nstruct T{int a;}t={{}};\nstruct U{int a;}u={{1,2}};\n",
+        .warnings = 1,
+    },
+    {
+        .name = "source policy suppresses the braced-scalar warning (#4531)",
+        .source = "#pragma clang diagnostic push\n#pragma clang diagnostic ignored \"-Wbraced-scalar-init\"\n"
+                  "struct S{int a;}quiet={{1}};\n#pragma clang diagnostic pop\nstruct T{int a;}loud={{2}};\n",
+        .warnings = 1,
+    },
+    {
         .name = "repeated record member targets the later value",
         .source = "struct S{int x;};\nstruct S value={.x=1,.x=2};\n",
         .warnings = 1,

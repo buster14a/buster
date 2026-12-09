@@ -7338,6 +7338,19 @@
         .source_path = "tests/tape/valid-units/flexible-static.c",
     },
     {
+        .name = "a static object's flexible array member initialized by a string, with braces and without (#4519)",
+        .argument = 17,
+        .expected = 315,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/flexible-static-string.c",
+    },
+    {
+        .name = "scalars in braces of their own under -w, static and automatic, narrowed (#4531)",
+        .argument = 17,
+        .expected = 109,
+        .source_path = "tests/tape/valid-units/braced-scalars.c",
+    },
+    {
         .name = "mode attributes clang knows, of types the path doesn't have too (#4332)",
         .argument = 17,
         .expected = 25,
