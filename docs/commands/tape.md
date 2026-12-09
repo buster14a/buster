@@ -1093,7 +1093,7 @@ clause, a statement expression's variable, a return of a record, a vector, a `lo
 two cleanups on one declaration, one on anything but a block's automatic variable (`-Wignored-attributes`), and a
 function whose parameter doesn't take the variable's address. A cleanup's variable is never a home (#3820): the call
 takes its address, so it keeps its slot of the frame even where the census chose its name. The typed stream's sink
-(#4191) refuses a function with a cleanup or a builtin bound late, which the lowering keeps.
+(#4191) refuses a function with a cleanup, a builtin bound late or a library builtin, which the lowering keeps.
 
 **The builtins bound late** (`c_tape_builtins.c`). They have no entry in `tape_builtin_names` and are not interned at
 init, which would cost every unit its pages. A name with no binding already reaches a rare branch,
@@ -1119,9 +1119,36 @@ catalog number. A plain compile without one runs none of it:
   constant too). The exact result is computed against the destination's range in fixed registers, after the values
   leave them as for a call.
 
+- **Library builtins** (#4253): `__builtin_X` of a library function X (`memset`, `memcpy`, `strlen`, `sqrt`,
+  `printf`, `abs`, ...) is a call of X, as clang makes it where it doesn't fold the call. `tape_cc_builtin_library`
+  reads X's builtin prototype as a declaration of X is checked (`CTapeRequest.library_prototype`, #4383; none under
+  `-fno-builtin`), and binds the name to X's symbol: an earlier declaration's, which must be an external function
+  with a prototype compatible with it, or else one made with the prototype's type, the builtin's identifier and X's
+  name (`TapeObjSym.name`). A `FILE`, `jmp_buf` or `ucontext_t` it names is the file scope's typedef, under any
+  block's of the name, as clang's builtin's is. At the call the callee becomes that symbol's (`tape_cc_builtin_library_callee`), so the
+  call is X's and so are its checks: the library's format, `-Wfortify-source`, `-Wsizeof-pointer-memaccess`,
+  `-Wabsolute-value`, a memset's zero size and a const function's unused value: the library builtin's branch gives them
+  X's name, so that a declared function's call runs the checks as it did (the compile's count of `sqlite3.c` didn't
+  move). A later declaration of X leaves (two symbols would spell it: `tape_cc_library_builtin_declared`, by the
+  declarations' hook). These leave as undeclared names: `alloca` (the frame's room), the returns-twice functions and
+  `longjmp` (other builtins: `__builtin_setjmp`'s buffer is five words), and the comparisons (`strcmp`, `strncmp`,
+  `memcmp`, `bcmp`, `wcscmp`, `wcsncmp`, `wmemcmp`), which clang folds where it reads both operands, a literal's or a
+  const array's, to -1, 0 or 1, where the library's result is any value of its sign. `test-tape`'s
+  `tape_test_library_builtins` runs `tests/tape/library-builtins/` by the driver, whose request has the prototypes.
+
+- **Quiet comparisons** (#4253): `__builtin_isgreater`, `isgreaterequal`, `isless`, `islessequal`,
+  `islessgreater` and `isunordered` of two floats or doubles (a float beside a double made a double): `ucomiss` or
+  `ucomisd`, whose flags give the condition (above, above or equal, not equal, parity), false for an unordered pair
+  but to `isunordered`. An integer's operand, which clang converts and may warn of, or a long double's leaves.
+- **The machine's** (#4253): `__builtin_thread_pointer` (`fs:0`'s word), `__builtin_frame_address(0)` and
+  `__builtin_return_address(0)` (rbp, and the word above the saved one: every function the path makes keeps rbp as
+  its frame's), and `__builtin_debugtrap` (`int3`). The catalog has no row of the thread pointer or the debug trap,
+  so they have the path's own numbers past its rows. A caller's frame, a level above 0, leaves: the full pipeline
+  doesn't make it ("unsupported").
+
 **What a call is**: a const builtin's unused value is `-Wunused-value` ("ignoring return value of function declared
 with const attribute"), in a statement, a comma's left operand or a for's third clause. `tape_builtin_calls` marks
-the path's const builtins as pure, the new ones and the old (`__builtin_expect`, the infinities and NaNs, the bit
+the path's const builtins as pure (the quiet comparisons and the thread pointer too), the new ones and the old (`__builtin_expect`, the infinities and NaNs, the bit
 builtins, `__builtin_isnan`), as clang's catalog has them. The fences and the overflow builtins have effects. A
 builtin's name is bound with an unsupported type, so that `sizeof`, `typeof` or `_Generic` of one that isn't called
 (clang's error: "builtin functions must be directly called") leaves; a call's value has its own type.
@@ -1154,8 +1181,6 @@ typed stream's sink, which doesn't follow it. `[[clang::musttail]]` waits for th
 
 **Left listed**, with why:
 
-- The library builtins (`__builtin_memcpy`, `memset`, `sqrt`, the math and printf families): their calls are the
-  library's, with `-Wfortify-source` and the format checks to answer first.
 - `__builtin_setjmp` and `__builtin_longjmp`: every callee-saved register is the frame's, which register homes
   (#3820) change.
 - `__builtin_fpclassify`, which evaluates only the selected class's argument; `__builtin_isfpclass`, whose mask must

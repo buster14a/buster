@@ -4155,10 +4155,13 @@ static __attribute__((noinline, cold)) void tape_cc_pragma_visibility_apply(Tape
     }
 }
 
-// A name's first declaration with linkage, in a unit where #pragma weak or GCC visibility looks at each (cc->symbol_hooks,
-// one test on the common path for the two): a weak name's or an alias's target's (tape_cc_weak_declared), and the
-// pushed visibility. (The visibility attribute's own check, after the hook, is apart: the pushed one applies only
-// where the declaration has none.)
+static __attribute__((noinline, cold)) void tape_cc_library_builtin_declared(TapeCC* cc, uint32_t name);
+
+// A name's first declaration with linkage, in a unit where #pragma weak, GCC visibility or a library builtin looks at
+// each (cc->symbol_hooks, one test on the common path for them): a weak name's or an alias's target's
+// (tape_cc_weak_declared), the pushed visibility, and a library builtin's function (tape_cc_library_builtin_declared).
+// (The visibility attribute's own check, after the hook, is apart: the pushed one applies only where the declaration
+// has none.)
 static __attribute__((noinline, cold)) void tape_cc_declared_first(TapeCC* cc, uint32_t name, uint32_t sym, const TapeSpec* spec, bool is_function, bool block, uint32_t flags)
 {
     if ((cc->weak_name_count | cc->weak_alias_count) != 0)
@@ -4168,6 +4171,10 @@ static __attribute__((noinline, cold)) void tape_cc_declared_first(TapeCC* cc, u
     if (cc->visibility_used)
     {
         tape_cc_pragma_visibility_apply(cc, cc->compiled->syms + sym, block, flags);
+    }
+    if (cc->library_builtin_count != 0)
+    {
+        tape_cc_library_builtin_declared(cc, name);
     }
 }
 
@@ -5764,15 +5771,19 @@ typedef enum TapeLibraryRead
 // The most types of a prototype the path reads: the result and seven parameters (the C library's rows have at most five).
 #define BUSTER_TAPE_LIBRARY_TYPES 8u
 
+static TapeValue tape_cc_file_scope_binding(const TapeCC* cc, uint32_t id);
+
 // The handle of the file-scope typedef of the name `id` (FILE and its kin, which a library prototype names, interned
 // at the generator's start: a piped front grows the table on its own thread, #3743), with `*read` TAPE_LIBRARY_MISSING
 // where the unit hasn't declared one there yet. In a block the name may be a block's own typedef, which clang's builtin
-// doesn't take: there it is unread. (A handle of 0 is void's, not a missing type's.)
-static uint32_t tape_cc_library_typedef(const TapeCC* cc, uint32_t id, TapeLibraryRead* read)
+// doesn't take: there a declaration's is unread, and a builtin's call (`file_scope`, #4253) reads the file scope's
+// binding under the blocks' (tape_cc_file_scope_binding). (A handle of 0 is void's, not a missing type's.)
+static uint32_t tape_cc_library_typedef(const TapeCC* cc, uint32_t id, bool file_scope, TapeLibraryRead* read)
 {
-    const bool bound = cc->bindings[id].kind == TAPE_VALUE_TYPEDEF;
-    *read = cc->scope_depth != 0 ? TAPE_LIBRARY_UNREAD : bound ? TAPE_LIBRARY_READ : TAPE_LIBRARY_MISSING;
-    return bound ? cc->bindings[id].type : 0u;
+    const TapeValue binding = file_scope ? tape_cc_file_scope_binding(cc, id) : cc->bindings[id];
+    const bool bound = binding.kind == TAPE_VALUE_TYPEDEF;
+    *read = cc->scope_depth != 0 && !file_scope ? TAPE_LIBRARY_UNREAD : bound ? TAPE_LIBRARY_READ : TAPE_LIBRARY_MISSING;
+    return bound ? binding.type : 0u;
 }
 
 // One type of a library prototype's descriptor at `text[*at]`, as clang's DecodeTypeFromStr reads the letters of the C
@@ -5780,7 +5791,7 @@ static uint32_t tape_cc_library_typedef(const TapeCC* cc, uint32_t id, TapeLibra
 // (an array's to a pointer to its element), and `*read` set where it isn't one. Of the qualifiers, a handle keeps const
 // and volatile; restrict is read as a parameter's own (its pointer's last), which compatibility ignores, and elsewhere
 // is unread.
-static uint32_t tape_cc_library_type(const TapeCC* cc, const char* text, uint32_t length, uint32_t* at, bool parameter, TapeLibraryRead* read)
+static uint32_t tape_cc_library_type(const TapeCC* cc, const char* text, uint32_t length, uint32_t* at, bool parameter, bool file_scope, TapeLibraryRead* read)
 {
     uint32_t longs = 0;
     char sign = 0;
@@ -5813,12 +5824,12 @@ static uint32_t tape_cc_library_type(const TapeCC* cc, const char* text, uint32_
         case 'w': type = BUSTER_TAPE_T_INT; valid = plain; break;
         case 'p': type = BUSTER_TAPE_T_INT; valid = plain; break;
         case 'a': type = BUSTER_TAPE_T_VA_LIST; valid = plain; break;
-        case 'P': type = tape_cc_library_typedef(cc, cc->id_file, &named); valid = plain; break;
+        case 'P': type = tape_cc_library_typedef(cc, cc->id_file, file_scope, &named); valid = plain; break;
         case 'J':
-            type = tape_cc_library_typedef(cc, sign == 'S' ? cc->id_sigjmp_buf : cc->id_jmp_buf, &named);
+            type = tape_cc_library_typedef(cc, sign == 'S' ? cc->id_sigjmp_buf : cc->id_jmp_buf, file_scope, &named);
             valid = longs == 0 && sign != 'U';
             break;
-        case 'K': type = tape_cc_library_typedef(cc, cc->id_ucontext_t, &named); valid = plain; break;
+        case 'K': type = tape_cc_library_typedef(cc, cc->id_ucontext_t, file_scope, &named); valid = plain; break;
         default: valid = false; break;
     }
     // (A typedef the unit hasn't declared is a missing type; one in a block is unread.)
@@ -5889,6 +5900,29 @@ static bool tape_cc_library_compatible(const TapeCC* cc, uint32_t type, const ui
     return compatible;
 }
 
+// A library prototype's descriptor (`length` bytes) read into `types`, its result and then its parameters (`*count` of
+// them in all), and whether it is variadic; its typedefs the file scope's with `file_scope` (tape_cc_library_typedef).
+// A library builtin's (tape_cc_builtin_library); a declaration's check reads its own, in its loop, as the compile's
+// count holds that check to its own.
+static TapeLibraryRead tape_cc_library_prototype(const TapeCC* cc, const char* descriptor, uint32_t length, bool file_scope, uint32_t* types, uint32_t* count, bool* variadic)
+{
+    uint32_t n = 0;
+    uint32_t at = 0;
+    TapeLibraryRead read = TAPE_LIBRARY_READ;
+    while (read == TAPE_LIBRARY_READ && at < length && descriptor[at] != '.')
+    {
+        const uint32_t decoded = tape_cc_library_type(cc, descriptor, length, &at, n != 0, file_scope, &read);
+        read = read == TAPE_LIBRARY_READ && n == BUSTER_TAPE_LIBRARY_TYPES ? TAPE_LIBRARY_UNREAD : read;
+        types[n < BUSTER_TAPE_LIBRARY_TYPES ? n : 0u] = decoded;
+        n += 1;
+    }
+    *variadic = at < length && descriptor[at] == '.';
+    // (`v.`, a variadic function of no parameters, has no prototype before C23: no C library row is one.)
+    read = read == TAPE_LIBRARY_READ && ((*variadic && (at + 1u != length || n == 1u)) || n == 0u) ? TAPE_LIBRARY_UNREAD : read;
+    *count = n;
+    return read;
+}
+
 // A first declaration with external linkage (at file scope, or in a block a function's or an extern object's) named
 // `name`, of type `type` and class `cls`, that the full pipeline checks against the library (#4383): a variable named
 // main is clang's -Wmain, unless freestanding; and where the name is a library function that clang makes a builtin of
@@ -5921,7 +5955,7 @@ static __attribute__((noinline)) bool tape_cc_library_declaration(TapeCC* cc, ui
         TapeLibraryRead read = TAPE_LIBRARY_READ;
         while (read == TAPE_LIBRARY_READ && at < length && descriptor[at] != '.')
         {
-            const uint32_t decoded = tape_cc_library_type(cc, descriptor, length, &at, count != 0, &read);
+            const uint32_t decoded = tape_cc_library_type(cc, descriptor, length, &at, count != 0, false, &read);
             read = read == TAPE_LIBRARY_READ && count == BUSTER_TAPE_LIBRARY_TYPES ? TAPE_LIBRARY_UNREAD : read;
             types[count < BUSTER_TAPE_LIBRARY_TYPES ? count : 0u] = decoded;
             count += 1;
@@ -5954,6 +5988,103 @@ static __attribute__((noinline)) bool tape_cc_library_declaration(TapeCC* cc, ui
         tape_cc_bail(cc, reason);
     }
     return left;
+}
+
+// `__builtin_X` of a library function X, a name no declaration binds (tape_cc_builtin_late, #4253): the symbol its calls
+// reach, X's, or 0 where the path doesn't take it. Clang's builtin has X's prototype and its call is X's, checked as X's
+// (the format, -Wfortify-source, -Wabsolute-value, a memset's zero size) and made as a call of X where it isn't folded.
+// The name's row must be one the path reads (a FILE the unit hasn't declared leaves, as -Wbuiltin-requires-header's
+// does), and X a library builtin of the unit (none under -fno-builtin). An earlier declaration of X gives its symbol, which
+// must be an external function compatible with the prototype; else the symbol is made with the prototype's type, under
+// the builtin's identifier and X's name (TapeObjSym.name), and a later declaration of X leaves
+// (tape_cc_library_builtin_declared). Those whose builtin isn't a plain call of X leave: alloca's is the frame's, and
+// the returns-twice functions' (setjmp, vfork, getcontext) and longjmp's are other builtins' (__builtin_setjmp's buffer
+// is five words). So do the comparisons, which clang folds where it can read their operands (a literal, a const
+// array's initializer) to -1, 0 or 1, where the library's result is any value of its sign.
+static __attribute__((noinline, cold)) uint32_t tape_cc_builtin_library(TapeCC* cc, uint32_t ident)
+{
+    static const char* const refused[] = { "alloca", "setjmp", "_setjmp", "sigsetjmp", "savectx", "vfork", "getcontext", "longjmp", "_longjmp",
+                                           "siglongjmp", "strcmp", "strncmp", "memcmp", "bcmp", "wcscmp", "wcsncmp", "wmemcmp" };
+    const TapeIdents* const names = cc->tape->names;
+    const char* const text = tape_ident_text(names, ident);
+    const uint32_t length = tape_ident_length(names, ident);
+    const CTapeRequest* const request = cc->request;
+    bool candidate = length > 10u && memcmp(text, "__builtin_", 10) == 0 && request != NULL && request->library_prototype != NULL &&
+                     cc->library_builtin_count < sizeof(cc->library_builtins) / sizeof(cc->library_builtins[0]);
+    const char* const name = text + 10;
+    const uint32_t name_length = length - 10u;
+    for (uint32_t i = 0; candidate && i < sizeof(refused) / sizeof(refused[0]); i += 1)
+    {
+        candidate = strlen(refused[i]) != name_length || memcmp(refused[i], name, name_length) != 0;
+    }
+    uint32_t descriptor_length = 0;
+    bool unchecked = false;
+    const char* const descriptor = candidate ? request->library_prototype(request->feature_context, (const uint8_t*)name, name_length, &descriptor_length, &unchecked) : NULL;
+    uint32_t sym = 0;
+    uint32_t types[BUSTER_TAPE_LIBRARY_TYPES];
+    uint32_t count = 0;
+    bool variadic = false;
+    if (descriptor != NULL && descriptor_length != 0 && tape_cc_library_prototype(cc, descriptor, descriptor_length, true, types, &count, &variadic) == TAPE_LIBRARY_READ)
+    {
+        TapeCompiled* const compiled = cc->compiled;
+        uint32_t existing = 0;
+        for (uint32_t k = 1; k < compiled->sym_count && existing == 0; k += 1)
+        {
+            const TapeObjSym* const symbol = compiled->syms + k;
+            const bool named = symbol->ident != 0 && symbol->name == 0 && tape_ident_length(names, symbol->ident) == name_length &&
+                               memcmp(tape_ident_text(names, symbol->ident), name, name_length) == 0;
+            existing = named ? k : 0u;
+        }
+        if (existing != 0)
+        {
+            // (Not a static function's, nor an object's: clang's call is the external X's. Nor one without a prototype,
+            // whose calls promote their arguments where the builtin's convert them.)
+            const TapeObjSym* const symbol = compiled->syms + existing;
+            const bool external = (symbol->flags & (BUSTER_TAPE_SYM_FUNCTION | BUSTER_TAPE_SYM_STATIC)) == BUSTER_TAPE_SYM_FUNCTION;
+            const bool function = tape_cc_class(cc, symbol->type) == TAPE_CLASS_FUNCTION && (symbol->type & BUSTER_TAPE_TYPE_DECORATION) == 0 &&
+                                  (cc->types[symbol->type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_OLD_STYLE) == 0;
+            sym = external && function && tape_cc_library_compatible(cc, symbol->type, types, count, variadic) ? existing : 0u;
+        }
+        else if (cc->param_count + count - 1u <= cc->param_capacity)
+        {
+            const uint32_t first = cc->param_count;
+            memcpy(cc->params + first, types + 1, (uint64_t)(count - 1u) * 4u);
+            cc->param_count += count - 1u;
+            const uint32_t type = tape_cc_type_new(cc, (TapeType){ .kind = TAPE_TYPE_FUNCTION, .flags = (uint8_t)((variadic ? BUSTER_TAPE_TYPE_VARIADIC : 0u) | BUSTER_TAPE_TYPE_COMPLETE),
+                                                                   .abi = BUSTER_TAPE_ABI_MEMORY, .size = 1, .align = 1, .inner = types[0], .count = count - 1u, .first = first },
+                                                   TAPE_CLASS_FUNCTION);
+            const uint32_t offset = tape_object_name(compiled, name, name_length);
+            sym = cc->bail == NULL && offset != 0 ? tape_object_symbol(compiled, ident, type, BUSTER_TAPE_SYM_FUNCTION) : 0u;
+            if (sym != 0)
+            {
+                compiled->syms[sym].name = offset;
+            }
+        }
+        if (sym != 0)
+        {
+            cc->library_builtins[cc->library_builtin_count] = sym;
+            cc->library_builtin_count += 1;
+            cc->symbol_hooks = 1;
+        }
+    }
+    return sym;
+}
+
+// The first declaration of `name` in a unit with library builtins (tape_cc_declared_first): a library function whose
+// builtin's symbol was made before it leaves, as two symbols would spell one name.
+static __attribute__((noinline, cold)) void tape_cc_library_builtin_declared(TapeCC* cc, uint32_t name)
+{
+    const TapeIdents* const names = cc->tape->names;
+    const TapeCompiled* const compiled = cc->compiled;
+    for (uint32_t i = 0; i < cc->library_builtin_count; i += 1)
+    {
+        const TapeObjSym* const symbol = compiled->syms + cc->library_builtins[i];
+        const char* const spelled = (const char*)compiled->names + symbol->name;
+        if (symbol->name != 0 && strlen(spelled) == tape_ident_length(names, name) && memcmp(spelled, tape_ident_text(names, name), strlen(spelled)) == 0)
+        {
+            tape_cc_bail(cc, "a library function declared after its builtin's call");
+        }
+    }
 }
 
 // Whether a file-scope declaration changes its name's kind (#4332): an enumerator's name declared again, a typedef's

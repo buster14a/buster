@@ -7379,6 +7379,20 @@
         .loud = true,
     },
     {
+        .name = "quiet comparison builtins of floats and doubles over zeros, infinities and NaNs, as values and conditions, their operands evaluated once in order (#4253)",
+        .argument = 7,
+        .expected = INT64_C(1203397079216252146),
+        .loud = true,
+        .source_path = "tests/tape/machine-builtins/compare.c",
+    },
+    {
+        .name = "__builtin_frame_address(0) and its caller's chain read from it, __builtin_return_address(0) and __builtin_thread_pointer (#4253)",
+        .argument = 7,
+        .expected = INT64_C(3389859480671907207),
+        .loud = true,
+        .source_path = "tests/tape/machine-builtins/frames.c",
+    },
+    {
         .name = "typeof of expressions and type names: declarations, casts, compound literals, sizeof (#4249)",
         .argument = 5,
         .expected = 1688,
