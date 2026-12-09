@@ -4809,6 +4809,29 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a floating constant inside a type's constant",
     },
     {
+        .name = "a file-scope array's size whose || skips an object's name, which only folds (-Wgnu-folding-constant, #4671)",
+        .source_path = "tests/tape/folded-sizes/or.c",
+        .reason = "an array's size that only folds to a constant (-Wgnu-folding-constant)",
+        .loud = true,
+    },
+    {
+        .name = "a file-scope typedef's array size whose conditional skips a call, which only folds (-Wgnu-folding-constant, #4671)",
+        .source_path = "tests/tape/folded-sizes/conditional.c",
+        .reason = "an array's size that only folds to a constant (-Wgnu-folding-constant)",
+        .loud = true,
+    },
+    {
+        .name = "a block's static array size whose && skips an object's name, which only folds (-Wgnu-folding-constant, #4671)",
+        .source_path = "tests/tape/folded-sizes/block-static.c",
+        .reason = "an array's size that only folds to a constant (-Wgnu-folding-constant)",
+        .loud = true,
+    },
+    {
+        .name = "a block's array whose size only folds is variable: with an initializer it leaves (#4671)",
+        .source_path = "tests/tape/folded-sizes/initialized.c",
+        .reason = "a variable length array with an initializer",
+    },
+    {
         .name = "a zero array bound in a type name in an enumerator",
         .source = "enum { A = sizeof(int[0]) + 1 };\nlong run(long x)\n{\n    return x + A;\n}\n",
     },
@@ -9591,18 +9614,20 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
 
 // The warning options the path takes (#4250, check_driver_tape_classify): the ones that only change a printed
 // diagnostic's severity (-Werror, -Wno-error, -Wno-error= of a known group, -Werror= of one -Wall or -Wextra holds, not
-// beside -w), -Wall, -Wextra and -W, -WNAME of a group either holds, and -Wno-NAME of a known group, leave the path its
-// units; -Werror= of a group neither holds or of a family the full pipeline doesn't implement, beside -w, -Wno-error= or
-// -Wno- of an unknown name, -Weverything, -Wpedantic, -Wsystem-headers and a group neither holds leave a unit to the
-// full pipeline before the path reads it. A unit with a warning one of them turns on is the full pipeline's either way,
-// but one the -Wall variant that reports says as a warning (#4647, an unused parameter: not beside -Werror or
-// -Werror=unused-parameter, nor where a family of the reporting variant is off).
+// beside -w), -Wall, -Wextra and -W, -WNAME of a group either holds, -Wno-NAME of a known group, and -Wpedantic,
+// -pedantic, -pedantic-errors, -Wformat=2 and -Wformat-nonliteral (#4648) leave the path its units; -Werror= of a group
+// neither holds or of a family the full pipeline doesn't implement, beside -w, -Wno-error= or -Wno- of an unknown name,
+// -Weverything, -Wsystem-headers and a group neither holds leave a unit to the full pipeline before the path reads it. A
+// unit with a warning one of them turns on is the full pipeline's either way, but one the -Wall variant that reports
+// says as a warning (#4647, an unused parameter: not beside -Werror or -Werror=unused-parameter, nor where a family of
+// the reporting variant is off).
 // (Its diagnostics aren't shown.)
 static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
 {
 #define BUSTER_TAPE_TEST_CLEAN "int twice(int x) { return x + x; }\n"
 #define BUSTER_TAPE_TEST_UNUSED "int twice(int x) { int unused; return x + x; }\n"
 #define BUSTER_TAPE_TEST_PARAMETER "int first(int x, int y) { return x; }\n"
+#define BUSTER_TAPE_TEST_ZERO "struct zero { int n; int items[0]; };\nint count(struct zero* z) { return z->n; }\n"
     static const struct
     {
         const char* options[4];
@@ -9642,7 +9667,16 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
         { { "-Wfatal-errors", "-Wno-system-headers" }, BUSTER_TAPE_TEST_CLEAN, 0 },
         { { "-Wshadow" }, BUSTER_TAPE_TEST_CLEAN, 2 },
         { { "-Weverything" }, BUSTER_TAPE_TEST_CLEAN, 2 },
-        { { "-Wpedantic" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        // -Wpedantic, -pedantic, -pedantic-errors, -Wformat=2 and -Wformat-nonliteral, with the -Wall variant's checks
+        // of what they turn on (#4648).
+        { { "-Wpedantic" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-pedantic" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wall", "-pedantic-errors" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wformat=2" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wformat-nonliteral" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wpedantic" }, BUSTER_TAPE_TEST_ZERO, 1 },
+        { { "-Wall", "-pedantic" }, BUSTER_TAPE_TEST_ZERO, 1 },
+        { { "-Wall" }, BUSTER_TAPE_TEST_ZERO, 0 },
         { { "-Wconversion" }, BUSTER_TAPE_TEST_CLEAN, 2 },
         { { "-Wno-nonesuch" }, BUSTER_TAPE_TEST_CLEAN, 2 },
         { { "-Wsystem-headers" }, BUSTER_TAPE_TEST_CLEAN, 2 },
@@ -9650,6 +9684,7 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
 #undef BUSTER_TAPE_TEST_CLEAN
 #undef BUSTER_TAPE_TEST_UNUSED
 #undef BUSTER_TAPE_TEST_PARAMETER
+#undef BUSTER_TAPE_TEST_ZERO
     bool ok = true;
     for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
     {

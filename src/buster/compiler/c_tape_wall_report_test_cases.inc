@@ -247,3 +247,52 @@
         ,
         .leaves = "an unused parameter whose name it can't place",
     },
+    {
+        .name = "empty-unit",
+        .source =
+            ""
+        ,
+        .said =
+            "$R/unit.c:1:1: warning: ISO C requires a translation unit to contain at least one declaration [-Wempty-translation-unit]\n"
+            "1 warning generated.\n"
+        ,
+    },
+    {
+        .name = "empty-line",
+        .source =
+            "\n"
+        ,
+        .said =
+            "$R/unit.c:1:1: warning: ISO C requires a translation unit to contain at least one declaration [-Wempty-translation-unit]\n"
+            "    1 | \n"
+            "      | ^\n"
+            "1 warning generated.\n"
+        ,
+    },
+    {
+        .name = "empty-directives",
+        .source =
+            "#define EMPTY 1\n"
+            "#if EMPTY\n"
+            "#endif\n"
+            "\t\n"
+        ,
+        .said =
+            "$R/unit.c:4:2: warning: ISO C requires a translation unit to contain at least one declaration [-Wempty-translation-unit]\n"
+            "    4 |         \n"
+            "      |         ^\n"
+            "1 warning generated.\n"
+        ,
+    },
+    {
+        .name = "empty-unterminated",
+        .source =
+            "#define EMPTY 1"
+        ,
+        .said =
+            "$R/unit.c:1:16: warning: ISO C requires a translation unit to contain at least one declaration [-Wempty-translation-unit]\n"
+            "    1 | #define EMPTY 1\n"
+            "      |                ^\n"
+            "1 warning generated.\n"
+        ,
+    },
