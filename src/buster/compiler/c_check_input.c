@@ -2590,7 +2590,7 @@ struct CheckInputReader
     uint64_t* parameter_arrays;
     // The latest K&R definition's (kr_declarator_owner, its name's token) declaration-list declarators, by parameter
     // (kr_declarator_count of them, its identifier list's first kr_declarator_names): the token that declares each, or
-    // NONE for one left undeclared. A library builtin's merge warns at them (#4535, check_input_kr_library_promoted).
+    // NONE for one left undeclared. A prototype's merge warns at them (#4535, #4614, check_input_kr_promoted_merge).
     uint32_t* kr_declarators;
     uint32_t kr_declarator_count;
     uint32_t kr_declarator_capacity;
@@ -15807,7 +15807,7 @@ static void check_input_library_noreturn(CheckInputReader* reader, uint32_t toke
 
 // The reader keeps a composite type after binding. The warning compares written prototypes and still needs the
 // inherited parameter count when clang describes an earlier, unprototyped declaration that acquired parameters.
-static bool check_input_non_prototype_merge(CheckInputReader* reader, uint32_t token, uint32_t previous, uint32_t point)
+static bool check_input_non_prototype_merge(CheckInputReader* reader, uint32_t token, uint32_t previous, uint32_t point, bool visible)
 {
     const TypeTable* types = reader->types;
     const TypeId current = reader->declared_types[token];
@@ -15827,28 +15827,37 @@ static bool check_input_non_prototype_merge(CheckInputReader* reader, uint32_t t
     // (whose exemption is the non-K&R merge's alone, #4532).
     // Not an invalid redefinition, which clang links to no later declaration, and not for a K&R definition whose type
     // conflicts with it, which clang marks invalid: ActOnFinishFunctionBody looks for no possible prototype of that one.
-    const bool redefinition = kr && prior_kr;
+    // So does an empty-list redefinition of a K&R definition (#4633): its composite takes the K&R parameters, and clang's
+    // completion gives it the definition's warning, then the K&R definition the declaration form.
+    const bool empty_redefinition = definition && !current_proto && !kr && prior_kr;
+    const bool redefinition = (kr || empty_redefinition) && prior_kr;
     const bool invalid_prior = reader->output->invalid_declarations != NULL && reader->output->invalid_declarations[previous] != 0;
-    const TypeAnswer compatible = kr ? type_compatible(types, prior, current) : TYPE_ANSWER_YES;
+    const TypeAnswer compatible = kr || empty_redefinition ? type_compatible(types, prior, current) : TYPE_ANSWER_YES;
     reader->output->resource |= compatible == TYPE_ANSWER_FULL;
     bool warned = false;
-    if (!implicit && (current_proto != (prior_proto && !prior_kr)) && !(redefinition && invalid_prior) && compatible != TYPE_ANSWER_NO &&
-        !(definition && !current_proto))
+    // A definition's completion finds its possible prototype only among the declarations visible from file scope: a
+    // block-scope one isn't (#4628, clang's ShouldWarnAboutMissingPrototype).
+    const bool completed = kr || empty_redefinition;
+    if (!implicit && (current_proto != (prior_proto && !prior_kr) || empty_redefinition) && !(redefinition && invalid_prior) && compatible != TYPE_ANSWER_NO &&
+        !(definition && !current_proto && !empty_redefinition) && (visible || !completed))
     {
-        const uint32_t plain = current_proto ? previous : token;
-        const uint32_t prototype = current_proto ? token : previous;
+        const uint32_t plain = current_proto || empty_redefinition ? previous : token;
+        const uint32_t prototype = current_proto || empty_redefinition ? token : previous;
         uint32_t count = 0;
-        type_parameters(types, reader->declared_types[prototype], &count);
+        type_parameters(types, reader->declared_types[empty_redefinition ? previous : prototype], &count);
         if (count != 0)
         {
-            // Clang's merge exempts a library builtin's unprototyped declaration, but a K&R definition's completion warns
-            // about the earlier one whatever its name (#4532).
+            // Clang's merge exempts a library builtin's earlier unprototyped declaration, which has its builtin ID by then,
+            // but not a later one, which gets it only after the merge (#4602: `int abs(int); int abs();` warns). A K&R
+            // definition's completion warns about the earlier one whatever its name (#4532).
             const IdentId name = reader->parser->tokens.names[plain];
             const InternSpan span = reader->pp->table->spans[name];
             const BuiltinIntrinsicInfo* info = builtin_intrinsic_lookup((const char*)reader->pp->table->records + span.offset, span.length);
             const bool library = check_input_linkage(reader->declaration_bits, plain) == 2 && info != NULL &&
                                  memchr(info->attributes, 'f', info->attributes_length) != NULL && check_input_library_enabled(info, &reader->pp->options);
-            const bool builtin = !kr && library;
+            const bool builtin = !kr && !empty_redefinition && library && plain == previous;
+            // Nor does it note an earlier prototype of a library builtin, which has its builtin ID (#4602).
+            const bool noted = !(library && prototype == previous && check_input_linkage(reader->declaration_bits, prototype) == 2);
             if (!builtin)
             {
                 // A library builtin's unprototyped declaration took the builtin's prototype (#4534); the parameters it
@@ -15861,11 +15870,11 @@ static bool check_input_non_prototype_merge(CheckInputReader* reader, uint32_t t
                     .kind = CHECK_WARNING_EVENT_NON_PROTOTYPE_REDECLARATION,
                     .token = plain,
                     .source = BUSTER_CHECK_WARNING_NO_SOURCE,
-                    .completion_kind = kr ? CHECK_WARNING_COMPLETE_AFTER_DELIMITER : CHECK_WARNING_COMPLETE_AT_TOKEN,
-                    .completion = kr ? reader->parser->tree.parents[point] : point,
+                    .completion_kind = kr || empty_redefinition ? CHECK_WARNING_COMPLETE_AFTER_DELIMITER : CHECK_WARNING_COMPLETE_AT_TOKEN,
+                    .completion = kr || empty_redefinition ? reader->parser->tree.parents[point] : point,
                     // (A K&R definition's possible prototype, ActOnFinishFunctionBody's, always ends as conflicting with a
                     // subsequent definition, whatever parameters it took.)
-                    .payload = { .data = kr ? CHECK_NON_PROTOTYPE_SUBSEQUENT_DEFINITION :
+                    .payload = { .data = kr || empty_redefinition ? CHECK_NON_PROTOTYPE_SUBSEQUENT_DEFINITION :
                                          inherited_count != 0 ? CHECK_NON_PROTOTYPE_HAS_PARAMETERS :
                                          !current_proto ? CHECK_NON_PROTOTYPE_PREVIOUS :
                                          definition ? CHECK_NON_PROTOTYPE_SUBSEQUENT_DEFINITION : CHECK_NON_PROTOTYPE_SUBSEQUENT },
@@ -15875,7 +15884,12 @@ static bool check_input_non_prototype_merge(CheckInputReader* reader, uint32_t t
                     .token = prototype,
                     .source = BUSTER_CHECK_WARNING_NO_SOURCE,
                 };
-                warned = check_input_warning_event(reader, &event, &note, kr ? 0 : 1);
+                if (empty_redefinition)
+                {
+                    // The definition's own warning first, after its body, as a K&R definition's.
+                    check_input_kr_diagnostic(reader, token, CHECK_WARNING_KR_DEFINITION, point);
+                }
+                warned = check_input_warning_event(reader, &event, &note, kr || empty_redefinition || !noted ? 0 : 1);
             }
         }
     }
@@ -15915,17 +15929,25 @@ static uint32_t check_input_library_parameter_qualifiers(const BuiltinIntrinsicI
     return star == NULL ? 0 : (strstr(star, "const") != NULL ? BUSTER_TYPE_CONST : 0) | (strstr(star, "restrict") != NULL ? BUSTER_TYPE_RESTRICT : 0);
 }
 
-// clang's GNU merge of a K&R definition `token` with a library builtin's prototype `builtin` (#4535, its MergeFunctionDecl):
-// where their types aren't compatible but they have as many parameters, compatible result types, and each parameter's
-// promoted type is compatible with the builtin's parameter's (with the qualifiers its row gives it) or else its declared
-// type is up to qualifiers at every level, clang merges them. It gives -Wknr-promoted-parameter at each parameter of the
-// second kind, at its declaration list's declarator (its identifier list's name where it has none), and no note, the
-// builtin's parameter having no location, instead of -Wincompatible-library-redeclaration. Whether it merges so.
-static bool check_input_kr_library_promoted(CheckInputReader* reader, uint32_t token, uint32_t point, TypeId builtin, const BuiltinIntrinsicInfo* info)
+static uint32_t check_input_checks_parameter_place(CheckInputReader* reader, uint32_t name, uint32_t index);
+
+// clang's GNU merge of a K&R definition `token` with a prototype `prior` (its MergeFunctionDecl): a library builtin's
+// (#4535, `info` its row, `declaration` BUSTER_CHECK_NONE) or a written one's, `declaration` (#4614). Where their types
+// aren't compatible but they have as many parameters, compatible result types, and each parameter's promoted type is
+// compatible with the prototype's parameter's (a builtin's with the qualifiers its row gives it, a written one's with its
+// name's) or else its declared type is up to qualifiers at every level, clang merges them. It gives
+// -Wknr-promoted-parameter at each parameter of the second kind, at its declaration list's declarator (its identifier
+// list's name where it has none), with a note at the written prototype's parameter ("previous declaration is here"; a
+// builtin's parameter has no location), instead of -Wincompatible-library-redeclaration or "conflicting types". The
+// definition's type becomes the prototype's result with its parameters' declared types (#4615: a `float` parameter
+// arrives as a float), which its callers pass and its own parameters take. The merged type, or 0 where it doesn't merge.
+static TypeId check_input_kr_promoted_merge(CheckInputReader* reader, uint32_t token, uint32_t point, TypeId builtin, const BuiltinIntrinsicInfo* info,
+                                            uint32_t declaration)
 {
     const TypeTable* types = reader->types;
+    const bool written = info == NULL && declaration < reader->parser->tokens.count;
     const bool kr = reader->output->function_flags != NULL && (reader->output->function_flags[token] & CHECK_INPUT_FUNCTION_KR) != 0 &&
-                    reader->kr_declarator_owner == token && info != NULL;
+                    reader->kr_declarator_owner == token && (info != NULL || written);
     const TypeId own = kr ? type_strip_aligned(types, reader->declared_types[token]) : 0;
     const TypeId prior = kr ? type_strip_aligned(types, builtin) : 0;
     uint32_t count = 0;
@@ -15936,6 +15958,10 @@ static bool check_input_kr_library_promoted(CheckInputReader* reader, uint32_t t
     reader->output->resource |= result == TYPE_ANSWER_FULL;
     bool loose = kr && count == prior_count && count == reader->kr_declarator_count && result == TYPE_ANSWER_YES &&
                  (types->types.flags[type_index(prior)] & BUSTER_TYPE_FLAG_PROTOTYPE) != 0;
+    const uint64_t mark = reader->scratch->length;
+    TypeId* declared = loose ? arena_push_array(reader->scratch, (uint64_t)count + 1, sizeof(TypeId), 4) : NULL;
+    reader->output->resource |= loose && declared == NULL;
+    loose = loose && declared != NULL;
     // Two passes: the merge holds for every parameter before any warns.
     for (uint32_t pass = 0; pass < 2 && loose; pass += 1)
     {
@@ -15943,11 +15969,17 @@ static bool check_input_kr_library_promoted(CheckInputReader* reader, uint32_t t
         for (uint32_t parameter = reader->kr_declarator_names; loose && parameter != BUSTER_CHECK_NONE && k < count;
              parameter = check_sparse_get(reader->parameter_next, parameter))
         {
-            const TypeId expected = type_qualify(types, parameters[k], check_input_library_parameter_qualifiers(info, k));
+            // A written prototype's parameter: its name's type keeps its qualifiers, as clang's ParmVarDecl's does.
+            const uint32_t place = written && pass == 1 ? check_input_checks_parameter_place(reader, declaration, k) : BUSTER_CHECK_NONE;
+            const bool named = place < reader->parser->tokens.count && reader->parser->tokens.kinds[place] == PARSE_KIND_IDENTIFIER &&
+                               reader->declared_types[place] != 0 && check_sparse_get(reader->parameters, place) == k;
+            const TypeId expected = info != NULL ? type_qualify(types, parameters[k], check_input_library_parameter_qualifiers(info, k)) :
+                                    named ? reader->declared_types[place] : parameters[k];
             const TypeAnswer exact = type_compatible(types, expected, promoted[k]);
             const TypeAnswer unqualified = exact == TYPE_ANSWER_YES ? TYPE_ANSWER_NO : check_input_compatible_unqualified(types, expected, reader->declared_types[parameter]);
             reader->output->resource |= exact == TYPE_ANSWER_FULL || unqualified == TYPE_ANSWER_FULL;
             loose = exact == TYPE_ANSWER_YES || unqualified == TYPE_ANSWER_YES;
+            declared[k] = type_unqualified(reader->declared_types[parameter]);
             if (pass == 1 && unqualified == TYPE_ANSWER_YES)
             {
                 const uint32_t declarator = reader->kr_declarators[k] != BUSTER_CHECK_NONE ? reader->kr_declarators[k] : parameter;
@@ -15969,13 +16001,29 @@ static bool check_input_kr_library_promoted(CheckInputReader* reader, uint32_t t
                                 check_input_typedef_spelling(reader->output, reader->parser, reader->kr_declarators[k]) : 0,
                     },
                 };
-                check_input_warning_event(reader, &event, NULL, 0);
+                const CheckWarningNote note = {
+                    .kind = CHECK_WARNING_NOTE_PREVIOUS_DECLARATION,
+                    .token = place,
+                    .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+                };
+                check_input_warning_event(reader, &event, &note, place < reader->parser->tokens.count ? 1 : 0);
             }
             k += 1;
         }
         loose = loose && k == count;
     }
-    return loose;
+    // A variadic prototype makes the definition variadic, as clang's merge takes the prototype's ExtProtoInfo.
+    const uint32_t flags = BUSTER_TYPE_FLAG_PROTOTYPE | (loose ? types->types.flags[type_index(prior)] & BUSTER_TYPE_FLAG_VARIADIC : 0);
+    const TypeId merged = loose ? check_input_type_result(reader, type_function(reader->types, type_return(types, own), declared, count, flags)) : 0;
+    arena_pop_to(reader->scratch, mark);
+    return merged;
+}
+
+// A K&R definition merged with a library builtin's prototype takes the merged type (#4615). Whether it merged.
+static bool check_input_kr_library_merged(CheckInputReader* reader, uint32_t token, TypeId merged)
+{
+    reader->declared_types[token] = merged != 0 ? merged : reader->declared_types[token];
+    return merged != 0;
 }
 
 // A file- or block-scope declaration with external linkage of a library function's name, with no visible predecessor
@@ -16036,7 +16084,8 @@ static __attribute__((noinline)) void check_input_library_first_declaration(Chec
     {
         check_input_report(reader, token, CHECK_INPUT_LIBRARY_KIND_REDEFINITION);
     }
-    else if (builtin && compatible == TYPE_ANSWER_NO && !check_input_kr_library_promoted(reader, token, point, decoded.types.function_type, info))
+    else if (builtin && compatible == TYPE_ANSWER_NO &&
+             !check_input_kr_library_merged(reader, token, check_input_kr_promoted_merge(reader, token, point, decoded.types.function_type, info, BUSTER_CHECK_NONE)))
     {
         // The named types its prototype took, which the note spells by the unit's typedefs as an implicit declaration's
         // diagnostic does (CheckInput.implicit_library_types).
@@ -16080,6 +16129,67 @@ static __attribute__((noinline)) void check_input_library_first_declaration(Chec
             reader->declared_types[token] = composite;
         }
     }
+}
+
+// A K&R definition `token` merging with an earlier declaration `previous` that has a written prototype of as many
+// parameters, at least one (#4632): clang's MergeFunctionDecl gives the definition's -Wdeprecated-non-prototype there,
+// before its body's diagnostics and a redefinition's or conflicting types' error, whether or not the types then merge.
+// (Another count is conflicting types alone.) A library builtin's name whose prototype isn't visible merges with the
+// builtin's implicit declaration instead, which gives none (#4427). Whether it warned.
+static bool check_input_kr_merge_warning(CheckInputReader* reader, uint32_t token, uint32_t point, uint32_t previous, bool visible)
+{
+    const TypeTable* types = reader->types;
+    const uint8_t* flags = reader->output->function_flags;
+    const bool kr = flags != NULL && (flags[token] & CHECK_INPUT_FUNCTION_KR) != 0 && reader->kr_declarator_owner == token &&
+                    previous < reader->parser->tokens.count && reader->declaration_kinds[previous] == C_BINDING_FUNCTION &&
+                    (flags[previous] & (CHECK_INPUT_FUNCTION_KR | CHECK_INPUT_FUNCTION_IMPLICIT)) == 0;
+    const TypeId prior = kr ? type_strip_aligned(types, reader->declared_types[previous]) : 0;
+    const bool written = kr && (types->types.flags[type_index(prior)] & BUSTER_TYPE_FLAG_PROTOTYPE) != 0 &&
+                         (BUSTER_CHECK_RARE(reader, declaration_flags, previous) & BUSTER_CHECK_DECLARATION_INHERITED_PROTOTYPE) == 0;
+    uint32_t count = 0;
+    uint32_t prior_count = 0;
+    type_parameters(types, written ? prior : 0, &prior_count);
+    type_parameters(types, written ? reader->declared_types[token] : 0, &count);
+    bool library = false;
+    if (written && !visible && reader->pp != NULL)
+    {
+        const InternSpan span = reader->pp->table->spans[reader->parser->tokens.names[token]];
+        const BuiltinIntrinsicInfo* info = builtin_intrinsic_lookup((const char*)reader->pp->table->records + span.offset, span.length);
+        library = info != NULL && memchr(info->attributes, 'f', info->attributes_length) != NULL && check_input_library_enabled(info, &reader->pp->options) &&
+                  check_input_linkage(reader->declaration_bits, token) == 2;
+    }
+    bool warned = false;
+    if (written && !library && count == prior_count && count != 0)
+    {
+        const CheckWarningEvent event = {
+            .id = CHECK_WARNING_ID_KR_DEFINITION,
+            .kind = CHECK_WARNING_EVENT_NON_PROTOTYPE_REDECLARATION,
+            .token = token,
+            .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+            .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+            .completion = point,
+            .payload = { .data = CHECK_NON_PROTOTYPE_DEFINITION },
+        };
+        warned = check_input_warning_event(reader, &event, NULL, 0);
+    }
+    return warned;
+}
+
+// A K&R definition `token` that merged with a file-scope written prototype gets no warning after its body (#4632):
+// clang's ActOnFinishFunctionBody finds that prototype as its possible one. Its recorded warning is left out.
+static void check_input_kr_definition_drop(CheckInputReader* reader, uint32_t token)
+{
+    CheckInput* input = reader->output;
+    uint32_t found = input->kr_diagnostic_count;
+    for (uint32_t i = input->kr_diagnostic_count; found == input->kr_diagnostic_count && i != 0; i -= 1)
+    {
+        found = input->kr_diagnostics[i - 1].token == token && input->kr_diagnostics[i - 1].warning == CHECK_WARNING_KR_DEFINITION ? i - 1 : found;
+    }
+    for (uint32_t i = found; i + 1 < input->kr_diagnostic_count; i += 1)
+    {
+        input->kr_diagnostics[i] = input->kr_diagnostics[i + 1];
+    }
+    input->kr_diagnostic_count -= found < input->kr_diagnostic_count ? 1u : 0u;
 }
 
 // A declaration's binding at its point, after its checks against the visible declaration `old` (a handle, or 0) and its
@@ -16142,13 +16252,16 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
         version = check_input_target_versions_match(reader, token, &versions);
     }
     bool prototype_warning = false;
+    // Whether a K&R definition's warning came at its merge with a written prototype (#4632).
+    bool kr_merge_warned = false;
     if (kind == C_BINDING_FUNCTION && !builtin_function && !overload && !versions && reader->parser->language.standard < 2023 && reader->pp != NULL)
     {
         const uint32_t previous = linked_visible ? old_declaration : linked_library != 0 ? linked_library - 1 : BUSTER_CHECK_NONE;
         if (previous < reader->parser->tokens.count && reader->declaration_kinds[previous] == C_BINDING_FUNCTION &&
             check_input_linkage(reader->declaration_bits, token) == check_input_linkage(reader->declaration_bits, previous))
         {
-            prototype_warning = check_input_non_prototype_merge(reader, token, previous, point);
+            prototype_warning = check_input_non_prototype_merge(reader, token, previous, point, linked_visible);
+            kr_merge_warned = check_input_kr_merge_warning(reader, token, point, previous, linked_visible);
         }
     }
     if (version != BUSTER_CHECK_NONE)
@@ -16189,6 +16302,8 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
     bool thread_local_reported = false;
     // Whether the visible declaration, which its linked check would compare the type with too, is an invalid redefinition.
     bool invalid_checked = false;
+    // A K&R definition's GNU merge with a prototype (#4614): its merged type, which the linked check takes as compatible.
+    TypeId kr_merged = 0;
     if (!overload && !versions && old != 0 && (reader->bindings.depth[old - 1] == reader->scope_count || linked_visible))
     {
         const uint32_t previous = reader->bindings.declaration[old - 1];
@@ -16207,14 +16322,25 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
         {
             uint32_t previous_count = 0;
             type_parameters(reader->types, reader->declared_types[previous], &previous_count);
-            parameter_conflict = previous_count != 0 && (reader->types->types.flags[type_index(reader->declared_types[token])] & BUSTER_TYPE_FLAG_PROTOTYPE) == 0;
+            // Not after a K&R definition, which has no prototype of its own for clang's count check (#4633).
+            parameter_conflict = previous_count != 0 && (reader->types->types.flags[type_index(reader->declared_types[token])] & BUSTER_TYPE_FLAG_PROTOTYPE) == 0 &&
+                                 (reader->output->function_flags == NULL || (reader->output->function_flags[previous] & CHECK_INPUT_FUNCTION_KR) == 0);
         }
         // An object's invalid redefinition (#1868) is no type's to check against, as clang's MergeVarDeclTypes skips an
         // invalid declaration: the linkage and storage checks still note it, and the declaration keeps its own type.
         const bool invalid_previous = compatible != TYPE_ANSWER_YES && kind == C_BINDING_OBJECT && reader->bindings.kind[old - 1] == kind &&
                                       reader->invalid_redefinition_count != 0 && check_input_invalid_redefinition(reader, previous);
         invalid_checked = invalid_previous && linked_visible;
-        const TypeAnswer judged = invalid_previous ? TYPE_ANSWER_YES : compatible;
+        // A K&R definition after a prototype of another type merges with it by clang's GNU rule (#4614), and takes the
+        // merged type (#4615).
+        kr_merged = kind == C_BINDING_FUNCTION && reader->bindings.kind[old - 1] == kind && compatible == TYPE_ANSWER_NO && !library_redeclaration ?
+                    check_input_kr_promoted_merge(reader, token, point, reader->declared_types[previous], NULL, previous) : 0;
+        const TypeAnswer judged = invalid_previous || kr_merged != 0 ? TYPE_ANSWER_YES : compatible;
+        // Merged with a file-scope prototype, which clang's completion finds as the definition's possible prototype.
+        if (kr_merge_warned && linked_visible && reader->bindings.depth[old - 1] == 0 && judged == TYPE_ANSWER_YES)
+        {
+            check_input_kr_definition_drop(reader, token);
+        }
         // Compatible functions whose parameters' object sizes differ in their kinds (pass_object_size(0) and (1), which the
         // types carry alike) are clang's redeclaration error too (BUSTER_CHECK_CONVENTION_OBJECT_SIZE, #1844).
         const bool sizes_conflict = kind == C_BINDING_FUNCTION && reader->bindings.kind[old - 1] == kind && judged == TYPE_ANSWER_YES &&
@@ -16259,7 +16385,7 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
             {
                 reader->output->reports[before].keeps_body = check_sparse_get(reader->output->body_declarations, point) == token;
             }
-            if (prototype_warning && reader->output->report_count == before + 1)
+            if ((prototype_warning || kr_merge_warned) && reader->output->report_count == before + 1)
             {
                 reader->output->reports[before].completion = point;
             }
@@ -16315,7 +16441,8 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
             }
             check_input_naked_inherit(reader, token, previous);
             check_input_alignment_inherit(reader, token, previous, kind);
-            const TypeId composite = (library_redeclaration && compatible == TYPE_ANSWER_NO) || invalid_previous ? reader->declared_types[token] :
+            const TypeId composite = kr_merged != 0 ? kr_merged :
+                (library_redeclaration && compatible == TYPE_ANSWER_NO) || invalid_previous ? reader->declared_types[token] :
                 check_input_type_result(reader, type_composite(reader->types, reader->declared_types[previous], reader->declared_types[token]));
             if (composite == 0)
             {
@@ -16346,15 +16473,22 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
         if (linked != 0)
         {
             const uint32_t previous = linked - 1;
-            const TypeAnswer compatible = type_compatible(reader->types, reader->linked_types[name], reader->declared_types[token]);
+            TypeAnswer compatible = type_compatible(reader->types, reader->linked_types[name], reader->declared_types[token]);
             reader->output->resource |= compatible == TYPE_ANSWER_FULL;
+            // The visible declaration's GNU merge decided it (above); a prototype not visible here merges the same way.
+            kr_merged = kr_merged == 0 && compatible == TYPE_ANSWER_NO && kind == C_BINDING_FUNCTION && reader->declaration_kinds[previous] == kind &&
+                        !library_redeclaration && !linked_visible ?
+                        check_input_kr_promoted_merge(reader, token, point, reader->linked_types[name], NULL, previous) : kr_merged;
+            reader->declared_types[token] = kr_merged != 0 ? kr_merged : reader->declared_types[token];
+            compatible = kr_merged != 0 ? TYPE_ANSWER_YES : compatible;
             bool parameter_conflict = false;
             if (kind == C_BINDING_FUNCTION && reader->declaration_kinds[previous] == kind)
             {
                 uint32_t previous_count = 0;
                 type_parameters(reader->types, reader->linked_types[name], &previous_count);
                 parameter_conflict = check_input_bit(reader->declaration_bits, token, BUSTER_CHECK_BITS_DEFINED) && previous_count != 0 &&
-                                     (reader->types->types.flags[type_index(reader->declared_types[token])] & BUSTER_TYPE_FLAG_PROTOTYPE) == 0;
+                                     (reader->types->types.flags[type_index(reader->declared_types[token])] & BUSTER_TYPE_FLAG_PROTOTYPE) == 0 &&
+                                     (reader->output->function_flags == NULL || (reader->output->function_flags[previous] & CHECK_INPUT_FUNCTION_KR) == 0);
             }
             // Repeated loader declarations describe the same uninitialized definition. They remain definitions for
             // a later initializer's conflict, but two such declarations do not define the variable twice.
@@ -16413,7 +16547,7 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
                 const IdentId spelled = reader->parser->tokens.names[token];
                 const bool main_redefinition = redefined && kind == C_BINDING_FUNCTION && reader->pp != NULL && !reader->pp->options.freestanding &&
                                                intern_length(reader->pp->table, spelled) == 4 && memcmp(intern_bytes(reader->pp->table, spelled), "main", 4) == 0;
-                if ((prototype_warning || main_redefinition) && reader->output->report_count == before + 1)
+                if ((prototype_warning || kr_merge_warned || main_redefinition) && reader->output->report_count == before + 1)
                 {
                     reader->output->reports[before].completion = point;
                 }
@@ -16490,8 +16624,10 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
                 const InternSpan library_span = library_conflict ? reader->pp->table->spans[name] : (InternSpan){ 0 };
                 const BuiltinIntrinsicInfo* library_info = library_conflict ?
                     builtin_intrinsic_lookup((const char*)reader->pp->table->records + library_span.offset, library_span.length) : NULL;
-                if (library_redeclaration && compatible == TYPE_ANSWER_NO &&
-                    !(library_conflict && check_input_kr_library_promoted(reader, token, point, reader->linked_types[name], library_info)))
+                const TypeId library_merged = library_conflict ? check_input_kr_promoted_merge(reader, token, point, reader->linked_types[name], library_info,
+                                                                                               BUSTER_CHECK_NONE) : 0;
+                (void)check_input_kr_library_merged(reader, token, library_merged);
+                if (library_redeclaration && compatible == TYPE_ANSWER_NO && library_merged == 0)
                 {
                     const CheckWarningEvent event =
                     {
@@ -16505,7 +16641,7 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
                     };
                     check_input_warning_event(reader, &event, NULL, 0);
                 }
-                composite = (library_redeclaration && compatible == TYPE_ANSWER_NO) || invalid_checked ? reader->declared_types[token] :
+                composite = (library_redeclaration && compatible == TYPE_ANSWER_NO) || invalid_checked || kr_merged != 0 ? reader->declared_types[token] :
                     check_input_type_result(reader, type_composite(reader->types, reader->linked_types[name], reader->declared_types[token]));
                 if (composite == 0)
                 {

@@ -10,7 +10,8 @@
 #
 #   ROOT/apt/MANIFEST, ROOT/apt/*.deb  The .debs that apt-get --download-only fetched for the package list on this
 #                                      runner image, those of the image's own packages that they pin to an exact
-#                                      version (carried: see pinned_outside), and what MANIFEST records of them and of
+#                                      version or need at least at a version the release's own doesn't reach (carried:
+#                                      see pinned_outside and floors_outside), and what MANIFEST records of them and of
 #                                      the image's own packages.
 #   ROOT/ci                            BUSTER_CI_CACHE's layout, as on the 9700X: cached-download.sh's downloads/DIGEST
 #                                      and the fetch scripts' NAME.git mirrors holding refs/pinned/COMMIT.
@@ -30,7 +31,8 @@
 #   hosted-offline.sh apt-install ROOT setup-hosted.sh's install: the manifest's .debs by apt-get --no-download, resolved
 #                                      against the installed packages alone (no package lists), then every recorded
 #                                      version compared with dpkg's. The step summary lists them. On another image of
-#                                      a rollout a carried package moves to the bundle's version, up or down.
+#                                      a rollout a package the bundle pins exactly moves to the bundle's version, up or
+#                                      down; one the image has newer that the bundle accepts stays (choose_debs).
 #   hosted-offline.sh lua DIRECTORY    Reads the pinned Lua archive through cached-download.sh and extracts its source
 #                                      tree into DIRECTORY; hosted consumers require its verified offline copy.
 #
@@ -41,7 +43,8 @@ shopt -s inherit_errexit
 
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 # 2: the bundle carries the image's packages that its .debs pin exactly (#2974), so a version 1 bundle is resolved again.
-format='buster-hosted-apt 2'
+# 3: it also carries the floors that its .debs need above the release's versions (#4650), so a version 2 one is too.
+format='buster-hosted-apt 3'
 # tools/ci/setup-hosted.sh's packages. The bundle holds what this runner image lacks of their closure, so it is the
 # image's: its cache key names the image. No valgrind: nothing hosted has run it since the scalar host went (#2924), and
 # its libc6-dbg pins the image's libc6 exactly, which dropped merge-queue candidates during an image rollout (#2974).
@@ -168,6 +171,169 @@ pinned_outside()
     } | LC_ALL=C sort -u
 }
 
+# Each relation in standard input's PACKAGE<TAB>VERSION<TAB>RELATIONS lines, as PACKAGE<TAB>NAME<TAB>OP<TAB>REQUIRED<TAB>
+# SHAPE: OP and REQUIRED are `-` for an unversioned one, and SHAPE is `alternative` for one of several, else `single`.
+# An architecture qualifier on NAME is dropped. (mawk's regular expressions: no classes.)
+relation_list()
+{
+    awk -F '\t' '{
+        groups = split($3, group, ",")
+        for (i = 1; i <= groups; i++) {
+            count = split(group[i], alternative, "|")
+            for (j = 1; j <= count; j++) {
+                relation = alternative[j]
+                gsub(/[ \t]/, "", relation)
+                if (relation != "") {
+                    name = relation
+                    sub(/[:(].*/, "", name)
+                    op = "-"
+                    required = "-"
+                    if (match(relation, /\([<>=]+[^)]+\)/)) {
+                        inner = substr(relation, RSTART + 1, RLENGTH - 2)
+                        match(inner, /^[<>=]+/)
+                        op = substr(inner, 1, RLENGTH)
+                        required = substr(inner, RLENGTH + 1)
+                    }
+                    print $1 "\t" name "\t" op "\t" required "\t" (count > 1 ? "alternative" : "single")
+                }
+            }
+        }
+    }'
+}
+
+# Whether VERSION meets the relation OP REQUIRED, as relation_list gives them (OP `-`: every version does).
+accepts()
+{
+    local op=$2
+    case "$op" in
+        '<') op='<=' ;;
+        '>') op='>=' ;;
+    esac
+    [ "$op" = - ] || dpkg --compare-versions "$1" "$op" "$3"
+}
+
+# NAME=VERSION LOWEST STATE, one per line, of each installed package that the bundle in DIRECTORY needs as a floor
+# (#4650): a .deb of the bundle depends on at least a version of it (>= or >>) that this image's VERSION meets and LOWEST,
+# the lowest version of it the archive has for this release, doesn't. Every image of the release has at least the
+# release's own version of a package it has, so only such a relation can fail on another image of a rollout. On
+# 2026-12-09 mesa 26.2.4's libdrm2 (>= 2.4.134-3~) held on image 20261207.23.1, whose libdrm2 was resolute-updates'
+# 2.4.134, and not on 20261129.15.1, which had the release's 2.4.131-1: the bundle resolved on the first left libdrm2 out,
+# did not install on the second, and dropped merge-queue candidates. Carried at VERSION, a floor lifts an older image's
+# package to it, and a newer image keeps its own (choose_debs). STATE is `stale` when the archive no longer has VERSION,
+# which then can't be carried, else `floor`. A relation among alternatives is left alone, as is a package the archive
+# doesn't have. It reads the archive's versions from the package lists, so only a preparation that updated them calls it.
+floors_outside()
+{
+    local directory=$1 relations package version name op required state
+    local -a names=()
+    local -A bundled=() installed=() lowest=() available=()
+    relations=$(bundle_relations "$directory")
+    while IFS=$'\t' read -r package version _; do
+        [ -z "$package" ] || bundled[$package]=$version
+    done <<< "$relations"
+    relations=$(relation_list <<< "$relations" | awk -F '\t' '$5 == "single" && ($3 == ">=" || $3 == ">>")')
+    while IFS=$'\t' read -r _ name _; do
+        if [ -n "$name" ] && [ -z "${bundled[$name]:-}" ] && [ -z "${installed[$name]+set}" ]; then
+            installed[$name]=''
+            names+=("$name")
+        fi
+    done <<< "$relations"
+    if [ "${#names[@]}" -ne 0 ]; then
+        while read -r package version; do
+            installed[${package%:*}]=$version
+        done < <(installed_record "${names[@]}")
+        # madison lists each version the package lists hold: the release's, and the updates' and security's above it.
+        while read -r name version; do
+            available[$name=$version]=1
+            if [ -z "${lowest[$name]:-}" ] || dpkg --compare-versions "$version" lt "${lowest[$name]}"; then
+                lowest[$name]=$version
+            fi
+        done < <({ apt-cache madison "${names[@]}" 2> /dev/null || true; } |
+            awk -F '|' '$3 !~ /Sources[ \t]*$/ { gsub(/[ \t]/, "", $1); gsub(/[ \t]/, "", $2); if ($1 != "" && $2 != "") print $1, $2 }')
+        while IFS=$'\t' read -r _ name op required _; do
+            version=${installed[$name]:-}
+            if [ -n "$version" ] && [ -n "${lowest[$name]:-}" ] && accepts "$version" "$op" "$required" &&
+                ! accepts "${lowest[$name]}" "$op" "$required"; then
+                state=floor
+                [ -n "${available[$name=$version]:-}" ] || state=stale
+                printf '%s=%s %s %s\n' "$name" "$version" "${lowest[$name]}" "$state"
+            fi
+        done <<< "$relations"
+    fi | LC_ALL=C sort -u
+}
+
+# Sets `selected` to the paths of the .debs of the bundle in DIRECTORY that apt is to install, and `left` to the newer
+# version this runner keeps of each other package of the bundle (PACKAGE:ARCH, as the manifest names it). A package of
+# the bundle that the runner has at a newer version is kept when that version meets the relations of every selected .deb
+# on it, and its own relations accept the bundle's version of every selected package: a bundle resolved on an older
+# image of a rollout then moves nothing down that the newer image's own packages may need, and a floor (floors_outside)
+# only ever lifts a package. One that a selected .deb pins exactly still moves to the bundle's version, down as well,
+# and so do the packages that pin it in turn (#2974). On the bundle's own image none is newer.
+choose_debs()
+{
+    local directory=$1 kind package version file name changed keep from op required wanted needed
+    local -a names=()
+    local -A versions=() keys=() files=() newer=() kept=()
+    declare -ga selected=()
+    declare -gA left=()
+    while read -r kind package version _ file; do
+        if [ "$kind" = bundle ]; then
+            name=${package%:*}
+            names+=("$name")
+            versions[$name]=$version
+            keys[$name]=$package
+            files[$name]=$file
+        fi
+    done < "$directory/MANIFEST"
+    if [ "${#versions[@]}" -ne 0 ]; then
+        while read -r package version; do
+            name=${package%:*}
+            if [ -n "${versions[$name]:-}" ] && dpkg --compare-versions "$version" gt "${versions[$name]}"; then
+                newer[$name]=$version
+            fi
+        done < <(installed_record "${!versions[@]}")
+    fi
+    if [ "${#newer[@]}" -ne 0 ]; then
+        # What the bundle's .debs need of the newer packages, and what each of those needs.
+        wanted=$(bundle_relations "$directory" | relation_list |
+            awk -F '\t' -v names="${!newer[*]}" 'BEGIN { count = split(names, list, " "); for (i = 1; i <= count; i++) newer[list[i]] = 1 } $2 in newer')
+        needed=$({ dpkg-query --show --showformat='${db:Status-Status}\t${Package}\t${Architecture}\t${Version}\t${Pre-Depends}, ${Depends}\n' "${!newer[@]}" 2> /dev/null || true; } |
+            awk -F '\t' -v native="$(dpkg --print-architecture)" '$1 == "installed" && ($3 == native || $3 == "all") { print $2 "\t" $4 "\t" $5 }' | relation_list)
+        changed=true
+        while [ "$changed" = true ]; do
+            changed=false
+            for name in "${!newer[@]}"; do
+                if [ -z "${kept[$name]:-}" ]; then
+                    keep=true
+                    while IFS=$'\t' read -r from package op required _; do
+                        if [ "$package" = "$name" ] && [ "$from" != "$name" ] && [ -n "$from" ] && [ -z "${kept[$from]:-}" ] &&
+                            ! accepts "${newer[$name]}" "$op" "$required"; then
+                            keep=false
+                        fi
+                    done <<< "$wanted"
+                    while IFS=$'\t' read -r from package op required _; do
+                        if [ "$from" = "$name" ] && [ "$package" != "$name" ] && [ -n "${versions[$package]:-}" ] && [ -z "${kept[$package]:-}" ] &&
+                            ! accepts "${versions[$package]}" "$op" "$required"; then
+                            keep=false
+                        fi
+                    done <<< "$needed"
+                    if [ "$keep" = true ]; then
+                        kept[$name]=1
+                        changed=true
+                    fi
+                fi
+            done
+        done
+    fi
+    for name in "${names[@]}"; do
+        if [ -n "${kept[$name]:-}" ]; then
+            left[${keys[$name]}]=${newer[$name]}
+        else
+            selected+=("$directory/${files[$name]}")
+        fi
+    done
+}
+
 keys()
 {
     local runner image_os image_version list ci
@@ -228,7 +394,8 @@ check_apt()
         file=${file#"$directory/"}
         [ "$file" = MANIFEST ] || [ -n "${files[$file]:-}" ] || { echo "it holds $file, which its MANIFEST doesn't list"; return 1; }
     done < <(find "$directory" -mindepth 1 -print0)
-    # On its own image, it carries every package of this image's that it pins exactly.
+    # On its own image, it carries every package of this image's that it pins exactly. Its floors are the resolution's:
+    # they need the archive's versions, which a cache hit doesn't read, and the format says they were carried.
     if [ "$mode" = prepare ]; then
         extra=$(pinned_outside "$directory")
         [ -z "$extra" ] || { echo "it pins this image's $(tr '\n' ' ' <<< "$extra")without carrying them"; return 1; }
@@ -307,25 +474,24 @@ apt_network()
 # apt-get install of the bundle's .debs in DIRECTORY, seeing no package lists: only the installed packages and these
 # files, which is all a consumer has. Extra arguments go before `install` (--simulate). ARCHIVES is apt's directory
 # for the files it installs: the bundle's own for a real install, which fails otherwise, and a scratch one for a
-# simulation, which leaves the bundle as it is.
+# simulation, which leaves the bundle as it is. Only the .debs that choose_debs selects go to apt; it sets `left`.
 offline_apt()
 {
     local directory=$1 archives=$2 lists status=0
-    local -a debs=()
     shift 2
-    mapfile -t debs < <(awk -v directory="$directory" '$1 == "bundle" { print directory "/" $5 }' "$directory/MANIFEST")
-    if [ "${#debs[@]}" -eq 0 ]; then
-        log 'the runner image already has every package at the recorded version'
-        return 0
+    choose_debs "$directory"
+    if [ "${#selected[@]}" -eq 0 ]; then
+        log 'the runner image already has every package at the recorded version, or at a newer one the bundle accepts'
+    else
+        lists=$(mktemp -d)
+        mkdir "$lists/partial"
+        # A pinned package moves to the bundle's version, down as well as up; nothing of the image's is removed for it.
+        sudo apt-get "$@" install --yes --no-install-recommends --no-download --allow-downgrades --no-remove \
+            -o "Dir::State::Lists=$lists" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= \
+            -o "Dir::Cache::archives=$archives" "${selected[@]}" || status=$?
+        # apt ran as root: it may leave root's files there.
+        sudo rm -rf -- "$lists"
     fi
-    lists=$(mktemp -d)
-    mkdir "$lists/partial"
-    # A carried package moves to the bundle's version, down as well as up; nothing of the image's is removed for it.
-    sudo apt-get "$@" install --yes --no-install-recommends --no-download --allow-downgrades --no-remove \
-        -o "Dir::State::Lists=$lists" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= \
-        -o "Dir::Cache::archives=$archives" "${debs[@]}" || status=$?
-    # apt ran as root: it may leave root's files there.
-    sudo rm -rf -- "$lists"
     return "$status"
 }
 
@@ -352,26 +518,46 @@ write_manifest()
     } > "$directory/MANIFEST"
 }
 
-# Adds to the bundle in DIRECTORY each package that pinned_outside names, downloaded at that version through SCRATCH,
-# until it names none: a carried package can pin others in turn.
+# Adds to the bundle in DIRECTORY each package that pinned_outside or floors_outside names, downloaded at that version
+# through SCRATCH, until they name none: a carried package can pin or need others in turn. A floor that the archive no
+# longer has at this image's version is left out, with a warning: the bundle then installs here and on images that have
+# that version or a newer one, as it did before floors were carried.
 carry_pinned()
 {
-    local directory=$1 scratch=$2 list entry
+    local directory=$1 scratch=$2 round=0 pinned floors entry lowest state
     local -a wanted=()
-    local -A requested=()
+    local -A requested=() stale=()
     mkdir -p "$scratch"
-    list=$(pinned_outside "$directory")
-    while [ -n "$list" ]; do
-        mapfile -t wanted <<< "$list"
-        for entry in "${wanted[@]}"; do
-            [ -z "${requested[$entry]:-}" ] || die "the closure still pins this image's $entry after it was downloaded"
-            requested[$entry]=1
-            log "carrying $entry: the closure pins this image's version of it exactly"
-        done
+    while :; do
+        round=$((round + 1))
+        wanted=()
+        pinned=$(pinned_outside "$directory")
+        floors=$(floors_outside "$directory")
+        while read -r entry; do
+            if [ -n "$entry" ]; then
+                [ -z "${requested[$entry]:-}" ] || die "the closure still pins this image's $entry after it was downloaded"
+                requested[$entry]=$round
+                wanted+=("$entry")
+                log "carrying $entry: the closure pins this image's version of it exactly"
+            fi
+        done <<< "$pinned"
+        while read -r entry lowest state; do
+            if [ "$state" = stale ]; then
+                if [ -z "${stale[$entry]:-}" ]; then
+                    stale[$entry]=1
+                    warn "the closure needs at least this image's $entry, above the release's $lowest, and the archive no longer has it: an older image of a rollout may not install the bundle"
+                fi
+            elif [ -n "$entry" ] && [ "${requested[$entry]:-}" != "$round" ]; then
+                [ -z "${requested[$entry]:-}" ] || die "the closure still needs this image's $entry after it was downloaded"
+                requested[$entry]=$round
+                wanted+=("$entry")
+                log "carrying $entry: the closure needs at least this image's version of it, above the release's $lowest"
+            fi
+        done <<< "$floors"
+        [ "${#wanted[@]}" -ne 0 ] || break
         (cd "$scratch" && apt_network download "${wanted[@]}")
         sudo chown -R "$(id -u):$(id -g)" "$scratch"
         find "$scratch" -maxdepth 1 -type f -name '*.deb' -exec mv -t "$directory" -- {} +
-        list=$(pinned_outside "$directory")
     done
 }
 
@@ -540,12 +726,16 @@ apt_install()
         actual=$(installed_record "$package")
         actual=${actual#* }
         if [ "$actual" != "$version" ]; then
-            if [ "$kind" = bundle ] || [ "$same" = true ]; then
+            if [ "$kind" = bundle ] && [ "$same" = false ] && [ -n "$actual" ] && [ "${left[$package]:-}" = "$actual" ]; then
+                warn "$package is the runner image's $actual, newer than the bundle's $version, which the bundle accepts: it stays"
+                origin="the runner image (newer than the bundle's $version)"
+            elif [ "$kind" = bundle ] || [ "$same" = true ]; then
                 die "$package is installed at ${actual:-no version}, not at the recorded $version"
+            else
+                warn "$package is the runner image's ${actual:-(none)}, not the recorded $version"
+                origin="$origin (recorded $version)"
             fi
-            warn "$package is the runner image's ${actual:-(none)}, not the recorded $version"
             differences=$((differences + 1))
-            origin="$origin (recorded $version)"
         elif [ "$kind" = bundle ] && [ -n "${before[$package]:-}" ] && [ "${before[$package]}" != "$version" ]; then
             origin="$origin (the image had ${before[$package]})"
         fi

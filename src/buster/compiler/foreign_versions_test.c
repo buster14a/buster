@@ -22,7 +22,8 @@
 // order the system linker chose for the dynamic symbols.
 // The helper archives distinguish retaining a provider from extracting its references: an unnecessary provider
 // must not extract a conflicting member, and a member extracted after retention may satisfy foo while its own bar
-// still keeps the provider as a regular-object root. Without bar, that provider must instead be dropped.
+// still keeps the provider as a regular-object root. Without bar, the provider stays too: GNU ld needed it when it came,
+// with foo still undefined, before the member loaded (#4631), as a definition after it leaves it needed; lld drops it.
 
 #define BUSTER_FOREIGN_VERSIONS_TEST_COPIES 40
 
@@ -446,11 +447,11 @@ static void foreign_versions_test_unversioned(const char* directory, Arena* aren
             .foo_from_member = true,
         },
         {
-            .name = "an executable definition after the libraries also suppresses the provider",
+            .name = "an executable definition after the provider leaves it needed, as GNU ld needs it when it comes (#4631)",
             .definition = "fv_defined.o",
             .definition_after = true,
             .libraries = { "libfv_u.so", "libfv_p.so" },
-            .needed = "10",
+            .needed = "11",
         },
         {
             .name = "an unnecessary provider cannot extract a conflicting archive member",
@@ -468,10 +469,10 @@ static void foreign_versions_test_unversioned(const char* directory, Arena* aren
             .foo_from_member = true,
         },
         {
-            .name = "a late member satisfying foo without bar leaves the provider unneeded",
+            .name = "a late member satisfying foo without bar leaves the provider needed, as GNU ld needs it when it comes (#4631)",
             .libraries = { "libfv_u.so", "libfv_helper.so" },
             .archive = "libfv_helper_plain.a",
-            .needed = "10",
+            .needed = "11",
             .members = 1,
             .foo_from_member = true,
         },

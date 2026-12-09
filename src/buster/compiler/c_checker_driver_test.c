@@ -11605,6 +11605,7 @@ static int run_checker_driver_tests(int argc, char** argv)
                 if (!lazy)
                 {
                     check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/non-prototype");
+                    check_test_driver_kr_merge_abi(&test, clang, executable, directory);
                 }
             }
             if (!lazy && check_test_driver_takes())

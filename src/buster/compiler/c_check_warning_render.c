@@ -2504,8 +2504,10 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
                 [CHECK_NON_PROTOTYPE_SUBSEQUENT_DEFINITION] = "is treated as a zero-parameter prototype in C23, conflicting with a subsequent definition",
                 [CHECK_NON_PROTOTYPE_HAS_PARAMETERS] = "is not supported in C23",
             };
-            result = payload->data < BUSTER_ARRAY_LENGTH(endings) ?
-                check_warning_text(scratch, "a function declaration without a prototype is deprecated in all versions of C and %s", endings[payload->data]) : NULL;
+            result = payload->data == CHECK_NON_PROTOTYPE_DEFINITION ?
+                     check_warning_text(scratch, "a function definition without a prototype is deprecated in all versions of C and is not supported in C23") :
+                     payload->data < BUSTER_ARRAY_LENGTH(endings) ?
+                     check_warning_text(scratch, "a function declaration without a prototype is deprecated in all versions of C and %s", endings[payload->data]) : NULL;
             break;
         }
         case CHECK_WARNING_EVENT_LIBRARY_REDECLARATION:
@@ -3457,6 +3459,7 @@ static const char* check_driver_warning_note(const Parser* parser, Preprocessor*
         }
         case CHECK_WARNING_NOTE_CONFLICTING_PROTOTYPE: result = "conflicting prototype is here"; break;
         case CHECK_WARNING_NOTE_PREVIOUS_DEFINITION: result = "previous definition is here"; break;
+        case CHECK_WARNING_NOTE_PREVIOUS_DECLARATION: result = "previous declaration is here"; break;
         case CHECK_WARNING_NOTE_CONFLICTING_ATTRIBUTE: result = "conflicting attribute is here"; break;
         case CHECK_WARNING_NOTE_PREVIOUS_ATTRIBUTE: result = "previous attribute is here"; break;
         case CHECK_WARNING_NOTE_IMPLICIT_VERSION:

@@ -355,3 +355,4 @@ c89-for-scope	c89-for-scope.c	-	-std=c89 -fsyntax-only	before C99 a for statemen
 gnu89-for-scope	c89-for-scope.c	-	-std=gnu89 -fsyntax-only	GNU89's for statement declarations share the enclosing scope (#4644)
 gnu89-for-scope-object	c89-for-scope.c	-	-std=gnu89 -c -o /dev/null	GNU89's for statement scope through the object path, the tape's included (#4644)
 c99-for-scope	c89-for-scope.c	-	-std=gnu99 -fsyntax-only	from C99 each for statement's declaration has the loop's own scope (#4644)
+kr-call-count-callee	kr-call-count-callee.c	-	-std=gnu17 -fsyntax-only	K&R calls with too many or too few arguments underline the callee (#4629)

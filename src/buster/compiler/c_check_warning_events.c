@@ -811,6 +811,8 @@ typedef enum CheckNonPrototypeMessage
     CHECK_NON_PROTOTYPE_SUBSEQUENT,
     CHECK_NON_PROTOTYPE_SUBSEQUENT_DEFINITION,
     CHECK_NON_PROTOTYPE_HAS_PARAMETERS,
+    // A K&R definition's own warning when clang's merge with a written prototype gives it (#4632).
+    CHECK_NON_PROTOTYPE_DEFINITION,
 } CheckNonPrototypeMessage;
 
 typedef enum CheckWarningNoteKind
@@ -862,6 +864,9 @@ typedef enum CheckWarningNoteKind
     // A library function's builtin declaration, spelled with its prototype (payload.first_type), for an incompatible
     // redeclaration (#4383): "'X' is a builtin with type T".
     CHECK_WARNING_NOTE_LIBRARY_BUILTIN,
+    // A written prototype's parameter that a K&R definition's promoted parameter doesn't match (#4614): "previous
+    // declaration is here".
+    CHECK_WARNING_NOTE_PREVIOUS_DECLARATION,
     CHECK_WARNING_NOTE_KIND_COUNT,
 } CheckWarningNoteKind;
 
