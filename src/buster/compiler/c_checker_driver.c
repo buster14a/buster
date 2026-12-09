@@ -18845,7 +18845,7 @@ static const char* check_driver_tape_library_prototype(void* context, const uint
 {
     const PPOptions* options = (const PPOptions*)context;
     bool candidate = false;
-    if (length != 0)
+    if (!options->no_builtin && !options->freestanding && length != 0)
     {
         const uint32_t hash = builtin_intrinsic_filter_hash(builtin_intrinsic_filter_key((const char*)name, length));
         candidate = ((builtin_intrinsic_filter_bits[hash / 64] >> (hash % 64)) & 1) != 0;
@@ -18884,43 +18884,56 @@ static uint32_t check_driver_tape_feature(void* context, uint32_t query, const u
     if (query == C_TAPE_QUERY_PURE_LIBRARY_FUNCTION)
     {
         // A library builtin of the unit whose clang attributes say const ('c') or pure ('U').
-        const BuiltinIntrinsicInfo* info = builtin_intrinsic_lookup((const char*)name, length);
-        bool pure = false;
-        for (uint32_t i = 0; info != NULL && i < info->attributes_length; i += 1)
+        if (!options->no_builtin && !options->freestanding && length != 0)
         {
-            pure = pure || info->attributes[i] == 'c' || info->attributes[i] == 'U';
+            const uint32_t hash = builtin_intrinsic_filter_hash(builtin_intrinsic_filter_key((const char*)name, length));
+            const bool candidate = ((builtin_intrinsic_filter_bits[hash / 64] >> (hash % 64)) & 1) != 0;
+            const bool table = candidate && (builtin_intrinsic_table_ready || builtin_intrinsic_table_initialize());
+            const BuiltinIntrinsicInfo* info = table ? builtin_intrinsic_table_lookup((const char*)name, length) : NULL;
+            bool pure = false;
+            for (uint32_t i = 0; info != NULL && i < info->attributes_length; i += 1)
+            {
+                pure = pure || info->attributes[i] == 'c' || info->attributes[i] == 'U';
+            }
+            result = info != NULL && pure && pp_library_builtin(options, name, length);
         }
-        result = info != NULL && pure && pp_library_builtin(options, name, length);
     }
     else if (query == C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS)
     {
         // The tape path's (#3820): const or pure, and noreturn ('r'), of a library builtin of the unit; and a printf
         // ('p'), vprintf ('P'), scanf ('s') or vscanf ('S') with its format's index (":N:" after the letter).
-        const BuiltinIntrinsicInfo* info = builtin_intrinsic_lookup((const char*)name, length);
-        uint32_t marks = 0;
-        for (uint32_t i = 0; info != NULL && i < info->attributes_length; i += 1)
+        if (!options->no_builtin && !options->freestanding && length != 0)
         {
-            const char letter = info->attributes[i];
-            // ('g' is const but under strict floating-point exceptions, which the full pipeline reads as 'c': rint, #4728.)
-            marks |= letter == 'c' || letter == 'g' || letter == 'U' ? BUSTER_C_TAPE_LIBRARY_PURE : 0u;
-            marks |= letter == 'r' ? BUSTER_C_TAPE_LIBRARY_NORETURN : 0u;
-            if ((letter == 'p' || letter == 'P' || letter == 's' || letter == 'S') && i + 2u < info->attributes_length && info->attributes[i + 1u] == ':')
+            const uint32_t hash = builtin_intrinsic_filter_hash(builtin_intrinsic_filter_key((const char*)name, length));
+            const bool candidate = ((builtin_intrinsic_filter_bits[hash / 64] >> (hash % 64)) & 1) != 0;
+            const bool table = candidate && (builtin_intrinsic_table_ready || builtin_intrinsic_table_initialize());
+            const BuiltinIntrinsicInfo* info = table ? builtin_intrinsic_table_lookup((const char*)name, length) : NULL;
+            if (info != NULL && pp_library_builtin(options, name, length))
             {
-                uint32_t index = 0;
-                uint32_t k = i + 2u;
-                while (k < info->attributes_length && info->attributes[k] >= '0' && info->attributes[k] <= '9')
+                uint32_t marks = 0;
+                for (uint32_t i = 0; i < info->attributes_length; i += 1)
                 {
-                    index = index * 10u + (uint32_t)(info->attributes[k] - '0');
-                    k += 1;
+                    const char letter = info->attributes[i];
+                    // ('g' is const but under strict floating-point exceptions, which the full pipeline reads as 'c': rint, #4728.)
+                    marks |= letter == 'c' || letter == 'g' || letter == 'U' ? BUSTER_C_TAPE_LIBRARY_PURE : 0u;
+                    marks |= letter == 'r' ? BUSTER_C_TAPE_LIBRARY_NORETURN : 0u;
+                    if ((letter == 'p' || letter == 'P' || letter == 's' || letter == 'S') && i + 2u < info->attributes_length && info->attributes[i + 1u] == ':')
+                    {
+                        uint32_t index = 0;
+                        uint32_t k = i + 2u;
+                        while (k < info->attributes_length && info->attributes[k] >= '0' && info->attributes[k] <= '9')
+                        {
+                            index = index * 10u + (uint32_t)(info->attributes[k] - '0');
+                            k += 1;
+                        }
+                        const uint32_t kind = letter == 'p' ? 1u : (letter == 'P' ? 2u : (letter == 's' ? 3u : 4u));
+                        marks |= index < 16u ? BUSTER_C_TAPE_LIBRARY_FORMAT | (kind << 4) | (index << 8) : 0u;
+                        i = k;
+                    }
                 }
-                const uint32_t kind = letter == 'p' ? 1u : (letter == 'P' ? 2u : (letter == 's' ? 3u : 4u));
-                marks |= index < 16u ? BUSTER_C_TAPE_LIBRARY_FORMAT | (kind << 4) | (index << 8) : 0u;
-                i = k;
+                result = marks | BUSTER_C_TAPE_LIBRARY_BUILTIN;
             }
         }
-        // (A name the builtins' table doesn't know is no library builtin, and isn't looked up again: most of a unit's
-        // external functions, #4251.)
-        result = info != NULL && pp_library_builtin(options, name, length) ? marks | BUSTER_C_TAPE_LIBRARY_BUILTIN : 0u;
     }
     else if (query == C_TAPE_QUERY_HAS_WARNING)
     {

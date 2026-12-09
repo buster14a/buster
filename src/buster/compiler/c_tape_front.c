@@ -1243,6 +1243,34 @@ static inline const uint8_t* front_comment_close(const uint8_t* r, const uint8_t
     const __m512i slash = _mm512_set1_epi8('/');
     const __m512i backslash = _mm512_set1_epi8('\\');
     const uint8_t* result = NULL;
+    while (r + 128 < end && result == NULL)
+    {
+        const __m512i n0 = _mm512_loadu_si512(r + 1);
+        const __m512i n1 = _mm512_loadu_si512(r + 65);
+        const uint64_t h0 = _mm512_cmpeq_epi8_mask(n0, slash) | _mm512_cmpeq_epi8_mask(n0, backslash);
+        const uint64_t h1 = _mm512_cmpeq_epi8_mask(n1, slash) | _mm512_cmpeq_epi8_mask(n1, backslash);
+        if (__builtin_expect((h0 | h1) == 0, 1))
+        {
+            r += 128;
+        }
+        else
+        {
+            const uint32_t off = h0 == 0 ? 64u : 0u;
+            const uint64_t h = h0 == 0 ? h1 : h0;
+            uint64_t closes = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(r + off), star) & h;
+            while (closes != 0 && result == NULL)
+            {
+                const uint8_t* const after = r + off + _tzcnt_u64(closes) + 1;
+                const uint8_t* const last = after + front_splices_at(after);
+                closes &= closes - 1u;
+                if (*last == '/')
+                {
+                    result = last + 1;
+                }
+            }
+            r += off + 64u;
+        }
+    }
     while (r < end && result == NULL)
     {
         const __m512i next = _mm512_loadu_si512(r + 1);
@@ -2801,26 +2829,23 @@ static __attribute__((noinline)) const uint8_t* front_lex_settle(TapeFront* F, c
 }
 
 // What a run of plain blocks reads and leaves: the lexer's places and counts, and its carry (front_lex_plain).
+// Carry bits packed into one uint32_t (bit0=word, bit1=number, bit2=letter, bit3=fresh, bit4=line_comment,
+// bits8..9=cover) so front_lex_plain's prologue needs zero vector packing (#4638).
 typedef struct FrontRun FrontRun;
 struct FrontRun
 {
-    uint64_t word;          // FrontCarry's
-    uint64_t number;
-    uint64_t letter;
-    uint64_t fresh;
-    uint32_t cover;
+    uint32_t carry;         // packed loop carry
     uint32_t at;            // the next block's place in the text
     uint32_t count;         // the sink's tokens
     uint32_t record_count;
     uint32_t name_count;    // places in F->name_places
     uint32_t number_count;  // places in F->number_places
-    uint64_t line_comment;  // FrontCarry's: a line comment is open at the block's start
-    uint64_t in_comment;    // FrontCarry's: a block comment is open at the block's start
+    uint32_t in_comment;    // FrontCarry's: a block comment is open at the block's end
     uint32_t end;           // the text's end, which a plain block doesn't reach
 };
 
 // Plain blocks from `run->at`, as many as follow each other until the sink has `budget` tokens: handles line comments
-// and regular `/* ... */` block comments (both single-block and multi-line 128B/64B warp) inline without exiting to
+// and regular `/* ... */` block comments (both single-block and multi-line 128B warp) inline without exiting to
 // front_lex_core (#3743); stops on events outside comments, digraphs, extended numbers, or overlapping punctuators.
 static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontSink* sink, FrontRun* run, uint32_t budget)
 {
@@ -2841,14 +2866,8 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
     uint32_t count = run->count;
     // Pack 8 bits of loop-carried state into 1 GP register: bit0=word, bit1=number, bit2=letter, bit3=fresh,
     // bit4=line_carry, bit5=prev_less (eliminates scalar p[-1] == '<' load), bits8..9=cover (#4592).
-    uint32_t carry = (uint32_t)(run->word & 1u) |
-                     ((uint32_t)(run->number & 1u) << 1) |
-                     ((uint32_t)(run->letter & 1u) << 2) |
-                     ((uint32_t)(run->fresh & 1u) << 3) |
-                     ((uint32_t)(run->line_comment & 1u) << 4) |
-                     ((uint32_t)(text[at - 1u] == '<') << 5) |
-                     (run->cover << 8);
-    uint64_t in_comment = 0;
+    uint32_t carry = run->carry | ((uint32_t)(text[at - 1u] == '<') << 5);
+    uint32_t in_comment = 0;
     const uint32_t end = run->end;
     __m512i v = _mm512_loadu_si512(text + at);
     bool plain = true;
@@ -2990,25 +3009,35 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
             }
             if (plain && __builtin_expect((block_comment >> 63) != 0, 0))
             {
-                // Multi-line `/* ... */` comment warp inline (128B/64B): avoids ZMM spills/vzeroupper (#3743, #4638).
+                // Multi-line `/* ... */` comment warp inline (128B/iter): scan for '/' or '\' in cp+1 (rare inside
+                // comments, unlike '*' which SQLite/RAD put on every banner line, #4638).
                 const __m512i star_v = _mm512_set1_epi8('*');
                 const __m512i slash_v = _mm512_set1_epi8('/');
                 const __m512i bslash_v = _mm512_set1_epi8('\\');
                 bool closed = false;
-                while (!closed && at + 64u < end)
+                while (!closed && at + 128u < end)
                 {
                     const uint8_t* const cp = text + at;
-                    const uint64_t st = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(cp), star_v);
-                    if (st != 0)
+                    const __m512i n0 = _mm512_loadu_si512(cp + 1);
+                    const __m512i n1 = _mm512_loadu_si512(cp + 65);
+                    const uint64_t h0 = _mm512_cmpeq_epi8_mask(n0, slash_v) | _mm512_cmpeq_epi8_mask(n0, bslash_v);
+                    const uint64_t h1 = _mm512_cmpeq_epi8_mask(n1, slash_v) | _mm512_cmpeq_epi8_mask(n1, bslash_v);
+                    if (__builtin_expect((h0 | h1) == 0, 1))
                     {
-                        const __m512i nxt = _mm512_loadu_si512(cp + 1);
+                        at += 128u;
+                    }
+                    else
+                    {
+                        const uint32_t off = h0 == 0 ? 64u : 0u;
+                        const __m512i nxt = h0 == 0 ? n1 : n0;
+                        const uint64_t st = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(cp + off), star_v);
                         const uint64_t cl = st & _mm512_cmpeq_epi8_mask(nxt, slash_v);
                         const uint64_t sp = st & _mm512_cmpeq_epi8_mask(nxt, bslash_v);
                         if ((cl | sp) != 0)
                         {
                             if (sp == 0 || (cl != 0 && _tzcnt_u64(cl) < _tzcnt_u64(sp)))
                             {
-                                at += (uint32_t)_tzcnt_u64(cl) + 2u;
+                                at += off + (uint32_t)_tzcnt_u64(cl) + 2u;
                                 bases_v = _mm512_set1_epi32((int)at);
                                 v = _mm512_loadu_si512(text + at);
                                 carry &= ~32u;
@@ -3016,17 +3045,14 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
                             }
                             else
                             {
+                                at += off;
                                 break;
                             }
                         }
-                    }
-                    else if (at + 128u < end && _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(cp + 64), star_v) == 0)
-                    {
-                        at += 64u;
-                    }
-                    if (!closed)
-                    {
-                        at += 64u;
+                        else
+                        {
+                            at += off + 64u;
+                        }
                     }
                 }
                 if (!closed)
@@ -3042,12 +3068,7 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
     run->record_count = (uint32_t)(record_out - sink->records);
     run->name_count = (uint32_t)(name_out - F->name_places);
     run->number_count = (uint32_t)(number_out - F->number_places);
-    run->word = (uint64_t)(carry & 1u);
-    run->number = (uint64_t)((carry >> 1) & 1u);
-    run->letter = (uint64_t)((carry >> 2) & 1u);
-    run->fresh = (uint64_t)((carry >> 3) & 1u);
-    run->cover = carry >> 8;
-    run->line_comment = (uint64_t)((carry >> 4) & 1u);
+    run->carry = carry & ~32u;
     run->in_comment = in_comment;
 }
 
@@ -3391,17 +3412,17 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
             if ((events & _blsmsk_u64(slashes)) == 0)
             {
                 FrontRun run = {
-                    .word = carry.word,
-                    .number = carry.number,
-                    .letter = carry.letter,
-                    .fresh = carry.fresh,
-                    .cover = carry.cover,
+                    .carry = (uint32_t)(carry.word & 1u) |
+                             ((uint32_t)(carry.number & 1u) << 1) |
+                             ((uint32_t)(carry.letter & 1u) << 2) |
+                             ((uint32_t)(carry.fresh & 1u) << 3) |
+                             ((uint32_t)(carry.line_comment & 1u) << 4) |
+                             (carry.cover << 8),
                     .at = (uint32_t)(p - text),
                     .count = count,
                     .record_count = record_count,
                     .name_count = name_count,
                     .number_count = number_count,
-                    .line_comment = carry.line_comment,
                     .in_comment = 0,
                     .end = (uint32_t)(end - text),
                 };
@@ -3415,12 +3436,12 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                 record_count = run.record_count;
                 name_count = run.name_count;
                 number_count = run.number_count;
-                carry.word = run.word;
-                carry.number = run.number;
-                carry.letter = run.letter;
-                carry.fresh = run.fresh;
-                carry.cover = run.cover;
-                carry.line_comment = run.line_comment;
+                carry.word = (uint64_t)(run.carry & 1u);
+                carry.number = (uint64_t)((run.carry >> 1) & 1u);
+                carry.letter = (uint64_t)((run.carry >> 2) & 1u);
+                carry.fresh = (uint64_t)((run.carry >> 3) & 1u);
+                carry.line_comment = (uint64_t)((run.carry >> 4) & 1u);
+                carry.cover = run.carry >> 8;
                 carry.in_comment = run.in_comment;
             }
         }
