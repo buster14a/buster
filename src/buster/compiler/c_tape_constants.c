@@ -18,7 +18,9 @@
 // static assertion's or a case's: code that isn't kept, typed as the engine types an operand, its diagnostics the
 // engine's) and makes the array of that size: `_Generic`, type names with declarators (`sizeof(int (*)(int))`), joined
 // and wide string literals, a function's size and alignment, a floating constant a cast makes an integer. Anything that
-// isn't an integer constant expression leaves as before.
+// isn't an integer constant expression leaves as before; so does one the engine folds only because a constant condition
+// skips an operand that isn't a constant (`1 || g`, #4671: tape_cc_const_skipped), which a block's object or typedef
+// takes as a variable length array.
 //
 // Everywhere else (an enumerator's value, a bit-field's width, an attribute's argument, a member's or a parameter's
 // array, a type name's) what the folder doesn't read leaves the path: those constants are read inside the specifiers.
@@ -115,6 +117,23 @@ static bool tape_cc_const_floating_allowed(const TapeCC* cc, uint32_t start, uin
     return allowed;
 }
 
+// An operand that a constant condition skips (`1 || b`, `0 && b`, `?:`'s other arm), evaluated or not, in the size
+// tape_cc_const_resolve reads (TapeCC.const_ice, #4671): one that isn't a constant (an object's or a function's name, a
+// call) makes the size no integer constant expression, whose value the engine still folds (C11 6.6p3, clang's
+// CheckICE; inside sizeof it counts as nothing). A block's object or typedef is then a variable length array, as clang's
+// is; any other array is folded with -Wgnu-folding-constant (`int a[1 || g];` at file scope), which leaves the unit.
+static __attribute__((noinline, cold)) void tape_cc_const_skipped(TapeCC* cc, const TapeValue* v)
+{
+    if (v->kind != TAPE_VALUE_IMM && cc->unevaluated == 0 && cc->const_ice == 2u)
+    {
+        tape_cc_bail(cc, "an array's size that only folds: no integer constant expression");
+    }
+    else if (v->kind != TAPE_VALUE_IMM && cc->unevaluated == 0)
+    {
+        tape_cc_bail_warning(cc, "an array's size that only folds to a constant (-Wgnu-folding-constant)");
+    }
+}
+
 // The deferred size of the array the declarator just made (`placeholder`, tape_cc_const_defer), read by the engine as an
 // integer constant expression: the array of that size, the current token back past the declarator and the hold given
 // back. Its element as spelled goes to the new array's debug information. Where it is no integer constant and the
@@ -127,13 +146,14 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_const_resolve(TapeCC* cc
     cc->const_pending = 0;
     cc->pos = cc->hold + cc->const_pending_start;
     TapeValue value;
-    const uint32_t pointer_casts = cc->constant_pointer_casts;
+    cc->const_ice = (uint8_t)(variable ? 2u : 1u);
     const bool constant = tape_cc_constant(cc, &value);
+    cc->const_ice = 0;
     const uint32_t start = cc->hold + cc->const_pending_start;
     const uint32_t cls = tape_cc_class(cc, value.type);
-    if (constant && (value.kind != TAPE_VALUE_IMM || !tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) || cc->constant_pointer_casts != pointer_casts))
+    if (constant && (value.kind != TAPE_VALUE_IMM || !tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER)))
     {
-        // (A pointer, or a value a pointer cast made: clang's error, or its fold with -Wgnu-folding-constant, #4714.)
+        // (A pointer is none: clang's error, #4714.)
         tape_cc_bail(cc, "an expression that isn't an integer constant where one is needed");
     }
     else if (constant && tape_cc_peek(cc, 0) != TAPE_RBRACKET)
@@ -164,6 +184,10 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_const_resolve(TapeCC* cc
     }
     else
     {
+        if (count == 0)
+        {
+            BUSTER_TAPE_WALL_PEDANTIC(cc, "a zero-length array (-Wzero-length-array)");
+        }
         type = tape_cc_array_of(cc, element, (uint64_t)count, false);
 #if BUSTER_TAPE_DWARF
         const uint32_t spelled = cc->dwarf->inners[placeholder >> BUSTER_TAPE_TYPE_SHIFT];
