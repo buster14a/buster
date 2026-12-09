@@ -947,11 +947,6 @@ static bool tape_object_finish(TapeCompiled* compiled)
                 first_global = elf_sym_count;
             }
         }
-        for (uint32_t i = 0; i < compiled->join_count; i += 1)
-        {
-            // A symbol joined to another by an asm label is that one in its relocations (tape_cc_labels).
-            number[compiled->joins[2u * i]] = number[compiled->joins[2u * i + 1u]];
-        }
         if (compiled->tls && compiled->bail == NULL)
         {
             // Thread-local objects' symbols, defined or not, are STT_TLS.
@@ -963,6 +958,11 @@ static bool tape_object_finish(TapeCompiled* compiled)
                     out->st_info = (uint8_t)((out->st_info & 0xf0u) | STT_TLS);
                 }
             }
+        }
+        for (uint32_t i = 0; i < compiled->join_count; i += 1)
+        {
+            // A symbol joined to another by an asm label is that one in its relocations (tape_cc_labels).
+            number[compiled->joins[2u * i]] = number[compiled->joins[2u * i + 1u]];
         }
         if (weakref_forward != NULL && compiled->bail == NULL)
         {
