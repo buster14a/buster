@@ -1860,6 +1860,24 @@ instrumented count -1 at the second slice). Records: buster-performance's
 [tape-wextra-4250-2026-12-09](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-wextra-4250-2026-12-09),
 [tape-wgroups-4250-2026-12-09](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-wgroups-4250-2026-12-09).
 
+**-Wpedantic and -Wformat=2 (#4648).** They go to the -Wall variant with its checks of what they turn on ([the
+guide](commands/tape.md#-wall-4250)); an empty unit's `-Wempty-translation-unit` the -Wall variant that reports says. On
+the 9700X (2026-12-09, Release, CPU 2 under the lock, medians of 11 rounds, musl 5; buster-performance's
+[tape-wpedantic-4648-2026-12-09](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-wpedantic-4648-2026-12-09)),
+the tape path against `--no-tape`:
+
+| options | empty unit | `sqlite3.c` | Lua's 33 units | musl's units |
+|---|---|---|---|---|
+| `-Wpedantic -Wformat=2` | 332 / 632 us | 21.0 / 114.9 ms | 44.2 / 123.1 ms | 681 / 1,691 ms |
+| `-Wall -Wextra -Wpedantic -Wformat=2` | 251 / 346 us | 20.9 / 129.4 ms | 44.3 / 127.5 ms | 1,452 / 1,921 ms |
+
+Two of the first slice's checks were wider than G1 allowed: a zero-length array counted one an empty initializer
+completes (`sqlite3.c`'s `sqlite3azCompileOpt`) and glibc's `f_handle[0]` in a system header, where clang is quiet. The
+check is now a written size's, and the generator's pedantic checks leave as reportable so that the reporting unit, which
+knows each token's file, is quiet in a system header. A plain `-c` of `sqlite3.c` runs 170,715,848 user instructions
+against main's 170,720,499 (-4,651): the plain tape unit's functions are main's, and the difference is the preprocessor
+unit's inlining around `pp_warning_command`, which the change makes a wrapper of `pp_warning_command_of`.
+
 ## typeof and `__auto_type` (#4249)
 
 The specifier reader can't read an expression (the engine reads type names, which read specifiers, and nothing
