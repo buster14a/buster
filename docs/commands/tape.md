@@ -1329,6 +1329,21 @@ type names, which read specifiers and declarators, so **types never call the eng
 - **Integer constant expressions:** the engine folds floating arithmetic, which C's integer constants don't have
   (`int a[(int)(1.0 + 2.0)]` is a variable length array to clang): a floating constant leaves unless it is a cast's
   immediate operand, the cast to integer keywords alone, or sizeof's or `_Generic`'s whole operand.
+- **Operands a constant condition skips** (#4671): the engine folds `1 || g`, `0 && f()` and `1 ? 2 : g`, whose
+  skipped operand names an object or calls a function, but none is an integer constant expression (C11 6.6p3, clang's
+  `CheckICE`: an operand that isn't a constant's counts whether it is evaluated or not; inside sizeof it doesn't).
+  Where `tape_cc_const_resolve` reads the size (`TapeCC.const_ice`), the engine's three skips (`&&` and `||`'s right
+  operand, `?:`'s other arm) check the operand they discard (`tape_cc_const_skipped`, cold, behind a byte that only
+  those branches test): one that isn't a constant makes a block's object or typedef a variable length array, as
+  clang's is (`long a[1 || g] = { 0 };` then leaves as any initialized one does: the full pipeline refuses it), and
+  any other array, which clang folds with `-Wgnu-folding-constant`, leaves the unit (`tape_cc_bail_warning`; under
+  `-w` the path folds it as the full pipeline does). The other constant contexts agree with the full pipeline as they
+  are: an enumerator's value, a bit-field's width, a member's array and a type name's array are the folder's alone,
+  which leaves at the name; a case label and `_Static_assert` fold silently in clang, the full pipeline and the path
+  alike (clang says `-Wgnu-folding-constant` there only under `-pedantic` or the option, which send the unit to the
+  full pipeline before the path is tried). `tests/tape/folded-sizes/` holds a run case (block arrays made variable
+  beside sizes whose skipped operands are constants, and static initializers, which may only fold) and four refusals.
+  sqlite3.c's instrumented count (`compile-count.sh`) is the base's to the instruction.
 - **Fixed on the way**, each also wrong before in a function's body: `__alignof__` of a function is 4, as clang's (the
   engine gave 1); the folder's `sizeof(L"hi")` counted bytes, not `wchar_t`s (it leaves the folder now); a parameter
   list's comma after its `(` or after another comma (`int (*)(int, , int)`) is clang's error, which the path took; and
