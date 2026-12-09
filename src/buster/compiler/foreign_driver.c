@@ -897,6 +897,29 @@ static const char* foreign_driver_executable_cause_name(ExecutableCause cause)
     return (uint32_t)cause < BUSTER_ARRAY_LENGTH(names) ? names[cause] : "unknown cause";
 }
 
+static void foreign_driver_thp_begin(uint32_t lanes, bool* changed, int* previous)
+{
+    *changed = false;
+    *previous = 0;
+    if (lanes >= 2 && getenv("BUSTER_HUGE_PAGES") == 0)
+    {
+        const int prev = prctl(PR_GET_THP_DISABLE, 0, 0, 0, 0);
+        if (prev == 0 && prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0) == 0)
+        {
+            *changed = true;
+            *previous = prev;
+        }
+    }
+}
+
+static void foreign_driver_thp_end(bool changed, int previous)
+{
+    if (changed)
+    {
+        prctl(PR_SET_THP_DISABLE, previous, 0, 0, 0);
+    }
+}
+
 static int foreign_driver_link(ForeignDriverRun* run)
 {
     const uint64_t begin = run->begin;
@@ -1328,7 +1351,11 @@ static int run_foreign_link(int argc, char** argv)
         LaneSession* session = BUSTER_ARENA_PUSH_ARRAY(&memory, LaneSession, 1);
         const uint32_t per_core = run.driver.lanes == 0 ? BUSTER_LANE_SESSION_PER_CORE : 0;
         const uint32_t flags = BUSTER_LANE_SESSION_LAZY | BUSTER_LANE_SESSION_PARK_AT_END | per_core;
+        bool thp_changed = false;
+        int thp_previous = 0;
+        foreign_driver_thp_begin(session_ask, &thp_changed, &thp_previous);
         ran_session = session != NULL && lane_session_run(session, session_ask, NULL, foreign_driver_flow, &run, flags) != 0;
+        foreign_driver_thp_end(thp_changed, thp_previous);
     }
     if (!ran_session)
     {

@@ -1736,7 +1736,7 @@ static bool link_check_fixups(const Link* link, AtomId atom, uint64_t* owned, bo
 // their combined units, and a shared library's
 // symbol only through the GOT, by its absolute address (which the executable relocates when it loads), or for a function
 // by a call (through a stub).
-static bool link_check_target(const Link* link, AtomId atom, uint8_t kind, SymbolId target)
+static __attribute__((unused)) bool link_check_target(const Link* link, AtomId atom, uint8_t kind, SymbolId target)
 {
     const uint8_t flags = link->symbols.flags[target];
     const uint8_t source = link->symbols.source[target];
@@ -1882,9 +1882,9 @@ struct LinkCheckedRange
     SymbolId symbol_end;
 };
 
-// link_check's symbols, eight at a time (link_check_symbol's rules): the first error, by symbol. Reuse the loaded
-// columns to publish target facts when several fixups can share them.
-static LinkError link_check_symbols(const Link* link, uint64_t* targets, const LinkCheckedRange* ranges, uint32_t range_count)
+// link_check's symbols in [begin, end), eight at a time (link_check_symbol's rules): the first error, by symbol. Reuse
+// the loaded columns to publish target facts when several fixups can share them.
+static LinkError link_check_symbols_range(const Link* link, uint64_t* targets, const LinkCheckedRange* ranges, uint32_t range_count, uint64_t begin, uint64_t end)
 {
     const LinkSymbols* symbols = &link->symbols;
     const LinkAtoms* atoms = &link->atoms;
@@ -1895,9 +1895,9 @@ static LinkError link_check_symbols(const Link* link, uint64_t* targets, const L
     const uint64_t tls_classes = (1ull << BUSTER_LINK_CLASS_TDATA) | (1ull << BUSTER_LINK_CLASS_TBSS);
     LinkError result = LINK_ERROR_NONE;
     uint32_t range = 0;
-    for (uint64_t first = 1; result == LINK_ERROR_NONE && first < symbols->count; first += BUSTER_LINK_CHECK_BATCH)
+    for (uint64_t first = begin; result == LINK_ERROR_NONE && first < end; first += BUSTER_LINK_CHECK_BATCH)
     {
-        __mmask8 lanes = link_check_lanes_below(symbols->count - first);
+        __mmask8 lanes = link_check_lanes_below(end - first);
         const __m128i bindings = _mm_maskz_loadu_epi8(lanes, symbols->flags + first);
         if (range < range_count && targets == NULL)
         {
@@ -1951,6 +1951,11 @@ static LinkError link_check_symbols(const Link* link, uint64_t* targets, const L
     return result;
 }
 
+static LinkError link_check_symbols(const Link* link, uint64_t* targets, const LinkCheckedRange* ranges, uint32_t range_count)
+{
+    return link_check_symbols_range(link, targets, ranges, range_count, 1, link->symbols.count);
+}
+
 // link_check's priorities, eight at a time: by atom in id order, each an init or fini array's. The first error.
 static LinkError link_check_priorities(const Link* link)
 {
@@ -1978,14 +1983,14 @@ static LinkError link_check_priorities(const Link* link)
 // with kinds and targets that exist and wide addends in the side table, and none in an earlier atom's range
 // (link_check_fixups), a record error otherwise; then whether each may refer to its target (link_check_target), a binding
 // error otherwise.
-static LinkError link_check_atom_fixups(const Link* link, AtomId atom, uint64_t* owned, const uint64_t* targets)
+static LinkError link_check_atom_fixups_mode(const Link* link, AtomId atom, uint64_t* owned, const uint64_t* targets, bool atomic)
 {
     const LinkFixups* fixups = &link->fixups;
     const LinkSymbols* symbols = &link->symbols;
     const LinkAtoms* atoms = &link->atoms;
     const FixupId begin = atoms->fixup_begin[atom];
     const uint32_t count = atoms->fixup_count[atom];
-    const bool record = !link_check_fixups(link, atom, owned, false);
+    const bool record = !link_check_fixups(link, atom, owned, atomic);
     // Each fixup's target, once every one exists (link_check_target).
     const uint8_t class = atoms->class[atom];
     const uint32_t unit = atoms->unit[atom];
@@ -2036,6 +2041,11 @@ static LinkError link_check_atom_fixups(const Link* link, AtomId atom, uint64_t*
         binding = (lanes & (__mmask8)~allowed) != 0;
     }
     return record ? LINK_ERROR_RECORD : binding ? LINK_ERROR_BINDING : LINK_ERROR_NONE;
+}
+
+static LinkError link_check_atom_fixups(const Link* link, AtomId atom, uint64_t* owned, const uint64_t* targets)
+{
+    return link_check_atom_fixups_mode(link, atom, owned, targets, false);
 }
 
 // A checked relocatable packet owns all the fixups in this interval. All its fields
@@ -2121,7 +2131,7 @@ static LinkError link_check(Link* link)
 }
 
 // Whether symbol `symbol` passes link_check's rules for a symbol.
-static bool link_check_symbol(const Link* link, SymbolId symbol)
+static __attribute__((unused)) bool link_check_symbol(const Link* link, SymbolId symbol)
 {
     const LinkSymbols* symbols = &link->symbols;
     const uint8_t source = symbols->source[symbol];
@@ -2136,13 +2146,17 @@ static bool link_check_symbol(const Link* link, SymbolId symbol)
     return result;
 }
 
-// What link_check_lanes's lanes share: the fixups' ownership marks, each lane's count of fixups in its atoms, and whether
-// any lane found a problem.
+#define BUSTER_LINK_CHECK_ATOM_BLOCK 64
+
+// What link_check_lanes's lanes share: the fixups' ownership marks, cached symbol target facts, each lane's count of
+// fixups in its atoms, and whether any lane found a problem.
 typedef struct LinkCheckLanes LinkCheckLanes;
 struct LinkCheckLanes
 {
     uint64_t* owned;
+    uint64_t* targets;
     uint64_t fixups[BUSTER_LANE_MAX_COUNT];
+    bool symbol_failed[BUSTER_LANE_MAX_COUNT];
     bool failed[BUSTER_LANE_MAX_COUNT];
 };
 
@@ -2157,10 +2171,18 @@ static LinkError link_check_lanes(Link* link)
     {
         shared = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, LinkCheckLanes, 1);
         uint64_t* owned = shared != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, words) : 0;
+        uint64_t* targets = owned != 0 && link->symbols.count != 0 && link->fixups.count > link->symbols.count ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, link->symbols.count) : 0;
         shared = owned != 0 ? shared : 0;
         if (shared != 0)
         {
-            shared->owned = owned;
+            *shared = (LinkCheckLanes){
+                .owned = owned,
+                .targets = targets,
+            };
+            if (targets != 0)
+            {
+                targets[0] = 0;
+            }
         }
     }
     shared = (LinkCheckLanes*)(uintptr_t)lane_broadcast((uint64_t)(uintptr_t)shared, 0);
@@ -2169,27 +2191,43 @@ static LinkError link_check_lanes(Link* link)
     {
         const Range64 marks = lane_range(words);
         memset(shared->owned + marks.begin, 0, (marks.end - marks.begin) * sizeof(uint64_t));
+        const uint64_t sym_count = link->symbols.count > 1 ? link->symbols.count - 1 : 0;
+        const Range64 sr = lane_range(sym_count);
+        if (sr.begin < sr.end)
+        {
+            failed = link_check_symbols_range(link, shared->targets, 0, 0, 1 + sr.begin, 1 + sr.end) != LINK_ERROR_NONE;
+        }
+        shared->symbol_failed[lane] = failed;
     }
     lane_sync();
-    if (shared != 0)
+    bool pass1_failed = shared == 0;
+    for (uint32_t l = 0; shared != 0 && l < lanes; l += 1)
     {
-        const Range64 symbols = lane_range(link->symbols.count > 0 ? link->symbols.count - 1 : 0);
-        for (uint64_t symbol = symbols.begin + 1; !failed && symbol < symbols.end + 1; symbol += 1)
-        {
-            failed = !link_check_symbol(link, (SymbolId)symbol);
-        }
-        const Range64 atoms = lane_range(link->atoms.count > 0 ? link->atoms.count - 1 : 0);
+        pass1_failed = pass1_failed || shared->symbol_failed[l];
+    }
+    if (shared != 0 && !pass1_failed)
+    {
+        const LinkAtoms* atoms = &link->atoms;
+        const uint64_t atom_total = atoms->count > 1 ? atoms->count - 1 : 0;
+        const uint64_t block_count = (atom_total + BUSTER_LINK_CHECK_ATOM_BLOCK - 1) / BUSTER_LINK_CHECK_ATOM_BLOCK;
         uint64_t fixups = 0;
-        for (uint64_t atom = atoms.begin + 1; !failed && atom < atoms.end + 1; atom += 1)
+        for (uint64_t block = block_count != 0 ? lane_take(block_count) : 0; block < block_count; block = lane_take(block_count))
         {
-            failed = !link_check_fixups(link, (AtomId)atom, shared->owned, true);
-            const FixupId begin = link->atoms.fixup_begin[atom];
-            for (uint32_t i = 0; !failed && i < link->atoms.fixup_count[atom]; i += 1)
+            const uint64_t block_end_rel = (block + 1) * BUSTER_LINK_CHECK_ATOM_BLOCK;
+            const AtomId block_begin = (AtomId)(1 + block * BUSTER_LINK_CHECK_ATOM_BLOCK);
+            const AtomId block_end = (AtomId)(1 + (block_end_rel < atom_total ? block_end_rel : atom_total));
+            for (AtomId first = block_begin; !failed && first < block_end; first += 16)
             {
-                const FixupId fixup = begin + i;
-                failed = !link_check_target(link, (AtomId)atom, link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND, link->fixups.target[fixup]);
+                const uint32_t count = (uint32_t)(block_end - first < 16 ? block_end - first : 16);
+                const __mmask16 mask = (__mmask16)_bzhi_u32(0xffff, count);
+                const __m512i counts = _mm512_maskz_loadu_epi32(mask, atoms->fixup_count + first);
+                fixups += (uint64_t)_mm512_reduce_add_epi64(_mm512_cvtepu32_epi64(_mm512_castsi512_si256(counts))) +
+                          (uint64_t)_mm512_reduce_add_epi64(_mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(counts, 1)));
+                for (uint32_t fixed = _mm512_test_epi32_mask(counts, counts); !failed && fixed != 0; fixed &= fixed - 1)
+                {
+                    failed = link_check_atom_fixups_mode(link, first + (AtomId)__builtin_ctz(fixed), shared->owned, shared->targets, true) != LINK_ERROR_NONE;
+                }
             }
-            fixups += link->atoms.fixup_count[atom];
         }
         shared->fixups[lane] = fixups;
         shared->failed[lane] = failed;
@@ -2201,7 +2239,7 @@ static LinkError link_check_lanes(Link* link)
         // The priorities, few, and the fixups in no atom's range; then, with a problem anywhere, or without the lanes'
         // marks, link_check's own answer: the first problem in its order, or none.
         uint64_t fixups = 0;
-        bool any = shared == 0;
+        bool any = shared == 0 || pass1_failed;
         for (uint32_t other = 0; shared != 0 && other < lanes; other += 1)
         {
             fixups += shared->fixups[other];
