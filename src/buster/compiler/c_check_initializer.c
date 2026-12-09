@@ -1231,13 +1231,13 @@ static bool check_init_complex_list(const Parser* parser, uint32_t open, uint32_
 // Whether the list opened at `open` is a scalar sub-object's one value in braces of its own (#4531): clang's
 // CheckExplicitInitList warns where the list holds one initializer that is no list itself (`{{1}}` is
 // -Wmany-braces-around-scalar-init's, `{1, 2}` -Wexcess-initializers', `{}` neither's). A complex number is a scalar
-// there; a vector is not.
+// there; a vector is not, nor an atomic type (clang's isScalarType: its braces are an error, "illegal initializer type").
 static bool check_init_braced_scalar(const TypeTable* types, const Parser* parser, TypeId type, uint32_t open, uint32_t end)
 {
     const uint32_t close = parser->tree.parents[open];
     const uint32_t first = open + 1;
-    bool result = !check_init_aggregate(types, type) && first < close && close < end && parser->tokens.kinds[close] == PARSE_KIND_R_BRACE &&
-                  parser->tokens.kinds[first] != PARSE_KIND_L_BRACE;
+    bool result = !check_init_aggregate(types, type) && type_kind(types, type_strip_aligned(types, type)) != BUSTER_TYPE_KIND_ATOMIC && first < close &&
+                  close < end && parser->tokens.kinds[close] == PARSE_KIND_R_BRACE && parser->tokens.kinds[first] != PARSE_KIND_L_BRACE;
     if (result)
     {
         const uint32_t after = check_init_expression_end(parser, first, close);
