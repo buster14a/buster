@@ -8685,16 +8685,16 @@ static bool tape_test_placed_options(TapeTestPaths* paths, const char* tape_log)
             Elf64_Sym symbol;
             const bool common = passed && tape_test_named_symbols(object, size, "tentative", &symbol) == 1u && (symbol.st_shndx == SHN_COMMON) == sets[s].common;
             const bool hidden = passed && tape_test_function_symbol(object, size, "run", &symbol) && (ELF64_ST_VISIBILITY(symbol.st_other) == STV_HIDDEN) == sets[s].hidden;
-            const bool thread_local = tls == 0 || (passed && tape_test_named_symbols(object, size, "per_thread", &symbol) == 1u && ELF64_ST_TYPE(symbol.st_info) == STT_TLS &&
+            const bool tls_object = tls == 0 || (passed && tape_test_named_symbols(object, size, "per_thread", &symbol) == 1u && ELF64_ST_TYPE(symbol.st_info) == STT_TLS &&
                                                    symbol.st_shndx < header.e_shnum && tape_test_named_sections(object, size, ".tdata", &index, &section) == 1u &&
                                                    symbol.st_shndx == index && (section.sh_flags & SHF_TLS) != 0);
-            if (passed && !(note && table && common && hidden && thread_local))
+            if (passed && !(note && table && common && hidden && tls_object))
             {
                 fprintf(stderr, "test-tape: placed-options.c under %s%s: the note %s, the table %s, tentative %s, run %s, per_thread %s\n", sets[s].name, tls != 0 ? " with PLACED_TLS" : "",
                         note ? "as asked" : "not as asked", table ? "as asked" : "not as asked", common ? "as asked" : "not as asked", hidden ? "as asked" : "not as asked",
-                        thread_local ? "as asked" : "not as asked");
+                        tls_object ? "as asked" : "not as asked");
             }
-            passed = passed && sections && disjoint && note && table && common && hidden && thread_local;
+            passed = passed && sections && disjoint && note && table && common && hidden && tls_object;
             passed = passed && (tls != 0 || tape_test_call(object, size, "placed-options.c", 7, 98875242));
             // The unit and placed.c in one lane, in both orders: each unit's object is the one it has alone.
             for (uint32_t order = 0; passed && order < 2u; order += 1)
@@ -8759,6 +8759,43 @@ static bool tape_test_placed_options(TapeTestPaths* paths, const char* tape_log)
             free(object);
             ok = ok && passed;
         }
+    }
+    // A unit with named sections and no function under a patch table's name: the object has no table, so its named
+    // sections take the table's places in the file, and none of them is named as the table.
+    static const char data_only[] =
+        "static long one __attribute__((section(\"data_one\"))) = 5;\n"
+        "long* one_place __attribute__((section(\"data_one\"))) = &one;\n"
+        "const char* data_names[] __attribute__((section(\"data_two\"))) = { \"a\", \"bb\" };\n"
+        "long* data_places[] __attribute__((section(\"data_three\"))) = { &one, 0 };\n";
+    static const char* const data_sections[] = { "data_one", ".reladata_one", "data_two", ".reladata_two", "data_three", ".reladata_three" };
+    if (ok)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-fpatchable-function-entry=3,1,data_entries", paths->source, (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        const int status = tape_test_write(paths->source, data_only, sizeof(data_only) - 1) ? tape_test_driver_quiet(arguments, 6, tape_log) : -1;
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        bool named_right = status == 0 && by_tape && lines == 0;
+        for (uint32_t n = 0; named_right && n < sizeof(data_sections) / sizeof(data_sections[0]); n += 1)
+        {
+            uint32_t index = 0;
+            Elf64_Shdr section;
+            named_right = tape_test_named_sections(object, size, data_sections[n], &index, &section) == 1u && section.sh_size != 0;
+        }
+        uint32_t index = 0;
+        Elf64_Shdr section;
+        named_right = named_right && tape_test_named_sections(object, size, "data_entries", &index, &section) == 0 &&
+                      tape_test_named_sections(object, size, ".reladata_entries", &index, &section) == 0;
+        if (!named_right)
+        {
+            fprintf(stderr, "test-tape: named sections without a function under -fpatchable-function-entry=3,1,data_entries: status %d, the object %s, %u lines of the tape path's reasons, its sections %s\n",
+                    status, object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, "not clang's");
+        }
+        free(object);
+        ok = named_right;
     }
     (void)rmdir(directory);
     return ok;
