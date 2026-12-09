@@ -915,6 +915,23 @@ static void tape_cc_incdec(TapeCC* cc, uint32_t token, bool postfix, bool used)
 #define BUSTER_TAPE_ARGUMENT_MARK(v, last) \
     ((uint32_t)((v)->kind == TAPE_VALUE_IMM) & ((((uint32_t)((v)->imm == 0) & (uint32_t)((last) != 0)) | (uint32_t)(((last) & BUSTER_TAPE_LAST_BIT_PATTERN) != 0))))
 
+// An argument whose truth clang knows by its shape (a shift of constants, a conditional of nonzero constants), as its
+// comma or the call's parenthesis ends it: clang's -Wtautological-constant-compare where its parameter is a _Bool
+// (#4730: `take(1 << 2)`). The call's marks keep no shape but a 0's and a bit pattern's, so the parameter is read here.
+static __attribute__((noinline, cold)) void tape_cc_truth_argument(TapeCC* cc, const TapeValue* callee, uint32_t argument)
+{
+    uint32_t function_type = callee->type;
+    function_type -= (uint32_t)(tape_cc_class(cc, function_type) == TAPE_CLASS_PTR);
+    if (tape_cc_class(cc, function_type) == TAPE_CLASS_FUNCTION)
+    {
+        const TapeType* const function = cc->types + (function_type >> BUSTER_TAPE_TYPE_SHIFT);
+        if (argument < function->count && (function->flags & BUSTER_TAPE_TYPE_OLD_STYLE) == 0 && tape_cc_class(cc, cc->params[function->first + argument]) == TAPE_CLASS_BOOL)
+        {
+            tape_cc_bail_warning(cc, "a truth clang knows made a _Bool: a shift of constants, a conditional of nonzero constants (-Wtautological-constant-compare)");
+        }
+    }
+}
+
 typedef enum TapeArgWhere
 {
     TAPE_ARG_GP,               // a general register
@@ -1140,6 +1157,36 @@ static __attribute__((noinline, cold)) void tape_cc_format_arms(TapeCC* cc, cons
     }
     cc->format_set_count = count;
     cc->format_set_here = UINT32_MAX;
+}
+
+// A conditional's integer arms that its other arm's float or double type takes (#4726): the second arm's constant
+// (`y`, of class `cy`) and the first's summary (`arms`, its constant's when it was one) checked as conversions to
+// `type`, as an assignment's are.
+static __attribute__((noinline, cold)) void tape_cc_arms_float_check(TapeCC* cc, const TapeValue* y, uint32_t cy, uint32_t arms, uint32_t type)
+{
+    if (y->kind == TAPE_VALUE_IMM && !tape_class_in(cy, BUSTER_TAPE_CLASSES_FLOAT))
+    {
+        tape_cc_conversion_check(cc, y, type, 0u, BUSTER_TAPE_GATE_EVALUATED);
+    }
+    if ((arms & BUSTER_TAPE_VALUE_ARMS) != 0)
+    {
+        const TapeValue first = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_REG, .flags = (uint8_t)arms };
+        tape_cc_conversion_check(cc, &first, type, 0u, BUSTER_TAPE_GATE_EVALUATED);
+    }
+}
+
+// Whether a constant conditional's skipped arm `v` (of class `cls`) is a float's or a double's constant that no
+// integer holds exactly (BUSTER_TAPE_LAST_SKIPPED_FRACTION, #4727). A long double's isn't read: wider, it is none.
+static inline bool tape_cc_fraction_arm(const TapeCC* cc, const TapeValue* v, uint32_t cls)
+{
+    (void)cc;
+    bool fraction = false;
+    if (__builtin_expect(v->kind == TAPE_VALUE_IMM && tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT), 0))
+    {
+        const double d = tape_imm_double(v->imm);
+        fraction = !(d >= -9223372036854775808.0 && d < 9223372036854775808.0 && __builtin_trunc(d) == d);
+    }
+    return fraction;
 }
 
 // The same conditional, joined: its set is its value's, `x`. Where the conditional is the whole of a call's format
@@ -2266,6 +2313,10 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
     // the fifteenth, any one's mark is every constant 0's: wider).
     const uint32_t last_slot = BUSTER_TAPE_ARGUMENT_BIT(argc - 1u);
     const uint32_t made_zeros = BUSTER_TAPE_CALL_MARKS(op) | (((uint32_t)(argc != 0) & BUSTER_TAPE_ARGUMENT_MARK(cc->vtop, cc->last)) << last_slot);
+    if (__builtin_expect((uint32_t)(argc != 0) & (uint32_t)((cc->last & BUSTER_TAPE_LAST_CONSTANT_TRUTH) != 0), 0))
+    {
+        tape_cc_truth_argument(cc, callee, argc - 1u);
+    }
     cc->last = (calls & (BUSTER_TAPE_CALL_PURE | BUSTER_TAPE_CALL_NORETURN | BUSTER_TAPE_CALL_MUST_USE)) ^ BUSTER_TAPE_LAST_EFFECT;
     if (__builtin_expect((calls & (BUSTER_TAPE_CALL_FORMAT | BUSTER_TAPE_CALL_DEPRECATED | BUSTER_TAPE_CALL_ABS | BUSTER_TAPE_CALL_PLAIN)) != 0 || named != NULL, 0))
     {
@@ -5283,7 +5334,11 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
             cc->last = ((before | op.b) & BUSTER_TAPE_LAST_EFFECT) | BUSTER_TAPE_LAST_TRUTH | (before & BUSTER_TAPE_LAST_ADDRESS);
             if ((op.flags & BUSTER_TAPE_OP_CONSTANT) != 0 && ((op.flags & BUSTER_TAPE_OP_TRUE) != 0) != is_and)
             {
-                // 0 && b, 1 || b: the right operand's code isn't kept.
+                // 0 && b, 1 || b: the right operand's code isn't kept. clang still reads its truth (#4727: `0 && 1 << 40`).
+                if (__builtin_expect((before & BUSTER_TAPE_LAST_CONSTANT_TRUTH) != 0, 0))
+                {
+                    tape_cc_bail_warning(cc, "a truth clang knows: an address, a conditional of nonzero constants, a shift of constants");
+                }
                 if (__builtin_expect(cc->const_ice != 0, 0))
                 {
                     tape_cc_const_skipped(cc, b);
@@ -5337,7 +5392,9 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
             uint32_t known = first & second;
             // (Both arms truths: a truth, as clang's isKnownToHaveBooleanValue has it.)
             const uint32_t truth = (op.c >> 17) & BUSTER_TAPE_TRUTH(cc, before, cc->vtop);
-            cc->last = ((before | (op.c >> 16)) & BUSTER_TAPE_LAST_EFFECT) | known * BUSTER_TAPE_LAST_CONSTANT_TRUTH | truth * BUSTER_TAPE_LAST_TRUTH;
+            // (An arm whose truth clang knows makes the value's known too: clang reads each arm's, #4730.)
+            known |= ((op.c >> 18) & 1u) | (uint32_t)((before & BUSTER_TAPE_LAST_CONSTANT_TRUTH) != 0);
+            cc->last = ((before | (op.c >> 16)) & BUSTER_TAPE_LAST_EFFECT) | known * BUSTER_TAPE_LAST_CONSTANT_TRUTH | truth * BUSTER_TAPE_LAST_TRUTH | BUSTER_TAPE_LAST_MADE;
             if ((op.flags & BUSTER_TAPE_OP_ELSE) == 0)
             {
                 tape_cc_bail(cc, "a conditional without its colon");
@@ -5348,6 +5405,8 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                 uint32_t other_type = op.b;
                 uint32_t other_class = op.c & 0xffu;
                 bool other_null = (op.c & 0x100u) != 0;
+                // (A skipped first arm's fraction, kept at the colon in bit 19.)
+                cc->last |= ((op.c >> 19) & 1u) * BUSTER_TAPE_LAST_SKIPPED_FRACTION;
                 if ((op.flags & BUSTER_TAPE_OP_TRUE) != 0)
                 {
                     // The first arm is the value; the second's code isn't kept.
@@ -5360,7 +5419,7 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                         tape_cc_bail_warning(cc, "a constant conditional's skipped arm as wide as a narrower signed type (-Wconstant-conversion)");
                     }
                     known = second & (y[-1].kind == TAPE_VALUE_IMM) & (y[-1].imm != 0) & tape_class_in(tape_cc_class(cc, y[-1].type), BUSTER_TAPE_CLASSES_INTEGER);
-                    cc->last |= known * BUSTER_TAPE_LAST_CONSTANT_TRUTH;
+                    cc->last |= known * BUSTER_TAPE_LAST_CONSTANT_TRUTH | (uint32_t)tape_cc_fraction_arm(cc, y, tape_cc_class(cc, y->type)) * BUSTER_TAPE_LAST_SKIPPED_FRACTION;
                     if (__builtin_expect(cc->const_ice != 0, 0))
                     {
                         tape_cc_const_skipped(cc, y);
@@ -5590,6 +5649,12 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                     if (y->kind == TAPE_VALUE_FLAGS)
                     {
                         tape_cc_flags_to_reg(cc, y);
+                    }
+                    // An integer arm made the other's float or double: its constant's check, a constant's own or the
+                    // first arm's by its summary (#4726: `c ? x : 16777217`).
+                    if (__builtin_expect((y->kind == TAPE_VALUE_IMM && !tape_class_in(cy, BUSTER_TAPE_CLASSES_FLOAT)) || (!x_float && ((op.c >> 24) & BUSTER_TAPE_VALUE_ARMS) != 0), 0))
+                    {
+                        tape_cc_arms_float_check(cc, y, cy, x_float ? 0u : op.c >> 24, type);
                     }
                     if (cy != cls)
                     {
@@ -5910,7 +5975,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
 #endif
         cc->vtop -= 1;
         // (A signed << alone is -Wint-in-bool-context's: an unsigned one's truth is quiet.)
-        cc->last |= shape | (uint32_t)(op.token == TAPE_SHL && BUSTER_TAPE_LAST_WALL_SHIFT != 0 && tape_class_in(tape_cc_class(cc, cc->vtop->type), BUSTER_TAPE_CLASSES_SIGNED)) *
+        cc->last |= shape | BUSTER_TAPE_LAST_MADE | (uint32_t)(op.token == TAPE_SHL && BUSTER_TAPE_LAST_WALL_SHIFT != 0 && tape_class_in(tape_cc_class(cc, cc->vtop->type), BUSTER_TAPE_CLASSES_SIGNED)) *
                                 BUSTER_TAPE_LAST_WALL_SHIFT;
     }
     else if (op.kind == TAPE_OP_ASSIGN)
@@ -5967,6 +6032,11 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                     BUSTER_TAPE_WALL_TRUTH(cc, before);
                 }
                 cc->last = before & (BUSTER_TAPE_LAST_ADDRESS | BUSTER_TAPE_LAST_CONSTANT_TRUTH);
+                // `!(1 << 3)`: a constant's truth clang knows, which the fold below doesn't ask (#4730).
+                if (__builtin_expect(bang & (uint32_t)((before & BUSTER_TAPE_LAST_CONSTANT_TRUTH) != 0) & (uint32_t)(cc->vtop->kind == TAPE_VALUE_IMM), 0))
+                {
+                    tape_cc_bail_warning(cc, "a truth clang knows: an address, a conditional of nonzero constants, a shift of constants");
+                }
                 if (__builtin_expect(bang & ((cls == TAPE_CLASS_ARRAY) | (cls == TAPE_CLASS_FUNCTION)), 0) && tape_cc_designator_known(cc, cc->vtop))
                 {
                     tape_cc_bail(cc, "an array or a function as a truth (-Wpointer-bool-conversion)");
@@ -6096,6 +6166,10 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeC
         const uint32_t argument = (uint32_t)(cc->vtop - cc->values) - cc->otop->a - 1u;
         const uint32_t slot = BUSTER_TAPE_ARGUMENT_BIT(argument);
         const uint32_t mark = BUSTER_TAPE_ARGUMENT_MARK(cc->vtop, cc->last) << slot;
+        if (__builtin_expect((cc->last & BUSTER_TAPE_LAST_CONSTANT_TRUTH) != 0, 0))
+        {
+            tape_cc_truth_argument(cc, cc->values + cc->otop->a, argument);
+        }
         cc->otop->flags |= (uint8_t)mark;
         cc->otop->token |= (uint8_t)(mark >> 8);
         cc->last = 0;
@@ -6378,7 +6452,8 @@ static __attribute__((noinline)) TapeExprState tape_expr_colon(TapeCC* cc)
                 const uint32_t cls = tape_cc_decay(cc, x);
                 op->b = x->type;
                 op->c = cls | (x->kind == TAPE_VALUE_IMM && x->imm == 0 ? 0x100u : 0u) |
-                        (x->kind == TAPE_VALUE_IMM && x->imm != 0 && tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) ? 0x200u : 0u);
+                        (x->kind == TAPE_VALUE_IMM && x->imm != 0 && tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) ? 0x200u : 0u) |
+                        (uint32_t)tape_cc_fraction_arm(cc, x, cls) << 19;
                 if (__builtin_expect(cc->const_ice != 0, 0))
                 {
                     tape_cc_const_skipped(cc, x);
@@ -6492,9 +6567,9 @@ static __attribute__((noinline)) TapeExprState tape_expr_colon(TapeCC* cc)
         }
         op->prec = 3;
         op->flags |= BUSTER_TAPE_OP_ELSE;
-        // The first arm's effect and whether it is a truth beside what op->c holds, for the value's (#3820); the second
-        // arm's are its own.
-        op->c |= ((cc->last & BUSTER_TAPE_LAST_EFFECT) << 16) | (first_truth << 17);
+        // The first arm's effect, whether it is a truth and whether clang knows its truth (bit 18, #4730) beside what
+        // op->c holds, for the value's (#3820); the second arm's are its own.
+        op->c |= ((cc->last & BUSTER_TAPE_LAST_EFFECT) << 16) | (first_truth << 17) | ((uint32_t)((cc->last & BUSTER_TAPE_LAST_CONSTANT_TRUTH) != 0) << 18);
         cc->last = 0;
     }
     return state;
