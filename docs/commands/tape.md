@@ -1718,7 +1718,9 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Logical operators' constants** (`-Wconstant-logical-operand`): a right operand of `&&` or `||` that is a constant
   other than 0 or 1, its left one an integer that isn't `_Bool`, checked where the right operand already is a
   constant (`tape_cc_logical_constant_check`, cold) and in types' constants. An operator a macro's body wrote is
-  clang's quiet one: the front gives such an `&&` or `||` the data 1, as it does a parenthesis. An operand with an
+  clang's quiet one: the front gives such an `&&` or `||` the data 1, as it does a parenthesis, and the lexer's scan
+  of each call's kinds gives a text's own the data 0 (`front_text_marks_clear`: the block lexer writes no punctuator's
+  data, and a stale slot after a system header's tokens made a text's operator a macro's, #4724). An operand with an
   effect (an assignment's value) isn't folded. Wider: an operator in a macro's argument, an enumerator beside it.
 - **`_Generic`'s associations**, read once ahead of the controlling expression's choice
   (`tape_cc_generic_association`): a qualified type or an array's, which no value has after its lvalue conversion
