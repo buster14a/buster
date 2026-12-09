@@ -539,11 +539,14 @@ static uint32_t check_input_odr_severity(const CheckInput* input, uint32_t token
     return system || (input->odr_quiet && source < CHECK_WARNING_ERROR) ? CHECK_WARNING_IGNORE : source;
 }
 
-// K&R diagnostics retain call-site spelling independently of the definition's compatibility signature.
+// K&R diagnostics retain call-site spelling independently of the definition's compatibility signature. A K&R
+// definition of a plain library builtin keeps the builtin, as clang does, so its call's member is the library mark
+// (BUSTER_CHECK_LIBRARY_CALL) instead of its designator's token plus one, and the callee's own token names it (#4536).
 static uint32_t check_diagnostic_kr_call_token(const CheckInput* input, uint32_t node)
 {
     const CheckGraph* graph = &input->graph;
-    const uint32_t known = graph->members != NULL ? graph->members[node] : 0;
+    const uint32_t member = graph->members != NULL ? graph->members[node] : 0;
+    const uint32_t known = (member & BUSTER_CHECK_LIBRARY_CALL) == 0 ? member : 0;
     uint32_t callee = graph->operand0[node];
     if (callee < graph->count && graph->ops[callee] == CHECK_OP_ADDRESS)
     {
