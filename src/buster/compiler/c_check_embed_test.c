@@ -223,6 +223,186 @@ static void check_embed_test_recovery(CheckTest* test, const char* resource)
     }
 }
 
+// Elements other than bytes (#4374): each resource byte is an int constant converted to its element or member, in static
+// objects (their bytes against stated values and Clang's object) and automatic ones (run against Clang's program). A
+// bit-field's truncation, which Clang warns per element, and a pointer element, which Clang rejects, are refused.
+// The driver's whole pipeline (`-c` and link; the tape leaves these units to it) under C17 and C23: the program checks its
+// own values, and its warnings, #embed's -Wc23-extensions before C23 alone, are Clang's lines.
+static void check_embed_test_elements_driver(CheckTest* test, const char* resource, const char* clang)
+{
+    char directory[] = "/tmp/buster-check-embed-elements-XXXXXX";
+    const bool created = mkdtemp(directory) != NULL;
+    char source_path[192];
+    char executable[192];
+    char out[192];
+    char err[192];
+    char clang_err[192];
+    snprintf(source_path, sizeof(source_path), "%s/elements.c", directory);
+    snprintf(executable, sizeof(executable), "%s/elements", directory);
+    snprintf(out, sizeof(out), "%s/out", directory);
+    snprintf(err, sizeof(err), "%s/err", directory);
+    snprintf(clang_err, sizeof(clang_err), "%s/clang-err", directory);
+    char source[2048];
+    snprintf(source, sizeof(source),
+        "static const int a[]={\n#embed \"%s\"\n};\n"
+        "struct S{int a,b;} s={\n#embed \"%s\" limit(2)\n};\n"
+        "long l[]={\n#embed \"%s\" prefix(-1,) suffix(,300)\n};\n"
+        "static int f(void){int e[]={\n#embed \"%s\"\n};return e[1]+e[6]+(int)sizeof e;}\n"
+        "int main(void){return a[3]!=128||a[5]!=255||sizeof a!=28||s.a!=0||s.b!=1||l[0]!=-1||l[6]!=255||l[8]!=300||f()!=71;}\n",
+        resource, resource, resource, resource);
+    const bool written = created && parse_test_write(source_path, source, strlen(source));
+    check_test_expect(test, written, "embed elements driver source fixture");
+    Arena scratch = arena_reserve(UINT64_C(1) << 16);
+    const char* const standards[] = { "-std=c17", "-std=c23" };
+    for (uint32_t i = 0; written && i < BUSTER_ARRAY_LENGTH(standards); i += 1)
+    {
+        char* compile[] = { "/proc/self/exe", (char*)standards[i], "-o", executable, source_path, NULL };
+        char* run[] = { executable, NULL };
+        const bool compiled = object_test_run(compile, out, err) == 0;
+        arena_pop_to(&scratch, 0);
+        const String8 diagnostics = compiled ? object_test_read_file(&scratch, err) : (String8){ 0 };
+        check_test_expect(test, compiled && object_test_run(run, out, clang_err) == 0,
+                          "the driver compiles and runs #embed into int and long arrays and a struct's members (#4374)");
+        if (clang != NULL && compiled)
+        {
+            char* oracle[] = { (char*)clang, (char*)standards[i], "-fsyntax-only", source_path, NULL };
+            const bool ran = object_test_run(oracle, out, clang_err) == 0;
+            const String8 expected = ran ? object_test_read_file(&scratch, clang_err) : (String8){ 0 };
+            uint32_t ours = 0;
+            uint32_t theirs = 0;
+            for (uint64_t at = 0; diagnostics.pointer != NULL && at + 8 <= diagnostics.length; at += 1)
+            {
+                ours += memcmp(diagnostics.pointer + at, "warning:", 8) == 0;
+            }
+            for (uint64_t at = 0; expected.pointer != NULL && at + 8 <= expected.length; at += 1)
+            {
+                theirs += memcmp(expected.pointer + at, "warning:", 8) == 0;
+            }
+            check_test_expect(test, ran && ours == theirs && ours == (i == 0 ? 4u : 0u),
+                              "the driver's #embed element warnings are Clang's: -Wc23-extensions before C23 alone");
+        }
+    }
+    arena_release(&scratch);
+    unlink(source_path);
+    unlink(executable);
+    unlink(out);
+    unlink(err);
+    unlink(clang_err);
+    if (created)
+    {
+        rmdir(directory);
+    }
+}
+
+static void check_embed_test_elements(CheckTest* test, const char* resource, const char* empty, const char* clang, CLanguage language)
+{
+    check_embed_test_elements_driver(test, resource, clang);
+    char source[4096];
+    snprintf(source, sizeof(source),
+        "int wider[]={\n#embed \"%s\"\n};\n"
+        "const long longs[]={\n#embed \"%s\" limit(3) prefix(-1,) suffix(,300)\n};\n"
+        "short none[]={\n#embed \"%s\" prefix(7,) if_empty(9)\n};\n"
+        "unsigned offset_words[]={\n#embed \"%s\" clang::offset(4)\n};\n"
+        "struct Pair{int a;int b;} pair={\n#embed \"%s\" limit(2)\n};\n"
+        "struct Mixed{unsigned char c[2];short s;float f;double d;} mixed={\n#embed \"%s\" limit(5)\n};\n"
+        "int designated_words[4]={[1]=\n#embed \"%s\" limit(2)\n};\n"
+        "long rows[][2]={\n#embed \"%s\" limit(3)\n};\n"
+        "volatile unsigned char volatile_bytes[]={\n#embed \"%s\" limit(2)\n};\n"
+        "signed char signed_words[2][2]={\n#embed \"%s\" clang::offset(3) limit(3)\n};\n",
+        resource, resource, empty, resource, resource, resource, resource, resource, resource, resource);
+    static const CheckInitExpected expected[] = {
+        {
+            .name = "wider",
+            .bytes = { 0, 0, 0, 0, 1, 0, 0, 0, 127, 0, 0, 0, 128, 0, 0, 0, 254, 0, 0, 0, 255, 0, 0, 0, 42, 0, 0, 0 },
+            .size = 28,
+            .class = BUSTER_LINK_CLASS_DATA,
+        },
+        {
+            .name = "longs",
+            .bytes = { 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 127, 0, 0, 0, 0, 0, 0, 0,
+                       44, 1, 0, 0, 0, 0, 0, 0 },
+            .size = 40,
+            .class = BUSTER_LINK_CLASS_RODATA,
+        },
+        {
+            .name = "none",
+            .bytes = { 9, 0 },
+            .size = 2,
+            .class = BUSTER_LINK_CLASS_DATA,
+        },
+        {
+            .name = "offset_words",
+            .bytes = { 254, 0, 0, 0, 255, 0, 0, 0, 42, 0, 0, 0 },
+            .size = 12,
+            .class = BUSTER_LINK_CLASS_DATA,
+        },
+        {
+            .name = "pair",
+            .bytes = { 0, 0, 0, 0, 1, 0, 0, 0 },
+            .size = 8,
+            .class = BUSTER_LINK_CLASS_DATA,
+        },
+        {
+            // c {0, 1}, s 127, f 128.0f, d 254.0.
+            .name = "mixed",
+            .bytes = { 0, 1, 127, 0, 0, 0, 0, 0x43, 0, 0, 0, 0, 0, 0xC0, 0x6F, 0x40 },
+            .size = 16,
+            .class = BUSTER_LINK_CLASS_DATA,
+        },
+        {
+            .name = "designated_words",
+            .bytes = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0 },
+            .size = 16,
+            .class = BUSTER_LINK_CLASS_DATA,
+        },
+        {
+            .name = "rows",
+            .bytes = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+            .size = 32,
+            .class = BUSTER_LINK_CLASS_DATA,
+        },
+        {
+            .name = "volatile_bytes",
+            .bytes = { 0, 1 },
+            .size = 2,
+            .class = BUSTER_LINK_CLASS_DATA,
+        },
+        {
+            .name = "signed_words",
+            .bytes = { 128, 254, 255, 0 },
+            .size = 4,
+            .class = BUSTER_LINK_CLASS_DATA,
+        },
+    };
+    check_init_test_source_language(test, source, expected, BUSTER_ARRAY_LENGTH(expected), true, true, clang, language);
+    // Each element converts to _Bool, 0 or 1. Clang 23 copies a static _Bool array's resource bytes raw (127 here),
+    // which no _Bool holds, so its object is no oracle for this one.
+    static const CheckInitExpected flags[] = {
+        {
+            .name = "flags",
+            .bytes = { 0, 1, 1 },
+            .size = 3,
+            .class = BUSTER_LINK_CLASS_DATA,
+        },
+    };
+    snprintf(source, sizeof(source), "_Bool flags[]={\n#embed \"%s\" limit(3)\n};\n", resource);
+    check_init_test_source_language(test, source, flags, BUSTER_ARRAY_LENGTH(flags), true, true, NULL, language);
+    snprintf(source, sizeof(source), "struct Bits{int a:3;int b:5;} bits={\n#embed \"%s\" limit(2)\n};\n", resource);
+    check_init_test_source_language(test, source, NULL, 0, false, false, NULL, language);
+    snprintf(source, sizeof(source), "int* pointers[]={\n#embed \"%s\" limit(2)\n};\n", resource);
+    check_init_test_source_language(test, source, NULL, 0, false, false, NULL, language);
+    snprintf(source, sizeof(source),
+        "int tested(int x){int a[9]={\n#embed \"%s\" prefix(9,) suffix(,8)\n};"
+        "long b[]={\n#embed \"%s\"\n};"
+        "unsigned short c[64]={\n#embed \"%s\" prefix(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,)\n};"
+        "struct{short s;float f;unsigned char c[2];double d;_Bool e;} m={\n#embed \"%s\" limit(5) suffix(,3)\n};"
+        "volatile int v[]={\n#embed \"%s\" limit(2)\n};"
+        "unsigned u=(unsigned)x;"
+        "return a[u%%9]+(int)b[u%%7]+c[u%%64]+c[(u+30)%%64]+m.s+(int)m.f+m.c[1]+(int)m.d+m.e+v[u%%2]+(int)(sizeof a+sizeof b);}\n",
+        resource, resource, resource, resource, resource);
+    check_test_program_source(test, source, "automatic embed elements wider than bytes, struct members and a volatile array", clang);
+}
+
 static void check_test_embed_initializers(CheckTest* test, const char* clang)
 {
     char directory[] = "/tmp/buster-check-embed-XXXXXX";
@@ -330,8 +510,7 @@ static void check_test_embed_initializers(CheckTest* test, const char* clang)
         const CLanguage language = { .standard = 2023, .gnu = true };
         check_init_test_source_language(test, source, expected, BUSTER_ARRAY_LENGTH(expected), true, true, clang, language);
         check_embed_test_compact(test, resource, bytes, 3, true);
-        snprintf(source, sizeof(source), "int wider[]={\n#embed \"%s\"\n};\n", resource);
-        check_init_test_source_language(test, source, NULL, 0, false, false, NULL, language);
+        check_embed_test_elements(test, resource, empty, clang, language);
         snprintf(source, sizeof(source), "unsigned char ranged[10]={[0 ... 3]=\n#embed \"%s\"\n};\n", resource);
         check_init_test_source_language(test, source, NULL, 0, false, false, NULL, language);
         snprintf(source, sizeof(source), "unsigned char changed[]={\n#embed \"%s\" prefix(+)\n};\n", resource);

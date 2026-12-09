@@ -36,9 +36,12 @@ static ForeignLinkResult foreign_link_object_unwind(const ForeignLink* output, c
     const ImportObject* object = &output->objects[id];
     if (input->library == 0 && (input->discarded != 0 || input->excluded_allocated))
     {
-        for (uint32_t r = 0; result.error == FOREIGN_LINK_ERROR_NONE && r < input->relocation_count; r += 1)
+        const uint32_t eh = input->eh_frame_section;
+        const bool fast_eh = eh != UINT32_MAX;
+        const uint32_t reloc_count = fast_eh ? (eh != 0 && input->eh_frame_rela_section != 0 ? 1 : 0) : input->relocation_count;
+        for (uint32_t r = 0; result.error == FOREIGN_LINK_ERROR_NONE && r < reloc_count; r += 1)
         {
-            const uint32_t section = input->relocations[r];
+            const uint32_t section = fast_eh ? input->eh_frame_rela_section : input->relocations[r];
             const Elf64_Shdr header = import_section_header(&input->elf, section);
             const AtomId atom = object->section_atoms[header.sh_info];
             if (atom != 0 && output->link.atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME)
@@ -151,10 +154,33 @@ static String8 foreign_link_relocation_bytes(const ForeignLink* output, const Fo
     return result;
 }
 
-static ForeignLinkResult foreign_link_finish_unwind(ForeignLink* output, const Foreign* foreign)
+static ForeignLinkResult foreign_link_finish_unwind(ForeignLink* output, const Foreign* foreign, Arena* arena)
 {
     ForeignLinkResult result = { 0 };
     Link* link = &output->link;
+    bool any_changed = false;
+    for (uint32_t id = 1; output->unwind != 0 && !any_changed && id < foreign->object_count; id += 1)
+    {
+        for (const ForeignLinkUnwind* frame = output->unwind[id]; !any_changed && frame != 0; frame = frame->next)
+        {
+            any_changed = frame->plan.bytes.length != frame->plan.old_length;
+        }
+    }
+    output->unwind_has_changed = any_changed;
+    output->unwind_has_global_changed = false;
+    output->unwind_changed_symbol = 0;
+    if (any_changed)
+    {
+        output->unwind_changed_symbol = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, foreign->object_count);
+        if (output->unwind_changed_symbol == 0)
+        {
+            result.error = FOREIGN_LINK_ERROR_MEMORY;
+        }
+        else
+        {
+            memset(output->unwind_changed_symbol, 0, (uint64_t)foreign->object_count * sizeof(uint32_t));
+        }
+    }
     for (uint32_t id = 1; output->unwind != 0 && result.error == FOREIGN_LINK_ERROR_NONE && id < foreign->object_count; id += 1)
     {
         const ForeignObject* input = &foreign->objects[id];
@@ -162,6 +188,7 @@ static ForeignLinkResult foreign_link_finish_unwind(ForeignLink* output, const F
         for (ForeignLinkUnwind* frame = output->unwind[id]; result.error == FOREIGN_LINK_ERROR_NONE && frame != 0; frame = frame->next)
         {
             const AtomId atom = object->section_atoms[frame->section];
+            const bool frame_changed = frame->plan.bytes.length != frame->plan.old_length;
             for (uint32_t index = 1; result.error == FOREIGN_LINK_ERROR_NONE && index < object->symbol_count; index += 1)
             {
                 const SymbolId target = object->symbols[index];
@@ -203,6 +230,22 @@ static ForeignLinkResult foreign_link_finish_unwind(ForeignLink* output, const F
                             result.import.section = frame->section;
                         }
                     }
+                    const SymbolId surviving = object->symbols[index];
+                    if (frame_changed && result.error == FOREIGN_LINK_ERROR_NONE && surviving != 0 && link->symbols.atom[surviving] == atom)
+                    {
+                        if (link->atoms.unit[atom] != id || (link->symbols.flags[surviving] & BUSTER_LINK_SYMBOL_LOCAL) == 0)
+                        {
+                            output->unwind_has_global_changed = true;
+                        }
+                        else if (output->unwind_changed_symbol[id] == 0)
+                        {
+                            output->unwind_changed_symbol[id] = index;
+                        }
+                        else if (output->unwind_changed_symbol[id] != index)
+                        {
+                            output->unwind_changed_symbol[id] = UINT32_MAX;
+                        }
+                    }
                 }
             }
             link->atoms.bytes[atom] = (uint8_t*)frame->plan.bytes.pointer;
@@ -216,33 +259,89 @@ static ForeignLinkResult foreign_link_finish_unwind(ForeignLink* output, const F
 static ImportResult foreign_link_unwind_references(const ForeignLink* output, const Foreign* foreign, uint32_t id, uint32_t section, String8 entries)
 {
     ImportResult result = { 0 };
-    const Link* link = &output->link;
-    const ImportObject* object = &output->objects[id];
-    for (uint64_t r = 0; output->unwind != 0 && result.error == IMPORT_ERROR_NONE && r < entries.length / sizeof(Elf64_Rela); r += 1)
+    if (output->unwind != 0 && output->unwind_has_changed)
     {
-        Elf64_Rela relocation;
-        memcpy(&relocation, entries.pointer + r * sizeof(Elf64_Rela), sizeof(relocation));
-        const uint32_t type = (uint32_t)ELF64_R_TYPE(relocation.r_info);
-        if (relocation.r_addend == 0 || type == R_X86_64_NONE)
+        const Link* link = &output->link;
+        const ImportObject* object = &output->objects[id];
+        const uint32_t only_local = !output->unwind_has_global_changed && output->unwind_changed_symbol != 0 ? output->unwind_changed_symbol[id] : UINT32_MAX;
+        const uint64_t total = entries.length / sizeof(Elf64_Rela);
+        if (only_local == 0)
         {
-            continue;
+            // No surviving local or global symbol references a resized .eh_frame in this object.
         }
-        const uint64_t index = ELF64_R_SYM(relocation.r_info);
-        const SymbolId target = index < object->symbol_count ? object->symbols[index] : 0;
-        const AtomId atom = link->symbols.atom[target];
-        const uint32_t owner = link->atoms.unit[atom];
-        bool changed = false;
-        for (const ForeignLinkUnwind* frame = owner < foreign->object_count ? output->unwind[owner] : 0; frame != 0 && !changed; frame = frame->next)
+        else if (only_local != UINT32_MAX)
         {
-            changed = output->objects[owner].section_atoms[frame->section] == atom && frame->plan.bytes.length != frame->plan.old_length;
+            const __m512i target_sym = _mm512_set1_epi64((long long)only_local);
+            const __m512i low32 = _mm512_set1_epi64(BUSTER_IMPORT_LOW32);
+            uint64_t first = 0;
+            while (result.error == IMPORT_ERROR_NONE && first + BUSTER_IMPORT_BATCH <= total)
+            {
+                __m512i infos;
+                __m512i addends;
+                import_load_records3_words12(entries.pointer + first * sizeof(Elf64_Rela), BUSTER_IMPORT_BATCH, &infos, &addends);
+                const __m512i syms = _mm512_srli_epi64(infos, 32);
+                const __m512i types = _mm512_and_si512(infos, low32);
+                const __mmask8 hit = _mm512_cmpeq_epi64_mask(syms, target_sym) & _mm512_test_epi64_mask(types, types) & _mm512_test_epi64_mask(addends, addends);
+                if (hit != 0)
+                {
+                    const uint64_t r = first + (uint32_t)__builtin_ctz(hit);
+                    Elf64_Rela relocation;
+                    memcpy(&relocation, entries.pointer + r * sizeof(Elf64_Rela), sizeof(relocation));
+                    result = import_fail(IMPORT_ERROR_UNSUPPORTED, r * sizeof(Elf64_Rela));
+                    result.section = section;
+                    result.relocation = (uint32_t)r;
+                    result.symbol = (uint32_t)ELF64_R_SYM(relocation.r_info);
+                    result.type = (uint32_t)ELF64_R_TYPE(relocation.r_info);
+                }
+                first += BUSTER_IMPORT_BATCH;
+            }
+            for (; result.error == IMPORT_ERROR_NONE && first < total; first += 1)
+            {
+                Elf64_Rela relocation;
+                memcpy(&relocation, entries.pointer + first * sizeof(Elf64_Rela), sizeof(relocation));
+                const uint32_t type = (uint32_t)ELF64_R_TYPE(relocation.r_info);
+                if (relocation.r_addend != 0 && type != R_X86_64_NONE && ELF64_R_SYM(relocation.r_info) == only_local)
+                {
+                    result = import_fail(IMPORT_ERROR_UNSUPPORTED, first * sizeof(Elf64_Rela));
+                    result.section = section;
+                    result.relocation = (uint32_t)first;
+                    result.symbol = only_local;
+                    result.type = type;
+                }
+            }
         }
-        if (changed)
+        else
         {
-            result = import_fail(IMPORT_ERROR_UNSUPPORTED, r * sizeof(Elf64_Rela));
-            result.section = section;
-            result.relocation = (uint32_t)r;
-            result.symbol = (uint32_t)index;
-            result.type = type;
+            for (uint64_t r = 0; result.error == IMPORT_ERROR_NONE && r < total; r += 1)
+            {
+                Elf64_Rela relocation;
+                memcpy(&relocation, entries.pointer + r * sizeof(Elf64_Rela), sizeof(relocation));
+                const uint32_t type = (uint32_t)ELF64_R_TYPE(relocation.r_info);
+                if (relocation.r_addend == 0 || type == R_X86_64_NONE)
+                {
+                    continue;
+                }
+                const uint64_t index = ELF64_R_SYM(relocation.r_info);
+                const SymbolId target = index < object->symbol_count ? object->symbols[index] : 0;
+                const AtomId atom = link->symbols.atom[target];
+                bool changed = false;
+                if (link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME)
+                {
+                    const uint32_t owner = link->atoms.unit[atom];
+                    for (const ForeignLinkUnwind* frame = owner < foreign->object_count ? output->unwind[owner] : 0; frame != 0 && !changed; frame = frame->next)
+                    {
+                        changed = output->objects[owner].section_atoms[frame->section] == atom && frame->plan.bytes.length != frame->plan.old_length;
+                    }
+                }
+                if (changed)
+                {
+                    result = import_fail(IMPORT_ERROR_UNSUPPORTED, r * sizeof(Elf64_Rela));
+                    result.section = section;
+                    result.relocation = (uint32_t)r;
+                    result.symbol = (uint32_t)index;
+                    result.type = type;
+                }
+            }
         }
     }
     return result;

@@ -46,12 +46,12 @@ requirements. [Command index](README.md).
   It runs on the lanes its objects pay for (#594, `foreign_driver_lanes`): one,
   and one more per 3 MB of its objects, at most 8 and one per core of the CPUs
   it may run on, which lane 0 decides by opening the command line's first inputs
-  (`foreign_open_first`), so that a link of a few objects runs on one lane; or
-  with `--lanes N` on N, at most one per CPU. Its session (#905, `lane.c`)
-  creates the most lanes it may take once, after its arguments and before any
-  input is opened, none for `--lanes 1` or one CPU, its lane 1 counting the
-  cores without `--lanes` (`BUSTER_LANE_SESSION_PER_CORE`), and runs it on one
-  lane if they can't start, `--lanes` or not.
+  (`foreign_open_first`) before starting session threads, so that a link of a
+  few objects runs on one lane with zero worker threads (#4273); or with
+  `--lanes N` on N, at most one per CPU. Its session (#905, `lane.c`) creates
+  only the chosen lanes once (`0` threads for 1 lane or one CPU), its lane 1
+  counting the cores without `--lanes` (`BUSTER_LANE_SESSION_PER_CORE`), and
+  runs it on one lane if they can't start, `--lanes` or not.
   On more than one lane on the vector path, the conversion
   (`foreign_link.c`) runs its global names, objects' maps, relocations and
   `link_check_lanes` (`link.c`) on that many lanes (`foreign_link_lanes.c`,
@@ -85,3 +85,9 @@ requirements. [Command index](README.md).
   `--as-needed`, needed in one round, the second's name going to a third
   library, needed beside the first, as both linkers link it. A script names a
   library by a quoted name with spaces (#4199).
+  `SHF_LINK_ORDER` sections (#4305) are ordered by their linked sections'
+  addresses, and kept by section GC exactly when those are, as lld keeps them;
+  `foreign_link_order_test.c` (`tests/foreign/link-order`) links the issue's
+  reproducers and its own tables as static executables, static PIEs and shared
+  libraries, with and without GC, on both paths and one and three lanes, and
+  with `--cross-check` against GNU ld and lld.

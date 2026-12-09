@@ -14,6 +14,8 @@
 // participate in the same closure as ordinary code. The original EH atom is a non-root placeholder: an explicit
 // reference to it keeps its entire record graph conservatively. Automatic roots also include dynamic exports/init/
 // fini, command-line -u, and SHF_GNU_RETAIN. Init/fini fragments and arrays remain the marker's implicit roots.
+// An SHF_LINK_ORDER section and its sh_link section are edges of each other (foreign_link_orders, #4305): the metadata
+// is no root and lives exactly when its code does, as lld keeps it.
 //
 // After closure, foreign_unwind_prune replays the original ELF records with dead code sections removed. It rewrites
 // CIE distances and relocation offsets, using the same validated encodings as the COMDAT producer. Current-offset
@@ -48,6 +50,8 @@ struct ForeignGcLinkState
     bool needs_unwind_graph;
     ForeignGcRoots roots;
     ForeignGcEdges edges;
+    // The SHF_LINK_ORDER pairs (foreign_link_orders): each dependent and its linked atom are one another's edges.
+    ForeignLinkOrders orders;
     Link graph;
     ForeignGc marked;
     AtomId* atoms;
@@ -369,6 +373,20 @@ static ForeignLinkResult foreign_gc_link_graph(ForeignGcLinkState* state, const 
             }
         }
     }
+    for (uint32_t i = 0; result.error == FOREIGN_LINK_ERROR_NONE && i < state->orders.count; i += 1)
+    {
+        const AtomId dependent = state->orders.dependent[i];
+        const AtomId linked = state->orders.linked[i];
+        if (dependent >= link->atoms.count || linked >= link->atoms.count)
+        {
+            result.error = FOREIGN_LINK_ERROR_INPUT;
+        }
+        else
+        {
+            offsets[(uint64_t)dependent + 1] += 1;
+            offsets[(uint64_t)linked + 1] += 1;
+        }
+    }
     uint64_t edges = 0;
     for (uint32_t atom = 0; result.error == FOREIGN_LINK_ERROR_NONE && atom < atoms->count; atom += 1)
     {
@@ -423,6 +441,15 @@ static ForeignLinkResult foreign_gc_link_graph(ForeignGcLinkState* state, const 
                 }
             }
         }
+    }
+    for (uint32_t i = 0; result.error == FOREIGN_LINK_ERROR_NONE && i < state->orders.count; i += 1)
+    {
+        const AtomId dependent = state->orders.dependent[i];
+        const AtomId linked = state->orders.linked[i];
+        targets[cursors[linked]] = dependent;
+        cursors[linked] += 1;
+        targets[cursors[dependent]] = linked;
+        cursors[dependent] += 1;
     }
     return result;
 }
@@ -640,6 +667,13 @@ static ForeignLinkResult foreign_gc_link_copy(ForeignLink* output, const Foreign
             {
                 result.error = FOREIGN_LINK_ERROR_LINK;
             }
+            // Its input section's name, borrowed from the input as the conversion's is: what a __start_ or __stop_ run
+            // the writer bounds (a deferred SHF_LINK_ORDER group's) and a note section are found by.
+            const String8 section = original->atoms.section[atom];
+            if (result.error == FOREIGN_LINK_ERROR_NONE && section.length != 0 && !link_set_atom_section(link, state->atoms[atom], section))
+            {
+                result.error = FOREIGN_LINK_ERROR_LINK;
+            }
         }
     }
     for (SymbolId symbol = 1; result.error == FOREIGN_LINK_ERROR_NONE && symbol < original->symbols.count; symbol += 1)
@@ -833,8 +867,14 @@ static ForeignLinkResult foreign_gc_link(ForeignLink* output, const Foreign* for
     {
         result = foreign_gc_link_frames(&state, foreign, input, path, scratch.arena);
     }
+    // An SHF_LINK_ORDER section is no root: it is live exactly when its linked section is, as lld keeps it (GNU ld also
+    // keeps every one that a __start_ or __stop_ reference names), and keeps that section live in turn.
+    if (result.error == FOREIGN_LINK_ERROR_NONE)
+    {
+        result = foreign_link_orders(foreign, input->objects, scratch.arena, &state.orders);
+    }
     const ForeignGcEdges* edges = 0;
-    if (result.error == FOREIGN_LINK_ERROR_NONE && state.needs_unwind_graph)
+    if (result.error == FOREIGN_LINK_ERROR_NONE && (state.needs_unwind_graph || state.orders.count != 0))
     {
         result = foreign_gc_link_graph(&state, input, scratch.arena);
         edges = &state.edges;

@@ -2009,7 +2009,10 @@ MSan and TSan need room for shadow/fake-stack memory and runtime threads; even
 standalone UBSan needs address space to report allocation failures. In particular,
 `RLIMIT_AS=0` caused the UBSan runtime to overflow its stack and fail to mmap its
 diagnostic buffer instead of reporting the compiler's intended reservation failure.
-Ordinary builds retain the actual OS-limit tests. No detector is disabled for these
+Ordinary builds retain the actual OS-limit tests. Their reservation check's child
+maps 1 MiB of stack before it lowers `RLIMIT_AS` to 0, which stops the stack
+growing too: with only the pages its parent had mapped, the driver's 212 KB frame
+faulted in cloud containers (#4527); a signal death is reported as one. No detector is disabled for these
 cases; injection controls are absent from normal builds. The injected limits are
 process-wide, since lanes reserve arenas and start on their own threads.
 A few fixtures run generated programs with FS pointing at the program's own TLS

@@ -64,7 +64,11 @@ static TapeReport* tape_report_of(TapeCC* cc)
     if (cc->report == NULL)
     {
         TapeReport* const report = (TapeReport*)tape_arena_bump(cc->arena, sizeof(TapeReport), 8);
-        char* const text = report != NULL ? (char*)tape_arena_span(cc->arena, BUSTER_TAPE_REPORT_BYTES) : NULL;
+        char* const text = report != NULL
+                               ? ((cc->arena->spans != NULL && cc->arena->spans->report_text != NULL)
+                                      ? cc->arena->spans->report_text
+                                      : (char*)tape_arena_span(cc->arena, BUSTER_TAPE_REPORT_BYTES))
+                               : NULL;
         if (text != NULL)
         {
             *report = (TapeReport){ .text = text, .last_stack = BUSTER_TAPE_REPORT_NO_STACK };
@@ -232,8 +236,8 @@ struct TapeReportSnippet
     uint32_t range_count;
     uint32_t ranges[2][2];     // bytes [begin, end)
     uint32_t insertion_count;
-    uint32_t insertions[2];
-    const char* inserted[2];
+    uint32_t insertions[3];
+    const char* inserted[3];
 };
 
 static uint32_t tape_report_digits(uint32_t value)
@@ -463,10 +467,427 @@ static void tape_report_shift(TapeCC* cc, uint32_t first, uint32_t last, uint32_
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// -Wstring-plus-int: single-line and multi-line concatenated string literal + integer, in clang's exact layout.
+
+static const char* tape_report_int_type_name(uint32_t bare)
+{
+    const char* name = NULL;
+    switch (bare)
+    {
+        case BUSTER_TAPE_T_INT: name = "int"; break;
+        case BUSTER_TAPE_T_UINT: name = "unsigned int"; break;
+        case BUSTER_TAPE_T_LONG: name = "long"; break;
+        case BUSTER_TAPE_T_ULONG: name = "unsigned long"; break;
+        case BUSTER_TAPE_T_LLONG: name = "long long"; break;
+        case BUSTER_TAPE_T_ULLONG: name = "unsigned long long"; break;
+        default: break;
+    }
+    return name;
+}
+
+// Expand one source line into plain ASCII `shown` + byte-to-column map `columns`. Returns false if not plain text.
+static bool tape_report_expand_line(const uint8_t* line, uint32_t length, char* shown, uint16_t* columns, uint32_t* out_col)
+{
+    uint32_t column = 0u;
+    uint32_t tab_end = 0u;
+    bool plain = length <= BUSTER_TAPE_REPORT_LINE;
+    for (uint32_t i = 0u; plain && i < length; i += 1u)
+    {
+        const uint8_t byte = line[i];
+        columns[i] = (uint16_t)column;
+        if (byte == '\t')
+        {
+            const uint32_t spaces = BUSTER_TAPE_REPORT_TAB - (i - tab_end) % BUSTER_TAPE_REPORT_TAB;
+            memset(shown + column, ' ', spaces);
+            column += spaces;
+            tab_end = i + 1u;
+        }
+        else
+        {
+            plain = byte >= 32u && byte < 127u;
+            shown[column] = (char)byte;
+            column += 1u;
+        }
+    }
+    if (plain && column <= UINT16_MAX)
+    {
+        columns[length] = (uint16_t)column;
+        *out_col = column;
+    }
+    else
+    {
+        plain = false;
+    }
+    return plain;
+}
+
+static void tape_report_string_plus_one(TapeCC* cc, uint32_t s_first, uint32_t s_last, uint32_t op_tok, uint32_t r_first, uint32_t r_last, uint32_t bare_type)
+{
+    const Tape* const tape = cc->tape;
+    TapeReport* const report = tape_report_of(cc);
+    const char* const tname = tape_report_int_type_name(bare_type);
+    TapeReportSpot s0_spot;
+    TapeReportSpot sl_spot;
+    TapeReportSpot op_spot;
+    TapeReportSpot r0_spot;
+    TapeReportSpot rl_spot;
+    bool ok = report != NULL && tname != NULL && !tape->report_mapped &&
+              tape_report_spot(cc, s_first, &s0_spot) && tape_report_spot(cc, s_last, &sl_spot) &&
+              tape_report_spot(cc, op_tok, &op_spot) && tape_report_spot(cc, r_first, &r0_spot) &&
+              tape_report_spot(cc, r_last, &rl_spot) &&
+              s0_spot.inclusion == op_spot.inclusion && sl_spot.inclusion == op_spot.inclusion &&
+              r0_spot.inclusion == op_spot.inclusion && rl_spot.inclusion == op_spot.inclusion &&
+              s0_spot.place <= sl_spot.place && sl_spot.place + sl_spot.length <= op_spot.place &&
+              op_spot.place + op_spot.length <= r0_spot.place && r0_spot.place <= rl_spot.place;
+    // Reject any character literal token inside the right operand (would also trigger -Wstring-plus-char).
+    for (uint32_t t = r_first; ok && t <= r_last; t += 1u)
+    {
+        TapeReportSpot rs;
+        ok = tape_report_spot(cc, t, &rs) && rs.inclusion == op_spot.inclusion;
+        if (ok)
+        {
+            const uint8_t* const tx = tape->front_text + rs.place;
+            uint32_t p = 0u;
+            while (p < rs.length && p < 2u && (tx[p] == 'L' || tx[p] == 'u' || tx[p] == 'U' || tx[p] == '8'))
+            {
+                p += 1u;
+            }
+            if (p < rs.length && tx[p] == '\'')
+            {
+                ok = false;
+            }
+        }
+    }
+    const TapeInclusion* const inclusion = ok ? tape->inclusions + op_spot.inclusion : NULL;
+    uint32_t op_num = 0u;
+    uint32_t op_lstart = 0u;
+    uint32_t op_llen = 0u;
+    uint32_t s0_num = 0u;
+    uint32_t s0_lstart = 0u;
+    uint32_t s0_llen = 0u;
+    ok = ok && tape_report_line(tape, inclusion, op_spot.place, &op_num, &op_lstart, &op_llen) &&
+         tape_report_line(tape, inclusion, s0_spot.place, &s0_num, &s0_lstart, &s0_llen);
+    ok = ok && r0_spot.place >= op_lstart && rl_spot.place + rl_spot.length <= op_lstart + op_llen &&
+         s0_num <= op_num && op_num - s0_num < BUSTER_TAPE_REPORT_LINES;
+    // Collect line boundaries for multi-line string literals (e.g. musl iconv.c).
+    uint32_t line_starts[BUSTER_TAPE_REPORT_LINES];
+    uint32_t line_lens[BUSTER_TAPE_REPORT_LINES];
+    const uint32_t nlines = ok ? (op_num - s0_num + 1u) : 0u;
+    if (ok && nlines > 1u)
+    {
+        uint32_t cur = s0_lstart;
+        const uint32_t inc_end = inclusion->text + inclusion->text_length;
+        for (uint32_t li = 0u; ok && li < nlines; li += 1u)
+        {
+            uint32_t ln = 0u;
+            uint32_t ls = 0u;
+            uint32_t ll = 0u;
+            ok = cur < inc_end && tape_report_line(tape, inclusion, cur, &ln, &ls, &ll) && ln == s0_num + li;
+            if (ok)
+            {
+                line_starts[li] = ls;
+                line_lens[li] = ll;
+                cur = ls + ll;
+                if (cur < inc_end && tape->front_text[cur] == '\r')
+                {
+                    cur += 1u;
+                }
+                if (cur < inc_end && tape->front_text[cur] == '\n')
+                {
+                    cur += 1u;
+                }
+            }
+        }
+        ok = ok && line_starts[nlines - 1u] == op_lstart && line_lens[nlines - 1u] == op_llen;
+    }
+    if (!ok)
+    {
+        tape_cc_bail(cc, BUSTER_TAPE_REPORT_REASON("a token not written where it lies, or not on the caret's line"));
+    }
+    else if (inclusion->system == 0u)
+    {
+        const char* const path = (const char*)tape->report_names + inclusion->path;
+        const uint32_t column = op_spot.place - op_lstart + 1u;
+        tape_report_stack(cc, report, op_spot.inclusion);
+        tape_report_format(cc, report, "%.*s:%u:%u: warning: adding '%s' to a string does not append to the string [-Wstring-plus-int]\n",
+                           (int)inclusion->path_length, path, op_num, column, tname);
+        if (nlines == 1u)
+        {
+            TapeReportSnippet snippet = {
+                .line = tape->front_text + op_lstart,
+                .length = op_llen,
+                .number = op_num,
+                .caret = op_spot.place - op_lstart,
+                .range_count = 1,
+                .ranges = { { s0_spot.place - op_lstart, rl_spot.place + rl_spot.length - op_lstart }, { 0, 0 } },
+            };
+            tape_report_snippet(cc, report, &snippet);
+            tape_report_format(cc, report, "%.*s:%u:%u: note: use array indexing to silence this warning\n",
+                               (int)inclusion->path_length, path, op_num, column);
+            snippet.range_count = 0;
+            snippet.insertion_count = 3;
+            snippet.insertions[0] = s0_spot.place - op_lstart;
+            snippet.insertions[1] = op_spot.place - op_lstart;
+            snippet.insertions[2] = rl_spot.place + rl_spot.length - op_lstart;
+            snippet.inserted[0] = "&";
+            snippet.inserted[1] = "[";
+            snippet.inserted[2] = "]";
+            tape_report_snippet(cc, report, &snippet);
+        }
+        else
+        {
+            uint16_t columns[BUSTER_TAPE_REPORT_LINE + 1u];
+            char shown[BUSTER_TAPE_REPORT_LINE * BUSTER_TAPE_REPORT_TAB + 2u];
+            char marks[BUSTER_TAPE_REPORT_LINE * BUSTER_TAPE_REPORT_TAB + 2u];
+            const uint32_t widest = tape_report_digits(op_num + BUSTER_TAPE_REPORT_LINES);
+            const uint32_t gutter = widest > BUSTER_TAPE_REPORT_GUTTER ? widest : BUSTER_TAPE_REPORT_GUTTER;
+            bool plain = true;
+            // Warning multi-line snippet.
+            for (uint32_t li = 0u; plain && li < nlines; li += 1u)
+            {
+                const uint32_t lnum = s0_num + li;
+                const uint32_t ls = line_starts[li];
+                const uint32_t ll = line_lens[li];
+                const uint8_t* const ltext = tape->front_text + ls;
+                uint32_t scol = 0u;
+                plain = tape_report_expand_line(ltext, ll, shown, columns, &scol);
+                if (plain)
+                {
+                    const uint32_t digits = tape_report_digits(lnum);
+                    tape_report_format(cc, report, "%*s%u | ", (int)(gutter + 1u > digits ? gutter + 1u - digits : 0u), "", lnum);
+                    tape_report_bytes(cc, report, shown, scol);
+                    tape_report_bytes(cc, report, "\n", 1);
+                    uint32_t rstart = li == 0u ? (s0_spot.place - ls) : 0u;
+                    uint32_t rend = li + 1u == nlines ? (rl_spot.place + rl_spot.length - ls) : ll;
+                    while (rstart < ll && (ltext[rstart] == ' ' || ltext[rstart] == '\t'))
+                    {
+                        rstart += 1u;
+                    }
+                    while (rend != 0u && (ltext[rend - 1u] == ' ' || ltext[rend - 1u] == '\t'))
+                    {
+                        rend -= 1u;
+                    }
+                    uint32_t marked = 0u;
+                    if (rstart < rend)
+                    {
+                        const uint32_t c0 = columns[rstart];
+                        const uint32_t c1 = columns[rend];
+                        memset(marks, ' ', c0);
+                        memset(marks + c0, '~', c1 - c0);
+                        marked = c1;
+                    }
+                    if (li + 1u == nlines)
+                    {
+                        const uint32_t caret = columns[op_spot.place - ls];
+                        for (uint32_t i = marked; i < caret; i += 1u)
+                        {
+                            marks[i] = ' ';
+                        }
+                        marks[caret] = '^';
+                        marked = caret + 1u > marked ? caret + 1u : marked;
+                    }
+                    tape_report_format(cc, report, "%*s| ", (int)(gutter + 2u), "");
+                    tape_report_bytes(cc, report, marks, marked);
+                    tape_report_bytes(cc, report, "\n", 1);
+                }
+            }
+            if (!plain)
+            {
+                tape_cc_bail(cc, BUSTER_TAPE_REPORT_REASON("a line that is not plain text"));
+            }
+            else
+            {
+                // Note multi-line snippet with '&' on first line and '[ ... ]' on operator line.
+                tape_report_format(cc, report, "%.*s:%u:%u: note: use array indexing to silence this warning\n",
+                                   (int)inclusion->path_length, path, op_num, column);
+                for (uint32_t li = 0u; li < nlines; li += 1u)
+                {
+                    const uint32_t lnum = s0_num + li;
+                    const uint32_t ls = line_starts[li];
+                    const uint32_t ll = line_lens[li];
+                    const uint8_t* const ltext = tape->front_text + ls;
+                    uint32_t scol = 0u;
+                    (void)tape_report_expand_line(ltext, ll, shown, columns, &scol);
+                    const uint32_t digits = tape_report_digits(lnum);
+                    tape_report_format(cc, report, "%*s%u | ", (int)(gutter + 1u > digits ? gutter + 1u - digits : 0u), "", lnum);
+                    tape_report_bytes(cc, report, shown, scol);
+                    tape_report_bytes(cc, report, "\n", 1);
+                    if (li == 0u)
+                    {
+                        const uint32_t c_amp = columns[s0_spot.place - ls];
+                        memset(marks, ' ', c_amp);
+                        tape_report_format(cc, report, "%*s| ", (int)(gutter + 2u), "");
+                        tape_report_bytes(cc, report, marks, c_amp);
+                        tape_report_bytes(cc, report, "\n", 1);
+                        tape_report_format(cc, report, "%*s| %*s&\n", (int)(gutter + 2u), "", (int)c_amp, "");
+                    }
+                    else if (li + 1u == nlines)
+                    {
+                        const uint32_t c_op = columns[op_spot.place - ls];
+                        const uint32_t c_end = columns[rl_spot.place + rl_spot.length - ls];
+                        const uint32_t marked = c_end > c_op + 1u ? c_end : c_op + 1u;
+                        memset(marks, ' ', marked);
+                        marks[c_op] = '^';
+                        tape_report_format(cc, report, "%*s| ", (int)(gutter + 2u), "");
+                        tape_report_bytes(cc, report, marks, marked);
+                        tape_report_bytes(cc, report, "\n", 1);
+                        const uint32_t gap = c_end > c_op + 1u ? c_end - (c_op + 1u) : 0u;
+                        tape_report_format(cc, report, "%*s| %*s[%*s]\n", (int)(gutter + 2u), "", (int)c_op, "", (int)gap, "");
+                    }
+                }
+            }
+        }
+        report->warnings += 1u;
+    }
+}
+
+static void tape_report_string_plus_expr(TapeCC* cc, uint32_t start, uint32_t end)
+{
+    const uint8_t* const kinds = cc->kinds;
+    const uint32_t count = end - start;
+    const uint32_t sp_count = cc->report_str_plus_count;
+    uint32_t sp_types[8];
+    memcpy(sp_types, cc->report_str_plus_types, sizeof(sp_types));
+    cc->report_str_plus_count = 0u;
+    uint16_t group[BUSTER_TAPE_REPORT_TOKENS];
+    uint16_t partner[BUSTER_TAPE_REPORT_TOKENS];
+    bool ends[BUSTER_TAPE_REPORT_TOKENS];
+    uint16_t stack[BUSTER_TAPE_REPORT_DEPTH];
+    uint32_t depth = 0u;
+    bool ok = cc->bail == NULL && kinds == cc->tape->kinds && start < end && count <= BUSTER_TAPE_REPORT_TOKENS;
+    for (uint32_t i = 0u; ok && i < count; i += 1u)
+    {
+        const uint32_t kind = kinds[start + i];
+        const bool before = i != 0u && ends[i - 1u];
+        group[i] = depth != 0u ? stack[depth - 1u] : UINT16_MAX;
+        partner[i] = UINT16_MAX;
+        ends[i] = false;
+        if (kind == TAPE_LPAREN || kind == TAPE_LBRACKET || kind == TAPE_LBRACE)
+        {
+            ok = depth < BUSTER_TAPE_REPORT_DEPTH;
+            stack[ok ? depth : 0u] = (uint16_t)i;
+            depth += 1u;
+        }
+        else if (kind == TAPE_RPAREN || kind == TAPE_RBRACKET || kind == TAPE_RBRACE)
+        {
+            const uint32_t want = kind == TAPE_RPAREN ? TAPE_LPAREN : (kind == TAPE_RBRACKET ? TAPE_LBRACKET : TAPE_LBRACE);
+            ok = depth != 0u && kinds[start + stack[depth != 0u ? depth - 1u : 0u]] == want;
+            if (ok)
+            {
+                depth -= 1u;
+                const uint32_t open = stack[depth];
+                partner[i] = (uint16_t)open;
+                partner[open] = (uint16_t)i;
+                group[i] = depth != 0u ? stack[depth - 1u] : UINT16_MAX;
+                if (kind == TAPE_RPAREN)
+                {
+                    const uint32_t inner = open + 1u < i ? kinds[start + open + 1u] : TAPE_END;
+                    bool type = inner >= TAPE_KW_VOID && inner <= TAPE_KW_ATOMIC;
+                    if (inner == TAPE_IDENT)
+                    {
+                        const uint32_t ident = cc->data[start + open + 1u];
+                        type = ident < cc->ident_capacity && cc->bindings[ident].kind == TAPE_VALUE_TYPEDEF;
+                    }
+                    const uint32_t outside = open != 0u ? kinds[start + open - 1u] : TAPE_END;
+                    ends[i] = !type || outside == TAPE_KW_SIZEOF || outside == TAPE_KW_ALIGNOF || (open != 0u && ends[open - 1u]);
+                }
+                else
+                {
+                    ends[i] = true;
+                }
+            }
+        }
+        else if (kind == TAPE_IDENT || BUSTER_TAPE_KIND_INT(kind) || kind == TAPE_NUMBER || kind == TAPE_STRING)
+        {
+            ends[i] = true;
+        }
+        else if (kind == TAPE_INC || kind == TAPE_DEC)
+        {
+            ends[i] = before;
+        }
+        else
+        {
+            ok = (kind >= TAPE_COMMA && kind <= TAPE_PIPE_ASSIGN && kind != TAPE_ELLIPSIS) ||
+                 (kind >= TAPE_KW_VOID && kind <= TAPE_KW_ATOMIC && kind != TAPE_KW_TYPEOF && kind != TAPE_KW_AUTO_TYPE) ||
+                 kind == TAPE_KW_SIZEOF || kind == TAPE_KW_ALIGNOF;
+        }
+    }
+    ok = ok && depth == 0u;
+    uint32_t said = 0u;
+    for (uint32_t q = 1u; ok && q < count && cc->bail == NULL; q += 1u)
+    {
+        if (kinds[start + q] == TAPE_PLUS && kinds[start + q - 1u] == TAPE_STRING)
+        {
+            uint32_t s_first = q - 1u;
+            while (s_first > 0u && kinds[start + s_first - 1u] == TAPE_STRING)
+            {
+                s_first -= 1u;
+            }
+            const uint32_t prev_k = s_first > 0u ? kinds[start + s_first - 1u] : TAPE_END;
+            const bool left_clean = s_first == 0u || prev_k == TAPE_LPAREN || prev_k == TAPE_LBRACE || prev_k == TAPE_LBRACKET ||
+                                    prev_k == TAPE_COMMA || prev_k == TAPE_QUESTION || prev_k == TAPE_COLON ||
+                                    (prev_k >= TAPE_ASSIGN && prev_k <= TAPE_PIPE_ASSIGN) ||
+                                    (prev_k >= TAPE_PLUS && prev_k <= TAPE_PIPEPIPE && s_first >= 2u && ends[s_first - 2u]);
+            const uint32_t close = group[q] != UINT16_MAX ? partner[group[q]] : count;
+            uint32_t r = q + 1u;
+            bool going = left_clean && said < sp_count;
+            while (going && r < close)
+            {
+                const uint32_t k = kinds[start + r];
+                if (k == TAPE_LPAREN || k == TAPE_LBRACKET || k == TAPE_LBRACE)
+                {
+                    r = (uint32_t)partner[r] + 1u;
+                }
+                else
+                {
+                    const bool binary = k >= TAPE_STAR && k <= TAPE_PIPEPIPE && ends[r - 1u];
+                    going = !((binary && tape_seq_precedence[k - TAPE_STAR] <= tape_seq_precedence[TAPE_PLUS - TAPE_STAR]) ||
+                              k == TAPE_QUESTION || k == TAPE_COLON || k == TAPE_COMMA ||
+                              (k >= TAPE_ASSIGN && k <= TAPE_PIPE_ASSIGN));
+                    r += going ? 1u : 0u;
+                }
+            }
+            const uint32_t r_first = q + 1u;
+            const uint32_t r_last = r > q + 1u ? r - 1u : 0u;
+            // Require non-empty right operand with no bare identifier (which might carry typedef sugar) or sizeof/_Alignof.
+            bool right_clean = left_clean && said < sp_count && r > q + 1u && !(r_first == r_last && kinds[start + r_first] == TAPE_IDENT);
+            for (uint32_t ti = r_first; right_clean && ti <= r_last; ti += 1u)
+            {
+                const uint32_t tk = kinds[start + ti];
+                right_clean = tk != TAPE_KW_SIZEOF && tk != TAPE_KW_ALIGNOF;
+            }
+            ok = right_clean;
+            if (ok)
+            {
+                tape_report_string_plus_one(cc, start + s_first, start + q - 1u, start + q, start + r_first, start + r_last, sp_types[said]);
+                said += 1u;
+            }
+        }
+    }
+    if (!ok || said != sp_count)
+    {
+        tape_cc_bail(cc, BUSTER_TAPE_REPORT_REASON("a full expression it doesn't read"));
+    }
+}
+
+static __attribute__((noinline, cold)) void tape_report_string_plus_pending(TapeCC* cc, uint32_t bare_type)
+{
+    if (cc->seq_start == UINT32_MAX || cc->kinds != cc->tape->kinds || cc->report_str_plus_count >= 8u)
+    {
+        tape_cc_bail(cc, BUSTER_TAPE_REPORT_REASON("outside a full expression of the window"));
+    }
+    else
+    {
+        cc->report_str_plus_types[cc->report_str_plus_count] = bare_type;
+        cc->report_str_plus_count += 1u;
+    }
+}
+
 // The full expression at window tokens [start, end) has a shift whose operand is a + or a - (tape_report_pending):
 // every such operand of it is said, a shift's left one first, the shifts in the order clang builds them (each when
 // its right operand is complete).
-static __attribute__((noinline, cold)) void tape_report_expression(TapeCC* cc, uint32_t start, uint32_t end)
+static void tape_report_shift_expr(TapeCC* cc, uint32_t start, uint32_t end)
 {
     const uint8_t* const kinds = cc->kinds;
     const uint32_t count = end - start;
@@ -653,6 +1074,27 @@ static __attribute__((noinline, cold)) void tape_report_expression(TapeCC* cc, u
     }
 }
 
+static __attribute__((noinline, cold)) void tape_report_expression(TapeCC* cc, uint32_t start, uint32_t end)
+{
+    if (cc->report_str_plus_count != 0u)
+    {
+        if (cc->report_pending != 0u)
+        {
+            cc->report_pending = 0u;
+            cc->report_str_plus_count = 0u;
+            tape_cc_bail(cc, BUSTER_TAPE_REPORT_REASON("a full expression it doesn't read"));
+        }
+        else
+        {
+            tape_report_string_plus_expr(cc, start, end);
+        }
+    }
+    else
+    {
+        tape_report_shift_expr(cc, start, end);
+    }
+}
+
 // The generator's count of what the full expression being compiled has to say: `token`, a shift, with operands of
 // the shapes `left` and `right`, each + or - of which clang says (tape_cc_precedence_check). Outside a full expression
 // whose tokens the window keeps (a constant's, a type's) nothing can be said.
@@ -673,7 +1115,7 @@ static __attribute__((noinline, cold)) void tape_report_pending(TapeCC* cc, uint
 // note left unsaid (its full expression never ended) leaves the unit.
 static bool tape_report_finish(TapeCC* cc, const CTapeRequest* request)
 {
-    bool ok = cc->report_pending == 0;
+    bool ok = cc->report_pending == 0 && cc->report_str_plus_count == 0;
     TapeReport* const report = cc->report;
     if (ok && report != NULL && report->warnings != 0)
     {
