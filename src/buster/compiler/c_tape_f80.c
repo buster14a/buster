@@ -181,6 +181,12 @@ static void tape_cc_f80_push(TapeCC* cc, TapeValue* v, uint32_t cls)
         tape_cc_flags_to_reg(cc, v);
         from = TAPE_CLASS_I32;
     }
+    else if (__builtin_expect(cls == TAPE_CLASS_F128, 0))
+    {
+        // A __float128 as a long double first (__trunctfxf2, c_tape_f128.c).
+        tape_cc_convert_f128(cc, v, cls, TAPE_CLASS_F80, BUSTER_TAPE_T_LDOUBLE);
+        from = TAPE_CLASS_F80;
+    }
     tape_cc_ready(cc, v);
     // (A home is no memory: fild reads an integer from memory alone, #3820.)
     const bool memory = ((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) != 0 && !(v->kind == TAPE_VALUE_LOCAL && BUSTER_TAPE_X_HOME(v) != 0);
@@ -314,6 +320,10 @@ static __attribute__((noinline)) void tape_cc_f80_to_flags(TapeCC* cc, TapeValue
     else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE128))
     {
         tape_cc_wide_to_flags(cc, v);
+    }
+    else if (cls == TAPE_CLASS_F128)
+    {
+        tape_cc_f128_to_flags(cc, v);
     }
     else
     {

@@ -7366,6 +7366,12 @@
         .source_path = "tests/tape/valid-units/expect-forms.c",
     },
     {
+        .name = "128-bit constants converted to float, double and long double fold with one rounding, in static objects too (#4246)",
+        .argument = 5,
+        .expected = -79462472586,
+        .source_path = "tests/tape/int128/float-rounding.c",
+    },
+    {
         .name = "attributes where clang takes them silently stay on the path (#4344)",
         .argument = 5,
         .expected = 10,

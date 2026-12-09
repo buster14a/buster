@@ -2922,7 +2922,7 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
         case TAPE_KW_FLOAT128:
             BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & BUSTER_TAPE_SPEC_OTHER) != 0);
             spec->bits |= BUSTER_TAPE_SPEC_OTHER;
-            spec->type = BUSTER_TAPE_T_UNSUPPORTED;
+            spec->type = BUSTER_TAPE_T_FLOAT128;
             cc->pos += 1;
             break;
         case TAPE_KW_COMPLEX:
@@ -5604,6 +5604,20 @@ static bool tape_cc_type_x87(const TapeCC* cc, uint32_t type)
     return cls == TAPE_CLASS_F80 || (cls == TAPE_CLASS_RECORD && (cc->types[element >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_X87) != 0);
 }
 
+// Whether an object of `type` is a __float128 or an array of them (#4246): SSE and SSEUP to the ABI, a class a record's
+// merge doesn't have (tape_cc_record_x87).
+static bool tape_cc_type_f128(const TapeCC* cc, uint32_t type)
+{
+    uint32_t element = type;
+    uint32_t cls = tape_cc_class(cc, element);
+    while (cls == TAPE_CLASS_ARRAY)
+    {
+        element = cc->types[element >> BUSTER_TAPE_TYPE_SHIFT].inner;
+        cls = tape_cc_class(cc, element);
+    }
+    return cls == TAPE_CLASS_F128;
+}
+
 // Whether a function's result of `type` is one the path doesn't return: a record of 16 bytes that is a long double
 // and nothing else, which the ABI returns on the x87 stack (the path would return it as it passes it, in memory),
 // or one it doesn't class (BUSTER_TAPE_TYPE_UNCLASSED).
@@ -5772,7 +5786,7 @@ static bool tape_cc_abi_merge(const TapeCC* cc, uint8_t* abi, uint32_t type, uin
                 }
             }
         }
-        else if (cls == TAPE_CLASS_F80 || cls == TAPE_CLASS_UNSUPPORTED)
+        else if (cls == TAPE_CLASS_F80 || cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_F128)
         {
             ok = false;
         }
@@ -5825,8 +5839,8 @@ static __attribute__((noinline)) uint8_t tape_cc_record_x87(const TapeCC* cc, co
         {
             uint8_t alone = 0;
             mixed = true;
-            other = other || cls == TAPE_CLASS_UNSUPPORTED || (cls == TAPE_CLASS_RECORD && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_UNCLASSED) != 0);
-            if (cls == TAPE_CLASS_UNSUPPORTED || (packed && (offset & (tape_cc_align(cc, type) - 1u)) != 0) || !tape_cc_abi_merge(cc, &others, type, offset))
+            other = other || cls == TAPE_CLASS_UNSUPPORTED || tape_cc_type_f128(cc, type) || (cls == TAPE_CLASS_RECORD && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_UNCLASSED) != 0);
+            if (cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_F128 || (packed && (offset & (tape_cc_align(cc, type) - 1u)) != 0) || !tape_cc_abi_merge(cc, &others, type, offset))
             {
                 memory = true;
             }

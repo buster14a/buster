@@ -3248,12 +3248,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a NaN builtin whose payload string clang doesn't read: a call at run time",
     },
     {
-        // (#4208: the full pipeline converts a 128-bit integer to a float with one rounding.)
-        .name = "an __int128 constant converted to float",
-        .source = "float f(void) { return (float)(__int128)0x4000004000000001LL; }\n",
-        .reason = "a conversion of a 128-bit integer the path doesn't make",
-    },
-    {
         .name = "__builtin_infl given an argument",
         .source = "long double f(void) { return __builtin_infl(1); }\n",
         .reason = "an infinity builtin's argument count",
