@@ -4680,7 +4680,8 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                     tape_cc_patch_chain(cc, op.b, tape_cc_here(cc));
                     *x = (TapeValue){ .type = BUSTER_TAPE_T_LDOUBLE, .kind = TAPE_VALUE_IND, .reg = (uint8_t)xr };
                 }
-                else if (__builtin_expect(cx == TAPE_CLASS_F128 || cy == TAPE_CLASS_F128, 0))
+                else if (__builtin_expect(((BUSTER_TAPE_CLASS_BIT(cx) | BUSTER_TAPE_CLASS_BIT(cy)) & (BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F128))) != 0, 0) &&
+                         (cx == TAPE_CLASS_F128 || cy == TAPE_CLASS_F128))
                 {
                     // A __float128 result (#4246): each arm an object, the second converted to it and its address into
                     // the register the first's is in. (A first arm of another type waits in a register of its own kind.)
