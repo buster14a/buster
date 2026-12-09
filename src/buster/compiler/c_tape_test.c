@@ -103,6 +103,18 @@ static const TapeTestOrder tape_test_orders[] = {
 #define BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_10 BUSTER_TAPE_TEST_TERMS_10 BUSTER_TAPE_TEST_TERMS_10 BUSTER_TAPE_TEST_TERMS_10 BUSTER_TAPE_TEST_TERMS_10
 #define BUSTER_TAPE_TEST_TERMS_300 BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_50
 
+#define BUSTER_TAPE_TEST_TYPES_PREAMBLE                                                                                 \
+    "#define __x86_64__ 1\n#if defined __x86_64__ && !defined __ILP32__\n# define __WORDSIZE 64\n#endif\n#define __U32_TYPE unsigned int\n"      \
+    "#if __WORDSIZE == 32\n#elif __WORDSIZE == 64\n# define __UQUAD_TYPE unsigned long int\n# define __STD_TYPE typedef\n"  \
+    "#endif\n#if defined __x86_64__ && defined __ILP32__\n#endif\n#define __DEV_T_TYPE __UQUAD_TYPE\n"                      \
+    "#define __UID_T_TYPE __U32_TYPE\n#define __GID_T_TYPE __U32_TYPE\n#ifdef __x86_64__\n#endif\n"                         \
+    "__STD_TYPE __DEV_T_TYPE __dev_t;\n__STD_TYPE __UID_T_TYPE __uid_t;\n__STD_TYPE __GID_T_TYPE __gid_t;\n"
+
+// (#4724's units: where a window's stale slot lands depends on how many tokens come first; 38 and 45 declarations
+// after the preamble put a text's && and ( on one, as clang 23's bits/types.h had them.)
+#define BUSTER_TAPE_TEST_FILLERS_38 "int q1;\nint q2;\nint q3;\nint q4;\nint q5;\nint q6;\nint q7;\nint q8;\nint q9;\nint q10;\nint q11;\nint q12;\nint q13;\nint q14;\nint q15;\nint q16;\nint q17;\nint q18;\nint q19;\nint q20;\nint q21;\nint q22;\nint q23;\nint q24;\nint q25;\nint q26;\nint q27;\nint q28;\nint q29;\nint q30;\nint q31;\nint q32;\nint q33;\nint q34;\nint q35;\nint q36;\nint q37;\nint q38;\n"
+#define BUSTER_TAPE_TEST_FILLERS_45 BUSTER_TAPE_TEST_FILLERS_38 "int q39;\nint q40;\nint q41;\nint q42;\nint q43;\nint q44;\nint q45;\n"
+
 static const TapeTestRefusal tape_test_refusals[] = {
     {
         // Two definitions of one name, the second's by its asm label: clang's error.
@@ -2872,6 +2884,24 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a logical operator's constant operand other than 0 or 1 (-Wconstant-logical-operand)",
         .source = "long run(long x)\n{\n    return x && 4;\n}\n",
         .reason = "-Wconstant-logical-operand",
+    },
+    {
+        // #4724: the lexer writes no punctuator's data, and a text's && kept what a macro's tokens (bits/types.h's,
+        // reduced) left in its slot: the data 1 of a macro's body's operator, which clang keeps quiet of.
+        .name = "a text's && after a header's macros (-Wconstant-logical-operand, #4724)",
+        .source = BUSTER_TAPE_TEST_TYPES_PREAMBLE BUSTER_TAPE_TEST_FILLERS_38 "long run(long x) { return x && 5; }\n",
+        .reason = "-Wconstant-logical-operand",
+    },
+    {
+        .name = "a text's || after a header's macros (-Wconstant-logical-operand, #4724)",
+        .source = BUSTER_TAPE_TEST_TYPES_PREAMBLE BUSTER_TAPE_TEST_FILLERS_38 "long run(long x) { return x || 5; }\n",
+        .reason = "-Wconstant-logical-operand",
+    },
+    {
+        .name = "a text's parenthesis after a header's macros (-Wparentheses-equality, #4724)",
+        .source = BUSTER_TAPE_TEST_TYPES_PREAMBLE BUSTER_TAPE_TEST_FILLERS_45 "long run(long x) { if ((x == 1)) return 1; return 0; }\n",
+        .reason = "-Wparentheses-equality",
+        .loud = true,
     },
     {
         .name = "a constant logical operator's operand other than 0 or 1, in an enumerator's value",
