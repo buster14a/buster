@@ -1,4 +1,10 @@
     {
+        .name = "musttail returns made jumps, 200,000 deep in a bounded stack (#4245)",
+        .argument = 10,
+        .expected = 262398252933,
+        .source_path = "tests/tape/musttail/deep.c",
+    },
+    {
         .name = "attributes whose arguments and subjects clang takes, warnings enabled (#4351)",
         .argument = 5,
         .expected = 46,

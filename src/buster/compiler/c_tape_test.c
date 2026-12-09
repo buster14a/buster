@@ -1468,6 +1468,93 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long target(long) __asm__(\"renamed_target\");\nlong target(long v) { return v; }\nlong other(long) __attribute__((alias(\"target\")));\nlong run(long x)\n{\n    return other(x);\n}\n",
     },
     {
+        .name = "an alias on a tentative definition with external linkage (clang's error, #4245)",
+        .source = "long kept = 1;\nlong view __attribute__((alias(\"kept\")));\nlong run(long x)\n{\n    return x + view;\n}\n",
+        .reason = "an alias on an object's definition with external linkage (clang's error)",
+    },
+    {
+        .name = "an alias's tentative definition declared again (clang's error, #4245)",
+        .source = "long kept = 1;\nlong view;\nlong view __attribute__((alias(\"kept\")));\nlong run(long x)\n{\n    return x + view;\n}\n",
+        .reason = "an alias on an object's definition with external linkage (clang's error)",
+    },
+    {
+        .name = "a weakref declared in a block (clang's error, #4245)",
+        .source = "long run(long x)\n{\n    extern long here(long) __attribute__((weakref(\"there\")));\n    return x;\n}\n",
+    },
+    {
+        .name = "a weakref of a name with external linkage (clang's error, #4245)",
+        .source = "long here(long) __attribute__((weakref(\"there\")));\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a weakref of a name with external linkage (clang's error)",
+    },
+    {
+        .name = "a weakref without the name it stands for (clang's error, #4245)",
+        .source = "static long here(long) __attribute__((weakref));\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a weakref without the name it stands for (clang's error)",
+    },
+    {
+        .name = "a weakref's definition (clang's error, #4245)",
+        .source = "static long here __attribute__((weakref(\"there\"))) = 3;\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a weakref's definition (clang's error)",
+    },
+    {
+        .name = "a weakref beside weak (clang's error, #4245)",
+        .source = "static long here(long) __attribute__((weakref(\"there\"), weak));\nlong run(long x)\n{\n    return x;\n}\n",
+    },
+    {
+        .name = "a weakref of a name used before it (#4245)",
+        .source = "static long here(long);\nlong run(long x)\n{\n    return x + (here != 0);\n}\nstatic long here(long) __attribute__((weakref(\"there\")));\n",
+    },
+    {
+        .name = "a declaration of a weakref's name after the weakref (#4245)",
+        .source = "static long here(long) __attribute__((weakref(\"there\")));\nstatic long here(long);\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a declaration of a weakref's name after the weakref",
+    },
+    {
+        .name = "a weakref of an object of an incomplete array type (clang's error, #4245)",
+        .source = "static long here[] __attribute__((weakref(\"there\")));\nlong run(long x)\n{\n    return x + here[0];\n}\n",
+        .reason = "a weakref of an object of a type the path doesn't lay out (an incomplete type)",
+    },
+    {
+        .name = "an object's weakref of a function (#4245)",
+        .source = "long there(long v) { return v; }\nstatic long here __attribute__((weakref(\"there\")));\nlong run(long x)\n{\n    return x + here;\n}\n",
+        .reason = "a weakref of a function by an object, or of an object by a function, or of a thread-local",
+    },
+    {
+        .name = "a musttail call of another signature (clang's error, #4245)",
+        .source = "long f(long, long);\nlong run(long x)\n{\n    __attribute__((musttail)) return f(x, 1);\n}\n",
+        .reason = "a musttail call of a function whose type isn't the caller's",
+    },
+    {
+        .name = "a musttail return past a cleanup (clang's error, #4245)",
+        .source = "long f(long);\nstatic void done(long* p) { (void)p; }\nlong run(long x)\n{\n    long c __attribute__((cleanup(done))) = x;\n    __attribute__((musttail)) return f(c);\n}\n",
+        .reason = "a musttail return past a cleanup (clang's error)",
+    },
+    {
+        .name = "a musttail attribute on a declaration (#4245)",
+        .source = "long f(long) __attribute__((musttail));\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a musttail attribute on a declaration",
+    },
+    {
+        .name = "a musttail return of something but a call (clang's error, #4245)",
+        .source = "long f(long);\nlong run(long x)\n{\n    __attribute__((musttail)) return f(x) + 1;\n}\n",
+        .reason = "a musttail return whose expression isn't one call the path makes a jump",
+    },
+    {
+        .name = "a musttail return with a call in an argument (#4245)",
+        .source = "long f(long);\nlong run(long x)\n{\n    __attribute__((musttail)) return f(f(x));\n}\n",
+        .reason = "a musttail return whose expression isn't one call the path makes a jump",
+    },
+    {
+        .name = "a musttail return through an indexed table, the general call's (#4245)",
+        .source = "typedef long fn(long);\nextern fn* table[2];\nlong run(long x)\n{\n    __attribute__((musttail)) return table[x & 1](x);\n}\n",
+        .reason = "a musttail return whose call the path doesn't make a jump",
+    },
+    {
+        .name = "a musttail attribute on a statement but a return (clang's error, #4245)",
+        .source = "long f(long);\nlong run(long x)\n{\n    __attribute__((musttail)) f(x);\n    return x;\n}\n",
+        .reason = "a musttail attribute on anything but a return of a call (clang's error)",
+    },
+    {
         .name = "a computed goto in a function that takes no label's address",
         .source = "long run(long x)\n{\n    void* place = (void*)x;\n    goto *place;\n}\n",
     },
@@ -5595,6 +5682,42 @@ static bool tape_test_typed_symbol(const uint8_t* object, uint64_t size, const c
     return result;
 }
 
+// How many entries of the object's symbol table are named `name`, of any type, defined or not; `found` is the last.
+static uint32_t tape_test_named_symbols(const uint8_t* object, uint64_t size, const char* name, Elf64_Sym* found)
+{
+    uint32_t count = 0;
+    Elf64_Ehdr header;
+    const uint64_t name_bytes = strlen(name) + 1u;
+    if (size >= sizeof(header))
+    {
+        memcpy(&header, object, sizeof(header));
+        const bool readable = header.e_shentsize == sizeof(Elf64_Shdr) && header.e_shoff <= size && (size - header.e_shoff) / sizeof(Elf64_Shdr) >= header.e_shnum;
+        for (uint32_t i = 0; i < header.e_shnum && readable; i += 1)
+        {
+            Elf64_Shdr symbols;
+            memcpy(&symbols, object + header.e_shoff + i * sizeof(Elf64_Shdr), sizeof(symbols));
+            if (symbols.sh_type == SHT_SYMTAB && symbols.sh_link < header.e_shnum && symbols.sh_offset <= size && size - symbols.sh_offset >= symbols.sh_size)
+            {
+                Elf64_Shdr strings;
+                memcpy(&strings, object + header.e_shoff + symbols.sh_link * sizeof(Elf64_Shdr), sizeof(strings));
+                const bool named = strings.sh_offset <= size && size - strings.sh_offset >= strings.sh_size;
+                for (uint64_t k = 0; k < symbols.sh_size / sizeof(Elf64_Sym) && named; k += 1)
+                {
+                    Elf64_Sym symbol;
+                    memcpy(&symbol, object + symbols.sh_offset + k * sizeof(Elf64_Sym), sizeof(symbol));
+                    const bool fits = symbol.st_name < strings.sh_size && strings.sh_size - symbol.st_name >= name_bytes;
+                    if (fits && memcmp(object + strings.sh_offset + symbol.st_name, name, (size_t)name_bytes) == 0)
+                    {
+                        *found = symbol;
+                        count += 1;
+                    }
+                }
+            }
+        }
+    }
+    return count;
+}
+
 // The function `name`'s entry in the object's symbol table: false where it has none.
 static bool tape_test_function_symbol(const uint8_t* object, uint64_t size, const char* name, Elf64_Sym* found)
 {
@@ -9501,6 +9624,79 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         if (object != NULL && !passed)
         {
             fprintf(stderr, "test-tape: symbols' visibility: %s\n", found ? "a symbol's visibility, binding or place is not what its attributes say" : "a function has no symbol");
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    // weakref (#4245): weakrefs of a static function, of a global one (weakref beside alias), of a static object
+    // through its address, of two names (the first is the one), of a function defined after a static declaration
+    // and an extern one, compared with null; and a static alias of a static tentative object. The run's 2101713 is
+    // clang's at -O0, at -O2 with -fwrapv and under its undefined-behaviour sanitizer. A weakref's name has no symbol
+    // of its own: its uses are the target's.
+    if (started)
+    {
+        static const char source[] =
+            "static long local_target(long v) { return v + 3; }\n"
+            "long global_target(long v) { return v * 2; }\n"
+            "static long storage = 5;\n"
+            "static long call_local(long) __attribute__((weakref(\"local_target\")));\n"
+            "static long call_global(long) __attribute__((weakref, alias(\"global_target\")));\n"
+            "static long view __attribute__((weakref(\"storage\")));\n"
+            "static long counter;\n"
+            "static long counter_copy __attribute__((alias(\"counter\")));\n"
+            "static long twice(long) __attribute__((weakref(\"local_target\"), weakref(\"global_target\")));\n"
+            "static long later(long);\n"
+            "extern long later(long) __attribute__((weakref(\"defined_later\")));\n"
+            "long defined_later(long v) { return v - 1; }\n"
+            "long run(long x)\n"
+            "{\n"
+            "    long (*p)(long) = call_global;\n"
+            "    long *where = &view;\n"
+            "    *where += x;\n"
+            "    counter_copy = x * 7;\n"
+            "    return call_local(x) + p(x) * 10 + storage * 100 + counter * 1000 + twice(x) * 10000 + later(x) * 100000 + (call_local != 0) * 1000000;\n"
+            "}\n";
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, source, sizeof(source) - 1u) ? tape_test_objects(&paths, "weakref", &size) : NULL;
+        Elf64_Sym symbol;
+        const bool unnamed = object != NULL && tape_test_named_symbols(object, size, "call_local", &symbol) == 0 && tape_test_named_symbols(object, size, "call_global", &symbol) == 0 &&
+                             tape_test_named_symbols(object, size, "view", &symbol) == 0 && tape_test_named_symbols(object, size, "twice", &symbol) == 0 &&
+                             tape_test_named_symbols(object, size, "later", &symbol) == 0;
+        const bool passed = unnamed && tape_test_call(object, size, "weakref", 10, 2101713);
+        if (object != NULL && !passed)
+        {
+            fprintf(stderr, "test-tape: weakref: %s\n", unnamed ? "the run's result" : "a weakref's name has a symbol");
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    // weakref's symbols (#4245): weakrefs of names the unit doesn't define are one weak undefined symbol a name (two
+    // weakrefs of one, an object's), a name the unit also refers to by a declaration of its own is a global one, and
+    // an unused weakref's name has none, as clang's object has them.
+    if (started)
+    {
+        static const char source[] =
+            "static long helper(long) __attribute__((weakref(\"weak_helper\")));\n"
+            "static long helper_again(long) __attribute__((weakref(\"weak_helper\")));\n"
+            "static long data __attribute__((weakref(\"weak_data\")));\n"
+            "static long direct_ref(long) __attribute__((weakref(\"strong_helper\")));\n"
+            "long strong_helper(long);\n"
+            "static long unused(long) __attribute__((weakref(\"never_named\")));\n"
+            "long use(long x) { return helper(x) + helper_again(x) + data + direct_ref(x) + strong_helper(x) + (helper != 0); }\n";
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, source, sizeof(source) - 1u) ? tape_test_objects(&paths, "weakref's symbols", &size) : NULL;
+        Elf64_Sym weak_helper;
+        Elf64_Sym weak_data;
+        Elf64_Sym strong_helper;
+        Elf64_Sym other;
+        const bool passed = object != NULL && tape_test_named_symbols(object, size, "weak_helper", &weak_helper) == 1 && tape_test_named_symbols(object, size, "weak_data", &weak_data) == 1 &&
+                            tape_test_named_symbols(object, size, "strong_helper", &strong_helper) == 1 && tape_test_named_symbols(object, size, "never_named", &other) == 0 &&
+                            tape_test_named_symbols(object, size, "helper", &other) == 0 && tape_test_named_symbols(object, size, "data", &other) == 0 &&
+                            ELF64_ST_BIND(weak_helper.st_info) == STB_WEAK && weak_helper.st_shndx == SHN_UNDEF && ELF64_ST_BIND(weak_data.st_info) == STB_WEAK &&
+                            weak_data.st_shndx == SHN_UNDEF && ELF64_ST_BIND(strong_helper.st_info) == STB_GLOBAL && strong_helper.st_shndx == SHN_UNDEF;
+        if (object != NULL && !passed)
+        {
+            fprintf(stderr, "test-tape: weakref's symbols: a symbol's binding, place or count is not clang's\n");
         }
         free(object);
         ok = ok && passed;

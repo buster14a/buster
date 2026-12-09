@@ -1844,6 +1844,113 @@ static __attribute__((noinline, cold)) void tape_cc_packed_builtin(TapeCC* cc, c
         }
     }
 }
+static void tape_cc_tail_epilogue(TapeCC* cc);
+
+// Whether two types are similar, as clang's musttail check asks of a caller's and a callee's parameters and results
+// (hasSimilarType): the same but for their qualifiers at any level, through pointers and arrays.
+static __attribute__((noinline, cold)) bool tape_cc_types_similar(const TapeCC* cc, uint32_t a, uint32_t b)
+{
+    bool similar = ((a ^ b) & ~BUSTER_TAPE_TYPE_QUALIFIERS) == 0;
+    uint32_t depth = 0;
+    while (!similar && depth < 8u && ((a ^ b) & BUSTER_TAPE_TYPE_DEPTH) == 0)
+    {
+        const TapeType* const x = cc->types + (a >> BUSTER_TAPE_TYPE_SHIFT);
+        const TapeType* const y = cc->types + (b >> BUSTER_TAPE_TYPE_SHIFT);
+        if (x->kind == TAPE_TYPE_ARRAY && y->kind == TAPE_TYPE_ARRAY && x->count == y->count && x->flags == y->flags)
+        {
+            a = x->inner;
+            b = y->inner;
+            similar = ((a ^ b) & ~BUSTER_TAPE_TYPE_QUALIFIERS) == 0;
+            depth += 1;
+        }
+        else
+        {
+            depth = 8u;
+        }
+    }
+    return similar;
+}
+
+// Whether two function types are one signature to clang's musttail check: similar results and parameters, both with
+// prototypes and neither variadic (a definition's and a declaration's types are two handles).
+static __attribute__((noinline, cold)) bool tape_cc_function_types_same(const TapeCC* cc, uint32_t a, uint32_t b)
+{
+    const TapeType* const x = cc->types + (a >> BUSTER_TAPE_TYPE_SHIFT);
+    const TapeType* const y = cc->types + (b >> BUSTER_TAPE_TYPE_SHIFT);
+    bool same = tape_cc_types_similar(cc, x->inner, y->inner) && x->count == y->count && (x->flags & (BUSTER_TAPE_TYPE_OLD_STYLE | BUSTER_TAPE_TYPE_VARIADIC)) == 0 &&
+                (y->flags & (BUSTER_TAPE_TYPE_OLD_STYLE | BUSTER_TAPE_TYPE_VARIADIC)) == 0;
+    for (uint32_t i = 0; i < x->count && same; i += 1)
+    {
+        same = tape_cc_types_similar(cc, cc->params[x->first + i], cc->params[y->first + i]);
+    }
+    return same;
+}
+
+// A musttail return's call (#4245, tape_cc_musttail), its arguments in their registers: the return's first call, which
+// is its whole expression (tape_cc_musttail_shape), is a jump: the frame is left and the callee jumped to, as
+// clang's tail call: the homes' registers restored, `leave`, then `jmp` (a pointer's callee first in r11, which no
+// restore and no argument holds). The callee's type must be the caller's own: clang refuses a musttail call of any
+// other signature, and of a function's whose types are only compatible the path can't tell. False for a call that
+// isn't the return's (an argument's).
+static __attribute__((noinline, cold)) bool tape_cc_tail_call(TapeCC* cc, TapeValue* callee, uint32_t function_type, bool through_pointer)
+{
+    const bool whole = cc->musttail == 1;
+    bool jumped = false;
+    if (!whole)
+    {
+    }
+    else if (!tape_cc_function_types_same(cc, function_type, cc->function_type))
+    {
+        tape_cc_bail(cc, "a musttail call of a function whose type isn't the caller's");
+    }
+    else
+    {
+        if (through_pointer && callee->kind == TAPE_VALUE_REG)
+        {
+            tape_x_rr(cc, BUSTER_TAPE_X_W | 0x8b, TAPE_R11, callee->reg);
+        }
+        else if (through_pointer)
+        {
+            tape_x_rm(cc, BUSTER_TAPE_X_W | 0x8b, TAPE_R11, callee, 0);
+        }
+        tape_cc_tail_epilogue(cc);
+        if (through_pointer)
+        {
+            tape_x_rr(cc, 0xff, 4, TAPE_R11);
+        }
+        else
+        {
+            const TapeObjSym* const symbol = cc->compiled->syms + callee->sym;
+            uint8_t* const p = cc->cp;
+            p[0] = 0xe9;
+            memset(p + 1, 0, 4);
+            cc->cp = p + 5;
+            if (cc->dead == 0)
+            {
+                const uint32_t at = (uint32_t)(p + 1 - cc->text);
+                const uint32_t flags = symbol->flags;
+                if ((flags & BUSTER_TAPE_SYM_DEFINED) != 0 && ((flags & BUSTER_TAPE_SYM_STATIC) != 0 || !cc->pic))
+                {
+                    const int32_t rel = (int32_t)((int64_t)symbol->value - ((int64_t)at + 4));
+                    memcpy(p + 1, &rel, 4);
+                    cc->compiled->syms[callee->sym].flags |= BUSTER_TAPE_SYM_REFERENCED;
+                }
+                else if ((flags & BUSTER_TAPE_SYM_STATIC) != 0)
+                {
+                    tape_object_fixup(cc->compiled, at, callee->sym);
+                }
+                else
+                {
+                    tape_object_reloc(cc->compiled, TAPE_SECTION_TEXT, at, callee->sym, -4, R_X86_64_PLT32);
+                }
+            }
+        }
+        cc->musttail = 2;
+        jumped = true;
+    }
+    return jumped;
+}
+
 static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
 {
     TapeOp* const op = cc->otop;
@@ -2071,7 +2178,11 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
             {
                 tape_x_rr(cc, 0x31, TAPE_RAX, TAPE_RAX);
             }
-            if (!through_pointer)
+            if (__builtin_expect(cc->musttail != 0, 0) && tape_cc_tail_call(cc, callee, function_type, through_pointer))
+            {
+                // (The return's jump, tape_cc_musttail: its value below is the callee's, which nothing reads.)
+            }
+            else if (!through_pointer)
             {
                 const TapeObjSym* const symbol = cc->compiled->syms + callee->sym;
                 uint8_t* const p = cc->cp;

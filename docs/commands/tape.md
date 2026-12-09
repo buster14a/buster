@@ -1108,6 +1108,32 @@ builtins, `__builtin_isnan`), as clang's catalog has them. The fences and the ov
 builtin's name is bound with an unsupported type, so that `sizeof`, `typeof` or `_Generic` of one that isn't called
 (clang's error: "builtin functions must be directly called") leaves; a call's value has its own type.
 
+**weakref and alias** (#4245, `tape_cc_weakref`, `tape_object_weakrefs`). `static int f(int)
+__attribute__((weakref("g")));` makes `f` stand for the symbol `g`, the first name a weakref's or an alias's string
+gives. Until the unit's end `f` is a weak external name: its uses go through the GOT or the PLT and its address isn't
+taken for nonzero. The writer then resolves it by name, as clang's object has it: to the symbol the unit defines as
+`g`, local or global; else to an undefined `g` the unit refers to by a declaration of its own, which keeps its global
+binding; else to one weak undefined `g` that every weakref of that name shares. A weakref's name gets no symbol of its
+own, and a call through it to a static function the unit defines is resolved in place, as an assembler resolves the
+`-S` text's call. An alias's declaration, and a weakref's, is never a tentative object, so a static object's alias of
+another (`static long b __attribute__((alias("a")));`) is taken. An alias on an object's tentative definition with
+external linkage is clang's error and leaves. These leave too, as clang's errors or as what the path doesn't make: a
+weakref in a block, without a name, of a name with external linkage, on a definition, beside `weak`, `visibility`,
+`used`, a section or an asm label, of a name already used, defined, tentative or thread-local, of an incomplete
+object, a declaration of its name after it, a function's weakref of an object or the other way, and any under `-g`.
+`[[gnu::weakref]]`'s units (two in `tests/`) wait for the standard attribute syntax at file scope.
+
+**musttail** (#4245, `tape_cc_musttail`, `tape_cc_tail_call`). `__attribute__((musttail)) return f(x);` is a jump: the
+call's arguments are placed as for the common call (at most six general values), then the homes' registers are
+restored, `leave`, and `jmp` to the callee (a pointer's callee first in `r11`), so a recursion of any depth keeps one
+frame, as clang's does. A function with one keeps every home the census chose (its restores aren't trimmed). The return's
+expression must be one call, after any `__extension__` and parentheses around it: a name or a parenthesized callee,
+postfix operators, the call. The callee's signature must be the caller's up to qualifiers at any level (clang's
+`hasSimilarType`). These leave: another signature, a variadic or unprototyped one, a call in an argument or anything
+around the call, a callee the common call doesn't place (an indexed table's, records, floats, more than six arguments),
+a cleanup in scope, a statement expression, the attribute on a declaration or on a statement but a return, and the
+typed stream's sink, which doesn't follow it. `[[clang::musttail]]` waits for the standard attribute syntax.
+
 **Left listed**, with why:
 
 - The library builtins (`__builtin_memcpy`, `memset`, `sqrt`, the math and printf families): their calls are the

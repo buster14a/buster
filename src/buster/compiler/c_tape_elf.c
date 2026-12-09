@@ -180,9 +180,11 @@ struct TapeCompiled
     uint32_t function_count;
     uint32_t function_capacity;
 
-    TapeReloc* aliases;        // alias attributes: {offset: the alias's symbol, addend: the name it gives (in names)}
+    TapeReloc* aliases;        // alias attributes: {offset: the alias's symbol, addend: the name it gives (in names),
+                               // type: 0, or BUSTER_TAPE_ALIAS_TYPE_WEAKREF for a weakref's (tape_object_weakrefs)}
     uint32_t alias_count;
     uint32_t alias_capacity;
+    uint32_t weakrefs;         // the aliases' weakref entries: nonzero sends the unit's end to tape_object_weakrefs
     const TapeReloc* wide_relocs; // relocations whose addends pass 32 bits (#3820): {offset: the relocation's index in
     uint32_t wide_reloc_count;    // its section's, sym: the section, addend: the addend's high half}
 
@@ -563,6 +565,107 @@ static bool tape_elf_write_all(int fd, struct iovec* vectors, uint32_t count)
     return ok;
 }
 
+#define BUSTER_TAPE_ALIAS_TYPE_WEAKREF 1u
+
+// The name of a symbol as the object spells it: an asm label's or a local static's, else its identifier's.
+static const char* tape_object_symbol_name(const TapeCompiled* compiled, const TapeObjSym* sym)
+{
+    return sym->name != 0 ? (const char*)compiled->names + sym->name : sym->ident != 0 ? tape_ident_text(compiled->identifiers, sym->ident) : "";
+}
+
+static bool tape_object_is_weakref(const TapeCompiled* compiled, uint32_t sym)
+{
+    bool found = false;
+    for (uint32_t i = 0; i < compiled->alias_count; i += 1)
+    {
+        found = found || (compiled->aliases[i].type == BUSTER_TAPE_ALIAS_TYPE_WEAKREF && compiled->aliases[i].offset == sym);
+    }
+    return found;
+}
+
+// The weakrefs' symbols (#4245, tape_cc_weakref), before the tentative objects are placed: each one the unit referred
+// to stands for the symbol of its name, which is, as clang's object has it, the one the unit defines under that name;
+// else an undefined one the unit refers to by a declaration of its own (bound globally: clang's weak binding is only
+// for a name that nothing but weakrefs refer to); else the first weakref of that name, written as a weak undefined
+// symbol. The answer maps each weakref's symbol to the one it stands for (0: itself), and a weakref that stands for
+// another is taken out of the symbol table (its referenced mark cleared): its relocations name the other's. A weakref
+// of a function that stands for an object, or the other way, leaves, as clang's alias of one does.
+static __attribute__((noinline, cold)) uint32_t* tape_object_weakrefs(TapeCompiled* compiled)
+{
+    TapeObjSym* const syms = compiled->syms;
+    const uint32_t sym_count = compiled->sym_count;
+    uint32_t* const forward = (uint32_t*)tape_arena_bump(compiled->arena, (uint64_t)sym_count * sizeof(uint32_t), 64u);
+    if (forward == NULL)
+    {
+        compiled->bail = "the object's tables don't fit";
+    }
+    else
+    {
+        memset(forward, 0, (size_t)sym_count * sizeof(uint32_t));
+        for (uint32_t i = 0; i < compiled->alias_count && compiled->bail == NULL; i += 1)
+        {
+            const TapeReloc entry = compiled->aliases[i];
+            TapeObjSym* const weakref = syms + entry.offset;
+            if (entry.type == BUSTER_TAPE_ALIAS_TYPE_WEAKREF && (weakref->flags & BUSTER_TAPE_SYM_REFERENCED) != 0)
+            {
+                const char* const wanted = (const char*)compiled->names + (uint32_t)entry.addend;
+                uint32_t defined = 0;
+                uint32_t direct = 0;
+                uint32_t first = 0;
+                for (uint32_t k = 1; k < sym_count; k += 1)
+                {
+                    const TapeObjSym* const sym = syms + k;
+                    const bool named = (sym->flags & BUSTER_TAPE_SYM_SECTION) == 0 && strcmp(tape_object_symbol_name(compiled, sym), wanted) == 0;
+                    if (named && defined == 0 && (sym->flags & BUSTER_TAPE_SYM_DEFINED) != 0 && k != entry.offset)
+                    {
+                        defined = k;
+                    }
+                    else if (named && (sym->flags & BUSTER_TAPE_SYM_REFERENCED) != 0 && (sym->flags & BUSTER_TAPE_SYM_DEFINED) == 0)
+                    {
+                        const bool other = tape_object_is_weakref(compiled, k);
+                        direct = direct == 0 && !other ? k : direct;
+                        first = first == 0 && other ? k : first;
+                    }
+                }
+                const uint32_t target = defined != 0 ? defined : direct != 0 ? direct : first != entry.offset ? first : 0u;
+                if (target != 0 && (((syms[target].flags ^ weakref->flags) & BUSTER_TAPE_SYM_FUNCTION) != 0 || syms[target].tls != 0))
+                {
+                    compiled->bail = "a weakref of a function by an object, or of an object by a function, or of a thread-local";
+                }
+                else if (target != 0)
+                {
+                    forward[entry.offset] = target;
+                    weakref->flags = (uint8_t)(weakref->flags & ~BUSTER_TAPE_SYM_REFERENCED);
+                }
+            }
+        }
+        // A call through a weakref that stands for a static function the unit defines is a direct call: resolved in
+        // place, with no relocation, as clang's (and as an assembler resolves the -S text's call of a local symbol).
+        TapeReloc* const relocs = compiled->relocs[TAPE_SECTION_TEXT];
+        uint8_t* const text = compiled->sections[TAPE_SECTION_TEXT].bytes;
+        const uint32_t count = compiled->reloc_counts[TAPE_SECTION_TEXT];
+        uint32_t kept = 0;
+        for (uint32_t i = 0; i < count && compiled->bail == NULL; i += 1)
+        {
+            const TapeReloc reloc = relocs[i];
+            const uint32_t target = forward[reloc.sym];
+            const uint8_t local = BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_FUNCTION;
+            if (target != 0 && reloc.type == R_X86_64_PLT32 && (syms[target].flags & local) == local && syms[target].section == TAPE_SECTION_TEXT)
+            {
+                const int32_t rel = (int32_t)((int64_t)syms[target].value + reloc.addend - (int64_t)reloc.offset);
+                memcpy(text + reloc.offset, &rel, 4);
+            }
+            else
+            {
+                relocs[kept] = reloc;
+                kept += 1;
+            }
+        }
+        compiled->reloc_counts[TAPE_SECTION_TEXT] = kept;
+    }
+    return forward;
+}
+
 // The unit's end: fixups resolved, tentative objects placed, the file's tables made and its layout fixed. False
 // with compiled->bail set when the object can't be made.
 static bool tape_object_finish(TapeCompiled* compiled)
@@ -592,6 +695,15 @@ static bool tape_object_finish(TapeCompiled* compiled)
         compiled->bail = "a thread-local object initialized with an address";
     }
 
+    // An alias's or a weakref's declaration is no tentative object, whatever its declaration's caller marked: clang's
+    // `static long b __attribute__((alias("a")));` is a declaration (#4245).
+    for (uint32_t i = 0; i < compiled->alias_count; i += 1)
+    {
+        TapeObjSym* const alias = syms + compiled->aliases[i].offset;
+        alias->flags = (uint8_t)(alias->flags & ~BUSTER_TAPE_SYM_TENTATIVE);
+    }
+    uint32_t* const weakref_forward = __builtin_expect(compiled->weakrefs != 0, 0) && compiled->bail == NULL ? tape_object_weakrefs(compiled) : NULL;
+
     // Initialized zeros already occupy the start of .bss. Leave the original tentative-object budget after them,
     // rounded up to the largest alignment the tape accepts. NOBITS has no backing allocation.
     TapeSectionBytes* const bss = compiled->sections + TAPE_SECTION_BSS;
@@ -613,33 +725,40 @@ static bool tape_object_finish(TapeCompiled* compiled)
     // where the symbol has one), and the symbol must be one the unit defines.
     for (uint32_t i = 0; i < compiled->alias_count; i += 1)
     {
-        TapeObjSym* const alias = syms + compiled->aliases[i].offset;
-        const char* const wanted = (const char*)compiled->names + (uint32_t)compiled->aliases[i].addend;
-        const TapeObjSym* target = NULL;
-        for (uint32_t k = 1; k < sym_count && target == NULL; k += 1)
+        if (compiled->aliases[i].type != 0)
         {
-            const TapeObjSym* const sym = syms + k;
-            if ((sym->flags & (BUSTER_TAPE_SYM_SECTION | BUSTER_TAPE_SYM_DEFINED)) == BUSTER_TAPE_SYM_DEFINED && sym != alias)
-            {
-                const char* const name = sym->name != 0 ? (const char*)compiled->names + sym->name : sym->ident != 0 ? tape_ident_text(compiled->identifiers, sym->ident) : "";
-                target = strcmp(name, wanted) == 0 ? sym : NULL;
-            }
-        }
-        if (target == NULL || (alias->flags & BUSTER_TAPE_SYM_DEFINED) != 0)
-        {
-            compiled->bail = "an alias of a name the unit doesn't define, or a defined name's";
-        }
-        else if (((target->flags ^ alias->flags) & BUSTER_TAPE_SYM_FUNCTION) != 0)
-        {
-            // A function's alias of an object, or an object's of a function: clang's error (#4351).
-            compiled->bail = "an alias of a function by an object, or of an object by a function";
+            // (A weakref's, resolved above.)
         }
         else
         {
-            alias->value = target->value;
-            alias->size = target->size;
-            alias->section = target->section;
-            alias->flags = (uint8_t)((alias->flags & ~(BUSTER_TAPE_SYM_TENTATIVE | BUSTER_TAPE_SYM_FUNCTION)) | BUSTER_TAPE_SYM_DEFINED | (target->flags & BUSTER_TAPE_SYM_FUNCTION));
+            TapeObjSym* const alias = syms + compiled->aliases[i].offset;
+            const char* const wanted = (const char*)compiled->names + (uint32_t)compiled->aliases[i].addend;
+            const TapeObjSym* target = NULL;
+            for (uint32_t k = 1; k < sym_count && target == NULL; k += 1)
+            {
+                const TapeObjSym* const sym = syms + k;
+                if ((sym->flags & (BUSTER_TAPE_SYM_SECTION | BUSTER_TAPE_SYM_DEFINED)) == BUSTER_TAPE_SYM_DEFINED && sym != alias)
+                {
+                    const char* const name = sym->name != 0 ? (const char*)compiled->names + sym->name : sym->ident != 0 ? tape_ident_text(compiled->identifiers, sym->ident) : "";
+                    target = strcmp(name, wanted) == 0 ? sym : NULL;
+                }
+            }
+            if (target == NULL || (alias->flags & BUSTER_TAPE_SYM_DEFINED) != 0)
+            {
+                compiled->bail = "an alias of a name the unit doesn't define, or a defined name's";
+            }
+            else if (((target->flags ^ alias->flags) & BUSTER_TAPE_SYM_FUNCTION) != 0)
+            {
+                // A function's alias of an object, or an object's of a function: clang's error (#4351).
+                compiled->bail = "an alias of a function by an object, or of an object by a function";
+            }
+            else
+            {
+                alias->value = target->value;
+                alias->size = target->size;
+                alias->section = target->section;
+                alias->flags = (uint8_t)((alias->flags & ~(BUSTER_TAPE_SYM_TENTATIVE | BUSTER_TAPE_SYM_FUNCTION)) | BUSTER_TAPE_SYM_DEFINED | (target->flags & BUSTER_TAPE_SYM_FUNCTION));
+            }
         }
     }
 
@@ -790,6 +909,14 @@ static bool tape_object_finish(TapeCompiled* compiled)
                     Elf64_Sym* const out = elf_syms + number[i];
                     out->st_info = (uint8_t)((out->st_info & 0xf0u) | STT_TLS);
                 }
+            }
+        }
+        if (weakref_forward != NULL && compiled->bail == NULL)
+        {
+            // A weakref that stands for another symbol is that symbol in its relocations (tape_object_weakrefs).
+            for (uint32_t i = 1; i < sym_count; i += 1)
+            {
+                number[i] = weakref_forward[i] != 0 ? number[weakref_forward[i]] : number[i];
             }
         }
     }
