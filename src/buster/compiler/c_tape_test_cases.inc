@@ -82,7 +82,7 @@
     {
         .name = "forms beside #4333's warnings that both paths compile silently, with warnings enabled",
         .argument = 3,
-        .expected = 4294967352,
+        .expected = 4294967364,
         .source_path = "tests/tape/warnings/quiet-controls.c",
         .loud = true,
     },

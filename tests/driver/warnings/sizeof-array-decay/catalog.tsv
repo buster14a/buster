@@ -6,3 +6,6 @@ sizeof-of-operators-on-decayed-arrays	sizeof-of-operators-on-decayed-arrays.c	13
 # At file scope, in a macro, a typedef's spelling, a variable length and a const array; not alignof's operand, an
 # unparenthesized operand, an array parameter or a pointer.
 sizeof-of-operators-on-decayed-arrays-in-other-places	sizeof-of-operators-on-decayed-arrays-in-other-places.c	5	0	1	-	-	sizeof of operators on decayed arrays in other places
+# Not where a postfix operator past the parentheses takes them as its operand (#4604): a subscript, a member through
+# an arrow, inside more parentheses and before another operator; only the bare sum.
+sizeof-of-postfix-operators-on-decayed-sums	sizeof-of-postfix-operators-on-decayed-sums.c	1	0	0	-	-	sizeof of postfix operators on decayed sums
