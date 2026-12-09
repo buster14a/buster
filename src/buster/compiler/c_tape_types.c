@@ -782,8 +782,8 @@ static uint32_t tape_cc_array_of(TapeCC* cc, uint32_t element, uint64_t count, b
 // for a plain literal, char. (Adjacent literals take a u8 part's: `u8"a" "b"`.)
 static inline uint32_t tape_cc_string_element(const TapeCC* cc, uint32_t flags)
 {
-    const bool unsigned_elements = (flags & BUSTER_TAPE_STRING_U8) != 0 && cc->request->c23;
-    return unsigned_elements ? BUSTER_TAPE_TYPE(TAPE_BASIC_UCHAR) : BUSTER_TAPE_T_CHAR;
+    const uint32_t unsigned_elements = (uint32_t)((flags & BUSTER_TAPE_STRING_U8) != 0) & (uint32_t)cc->request->c23;
+    return BUSTER_TAPE_T_CHAR + unsigned_elements * (BUSTER_TAPE_TYPE(TAPE_BASIC_UCHAR) - BUSTER_TAPE_T_CHAR);
 }
 
 

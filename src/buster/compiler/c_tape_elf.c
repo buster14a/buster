@@ -185,8 +185,8 @@ struct TapeCompiled
     uint32_t reloc_counts[TAPE_SECTION_COUNT];
     uint32_t reloc_capacity;
 
-    TapeReloc* fixups;         // rel32 fields in .text that call a static function: {offset, sym}; type 1 for one dropped
-                               // (code clang doesn't emit, #4590)
+    TapeReloc* fixups;         // rel32 fields in .text that call a static function: {offset, sym, addend: the caller's
+                               // index in functions}; type 1 for one dropped (code clang doesn't emit, #4590)
     uint32_t fixup_count;
     uint32_t fixup_capacity;
 
@@ -372,7 +372,8 @@ static inline void tape_object_fixup(TapeCompiled* compiled, uint64_t offset, ui
 {
     if (compiled->fixup_count < compiled->fixup_capacity)
     {
-        compiled->fixups[compiled->fixup_count] = (TapeReloc){ .offset = (uint32_t)offset, .sym = sym };
+        // (Its addend: the index the function being compiled will have, its caller's, #4590.)
+        compiled->fixups[compiled->fixup_count] = (TapeReloc){ .offset = (uint32_t)offset, .sym = sym, .addend = (int32_t)compiled->function_count };
         compiled->fixup_count += 1;
         compiled->syms[sym].flags |= BUSTER_TAPE_SYM_REFERENCED;
     }
@@ -764,18 +765,13 @@ static bool tape_object_finish(TapeCompiled* compiled)
     uint8_t* const text = compiled->sections[TAPE_SECTION_TEXT].bytes;
     for (uint32_t i = 0; i < compiled->fixup_count && compiled->bail == NULL; i += 1)
     {
+        // (A dropped call, clang doesn't emit, #4590: its code isn't reached, and its displacement is any.)
         const TapeReloc* const fixup = compiled->fixups + i;
         const TapeObjSym* const sym = syms + fixup->sym;
-        if (fixup->type != 0)
-        {
-            // (A call clang doesn't emit: its displacement stays 0.)
-        }
-        else if ((sym->flags & BUSTER_TAPE_SYM_DEFINED) != 0 && sym->section == TAPE_SECTION_TEXT)
-        {
-            const int32_t rel = (int32_t)((int64_t)sym->value - ((int64_t)fixup->offset + 4));
-            memcpy(text + fixup->offset, &rel, 4);
-        }
-        else
+        const bool defined = (sym->flags & BUSTER_TAPE_SYM_DEFINED) != 0 && sym->section == TAPE_SECTION_TEXT;
+        const int32_t rel = (int32_t)((int64_t)sym->value - ((int64_t)fixup->offset + 4));
+        memcpy(text + fixup->offset, &rel, 4);
+        if (__builtin_expect((uint32_t)(fixup->type == 0) & (uint32_t)!defined, 0))
         {
             compiled->bail = "a static function is used but never defined";
         }

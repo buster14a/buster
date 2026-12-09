@@ -1104,6 +1104,7 @@ struct TapeCC
     uint32_t unreached_relocs;
     uint32_t unreached_fixups;
     uint32_t unreached_drops;  // relocations and fixups dropped: the unit's end removes them (tape_cc_unreached_end)
+    uint32_t unreached_calls;  // a dropped reference named an internal function (tape_cc_unreached_end's graph matters)
     uint32_t unreached_kept;   // nesting of the statements whose constant branches clang keeps (BUSTER_TAPE_REACH_KEPT)
     uint32_t unreached_condition; // the condition just read is a constant clang doesn't fold (tape_cc_condition)
     // Contraction (#4451): clang fuses a floating product and the sum or difference it is an operand of where the target

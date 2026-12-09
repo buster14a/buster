@@ -5372,7 +5372,7 @@ static __attribute__((noinline, cold)) bool tape_cc_fma_contracts(TapeCC* cc)
 }
 
 // The value at `slot`, a floating product just made: marked where clang may contract.
-static __attribute__((noinline, cold)) void tape_cc_fma_product(TapeCC* cc, uint32_t slot)
+static void tape_cc_fma_product(TapeCC* cc, uint32_t slot)
 {
     if (slot < BUSTER_TAPE_VALUE_STACK && tape_cc_fma_contracts(cc))
     {
@@ -5487,9 +5487,17 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
     if (op.kind == TAPE_OP_BINARY)
     {
         const uint32_t at = op.token - TAPE_STAR;
-        if (__builtin_expect(((op.a | before) & tape_binary_triggers[at]) != 0, 0))
+        // (And where a place holds a product, the operands' contraction: #4451, one test for both.)
+        if (__builtin_expect((((op.a | before) & tape_binary_triggers[at]) | cc->fma_marked) != 0, 0))
         {
-            tape_cc_precedence_check(cc, op.token, op.a, before);
+            if (((op.a | before) & tape_binary_triggers[at]) != 0)
+            {
+                tape_cc_precedence_check(cc, op.token, op.a, before);
+            }
+            if (cc->fma_marked != 0)
+            {
+                tape_cc_fma_operands(cc, op.token, (uint32_t)(cc->vtop - 1 - cc->values));
+            }
         }
         if (__builtin_expect(((op.a | before) & BUSTER_TAPE_LAST_PACKED) != 0, 0))
         {
@@ -5522,33 +5530,18 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
         // (Which operands are truths, for -Wsign-compare's check in the comparison: tape_wall_truths.)
         tape_wall_truths(cc, BUSTER_TAPE_TRUTH(cc, op.a, a) | (BUSTER_TAPE_TRUTH(cc, before, b) << 1));
 #endif
-        if (__builtin_expect(cc->fma_marked != 0, 0))
-        {
-            tape_cc_fma_operands(cc, op.token, (uint32_t)(a - cc->values));
-        }
         tape_cc_binary(cc, op.token, cc->vtop - 1, cc->vtop);
 #if BUSTER_TAPE_WALL
         tape_wall_truths(cc, 0);
 #endif
         cc->vtop -= 1;
-        if (__builtin_expect(op.token == TAPE_STAR, 0))
-        {
-            // A floating product, or a floating vector's (#4451).
-            const uint32_t type = cc->vtop->type;
-            const bool vector = (type & BUSTER_TAPE_TYPE_DEPTH) == 0 && cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].kind == TAPE_TYPE_VECTOR;
-            const uint32_t element = vector ? cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner : type;
-            if (tape_class_in(tape_cc_class(cc, element), BUSTER_TAPE_CLASSES_FLOAT))
-            {
-                tape_cc_fma_product(cc, (uint32_t)(cc->vtop - cc->values));
-            }
-        }
         // (A signed << alone is -Wint-in-bool-context's: an unsigned one's truth is quiet.)
         cc->last |= shape | (uint32_t)(op.token == TAPE_SHL && BUSTER_TAPE_LAST_WALL_SHIFT != 0 && tape_class_in(tape_cc_class(cc, cc->vtop->type), BUSTER_TAPE_CLASSES_SIGNED)) *
                                 BUSTER_TAPE_LAST_WALL_SHIFT;
     }
     else if (op.kind == TAPE_OP_ASSIGN)
     {
-        if (__builtin_expect(cc->fma_marked != 0, 0))
+        if (__builtin_expect((cc->fma_marked & (uint32_t)(op.token != TAPE_ASSIGN)) != 0, 0))
         {
             tape_cc_fma_operands(cc, op.token, (uint32_t)(cc->vtop - 1 - cc->values));
         }
@@ -5557,6 +5550,8 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
     }
     else if (op.kind == TAPE_OP_UNARY)
     {
+        // (A unary operator on the last product makes it another value: no fusion takes it, #4451.)
+        cc->fma_slot |= 0u - (uint32_t)((uint32_t)(cc->vtop - cc->values) == cc->fma_slot);
         if (__builtin_expect((before & BUSTER_TAPE_LAST_PACKED) != 0, 0))
         {
             tape_cc_packed_operand(cc, 0);
@@ -5612,9 +5607,15 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
     }
     else
     {
-        // (A conditional's arms' marks are its value's, #4451.)
+        // (A conditional's arms' marks are its value's, #4451; a cast of the last product, or a conditional of it, makes
+        // another value, which no fusion takes.)
         const uint32_t top = (uint32_t)(cc->vtop - cc->values);
-        const uint32_t arms = __builtin_expect(cc->fma_marked != 0, 0) && op.kind == TAPE_OP_TERNARY && top != 0 ? tape_cc_fma_mark(cc, top - 1u) | tape_cc_fma_mark(cc, top) : 0u;
+        cc->fma_slot |= 0u - ((uint32_t)(top == cc->fma_slot) | (uint32_t)(top == cc->fma_slot + 1u));
+        uint32_t arms = 0;
+        if (__builtin_expect((cc->fma_marked & (uint32_t)(op.kind == TAPE_OP_TERNARY) & (uint32_t)(top != 0)) != 0, 0))
+        {
+            arms = tape_cc_fma_mark(cc, top - 1u) | tape_cc_fma_mark(cc, top);
+        }
         tape_cc_reduce_slow(cc, op, before);
         if (__builtin_expect(arms != 0, 0))
         {

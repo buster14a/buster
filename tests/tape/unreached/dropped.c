@@ -5,6 +5,9 @@
 // after a return, a break, a continue, a goto or a noreturn call. Only that code names `missing`, which nothing
 // defines: the tape path's object must not name it, as clang's doesn't. The code after them that a jump reaches (a
 // for's step after a continue, a do's condition, a switch's dispatch after a return) runs; run's result is clang's.
+// stdio.h's asm labels (glibc's redirections) join no internal function: they don't keep the unused ones.
+#include <stdio.h>
+
 extern long missing(void);
 
 static long unused_helper(void)
