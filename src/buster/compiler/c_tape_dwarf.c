@@ -1497,7 +1497,8 @@ static void tape_dwarf_type_write(TapeCC* cc, uint32_t dtype)
                 const uint64_t count = vector ? (element_size != 0 ? type->size / element_size : 0u) : type->count;
                 p[0] = (uint8_t)(vector ? TAPE_DW_VECTOR : TAPE_DW_ARRAY);
                 p = tape_dwarf_reference(cc, p + 1, element);
-                const bool open = !vector && (type->flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0;
+                // (A variable length array's bound is known at run time alone: open too, #4244.)
+                const bool open = !vector && ((type->flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0 || (type->marks & BUSTER_TAPE_MARK_VARIABLE) != 0);
                 p[0] = (uint8_t)(open ? TAPE_DW_SUBRANGE_OPEN : TAPE_DW_SUBRANGE);
                 p = tape_dwarf_reference(cc, p + 1, BUSTER_TAPE_T_ULONG);
                 p = open ? p : tape_dwarf_uleb(p, count);
