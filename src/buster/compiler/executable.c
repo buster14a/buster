@@ -708,6 +708,65 @@ struct ExecutableOptions
     // as fit, of ExecutableResult.chunks + 1).
     uint64_t* boundaries;
     uint64_t boundary_capacity;
+    // Incremental daemon: optional per-atom padded byte sizes (indexed by AtomId) overriding natural-alignment
+    // padding on PROGBITS/NOBITS atoms, and optional capture destination for the emitted layout, hashes, and patch state.
+    const uint64_t* slot_sizes;
+    struct ExecutableCapture* capture;
+};
+
+typedef struct ExecutableCapture ExecutableCapture;
+struct ExecutableCapture
+{
+    Arena* arena;
+    bool captured;
+    bool pie;
+    bool scope_imports;
+    bool checked;
+    bool crt;
+    bool has_build_id;
+    bool has_tls;
+    uint32_t section_count;
+    uint32_t section_header_count;
+    uint32_t chunk_count;
+    uint32_t atom_count;
+    uint32_t symbol_count;
+    uint32_t selected_symbol_count;
+    uint32_t symtab_local_count;
+    uint32_t lane_count;
+    uint32_t words_per_lane;
+    uint32_t relaxed_symbol;
+    uint64_t file_size;
+    uint64_t header_bytes;
+    uint64_t image_base;
+    uint64_t entry_address;
+    uint64_t tls_alignment;
+    uint64_t tls_size;
+    uint64_t tls_block;
+    uint64_t tlsld_slot;
+    uint64_t got_offset;
+    uint64_t got_address;
+    uint64_t shstrtab_offset;
+    uint64_t shstrtab_size;
+    uint64_t section_headers_offset;
+    uint64_t build_id_digest_offset;
+    uint64_t* section_offsets;
+    uint64_t* section_addresses;
+    uint64_t* section_sizes;
+    uint32_t* section_indices;
+    uint64_t* chunk_boundaries;
+    uint8_t* chunk_hashes;
+    uint64_t* atom_file_offsets;
+    uint64_t* atom_addresses;
+    uint64_t* atom_padded_sizes;
+    uint64_t* debug_addresses;
+    uint64_t* far_addresses;
+    uint32_t* tlsgd_slots;
+    uint32_t* got_slots;
+    uint32_t* references;
+    uint64_t* dynamic_bits;
+    uint64_t* relaxable_bits;
+    uint32_t* selected_symbol_ids;
+    uint32_t* symbol_symtab_index;
 };
 
 typedef struct ExecutableResult ExecutableResult;

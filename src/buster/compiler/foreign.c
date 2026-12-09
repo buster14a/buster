@@ -270,8 +270,11 @@ struct ForeignInput
     // The identity of the file mapped (from the open's fstat, so a later rename over the path changes nothing), or 0
     // and 0 for bytes given in memory.
     ForeignFileIdentity identity;
-    // Whether `bytes` are the caller's, which foreign_release leaves alone.
+    int64_t mtime_sec;
+    int64_t mtime_nsec;
+    // Whether `bytes` are the caller's, or borrowed from a daemon file cache, which foreign_release leaves alone.
     bool given;
+    bool borrowed;
     ForeignKind kind;
     uint8_t flags;
     uint32_t item;
@@ -742,7 +745,13 @@ struct Foreign
     // link-foreign's flow of rounds (#905, foreign_driver.c), whose session's lanes the resolution and the conversion run
     // on as rounds rather than lane_run's group: null elsewhere (the tests' and the benchmarks' calls).
     LaneFlow* flow;
+    // Optional daemon file cache (DaemonFileCache*) when built as buster-ld.
+    void* cache;
 };
+
+#if defined(BUSTER_LD_DAEMON) && BUSTER_LD_DAEMON
+static String8 daemon_cache_map(void* cache, const char* path, int* error, ForeignFileIdentity* identity, int64_t* mtime_sec, int64_t* mtime_nsec);
+#endif
 
 // link-foreign's rounds' kinds (#905): the resolution's (foreign_lane_main), the conversion's (foreign_link_lane) and the
 // writer's (foreign_driver_write_lane), which foreign_driver.c's flow follows.
@@ -1339,7 +1348,21 @@ static void foreign_open_input(Foreign* foreign, uint32_t index, ForeignLane* la
                 .pointer = copy,
                 .length = length,
             };
+#if defined(BUSTER_LD_DAEMON) && BUSTER_LD_DAEMON
+            if (foreign->cache != 0)
+            {
+                input->bytes = daemon_cache_map(foreign->cache, copy, &error, &input->identity, &input->mtime_sec, &input->mtime_nsec);
+                input->borrowed = input->bytes.length != 0 && error == 0;
+            }
+            else
+            {
+                input->bytes = foreign_map(copy, &error, &input->identity);
+                input->borrowed = false;
+            }
+#else
             input->bytes = foreign_map(copy, &error, &input->identity);
+            input->borrowed = false;
+#endif
         }
         if (copy != 0 && error != 0)
         {
@@ -5993,7 +6016,7 @@ static void foreign_release(Foreign* foreign)
 {
     for (uint32_t i = 0; foreign->inputs != 0 && i < foreign->input_count; i += 1)
     {
-        if (foreign->inputs[i].bytes.length != 0 && !foreign->inputs[i].given)
+        if (foreign->inputs[i].bytes.length != 0 && !foreign->inputs[i].given && !foreign->inputs[i].borrowed)
         {
             munmap(foreign->inputs[i].bytes.pointer, foreign->inputs[i].bytes.length);
         }

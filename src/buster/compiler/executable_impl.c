@@ -1114,6 +1114,7 @@ struct ExecutableAtomColumns
     const uint8_t* bound;
     const uint32_t* bound_pad;
     const uint32_t* bound_tail;
+    const uint64_t* slot_size;
     __m128i flags;
 };
 
@@ -1191,7 +1192,9 @@ static inline __attribute__((always_inline)) ExecutableAtomBlock executable_atom
     {
         const __m512i half_log2 = _mm512_cvtepu8_epi64(half == 0 ? log2 : _mm_bsrli_si128(log2, 8));
         const __m512i low = _mm512_sub_epi64(_mm512_sllv_epi64(_mm512_set1_epi64(1), half_log2), _mm512_set1_epi64(1));
-        result.padded[half] = _mm512_andnot_si512(low, _mm512_add_epi64(sizes[half], low));
+        const __m512i slot = columns->slot_size != 0 ? _mm512_maskz_loadu_epi64((__mmask8)(lanes >> (half * 8)), columns->slot_size + first + (uint64_t)half * 8) : _mm512_setzero_si512();
+        const __m512i base_size = columns->slot_size != 0 ? _mm512_max_epu64(sizes[half], slot) : sizes[half];
+        result.padded[half] = _mm512_andnot_si512(low, _mm512_add_epi64(base_size, low));
     }
     return result;
 }
@@ -2822,6 +2825,7 @@ struct ExecutableShared
     String8 note_names[BUSTER_EXECUTABLE_ALIGNMENTS];
     ExecutableSymbolCounts* symbol_counts;
     ExecutableHeaders headers;
+    const uint64_t* slot_sizes;
 };
 
 static void executable_lane_fail(ExecutableLaneError* error, ExecutableError kind, AtomId atom, SymbolId symbol, FixupId fixup)
@@ -4019,6 +4023,7 @@ static ExecutableAtomColumns executable_atom_columns(const LinkAtoms* atoms, con
         .bound = shared->bound,
         .bound_pad = shared->bound_pad,
         .bound_tail = shared->bound_tail,
+        .slot_size = shared->slot_sizes,
         .flags = _mm_loadu_si128((const __m128i*)executable_class_flags[crt]),
     };
 }
@@ -6554,6 +6559,7 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
         shared->ifuncs = shared->runtime || (dynamic != 0 && !dynamic->shared);
         shared->debug_sections = options->debug_sections;
         shared->crt = dynamic != 0 || shared->runtime;
+        shared->slot_sizes = options->slot_sizes;
         shared->scope = dynamic == 0 || shared->runtime ? BUSTER_EXECUTABLE_SCOPE_STATIC : dynamic->shared ? BUSTER_EXECUTABLE_SCOPE_SHARED : BUSTER_EXECUTABLE_SCOPE_IMPORTS;
         shared->pie = dynamic != 0 && !dynamic->position_dependent;
         // A dynamic PIE relaxes its accesses when its producer names __tls_get_addr (the direct path's dynamic_inputs; a
@@ -6641,6 +6647,173 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
         memset(shared->errors, 0, (uint64_t)lanes * EXECUTABLE_PHASES * sizeof(ExecutableLaneError));
     }
     return fits ? shared : 0;
+}
+
+static void executable_capture_write(const Link* link, const ExecutableOptions* options, const ExecutableLayout* layout, const ExecutableShared* shared,
+                                     const ExecutableSymbols* selected, const ExecutableDynamicTotals* totals, uint32_t lanes, bool checked)
+{
+    ExecutableCapture* capture = options->capture;
+    if (capture != 0 && capture->arena != 0)
+    {
+        Arena* arena = capture->arena;
+        capture->captured = false;
+        capture->pie = layout->pie;
+        capture->scope_imports = shared->scope == BUSTER_EXECUTABLE_SCOPE_IMPORTS;
+        capture->checked = checked;
+        capture->crt = layout->crt;
+        capture->has_build_id = layout->sections[EXECUTABLE_SECTION_BUILD_ID].size >= sizeof(Elf64_Nhdr) + 4 + BUSTER_EXECUTABLE_BUILD_ID_BYTES;
+        capture->has_tls = layout->tls_size != 0;
+        capture->section_count = EXECUTABLE_SECTION_COUNT;
+        capture->section_header_count = layout->section_header_count;
+        capture->chunk_count = (uint32_t)layout->chunk_count;
+        capture->atom_count = link->atoms.count;
+        capture->symbol_count = link->symbols.count;
+        capture->selected_symbol_count = selected->count;
+        capture->symtab_local_count = layout->symbol_local_count;
+        capture->lane_count = lanes;
+        capture->words_per_lane = (uint32_t)shared->words_per_lane;
+        capture->relaxed_symbol = shared->relaxed;
+        capture->file_size = layout->file_size;
+        capture->header_bytes = layout->header_bytes;
+        capture->image_base = layout->base;
+        capture->entry_address = layout->header_bytes >= sizeof(Elf64_Ehdr) ? ((const Elf64_Ehdr*)(const void*)shared->headers.headers)->e_entry : 0;
+        capture->tls_alignment = layout->tls_alignment;
+        capture->tls_size = layout->tls_size;
+        capture->tls_block = totals->shared ? layout->tls_block : 0;
+        capture->tlsld_slot = layout->tlsld_slot;
+        capture->got_offset = layout->sections[EXECUTABLE_SECTION_GOT].offset;
+        capture->got_address = layout->sections[EXECUTABLE_SECTION_GOT].address;
+        capture->shstrtab_offset = layout->shstrtab_offset;
+        capture->shstrtab_size = layout->shstrtab_size;
+        capture->section_headers_offset = layout->section_headers_offset;
+        capture->build_id_digest_offset = capture->has_build_id ? layout->sections[EXECUTABLE_SECTION_BUILD_ID].offset + sizeof(Elf64_Nhdr) + 4 : 0;
+
+        capture->section_offsets = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, EXECUTABLE_SECTION_COUNT);
+        capture->section_addresses = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, EXECUTABLE_SECTION_COUNT);
+        capture->section_sizes = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, EXECUTABLE_SECTION_COUNT);
+        capture->section_indices = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, EXECUTABLE_SECTION_COUNT);
+        capture->chunk_boundaries = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, layout->chunk_count + 1);
+        capture->chunk_hashes = layout->chunk_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, BUSTER_EXECUTABLE_BUILD_ID_BYTES * layout->chunk_count) : 0;
+        capture->atom_file_offsets = link->atoms.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, link->atoms.count) : 0;
+        capture->atom_addresses = link->atoms.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, link->atoms.count) : 0;
+        capture->atom_padded_sizes = link->atoms.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, link->atoms.count) : 0;
+        capture->debug_addresses = shared->debug_addresses != 0 && link->symbols.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, link->symbols.count) : 0;
+        capture->far_addresses = shared->far_addresses != 0 && link->symbols.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, link->symbols.count) : 0;
+        capture->tlsgd_slots = shared->tlsgd_slots != 0 && link->symbols.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->symbols.count) : 0;
+        capture->got_slots = link->symbols.got_slot != 0 && link->symbols.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->symbols.count) : 0;
+        capture->references = link->symbols.reference != 0 && link->symbols.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->symbols.count) : 0;
+        capture->dynamic_bits = shared->dynamic_bits != 0 && shared->words_per_lane != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, shared->words_per_lane) : 0;
+        capture->relaxable_bits = shared->relaxable_bits != 0 && shared->words_per_lane != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, shared->words_per_lane) : 0;
+        capture->selected_symbol_ids = selected->count != 0 && selected->ids != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, selected->count) : 0;
+        capture->symbol_symtab_index = link->symbols.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->symbols.count) : 0;
+
+        const bool ok = capture->section_offsets != 0 && capture->section_addresses != 0 && capture->section_sizes != 0 &&
+                        capture->section_indices != 0 && capture->chunk_boundaries != 0 &&
+                        (layout->chunk_count == 0 || capture->chunk_hashes != 0) &&
+                        (link->atoms.count == 0 || (capture->atom_file_offsets != 0 && capture->atom_addresses != 0 && capture->atom_padded_sizes != 0)) &&
+                        (shared->debug_addresses == 0 || link->symbols.count == 0 || capture->debug_addresses != 0) &&
+                        (shared->far_addresses == 0 || link->symbols.count == 0 || capture->far_addresses != 0) &&
+                        (shared->tlsgd_slots == 0 || link->symbols.count == 0 || capture->tlsgd_slots != 0) &&
+                        (link->symbols.got_slot == 0 || link->symbols.count == 0 || capture->got_slots != 0) &&
+                        (link->symbols.reference == 0 || link->symbols.count == 0 || capture->references != 0) &&
+                        (shared->dynamic_bits == 0 || shared->words_per_lane == 0 || capture->dynamic_bits != 0) &&
+                        (shared->relaxable_bits == 0 || shared->words_per_lane == 0 || capture->relaxable_bits != 0) &&
+                        (selected->count == 0 || selected->ids == 0 || capture->selected_symbol_ids != 0) &&
+                        (link->symbols.count == 0 || capture->symbol_symtab_index != 0);
+        if (ok)
+        {
+            for (uint32_t s = 0; s < EXECUTABLE_SECTION_COUNT; s += 1)
+            {
+                capture->section_offsets[s] = layout->sections[s].offset;
+                capture->section_addresses[s] = layout->sections[s].address;
+                capture->section_sizes[s] = layout->sections[s].size;
+                capture->section_indices[s] = layout->section_index[s];
+            }
+            memcpy(capture->chunk_boundaries, shared->boundaries, (layout->chunk_count + 1) * sizeof(uint64_t));
+            if (capture->chunk_hashes != 0)
+            {
+                memcpy(capture->chunk_hashes, shared->hashes, BUSTER_EXECUTABLE_BUILD_ID_BYTES * layout->chunk_count);
+            }
+            if (link->atoms.count != 0)
+            {
+                capture->atom_file_offsets[0] = UINT64_MAX;
+                capture->atom_addresses[0] = link->atoms.address[0];
+                capture->atom_padded_sizes[0] = 0;
+                for (AtomId a = 1; a < link->atoms.count; a += 1)
+                {
+                    capture->atom_file_offsets[a] = UINT64_MAX;
+                    capture->atom_addresses[a] = link->atoms.address[a];
+                    if (shared->bound != 0 && shared->bound[a] != 0)
+                    {
+                        capture->atom_padded_sizes[a] = link->atoms.size[a];
+                    }
+                    else
+                    {
+                        const uint8_t cls = link->atoms.class[a];
+                        const bool known = cls != BUSTER_LINK_CLASS_NONE && cls < BUSTER_LINK_CLASS_COUNT;
+                        const uint32_t log2 = known ? executable_alignment_log2(cls, link->atoms.alignment_log2[a], link->atoms.size[a], layout->crt) : 0;
+                        const uint64_t base = options->slot_sizes != 0 && options->slot_sizes[a] > link->atoms.size[a] ? options->slot_sizes[a] : link->atoms.size[a];
+                        capture->atom_padded_sizes[a] = log2 < BUSTER_EXECUTABLE_ALIGNMENTS ? executable_align(base, 1ull << log2) : base;
+                    }
+                }
+                for (uint64_t p = 0; p < layout->piece_count; p += 1)
+                {
+                    const ExecutablePiece* piece = &shared->pieces[p];
+                    if (piece->atom != 0 && piece->part == 0 && piece->atom < link->atoms.count)
+                    {
+                        capture->atom_file_offsets[piece->atom] = piece->offset;
+                    }
+                }
+            }
+            if (capture->debug_addresses != 0)
+            {
+                memcpy(capture->debug_addresses, shared->debug_addresses, (uint64_t)link->symbols.count * sizeof(uint64_t));
+            }
+            if (capture->far_addresses != 0)
+            {
+                memcpy(capture->far_addresses, shared->far_addresses, (uint64_t)link->symbols.count * sizeof(uint64_t));
+            }
+            if (capture->tlsgd_slots != 0)
+            {
+                memcpy(capture->tlsgd_slots, shared->tlsgd_slots, (uint64_t)link->symbols.count * sizeof(uint32_t));
+            }
+            if (capture->got_slots != 0)
+            {
+                memcpy(capture->got_slots, link->symbols.got_slot, (uint64_t)link->symbols.count * sizeof(uint32_t));
+            }
+            if (capture->references != 0)
+            {
+                memcpy(capture->references, link->symbols.reference, (uint64_t)link->symbols.count * sizeof(uint32_t));
+            }
+            if (capture->dynamic_bits != 0)
+            {
+                memcpy(capture->dynamic_bits, shared->dynamic_bits, shared->words_per_lane * sizeof(uint64_t));
+            }
+            if (capture->relaxable_bits != 0)
+            {
+                memcpy(capture->relaxable_bits, shared->relaxable_bits, shared->words_per_lane * sizeof(uint64_t));
+            }
+            if (capture->selected_symbol_ids != 0)
+            {
+                memcpy(capture->selected_symbol_ids, selected->ids, (uint64_t)selected->count * sizeof(uint32_t));
+            }
+            if (capture->symbol_symtab_index != 0)
+            {
+                memset(capture->symbol_symtab_index, 0, (uint64_t)link->symbols.count * sizeof(uint32_t));
+                uint32_t local_slot = 1;
+                uint32_t global_slot = 1 + layout->symbol_local_count;
+                for (uint32_t i = 0; i < selected->count && selected->ids != 0; i += 1)
+                {
+                    const SymbolId sym = selected->ids[i];
+                    const uint8_t flags = link->symbols.flags[sym];
+                    const uint8_t vis = flags & BUSTER_LINK_SYMBOL_VISIBILITY;
+                    const bool is_local = (flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL || vis == BUSTER_LINK_SYMBOL_HIDDEN || vis == BUSTER_LINK_SYMBOL_INTERNAL;
+                    capture->symbol_symtab_index[sym] = is_local ? local_slot++ : global_slot++;
+                }
+            }
+            capture->captured = true;
+        }
+    }
 }
 
 // Lane 0's part once the layout is known: the arrays sized by it, the linker's sections' bytes, and the linker's
@@ -8544,6 +8717,10 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         {
             result->write = file->write;
             succeeded = executable_close(file, layout->file_size, written, result) && written;
+            if (succeeded && options->capture != 0)
+            {
+                executable_capture_write(link, options, layout, shared, &selected, &totals, lanes, !proven);
+            }
         }
         if (ok && options->boundaries != 0)
         {
