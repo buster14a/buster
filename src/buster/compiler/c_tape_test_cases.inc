@@ -7372,9 +7372,9 @@
         .source_path = "tests/tape/valid-units/const-reads.c",
     },
     {
-        .name = "pointer steps clang keeps quiet stay on the path with warnings (#4526)",
+        .name = "pointer steps clang keeps quiet, a bounded array's in a static initializer too, stay on the path with warnings (#4526)",
         .argument = 17,
-        .expected = 31,
+        .expected = 32,
         .loud = true,
         .source_path = "tests/tape/valid-units/pointer-steps.c",
     },

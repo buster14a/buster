@@ -639,7 +639,7 @@ static void tape_cc_compound(TapeCC* cc, uint32_t token)
         if (__builtin_expect(pc == TAPE_CLASS_PTR && value->kind == TAPE_VALUE_IMM && value->imm != (int64_t)(int32_t)value->imm, 0))
         {
             // `p += i`, `p -= i` past the last possible element (#4526, tape_cc_bounds_step), which a 32-bit step never is.
-            tape_cc_bounds_step(cc, value, vc, token == TAPE_MINUS, (uint64_t)scale);
+            tape_cc_bounds_step(cc, value, vc, token == TAPE_MINUS, (uint64_t)scale, NULL);
         }
         if (value->kind == TAPE_VALUE_IMM && value->imm * scale == (int64_t)(int32_t)(value->imm * scale))
         {

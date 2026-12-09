@@ -3461,10 +3461,33 @@ static __attribute__((cold, noinline)) void tape_cc_wide_address(TapeCC* cc, Tap
     a->flags = 0;
 }
 
+// Whether `base`, a pointer about to step, is a bounded array's decayed address: the start of a global's or a frame
+// object whose type is an array of a nonzero count. clang's step from one is -Warray-bounds-pointer-arithmetic's, off by
+// default (#4526); a member's array, which may be a flexible array member's emulation, is no object's start of an array
+// type here, and a zero-length or incomplete array is unbounded.
+static bool tape_cc_bounded_array(const TapeCC* cc, const TapeValue* base)
+{
+    uint32_t type = 0;
+    if (base->kind == TAPE_VALUE_ADDR_GLOBAL && base->disp == 0 && base->sym < cc->compiled->sym_count)
+    {
+        type = cc->compiled->syms[base->sym].type;
+    }
+    const uint32_t count = base->kind == TAPE_VALUE_ADDR_LOCAL ? (cc->frame_overflow ? cc->ident_capacity : cc->frame_count) : 0u;
+    for (uint32_t i = 0; type == 0 && i < count; i += 1)
+    {
+        const TapeValue* const binding = cc->bindings + (cc->frame_overflow ? i : cc->frame_idents[i]);
+        type = binding->kind == TAPE_VALUE_LOCAL && binding->reg == TAPE_RBP && binding->disp == base->disp ? binding->type : 0u;
+    }
+    return type != 0 && tape_cc_class(cc, type) == TAPE_CLASS_ARRAY && cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].count != 0 &&
+           (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_FLEXIBLE) == 0;
+}
+
 // A pointer's step by the integer constant `index` of class `cls` past the last possible element of `size` bytes (#4526),
 // clang's -Warray-bounds of pointer arithmetic: as a subscript's (tape_cc_bounds_pointer), the step back's index negated
-// in its width first (clang's IndexNegated: an unsigned constant's step back is negative, and quiet).
-static __attribute__((noinline, cold)) void tape_cc_bounds_step(TapeCC* cc, const TapeValue* index, uint32_t cls, bool back, uint64_t size)
+// in its width first (clang's IndexNegated: an unsigned constant's step back is negative, and quiet). Not from a bounded
+// array's start (`base`, where it is known: tape_cc_bounded_array).
+static __attribute__((noinline, cold)) void tape_cc_bounds_step(TapeCC* cc, const TapeValue* index, uint32_t cls, bool back, uint64_t size,
+                                                                const TapeValue* base)
 {
     const uint32_t bits = tape_class_sizes[cls] * 8u;
     const uint64_t mask = bits < 64u ? (UINT64_C(1) << bits) - 1u : UINT64_MAX;
@@ -3472,7 +3495,7 @@ static __attribute__((noinline, cold)) void tape_cc_bounds_step(TapeCC* cc, cons
     const uint64_t value = back ? (UINT64_C(0) - own) & mask : own;
     const bool negative = (back || tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED)) && ((value >> (bits - 1u)) & 1u) != 0;
     const unsigned __int128 next = (unsigned __int128)(uint64_t)(value + 1u);
-    if (!negative && size != 0 && ((next * size) >> 64) != 0 && tape_cc_diagnosed(cc))
+    if (!negative && size != 0 && ((next * size) >> 64) != 0 && tape_cc_diagnosed(cc) && !(base != NULL && tape_cc_bounded_array(cc, base)))
     {
         tape_cc_bail_warning(cc, "a pointer's constant step past its last possible element (-Warray-bounds)");
     }
@@ -3504,7 +3527,7 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
             uint64_t end = 0;
             if (__builtin_expect(__builtin_mul_overflow(magnitude + 1u, (uint64_t)size, &end) | ((magnitude + 1u == 0) & (size != 0)), 0))
             {
-                tape_cc_bounds_step(cc, b, cb, token == TAPE_MINUS, (uint64_t)size);
+                tape_cc_bounds_step(cc, b, cb, token == TAPE_MINUS, (uint64_t)size, a);
             }
             // (In 64 bits, wrapping, as the machine's and clang's evaluator's.)
             const uint64_t step = (uint64_t)b->imm * (uint64_t)size;
