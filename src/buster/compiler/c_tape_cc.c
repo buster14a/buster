@@ -3974,8 +3974,7 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
 static TapeValue tape_cc_global_binding(const TapeCC* cc, uint32_t sym)
 {
     const TapeObjSym* const symbol = cc->compiled->syms + sym;
-    const bool through_got = cc->pic && (symbol->flags & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_FUNCTION | BUSTER_TAPE_SYM_HIDDEN)) == 0 &&
-                             !tape_cc_visibility_local(cc, symbol);
+    const bool through_got = cc->pic && (symbol->flags & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_FUNCTION | BUSTER_TAPE_SYM_HIDDEN)) == 0;
     return (TapeValue){ .type = symbol->type, .kind = (uint8_t)(through_got ? TAPE_VALUE_GLOBAL_GOT : TAPE_VALUE_GLOBAL), .sym = sym };
 }
 
@@ -6865,10 +6864,14 @@ static bool tape_cc_declaration(TapeCC* cc)
                             tape_cc_define_static(cc, sym, symbol->type, tape_cc_object_const(cc, symbol->type), initialized, wanted);
                         }
                         cc->bindings[name].type = cc->compiled->syms[sym].type;
-                        if (__builtin_expect(cc->compiled->default_visibility != 0 && cc->pic, 0))
+                        if (__builtin_expect(cc->compiled->default_visibility != 0 && cc->pic, 0) && (symbol->extra_flags & BUSTER_TAPE_SYM_VISIBLE) == 0 &&
+                            cc->bindings[name].kind == TAPE_VALUE_GLOBAL_GOT)
                         {
-                            // -fvisibility= (#4251): defined now, the object is reached directly.
-                            cc->bindings[name].kind = tape_cc_global_binding(cc, sym).kind;
+                            // -fvisibility= (#4251): an object the unit defines without a visibility of its own, which the
+                            // option hides, is no other module's: reached directly from here on, as clang's dso_local
+                            // definition is (a use before the definition stays a GOT load, which a link relaxes). Only
+                            // here, off the common path's bindings.
+                            cc->bindings[name].kind = TAPE_VALUE_GLOBAL;
                         }
 #if BUSTER_TAPE_DWARF
                         tape_dwarf_object(cc, sym, declarator.dtype, declarator.place, initialized);
