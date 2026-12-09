@@ -198,8 +198,11 @@ A `-c` of several inputs sends each of its C source files to the path on the
 lane that takes the unit (#3817's step 2, [the driver's
 paths](driver.md#a-plain--cs-paths-3820)): a unit's object is its plain `-c`'s,
 and a unit the path leaves is the full pipeline's on that lane. The path keeps
-no state between compiles or across threads but its tests' own switches, so
-units compile at once.
+no state across threads but its tests' own switches, so units compile at once;
+on a lane its cache (`c_tape_cache.c`, #4599) keeps files' text, the preamble
+and headers' preprocessed records from unit to unit, and a record is replayed
+only where every name it read, stringified, pasted, undefined or tested is what
+it was (#4686).
 
 A command that links compiles its C source files by the path as well, and
 links the objects from memory by the foreign objects' link (#3817's step 2,
@@ -805,8 +808,14 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   from the state its lane's cache keeps (`c_tape_cache.c`): two units with
   128-bit division, `__float128`'s helpers, a constructor and a named
   section's counter, in both orders, and three whose header declares a placed variable after each
-  unit's own, so that the third may replay the header's declarations. With
-  and without `-w`, each object must be the path's and the unit's alone.
+  unit's own, so that the third may replay the header's declarations. Two more
+  pairs, each in both orders, are a lane's records (#4686, #4687): `config.h`
+  stringifies and pastes names (the kernel's `IS_ENABLED`), undefines one and
+  tests `unix`, recorded in `config-a.c`, where none is a macro and `unix` is
+  undefined, and read in `config-b.c`, where all are; and `made-b.c` pastes and
+  stringifies `__LINE__` after `made-a.c` left long numbers in the front's
+  scratch. (The larger unit of each pair is compiled first whatever the order.)
+  With and without `-w`, each object must be the path's and the unit's alone.
 - **Target features.** Twelve units by the driver, each for its `-march`
   (`tape_test_target_features`): 32- and 64-byte vectors with and without
   the features their instructions need, a function whose `target("avx2")`
