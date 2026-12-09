@@ -5216,6 +5216,12 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
                 s->control_count += 1;
             }
         }
+        else if (kind == TAPE_KW_AUTO_TYPE && tape_cc_typeof_open(cc, cc->pos, cc->pos, BUSTER_TAPE_TYPEOF_AUTO | BUSTER_TAPE_TYPEOF_STATEMENT))
+        {
+            // __auto_type's initializer typed first, then the declaration again (c_tape_typeof.c).
+            state = TAPE_EXPR_OPERAND;
+            reading = false;
+        }
         else if (kind == TAPE_KW_TYPEOF)
         {
             // typeof(expression) as a declaration's specifiers: the operand's type, its code not kept (as sizeof's).
@@ -5441,6 +5447,9 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_close(Tap
     }
     return state;
 }
+
+// typeof of an expression or a type name, and __auto_type (#4249).
+#include "buster/compiler/c_tape_typeof.c"
 
 // Homes (#3820): their registers in the order declarations take them, and the classes a home's register holds.
 static const uint8_t tape_home_registers[8] = { TAPE_RBX, 12, 13, 14, 15, 0, 0, 0 };
@@ -6699,7 +6708,20 @@ static bool tape_cc_declaration(TapeCC* cc)
         tape_cc_static_assertion(cc);
         return true;
     }
-    if (!tape_cc_specifiers_single(cc, &spec) && !tape_cc_specifiers(cc, &spec))
+    bool specified = tape_cc_specifiers_single(cc, &spec);
+    if (!specified)
+    {
+        // (Where the declaration starts, and the window it starts in, for a typeof or an __auto_type: #4249.)
+        const uint32_t start = cc->pos;
+        const uint32_t window = cc->windows;
+        specified = tape_cc_specifiers(cc, &spec);
+        if (__builtin_expect(cc->bail == tape_cc_typeof_wanted, 0))
+        {
+            // A typeof or an __auto_type whose type isn't known yet: read ahead, then the specifiers again.
+            specified = tape_cc_typeof_retry(cc, &spec, start, window);
+        }
+    }
+    if (!specified)
     {
         return false;
     }

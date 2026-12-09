@@ -495,12 +495,16 @@ static __attribute__((noinline, cold)) void tape_cc_hint_effect(TapeCC* cc)
 }
 
 // An assignment, ++ or -- in an operand that isn't evaluated: -Wunevaluated-expression's (#3820); in a hint's, the
-// hint's (tape_cc_hint_effect).
+// hint's (tape_cc_hint_effect). Clang says nothing of one in typeof's operand (#4249); one with a sizeof's around it
+// too leaves, wider than clang, which questions only a sizeof's own operand.
 static __attribute__((noinline, cold)) void tape_cc_effect_found(TapeCC* cc)
 {
     if (cc->unevaluated != 0)
     {
-        tape_cc_bail(cc, "an effect in an operand that isn't evaluated (-Wunevaluated-expression)");
+        if (cc->unevaluated != cc->typeof_unevaluated)
+        {
+            tape_cc_bail(cc, "an effect in an operand that isn't evaluated (-Wunevaluated-expression)");
+        }
     }
     else
     {
@@ -5969,6 +5973,10 @@ static inline uint32_t tape_cc_number_shape(const TapeNumber* number)
     return number->text == BUSTER_TAPE_NUMBER_NULL_CHAR ? BUSTER_TAPE_LAST_NULL_CHAR : number->text == BUSTER_TAPE_NUMBER_BIT_PATTERN ? BUSTER_TAPE_LAST_BIT_PATTERN : 0u;
 }
 
+// typeof's operands and __auto_type's initializers read ahead of their specifiers: frames too (c_tape_typeof.c).
+static __attribute__((noinline, cold)) bool tape_cc_typeof_open(TapeCC* cc, uint32_t restart, uint32_t at, uint32_t flags);
+static __attribute__((noinline, cold)) TapeExprState tape_cc_typeof_close(TapeCC* cc, uint32_t token);
+
 // The operand at the current token, which is none of the loop's own: its value pushed, or its operator. The state after it.
 static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, uint32_t kind)
 {
@@ -6036,38 +6044,46 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
             cc->pos += 1;
             if (tape_cc_peek(cc, 0) == TAPE_LPAREN && tape_cc_peek(cc, 1) != TAPE_KW_EXTENSION && tape_cc_starts_type_at(cc, 1))
             {
-                cc->pos += 1;
-                const uint32_t type = tape_cc_type_name(cc);
-                tape_cc_expect(cc, TAPE_RPAREN, "expected ) after sizeof's type");
-                const uint32_t cls = tape_cc_class(cc, type);
-                uint64_t value = 1;
-                bool variable = false;
-                if (cls == TAPE_CLASS_UNSUPPORTED || (cls != TAPE_CLASS_VOID && cls != TAPE_CLASS_FUNCTION && !tape_cc_type_complete(cc, type)))
+                if (__builtin_expect(tape_cc_peek(cc, 1) == TAPE_KW_TYPEOF, 0) && tape_cc_typeof_open(cc, cc->pos - 1u, cc->pos + 1u, 0))
                 {
-                    // (A variable length array's is its slot's, c_tape_vla.c.)
-                    variable = cls == TAPE_CLASS_ARRAY && kind == TAPE_KW_SIZEOF && tape_cc_is_variable(cc, type);
-                    if (!variable)
+                    // Its operand first, then sizeof again (c_tape_typeof.c).
+                    state = TAPE_EXPR_OPERAND;
+                }
+                else
+                {
+                    cc->pos += 1;
+                    const uint32_t type = tape_cc_type_name(cc);
+                    tape_cc_expect(cc, TAPE_RPAREN, "expected ) after sizeof's type");
+                    const uint32_t cls = tape_cc_class(cc, type);
+                    uint64_t value = 1;
+                    bool variable = false;
+                    if (cls == TAPE_CLASS_UNSUPPORTED || (cls != TAPE_CLASS_VOID && cls != TAPE_CLASS_FUNCTION && !tape_cc_type_complete(cc, type)))
                     {
-                        tape_cc_bail(cc, "sizeof of a type that has no size");
+                        // (A variable length array's is its slot's, c_tape_vla.c.)
+                        variable = cls == TAPE_CLASS_ARRAY && kind == TAPE_KW_SIZEOF && tape_cc_is_variable(cc, type);
+                        if (!variable)
+                        {
+                            tape_cc_bail(cc, "sizeof of a type that has no size");
+                        }
                     }
+                    else if (cls != TAPE_CLASS_VOID && cls != TAPE_CLASS_FUNCTION)
+                    {
+                        value = kind == TAPE_KW_SIZEOF ? tape_cc_size(cc, type) : tape_cc_align(cc, type);
+                    }
+                    else if (cls == TAPE_CLASS_FUNCTION && kind == TAPE_KW_ALIGNOF)
+                    {
+                        // A function's alignment is 4 in clang, its size 1 as void's (GNU's).
+                        value = 4;
+                    }
+                    cc->last_sizeof_type = type;
+                    cc->last = kind == TAPE_KW_SIZEOF ? BUSTER_TAPE_LAST_SIZEOF : 0;
+                    *v = (TapeValue){ .type = BUSTER_TAPE_T_ULONG, .kind = TAPE_VALUE_IMM, .imm = (int64_t)value };
+                    if (__builtin_expect(variable, 0))
+                    {
+                        tape_cc_vla_sizeof(cc, v, type);
+                    }
+                    cc->vtop = v;
                 }
-                else if (cls != TAPE_CLASS_VOID && cls != TAPE_CLASS_FUNCTION)
-                {
-                    value = kind == TAPE_KW_SIZEOF ? tape_cc_size(cc, type) : tape_cc_align(cc, type);
-                }
-                else if (cls == TAPE_CLASS_FUNCTION && kind == TAPE_KW_ALIGNOF)
-                {
-                    // A function's alignment is 4 in clang, its size 1 as void's (GNU's).
-                    value = 4;
-                }
-                cc->last_sizeof_type = type;
-                cc->last = kind == TAPE_KW_SIZEOF ? BUSTER_TAPE_LAST_SIZEOF : 0;
-                *v = (TapeValue){ .type = BUSTER_TAPE_T_ULONG, .kind = TAPE_VALUE_IMM, .imm = (int64_t)value };
-                if (__builtin_expect(variable, 0))
-                {
-                    tape_cc_vla_sizeof(cc, v, type);
-                }
-                cc->vtop = v;
             }
             else
             {
@@ -6197,18 +6213,25 @@ static __attribute__((noinline)) void tape_cc_open_paren(TapeCC* cc, bool macro)
     // (`__extension__` after a parenthesis starts an expression: a type name has none.)
     if (next != TAPE_KW_EXTENSION && tape_cc_starts_type(cc, next, cc->data[cc->pos]))
     {
-        const uint32_t type = tape_cc_type_name(cc);
-        tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a cast's type");
-        if (tape_cc_peek(cc, 0) == TAPE_LBRACE)
+        if (__builtin_expect(next == TAPE_KW_TYPEOF, 0) && tape_cc_typeof_open(cc, cc->pos - 1u, cc->pos, 0))
         {
-            tape_cc_compound_open(cc, type, 0, false);
+            // (Its operand first, then the parenthesis again: c_tape_typeof.c.)
         }
         else
         {
+            const uint32_t type = tape_cc_type_name(cc);
+            tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a cast's type");
+            if (tape_cc_peek(cc, 0) == TAPE_LBRACE)
+            {
+                tape_cc_compound_open(cc, type, 0, false);
+            }
+            else
+            {
 #if BUSTER_TAPE_DWARF
-            tape_dwarf_cast(cc);
+                tape_dwarf_cast(cc);
 #endif
-            tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_CAST, .prec = BUSTER_TAPE_PREC_UNARY, .a = type });
+                tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_CAST, .prec = BUSTER_TAPE_PREC_UNARY, .a = type });
+            }
         }
     }
     else if (next == TAPE_LBRACE)
@@ -6354,6 +6377,11 @@ static __attribute__((noinline)) TapeExprState tape_cc_special(TapeCC* cc, bool 
             cc->vtop -= 1;
             state = TAPE_EXPR_OPERAND;
         }
+    }
+    else if (op->token == TAPE_KW_AUTO_TYPE)
+    {
+        // A typeof's operand, or an __auto_type's initializer, read ahead (c_tape_typeof.c).
+        state = tape_cc_typeof_close(cc, closing ? TAPE_RPAREN : TAPE_COMMA);
     }
     else if (op->token == TAPE_LBRACE || op->token == TAPE_SEMI)
     {
@@ -7341,7 +7369,20 @@ expression_end:
         if (cc->otop->prec == 0 && cc->bail == NULL)
         {
             const uint32_t frame = cc->otop->kind == TAPE_OP_PAREN ? cc->otop->token : 0u;
-            if ((frame == TAPE_SEMI && kinds[pos] == TAPE_SEMI) || (frame == TAPE_LBRACE && kinds[pos] == TAPE_RBRACE))
+            if (frame == TAPE_KW_AUTO_TYPE && kinds[pos] == TAPE_SEMI)
+            {
+                // An __auto_type's initializer, read ahead in a statement expression, ends (c_tape_typeof.c).
+                state = tape_cc_typeof_close(cc, TAPE_SEMI);
+                kinds = cc->kinds;
+                pairs = cc->pairs;
+                data = cc->data;
+                pos = cc->pos;
+                if (state != TAPE_EXPR_END)
+                {
+                    goto resume;
+                }
+            }
+            else if ((frame == TAPE_SEMI && kinds[pos] == TAPE_SEMI) || (frame == TAPE_LBRACE && kinds[pos] == TAPE_RBRACE))
             {
                 // A statement expression's statement ends (the next one starts, or the expression's value is its last
                 // one's), or a compound literal's element does (an operand before `}` comes here as before `;`):

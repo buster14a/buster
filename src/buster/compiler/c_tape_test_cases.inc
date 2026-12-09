@@ -7328,6 +7328,33 @@
         .loud = true,
     },
     {
+        .name = "typeof of expressions and type names: declarations, casts, compound literals, sizeof (#4249)",
+        .argument = 5,
+        .expected = 1688,
+        .source_path = "tests/tape/typeof/expressions.c",
+        .loud = true,
+    },
+    {
+        .name = "__auto_type at file scope, in blocks, a for statement's head and statement expressions, after storage classes and qualifiers (#4249)",
+        .argument = 5,
+        .expected = 8844354,
+        .source_path = "tests/tape/typeof/auto-type.c",
+        .loud = true,
+    },
+    {
+        .name = "typeof's operands not evaluated, their effects unquestioned, __auto_type's initializers once (#4249)",
+        .argument = 5,
+        .expected = 2058,
+        .source_path = "tests/tape/typeof/unevaluated.c",
+        .loud = true,
+    },
+    {
+        .name = "typeof's operands and __auto_type's initializers longer than a small unit's window (#4249)",
+        .argument = 5,
+        .expected = 4837,
+        .source_path = "tests/tape/typeof/long-operands.c",
+    },
+    {
         .name = "declarations' array sizes the folder leaves to the expression's engine: _Generic, declarators, strings, functions (#4244)",
         .argument = 5,
         .expected = 1009483,
