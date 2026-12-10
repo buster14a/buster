@@ -8,3 +8,7 @@ return-stack-difference-wall-wextra	difference-source.c	0	0	0	-	-Wall -Wextra	re
 return-stack-address-default	address-source.c	6	0	0	-	-	returned addresses of locals
 return-stack-address-werror	address-source.c	0	6	0	-	-Werror	returned addresses of locals under -Werror
 return-stack-address-wno-return-stack-address	address-source.c	0	0	0	-	-Wno-return-stack-address	returned addresses with -Wno-return-stack-address
+# A local array's address moved by pointer arithmetic, a fixed-size one's or a variable length one's (#4668), warns as
+# clang's lifetime check does; a static array's step, a parameter's, a difference of steps and a step sizeof reads don't.
+return-stack-array-step-default	array-step-source.c	7	0	0	-	-	returned steps of local arrays
+return-stack-array-step-werror	array-step-source.c	0	7	0	-	-Werror	returned steps of local arrays under -Werror
