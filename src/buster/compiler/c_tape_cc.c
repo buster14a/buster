@@ -8660,8 +8660,13 @@ static uint32_t tape_cc_condition(TapeCC* cc)
             // A constant whose operand was tested before it, `n && 1` (true, with jumps to false) or `n || 0`, is none
             // clang's CFG knows: both branches are reached, and code after an if whose then-body returns too
             // (-Wreturn-type, #4733).
-            const uint32_t untested = (v->false_list != 0 ? BUSTER_TAPE_CONDITION_TRUE : 0u) | (v->true_list != 0 ? BUSTER_TAPE_CONDITION_FALSE : 0u);
-            cc->condition = BUSTER_TAPE_CONDITION_CONSTANT(v) & ~untested;
+            // (Read only where the condition is a constant, which few are: G2.)
+            cc->condition = BUSTER_TAPE_CONDITION_CONSTANT(v);
+            if (__builtin_expect(cc->condition != BUSTER_TAPE_CONDITION_NONE, 0))
+            {
+                const uint32_t untested = (v->false_list != 0 ? BUSTER_TAPE_CONDITION_TRUE : 0u) | (v->true_list != 0 ? BUSTER_TAPE_CONDITION_FALSE : 0u);
+                cc->condition &= ~untested;
+            }
             // A constant clang's code doesn't fold (#4590): one of a pointer or a floating type, or one the path made
             // code for (`x && 0`): clang branches on it, and its branches are reached.
             const uint32_t integer = (uint32_t)tape_class_in(cls, BUSTER_TAPE_CLASSES_GP) & (uint32_t)(cls != TAPE_CLASS_PTR);
