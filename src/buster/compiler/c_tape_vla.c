@@ -275,7 +275,7 @@ static __attribute__((noinline, cold)) void tape_cc_vla_local(TapeCC* cc, uint32
         tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, address_slot);
         tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_IND_SLOT, .sym = (uint32_t)address_slot });
         // (The -Wall variant's: an automatic object, which -Wunused-variable asks about at its scope's end, #4250.)
-        BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_AUTOMATIC, type, false, attributes);
+        BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_AUTOMATIC, type, false, &spec->attributes, &declarator->attributes);
 #if BUSTER_TAPE_DWARF
         // (Its debug information: the object through its slot, an array of no bound, c_tape_dwarf.c.)
         tape_dwarf_local(cc, name, type == declarator->type || (declarator->dtype & BUSTER_TAPE_DTYPE_SUGAR) != 0 ? declarator->dtype : type, declarator->place, &cc->bindings[name]);
