@@ -21,6 +21,7 @@ struct TapeTestReport
     uint32_t blank_lines;      // empty lines before the source
     const char* said;          // what clang says of it (NULL with `leaves`)
     const char* leaves;        // what the variant couldn't say exactly
+    const char* leaves_plain;  // the plain reason it leaves for (no wrapping: #4800's user unused static)
 };
 
 static const TapeTestReport tape_test_report_cases[] = {
@@ -49,6 +50,16 @@ static const struct
     { "sys/quiet.h", "static inline long quiet(long x) { return x + 1 << 2; }\n" },
     { "inc/stub.h", "static inline int stub(int fd, int flags)\n{\n\treturn fd;\n}\n" },
     { "sys/stubs.h", "static inline int sys_stub(int fd, int flags) { return flags; }\n" },
+    { "sys/unused_sys.h",
+      "static void unused_sys_helper(int* p) { *p = 1; }\n"
+      "__attribute__((always_inline)) static void unused_sys_inline(int* p) { *p = 2; }\n"
+      "static int unused_sys_counter;\n"
+      "static const int unused_sys_limit = 4;\n" },
+    { "inc/unused_user.h",
+      "static void unused_user_helper(int* p) { *p = 1; }\n"
+      "__attribute__((always_inline)) static void unused_user_inline(int* p) { *p = 2; }\n"
+      "static int unused_user_counter;\n"
+      "static const int unused_user_limit = 4;\n" },
 };
 
 // A unit named without a directory, compiled where it lies: clang's name for the header beside it starts with "./".
@@ -208,10 +219,17 @@ static bool tape_test_report_run(const TapeTestReport* cases, uint32_t count, bo
             const int status = wall ? c_tape_compile_wr(&request, window, segment) : c_tape_compile_r(&request, window, segment);
             uint64_t size = 0;
             uint8_t* const bytes = tape_test_read(object, &size);
-            if (test->leaves != NULL)
+            if (test->leaves != NULL || test->leaves_plain != NULL)
             {
                 char wanted[256];
-                (void)snprintf(wanted, sizeof(wanted), "a warning the reporting variant can't say exactly (%s)", test->leaves);
+                if (test->leaves_plain != NULL)
+                {
+                    (void)snprintf(wanted, sizeof(wanted), "%s", test->leaves_plain);
+                }
+                else
+                {
+                    (void)snprintf(wanted, sizeof(wanted), "a warning the reporting variant can't say exactly (%s)", test->leaves);
+                }
                 if (status != 1 || reason == NULL || strcmp(reason, wanted) != 0 || said.calls != 0 || bytes != NULL)
                 {
                     fprintf(stderr, "test-tape: %s: at window %u the reporting variant did not leave it for \"%s\" (status %d, %s, said %u times%s)\n", test->name, window,
@@ -241,8 +259,8 @@ static bool tape_test_report_run(const TapeTestReport* cases, uint32_t count, bo
         }
         free(expected);
         free(quiet_bytes);
-        *said_count += passed && test->leaves == NULL;
-        *left_count += passed && test->leaves != NULL;
+        *said_count += passed && test->leaves == NULL && test->leaves_plain == NULL;
+        *left_count += passed && (test->leaves != NULL || test->leaves_plain != NULL);
         ok = ok && passed;
     }
     return ok;
