@@ -4980,7 +4980,7 @@ static __attribute__((noinline, cold)) void tape_cc_logical_const_object(TapeCC*
         {
             tape_cc_logical_constant_check(cc, left, &known, cls, shape);
         }
-        else if (b->kind == TAPE_VALUE_LOCAL)
+        else if (b->kind == TAPE_VALUE_LOCAL && (b->sym & BUSTER_TAPE_LOCAL_CONST_FOLDED) != 0)
         {
             tape_cc_bail_warning(cc, "a const local as a logical operator's operand, whose value clang folds (-Wconstant-logical-operand)");
         }
@@ -5257,11 +5257,11 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
             }
             else
             {
-                // A stack address cast to an integer as wide keeps no kind: a return reads its mark (`return (long)&x;`,
-                // `return (int *)(long)&x;`, #4730; wider: a return whose value only uses it).
+                // A stack address cast to an integer as wide keeps no kind: a return whose value is a cast reads its mark
+                // (`return (long)&x;`, `return (int *)(long)&x;`, #4730; `(long)&x + 1` is quiet in clang, and here).
                 if (__builtin_expect(tape_cc_stack_arm(cc, v) && (to == TAPE_CLASS_I64 || to == TAPE_CLASS_U64), 0))
                 {
-                    cc->stack_arm = true;
+                    cc->stack_cast = true;
                 }
                 const uint32_t from = tape_cc_decay(cc, v);
                 // A pointer cast to an integer narrower than itself, but _Bool: clang's -Wpointer-to-int-cast (#3820).

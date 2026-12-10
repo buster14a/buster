@@ -8156,7 +8156,8 @@ static bool tape_cc_declaration(TapeCC* cc)
                         const uint32_t aggregate = (uint32_t)(cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_RECORD) & (cc->init_runtime ^ 1u);
                         const uint32_t constant = (uint32_t)((element & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_BASE_QUALIFIERS)) == BUSTER_TAPE_TYPE_CONST);
                         cc->bindings[name].sym |= constant * (scalar | aggregate) * BUSTER_TAPE_LOCAL_CONST_ZERO |
-                                                  constant * BUSTER_TAPE_LOCAL_CONST_KNOWN;
+                                                  constant * BUSTER_TAPE_LOCAL_CONST_KNOWN |
+                                                  constant * (cc->init_runtime ^ 1u) * BUSTER_TAPE_LOCAL_CONST_FOLDED;
                     }
                 }
             }
@@ -10337,6 +10338,7 @@ static void tape_cc_return_value(TapeCC* cc)
     const uint32_t result_class = tape_cc_class(cc, result_type);
     cc->pos += 1;
     cc->stack_arm = false;
+    cc->stack_cast = false;
     if (__builtin_expect(cc->function_noreturn, 0))
     {
         // A noreturn function's return, wherever it is (-Winvalid-noreturn, #3820).
@@ -10419,7 +10421,8 @@ static void tape_cc_return_value(TapeCC* cc)
         // arithmetic keeps the address, so it is the same test.
         // (An integer's return of one, `return (long)&x;`, is clang's too, #4730.)
         if (__builtin_expect((result_class == TAPE_CLASS_PTR || result_class == TAPE_CLASS_I64 || result_class == TAPE_CLASS_U64) &&
-                                 (cc->stack_arm || v->kind == TAPE_VALUE_ADDR_LOCAL || (v->kind == TAPE_VALUE_LOCAL && tape_cc_class(cc, v->type) == TAPE_CLASS_ARRAY)), 0))
+                                 (cc->stack_arm || (cc->stack_cast && (cc->last & BUSTER_TAPE_LAST_CAST) != 0) || v->kind == TAPE_VALUE_ADDR_LOCAL ||
+                                  (v->kind == TAPE_VALUE_LOCAL && tape_cc_class(cc, v->type) == TAPE_CLASS_ARRAY)), 0))
         {
             tape_cc_bail_warning(cc, "the address of stack memory returned (-Wreturn-stack-address)");
         }
