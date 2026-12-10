@@ -7961,3 +7961,10 @@
             "    return stride_sum(buf, 5, (unsigned long)x) + a[0] + (long)sizeof(*ap);\n"
             "}\n",
     },
+    {
+        .name = "native _Complex float, double, and long double operations, layout, and local ABI calls (#4641)",
+        .argument = 5,
+        .expected = 187,
+        .source_path = "tests/tape/complex/operations.c",
+        .loud = true,
+    },
