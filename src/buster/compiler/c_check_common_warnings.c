@@ -3908,6 +3908,9 @@ static bool check_common_const_expr_integer(const CheckGraph* graph, const Check
 
 // Whether `source`'s subtree holds a read of a const non-volatile object (#4584): the candidates
 // check_common_const_expr_integer may fold, found by a bounded walk (past its bound, kept: the emission decides).
+// The walk descends only through the operators the replay evaluates, as the reach filter hands a const read's
+// trait up through them (c_check_common_reach_filter.c): a read under any other operator (a compound
+// assignment's, for one) is no candidate, and a bit set for it would be one the filter takes out.
 static bool check_common_const_expr_contains(const CheckGraph* graph, const CheckStream* stream, uint32_t source)
 {
     uint32_t work[128];
@@ -3926,7 +3929,7 @@ static bool check_common_const_expr_contains(const CheckGraph* graph, const Chec
         {
             result = true;
         }
-        else
+        else if (check_common_const_expr_op(graph->ops[node]))
         {
             const uint32_t operands[3] = { graph->operand0[node], graph->operand1[node], graph->operand2[node] };
             for (uint32_t i = 0; i < 3 && !result; i += 1)
