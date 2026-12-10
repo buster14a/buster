@@ -412,6 +412,8 @@ static __attribute__((noinline)) void tape_cc_convert_f80(TapeCC* cc, TapeValue*
     {
         // To an integer: C truncates, so fistp runs under a control word that rounds toward zero (the caller's is put
         // back). 64 bits are stored, which hold every value of the narrower types; they are read at the type's width.
+        // A signed narrow type stores at its own width instead (#4804): out of range (or NaN, Inf) takes that width's
+        // indefinite value, where the 64-bit store's low bits would be read; I8 stores at m16 as clang's code does.
         tape_cc_f80_push(cc, v, TAPE_CLASS_F80);
         const int32_t slot = tape_cc_temp_slot(cc, 16, 8);
         TapeValue result = { .type = to == TAPE_CLASS_U64 ? BUSTER_TAPE_T_ULONG : BUSTER_TAPE_T_LONG, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
@@ -437,6 +439,14 @@ static __attribute__((noinline)) void tape_cc_convert_f80(TapeCC* cc, TapeValue*
             tape_cc_patch_chain(cc, small, tape_cc_here(cc));
             tape_x_rb(cc, 0xdf, 7, TAPE_RBP, slot);
             tape_cc_patch_chain(cc, done, tape_cc_here(cc));
+        }
+        else if (to == TAPE_CLASS_I32)
+        {
+            tape_x_rb(cc, 0xdb, 3, TAPE_RBP, slot);
+        }
+        else if (to == TAPE_CLASS_I16 || to == TAPE_CLASS_I8)
+        {
+            tape_x_rb(cc, 0xdf, 3, TAPE_RBP, slot);
         }
         else
         {

@@ -1318,6 +1318,7 @@ static uint32_t check_driver_callee_declaration(const CheckInput* input, uint32_
 static CBuiltinLibraryNamed check_driver_library_named(Preprocessor* pp, const TypeTable* types, const CheckInput* input, Arena* scratch);
 
 #include "c_check_warning_render.c"
+#include "c_check_literal_diagnostic.c"
 #include "c_check_semantic_diagnostic.c"
 
 // The highlighted ranges clang's diagnostic of an input report has (#2376), as tokens of the output, before its
@@ -1416,7 +1417,6 @@ static bool check_driver_asm_errors(const Parser* parser, Preprocessor* pp, cons
     }
     return result;
 }
-#include "c_check_literal_diagnostic.c"
 #include "c_check_common_warnings.c"
 
 // Initializer failures retain the actual selected record, not merely the root declaration's type. The same
@@ -7515,6 +7515,14 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                         {
                             // A numeric constant's error, or a string literal's or a character constant's escapes' (#1447),
                             // worded and placed as clang's.
+                        }
+                        else if (phase == 0 && kind == CHECK_INPUT_DECLARATION && located < count &&
+                                 parser->tokens.kinds[located] == PARSE_KIND_NUMBER &&
+                                 check_driver_literal(pp, parser, located, source, publication, scratch))
+                        {
+                            // A declarator's constant that failed at its literal (an array bound, an enumerator's value,
+                            // #4805): the reader's generic declaration error, worded as clang words the literal itself.
+                            // A literal clang takes (a failed `1/0` bound) keeps the generic error.
                         }
                         else if (kind == CHECK_INPUT_UNDECLARED_CORRECTED && named && input->reports[index].note_token < count)
                         {
