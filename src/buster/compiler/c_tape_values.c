@@ -3911,7 +3911,8 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
         }
         }
     }
-    else if (token == TAPE_MINUS && ca == TAPE_CLASS_PTR && cb == TAPE_CLASS_PTR)
+    else if (token == TAPE_MINUS && ca == TAPE_CLASS_PTR && cb == TAPE_CLASS_PTR &&
+               !__builtin_expect(tape_cc_is_variable(cc, tape_cc_pointee(cc, a->type)) && tape_cc_vla_diff_pointee(cc, a->type), 0))
     {
         const int64_t size = tape_cc_pointer_step(cc, a->type);
         if (a->type != b->type)
@@ -3961,6 +3962,10 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
             tape_x_rr(cc, 0xf7 | BUSTER_TAPE_X_W, 7, TAPE_R11);
         }
         a->type = BUSTER_TAPE_T_LONG;
+    }
+    else if (token == TAPE_MINUS && ca == TAPE_CLASS_PTR && cb == TAPE_CLASS_PTR)
+    {
+        tape_cc_vla_pointer_diff(cc, a, b);
     }
     else if (token >= TAPE_LT && token <= TAPE_NE && (!tape_class_in(ca, BUSTER_TAPE_CLASSES_GP) || !tape_class_in(cb, BUSTER_TAPE_CLASSES_GP)))
     {

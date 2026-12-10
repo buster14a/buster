@@ -7838,6 +7838,13 @@
         .loud = true,
     },
     {
+        .name = "type names' variable length arrays and pointers to them: evaluation, runtime stride, sizeof of a dereference (#4244)",
+        .argument = 5,
+        .expected = 609,
+        .source_path = "tests/tape/variable-length-arrays/type-names.c",
+        .loud = true,
+    },
+    {
         .name = "array sizes whose constant condition skips an operand: variable where it isn't a constant, constant where it is (#4671)",
         .argument = 5,
         .expected = 318165,

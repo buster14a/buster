@@ -1460,16 +1460,24 @@ slot of the block (still no call from types into the engine):
   the unit leaves, and so do a case label in one's scope, labels as values and a computed goto.
 - A parameter's outermost `[n]`, `[static n]`, is its pointer's: taken where the size names only objects, constants
   and the parameters before it, with arithmetic (nothing evaluated for its effects).
-- **Still left:** a size in a type name (`sizeof(int[n])`), a pointer to a variable array (`int (*p)[n]`, which needs a
-  stride known at run time), a variable array as an element (`int a[n][m]`'s `[m]`), one in a statement expression or a
-  for statement's first clause, an initializer (C23's `= {}` among them), a goto that leaves or enters one's scope, and
-  an aligned or register one. musl's `if_nameindex.c` (`sizeof(T[n])`) and `lsearch.c` (`char (*p)[width]`) leave for
-  the first two.
+- A size in a type name is evaluated where the engine reads it, by a frame of its own as `sizeof(int[n])`'s is
+  (#4641): `sizeof(int (*)[n])` and `_Alignof(int[n])` read the length in code that isn't kept (clang evaluates
+  neither), a cast `(int (*)[n])x` evaluates it live into a slot and strides by it, and `sizeof(*p)` / `sizeof(p[i])`
+  of a pointer to a variable array reads the slot where its operand had no call or volatile read. Walking such a
+  pointer (`p + i`, `p - q`, `p[i]`, `++`) strides by the slot throughout.
+- **Still left:** a variable array as an element (`int a[n][m]`'s `[m]`, a 2D pointer to one, a 2D type name), one in a
+  statement expression or a for statement's first clause, an initializer (C23's `= {}` among them), a goto that leaves
+  or enters one's scope, an aligned or register one, a pointer to one as a parameter, a cast to one inside a `sizeof`
+  operand, and a compound literal of one. musl's `if_nameindex.c` (`sizeof(T[n])`) and `lsearch.c`
+  (`char (*p)[width]`) take.
 
 `tests/tape/variable-length-arrays/scopes.c` (its result clang's at `-O0`, `-O2 -fwrapv` and under UBSan and ASan)
 runs blocks in loops with `break`, `continue` and a switch, stack arguments beside them, a thousand turns of a 64 KB
 array that would pass the stack's 8 MB if `continue` didn't give it back, a typedef evaluated once, parameters and
-gotos; eleven refusals hold the rest.
+gotos; eleven refusals hold the rest. `tests/tape/variable-length-arrays/type-names.c` runs the type names'
+lengths (evaluated and not), casts to a pointer to a variable array, and walking one; four refusals beside those
+(`sizeof(*p++)`, a cast inside a `sizeof` operand, a parameter's pointer to one, a compound literal of one) hold
+what still leaves.
 
 ## Strictness (#3820)
 
