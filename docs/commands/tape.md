@@ -1431,7 +1431,8 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Unused values and results**: an expression statement or a comma's left operand without an effect, and a
   `warn_unused_result` call's discarded value (`TapeCC.last`'s effects: a conditional's arms' and a logical operator's
   operands' marks join, and `(&g)()` reads g's), also where no path reaches or a constant skips the code, but in
-  sizeof's operand (#4728; wider: clang's plain -Wunused-value, `c + 1;`, is quiet there); a library builtin the
+  sizeof's operand, for a warn_unused_result call and a comparison (#4728; a pure or const callee's value there is a
+  gap: its shape is a plain operation's, whose -Wunused-value clang keeps quiet there); a library builtin the
   catalogue marks `g` (`rint`: const but under strict exceptions) is const as the full pipeline reads it, and
   `warn_unused_result` on a tag leaves (wider: a tag no discarded call returns); control reaching the end of a function with
   a result (`-Wreturn-type`, from the statements' reachability).

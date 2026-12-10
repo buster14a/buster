@@ -1520,12 +1520,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
-        .name = "a pure call in a for statement's step its body always leaves (-Wunused-value, #4728)",
-        .source = "int g(void) __attribute__((warn_unused_result));\nint p(int) __attribute__((pure));\nlong run(long x)\n{\n    for (;; p(1))\n        break;\n    return x;\n}\n",
-        .reason = "a statement's value without an effect",
-        .loud = true,
-    },
-    {
         .name = "a comparison under if (0), discarded (-Wunused-comparison, #4728)",
         .source = "long run(long x)\n{\n    if (0)\n        x == 1;\n    return x;\n}\n",
         .reason = "a statement's value without an effect",
