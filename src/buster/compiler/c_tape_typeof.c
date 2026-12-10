@@ -129,6 +129,7 @@ static __attribute__((noinline, cold)) TapeSpecStep tape_cc_typeof_specifier(Tap
         spec->bits = BUSTER_TAPE_SPEC_OTHER;
         spec->type = known->type;
         spec->own_const = (uint8_t)known->own_const;
+        spec->auto_type = (uint8_t)(kind == TAPE_KW_AUTO_TYPE);
 #if BUSTER_TAPE_DWARF
         spec->sugar = 0;
 #endif
