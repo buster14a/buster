@@ -2908,7 +2908,11 @@ static Tier1EmitError tier1_emit_cfg_x87(const IrFunction* function, Tier1EmitRe
         }
         else
         {
-            const uint16_t fistp = is_signed && bytes == 4 ? X86_FORM_FISTP_M32 : is_signed && bytes < 4 ? X86_FORM_FISTP_M16 : X86_FORM_FISTP_M64;
+            // A narrow result stores through the next signed width (#4804, #4848): 1 byte at m16, 2 bytes signed at
+            // m16 and unsigned at m32, 4 bytes signed at m32; the load below reads at the result's width.
+            const uint16_t fistp = bytes == 4 && is_signed ? X86_FORM_FISTP_M32 :
+                                   bytes == 2 && !is_signed ? X86_FORM_FISTP_M32 :
+                                   bytes < 4 ? X86_FORM_FISTP_M16 : X86_FORM_FISTP_M64;
             records[count++] = tier1_emit_cfg_x87_memory(fistp, base, temporary + 8);
             records[count++] = tier1_emit_cfg_x87_memory(X86_FORM_FLDCW_M16, base, temporary);
             const uint16_t form = bytes == 8 ? X86_FORM_MOV_R64_RM64 : bytes == 4 ? X86_FORM_MOV_R32_RM32 : bytes == 2 ? X86_FORM_MOVZX_R32_RM16 : X86_FORM_MOVZX_R32_RM8;

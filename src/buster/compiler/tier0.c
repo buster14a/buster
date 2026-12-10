@@ -6514,15 +6514,17 @@ static void tier0_emit_x87(const Tier0Function* function, const Tier0Entries* en
         }
         else
         {
-            // A signed narrow type stores at its own width (#4804): fistp's indefinite value at that width (out of
-            // range, NaN, Inf) is the result's, where the 64-bit store truncated to the low bits instead; I8 stores
-            // at m16 as clang's code does, its low byte taken. The load then extends as a load of the class does.
-            const bool narrow_signed = class == BUSTER_TYPED_CLASS_I8 || class == BUSTER_TYPED_CLASS_I16 || class == BUSTER_TYPED_CLASS_I32;
-            const uint32_t fistp = class == BUSTER_TYPED_CLASS_I32 ? X86_FORM_FISTP_M32 :
-                                   narrow_signed ? X86_FORM_FISTP_M16 : X86_FORM_FISTP_M64;
+            // A narrow type stores through the next signed width (#4804, #4848): fistp's indefinite value at that
+            // width (out of range, NaN, Inf) is the result's, where the 64-bit store truncated to the low bits
+            // instead; I8 and U8 store at m16, I16 at m16 and U16 at m32, as clang's code does, the load then
+            // reading at the class's width and extending as a load of the class does.
+            const bool narrow = class == BUSTER_TYPED_CLASS_I8 || class == BUSTER_TYPED_CLASS_I16 || class == BUSTER_TYPED_CLASS_I32 ||
+                                class == BUSTER_TYPED_CLASS_U8 || class == BUSTER_TYPED_CLASS_U16;
+            const uint32_t fistp = class == BUSTER_TYPED_CLASS_I32 || class == BUSTER_TYPED_CLASS_U16 ? X86_FORM_FISTP_M32 :
+                                   narrow ? X86_FORM_FISTP_M16 : X86_FORM_FISTP_M64;
             tier0_put(writer, tier0_red_zone(writer, fistp, 0, 2));
             tier0_put(writer, tier0_red_zone(writer, X86_FORM_FLDCW_M16, 0, 0));
-            tier0_put(writer, tier0_red_zone(writer, narrow_signed ? tier0_load_form(class) : X86_FORM_MOV_R64_RM64, result, 2));
+            tier0_put(writer, tier0_red_zone(writer, narrow ? tier0_load_form(class) : X86_FORM_MOV_R64_RM64, result, 2));
         }
     }
 }

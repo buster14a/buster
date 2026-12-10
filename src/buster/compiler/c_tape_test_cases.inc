@@ -805,6 +805,25 @@
           "}\n",
     },
     {
+        // #4848: a runtime long double to an unsigned char/short past the next signed width takes that width's
+        // indefinite value (low bits 0), at run(7)'s 70000 and 200.
+        .name = "a long double to an unsigned char/short out of range (#4848)",
+        .argument = 7,
+        .expected = INT64_C(139498071),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long double b = (long double)x * 10000.0L;\n"
+          "    long double c = b / 350.0L;\n"
+          "    long r = x;\n"
+          "    r = r * 31 + (unsigned short)b;\n"
+          "    r = r * 31 + (unsigned char)b;\n"
+          "    r = r * 31 + (unsigned char)c;\n"
+          "    r = r * 31 + (unsigned short)c;\n"
+          "    return r;\n"
+          "}\n",
+    },
+    {
         .name = "declarations in a block that agree, va_arg of a va_list, prefetch and assume hints",
         .argument = 5,
         .expected = INT64_C(21),

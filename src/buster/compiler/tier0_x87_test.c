@@ -171,7 +171,9 @@ static long double tier0_test_x87_sum(int count, ...)
 #define BUSTER_TIER0_TEST_X87_FROM_I64 13
 #define BUSTER_TIER0_TEST_X87_TO_I16 14
 #define BUSTER_TIER0_TEST_X87_TO_I8 15
-#define BUSTER_TIER0_TEST_X87_SIGNATURES 16
+#define BUSTER_TIER0_TEST_X87_TO_U16 16
+#define BUSTER_TIER0_TEST_X87_TO_U8 17
+#define BUSTER_TIER0_TEST_X87_SIGNATURES 18
 
 typedef struct Tier0TestX87Abi Tier0TestX87Abi;
 struct Tier0TestX87Abi
@@ -200,10 +202,10 @@ static bool tier0_test_x87_abi(Tier0Tables* tables, Tier0TestX87Abi* abi)
         abi_classify_all(&tables->abi, &tables->types);
         const TypeId ld = BUSTER_TYPE_LONG_DOUBLE;
         const TypeId results[BUSTER_TIER0_TEST_X87_SIGNATURES] = { ld, ld, BUSTER_TYPE_VOID, ld, abi->record, ld, abi->record, ld, ld,
-                                                                  BUSTER_TYPE_ULONG, BUSTER_TYPE_LONG, BUSTER_TYPE_INT, ld, ld, BUSTER_TYPE_SHORT, BUSTER_TYPE_SCHAR };
-        uint32_t counts[BUSTER_TIER0_TEST_X87_SIGNATURES] = { 2, 3, 4, 3, 1, 1, 1, 2, 3, 1, 1, 1, 1, 1, 1, 1 };
-        uint32_t named[BUSTER_TIER0_TEST_X87_SIGNATURES] = { 2, 3, 4, 3, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1 };
-        uint8_t variadic[BUSTER_TIER0_TEST_X87_SIGNATURES] = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0 };
+                                                                  BUSTER_TYPE_ULONG, BUSTER_TYPE_LONG, BUSTER_TYPE_INT, ld, ld, BUSTER_TYPE_SHORT, BUSTER_TYPE_SCHAR, BUSTER_TYPE_USHORT, BUSTER_TYPE_UCHAR };
+        uint32_t counts[BUSTER_TIER0_TEST_X87_SIGNATURES] = { 2, 3, 4, 3, 1, 1, 1, 2, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
+        uint32_t named[BUSTER_TIER0_TEST_X87_SIGNATURES] = { 2, 3, 4, 3, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
+        uint8_t variadic[BUSTER_TIER0_TEST_X87_SIGNATURES] = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
         const TypeId arguments[] = {
             ld, ld,
             BUSTER_TYPE_LONG, ld, BUSTER_TYPE_DOUBLE,
@@ -219,6 +221,8 @@ static bool tier0_test_x87_abi(Tier0Tables* tables, Tier0TestX87Abi* abi)
             ld,
             BUSTER_TYPE_ULONG,
             BUSTER_TYPE_LONG,
+            ld,
+            ld,
             ld,
             ld,
         };
@@ -1498,7 +1502,8 @@ static __attribute__((no_sanitize("function"))) void tier0_test_x87_run_boundary
     const uint16_t original = BUSTER_TIER0_TEST_X87_DEFAULT_CONTROL;
     const uint32_t signature = shared->boundary_signature;
     const bool to_integer = signature == BUSTER_TIER0_TEST_X87_TO_U64 || signature == BUSTER_TIER0_TEST_X87_TO_I64 || signature == BUSTER_TIER0_TEST_X87_TO_I32 ||
-                            signature == BUSTER_TIER0_TEST_X87_TO_I16 || signature == BUSTER_TIER0_TEST_X87_TO_I8;
+                            signature == BUSTER_TIER0_TEST_X87_TO_I16 || signature == BUSTER_TIER0_TEST_X87_TO_I8 || signature == BUSTER_TIER0_TEST_X87_TO_U16 ||
+                            signature == BUSTER_TIER0_TEST_X87_TO_U8;
     ToInteger to = 0;
     FromInteger from = 0;
     memcpy(&to, &code, sizeof(to));
@@ -1513,7 +1518,9 @@ static __attribute__((no_sanitize("function"))) void tier0_test_x87_run_boundary
             const uint64_t result = to(shared->boundary_values[k]);
             shared->boundary_integers[k] = signature == BUSTER_TIER0_TEST_X87_TO_I32 ? (uint64_t)(int64_t)(int32_t)result :
                                            signature == BUSTER_TIER0_TEST_X87_TO_I16 ? (uint64_t)(int64_t)(int16_t)result :
-                                           signature == BUSTER_TIER0_TEST_X87_TO_I8 ? (uint64_t)(int64_t)(int8_t)result : result;
+                                           signature == BUSTER_TIER0_TEST_X87_TO_I8 ? (uint64_t)(int64_t)(int8_t)result :
+                                           signature == BUSTER_TIER0_TEST_X87_TO_U16 ? (uint64_t)(uint16_t)result :
+                                           signature == BUSTER_TIER0_TEST_X87_TO_U8 ? (uint64_t)(uint8_t)result : result;
         }
         else
         {
@@ -1617,12 +1624,20 @@ static void tier0_test_x87_narrow_boundaries(Tier0TestTally* tally, const Tier0T
     static const int64_t i16_expected[] = { -32768, -32768, -32768, -32768, 32767, -32768, 200 };
     static const long double i8_values[] = { 70000.0L, 40000.0L, -70000.0L, __builtin_nanl(""), 200.0L, -200.0L, 127.5L, -128.0L, 1.5L };
     static const int64_t i8_expected[] = { 0, 0, 0, 0, -56, 56, 127, -128, 1 };
-    static const char* const names[] = { "to int (narrow)", "to short (narrow)", "to signed char (narrow)" };
-    static const uint32_t signatures[] = { BUSTER_TIER0_TEST_X87_TO_I32, BUSTER_TIER0_TEST_X87_TO_I16, BUSTER_TIER0_TEST_X87_TO_I8 };
-    static const uint32_t classes[] = { BUSTER_TYPED_CLASS_I32, BUSTER_TYPED_CLASS_I16, BUSTER_TYPED_CLASS_I8 };
-    const long double* const all_values[] = { i32_values, i16_values, i8_values };
-    const int64_t* const all_expected[] = { i32_expected, i16_expected, i8_expected };
-    const uint32_t counts[] = { BUSTER_ARRAY_LENGTH(i32_values), BUSTER_ARRAY_LENGTH(i16_values), BUSTER_ARRAY_LENGTH(i8_values) };
+    // #4848: unsigned narrow types store through the next signed width (U8 at m16, U16 at m32), so past that
+    // width the indefinite value's low bits are 0 where the 64-bit store truncated.
+    static const long double u16_values[] = { 70000.0L, 65535.0L, -1.0L, -70000.0L, 3.0e9L, 2147483648.0L, 40000.0L, -0.5L };
+    static const int64_t u16_expected[] = { 4464, 65535, 65535, 61072, 0, 0, 40000, 0 };
+    static const long double u8_values[] = { 70000.0L, 65535.0L, -1.0L, -70000.0L, 300.0L, 40000.0L, 200.0L, -200.0L };
+    static const int64_t u8_expected[] = { 0, 0, 255, 0, 44, 0, 200, 56 };
+    static const char* const names[] = { "to int (narrow)", "to short (narrow)", "to signed char (narrow)", "to unsigned short (narrow)", "to unsigned char (narrow)" };
+    static const uint32_t signatures[] = { BUSTER_TIER0_TEST_X87_TO_I32, BUSTER_TIER0_TEST_X87_TO_I16, BUSTER_TIER0_TEST_X87_TO_I8, BUSTER_TIER0_TEST_X87_TO_U16,
+                                           BUSTER_TIER0_TEST_X87_TO_U8 };
+    static const uint32_t classes[] = { BUSTER_TYPED_CLASS_I32, BUSTER_TYPED_CLASS_I16, BUSTER_TYPED_CLASS_I8, BUSTER_TYPED_CLASS_U16, BUSTER_TYPED_CLASS_U8 };
+    const long double* const all_values[] = { i32_values, i16_values, i8_values, u16_values, u8_values };
+    const int64_t* const all_expected[] = { i32_expected, i16_expected, i8_expected, u16_expected, u8_expected };
+    const uint32_t counts[] = { BUSTER_ARRAY_LENGTH(i32_values), BUSTER_ARRAY_LENGTH(i16_values), BUSTER_ARRAY_LENGTH(i8_values), BUSTER_ARRAY_LENGTH(u16_values),
+                               BUSTER_ARRAY_LENGTH(u8_values) };
     uint8_t* image = calloc(2, 4 * BUSTER_TIER0_TEST_PAGE);
     Arena arena = arena_reserve(1ull << 24);
     const bool ready = tier0_test_expect(tally, image != 0 && arena.base != 0, "x87", "no memory");
