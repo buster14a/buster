@@ -1618,6 +1618,11 @@ static void tape_stream_switch(TapeCC* cc, TapeStream* s, TapeStreamControl* row
     {
         tape_stream_refuse(cc, "a switch on something that isn't its statement's one integer");
     }
+    else if (tape_class_in(tc, BUSTER_TAPE_CLASSES_WIDE128))
+    {
+        // The lowering's compare chain holds one CONST per case, which a 128-bit value doesn't fit.
+        tape_stream_refuse(cc, "a switch on a 128-bit integer");
+    }
     else if (slot->state == TAPE_STREAM_LAZY && cc->vtop->kind == TAPE_VALUE_IMM)
     {
         // The lowering folds it: the entries of the case the constant selects alone.

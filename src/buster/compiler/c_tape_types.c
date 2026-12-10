@@ -675,7 +675,7 @@ static __attribute__((noinline, cold)) void tape_cc_switch_enum_check(TapeCC* cc
     const uint32_t count = cc->types[control->enumerated >> BUSTER_TAPE_TYPE_SHIFT].first;
     const TapeCase* const cases = cc->cases + control->b;
     const uint32_t case_count = cc->case_count - control->b;
-    const bool wide = (control->c >> 24) != 0;
+    const bool wide = ((control->c >> 24) & 1u) != 0;
     const bool has_default = control->top != 0;
     bool matches = cc->enum_values != NULL && first + count <= cc->enum_value_count;
     const size_t room = (cc->case_capacity - cc->case_count) * sizeof(TapeCase);
@@ -730,8 +730,8 @@ static __attribute__((noinline, cold)) void tape_cc_switch_enum_check(TapeCC* cc
             const uint64_t* const sorted = tape_cc_sort_keys(a, b, count);
             uint64_t* const unique = sorted == a ? b : a;
             const uint32_t distinct = count - tape_cc_sorted_repeats(sorted, count, unique);
-            _Static_assert(sizeof(TapeCase) == 16 && offsetof(TapeCase, value) == 0, "a case value is its first qword");
-            const __m256i offsets = _mm256_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14);
+            _Static_assert(sizeof(TapeCase) == 24 && offsetof(TapeCase, value) == 0, "a case value is its first qword");
+            const __m256i offsets = _mm256_setr_epi32(0, 3, 6, 9, 12, 15, 18, 21);
             for (uint32_t c = 0; c < case_count; c += 8u)
             {
                 const __mmask8 live = tape_lanes8(case_count - c);
