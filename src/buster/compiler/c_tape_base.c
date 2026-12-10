@@ -758,8 +758,13 @@ static bool tape_arena_init(TapeArena* arena, uint64_t bytes)
 {
     // Reserve with PROT_NONE then mprotect RW so seccomp/RLIMIT resource contracts (tests/arena/resources.c)
     // fail cleanly to the full pipeline on PROT_NONE or mprotect(RW) refusal when plain -c uses lean_arenas (#4637).
-    void* const base = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    const bool ok = base != MAP_FAILED;
+    void* const base = mmap(NULL, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    bool ok = base != MAP_FAILED;
+    if (ok && mprotect(base, bytes, PROT_READ | PROT_WRITE) != 0)
+    {
+        (void)munmap(base, bytes);
+        ok = false;
+    }
     arena->base = ok ? (uint8_t*)base : NULL;
     arena->size = ok ? bytes : 0;
     arena->used = 0;
