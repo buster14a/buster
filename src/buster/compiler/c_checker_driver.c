@@ -18487,6 +18487,9 @@ static uint32_t check_driver_tape_quiet(const PPOptions* options)
         { BUSTER_C_TAPE_QUIET_TAUTOLOGICAL_CONSTANT_COMPARE, CHECK_WARNING_ID_TAUTOLOGICAL_CONSTANT_COMPARE },
         { BUSTER_C_TAPE_QUIET_DEPRECATED_DECLARATIONS, CHECK_WARNING_ID_DEPRECATED_DECLARATIONS },
         { BUSTER_C_TAPE_QUIET_C23_EXTENSIONS, CHECK_WARNING_ID_C23_ATTRIBUTES },
+        { BUSTER_C_TAPE_QUIET_C23_EXTENSIONS, CHECK_WARNING_ID_C23_PARAMETER },
+        { BUSTER_C_TAPE_QUIET_IGNORED_QUALIFIERS, CHECK_WARNING_ID_IGNORED_QUALIFIERS },
+        { BUSTER_C_TAPE_QUIET_IGNORED_ATTRIBUTES, CHECK_WARNING_ID_IGNORED_ATTRIBUTES },
     };
     uint32_t bits = 0;
     if (options->semantic_warning_option_count != 0 || options->suppress_warnings)
@@ -19065,21 +19068,79 @@ static int32_t check_driver_tape_x86_code(void* context, const CTapeX86Row* row,
 // attribute f where the unit's language and options enable it, as the full pipeline's check of a declaration of the name
 // finds it (check_input_library_first_declaration). The catalogue's filter answers most names, and its exact table the
 // rest (built here where the executable isn't baked).
-static const char* check_driver_tape_library_prototype(void* context, const uint8_t* name, uint32_t length, uint32_t* descriptor_length, bool* unchecked)
+static const char* check_driver_tape_library_prototype(void* context, const uint8_t* name, uint32_t length, uint32_t* descriptor_length, bool* unchecked,
+                                                       bool explicit_builtin)
 {
     const PPOptions* options = (const PPOptions*)context;
     bool candidate = false;
-    if (!options->no_builtin && !options->freestanding && length != 0)
+    // An explicit __builtin_X keeps its prototype under -fno-builtin and -fno-builtin-X (#4251), as clang's does;
+    // a plain name's goes with them (check_input_library_enabled below).
+    if ((explicit_builtin || (!options->no_builtin && !options->freestanding)) && length != 0)
     {
         const uint32_t hash = builtin_intrinsic_filter_hash(builtin_intrinsic_filter_key((const char*)name, length));
         candidate = ((builtin_intrinsic_filter_bits[hash / 64] >> (hash % 64)) & 1) != 0;
     }
     const bool table = candidate && (builtin_intrinsic_table_ready || builtin_intrinsic_table_initialize());
     const BuiltinIntrinsicInfo* info = table ? builtin_intrinsic_table_lookup((const char*)name, length) : NULL;
-    const bool library = info != NULL && memchr(info->attributes, 'f', info->attributes_length) != NULL && check_input_library_enabled(info, options);
+    const bool language = explicit_builtin && info != NULL &&
+                          (strcmp(info->language_token, "ALL_LANGUAGES") == 0 ||
+                           (strcmp(info->language_token, "ALL_GNU_LANGUAGES") == 0 && options->language.gnu) ||
+                           (strcmp(info->language_token, "C23_LANG") == 0 && options->language.standard >= 2023));
+    const bool explicit_enabled = language && strcmp(info->shard, "generic") == 0 && info->features_length == 0;
+    const bool library = info != NULL && memchr(info->attributes, 'f', info->attributes_length) != NULL &&
+                         (explicit_builtin ? explicit_enabled : check_input_library_enabled(info, options));
     *descriptor_length = library ? info->encoding_length : 0u;
     *unchecked = library && memchr(info->attributes, 'T', info->attributes_length) != NULL;
     return library ? info->encoding : NULL;
+}
+
+// One library function's marks for the tape path (#3820, #4251): const or pure, noreturn, a printf's or scanf's
+// format, and BUSTER_C_TAPE_LIBRARY_BUILTIN, of a name that is a library builtin of the unit (pp_library_builtin:
+// not under -fno-builtin, nor of a name -fno-builtin-NAME names). An explicit __builtin_X (`explicit_builtin`)
+// keeps them under those options, as clang's builtin does: its row's own language modes alone decide.
+static uint32_t check_driver_tape_library_marks(const PPOptions* options, const uint8_t* name, uint32_t length, bool explicit_builtin)
+{
+    uint32_t result = 0;
+    if ((explicit_builtin || (!options->no_builtin && !options->freestanding)) && length != 0)
+    {
+        const uint32_t hash = builtin_intrinsic_filter_hash(builtin_intrinsic_filter_key((const char*)name, length));
+        const bool candidate = ((builtin_intrinsic_filter_bits[hash / 64] >> (hash % 64)) & 1) != 0;
+        const bool table = candidate && (builtin_intrinsic_table_ready || builtin_intrinsic_table_initialize());
+        const BuiltinIntrinsicInfo* info = table ? builtin_intrinsic_table_lookup((const char*)name, length) : NULL;
+        // An explicit builtin's row decides by its own language modes (rint, vsprintf: no plain row), as its
+        // prototype's does; a plain name's, by the plain list (pp_library_builtin).
+        const bool modes = explicit_builtin && info != NULL && memchr(info->attributes, 'f', info->attributes_length) != NULL &&
+                           (strcmp(info->language_token, "ALL_LANGUAGES") == 0 ||
+                            (strcmp(info->language_token, "ALL_GNU_LANGUAGES") == 0 && options->language.gnu) ||
+                            (strcmp(info->language_token, "C23_LANG") == 0 && options->language.standard >= 2023));
+        const bool eligible = info != NULL && (explicit_builtin ? modes : pp_library_builtin(options, name, length));
+        if (eligible)
+        {
+            uint32_t marks = 0;
+            for (uint32_t i = 0; i < info->attributes_length; i += 1)
+            {
+                const char letter = info->attributes[i];
+                // ('g' is const but under strict floating-point exceptions, which the full pipeline reads as 'c': rint, #4728.)
+                marks |= letter == 'c' || letter == 'g' || letter == 'U' ? BUSTER_C_TAPE_LIBRARY_PURE : 0u;
+                marks |= letter == 'r' ? BUSTER_C_TAPE_LIBRARY_NORETURN : 0u;
+                if ((letter == 'p' || letter == 'P' || letter == 's' || letter == 'S') && i + 2u < info->attributes_length && info->attributes[i + 1u] == ':')
+                {
+                    uint32_t index = 0;
+                    uint32_t k = i + 2u;
+                    while (k < info->attributes_length && info->attributes[k] >= '0' && info->attributes[k] <= '9')
+                    {
+                        index = index * 10u + (uint32_t)(info->attributes[k] - '0');
+                        k += 1;
+                    }
+                    const uint32_t kind = letter == 'p' ? 1u : (letter == 'P' ? 2u : (letter == 's' ? 3u : 4u));
+                    marks |= index < 16u ? BUSTER_C_TAPE_LIBRARY_FORMAT | (kind << 4) | (index << 8) : 0u;
+                    i = k;
+                }
+            }
+            result = marks | BUSTER_C_TAPE_LIBRARY_BUILTIN;
+        }
+    }
+    return result;
 }
 
 // The tape path's builtin feature queries (#3577), answered as the full pipeline answers them (pp_builtin_value): the
@@ -19122,42 +19183,12 @@ static uint32_t check_driver_tape_feature(void* context, uint32_t query, const u
             result = info != NULL && pure && pp_library_builtin(options, name, length);
         }
     }
-    else if (query == C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS)
+    else if (query == C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS || query == C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS_EXPLICIT)
     {
         // The tape path's (#3820): const or pure, and noreturn ('r'), of a library builtin of the unit; and a printf
-        // ('p'), vprintf ('P'), scanf ('s') or vscanf ('S') with its format's index (":N:" after the letter).
-        if (!options->no_builtin && !options->freestanding && length != 0)
-        {
-            const uint32_t hash = builtin_intrinsic_filter_hash(builtin_intrinsic_filter_key((const char*)name, length));
-            const bool candidate = ((builtin_intrinsic_filter_bits[hash / 64] >> (hash % 64)) & 1) != 0;
-            const bool table = candidate && (builtin_intrinsic_table_ready || builtin_intrinsic_table_initialize());
-            const BuiltinIntrinsicInfo* info = table ? builtin_intrinsic_table_lookup((const char*)name, length) : NULL;
-            if (info != NULL && pp_library_builtin(options, name, length))
-            {
-                uint32_t marks = 0;
-                for (uint32_t i = 0; i < info->attributes_length; i += 1)
-                {
-                    const char letter = info->attributes[i];
-                    // ('g' is const but under strict floating-point exceptions, which the full pipeline reads as 'c': rint, #4728.)
-                    marks |= letter == 'c' || letter == 'g' || letter == 'U' ? BUSTER_C_TAPE_LIBRARY_PURE : 0u;
-                    marks |= letter == 'r' ? BUSTER_C_TAPE_LIBRARY_NORETURN : 0u;
-                    if ((letter == 'p' || letter == 'P' || letter == 's' || letter == 'S') && i + 2u < info->attributes_length && info->attributes[i + 1u] == ':')
-                    {
-                        uint32_t index = 0;
-                        uint32_t k = i + 2u;
-                        while (k < info->attributes_length && info->attributes[k] >= '0' && info->attributes[k] <= '9')
-                        {
-                            index = index * 10u + (uint32_t)(info->attributes[k] - '0');
-                            k += 1;
-                        }
-                        const uint32_t kind = letter == 'p' ? 1u : (letter == 'P' ? 2u : (letter == 's' ? 3u : 4u));
-                        marks |= index < 16u ? BUSTER_C_TAPE_LIBRARY_FORMAT | (kind << 4) | (index << 8) : 0u;
-                        i = k;
-                    }
-                }
-                result = marks | BUSTER_C_TAPE_LIBRARY_BUILTIN;
-            }
-        }
+        // ('p'), vprintf ('P'), scanf ('s') or vscanf ('S') with its format's index (":N:" after the letter). The
+        // explicit query's name is a __builtin_X's X, kept under -fno-builtin and -fno-builtin-X (#4251).
+        result = check_driver_tape_library_marks(options, name, length, query == C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS_EXPLICIT);
     }
     else if (query == C_TAPE_QUERY_HAS_WARNING)
     {
@@ -20424,6 +20455,11 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // another link may take; a link's into its executable alone, which takes -fPIC and -fpic (#2101).
     const CheckRequestCode request_code = link ? CHECK_REQUEST_CODE_EXECUTABLE : emit_object ? CHECK_REQUEST_CODE_OBJECT : CHECK_REQUEST_CODE_NONE;
     const CheckRequestRefusal codegen = check_request_refusal(&request, NULL, request_code);
+    // -ffunction-sections/-fdata-sections (#4251) alone among the object options: the tape path takes them (each
+    // function's and each named object's own section), so a request they alone refuse is read and tried there
+    // below, and refused as before wherever the path leaves the unit or the command is not its single-file -c.
+    const bool sections_codegen = request_code != CHECK_REQUEST_CODE_NONE && request.codegen == NULL &&
+                                  (request.function_sections != NULL || request.data_sections != NULL);
     // Zero until pp_parse_options fills them, which a failed allocation or an option without its value skips.
     PPOptions options = { 0 };
     const char* path = 0;
@@ -20431,7 +20467,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     bool markers = false;
     const bool arguments_ready = filtered != NULL && inputs != NULL && libraries.names != NULL && libraries.directories != NULL && linker_ready;
     invalid_lanes |= pinned_cpus_seen && (!lanes->every_lane || pinned_cpu_count != lanes->lanes);
-    bool parsed = reserved && arguments_ready && linker_valid && !runtime_path_refused && !pie_conflict && codegen.error == CHECK_REQUEST_ACCEPTED && !missing_value &&
+    bool parsed = reserved && arguments_ready && linker_valid && !runtime_path_refused && !pie_conflict && (codegen.error == CHECK_REQUEST_ACCEPTED || sections_codegen) && !missing_value &&
                   !invalid_lanes && !invalid_id_order && !invalid_units_memory && !invalid_attested && !invalid_root_image && !invalid_helper_forms && !invalid_tier1_schedule && !invalid_tier1_passes && pp_parse_options((int)filtered_count, filtered, &options, &arena, &path, &output, &markers);
     // The language placed for the exemption decides nothing else: the command's options stay a C compile's, as without
     // it, and each unit's own (check_driver_assembly) are assembly's.
@@ -20472,6 +20508,12 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // Resolve the remaining request refusals before the archive probe or any source stream is opened: PIC/PIE,
     // instrumentation, ABI layouts and the language/target. The Tier 1 combination check has no source dependency.
     const CheckRequestRefusal refusal = parsed ? check_request_refusal(&request, &options, request_code) : codegen;
+    // The deferred object refusal (#4251): nothing else refuses the request, and it is a single C file's -c
+    // (not a link's, not -S's, not several units'), so the tape path is tried with the options below and the
+    // refusal is said where the path leaves the unit.
+    const bool sections_deferred = parsed && sections_codegen && !link && !emit_assembly && input_count == 1 && !mixed_inputs &&
+                                   input_kinds[0].kind == CHECK_DRIVER_INPUT_C && !input_kinds[0].preprocessed &&
+                                   check_request_refusal_without_sections(&request, &options, request_code).error == CHECK_REQUEST_ACCEPTED;
     const bool invalid_tier1 = !lanes->tier1 && (lanes->tier1_strict || tier1_report || lanes->tier1_refusals != NULL || lanes->tier1_no_rematerialize ||
                                                tier1_gvn || lanes->tier1_no_lifetimes || lanes->tier1_no_inline || lanes->tier1_no_hold || tier1_schedule_seen || tier1_passes_seen || tier1_sweeps_seen);
     const bool libraries_ready = !parsed || refusal.error != CHECK_REQUEST_ACCEPTED || !link || mixed_inputs || libraries.count == 0 ||
@@ -20479,7 +20521,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // The sources are read, standard input's to its end, only for a request accepted so far (#4223): a refusal known
     // already (the request's, Tier 1's options without --tier1, -S's mixed inputs, a missing input) is said below without
     // waiting for input that a caller may keep open.
-    const bool sources_wanted = parsed && libraries_ready && !inputs_missing && refusal.error == CHECK_REQUEST_ACCEPTED && !invalid_tier1 &&
+    const bool sources_wanted = parsed && libraries_ready && !inputs_missing && (refusal.error == CHECK_REQUEST_ACCEPTED || sections_deferred) && !invalid_tier1 &&
                                 !(emit_assembly && mixed_inputs);
     Arena stream_arena = { 0 };
     if (lean_arenas && reserved && sources_wanted)
@@ -20689,7 +20731,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     {
         fprintf(stderr, "error: cannot specify '-no-pie' along with '-static-pie'\n");
     }
-    else if (codegen.error != CHECK_REQUEST_ACCEPTED)
+    else if (codegen.error != CHECK_REQUEST_ACCEPTED && !sections_deferred)
     {
         fprintf(stderr, "error: ");
         check_request_describe(stderr, &codegen);
@@ -20709,7 +20751,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // opened: the instrumentation's, decided from the resolved predefines rather than from an enabling option, which a
     // later -fno-sanitize= or -fno-openmp may have cancelled, then position-independent code (but in a link's
     // executable, #2101), the layouts and the language and target.
-    else if (refusal.error != CHECK_REQUEST_ACCEPTED)
+    else if (refusal.error != CHECK_REQUEST_ACCEPTED && !sections_deferred)
     {
         fprintf(stderr, "error: ");
         check_request_describe(stderr, &refusal);
@@ -20779,10 +20821,14 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         // (#4251: -M and -MM alone never reach this: they are -E's action (main_preprocessing), as clang's -M implies
         // -E, and options.dependencies.only is never set here.)
         // (#4251: a command reaches this only once check_request_refusal has accepted it, which refuses, wherever code is
-        // emitted, the sanitizers, coverage, OpenMP, -fblocks, -ffunction-sections, -fdata-sections, -fshort-enums,
-        // -fpack-struct and -fshort-wchar: none of them is a term here. -fno-omit-frame-pointer isn't either: the path's
+        // emitted, the sanitizers, coverage, OpenMP, -fblocks, -fshort-enums,
+        // -fpack-struct and -fshort-wchar: none of them is a term here. -ffunction-sections/-fdata-sections reach
+        // it only deferred (sections_deferred above): the path's own sections on a single-file -c, the refusal
+        // where it leaves the unit. -fno-omit-frame-pointer isn't either: the path's
         // every function keeps rbp as its frame's pointer (tape_cc_function's prologue), whatever the option says. Nor
-        // is an assembly unit: a single input goes to the path only as C, and each of several by its own kind.)
+        // is an assembly unit: a single input goes to the path only as C, and each of several by its own kind. An
+        // assembly (.S) input is the driver-assembler's, never this C front's, so options.assembly needed no term
+        // here; a preprocessed (.i) one is C the front reads with no macro table (#4251, below).)
         // (-v's lines are the full pipeline's preprocessing's, pp_driver_verbose: a command with it is the full
         // pipeline's, #4738.)
         // (-shared without -fPIC or -fpic is the full pipeline's, whose link refuses the objects' absolute and PC-relative
@@ -20791,7 +20837,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         // (--lanes N asks for one unit's compile on N lanes, the full pipeline's; of several units it is how many compile
         // at once, by either path.)
         const bool tape_single = tape_command && input_count == 1 && !mixed_inputs && input_kinds[0].kind == CHECK_DRIVER_INPUT_C &&
-                                 !input_kinds[0].preprocessed && (!lanes->every_lane || lanes->lanes <= 1);
+                                 (!lanes->every_lane || lanes->lanes <= 1);
         // A link (#3817) takes the path's objects by the foreign objects' link (check_driver_mixed_link), which has the
         // objects' own debug information: with -g it stays the full pipeline's.
         const bool tape_link = tape_command && link && !source_rows && libraries.arguments != NULL;
@@ -20857,6 +20903,22 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 // otherwise, runs through it too: the checks that ask are checks of the pipe's thread.
                 const char* const tape_piped = tape_pipe ? getenv("BUSTER_TEST_TAPE_PIPED") : NULL;
                 CTapeRequest tape_request = check_driver_tape_request(&options, &tape_search, predef_buf, predef_len, flt_eval_method, unwind_tables, quiet);
+                // Already-preprocessed input (#4251): its text was expanded where it was made, so the front gets no
+                // predefines (and no --predefines file), no command-line macros and no forced includes, and
+                // registers no builtin macro; its line markers are the front's #line handling without flags' system
+                // region lost. A directive but those leaves the unit to the full pipeline there.
+                if (input_kinds[0].preprocessed)
+                {
+                    tape_request.preprocessed = true;
+                    tape_request.predefines_text = NULL;
+                    tape_request.predefines_length = 0;
+                    tape_request.predefines_path = NULL;
+                    tape_request.flt_eval_method = 0;
+                    tape_request.macros = NULL;
+                    tape_request.macro_count = 0;
+                    tape_request.includes = NULL;
+                    tape_request.include_count = 0;
+                }
                 if (defer_search)
                 {
                     tape_request.prepare_search = check_driver_tape_prepare_search;
@@ -20888,6 +20950,9 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 tape_request.object_sink_context = &tape_assembly;
                 tape_request.object_memory = link ? check_driver_tape_object : NULL;
                 tape_request.linked = link;
+                // -ffunction-sections/-fdata-sections (#4251): the deferred refusal's options, the path's alone.
+                tape_request.function_sections = sections_deferred && request.function_sections != NULL;
+                tape_request.data_sections = sections_deferred && request.data_sections != NULL;
                 tape_request.object_context = &tape_object;
                 // Before the link, its tables go back: the link's memory is its own.
                 tape_request.release = release || link;
@@ -20967,7 +21032,16 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 }
             }
         }
-        if (tape_status == 1)
+        if (tape_status == 1 && sections_deferred)
+        {
+            // The path left the unit (#4251): the full pipeline refuses these options where code is emitted, so
+            // its refusal is the command's, as before the path took them at all.
+            fprintf(stderr, "error: ");
+            check_request_describe(stderr, &refusal);
+            fprintf(stderr, "\n");
+            result = 1;
+        }
+        else if (tape_status == 1)
         {
             Arena full_arena = { 0 };
             Arena full_scratch = { 0 };

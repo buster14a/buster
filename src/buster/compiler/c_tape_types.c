@@ -675,7 +675,7 @@ static __attribute__((noinline, cold)) void tape_cc_switch_enum_check(TapeCC* cc
     const uint32_t count = cc->types[control->enumerated >> BUSTER_TAPE_TYPE_SHIFT].first;
     const TapeCase* const cases = cc->cases + control->b;
     const uint32_t case_count = cc->case_count - control->b;
-    const bool wide = (control->c >> 24) != 0;
+    const bool wide = ((control->c >> 24) & 1u) != 0;
     const bool has_default = control->top != 0;
     bool matches = cc->enum_values != NULL && first + count <= cc->enum_value_count;
     const size_t room = (cc->case_capacity - cc->case_count) * sizeof(TapeCase);
@@ -730,8 +730,8 @@ static __attribute__((noinline, cold)) void tape_cc_switch_enum_check(TapeCC* cc
             const uint64_t* const sorted = tape_cc_sort_keys(a, b, count);
             uint64_t* const unique = sorted == a ? b : a;
             const uint32_t distinct = count - tape_cc_sorted_repeats(sorted, count, unique);
-            _Static_assert(sizeof(TapeCase) == 16 && offsetof(TapeCase, value) == 0, "a case value is its first qword");
-            const __m256i offsets = _mm256_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14);
+            _Static_assert(sizeof(TapeCase) == 24 && offsetof(TapeCase, value) == 0, "a case value is its first qword");
+            const __m256i offsets = _mm256_setr_epi32(0, 3, 6, 9, 12, 15, 18, 21);
             for (uint32_t c = 0; c < case_count; c += 8u)
             {
                 const __mmask8 live = tape_lanes8(case_count - c);
@@ -2347,7 +2347,7 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_no_builtin(TapeCC*
             uint32_t length = 0;
             bool unchecked = false;
             if (request != NULL && request->library_prototype != NULL &&
-                request->library_prototype(request->feature_context, cc->tape->string_bytes + string->offset, string->length, &length, &unchecked) == NULL)
+                request->library_prototype(request->feature_context, cc->tape->string_bytes + string->offset, string->length, &length, &unchecked, false) == NULL)
             {
                 tape_cc_bail(cc, "a no_builtin attribute's name that isn't one of the unit's library builtins (-Winvalid-no-builtin-names, or every one's)");
             }
@@ -3207,8 +3207,8 @@ typedef enum TapeSubject
 #define BUSTER_TAPE_ATTR_SUBJECT (BUSTER_TAPE_ATTR_FUNCTION | BUSTER_TAPE_ATTR_PURE | BUSTER_TAPE_ATTR_ALWAYS_INLINE | BUSTER_TAPE_ATTR_FLATTEN | \
                                   BUSTER_TAPE_ATTR_FUNCTION_LIKE | BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAPE_ATTR_NONSTRING | BUSTER_TAPE_ATTR_USED | \
                                   BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_PLACED | BUSTER_TAPE_ATTR_WEAK | BUSTER_TAPE_ATTR_VISIBILITY | \
-                                  BUSTER_TAPE_ATTR_MUST_USE)
-#define BUSTER_TAPE_ATTR_FUNCTION_ASKED (BUSTER_TAPE_ATTR_MALLOC | BUSTER_TAPE_ATTR_ARTIFICIAL | BUSTER_TAPE_ATTR_NONSTRING)
+                                  BUSTER_TAPE_ATTR_MUST_USE | BUSTER_TAPE_ATTR_PACKED)
+#define BUSTER_TAPE_ATTR_FUNCTION_ASKED (BUSTER_TAPE_ATTR_MALLOC | BUSTER_TAPE_ATTR_ARTIFICIAL | BUSTER_TAPE_ATTR_NONSTRING | BUSTER_TAPE_ATTR_PACKED)
 
 // An attribute clang ignores on what this declaration declares, with -Wignored-attributes (#4344), or a deprecated
 // declaration other than a function's (-Wdeprecated-declarations): `flags` its attributes', `type` the declared type.
@@ -3219,6 +3219,8 @@ typedef enum TapeSubject
 //   parameter.)
 // - nothrow, format and noreturn are a function's or a pointer to one's (noreturn wider: clang takes it deeper too).
 // - nonstring is a character array's or a pointer to a character's.
+// - packed is a record's or a member's alone (#4744): clang takes it on a declaration's type specifiers there, and
+//   ignores it with -Wignored-attributes on an object, a typedef, a parameter, a local and a function.
 // - used is a function's or an object's with static storage that the declaration may define.
 // - section is a function's or an object's with static storage (clang's error elsewhere), and constructor and
 //   destructor a function's alone (#4252).
@@ -3273,6 +3275,11 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_attribute_subject(TapeCC
         {
             tape_cc_bail_warning(cc, "a nonstring attribute on a function (-Wignored-attributes)");
         }
+        if ((flags & BUSTER_TAPE_ATTR_PACKED) != 0)
+        {
+            // packed on a function declaration: clang's -Wignored-attributes (#4744).
+            tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_IGNORED_ATTRIBUTES, "a packed attribute on a function (-Wignored-attributes)");
+        }
     }
     else
     {
@@ -3324,6 +3331,13 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_attribute_subject(TapeCC
         if ((flags & BUSTER_TAPE_ATTR_MUST_USE) != 0 && !function_pointer && subject != TAPE_SUBJECT_TYPEDEF)
         {
             tape_cc_bail_warning(cc, "a warn_unused_result attribute on an object (-Wignored-attributes)");
+        }
+        // packed on anything but a member (a record's own packed its tag reader takes, #4744): clang's
+        // -Wignored-attributes on an object, a typedef, a parameter and a local.
+        if ((flags & BUSTER_TAPE_ATTR_PACKED) != 0 && subject != TAPE_SUBJECT_MEMBER)
+        {
+            tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_IGNORED_ATTRIBUTES,
+                               "a packed attribute on something that isn't a record or a member (-Wignored-attributes)");
         }
     }
     return result;
@@ -3631,6 +3645,12 @@ static uint32_t tape_cc_spec_type(TapeCC* cc, const TapeSpec* spec)
     {
         // `V restrict v` for a pointer typedef V: its depth's last star is the qualified pointer.
         tape_cc_restrict_check(cc, type & ~BUSTER_TAPE_TYPE_DEPTH, type & BUSTER_TAPE_TYPE_DEPTH);
+    }
+    // A const or volatile on a function type, which clang drops with -Wignored-qualifiers (#4744): the full pipeline
+    // says it (a restrict there is the error above, first).
+    if ((spec->flags & (BUSTER_TAPE_SPEC_CONST | BUSTER_TAPE_SPEC_VOLATILE)) != 0 && tape_cc_class(cc, type) == TAPE_CLASS_FUNCTION)
+    {
+        tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_IGNORED_QUALIFIERS, "a qualifier on a function type (-Wignored-qualifiers)");
     }
     // A specifier again, or one that doesn't combine (-Wduplicate-decl-specifier, clang's errors), and specifiers
     // without a type's (implicit int, an error from C99) leave the unit (#3820).
@@ -5264,7 +5284,13 @@ static void tape_cc_static_assertion_end(TapeCC* cc, bool holds)
     {
         tape_cc_bail(cc, "a static assertion that fails");
     }
-    if (tape_cc_accept(cc, TAPE_COMMA))
+    const bool comma = tape_cc_accept(cc, TAPE_COMMA);
+    if (!comma && !cc->request->c23)
+    {
+        // No message before C23: clang's -Wc23-extensions, which the full pipeline says (#4744).
+        tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_C23_EXTENSIONS, "a _Static_assert with no message before C23 (-Wc23-extensions)");
+    }
+    if (comma)
     {
         // (A comma needs its message after it, `_Static_assert(1,)`: clang's error, #4709.)
         if (tape_cc_peek(cc, 0) != TAPE_STRING)
@@ -5349,6 +5375,30 @@ static inline void tape_cc_derived(TapeCC* cc, uint32_t type, uint32_t inner_dty
 }
 #endif
 
+// Whether the token `ahead` after the current one is _Nullable, _Nonnull or _Null_unspecified, by its spelling: their
+// kind (TAPE_KW_RESERVED, c_tape_base.c) is a hundred reserved words', so the kind alone says nothing (#4622).
+static inline bool tape_cc_auto_nullability(TapeCC* cc, uint32_t ahead)
+{
+    bool matched = false;
+    if (tape_cc_peek(cc, ahead) == TAPE_KW_RESERVED)
+    {
+        const uint32_t ident = cc->data[cc->pos + ahead];
+        const char* const text = tape_ident_text(cc->tape->names, ident);
+        const uint32_t length = tape_ident_length(cc->tape->names, ident);
+        matched = (length == 9u && memcmp(text, "_Nullable", 9u) == 0) || (length == 8u && memcmp(text, "_Nonnull", 8u) == 0) ||
+                  (length == 17u && memcmp(text, "_Null_unspecified", 17u) == 0);
+    }
+    return matched;
+}
+
+// Whether the token before the current one is __auto_type: a declarator read after its specifiers is then that
+// __auto_type's, whose nullability qualifiers the declarator loops skip (#4622). Any other declarator's token before
+// it is a specifier, a comma or a parenthesis, so the gate is shut there.
+static inline bool tape_cc_after_auto_type(const TapeCC* cc)
+{
+    return cc->pos != 0u && cc->kinds[cc->pos - 1u] == TAPE_KW_AUTO_TYPE;
+}
+
 // The plain declarator, most of them: pointers, then a name or none, then a token that ends it. Taken where it is
 // one; else nothing is taken.
 static inline bool tape_cc_plain_declarator(TapeCC* cc, uint32_t base, uint32_t* type, uint32_t* name, uint8_t* own_const)
@@ -5358,7 +5408,9 @@ static inline bool tape_cc_plain_declarator(TapeCC* cc, uint32_t base, uint32_t*
     uint32_t own = 0;
     uint32_t kind = tape_cc_peek(cc, 0);
     uint32_t qualifiers = 0;
-    while (kind == TAPE_STAR || kind == TAPE_KW_CONST || kind == TAPE_KW_VOLATILE || kind == TAPE_KW_RESTRICT)
+    const bool nullability = tape_cc_after_auto_type(cc);
+    while (kind == TAPE_STAR || kind == TAPE_KW_CONST || kind == TAPE_KW_VOLATILE || kind == TAPE_KW_RESTRICT ||
+           (nullability && tape_cc_auto_nullability(cc, ahead)))
     {
         if (kind == TAPE_STAR)
         {
@@ -5478,6 +5530,7 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
 #if BUSTER_TAPE_DWARF
     frames[0].dbase = dbase;
 #endif
+    const bool nullability = tape_cc_after_auto_type(cc);
     bool running = true;
     while (running && cc->bail == NULL)
     {
@@ -5675,6 +5728,12 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
             {
                 f->stars[f->level] += 1;
                 f->star_const[f->level] = 0;
+                cc->pos += 1;
+            }
+            else if (depth == 0 && nullability && tape_cc_auto_nullability(cc, 0))
+            {
+                // An __auto_type declarator's nullability qualifier (#4622), before its name: depth 0 is the
+                // declarator's own frame; a parameter list's frame (depth past 0) takes none here.
                 cc->pos += 1;
             }
             else if (kind == TAPE_KW_CONST || kind == TAPE_KW_VOLATILE || kind == TAPE_KW_RESTRICT)
