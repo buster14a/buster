@@ -463,6 +463,9 @@ typedef enum CheckInputMessage
     CHECK_INPUT_BIT_FIELD,
     CHECK_INPUT_FUNCTION_MEMBER,
     CHECK_INPUT_INCOMPLETE_RESULT,
+    // A cleanup variable under -fexceptions (#4701): an unwind through its frame must run the cleanup at a landing pad,
+    // which code generation doesn't make yet (no LSDA or personality), so the unit is refused rather than skip it.
+    CHECK_INPUT_CLEANUP_EXCEPTIONS,
 } CheckInputMessage;
 
 typedef enum CheckInputBitField
