@@ -13150,8 +13150,9 @@ static __attribute__((noinline, cold)) void tape_cc_function_move(TapeCC* cc, ui
     TapeCompiled* const compiled = cc->compiled;
     const TapeString* const string = cc->tape->strings + (cc->function_section - 1u);
     const char* const name = (const char*)cc->tape->string_bytes + string->offset;
-    const bool kept = !BUSTER_TAPE_DWARF && !BUSTER_TAPE_STREAM && !cc->label_addresses && compiled->patchable_count == 0 && compiled->function_count != 0 &&
-                      string->length != 0 && memchr(name, 0, string->length) == NULL;
+    // (The name's test first: in the -g and stream variants, which keep no moved function, the rest is constant.)
+    const bool kept = string->length != 0 && memchr(name, 0, string->length) == NULL && !BUSTER_TAPE_DWARF && !BUSTER_TAPE_STREAM && !cc->label_addresses &&
+                      compiled->patchable_count == 0 && compiled->function_count != 0;
     const uint32_t section = kept && cc->bail == NULL ? tape_object_extra_section(compiled, name, string->length, SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, BUSTER_TAPE_EXTRA_CODE) : 0u;
     if (!kept)
     {
@@ -13161,58 +13162,61 @@ static __attribute__((noinline, cold)) void tape_cc_function_move(TapeCC* cc, ui
     {
         compiled->moved = (TapeMoved*)tape_arena_bump(cc->arena, BUSTER_TAPE_MOVED_MAX * sizeof(TapeMoved), 64u);
     }
-    TapeSectionBytes* const bytes = compiled->sections + section;
-    // (Aligned as .text placed it: 16, or its aligned attribute's past that.)
-    const TapePlaced* const placed = tape_cc_placed_of(cc, sym);
-    const uint32_t align = placed != NULL && placed->align > 16u ? placed->align : 16u;
-    const uint64_t at = (bytes->used + (align - 1u)) & ~(uint64_t)(align - 1u);
     if (section == 0 || cc->bail != NULL || compiled->bail != NULL)
     {
         // (It left.)
     }
-    else if (compiled->moved == NULL || compiled->moved_count == BUSTER_TAPE_MOVED_MAX || at + (end - start) > bytes->capacity)
-    {
-        tape_cc_bail(cc, "more functions in sections of their own than the path keeps");
-    }
     else
     {
-        memset(bytes->bytes + bytes->used, 0xcc, (size_t)(at - bytes->used));
-        memcpy(bytes->bytes + at, cc->text + start, end - start);
-        bytes->used = at + (end - start);
-        compiled->section_align[section] = align > compiled->section_align[section] ? align : compiled->section_align[section];
-        uint32_t first = compiled->reloc_counts[TAPE_SECTION_TEXT];
-        while (first != 0 && compiled->relocs[TAPE_SECTION_TEXT][first - 1u].offset >= start)
+        TapeSectionBytes* const bytes = compiled->sections + section;
+        // (Aligned as .text placed it: 16, or its aligned attribute's past that.)
+        const TapePlaced* const placed = tape_cc_placed_of(cc, sym);
+        const uint32_t align = placed != NULL && placed->align > 16u ? placed->align : 16u;
+        const uint64_t at = (bytes->used + (align - 1u)) & ~(uint64_t)(align - 1u);
+        if (compiled->moved == NULL || compiled->moved_count == BUSTER_TAPE_MOVED_MAX || at + (end - start) > bytes->capacity)
         {
-            first -= 1u;
+            tape_cc_bail(cc, "more functions in sections of their own than the path keeps");
         }
-        for (uint32_t i = first; i < compiled->reloc_counts[TAPE_SECTION_TEXT]; i += 1)
+        else
         {
-            const TapeReloc reloc = compiled->relocs[TAPE_SECTION_TEXT][i];
-            tape_object_reloc(compiled, section, reloc.offset - start + at, reloc.sym, reloc.addend, reloc.type);
-        }
-        compiled->reloc_counts[TAPE_SECTION_TEXT] = first;
-        uint32_t calls = compiled->fixup_count;
-        while (calls != 0 && compiled->fixups[calls - 1u].offset >= start)
-        {
-            calls -= 1u;
-        }
-        for (uint32_t i = calls; i < compiled->fixup_count; i += 1)
-        {
-            // (A dropped call, type 1, is code clang doesn't emit, #4590: never reached, it keeps its 0.)
-            const TapeReloc call = compiled->fixups[i];
-            if (call.type == 0)
+            memset(bytes->bytes + bytes->used, 0xcc, (size_t)(at - bytes->used));
+            memcpy(bytes->bytes + at, cc->text + start, end - start);
+            bytes->used = at + (end - start);
+            compiled->section_align[section] = align > compiled->section_align[section] ? align : compiled->section_align[section];
+            uint32_t first = compiled->reloc_counts[TAPE_SECTION_TEXT];
+            while (first != 0 && compiled->relocs[TAPE_SECTION_TEXT][first - 1u].offset >= start)
             {
-                tape_object_reloc(compiled, section, call.offset - start + at, call.sym, -4, R_X86_64_PLT32);
+                first -= 1u;
             }
+            for (uint32_t i = first; i < compiled->reloc_counts[TAPE_SECTION_TEXT]; i += 1)
+            {
+                const TapeReloc reloc = compiled->relocs[TAPE_SECTION_TEXT][i];
+                tape_object_reloc(compiled, section, reloc.offset - start + at, reloc.sym, reloc.addend, reloc.type);
+            }
+            compiled->reloc_counts[TAPE_SECTION_TEXT] = first;
+            uint32_t calls = compiled->fixup_count;
+            while (calls != 0 && compiled->fixups[calls - 1u].offset >= start)
+            {
+                calls -= 1u;
+            }
+            for (uint32_t i = calls; i < compiled->fixup_count; i += 1)
+            {
+                // (A dropped call, type 1, is code clang doesn't emit, #4590: never reached, it keeps its 0.)
+                const TapeReloc call = compiled->fixups[i];
+                if (call.type == 0)
+                {
+                    tape_object_reloc(compiled, section, call.offset - start + at, call.sym, -4, R_X86_64_PLT32);
+                }
+            }
+            compiled->fixup_count = calls;
+            compiled->syms[sym].section = (uint8_t)section;
+            compiled->syms[sym].value = at;
+            const uint32_t function = compiled->function_count - 1u;
+            compiled->moved[compiled->moved_count] = (TapeMoved){ .function = function, .section = section, .at = (uint32_t)at };
+            compiled->moved_count += 1;
+            compiled->functions[function].length = 0;
+            cc->cp = cc->text + start;
         }
-        compiled->fixup_count = calls;
-        compiled->syms[sym].section = (uint8_t)section;
-        compiled->syms[sym].value = at;
-        const uint32_t function = compiled->function_count - 1u;
-        compiled->moved[compiled->moved_count] = (TapeMoved){ .function = function, .section = section, .at = (uint32_t)at };
-        compiled->moved_count += 1;
-        compiled->functions[function].length = 0;
-        cc->cp = cc->text + start;
     }
 }
 
