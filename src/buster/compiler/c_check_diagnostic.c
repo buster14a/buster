@@ -268,6 +268,7 @@ static const CheckWarningDescription check_warning_descriptions[] =
     [CHECK_WARNING_ID_MISSING_FORMAT_ATTRIBUTE] = { "-Wmissing-format-attribute", "-Wformat-nonliteral", "function may benefit from a format attribute" },
     [CHECK_WARNING_ID_MISSING_VARIABLE_DECLARATIONS] = { "-Wmissing-variable-declarations", NULL, "no previous extern declaration for non-static variable" },
     [CHECK_WARNING_ID_LOGICAL_OP_PARENTHESES] = { "-Wlogical-op-parentheses", "-Wparentheses", "'&&' within '||'" },
+    [CHECK_WARNING_ID_IGNORED_QUALIFIERS] = { "-Wignored-qualifiers", NULL, "qualifier on function type has no effect and is a Clang extension" },
 };
 
 _Static_assert(BUSTER_ARRAY_LENGTH(check_warning_descriptions) == CHECK_WARNING_ID_COUNT, "every sparse policy ID has a description");

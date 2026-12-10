@@ -3242,8 +3242,8 @@ typedef enum TapeSubject
 #define BUSTER_TAPE_ATTR_SUBJECT (BUSTER_TAPE_ATTR_FUNCTION | BUSTER_TAPE_ATTR_PURE | BUSTER_TAPE_ATTR_ALWAYS_INLINE | BUSTER_TAPE_ATTR_FLATTEN | \
                                   BUSTER_TAPE_ATTR_FUNCTION_LIKE | BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAPE_ATTR_NONSTRING | BUSTER_TAPE_ATTR_USED | \
                                   BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_PLACED | BUSTER_TAPE_ATTR_WEAK | BUSTER_TAPE_ATTR_VISIBILITY | \
-                                  BUSTER_TAPE_ATTR_MUST_USE)
-#define BUSTER_TAPE_ATTR_FUNCTION_ASKED (BUSTER_TAPE_ATTR_MALLOC | BUSTER_TAPE_ATTR_ARTIFICIAL | BUSTER_TAPE_ATTR_NONSTRING)
+                                  BUSTER_TAPE_ATTR_MUST_USE | BUSTER_TAPE_ATTR_PACKED)
+#define BUSTER_TAPE_ATTR_FUNCTION_ASKED (BUSTER_TAPE_ATTR_MALLOC | BUSTER_TAPE_ATTR_ARTIFICIAL | BUSTER_TAPE_ATTR_NONSTRING | BUSTER_TAPE_ATTR_PACKED)
 
 // An attribute clang ignores on what this declaration declares, with -Wignored-attributes (#4344), or a deprecated
 // declaration other than a function's (-Wdeprecated-declarations): `flags` its attributes', `type` the declared type.
@@ -3254,6 +3254,8 @@ typedef enum TapeSubject
 //   parameter.)
 // - nothrow, format and noreturn are a function's or a pointer to one's (noreturn wider: clang takes it deeper too).
 // - nonstring is a character array's or a pointer to a character's.
+// - packed is a record's or a member's alone (#4744): clang takes it on a declaration's type specifiers there, and
+//   ignores it with -Wignored-attributes on an object, a typedef, a parameter, a local and a function.
 // - used is a function's or an object's with static storage that the declaration may define.
 // - section is a function's or an object's with static storage (clang's error elsewhere), and constructor and
 //   destructor a function's alone (#4252).
@@ -3308,6 +3310,11 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_attribute_subject(TapeCC
         {
             tape_cc_bail_warning(cc, "a nonstring attribute on a function (-Wignored-attributes)");
         }
+        if ((flags & BUSTER_TAPE_ATTR_PACKED) != 0)
+        {
+            // packed on a function declaration: clang's -Wignored-attributes (#4744).
+            tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_IGNORED_ATTRIBUTES, "a packed attribute on a function (-Wignored-attributes)");
+        }
     }
     else
     {
@@ -3359,6 +3366,13 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_attribute_subject(TapeCC
         if ((flags & BUSTER_TAPE_ATTR_MUST_USE) != 0 && !function_pointer && subject != TAPE_SUBJECT_TYPEDEF)
         {
             tape_cc_bail_warning(cc, "a warn_unused_result attribute on an object (-Wignored-attributes)");
+        }
+        // packed on anything but a member (a record's own packed its tag reader takes, #4744): clang's
+        // -Wignored-attributes on an object, a typedef, a parameter and a local.
+        if ((flags & BUSTER_TAPE_ATTR_PACKED) != 0 && subject != TAPE_SUBJECT_MEMBER)
+        {
+            tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_IGNORED_ATTRIBUTES,
+                               "a packed attribute on something that isn't a record or a member (-Wignored-attributes)");
         }
     }
     return result;
@@ -3666,6 +3680,12 @@ static uint32_t tape_cc_spec_type(TapeCC* cc, const TapeSpec* spec)
     {
         // `V restrict v` for a pointer typedef V: its depth's last star is the qualified pointer.
         tape_cc_restrict_check(cc, type & ~BUSTER_TAPE_TYPE_DEPTH, type & BUSTER_TAPE_TYPE_DEPTH);
+    }
+    // A const or volatile on a function type, which clang drops with -Wignored-qualifiers (#4744): the full pipeline
+    // says it (a restrict there is the error above, first).
+    if ((spec->flags & (BUSTER_TAPE_SPEC_CONST | BUSTER_TAPE_SPEC_VOLATILE)) != 0 && tape_cc_class(cc, type) == TAPE_CLASS_FUNCTION)
+    {
+        tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_IGNORED_QUALIFIERS, "a qualifier on a function type (-Wignored-qualifiers)");
     }
     // A specifier again, or one that doesn't combine (-Wduplicate-decl-specifier, clang's errors), and specifiers
     // without a type's (implicit int, an error from C99) leave the unit (#3820).
@@ -5762,7 +5782,13 @@ static void tape_cc_static_assertion_end(TapeCC* cc, bool holds)
     {
         tape_cc_bail(cc, "a static assertion that fails");
     }
-    if (tape_cc_accept(cc, TAPE_COMMA))
+    const bool comma = tape_cc_accept(cc, TAPE_COMMA);
+    if (!comma && !cc->request->c23)
+    {
+        // No message before C23: clang's -Wc23-extensions, which the full pipeline says (#4744).
+        tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_C23_EXTENSIONS, "a _Static_assert with no message before C23 (-Wc23-extensions)");
+    }
+    if (comma)
     {
         // (A comma needs its message after it, `_Static_assert(1,)`: clang's error, #4709.)
         if (tape_cc_peek(cc, 0) != TAPE_STRING)
