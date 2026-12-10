@@ -497,6 +497,48 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "a const object folded in an addition a conversion narrows: clang folds its initializer (#4584)",
+        .source_path = "tests/tape/warnings/const-fold-add.c",
+        .reason = "a value made from a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)",
+        .loud = true,
+    },
+    {
+        .name = "a const object folded in a multiplication a conversion narrows: clang folds its initializer (#4584)",
+        .source_path = "tests/tape/warnings/const-fold-mul.c",
+        .reason = "a value made from a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)",
+        .loud = true,
+    },
+    {
+        .name = "a const object negated a conversion narrows: clang folds its initializer (#4584)",
+        .source_path = "tests/tape/warnings/const-fold-neg.c",
+        .reason = "a value made from a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)",
+        .loud = true,
+    },
+    {
+        .name = "a const object added to a cast 0 a conversion narrows: clang folds its initializer (#4584)",
+        .source_path = "tests/tape/warnings/const-fold-cast-add.c",
+        .reason = "a value made from a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)",
+        .loud = true,
+    },
+    {
+        .name = "a const object a bit-field assignment truncates: clang folds its initializer (#4584)",
+        .source_path = "tests/tape/warnings/const-fold-bitfield.c",
+        .reason = "a value made from a const object's read a bit-field doesn't hold (-Wbitfield-constant-conversion)",
+        .loud = true,
+    },
+    {
+        .name = "a const object in a conditional's arm a conversion changes: clang folds its initializer (#4584)",
+        .source_path = "tests/tape/warnings/const-fold-conditional.c",
+        .reason = "a conditional's constant arm an implicit conversion changes (-Wconstant-conversion)",
+        .loud = true,
+    },
+    {
+        .name = "a vector element through a const pointer a conversion narrows: clang folds its initializer (#4584)",
+        .source_path = "tests/tape/warnings/const-fold-vec-ptr.c",
+        .reason = "a value made from a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)",
+        .loud = true,
+    },
+    {
         .name = "a pointer moved forward past its last possible element (-Warray-bounds, #4526)",
         .source_path = "tests/tape/warnings/pointer-step-add.c",
         .reason = "a pointer's constant step past its last possible element (-Warray-bounds)",
