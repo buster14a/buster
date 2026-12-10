@@ -6324,9 +6324,11 @@ static void tier0_x87_operand(Tier0Writer* writer, const Tier0Entries* entries, 
 //     constant the top bit makes, which is exact in a 64-bit significand); into slot d for a floating operand (the value
 //     moves to the integer stack, at its depth), d − 1 for an integer one;
 //   - CONVERT from F80: to float or double, through temporary 0 into the floating stack's free register; to an integer,
-//     fistp into temporary 2 under the control word's truncation (tier0_x87_truncate), and for a U64 a value of 2^63 or
-//     more less 2^63 first, its top bit set after (fcmovbe chooses what to take away, setbe and shl the bit, both from one
-//     fucomi with 2^63, through temporary 3 and the register at d).
+//     fistp into temporary 2 under the control word's truncation (tier0_x87_truncate), at the target's width for a
+//     signed narrow type (m16 for I8 too, #4804), so an out-of-range value takes that width's indefinite value
+//     instead of the 64-bit store's low bits, and for a U64 a value of 2^63 or more less 2^63 first, its top bit set
+//     after (fcmovbe chooses what to take away, setbe and shl the bit, both from one fucomi with 2^63, through
+//     temporary 3 and the register at d).
 static void tier0_emit_x87(const Tier0Function* function, const Tier0Entries* entries, const Tier0Frame* frame, const Tier0Home* homes, uint32_t i,
                            Tier0Writer* writer)
 {
@@ -6512,9 +6514,15 @@ static void tier0_emit_x87(const Tier0Function* function, const Tier0Entries* en
         }
         else
         {
-            tier0_put(writer, tier0_red_zone(writer, X86_FORM_FISTP_M64, 0, 2));
+            // A signed narrow type stores at its own width (#4804): fistp's indefinite value at that width (out of
+            // range, NaN, Inf) is the result's, where the 64-bit store truncated to the low bits instead; I8 stores
+            // at m16 as clang's code does, its low byte taken. The load then extends as a load of the class does.
+            const bool narrow_signed = class == BUSTER_TYPED_CLASS_I8 || class == BUSTER_TYPED_CLASS_I16 || class == BUSTER_TYPED_CLASS_I32;
+            const uint32_t fistp = class == BUSTER_TYPED_CLASS_I32 ? X86_FORM_FISTP_M32 :
+                                   narrow_signed ? X86_FORM_FISTP_M16 : X86_FORM_FISTP_M64;
+            tier0_put(writer, tier0_red_zone(writer, fistp, 0, 2));
             tier0_put(writer, tier0_red_zone(writer, X86_FORM_FLDCW_M16, 0, 0));
-            tier0_put(writer, tier0_red_zone(writer, X86_FORM_MOV_R64_RM64, result, 2));
+            tier0_put(writer, tier0_red_zone(writer, narrow_signed ? tier0_load_form(class) : X86_FORM_MOV_R64_RM64, result, 2));
         }
     }
 }

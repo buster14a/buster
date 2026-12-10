@@ -133,8 +133,10 @@ static void check_warning_note_edits(const Parser* parser, const CheckWarningEve
         fixit.range.pending = PP_RANGE_INSERT_BEFORE;
         fixit.text = "static ";
     }
-    else if (note->kind == CHECK_WARNING_NOTE_MAIN_RETURN_TYPE && note->payload.data != 0)
+    else if (note->kind == CHECK_WARNING_NOTE_MAIN_RETURN_TYPE && note->payload.data != 0 && note->payload.data - 1 < parser->tokens.count)
     {
+        // The return type's tokens, to its last before the name (#4752, check_input_main).
+        fixit.range.end = parse_source_index(&parser->tokens, note->payload.data - 1);
         fixit.text = "int";
     }
     else if (note->kind == CHECK_WARNING_NOTE_COMPARISON_ASSIGNMENT)

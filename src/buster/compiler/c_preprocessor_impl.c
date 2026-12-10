@@ -212,6 +212,8 @@ typedef enum PPWarning
     // -Wno-everything, -Werror and an extension's -pedantic-errors map it, its flag "[-Werror]" where promoted.
     PP_WARNING_PLAIN,
     PP_WARNING_PLAIN_EXTENSION,
+    // A mode without line comments' first `//` (#4791): clang's ext_line_comment, in -Wmost's -Wcomment group.
+    PP_WARNING_COMMENT,
     BUSTER_PP_WARNINGS,
 } PPWarning;
 
@@ -264,6 +266,7 @@ static const PPWarningKind pp_warnings[BUSTER_PP_WARNINGS] =
     { "embedded-directive", NULL, "pedantic", true, false, false, false },
     { NULL, NULL, NULL, false, true, false, false },
     { NULL, NULL, NULL, true, true, false, false },
+    { "comment", NULL, "most all", true, false, false, false },
 };
 
 _Static_assert(BUSTER_PP_WARNINGS <= sizeof(((Preprocessor*)0)->warning_mappings), "a mapping for each warning");
@@ -333,8 +336,9 @@ BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) uint32_t pp_tape_pedantic_warn
 {
     const PPSeverity empty = pp_warning_command_of(options, PP_WARNING_EMPTY_TRANSLATION_UNIT);
     const PPSeverity embedded = pp_warning_command_of(options, PP_WARNING_EMBEDDED_DIRECTIVE);
+    const PPSeverity comment = pp_warning_command_of(options, PP_WARNING_COMMENT);
     return (empty != BUSTER_PP_IGNORED ? BUSTER_PP_TAPE_EMPTY_UNIT : 0u) | (empty == PP_SEVERITY_ERROR ? BUSTER_PP_TAPE_EMPTY_UNIT_ERROR : 0u) |
-           (embedded != BUSTER_PP_IGNORED ? BUSTER_PP_TAPE_EMBEDDED : 0u);
+           (embedded != BUSTER_PP_IGNORED ? BUSTER_PP_TAPE_EMBEDDED : 0u) | (comment != BUSTER_PP_IGNORED ? BUSTER_PP_TAPE_LINE_COMMENT : 0u);
 }
 
 _Static_assert(BUSTER_PP_WARNINGS <= sizeof(((Preprocessor*)0)->warning_commands), "a command line's severity for each warning");
@@ -790,6 +794,7 @@ static void pp_copy_prepared(PPFileData* data, const PPFileData* record)
     data->guard = record->guard;
     data->unterminated_comment = record->unterminated_comment;
     data->unterminated_comment_starts_line = record->unterminated_comment_starts_line;
+    data->line_comment = record->line_comment;
     data->comments = record->comments;
     data->guard_opener = record->guard_opener;
     data->line_pages = record->line_pages;
@@ -3257,7 +3262,7 @@ typedef enum PPRawErrorUse
 // Read only the exceptional errors in this consumed file-token range. Macro definitions diagnose once when read,
 // never each time expanded. A skipped range takes only hard errors of a decoded UCN's character: its malformed-name
 // diagnostics and extension warnings stay suppressed. Header queries defer this until their opaque spans are known.
-static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor* pp, const PPContext* context, uint32_t begin, uint32_t end, PPRawErrorUse use)
+static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor* pp, PPContext* context, uint32_t begin, uint32_t end, PPRawErrorUse use)
 {
     const bool skipped = use == PP_RAW_SKIPPED;
     const bool argument_poison = use == PP_RAW_ARGUMENT && pp->poison_count != 0;
@@ -3275,6 +3280,10 @@ static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor
     for (uint32_t i = low; i < data->raw_error_count && data->raw_errors[i].token < end; i += 1)
     {
         const PPRawError error = data->raw_errors[i];
+        // The file's first `//` comment (#4791) is passed here, in whatever mode: once an inclusion, and
+        // diagnosed only in an active group (or an argument), as clang's lexer gives it non-raw.
+        const bool comment_first = error.kind == BUSTER_PP_LINE_COMMENT && !context->line_comment_read;
+        context->line_comment_read |= error.kind == BUSTER_PP_LINE_COMMENT;
         // A poisoned name before this token diagnoses first. All raw errors on the token
         // precede checking whether the token itself is a poisoned name.
         if (argument_poison && unchecked < error.token)
@@ -3360,10 +3369,51 @@ static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor
                 case BUSTER_PP_IDENTIFIER_UCN_ERROR:
                     pp_diagnose_identifier_ucn(pp, data, offset, location);
                     break;
+                case BUSTER_PP_LINE_COMMENT:
+                    if (comment_first)
+                    {
+                        pp_diagnose_group(pp, PP_WARNING_COMMENT, location, "// comments are not allowed in this language");
+                    }
+                    break;
                 case C_RAW_STRING_OK:
                     break;
             }
             pp->diagnostic_position = saved_position;
+        }
+    }
+    // The first `//` comment (#4791) within this range's bytes but past its last token's record: a directive
+    // line's, whose token after the comment is on a later line; or an argument's, whose closing paren is. A
+    // skipped range takes it on any line it spans (its bytes, past the token before an empty range's), which
+    // is where clang's raw lexer passes it; an active one only on its last token's own logical line, a comment
+    // on a later line being the next token's record's.
+    if (!context->line_comment_read && data->line_comment != 0)
+    {
+        const uint32_t comment_at = data->line_comment - 1;
+        const uint32_t low = begin < end ? data->starts[begin] : begin > 0 ? data->starts[begin - 1] : 0;
+        const uint32_t high = end < data->token_count ? data->starts[end] : data->length;
+        bool opaque = false;
+        for (const PPOpaqueSpan* span = context->opaque_spans; !opaque && span != 0; span = span->next)
+        {
+            opaque = comment_at >= span->begin && comment_at < span->end;
+        }
+        bool same_line = skipped;
+        if (!skipped && begin < end)
+        {
+            same_line = true;
+            for (uint32_t i = data->starts[end - 1]; same_line && i < comment_at; i += 1)
+            {
+                const uint8_t byte = data->bytes[i];
+                const bool splice = i > data->starts[end - 1] && data->bytes[i - 1] == '\\';
+                same_line = !splice && byte != '\n' && !(byte == '\r' && (i + 1 >= data->length || data->bytes[i + 1] != '\n'));
+            }
+        }
+        if (!opaque && low <= comment_at && comment_at < high && same_line)
+        {
+            context->line_comment_read = true;
+            if (!skipped)
+            {
+                pp_diagnose_group(pp, PP_WARNING_COMMENT, pp->ranges[context->range].base + comment_at, "// comments are not allowed in this language");
+            }
         }
     }
     if (argument_poison)
@@ -3372,7 +3422,7 @@ static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor
     }
 }
 
-BUSTER_INLINE void pp_read_raw_errors(Preprocessor* pp, const PPContext* context, uint32_t begin, uint32_t end)
+BUSTER_INLINE void pp_read_raw_errors(Preprocessor* pp, PPContext* context, uint32_t begin, uint32_t end)
 {
     if (pp->datas[context->data].raw_error_count != 0)
     {
@@ -3381,10 +3431,11 @@ BUSTER_INLINE void pp_read_raw_errors(Preprocessor* pp, const PPContext* context
 }
 
 // A skipped group's raw lexer still rejects basic, control and surrogate UCNs (#1447). Read the sparse exceptional
-// records, without walking its tokens or publishing the warnings that raw lexing suppresses.
-BUSTER_INLINE void pp_read_skipped_ucns(Preprocessor* pp, const PPContext* context, uint32_t begin, uint32_t end)
+// records, without walking its tokens or publishing the warnings that raw lexing suppresses. An empty range is
+// read too (#4791): its bytes, past the token before it, are where a comment-only line is passed.
+BUSTER_INLINE void pp_read_skipped_ucns(Preprocessor* pp, PPContext* context, uint32_t begin, uint32_t end)
 {
-    if (pp->datas[context->data].raw_error_count != 0 && begin < end)
+    if (pp->datas[context->data].raw_error_count != 0)
     {
         pp_read_raw_errors_slow(pp, context, begin, end, PP_RAW_SKIPPED);
     }
@@ -3395,14 +3446,26 @@ BUSTER_INLINE void pp_read_skipped_ucns(Preprocessor* pp, const PPContext* conte
 static void pp_read_file_comment(Preprocessor* pp, PPContext* context, bool directive)
 {
     const PPFileData* data = &pp->datas[context->data];
+    const bool skipping = !directive && pp->conditional_count > context->conditional_base && pp->conditionals[pp->conditional_count - 1].skipping;
     if (data->unterminated_comment != 0 && !context->comment_read)
     {
         context->comment_read = true;
-        const bool skipping = !directive && pp->conditional_count > context->conditional_base && pp->conditionals[pp->conditional_count - 1].skipping;
         if (!skipping)
         {
             pp_diagnose(pp, PP_SEVERITY_ERROR, pp->ranges[context->range].base + data->unterminated_comment - 1, "unterminated /* comment");
             pp->unterminated += 1;
+        }
+    }
+    // The file's first `//` comment (#4791) past its last token (its record is the last, at token_count): no
+    // token's reading carries it, so the file's end gives it, as clang gives it where the comment is lexed.
+    if (data->line_comment != 0 && !context->line_comment_read && data->raw_error_count != 0 &&
+        data->raw_errors[data->raw_error_count - 1].kind == BUSTER_PP_LINE_COMMENT &&
+        data->raw_errors[data->raw_error_count - 1].token == data->token_count)
+    {
+        context->line_comment_read = true;
+        if (!skipping)
+        {
+            pp_diagnose_group(pp, PP_WARNING_COMMENT, pp->ranges[context->range].base + data->line_comment - 1, "// comments are not allowed in this language");
         }
     }
 }
@@ -5652,6 +5715,7 @@ static bool pp_recover_opaque_span(Preprocessor* pp, uint32_t file_context, uint
             recovered.prepared = false;
             recovered.unterminated_comment = 0;
             recovered.unterminated_comment_starts_line = false;
+            recovered.line_comment = 0;
             const PPPrepare prepare = pp_prepare_config(pp);
             if (!changed)
             {
@@ -5668,6 +5732,7 @@ static bool pp_recover_opaque_span(Preprocessor* pp, uint32_t file_context, uint
                 file->position = recovered.directive_end[directive];
                 file->next_directive = directive + 1;
                 file->comment_read = false;
+                file->line_comment_read = false;
             }
         }
         if (!result && !pp->fatal)
@@ -9818,7 +9883,7 @@ static const char* pp_conditional_name(uint8_t kind)
 // The notes of the directives a skip passes over (PPFileData.note_*), from directive `from` (not included) to `to`
 // (the next directive of the group, or the directive count for a skip to the end of the file): what clang reports as
 // it skips them, at their names.
-static void pp_report_skipped(Preprocessor* pp, const PPContext* context, const PPFileData* data, uint32_t from, uint32_t to, uint32_t begin)
+static void pp_report_skipped(Preprocessor* pp, PPContext* context, const PPFileData* data, uint32_t from, uint32_t to, uint32_t begin)
 {
     uint32_t low = 0;
     uint32_t high = data->note_count;
@@ -9862,7 +9927,7 @@ static void pp_report_skipped(Preprocessor* pp, const PPContext* context, const 
 // not consumed by that source, and check the nested skipped groups' structure too: their precomputed notes may have
 // paired an opener or an else with a directive that turned out to be inside a comment. Each skipped directive is read
 // once. Ordinary contexts use their precomputed links and notes.
-static uint32_t pp_skip_relexed_group(Preprocessor* pp, const PPContext* context, const PPFileData* data)
+static uint32_t pp_skip_relexed_group(Preprocessor* pp, PPContext* context, const PPFileData* data)
 {
     Scratch scratch = scratch_begin(0);
     const uint32_t capacity = data->directive_count - context->next_directive;
@@ -10245,7 +10310,7 @@ static void pp_finish_condition(Preprocessor* pp)
 {
     const PPCapture capture = pp->capture_frames[pp->capture_count - 1];
     pp_read_directive_comment(pp, &pp->contexts[capture.context], capture.directive);
-    const PPContext* file = &pp->contexts[capture.context];
+    PPContext* file = &pp->contexts[capture.context];
     const PPFileData* data = &pp->datas[file->data];
     pp_read_raw_errors(pp, file, data->directive_hash[capture.directive], data->directive_end[capture.directive]);
     if (BUSTER_UNLIKELY(pp->options.keep_macro_comments))
@@ -16498,6 +16563,7 @@ static void pp_forget_prepared(PPFileData* data, bool whole)
         data->guard = 0;
         data->unterminated_comment = 0;
         data->unterminated_comment_starts_line = false;
+        data->line_comment = 0;
         data->guard_opener = 0;
         data->line_pages = NULL;
     }

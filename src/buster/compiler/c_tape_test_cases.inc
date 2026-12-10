@@ -5,6 +5,26 @@
         .source = "#define E\n#define A\n#if defined(A) E && defined A E\nlong a = 10;\n#else\nlong a = 20;\n#endif\nlong run(long x)\n{\n    long r = 1;\n#if 0\n    r = 3;\n#else/* after */\n    r = 1;\n#endif\n    return a + r + x;\n}\n",
     },
     {
+        .name = "a valid unreferenced static nodebug function of the user's own, compiled at its definition (#4718)",
+        .argument = 5,
+        .expected = 46,
+        .source = "static int __attribute__((__nodebug__)) four(int x) { return x * 4; }\n"
+                  "static int __attribute__((__nodebug__)) six(int x) { return x + 1; }\n"
+                  "long run(long x) { return four((int)x) + 26; }\n",
+    },
+    {
+        .name = "a wide literal whose prefix ends a front segment: the literal is the stopped call's (#4677)",
+        .argument = 5,
+        .expected = 103,
+        .source_path = "tests/tape/literal-prefix/segment-end.c",
+    },
+    {
+        .name = "CR LF line ends with a line comment, a directive and __LINE__: no lone carriage return, the path's (#4689)",
+        .argument = 5,
+        .expected = 610,
+        .source = "long run(long x)\r\n{\r\n    long r = x; // a comment\r\n#define TWO 2\r\n    r = r * TWO;\r\n    return r + __LINE__ * 100;\r\n}\r\n",
+    },
+    {
         .name = "__PRETTY_FUNCTION__ of a definition without a prototype after a declaration with one: clang's `()` (#4601)",
         .argument = 5,
         .expected = 15,
@@ -762,6 +782,26 @@
           "            break;\n"
           "    }\n"
           "    return r + *p + s + (long)l + pick(count, 0) + (long)sizeof(struct Packed);\n"
+          "}\n",
+    },
+    {
+        // #4804: a runtime long double to a narrow signed int out of range takes the width's indefinite value
+        // (m16 for signed char, its low byte), at run(7)'s 7e9, 70000 and 200.
+        .name = "a long double to a narrow signed int out of range (#4804)",
+        .argument = 7,
+        .expected = INT64_C(-63975710383025),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long double a = (long double)x * 1.0e9L;\n"
+          "    long double b = (long double)x * 10000.0L;\n"
+          "    long double c = b / 350.0L;\n"
+          "    long r = x;\n"
+          "    r = r * 31 + (int)a;\n"
+          "    r = r * 31 + (short)b;\n"
+          "    r = r * 31 + (signed char)b;\n"
+          "    r = r * 31 + (signed char)c;\n"
+          "    return r;\n"
           "}\n",
     },
     {
@@ -7381,6 +7421,13 @@
         .argument = 17,
         .expected = 75,
         .source_path = "tests/tape/volatile-vectors/kept.c",
+    },
+    {
+        .name = "address constants, sizeof of a pointer cast, integer casts and a function's own assignments beside constant expressions stay on the path (#4714)",
+        .argument = 17,
+        .expected = 65,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/constant-expressions.c",
     },
     {
         .name = "constants wider than their targets where no path reaches them, and bit patterns, stay on the path with warnings (#4530)",

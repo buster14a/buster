@@ -1465,7 +1465,9 @@ empty list, in an automatic object or a compound literal, or below a static obje
 `CheckFlexibleArrayInit`; `tape_cc_init_sub_frame`); a mode clang doesn't know (`tape_cc_mode_known`; a mode it knows
 that the path has no type for still gives an unsupported type); an asm clobber that is no register clang knows
 (`tape_cc_asm_clobber`, with the checker's `x86_register_name_valid`); a bitwise atomic builtin on a pointer object;
-`__builtin_expect` of a value, or expecting one, that isn't arithmetic; `#undef defined`; and `#pragma push_macro` or
+`__builtin_expect` of a value, or expecting one, that isn't arithmetic (a pointer, array or function
+operand is clang's `-Wint-conversion` error, #4379; the refusals under `tests/tape/builtin-expect/` check the
+issue's forms); `#undef defined`; and `#pragma push_macro` or
 `pop_macro` of a prefixed string. The refusals under `tests/tape/invalid-units/` check each, and the cases under
 `tests/tape/valid-units/` the forms beside them that the path still takes.
 
@@ -1491,6 +1493,17 @@ name before. `__complex` is `_Complex`'s spelling, and `__builtin_bit_cast` a ke
 thread-local declaration that declares nothing (`int _Thread_local;`, `typedef int thread_local;`) leave too.
 `tape_test_keywords` compiles each reserved spelling as an object's name under `-std=c23`, C23's in the other places
 a name goes, and the forms the path still writes.
+
+An integer constant expression holds no pointer and no assignment (#4714). The folder (`tape_cc_const_fold`) takes a
+cast to an integer type alone, so a pointer cast in an enumerator's value, a bit-field's width, an attribute's argument
+or a member's, a parameter's or a type name's array leaves; the engine's integer constants (`tape_cc_constant_int`'s
+case values and static assertions, `tape_cc_const_resolve`'s deferred array sizes) must have an integer type, and a
+size whose integer a pointer cast made (`TapeCC.const_pointer_cast`) is no integer constant expression, as one whose
+constant condition skips an operand that isn't a constant isn't (`tape_cc_const_skipped`, #4671: a block's array is
+variable, another leaves as clang's -Wgnu-folding-constant, which `-w` folds). An assignment, `++` or `--` in a constant expression (a static initializer's, an
+array's size, a case's, a static assertion's) leaves where its value would have folded to a constant
+(`tape_cc_effect_found`; `__builtin_constant_p`'s argument may hold one). `tests/tape/invalid-units/` has each refusal
+and `tests/tape/valid-units/constant-expressions.c` the forms beside them.
 
 #3817's step 1 makes the path leave every unit the full pipeline would print something for, so that a unit it writes
 is one the full pipeline would write silently. A check is the full pipeline's rule where the path holds what the rule
@@ -1520,6 +1533,14 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Constants' implicit conversions** (`tape_cc_conversion_check`): clang's IntRange rule, an integer a floating type
   doesn't hold, a floating literal made an integer it isn't, and a constant a bit-field doesn't hold, at assignments,
   initializers, prototyped arguments and returns; a conditional's constant arms ride on its value as a summary.
+  An integer constant the usual arithmetic conversions make a float or a double (a binary operator's operand, a
+  compound assignment's, a conditional's arm beside a floating one: `x + 16777217`, `c ? x : 16777217`,
+  `tape_cc_float_operand_check`, `tape_cc_arms_float_check`) is checked as an assignment's (#4726). A constant
+  conditional's skipped floating arm that no integer holds marks the value (`BUSTER_TAPE_LAST_SKIPPED_FRACTION`), which
+  its conversion to an integer reads (`int x = 1 ? 0 : 1.5`, #4727); a binary operator or a conditional marks the value
+  it made through parentheses (`BUSTER_TAPE_LAST_MADE`), so a 0 it made is no literal null pointer constant
+  (`(1 - 1)`, `1 ? 0 : 5`); and a float's or a double's constant other than 0 or 1 made a truth (a logical operator's
+  operand, `!`'s, a condition) is -Wliteral-conversion's (`tape_cc_imm_truth_floating`).
   Quiet as clang's isSameWidthConstantConversion is: a positive constant exactly as wide as its signed target when it
   is written in hex, octal or binary (#4406, `BUSTER_TAPE_LAST_BIT_PATTERN`), or when a brace's own plain or signed
   char element takes it (#4514, `BUSTER_TAPE_LAST_LISTED`: `signed char t[] = { 1, 226 }`, a struct's
@@ -1540,7 +1561,8 @@ is one test where the code is hot, without a branch inside, and a cold function 
   an object "redefinition as different kind of symbol"; a prototype naming a `FILE` the unit hasn't declared at file
   scope is `-Wbuiltin-requires-header`, and one the path doesn't read, a `_Complex` or a typedef'd type in a block,
   leaves too; a header's compatible prototypes go on), an attribute on a
-  declaration after its symbol's definition (wider: even one the definition had), `weak` on a typedef, `stdcall`
+  declaration after its symbol's definition (wider: even one the definition had; an object's `extern` declaration's
+  `weak` after its tentative definition is dropped silently, as clang drops it, #4703), `weak` on a typedef, `stdcall`
   (x86-64 ignores it), a function declared without a prototype and with parameters, arguments passed to one
   without a prototype (`-Wdeprecated-non-prototype`: the call's old-style branch, the redeclaration's), a const
   automatic object without an initializer (`-Wdefault-const-init-var-unsafe`), a specifier
@@ -1578,6 +1600,20 @@ is one test where the code is hot, without a branch inside, and a cold function 
   finds in the body (`-Wtautological-pointer-compare`, `-Wpointer-bool-conversion`), both wider than clang, which
   speaks at a use the path doesn't follow. Wider too: nonnull on a pointer to a function, and noreturn on a deeper
   pointer to one. glibc's extern inline definitions of its nonnull functions leave already, for `gnu_inline`.
+- **Attributes' arguments and more subjects** (#4717): weak, const, pure, noreturn, used, always_inline, nodebug,
+  may_alias and cdecl take no arguments; mode one identifier; error, warning and target one string (adjacent
+  literals joined), deprecated up to two, unavailable and warn_unused_result up to one (`tape_cc_attribute_strings`);
+  malloc with a deallocator leaves (wider under `-w`, where clang ignores `malloc(free)` but refuses one that is no
+  function); and two aliases on one declaration. An alias on a typedef, a block's object, a member or a parameter
+  leaves (`tape_cc_declaration_aliased`, and the parameter's and member's one test), as does one whose type isn't its
+  aliasee's at the unit's end (`tape_cc_aliases_end`, -Wattribute-alias; wider where clang's lowered types agree). A
+  format attribute on a pointer to a function or a typedef of a function's type is checked against that function's
+  parameters, and a vector of an enum leaves. The subjects grow by `TAPE_SUBJECT_MEMBER` and `_PARAMETER`: weak on a
+  member, a typedef or a tag, visibility on a typedef, and warn_unused_result on anything but a function, a
+  function's pointer or a typedef are -Wignored-attributes'. noescape leaves where warnings are on (wider: the path
+  doesn't tell a pointer parameter's from another's), as returns_nonnull does anywhere (#4730's), and GNU's spelling
+  of nodiscard and maybe_unused, which clang doesn't know, is -Wunknown-attributes'.
+  `tape_test_attributes` compiles each of the issue's lines alone and the forms the path writes with clang's results.
 - **Vector builtins** (#4298): `__builtin_shufflevector`'s two operands of one element type (their sizes already
   checked), and each selector an integer constant of a type that holds it, from -1 (a don't-care lane) to 2n - 1, or
   unsigned from 0 to 2n - 1; the check runs before both the four-lane route and the generic one. The path takes the
@@ -1624,7 +1660,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
   (`-Wtautological-constant-out-of-range-compare`, with clang's mixed-signedness hole for `==` and `!=`), an object
   compared with itself (not yet a subscript's element or a member through a pointer), and a conditional of nonzero
   constants, a shift of 0 or a shift of a constant by a constant as a truth (a constant condition's own branch, a
-  conditional's and a logical operator's, asks too).
+  conditional's and a logical operator's, asks too). Such a value made a `_Bool` (an initializer, an assignment, a
+  return, a `_Bool` parameter's argument, `tape_cc_truth_argument`), negated, or a logical operator's skipped operand
+  leaves too, and a conditional with such an arm is one (#4730, #4727; wider: clang reads a shift's literals alone,
+  so `(U)1 << 100` is quiet there; under -w the unit is written but where a branch tests it).
 - **Stack addresses, empty bodies and arrays (#4331)**: a pointer-returning `return` whose value is an address in the
   frame (`ADDR_LOCAL`: `&x`, a parameter's, a compound literal's, a cast or arithmetic of one) or a local array's decay
   leaves (`-Wreturn-stack-address`; under `-w` the unit is written, as the full pipeline prints nothing then). So does a
@@ -2343,6 +2382,8 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **C99 inline definitions** (`inline` without static or extern, its name declared nowhere else at file scope without
   `inline`): the body is compiled and checked under a local symbol of the function's name that nothing calls, and the
   name stays undefined, its references another unit's definition, as clang's are (`tape_cc_inline_definition`, cold).
+  An `always_inline` one's calls reach the body (`tape_cc_always_inline_callee`, #4700): clang inlines them at `-O0`
+  too, so its object refers to no other unit's definition; the name's address stays the external one's, as clang's.
   The name's symbol is marked until the unit's end. Leaving: a name declared before its inline definition (but where
   each of those declarations was a file-scope function's with `inline` and no storage class, #4252: the compiler's
   own units declare their modules' entry points so, `BUSTER_ELSEWHERE`), a later
@@ -2477,6 +2518,9 @@ is one test where the code is hot, without a branch inside, and a cold function 
   Only a name that is a library builtin of the unit is marked (the driver's `BUSTER_C_TAPE_LIBRARY_BUILTIN`, from
   `pp_library_builtin`): under `-fno-builtin` or `-fno-builtin-abs` clang doesn't warn, and the path takes such
   commands (#4251), whose library marks (const, pure, noreturn, a `printf`'s format) the same answer drops.
+  A marked call of fabs, fabsf or fabsl, prototyped as the library's, is no call (#4732,
+  `tape_cc_absolute_inline`): its argument converted to the parameter's type, its sign cleared (`__builtin_fabs`'s
+  code; x87's `fabs` for fabsl), as clang -O0 has it, so the object needs no libm. `-fno-builtin` keeps the call.
 - **A statement expression's value** is no literal (`TapeCC.last` takes the cast's mark at its end): its 0 made a
   pointer leaves, as clang's `-Wint-conversion` error.
 - **Not placed:** a comma's value as an object (`&(f(), x)`, `(f(), x) = 1`). Each placement measured on the
@@ -2754,7 +2798,11 @@ code is instruction for instruction what it was (G2), and run its checks (`c_tap
   for statement's step or a comma's left operand (`-Wunused-but-set-variable`: a read is counted, and a comma that
   discards an assignment whose value was taken for one takes it back); a block's typedef never named; a file-scope
   function or object with internal linkage nothing names at the unit's end, but an inline function and a `used` one
-  (`-Wunused-function`, `-Wunused-variable`, `-Wunused-const-variable`); a label nothing names; a plain scalar
+  (`-Wunused-function`, `-Wunused-variable`, `-Wunused-const-variable`); a file-scope static every declaration of
+  which is a system header's is never such a leave (#4800: clang 23's `amxfp8intrin.h`, in every `<immintrin.h>`
+  unit, declares `always_inline` statics that aren't `inline` and nothing calls; the plain variant leaves there as
+  reportable, and the reporting variant, which knows each declaration's inclusion, stays, as it does for a system
+  header's pedantic forms); a label nothing names; a plain scalar
   automatic object read before anything writes it (`-Wuninitialized`), where a for statement's step, read before the
   body in the text, needs the body to write what it reads on every way to the step and leaves it unset past the
   loop; a for statement whose condition's variables nothing changes and nothing jumps out of, and a step repeated as
