@@ -99,6 +99,9 @@ typedef enum TapeBuiltin
     TAPE_BUILTIN_NANL,
     TAPE_BUILTIN_ISNAN,
     TAPE_BUILTIN_CONSTANT_P,   // a keyword's (TAPE_KW_CONSTANT_P), no name's binding: tape_cc_constant_p
+    TAPE_BUILTIN_NANS,         // the signaling NaNs (#4252)
+    TAPE_BUILTIN_NANSL,
+    TAPE_BUILTIN_NANSF,
     TAPE_BUILTIN_COUNT,
     // The vector builtins (c_tape_vector.c's TapeVectorBuiltin from here on), bound once a unit has the intrinsic
     // headers.
@@ -128,6 +131,9 @@ static const TapeBuiltinName tape_builtin_names[] = {
     { "__builtin_infl", TAPE_BUILTIN_INFL },
     { "__builtin_huge_vall", TAPE_BUILTIN_INFL },
     { "__builtin_nanl", TAPE_BUILTIN_NANL },
+    { "__builtin_nans", TAPE_BUILTIN_NANS },
+    { "__builtin_nansl", TAPE_BUILTIN_NANSL },
+    { "__builtin_nansf", TAPE_BUILTIN_NANSF },
     { "__builtin_isnan", TAPE_BUILTIN_ISNAN },
     { "__builtin_clz", TAPE_BUILTIN_CLZ },
     { "__builtin_clzl", TAPE_BUILTIN_CLZLL },
@@ -4873,9 +4879,15 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
         case TAPE_BUILTIN_NANF:
         case TAPE_BUILTIN_NAN:
         case TAPE_BUILTIN_NANL:
+        case TAPE_BUILTIN_NANS:
+        case TAPE_BUILTIN_NANSL:
+        case TAPE_BUILTIN_NANSF:
         {
             // Folded where clang folds it: its argument a string literal whose bytes are a payload (#4209). Another
-            // pointer is a call of nan, nanf or nanl at run time, which the paths behind this one make.
+            // pointer is a call of nan, nanf or nanl at run time, which the paths behind this one make. A signaling
+            // one's (#4252: c_check_fp_actions_test.c's) has the quiet bit clear, and a zero payload is the bit below
+            // it, as clang's (APFloat's getSNaN); a float's is no double's the path keeps (its narrowing quiets it).
+            const bool signaling = builtin == TAPE_BUILTIN_NANS || builtin == TAPE_BUILTIN_NANSL || builtin == TAPE_BUILTIN_NANSF;
             const bool literal = argc == 1u && tape_cc_string_literal(cc, args);
             const uint8_t* const text = literal ? cc->compiled->sections[TAPE_SECTION_STRINGS].bytes + args[0].disp : NULL;
             const uint32_t length = literal ? cc->types[args[0].type >> BUSTER_TAPE_TYPE_SHIFT].count - 1u : 0u;
@@ -4894,10 +4906,16 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
             {
                 tape_cc_bail(cc, "a NaN builtin whose payload string clang doesn't read: a call at run time");
             }
-            if (builtin == TAPE_BUILTIN_NANL)
+            else if (builtin == TAPE_BUILTIN_NANSF)
+            {
+                tape_cc_bail(cc, "a float's signaling NaN, which the path's constants don't keep");
+            }
+            if (builtin == TAPE_BUILTIN_NANL || builtin == TAPE_BUILTIN_NANSL)
             {
                 // The x87 significand: its integer bit, the quiet bit below it, the payload below that.
-                const uint64_t significand = UINT64_C(0xc000000000000000) | (payload & ((UINT64_C(1) << 62) - 1u));
+                const uint64_t bits = payload & ((UINT64_C(1) << 62) - 1u);
+                const uint64_t significand = signaling ? UINT64_C(0x8000000000000000) | (bits != 0 ? bits : UINT64_C(1) << 61)
+                                                       : UINT64_C(0xc000000000000000) | bits;
                 const uint16_t exponent = 0x7fff;
                 uint8_t bytes[sizeof(long double)] = { 0 };
                 memcpy(bytes, &significand, sizeof(significand));
@@ -4916,7 +4934,8 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
             }
             else
             {
-                const uint64_t bits = UINT64_C(0x7ff8000000000000) | (payload & ((UINT64_C(1) << 51) - 1u));
+                const uint64_t low = payload & ((UINT64_C(1) << 51) - 1u);
+                const uint64_t bits = signaling ? UINT64_C(0x7ff0000000000000) | (low != 0 ? low : UINT64_C(1) << 50) : UINT64_C(0x7ff8000000000000) | low;
                 double value = 0;
                 memcpy(&value, &bits, sizeof(value));
                 result = (TapeValue){ .type = BUSTER_TAPE_T_DOUBLE, .kind = TAPE_VALUE_IMM, .imm = tape_double_imm(value) };

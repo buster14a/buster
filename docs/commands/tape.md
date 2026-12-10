@@ -2584,6 +2584,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
   CIE's `rsp + 8` throughout). The checks ride the frame's rarer parts' tests (`TapeCC.frame_rare`'s bit 4), so other
   functions pay nothing. `tests/tape/selfhost/naked.c` runs by the driver; `tape_test_naked` reads each function's size
   and FDE and runs it under the frame options.
+- **`__builtin_nans` and `__builtin_nansl`** (#4252, part 16: `c_check_fp_actions_test.c`'s `__builtin_nansl("0x9")`,
+  in `main_unit_checker.c`): folded as the quiet NaNs are, with the quiet bit clear and a zero payload the bit below
+  it, as clang's. `__builtin_nansf` leaves: a float's constant is a double's narrowed (`(float)`), which would quiet it.
+  `tests/tape/selfhost/signaling-nans.c` runs by the driver.
 - **A zero's initializer in a section of zeros** (#4252, part 16: lane.c's `BUSTER_START_DATA` objects in
   `.bss.buster_start`, `check_tier1_ready = 0` in `main_unit_checker.c`): an object placed in a `.bss.NAME` section
   (SHT_NOBITS) whose initializer is a zero alone (`0`, `{ 0 }` or `{ }`, `tape_cc_zero_initializer`) is defined as one

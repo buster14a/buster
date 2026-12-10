@@ -12394,6 +12394,8 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
           "__attribute__((naked)) void f(void) { __asm__(\"\" : : \"r\"(5)); __asm__(\"ret\"); }\n", "a naked function's asm operand that isn't an integer constant" },
         // A naked function's operands of symbols (#4252, c_tape_debug_test.c's probe): the path takes those clang addresses
         // PC-relative, by the template's PC-relative fields alone; the others leave.
+        { "a float's signaling NaN, which narrowing a double's constant would quiet", "-march=x86-64-v4", true, "float f(void) { return __builtin_nansf(\"\"); }\n",
+          "a float's signaling NaN, which the path's constants don't keep" },
         { "an object in a section of zeros with a nonzero initializer (clang's error)", "-march=x86-64-v4", true,
           "static __attribute__((section(\".bss.ones\"))) int one = 1;\nint *f(void) { return &one; }\n", "an initialized object in a section of zeros" },
         { "an object in a section of zeros with a zero's initializer that isn't a zero's token", "-march=x86-64-v4", true,
@@ -12816,6 +12818,8 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
         { "the same of another seed", "tests/tape/selfhost/overflow-narrow.c", -7, INT64_C(4108552794776614170) },
         { "objects in a section of zeros with an initializer of a zero alone, and one without", "tests/tape/selfhost/zero-sections.c", 1, INT64_C(109) },
         { "the same of another seed", "tests/tape/selfhost/zero-sections.c", -7, INT64_C(-63) },
+        { "__builtin_nans and __builtin_nansl in locals and a static object, their bits clang's", "tests/tape/selfhost/signaling-nans.c", 1, INT64_C(2703432116442408682) },
+        { "the same of another seed", "tests/tape/selfhost/signaling-nans.c", -7, INT64_C(2703432116442408674) },
         { "a pointer object's compare-exchange: a static record's member and a local's", "tests/tape/atomic-compare-exchange/pointer-object.c", 1, INT64_C(101116) },
         { "the same of another seed", "tests/tape/atomic-compare-exchange/pointer-object.c", 2, INT64_C(102216) },
     };
