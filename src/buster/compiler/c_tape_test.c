@@ -13259,9 +13259,9 @@ static bool tape_test_output_links(const char* tape_log)
     return ok;
 }
 
-// #4701: a cleanup variable under -fexceptions, which neither path gives a landing pad: the tape path leaves the unit,
-// logging why, and the full pipeline refuses it (status 1, no object), where without -fexceptions, or with
-// -fno-exceptions after it, the path writes the object.
+// #4701: a cleanup variable under -fexceptions: the tape path leaves the unit, logging why, and the full
+// pipeline writes it with landing pads (its LSDA running the cleanup on an unwind), where without
+// -fexceptions, or with -fno-exceptions after it, the tape path writes the object itself.
 static bool tape_test_cleanup_exceptions(const TapeTestPaths* paths, const char* tape_log)
 {
     static const struct
@@ -13292,7 +13292,7 @@ static bool tape_test_cleanup_exceptions(const TapeTestPaths* paths, const char*
         uint8_t* const object = tape_test_read(paths->object, &size);
         const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
         free(object);
-        ok = runs[r].refused ? status == 1 && object == NULL && lines == 1u && word : status == 0 && by_tape && lines == 0u;
+        ok = runs[r].refused ? status == 0 && object != NULL && !by_tape && lines == 1u && word : status == 0 && by_tape && lines == 0u;
         if (!ok)
         {
             fprintf(stderr, "test-tape: a cleanup variable with %s %s: status %d, %u lines of the path's reasons, the object %s\n", runs[r].options[0] != NULL ? runs[r].options[0] : "no option",

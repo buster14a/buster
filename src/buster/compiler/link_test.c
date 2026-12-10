@@ -2033,6 +2033,7 @@ static bool link_test_load(const Link* link, SymbolId entry, bool libc, bool mis
         link_test_place(link, BUSTER_LINK_CLASS_RODATA, offsets, &cursor);
         link_test_place(link, BUSTER_LINK_CLASS_STRINGS, offsets, &cursor);
         link_test_place(link, BUSTER_LINK_CLASS_EH_FRAME, offsets, &cursor);
+        link_test_place(link, BUSTER_LINK_CLASS_EXCEPT_TABLE, offsets, &cursor);
         text_begin = link_test_align(cursor, BUSTER_LINK_TEST_PAGE_BYTES);
         cursor = text_begin;
         link_test_place(link, BUSTER_LINK_CLASS_TEXT, offsets, &cursor);
@@ -2670,7 +2671,8 @@ static bool link_test_programs(uint64_t seed, uint32_t functions)
             {
                 kinds |= 1u << (program.link.fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND);
             }
-            link_test_expect(&tally, classes == (((1u << BUSTER_LINK_CLASS_COUNT) - 2) & ~runtime) && kinds == expected, "every class and every kind the options allow", i);
+            // EXCEPT_TABLE (#4701) is emitted by the checker's emit path, not by link_program's unwind tables.
+            link_test_expect(&tally, classes == ((((1u << BUSTER_LINK_CLASS_COUNT) - 2) & ~runtime) & ~(1u << BUSTER_LINK_CLASS_EXCEPT_TABLE)) && kinds == expected, "every class and every kind the options allow", i);
         }
         if (generated && options[i].shared)
         {
@@ -2720,6 +2722,7 @@ static const char* const link_test_sections[BUSTER_LINK_CLASS_COUNT] = {
     [BUSTER_LINK_CLASS_DATA_RELRO] = ".section .data.rel.ro,\"aw\",@progbits",
     [BUSTER_LINK_CLASS_DATA] = ".section .data,\"aw\",@progbits",
     [BUSTER_LINK_CLASS_BSS] = ".section .bss,\"aw\",@nobits",
+    [BUSTER_LINK_CLASS_EXCEPT_TABLE] = ".section .gcc_except_table,\"a\",@progbits",
 };
 static const char* const link_test_relocations[BUSTER_LINK_FIXUP_KINDS] = {
     [BUSTER_LINK_FIXUP_NONE] = 0,

@@ -329,6 +329,25 @@ PC32 fixup to its function's symbol. An executable's writer indexes them in
 `.eh_frame_hdr` with the C runtime's; `-c`'s object has them as its `.eh_frame`,
 with a relocation per function.
 
+### Landing pads (#4701)
+
+Under `-fexceptions`, a function with `cleanup` variables gets landing pads
+in the full pipeline (Tier 0; Tier 1 leaves it, and neither inliner splices
+it or into it): the lowering writes one pad per set of cleanups live at its
+calls after its body's entries, each saving the exception object the
+personality leaves in rax (`FRAME_ADDRESS` of value 1), running its set
+innermost-first, and calling `_Unwind_Resume` with it; an abort pad follows
+for an exception raised in a pad's own cleanup call. The emission resolves
+the pads' entry ranges to bytes and writes a second, augmented batch in the
+same EH_FRAME atom (`zPLR` CIE, `__gcc_personality_v0` indirect through a
+`DW.ref.__gcc_personality_v0` slot, FDE augmentation an LSDA pointer): one
+LSDA per such function in `.gcc_except_table` (an omitted LPStart, call
+sites in ULEB128, one cleanup action record a pad, no catch types), its
+ranges the body's call sites by live set and its pads' cleanup calls to the
+abort pad. Functions without pads keep the plain batch's bytes. Only with
+`-fexceptions`, which also requests the tables above; the tape path leaves
+such a unit.
+
 `test-check-debug --cross-check` (`c_check_unwind_test.c`) runs a fixture whose
 function counts the frames above it with glibc's `backtrace()`, from `main`,
 from a function with a variable-length array that each of a computed goto's
