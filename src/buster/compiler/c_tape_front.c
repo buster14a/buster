@@ -99,6 +99,7 @@ typedef enum TapeFrontKind
 #define BUSTER_FRONT_SLOT_CACHED 4u   // a kept expansion met the name as a macro or holds it as a token: defining or
                                       // undefining it ends the epoch (any other name's definition changes none of them)
 #define BUSTER_FRONT_SLOT_WATCH 8u    // preamble snapshot capture: watches whether a leading local #define is read
+#define BUSTER_FRONT_SLOT_DIRTY 16u   // persistent lane TapeIdents: slot is logged in cache->perm_dirty_ids (#4638)
 
 // A macro's flags.
 #define BUSTER_FRONT_MACRO_FUNCTION 1u
@@ -593,6 +594,7 @@ struct TapeFront
     uint8_t directory_misses[BUSTER_FRONT_DIRECTORIES];
     uint32_t directory_count;
     uint32_t angled_first;
+    bool search_ready;         // deferred #include directory setup loaded via request->prepare_search (#4637)
     bool any_once;             // some file has #pragma once: a new file is identified by its device and inode
     uint32_t* once_infos;      // the files with #pragma once, by their infos' indices
     uint32_t once_count;
@@ -672,6 +674,7 @@ struct TapeFront
 #endif
 #if BUSTER_TAPE_CACHE
     uint64_t snap_missing_bloom[2];
+    uint64_t snap_seen_bloom[128];
     uint32_t snap_watch_ids[4];
     uint32_t snap_watch_count;
     uint32_t snap_watch_hit_mask;
@@ -682,11 +685,10 @@ struct TapeFront
     bool hrec_active;
     uint64_t kw_macro_bits[4];
 #if BUSTER_TAPE_CACHE
-    uint64_t active_macro_bloom[64];   // 4096-bit monotonic L1D bloom filter of active macro name hashes
-    uint64_t active_macro_bloom256[4]; // 256-bit AVX2 monotonic bloom filter for 1-instruction slice pre-filtering
     uint32_t depth_scanned_tok;        // prefix of current tape window already scanned for {}/() balance
     int32_t cur_brace_depth;
     int32_t cur_paren_depth;
+    uint32_t cond_span_depth;
 #endif
 #endif
 #if BUSTER_TAPE_DWARF
@@ -719,38 +721,189 @@ struct TapeFront
     FrontFile files[BUSTER_FRONT_FILE_DEPTH];
 };
 
+#if BUSTER_TAPE_CACHE
+static __attribute__((noinline, cold)) void front_slot_mark_dirty_slow(TapeFront* F, TapeSlot* slot)
+{
+    CTapeLaneCache* const cache = F->lane_cache;
+    if (cache != NULL && (slot->flags & BUSTER_FRONT_SLOT_DIRTY) == 0u)
+    {
+        slot->flags |= BUSTER_FRONT_SLOT_DIRTY;
+        if (__builtin_expect(cache->perm_dirty_count < BUSTER_TAPE_CACHE_PERM_IDS_MAX, 1))
+        {
+            cache->perm_dirty_ids[cache->perm_dirty_count] = slot->id;
+            cache->perm_dirty_count += 1u;
+        }
+        else
+        {
+            cache->perm_need_reset = true;
+        }
+    }
+}
+
+static inline __attribute__((always_inline)) void front_slot_mark_dirty(TapeFront* F, TapeSlot* slot)
+{
+    if (__builtin_expect(F->lane_cache != NULL && (slot->flags & BUSTER_FRONT_SLOT_DIRTY) == 0u, 0))
+    {
+        front_slot_mark_dirty_slow(F, slot);
+    }
+}
+
+static inline __attribute__((always_inline)) void front_slot_mark_snap_mutated(TapeFront* F)
+{
+    CTapeLaneCache* const cache = F->lane_cache;
+    if (__builtin_expect(cache != NULL, 0))
+    {
+        cache->perm_snap_mutated = true;
+    }
+}
+
+static __attribute__((noinline, cold)) void front_snap_note_macro_mutated_slow(TapeFront* F, uint32_t m)
+{
+    CTapeLaneCache* const cache = F->lane_cache;
+    if (cache != NULL && m < cache->front_snap_macro_count)
+    {
+        if (cache->front_snap_dirty_macro_count < 256u)
+        {
+            cache->front_snap_dirty_macros[cache->front_snap_dirty_macro_count] = m;
+            cache->front_snap_dirty_macro_count += 1u;
+        }
+        else
+        {
+            cache->front_snap_macros_overflow = true;
+        }
+    }
+}
+
+static __attribute__((noinline, cold)) void front_snap_note_info_mutated_slow(TapeFront* F, uint32_t info_idx)
+{
+    CTapeLaneCache* const cache = F->lane_cache;
+    if (cache != NULL && info_idx < cache->front_snap_info_count)
+    {
+        cache->front_snap_infos_mutated = true;
+    }
+}
+
+static inline __attribute__((always_inline)) void front_snap_note_info_mutated(TapeFront* F, uint32_t info_idx)
+{
+    if (__builtin_expect(F->lane_cache != NULL, 0))
+    {
+        front_snap_note_info_mutated_slow(F, info_idx);
+    }
+}
+
+static inline __attribute__((always_inline)) void front_snap_note_macro_mutated(TapeFront* F, uint32_t m)
+{
+    if (__builtin_expect(F->lane_cache != NULL, 0))
+    {
+        front_snap_note_macro_mutated_slow(F, m);
+    }
+}
+
+static __attribute__((noinline, cold)) void front_snap_note_slot_undo(TapeFront* F, const TapeSlot* slot)
+{
+    CTapeLaneCache* const cache = F->lane_cache;
+    if (cache != NULL)
+    {
+        if (cache->front_snap_slot_undo_count < 64u)
+        {
+            cache->front_snap_slot_undo[cache->front_snap_slot_undo_count] = (TapeSnapSlot){
+                .id = slot->id,
+                .data = slot->data,
+                .macro_idx = 0u,
+                .kind = slot->kind,
+                .flags = slot->flags,
+                .pad = 0u,
+            };
+            cache->front_snap_slot_undo_count += 1u;
+        }
+        else
+        {
+            cache->perm_snap_mutated = true;
+        }
+    }
+}
+
+static __attribute__((noinline, cold)) void front_macro_simplify_cache_undo(TapeFront* F, uint32_t m, uint32_t id)
+{
+    if (m < F->lane_cache->perm_snap_macro_count)
+    {
+        front_snap_note_slot_undo(F, F->tape->idents.slots + F->tape->idents.slot_of[id]);
+        front_snap_note_macro_mutated_slow(F, m);
+    }
+}
+#else
+static inline __attribute__((always_inline)) void front_slot_mark_dirty(TapeFront* F, TapeSlot* slot)
+{
+    (void)F;
+    (void)slot;
+}
+
+static inline __attribute__((always_inline)) void front_slot_mark_snap_mutated(TapeFront* F)
+{
+    (void)F;
+}
+
+static inline __attribute__((always_inline)) void front_snap_note_macro_mutated(TapeFront* F, uint32_t m)
+{
+    (void)F;
+    (void)m;
+}
+
+static inline __attribute__((always_inline)) void front_snap_note_info_mutated(TapeFront* F, uint32_t info_idx)
+{
+    (void)F;
+    (void)info_idx;
+}
+#endif
+
 #if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
 static inline void front_active_macro_bloom_set(TapeFront* F, uint32_t hash)
 {
-    const uint32_t b0 = hash & 4095u;
-    const uint32_t b1 = (hash >> 12) & 4095u;
-    F->active_macro_bloom[b0 >> 6] |= UINT64_C(1) << (b0 & 63u);
-    F->active_macro_bloom[b1 >> 6] |= UINT64_C(1) << (b1 & 63u);
+    CTapeLaneCache* const cache = F->lane_cache;
+    const uint32_t b0 = hash & 16383u;
+    const uint32_t b1 = (hash >> 14) & 16383u;
+    cache->active_macro_bloom[b0 >> 6] |= UINT64_C(1) << (b0 & 63u);
+    cache->active_macro_bloom[b1 >> 6] |= UINT64_C(1) << (b1 & 63u);
     const uint32_t c0 = hash & 255u;
     const uint32_t c1 = (hash >> 8) & 255u;
-    F->active_macro_bloom256[c0 >> 6] |= UINT64_C(1) << (c0 & 63u);
-    F->active_macro_bloom256[c1 >> 6] |= UINT64_C(1) << (c1 & 63u);
+    cache->active_macro_bloom256[c0 >> 6] |= UINT64_C(1) << (c0 & 63u);
+    cache->active_macro_bloom256[c1 >> 6] |= UINT64_C(1) << (c1 & 63u);
+}
+
+static inline void front_active_macro_bloom_set16k(TapeFront* F, uint32_t hash)
+{
+    CTapeLaneCache* const cache = F->lane_cache;
+    const uint32_t b0 = hash & 16383u;
+    const uint32_t b1 = (hash >> 14) & 16383u;
+    cache->active_macro_bloom[b0 >> 6] |= UINT64_C(1) << (b0 & 63u);
+    cache->active_macro_bloom[b1 >> 6] |= UINT64_C(1) << (b1 & 63u);
 }
 
 static inline bool front_active_macro_bloom_has(const TapeFront* F, uint32_t hash)
 {
-    const uint32_t b0 = hash & 4095u;
-    const uint32_t b1 = (hash >> 12) & 4095u;
-    return (((F->active_macro_bloom[b0 >> 6] >> (b0 & 63u)) & (F->active_macro_bloom[b1 >> 6] >> (b1 & 63u))) & 1u) != 0;
+    const uint64_t* const bloom = F->lane_cache->active_macro_bloom;
+    const uint32_t b0 = hash & 16383u;
+    const uint32_t b1 = (hash >> 14) & 16383u;
+    return (((bloom[b0 >> 6] >> (b0 & 63u)) & (bloom[b1 >> 6] >> (b1 & 63u))) & 1u) != 0;
 }
 
-// Branch-free 8-hash probe over the 512-byte L1D-resident active_macro_bloom[64]: replaces two microcoded
-// AVX-512 vpgatherdq instructions per 8 hashes with 16 parallel L1D loads at 3 loads/cycle on Zen 5 (#4592).
+// Branch-free 8-hash probe over the 2 KB L1D-resident active_macro_bloom[256]: 2-wide unrolled scalar with
+// unroll(disable)+vectorize(disable) prevents Clang SLP from emitting Zen 5's 32-uop vpgatherdq (#4638).
 static inline __attribute__((always_inline)) uint32_t front_active_macro_bloom_probe8(const uint64_t* bloom, const uint32_t* hashes)
 {
     uint32_t m = 0;
-#pragma clang loop unroll(full)
-    for (uint32_t i = 0; i < 8u; i += 1u)
+#pragma clang loop unroll(disable) vectorize(disable)
+    for (uint32_t i = 0; i < 8u; i += 2u)
     {
-        const uint32_t h = hashes[i];
-        const uint32_t b0 = h & 4095u;
-        const uint32_t b1 = (h >> 12) & 4095u;
-        m |= (uint32_t)(((bloom[b0 >> 6] >> (b0 & 63u)) & (bloom[b1 >> 6] >> (b1 & 63u))) & 1u) << i;
+        const uint32_t h0 = hashes[i];
+        const uint32_t h1 = hashes[i + 1u];
+        const uint32_t a0 = h0 & 16383u;
+        const uint32_t a1 = (h0 >> 14) & 16383u;
+        const uint32_t b0 = h1 & 16383u;
+        const uint32_t b1 = (h1 >> 14) & 16383u;
+        const uint32_t r0 = (uint32_t)(((bloom[a0 >> 6] >> (a0 & 63u)) & (bloom[a1 >> 6] >> (a1 & 63u))) & 1u);
+        const uint32_t r1 = (uint32_t)(((bloom[b0 >> 6] >> (b0 & 63u)) & (bloom[b1 >> 6] >> (b1 & 63u))) & 1u);
+        m |= (r0 | (r1 << 1)) << i;
     }
     return m;
 }
@@ -919,15 +1072,15 @@ static void* front_heap_zero(TapeFront* F, uint64_t bytes, uint64_t align)
 static void tape_front_lend_tail(Tape* tape, TapeArena* arena)
 {
     TapeFront* const F = tape_front_of(tape);
-    if (F != NULL && !arena->huge && !F->unit_done && F->bytes_included >= 1572864u && arena->huge_way != BUSTER_TAPE_HUGE_NONE)
+    if (F != NULL && !arena->huge && !F->unit_done && F->bytes_included >= 524288u && arena->huge_way != BUSTER_TAPE_HUGE_NONE)
     {
         arena->huge = true;
     }
-    else if (F != NULL && !F->small_base_pages && arena->small_base == NULL && !arena->huge && F->unit_done
+    if (F != NULL && !F->small_base_pages && arena->small_base == NULL
 #if BUSTER_TAPE_CACHE
-             && F->lane_cache == NULL
+        && F->lane_cache == NULL
 #endif
-             )
+        && (F->unit_done || arena->huge))
     {
         const uint64_t used_in_huge = F->heap_used & (BUSTER_FRONT_HUGE - 1u);
         const uint64_t avail = used_in_huge != 0 && BUSTER_FRONT_HUGE - used_in_huge > 65536u ? ((BUSTER_FRONT_HUGE - used_in_huge) & ~UINT64_C(63)) : 0u;
@@ -1241,6 +1394,34 @@ static inline const uint8_t* front_comment_close(const uint8_t* r, const uint8_t
     const __m512i slash = _mm512_set1_epi8('/');
     const __m512i backslash = _mm512_set1_epi8('\\');
     const uint8_t* result = NULL;
+    while (r + 128 < end && result == NULL)
+    {
+        const __m512i n0 = _mm512_loadu_si512(r + 1);
+        const __m512i n1 = _mm512_loadu_si512(r + 65);
+        const uint64_t h0 = _mm512_cmpeq_epi8_mask(n0, slash) | _mm512_cmpeq_epi8_mask(n0, backslash);
+        const uint64_t h1 = _mm512_cmpeq_epi8_mask(n1, slash) | _mm512_cmpeq_epi8_mask(n1, backslash);
+        if (__builtin_expect((h0 | h1) == 0, 1))
+        {
+            r += 128;
+        }
+        else
+        {
+            const uint32_t off = h0 == 0 ? 64u : 0u;
+            const uint64_t h = h0 == 0 ? h1 : h0;
+            uint64_t closes = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(r + off), star) & h;
+            while (closes != 0 && result == NULL)
+            {
+                const uint8_t* const after = r + off + _tzcnt_u64(closes) + 1;
+                const uint8_t* const last = after + front_splices_at(after);
+                closes &= closes - 1u;
+                if (*last == '/')
+                {
+                    result = last + 1;
+                }
+            }
+            r += off + 64u;
+        }
+    }
     while (r < end && result == NULL)
     {
         const __m512i next = _mm512_loadu_si512(r + 1);
@@ -1691,12 +1872,13 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
         }
         else if (prefix == 'L' && (uint32_t)value <= 0x7fffffffu)
         {
+            kind = TAPE_CHAR;
             data = (uint32_t)value;
         }
         else
         {
             kind = TAPE_NUMBER;
-            data = front_number_add(F, prefix == 'L' ? (uint64_t)(int64_t)(int32_t)(uint32_t)value : (uint64_t)value, prefix == 'L' ? TAPE_NUMBER_INT : TAPE_NUMBER_UINT, (uint32_t)(q - F->text));
+            data = front_number_add(F, prefix == 'L' ? (uint64_t)(int64_t)(int32_t)(uint32_t)value : (uint64_t)value, prefix == 'L' ? TAPE_NUMBER_INT : TAPE_NUMBER_UINT, BUSTER_TAPE_NUMBER_CHAR);
             ok = !F->bailed;
         }
     }
@@ -1789,12 +1971,13 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
             }
             else if (as_char > 0)
             {
+                kind = TAPE_CHAR;
                 data = (uint32_t)as_char;
             }
             else
             {
                 kind = TAPE_NUMBER;
-                data = front_number_add(F, (uint64_t)(int64_t)as_char, TAPE_NUMBER_INT, (uint32_t)(q - F->text));
+                data = front_number_add(F, (uint64_t)(int64_t)as_char, TAPE_NUMBER_INT, BUSTER_TAPE_NUMBER_CHAR);
                 ok = !F->bailed;
             }
         }
@@ -2230,6 +2413,87 @@ static inline __attribute__((always_inline)) bool front_ident_rest_same(const ui
     return same;
 }
 
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+static __attribute__((noinline)) const TapeSlot* front_find_slot_prehashed_slow(TapeFront* F, const uint8_t* text, uint32_t length, uint32_t at, __m128i key, const TapeSlot* pair, uint32_t d0, uint32_t d1, bool may_predef)
+{
+    const TapeIdents* const idents = &F->tape->idents;
+    const TapeSlot* slot = NULL;
+    if (length <= 16u)
+    {
+        if (d0 == 0 || d1 == 0)
+        {
+            slot = pair + (d0 != 0);
+        }
+    }
+    else
+    {
+        if (d0 == 0 && front_ident_rest_same(text, length, idents->bytes + pair[0].text))
+        {
+            slot = pair;
+        }
+        else if (d1 == 0 && front_ident_rest_same(text, length, idents->bytes + pair[1].text))
+        {
+            slot = pair + 1u;
+        }
+    }
+    if (slot == NULL && pair[0].id != 0 && pair[1].id != 0)
+    {
+        slot = tape_ident_find_slot_slow(idents, text, length, key, (at + 2u) & idents->mask);
+    }
+    if (slot == NULL && may_predef && F->predef_active != 0)
+    {
+        slot = front_predef_find_or_activate(F, text, length);
+    }
+    if (F->snap_capturing)
+    {
+        if (slot == NULL)
+        {
+            tape_cache_bloom_set(F->snap_missing_bloom, text, length);
+        }
+        else if ((slot->flags & BUSTER_FRONT_SLOT_WATCH) != 0)
+        {
+            front_snap_watch_mark(F, slot->id);
+        }
+    }
+    return slot;
+}
+
+static inline __attribute__((always_inline)) const TapeSlot* front_find_slot_prehashed_hint(
+    TapeFront* F, const uint8_t* text, uint32_t length, uint32_t hash, __m128i key, bool may_predef, uint32_t* out_empty_slot)
+{
+    const TapeIdents* const idents = &F->tape->idents;
+    const uint32_t at = hash & (idents->mask & ~1u);
+    const TapeSlot* const pair = idents->slots + at;
+    const uint32_t d0 = ((uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(key, _mm_loadu_si128((const __m128i*)pair[0].name))) ^ 0xffffu) | (pair[0].length ^ length);
+    const uint32_t d1 = ((uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(key, _mm_loadu_si128((const __m128i*)pair[1].name))) ^ 0xffffu) | (pair[1].length ^ length);
+    const TapeSlot* slot = NULL;
+    uint32_t empty_slot = UINT32_MAX;
+    if (__builtin_expect((d0 == 0 || d1 == 0) && length <= 16u && !F->snap_capturing, 1))
+    {
+        slot = pair + (d0 != 0);
+    }
+    else if (__builtin_expect(d0 != 0 && d1 != 0 && (pair[0].id == 0 || pair[1].id == 0) && !F->snap_capturing && !may_predef, 1))
+    {
+        slot = NULL;
+        empty_slot = at + (pair[0].id != 0 ? 1u : 0u);
+    }
+    else
+    {
+        slot = front_find_slot_prehashed_slow(F, text, length, at, key, pair, d0, d1, may_predef);
+    }
+    if (out_empty_slot != NULL)
+    {
+        *out_empty_slot = empty_slot;
+    }
+    return slot;
+}
+
+static __attribute__((noinline)) const TapeSlot* front_find_slot_prehashed(TapeFront* F, const uint8_t* text, uint32_t length, uint32_t hash, __m128i key, bool may_predef)
+{
+    return front_find_slot_prehashed_hint(F, text, length, hash, key, may_predef, NULL);
+}
+#endif
+
 // Slow path of front_lex_names_*: probes beyond the first pair or inserts a new identifier, activating any matching
 // lazy predefined macro on first sight (#3743).
 static __attribute__((noinline)) const TapeSlot* front_ident_slow(TapeFront* F, const uint8_t* q, uint32_t length)
@@ -2599,6 +2863,22 @@ static inline __attribute__((always_inline)) uint32_t front_places_append32(uint
     return n;
 }
 
+// 32-lane unconditional variant for Pass 2 name token extraction: C code averages 18-26 identifiers per 64 tokens, so
+// emitting two 16-lane stores unconditionally eliminates the ~50% mispredicted `n > 16` branch (#4638).
+static inline __attribute__((always_inline)) uint32_t front_places_append32_wide(uint32_t* places, uint64_t mask, __m512i bases, __m512i iota)
+{
+    const __m512i packed = _mm512_maskz_compress_epi8((__mmask64)mask, iota);
+    const uint32_t n = (uint32_t)_mm_popcnt_u64(mask);
+    _mm512_storeu_si512(places, _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_castsi512_si128(packed)), bases));
+    _mm512_storeu_si512(places + 16u, _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(packed, 1)), bases));
+    if (__builtin_expect(n > 32u, 0))
+    {
+        _mm512_storeu_si512(places + 32u, _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(packed, 2)), bases));
+        _mm512_storeu_si512(places + 48u, _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(packed, 3)), bases));
+    }
+    return n;
+}
+
 // The points in a row right before the one at `q`: every three of them from the first are an ellipsis.
 static uint32_t front_dots_before(const FrontCursor* cursor, const uint8_t* q)
 {
@@ -2702,28 +2982,25 @@ static __attribute__((noinline)) const uint8_t* front_lex_settle(TapeFront* F, c
 }
 
 // What a run of plain blocks reads and leaves: the lexer's places and counts, and its carry (front_lex_plain).
+// Carry bits packed into one uint32_t (bit0=word, bit1=number, bit2=letter, bit3=fresh, bit4=line_comment,
+// bits8..9=cover) so front_lex_plain's prologue needs zero vector packing (#4638).
 typedef struct FrontRun FrontRun;
 struct FrontRun
 {
-    uint64_t word;          // FrontCarry's
-    uint64_t number;
-    uint64_t letter;
-    uint64_t fresh;
-    uint32_t cover;
+    uint32_t carry;         // packed loop carry
     uint32_t at;            // the next block's place in the text
     uint32_t count;         // the sink's tokens
     uint32_t record_count;
     uint32_t name_count;    // places in F->name_places
     uint32_t number_count;  // places in F->number_places
-    uint64_t line_comment;  // FrontCarry's: a line comment is open at the block's start
-    uint64_t in_comment;    // FrontCarry's: a block comment is open at the block's start
+    uint32_t in_comment;    // FrontCarry's: a block comment is open at the block's end
     uint32_t end;           // the text's end, which a plain block doesn't reach
 };
 
 // Plain blocks from `run->at`, as many as follow each other until the sink has `budget` tokens: handles line comments
-// and regular `/* ... */` block comments (both single-block and multi-line 128B/64B warp) inline without exiting to
+// and regular `/* ... */` block comments (both single-block and multi-line 128B warp) inline without exiting to
 // front_lex_core (#3743); stops on events outside comments, digraphs, extended numbers, or overlapping punctuators.
-static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontSink* sink, FrontRun* run, uint32_t budget)
+static __attribute__((noinline, aligned(64))) void front_lex_plain(const TapeFront* F, FrontSink* sink, FrontRun* run, uint32_t budget)
 {
     const uint8_t* const text = F->text;
     uint8_t* const kinds = sink->kinds;
@@ -2742,14 +3019,8 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
     uint32_t count = run->count;
     // Pack 8 bits of loop-carried state into 1 GP register: bit0=word, bit1=number, bit2=letter, bit3=fresh,
     // bit4=line_carry, bit5=prev_less (eliminates scalar p[-1] == '<' load), bits8..9=cover (#4592).
-    uint32_t carry = (uint32_t)(run->word & 1u) |
-                     ((uint32_t)(run->number & 1u) << 1) |
-                     ((uint32_t)(run->letter & 1u) << 2) |
-                     ((uint32_t)(run->fresh & 1u) << 3) |
-                     ((uint32_t)(run->line_comment & 1u) << 4) |
-                     ((uint32_t)(text[at - 1u] == '<') << 5) |
-                     (run->cover << 8);
-    uint64_t in_comment = 0;
+    uint32_t carry = run->carry | ((uint32_t)(text[at - 1u] == '<') << 5);
+    uint32_t in_comment = 0;
     const uint32_t end = run->end;
     __m512i v = _mm512_loadu_si512(text + at);
     bool plain = true;
@@ -2807,17 +3078,24 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
             const uint64_t blanks = _mm512_testn_epi8_mask(code, code);
             const uint64_t ident_all = _mm512_test_epi8_mask(code, _mm512_set1_epi8(BUSTER_FRONT_CODE_LETTER)) & ~commented;
             const uint64_t punct_all = ~(ident_all | blanks | commented);
+            const uint64_t line_ends = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n')) & ~block_comment;
+            const uint32_t block_open = (uint32_t)(block_comment >> 63);
+            const uint32_t next_line_bit = (uint32_t)(line_comment >> 63) << 4;
             if (__builtin_expect((ident_all | punct_all | (uint64_t)(carry & 0x303u)) == 0, 0))
             {
-                const uint64_t line_ends = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n')) & ~block_comment;
                 BUSTER_FRONT_COUNT(0, 1);
-                carry = (carry & 8u) | ((uint32_t)(line_ends != 0) << 3) | ((uint32_t)(line_comment >> 63) << 4);
+                carry = (carry & 8u) | ((uint32_t)(line_ends != 0) << 3) | next_line_bit;
                 at += 64;
                 v = v_next;
                 bases_v = _mm512_add_epi32(bases_v, v_step64);
             }
             else
             {
+                // Resolve fresh/line/block carry bits early so blanks, commented, line_comment, block_comment, and
+                // line_ends all die before punctuator/place register pressure peaks (#4638).
+                unsigned long long fresh_sum = 0;
+                const uint64_t fresh_out = _addcarry_u64((unsigned char)((carry >> 3) & 1u), (blanks | commented) & ~line_ends, line_ends << 1, &fresh_sum);
+                const uint32_t carry_hi = ((uint32_t)(fresh_out | (line_ends >> 63)) << 3) | next_line_bit;
                 const uint64_t digit = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(BUSTER_FRONT_CODE_DIGIT));
                 const uint64_t before_ident = (ident_all << 1) | (uint64_t)(carry & 1u);
                 const uint64_t word_starts = ident_all & ~before_ident;
@@ -2829,59 +3107,64 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
                 const uint64_t number_ends = ((uint64_t)number_sum & ~ident_all) | (number_in & ~ident_all);
                 const uint32_t names_new = front_places_append32(name_out, (word_starts & ~digit) | (word_ends & ~number_ends), bases_v, v_iota);
                 const uint32_t numbers_new = front_places_append32(number_out, number_starts | number_ends, bases_v, v_iota);
-                const __m512i v2 = _mm512_alignr_epi8(v_s16, v, 2);
                 const __m512i kind_assign = _mm512_permutexvar_epi8(code, table_assign);
                 const __m512i kind_doubled = _mm512_permutexvar_epi8(code, table_doubled);
                 const uint64_t same = _mm512_cmpeq_epi8_mask(v, v1);
                 const uint64_t pair_doubled = punct_all & same & _mm512_test_epi8_mask(kind_doubled, kind_doubled);
                 const uint64_t less = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_LT));
                 const uint64_t greater = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_GT));
-                const uint64_t shift_assign = pair_doubled & _mm512_cmpeq_epi8_mask(v2, _mm512_set1_epi8('=')) & (less | greater);
-                const uint64_t pair_assign = punct_all & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('=')) & _mm512_test_epi8_mask(kind_assign, kind_assign) & ~(shift_assign << 1);
+                uint64_t pair_assign = punct_all & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('=')) & _mm512_test_epi8_mask(kind_assign, kind_assign);
                 const uint64_t minus = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_MINUS));
                 const uint64_t next_greater = _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('>'));
                 const uint64_t arrow = punct_all & minus & next_greater;
                 const uint64_t dot = punct_all & _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_DOT));
-                const uint64_t ellipsis = dot & same & _mm512_cmpeq_epi8_mask(v2, _mm512_set1_epi8('.'));
-                const uint64_t pairs = pair_assign | pair_doubled | arrow | ellipsis;
-                const uint64_t triples = shift_assign | ellipsis;
-                const uint64_t covered = (pairs << 1) | (triples << 2) | ((UINT64_C(1) << (carry >> 8)) - 1u);
-                __m512i kind = code;
-                kind = _mm512_mask_mov_epi8(kind, pair_assign, kind_assign);
+                __m512i kind = _mm512_mask_mov_epi8(code, pair_assign, kind_assign);
                 kind = _mm512_mask_mov_epi8(kind, pair_doubled, kind_doubled);
                 kind = _mm512_mask_mov_epi8(kind, arrow, _mm512_set1_epi8(TAPE_ARROW));
-                kind = _mm512_mask_add_epi8(kind, shift_assign, kind, _mm512_set1_epi8(TAPE_SHL_ASSIGN - TAPE_SHL));
-                kind = _mm512_mask_mov_epi8(kind, ellipsis, _mm512_set1_epi8(TAPE_ELLIPSIS));
+                uint64_t triples = 0;
+                uint64_t ellipsis = 0;
+                const uint64_t shift_pair = pair_doubled & (less | greater);
+                const uint64_t dot_pair = dot & same;
+                if (__builtin_expect((shift_pair | dot_pair) != 0, 0))
+                {
+                    const __m512i v2 = _mm512_alignr_epi8(v_s16, v, 2);
+                    const uint64_t shift_assign = shift_pair & _mm512_cmpeq_epi8_mask(v2, _mm512_set1_epi8('='));
+                    ellipsis = dot_pair & _mm512_cmpeq_epi8_mask(v2, _mm512_set1_epi8('.'));
+                    pair_assign &= ~(shift_assign << 1);
+                    kind = _mm512_mask_add_epi8(kind, shift_assign, kind, _mm512_set1_epi8(TAPE_SHL_ASSIGN - TAPE_SHL));
+                    kind = _mm512_mask_mov_epi8(kind, ellipsis, _mm512_set1_epi8(TAPE_ELLIPSIS));
+                    triples = shift_assign | ellipsis;
+                }
+                const uint64_t pairs = pair_assign | pair_doubled | arrow | ellipsis;
+                const uint64_t covered = (pairs << 1) | (triples << 2) | ((UINT64_C(1) << (carry >> 8)) - 1u);
                 const uint64_t starts = word_starts | (punct_all & ~covered);
                 _mm512_storeu_si512(kinds + count, _mm512_maskz_compress_epi8((__mmask64)starts, kind));
                 const uint64_t letter = ident_all & ~digit;
                 const uint64_t sign = punct_all & (minus | _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_PLUS)));
-                const uint64_t next_digit = _mm512_cmple_epu8_mask(_mm512_sub_epi8(v1, _mm512_set1_epi8('0')), _mm512_set1_epi8(9));
+                const uint64_t next_digit = (digit >> 1) | ((uint64_t)((uint32_t)(p[64] - '0') < 10u) << 63);
                 const uint64_t number_more = (number_ends & (dot | (sign & ((letter << 1) | (uint64_t)((carry >> 2) & 1u))))) | (dot & next_digit);
                 const uint64_t colon = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_COLON));
                 const uint64_t percent = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_PERCENT));
                 const uint64_t candidates = punct_all & (colon | percent);
                 const uint64_t before_less = (less << 1) | (uint64_t)((carry >> 5) & 1u);
-                const uint64_t digraphs = candidates & (before_less | next_greater | (percent & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8(':'))));
+                const uint64_t next_colon = (colon >> 1) | ((uint64_t)(p[64] == ':') << 63);
+                const uint64_t digraphs = candidates & (before_less | next_greater | (percent & next_colon));
                 plain = (number_more | (pairs & covered) | digraphs) == 0;
                 if (plain)
                 {
                     *record_out = (FrontRecord){ .starts = starts, .text = at, .first = count };
                     record_out += starts != 0;
-                    count += (uint32_t)_mm_popcnt_u64(starts);
+                    const uint32_t tok_n = (uint32_t)_mm_popcnt_u64(starts);
+                    count += tok_n;
                     name_out += names_new;
                     number_out += numbers_new;
                     BUSTER_FRONT_COUNT(0, 1);
-                    BUSTER_FRONT_COUNT(2, (uint64_t)_mm_popcnt_u64(starts));
-                    const uint64_t line_ends = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n')) & ~block_comment;
-                    unsigned long long fresh_sum = 0;
-                    const uint64_t fresh_out = _addcarry_u64((unsigned char)((carry >> 3) & 1u), (blanks | commented) & ~line_ends, line_ends << 1, &fresh_sum);
+                    BUSTER_FRONT_COUNT(2, tok_n);
                     const uint32_t next_cover = (uint32_t)((pairs >> 63) | ((triples >> 62) & 1u)) + (uint32_t)(triples >> 63);
                     carry = (uint32_t)(ident_all >> 63) |
                             ((uint32_t)number_carry << 1) |
                             ((uint32_t)(letter >> 63) << 2) |
-                            ((uint32_t)(fresh_out | (line_ends >> 63)) << 3) |
-                            ((uint32_t)(line_comment >> 63) << 4) |
+                            carry_hi |
                             ((uint32_t)(less >> 63) << 5) |
                             (next_cover << 8);
                     at += 64;
@@ -2889,27 +3172,37 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
                     bases_v = _mm512_add_epi32(bases_v, v_step64);
                 }
             }
-            if (plain && __builtin_expect((block_comment >> 63) != 0, 0))
+            if (plain && __builtin_expect(block_open != 0u, 0))
             {
-                // Multi-line `/* ... */` comment warp inline: avoids ZMM spills/vzeroupper on frequent banner comments (#3743).
+                // Multi-line `/* ... */` comment warp inline (128B/iter): scan for '/' or '\' in cp+1 (rare inside
+                // comments, unlike '*' which SQLite/RAD put on every banner line, #4638).
                 const __m512i star_v = _mm512_set1_epi8('*');
                 const __m512i slash_v = _mm512_set1_epi8('/');
                 const __m512i bslash_v = _mm512_set1_epi8('\\');
                 bool closed = false;
-                while (!closed && at + 64u < end)
+                while (!closed && at + 128u < end)
                 {
                     const uint8_t* const cp = text + at;
-                    const uint64_t st = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(cp), star_v);
-                    if (st != 0)
+                    const __m512i n0 = _mm512_loadu_si512(cp + 1);
+                    const __m512i n1 = _mm512_loadu_si512(cp + 65);
+                    const uint64_t h0 = _mm512_cmpeq_epi8_mask(n0, slash_v) | _mm512_cmpeq_epi8_mask(n0, bslash_v);
+                    const uint64_t h1 = _mm512_cmpeq_epi8_mask(n1, slash_v) | _mm512_cmpeq_epi8_mask(n1, bslash_v);
+                    if (__builtin_expect((h0 | h1) == 0, 1))
                     {
-                        const __m512i nxt = _mm512_loadu_si512(cp + 1);
+                        at += 128u;
+                    }
+                    else
+                    {
+                        const uint32_t off = h0 == 0 ? 64u : 0u;
+                        const __m512i nxt = h0 == 0 ? n1 : n0;
+                        const uint64_t st = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(cp + off), star_v);
                         const uint64_t cl = st & _mm512_cmpeq_epi8_mask(nxt, slash_v);
                         const uint64_t sp = st & _mm512_cmpeq_epi8_mask(nxt, bslash_v);
                         if ((cl | sp) != 0)
                         {
                             if (sp == 0 || (cl != 0 && _tzcnt_u64(cl) < _tzcnt_u64(sp)))
                             {
-                                at += (uint32_t)_tzcnt_u64(cl) + 2u;
+                                at += off + (uint32_t)_tzcnt_u64(cl) + 2u;
                                 bases_v = _mm512_set1_epi32((int)at);
                                 v = _mm512_loadu_si512(text + at);
                                 carry &= ~32u;
@@ -2917,13 +3210,14 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
                             }
                             else
                             {
+                                at += off;
                                 break;
                             }
                         }
-                    }
-                    if (!closed)
-                    {
-                        at += 64u;
+                        else
+                        {
+                            at += off + 64u;
+                        }
                     }
                 }
                 if (!closed)
@@ -2939,38 +3233,40 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
     run->record_count = (uint32_t)(record_out - sink->records);
     run->name_count = (uint32_t)(name_out - F->name_places);
     run->number_count = (uint32_t)(number_out - F->number_places);
-    run->word = (uint64_t)(carry & 1u);
-    run->number = (uint64_t)((carry >> 1) & 1u);
-    run->letter = (uint64_t)((carry >> 2) & 1u);
-    run->fresh = (uint64_t)((carry >> 3) & 1u);
-    run->cover = carry >> 8;
-    run->line_comment = (uint64_t)((carry >> 4) & 1u);
+    run->carry = carry & ~32u;
     run->in_comment = in_comment;
 }
 
-// Miss handler for front_lex_names_text: directly inserts into an empty pair slot or probes past the pair
-// without re-checking pair[0..1], re-hashing, or re-probing on insertion (#3743). On a reused overflow hit,
-// promotes the hit into its home 64-byte cache line (sound 2-way LRU under linear probing without deletions).
+// Miss handler for front_lex_names_text: recomputes hash off hot path, checks pair[1] on rare >16B prefix collision,
+// probes past pair or inserts directly, and promotes overflow hits into their home 64B cache line (#4638).
 // preserve_most keeps front_lex_names_text's Loop 2 pointers/counts in GP registers with zero stack spills.
-static __attribute__((noinline)) BUSTER_TAPE_PRESERVE_MOST const TapeSlot* front_lex_names_miss(TapeFront* F, const uint8_t* q, uint32_t length, uint32_t hash, __m128i key)
+static __attribute__((noinline, cold)) BUSTER_TAPE_PRESERVE_MOST const TapeSlot* front_lex_names_miss(TapeFront* F, const uint8_t* q, uint32_t length, __m128i key)
 {
     TapeIdents* const idents = &F->tape->idents;
     TapeSlot* const slots = idents->slots;
     const uint8_t* const name_bytes = idents->bytes;
     const uint32_t slot_mask = idents->mask;
+    const __m256i first32 = tape_ident_first32_padded(q, length);
+    const uint32_t hash = tape_ident_name_hash(first32, q, length);
     const uint32_t pair_at = hash & (slot_mask & ~1u);
     TapeSlot* const pair = slots + pair_at;
     const TapeSlot* slot = NULL;
     if (__builtin_expect(length <= 48u, 1))
     {
+        if (__builtin_expect(length > 16u && pair[1].id != 0 && pair[1].length == length &&
+                             _mm_movemask_epi8(_mm_cmpeq_epi8(key, _mm_loadu_si128((const __m128i*)pair[1].name))) == 0xffff &&
+                             front_ident_rest_same(q, length, name_bytes + pair[1].text), 0))
+        {
+            slot = pair + 1u;
+        }
         uint32_t empty_at = pair_at + (pair[0].id != 0 ? 1u : 0u);
-        if (pair[0].id != 0 && pair[1].id != 0)
+        if (slot == NULL && pair[0].id != 0 && pair[1].id != 0)
         {
             uint32_t near = (pair_at + 2u) & slot_mask;
             while (slots[near].id != 0)
             {
                 TapeSlot* const s = slots + near;
-                if (s->length == length && _mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)s->name)) == 0 &&
+                if (s->length == length && _mm_movemask_epi8(_mm_cmpeq_epi8(key, _mm_loadu_si128((const __m128i*)s->name))) == 0xffff &&
                     (length <= 16u || front_ident_rest_same(q, length, name_bytes + s->text)))
                 {
                     const __m256i v_hit = _mm256_loadu_si256((const __m256i*)s);
@@ -3033,6 +3329,19 @@ static __attribute__((noinline)) BUSTER_TAPE_PRESERVE_MOST const TapeSlot* front
     return slot;
 }
 
+static __attribute__((noinline, cold)) BUSTER_TAPE_PRESERVE_MOST void front_lex_names_reindex(
+    const uint8_t* text, const uint32_t* bnames, uint32_t* tile_off, uint32_t start, uint32_t rem, uint32_t pmask)
+{
+    for (uint32_t rk = start; rk < rem; rk += 1u)
+    {
+        const uint32_t rs = bnames[rk * 2u];
+        const uint32_t rl = bnames[rk * 2u + 1u] - rs;
+        const __m256i rv = tape_ident_first32_padded(text + rs, rl);
+        const uint32_t rh = tape_ident_name_hash(rv, text + rs, rl);
+        tile_off[rk] = (rh & pmask) << 5;
+    }
+}
+
 static inline __attribute__((always_inline)) uint8_t front_lex_names_text_impl(TapeFront* F, FrontSink* sink, uint32_t name_tokens, const bool record_hits)
 {
     const uint8_t* const text = F->text;
@@ -3041,13 +3350,13 @@ static inline __attribute__((always_inline)) uint8_t front_lex_names_text_impl(T
     const uint32_t* const names = F->name_places;
     const uint32_t* const word_tokens = F->word_tokens;
     const TapeSlot* slots = F->tape->idents.slots;
-    const uint8_t* const name_bytes = F->tape->idents.bytes;
     uint32_t pmask = F->tape->idents.mask & ~1u;
     uint32_t* const hits = sink->hits;
     uint32_t hit_count = record_hits ? sink->hit_count : 0u;
     uint8_t kinds_or = 0;
     _Alignas(16) __m128i tile_keys[128];
-    _Alignas(16) uint64_t tile_hl[128];
+    _Alignas(16) uint32_t tile_off[128];
+    _Alignas(16) uint16_t tile_len[128];
     for (uint32_t base = 0; base < name_tokens; base += 128u)
     {
         const uint32_t rem = name_tokens - base < 128u ? name_tokens - base : 128u;
@@ -3060,20 +3369,21 @@ static inline __attribute__((always_inline)) uint8_t front_lex_names_text_impl(T
             const __m256i v = tape_ident_first32_padded(text + s, l);
             tile_keys[j] = _mm256_castsi256_si128(v);
             const uint32_t h = tape_ident_name_hash(v, text + s, l);
-            tile_hl[j] = ((uint64_t)l << 32) | h;
-            _mm_prefetch((const char*)(slots + (h & pmask)), _MM_HINT_T0);
+            const uint32_t byte_off = (h & pmask) << 5;
+            tile_off[j] = byte_off;
+            tile_len[j] = (uint16_t)l;
+            _mm_prefetch((const char*)((const uint8_t*)slots + byte_off), _MM_HINT_T0);
         }
         for (uint32_t j = 0; j < rem; j += 1u)
         {
             const __m128i key = tile_keys[j];
-            const uint64_t hl = tile_hl[j];
-            const uint32_t hash = (uint32_t)hl;
-            const uint32_t length = (uint32_t)(hl >> 32);
-            const TapeSlot* const pair = slots + (hash & pmask);
+            const uint32_t byte_off = tile_off[j];
+            const uint32_t length = tile_len[j];
+            const TapeSlot* const pair = (const TapeSlot*)((const uint8_t*)slots + byte_off);
             const uint32_t differs_first = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
             const uint32_t differs_second = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) | (pair[1].length ^ length);
-            const TapeSlot* slot = pair + (differs_first != 0);
-            bool found = (differs_first == 0) | (differs_second == 0);
+            const TapeSlot* slot = pair + (differs_first != 0u);
+            bool found = (differs_first == 0u) | (differs_second == 0u);
             if (__builtin_expect(length > 16u, 0))
             {
                 if (__builtin_expect(length <= 48u && found, 1))
@@ -3082,14 +3392,8 @@ static inline __attribute__((always_inline)) uint8_t front_lex_names_text_impl(T
                     const uint32_t rest = length - 16u;
                     const __m256i m = _mm256_loadu_si256((const __m256i*)(tape_mask64 + 32u - rest));
                     const __m256i qtail = _mm256_loadu_si256((const __m256i*)(q + 16u));
-                    const __m256i d0 = _mm256_xor_si256(qtail, _mm256_loadu_si256((const __m256i*)(name_bytes + slot->text + 16u)));
-                    found = _mm256_testz_si256(d0, m) != 0;
-                    if (!found && differs_first == 0 && differs_second == 0)
-                    {
-                        slot = pair + 1u;
-                        const __m256i d1 = _mm256_xor_si256(qtail, _mm256_loadu_si256((const __m256i*)(name_bytes + slot->text + 16u)));
-                        found = _mm256_testz_si256(d1, m) != 0;
-                    }
+                    const __m256i x = _mm256_xor_si256(qtail, _mm256_loadu_si256((const __m256i*)(F->tape->idents.bytes + slot->text + 16u)));
+                    found = _mm256_testz_si256(x, m) != 0;
                 }
                 else
                 {
@@ -3098,9 +3402,13 @@ static inline __attribute__((always_inline)) uint8_t front_lex_names_text_impl(T
             }
             if (__builtin_expect(!found, 0))
             {
-                slot = front_lex_names_miss(F, text + bnames[j * 2u], length, hash, key);
-                slots = F->tape->idents.slots;
-                pmask = F->tape->idents.mask & ~1u;
+                slot = front_lex_names_miss(F, text + bnames[j * 2u], length, key);
+                if (__builtin_expect((F->tape->idents.mask & ~1u) != pmask || F->tape->idents.slots != slots, 0))
+                {
+                    slots = F->tape->idents.slots;
+                    pmask = F->tape->idents.mask & ~1u;
+                    front_lex_names_reindex(text, bnames, tile_off, j + 1u, rem, pmask);
+                }
             }
             const uint32_t index = bwords[j];
             const uint8_t kind = slot->kind;
@@ -3121,20 +3429,21 @@ static inline __attribute__((always_inline)) uint8_t front_lex_names_text_impl(T
     return kinds_or;
 }
 
-// Unified TapeSlot lookup with 128-entry prefetch tile, 1-cache-line unmasked prefix load, 2-op hardware CRC32Q
-// hashing, and branchless inline hits (#3743).
-static __attribute__((noinline)) uint8_t front_lex_names_text(TapeFront* F, FrontSink* sink, uint32_t name_tokens, bool record_hits)
+static __attribute__((noinline, aligned(64))) uint8_t front_lex_names_text_hits(TapeFront* F, FrontSink* sink, uint32_t name_tokens)
 {
-    uint8_t kinds_or = 0;
-    if (__builtin_expect(record_hits, 1))
-    {
-        kinds_or = front_lex_names_text_impl(F, sink, name_tokens, true);
-    }
-    else
-    {
-        kinds_or = front_lex_names_text_impl(F, sink, name_tokens, false);
-    }
-    return kinds_or;
+    return front_lex_names_text_impl(F, sink, name_tokens, true);
+}
+
+static __attribute__((noinline, cold)) uint8_t front_lex_names_text_plain(TapeFront* F, FrontSink* sink, uint32_t name_tokens)
+{
+    return front_lex_names_text_impl(F, sink, name_tokens, false);
+}
+
+// Unified TapeSlot lookup with 128-entry prefetch tile, split tile_off/tile_len, 2-op hardware CRC32Q hashing,
+// and dedicated no-spill hot function for record_hits=true (#3743, #4638).
+static inline uint8_t front_lex_names_text(TapeFront* F, FrontSink* sink, uint32_t name_tokens, bool record_hits)
+{
+    return __builtin_expect(record_hits, 1) ? front_lex_names_text_hits(F, sink, name_tokens) : front_lex_names_text_plain(F, sink, name_tokens);
 }
 
 // Compact inline 2-slot TapeSlot lookup for preprocessor directive lines: zero function calls and zero meta/ids loads (#3743).
@@ -3159,8 +3468,8 @@ static __attribute__((noinline)) void front_lex_names_line(TapeFront* F, FrontSi
         const __m128i key = _mm256_castsi256_si128(first32);
         const uint32_t hash = tape_ident_name_hash(first32, q, length);
         const TapeSlot* const pair = slots + (hash & slot_mask & ~1u);
-        const uint32_t differs_first = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
-        const uint32_t differs_second = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) | (pair[1].length ^ length);
+        const uint32_t differs_first = ((uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(key, _mm_loadu_si128((const __m128i*)pair[0].name))) ^ 0xffffu) | (pair[0].length ^ length);
+        const uint32_t differs_second = ((uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(key, _mm_loadu_si128((const __m128i*)pair[1].name))) ^ 0xffffu) | (pair[1].length ^ length);
         const TapeSlot* slot = pair + (differs_first != 0);
         bool found = (differs_first == 0) | (differs_second == 0);
         if (__builtin_expect(length > 16u, 0))
@@ -3268,17 +3577,17 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
             if ((events & _blsmsk_u64(slashes)) == 0)
             {
                 FrontRun run = {
-                    .word = carry.word,
-                    .number = carry.number,
-                    .letter = carry.letter,
-                    .fresh = carry.fresh,
-                    .cover = carry.cover,
+                    .carry = (uint32_t)(carry.word & 1u) |
+                             ((uint32_t)(carry.number & 1u) << 1) |
+                             ((uint32_t)(carry.letter & 1u) << 2) |
+                             ((uint32_t)(carry.fresh & 1u) << 3) |
+                             ((uint32_t)(carry.line_comment & 1u) << 4) |
+                             (carry.cover << 8),
                     .at = (uint32_t)(p - text),
                     .count = count,
                     .record_count = record_count,
                     .name_count = name_count,
                     .number_count = number_count,
-                    .line_comment = carry.line_comment,
                     .in_comment = 0,
                     .end = (uint32_t)(end - text),
                 };
@@ -3292,12 +3601,12 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                 record_count = run.record_count;
                 name_count = run.name_count;
                 number_count = run.number_count;
-                carry.word = run.word;
-                carry.number = run.number;
-                carry.letter = run.letter;
-                carry.fresh = run.fresh;
-                carry.cover = run.cover;
-                carry.line_comment = run.line_comment;
+                carry.word = (uint64_t)(run.carry & 1u);
+                carry.number = (uint64_t)((run.carry >> 1) & 1u);
+                carry.letter = (uint64_t)((run.carry >> 2) & 1u);
+                carry.fresh = (uint64_t)((run.carry >> 3) & 1u);
+                carry.line_comment = (uint64_t)((run.carry >> 4) & 1u);
+                carry.cover = run.carry >> 8;
                 carry.in_comment = run.in_comment;
             }
         }
@@ -3696,15 +4005,19 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
     uint32_t number_tokens = 0;
     // (Both marks are found before any is replaced: a keyword's kind can have a mark's value.)
     uint32_t* const number_word_tokens = F->number_tokens;
+    const __m512i p2_iota = _mm512_loadu_si512(front_iota);
+    const __m512i p2_step64 = _mm512_set1_epi32(64);
+    __m512i p2_bases = _mm512_set1_epi32((int)first);
     if (number_count != 0)
     {
         for (uint32_t i = first; i < count; i += 64)
         {
             const uint64_t valid = _bzhi_u64(~UINT64_C(0), count - i < 64u ? count - i : 64u);
             const __m512i chunk = _mm512_loadu_si512(kinds + i);
-            name_tokens = front_places_append(word_tokens, name_tokens, _mm512_cmpeq_epi8_mask(chunk, code_letter) & valid, i);
-            number_tokens = front_places_append(number_word_tokens, number_tokens, _mm512_cmpeq_epi8_mask(chunk, code_digit) & valid, i);
+            name_tokens += front_places_append32_wide(word_tokens + name_tokens, _mm512_cmpeq_epi8_mask(chunk, code_letter) & valid, p2_bases, p2_iota);
+            number_tokens += front_places_append32(number_word_tokens + number_tokens, _mm512_cmpeq_epi8_mask(chunk, code_digit) & valid, p2_bases, p2_iota);
             front_text_marks_clear(data + i, chunk, valid);
+            p2_bases = _mm512_add_epi32(p2_bases, p2_step64);
         }
     }
     else
@@ -3713,8 +4026,9 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
         {
             const uint64_t valid = _bzhi_u64(~UINT64_C(0), count - i < 64u ? count - i : 64u);
             const __m512i chunk = _mm512_loadu_si512(kinds + i);
-            name_tokens = front_places_append(word_tokens, name_tokens, _mm512_cmpeq_epi8_mask(chunk, code_letter) & valid, i);
+            name_tokens += front_places_append32_wide(word_tokens + name_tokens, _mm512_cmpeq_epi8_mask(chunk, code_letter) & valid, p2_bases, p2_iota);
             front_text_marks_clear(data + i, chunk, valid);
+            p2_bases = _mm512_add_epi32(p2_bases, p2_step64);
         }
     }
     BUSTER_FRONT_COUNT(4, name_tokens);
@@ -4048,20 +4362,20 @@ static uint8_t* front_scratch(TapeFront* F, uint32_t bytes)
     {
         const uint32_t size = bytes + BUSTER_FRONT_TEXT_PAD > (UINT32_C(1) << 15) ? bytes + BUSTER_FRONT_TEXT_PAD : UINT32_C(1) << 15;
         const uint32_t offset = bytes < (UINT32_C(1) << 28) ? front_text_alloc(F, size) : 0;
-#if BUSTER_TAPE_CACHE
-        if (offset != 0 && F->lane_cache != NULL)
-        {
-            // A lane's heap holds an earlier unit's bytes (#4687): a piece is lexed up to the zero after it, so
-            // __LINE__'s digits would run on into a stale number.
-            memset(F->text + offset, 0, size);
-        }
-#endif
         F->scratch = offset;
         F->scratch_left = offset != 0 ? size : 0;
     }
     if (F->scratch != 0)
     {
         result = F->text + F->scratch;
+#if BUSTER_TAPE_CACHE
+        if (F->lane_cache != NULL)
+        {
+            // A lane's heap holds an earlier unit's bytes (#4687): zero each piece and its pad without faulting the
+            // unused tail of the 32 KB scratch chunk.
+            memset(result, 0, (size_t)bytes + BUSTER_FRONT_TEXT_PAD);
+        }
+#endif
         F->scratch += bytes + 2u;
         F->scratch_left -= bytes + 2u;
     }
@@ -4245,7 +4559,12 @@ static inline __attribute__((always_inline)) uint32_t front_macro_add_slot_ex(Ta
         const uint32_t old_m = F->macro_of[id];
         F->macro_of[id] = index;
         front_macro_log_push_ex(F, id, old_m, index, has_hash, name_hash);
+        if (__builtin_expect(old_m != 0u, 0))
+        {
+            front_slot_mark_snap_mutated(F);
+        }
         F->epoch += (slot->flags & BUSTER_FRONT_SLOT_CACHED) != 0 ? 1u : 0u;
+        front_slot_mark_dirty(F, slot);
         slot->flags |= BUSTER_FRONT_SLOT_MACRO;
         slot->kind = TAPE_FRONT_MACRO;
         slot->data = id;
@@ -4391,23 +4710,45 @@ static void front_predef_bind_entry(TapeFront* F, uint32_t id, uint32_t rel_off,
                 F->body_flags[b] = BUSTER_FRONT_TOK_SPACE;
                 F->macros[index] = (FrontMacro){ .body = b, .body_count = 1, .ident = id, .saved_kind = saved_kind, .flags = BUSTER_FRONT_MACRO_SIMPLE };
                 F->macro_of[id] = index;
+                front_slot_mark_dirty(F, meta);
                 meta->flags |= BUSTER_FRONT_SLOT_MACRO;
                 tape_ident_set_token(&F->tape->idents, id, TAPE_INT, int_val);
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+                if (F->lane_cache != NULL)
+                {
+                    const uint32_t mh = tape_ident_slot_hash(&F->tape->idents, meta);
+                    if (meta->name[0] != '_')
+                    {
+                        front_active_macro_bloom_set(F, mh);
+                    }
+                    else
+                    {
+                        front_active_macro_bloom_set16k(F, mh);
+                    }
+                }
+#endif
             }
         }
         else
         {
-            // Copy just this one line (plus 64B zero padding) into F->heap (or persistent cache pool) so front_macro_read can lex it from F->text.
+            // Copy just this one line (plus 64B zero padding) into F->heap (or reuse persistent text pool directly, #4638).
             const uint8_t* const nl = (const uint8_t*)memchr(line, '\n', (size_t)(src_end - line));
             const uint32_t line_len = nl != NULL ? (uint32_t)(nl - line) + 1u : (uint32_t)(src_end - line);
             uint8_t* lcopy = NULL;
 #if BUSTER_TAPE_CACHE
-            if (F->lane_cache != NULL && line_len <= 4096u)
+            if (F->lane_cache != NULL)
             {
-                const uint32_t poff = tape_cache_text_pool_add(F->lane_cache, line, line_len);
-                if (poff != 0)
+                if (line >= F->text + BUSTER_TAPE_CACHE_TEXT_START && line + line_len <= F->text + BUSTER_TAPE_CACHE_TEXT_END)
                 {
-                    lcopy = F->text + poff;
+                    lcopy = (uint8_t*)line;
+                }
+                else if (line_len <= 4096u)
+                {
+                    const uint32_t poff = tape_cache_text_pool_add(F->lane_cache, line, line_len);
+                    if (poff != 0)
+                    {
+                        lcopy = F->text + poff;
+                    }
                 }
             }
 #endif
@@ -4428,7 +4769,8 @@ static void front_predef_bind_entry(TapeFront* F, uint32_t id, uint32_t rel_off,
                 }
                 if (F->predef_info != UINT32_MAX)
                 {
-                    // Set info span to cover all copied predef lines in F->heap.
+                    front_snap_note_info_mutated(F, F->predef_info);
+                    // Set info span to cover all predef lines.
                     const uint32_t loff = (uint32_t)(lcopy - F->text);
                     if (F->infos[F->predef_info].loaded == 0)
                     {
@@ -4438,6 +4780,12 @@ static void front_predef_bind_entry(TapeFront* F, uint32_t id, uint32_t rel_off,
                     }
                     else
                     {
+                        if (loff < F->infos[F->predef_info].text)
+                        {
+                            const uint32_t old_end = F->infos[F->predef_info].text + F->infos[F->predef_info].text_length;
+                            F->infos[F->predef_info].text = loff;
+                            F->infos[F->predef_info].text_length = old_end - loff;
+                        }
                         const uint32_t end_off = loff + line_len;
                         if (end_off > F->infos[F->predef_info].text + F->infos[F->predef_info].text_length)
                         {
@@ -4447,13 +4795,141 @@ static void front_predef_bind_entry(TapeFront* F, uint32_t id, uint32_t rel_off,
                     F->macros[index] = (FrontMacro){ .body = loff, .parameters = F->predef_info, .ident = id, .saved_kind = saved_kind,
                                                      .flags = (uint8_t)((is_func ? BUSTER_FRONT_MACRO_FUNCTION : 0u) | BUSTER_FRONT_MACRO_LAZY) };
                     F->macro_of[id] = index;
+                    front_slot_mark_dirty(F, meta);
                     meta->flags |= BUSTER_FRONT_SLOT_MACRO;
                     tape_ident_set_token(&F->tape->idents, id, TAPE_FRONT_MACRO, id);
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+                    if (F->lane_cache != NULL)
+                    {
+                        const uint32_t mh = tape_ident_slot_hash(&F->tape->idents, meta);
+                        if (meta->name[0] != '_')
+                        {
+                            front_active_macro_bloom_set(F, mh);
+                        }
+                        else
+                        {
+                            front_active_macro_bloom_set16k(F, mh);
+                        }
+                    }
+#endif
                 }
             }
         }
     }
 }
+
+#if BUSTER_TAPE_CACHE
+static __attribute__((noinline, cold)) void front_predef_record_perm(TapeFront* F, uint32_t id, uint32_t rel_off, uint32_t length)
+{
+    CTapeLaneCache* const cache = F->lane_cache;
+    if (cache != NULL && cache->perm_ready)
+    {
+        bool seen = false;
+        const uint32_t n = cache->perm_predef_count;
+        for (uint32_t i = 0u; i < n && !seen; i += 1u)
+        {
+            seen = cache->perm_predefs[i].id == id;
+        }
+        if (!seen)
+        {
+            if (n < BUSTER_TAPE_CACHE_PERM_PREDEFS_MAX)
+            {
+                cache->perm_predefs[n] = (TapePermPredef){ .id = id, .rel_off = rel_off, .length = length };
+                cache->perm_predef_count = n + 1u;
+            }
+            else
+            {
+                cache->perm_need_reset = true;
+            }
+        }
+    }
+}
+#endif
+
+static void front_predef_bind_flt_eval(TapeFront* F, uint32_t id, uint32_t eval_val)
+{
+    F->predef_flt_eval = UINT32_MAX;
+    const uint32_t ids = F->tape->idents.count + 1u;
+    if (front_reserve(F, &F->macros, &F->macro_capacity, F->macro_count, (uint64_t)F->macro_count + 1u, sizeof(FrontMacro), 0) &&
+        front_reserve_zero(F, &F->macro_of, &F->macro_of_capacity, F->macro_of_capacity, ids > id + 1u ? ids : id + 1u, 4, 0) &&
+        front_body_reserve(F, (uint64_t)F->body_count + 1u))
+    {
+        char buf[16];
+        const int n = snprintf(buf, sizeof(buf), "%u ", eval_val);
+        uint8_t* sp = NULL;
+#if BUSTER_TAPE_CACHE
+        if (n > 0 && F->lane_cache != NULL)
+        {
+            const uint32_t poff = tape_cache_text_pool_add(F->lane_cache, (const uint8_t*)buf, (uint32_t)n + 1u);
+            if (poff != 0)
+            {
+                sp = F->text + poff;
+            }
+        }
+#endif
+        if (sp == NULL && n > 0)
+        {
+            sp = (uint8_t*)front_heap(F, (uint64_t)n + 1u, 1);
+            if (sp != NULL)
+            {
+                memcpy(sp, buf, (size_t)n + 1u);
+            }
+        }
+        if (sp != NULL)
+        {
+            const uint32_t index = F->macro_count;
+            F->macro_count += 1;
+            const uint32_t b = F->body_count;
+            F->body_count = b + 1u;
+            F->body_kinds[b] = TAPE_INT;
+            F->body_data[b] = eval_val;
+            F->body_spell[b] = (uint32_t)(sp - F->text);
+            F->body_flags[b] = BUSTER_FRONT_TOK_SPACE;
+            TapeIdentMeta* const meta = front_meta(F, id);
+            const uint8_t saved_kind = tape_ident_kind(&F->tape->idents, id);
+            F->macros[index] = (FrontMacro){ .body = b, .body_count = 1, .ident = id, .saved_kind = saved_kind, .flags = BUSTER_FRONT_MACRO_SIMPLE };
+            F->macro_of[id] = index;
+            front_slot_mark_dirty(F, meta);
+            meta->flags |= BUSTER_FRONT_SLOT_MACRO;
+            tape_ident_set_token(&F->tape->idents, id, TAPE_INT, eval_val);
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+            if (F->lane_cache != NULL)
+            {
+                front_active_macro_bloom_set16k(F, tape_ident_slot_hash(&F->tape->idents, meta));
+            }
+#endif
+        }
+    }
+}
+
+#if BUSTER_TAPE_CACHE
+static void front_predefines_replay_perm(TapeFront* F, uint32_t from_idx, uint32_t to_idx)
+{
+    CTapeLaneCache* const cache = F->lane_cache;
+    if (cache != NULL && from_idx < to_idx)
+    {
+        const TapePermPredef* const pps = cache->perm_predefs;
+        for (uint32_t i = from_idx; i < to_idx; i += 1u)
+        {
+            const TapePermPredef pp = pps[i];
+            if (front_macro_of(F, pp.id) == 0u)
+            {
+                if (pp.rel_off == UINT32_MAX)
+                {
+                    if (F->predef_flt_eval != UINT32_MAX)
+                    {
+                        front_predef_bind_flt_eval(F, pp.id, F->predef_flt_eval);
+                    }
+                }
+                else
+                {
+                    front_predef_bind_entry(F, pp.id, pp.rel_off, pp.length);
+                }
+            }
+        }
+    }
+}
+#endif
 
 static __attribute__((noinline, cold)) const TapeSlot* front_predef_find_or_activate(TapeFront* F, const uint8_t* text, uint32_t length)
 {
@@ -4491,6 +4967,9 @@ static __attribute__((noinline, cold)) const TapeSlot* front_predef_find_or_acti
                     const uint32_t id = s->id;
                     slots[at].hash = 1u;
                     front_predef_bind_entry(F, id, rel_off, length);
+#if BUSTER_TAPE_CACHE
+                    front_predef_record_perm(F, id, rel_off, length);
+#endif
                     result = F->tape->idents.slots + F->tape->idents.slot_of[id];
                 }
                 probing = false;
@@ -4509,51 +4988,10 @@ static __attribute__((noinline, cold)) void front_predef_activate(TapeFront* F, 
     if (length == 19u && memcmp(text, "__FLT_EVAL_METHOD__", 19u) == 0 && F->predef_flt_eval != UINT32_MAX)
     {
         const uint32_t eval_val = F->predef_flt_eval;
-        F->predef_flt_eval = UINT32_MAX;
-        const uint32_t ids = F->tape->idents.count + 1u;
-        if (front_reserve(F, &F->macros, &F->macro_capacity, F->macro_count, (uint64_t)F->macro_count + 1u, sizeof(FrontMacro), 0) &&
-            front_reserve_zero(F, &F->macro_of, &F->macro_of_capacity, F->macro_of_capacity, ids > id + 1u ? ids : id + 1u, 4, 0) &&
-            front_body_reserve(F, (uint64_t)F->body_count + 1u))
-        {
-            char buf[16];
-            const int n = snprintf(buf, sizeof(buf), "%u ", eval_val);
-            uint8_t* sp = NULL;
+        front_predef_bind_flt_eval(F, id, eval_val);
 #if BUSTER_TAPE_CACHE
-            if (n > 0 && F->lane_cache != NULL)
-            {
-                const uint32_t poff = tape_cache_text_pool_add(F->lane_cache, (const uint8_t*)buf, (uint32_t)n + 1u);
-                if (poff != 0)
-                {
-                    sp = F->text + poff;
-                }
-            }
+        front_predef_record_perm(F, id, UINT32_MAX, 19u);
 #endif
-            if (sp == NULL && n > 0)
-            {
-                sp = (uint8_t*)front_heap(F, (uint64_t)n + 1u, 1);
-                if (sp != NULL)
-                {
-                    memcpy(sp, buf, (size_t)n + 1u);
-                }
-            }
-            if (sp != NULL)
-            {
-                const uint32_t index = F->macro_count;
-                F->macro_count += 1;
-                const uint32_t b = F->body_count;
-                F->body_count = b + 1u;
-                F->body_kinds[b] = TAPE_INT;
-                F->body_data[b] = eval_val;
-                F->body_spell[b] = (uint32_t)(sp - F->text);
-                F->body_flags[b] = BUSTER_FRONT_TOK_SPACE;
-                TapeIdentMeta* const meta = front_meta(F, id);
-                const uint8_t saved_kind = tape_ident_kind(&F->tape->idents, id);
-                F->macros[index] = (FrontMacro){ .body = b, .body_count = 1, .ident = id, .saved_kind = saved_kind, .flags = BUSTER_FRONT_MACRO_SIMPLE };
-                F->macro_of[id] = index;
-                meta->flags |= BUSTER_FRONT_SLOT_MACRO;
-                tape_ident_set_token(&F->tape->idents, id, TAPE_INT, eval_val);
-            }
-        }
     }
     else if (length <= 255u && F->predef_slots != NULL)
     {
@@ -4574,6 +5012,9 @@ static __attribute__((noinline, cold)) void front_predef_activate(TapeFront* F, 
                 const uint32_t rel_off = slots[at].info & 0xffffffu;
                 slots[at].hash = 1u;
                 front_predef_bind_entry(F, id, rel_off, length);
+#if BUSTER_TAPE_CACHE
+                front_predef_record_perm(F, id, rel_off, length);
+#endif
                 probing = false;
             }
             else
@@ -4588,6 +5029,7 @@ static __attribute__((noinline, cold)) void front_predef_activate(TapeFront* F, 
 // macro, so their uses are expansions again.
 static __attribute__((noinline, cold)) void front_unalias(TapeFront* F, uint32_t id)
 {
+    front_slot_mark_snap_mutated(F);
     for (uint32_t m = 1; m < F->macro_count; m += 1)
     {
         FrontMacro* const macro = F->macros + m;
@@ -4851,11 +5293,25 @@ static void front_macro_simplify(TapeFront* F, uint32_t m)
                               (kind >= TAPE_LPAREN && kind < TAPE_KW_FIRST && kind != TAPE_LPAREN && kind != TAPE_RPAREN && kind != TAPE_COMMA);
         if (constant || (name && (data == id || front_macro_of(F, data) == 0)))
         {
+#if BUSTER_TAPE_CACHE
+            if (__builtin_expect(F->lane_cache != NULL, 0))
+            {
+                front_macro_simplify_cache_undo(F, m, id);
+            }
+#endif
             tape_ident_set_token(&F->tape->idents, id, kind, data);
             macro->flags |= BUSTER_FRONT_MACRO_SIMPLE;
             if (name && data != id)
             {
-                front_meta(F, data)->flags |= BUSTER_FRONT_SLOT_ALIASED;
+                TapeSlot* const aslot = front_meta(F, data);
+#if BUSTER_TAPE_CACHE
+                if ((aslot->flags & BUSTER_FRONT_SLOT_DIRTY) != 0u)
+                {
+                    front_snap_note_slot_undo(F, aslot);
+                }
+#endif
+                front_slot_mark_dirty(F, aslot);
+                aslot->flags |= BUSTER_FRONT_SLOT_ALIASED;
             }
         }
     }
@@ -4895,7 +5351,9 @@ static void front_macro_pop(TapeFront* F, uint32_t id)
             TapeIdentMeta* const meta = front_meta(F, id);
             F->macro_of[id] = m;
             front_macro_log_push(F, id, 0, m);
+            front_slot_mark_snap_mutated(F);
             F->epoch += (meta->flags & BUSTER_FRONT_SLOT_CACHED) != 0 ? 1u : 0u;
+            front_slot_mark_dirty(F, meta);
             meta->flags |= BUSTER_FRONT_SLOT_MACRO;
             tape_ident_set_token(&F->tape->idents, id, TAPE_FRONT_MACRO, id);
             if (aliased)
@@ -5450,6 +5908,7 @@ static bool front_macro_read_simple(TapeFront* F, uint32_t m, const FrontCursor*
 static __attribute__((noinline, cold)) void front_macro_read(TapeFront* F, uint32_t m)
 {
     const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_DEFINE);
+    front_snap_note_macro_mutated(F, m);
     const FrontFileInfo* const info = F->infos + F->macros[m].parameters;
     FrontCursor cursor = { .cur = F->text + F->macros[m].body, .end = F->text + info->text + info->text_length, .start = F->text + info->text };
     if (!front_macro_read_simple(F, m, &cursor))
@@ -5951,8 +6410,41 @@ static __attribute__((noinline)) bool front_define_lazy_batch(TapeFront* F, Fron
                         const uint32_t old_m = F->macro_of[id];
                         F->macro_of[id] = index;
                         front_macro_log_push_ex(F, id, old_m, index, true, hash);
+                        if (__builtin_expect(old_m != 0u, 0))
+                        {
+                            front_slot_mark_snap_mutated(F);
+                        }
                         F->epoch += (slot->flags & BUSTER_FRONT_SLOT_CACHED) != 0 ? 1u : 0u;
+#if BUSTER_TAPE_CACHE
+                        CTapeLaneCache* const lc = F->lane_cache;
+                        if (lc != NULL)
+                        {
+                            const uint8_t sfl = slot->flags;
+                            if ((sfl & BUSTER_FRONT_SLOT_DIRTY) == 0u)
+                            {
+                                slot->flags = (uint8_t)(sfl | BUSTER_FRONT_SLOT_DIRTY | BUSTER_FRONT_SLOT_MACRO);
+                                if (__builtin_expect(lc->perm_dirty_count < BUSTER_TAPE_CACHE_PERM_IDS_MAX, 1))
+                                {
+                                    lc->perm_dirty_ids[lc->perm_dirty_count] = id;
+                                    lc->perm_dirty_count += 1u;
+                                }
+                                else
+                                {
+                                    lc->perm_need_reset = true;
+                                }
+                            }
+                            else
+                            {
+                                slot->flags = (uint8_t)(sfl | BUSTER_FRONT_SLOT_MACRO);
+                            }
+                        }
+                        else
+                        {
+                            slot->flags |= BUSTER_FRONT_SLOT_MACRO;
+                        }
+#else
                         slot->flags |= BUSTER_FRONT_SLOT_MACRO;
+#endif
                         slot->kind = TAPE_FRONT_MACRO;
                         slot->data = id;
                     }
@@ -5991,6 +6483,7 @@ static void front_undefine(TapeFront* F, uint32_t id)
     else if (m != 0)
     {
         TapeIdentMeta* const meta = front_meta(F, id);
+        front_slot_mark_snap_mutated(F);
 #if BUSTER_TAPE_CACHE
         if (__builtin_expect((meta->flags & BUSTER_FRONT_SLOT_WATCH) != 0, 0))
         {
@@ -7266,7 +7759,11 @@ static bool front_engine_kept(TapeFront* F, uint32_t m)
         {
             front_tokens_copy(tape->kinds + tape->count, tape->data + tape->count, F->cache_kinds + macro->cache_start, F->cache_data + macro->cache_start, macro->cache_count);
             tape->count += macro->cache_count;
-            F->macros[m].copied = 1;
+            if (__builtin_expect((F->macros[m].copied & 1u) == 0u, 0))
+            {
+                front_snap_note_macro_mutated(F, m);
+                F->macros[m].copied |= 1u;
+            }
             done = true;
         }
     }
@@ -7281,7 +7778,9 @@ static void front_engine_name(TapeFront* F, FrontTok* tok, uint32_t m)
     F->trial_met |= UINT64_C(1) << (m & 63u);
     if (F->trial)
     {
-        front_meta(F, macro->ident)->flags |= BUSTER_FRONT_SLOT_CACHED;
+        TapeSlot* const cslot = front_meta(F, macro->ident);
+        front_slot_mark_dirty(F, cslot);
+        cslot->flags |= BUSTER_FRONT_SLOT_CACHED;
     }
 #ifdef BUSTER_FRONT_CENSUS
     front_census[m < 65536u ? m : 0] += 1;
@@ -7573,7 +8072,9 @@ static FrontEngineStatus front_engine(TapeFront* F)
                             if (F->trial && front_kind_is_name(tok->kind))
                             {
                                 // The argument is its own expansion while this name is no macro.
-                                front_meta(F, tok->data)->flags |= BUSTER_FRONT_SLOT_CACHED;
+                                TapeSlot* const cslot = front_meta(F, tok->data);
+                                front_slot_mark_dirty(F, cslot);
+                                cslot->flags |= BUSTER_FRONT_SLOT_CACHED;
                             }
                         }
                     }
@@ -7669,7 +8170,9 @@ static FrontEngineStatus front_engine(TapeFront* F)
                     {
                         // What the trial gives holds while the name is no macro, whether or not the name is among
                         // its tokens (a ## may take it): its definition ends the epoch.
-                        front_meta(F, tok.data)->flags |= BUSTER_FRONT_SLOT_CACHED;
+                        TapeSlot* const cslot = front_meta(F, tok.data);
+                        front_slot_mark_dirty(F, cslot);
+                        cslot->flags |= BUSTER_FRONT_SLOT_CACHED;
                     }
                     front_emit(F, &tok);
                 }
@@ -7865,7 +8368,7 @@ static bool front_evaluate_unsigned(const TapeFront* F, TapeNumber number)
     const bool unsigned_type = number.type == TAPE_NUMBER_UINT || number.type == TAPE_NUMBER_ULONG || number.type == TAPE_NUMBER_ULLONG;
     bool result = unsigned_type;
     if (__builtin_expect(number.type == TAPE_NUMBER_UINT && number.bits > UINT64_C(0x7fffffff) && number.text != BUSTER_TAPE_NUMBER_NULL_CHAR &&
-                             number.text != BUSTER_TAPE_NUMBER_BIT_PATTERN,
+                             number.text != BUSTER_TAPE_NUMBER_BIT_PATTERN && number.text != BUSTER_TAPE_NUMBER_CHAR,
                          0))
     {
         const uint8_t* const q = F->text + number.text;
@@ -8331,12 +8834,54 @@ static bool front_condition_simple(TapeFront* F, FrontCursor* cursor, bool* valu
             const uint8_t* const after = ok ? front_name_end(q) : q;
             const uint32_t nlen = (uint32_t)(after - q);
             ok = ok && nlen <= BUSTER_TAPE_IDENT_LENGTH_MAX && *after != '\\';
-            const TapeSlot* const slot = ok ? front_find_slot(F, q, nlen) : NULL;
-            term = slot != NULL && (slot->flags & BUSTER_FRONT_SLOT_MACRO) != 0 ? 1 : 0;
 #if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
-            if (__builtin_expect(ok && F->hrec_active, 0))
+            if (__builtin_expect(ok && !F->hrec_active && !F->snap_capturing, 1))
             {
-                front_hrec_read_exist_str(F, q, nlen, slot != NULL ? slot->id : 0u, term != 0);
+                if (any || !all)
+                {
+                    // Short-circuit dead defined(X) branch when not recording deps/snapshot (#4638).
+                    term = 0;
+                }
+                else if (F->lane_cache != NULL)
+                {
+                    const __m256i first32 = tape_ident_first32_padded(q, nlen);
+                    const uint32_t h = tape_ident_name_hash(first32, q, nlen);
+                    if (!front_active_macro_bloom_has(F, h) &&
+                        (F->predef_active == 0 || nlen < 2u || q[0] != '_' || !front_predef_may_exist(F, q, nlen)))
+                    {
+                        term = 0;
+                    }
+                    else
+                    {
+                        const TapeSlot* const slot = front_find_slot_prehashed(F, q, nlen, h, _mm256_castsi256_si128(first32),
+                                                                               F->predef_active != 0 && nlen >= 2u && q[0] == '_' && front_predef_may_exist(F, q, nlen));
+                        term = slot != NULL && (slot->flags & BUSTER_FRONT_SLOT_MACRO) != 0 ? 1 : 0;
+                    }
+                }
+                else
+                {
+                    const TapeSlot* const slot = front_find_slot(F, q, nlen);
+                    term = slot != NULL && (slot->flags & BUSTER_FRONT_SLOT_MACRO) != 0 ? 1 : 0;
+                }
+            }
+            else
+            {
+                const TapeSlot* const slot = ok ? front_find_slot(F, q, nlen) : NULL;
+                term = slot != NULL && (slot->flags & BUSTER_FRONT_SLOT_MACRO) != 0 ? 1 : 0;
+                if (__builtin_expect(ok && F->hrec_active, 0))
+                {
+                    front_hrec_read_exist_str(F, q, nlen, slot != NULL ? slot->id : 0u, term != 0);
+                }
+            }
+#else
+            if (__builtin_expect(ok && (any || !all), 0))
+            {
+                term = 0;
+            }
+            else
+            {
+                const TapeSlot* const slot = ok ? front_find_slot(F, q, nlen) : NULL;
+                term = slot != NULL && (slot->flags & BUSTER_FRONT_SLOT_MACRO) != 0 ? 1 : 0;
             }
 #endif
             q = front_condition_ws(after);
@@ -9065,9 +9610,36 @@ static bool front_line_name_query(TapeFront* F, FrontCursor* cursor, bool need_i
         }
         else
         {
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+            if (F->lane_cache != NULL && !F->hrec_active && !F->snap_capturing)
+            {
+                const __m256i first32 = tape_ident_first32_padded(word, length);
+                const uint32_t h = tape_ident_name_hash(first32, word, length);
+                if (!front_active_macro_bloom_has(F, h) &&
+                    (F->predef_active == 0 || length < 2u || word[0] != '_' || !front_predef_may_exist(F, word, length)))
+                {
+                    id = 0;
+                    defined = false;
+                }
+                else
+                {
+                    const TapeSlot* const slot = front_find_slot_prehashed(F, word, length, h, _mm256_castsi256_si128(first32),
+                                                                           F->predef_active != 0 && length >= 2u && word[0] == '_' && front_predef_may_exist(F, word, length));
+                    id = slot != NULL ? slot->id : 0;
+                    defined = slot != NULL && (slot->flags & BUSTER_FRONT_SLOT_MACRO) != 0;
+                }
+            }
+            else
+            {
+                const TapeSlot* const slot = front_find_slot(F, word, length);
+                id = slot != NULL ? slot->id : 0;
+                defined = slot != NULL && (slot->flags & BUSTER_FRONT_SLOT_MACRO) != 0;
+            }
+#else
             const TapeSlot* const slot = front_find_slot(F, word, length);
             id = slot != NULL ? slot->id : 0;
             defined = slot != NULL && (slot->flags & BUSTER_FRONT_SLOT_MACRO) != 0;
+#endif
             cursor->cur = q;
             ok = true;
         }
@@ -10467,6 +11039,7 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
             F->once_infos[F->once_count] = file->info;
             F->once_count += 1;
         }
+        front_snap_note_info_mutated(F, file->info);
         F->infos[file->info].once = 1;
         F->any_once = true;
     }
@@ -10482,6 +11055,7 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     else if (compiler && strcmp(second, "system_header") == 0 && n == 2)
     {
         file->system = 1;
+        front_snap_note_info_mutated(F, file->info);
         F->infos[file->info].system = 1;
         front_sys_note(F);
 #if BUSTER_TAPE_REPORT
@@ -10707,7 +11281,7 @@ static void front_pragma_text(TapeFront* F, const uint8_t* bytes, uint32_t lengt
 static void front_source_renamed(TapeFront* F, FrontFile* file, uint32_t name);
 #endif
 
-static void front_directive(TapeFront* F, bool inside)
+static __attribute__((noinline)) void front_directive(TapeFront* F, bool inside)
 {
 #if BUSTER_TAPE_WALL
     // A directive between a macro's arguments, which -Wpedantic's -Wembedded-directive speaks of (#4648): the -Wall
@@ -11020,16 +11594,23 @@ static uint32_t front_path_hash(const uint8_t* path, uint32_t length)
 static uint32_t front_info_find(const TapeFront* F, const uint8_t* path, uint32_t length)
 {
     uint32_t found = UINT32_MAX;
-    const uint32_t mask = F->info_path_capacity - 1u;
-    uint32_t at = front_path_hash(path, length) & mask;
-    while (found == UINT32_MAX && F->info_paths[at] != 0)
+    if (F->info_count != 0u && F->infos[0].path_length == length && memcmp(F->names + F->infos[0].path, path, length) == 0)
     {
-        const uint32_t i = F->info_paths[at] - 1u;
-        if (F->infos[i].path_length == length && memcmp(F->names + F->infos[i].path, path, length) == 0)
+        found = 0u;
+    }
+    else
+    {
+        const uint32_t mask = F->info_path_capacity - 1u;
+        uint32_t at = front_path_hash(path, length) & mask;
+        while (found == UINT32_MAX && F->info_paths[at] != 0)
         {
-            found = i;
+            const uint32_t i = F->info_paths[at] - 1u;
+            if (F->infos[i].path_length == length && memcmp(F->names + F->infos[i].path, path, length) == 0)
+            {
+                found = i;
+            }
+            at = (at + 1u) & mask;
         }
-        at = (at + 1u) & mask;
     }
     return found;
 }
@@ -11038,34 +11619,37 @@ static uint32_t front_info_find(const TapeFront* F, const uint8_t* path, uint32_
 static bool front_info_hashed(TapeFront* F, uint32_t index)
 {
     bool ok = true;
-    if ((F->info_count + 1u) * 2u > F->info_path_capacity)
+    if (index != 0u)
     {
-        const uint32_t capacity = F->info_path_capacity * 2u;
-        uint32_t* const grown = (uint32_t*)front_heap_zero(F, (uint64_t)capacity * 4u, 64);
-        ok = grown != NULL;
-        for (uint32_t i = 0; ok && i < index; i += 1)
+        if ((F->info_count + 1u) * 2u > F->info_path_capacity)
         {
-            uint32_t at = front_path_hash(F->names + F->infos[i].path, F->infos[i].path_length) & (capacity - 1u);
-            while (grown[at] != 0)
+            const uint32_t capacity = F->info_path_capacity * 2u;
+            uint32_t* const grown = (uint32_t*)front_heap_zero(F, (uint64_t)capacity * 4u, 64);
+            ok = grown != NULL;
+            for (uint32_t i = 1u; ok && i < index; i += 1)
             {
-                at = (at + 1u) & (capacity - 1u);
+                uint32_t at = front_path_hash(F->names + F->infos[i].path, F->infos[i].path_length) & (capacity - 1u);
+                while (grown[at] != 0)
+                {
+                    at = (at + 1u) & (capacity - 1u);
+                }
+                grown[at] = i + 1u;
             }
-            grown[at] = i + 1u;
+            if (ok)
+            {
+                F->info_paths = grown;
+                F->info_path_capacity = capacity;
+            }
         }
         if (ok)
         {
-            F->info_paths = grown;
-            F->info_path_capacity = capacity;
+            uint32_t at = front_path_hash(F->names + F->infos[index].path, F->infos[index].path_length) & (F->info_path_capacity - 1u);
+            while (F->info_paths[at] != 0)
+            {
+                at = (at + 1u) & (F->info_path_capacity - 1u);
+            }
+            F->info_paths[at] = index + 1u;
         }
-    }
-    if (ok)
-    {
-        uint32_t at = front_path_hash(F->names + F->infos[index].path, F->infos[index].path_length) & (F->info_path_capacity - 1u);
-        while (F->info_paths[at] != 0)
-        {
-            at = (at + 1u) & (F->info_path_capacity - 1u);
-        }
-        F->info_paths[at] = index + 1u;
     }
     return ok;
 }
@@ -11202,6 +11786,7 @@ static __attribute__((cold, noinline)) uint32_t front_dependency_observe(TapeFro
                 (void)front_dependency_table_add(F, record);
             }
         }
+        front_snap_note_info_mutated(F, info_index);
         info->dependency = record;
         if (record == 0 && !F->bailed)
         {
@@ -12097,6 +12682,30 @@ static uint32_t front_include_find(TapeFront* F, const uint8_t* name, uint32_t l
 #endif
         if (!cached)
         {
+        if (!F->search_ready && F->request != NULL && F->request->prepare_search != NULL)
+        {
+            const char* const* dirs = NULL;
+            const uint8_t* dir_sys = NULL;
+            uint32_t dir_count = 0;
+            uint32_t angled_first = 0;
+            if (!F->request->prepare_search(F->request->search_context, &dirs, &dir_sys, &dir_count, &angled_first) || dir_count > BUSTER_FRONT_DIRECTORIES)
+            {
+                front_bail(F, "the include search directories could not be prepared");
+            }
+            else
+            {
+                for (uint32_t i = 0; i < dir_count; i += 1u)
+                {
+                    F->directories[i] = dirs[i];
+                    F->directory_lengths[i] = (uint32_t)strlen(dirs[i]);
+                    F->directory_system[i] = dir_sys != NULL && dir_sys[i] != 0;
+                    F->directory_fds[i] = -2;
+                }
+                F->directory_count = dir_count;
+                F->angled_first = angled_first <= dir_count ? angled_first : dir_count;
+                F->search_ready = true;
+            }
+        }
         uint8_t path[BUSTER_FRONT_NAME_BYTES];
         const FrontFileInfo* const from = F->infos + includer_info;
         uint32_t first_directory = angled ? F->angled_first : 0;
@@ -12626,8 +13235,7 @@ static void front_hrec_dep_add(TapeFront* F, const uint8_t* name, uint32_t len, 
         {
             if (r->dep_count < BUSTER_TAPE_HREC_DEPS_MAX)
             {
-                uint16_t nsym = 0u;
-                const uint32_t noff = tape_cache_name_intern_sym_hashed(cache, name, len, nhash, key, &nsym);
+                const uint32_t noff = tape_cache_name_intern_sym_hashed(cache, name, len, nhash, key, NULL);
                 if (noff != UINT32_MAX)
                 {
                     const uint32_t idx = r->dep_count;
@@ -12635,11 +13243,10 @@ static void front_hrec_dep_add(TapeFront* F, const uint8_t* name, uint32_t len, 
                         .expected_hash = expected_hash,
                         .name_hash = nhash,
                         .name_off = noff,
+                        .perm_id = 0u,
                         .name_len = (uint16_t)len,
-                        .name_sym = nsym,
                         .exact = exact,
-                        .flags = (uint8_t)(F->predef_active != 0 && len >= 2u && name[0] == '_' && front_predef_may_exist(F, name, len)),
-                        .pad = 0u,
+                        .flags = (uint8_t)(len >= 2u && name[0] == '_'),
                     };
                     _mm_storeu_si128((__m128i*)r->deps[idx].name16, key);
                     r->dep_count = idx + 1u;
@@ -12810,22 +13417,20 @@ static uint32_t front_hrec_ident_add(const TapeFront* F, CTapeLaneCache* cache, 
         const __m256i first32 = tape_ident_first32(ntxt, len);
         const __m128i key = _mm256_castsi256_si128(first32);
         const uint32_t nhash = tape_ident_name_hash(first32, ntxt, len);
-        uint16_t nsym = 0u;
-        const uint32_t noff = tape_cache_name_intern_sym_hashed(cache, ntxt, len, nhash, key, &nsym);
+        const uint32_t noff = tape_cache_name_intern_sym_hashed(cache, ntxt, len, nhash, key, NULL);
         if (noff != UINT32_MAX)
         {
             local = *count_io;
             *count_io = local + 1u;
             rev[local] = orig_id;
             htab[slot] = tag | (local + 1u);
-            const uint8_t predef_flag = (F->predef_active != 0 && len >= 2u && ntxt[0] == '_' && front_predef_may_exist(F, ntxt, len)) ? BUSTER_HIDENT_MAY_PREDEF : 0u;
             idents_out[local] = (TapeHeaderIdent){
                 .name_hash = nhash,
                 .name_off = noff,
+                .perm_id = orig_id,
                 .name_len = (uint16_t)len,
-                .name_sym = nsym,
-                .flags = (uint8_t)(flags_add | predef_flag),
-                .pad = { 0, 0, 0 },
+                .flags = flags_add,
+                .pad = 0u,
             };
             _mm_storeu_si128((__m128i*)idents_out[local].name16, key);
         }
@@ -12940,7 +13545,7 @@ static inline bool front_at_immediate_include(TapeFront* F)
 static void front_header_rec_begin_slice(TapeFront* F, bool whole)
 {
     CTapeLaneCache* const cache = F->lane_cache;
-    if (cache != NULL && cache->hrec != NULL && !F->hrec_active && F->raw.count == 0 && !F->bailed &&
+    if (cache != NULL && cache->hrec != NULL && !F->hrec_active && F->cond_span_depth == 0u && F->raw.count == 0 && !F->bailed &&
         F->file_depth > 1u && cache->header_count < BUSTER_TAPE_CACHE_HEADERS_MAX)
     {
         const FrontFile* const file = F->files + (F->file_depth - 1u);
@@ -13202,8 +13807,8 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
             }
             uint32_t ident_count = 0;
             const uint32_t idents_reserve = BUSTER_TAPE_HREC_IDENTS_MAX;
-            // Partition deps into: [0..pos_dep_count) = positive + predef deps (positive first),
-            // [pos_dep_count..dep_count) = pure negative non-predef deps for 8-wide AVX-512 bloom scanning.
+            // Partition deps into: [0..pos_dep_count) = positive deps,
+            // [pos_dep_count..dep_count) = pure negative deps for 8-wide AVX-512 bloom scanning (#4638).
             uint32_t pos_dep_count = 0u;
             if (r->dep_count != 0u)
             {
@@ -13221,20 +13826,15 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
                         wr += 1u;
                     }
                 }
-                for (uint32_t di = wr; di < r->dep_count; di += 1u)
-                {
-                    if (r->deps[di].flags != 0u)
-                    {
-                        if (di != wr)
-                        {
-                            const TapeHeaderDep tmp = r->deps[wr];
-                            r->deps[wr] = r->deps[di];
-                            r->deps[di] = tmp;
-                        }
-                        wr += 1u;
-                    }
-                }
                 pos_dep_count = wr;
+                // Intern permanent lane TapeIdents id for every dep once at commit time (#4638).
+                for (uint32_t di = 0u; ok && di < r->dep_count; di += 1u)
+                {
+                    const uint32_t pid = tape_intern_id(&F->tape->idents, cache->names + r->deps[di].name_off, r->deps[di].name_len);
+                    ok = pid != 0u;
+                    if (!ok) { fail_why = "dep_perm_id"; }
+                    r->deps[di].perm_id = pid;
+                }
             }
             uint64_t req_bloom256[4] = { 0u, 0u, 0u, 0u };
             for (uint32_t di = 0u; di < pos_dep_count; di += 1u)
@@ -13250,7 +13850,6 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
             }
             const uint32_t neg_dep_count = r->dep_count - pos_dep_count;
             const uint32_t deps_off = r->dep_count != 0 ? front_hblob_push(blob, &boff, blob_cap, r->deps, r->dep_count * (uint32_t)sizeof(TapeHeaderDep), 8u) : 0u;
-            const uint32_t neg_hashes_off = neg_dep_count != 0 ? front_hblob_push(blob, &boff, blob_cap, NULL, neg_dep_count * 4u, 16u) : 0u;
             const uint32_t sub_files_off = r->sub_count != 0 ? front_hblob_push(blob, &boff, blob_cap, NULL, r->sub_count * (uint32_t)sizeof(TapeHeaderSubFile), 8u) : 0u;
             const uint32_t sub_deps_off = sub_dep_count != 0 ? front_hblob_push(blob, &boff, blob_cap, NULL, sub_dep_count * (uint32_t)sizeof(TapeHeaderSubDep), 4u) : 0u;
             const uint32_t ops_off = r->write_count != 0 ? front_hblob_push(blob, &boff, blob_cap, NULL, r->write_count * (uint32_t)sizeof(TapeHeaderMacroOp), 8u) : 0u;
@@ -13265,20 +13864,12 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
             const uint32_t strings_off = total_str_count != 0 ? front_hblob_push(blob, &boff, blob_cap, NULL, total_str_count * (uint32_t)sizeof(TapeString), 8u) : 0u;
             const uint32_t string_bytes_off = total_str_bytes != 0 ? front_hblob_push(blob, &boff, blob_cap, NULL, total_str_bytes, 16u) : 0u;
             const uint32_t idents_off = front_hblob_push(blob, &boff, blob_cap, NULL, 0u, 8u);
-            ok = deps_off != UINT32_MAX && neg_hashes_off != UINT32_MAX && sub_files_off != UINT32_MAX && sub_deps_off != UINT32_MAX && ops_off != UINT32_MAX &&
+            ok = deps_off != UINT32_MAX && sub_files_off != UINT32_MAX && sub_deps_off != UINT32_MAX && ops_off != UINT32_MAX &&
                  body_kinds_off != UINT32_MAX && body_flags_off != UINT32_MAX && body_data_off != UINT32_MAX && body_spell_off != UINT32_MAX &&
                  param_ids_off != UINT32_MAX && tok_kinds_off != UINT32_MAX && tok_data_off != UINT32_MAX &&
                  numbers_off != UINT32_MAX && strings_off != UINT32_MAX && string_bytes_off != UINT32_MAX &&
                  idents_off != UINT32_MAX && (uint64_t)idents_off + (uint64_t)idents_reserve * sizeof(TapeHeaderIdent) <= blob_cap;
             if (!ok) { fail_why = "blob_cap"; }
-            if (ok && neg_dep_count != 0u)
-            {
-                uint32_t* const nh_out = (uint32_t*)(blob + neg_hashes_off);
-                for (uint32_t k = 0u; k < neg_dep_count; k += 1u)
-                {
-                    nh_out[k] = r->deps[pos_dep_count + k].name_hash;
-                }
-            }
             if (ok)
             {
                 TapeHeaderIdent* const idents_out = (TapeHeaderIdent*)(blob + idents_off);
@@ -13292,17 +13883,15 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
                     if (!ok) { fail_why = "sub_cf"; }
                     if (ok)
                     {
-                        uint32_t glocal = UINT32_MAX;
                         const uint32_t gid = end_kind == BUSTER_TAPE_HEND_EOF ? (r->sub_guards[s] != 0 ? r->sub_guards[s] : F->infos[info_i].guard) : 0u;
                         if (gid != 0)
                         {
-                            glocal = front_hrec_ident_add(F, cache, idents_out, &ident_count, gid, BUSTER_HIDENT_OP_NEED);
-                            ok = glocal != UINT32_MAX;
+                            ok = front_hrec_ident_add(F, cache, idents_out, &ident_count, gid, BUSTER_HIDENT_OP_NEED) != UINT32_MAX;
                             if (!ok) { fail_why = "sub_guard_id"; }
                         }
                         sfs[s] = (TapeHeaderSubFile){
                             .cache_file = cf_p1 - 1u,
-                            .guard_local_id = glocal,
+                            .guard_id = gid,
                             .system = F->infos[info_i].system,
                             .once = F->infos[info_i].once,
                         };
@@ -13346,7 +13935,7 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
                             if (!ok) { fail_why = "num_ldbl_map"; }
                             nout[i].text = ms;
                         }
-                        else if (nt != 0 && nt != BUSTER_TAPE_NUMBER_NULL_CHAR && nt != BUSTER_TAPE_NUMBER_BIT_PATTERN &&
+                        else if (nt != 0 && nt != BUSTER_TAPE_NUMBER_NULL_CHAR && nt != BUSTER_TAPE_NUMBER_BIT_PATTERN && nt != BUSTER_TAPE_NUMBER_CHAR &&
                                  !(nt >= BUSTER_TAPE_CACHE_TEXT_START && nt < cache->text_pool_used))
                         {
                             if (nout[i].type == TAPE_NUMBER_UINT && nout[i].bits > UINT64_C(0x7fffffff))
@@ -13413,7 +14002,7 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
                             const uint32_t lid = front_hrec_ident_add(F, cache, idents_out, &ident_count, td[i], 1u);
                             ok = lid != UINT32_MAX;
                             if (!ok) { fail_why = "tok_ident"; }
-                            td[i] = lid;
+                            // Keep permanent lane TapeIdents id directly in td[i] (zero replay relocation, #4638).
                         }
                         else if (k == TAPE_NUMBER)
                         {
@@ -13429,14 +14018,16 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
                             if (!ok) { fail_why = "tok_str"; }
                             td[i] = ms;
                         }
-                        else if (k > TAPE_KW_LAST && k != TAPE_INT_PATTERN)
+                        else if (k > TAPE_KW_LAST && k != TAPE_INT_PATTERN && k != TAPE_CHAR)
                         {
                             ok = false;
                             fail_why = "tok_special";
                         }
                     }
                 }
-                // 5. Serialize net macro mutations.
+                // 5. Serialize net macro mutations + precompute add_bloom256 & op_flags (#4638).
+                uint64_t add_bloom256[4] = { 0u, 0u, 0u, 0u };
+                uint8_t op_flags = 0u;
                 if (ok && r->write_count != 0)
                 {
                     TapeHeaderMacroOp* const ops_out = (TapeHeaderMacroOp*)(blob + ops_off);
@@ -13455,17 +14046,32 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
                         const uint32_t nlid = front_hrec_ident_add(F, cache, idents_out, &ident_count, w.id, nflags);
                         ok = nlid != UINT32_MAX;
                         if (!ok) { fail_why = "op_name_id"; }
+                        const uint32_t nhash = ok ? idents_out[nlid].name_hash : 0u;
                         const uint32_t m = ok ? front_macro_of(F, w.id) : 0u;
                         if (ok && m == 0)
                         {
+                            op_flags |= 1u;
                             ops_out[i] = (TapeHeaderMacroOp){
-                                .name_local_id = nlid,
+                                .name_id = w.id,
+                                .name_hash = nhash,
                                 .op_kind = BUSTER_TAPE_HOP_UNDEF,
                                 .extra = extra,
                             };
                         }
                         else if (ok)
                         {
+                            if (w.id <= F->keyword_count && w.id < 256u)
+                            {
+                                op_flags |= 4u;
+                            }
+                            if ((extra & 2u) != 0u)
+                            {
+                                op_flags |= 8u;
+                            }
+                            const uint32_t c0 = nhash & 255u;
+                            const uint32_t c1 = (nhash >> 8) & 255u;
+                            add_bloom256[c0 >> 6] |= UINT64_C(1) << (c0 & 63u);
+                            add_bloom256[c1 >> 6] |= UINT64_C(1) << (c1 & 63u);
                             const FrontMacro* const mc = F->macros + m;
                             if ((mc->flags & BUSTER_FRONT_MACRO_LAZY) != 0)
                             {
@@ -13477,7 +14083,8 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
                                 ok = sf_idx != UINT32_MAX;
                                 if (!ok) { fail_why = "op_lazy_sub"; }
                                 ops_out[i] = (TapeHeaderMacroOp){
-                                    .name_local_id = nlid,
+                                    .name_id = w.id,
+                                    .name_hash = nhash,
                                     .a = mc->body,
                                     .b = sf_idx,
                                     .op_kind = BUSTER_TAPE_HOP_LAZY,
@@ -13487,15 +14094,16 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
                             }
                             else
                             {
+                                op_flags |= 2u;
                                 const uint32_t pstart = pcur;
                                 for (uint32_t p = 0; ok && p < mc->parameter_count; p += 1u)
                                 {
-                                    const uint32_t plid = front_hrec_ident_add(F, cache, idents_out, &ident_count, F->parameter_ids[mc->parameters + p], BUSTER_HIDENT_OP_NEED);
-                                    ok = plid != UINT32_MAX;
+                                    const uint32_t pid = F->parameter_ids[mc->parameters + p];
+                                    ok = front_hrec_ident_add(F, cache, idents_out, &ident_count, pid, BUSTER_HIDENT_OP_NEED) != UINT32_MAX;
                                     if (!ok) { fail_why = "op_param_id"; }
                                     if (ok)
                                     {
-                                        pid_out[pcur++] = plid;
+                                        pid_out[pcur++] = pid;
                                     }
                                 }
                                 const uint32_t bstart = bcur;
@@ -13509,8 +14117,7 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
                                     if (!ok) { fail_why = "op_body_spell"; }
                                     if (ok && front_kind_is_name(tk))
                                     {
-                                        td = front_hrec_ident_add(F, cache, idents_out, &ident_count, td, BUSTER_HIDENT_OP_NEED);
-                                        ok = td != UINT32_MAX;
+                                        ok = front_hrec_ident_add(F, cache, idents_out, &ident_count, td, BUSTER_HIDENT_OP_NEED) != UINT32_MAX;
                                         if (!ok) { fail_why = "op_body_ident"; }
                                     }
                                     else if (ok && tk == TAPE_NUMBER)
@@ -13535,7 +14142,8 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
                                     }
                                 }
                                 ops_out[i] = (TapeHeaderMacroOp){
-                                    .name_local_id = nlid,
+                                    .name_id = w.id,
+                                    .name_hash = nhash,
                                     .a = bstart,
                                     .b = mc->body_count,
                                     .param_off = pstart,
@@ -13550,11 +14158,9 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
                         }
                     }
                 }
-                uint32_t end_guard_lid = UINT32_MAX;
                 if (ok && end_kind == BUSTER_TAPE_HEND_INCLUDE && end_guard_orig != 0)
                 {
-                    end_guard_lid = front_hrec_ident_add(F, cache, idents_out, &ident_count, end_guard_orig, BUSTER_HIDENT_OP_NEED);
-                    ok = end_guard_lid != UINT32_MAX;
+                    ok = front_hrec_ident_add(F, cache, idents_out, &ident_count, end_guard_orig, BUSTER_HIDENT_OP_NEED) != UINT32_MAX;
                     if (!ok) { fail_why = "end_guard_id"; }
                 }
                 if (ok)
@@ -13580,7 +14186,7 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
                             else if (k == TAPE_RPAREN) { pd -= 1; bal_ok = pd >= 0; }
                             else if (k == TAPE_LBRACKET) { sq += 1; }
                             else if (k == TAPE_RBRACKET) { sq -= 1; bal_ok = sq >= 0; }
-                            else if (k == TAPE_KW_ASM || (k > TAPE_KW_LAST && k != TAPE_INT_PATTERN))
+                            else if ((k == TAPE_KW_ASM && bd == 0) || (k > TAPE_KW_LAST && k != TAPE_INT_PATTERN && k != TAPE_CHAR))
                             {
                                 bal_ok = false;
                             }
@@ -13590,7 +14196,75 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
                             decl_st = BUSTER_TAPE_HDECL_UNTRIED;
                         }
                     }
-                    const uint32_t total_blob = idents_off + ident_count * (uint32_t)sizeof(TapeHeaderIdent);
+                    // Build merged 8-wide negative-dep + nocollide bloom arrays with direct permanent lane IDs (#4638).
+                    uint32_t nc_bloom_count = neg_dep_count;
+                    for (uint32_t ii = 0u; ii < ident_count; ii += 1u)
+                    {
+                        if ((idents_out[ii].flags & (BUSTER_HIDENT_TOKEN | BUSTER_HIDENT_OP_NOCOLLIDE)) != 0u)
+                        {
+                            bool dup = false;
+                            if (neg_dep_count <= 16u)
+                            {
+                                const uint32_t pid = idents_out[ii].perm_id;
+                                for (uint32_t k = 0u; k < neg_dep_count; k += 1u)
+                                {
+                                    if (r->deps[pos_dep_count + k].perm_id == pid)
+                                    {
+                                        dup = true;
+                                    }
+                                }
+                            }
+                            if (!dup)
+                            {
+                                nc_bloom_count += 1u;
+                            }
+                        }
+                    }
+                    uint32_t total_blob = idents_off + ident_count * (uint32_t)sizeof(TapeHeaderIdent);
+                    const uint32_t nc_hashes_off = nc_bloom_count != 0u ? front_hblob_push(blob, &total_blob, blob_cap, NULL, nc_bloom_count * 4u, 16u) : 0u;
+                    const uint32_t nc_ids_off = nc_bloom_count != 0u ? front_hblob_push(blob, &total_blob, blob_cap, NULL, nc_bloom_count * 4u, 4u) : 0u;
+                    ok = nc_hashes_off != UINT32_MAX && nc_ids_off != UINT32_MAX;
+                    if (!ok) { fail_why = "blob_nc"; }
+                    uint32_t first_neg_id = 0u;
+                    if (ok && nc_bloom_count != 0u)
+                    {
+                        uint32_t* const nch = (uint32_t*)(blob + nc_hashes_off);
+                        uint32_t* const nci = (uint32_t*)(blob + nc_ids_off);
+                        uint32_t bi = 0u;
+                        for (uint32_t k = 0u; k < neg_dep_count; k += 1u)
+                        {
+                            nch[bi] = r->deps[pos_dep_count + k].name_hash;
+                            nci[bi] = r->deps[pos_dep_count + k].perm_id;
+                            bi += 1u;
+                        }
+                        for (uint32_t ii = 0u; ii < ident_count; ii += 1u)
+                        {
+                            if ((idents_out[ii].flags & (BUSTER_HIDENT_TOKEN | BUSTER_HIDENT_OP_NOCOLLIDE)) != 0u)
+                            {
+                                bool dup = false;
+                                if (neg_dep_count <= 16u)
+                                {
+                                    const uint32_t pid = idents_out[ii].perm_id;
+                                    for (uint32_t k = 0u; k < neg_dep_count; k += 1u)
+                                    {
+                                        if (r->deps[pos_dep_count + k].perm_id == pid)
+                                        {
+                                            dup = true;
+                                        }
+                                    }
+                                }
+                                if (!dup)
+                                {
+                                    nch[bi] = idents_out[ii].name_hash;
+                                    nci[bi] = idents_out[ii].perm_id;
+                                    bi += 1u;
+                                }
+                            }
+                        }
+                        first_neg_id = neg_dep_count != 0u ? nci[0] : 0u;
+                    }
+                    if (ok)
+                    {
                     cache->blob_used = blob_base + total_blob;
                     const uint32_t eidx = cache->header_count;
                     cache->header_count = eidx + 1u;
@@ -13601,7 +14275,7 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
                         .end_offset = end_kind == BUSTER_TAPE_HEND_INCLUDE ? end_off : 0u,
                         .start_cond_sig = r->start_cond_sig,
                         .end_cond_sig = end_kind == BUSTER_TAPE_HEND_INCLUDE ? end_cond_sig : 0u,
-                        .end_guard_lid = end_guard_lid,
+                        .end_guard_id = end_kind == BUSTER_TAPE_HEND_INCLUDE ? end_guard_orig : 0u,
                         .system = r->system,
                         .valid = 1u,
                         .end_kind = end_kind,
@@ -13618,7 +14292,8 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
                         .inc_dir_way = UINT32_MAX,
                         .inc_system = 0u,
                         .inc_edge_only = 0u,
-                        .fail_neg_sym = neg_dep_count != 0u ? r->deps[pos_dep_count].name_sym : 0u,
+                        .op_flags = op_flags,
+                        .fail_neg_id = first_neg_id,
                         .blob_offset = blob_base,
                         .dep_count = r->dep_count,
                         .pos_dep_count = pos_dep_count,
@@ -13633,7 +14308,6 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
                         .string_count = total_str_count,
                         .string_bytes_len = total_str_bytes,
                         .deps_off = deps_off,
-                        .neg_hashes_off = neg_hashes_off,
                         .idents_off = idents_off,
                         .sub_files_off = sub_files_off,
                         .sub_deps_off = sub_deps_off,
@@ -13648,13 +14322,18 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
                         .numbers_off = numbers_off,
                         .strings_off = strings_off,
                         .string_bytes_off = string_bytes_off,
+                        .nc_bloom_count = nc_bloom_count,
+                        .nc_hashes_off = nc_hashes_off,
+                        .nc_ids_off = nc_ids_off,
                     };
                     memcpy(e->kw_used_bits, r->kw_used_bits, sizeof(e->kw_used_bits));
                     memcpy(e->req_bloom256, req_bloom256, sizeof(e->req_bloom256));
+                    memcpy(e->add_bloom256, add_bloom256, sizeof(e->add_bloom256));
                     const uint32_t bkt = tape_cache_slice_bucket(r->cache_file, r->start_offset, r->start_cond_sig);
                     cache->header_next[eidx] = cache->header_slice_head[bkt];
                     cache->header_slice_head[bkt] = eidx + 1u;
                     committed_eidx = eidx;
+                    }
                 }
             }
         }
@@ -13664,134 +14343,6 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
         front_hrec_taint(F, fail_why);
     }
     return committed_eidx;
-}
-
-static __attribute__((noinline)) const TapeSlot* front_find_slot_prehashed_slow(TapeFront* F, const uint8_t* text, uint32_t length, uint32_t at, __m128i key, const TapeSlot* pair, uint32_t d0, uint32_t d1, bool may_predef)
-{
-    const TapeIdents* const idents = &F->tape->idents;
-    const TapeSlot* slot = NULL;
-    if (length <= 16u)
-    {
-        if (d0 == 0 || d1 == 0)
-        {
-            slot = pair + (d0 != 0);
-        }
-    }
-    else
-    {
-        if (d0 == 0 && front_ident_rest_same(text, length, idents->bytes + pair[0].text))
-        {
-            slot = pair;
-        }
-        else if (d1 == 0 && front_ident_rest_same(text, length, idents->bytes + pair[1].text))
-        {
-            slot = pair + 1u;
-        }
-    }
-    if (slot == NULL && pair[0].id != 0 && pair[1].id != 0)
-    {
-        slot = tape_ident_find_slot_slow(idents, text, length, key, (at + 2u) & idents->mask);
-    }
-    if (slot == NULL && may_predef && F->predef_active != 0)
-    {
-        slot = front_predef_find_or_activate(F, text, length);
-    }
-    if (F->snap_capturing)
-    {
-        if (slot == NULL)
-        {
-            tape_cache_bloom_set(F->snap_missing_bloom, text, length);
-        }
-        else if ((slot->flags & BUSTER_FRONT_SLOT_WATCH) != 0)
-        {
-            front_snap_watch_mark(F, slot->id);
-        }
-    }
-    return slot;
-}
-
-static inline __attribute__((always_inline)) const TapeSlot* front_find_slot_prehashed(TapeFront* F, const uint8_t* text, uint32_t length, uint32_t hash, __m128i key, bool may_predef)
-{
-    const TapeIdents* const idents = &F->tape->idents;
-    const uint32_t at = hash & (idents->mask & ~1u);
-    const TapeSlot* const pair = idents->slots + at;
-    const uint32_t d0 = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
-    const uint32_t d1 = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) | (pair[1].length ^ length);
-    const TapeSlot* slot = NULL;
-    if (__builtin_expect((d0 == 0 || d1 == 0) && length <= 16u && !F->snap_capturing, 1))
-    {
-        slot = pair + (d0 != 0);
-    }
-    else if (__builtin_expect(d0 != 0 && d1 != 0 && (pair[0].id == 0 || pair[1].id == 0) && !F->snap_capturing && !may_predef, 1))
-    {
-        slot = NULL;
-    }
-    else
-    {
-        slot = front_find_slot_prehashed_slow(F, text, length, at, key, pair, d0, d1, may_predef);
-    }
-    return slot;
-}
-
-static __attribute__((noinline)) TapeSlot* front_intern_slot_missing_slow(TapeFront* F, const uint8_t* text, uint32_t length, uint32_t at, __m128i key, bool may_predef)
-{
-    TapeIdents* const idents = &F->tape->idents;
-    const uint32_t prev = idents->count;
-    TapeSlot* slot = tape_intern_slot_slow(idents, at, key, text, length);
-    if (slot != NULL && slot->id > prev && may_predef && F->predef_active != 0)
-    {
-        const uint32_t id = slot->id;
-        front_predef_activate(F, id, text, length);
-        slot = idents->slots + idents->slot_of[id];
-    }
-    return slot;
-}
-
-static inline __attribute__((always_inline)) TapeSlot* front_intern_slot_missing_prehashed(TapeFront* F, const uint8_t* text, uint32_t length, uint32_t hash, __m128i key, bool may_predef)
-{
-    TapeIdents* const idents = &F->tape->idents;
-    TapeSlot* const slots = idents->slots;
-    const uint32_t prev = idents->count;
-    const uint32_t at = hash & (idents->mask & ~1u);
-    TapeSlot* slot = NULL;
-    if (__builtin_expect(slots != NULL, 1))
-    {
-        TapeSlot* const pair = slots + at;
-        if (__builtin_expect((pair[0].id == 0 || pair[1].id == 0) &&
-                             prev + 1u < idents->limit && prev + 1u < idents->id_capacity &&
-                             length < 64u && idents->bytes_used < (UINT32_C(3) << 19) &&
-                             (uint64_t)idents->bytes_used + 64u <= idents->bytes_capacity &&
-                             idents->name_of == NULL && !may_predef, 1))
-        {
-            const uint32_t dst_at = at + (pair[0].id != 0 ? 1u : 0u);
-            const uint32_t id = prev + 1u;
-            idents->count = id;
-            slot = slots + dst_at;
-            _mm_storeu_si128((__m128i*)slot->name, key);
-            slot->id = id;
-            slot->data = id;
-            slot->length = (uint16_t)length;
-            slot->text = idents->bytes_used;
-            slot->kind = TAPE_IDENT;
-            slot->flags = 0;
-            idents->slot_of[id] = dst_at;
-            if (__builtin_expect(length <= 16u, 1))
-            {
-                _mm_storeu_si128((__m128i*)(idents->bytes + idents->bytes_used), key);
-                idents->bytes[idents->bytes_used + length] = 0;
-            }
-            else
-            {
-                _mm512_storeu_si512(idents->bytes + idents->bytes_used, _mm512_maskz_loadu_epi8(_bzhi_u64(~UINT64_C(0), length), text));
-            }
-            idents->bytes_used += length + 1u;
-        }
-        else
-        {
-            slot = front_intern_slot_missing_slow(F, text, length, at, key, may_predef);
-        }
-    }
-    return slot;
 }
 
 // Lightweight macro insertion for Layer 5 replay: caller already reserved F->macros and F->macro_of, and !F->hrec_active.
@@ -13805,6 +14356,10 @@ static inline __attribute__((always_inline)) uint32_t front_macro_add_replay(Tap
     F->macros[index].saved_kind = slot->kind;
     const uint32_t old_m = F->macro_of[id];
     F->macro_of[id] = index;
+    if (__builtin_expect(old_m != 0u, 0))
+    {
+        front_slot_mark_snap_mutated(F);
+    }
     if (__builtin_expect(id <= F->keyword_count && id < 256u, 0))
     {
         F->kw_macro_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
@@ -13822,7 +14377,25 @@ static inline __attribute__((always_inline)) uint32_t front_macro_add_replay(Tap
         }
     }
     F->epoch += (slot->flags & BUSTER_FRONT_SLOT_CACHED) != 0 ? 1u : 0u;
-    slot->flags |= BUSTER_FRONT_SLOT_MACRO;
+    CTapeLaneCache* const lc = F->lane_cache;
+    const uint8_t sfl = slot->flags;
+    if ((sfl & BUSTER_FRONT_SLOT_DIRTY) == 0u)
+    {
+        slot->flags = (uint8_t)(sfl | BUSTER_FRONT_SLOT_DIRTY | BUSTER_FRONT_SLOT_MACRO);
+        if (__builtin_expect(lc->perm_dirty_count < BUSTER_TAPE_CACHE_PERM_IDS_MAX, 1))
+        {
+            lc->perm_dirty_ids[lc->perm_dirty_count] = id;
+            lc->perm_dirty_count += 1u;
+        }
+        else
+        {
+            lc->perm_need_reset = true;
+        }
+    }
+    else
+    {
+        slot->flags = (uint8_t)(sfl | BUSTER_FRONT_SLOT_MACRO);
+    }
     slot->kind = TAPE_FRONT_MACRO;
     slot->data = id;
     return index;
@@ -13842,7 +14415,7 @@ static inline void front_replay_sync_top(TapeFront* F, FrontFile* top, uint32_t 
     top->cursor.cur = top->cursor.start + cur_off;
 }
 
-static __attribute__((noinline)) bool front_header_replay_sub_files_and_deps(TapeFront* F, CTapeLaneCache* cache, const TapeHeaderEntry* e, const uint8_t* blob, const TapeHeaderIdent* idents, const uint32_t* id_map, uint32_t cur_info, uint32_t* sub_info_map)
+static __attribute__((noinline)) bool front_header_replay_sub_files_and_deps(TapeFront* F, CTapeLaneCache* cache, const TapeHeaderEntry* e, const uint8_t* blob, uint32_t cur_info, uint32_t* sub_info_map)
 {
     bool ok = true;
     const TapeHeaderSubFile* const sfs = e->sub_file_count != 0 ? (const TapeHeaderSubFile*)(blob + e->sub_files_off) : NULL;
@@ -13853,12 +14426,13 @@ static __attribute__((noinline)) bool front_header_replay_sub_files_and_deps(Tap
         if (ok)
         {
             sub_info_map[s] = sinfo;
-            if (sfs[s].guard_local_id != UINT32_MAX)
+            if (sfs[s].guard_id != 0u)
             {
-                F->infos[sinfo].guard = id_map[sfs[s].guard_local_id];
-                if (cache->file_guard_sym[sfs[s].cache_file] == 0)
+                front_snap_note_info_mutated(F, sinfo);
+                F->infos[sinfo].guard = sfs[s].guard_id;
+                if (cache->file_guard_id[sfs[s].cache_file] == 0u)
                 {
-                    cache->file_guard_sym[sfs[s].cache_file] = idents[sfs[s].guard_local_id].name_sym;
+                    cache->file_guard_id[sfs[s].cache_file] = sfs[s].guard_id;
                 }
             }
             if (sfs[s].once != 0)
@@ -13868,6 +14442,7 @@ static __attribute__((noinline)) bool front_header_replay_sub_files_and_deps(Tap
                     F->once_infos[F->once_count] = sinfo;
                     F->once_count += 1u;
                 }
+                front_snap_note_info_mutated(F, sinfo);
                 F->infos[sinfo].once = 1;
                 F->any_once = true;
             }
@@ -13938,43 +14513,41 @@ static __attribute__((noinline)) bool front_header_replay_literals(TapeFront* F,
     return ok;
 }
 
-static __attribute__((noinline)) void front_header_replay_body_op(TapeFront* F, const TapeHeaderEntry* e, const uint8_t* blob, const TapeHeaderMacroOp* op, const uint32_t* id_map, TapeSlot* slot, uint32_t name_hash, bool aliased, uint32_t num_base, uint32_t str_base)
+static __attribute__((noinline)) void front_header_replay_body_op(TapeFront* F, const TapeHeaderEntry* e, const uint8_t* blob, const TapeHeaderMacroOp* op, TapeSlot* slot, bool aliased, uint32_t num_base, uint32_t str_base)
 {
     const uint32_t id = slot->id;
-    const uint32_t* const pid_src = e->param_id_count != 0 ? (const uint32_t*)(blob + e->param_ids_off) : NULL;
     const uint32_t pstart = F->parameter_count;
-    for (uint32_t p = 0; p < op->param_count; p += 1u)
+    if (op->param_count != 0u)
     {
-        F->parameter_ids[pstart + p] = id_map[pid_src[op->param_off + p]];
+        const uint32_t* const pid_src = (const uint32_t*)(blob + e->param_ids_off);
+        memcpy(F->parameter_ids + pstart, pid_src + op->param_off, (size_t)op->param_count * 4u);
+        F->parameter_count = pstart + op->param_count;
     }
-    F->parameter_count = pstart + op->param_count;
     const uint32_t bstart = F->body_count;
-    if (op->b != 0)
+    if (op->b != 0u)
     {
-        const uint8_t* const bk_src = blob + e->body_kinds_off;
-        const uint8_t* const bf_src = blob + e->body_flags_off;
-        const uint32_t* const bd_src = (const uint32_t*)(blob + e->body_data_off);
-        const uint32_t* const bs_src = (const uint32_t*)(blob + e->body_spell_off);
-        memcpy(F->body_kinds + bstart, bk_src + op->a, op->b);
-        memcpy(F->body_flags + bstart, bf_src + op->a, op->b);
-        memcpy(F->body_spell + bstart, bs_src + op->a, (size_t)op->b * 4u);
-        for (uint32_t k = 0; k < op->b; k += 1u)
+        const uint8_t* const bk_src = blob + e->body_kinds_off + op->a;
+        const uint8_t* const bf_src = blob + e->body_flags_off + op->a;
+        const uint32_t* const bd_src = (const uint32_t*)(blob + e->body_data_off) + op->a;
+        const uint32_t* const bs_src = (const uint32_t*)(blob + e->body_spell_off) + op->a;
+        memcpy(F->body_kinds + bstart, bk_src, op->b);
+        memcpy(F->body_flags + bstart, bf_src, op->b);
+        memcpy(F->body_data + bstart, bd_src, (size_t)op->b * 4u);
+        memcpy(F->body_spell + bstart, bs_src, (size_t)op->b * 4u);
+        if ((e->number_count != 0u && num_base != 0u) || (e->string_count != 0u && str_base != 0u))
         {
-            const uint8_t tk = bk_src[op->a + k];
-            uint32_t td = bd_src[op->a + k];
-            if (front_kind_is_name(tk))
+            for (uint32_t k = 0u; k < op->b; k += 1u)
             {
-                td = id_map[td];
+                const uint8_t tk = bk_src[k];
+                if (tk == TAPE_NUMBER)
+                {
+                    F->body_data[bstart + k] = bd_src[k] + num_base;
+                }
+                else if (tk == TAPE_STRING)
+                {
+                    F->body_data[bstart + k] = bd_src[k] + str_base;
+                }
             }
-            else if (tk == TAPE_NUMBER)
-            {
-                td += num_base;
-            }
-            else if (tk == TAPE_STRING)
-            {
-                td += str_base;
-            }
-            F->body_data[bstart + k] = td;
         }
         F->body_count = bstart + op->b;
     }
@@ -13987,7 +14560,7 @@ static __attribute__((noinline)) void front_header_replay_body_op(TapeFront* F, 
         .parameter_count = op->param_count,
         .flags = op->flags,
     };
-    const uint32_t m = front_macro_add_replay(F, slot, &macro, name_hash);
+    const uint32_t m = front_macro_add_replay(F, slot, &macro, op->name_hash);
     if (aliased)
     {
         front_unalias(F, id);
@@ -13995,7 +14568,7 @@ static __attribute__((noinline)) void front_header_replay_body_op(TapeFront* F, 
     front_macro_simplify(F, m);
 }
 
-static __attribute__((noinline)) bool front_header_replay_emit_tokens(TapeFront* F, CTapeLaneCache* cache, const TapeHeaderEntry* e, uint32_t eidx, const uint8_t* blob, const uint32_t* id_map, uint32_t icount, uint32_t num_base, uint32_t str_base, bool use_decl_record)
+static __attribute__((noinline)) bool front_header_replay_emit_tokens(TapeFront* F, CTapeLaneCache* cache, const TapeHeaderEntry* e, uint32_t eidx, const uint8_t* blob, uint32_t num_base, uint32_t str_base, bool use_decl_record)
 {
     Tape* const tape = F->tape;
     const uint32_t out = tape->count;
@@ -14005,13 +14578,16 @@ static __attribute__((noinline)) bool front_header_replay_emit_tokens(TapeFront*
     {
         uint32_t wpos = out;
         uint32_t rec_ridx = 0u;
-        if (use_decl_record)
+        if (__builtin_expect(use_decl_record, 0))
         {
+            const uint32_t icount = e->ident_count;
+            const TapeHeaderIdent* const eidents = icount != 0u ? (const TapeHeaderIdent*)(blob + e->idents_off) : NULL;
             rec_ridx = cache->decl_replay_count;
             const uint32_t id_off = cache->decl_replay_ids_used;
-            if (icount != 0)
+            uint32_t* const dst_ids = cache->decl_replay_ids + id_off;
+            for (uint32_t k = 0u; k < icount; k += 1u)
             {
-                memcpy(cache->decl_replay_ids + id_off, id_map, (size_t)icount * 4u);
+                dst_ids[k] = eidents[k].perm_id;
             }
             cache->decl_replay_ids_used = id_off + icount;
             cache->decl_replays[rec_ridx] = (TapeDeclReplaySlot){
@@ -14031,38 +14607,34 @@ static __attribute__((noinline)) bool front_header_replay_emit_tokens(TapeFront*
         uint32_t* const td_dst = tape->data + wpos;
         memcpy(tk_dst, tk_src, e->tok_count);
         memcpy(td_dst, td_src, (size_t)e->tok_count * 4u);
-        const __m512i v_ident = _mm512_set1_epi8((char)TAPE_IDENT);
-        const __m512i v_num = _mm512_set1_epi8((char)TAPE_NUMBER);
-        const __m512i v_str = _mm512_set1_epi8((char)TAPE_STRING);
-        for (uint32_t i = 0; i < e->tok_count; i += 64u)
+        // Zero TAPE_IDENT relocation needed (permanent lane TapeIdents IDs); only relocate numbers/strings if non-zero base (#4638).
+        if ((e->number_count != 0u && num_base != 0u) || (e->string_count != 0u && str_base != 0u))
         {
-            const uint32_t rem = e->tok_count - i;
-            const __mmask64 live = rem >= 64u ? ~UINT64_C(0) : ((UINT64_C(1) << rem) - 1u);
-            const __m512i vk = rem >= 64u ? _mm512_loadu_si512(tk_src + i) : _mm512_maskz_loadu_epi8(live, tk_src + i);
-            uint64_t m_id = (uint64_t)(_mm512_cmpeq_epi8_mask(vk, v_ident) & live);
-            while (m_id != 0)
+            const __m512i v_num = _mm512_set1_epi8((char)TAPE_NUMBER);
+            const __m512i v_str = _mm512_set1_epi8((char)TAPE_STRING);
+            for (uint32_t i = 0u; i < e->tok_count; i += 64u)
             {
-                const uint32_t j = i + (uint32_t)_tzcnt_u64(m_id);
-                td_dst[j] = id_map[td_src[j]];
-                m_id = _blsr_u64(m_id);
-            }
-            uint64_t m_num = (uint64_t)(_mm512_cmpeq_epi8_mask(vk, v_num) & live);
-            while (m_num != 0)
-            {
-                const uint32_t j = i + (uint32_t)_tzcnt_u64(m_num);
-                td_dst[j] = num_base + td_src[j];
-                m_num = _blsr_u64(m_num);
-            }
-            uint64_t m_str = (uint64_t)(_mm512_cmpeq_epi8_mask(vk, v_str) & live);
-            while (m_str != 0)
-            {
-                const uint32_t j = i + (uint32_t)_tzcnt_u64(m_str);
-                td_dst[j] = str_base + td_src[j];
-                m_str = _blsr_u64(m_str);
+                const uint32_t rem = e->tok_count - i;
+                const __mmask64 live = rem >= 64u ? ~UINT64_C(0) : ((UINT64_C(1) << rem) - 1u);
+                const __m512i vk = rem >= 64u ? _mm512_loadu_si512(tk_src + i) : _mm512_maskz_loadu_epi8(live, tk_src + i);
+                uint64_t m_num = (uint64_t)(_mm512_cmpeq_epi8_mask(vk, v_num) & live);
+                while (m_num != 0u)
+                {
+                    const uint32_t j = i + (uint32_t)_tzcnt_u64(m_num);
+                    td_dst[j] = num_base + td_src[j];
+                    m_num = _blsr_u64(m_num);
+                }
+                uint64_t m_str = (uint64_t)(_mm512_cmpeq_epi8_mask(vk, v_str) & live);
+                while (m_str != 0u)
+                {
+                    const uint32_t j = i + (uint32_t)_tzcnt_u64(m_str);
+                    td_dst[j] = str_base + td_src[j];
+                    m_str = _blsr_u64(m_str);
+                }
             }
         }
         wpos += e->tok_count;
-        if (use_decl_record)
+        if (__builtin_expect(use_decl_record, 0))
         {
             tape->kinds[wpos] = TAPE_CACHE_DECL_END;
             tape->data[wpos] = rec_ridx;
@@ -14074,12 +14646,865 @@ static __attribute__((noinline)) bool front_header_replay_emit_tokens(TapeFront*
     return ok;
 }
 
+static inline const uint8_t* front_cond_skip_hws(const uint8_t* p, const uint8_t* end)
+{
+    while (p < end && (*p == ' ' || *p == '\t'))
+    {
+        p += 1;
+    }
+    return p;
+}
+
+static inline bool front_cond_is_id_start(uint8_t c)
+{
+    return (uint32_t)((c | 0x20u) - 'a') < 26u || c == '_';
+}
+
+static inline bool front_cond_is_id_cont(uint8_t c)
+{
+    return (uint32_t)((c | 0x20u) - 'a') < 26u || (uint32_t)(c - '0') < 10u || c == '_';
+}
+
+static bool front_cond_valid_name(const uint8_t* s, uint32_t len)
+{
+    const bool not_defined = !(len == 7u && memcmp(s, "defined", 7u) == 0);
+    const bool not_dunder = !(len >= 4u && s[0] == '_' && s[1] == '_' && s[len - 1u] == '_' && s[len - 2u] == '_');
+    return len != 0u && len <= BUSTER_TAPE_IDENT_LENGTH_MAX && not_defined && not_dunder;
+}
+
+static bool front_cond_parse_defined(const uint8_t* p, const uint8_t* end, const uint8_t** name_out, uint32_t* len_out, const uint8_t** next_out)
+{
+    bool ok = false;
+    p = front_cond_skip_hws(p, end);
+    if ((size_t)(end - p) >= 7u && memcmp(p, "defined", 7u) == 0 && (p + 7 == end || !front_cond_is_id_cont(p[7])))
+    {
+        p = front_cond_skip_hws(p + 7, end);
+        const bool paren = p < end && *p == '(';
+        if (paren)
+        {
+            p = front_cond_skip_hws(p + 1, end);
+        }
+        if (p < end && front_cond_is_id_start(*p))
+        {
+            const uint8_t* const s = p;
+            p += 1;
+            while (p < end && front_cond_is_id_cont(*p))
+            {
+                p += 1;
+            }
+            const uint32_t nlen = (uint32_t)(p - s);
+            if (front_cond_valid_name(s, nlen))
+            {
+                if (paren)
+                {
+                    p = front_cond_skip_hws(p, end);
+                    if (p < end && *p == ')')
+                    {
+                        p += 1;
+                        ok = true;
+                    }
+                }
+                else
+                {
+                    ok = true;
+                }
+                if (ok)
+                {
+                    *name_out = s;
+                    *len_out = nlen;
+                    *next_out = p;
+                }
+            }
+        }
+    }
+    return ok;
+}
+
+static bool front_cond_tail_ok(const uint8_t* p, const uint8_t* end)
+{
+    p = front_cond_skip_hws(p, end);
+    return p == end || *p == '\n' || *p == '\r' || (p + 1 < end && p[0] == '/' && p[1] == '/');
+}
+
+static bool front_cond_parse_guard(
+    const uint8_t* kw, uint32_t kw_len, const uint8_t* rest, const uint8_t* line_end,
+    const uint8_t** pos_out, uint32_t* pos_len_out, const uint8_t** neg_out, uint32_t* neg_len_out, bool* has_neg_out)
+{
+    bool ok = false;
+    *has_neg_out = false;
+    *neg_out = NULL;
+    *neg_len_out = 0u;
+    if (kw_len == 5u && memcmp(kw, "ifdef", 5u) == 0)
+    {
+        const uint8_t* p = front_cond_skip_hws(rest, line_end);
+        if (p < line_end && front_cond_is_id_start(*p))
+        {
+            const uint8_t* const s = p;
+            p += 1;
+            while (p < line_end && front_cond_is_id_cont(*p))
+            {
+                p += 1;
+            }
+            const uint32_t nlen = (uint32_t)(p - s);
+            if (front_cond_valid_name(s, nlen) && front_cond_tail_ok(p, line_end))
+            {
+                *pos_out = s;
+                *pos_len_out = nlen;
+                ok = true;
+            }
+        }
+    }
+    else if (kw_len == 2u && memcmp(kw, "if", 2u) == 0)
+    {
+        const uint8_t* pos = NULL;
+        uint32_t pos_len = 0u;
+        const uint8_t* p = rest;
+        if (front_cond_parse_defined(p, line_end, &pos, &pos_len, &p))
+        {
+            p = front_cond_skip_hws(p, line_end);
+            if (front_cond_tail_ok(p, line_end))
+            {
+                *pos_out = pos;
+                *pos_len_out = pos_len;
+                ok = true;
+            }
+            else if (p + 1 < line_end && p[0] == '&' && p[1] == '&')
+            {
+                p = front_cond_skip_hws(p + 2, line_end);
+                if (p < line_end && *p == '!')
+                {
+                    const uint8_t* neg = NULL;
+                    uint32_t neg_len = 0u;
+                    if (front_cond_parse_defined(p + 1, line_end, &neg, &neg_len, &p) && front_cond_tail_ok(p, line_end))
+                    {
+                        *pos_out = pos;
+                        *pos_len_out = pos_len;
+                        *neg_out = neg;
+                        *neg_len_out = neg_len;
+                        *has_neg_out = true;
+                        ok = true;
+                    }
+                }
+            }
+        }
+    }
+    return ok;
+}
+
+static bool front_cond_has_non_ws(const uint8_t* s, const uint8_t* e)
+{
+    bool any = false;
+    for (const uint8_t* p = s; p < e && !any; p += 1)
+    {
+        any = *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r';
+    }
+    return any;
+}
+
+static __attribute__((noinline, cold)) void front_cond_header_build(TapeFront* F, CTapeLaneCache* cache, uint32_t cf_idx, const uint8_t* src, uint32_t len)
+{
+    typedef struct TapeCondRawItem TapeCondRawItem;
+    struct TapeCondRawItem
+    {
+        uint8_t kind;
+        uint8_t pad[3];
+        uint32_t start;
+        uint32_t end;
+    };
+    typedef struct TapeCondRawGuard TapeCondRawGuard;
+    struct TapeCondRawGuard
+    {
+        uint8_t item_slot;
+        uint8_t has_neg;
+        uint16_t pos_len;
+        uint16_t neg_len;
+        uint16_t pad;
+        uint32_t pos_off;
+        uint32_t neg_off;
+    };
+    cache->file_cond_idx[cf_idx] = 255u;
+    bool ok = len >= 512u && len <= 262144u && cache->cond_header_count < BUSTER_TAPE_CACHE_CONDS_MAX;
+    const uint8_t* const src_end = src + len;
+    // Reject trigraphs, line splices, or block comments (simple single-pass byte check).
+    for (uint32_t i = 0u; ok && i + 1u < len; i += 1u)
+    {
+        const uint8_t c0 = src[i];
+        const uint8_t c1 = src[i + 1u];
+        if ((c0 == '?' && c1 == '?') || (c0 == '\\' && (c1 == '\n' || c1 == '\r')) || (c0 == '/' && c1 == '*'))
+        {
+            ok = false;
+        }
+    }
+    TapeCondRawItem raw[BUSTER_TAPE_CH_ITEMS_MAX];
+    TapeCondRawGuard raw_g[BUSTER_TAPE_CH_CONDS_MAX];
+    uint32_t item_count = 0u;
+    uint32_t cond_count = 0u;
+    uint32_t skipped_bytes = 0u;
+    uint32_t depth = 0u;
+    bool in_cond = false;
+    // Wrapper tracking: a depth-0 non-simple #if/#ifdef/#ifndef block whose branches contain ONLY inner simple guards
+    // (e.g. #ifndef __cplusplus or #if __FLT_EVAL_METHOD__ == 2 wrapping #if defined(__NEED_*) blocks).
+    bool in_wrap = false;
+    bool in_wrap_inner = false;
+    uint32_t wrap_start = 0u;
+    TapeCondRawGuard wrap_g[8];
+    uint32_t wrap_g_count = 0u;
+    uint32_t span_start = 0u;
+    uint32_t cond_start = 0u;
+    uint32_t cond_body_start = 0u;
+    TapeCondRawGuard cand = { 0 };
+    const uint8_t* p = src;
+    while (ok && p < src_end)
+    {
+        const uint8_t* const ls = p;
+        while (p < src_end && *p != '\n')
+        {
+            p += 1;
+        }
+        if (p < src_end)
+        {
+            p += 1;
+        }
+        const uint8_t* const le = p;
+        const uint8_t* q = front_cond_skip_hws(ls, le);
+        if (q < le && *q == '#')
+        {
+            q = front_cond_skip_hws(q + 1, le);
+            const uint8_t* const kw = q;
+            while (q < le && front_cond_is_id_cont(*q))
+            {
+                q += 1;
+            }
+            const uint32_t kw_len = (uint32_t)(q - kw);
+            if ((kw_len == 7u && memcmp(kw, "include", 7u) == 0) ||
+                (kw_len == 12u && memcmp(kw, "include_next", 12u) == 0) ||
+                (kw_len == 5u && memcmp(kw, "error", 5u) == 0) ||
+                (kw_len == 7u && memcmp(kw, "warning", 7u) == 0) ||
+                (kw_len == 6u && memcmp(kw, "pragma", 6u) == 0) ||
+                (kw_len == 4u && memcmp(kw, "line", 4u) == 0) ||
+                (kw_len == 5u && memcmp(kw, "embed", 5u) == 0))
+            {
+                ok = false;
+            }
+            else if ((kw_len == 2u && memcmp(kw, "if", 2u) == 0) ||
+                     (kw_len == 5u && memcmp(kw, "ifdef", 5u) == 0) ||
+                     (kw_len == 6u && memcmp(kw, "ifndef", 6u) == 0))
+            {
+                if (depth == 0u)
+                {
+                    const uint8_t* pos = NULL;
+                    uint32_t pos_len = 0u;
+                    const uint8_t* neg = NULL;
+                    uint32_t neg_len = 0u;
+                    bool has_neg = false;
+                    if (front_cond_parse_guard(kw, kw_len, q, le, &pos, &pos_len, &neg, &neg_len, &has_neg))
+                    {
+                        in_cond = true;
+                        cond_start = (uint32_t)(ls - src);
+                        cond_body_start = (uint32_t)(le - src);
+                        cand = (TapeCondRawGuard){
+                            .has_neg = (uint8_t)has_neg,
+                            .pos_len = (uint16_t)pos_len,
+                            .neg_len = (uint16_t)neg_len,
+                            .pos_off = (uint32_t)(pos - src),
+                            .neg_off = has_neg ? (uint32_t)(neg - src) : 0u,
+                        };
+                    }
+                    else
+                    {
+                        in_wrap = true;
+                        in_wrap_inner = false;
+                        wrap_start = (uint32_t)(ls - src);
+                        wrap_g_count = 0u;
+                    }
+                }
+                else if (in_cond)
+                {
+                    in_cond = false;
+                }
+                else if (in_wrap && depth == 1u)
+                {
+                    const uint8_t* pos = NULL;
+                    uint32_t pos_len = 0u;
+                    const uint8_t* neg = NULL;
+                    uint32_t neg_len = 0u;
+                    bool has_neg = false;
+                    if (front_cond_parse_guard(kw, kw_len, q, le, &pos, &pos_len, &neg, &neg_len, &has_neg) && wrap_g_count < 8u)
+                    {
+                        in_wrap_inner = true;
+                        // Deduplicate identical (pos, neg) triggers across #if / #else branches of the wrapper.
+                        bool dup = false;
+                        for (uint32_t wi = 0u; wi < wrap_g_count && !dup; wi += 1u)
+                        {
+                            dup = wrap_g[wi].pos_len == pos_len && wrap_g[wi].has_neg == (uint8_t)has_neg && wrap_g[wi].neg_len == neg_len &&
+                                  memcmp(src + wrap_g[wi].pos_off, pos, pos_len) == 0 &&
+                                  (!has_neg || memcmp(src + wrap_g[wi].neg_off, neg, neg_len) == 0);
+                        }
+                        if (!dup)
+                        {
+                            wrap_g[wrap_g_count++] = (TapeCondRawGuard){
+                                .has_neg = (uint8_t)has_neg,
+                                .pos_len = (uint16_t)pos_len,
+                                .neg_len = (uint16_t)neg_len,
+                                .pos_off = (uint32_t)(pos - src),
+                                .neg_off = has_neg ? (uint32_t)(neg - src) : 0u,
+                            };
+                        }
+                    }
+                    else
+                    {
+                        in_wrap = false;
+                    }
+                }
+                else if (in_wrap)
+                {
+                    in_wrap = false;
+                }
+                depth += 1u;
+            }
+            else if ((kw_len == 4u && memcmp(kw, "else", 4u) == 0) ||
+                     (kw_len == 4u && memcmp(kw, "elif", 4u) == 0))
+            {
+                if (depth == 0u)
+                {
+                    ok = false;
+                }
+                else if (in_cond)
+                {
+                    in_cond = false;
+                }
+                else if (in_wrap && depth != 1u)
+                {
+                    in_wrap = false;
+                }
+            }
+            else if (kw_len == 5u && memcmp(kw, "endif", 5u) == 0)
+            {
+                if (depth == 0u)
+                {
+                    ok = false;
+                }
+                else
+                {
+                    depth -= 1u;
+                    if (in_wrap && depth == 1u)
+                    {
+                        in_wrap_inner = false;
+                    }
+                    else if (depth == 0u && in_wrap)
+                    {
+                        if (wrap_g_count != 0u)
+                        {
+                            const uint32_t after_endif = (uint32_t)(le - src);
+                            if (wrap_start > span_start && front_cond_has_non_ws(src + span_start, src + wrap_start))
+                            {
+                                ok = item_count < BUSTER_TAPE_CH_ITEMS_MAX;
+                                if (ok)
+                                {
+                                    raw[item_count++] = (TapeCondRawItem){ .kind = BUSTER_TAPE_CH_SPAN, .start = span_start, .end = wrap_start };
+                                }
+                            }
+                            ok = ok && item_count < BUSTER_TAPE_CH_ITEMS_MAX && cond_count + wrap_g_count <= BUSTER_TAPE_CH_CONDS_MAX;
+                            if (ok)
+                            {
+                                const uint8_t islot = (uint8_t)item_count;
+                                raw[item_count++] = (TapeCondRawItem){ .kind = BUSTER_TAPE_CH_DEF_NOTDEF, .start = wrap_start, .end = after_endif };
+                                for (uint32_t wi = 0u; wi < wrap_g_count; wi += 1u)
+                                {
+                                    wrap_g[wi].item_slot = islot;
+                                    raw_g[cond_count++] = wrap_g[wi];
+                                }
+                                skipped_bytes += after_endif - wrap_start;
+                                span_start = after_endif;
+                            }
+                        }
+                        in_wrap = false;
+                        in_wrap_inner = false;
+                    }
+                    else if (depth == 0u && in_cond)
+                    {
+                        const uint32_t cond_body_end = (uint32_t)(ls - src);
+                        const uint32_t after_endif = (uint32_t)(le - src);
+                        if (cond_body_end > cond_body_start)
+                        {
+                            if (cond_start > span_start && front_cond_has_non_ws(src + span_start, src + cond_start))
+                            {
+                                ok = item_count < BUSTER_TAPE_CH_ITEMS_MAX;
+                                if (ok)
+                                {
+                                    raw[item_count++] = (TapeCondRawItem){ .kind = BUSTER_TAPE_CH_SPAN, .start = span_start, .end = cond_start };
+                                }
+                            }
+                            ok = ok && item_count < BUSTER_TAPE_CH_ITEMS_MAX && cond_count < BUSTER_TAPE_CH_CONDS_MAX;
+                            if (ok)
+                            {
+                                cand.item_slot = (uint8_t)item_count;
+                                raw[item_count++] = (TapeCondRawItem){ .kind = BUSTER_TAPE_CH_DEF_NOTDEF, .start = cond_body_start, .end = cond_body_end };
+                                raw_g[cond_count++] = cand;
+                                skipped_bytes += after_endif - cond_start;
+                                span_start = after_endif;
+                            }
+                        }
+                        in_cond = false;
+                    }
+                }
+            }
+            else if (in_wrap && !in_wrap_inner)
+            {
+                in_wrap = false;
+            }
+        }
+        else if (in_wrap && !in_wrap_inner && front_cond_has_non_ws(ls, le))
+        {
+            in_wrap = false;
+        }
+    }
+    if (ok && depth == 0u && span_start < len && front_cond_has_non_ws(src + span_start, src_end))
+    {
+        ok = item_count < BUSTER_TAPE_CH_ITEMS_MAX;
+        if (ok)
+        {
+            raw[item_count++] = (TapeCondRawItem){ .kind = BUSTER_TAPE_CH_SPAN, .start = span_start, .end = len };
+        }
+    }
+    ok = ok && depth == 0u && cond_count >= 4u && skipped_bytes * 2u >= len && item_count != 0u;
+    if (ok && cache->blob_used + 4096u < cache->blob_cap)
+    {
+        // Inspect all CH_SPANs to check if they consist solely of simple #define/#undef lines (enabling O(1) repeat no-op exit).
+        bool pure_du = true;
+        uint32_t du_offs_raw[BUSTER_TAPE_CH_DU_MAX];
+        uint16_t du_lens_raw[BUSTER_TAPE_CH_DU_MAX];
+        uint32_t du_count = 0u;
+        for (uint32_t i = 0u; pure_du && i < item_count; i += 1u)
+        {
+            if (raw[i].kind == BUSTER_TAPE_CH_SPAN)
+            {
+                const uint8_t* sp = src + raw[i].start;
+                const uint8_t* const se = src + raw[i].end;
+                while (pure_du && sp < se)
+                {
+                    const uint8_t* const sls = sp;
+                    while (sp < se && *sp != '\n') { sp += 1; }
+                    if (sp < se) { sp += 1; }
+                    const uint8_t* const sle = sp;
+                    const uint8_t* sq = front_cond_skip_hws(sls, sle);
+                    if (sq < sle && *sq != '\n' && *sq != '\r')
+                    {
+                        if (*sq != '#')
+                        {
+                            pure_du = false;
+                        }
+                        else
+                        {
+                            sq = front_cond_skip_hws(sq + 1, sle);
+                            const uint8_t* const kw = sq;
+                            while (sq < sle && front_cond_is_id_cont(*sq)) { sq += 1; }
+                            const uint32_t kwl = (uint32_t)(sq - kw);
+                            const bool is_du = (kwl == 6u && memcmp(kw, "define", 6u) == 0) || (kwl == 5u && memcmp(kw, "undef", 5u) == 0);
+                            sq = front_cond_skip_hws(sq, sle);
+                            const uint8_t* const nm = sq;
+                            if (!is_du || sq >= sle || !front_cond_is_id_start(*sq))
+                            {
+                                pure_du = false;
+                            }
+                            else
+                            {
+                                while (sq < sle && front_cond_is_id_cont(*sq)) { sq += 1; }
+                                const uint32_t nml = (uint32_t)(sq - nm);
+                                if (!front_cond_valid_name(nm, nml))
+                                {
+                                    pure_du = false;
+                                }
+                                else
+                                {
+                                    bool seen = false;
+                                    for (uint32_t di = 0u; di < du_count && !seen; di += 1u)
+                                    {
+                                        seen = du_lens_raw[di] == nml && memcmp(src + du_offs_raw[di], nm, nml) == 0;
+                                    }
+                                    if (!seen)
+                                    {
+                                        if (du_count < BUSTER_TAPE_CH_DU_MAX)
+                                        {
+                                            du_offs_raw[du_count] = (uint32_t)(nm - src);
+                                            du_lens_raw[du_count] = (uint16_t)nml;
+                                            du_count += 1u;
+                                        }
+                                        else
+                                        {
+                                            pure_du = false;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (!pure_du)
+        {
+            du_count = 0u;
+        }
+        const uint64_t blob_base = (cache->blob_used + 63u) & ~UINT64_C(63);
+        uint8_t* const blob = cache->blob_pool + blob_base;
+        const uint32_t blob_cap = (uint32_t)((cache->blob_cap - blob_base) < UINT32_MAX ? (cache->blob_cap - blob_base) : UINT32_MAX);
+        uint32_t boff = 0u;
+        const uint32_t items_off = front_hblob_push(blob, &boff, blob_cap, NULL, item_count * (uint32_t)sizeof(TapeCondItem), 8u);
+        const uint32_t blocks_off = front_hblob_push(blob, &boff, blob_cap, NULL, cond_count * (uint32_t)sizeof(TapeCondBlock), 16u);
+        const uint32_t pos_hashes_off = front_hblob_push(blob, &boff, blob_cap, NULL, cond_count * 4u, 16u);
+        ok = items_off != UINT32_MAX && blocks_off != UINT32_MAX && pos_hashes_off != UINT32_MAX;
+        if (ok)
+        {
+            TapeCondItem* const items = (TapeCondItem*)(blob + items_off);
+            TapeCondBlock* const blocks = (TapeCondBlock*)(blob + blocks_off);
+            uint32_t* const pos_hashes = (uint32_t*)(blob + pos_hashes_off);
+            for (uint32_t i = 0u; ok && i < item_count; i += 1u)
+            {
+                const uint32_t slen = raw[i].end - raw[i].start;
+                const uint32_t pool_off = tape_cache_text_pool_add(cache, src + raw[i].start, slen);
+                ok = pool_off != 0u;
+                if (ok)
+                {
+                    items[i] = (TapeCondItem){
+                        .kind = raw[i].kind,
+                        .a = pool_off,
+                        .b = pool_off + slen,
+                    };
+                }
+            }
+            for (uint32_t bi = 0u; ok && bi < cond_count; bi += 1u)
+            {
+                const TapeCondRawGuard* const rg = raw_g + bi;
+                const uint8_t* const ptxt = src + rg->pos_off;
+                const uint32_t plen = rg->pos_len;
+                const __m256i p32 = tape_ident_first32(ptxt, plen);
+                const uint32_t phash = tape_ident_name_hash(p32, ptxt, plen);
+                const uint32_t pid = tape_intern_id(&F->tape->idents, ptxt, plen);
+                ok = pid != 0u;
+                uint32_t nhash = 0u;
+                uint32_t nid = 0u;
+                if (ok && rg->has_neg != 0u)
+                {
+                    const uint8_t* const ntxt = src + rg->neg_off;
+                    const uint32_t nlen = rg->neg_len;
+                    const __m256i n32 = tape_ident_first32(ntxt, nlen);
+                    nhash = tape_ident_name_hash(n32, ntxt, nlen);
+                    nid = tape_intern_id(&F->tape->idents, ntxt, nlen);
+                    ok = nid != 0u;
+                }
+                if (ok)
+                {
+                    blocks[bi] = (TapeCondBlock){
+                        .pos_hash = phash,
+                        .pos_id = pid,
+                        .neg_hash = nhash,
+                        .neg_id = nid,
+                        .body_start = items[rg->item_slot].a,
+                        .body_end = items[rg->item_slot].b,
+                        .has_neg = rg->has_neg,
+                        .item_slot = rg->item_slot,
+                    };
+                    pos_hashes[bi] = phash;
+                }
+            }
+            if (ok)
+            {
+                const uint32_t cidx = cache->cond_header_count;
+                TapeCondHeader* const dst_ch = cache->cond_headers + cidx;
+                memset(dst_ch, 0, sizeof(*dst_ch));
+                dst_ch->item_count = item_count;
+                dst_ch->cond_count = cond_count;
+                dst_ch->items_off = items_off;
+                dst_ch->blocks_off = blocks_off;
+                dst_ch->pos_hashes_off = pos_hashes_off;
+                dst_ch->blob_offset = blob_base;
+                bool du_ok = du_count != 0u;
+                for (uint32_t di = 0u; du_ok && di < du_count; di += 1u)
+                {
+                    const uint32_t did = tape_intern_id(&F->tape->idents, src + du_offs_raw[di], du_lens_raw[di]);
+                    du_ok = did != 0u;
+                    if (du_ok)
+                    {
+                        dst_ch->du_ids[di] = did;
+                    }
+                }
+                dst_ch->du_count = du_ok ? du_count : 0u;
+                cache->cond_header_count = cidx + 1u;
+                cache->blob_used = blob_base + boff;
+                cache->file_cond_idx[cf_idx] = (uint8_t)(cidx + 1u);
+            }
+        }
+    }
+}
+
+static __attribute__((noinline)) uint32_t front_cond_header_try(TapeFront* F, CTapeLaneCache* cache, uint32_t cur_info, uint32_t cf_idx)
+{
+    uint32_t res = BUSTER_TAPE_HREPLAY_NONE;
+    if (cache->file_cond_idx[cf_idx] == 0u)
+    {
+        const FrontFileInfo* const info = F->infos + cur_info;
+        front_cond_header_build(F, cache, cf_idx, F->text + info->text, info->text_length);
+    }
+    const uint8_t cidx_p1 = cache->file_cond_idx[cf_idx];
+    if (cidx_p1 >= 1u && cidx_p1 <= BUSTER_TAPE_CACHE_CONDS_MAX)
+    {
+        const uint32_t cidx = (uint32_t)cidx_p1 - 1u;
+        const TapeCondHeader* const ch = cache->cond_headers + cidx;
+        const uint8_t* const blob = cache->blob_pool + ch->blob_offset;
+        const TapeCondItem* const items = (const TapeCondItem*)(blob + ch->items_off);
+        const TapeCondBlock* const blocks = (const TapeCondBlock*)(blob + ch->blocks_off);
+        const uint32_t* const pos_hashes = (const uint32_t*)(blob + ch->pos_hashes_off);
+        uint64_t active_items[4] = { 0u, 0u, 0u, 0u };
+        bool any_cond = false;
+        const uint32_t ccount = ch->cond_count;
+        uint32_t k = 0u;
+        for (; k + 8u <= ccount; k += 8u)
+        {
+            uint32_t m = front_active_macro_bloom_probe8(cache->active_macro_bloom, pos_hashes + k);
+            while (m != 0u)
+            {
+                const uint32_t bi = k + (uint32_t)_tzcnt_u32(m);
+                const TapeCondBlock* const b = blocks + bi;
+                if (front_macro_of(F, b->pos_id) != 0u && (b->has_neg == 0u || front_macro_of(F, b->neg_id) == 0u))
+                {
+                    const uint32_t islot = b->item_slot;
+                    active_items[islot >> 6] |= UINT64_C(1) << (islot & 63u);
+                    any_cond = true;
+                }
+                m = _blsr_u32(m);
+            }
+        }
+        for (; k < ccount; k += 1u)
+        {
+            if (front_active_macro_bloom_has(F, pos_hashes[k]))
+            {
+                const TapeCondBlock* const b = blocks + k;
+                if (front_macro_of(F, b->pos_id) != 0u && (b->has_neg == 0u || front_macro_of(F, b->neg_id) == 0u))
+                {
+                    const uint32_t islot = b->item_slot;
+                    active_items[islot >> 6] |= UINT64_C(1) << (islot & 63u);
+                    any_cond = true;
+                }
+            }
+        }
+        bool noop_skip = false;
+        if (!any_cond && ch->du_count != 0u && (cache->cond_ran_mask & (UINT32_C(1) << cidx)) != 0u)
+        {
+            noop_skip = true;
+            for (uint32_t di = 0u; noop_skip && di < ch->du_count; di += 1u)
+            {
+                noop_skip = front_macro_of(F, ch->du_ids[di]) == cache->cond_ran_du_m[cidx][di];
+            }
+        }
+        if (noop_skip)
+        {
+            F->bytes_included += F->infos[cur_info].text_length;
+            if (__builtin_expect(F->collecting, 0))
+            {
+                (void)front_dependency_observe(F, cur_info, F->infos[cur_info].system != 0);
+            }
+            res = BUSTER_TAPE_HREPLAY_EOF;
+        }
+        else
+        {
+            uint32_t n = 0u;
+            for (uint32_t i = 0u; i < ch->item_count; i += 1u)
+            {
+                const TapeCondItem it = items[i];
+                if (it.kind == BUSTER_TAPE_CH_SPAN || ((active_items[i >> 6] >> (i & 63u)) & 1u) != 0u)
+                {
+                    cache->cond_span_starts[n] = it.a;
+                    cache->cond_span_ends[n] = it.b;
+                    n += 1u;
+                }
+            }
+            front_file_enter(F, cur_info, false);
+            if (!F->bailed)
+            {
+                FrontFile* const top = F->files + (F->file_depth - 1u);
+                top->guard_state = BUSTER_FRONT_GUARD_NONE;
+                if (n == 0u)
+                {
+                    F->file_depth -= 1u;
+                    if (__builtin_expect(F->collecting, 0))
+                    {
+                        front_dependency_surface(F);
+                    }
+                    res = BUSTER_TAPE_HREPLAY_EOF;
+                }
+                else
+                {
+                    top->cursor.start = F->text + cache->cond_span_starts[0];
+                    top->cursor.cur = top->cursor.start;
+                    top->cursor.end = F->text + cache->cond_span_ends[0];
+                    top->cursor.comment_end = top->cursor.start;
+                    top->cursor.fresh = true;
+                    top->cursor.fresh_at = top->cursor.start;
+                    cache->cond_span_pos = 1u;
+                    cache->cond_span_count = n;
+                    cache->cond_span_cidx = cidx;
+                    F->cond_span_depth = F->file_depth;
+                    F->pending = FRONT_STOP_BUDGET;
+                    res = BUSTER_TAPE_HREPLAY_CONTINUE;
+                }
+            }
+        }
+    }
+    return res;
+}
+
+static __attribute__((noinline, cold)) void front_header_replay_op_slow(
+    TapeFront* F,
+    const TapeHeaderEntry* e,
+    const uint8_t* blob,
+    const TapeHeaderMacroOp* op,
+    const uint32_t* sub_info_map,
+    uint32_t num_base,
+    uint32_t str_base)
+{
+    const uint32_t id = op->name_id;
+    if (op->op_kind == BUSTER_TAPE_HOP_UNDEF)
+    {
+        front_undefine(F, id);
+    }
+    else
+    {
+        if ((op->extra & 2u) != 0 || F->macro_of[id] != 0u)
+        {
+            front_undefine(F, id);
+        }
+        TapeSlot* const slot = F->tape->idents.slots + F->tape->idents.slot_of[id];
+        const bool aliased = (slot->flags & BUSTER_FRONT_SLOT_ALIASED) != 0;
+        if (op->op_kind == BUSTER_TAPE_HOP_LAZY)
+        {
+            const FrontMacro macro = { .body = op->a, .parameters = sub_info_map[op->b], .flags = op->flags };
+            (void)front_macro_add_replay(F, slot, &macro, op->name_hash);
+            if (aliased)
+            {
+                front_unalias(F, id);
+            }
+        }
+        else
+        {
+            front_header_replay_body_op(F, e, blob, op, slot, aliased, num_base, str_base);
+        }
+    }
+}
+
+static __attribute__((noinline)) bool front_header_replay_apply_ops(
+    TapeFront* F,
+    const TapeHeaderEntry* e,
+    const uint8_t* blob,
+    const TapeHeaderMacroOp* ops,
+    const uint32_t* sub_info_map,
+    uint32_t num_base,
+    uint32_t str_base)
+{
+    bool ok = (e->body_tok_count == 0 || front_body_reserve(F, e->body_tok_count)) &&
+              (e->param_id_count == 0 || front_reserve(F, &F->parameter_ids, &F->parameter_capacity, F->parameter_count, (uint64_t)F->parameter_count + e->param_id_count, 4, 0)) &&
+              front_reserve(F, &F->macros, &F->macro_capacity, F->macro_count, (uint64_t)F->macro_count + e->op_count, sizeof(FrontMacro), 0) &&
+              (F->tape->idents.count < F->macro_of_capacity || front_reserve_zero(F, &F->macro_of, &F->macro_of_capacity, F->macro_of_capacity, (uint64_t)F->tape->idents.count + 1u, 4, 0));
+    if (ok)
+    {
+        CTapeLaneCache* const cache = F->lane_cache;
+        TapeSlot* const slots = F->tape->idents.slots;
+        const uint32_t* const slot_of = F->tape->idents.slot_of;
+        uint32_t* const macro_of = F->macro_of;
+        const uint32_t op_count = e->op_count;
+        const __m256i cur256 = _mm256_loadu_si256((const __m256i*)cache->active_macro_bloom256);
+        const __m256i add256 = _mm256_loadu_si256((const __m256i*)e->add_bloom256);
+        _mm256_storeu_si256((__m256i*)cache->active_macro_bloom256, _mm256_or_si256(cur256, add256));
+        if (__builtin_expect(F->tape->raw_funcs_count == 0u && cache->perm_dirty_count + op_count < BUSTER_TAPE_CACHE_PERM_IDS_MAX, 1))
+        {
+            FrontMacro* const macros = F->macros;
+            uint64_t* const bloom16k = cache->active_macro_bloom;
+            uint32_t* const dirty_ids = cache->perm_dirty_ids;
+            uint32_t dirty_count = cache->perm_dirty_count;
+            uint32_t m_idx = F->macro_count;
+            uint32_t epoch = F->epoch;
+            const uint32_t sub0 = sub_info_map[0];
+            const bool one_sub = e->sub_file_count == 1u;
+            const bool may_kw = (e->op_flags & 4u) != 0u;
+            for (uint32_t i = 0u; i < op_count; i += 1u)
+            {
+                if (i + 8u < op_count)
+                {
+                    const uint32_t pf_id = ops[i + 8u].name_id;
+                    _mm_prefetch((const char*)(slots + slot_of[pf_id]), _MM_HINT_T0);
+                    _mm_prefetch((const char*)(macro_of + pf_id), _MM_HINT_T0);
+                }
+                const TapeHeaderMacroOp* const op = ops + i;
+                const uint32_t id = op->name_id;
+                if (__builtin_expect(op->op_kind == BUSTER_TAPE_HOP_LAZY && (op->extra & 2u) == 0u && macro_of[id] == 0u, 1))
+                {
+                    TapeSlot* const slot = slots + slot_of[id];
+                    const uint8_t fl = slot->flags;
+                    const uint32_t h = op->name_hash;
+                    const uint32_t b0 = h & 16383u;
+                    const uint32_t b1 = (h >> 14) & 16383u;
+                    bloom16k[b0 >> 6] |= UINT64_C(1) << (b0 & 63u);
+                    bloom16k[b1 >> 6] |= UINT64_C(1) << (b1 & 63u);
+                    if (__builtin_expect(may_kw && id <= F->keyword_count && id < 256u, 0))
+                    {
+                        F->kw_macro_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
+                    }
+                    macros[m_idx] = (FrontMacro){
+                        .ident = id,
+                        .body = op->a,
+                        .parameters = one_sub ? sub0 : sub_info_map[op->b],
+                        .flags = op->flags,
+                        .saved_kind = slot->kind,
+                    };
+                    macro_of[id] = m_idx;
+                    m_idx += 1u;
+                    epoch += (fl & BUSTER_FRONT_SLOT_CACHED) != 0u ? 1u : 0u;
+                    dirty_ids[dirty_count] = id;
+                    dirty_count += (uint32_t)((fl & BUSTER_FRONT_SLOT_DIRTY) == 0u);
+                    slot->flags = (uint8_t)(fl | BUSTER_FRONT_SLOT_DIRTY | BUSTER_FRONT_SLOT_MACRO);
+                    slot->kind = TAPE_FRONT_MACRO;
+                    slot->data = id;
+                    if (__builtin_expect((fl & BUSTER_FRONT_SLOT_ALIASED) != 0u, 0))
+                    {
+                        F->macro_count = m_idx;
+                        F->epoch = epoch;
+                        cache->perm_dirty_count = dirty_count;
+                        front_unalias(F, id);
+                        epoch = F->epoch;
+                        dirty_count = cache->perm_dirty_count;
+                    }
+                }
+                else
+                {
+                    F->macro_count = m_idx;
+                    F->epoch = epoch;
+                    cache->perm_dirty_count = dirty_count;
+                    front_header_replay_op_slow(F, e, blob, op, sub_info_map, num_base, str_base);
+                    m_idx = F->macro_count;
+                    epoch = F->epoch;
+                    dirty_count = cache->perm_dirty_count;
+                }
+            }
+            F->macro_count = m_idx;
+            F->epoch = epoch;
+            cache->perm_dirty_count = dirty_count;
+        }
+        else
+        {
+            for (uint32_t i = 0u; i < op_count; i += 1u)
+            {
+                front_header_replay_op_slow(F, e, blob, ops + i, sub_info_map, num_base, str_base);
+            }
+        }
+    }
+    return ok;
+}
+
 static uint32_t front_header_try_replay_slice(TapeFront* F, uint32_t info_index, bool is_root)
 {
     uint32_t result = BUSTER_TAPE_HREPLAY_NONE;
     CTapeLaneCache* const cache = F->lane_cache;
-    if (cache != NULL && !F->hrec_active && F->raw.count == 0 && !F->bailed &&
-        !(F->snap_capturing && F->snap_watch_count != 0))
+    if (cache != NULL && !F->hrec_active && F->raw.count == 0 && !F->bailed)
     {
         uint32_t cur_info = info_index;
         bool cur_entered = !is_root;
@@ -14110,9 +15535,7 @@ static uint32_t front_header_try_replay_slice(TapeFront* F, uint32_t info_index,
             slice_ok = cur_start_offset < (uint32_t)(cur_file->cursor.end - cur_file->cursor.start) &&
                        front_cond_sig_pack(F, cur_file, &cur_start_cond_sig);
         }
-        uint64_t* const sym_map = cache->unit_sym_map;
-        const uint32_t unit_gen = cache->unit_gen;
-        const bool use_sym_map = !F->snap_capturing;
+        const bool can_decl = !F->snap_capturing;
         bool running = true;
         while (running && !F->bailed)
         {
@@ -14127,7 +15550,7 @@ static uint32_t front_header_try_replay_slice(TapeFront* F, uint32_t info_index,
             const bool base_can_chain = !F->collecting && !F->snap_capturing && !F->nonnull_open && !F->any_once;
             if (slice_ok && cf_p1 != 0 && cache->header_taints[cf_idx] < 255u && cache->header_slice_head[bkt] != 0)
             {
-                const __m256i active256 = _mm256_loadu_si256((const __m256i*)F->active_macro_bloom256);
+                const __m256i active256 = _mm256_loadu_si256((const __m256i*)cache->active_macro_bloom256);
                 for (uint32_t cur = cache->header_slice_head[bkt]; cur != 0 && matched_e == NULL && !F->bailed; cur = cache->header_next[cur - 1u])
                 {
                     const TapeHeaderEntry* const e = cache->headers + (cur - 1u);
@@ -14163,13 +15586,9 @@ static uint32_t front_header_try_replay_slice(TapeFront* F, uint32_t info_index,
                     {
                         continue;
                     }
-                    if (use_sym_map && e->fail_neg_sym != 0u)
+                    if (e->fail_neg_id != 0u && front_macro_of(F, e->fail_neg_id) != 0u)
                     {
-                        const uint64_t fsc = sym_map[e->fail_neg_sym];
-                        if ((uint32_t)(fsc >> 32) == unit_gen && front_macro_of(F, (uint32_t)fsc) != 0)
-                        {
-                            continue;
-                        }
+                        continue;
                     }
                     if (e->end_kind == BUSTER_TAPE_HEND_INCLUDE)
                     {
@@ -14183,379 +15602,89 @@ static uint32_t front_header_try_replay_slice(TapeFront* F, uint32_t info_index,
                     const uint8_t* const blob = cache->blob_pool + e->blob_offset;
                     const TapeHeaderDep* const deps = e->dep_count != 0 ? (const TapeHeaderDep*)(blob + e->deps_off) : NULL;
                     bool match = true;
-                    // 1. Check positive & predef-flagged dependencies.
-                    for (uint32_t i = 0; match && i < e->pos_dep_count; i += 1u)
+                    // 1. Check positive dependencies via direct O(1) macro_of[perm_id] (#4638).
+                    const bool check_watch = F->snap_watch_count != 0u;
+                    const TapeSlot* const wslots = F->tape->idents.slots;
+                    const uint32_t* const wslot_of = F->tape->idents.slot_of;
+                    for (uint32_t i = 0u; match && i < e->pos_dep_count; i += 1u)
                     {
                         const TapeHeaderDep* const d = deps + i;
-                        const bool in_bloom = front_active_macro_bloom_has(F, d->name_hash);
-                        if (!in_bloom && d->flags == 0)
-                        {
-                            match = d->expected_hash == 0;
-                            continue;
-                        }
-                        uint32_t dep_uid = 0u;
-                        uint32_t cm = 0u;
-                        const uint64_t sc = (use_sym_map && d->name_sym != 0) ? sym_map[d->name_sym] : 0u;
-                        if ((uint32_t)(sc >> 32) == unit_gen)
-                        {
-                            dep_uid = (uint32_t)sc;
-                            cm = front_macro_of(F, dep_uid);
-                        }
-                        else
-                        {
-                            const __m128i key = _mm_loadu_si128((const __m128i*)d->name16);
-                            const TapeSlot* const slot = front_find_slot_prehashed(F, cache->names + d->name_off, d->name_len, d->name_hash, key, d->flags != 0);
-                            if (slot != NULL)
-                            {
-                                dep_uid = slot->id;
-                                if (use_sym_map && d->name_sym != 0)
-                                {
-                                    sym_map[d->name_sym] = ((uint64_t)unit_gen << 32) | dep_uid;
-                                }
-                                if ((slot->flags & BUSTER_FRONT_SLOT_MACRO) != 0)
-                                {
-                                    cm = front_macro_of(F, dep_uid);
-                                }
-                            }
-                        }
-                        if (d->expected_hash == 0)
-                        {
-                            match = cm == 0;
-                            if (!match && d->name_sym != 0)
-                            {
-                                cache->headers[cur - 1u].fail_neg_sym = d->name_sym;
-                            }
-                        }
-                        else if (cm == 0)
+                        const uint32_t dep_uid = d->perm_id;
+                        uint32_t cm = front_macro_of(F, dep_uid);
+                        if (cm == 0u || (__builtin_expect(check_watch, 0) && (wslots[wslot_of[dep_uid]].flags & BUSTER_FRONT_SLOT_WATCH) != 0u))
                         {
                             match = false;
                         }
-                        else if (d->exact != 0)
+                        else if (d->exact != 0u)
                         {
                             cm = front_macro_use(F, dep_uid);
-                            match = !F->bailed && cm != 0 && front_hrec_macro_hash(F, cm) == d->expected_hash;
+                            match = !F->bailed && cm != 0u && front_hrec_macro_hash(F, cm) == d->expected_hash;
                         }
                     }
-                    // 2. Check pure negative non-predef deps 8-wide via branch-free L1D probes over active_macro_bloom[64].
-                    const uint32_t neg_count = e->dep_count - e->pos_dep_count;
-                    if (match && neg_count != 0u)
+                    // 2. Unified 8-wide L1D bloom check over merged (neg_deps U nocollide idents) (#4638).
+                    const uint32_t ncc = e->nc_bloom_count;
+                    if (match && ncc != 0u)
                     {
-                        const uint32_t* const nh = (const uint32_t*)(blob + e->neg_hashes_off);
-                        const TapeHeaderDep* const ndeps = deps + e->pos_dep_count;
+                        const uint32_t* const nch = (const uint32_t*)(blob + e->nc_hashes_off);
+                        const uint32_t* const nci = (const uint32_t*)(blob + e->nc_ids_off);
                         uint32_t k = 0u;
-                        for (; match && k + 8u <= neg_count; k += 8u)
+                        for (; match && k + 8u <= ncc; k += 8u)
                         {
-                            uint32_t m = front_active_macro_bloom_probe8(F->active_macro_bloom, nh + k);
+                            uint32_t m = front_active_macro_bloom_probe8(cache->active_macro_bloom, nch + k);
                             while (match && m != 0u)
                             {
-                                const TapeHeaderDep* const d = ndeps + k + (uint32_t)_tzcnt_u32(m);
-                                const uint64_t sc = (use_sym_map && d->name_sym != 0) ? sym_map[d->name_sym] : 0u;
-                                if ((uint32_t)(sc >> 32) == unit_gen)
+                                const uint32_t ncid = nci[k + (uint32_t)_tzcnt_u32(m)];
+                                if (front_macro_of(F, ncid) != 0u)
                                 {
-                                    match = front_macro_of(F, (uint32_t)sc) == 0;
-                                }
-                                else
-                                {
-                                    const __m128i key = _mm_loadu_si128((const __m128i*)d->name16);
-                                    const TapeSlot* const slot = front_find_slot_prehashed(F, cache->names + d->name_off, d->name_len, d->name_hash, key, false);
-                                    if (slot != NULL)
-                                    {
-                                        if (use_sym_map && d->name_sym != 0)
-                                        {
-                                            sym_map[d->name_sym] = ((uint64_t)unit_gen << 32) | slot->id;
-                                        }
-                                        match = (slot->flags & BUSTER_FRONT_SLOT_MACRO) == 0;
-                                    }
-                                }
-                                if (!match && d->name_sym != 0)
-                                {
-                                    cache->headers[cur - 1u].fail_neg_sym = d->name_sym;
+                                    match = false;
+                                    cache->headers[cur - 1u].fail_neg_id = ncid;
                                 }
                                 m = _blsr_u32(m);
                             }
                         }
-                        for (; match && k < neg_count; k += 1u)
+                        for (; match && k < ncc; k += 1u)
                         {
-                            if (front_active_macro_bloom_has(F, nh[k]))
+                            if (front_active_macro_bloom_has(F, nch[k]))
                             {
-                                const TapeHeaderDep* const d = ndeps + k;
-                                const uint64_t sc = (use_sym_map && d->name_sym != 0) ? sym_map[d->name_sym] : 0u;
-                                if ((uint32_t)(sc >> 32) == unit_gen)
+                                const uint32_t ncid = nci[k];
+                                if (front_macro_of(F, ncid) != 0u)
                                 {
-                                    match = front_macro_of(F, (uint32_t)sc) == 0;
-                                }
-                                else
-                                {
-                                    const __m128i key = _mm_loadu_si128((const __m128i*)d->name16);
-                                    const TapeSlot* const slot = front_find_slot_prehashed(F, cache->names + d->name_off, d->name_len, d->name_hash, key, false);
-                                    if (slot != NULL)
-                                    {
-                                        if (use_sym_map && d->name_sym != 0)
-                                        {
-                                            sym_map[d->name_sym] = ((uint64_t)unit_gen << 32) | slot->id;
-                                        }
-                                        match = (slot->flags & BUSTER_FRONT_SLOT_MACRO) == 0;
-                                    }
-                                }
-                                if (!match && d->name_sym != 0)
-                                {
-                                    cache->headers[cur - 1u].fail_neg_sym = d->name_sym;
+                                    match = false;
+                                    cache->headers[cur - 1u].fail_neg_id = ncid;
                                 }
                             }
                         }
                     }
-                    if (!match)
+                    const TapeHeaderMacroOp* const ops = e->op_count != 0 ? (const TapeHeaderMacroOp*)(blob + e->ops_off) : NULL;
+                    if (__builtin_expect(match && check_watch && e->op_count != 0u, 0))
+                    {
+                        for (uint32_t i = 0u; match && i < e->op_count; i += 1u)
+                        {
+                            if ((wslots[wslot_of[ops[i].name_id]].flags & BUSTER_FRONT_SLOT_WATCH) != 0u)
+                            {
+                                match = false;
+                            }
+                        }
+                    }
+                    if (!match || F->bailed)
                     {
                         continue;
                     }
                     // Decide whether Layer 6 declaration delta replay or recording applies to this slice.
                     const TapeHeaderDecl* const decl = (e->tok_count != 0 && e->decl_state == BUSTER_TAPE_HDECL_READY) ? cache->decls + e->decl_index : NULL;
                     const bool can_file_scope = e->tok_count != 0 && (decl != NULL || e->decl_state == BUSTER_TAPE_HDECL_UNTRIED) &&
-                                                use_sym_map && front_at_file_scope_boundary(F);
-                    const bool use_decl_replay = decl != NULL && can_file_scope &&
-                                                 cache->decl_replay_count < BUSTER_TAPE_CACHE_DECL_REPLAYS_MAX &&
-                                                 cache->decl_replay_ids_used + decl->need_count <= BUSTER_TAPE_CACHE_DECL_IDS_MAX;
+                                                can_decl && front_at_file_scope_boundary(F);
+                    const bool use_decl_replay = decl != NULL && can_file_scope;
                     const bool use_decl_record = !use_decl_replay && e->decl_state == BUSTER_TAPE_HDECL_UNTRIED && can_file_scope &&
                                                  cache->decl_count < BUSTER_TAPE_CACHE_DECLS_MAX &&
                                                  cache->decl_replay_count < BUSTER_TAPE_CACHE_DECL_REPLAYS_MAX &&
                                                  cache->decl_replay_ids_used + e->ident_count <= BUSTER_TAPE_CACHE_DECL_IDS_MAX;
-                    // Single-pass read-only ident lookup & macro-collision check.
-                    const TapeHeaderIdent* const idents = e->ident_count != 0 ? (const TapeHeaderIdent*)(blob + e->idents_off) : NULL;
-                    const TapeHeaderMacroOp* const ops = e->op_count != 0 ? (const TapeHeaderMacroOp*)(blob + e->ops_off) : NULL;
-                    uint32_t* const id_map = cache->hrec_id_map;
-                    const uint32_t icount = e->ident_count;
-                    const uint16_t* active_lids = NULL;
-                    uint32_t acount = 0u;
-                    if (use_decl_replay)
-                    {
-                        const uint8_t* const dblob = cache->blob_pool + decl->blob_offset;
-                        acount = decl->active_count;
-                        active_lids = acount != 0u ? (const uint16_t*)(dblob + decl->active_lids_off) : NULL;
-                        const uint32_t pmask = F->tape->idents.mask & ~1u;
-                        for (uint32_t k = 0u; match && k < acount; k += 1u)
-                        {
-                            const uint32_t lid = active_lids[k];
-                            const TapeHeaderIdent* const hi = idents + lid;
-                            const uint64_t sc = hi->name_sym != 0 ? sym_map[hi->name_sym] : 0u;
-                            if (__builtin_expect((uint32_t)(sc >> 32) == unit_gen, 1))
-                            {
-                                const uint32_t uid = (uint32_t)sc;
-                                match = (hi->flags & (BUSTER_HIDENT_TOKEN | BUSTER_HIDENT_OP_NOCOLLIDE)) == 0 || front_macro_of(F, uid) == 0;
-                                id_map[lid] = uid;
-                            }
-                            else
-                            {
-                                if (k + 8u < acount)
-                                {
-                                    _mm_prefetch((const char*)(F->tape->idents.slots + (idents[active_lids[k + 8u]].name_hash & pmask)), _MM_HINT_T0);
-                                }
-                                const __m128i key = _mm_loadu_si128((const __m128i*)hi->name16);
-                                const TapeSlot* const slot = front_find_slot_prehashed(F, cache->names + hi->name_off, hi->name_len, hi->name_hash, key, (hi->flags & BUSTER_HIDENT_MAY_PREDEF) != 0);
-                                if (slot != NULL)
-                                {
-                                    match = (hi->flags & (BUSTER_HIDENT_TOKEN | BUSTER_HIDENT_OP_NOCOLLIDE)) == 0 || (slot->flags & BUSTER_FRONT_SLOT_MACRO) == 0;
-                                    id_map[lid] = slot->id;
-                                    if (hi->name_sym != 0)
-                                    {
-                                        sym_map[hi->name_sym] = ((uint64_t)unit_gen << 32) | slot->id;
-                                    }
-                                }
-                                else
-                                {
-                                    id_map[lid] = 0u;
-                                }
-                            }
-                            if (!match && hi->name_sym != 0)
-                            {
-                                cache->headers[cur - 1u].fail_neg_sym = hi->name_sym;
-                            }
-                        }
-                        if (match && decl->tok_only_count != 0u)
-                        {
-                            const uint32_t* const th = (const uint32_t*)(dblob + decl->tok_only_hashes_off);
-                            const uint16_t* const tl = (const uint16_t*)(dblob + decl->tok_only_lids_off);
-                            const uint32_t tcnt = decl->tok_only_count;
-                            uint32_t k = 0u;
-                            for (; match && k + 8u <= tcnt; k += 8u)
-                            {
-                                uint32_t m = front_active_macro_bloom_probe8(F->active_macro_bloom, th + k);
-                                while (match && m != 0u)
-                                {
-                                    const uint32_t idx = k + (uint32_t)_tzcnt_u32(m);
-                                    const TapeHeaderIdent* const hi = idents + tl[idx];
-                                    const uint64_t sc = hi->name_sym != 0 ? sym_map[hi->name_sym] : 0u;
-                                    if ((uint32_t)(sc >> 32) == unit_gen)
-                                    {
-                                        match = front_macro_of(F, (uint32_t)sc) == 0;
-                                    }
-                                    else
-                                    {
-                                        const __m128i key = _mm_loadu_si128((const __m128i*)hi->name16);
-                                        const TapeSlot* const slot = front_find_slot_prehashed(F, cache->names + hi->name_off, hi->name_len, hi->name_hash, key, false);
-                                        if (slot != NULL)
-                                        {
-                                            if (hi->name_sym != 0)
-                                            {
-                                                sym_map[hi->name_sym] = ((uint64_t)unit_gen << 32) | slot->id;
-                                            }
-                                            match = (slot->flags & BUSTER_FRONT_SLOT_MACRO) == 0;
-                                        }
-                                    }
-                                    if (!match && hi->name_sym != 0)
-                                    {
-                                        cache->headers[cur - 1u].fail_neg_sym = hi->name_sym;
-                                    }
-                                    m = _blsr_u32(m);
-                                }
-                            }
-                            for (; match && k < tcnt; k += 1u)
-                            {
-                                if (front_active_macro_bloom_has(F, th[k]))
-                                {
-                                    const TapeHeaderIdent* const hi = idents + tl[k];
-                                    const uint64_t sc = hi->name_sym != 0 ? sym_map[hi->name_sym] : 0u;
-                                    if ((uint32_t)(sc >> 32) == unit_gen)
-                                    {
-                                        match = front_macro_of(F, (uint32_t)sc) == 0;
-                                    }
-                                    else
-                                    {
-                                        const __m128i key = _mm_loadu_si128((const __m128i*)hi->name16);
-                                        const TapeSlot* const slot = front_find_slot_prehashed(F, cache->names + hi->name_off, hi->name_len, hi->name_hash, key, false);
-                                        if (slot != NULL)
-                                        {
-                                            if (hi->name_sym != 0)
-                                            {
-                                                sym_map[hi->name_sym] = ((uint64_t)unit_gen << 32) | slot->id;
-                                            }
-                                            match = (slot->flags & BUSTER_FRONT_SLOT_MACRO) == 0;
-                                        }
-                                    }
-                                    if (!match && hi->name_sym != 0)
-                                    {
-                                        cache->headers[cur - 1u].fail_neg_sym = hi->name_sym;
-                                    }
-                                }
-                            }
-                        }
-                        if (match && F->predef_active != 0 && decl->tok_predef_count != 0u)
-                        {
-                            const uint16_t* const pl = (const uint16_t*)(dblob + decl->tok_predef_lids_off);
-                            for (uint32_t k = 0u; match && k < decl->tok_predef_count; k += 1u)
-                            {
-                                const TapeHeaderIdent* const hi = idents + pl[k];
-                                const __m128i key = _mm_loadu_si128((const __m128i*)hi->name16);
-                                const TapeSlot* const slot = front_find_slot_prehashed(F, cache->names + hi->name_off, hi->name_len, hi->name_hash, key, true);
-                                if (slot != NULL && (slot->flags & BUSTER_FRONT_SLOT_MACRO) != 0)
-                                {
-                                    match = false;
-                                    if (hi->name_sym != 0)
-                                    {
-                                        cache->headers[cur - 1u].fail_neg_sym = hi->name_sym;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    else
-                    {
-                        const uint32_t pmask = F->tape->idents.mask & ~1u;
-                        for (uint32_t i = 0; match && i < icount; i += 1u)
-                        {
-                            const TapeHeaderIdent* const hi = idents + i;
-                            const uint64_t sc = (use_sym_map && hi->name_sym != 0) ? sym_map[hi->name_sym] : 0u;
-                            if (__builtin_expect((uint32_t)(sc >> 32) == unit_gen, 1))
-                            {
-                                const uint32_t uid = (uint32_t)sc;
-                                match = (hi->flags & (BUSTER_HIDENT_TOKEN | BUSTER_HIDENT_OP_NOCOLLIDE)) == 0 || front_macro_of(F, uid) == 0;
-                                id_map[i] = uid;
-                            }
-                            else
-                            {
-                                if (i + 8u < icount)
-                                {
-                                    _mm_prefetch((const char*)(F->tape->idents.slots + (idents[i + 8u].name_hash & pmask)), _MM_HINT_T0);
-                                }
-                                const __m128i key = _mm_loadu_si128((const __m128i*)hi->name16);
-                                const TapeSlot* const slot = front_find_slot_prehashed(F, cache->names + hi->name_off, hi->name_len, hi->name_hash, key, (hi->flags & BUSTER_HIDENT_MAY_PREDEF) != 0);
-                                if (slot != NULL)
-                                {
-                                    match = (hi->flags & (BUSTER_HIDENT_TOKEN | BUSTER_HIDENT_OP_NOCOLLIDE)) == 0 || (slot->flags & BUSTER_FRONT_SLOT_MACRO) == 0;
-                                    id_map[i] = slot->id;
-                                    if (use_sym_map && hi->name_sym != 0)
-                                    {
-                                        sym_map[hi->name_sym] = ((uint64_t)unit_gen << 32) | slot->id;
-                                    }
-                                }
-                                else
-                                {
-                                    id_map[i] = 0u;
-                                }
-                            }
-                            if (!match && hi->name_sym != 0)
-                            {
-                                cache->headers[cur - 1u].fail_neg_sym = hi->name_sym;
-                            }
-                        }
-                    }
-                    if (!match || F->bailed)
-                    {
-                        continue;
-                    }
-                    // Verified 100% sound — intern only missing identifiers via prehashed fast path.
-                    if (use_decl_replay)
-                    {
-                        for (uint32_t k = 0u; match && k < acount; k += 1u)
-                        {
-                            const uint32_t lid = active_lids[k];
-                            if (id_map[lid] == 0u)
-                            {
-                                const TapeHeaderIdent* const hi = idents + lid;
-                                const __m128i key = _mm_loadu_si128((const __m128i*)hi->name16);
-                                const TapeSlot* const slot = front_intern_slot_missing_prehashed(F, cache->names + hi->name_off, hi->name_len, hi->name_hash, key, (hi->flags & BUSTER_HIDENT_MAY_PREDEF) != 0);
-                                match = slot != NULL && !F->bailed;
-                                if (match)
-                                {
-                                    id_map[lid] = slot->id;
-                                    if (hi->name_sym != 0)
-                                    {
-                                        sym_map[hi->name_sym] = ((uint64_t)unit_gen << 32) | slot->id;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    else
-                    {
-                        for (uint32_t i = 0; match && i < icount; i += 1u)
-                        {
-                            if (id_map[i] == 0u)
-                            {
-                                const TapeHeaderIdent* const hi = idents + i;
-                                const __m128i key = _mm_loadu_si128((const __m128i*)hi->name16);
-                                const TapeSlot* const slot = front_intern_slot_missing_prehashed(F, cache->names + hi->name_off, hi->name_len, hi->name_hash, key, (hi->flags & BUSTER_HIDENT_MAY_PREDEF) != 0);
-                                match = slot != NULL && !F->bailed;
-                                if (match)
-                                {
-                                    id_map[i] = slot->id;
-                                    if (use_sym_map && hi->name_sym != 0)
-                                    {
-                                        sym_map[hi->name_sym] = ((uint64_t)unit_gen << 32) | slot->id;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (!match || F->bailed)
-                    {
-                        continue;
-                    }
-                    // Replay header state and token stream.
+                    // Replay header state and token stream directly with zero ident lookup/intern/relocation (#4638).
                     if (__builtin_expect(F->snap_capturing, 0))
                     {
-                        for (uint32_t i = 0; i < e->dep_count; i += 1u)
+                        for (uint32_t i = 0u; i < e->dep_count; i += 1u)
                         {
-                            if (deps[i].expected_hash == 0)
+                            if (deps[i].expected_hash == 0u)
                             {
                                 tape_cache_bloom_set(F->snap_missing_bloom, cache->names + deps[i].name_off, deps[i].name_len);
                             }
@@ -14564,13 +15693,13 @@ static uint32_t front_header_try_replay_slice(TapeFront* F, uint32_t info_index,
                     uint32_t sub_info_map[BUSTER_TAPE_HREC_SUBS_MAX];
                     bool ok = true;
                     const TapeHeaderSubFile* const sfs0 = e->sub_file_count != 0 ? (const TapeHeaderSubFile*)(blob + e->sub_files_off) : NULL;
-                    if (__builtin_expect(e->sub_file_count == 1u && sfs0->guard_local_id == UINT32_MAX && sfs0->once == 0 && !(F->collecting && e->sub_dep_count != 0), 1))
+                    if (__builtin_expect(e->sub_file_count == 1u && sfs0->guard_id == 0u && sfs0->once == 0 && !(F->collecting && e->sub_dep_count != 0), 1))
                     {
                         sub_info_map[0] = cur_info;
                     }
                     else if (e->sub_file_count != 0 || (F->collecting && e->sub_dep_count != 0))
                     {
-                        ok = front_header_replay_sub_files_and_deps(F, cache, e, blob, idents, id_map, cur_info, sub_info_map);
+                        ok = front_header_replay_sub_files_and_deps(F, cache, e, blob, cur_info, sub_info_map);
                     }
                     Tape* const tape = F->tape;
                     const bool copy_literals = !use_decl_replay || e->body_tok_count != 0;
@@ -14583,41 +15712,7 @@ static uint32_t front_header_try_replay_slice(TapeFront* F, uint32_t info_index,
                     }
                     if (ok && e->op_count != 0)
                     {
-                        ok = (e->body_tok_count == 0 || front_body_reserve(F, e->body_tok_count)) &&
-                             (e->param_id_count == 0 || front_reserve(F, &F->parameter_ids, &F->parameter_capacity, F->parameter_count, (uint64_t)F->parameter_count + e->param_id_count, 4, 0)) &&
-                             front_reserve(F, &F->macros, &F->macro_capacity, F->macro_count, (uint64_t)F->macro_count + e->op_count, sizeof(FrontMacro), 0) &&
-                             front_reserve_zero(F, &F->macro_of, &F->macro_of_capacity, F->macro_of_capacity, (uint64_t)F->tape->idents.count + 1u, 4, 0);
-                        for (uint32_t i = 0; ok && i < e->op_count; i += 1u)
-                        {
-                            const TapeHeaderMacroOp* const op = ops + i;
-                            const uint32_t id = id_map[op->name_local_id];
-                            if (op->op_kind == BUSTER_TAPE_HOP_UNDEF)
-                            {
-                                front_undefine(F, id);
-                            }
-                            else
-                            {
-                                if ((op->extra & 2u) != 0 || F->macro_of[id] != 0)
-                                {
-                                    front_undefine(F, id);
-                                }
-                                TapeSlot* const slot = front_meta(F, id);
-                                const bool aliased = (slot->flags & BUSTER_FRONT_SLOT_ALIASED) != 0;
-                                if (op->op_kind == BUSTER_TAPE_HOP_LAZY)
-                                {
-                                    const FrontMacro macro = { .body = op->a, .parameters = sub_info_map[op->b], .flags = op->flags };
-                                    (void)front_macro_add_replay(F, slot, &macro, idents[op->name_local_id].name_hash);
-                                    if (aliased)
-                                    {
-                                        front_unalias(F, id);
-                                    }
-                                }
-                                else
-                                {
-                                    front_header_replay_body_op(F, e, blob, op, id_map, slot, idents[op->name_local_id].name_hash, aliased, num_base, str_base);
-                                }
-                            }
-                        }
+                        ok = front_header_replay_apply_ops(F, e, blob, ops, sub_info_map, num_base, str_base);
                     }
                     if (ok && use_decl_replay)
                     {
@@ -14625,31 +15720,15 @@ static uint32_t front_header_try_replay_slice(TapeFront* F, uint32_t info_index,
                         ok = front_tape_room(F, out, 1u);
                         if (ok)
                         {
-                            const uint32_t ridx = cache->decl_replay_count;
-                            const uint32_t id_off = cache->decl_replay_ids_used;
-                            const uint32_t nneed = decl->need_count;
-                            const uint32_t* const need_lids = nneed != 0 ? (const uint32_t*)(cache->blob_pool + decl->blob_offset + decl->need_lids_off) : NULL;
-                            uint32_t* const dst_ids = cache->decl_replay_ids + id_off;
-                            for (uint32_t k = 0; k < nneed; k += 1u)
-                            {
-                                dst_ids[k] = id_map[need_lids[k]];
-                            }
-                            cache->decl_replay_ids_used = id_off + nneed;
-                            cache->decl_replays[ridx] = (TapeDeclReplaySlot){
-                                .entry_idx = cur - 1u,
-                                .id_off = id_off,
-                                .id_count = nneed,
-                            };
-                            cache->decl_replay_count = ridx + 1u;
                             tape->kinds[out] = TAPE_CACHE_DECL_REPLAY;
-                            tape->data[out] = ridx;
+                            tape->data[out] = cur - 1u;
                             tape->count = out + 1u;
                             F->depth_scanned_tok = tape->count;
                         }
                     }
                     else if (ok && e->tok_count != 0)
                     {
-                        ok = front_header_replay_emit_tokens(F, cache, e, cur - 1u, blob, id_map, icount, num_base, str_base, use_decl_record);
+                        ok = front_header_replay_emit_tokens(F, cache, e, cur - 1u, blob, num_base, str_base, use_decl_record);
                     }
                     if (ok)
                     {
@@ -14678,9 +15757,45 @@ static uint32_t front_header_try_replay_slice(TapeFront* F, uint32_t info_index,
                         cache->header_taints[cf_idx] = 255u;
                     }
                 }
-                if (!replayed_any)
+                uint32_t cond_res = BUSTER_TAPE_HREPLAY_NONE;
+                if (!cur_entered && !cur_has_deferred && cf_p1 != 0 && cache->header_taints[cf_idx] >= 2u &&
+                    cache->file_cond_idx[cf_idx] != 255u && !F->bailed && !F->snap_capturing && !F->hrec_active &&
+                    F->cond_span_depth == 0u && F->file_depth < BUSTER_FRONT_FILE_DEPTH && F->request->shown == NULL)
+                {
+                    cond_res = front_cond_header_try(F, cache, cur_info, cf_idx);
+                }
+                if (cond_res == BUSTER_TAPE_HREPLAY_CONTINUE)
+                {
+                    result = BUSTER_TAPE_HREPLAY_CONTINUE;
+                    running = false;
+                }
+                else if (cond_res == BUSTER_TAPE_HREPLAY_EOF)
+                {
+                    replayed_any = true;
+                    if (cur_depth_added != 0u)
+                    {
+                        cur_depth_added -= 1u;
+                        FrontFile* const top = F->files + (F->file_depth - 1u);
+                        cur_info = top->info;
+                        cur_entered = true;
+                        cur_has_deferred = false;
+                        cur_start_offset = front_skip_ws_offset(top->cursor.start, top->cursor.cur, top->cursor.end);
+                        cur_resume_offset = (uint32_t)(top->cursor.cur - top->cursor.start);
+                        cur_guard_cand = top->guard_candidate;
+                        slice_ok = cur_info < 512u && F->info_to_cache[cur_info] != 0 && F->infos[cur_info].loaded != 0 &&
+                                   cur_start_offset < (uint32_t)(top->cursor.end - top->cursor.start) &&
+                                   front_cond_sig_pack(F, top, &cur_start_cond_sig);
+                    }
+                    else
+                    {
+                        result = BUSTER_TAPE_HREPLAY_EOF;
+                        running = false;
+                    }
+                }
+                else if (!replayed_any)
                 {
                     result = BUSTER_TAPE_HREPLAY_NONE;
+                    running = false;
                 }
                 else
                 {
@@ -14694,8 +15809,8 @@ static uint32_t front_header_try_replay_slice(TapeFront* F, uint32_t info_index,
                     }
                     F->pending = FRONT_STOP_BUDGET;
                     result = BUSTER_TAPE_HREPLAY_CONTINUE;
+                    running = false;
                 }
-                running = false;
             }
             else if (matched_e->end_kind == BUSTER_TAPE_HEND_EOF)
             {
@@ -14737,19 +15852,14 @@ static uint32_t front_header_try_replay_slice(TapeFront* F, uint32_t info_index,
                 replayed_any = true;
                 const uint32_t next_guard_cand = matched_e->inc_edge_only != 0
                                                  ? cur_guard_cand
-                                                 : (matched_e->end_guard_lid != UINT32_MAX ? cache->hrec_id_map[matched_e->end_guard_lid] : 0u);
+                                                 : matched_e->end_guard_id;
                 const bool can_chain = base_can_chain && matched_e->inc_cache_file != UINT32_MAX &&
                                        (matched_e->inc_dir_way == UINT32_MAX || matched_e->inc_dir_way == info->directory);
                 bool chained = false;
                 if (can_chain)
                 {
-                    const uint16_t gsym = cache->file_guard_sym[matched_e->inc_cache_file];
-                    bool skip_child = false;
-                    if (gsym != 0u)
-                    {
-                        const uint64_t gsc = sym_map[gsym];
-                        skip_child = (uint32_t)(gsc >> 32) == unit_gen && front_macro_of(F, (uint32_t)gsc) != 0;
-                    }
+                    const uint32_t gid = cache->file_guard_id[matched_e->inc_cache_file];
+                    bool skip_child = gid != 0u && front_macro_of(F, gid) != 0u;
                     uint32_t child_info = UINT32_MAX;
                     if (!skip_child)
                     {
@@ -14836,24 +15946,6 @@ static __attribute__((noinline, cold)) bool tape_front_decl_prepare_tokens(Tape*
         if (ok)
         {
             const uint8_t* const blob = cache->blob_pool + e->blob_offset;
-            const TapeHeaderIdent* const idents = e->ident_count != 0 ? (const TapeHeaderIdent*)(blob + e->idents_off) : NULL;
-            uint32_t* const id_map = cache->hrec_id_map;
-            for (uint32_t i = 0; ok && i < e->ident_count; i += 1u)
-            {
-                const TapeHeaderIdent* const hi = idents + i;
-                const __m128i key = _mm_loadu_si128((const __m128i*)hi->name16);
-                const bool may_predef = (hi->flags & BUSTER_HIDENT_MAY_PREDEF) != 0;
-                const TapeSlot* slot = front_find_slot_prehashed(F, cache->names + hi->name_off, hi->name_len, hi->name_hash, key, may_predef);
-                if (slot == NULL)
-                {
-                    slot = front_intern_slot_missing_prehashed(F, cache->names + hi->name_off, hi->name_len, hi->name_hash, key, may_predef);
-                }
-                ok = slot != NULL && !F->bailed;
-                if (ok)
-                {
-                    id_map[i] = slot->id;
-                }
-            }
             const uint32_t num_base = tape->number_count;
             const uint32_t str_base = tape->string_count;
             const uint32_t str_bytes_base = tape->string_bytes_used;
@@ -14904,20 +15996,19 @@ static __attribute__((noinline, cold)) bool tape_front_decl_prepare_tokens(Tape*
                 const uint32_t* const td_src = (const uint32_t*)(blob + e->tok_data_off);
                 memcpy(dst_kinds, tk_src, e->tok_count);
                 memcpy(dst_data, td_src, (size_t)e->tok_count * 4u);
-                for (uint32_t i = 0; i < e->tok_count; i += 1u)
+                if ((e->number_count != 0u && num_base != 0u) || (e->string_count != 0u && str_base != 0u))
                 {
-                    const uint8_t k = tk_src[i];
-                    if (k == TAPE_IDENT)
+                    for (uint32_t i = 0; i < e->tok_count; i += 1u)
                     {
-                        dst_data[i] = id_map[td_src[i]];
-                    }
-                    else if (k == TAPE_NUMBER)
-                    {
-                        dst_data[i] = num_base + td_src[i];
-                    }
-                    else if (k == TAPE_STRING)
-                    {
-                        dst_data[i] = str_base + td_src[i];
+                        const uint8_t k = tk_src[i];
+                        if (k == TAPE_NUMBER)
+                        {
+                            dst_data[i] = num_base + td_src[i];
+                        }
+                        else if (k == TAPE_STRING)
+                        {
+                            dst_data[i] = str_base + td_src[i];
+                        }
                     }
                 }
                 dst_kinds[e->tok_count] = TAPE_EOF;
@@ -14978,7 +16069,7 @@ static void front_header_record_include_link(TapeFront* F, const FrontFile* file
                         .end_offset = start_off,
                         .start_cond_sig = start_cond_sig,
                         .end_cond_sig = end_cond_sig,
-                        .end_guard_lid = UINT32_MAX,
+                        .end_guard_id = 0u,
                         .system = file->system,
                         .valid = 1u,
                         .end_kind = BUSTER_TAPE_HEND_INCLUDE,
@@ -15293,6 +16384,29 @@ static void front_include(TapeFront* F, FrontFile* file, const uint8_t* at, bool
 static void front_file_end(TapeFront* F)
 {
     FrontFile* const file = F->files + (F->file_depth - 1u);
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+    if (__builtin_expect(F->cond_span_depth == F->file_depth && F->lane_cache != NULL && F->lane_cache->cond_span_pos < F->lane_cache->cond_span_count, 0))
+    {
+        if (F->conditional_count != file->conditional_base)
+        {
+            front_bail(F, "a conditional without its #endif");
+        }
+        else
+        {
+            CTapeLaneCache* const cache = F->lane_cache;
+            const uint32_t idx = cache->cond_span_pos;
+            cache->cond_span_pos = idx + 1u;
+            file->cursor.start = F->text + cache->cond_span_starts[idx];
+            file->cursor.cur = file->cursor.start;
+            file->cursor.end = F->text + cache->cond_span_ends[idx];
+            file->cursor.comment_end = file->cursor.start;
+            file->cursor.fresh = true;
+            file->cursor.fresh_at = file->cursor.start;
+            file->guard_state = BUSTER_FRONT_GUARD_NONE;
+        }
+    }
+    else
+#endif
     if (F->conditional_count != file->conditional_base)
     {
         front_bail(F, "a conditional without its #endif");
@@ -15309,20 +16423,38 @@ static void front_file_end(TapeFront* F)
     }
     else
     {
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+        if (__builtin_expect(F->cond_span_depth == F->file_depth, 0))
+        {
+            F->cond_span_depth = 0u;
+            CTapeLaneCache* const cache = F->lane_cache;
+            if (!F->bailed && cache != NULL && cache->cond_span_cidx < cache->cond_header_count)
+            {
+                const uint32_t cidx = cache->cond_span_cidx;
+                const TapeCondHeader* const ch = cache->cond_headers + cidx;
+                if (ch->du_count != 0u)
+                {
+                    for (uint32_t di = 0u; di < ch->du_count; di += 1u)
+                    {
+                        cache->cond_ran_du_m[cidx][di] = front_macro_of(F, ch->du_ids[di]);
+                    }
+                    cache->cond_ran_mask |= UINT32_C(1) << cidx;
+                }
+            }
+        }
+#endif
         if (file->guard_state == BUSTER_FRONT_GUARD_CLOSED)
         {
+            front_snap_note_info_mutated(F, file->info);
             F->infos[file->info].guard = file->guard_candidate;
 #if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
             if (F->lane_cache != NULL && file->guard_candidate != 0 && file->info < 512u && F->info_to_cache[file->info] != 0)
             {
                 CTapeLaneCache* const cache = F->lane_cache;
                 const uint32_t cf = F->info_to_cache[file->info] - 1u;
-                if (cache->file_guard_sym[cf] == 0)
+                if (cache->file_guard_id[cf] == 0u)
                 {
-                    const TapeIdents* const tids = &F->tape->idents;
-                    uint16_t gsym = 0u;
-                    (void)tape_cache_name_intern_sym(cache, (const uint8_t*)tape_ident_text(tids, file->guard_candidate), tape_ident_length(tids, file->guard_candidate), &gsym);
-                    cache->file_guard_sym[cf] = gsym;
+                    cache->file_guard_id[cf] = file->guard_candidate;
                 }
             }
             if (__builtin_expect(F->hrec_active, 0))
@@ -15727,10 +16859,24 @@ static __attribute__((noinline)) bool front_try_raw_hex_bytes(TapeFront* F, Fron
                     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                 };
+                static const uint8_t hi_idx6_bytes[64] = {
+                    2, 8, 14, 20, 26, 32, 38, 44, 50, 56, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                };
+                static const uint8_t lo_idx6_bytes[64] = {
+                    3, 9, 15, 21, 27, 33, 39, 45, 51, 57, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                };
                 const __m512i hex_low = _mm512_loadu_si512(hex_low_bytes);
                 const __m512i hex_high = _mm512_loadu_si512(hex_high_bytes);
                 const __m512i hi_idx = _mm512_loadu_si512(hi_idx_bytes);
                 const __m512i lo_idx = _mm512_loadu_si512(lo_idx_bytes);
+                const __m512i hi_idx6 = _mm512_loadu_si512(hi_idx6_bytes);
+                const __m512i lo_idx6 = _mm512_loadu_si512(lo_idx6_bytes);
                 const __m512i b_sp = _mm512_set1_epi8(' ');
                 const __m512i b_nl = _mm512_set1_epi8('\n');
                 const __m512i b_cr = _mm512_set1_epi8('\r');
@@ -15744,6 +16890,11 @@ static __attribute__((noinline)) bool front_try_raw_hex_bytes(TapeFront* F, Fron
                 const uint64_t pos23 = (pos0 << 2) | (pos0 << 3);
                 const uint64_t pos4 = pos0 << 4;
                 const uint64_t no_gap = pos0 | pos1 | (pos0 << 2);
+                const uint64_t s6_pos0 = UINT64_C(0x0041041041041041);
+                const uint64_t s6_pos1 = s6_pos0 << 1;
+                const uint64_t s6_pos23 = (s6_pos0 << 2) | (s6_pos0 << 3);
+                const uint64_t s6_pos4 = s6_pos0 << 4;
+                const uint64_t s6_pos5 = s6_pos0 << 5;
                 const uint8_t* const blob_start = p;
                 const uint32_t out_base = tape->raw_byte_buf_used;
                 uint8_t* const out_ptr = tape->raw_byte_buf + out_base;
@@ -15755,8 +16906,47 @@ static __attribute__((noinline)) bool front_try_raw_hex_bytes(TapeFront* F, Fron
                 {
                     _mm_prefetch((const char*)(p + 1024), _MM_HINT_T0);
                     const __m512i v = _mm512_loadu_si512(p);
-                    const uint64_t ws = (uint64_t)(_mm512_cmpeq_epi8_mask(v, b_sp) | _mm512_cmpeq_epi8_mask(v, b_nl) |
-                                                   _mm512_cmpeq_epi8_mask(v, b_cr) | _mm512_cmpeq_epi8_mask(v, b_tb));
+                    // Direct stride-6 (`0xHH, `) and stride-5 (`0xHH,`) fast paths bypass vpcompressb + pext + pdep (#4638).
+                    const uint64_t m_ws_sp = (uint64_t)_mm512_cmpeq_epi8_mask(v, b_sp);
+                    const uint64_t m_cm_raw = (uint64_t)_mm512_cmpeq_epi8_mask(v, b_cm);
+                    if (__builtin_expect(((m_cm_raw & s6_pos4) == s6_pos4) && ((m_ws_sp & s6_pos5) == s6_pos5), 1))
+                    {
+                        const __m512i nibbles = _mm512_permutex2var_epi8(hex_low, v, hex_high);
+                        const uint64_t m_zero = (uint64_t)_mm512_cmpeq_epi8_mask(v, b_0);
+                        const uint64_t m_x = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_or_si512(v, b_20), b_x);
+                        const uint64_t bad_hex = (uint64_t)_mm512_movepi8_mask(_mm512_or_si512(nibbles, v));
+                        if (__builtin_expect((((~m_zero & s6_pos0) | (~m_x & s6_pos1) | (bad_hex & s6_pos23)) == 0u), 1))
+                        {
+                            const __m128i hi = _mm512_castsi512_si128(_mm512_permutexvar_epi8(hi_idx6, nibbles));
+                            const __m128i lo = _mm512_castsi512_si128(_mm512_permutexvar_epi8(lo_idx6, nibbles));
+                            const __m128i packed = _mm_or_si128(_mm_slli_epi16(hi, 4), lo);
+                            max_vec = _mm_max_epu8(max_vec, _mm_maskz_mov_epi8((__mmask16)0x03ffu, packed));
+                            _mm_storeu_si128((__m128i*)(out_ptr + total), packed);
+                            total += 10u;
+                            p += 60;
+                            continue;
+                        }
+                    }
+                    else if (__builtin_expect((m_cm_raw & pos4) == pos4, 0))
+                    {
+                        const __m512i nibbles = _mm512_permutex2var_epi8(hex_low, v, hex_high);
+                        const uint64_t m_zero = (uint64_t)_mm512_cmpeq_epi8_mask(v, b_0);
+                        const uint64_t m_x = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_or_si512(v, b_20), b_x);
+                        const uint64_t bad_hex = (uint64_t)_mm512_movepi8_mask(_mm512_or_si512(nibbles, v));
+                        if (__builtin_expect((((~m_zero & pos0) | (~m_x & pos1) | (bad_hex & pos23)) == 0u), 1))
+                        {
+                            const __m128i hi = _mm512_castsi512_si128(_mm512_permutexvar_epi8(hi_idx, nibbles));
+                            const __m128i lo = _mm512_castsi512_si128(_mm512_permutexvar_epi8(lo_idx, nibbles));
+                            const __m128i packed = _mm_or_si128(_mm_slli_epi16(hi, 4), lo);
+                            max_vec = _mm_max_epu8(max_vec, _mm_maskz_mov_epi8((__mmask16)0x0fffu, packed));
+                            _mm_storeu_si128((__m128i*)(out_ptr + total), packed);
+                            total += 12u;
+                            p += 60;
+                            continue;
+                        }
+                    }
+                    const uint64_t ws = m_ws_sp | (uint64_t)(_mm512_cmpeq_epi8_mask(v, b_nl) |
+                                                             _mm512_cmpeq_epi8_mask(v, b_cr) | _mm512_cmpeq_epi8_mask(v, b_tb));
                     const uint64_t non_ws = ~ws;
                     if (non_ws == 0)
                     {
@@ -17151,7 +18341,9 @@ static __attribute__((noinline)) void front_macro_isolate(TapeFront* F, uint32_t
                 F->cache_data[F->cache_count + i] = F->obuf[start + i].data;
                 if (front_kind_is_name(F->obuf[start + i].kind))
                 {
-                    front_meta(F, F->obuf[start + i].data)->flags |= BUSTER_FRONT_SLOT_CACHED;
+                    TapeSlot* const cslot = front_meta(F, F->obuf[start + i].data);
+                    front_slot_mark_dirty(F, cslot);
+                    cslot->flags |= BUSTER_FRONT_SLOT_CACHED;
                 }
             }
             F->macros[m].cache_start = F->cache_count;
@@ -17271,7 +18463,9 @@ static __attribute__((noinline)) void front_macro_plan(TapeFront* F, uint32_t m)
             F->cache_data[at + i] = F->obuf[start + i].data;
             if (front_kind_is_name(F->obuf[start + i].kind))
             {
-                front_meta(F, F->obuf[start + i].data)->flags |= BUSTER_FRONT_SLOT_CACHED;
+                TapeSlot* const cslot = front_meta(F, F->obuf[start + i].data);
+                front_slot_mark_dirty(F, cslot);
+                cslot->flags |= BUSTER_FRONT_SLOT_CACHED;
             }
         }
         F->macros[m].cache_start = F->cache_count;
@@ -18485,7 +19679,7 @@ static inline __attribute__((always_inline)) void front_resolve(TapeFront* F)
 // The window's new tokens after its first `kept` (tape->count), to the refill's target or the unit's end, and the
 // padding after them: tape_refill's, and each window of a front on a thread of its own (c_tape_pipe.c), whose windows
 // keep nothing.
-static __attribute__((noinline)) void front_window_fill(TapeFront* F, uint32_t kept)
+static __attribute__((noinline, aligned(64))) void front_window_fill(TapeFront* F, uint32_t kept)
 {
     Tape* const tape = F->tape;
     F->fill_tokens = tape->tokens;
@@ -18559,6 +19753,43 @@ static __attribute__((noinline)) void front_window_fill(TapeFront* F, uint32_t k
     }
 }
 
+#if BUSTER_TAPE_CACHE
+static __attribute__((noinline, cold)) void front_snap_record_seen_tokens(TapeFront* F, uint32_t kept)
+{
+    const Tape* const tape = F->tape;
+    const TapeIdents* const tids = &tape->idents;
+    const TapeSlot* const slots = tids->slots;
+    const uint32_t* const slot_of = tids->slot_of;
+    const uint8_t* const tk = tape->kinds;
+    const uint32_t* const td = tape->data;
+    const uint32_t count = tape->count;
+    const __m512i vident = _mm512_set1_epi8((char)TAPE_IDENT);
+    uint32_t i = kept;
+    while (i + 64u <= count)
+    {
+        uint64_t mask = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512(tk + i), vident);
+        while (mask != 0u)
+        {
+            const uint32_t tid = td[i + (uint32_t)_tzcnt_u64(mask)];
+            tape_cache_seen_bloom_set_hash(F->snap_seen_bloom, tape_ident_slot_hash(tids, slots + slot_of[tid]));
+            mask = _blsr_u64(mask);
+        }
+        i += 64u;
+    }
+    if (i < count)
+    {
+        const __mmask64 tail = _bzhi_u64(UINT64_MAX, count - i);
+        uint64_t mask = (uint64_t)_mm512_mask_cmpeq_epi8_mask(tail, _mm512_maskz_loadu_epi8(tail, tk + i), vident);
+        while (mask != 0u)
+        {
+            const uint32_t tid = td[i + (uint32_t)_tzcnt_u64(mask)];
+            tape_cache_seen_bloom_set_hash(F->snap_seen_bloom, tape_ident_slot_hash(tids, slots + slot_of[tid]));
+            mask = _blsr_u64(mask);
+        }
+    }
+}
+#endif
+
 static uint32_t tape_refill(Tape* tape, uint32_t keep)
 {
     TapeFront* const F = tape_front_of(tape);
@@ -18613,6 +19844,12 @@ static uint32_t tape_refill(Tape* tape, uint32_t keep)
     }
     tape->count = kept;
     front_window_fill(F, kept);
+#if BUSTER_TAPE_CACHE
+    if (__builtin_expect(F->snap_capturing && tape->count > kept, 0))
+    {
+        front_snap_record_seen_tokens(F, kept);
+    }
+#endif
     return tape->count;
 }
 
@@ -18631,6 +19868,7 @@ static __attribute__((noinline, cold)) bool tape_front_lex_raw_func(Tape* tape, 
         if (len <= 4096u && rf.macro_log_pos <= F->macro_log_count &&
             (F->raw_func_text_offset != 0 || (F->raw_func_text_offset = front_text_alloc(F, 4096u)) != 0))
         {
+            front_slot_mark_snap_mutated(F);
             const uint32_t cur_log = F->macro_log_count;
             const uint32_t target_log = rf.macro_log_pos;
             uint8_t* const dst = F->text + F->raw_func_text_offset;
@@ -19048,7 +20286,18 @@ static bool front_predefines_lazy(TapeFront* F, const char* predef_text, uint32_
     {
         const uint8_t* const src = (const uint8_t*)predef_text;
         const uint8_t* const end = src + predef_length;
-        FrontPredefSlot* const slots = (FrontPredefSlot*)front_heap_zero(F, (uint64_t)BUSTER_FRONT_PREDEF_SLOTS * sizeof(FrontPredefSlot), 64);
+        FrontPredefSlot* slots = NULL;
+#if BUSTER_TAPE_CACHE
+        _Static_assert(sizeof(FrontPredefSlot) == sizeof(TapePermPredefSlot), "FrontPredefSlot matches TapePermPredefSlot");
+        if (F->lane_cache != NULL)
+        {
+            slots = (FrontPredefSlot*)F->lane_cache->perm_predef_slots;
+        }
+        else
+#endif
+        {
+            slots = (FrontPredefSlot*)front_heap_zero(F, (uint64_t)BUSTER_FRONT_PREDEF_SLOTS * sizeof(FrontPredefSlot), 64);
+        }
         ok = slots != NULL;
         F->predef_slots = slots;
         bool predef_cache_hit = false;
@@ -19057,13 +20306,17 @@ static bool front_predefines_lazy(TapeFront* F, const char* predef_text, uint32_
             F->lane_cache->predef.text_len == predef_length && F->lane_cache->predef.flt_eval_method == flt_eval_method)
         {
             const TapeCachePredef* const cp = &F->lane_cache->predef;
-            for (uint32_t i = 0; i < BUSTER_FRONT_PREDEF_SLOTS; i += 1u)
+            if (F->lane_cache->perm_predef_count == 0u)
             {
-                slots[i].hash = cp->slots_hash[i];
-                slots[i].info = cp->slots_info[i];
+                for (uint32_t i = 0; i < BUSTER_FRONT_PREDEF_SLOTS; i += 1u)
+                {
+                    slots[i].hash = cp->slots_hash[i];
+                    slots[i].info = cp->slots_info[i];
+                }
             }
             memcpy(F->predef_bloom, cp->bloom, sizeof(F->predef_bloom));
             F->predef_active = 1;
+            front_predefines_replay_perm(F, 0u, F->lane_cache->perm_predef_count);
             for (uint32_t i = 0; ok && i < cp->eager_count; i += 1u)
             {
                 const uint32_t id = tape_intern_id(&F->tape->idents, src + cp->eager_off[i], cp->eager_len[i]);
@@ -19088,6 +20341,10 @@ static bool front_predefines_lazy(TapeFront* F, const char* predef_text, uint32_
                 }
             }
             predef_cache_hit = true;
+        }
+        else if (ok && F->lane_cache != NULL)
+        {
+            memset(slots, 0, (size_t)BUSTER_FRONT_PREDEF_SLOTS * sizeof(FrontPredefSlot));
         }
 #endif
         if (!predef_cache_hit)
@@ -19207,7 +20464,8 @@ static bool front_predefines_lazy(TapeFront* F, const char* predef_text, uint32_
                         const bool check_existing = name_len < 4u || name[0] != '_' || name[1] != '_' || (uint32_t)(name[2] - 'A') >= 26u ||
                                                     (name_len <= 17u && ((built_lens >> name_len) & 1u) != 0 && name[name_len - 1u] == '_' && name[name_len - 2u] == '_');
                         const uint32_t existing = check_existing ? tape_ident_find(&F->tape->idents, name, name_len) : 0u;
-                        if (existing != 0 || name[0] != '_' || name_len < 2u)
+                        const bool is_existing = existing != 0u && (existing <= F->keyword_count || front_macro_of(F, existing) != 0u);
+                        if (is_existing || name[0] != '_' || name_len < 2u)
                         {
                             // Defer eager binds until the whole predefines buffer validates atomically (#3743).
                             ok = eager_count < 16u;
@@ -19461,6 +20719,42 @@ static bool front_small_unit(const CTapeRequest* request, const uint8_t* text, u
     return small || tape_front_small_forced;
 }
 
+// Count `.c"` includes in a non-small main file via a single 1-load/64B AVX-512 byte scan to size unity-build
+// identifier tables proportionally upfront (eliminating 5x tape_idents_grow rehashes on RAD unity builds, #4637).
+static uint32_t front_unity_c_includes(const uint8_t* text, uint64_t size)
+{
+    uint32_t c_includes = 0;
+    const __m512i dot = _mm512_set1_epi8('.');
+    const __m512i ch_c = _mm512_set1_epi8('c');
+    const __m512i quote = _mm512_set1_epi8('"');
+    const uint64_t limit = size > 65536u ? 65536u : size;
+    uint64_t prev_dot = 0;
+    uint64_t prev_c = 0;
+    uint64_t at = 0;
+    for (; at + 64u <= limit; at += 64u)
+    {
+        const __m512i v = _mm512_loadu_si512((const __m512i*)(text + at));
+        const uint64_t md = _mm512_cmpeq_epi8_mask(v, dot);
+        const uint64_t mc = _mm512_cmpeq_epi8_mask(v, ch_c);
+        const uint64_t mq = _mm512_cmpeq_epi8_mask(v, quote);
+        const uint64_t hit = (md & (mc >> 1) & (mq >> 2)) | ((prev_dot >> 62) & (prev_c >> 63) & mq & 1u) | (((prev_dot >> 63) & mc & (mq >> 1)) & 1u);
+        c_includes += (uint32_t)__builtin_popcountll(hit);
+        prev_dot = md;
+        prev_c = mc;
+    }
+    if (at < limit)
+    {
+        const uint64_t valid = _bzhi_u64(~UINT64_C(0), (uint32_t)(limit - at));
+        const __m512i v = _mm512_maskz_loadu_epi8(valid, text + at);
+        const uint64_t md = _mm512_cmpeq_epi8_mask(v, dot) & valid;
+        const uint64_t mc = _mm512_cmpeq_epi8_mask(v, ch_c) & valid;
+        const uint64_t mq = _mm512_cmpeq_epi8_mask(v, quote) & valid;
+        const uint64_t hit = (md & (mc >> 1) & (mq >> 2)) | ((prev_dot >> 62) & (prev_c >> 63) & mq & 1u) | (((prev_dot >> 63) & mc & (mq >> 1)) & 1u);
+        c_includes += (uint32_t)__builtin_popcountll(hit);
+    }
+    return c_includes;
+}
+
 static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* request)
 {
     memset(tape, 0, sizeof(*tape));
@@ -19490,6 +20784,7 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
     // fewer: front_small_unit.)
     uint32_t slots = 8192;
     bool small = false;
+    bool unity = false;
     uint8_t* span = ok ? (uint8_t*)tape_arena_span(arena, BUSTER_FRONT_SPAN_BYTES + BUSTER_FRONT_HUGE) : NULL;
     ok = ok && span != NULL;
     TapeFront* F = NULL;
@@ -19504,12 +20799,43 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
         {
             memcpy(span + main_offset, request->input_text, main_size);
         }
+        else if (main_size != 0 && main_size < BUSTER_FRONT_MAPPED_BYTES)
+        {
+            uint64_t got = 0;
+            while (ok && got < main_size)
+            {
+                const ssize_t n = read(main_fd, span + main_offset + got, main_size - got);
+                if (n > 0)
+                {
+                    got += (uint64_t)n;
+                }
+                else if (n < 0 && errno == EINTR)
+                {
+                    continue;
+                }
+                else
+                {
+                    ok = false;
+                }
+            }
+        }
         else if (main_size != 0)
         {
-            const int pop = main_size >= BUSTER_FRONT_MAPPED_BYTES ? MAP_POPULATE : 0;
-            ok = mmap(span + main_offset, main_size, PROT_READ, MAP_PRIVATE | MAP_FIXED | pop, main_fd, 0) != MAP_FAILED;
+            ok = mmap(span + main_offset, main_size, PROT_READ, MAP_PRIVATE | MAP_FIXED | MAP_POPULATE, main_fd, 0) != MAP_FAILED;
+            if (ok)
+            {
+                (void)madvise(span + main_offset, main_size, MADV_SEQUENTIAL);
+            }
         }
         small = ok && front_small_unit(request, span + main_offset, main_size);
+        const uint32_t c_includes = ok && !small && main_size >= 128u && main_size < BUSTER_TAPE_LARGE_UNIT ? front_unity_c_includes(span + main_offset, main_size) : 0u;
+        unity = c_includes >= 4u;
+        if (unity)
+        {
+            arena->huge = !request->avoid_huge_pages;
+            const uint32_t want_slots = c_includes >= 55u ? 262144u : (c_includes >= 24u ? 131072u : 65536u);
+            slots = slots < want_slots ? want_slots : slots;
+        }
         slots = small ? BUSTER_FRONT_SMALL_SLOTS : slots;
         while ((uint64_t)slots * 160u < main_size)
         {
@@ -19544,7 +20870,7 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
     }
     // The identifier table's first slots are the heap's block after the state, in the huge page the state's first
     // write took, or the base pages after it (tape_idents_init).
-    const bool medium_compact = !small && main_size < 65536u;
+    const bool medium_compact = !small && !unity && main_size < 65536u;
     const uint32_t first_capacity = medium_compact ? 8192u : (slots < BUSTER_TAPE_IDENT_SLOTS_MAX ? slots : BUSTER_TAPE_IDENT_SLOTS_MAX);
     TapeSlot* const first_slots = ok ? (TapeSlot*)front_heap(F, (uint64_t)first_capacity * sizeof(TapeSlot), BUSTER_TAPE_PAGE) : NULL;
     ok = ok && first_slots != NULL && tape_idents_init(&tape->idents, arena, first_capacity, first_slots, !small);
@@ -19567,7 +20893,8 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
         F->info_path_capacity = medium_compact ? 256u : first->info_paths;
         F->info_paths = (uint32_t*)front_heap(F, (uint64_t)F->info_path_capacity * 4u, 64);
         F->names_used = 1;
-        const uint32_t scale = (uint32_t)(main_size >> 10) + 64u;
+        uint32_t scale = (uint32_t)(main_size >> 10) + 64u;
+        scale = unity && scale < 4096u ? 4096u : scale;
         ok = F->includes != NULL && F->info_paths != NULL &&
              front_sink_init(F, &F->raw, medium_compact ? 4096u : first->segment * 2u, true) &&
              front_sink_init(F, &F->line, medium_compact ? 256u : first->line, false) &&
@@ -19664,16 +20991,20 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
         {
             ok = front_builtin_add(F, builtins[i].name, builtins[i].builtin);
         }
-        for (uint32_t i = 0; ok && i < request->directory_count && i < BUSTER_FRONT_DIRECTORIES; i += 1)
+        if (request->prepare_search == NULL)
         {
-            F->directories[i] = request->directories[i];
-            F->directory_lengths[i] = (uint32_t)strlen(request->directories[i]);
-            F->directory_system[i] = request->directory_system != NULL && request->directory_system[i] != 0;
-            F->directory_fds[i] = -2;
-            F->directory_count = i + 1u;
+            for (uint32_t i = 0; ok && i < request->directory_count && i < BUSTER_FRONT_DIRECTORIES; i += 1)
+            {
+                F->directories[i] = request->directories[i];
+                F->directory_lengths[i] = (uint32_t)strlen(request->directories[i]);
+                F->directory_system[i] = request->directory_system != NULL && request->directory_system[i] != 0;
+                F->directory_fds[i] = -2;
+                F->directory_count = i + 1u;
+            }
+            ok = ok && request->directory_count <= BUSTER_FRONT_DIRECTORIES;
+            F->angled_first = request->angled_first <= F->directory_count ? request->angled_first : F->directory_count;
+            F->search_ready = true;
         }
-        ok = ok && request->directory_count <= BUSTER_FRONT_DIRECTORIES;
-        F->angled_first = request->angled_first <= F->directory_count ? request->angled_first : F->directory_count;
     }
     // The unit's texts, entered last first: the main file at the bottom of the stack, the predefines on top.
     if (ok)
@@ -19872,27 +21203,55 @@ static void front_cache_borrow_dirs(TapeFront* F, CTapeLaneCache* cache, const C
         F->directory_name_masks[i] = cache->dir_name_masks[i];
     }
     F->cache_dirs_borrowed = true;
+    F->search_ready = true;
 }
 
-// Initialize TapeFront shell inside cache->spans.front_span with tables sized for a multi-file unit.
+// Restore mutated persistent TapeSlot entries [from_idx .. cache->perm_dirty_count) back to clean state (#4638).
+static inline void tape_front_perm_clean(CTapeLaneCache* cache, uint32_t from_idx)
+{
+    TapeSlot* const slots = cache->perm_idents.slots;
+    const uint32_t* const slot_of = cache->perm_idents.slot_of;
+    const uint32_t* const dirty = cache->perm_dirty_ids;
+    uint32_t* const macro_of = cache->perm_macro_of;
+    const uint32_t kw_count = cache->perm_keyword_count;
+    const uint8_t* const kw_kinds = cache->perm_kw_kinds;
+    const uint32_t n = cache->perm_dirty_count;
+    for (uint32_t i = from_idx; i < n; i += 1u)
+    {
+        if (i + 8u < n)
+        {
+            _mm_prefetch((const char*)(slots + slot_of[dirty[i + 8u]]), _MM_HINT_T0);
+        }
+        const uint32_t id = dirty[i];
+        TapeSlot* const s = slots + slot_of[id];
+        s->kind = id <= kw_count ? kw_kinds[id] : TAPE_IDENT;
+        s->data = id;
+        s->flags = 0u;
+        macro_of[id] = 0u;
+    }
+    cache->perm_dirty_count = from_idx;
+}
+
+// Initialize TapeFront shell inside cache->spans.front_span backed by persistent monotonic lane TapeIdents (#4638).
 // If `for_restore` is true, skip keywords/builtins/predefines (tape_front_snap_restore_front populates them).
-static bool tape_front_open_cached(Tape* tape, TapeArena* arena, const CTapeRequest* request, CTapeLaneCache* cache, const TapePreamblePlan* plan, bool for_restore, uint32_t restore_id_cap)
+static bool tape_front_open_cached(Tape* tape, TapeArena* arena, const CTapeRequest* request, CTapeLaneCache* cache, const TapePreamblePlan* plan, bool for_restore)
 {
     memset(tape, 0, sizeof(*tape));
     tape->arena = arena;
     tape->names = &tape->idents;
     uint8_t* const span = cache->spans.front_span;
     const uint64_t heap_start = BUSTER_TAPE_CACHE_HEAP_START;
+    const uint64_t unit_heap = BUSTER_TAPE_CACHE_UNIT_HEAP;
     bool ok = span != NULL;
     if (ok && !cache->spans.front_huge_ready && arena->huge_way != BUSTER_TAPE_HUGE_NONE)
     {
         (void)tape_huge_span(span + heap_start, BUSTER_FRONT_SPAN_BYTES - heap_start, tape_arena_huge_way(arena));
         cache->spans.front_huge_ready = true;
     }
-    TapeFront* const F = ok ? (TapeFront*)(span + heap_start + 64u) : NULL;
+    TapeFront* const F = ok ? (TapeFront*)(span + unit_heap + 64u) : NULL;
     if (ok)
     {
-        memset(F, 0, sizeof(*F));
+        memset(F, 0, offsetof(TapeFront, files));
         F->tape = tape;
         F->arena = arena;
         F->request = request;
@@ -19901,49 +21260,116 @@ static bool tape_front_open_cached(Tape* tape, TapeArena* arena, const CTapeRequ
 #if BUSTER_TAPE_REPORT
         F->report_include_at = BUSTER_TAPE_PLACE_NONE;
 #endif
-        F->heap_used = heap_start + 64u + sizeof(TapeFront);
+        F->heap_used = unit_heap + 64u + sizeof(TapeFront);
         F->heap_limit = BUSTER_FRONT_SPAN_BYTES;
         F->main_offset = (uint32_t)BUSTER_TAPE_CACHE_MAIN_OFFSET;
         F->small_base_pages = false;
         F->lane_cache = cache;
         tape->front = F;
     }
-    uint32_t first_capacity = for_restore && restore_id_cap >= 2048u ? restore_id_cap : 16384u;
-    const bool use_ident_span = first_capacity >= 8192u;
-    TapeSlot* const first_slots = (ok && !use_ident_span) ? (TapeSlot*)front_heap_zero(F, (uint64_t)first_capacity * sizeof(TapeSlot), BUSTER_TAPE_PAGE) : NULL;
-    ok = ok && (use_ident_span || first_slots != NULL) && tape_idents_init(&tape->idents, arena, first_capacity, first_slots, false);
+    if (ok && !cache->perm_ready)
+    {
+        ok = tape_idents_init(&cache->perm_idents, arena, 8192u, NULL, false) &&
+             tape_idents_keywords(&cache->perm_idents, !request->no_gnu_keywords, request->c23, !request->c89);
+        if (ok)
+        {
+            cache->perm_keyword_count = cache->perm_idents.count;
+            const uint32_t kw_lim = cache->perm_keyword_count < 256u ? cache->perm_keyword_count : 255u;
+            for (uint32_t kid = 1u; kid <= kw_lim; kid += 1u)
+            {
+                cache->perm_kw_kinds[kid] = tape_ident_kind(&cache->perm_idents, kid);
+            }
+            cache->perm_id_defined = tape_intern(&cache->perm_idents, "defined", 7);
+            cache->perm_id_va_args = tape_intern(&cache->perm_idents, "__VA_ARGS__", 11);
+            cache->perm_id_va_opt = tape_intern(&cache->perm_idents, "__VA_OPT__", 10);
+            ok = cache->perm_id_defined != 0u && cache->perm_id_va_args != 0u && cache->perm_id_va_opt != 0u;
+            if (ok)
+            {
+                cache->perm_dirty_count = 0u;
+                cache->perm_active_snap = UINT32_MAX;
+                cache->perm_snap_dirty_mark = 0u;
+                cache->perm_snap_macro_count = 0u;
+                cache->perm_snap_mutated = false;
+                cache->perm_ready = true;
+            }
+        }
+    }
     if (ok)
     {
+        TapeLaneSpans* const ls = &cache->spans;
+        if (!for_restore)
+        {
+            if (cache->perm_dirty_count != 0u)
+            {
+                tape_front_perm_clean(cache, 0u);
+                cache->perm_active_snap = UINT32_MAX;
+                cache->perm_snap_dirty_mark = 0u;
+                cache->perm_snap_macro_count = 0u;
+                cache->perm_snap_mutated = false;
+            }
+            cache->front_active_snap = UINT32_MAX;
+            cache->front_snap_macro_count = 0u;
+            cache->front_snap_info_count = 0u;
+            cache->front_snap_dirty_macro_count = 0u;
+            cache->front_snap_slot_undo_count = 0u;
+            cache->front_snap_macros_overflow = false;
+            cache->front_snap_infos_mutated = true;
+            cache->front_snap_info_paths_dirty = true;
+            cache->front_snap_bloom_dirty = true;
+            cache->front_snap_arrays_detached = false;
+        }
+        tape->idents = cache->perm_idents;
+        tape->idents.arena = arena;
         front_tables(F);
         const bool tiny = plan->main_size < 16384u;
         F->window_target = tiny ? 4096u : front_large_sizes.window;
         F->segment_target = tiny ? 2048u : front_large_sizes.segment;
-        F->include_capacity = 128u;
-        F->includes = (FrontIncludeEntry*)front_heap_zero(F, (uint64_t)F->include_capacity * sizeof(FrontIncludeEntry), 64);
+        F->includes = (FrontIncludeEntry*)ls->front_includes;
+        F->include_capacity = BUSTER_TAPE_CACHE_FRONT_INCLUDES_CAP;
+        if (cache->front_includes_dirty)
+        {
+            memset(ls->front_includes, 0, (size_t)BUSTER_TAPE_CACHE_FRONT_INCLUDES_CAP * sizeof(FrontIncludeEntry));
+            cache->front_includes_dirty = false;
+        }
+        F->info_paths = ls->front_info_paths;
         F->info_path_capacity = 256u;
-        F->info_paths = (uint32_t*)front_heap_zero(F, (uint64_t)F->info_path_capacity * 4u, 64);
+        if (!for_restore)
+        {
+            memset(F->info_paths, 0, (size_t)F->info_path_capacity * 4u);
+        }
+        F->names = ls->front_names;
+        F->names_capacity = BUSTER_TAPE_CACHE_FRONT_NAMES_CAP;
         F->names_used = 1;
-        ok = F->includes != NULL && F->info_paths != NULL &&
-             front_sink_init(F, &F->raw, tiny ? 2048u : 4096u, true) &&
+        F->macros = (FrontMacro*)ls->front_macros;
+        F->macro_capacity = BUSTER_TAPE_CACHE_FRONT_MACROS_CAP;
+        F->body_kinds = ls->front_body_kinds;
+        F->body_flags = ls->front_body_flags;
+        F->body_data = ls->front_body_data;
+        F->body_spell = ls->front_body_spell;
+        F->body_capacity = BUSTER_TAPE_CACHE_FRONT_BODY_CAP;
+        F->parameter_ids = ls->front_param_ids;
+        F->parameter_capacity = BUSTER_TAPE_CACHE_FRONT_PARAM_CAP;
+        F->infos = (FrontFileInfo*)ls->front_infos;
+        F->info_capacity = BUSTER_TAPE_CACHE_FRONT_INFOS_CAP;
+        tape->numbers = (TapeNumber*)ls->front_numbers;
+        tape->number_capacity = BUSTER_TAPE_CACHE_FRONT_NUMBERS_CAP;
+        tape->strings = (TapeString*)ls->front_strings;
+        tape->string_capacity = BUSTER_TAPE_CACHE_FRONT_STRINGS_CAP;
+        tape->string_bytes = ls->front_string_bytes;
+        tape->string_bytes_capacity = BUSTER_TAPE_CACHE_FRONT_STRBYTES_CAP;
+        F->macro_of = cache->perm_macro_of;
+        F->macro_of_capacity = BUSTER_TAPE_CACHE_PERM_IDS_MAX;
+        ok = front_sink_init(F, &F->raw, tiny ? 2048u : 4096u, true) &&
              front_sink_init(F, &F->line, 256u, false) &&
              front_tape_reserve(F, tiny ? 4096u : 16384u) &&
-             front_reserve(F, &F->names, &F->names_capacity, 0, tiny ? 4096u : 8192u, 1, 0) &&
-             front_reserve(F, &F->macros, &F->macro_capacity, 0, tiny ? 256u : 512u, sizeof(FrontMacro), 0) &&
-             front_body_reserve(F, tiny ? 2048u : 4096u) &&
-             front_reserve_zero(F, &F->macro_of, &F->macro_of_capacity, 0, 2048u, 4, 0) &&
              front_reserve(F, &F->xbuf, &F->xbuf_capacity, 0, 256u, sizeof(FrontTok), 0) &&
              front_reserve(F, &F->obuf, &F->obuf_capacity, 0, 256u, sizeof(FrontTok), 0) &&
              front_reserve(F, &F->contexts, &F->context_capacity, 0, tiny ? 32u : front_large_sizes.contexts, sizeof(FrontContext), 0) &&
              front_reserve(F, &F->frames, &F->frame_capacity, 0, tiny ? 64u : front_large_sizes.frames, sizeof(FrontFrame), 0) &&
              front_reserve(F, &F->ranges, &F->range_capacity, 0, 64u, 4, 0) &&
-             front_reserve(F, &tape->numbers, &tape->number_capacity, 0, 128u, sizeof(TapeNumber), 0) &&
-             front_reserve(F, &tape->strings, &tape->string_capacity, 0, 128u, sizeof(TapeString), 0) &&
-             front_reserve(F, &tape->string_bytes, &tape->string_bytes_capacity, 0, 1024u, 1, 64) &&
-             front_reserve(F, &F->infos, &F->info_capacity, 0, 64u, sizeof(FrontFileInfo), 0) &&
              front_reserve(F, &F->line_toks, &F->line_tok_capacity, 0, 256u, sizeof(FrontTok), 0) &&
-             front_reserve(F, &F->parameter_ids, &F->parameter_capacity, 0, 256u, 4, 0) &&
              front_cache_reserve(F, tiny ? 512u : 1024u);
-        if (ok)
+        if (ok && !for_restore)
         {
             F->macros[0] = (FrontMacro){ 0 };
             F->names[0] = 0;
@@ -19957,51 +21383,45 @@ static bool tape_front_open_cached(Tape* tape, TapeArena* arena, const CTapeRequ
     }
     if (ok && !for_restore)
     {
-        ok = tape_idents_keywords(&tape->idents, !request->no_gnu_keywords, request->c23, !request->c89);
-        if (ok)
+        F->keyword_count = cache->perm_keyword_count;
+        F->id_defined = cache->perm_id_defined;
+        F->id_va_args = cache->perm_id_va_args;
+        F->id_va_opt = cache->perm_id_va_opt;
+        static const struct { const char* name; uint32_t builtin; } builtins[] = {
+            { "__FILE__", FRONT_BUILTIN_FILE },
+            { "__LINE__", FRONT_BUILTIN_LINE },
+            { "__COUNTER__", FRONT_BUILTIN_COUNTER },
+            { "__DATE__", FRONT_BUILTIN_DATE },
+            { "__TIME__", FRONT_BUILTIN_TIME },
+            { "__BASE_FILE__", FRONT_BUILTIN_BASE_FILE },
+            { "__FILE_NAME__", FRONT_BUILTIN_FILE_NAME },
+            { "__INCLUDE_LEVEL__", FRONT_BUILTIN_INCLUDE_LEVEL },
+            { "__TIMESTAMP__", FRONT_BUILTIN_UNSUPPORTED },
+            { "__has_cpp_attribute", FRONT_BUILTIN_UNSUPPORTED },
+            { "__has_warning", FRONT_BUILTIN_UNSUPPORTED },
+            { "__has_embed", FRONT_BUILTIN_UNSUPPORTED },
+            { "__is_identifier", FRONT_BUILTIN_UNSUPPORTED },
+            { "__has_include", FRONT_BUILTIN_HAS_INCLUDE },
+            { "__has_include_next", FRONT_BUILTIN_HAS_INCLUDE_NEXT },
+            { "_Pragma", FRONT_BUILTIN_PRAGMA },
+            { "__has_attribute", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_HAS_ATTRIBUTE },
+            { "__has_builtin", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_HAS_BUILTIN },
+            { "__has_feature", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_HAS_FEATURE },
+            { "__has_extension", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_HAS_EXTENSION },
+            { "__has_c_attribute", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_HAS_C_ATTRIBUTE },
+            { "__has_declspec_attribute", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_HAS_DECLSPEC_ATTRIBUTE },
+            { "__has_constexpr_builtin", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_HAS_CONSTEXPR_BUILTIN },
+            { "__is_target_arch", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_IS_TARGET_ARCH },
+            { "__is_target_vendor", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_IS_TARGET_VENDOR },
+            { "__is_target_os", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_IS_TARGET_OS },
+            { "__is_target_environment", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_IS_TARGET_ENVIRONMENT },
+            { "__is_target_variant_os", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_IS_TARGET_VARIANT_OS },
+            { "__is_target_variant_environment", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_IS_TARGET_VARIANT_ENVIRONMENT },
+            { "__building_module", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_BUILDING_MODULE },
+        };
+        for (uint32_t i = 0; ok && i < sizeof(builtins) / sizeof(builtins[0]); i += 1u)
         {
-            F->keyword_count = tape->idents.count;
-            TapeIdents* const idents = &tape->idents;
-            F->id_defined = tape_intern(idents, "defined", 7);
-            F->id_va_args = tape_intern(idents, "__VA_ARGS__", 11);
-            F->id_va_opt = tape_intern(idents, "__VA_OPT__", 10);
-            static const struct { const char* name; uint32_t builtin; } builtins[] = {
-                { "__FILE__", FRONT_BUILTIN_FILE },
-                { "__LINE__", FRONT_BUILTIN_LINE },
-                { "__COUNTER__", FRONT_BUILTIN_COUNTER },
-                { "__DATE__", FRONT_BUILTIN_DATE },
-                { "__TIME__", FRONT_BUILTIN_TIME },
-                { "__BASE_FILE__", FRONT_BUILTIN_BASE_FILE },
-                { "__FILE_NAME__", FRONT_BUILTIN_FILE_NAME },
-                { "__INCLUDE_LEVEL__", FRONT_BUILTIN_INCLUDE_LEVEL },
-                { "__TIMESTAMP__", FRONT_BUILTIN_UNSUPPORTED },
-                { "__has_cpp_attribute", FRONT_BUILTIN_UNSUPPORTED },
-                { "__has_warning", FRONT_BUILTIN_UNSUPPORTED },
-                { "__has_embed", FRONT_BUILTIN_UNSUPPORTED },
-                { "__is_identifier", FRONT_BUILTIN_UNSUPPORTED },
-                { "__has_include", FRONT_BUILTIN_HAS_INCLUDE },
-                { "__has_include_next", FRONT_BUILTIN_HAS_INCLUDE_NEXT },
-                { "_Pragma", FRONT_BUILTIN_PRAGMA },
-                { "__has_attribute", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_HAS_ATTRIBUTE },
-                { "__has_builtin", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_HAS_BUILTIN },
-                { "__has_feature", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_HAS_FEATURE },
-                { "__has_extension", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_HAS_EXTENSION },
-                { "__has_c_attribute", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_HAS_C_ATTRIBUTE },
-                { "__has_declspec_attribute", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_HAS_DECLSPEC_ATTRIBUTE },
-                { "__has_constexpr_builtin", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_HAS_CONSTEXPR_BUILTIN },
-                { "__is_target_arch", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_IS_TARGET_ARCH },
-                { "__is_target_vendor", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_IS_TARGET_VENDOR },
-                { "__is_target_os", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_IS_TARGET_OS },
-                { "__is_target_environment", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_IS_TARGET_ENVIRONMENT },
-                { "__is_target_variant_os", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_IS_TARGET_VARIANT_OS },
-                { "__is_target_variant_environment", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_IS_TARGET_VARIANT_ENVIRONMENT },
-                { "__building_module", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_BUILDING_MODULE },
-            };
-            ok = F->id_defined != 0 && F->id_va_args != 0 && F->id_va_opt != 0;
-            for (uint32_t i = 0; ok && i < sizeof(builtins) / sizeof(builtins[0]); i += 1u)
-            {
-                ok = front_builtin_add(F, builtins[i].name, builtins[i].builtin);
-            }
+            ok = front_builtin_add(F, builtins[i].name, builtins[i].builtin);
         }
         if (ok)
         {
@@ -20150,8 +21570,27 @@ static bool tape_front_open_cached(Tape* tape, TapeArena* arena, const CTapeRequ
         }
         else if (ok)
         {
-            if (!front_predefines_lazy(F, request->predefines_text, request->predefines_length, request->flt_eval_method))
+            const char* psrc = request->predefines_text;
+            uint32_t plen = request->predefines_length;
+            if (psrc != NULL && plen != 0u && cache->predef.src_pool_offset == 0u)
             {
+                const uint32_t poff = tape_cache_text_pool_add(cache, (const uint8_t*)psrc, plen);
+                if (poff != 0u)
+                {
+                    cache->predef.src_pool_offset = poff;
+                    cache->predef.src_pool_len = plen;
+                    cache->predef.from_path = false;
+                }
+            }
+            if (cache->predef.src_pool_offset != 0u)
+            {
+                psrc = (const char*)(cache->spans.front_span + cache->predef.src_pool_offset);
+                plen = cache->predef.src_pool_len;
+            }
+            if (!front_predefines_lazy(F, psrc, plen, request->flt_eval_method))
+            {
+                F->predef_active = 0u;
+                F->predef_slots = NULL;
                 char text[64];
                 const int length = snprintf(text, sizeof(text), "#define __FLT_EVAL_METHOD__ %u\n", request->flt_eval_method);
                 ok = front_synthetic(F, "<built-in>", text, (uint64_t)length, true);
@@ -20215,36 +21654,135 @@ static bool tape_cache_resolve_preamble_include(CTapeLaneCache* cache, const cha
     return ok;
 }
 
-static bool tape_front_snap_restore_front(Tape* tape, CTapeLaneCache* cache, const TapePreambleSnap* snap, const TapePreamblePlan* plan, const CTapeRequest* request)
+static __attribute__((noinline)) bool tape_front_snap_load_full(TapeFront* F, Tape* tape, CTapeLaneCache* cache, const TapePreambleSnap* snap, uint32_t snap_idx, const uint8_t* blob)
+{
+    bool ok = front_reserve(F, &F->macros, &F->macro_capacity, 0, snap->macro_count + 64u, sizeof(FrontMacro), 0) &&
+              front_body_reserve(F, snap->body_count + 256u) &&
+              front_reserve(F, &F->parameter_ids, &F->parameter_capacity, 0, snap->parameter_count + 64u, 4, 0) &&
+              front_reserve(F, &F->infos, &F->info_capacity, 0, snap->info_count + 16u, sizeof(FrontFileInfo), 0) &&
+              front_reserve(F, &F->names, &F->names_capacity, 0, snap->names_used + 1024u, 1, 0) &&
+              front_reserve(F, &tape->numbers, &tape->number_capacity, 0, snap->number_count + 64u, sizeof(TapeNumber), 0) &&
+              front_reserve(F, &tape->strings, &tape->string_capacity, 0, snap->string_count + 64u, sizeof(TapeString), 0) &&
+              front_reserve(F, &tape->string_bytes, &tape->string_bytes_capacity, 0, snap->string_bytes_used + 1024u, 1, 64);
+    if (ok)
+    {
+        memcpy(F->macros, blob + snap->front_macros_off, (size_t)snap->macro_count * sizeof(FrontMacro));
+        if (snap->body_count != 0)
+        {
+            memcpy(F->body_kinds, blob + snap->front_body_kinds_off, snap->body_count);
+            memcpy(F->body_flags, blob + snap->front_body_flags_off, snap->body_count);
+            memcpy(F->body_data, blob + snap->front_body_data_off, (size_t)snap->body_count * 4u);
+            memcpy(F->body_spell, blob + snap->front_body_spell_off, (size_t)snap->body_count * 4u);
+        }
+        if (snap->parameter_count != 0)
+        {
+            memcpy(F->parameter_ids, blob + snap->front_param_ids_off, (size_t)snap->parameter_count * 4u);
+        }
+        memcpy(F->infos, blob + snap->front_infos_off, (size_t)snap->info_count * sizeof(FrontFileInfo));
+        memcpy(F->names, blob + snap->front_names_off, snap->names_used);
+        if (snap->number_count != 0)
+        {
+            memcpy(tape->numbers, blob + snap->front_numbers_off, (size_t)snap->number_count * sizeof(TapeNumber));
+        }
+        if (snap->string_count != 0)
+        {
+            memcpy(tape->strings, blob + snap->front_strings_off, (size_t)snap->string_count * sizeof(TapeString));
+        }
+        if (snap->string_bytes_used != 0)
+        {
+            memcpy(tape->string_bytes, blob + snap->front_string_bytes_off, snap->string_bytes_used);
+        }
+        cache->front_active_snap = snap_idx;
+        cache->front_snap_epoch = snap->epoch + 1u;
+        cache->front_snap_macro_count = snap->macro_count;
+        cache->front_snap_info_count = snap->info_count;
+        cache->front_snap_dirty_macro_count = 0u;
+        cache->front_snap_macros_overflow = false;
+        cache->front_snap_infos_mutated = false;
+        cache->front_snap_info_paths_dirty = true;
+        cache->front_snap_bloom_dirty = true;
+        cache->front_snap_arrays_detached = false;
+        F->epoch = cache->front_snap_epoch;
+    }
+    return ok;
+}
+
+static bool tape_front_snap_restore_front(Tape* tape, CTapeLaneCache* cache, const TapePreambleSnap* snap, uint32_t snap_idx, const TapePreamblePlan* plan, const CTapeRequest* request)
 {
     TapeFront* const F = tape_front_of(tape);
     const uint8_t* const blob = cache->blob_pool + snap->blob_offset;
     TapeIdents* const idents = &tape->idents;
-    bool ok = idents->capacity == snap->id_capacity;
+    bool ok = cache->perm_ready && idents->slots != NULL;
+    bool front_same = false;
     if (ok)
     {
-        if (snap->id_count != 0)
+        // O(delta) persistent lane TapeSlot + macro_of restore (zero slot_of/bytes/macro_of copies, #4638).
+        const bool same_snap = snap_idx != UINT32_MAX && snap_idx == cache->perm_active_snap &&
+                               !cache->perm_snap_mutated && cache->perm_snap_dirty_mark <= cache->perm_dirty_count;
+        if (same_snap)
         {
-            memcpy(idents->slot_of, blob + snap->id_slot_of_off, (size_t)(snap->id_count + 1u) * sizeof(uint32_t));
-            const TapeSlot* const live = (const TapeSlot*)(blob + snap->id_slots_off);
-            for (uint32_t id = 1u; id <= snap->id_count; id += 1u)
+            const uint32_t uc = cache->front_snap_slot_undo_count;
+            if (uc != 0u)
             {
-                idents->slots[idents->slot_of[id]] = live[id - 1u];
+                TapeSlot* const dst_slots = idents->slots;
+                const uint32_t* const dst_slot_of = idents->slot_of;
+                for (uint32_t i = uc; i > 0u; i -= 1u)
+                {
+                    const TapeSnapSlot su = cache->front_snap_slot_undo[i - 1u];
+                    TapeSlot* const s = dst_slots + dst_slot_of[su.id];
+                    s->kind = su.kind;
+                    s->data = su.data;
+                    s->flags = su.flags;
+                }
+                cache->front_snap_slot_undo_count = 0u;
+            }
+            if (cache->perm_dirty_count > cache->perm_snap_dirty_mark)
+            {
+                tape_front_perm_clean(cache, cache->perm_snap_dirty_mark);
             }
         }
-        memcpy(idents->bytes, blob + snap->id_bytes_off, snap->id_bytes_used);
-        idents->count = snap->id_count;
-        idents->bytes_used = snap->id_bytes_used;
-
-        ok = front_reserve(F, &F->macros, &F->macro_capacity, 0, snap->macro_count + 64u, sizeof(FrontMacro), 0) &&
-             front_reserve_zero(F, &F->macro_of, &F->macro_of_capacity, 0, snap->id_count + 256u, 4, 0) &&
-             front_body_reserve(F, snap->body_count + 256u) &&
-             front_reserve(F, &F->parameter_ids, &F->parameter_capacity, 0, snap->parameter_count + 64u, 4, 0) &&
-             front_reserve(F, &F->infos, &F->info_capacity, 0, snap->info_count + 16u, sizeof(FrontFileInfo), 0) &&
-             front_reserve(F, &F->names, &F->names_capacity, 0, snap->names_used + 1024u, 1, 0) &&
-             front_reserve(F, &tape->numbers, &tape->number_capacity, 0, snap->number_count + 64u, sizeof(TapeNumber), 0) &&
-             front_reserve(F, &tape->strings, &tape->string_capacity, 0, snap->string_count + 64u, sizeof(TapeString), 0) &&
-             front_reserve(F, &tape->string_bytes, &tape->string_bytes_capacity, 0, snap->string_bytes_used + 1024u, 1, 64);
+        else
+        {
+            cache->front_snap_slot_undo_count = 0u;
+            if (cache->perm_dirty_count != 0u)
+            {
+                tape_front_perm_clean(cache, 0u);
+            }
+            const uint32_t sc = snap->snap_slot_count;
+            if (sc != 0u)
+            {
+                const TapeSnapSlot* const sslots = (const TapeSnapSlot*)(blob + snap->snap_slots_off);
+                TapeSlot* const dst_slots = idents->slots;
+                const uint32_t* const dst_slot_of = idents->slot_of;
+                uint32_t* const macro_of = cache->perm_macro_of;
+                uint32_t* const dirty = cache->perm_dirty_ids;
+                for (uint32_t i = 0u; i < sc; i += 1u)
+                {
+                    if (i + 8u < sc)
+                    {
+                        _mm_prefetch((const char*)(dst_slots + dst_slot_of[sslots[i + 8u].id]), _MM_HINT_T0);
+                    }
+                    const TapeSnapSlot ss = sslots[i];
+                    TapeSlot* const s = dst_slots + dst_slot_of[ss.id];
+                    s->kind = ss.kind;
+                    s->data = ss.data;
+                    s->flags = (uint8_t)(ss.flags | BUSTER_FRONT_SLOT_DIRTY);
+                    macro_of[ss.id] = ss.macro_idx;
+                    dirty[i] = ss.id;
+                }
+            }
+            cache->perm_dirty_count = sc;
+            cache->perm_active_snap = snap_idx;
+            cache->perm_snap_dirty_mark = sc;
+            cache->perm_snap_macro_count = snap->macro_count;
+            cache->perm_snap_mutated = false;
+        }
+        front_same = same_snap && snap_idx == cache->front_active_snap &&
+                     !cache->front_snap_arrays_detached && cache->front_snap_epoch < UINT32_MAX - 16u;
+        if (!front_same)
+        {
+            ok = tape_front_snap_load_full(F, tape, cache, snap, snap_idx, blob);
+        }
     }
     if (ok)
     {
@@ -20253,73 +21791,68 @@ static bool tape_front_snap_restore_front(Tape* tape, CTapeLaneCache* cache, con
         F->id_va_args = snap->id_va_args;
         F->id_va_opt = snap->id_va_opt;
         F->macro_count = snap->macro_count;
-        memcpy(F->macros, blob + snap->front_macros_off, (size_t)snap->macro_count * sizeof(FrontMacro));
-        memcpy(F->macro_of, blob + snap->front_macro_of_off, (size_t)(snap->id_count + 1u) * sizeof(uint32_t));
         F->body_count = snap->body_count;
-        if (snap->body_count != 0)
-        {
-            memcpy(F->body_kinds, blob + snap->front_body_kinds_off, snap->body_count);
-            memcpy(F->body_flags, blob + snap->front_body_flags_off, snap->body_count);
-            memcpy(F->body_data, blob + snap->front_body_data_off, (size_t)snap->body_count * 4u);
-            memcpy(F->body_spell, blob + snap->front_body_spell_off, (size_t)snap->body_count * 4u);
-        }
         F->parameter_count = snap->parameter_count;
-        if (snap->parameter_count != 0)
-        {
-            memcpy(F->parameter_ids, blob + snap->front_param_ids_off, (size_t)snap->parameter_count * 4u);
-        }
         F->info_count = snap->info_count;
-        memcpy(F->infos, blob + snap->front_infos_off, (size_t)snap->info_count * sizeof(FrontFileInfo));
         F->names_used = snap->names_used;
-        memcpy(F->names, blob + snap->front_names_off, snap->names_used);
         tape->number_count = snap->number_count;
-        if (snap->number_count != 0)
-        {
-            memcpy(tape->numbers, blob + snap->front_numbers_off, (size_t)snap->number_count * sizeof(TapeNumber));
-        }
         tape->string_count = snap->string_count;
-        if (snap->string_count != 0)
-        {
-            memcpy(tape->strings, blob + snap->front_strings_off, (size_t)snap->string_count * sizeof(TapeString));
-        }
         tape->string_bytes_used = snap->string_bytes_used;
-        if (snap->string_bytes_used != 0)
+        if (front_same)
         {
-            memcpy(tape->string_bytes, blob + snap->front_string_bytes_off, snap->string_bytes_used);
+            if (cache->front_snap_macros_overflow)
+            {
+                memcpy(F->macros, blob + snap->front_macros_off, (size_t)snap->macro_count * sizeof(FrontMacro));
+            }
+            else if (cache->front_snap_dirty_macro_count != 0u)
+            {
+                const FrontMacro* const src_m = (const FrontMacro*)(blob + snap->front_macros_off);
+                const uint32_t dmc = cache->front_snap_dirty_macro_count;
+                for (uint32_t i = 0u; i < dmc; i += 1u)
+                {
+                    const uint32_t m = cache->front_snap_dirty_macros[i];
+                    F->macros[m] = src_m[m];
+                }
+            }
+            cache->front_snap_dirty_macro_count = 0u;
+            cache->front_snap_macros_overflow = false;
+            if (cache->front_snap_infos_mutated || request->dependencies != NULL)
+            {
+                memcpy(F->infos, blob + snap->front_infos_off, (size_t)snap->info_count * sizeof(FrontFileInfo));
+                cache->front_snap_infos_mutated = false;
+            }
+            cache->front_snap_epoch += 1u;
+            F->epoch = cache->front_snap_epoch;
         }
-        // Bump epoch so stale per-macro expansion caches are invalidated cleanly.
-        F->epoch = snap->epoch + 1u;
         F->pack = snap->pack;
         F->pack_depth = snap->pack_depth;
         memcpy(F->pack_stack, snap->pack_stack, sizeof(F->pack_stack));
         F->predef_active = snap->predef_active;
         F->predef_flt_eval = snap->predef_flt_eval;
         F->predef_info = snap->predef_info;
-        F->predef_src = request->predefines_path != NULL && cache->predef.src_pool_offset != 0
+        F->predef_src = cache->predef.src_pool_offset != 0
                           ? (cache->spans.front_span + cache->predef.src_pool_offset)
                           : (const uint8_t*)request->predefines_text;
-        F->predef_src_len = request->predefines_path != NULL && cache->predef.src_pool_offset != 0
+        F->predef_src_len = cache->predef.src_pool_offset != 0
                               ? cache->predef.src_pool_len
                               : request->predefines_length;
-        if (snap->predef_active != 0 && snap->front_predef_slots_off != 0)
+        if (snap->predef_active != 0 && cache->predef.valid)
         {
-            F->predef_slots = (FrontPredefSlot*)front_heap(F, (uint64_t)BUSTER_FRONT_PREDEF_SLOTS * sizeof(FrontPredefSlot), 64);
-            ok = F->predef_slots != NULL;
-            if (ok)
-            {
-                memcpy(F->predef_slots, blob + snap->front_predef_slots_off, (size_t)BUSTER_FRONT_PREDEF_SLOTS * sizeof(FrontPredefSlot));
-                memcpy(F->predef_bloom, blob + snap->front_predef_bloom_off, sizeof(F->predef_bloom));
-            }
+            F->predef_slots = (FrontPredefSlot*)cache->perm_predef_slots;
+            memcpy(F->predef_bloom, cache->predef.bloom, sizeof(F->predef_bloom));
         }
         F->loc_macro_count = snap->loc_macro_count;
         F->loc_checked_to = snap->loc_checked_to;
         F->loc_lut_fallback = snap->loc_lut_fallback;
-        memcpy(F->loc_macro_ids, snap->loc_macro_ids, sizeof(F->loc_macro_ids));
-        memcpy(F->loc_macro_c0, snap->loc_macro_c0, sizeof(F->loc_macro_c0));
-        memcpy(F->loc_macro_c1, snap->loc_macro_c1, sizeof(F->loc_macro_c1));
-        memcpy(F->loc_lut_c0, snap->loc_lut_c0, sizeof(F->loc_lut_c0));
-        memcpy(F->loc_lut_c1, snap->loc_lut_c1, sizeof(F->loc_lut_c1));
-        memcpy(F->loc_lut_c2, snap->loc_lut_c2, sizeof(F->loc_lut_c2));
+        if (snap->loc_macro_count != 0u)
+        {
+            memcpy(F->loc_macro_ids, snap->loc_macro_ids, sizeof(F->loc_macro_ids));
+            memcpy(F->loc_macro_c0, snap->loc_macro_c0, sizeof(F->loc_macro_c0));
+            memcpy(F->loc_macro_c1, snap->loc_macro_c1, sizeof(F->loc_macro_c1));
+            memcpy(F->loc_lut_c0, snap->loc_lut_c0, sizeof(F->loc_lut_c0));
+            memcpy(F->loc_lut_c1, snap->loc_lut_c1, sizeof(F->loc_lut_c1));
+            memcpy(F->loc_lut_c2, snap->loc_lut_c2, sizeof(F->loc_lut_c2));
+        }
         F->bytes_included = snap->bytes_included;
         tape->tokens = snap->tokens_emitted;
 #if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
@@ -20346,7 +21879,7 @@ static bool tape_front_snap_restore_front(Tape* tape, CTapeLaneCache* cache, con
                 memcpy(F->pushed, blob + snap->front_pushed_off, (size_t)snap->pushed_count * 4u);
             }
         }
-        // Patch info[0] to current main file path/stat/size and rebuild info_paths hash table.
+        // Patch info[0] to current main file path/stat/size and sync info_paths (zero-copy when front_same).
         if (ok)
         {
             const uint32_t mlen = (uint32_t)strlen(request->input_path);
@@ -20369,31 +21902,78 @@ static bool tape_front_snap_restore_front(Tape* tape, CTapeLaneCache* cache, con
                     .identified = 1,
                     .once = 0,
                 };
-                for (uint32_t i = 0; ok && i < F->info_count; i += 1u)
+                const uint32_t* const saved_itc = snap->front_info_to_cache_off != 0u ? (const uint32_t*)(blob + snap->front_info_to_cache_off) : NULL;
+#if !BUSTER_TAPE_VARIANT
+                const uint64_t gen_hi = (uint64_t)cache->unit_gen << 32;
+#endif
+                if (front_same && !cache->front_snap_info_paths_dirty)
                 {
-                    ok = front_info_hashed(F, i);
-                    if (ok && i != 0 && i < 512u)
+                    F->info_path_capacity = cache->front_snap_info_path_cap;
+                }
+                else if (snap->front_info_paths_off != 0u && snap->front_info_path_cap != 0u)
+                {
+                    if (snap->front_info_path_cap > BUSTER_TAPE_CACHE_FRONT_INFO_PATHS_CAP)
+                    {
+                        F->info_paths = (uint32_t*)front_heap(F, (uint64_t)snap->front_info_path_cap * 4u, 64);
+                        ok = F->info_paths != NULL;
+                    }
+                    if (ok)
+                    {
+                        F->info_path_capacity = snap->front_info_path_cap;
+                        memcpy(F->info_paths, blob + snap->front_info_paths_off, (size_t)snap->front_info_path_cap * 4u);
+                        cache->front_snap_info_path_cap = snap->front_info_path_cap;
+                        cache->front_snap_info_paths_dirty = false;
+                    }
+                }
+                else
+                {
+                    F->info_path_capacity = 256u;
+                    memset(F->info_paths, 0, (size_t)F->info_path_capacity * 4u);
+                    for (uint32_t i = 1u; ok && i < F->info_count; i += 1u)
+                    {
+                        ok = front_info_hashed(F, i);
+                    }
+                    cache->front_snap_info_path_cap = F->info_path_capacity;
+                    cache->front_snap_info_paths_dirty = false;
+                }
+                const uint32_t itc_lim = F->info_count < 512u ? F->info_count : 512u;
+                for (uint32_t i = 1u; ok && i < itc_lim; i += 1u)
+                {
+                    uint32_t cf_p1 = 0u;
+                    if (saved_itc != NULL)
+                    {
+                        cf_p1 = saved_itc[i];
+                    }
+                    else
                     {
                         const uint32_t cf = tape_cache_file_find_by_path(cache, F->names + F->infos[i].path, F->infos[i].path_length);
-                        F->info_to_cache[i] = cf != UINT32_MAX ? cf + 1u : 0u;
+                        cf_p1 = cf != UINT32_MAX ? cf + 1u : 0u;
                     }
+                    F->info_to_cache[i] = cf_p1;
+#if !BUSTER_TAPE_VARIANT
+                    if (cf_p1 != 0u)
+                    {
+                        cache->unit_cf_to_info[cf_p1 - 1u] = gen_hi | i;
+                    }
+#endif
                 }
 #if !BUSTER_TAPE_VARIANT
-                memset(F->kw_macro_bits, 0, sizeof(F->kw_macro_bits));
-                const uint32_t kw_lim = F->keyword_count < 256u ? F->keyword_count : 255u;
-                for (uint32_t kid = 1u; kid <= kw_lim; kid += 1u)
+                memcpy(F->kw_macro_bits, snap->kw_macro_bits, sizeof(F->kw_macro_bits));
+                if (!front_same || cache->front_snap_bloom_dirty)
                 {
-                    if (front_macro_of(F, kid) != 0)
-                    {
-                        F->kw_macro_bits[kid >> 6] |= UINT64_C(1) << (kid & 63u);
-                    }
+                    memcpy(cache->active_macro_bloom, snap->active_macro_bloom, sizeof(cache->active_macro_bloom));
+                    memcpy(cache->active_macro_bloom256, snap->active_macro_bloom256, sizeof(cache->active_macro_bloom256));
+                    cache->front_snap_bloom_dirty = false;
                 }
-                memcpy(F->active_macro_bloom, snap->active_macro_bloom, sizeof(F->active_macro_bloom));
-                memcpy(F->active_macro_bloom256, snap->active_macro_bloom256, sizeof(F->active_macro_bloom256));
                 F->depth_scanned_tok = 0u;
                 F->cur_brace_depth = 0;
                 F->cur_paren_depth = 0;
+                F->cond_span_depth = 0u;
 #endif
+                if (ok && snap->predef_active != 0 && cache->predef.valid && cache->perm_predef_count > snap->perm_predef_count)
+                {
+                    front_predefines_replay_perm(F, snap->perm_predef_count, cache->perm_predef_count);
+                }
             }
         }
         // Enter main file at plan->resume_offset.
@@ -20457,6 +22037,7 @@ static bool tape_front_define_step(Tape* tape, CTapeLaneCache* cache, const Tape
                     F->snap_watch_ids[F->snap_watch_count] = id;
                     F->snap_watch_count += 1u;
                     TapeIdentMeta* const meta = front_meta(F, id);
+                    front_slot_mark_dirty(F, meta);
                     meta->flags |= BUSTER_FRONT_SLOT_WATCH;
                 }
             }
@@ -20503,13 +22084,14 @@ static bool tape_front_define_step(Tape* tape, CTapeLaneCache* cache, const Tape
     return ok;
 }
 
-static void tape_front_snap_capture_start(Tape* tape, const uint64_t parent_bloom[2])
+static void tape_front_snap_capture_start(Tape* tape, const uint64_t parent_bloom[2], const uint64_t parent_seen[128])
 {
     TapeFront* const F = tape_front_of(tape);
     F->snap_capturing = true;
     F->snap_tainted = false;
     F->snap_missing_bloom[0] = parent_bloom[0];
     F->snap_missing_bloom[1] = parent_bloom[1];
+    memcpy(F->snap_seen_bloom, parent_seen, sizeof(F->snap_seen_bloom));
 }
 
 #if !BUSTER_TAPE_VARIANT
@@ -20611,9 +22193,8 @@ static bool tape_front_snap_eligible(Tape* tape, uint32_t* watch_hit_mask_out, u
         if (F->pushed_count > 64u) { rej |= 1u << 6; }
         if (F->poison_count != 0) { rej |= 1u << 7; }
         if (tape->raw_funcs_count != 0) { rej |= 1u << 8; }
-        if (tape->idents.capacity > BUSTER_TAPE_IDENT_GROWN) { rej |= 1u << 9; }
-        if (tape->idents.count > 8192u) { rej |= 1u << 10; }
-        if (tape->idents.bytes_used > 262144u) { rej |= 1u << 11; }
+        if (F->lane_cache == NULL || !F->lane_cache->perm_ready || F->lane_cache->perm_dirty_count > 4096u) { rej |= 1u << 9; }
+        if (F->macro_of != F->lane_cache->perm_macro_of) { rej |= 1u << 10; }
         if (F->info_count > 256u) { rej |= 1u << 12; }
         if (F->macro_count > 4096u) { rej |= 1u << 13; }
         if (F->body_count > 32768u) { rej |= 1u << 14; }
@@ -20687,31 +22268,67 @@ static inline uint32_t tape_snap_push(uint8_t* blob, uint32_t* off_io, uint32_t 
     return out;
 }
 
-static bool tape_front_snap_capture_front(Tape* tape, TapePreambleSnap* snap, uint8_t* blob, uint32_t blob_cap, uint32_t* off_io, const uint32_t* unread_ids, uint32_t unread_count)
+static bool tape_front_snap_capture_front(Tape* tape, CTapeLaneCache* cache, TapePreambleSnap* snap, uint8_t* blob, uint32_t blob_cap, uint32_t* off_io, const uint32_t* unread_ids, uint32_t unread_count)
 {
     const TapeFront* const F = tape_front_of(tape);
     const TapeIdents* const idents = &tape->idents;
     snap->id_count = idents->count;
-    snap->id_capacity = idents->capacity;
-    snap->id_bytes_used = idents->bytes_used;
-    const uint32_t slots_start = (*off_io + 63u) & ~63u;
-    const uint32_t slots_bytes = idents->count * (uint32_t)sizeof(TapeSlot);
-    if (slots_start + slots_bytes <= blob_cap)
+    memcpy(snap->seen_ident_bloom, F->snap_seen_bloom, sizeof(snap->seen_ident_bloom));
+    // Pack only sparse active TapeSlot + macro_of entries (skipping unread local defines, #4638).
+    const uint32_t slots_start = (*off_io + 15u) & ~15u;
+    uint32_t scount = 0u;
+    bool slots_ok = true;
+    const uint32_t dirty_n = cache->perm_dirty_count;
+    const uint32_t* const dirty = cache->perm_dirty_ids;
+    for (uint32_t i = 0u; slots_ok && i < dirty_n; i += 1u)
     {
-        TapeSlot* const live = (TapeSlot*)(blob + slots_start);
-        for (uint32_t id = 1u; id <= idents->count; id += 1u)
+        const uint32_t id = dirty[i];
+        bool is_unread = false;
+        for (uint32_t u = 0u; u < unread_count; u += 1u)
         {
-            live[id - 1u] = idents->slots[idents->slot_of[id]];
+            if (unread_ids[u] == id)
+            {
+                is_unread = true;
+            }
         }
-        *off_io = slots_start + slots_bytes;
-        snap->id_slots_off = slots_start;
+        if (!is_unread && id != 0u && id <= idents->count)
+        {
+            const TapeSlot* const s = idents->slots + idents->slot_of[id];
+            const uint32_t m = front_macro_of(F, id);
+            const uint8_t fl = (uint8_t)(s->flags & (uint8_t)~(BUSTER_FRONT_SLOT_WATCH | BUSTER_FRONT_SLOT_CACHED | BUSTER_FRONT_SLOT_DIRTY));
+            if (fl != 0u || m != 0u)
+            {
+                if (slots_start + (scount + 1u) * (uint32_t)sizeof(TapeSnapSlot) <= blob_cap)
+                {
+                    TapeSnapSlot* const dst = (TapeSnapSlot*)(blob + slots_start) + scount;
+                    *dst = (TapeSnapSlot){
+                        .id = id,
+                        .data = s->data,
+                        .macro_idx = m,
+                        .kind = s->kind,
+                        .flags = fl,
+                        .pad = 0u,
+                    };
+                    scount += 1u;
+                    if (i >= cache->perm_snap_dirty_mark)
+                    {
+                        tape_cache_seen_bloom_set_hash(snap->seen_ident_bloom, tape_ident_slot_hash(idents, s));
+                    }
+                }
+                else
+                {
+                    slots_ok = false;
+                }
+            }
+        }
     }
-    else
+    snap->snap_slot_count = scount;
+    snap->snap_slots_off = slots_ok ? (scount != 0u ? slots_start : 0u) : UINT32_MAX;
+    snap->perm_predef_count = cache->perm_predef_count;
+    if (slots_ok && scount != 0u)
     {
-        snap->id_slots_off = UINT32_MAX;
+        *off_io = slots_start + scount * (uint32_t)sizeof(TapeSnapSlot);
     }
-    snap->id_slot_of_off = tape_snap_push(blob, off_io, blob_cap, idents->slot_of, (idents->count + 1u) * 4u, 8u);
-    snap->id_bytes_off = tape_snap_push(blob, off_io, blob_cap, idents->bytes, idents->bytes_used, 16u);
 
     snap->keyword_count = F->keyword_count;
     snap->id_defined = F->id_defined;
@@ -20748,15 +22365,25 @@ static bool tape_front_snap_capture_front(Tape* tape, TapePreambleSnap* snap, ui
     snap->any_once = (uint8_t)F->any_once;
     snap->nonnull_open = (uint8_t)F->nonnull_open;
 #if !BUSTER_TAPE_VARIANT
-    memcpy(snap->active_macro_bloom, F->active_macro_bloom, sizeof(snap->active_macro_bloom));
-    memcpy(snap->active_macro_bloom256, F->active_macro_bloom256, sizeof(snap->active_macro_bloom256));
+    memcpy(snap->active_macro_bloom, cache->active_macro_bloom, sizeof(snap->active_macro_bloom));
+    memcpy(snap->active_macro_bloom256, cache->active_macro_bloom256, sizeof(snap->active_macro_bloom256));
+    memcpy(snap->kw_macro_bits, F->kw_macro_bits, sizeof(snap->kw_macro_bits));
 #else
     memset(snap->active_macro_bloom, 0xff, sizeof(snap->active_macro_bloom));
     memset(snap->active_macro_bloom256, 0xff, sizeof(snap->active_macro_bloom256));
+    memset(snap->kw_macro_bits, 0, sizeof(snap->kw_macro_bits));
+    const uint32_t kw_lim = F->keyword_count < 256u ? F->keyword_count : 255u;
+    for (uint32_t kid = 1u; kid <= kw_lim; kid += 1u)
+    {
+        if (front_macro_of(F, kid) != 0)
+        {
+            snap->kw_macro_bits[kid >> 6] |= UINT64_C(1) << (kid & 63u);
+        }
+    }
 #endif
 
     snap->front_macros_off = tape_snap_push(blob, off_io, blob_cap, F->macros, F->macro_count * (uint32_t)sizeof(FrontMacro), 8u);
-    snap->front_macro_of_off = tape_snap_push(blob, off_io, blob_cap, F->macro_of, (idents->count + 1u) * 4u, 8u);
+    snap->front_macro_of_off = 0u;
     snap->front_body_kinds_off = F->body_count != 0 ? tape_snap_push(blob, off_io, blob_cap, F->body_kinds, F->body_count, 8u) : 0u;
     snap->front_body_flags_off = F->body_count != 0 ? tape_snap_push(blob, off_io, blob_cap, F->body_flags, F->body_count, 8u) : 0u;
     snap->front_body_data_off = F->body_count != 0 ? tape_snap_push(blob, off_io, blob_cap, F->body_data, F->body_count * 4u, 8u) : 0u;
@@ -20769,12 +22396,8 @@ static bool tape_front_snap_capture_front(Tape* tape, TapePreambleSnap* snap, ui
     snap->front_numbers_off = tape->number_count != 0 ? tape_snap_push(blob, off_io, blob_cap, tape->numbers, tape->number_count * (uint32_t)sizeof(TapeNumber), 8u) : 0u;
     snap->front_strings_off = tape->string_count != 0 ? tape_snap_push(blob, off_io, blob_cap, tape->strings, tape->string_count * (uint32_t)sizeof(TapeString), 8u) : 0u;
     snap->front_string_bytes_off = tape->string_bytes_used != 0 ? tape_snap_push(blob, off_io, blob_cap, tape->string_bytes, tape->string_bytes_used, 16u) : 0u;
-    snap->front_predef_slots_off = F->predef_active != 0 && F->predef_slots != NULL
-                                     ? tape_snap_push(blob, off_io, blob_cap, F->predef_slots, (uint32_t)(BUSTER_FRONT_PREDEF_SLOTS * sizeof(FrontPredefSlot)), 16u)
-                                     : 0u;
-    snap->front_predef_bloom_off = F->predef_active != 0 && F->predef_slots != NULL
-                                     ? tape_snap_push(blob, off_io, blob_cap, F->predef_bloom, (uint32_t)sizeof(F->predef_bloom), 8u)
-                                     : 0u;
+    snap->front_predef_slots_off = 0u;
+    snap->front_predef_bloom_off = 0u;
 
     // Record -MD non-main dependencies in exact observation order.
     TapeCacheSnapDep sdeps[256];
@@ -20795,16 +22418,49 @@ static bool tape_front_snap_capture_front(Tape* tape, TapePreambleSnap* snap, ui
     }
     snap->dep_count = dc;
     snap->front_deps_off = dc != 0 ? tape_snap_push(blob, off_io, blob_cap, sdeps, dc * (uint32_t)sizeof(TapeCacheSnapDep), 8u) : 0u;
+    const uint32_t itc_count = F->info_count < 512u ? F->info_count : 512u;
+    snap->front_info_to_cache_off = itc_count != 0u ? tape_snap_push(blob, off_io, blob_cap, F->info_to_cache, itc_count * 4u, 4u) : 0u;
 
-    const bool ok = snap->id_slots_off != UINT32_MAX && snap->id_slot_of_off != UINT32_MAX && snap->id_bytes_off != UINT32_MAX &&
-                    snap->front_macros_off != UINT32_MAX && snap->front_macro_of_off != UINT32_MAX &&
+    // Pre-build F->info_paths hash table for infos[1..info_count-1] so restore needs only 1 memcpy + 1 hash for info[0] (#4638).
+    snap->front_info_path_cap = 0u;
+    snap->front_info_paths_off = 0u;
+    if (F->info_count > 1u && F->info_path_capacity <= 1024u)
+    {
+        uint32_t ipcap = 256u;
+        while ((F->info_count + 1u) * 2u > ipcap && ipcap < 1024u)
+        {
+            ipcap *= 2u;
+        }
+        const uint32_t ip_start = (*off_io + 63u) & ~63u;
+        if (ip_start + ipcap * 4u <= blob_cap)
+        {
+            uint32_t* const ipdst = (uint32_t*)(blob + ip_start);
+            memset(ipdst, 0, (size_t)ipcap * 4u);
+            for (uint32_t i = 1u; i < F->info_count; i += 1u)
+            {
+                uint32_t at = front_path_hash(F->names + F->infos[i].path, F->infos[i].path_length) & (ipcap - 1u);
+                while (ipdst[at] != 0u)
+                {
+                    at = (at + 1u) & (ipcap - 1u);
+                }
+                ipdst[at] = i + 1u;
+            }
+            *off_io = ip_start + ipcap * 4u;
+            snap->front_info_path_cap = ipcap;
+            snap->front_info_paths_off = ip_start;
+        }
+    }
+
+    const bool ok = snap->snap_slots_off != UINT32_MAX &&
+                    snap->front_macros_off != UINT32_MAX &&
                     snap->front_infos_off != UINT32_MAX && snap->front_names_off != UINT32_MAX &&
                     snap->front_predef_slots_off != UINT32_MAX && snap->front_predef_bloom_off != UINT32_MAX &&
                     snap->front_body_kinds_off != UINT32_MAX && snap->front_body_flags_off != UINT32_MAX &&
                     snap->front_body_data_off != UINT32_MAX && snap->front_body_spell_off != UINT32_MAX &&
                     snap->front_param_ids_off != UINT32_MAX && snap->front_once_infos_off != UINT32_MAX && snap->front_pushed_off != UINT32_MAX &&
                     snap->front_numbers_off != UINT32_MAX && snap->front_strings_off != UINT32_MAX &&
-                    snap->front_string_bytes_off != UINT32_MAX && snap->front_deps_off != UINT32_MAX;
+                    snap->front_string_bytes_off != UINT32_MAX && snap->front_deps_off != UINT32_MAX &&
+                    snap->front_info_to_cache_off != UINT32_MAX;
     if (ok)
     {
         FrontFileInfo* const binfos = (FrontFileInfo*)(blob + snap->front_infos_off);
@@ -20812,67 +22468,61 @@ static bool tape_front_snap_capture_front(Tape* tape, TapePreambleSnap* snap, ui
         {
             binfos[i].dependency = 0;
         }
-        TapeSlot* const bslots = (TapeSlot*)(blob + snap->id_slots_off);
-        uint32_t* const bmacro_of = (uint32_t*)(blob + snap->front_macro_of_off);
-        // Clear BUSTER_FRONT_SLOT_WATCH on all watched ids in the snapshot.
-        for (uint32_t i = 0; i < F->snap_watch_count; i += 1u)
-        {
-            const uint32_t wid = F->snap_watch_ids[i];
-            if (wid != 0 && wid <= idents->count)
-            {
-                bslots[wid - 1u].flags &= (uint8_t)~BUSTER_FRONT_SLOT_WATCH;
-            }
-        }
-        // Strip unread local preamble defines (e.g. Lua's `#define lapi_c`) so the snapshot is cleanly shareable.
-        for (uint32_t i = 0; i < unread_count; i += 1u)
-        {
-            const uint32_t uid = unread_ids[i];
-            if (uid != 0 && uid <= idents->count)
-            {
-                const uint32_t m = bmacro_of[uid];
-                if (m != 0 && m < F->macro_count)
-                {
-                    TapeSlot* const s = bslots + (uid - 1u);
-                    s->kind = F->macros[m].saved_kind;
-                    s->data = uid;
-                    s->flags &= (uint8_t)~(BUSTER_FRONT_SLOT_MACRO | BUSTER_FRONT_SLOT_WATCH);
-                    bmacro_of[uid] = 0;
-                }
-            }
-        }
     }
     return ok;
 }
 
-static void tape_front_reset_cached(Tape* tape, CTapeLaneCache* cache, uint32_t main_size)
+static void tape_front_reset_cached(Tape* tape, CTapeLaneCache* cache, uint32_t main_size, uint32_t restored_snap)
 {
     TapeFront* const F = tape_front_of(tape);
-    TapeIdents* const idents = &tape->idents;
     uint8_t* const span = cache->spans.front_span;
-    if (idents->slots == (TapeSlot*)cache->spans.ident_span)
+    (void)main_size;
+    (void)restored_snap;
+    if (cache->perm_ready && tape->idents.slots == (TapeSlot*)cache->spans.ident_span)
     {
-        if (F != NULL && idents->count <= 8192u && idents->capacity <= BUSTER_TAPE_IDENT_GROWN)
+        // Persist monotonic TapeIdents state across units on this lane; dirty slot cleanup defers to next open/restore (#4638).
+        cache->perm_idents = tape->idents;
+        if ((F != NULL && F->macro_of != cache->perm_macro_of) ||
+            cache->perm_idents.count >= 55000u || cache->perm_idents.bytes_used >= (UINT32_C(3) << 19))
         {
-            for (uint32_t id = 1u; id <= idents->count; id += 1u)
-            {
-                idents->slots[idents->slot_of[id]] = (TapeSlot){ 0 };
-            }
-        }
-        else
-        {
-            const uint64_t cap_bytes = (uint64_t)(idents->capacity != 0 ? idents->capacity : BUSTER_TAPE_IDENT_SLOTS_MAX) * sizeof(TapeSlot);
-            (void)madvise(cache->spans.ident_span, cap_bytes, MADV_DONTNEED);
-            (void)madvise(cache->spans.ident_aside, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot), MADV_DONTNEED);
+            cache->perm_need_reset = true;
         }
     }
-    (void)main_size;
-    if (idents->bytes_used > (UINT64_C(1) << 19))
+    else
     {
-        const uint64_t zbytes = ((uint64_t)idents->bytes_used + 4095u) & ~UINT64_C(4095);
-        (void)madvise(cache->spans.ident_bytes, zbytes, MADV_DONTNEED);
+        cache->perm_need_reset = true;
     }
     if (F != NULL)
     {
+        const TapeLaneSpans* const ls = &cache->spans;
+        if (F->include_count != 0u || F->includes != (FrontIncludeEntry*)ls->front_includes)
+        {
+            cache->front_includes_dirty = true;
+        }
+        if (F->bailed || tape->bail != NULL ||
+            F->macros != (FrontMacro*)ls->front_macros ||
+            F->body_kinds != ls->front_body_kinds ||
+            F->parameter_ids != ls->front_param_ids ||
+            F->infos != (FrontFileInfo*)ls->front_infos ||
+            F->names != ls->front_names ||
+            tape->numbers != (TapeNumber*)ls->front_numbers ||
+            tape->strings != (TapeString*)ls->front_strings ||
+            tape->string_bytes != ls->front_string_bytes)
+        {
+            cache->front_snap_arrays_detached = true;
+            if (F->bailed || tape->bail != NULL)
+            {
+                cache->perm_snap_mutated = true;
+            }
+        }
+        if (F->info_count != cache->front_snap_info_count || F->info_paths != ls->front_info_paths)
+        {
+            cache->front_snap_info_paths_dirty = true;
+        }
+        if (F->macro_count != cache->front_snap_macro_count || cache->perm_snap_mutated)
+        {
+            cache->front_snap_bloom_dirty = true;
+        }
         const uint64_t heap_start = BUSTER_TAPE_CACHE_HEAP_START;
         const uint64_t heap_used = F->heap_used;
         const uint64_t warm_end = heap_start + BUSTER_TAPE_CACHE_HEAP_HUGE;

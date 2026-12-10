@@ -2548,7 +2548,7 @@ static const TapeTestRefusal tape_test_refusals[] = {
     },
     {
         .name = "inline assembly whose template the assembler refuses (#4247)",
-        .source = "long run(long x)\n{\n    __asm__ volatile(\"outb %%al, %%dx\" : : \"a\"(x), \"d\"(x));\n    return x;\n}\n",
+        .source = "long run(long x)\n{\n    __asm__ volatile(\"vmcall\" : : \"a\"(x), \"d\"(x));\n    return x;\n}\n",
         .reason = "inline assembly the assembler refuses",
     },
     {
@@ -3497,10 +3497,20 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "arguments passed to a function without a prototype (-Wdeprecated-non-prototype)",
         .source = "long twice();\nlong run(long x)\n{\n    return twice(x);\n}\nlong twice(long y)\n{\n    return y * 2;\n}\n",
+        .reason = "arguments passed to a function without a prototype (-Wdeprecated-non-prototype)",
+        .loud = true,
     },
     {
         .name = "a function declared without a prototype and with parameters (-Wdeprecated-non-prototype)",
         .source = "static long twice();\nstatic long twice(long y)\n{\n    return y * 2;\n}\nlong run(long x)\n{\n    return x + twice;\n}\n",
+        .reason = "a function declared without a prototype and with parameters (-Wdeprecated-non-prototype)",
+        .loud = true,
+        .quiet_reason = "pointer",
+    },
+    {
+        .name = "an empty-parameter function definition conflicting with a prototype with parameters (#4641)",
+        .source = "int f(int);\nint f()\n{\n    return 1;\n}\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "an empty-parameter function definition conflicts with a prototype with parameters",
     },
     {
         .name = "a shift of constants as a constant conditional's truth (-Wtautological-constant-compare)",
@@ -5011,6 +5021,73 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "a character pointer added to a character literal (-Wstring-plus-char, #4729)",
+        .source_path = "tests/tape/string-plus-char/pointer-plus-char.c",
+        .reason = "-Wstring-plus-char",
+        .loud = true,
+    },
+    {
+        .name = "a character array added to a character literal (-Wstring-plus-char, #4729)",
+        .source_path = "tests/tape/string-plus-char/array-plus-char.c",
+        .reason = "-Wstring-plus-char",
+        .loud = true,
+    },
+    {
+        .name = "a character literal added to a character pointer (-Wstring-plus-char, #4729)",
+        .source_path = "tests/tape/string-plus-char/char-plus-pointer.c",
+        .reason = "-Wstring-plus-char",
+        .loud = true,
+    },
+    {
+        .name = "a character pointer added to a null character literal (-Wstring-plus-char, #4729)",
+        .source_path = "tests/tape/string-plus-char/null-char.c",
+        .reason = "-Wstring-plus-char",
+        .loud = true,
+    },
+    {
+        .name = "a character pointer added to a negative byte literal (-Wstring-plus-char, #4729)",
+        .source_path = "tests/tape/string-plus-char/negative-byte.c",
+        .reason = "-Wstring-plus-char",
+        .loud = true,
+    },
+    {
+        .name = "a character pointer added to a wide character literal (-Wstring-plus-char, #4729)",
+        .source_path = "tests/tape/string-plus-char/wide-char.c",
+        .reason = "-Wstring-plus-char",
+        .loud = true,
+    },
+    {
+        .name = "a character pointer added to a char32_t literal (-Wstring-plus-char, #4729)",
+        .source_path = "tests/tape/string-plus-char/utf32-char.c",
+        .reason = "-Wstring-plus-char",
+        .loud = true,
+    },
+    {
+        .name = "a character pointer added to a macro's character literal (-Wstring-plus-char, #4729)",
+        .source_path = "tests/tape/string-plus-char/macro-char.c",
+        .reason = "-Wstring-plus-char",
+        .loud = true,
+    },
+    {
+        .name = "a global character array in an initializer added to a character literal (-Wstring-plus-char, #4729)",
+        .source_path = "tests/tape/string-plus-char/global-array-char.c",
+        .reason = "-Wstring-plus-char",
+        .loud = true,
+    },
+    {
+        .name = "a character literal added to a character pointer in sizeof (-Wstring-plus-char, #4729)",
+        .source_path = "tests/tape/string-plus-char/sizeof-expr.c",
+        .reason = "-Wstring-plus-char",
+        .loud = true,
+    },
+    {
+        .name = "a character pointer added to a char16_t literal (a UTF character constant, #4729)",
+        .source_path = "tests/tape/string-plus-char/utf16-char.c",
+        .reason = "a UTF character constant",
+        .loud = true,
+        .quiet_reason = "a UTF character constant",
+    },
+    {
         .name = "a string literal added to (-Wstring-plus-int)",
         .source = "long run(long x)\n{\n    const char* s = \"abcdef\" + 2;\n    return x + s[0];\n}\n",
         .reason = "-Wstring-plus-int",
@@ -5951,8 +6028,8 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a goto into or out of a variable length array's scope",
     },
     {
-        .name = "a goto back to before a variable length array in its own block (#4244)",
-        .source = "long run(long x)\n{\n    long k = 0;\nagain:;\n    long a[x + 1];\n    a[0] = k;\n    if (++k < 3)\n        goto again;\n    return a[0];\n}\n",
+        .name = "a goto into a sibling variable length array's block (#4641)",
+        .source = "long run(long x)\n{\n    if (x > 0)\n    {\n        long a[x + 1];\n    inside:\n        a[0] = x;\n        return a[0];\n    }\n    long b[x + 2];\n    b[0] = 1;\n    goto inside;\n}\n",
         .reason = "a goto into or out of a variable length array's scope",
     },
     {
@@ -5965,12 +6042,17 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    long a[x + 1] = { 0 };\n    return a[0];\n}\n",
     },
     {
-        .name = "a pointer to a variable length array (#4244)",
-        .source = "long run(long x)\n{\n    long a[x + 1];\n    long (*p)[x + 1] = &a;\n    (*p)[0] = x;\n    return a[0];\n}\n",
+        .name = "a 2D pointer to a variable length array (#4244)",
+        .source = "long run(long x)\n{\n    long (*p)[x + 1][x + 2] = 0;\n    return (long)sizeof(*p);\n}\n",
     },
     {
-        .name = "sizeof of a variable length array's type name (#4244)",
-        .source = "long run(long x)\n{\n    return (long)sizeof(long[x + 1]);\n}\n",
+        .name = "sizeof of a dereferenced pointer to a variable length array (#4641)",
+        .source = "long run(long x)\n{\n    long (*p)[x + 1];\n    return (long)sizeof(*p);\n}\n",
+        .reason = "sizeof of a value whose type has no size",
+    },
+    {
+        .name = "sizeof of a 2D variable length array's type name (#4244)",
+        .source = "long run(long x)\n{\n    return (long)sizeof(long[x + 1][x + 2]);\n}\n",
     },
     {
         .name = "labels as values in a function with a variable length array (#4244)",

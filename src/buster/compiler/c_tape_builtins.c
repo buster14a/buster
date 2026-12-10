@@ -298,6 +298,12 @@ static __attribute__((noinline, cold)) void tape_cc_builtin_late(TapeCC* cc, Tap
     {
         const uint32_t builtin = library != 0 ? TAPE_BUILTIN_LIBRARY + library : TAPE_BUILTIN_LATE + id;
         const TapeValue bound = { .type = BUSTER_TAPE_T_UNSUPPORTED, .kind = TAPE_VALUE_BUILTIN, .imm = (int64_t)builtin };
+#if BUSTER_TAPE_CACHE
+        if (__builtin_expect(cc->lane_cache != NULL && cc->bindings[ident].kind == TAPE_VALUE_NONE, 0))
+        {
+            tape_cc_mark_bind_dirty(cc, ident);
+        }
+#endif
         cc->bindings[ident] = bound;
         *v = bound;
     }
