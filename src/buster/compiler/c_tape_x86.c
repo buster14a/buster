@@ -437,7 +437,8 @@ typedef enum TapeValueKind
 
 // A LOCAL binding's sym, unused otherwise: a register object's, whose address isn't taken, and a parameter declared as
 // an array, which is a pointer: sizeof of it is -Wsizeof-array-argument's (#3820). A const object clang folds to zero:
-// a scalar its initializer gave the constant 0, an aggregate with an initializer (a divisor, tape_cc_const_zero).
+// a scalar its initializer gave the constant 0, an aggregate with an initializer (a divisor, tape_cc_const_zero). A
+// parameter, which has no initializer clang could read, const or not (tape_cc_constant_p, #4252).
 #define BUSTER_TAPE_LOCAL_REGISTER 1u
 #define BUSTER_TAPE_LOCAL_ARRAY_PARAM 2u
 #define BUSTER_TAPE_LOCAL_CONST_ZERO 4u
@@ -445,6 +446,7 @@ typedef enum TapeValueKind
 // initializer's value is one it can fold (other const objects' reads too), which the path doesn't keep
 // (tape_cc_conversion_check leaves where it narrows).
 #define BUSTER_TAPE_LOCAL_CONST_KNOWN 8u
+#define BUSTER_TAPE_LOCAL_PARAM 16u
 
 typedef struct TapeValue TapeValue;
 struct TapeValue
@@ -797,6 +799,11 @@ struct TapeTypeof
 // The returns a protected function's checks are patched at (#4251): a function with more leaves under -fstack-protector.
 #define BUSTER_TAPE_GUARD_SITES 4096u
 
+// What looks at each declaration with linkage (TapeCC.symbol_hooks): #pragma weak or GCC visibility, a weakref or a
+// library builtin's function, and a declaration's `inline` without a storage class before it (#4252).
+#define BUSTER_TAPE_HOOK_PRAGMAS 1u
+#define BUSTER_TAPE_HOOK_INLINE  2u
+
 typedef struct TapeCC TapeCC;
 struct TapeCC
 {
@@ -1046,6 +1053,9 @@ struct TapeCC
     // need); the target strings read, by their bytes' hash, with their features; and the driver's answers of whether a
     // callee's features are its caller's, by the two strings.
     uint64_t* sym_targets;
+    uint32_t sym_inline_low;   // the lowest symbol whose inline-only mark a declaration took away since the
+                               // declaration cache's record began (tape_cc_decl_begin): one before the record's own
+                               // symbols isn't recorded, as the record holds its own symbols' alone (#4252)
     uint32_t target_unit;
     uint32_t function_features;
     uint64_t function_target;
@@ -1218,7 +1228,8 @@ struct TapeCC
     uint32_t weak_names[16];
     TapeWeakAlias weak_aliases[16];
     uint32_t weak_clones;      // the clones made so far: each alias's order among them (tape_cc_weak_clone)
-    uint32_t symbol_hooks;     // nonzero once #pragma weak or GCC visibility looks at each declaration with linkage:
+    uint32_t symbol_hooks;     // nonzero once #pragma weak, GCC visibility, a weakref or a library builtin (BUSTER_TAPE_HOOK_PRAGMAS), or an inline
+                               // declaration's (BUSTER_TAPE_HOOK_INLINE), looks at each declaration with linkage:
                                // tape_cc_declared_first's and _again's one test
     // The library builtins' symbols (`__builtin_memset`'s memset, tape_cc_builtin_library, #4253): those made before
     // the library function was declared carry its name in TapeObjSym.name.
@@ -1329,6 +1340,7 @@ struct TapeCC
     // its place among the values and the code's end at its join; and the set a call's format argument is, for the
     // call whose callee's value is `format_arms_callee - 1`.
     uint32_t builtin_made_zeros; // a builtin's call's marks, as a function's call has them (tape_cc_call)
+    uint32_t cpu_model_syms[2]; // __cpu_model and __cpu_features2, each from its first use (tape_cc_builtin_cpu_supports)
     struct TapePlaced* placed; // the symbols a section, constructor or destructor attribute placed (tape_cc_placed, #4252)
     uint32_t placed_count;
     uint32_t rare_count;       // the records of rarer attributes (TapeAttributes.rare, #4252), the unit's

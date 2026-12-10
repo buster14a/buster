@@ -3167,7 +3167,15 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
         case TAPE_KW_VOLATILE: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_VOLATILE) != 0); spec->flags |= BUSTER_TAPE_SPEC_VOLATILE; cc->pos += 1; break;
         case TAPE_KW_RESTRICT: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_RESTRICT) != 0); spec->flags |= BUSTER_TAPE_SPEC_RESTRICT; cc->pos += 1; break;
         case TAPE_KW_EXTENSION: cc->pos += 1; break;
-        case TAPE_KW_INLINE: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_INLINE) != 0); spec->flags |= BUSTER_TAPE_SPEC_INLINE; cc->inline_mark = cc->compiled->sym_count; cc->pos += 1; break;
+        case TAPE_KW_INLINE:
+            BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_INLINE) != 0);
+            spec->flags |= BUSTER_TAPE_SPEC_INLINE;
+            cc->inline_mark = cc->compiled->sym_count;
+            // `inline` without a storage class before it (not `static inline`): the declarations from here on are looked
+            // at for their inline definitions (tape_cc_declared_first, #4252).
+            cc->symbol_hooks |= spec->storage == TAPE_STORAGE_NONE ? BUSTER_TAPE_HOOK_INLINE : 0u;
+            cc->pos += 1;
+            break;
         case TAPE_KW_NORETURN:
             BUSTER_TAPE_SPEC_REPEAT(spec, (spec->attributes.flags & BUSTER_TAPE_ATTR_NORETURN_SPEC) != 0);
             spec->attributes.flags |= BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAPE_ATTR_NORETURN_SPEC;
@@ -6490,6 +6498,11 @@ static uint32_t tape_cc_enum_body(TapeCC* cc, bool* out_of_int)
     int64_t lowest = 0;
     int64_t greatest = 0;
     bool implicit_past = false;
+    // An enumerator past INT64_MAX, an unsigned constant's or one counted on from it (linux/perf_event.h's
+    // `(__u64)-32`, #4252): clang's enum is unsigned long, where no enumerator is negative. `counting` says the one
+    // just read is (its bits are negative here: not the least and greatest values, which are the others').
+    bool past = false;
+    bool counting = false;
     bool any = false;
     bool running = true;
     while (running)
@@ -6529,18 +6542,17 @@ static uint32_t tape_cc_enum_body(TapeCC* cc, bool* out_of_int)
                 TapeConst value;
                 (void)tape_cc_const_int(cc, &value);
                 next = value.value;
-                if (value.is_unsigned && next < 0)
-                {
-                    tape_cc_bail(cc, "an enumerator past INT64_MAX");
-                }
+                counting = value.is_unsigned && next < 0;
             }
             else if (implicit_past)
             {
+                // (Counted past INT64_MAX or UINT64_MAX: clang's -Wenum-too-large.)
                 tape_cc_bail(cc, "an enumerator past INT64_MAX");
             }
-            lowest = next < lowest ? next : lowest;
-            greatest = next > greatest ? next : greatest;
-            *out_of_int = *out_of_int || next < -0x80000000ll || next > 0x7fffffffll;
+            past = past || counting;
+            lowest = !counting && next < lowest ? next : lowest;
+            greatest = !counting && next > greatest ? next : greatest;
+            *out_of_int = *out_of_int || counting || next < -0x80000000ll || next > 0x7fffffffll;
             // An enumerator's type is its enum's enumerators' type (TapeCC.enum_constant), which tape_cc_enum_retype
             // gives the enum's integer type once the body is read when a value leaves int.
             const uint32_t type = cc->enum_constant != 0 ? cc->enum_constant : BUSTER_TAPE_T_INT;
@@ -6553,7 +6565,7 @@ static uint32_t tape_cc_enum_body(TapeCC* cc, bool* out_of_int)
 #if BUSTER_TAPE_DWARF
             tape_dwarf_enumerator(cc, cc->dwarf->enum_open, ident, next);
 #endif
-            implicit_past = next == INT64_MAX;
+            implicit_past = next == (counting ? -1 : INT64_MAX);
             next = (int64_t)((uint64_t)next + 1u);
             if (!tape_cc_accept(cc, TAPE_COMMA) && tape_cc_peek(cc, 0) != TAPE_RBRACE)
             {
@@ -6562,7 +6574,12 @@ static uint32_t tape_cc_enum_body(TapeCC* cc, bool* out_of_int)
             }
         }
     }
-    return tape_cc_enum_underlying(lowest, greatest);
+    // (A negative enumerator with one past INT64_MAX: clang's -Wenum-too-large.)
+    if (__builtin_expect(past && lowest < 0, 0))
+    {
+        tape_cc_bail(cc, "an enum with an enumerator past INT64_MAX and a negative one");
+    }
+    return past ? BUSTER_TAPE_T_ULONG : tape_cc_enum_underlying(lowest, greatest);
 }
 
 // For a packed enum the enumerators may select a char or short. Use signed types if any is negative.
@@ -6617,7 +6634,8 @@ static __attribute__((noinline)) uint32_t tape_cc_enum_definition(TapeCC* cc, ui
         tape_cc_bail(cc, "an enum with a mode attribute");
     }
     const uint32_t count = cc->enum_value_count - first;
-    if ((attributes->flags & BUSTER_TAPE_ATTR_PACKED) != 0 && count != 0 && cc->bail == NULL)
+    // (An enum that is unsigned long already, as one past INT64_MAX is, whose values read as signed here, stays so.)
+    if ((attributes->flags & BUSTER_TAPE_ATTR_PACKED) != 0 && count != 0 && cc->bail == NULL && *underlying != BUSTER_TAPE_T_ULONG)
     {
         *underlying = tape_cc_packed_enum_type(cc->enum_values + first, count);
     }
