@@ -6309,6 +6309,14 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                 variable = cls == TAPE_CLASS_ARRAY && op.token == TAPE_KW_SIZEOF &&
                            ((v->kind == TAPE_VALUE_IND_SLOT && tape_cc_is_variable(cc, v->type)) ||
                             (__builtin_expect(tape_cc_vla_sizeof_indirect(cc, &op, v), 0)));
+                // (An indirect one's operand is evaluated after all, as the full pipeline warns of its reads
+                // (TransformToPotentiallyEvaluated): a still-unset local read in reached code leaves here, as an
+                // evaluated read of one does. op.a is the count at the open with reached code in its top bit.)
+                if (variable && v->kind == TAPE_VALUE_IND && (op.a & 0x40000000u) != 0 &&
+                    cc->unevaluated_unset_reads != (op.a & 0x3fffffffu))
+                {
+                    tape_cc_bail_warning(cc, "a local object read before anything writes it in a variable array's sizeof (-Wuninitialized)");
+                }
                 if (!variable)
                 {
                     tape_cc_bail(cc, "sizeof of a value whose type has no size");
@@ -8033,7 +8041,16 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
             {
                 // (__alignof__'s operand, whether a name alone: tape_cc_alignof_declared.)
                 const uint32_t plain = kind == TAPE_KW_ALIGNOF ? tape_cc_alignof_plain(cc) : 0u;
-                tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_SIZEOF, .prec = BUSTER_TAPE_PREC_UNARY, .token = (uint8_t)kind, .a = plain, .b = cc->calls, .c = cc->unseen });
+                uint32_t unset_reads = cc->unevaluated_unset_reads;
+#if BUSTER_TAPE_WALL
+                // (Reached code, for the close's -Wuninitialized leave: this sizeof's own dead/unevaluated
+                // increments follow the push.)
+                if (kind == TAPE_KW_SIZEOF && tape_wall_reaches_open(cc))
+                {
+                    unset_reads |= 0x40000000u;
+                }
+#endif
+                tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_SIZEOF, .prec = BUSTER_TAPE_PREC_UNARY, .token = (uint8_t)kind, .a = kind == TAPE_KW_SIZEOF ? unset_reads : plain, .b = cc->calls, .c = cc->unseen });
                 tape_cc_dead_enter(cc);
                 cc->unevaluated += 1;
                 if (c11_alignof)
