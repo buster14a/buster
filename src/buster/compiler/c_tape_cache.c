@@ -34,8 +34,8 @@
 #define BUSTER_TAPE_CACHE_NAME_SLOTS   65536u
 #define BUSTER_TAPE_CACHE_SYM_MAX      32768u
 #define BUSTER_TAPE_CACHE_DIRS_MAX     128u                // matches BUSTER_FRONT_DIRECTORIES
-#define BUSTER_TAPE_CACHE_SNAPS_MAX    512u
-#define BUSTER_TAPE_CACHE_SNAP_SLOTS   1024u
+#define BUSTER_TAPE_CACHE_SNAPS_MAX    1024u
+#define BUSTER_TAPE_CACHE_SNAP_SLOTS   2048u
 #define BUSTER_TAPE_CACHE_PREAMBLE_MAX 16u
 #define BUSTER_TAPE_CACHE_DEFERRED_MAX 4u
 #define BUSTER_TAPE_CACHE_PREDEF_SLOTS     1024u
@@ -530,6 +530,7 @@ struct TapeHeaderEntry
     uint16_t decl_hits;
     uint64_t kw_used_bits[4];
     uint64_t req_bloom256[4];   // 256-bit AVX2 pre-filter over non-predef positive macro deps
+    uint64_t add_bloom256[4];   // 256-bit AVX2 union of all non-UNDEF ops' bloom256 bits (#4638)
     uint64_t bytes_included;
 
     // Direct literal #include chaining metadata for HEND_INCLUDE slices (UINT32_MAX if ineligible).
@@ -539,7 +540,8 @@ struct TapeHeaderEntry
     uint32_t inc_dir_way;           // info->directory for "..." quotes, UINT32_MAX for <...>
     uint8_t inc_system;
     uint8_t inc_edge_only;          // 1: 0-byte immediate #include edge (no blob payload)
-    uint16_t pad_inc;
+    uint8_t op_flags;               // bit0: UNDEF, bit1: BODY, bit2: kw-id, bit3: undef_first (#4638)
+    uint8_t pad_inc;
     uint32_t fail_neg_id;           // CDCL watched literal: permanent ident id of a negative dep / non-colliding ident
 
     uint64_t blob_offset;
@@ -557,7 +559,6 @@ struct TapeHeaderEntry
     uint32_t string_bytes_len;
 
     uint32_t deps_off;
-    uint32_t neg_hashes_off;        // compact uint32_t[dep_count - pos_dep_count] for 8-wide AVX-512 bloom scan
     uint32_t idents_off;
     uint32_t sub_files_off;
     uint32_t sub_deps_off;
@@ -572,7 +573,7 @@ struct TapeHeaderEntry
     uint32_t numbers_off;
     uint32_t strings_off;
     uint32_t string_bytes_off;
-    uint32_t nc_bloom_count;        // count of (TOKEN | OP_NOCOLLIDE) idents for upfront 8-wide bloom check
+    uint32_t nc_bloom_count;        // merged count of negative deps + (TOKEN | OP_NOCOLLIDE) idents (#4638)
     uint32_t nc_hashes_off;         // uint32_t[nc_bloom_count]
     uint32_t nc_ids_off;            // uint32_t[nc_bloom_count] permanent lane ident ids (#4638)
 };

@@ -832,9 +832,12 @@ CTapeLaneCache* c_tape_lane_cache_create(void)
         cache->perm_active_snap = UINT32_MAX;
         cache->front_active_snap = UINT32_MAX;
         cache->cc_active_snap = UINT32_MAX;
-        const uint64_t blob_start = (cg_start + (uint64_t)BUSTER_TAPE_CACHE_CC_DIRTY_MAX * sizeof(uint32_t) + 4095u) & ~UINT64_C(4095);
+        const uint64_t raw_blob = cg_start + (uint64_t)BUSTER_TAPE_CACHE_CC_DIRTY_MAX * sizeof(uint32_t);
+        const uintptr_t blob_addr = ((uintptr_t)mem + raw_blob + BUSTER_TAPE_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_TAPE_HUGE_PAGE - 1u);
+        const uint64_t blob_start = (uint64_t)(blob_addr - (uintptr_t)mem);
         (void)madvise(mem, blob_start, MADV_NOHUGEPAGE);
-        cache->blob_pool = (uint8_t*)mem + blob_start;
+        (void)madvise((void*)blob_addr, BUSTER_TAPE_CACHE_META_BYTES - blob_start, MADV_HUGEPAGE);
+        cache->blob_pool = (uint8_t*)blob_addr;
         cache->blob_cap = BUSTER_TAPE_CACHE_META_BYTES - blob_start;
         cache->text_pool_used = (uint32_t)BUSTER_TAPE_CACHE_TEXT_START;
         for (uint32_t i = 0; i < BUSTER_TAPE_CACHE_DIRS_MAX; i += 1u)

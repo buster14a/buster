@@ -15809,8 +15809,7 @@ static bool tape_cc_snap_eligible(const TapeCC* cc)
     if (cc->wide_offset_count != 0) { rej |= 1u << 14; }
     if (cc->f80_count > 1u) { rej |= 1u << 15; }
     if (cc->cleanups != NULL || cc->pretty != NULL || cc->overaligned_locals != 0) { rej |= 1u << 16; }
-    if (cc->member_buckets_other_used != 0) { rej |= 1u << 17; }
-    if (cc->member_bucket_mask > 1023u) { rej |= 1u << 18; }
+    if (cc->member_bucket_mask > 2047u) { rej |= 1u << 18; }
     if (cc->type_count > 8192u) { rej |= 1u << 19; }
     if (cc->enum_type_count > 1024u) { rej |= 1u << 20; }
     if (cc->enum_value_count > 8192u) { rej |= 1u << 21; }
@@ -16171,10 +16170,10 @@ static bool tape_cc_snap_capture_cc(const TapeCC* cc, CTapeLaneCache* cache, Tap
     snap->cc_member_indexes_off = 0;
     if (cc->member_slot_count != 0)
     {
-        uint16_t bidxs[1024];
+        uint16_t bidxs[2048];
         uint32_t nb = 0;
         const uint32_t nmask = cc->member_bucket_mask + 1u;
-        for (uint32_t b = 0; b < nmask && nb < 1024u; b += 1u)
+        for (uint32_t b = 0; b < nmask && nb < 2048u; b += 1u)
         {
             const TapeMemberBucket* const bk = cc->member_buckets + b;
             if ((bk->keys[0] | bk->keys[1] | bk->keys[2] | bk->keys[3]) != 0)
@@ -16875,9 +16874,12 @@ static void tape_cc_reset_cached(TapeCC* cc, TapeCompiled* obj, const Tape* tape
         {
             cache->cc_dirty_enum_type_count = cc->enum_type_count;
         }
-        if (cc->member_slot_count != 0 && cc->member_bucket_mask + 1u > cache->cc_dirty_member_buckets)
+        const bool cur_is_other = cc->member_buckets == (TapeMemberBucket*)ls->member_buckets_other;
+        const uint32_t main_dirty = cur_is_other ? cc->member_buckets_other_used : (cc->member_slot_count != 0 ? cc->member_bucket_mask + 1u : 0u);
+        const uint32_t other_dirty = cur_is_other ? (cc->member_bucket_mask + 1u) : cc->member_buckets_other_used;
+        if (main_dirty > cache->cc_dirty_member_buckets)
         {
-            cache->cc_dirty_member_buckets = cc->member_bucket_mask + 1u;
+            cache->cc_dirty_member_buckets = main_dirty;
         }
         if (cache->cc_active_snap == UINT32_MAX || cache->cc_active_snap >= cache->snap_count ||
             cc->member_buckets_other_used != 0u ||
@@ -16886,10 +16888,17 @@ static void tape_cc_reset_cached(TapeCC* cc, TapeCompiled* obj, const Tape* tape
         {
             cache->cc_snap_members_dirty = true;
         }
-        if (cc->member_buckets_other_used != 0)
+        if (other_dirty != 0u)
         {
-            (void)madvise(ls->member_buckets_other, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * sizeof(TapeMemberBucket), MADV_DONTNEED);
-            (void)madvise(ls->member_indexes_other, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * 4u * 4u, MADV_DONTNEED);
+            if (other_dirty <= 4096u)
+            {
+                memset(ls->member_buckets_other, 0, (size_t)other_dirty * sizeof(TapeMemberBucket));
+            }
+            else
+            {
+                (void)madvise(ls->member_buckets_other, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * sizeof(TapeMemberBucket), MADV_DONTNEED);
+                (void)madvise(ls->member_indexes_other, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * 4u * 4u, MADV_DONTNEED);
+            }
         }
         if (cc->sym_targets_used && obj != NULL && obj->sym_count != 0)
         {
