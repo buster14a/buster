@@ -1182,6 +1182,13 @@ static int foreign_driver_link(ForeignDriverRun* run)
             debug_bytes += converted.debug.sizes[kind];
         }
         debug = debug && debug_bytes != 0;
+        bool names_nul_free = driver.entry.length == 0 || memchr(driver.entry.pointer, 0, driver.entry.length) == 0;
+        const ForeignCommand* cmd = foreign.command != 0 ? foreign.command : &driver.command;
+        for (uint32_t u = 0; names_nul_free && u < cmd->undefined_count; u += 1)
+        {
+            const String8 undef = cmd->undefined[u];
+            names_nul_free = undef.length == 0 || memchr(undef.pointer, 0, undef.length) == 0;
+        }
         ForeignDriverWrite write = {
             .link = &converted.link,
             .arena = &arena,
@@ -1196,6 +1203,8 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .stage = true,
                 .slot_sizes = slot_sizes,
                 .capture = run->capture,
+                .terminal = run->terminal && !run->capture_state && !BUSTER_SANITIZER_RESOURCES,
+                .names_nul_free = names_nul_free,
             },
             .strip_all = driver.strip_all,
             .exact = driver.path == FOREIGN_PATH_EXACT,
