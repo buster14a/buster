@@ -513,6 +513,11 @@ struct CTapeRequest
     // driver checked it as the preprocessor does (check_driver_tape_epoch). Unset, they spell the time of day, local.
     uint8_t source_date_epoch_set;
     int64_t source_date_epoch;
+    // Already-preprocessed input (#4251, a `.i` by suffix, never `-x c`'s): no predefines, command-line macros or
+    // forced includes reach the front, no builtin macro is registered and no directive but a line marker, `#line`
+    // and `#pragma` is taken, as the full pipeline keeps a preprocessed unit's macro names as identifiers. The
+    // driver zeroes those fields where it sets this; the front gates them too, for a direct caller.
+    bool preprocessed;
 };
 
 // CTapeRequest.assemble's function: the template assembled by assembler.c's asm_assemble, on a scratch arena of the
