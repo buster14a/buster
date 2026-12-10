@@ -25,8 +25,10 @@
 // An __auto_type's declarator may have pointers, a function's or an array's parentheses (tape_cc_auto_type_deduce), and
 // its name is marked while its initializer is read (tape_cc_auto_type_mark, #4623).
 //
-// Anything else (a typeof after other specifiers in a cast, in a parameter's type or a _Generic's association, a
-// typeof of an expression inside a typeof's type name in an expression) leaves the unit as before. The operand is
+// In an expression the typeof may follow const, volatile and restrict (`(const typeof(e))x`, tape_cc_typeof_qualified),
+// as many as the frame's offset holds. Anything else (a typeof after other specifiers in a cast, in a parameter's type
+// or a _Generic's association, a typeof of an expression inside a typeof's type name in an expression) leaves the unit
+// as before. The operand is
 // never generated: one of a variably modified type (a block's variable length array since #4244, or a pointer to one)
 // leaves (tape_cc_typeof_variable), since clang evaluates it and the full pipeline drops its effects (#4296).
 
@@ -93,6 +95,16 @@ static bool tape_cc_typeof_named(TapeCC* cc)
     return named;
 }
 
+// typeof of a preserve_most function's designator (#4252): its convention is its type's to clang, which the path's
+// function type doesn't keep, so what the typeof declares would be another function's.
+static __attribute__((noinline, cold)) void tape_cc_typeof_preserve_most(TapeCC* cc, const TapeValue* v)
+{
+    if ((v->kind == TAPE_VALUE_GLOBAL || v->kind == TAPE_VALUE_GLOBAL_GOT) && tape_cc_class(cc, v->type) == TAPE_CLASS_FUNCTION && tape_cc_preserve_most_of(cc, v->sym))
+    {
+        tape_cc_bail(cc, "typeof of a preserve_most function (#4252)");
+    }
+}
+
 // typeof or __auto_type among a declaration's specifiers, at the current token: a declared name's type, or the type
 // read ahead for it. Anything else leaves the unit.
 static __attribute__((noinline, cold)) TapeSpecStep tape_cc_typeof_specifier(TapeCC* cc, TapeSpec* spec, uint32_t kind)
@@ -123,6 +135,10 @@ static __attribute__((noinline, cold)) TapeSpecStep tape_cc_typeof_specifier(Tap
     else
     {
         const TapeValue* const binding = cc->bindings + cc->data[cc->pos + 2u];
+        if (cc->placed_count != 0)
+        {
+            tape_cc_typeof_preserve_most(cc, binding);
+        }
         spec->bits = BUSTER_TAPE_SPEC_OTHER;
         spec->type = binding->type;
         spec->own_const = (uint8_t)(binding->flags >> 7);
@@ -169,6 +185,23 @@ static uint32_t tape_cc_typeof_lead(TapeCC* cc)
         ahead = group ? tape_cc_typeof_skip_parens(cc, ahead + 1u) : ahead + (uint32_t)more;
     }
     return ahead;
+}
+
+// An expression's type name at `first` (a cast's, a compound literal's, sizeof's or _Alignof's, after its `(` at
+// `restart`): typeof, or typeof after const, volatile and restrict (`(const typeof(e))x`, #4622), read ahead by the
+// engine's frame (tape_cc_typeof_open). Whether the frame took it; anything else is the type name's reader's.
+static __attribute__((noinline, cold)) bool tape_cc_typeof_qualified(TapeCC* cc, uint32_t restart, uint32_t first)
+{
+    // (The window's own tokens, without a refill, which would move the positions: a qualifier run that reaches the
+    // window's end meets the padding and is left to the type name's reader, which leaves as before.)
+    uint32_t at = first;
+    while (cc->kinds[at] == TAPE_KW_CONST || cc->kinds[at] == TAPE_KW_VOLATILE || cc->kinds[at] == TAPE_KW_RESTRICT)
+    {
+        at += 1;
+    }
+    // (The frame keeps the typeof's place after the construct's first token in BUSTER_TAPE_TYPEOF_OFFSET's two bits:
+    // two qualifiers in a cast or a compound literal, one in sizeof or _Alignof; a longer run leaves as before.)
+    return cc->kinds[at] == TAPE_KW_TYPEOF && at - restart <= BUSTER_TAPE_TYPEOF_OFFSET && tape_cc_typeof_open(cc, restart, at, 0);
 }
 
 // Whether the typeof at the current token has its type: a name's, or one read ahead.
@@ -604,6 +637,10 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_typeof_close(TapeCC
     else
     {
         TapeValue* const v = cc->vtop;
+        if (cc->placed_count != 0)
+        {
+            tape_cc_typeof_preserve_most(cc, v);
+        }
         uint32_t own_const = 0;
         const uint32_t start = op->a;
         const uint32_t outer = op->b;

@@ -819,11 +819,11 @@ clang -std=c17 -O2 -Wall -Wextra -Werror "${sanitizer_flags[@]}" tests/different
 "$BUSTER_COMPILER" test-check-builtins-typed-overflow
 "$BUSTER_COMPILER" test-check-builtins-bits
 "$BUSTER_COMPILER" test-check-builtins-rounds
-"$BUSTER_COMPILER" test-builtin-lower
+"$BUSTER_COMPILER" test-builtin-lowering
 == Test integer builtin actions against Clang (part 4 of 4)
-"$BUSTER_COMPILER" test-builtin-varargs-lower
-"$BUSTER_COMPILER" test-builtin-misc-lower
-"$BUSTER_COMPILER" test-builtin-float-lower
+"$BUSTER_COMPILER" test-builtin-varargs
+"$BUSTER_COMPILER" test-builtin-misc-lowering
+"$BUSTER_COMPILER" test-builtin-float-lowering
 "$BUSTER_COMPILER" test-builtin-terminal-helpers
 "$BUSTER_COMPILER" test-builtin-atomic-helpers
 "$BUSTER_COMPILER" test-builtin-atomic-rmw-helpers

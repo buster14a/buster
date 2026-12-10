@@ -168,6 +168,7 @@ static const char* check_driver_input_message(CheckInputMessage message)
         case CHECK_INPUT_FUNCTION_MEMBER: result = "field declared as a function"; break;
         case CHECK_INPUT_INCOMPLETE_OBJECT: result = "object has incomplete type"; break;
         case CHECK_INPUT_INCOMPLETE_RESULT: result = "function definition has an incomplete result type"; break;
+        case CHECK_INPUT_MAIN: result = "invalid declaration of 'main'"; break;
         case CHECK_INPUT_LOOP_HINT: result = "invalid '#pragma clang loop' directive"; break;
         case CHECK_INPUT_LOOP_PLACEMENT: result = "expected a for, while, or do-while loop to follow '#pragma clang loop'"; break;
         case CHECK_INPUT_LOOP_MISSING: result = "missing argument; expected an integer value"; break;
@@ -191,6 +192,7 @@ static const char* check_driver_input_message(CheckInputMessage message)
         case CHECK_INPUT_CLEANUP_PARAMETERS: result = "'cleanup' function must take 1 parameter"; break;
         case CHECK_INPUT_CLEANUP_TYPE: result = "'cleanup' function parameter has incompatible type"; break;
         case CHECK_INPUT_CLEANUP_ARGUMENTS: result = "'cleanup' attribute takes one argument"; break;
+        case CHECK_INPUT_CLEANUP_EXCEPTIONS: result = "unsupported: a 'cleanup' variable with -fexceptions (its landing pad, which runs it when the frame is unwound, isn't implemented)"; break;
         case CHECK_INPUT_WEAK_LINKAGE: result = "weak declaration cannot have internal linkage"; break;
         case CHECK_INPUT_ALIAS_DEFINITION: result = "definition cannot also be an alias"; break;
         case CHECK_INPUT_IFUNC_DEFINITION: result = "definition cannot also be an ifunc"; break;
@@ -1316,6 +1318,7 @@ static uint32_t check_driver_callee_declaration(const CheckInput* input, uint32_
 static CBuiltinLibraryNamed check_driver_library_named(Preprocessor* pp, const TypeTable* types, const CheckInput* input, Arena* scratch);
 
 #include "c_check_warning_render.c"
+#include "c_check_literal_diagnostic.c"
 #include "c_check_semantic_diagnostic.c"
 
 // The highlighted ranges clang's diagnostic of an input report has (#2376), as tokens of the output, before its
@@ -1414,7 +1417,6 @@ static bool check_driver_asm_errors(const Parser* parser, Preprocessor* pp, cons
     }
     return result;
 }
-#include "c_check_literal_diagnostic.c"
 #include "c_check_common_warnings.c"
 
 // Initializer failures retain the actual selected record, not merely the root declaration's type. The same
@@ -7240,6 +7242,32 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             }
                             arena_pop_to(scratch, type_mark);
                         }
+                        else if (phase == 0 && kind == CHECK_INPUT_MAIN)
+                        {
+                            // Clang's Sema::CheckMain errors (#4752, check_input_main): the return type's, ranged with its
+                            // fix-it; too many parameters; each of the first three of the wrong type.
+                            const CheckInputReport* report = input->reports + index;
+                            static const char* const ordinals[] = { "first", "second", "third" };
+                            static const char* const roles[] = { "argument count", "argument array", "environment" };
+                            if (report->detail == BUSTER_CHECK_MAIN_RETURN)
+                            {
+                                const uint32_t last = report->value < count ? parse_source_index(&parser->tokens, (uint32_t)report->value) : source;
+                                pp_diagnostic_range_tokens(pp, source, last);
+                                pp_diagnostic_fixit_tokens(pp, source, last, "int");
+                                pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication, "'main' must return 'int'");
+                            }
+                            else if (report->detail == BUSTER_CHECK_MAIN_SURPLUS)
+                            {
+                                pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication, "too many parameters (%llu) for 'main': must be 0, 2, or 3",
+                                                      (unsigned long long)report->value);
+                            }
+                            else
+                            {
+                                const uint32_t at = report->detail < 3 ? report->detail : 0;
+                                pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication, "%s parameter of 'main' (%s) must be of type '%s'", ordinals[at],
+                                                      roles[at], at == 0 ? "int" : "char **");
+                            }
+                        }
                         else if (phase == 0 && kind == CHECK_INPUT_INCOMPLETE_RESULT)
                         {
                             const CheckInputReport* report = input->reports + index;
@@ -7487,6 +7515,14 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                         {
                             // A numeric constant's error, or a string literal's or a character constant's escapes' (#1447),
                             // worded and placed as clang's.
+                        }
+                        else if (phase == 0 && kind == CHECK_INPUT_DECLARATION && located < count &&
+                                 parser->tokens.kinds[located] == PARSE_KIND_NUMBER &&
+                                 check_driver_literal(pp, parser, located, source, publication, scratch))
+                        {
+                            // A declarator's constant that failed at its literal (an array bound, an enumerator's value,
+                            // #4805): the reader's generic declaration error, worded as clang words the literal itself.
+                            // A literal clang takes (a failed `1/0` bound) keeps the generic error.
                         }
                         else if (kind == CHECK_INPUT_UNDECLARED_CORRECTED && named && input->reports[index].note_token < count)
                         {
@@ -18234,6 +18270,7 @@ static uint32_t check_driver_tape_families(const PPOptions* options)
         const uint32_t preprocessor = pp_tape_pedantic_warnings(options);
         bits |= (preprocessor & BUSTER_PP_TAPE_EMBEDDED) != 0 ? BUSTER_C_TAPE_WALL_PEDANTIC : 0u;
         bits |= (preprocessor & BUSTER_PP_TAPE_EMPTY_UNIT) != 0 ? BUSTER_C_TAPE_WALL_EMPTY_UNIT : 0u;
+        bits |= (preprocessor & BUSTER_PP_TAPE_LINE_COMMENT) != 0 ? BUSTER_C_TAPE_WALL_LINE_COMMENT : 0u;
     }
     return bits;
 }
@@ -19240,6 +19277,8 @@ static CTapeRequest check_driver_tape_request(const PPOptions* options, const PP
         .includes = options->includes,
         .include_count = options->include_count,
         .pic = options->predefines.pic != BUSTER_PREDEFINES_PIC_OFF,
+        .exceptions = options->predefines.exceptions,
+        .library = options->predefines.pic == BUSTER_PREDEFINES_PIC_BIG || options->predefines.pic == BUSTER_PREDEFINES_PIC_SMALL,
         .unwind_tables = unwind_tables,
         .unsigned_char = options->predefines.char_unsigned,
         .common = options->predefines.common,
@@ -20503,6 +20542,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             !node_window && !node_window_constants && !node_window_assignments && !default_path_checked &&
             attested_memo == NULL && command_attested != CHECK_ATTESTED_MODE_VERIFY &&
             !options.no_external_files &&
+            !(link && runtime_kind == RUNTIME_KIND_SHARED && options.predefines.pic != BUSTER_PREDEFINES_PIC_BIG && options.predefines.pic != BUSTER_PREDEFINES_PIC_SMALL) &&
             !options.system_header_warnings && tape_warnings != CHECK_DRIVER_TAPE_WARNINGS_NONE &&
             !(tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL && (source_rows || check_driver_tape_streams != NULL)) &&
             !id_ordered &&
@@ -20519,6 +20559,9 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         // -fpack-struct and -fshort-wchar: none of them is a term here. -fno-omit-frame-pointer isn't either: the path's
         // every function keeps rbp as its frame's pointer (tape_cc_function's prologue), whatever the option says. Nor
         // is an assembly unit: a single input goes to the path only as C, and each of several by its own kind.)
+        // (-shared without -fPIC or -fpic is the full pipeline's, whose link refuses the objects' absolute and PC-relative
+        // references, as GNU ld refuses clang's: the path's objects reach every external name through the GOT and the
+        // PLT whatever -fPIC says, so their link would pass where the command's fails, #4723.)
         // (--lanes N asks for one unit's compile on N lanes, the full pipeline's; of several units it is how many compile
         // at once, by either path.)
         const bool tape_single = tape_command && input_count == 1 && !mixed_inputs && input_kinds[0].kind == CHECK_DRIVER_INPUT_C &&

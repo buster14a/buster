@@ -658,6 +658,10 @@ typedef struct PPFileData PPFileData;
 // A well-formed UCN retained inside a semantic file token, but not a permitted identifier continuation (#1447).
 // This is suppressed in skipped groups and never collected for raw or directive tokens.
 #define BUSTER_PP_IDENTIFIER_UCN_ERROR 0x87
+// A file's first `//` comment in a mode without line comments, lexed with C_TOKENIZER_LATE_LINE_COMMENTS (#4791):
+// clang's -Wcomment extension warning, at the comment, carried by a record at the token after it (past the last
+// token when none follows), read only where that token, or a range spanning the comment, is read actively.
+#define BUSTER_PP_LINE_COMMENT 0x88
 // The bytes of a bad name pp_diagnose_named_ucn's error prints, at most.
 #define BUSTER_PP_NAMED_UCN_NAME_BYTES 1024
 
@@ -727,6 +731,10 @@ struct PPFileData
     // file drops. Reading it in an active group reports it; a skipped group suppresses it, as clang's lexer does.
     uint32_t unterminated_comment;
     bool unterminated_comment_starts_line;
+    // Where the file's first `//` comment starts, plus 1, or 0, in a mode without line comments lexed with
+    // C_TOKENIZER_LATE_LINE_COMMENTS (#4791): pp_record_raw_errors carries it as a BUSTER_PP_LINE_COMMENT record
+    // at the token after it, the readers give clang's -Wcomment warning from it, once an inclusion.
+    uint32_t line_comment;
     // Its comments are tokens (PPPrepare.comments, -C and -CC): its include guard counts them as nothing (pp_find_guard).
     bool comments;
     // A place whose line is known, from which pp_line_of counts lines forward: the preprocessor asks about later places
@@ -1324,6 +1332,8 @@ struct PPContext
     uint32_t relex_file;
     // This inclusion has read the file's trailing unterminated comment, actively or while skipping a group.
     bool comment_read;
+    // This inclusion has passed the file's first `//` comment (#4791), actively or while skipping a group.
+    bool line_comment_read;
     // Confirmed header names containing an invalid raw-looking token that didn't need a full lexical repair.
     PPOpaqueSpan* opaque_spans;
     // A file's comment-gap search advances with source header names; a new private view restarts that token cursor.
@@ -2276,6 +2286,7 @@ BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnose_eval_method_u
 #define BUSTER_PP_TAPE_EMPTY_UNIT 1u       // -Wempty-translation-unit is given
 #define BUSTER_PP_TAPE_EMPTY_UNIT_ERROR 2u // as an error
 #define BUSTER_PP_TAPE_EMBEDDED 4u         // -Wembedded-directive is given
+#define BUSTER_PP_TAPE_LINE_COMMENT 8u     // -Wcomment's // in a mode without line comments is given (#4791)
 BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) uint32_t pp_tape_pedantic_warnings(const PPOptions* options);
 
 #include "c_preprocessor_history.c"
@@ -3415,11 +3426,26 @@ static bool pp_record_raw_errors(const PPPrepare* prepare, Arena* arena, PPFileD
     data->raw_error_count = 0;
     data->raw_errors = 0;
     const uint64_t mark = arena->length;
-    data->raw_errors = unknowns != 0 ? arena_push_array(arena, unknowns, sizeof(PPRawError), _Alignof(PPRawError)) : 0;
-    const bool result = unknowns == 0 || data->raw_errors != 0;
-    for (uint32_t t = 0; result && unknowns != 0 && t < data->token_count; t += 1)
+    // The file's first `//` comment's record (#4791), at the token after it: past the last token where none
+    // follows, which reading the file's end gives. Its token is found as the records are written, in their order.
+    const bool comment = data->line_comment != 0;
+    const uint32_t capacity = unknowns + (comment ? 1u : 0u);
+    data->raw_errors = capacity != 0 ? arena_push_array(arena, capacity, sizeof(PPRawError), _Alignof(PPRawError)) : 0;
+    const bool result = capacity == 0 || data->raw_errors != 0;
+    const uint32_t comment_at = comment ? data->line_comment - 1 : 0;
+    uint32_t comment_token = data->token_count;
+    for (uint32_t t = 0; result && capacity != 0 && t < data->token_count; t += 1)
     {
-        if ((data->kinds[t] & 0x7F) == C_TOKEN_UNKNOWN)
+        if (comment && comment_token == data->token_count && data->starts[t] > comment_at)
+        {
+            comment_token = t;
+        }
+        if (comment_token == t)
+        {
+            data->raw_errors[data->raw_error_count] = (PPRawError){ .token = t, .offset = comment_at, .kind = BUSTER_PP_LINE_COMMENT };
+            data->raw_error_count += 1;
+        }
+        if (unknowns != 0 && (data->kinds[t] & 0x7F) == C_TOKEN_UNKNOWN)
         {
             uint64_t offset;
             const CRawStringError error = c_raw_string_error(data->bytes + data->starts[t], data->length - data->starts[t], prepare->refine_flags, &offset);
@@ -3430,7 +3456,12 @@ static bool pp_record_raw_errors(const PPPrepare* prepare, Arena* arena, PPFileD
             }
         }
     }
-    if (result && unknowns != 0)
+    if (result && comment && comment_token == data->token_count)
+    {
+        data->raw_errors[data->raw_error_count] = (PPRawError){ .token = data->token_count, .offset = comment_at, .kind = BUSTER_PP_LINE_COMMENT };
+        data->raw_error_count += 1;
+    }
+    if (result && capacity != 0)
     {
         // Unknown punctuation (notably assembly '$') isn't a raw error. Keep only the records actually written,
         // before any other allocation in this arena; unused capacity hasn't been touched.
@@ -3779,7 +3810,12 @@ static PPPrepareStatus pp_prepare_whole(const PPPrepare* prepare, InternTable* t
     {
         // -C's comments are tokens (C_TOKENIZER_KEEP_COMMENTS), which only the scalar lexer makes: c_tokenize gives it the file.
         const uint32_t kept = prepare->comments != 0 ? C_TOKENIZER_KEEP_COMMENTS : 0;
-        count = c_tokenize(data->bytes, data->length, data->kinds, data->starts, data->values, pp_file_lex_flags(prepare) | kept);
+        const uint32_t flags = pp_file_lex_flags(prepare);
+        uint64_t first_comment = 0;
+        count = kept == 0 && (flags & C_TOKENIZER_LATE_LINE_COMMENTS) != 0 ?
+                c_tokenize_late_line_comments(data->bytes, data->length, 0, data->kinds, data->starts, data->values, flags, &first_comment) :
+                c_tokenize(data->bytes, data->length, data->kinds, data->starts, data->values, flags | kept);
+        data->line_comment = (uint32_t)first_comment;
     }
     const bool lexed = count >= 0;
     count = count > 0 ? pp_lex_for_mode(prepare, data->bytes, data->kinds, data->starts, data->values, (uint32_t)count) : count;
@@ -4038,13 +4074,20 @@ static PPPrepareStatus pp_prepare_windows(const PPPrepare* prepare, InternTable*
     uint64_t named_words = 0;
     uint32_t directives = 0;
     bool last = false;
+    // Where the file's first line comment starts, plus one, once a kept window has it (C_TOKENIZER_LATE_LINE_COMMENTS).
+    uint64_t line_comment = 0;
     while (result == PP_PREPARE_DONE && !last)
     {
         const uint64_t end = length - at <= size ? length : at + size;
         last = end == length;
         const uint64_t cut = last ? end : pp_window_cut(data->bytes, at, end, BUSTER_PP_WINDOW_TAIL_BYTES);
-        const int64_t lexed = cut > at ? c_tokenize_lines(data->bytes, cut, at, data->kinds + count, data->starts + count, data->values + count, pp_file_lex_flags(prepare))
-                                       : 0;
+        // (C_TOKENIZER_LATE_LINE_COMMENTS's text has `//*` comments too once a window had the file's first `//` one.)
+        const uint32_t flags = pp_file_lex_flags(prepare) & (line_comment != 0 ? ~(uint32_t)C_TOKENIZER_LATE_LINE_COMMENTS : ~0u);
+        uint64_t first_comment = 0;
+        const int64_t lexed = cut <= at ? 0 :
+                              (flags & C_TOKENIZER_LATE_LINE_COMMENTS) != 0 ?
+                              c_tokenize_late_line_comments(data->bytes, cut, at, data->kinds + count, data->starts + count, data->values + count, flags, &first_comment) :
+                              c_tokenize_lines(data->bytes, cut, at, data->kinds + count, data->starts + count, data->values + count, flags);
         int64_t kept = last ? lexed : 0;
         for (int64_t i = lexed - 1; !last && kept == 0 && i > 0; i -= 1)
         {
@@ -4071,6 +4114,8 @@ static PPPrepareStatus pp_prepare_windows(const PPPrepare* prepare, InternTable*
                 kept -= 1;
             }
             count += kept > 0 ? (uint64_t)kept : 0;
+            // (A first comment past the window's kept tokens is lexed again with the next window.)
+            line_comment = line_comment == 0 && first_comment != 0 && first_comment - 1 < next ? first_comment : line_comment;
             at = next;
             size = window;
         }
@@ -4121,6 +4166,7 @@ static PPPrepareStatus pp_prepare_windows(const PPPrepare* prepare, InternTable*
         // Each column keeps what the file has, with the lexer's slack, and the leading-space words go after the kinds, as
         // pp_prepare_whole places them.
         data->token_count = (uint32_t)count;
+        data->line_comment = (uint32_t)line_comment;
         const uint64_t kept = count + BUSTER_C_TOKENIZER_OUTPUT_SLACK;
         arena_pop_to(&columns[0], (uint64_t)(data->kinds - columns[0].base) + kept);
         arena_pop_to(&columns[1], (uint64_t)((uint8_t*)data->starts - columns[1].base) + kept * sizeof(uint32_t));
@@ -5165,12 +5211,22 @@ static void file_cache_count_miss(FileCache* cache, FileCacheDirectory* director
     }
 }
 
+// c_language_lexer_flags for a unit with these options: a semantic consumer's (a compile's) c89 and C94 have `//` comments
+// as clang's compiler lexes them (#4751, C_TOKENIZER_LATE_LINE_COMMENTS: but for a `//*` before a file's first one), and
+// -E's none (#288), as clang's lexer has them for preprocessed output.
+static uint32_t pp_line_comment_flags(const PPOptions* options)
+{
+    const uint32_t flags = c_language_lexer_flags(options->language);
+    const bool late = options->semantic_pragmas && (flags & C_TOKENIZER_NO_LINE_COMMENTS) != 0;
+    return late ? (flags & ~(uint32_t)C_TOKENIZER_NO_LINE_COMMENTS) | C_TOKENIZER_LATE_LINE_COMMENTS : flags;
+}
+
 // How a unit with these options prepares files: trigraphs or not, raw string literals or not, the literal prefixes its
 // language mode splits, and its kernels. A file cache that units share is made with it (file_cache_initialize).
 static PPPrepare pp_prepare_options(const PPOptions* options)
 {
     return (PPPrepare){
-        .refine_flags = (options->trigraphs ? C_TOKENIZER_TRIGRAPHS : 0) | pp_raw_strings(options) | c_language_lexer_flags(options->language) |
+        .refine_flags = (options->trigraphs ? C_TOKENIZER_TRIGRAPHS : 0) | pp_raw_strings(options) | pp_line_comment_flags(options) |
                         (options->language.standard < 2023 ? C_TOKENIZER_NO_DIGIT_SEPARATORS : 0) |
                         (options->recover_identifier_ucns && !options->assembly ? C_TOKENIZER_RECOVER_IDENTIFIER_UCNS : 0),
         .split_kinds = pp_split_kinds(options->language),

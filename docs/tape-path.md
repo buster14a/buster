@@ -319,9 +319,12 @@ on a branch the units of `sqlite3.c`'s kind never reach (its object is byte for 
 compile runs 157.66 M instructions against main's 157.95 M, and the same cycles over 40 alternating rounds):
 
 - **The intrinsic headers.** RAD's base layer includes `<immintrin.h>` with every AVX-512 feature macro defined:
-  5,509 `static` functions, each `nodebug`. A static `nodebug` function's body is set aside as tokens at its
-  definition and compiled at the unit's end only where something referred to its symbol (`tape_cc_defer`); the
-  units use some seventy of them. The headers' attributes (`target`, `min_vector_width`, `vector_size` and the rest)
+  5,509 `static` functions, each `nodebug`. A system header's static `nodebug` function's body is set aside as
+  tokens at its definition and compiled at the unit's end only where something referred to its symbol
+  (`tape_cc_defer`); the units use some seventy of them. The front notes where a file switch turns the tokens
+  from a system header's into the user's or back (`TapeSysTrans`, per switch, not per token), and a body whose
+  `{` is the user's own is compiled at its definition, referred to or not (#4718): clang checks it there, so
+  the path must too. The headers' attributes (`target`, `min_vector_width`, `vector_size` and the rest)
   are read; the vector builtins' names are bound once a unit defers a body, so a unit without the headers interns
   none.
 - **Vectors** (`c_tape_vector.c`). A `vector_size` type of 16, 32 or 64 bytes is a record-class object whose members
@@ -343,7 +346,11 @@ compile runs 157.66 M instructions against main's 157.95 M, and the same cycles 
   one in a `do`'s body again each time around
   ([Lua's test suite](#luas-own-test-suite-and-a-statement-expressions-branches) found it).
 - **Thread-locals** in `.tdata` and `.tbss`, reached by the initial-exec sequence (`fs:0` and the GOT's offset); a
-  unit without one writes the sections every object has, as before.
+  unit without one writes the sections every object has, as before. Under `-fPIC` or `-fpic` (`CTapeRequest.library`;
+  not PIE's) by general-dynamic, clang's: `data16 lea x@tlsgd(%rip), %rdi` and `data16 data16 rex.W call
+  __tls_get_addr@PLT`, the expression's live registers saved around the call as for libgcc's helpers
+  (`tape_cc_tls_dynamic`, #4702). Initial-exec would mark a library's TLS static, which glibc's `dlopen` refuses once
+  it is past the static block's surplus; a linker relaxes general-dynamic in an executable.
 - **Inline assembly:** any template, its operands substituted and assembled by buster's assembler, each operand in
   its constraint's register ([Inline assembly](#inline-assembly-4247)); `cpuid.h`'s `cpuid` and `xgetbv`, whose
   outputs are any objects (`*__eax`, `info[0]`), among them.
@@ -1200,7 +1207,9 @@ two causes:
 
 - **Carriage returns.** The RAD Debugger's own files end their lines with `\r\n`, and the reading took the `\r` for no
   white space: every condition in them (`#if COMPILER_MSVC`, `#if OS_WINDOWS`) went the full way. Its blanks are now
-  `front_is_blank`'s, C's. The full path's lines fell to 707-883 a unit.
+  `front_is_blank`'s, C's. The full path's lines fell to 707-883 a unit. A carriage return no newline follows ends a
+  line for clang (a line comment, a directive's line, a literal, `__LINE__`'s count): a file that has one leaves
+  (`front_has_lone_cr`, a 64-byte scan when the file is entered, #4689).
 - **Parentheses and the other operators.** `defined(__cplusplus) && (__cplusplus >= 201103L)`, lines continued by a
   splice, a comment after the condition. Such a line's tokens are now made straight from its text as the full path's
   expansion would give them (`front_condition_tokens`), and handed to `front_evaluate`, which the full path ends with
@@ -1880,6 +1889,13 @@ knows each token's file, is quiet in a system header. A plain `-c` of `sqlite3.c
 against main's 170,720,499 (-4,651): the plain tape unit's functions are main's, and the difference is the preprocessor
 unit's inlining around `pp_warning_command`, which the change makes a wrapper of `pp_warning_command_of`.
 
+**A system header's unused statics (#4800).** The file-scope check listed every internal function that isn't `inline`
+and every internal object wherever declared, so one such static in a system header — clang 23's `amxfp8intrin.h`
+declares four `always_inline` ones nothing calls, in every `<immintrin.h>` unit — left the path for a unit the full
+pipeline compiles silently. It now leaves reportable, as the pedantic checks do, and the reporting variant stays
+where every declaration of the static is a system header's (its last token's inclusion, kept at the declaration);
+a user file's declaration of it leaves as before, for the full pipeline to say. No timing is claimed for it here.
+
 ## typeof and `__auto_type` (#4249)
 
 The specifier reader can't read an expression (the engine reads type names, which read specifiers, and nothing
@@ -1928,8 +1944,10 @@ are read, and handed to them by its own token (`c_tape_typeof.c`):
   `cold`. Both matter: a first version that looked ahead of every declaration starting with a storage class or a
   qualifier (some 9,000 of `sqlite3.c`'s) cost +0.49 M instructions, and one whose specifier case the compiler inlined
   into `tape_cc_spec_token` made each call of it save two more registers (+0.39 M).
-- **What leaves**, with its reason: a `typeof` of an expression after other specifiers in a cast
-  (`(const typeof(e))`), in a parameter's or a `_Generic` association's type, inside a `typeof`'s type name in an
+- **What leaves**, with its reason: a `typeof` of an expression after specifiers in a cast but `const`, `volatile`
+  and `restrict` (`(const typeof(e))` is read ahead since #4622, as many qualifiers as the frame's two offset bits
+  hold: two in a cast, one in `sizeof`; `tape_cc_typeof_qualified`, reached by one bitwise test of the type name's
+  first two tokens), in a parameter's or a `_Generic` association's type, inside a `typeof`'s type name in an
   expression's frame (`(typeof(typeof(e)*))`), or inside a declaration's specifiers whose record or enum was declared
   before its definition (its tag isn't the failed read's to unbind); `__auto_type` without an initializer, after
   `_Atomic` (#4246), with a nullability qualifier (which the path doesn't read anywhere), with more than one declarator

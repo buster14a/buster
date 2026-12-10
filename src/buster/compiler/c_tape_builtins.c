@@ -16,7 +16,8 @@
 //   library          __builtin_X of a library function X (memset, strlen, sqrt, printf): a call of X, checked as X's
 //                    (tape_cc_builtin_library, in c_tape_cc.c beside the library declarations' checks, #4253)
 //   the bootstrap's  clrsb, clrsbl, clrsbll, cpu_supports, elementwise_max, _min, _clzg, _popcount, _fshl and _fshr of integer
-//                    vectors, and reduce_add, _mul, _and, _or, _xor, _min and _max of them (#4252)
+//                    vectors, and reduce_add, _mul, _and, _or, _xor, _min and _max of them; unpredictable, and the
+//                    nontemporal store of a 64-byte vector (#4252)
 //
 // Left listed (tape.md's builtins): fpclassify, whose selectors clang evaluates only on the class's path, which the
 // path's calls, every argument evaluated first, can't; isfpclass, whose class mask is an integer constant expression
@@ -43,6 +44,7 @@
 // The builtins the catalog doesn't have, bound late as the catalog's are, past its numbers (#4253).
 #define TAPE_BUILTIN_LATE_THREAD_POINTER 0xff00u
 #define TAPE_BUILTIN_LATE_DEBUGTRAP 0xff01u
+#define TAPE_BUILTIN_LATE_UNPREDICTABLE 0xff02u
 
 static uint32_t tape_cc_builtin_library(TapeCC* cc, uint32_t ident);
 
@@ -249,6 +251,8 @@ static bool tape_builtin_late_taken(uint32_t id)
         case CBUILTIN_RETURN_ADDRESS:
         case TAPE_BUILTIN_LATE_THREAD_POINTER:
         case TAPE_BUILTIN_LATE_DEBUGTRAP:
+        case TAPE_BUILTIN_LATE_UNPREDICTABLE:
+        case CBUILTIN_NONTEMPORAL_STORE:
         case CBUILTIN_CLRSB:
         case CBUILTIN_CLRSBL:
         case CBUILTIN_CLRSBLL:
@@ -285,9 +289,10 @@ static __attribute__((noinline, cold)) void tape_cc_builtin_late(TapeCC* cc, Tap
     const char* const text = tape_ident_text(names, ident);
     const uint32_t length = tape_ident_length(names, ident);
     const CBuiltinId resolved = cbuiltin_resolve(text, length);
-    // (The two the catalog doesn't have, by their names.)
+    // (The three the catalog doesn't have, by their names.)
     const uint32_t id = length == 24u && memcmp(text, "__builtin_thread_pointer", 24) == 0 ? TAPE_BUILTIN_LATE_THREAD_POINTER :
-                        length == 19u && memcmp(text, "__builtin_debugtrap", 19) == 0 ? TAPE_BUILTIN_LATE_DEBUGTRAP : (uint32_t)resolved;
+                        length == 19u && memcmp(text, "__builtin_debugtrap", 19) == 0 ? TAPE_BUILTIN_LATE_DEBUGTRAP :
+                        length == 23u && memcmp(text, "__builtin_unpredictable", 23) == 0 ? TAPE_BUILTIN_LATE_UNPREDICTABLE : (uint32_t)resolved;
     const uint32_t library = tape_builtin_late_taken(id) ? 0u : tape_cc_builtin_library(cc, ident);
     if (tape_builtin_late_taken(id) || library != 0)
     {
@@ -410,8 +415,9 @@ static inline uint32_t tape_builtin_calls(uint32_t builtin)
                            id == CBUILTIN_C11_ATOMIC_SIGNAL_FENCE;
         const bool overflow = id == CBUILTIN_ADD_OVERFLOW || id == CBUILTIN_SUB_OVERFLOW || id == CBUILTIN_MUL_OVERFLOW || id == CBUILTIN_UMULL_OVERFLOW ||
                               (id >= CBUILTIN_SADD_OVERFLOW && id <= CBUILTIN_UMULLL_OVERFLOW);
-        // (The frame's addresses and the debug trap are neither const nor pure to clang; the thread pointer is const.)
-        const bool machine = id == CBUILTIN_FRAME_ADDRESS || id == CBUILTIN_RETURN_ADDRESS || id == TAPE_BUILTIN_LATE_DEBUGTRAP;
+        // (The frame's addresses, the debug trap and the nontemporal store are neither const nor pure to clang; the
+        // thread pointer and __builtin_unpredictable are const.)
+        const bool machine = id == CBUILTIN_FRAME_ADDRESS || id == CBUILTIN_RETURN_ADDRESS || id == TAPE_BUILTIN_LATE_DEBUGTRAP || id == CBUILTIN_NONTEMPORAL_STORE;
         calls = fence || overflow || machine ? 0u : BUSTER_TAPE_CALL_PURE;
     }
     return calls;
@@ -1235,6 +1241,38 @@ static TapeValue tape_cc_builtin_machine(TapeCC* cc, uint32_t id, TapeValue* arg
     return result;
 }
 
+// __builtin_unpredictable (#4252): clang's `long __builtin_unpredictable(long)`, const, its operand's value as a long,
+// whose hint is a branch's the path doesn't take. A pointer, or anything but one arithmetic value, is clang's error
+// (-Wint-conversion's). It is no constant even of a constant (clang doesn't evaluate it: `_Static_assert` of it, or a
+// static initializer, is its error), so its value goes through a register and a constant expression leaves.
+static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_unpredictable(TapeCC* cc, TapeValue* args, uint32_t argc)
+{
+    TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
+    const uint32_t cls = argc == 1u ? tape_cc_decay(cc, args) : TAPE_CLASS_VOID;
+    if (argc != 1u || !tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR) || cls == TAPE_CLASS_PTR)
+    {
+        tape_cc_bail(cc, "__builtin_unpredictable of other than one arithmetic value");
+    }
+    else if (cc->constant != 0)
+    {
+        tape_cc_bail(cc, "__builtin_unpredictable in a constant expression, which clang doesn't evaluate");
+    }
+    else
+    {
+        if (args->kind == TAPE_VALUE_FLAGS)
+        {
+            tape_cc_flags_to_reg(cc, args);
+        }
+        tape_cc_convert(cc, args, cls, BUSTER_TAPE_T_LONG);
+        tape_cc_arith_reg(cc, args, TAPE_CLASS_I64, TAPE_CLASS_I64);
+        result = args[0];
+        result.type = BUSTER_TAPE_T_LONG;
+        result.flags = 0;
+        args[0].kind = TAPE_VALUE_VOID;
+    }
+    return result;
+}
+
 // A call of a builtin bound here (tape_cc_builtin): `id` its catalog identity.
 // A leaf's call (#4252): its argument against its prototype as a call's is against its parameter, then its
 // instruction, as clang's code for the builtin computes it on any x86-64:
@@ -1392,6 +1430,7 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_leaf(TapeCC* cc
 }
 
 static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_elementwise(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc);
+static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_nontemporal(TapeCC* cc, TapeValue* args, uint32_t argc);
 static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_reduce(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc);
 
 // __builtin_clrsb, clrsbl and clrsbll (#4252): the bits after the sign bit that equal it, clang's
@@ -1572,6 +1611,12 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_late_call(TapeC
             break;
         case CBUILTIN_CPU_SUPPORTS:
             result = tape_cc_builtin_cpu_supports(cc, args, argc, ice);
+            break;
+        case TAPE_BUILTIN_LATE_UNPREDICTABLE:
+            result = tape_cc_builtin_unpredictable(cc, args, argc);
+            break;
+        case CBUILTIN_NONTEMPORAL_STORE:
+            result = tape_cc_builtin_nontemporal(cc, args, argc);
             break;
         case CBUILTIN_ELEMENTWISE_MAX:
         case CBUILTIN_ELEMENTWISE_MIN:

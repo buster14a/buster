@@ -274,6 +274,8 @@ struct CTapePiece
 #define BUSTER_C_TAPE_WALL_FORMAT_NONLITERAL 0x100000u
 // -Wempty-translation-unit's (#4648, -Wpedantic's): a unit without a token, which the -Wall variant that reports says.
 #define BUSTER_C_TAPE_WALL_EMPTY_UNIT 0x200000u
+// -Wcomment's #4791 extension warning in c89 and C94: a file with a `//` comment, which the full pipeline warns of.
+#define BUSTER_C_TAPE_WALL_LINE_COMMENT 0x400000u
 
 // The warnings, on by default, the plain unit leaves a unit for which the command can't print (#4733,
 // CTapeRequest.quiet_families), a bit each: -w, -Wno-everything or a -Wno-NAME turns them off, and the unit stays where
@@ -356,6 +358,8 @@ struct CTapeRequest
     const char* const* includes;     // -include files
     uint32_t include_count;
     bool pic;
+    bool exceptions;                 // -fexceptions: a cleanup variable leaves, its landing pad unmade (#4701)
+    bool library;                    // -fPIC or -fpic (pic without PIE's): thread-locals by general-dynamic (#4702)
     bool popcnt;                     // the selected output target permits POPCNT
     bool unwind_tables;
     bool unsigned_char;

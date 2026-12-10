@@ -429,7 +429,8 @@ unused-warning fixtures also check exact scope-completion tokens.
   and placed as clang's, #1860, #1921, #1994; `--fp-contract-only` runs
   `c_check_fp_contract_driver_test.c` against Clang 23.1.4 at `-O0`, using
   `tests/driver/fp_contract.c` for float/double result bits, expression
-  boundaries, option ordering, scoped pragmas and dynamic rounding. It covers
+  boundaries, option ordering, scoped pragmas and dynamic rounding, and GNU
+  float/double vectors' contracted products per lane (#4803). It covers
   both readers, object/direct output and strict Tier 1 without fallback,
   with transition verification enabled). It also runs #2806's
   `tests/ir/vectorize/float-convert.c` and `float-convert-main.c`: packed
@@ -1495,7 +1496,12 @@ The `compatible` table is an exact-spelling list, not a family-prefix escape:
   `-fcolor-diagnostics` and `-fno-color-diagnostics`. Diagnostics remain
   uncolored; the driver emits objects rather than alternative assembly CFI
   spellings. C `-fexceptions` is handled separately: it requests implemented
-  unwind tables, not merely a no-op.
+  unwind tables, not merely a no-op. Neither path makes landing pads (an LSDA
+  and `__gcc_personality_v0`), so a `cleanup` variable under it is refused
+  (`CHECK_INPUT_CLEANUP_EXCEPTIONS`; the tape path leaves the unit first): an
+  unwind through its frame (a C++ throw, `pthread_exit`, cancellation, and
+  glibc's `pthread_cleanup_push`, which `__EXCEPTIONS` turns into one) would
+  skip what clang runs (#4701, `tests/tape/cleanup-exceptions/thread-exit.c`).
 
 Unknown extensions to these names or values are not accepted. The one open
 name suffix is `-fno-builtin-NAME`: the frontend records the nonempty function

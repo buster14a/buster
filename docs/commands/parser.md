@@ -124,7 +124,7 @@ with `--clang`, 15.2 s and now 9.1 s. [The
 record](https://github.com/buster14a/buster-performance/tree/d9cb41a7a9b888d919a75adfb018803b893bc566/docs/measurements/test-parser-units-2078-2026-11-11)
 has those runs and the hosted runners' (#2078). On:
 
-- snippets: 541 of valid and invalid code, each with the first error clang gives
+- snippets: 565 of valid and invalid code, each with the first error clang gives
   (or none), which the parser must give at the same line and column with the
   same message; `--clang` checks each expectation against clang too, which
   must be a parse issue but for the snippets marked as the errors clang's

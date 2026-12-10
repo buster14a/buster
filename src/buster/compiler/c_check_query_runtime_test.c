@@ -201,10 +201,61 @@ static void check_test_query_replay(CheckTest* test)
     }
 }
 
+// #4292: __builtin_constant_p(__builtin_floor(*p)) must not evaluate its operand: with p a runtime pointer the
+// dereference may trap, so the query publishes as not evaluated (runtime answer 0), on both paths.
+static void check_test_query_trap_operand(CheckTest* test)
+{
+    const char* source = "#pragma STDC FENV_ACCESS ON\n"
+                         "int tested(double *p){return __builtin_constant_p(__builtin_floor(*p));}\n";
+    InternTable identifiers = { 0 };
+    Preprocessor pp = { 0 };
+    const PPOptions pp_options = { .language = { .standard = 2017, .gnu = true }, .no_standard_includes = true };
+    const bool preprocessed = intern_initialize(&identifiers) && pp_initialize(&pp, &pp_options, &identifiers) &&
+                              pp_run_source(&pp, "query-trap.c", (const uint8_t*)source, (uint32_t)strlen(source));
+    for (uint32_t path = 0; preprocessed && path < 2; path += 1)
+    {
+        Parser parser = { 0 };
+        CheckTestTypes types = { 0 };
+        Arena storage = arena_reserve(UINT64_C(1) << 21);
+        Arena output = arena_reserve(UINT64_C(1) << 20);
+        Arena scratch = arena_reserve(UINT64_C(1) << 21);
+        const ParseOptions parse_options = { .scalar = path == 0 };
+        const CheckOptions options = { 0 };
+        bool ready = parse_initialize(&parser, &parse_options, pp_options.language) && parse_translation_unit(&parser, &pp) && check_test_types_open(&types);
+        CheckInputReport reports[16];
+        CheckInput input = { .reports = reports, .report_capacity = BUSTER_ARRAY_LENGTH(reports) };
+        CheckStream stream = { 0 };
+        ready = ready && check_input(&input, &parser, &pp, &types.table, &storage, &scratch) &&
+                check_graph_run(&types.table, &input.graph, &output, &scratch, &options, &stream);
+        bool valid = ready && stream.report_count == 0 && stream.query_count != 0;
+        if (valid)
+        {
+            const CheckBuiltinQueryEffect* effect = stream.queries + stream.query_count - 1;
+            const CheckValue checked_value = check_stream_value(&stream, effect->node);
+            valid = checked_value.integer == 0 && effect->runtime_value.integer == 0 && effect->evaluated_operands == 0;
+            if (!valid)
+            {
+                fprintf(stderr, "test-checker: query trap operand path %u source=%llu runtime=%llu evaluated=%u expected 0/0/0\n", path,
+                        (unsigned long long)checked_value.integer, (unsigned long long)effect->runtime_value.integer, effect->evaluated_operands);
+            }
+        }
+        check_test_expect(test, valid, "constant_p of a dereference publishes unevaluated");
+        arena_release(&scratch);
+        arena_release(&output);
+        arena_release(&storage);
+        check_test_types_close(&types);
+        parse_release(&parser);
+    }
+    check_test_expect(test, preprocessed, "query trap operand preprocessing");
+    pp_release(&pp);
+    intern_release(&identifiers);
+}
+
 static __attribute__((noinline)) void check_test_query_runtime(CheckTest* test, TypeTable* table, const char* clang)
 {
     check_test_query_conversion_proofs(test, table);
     check_test_query_replay(test);
+    check_test_query_trap_operand(test);
     const CheckQueryFixture fixtures[] = {
         { "1.0/2.0", 1, 1, 0, false },
         { "1.0/3.0", 1, 0, 1, true },
@@ -244,6 +295,8 @@ static __attribute__((noinline)) void check_test_query_runtime(CheckTest* test, 
         { "__builtin_isinf_sign(x)", 0, 0, 1, false },
         { "__builtin_fpclassify(0,1,2,3,4,x)", 0, 0, 1, false },
         { "1/0", 0, 0, 0, false },
+        // #4292: an integer division by a runtime divisor may trap (SIGFPE), so the operand is not evaluated.
+        { "1/(int)x", 0, 0, 0, false },
     };
     char directory[] = "/tmp/buster-check-query-runtime-XXXXXX";
     const bool directory_ready = mkdtemp(directory) != NULL;
