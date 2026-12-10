@@ -2721,11 +2721,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
     },
     // typeof and __auto_type (#4249): what isn't read ahead of its specifiers, and clang's errors.
     {
-        .name = "typeof of an expression in a _Generic association's type",
-        .source = "long run(long x)\n{\n    return _Generic(x, __typeof__(x + 1): 1, default: 0);\n}\n",
-        .reason = "where it isn't read ahead",
-    },
-    {
         .name = "typeof of an expression in a record's member, the record declared before its definition (#4622: its tag isn't the read's)",
         .source = "struct holder;\nstruct holder* later;\nlong v;\nstruct holder { long a; __typeof__((char)v) n; };\nlong run(long x)\n{\n    return x;\n}\n",
         .reason = "a record with two members of one name",
@@ -2743,8 +2738,17 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "where it isn't read ahead",
     },
     {
-        .name = "typeof of an expression in a parameter's type",
-        .source = "static long g;\nstatic long f(__typeof__(g + 1) a)\n{\n    return a;\n}\nlong run(long x)\n{\n    return f(x);\n}\n",
+        // (A parameter's typeof naming an earlier parameter: the read ahead resolves the outer binding, where
+        // clang's has the parameter's, so it leaves (#4622).)
+        .name = "typeof of an earlier parameter in a parameter's type",
+        .source = "static long f(int n, __typeof__(n) a)\n{\n    return a;\n}\nlong run(long x)\n{\n    return f(1, (int)x);\n}\n",
+        .reason = "where it isn't read ahead",
+    },
+    {
+        // (The same with an outer object of the name: the specifier reader takes the name's type where it is,
+        // never leaving for the read ahead (tape_cc_typeof_declarator_named, #4622).)
+        .name = "typeof of an earlier parameter that an outer object shadows in a parameter's type",
+        .source = "static long n;\nstatic long f(int n, __typeof__(n) a)\n{\n    return a;\n}\nlong run(long x)\n{\n    return f(1, (int)x);\n}\n",
         .reason = "where it isn't read ahead",
     },
     {

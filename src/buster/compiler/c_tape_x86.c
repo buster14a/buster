@@ -1353,6 +1353,7 @@ struct TapeCC
     // after other type specifiers), and in which window: the token tape_cc_typeof_retry reads ahead.
     uint32_t typeof_wanted_at;
     uint32_t typeof_wanted_window;
+    uint32_t typeof_named;       // typeofs of a name the specifier reader took where they were (c_tape_typeof.c)
     uint32_t windows;          // the windows tape_cc_refill has moved to: a declaration's tokens still where they were
 #if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
     uint32_t decl_rec_ridx;

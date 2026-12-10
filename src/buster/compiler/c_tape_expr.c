@@ -7865,6 +7865,7 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_sizeof_vla_close(Ta
 // typeof's operands and __auto_type's initializers read ahead of their specifiers: frames too (c_tape_typeof.c).
 static __attribute__((noinline, cold)) bool tape_cc_typeof_open(TapeCC* cc, uint32_t restart, uint32_t at, uint32_t flags);
 static __attribute__((noinline, cold)) bool tape_cc_typeof_qualified(TapeCC* cc, uint32_t restart, uint32_t first);
+static __attribute__((noinline, cold)) uint32_t tape_cc_typeof_generic_type(TapeCC* cc, uint32_t from, uint32_t start);
 
 // Whether the type name at `first` tokens after the current one may be a typeof after qualifiers, `const typeof(`:
 // a qualifier followed by typeof or by another qualifier (tape_cc_typeof_qualified reads the rest). One test where a
@@ -8267,7 +8268,7 @@ static uint32_t tape_cc_generic_select(TapeCC* cc, uint32_t control_type)
         else
         {
             const uint32_t from = cc->pos - cc->hold;
-            const uint32_t type = tape_cc_type_name(cc);
+            const uint32_t type = tape_cc_typeof_generic_type(cc, from, cc->pos);
             tape_cc_generic_association(cc, type, from, types, type_count);
             types[type_count] = type;
             type_count += 1;
@@ -8455,7 +8456,7 @@ static __attribute__((noinline)) TapeExprState tape_cc_special(TapeCC* cc, bool 
             }
             else
             {
-                (void)tape_cc_type_name(cc);
+                (void)tape_cc_typeof_generic_type(cc, cc->hold != UINT32_MAX ? cc->pos - cc->hold : 0u, cc->pos);
             }
             tape_cc_expect(cc, TAPE_COLON, "expected : in a _Generic association");
             if (op->c != op->b)

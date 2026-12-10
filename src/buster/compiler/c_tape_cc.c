@@ -8897,8 +8897,50 @@ static bool tape_cc_declaration(TapeCC* cc)
         TapeDeclarator declarator;
         const uint32_t star_arrays = cc->star_arrays;
         // (Its outermost array's size the folder doesn't read is read by the engine there, c_tape_constants.c; a block's
-        // object's or typedef's may be variable, c_tape_vla.c.)
-        tape_cc_declaration_declarator(cc, spec.type, &declarator, &spec);
+        // object's or typedef's may be variable, c_tape_vla.c. Tape_cc_declaration_declarator's pieces, so the plain
+        // and fast declarators pay nothing for a typeof in a parameter's type (#4622): only the complex reader's
+        // declarators hold their tokens and take the tests below.)
+        memset(&declarator, 0, sizeof(declarator));
+        declarator.type = spec.type;
+        declarator.label = 1;
+#if BUSTER_TAPE_DWARF
+        cc->dwarf->declarator_base = cc->dwarf->spec_type == spec.type ? cc->dwarf->spec_dtype : spec.type;
+#endif
+        if (tape_cc_plain_declarator(cc, spec.type, &declarator.type, &declarator.name, &declarator.own_const))
+        {
+#if BUSTER_TAPE_DWARF
+            declarator.dtype = cc->dwarf->declarator_dtype;
+            declarator.place = cc->dwarf->declarator_place;
+#endif
+        }
+        else if (!tape_cc_fast_fn_declarator(cc, spec.type, &declarator))
+        {
+            // (Held while it is read, as the specifiers' were, so a typeof in a parameter's type can be read
+            // ahead afterwards and this declarator read again from its start, at any window size (#4622).)
+            uint32_t declarator_at;
+            uint32_t declarator_outer;
+            BUSTER_TAPE_HOLD_BEGIN(cc, declarator_at, declarator_outer);
+            const uint32_t declarator_unplaced = cc->cleanups != NULL ? cc->cleanups->unplaced : 0u;
+            const uint32_t declarator_named = cc->typeof_named;
+            tape_cc_declaration_complex(cc, spec.type, &declarator, &spec);
+            if (__builtin_expect(cc->bail == tape_cc_typeof_wanted, 0))
+            {
+                // A typeof in a parameter's type: read ahead at its token, this declarator again (c_tape_typeof.c, #4622).
+                tape_cc_typeof_retry_declarator(cc, spec.type, &declarator, &spec, declarator_at, declarator_unplaced);
+            }
+            if (__builtin_expect(cc->bail == NULL && cc->typeof_named != declarator_named, 0) &&
+                tape_cc_typeof_declarator_named(cc, declarator_at, cc->pos))
+            {
+                // A typeof of a name the specifier reader took in the declarator named its own parameter: the outer
+                // binding isn't clang's there (c_tape_typeof.c, #4622).
+                tape_cc_bail(cc, tape_cc_typeof_wanted);
+            }
+            {
+                const uint32_t after = cc->pos;
+                BUSTER_TAPE_HOLD_END(cc, declarator_at, declarator_outer);
+                cc->pos = after;
+            }
+        }
         if (cc->header_held != 0)
         {
             tape_cc_header_take(cc);
