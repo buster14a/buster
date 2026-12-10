@@ -129,6 +129,8 @@ static const char* check_driver_input_message(CheckInputMessage message)
         case CHECK_INPUT_UNSUPPORTED: result = "construct is not yet supported by the type checker"; break;
         case CHECK_INPUT_DECLARATION: result = "invalid or unsupported declaration"; break;
         case CHECK_INPUT_PARAMETER_STORAGE: result = "invalid storage class specifier in function declarator"; break;
+        case CHECK_INPUT_PARAMETER_CONSTEXPR: result = "function parameter cannot be constexpr"; break;
+        case CHECK_INPUT_ERROR_ATTRIBUTE_CALL: result = "call to function declared with 'error' attribute"; break;
         case CHECK_INPUT_IDENTIFIER_LIST_DECLARATION: result = "a parameter list without types is only allowed in a function definition"; break;
         case CHECK_INPUT_INITIALIZER_MEMBER: result = "field designator does not refer to any field in the record type"; break;
         case CHECK_INPUT_ARRAY_LITERAL_MISMATCH: result = "cannot initialize array with array of another type"; break;
@@ -20584,6 +20586,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         fprintf(stderr, "warning: --attested-memo keeps no memo: the compiler's build can't be identified\n");
     }
     options.diagnose_fortify = emit_object || link;
+    options.diagnose_error_attributes = emit_object || link;
     options.recover_identifier_ucns = !options.assembly;
     options.published_unused_only = (emit_object || link) && !dump && !dump_static && attested_memo == NULL && attested != CHECK_ATTESTED_MODE_VERIFY;
     options.statement_controls = (emit_object || link) && !scalar && !dump && !dump_static &&

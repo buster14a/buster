@@ -475,6 +475,11 @@ typedef enum CheckInputMessage
     // `int`); BUSTER_CHECK_MAIN_SURPLUS at the name, value the parameter count; or a parameter's index (0 to 2) at the
     // name, for one not of its type.
     CHECK_INPUT_MAIN,
+    // C23's constexpr among a function parameter's specifiers (#4744), at its keyword.
+    CHECK_INPUT_PARAMETER_CONSTEXPR,
+    // A call of a function declared with the error attribute (#4744), at the callee's name: `value` its message's
+    // copied text. Given only where an object is emitted (the options' diagnose_error_attributes), as clang's is.
+    CHECK_INPUT_ERROR_ATTRIBUTE_CALL,
 } CheckInputMessage;
 
 #define BUSTER_CHECK_MAIN_RETURN 3u
@@ -682,6 +687,8 @@ static const char* const check_input_messages[] =
     [CHECK_INPUT_ALIGNAS_MISMATCH] = "redeclaration has different alignment requirement",
     [CHECK_INPUT_ALIGNAS_MISSING] = "'_Alignas' must be specified on definition if it is specified on any declaration",
     [CHECK_INPUT_MAIN] = "invalid declaration of 'main'",
+    [CHECK_INPUT_PARAMETER_CONSTEXPR] = "function parameter cannot be constexpr",
+    [CHECK_INPUT_ERROR_ATTRIBUTE_CALL] = "call to function declared with 'error' attribute",
 };
 
 // The type/action tables currently describe one C LP64 model: 32-bit wchar_t, x87 long double stored in 16 bytes, and
@@ -7740,6 +7747,37 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
             valid = false;
         }
     }
+    if (attributes != 0 && valid && auto_type == BUSTER_CHECK_NONE && !inferred_auto && !free_standing &&
+        type_kind(reader->types, type_strip_aligned(reader->types, base)) != BUSTER_TYPE_KIND_POINTER)
+    {
+        // A nullability specifier among the specifiers on a type that isn't a pointer is clang's error at each
+        // specifier, naming the type as written (#4744); a deduced type's is check_input_auto_nullability's.
+        uint32_t spelling = BUSTER_CHECK_NONE;
+        for (uint32_t token = first; spelling == BUSTER_CHECK_NONE && token < i; token += 1)
+        {
+            spelling = parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER && parser->tree.roles[token] == PARSE_ROLE_SPECIFIER &&
+                               reader->output->declarations[token] < parser->tokens.count && reader->declared_types[token] == base
+                           ? token
+                           : BUSTER_CHECK_NONE;
+        }
+        for (uint32_t a = 0; a < attributes->count; a += 1)
+        {
+            const CheckInputAttribute* attribute = attributes->records + a;
+            if (attribute->kind == CHECK_ATTRIBUTE_NULLABILITY && attribute->keyword)
+            {
+                const uint32_t before = reader->output->report_count;
+                check_input_report(reader, attribute->name_token, CHECK_INPUT_AUTO_TYPE_NULLABILITY);
+                if (reader->output->report_count > before)
+                {
+                    CheckInputReport* report = reader->output->reports + before;
+                    report->type = base;
+                    report->type_spelling = spelling != BUSTER_CHECK_NONE ? check_input_typedef_spelling(reader->output, parser, spelling) : 0;
+                    report->sort = attribute->name_token;
+                }
+                valid = false;
+            }
+        }
+    }
     if (complex && valid)
     {
         const uint32_t code = type_index(base);
@@ -10699,6 +10737,15 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                         check_input_lane_refuse(reader, run->recover && reader->lane, "invalid parameter storage classes recover in source order");
                         valid = run->recover && !reader->lane && check_input_recover_reports(reader, before);
                         storage = 0;
+                    }
+                    if (valid && reader->specifier_constexpr != BUSTER_CHECK_NONE)
+                    {
+                        // C23's constexpr on a parameter is clang's error at its keyword; the parameter keeps its
+                        // type, as a dropped storage class's does (#4744).
+                        const uint32_t before = reader->output->report_count;
+                        check_input_report(reader, reader->specifier_constexpr, CHECK_INPUT_PARAMETER_CONSTEXPR);
+                        check_input_lane_refuse(reader, run->recover && reader->lane, "a constexpr parameter recovers in source order");
+                        valid = run->recover && !reader->lane && check_input_recover_reports(reader, before);
                     }
                     if (valid)
                     {
@@ -22237,7 +22284,9 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
             {
                 check_input_tcb_calls(&reader);
             }
-            if ((input->condition_declaration_count != 0 || reader.object_size_declarations) && complete_translation_unit && !input->resource)
+            if ((input->condition_declaration_count != 0 || reader.object_size_declarations ||
+                 (reader.pp->options.diagnose_error_attributes && check_input_attributed_next(input->attributes, 0, input->token_count) < input->token_count)) &&
+                complete_translation_unit && !input->resource)
             {
                 check_input_condition_uses(&reader);
                 // diagnose_if's constant conditions are checked after binding recovery. Their rejected callees cut

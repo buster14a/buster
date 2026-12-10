@@ -237,6 +237,7 @@ static const CheckWarningDescription check_warning_descriptions[] =
     [CHECK_WARNING_ID_ABSOLUTE_VALUE] = { "-Wabsolute-value", NULL, "absolute value function given an argument it doesn't suit" },
     [CHECK_WARNING_ID_INT_TO_POINTER_CAST] = { "-Wint-to-pointer-cast", NULL, "cast to pointer from smaller integer type" },
     [CHECK_WARNING_ID_INT_TO_VOID_POINTER_CAST] = { "-Wint-to-void-pointer-cast", "-Wint-to-pointer-cast", "cast to pointer from smaller integer type" },
+    [CHECK_WARNING_ID_ATTRIBUTE_WARNING] = { "-Wattribute-warning", NULL, "call to function declared with 'warning' attribute" },
     [CHECK_WARNING_ID_TAUTOLOGICAL_SELF_COMPARE] = { "-Wtautological-compare", NULL, "self-comparison always evaluates to true or false" },
     [CHECK_WARNING_ID_POINTER_BOOL_CONVERSION] = { "-Wpointer-bool-conversion", "-Wbool-conversion", "address always evaluates to true" },
     [CHECK_WARNING_ID_TAUTOLOGICAL_POINTER_COMPARE] = { "-Wtautological-pointer-compare", "-Wtautological-compare", "comparison of address against a null pointer is always false" },
