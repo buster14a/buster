@@ -736,3 +736,11 @@ complex-component-init-disabled	complex-component-initializers.c	1	0	0	warning-t
 constexpr-complex-component-init	constexpr-complex-component-init.c	0	0	0	c23	-	a C23 constexpr complex component list initializes both parts
 array-bounds-builtin-arguments-are-unchecked	array-bounds-builtin-arguments-are-unchecked.c	0	0	0	-	-	array bounds, builtin arguments clang type-checks are unchecked (#4346)
 array-bounds-builtin-arguments-still-warn	array-bounds-builtin-arguments-still-warn.c	22	0	18	-	-	array bounds still warn beside self-typed builtins (#4346)
+# An enumeration's format argument has its underlying type's class and is named by it (#4743): a long one is quiet for
+# %ld, %lu, %lx and %zu, and the mismatches say "has underlying type".
+format-enum-underlying-type	format-enum-underlying-source.c	2	0	0	-	-	an enumeration's format argument by its underlying type
+format-enum-underlying-type-in-c23	format-enum-underlying-source.c	2	0	0	c23	-	an enumeration's format argument by its underlying type in C23
+# What follows a call that doesn't return is unreachable (#4743): its runtime warnings are dropped, as clang's CFG ends
+# the block at the call; those before it and after a call that may return stay.
+noreturn-call-ends-reach	noreturn-reach-source.c	2	0	0	-	-	runtime warnings after a call that doesn't return
+noreturn-call-ends-reach-under-wall	noreturn-reach-source.c	2	0	0	-	-Wall	runtime warnings after a call that doesn't return under -Wall

@@ -65,10 +65,11 @@ typedef enum CTapeQuery
 #define BUSTER_C_TAPE_FEATURE_WITHIN_UNIT 0x1000u
 #define BUSTER_C_TAPE_FEATURE_HOLDS_UNIT 0x2000u
 #define BUSTER_C_TAPE_FEATURE_READ 0x4000u
-#define BUSTER_C_TAPE_FEATURES 0x0fffu
-// The unit's answer alone (#4451): its target has FMA, and its contraction is clang's `on` (-ffp-contract, the floating
-// point model), which a pragma may change in a scope: where both hold, clang fuses a product and a sum.
+// FMA: a function's feature as the others are (#4252), and in the unit's answer (#4451) with its contraction being
+// clang's `on` (-ffp-contract, the floating point model), which a pragma may change in a scope: where both hold, clang
+// fuses a product and a sum.
 #define BUSTER_C_TAPE_FEATURE_FMA 0x8000u
+#define BUSTER_C_TAPE_FEATURES (0x0fffu | BUSTER_C_TAPE_FEATURE_FMA)
 #define BUSTER_C_TAPE_FEATURE_CONTRACT 0x10000u
 
 // The counts CTapeRequest.out_pipe_windows receives (c_tape_pipe.c's ways).
@@ -174,8 +175,13 @@ struct CTapeX86Row
 // CTapeRequest.x86_code: the row's machine code with its registers placed, into `code` (BUSTER_C_TAPE_X86_CODE bytes):
 // the count of bytes, or -1 for a row the encoder refuses. Vector registers are 0 to 15.
 // A vector operation the driver has a row for (CTapeRequest.x86_vector): one of C's operators on two vectors of
-// `bytes` bytes of an element (its bytes, whether it is floating, whether it is signed), or a scalar's splat into such a
-// vector, its operand the scalar at the element's type (an integer's widened to 32 bits by its sign).
+// `bytes` bytes of an element (its bytes, whether it is floating, whether it is signed), a scalar's splat into such a
+// vector, its operand the scalar at the element's type (an integer's widened to 32 bits by its sign), an elementwise
+// builtin (`builtin`, a CBuiltinId: max, min, clzg, popcount) of `arguments` such vectors, __builtin_convertvector of
+// such a vector's first `converted_bytes` (all of it, or a shuffle's first elements: check_vector_convert_shape_row's
+// operand) to a vector of their count of elements whose element and bytes are the `result_` fields', or an integer
+// reduction (`builtin`, __builtin_reduce_add to _xor) of such a vector, whose `row` of check_vector_reduce_shape_rows'
+// one or two is asked: the second's operand is the first's vector (#4252).
 typedef enum CTapeX86Operation
 {
     C_TAPE_X86_NONE,
@@ -196,6 +202,9 @@ typedef enum CTapeX86Operation
     C_TAPE_X86_EQUAL,
     C_TAPE_X86_NOT_EQUAL,
     C_TAPE_X86_SPLAT,
+    C_TAPE_X86_ELEMENTWISE,
+    C_TAPE_X86_CONVERT,
+    C_TAPE_X86_REDUCE,
     C_TAPE_X86_OPERATION_COUNT
 } CTapeX86Operation;
 
@@ -207,6 +216,14 @@ struct CTapeX86Vector
     uint8_t bytes;
     bool floating;
     bool is_signed;
+    uint8_t result_element_bytes; // a conversion's result and the bytes it converts (C_TAPE_X86_CONVERT); 0 for the
+    uint8_t result_bytes;         // other operations
+    bool result_floating;
+    bool result_signed;
+    uint8_t converted_bytes;
+    uint16_t builtin;          // an elementwise builtin's (C_TAPE_X86_ELEMENTWISE), and its count of operands, or a
+    uint8_t arguments;         // reduction's (C_TAPE_X86_REDUCE)
+    uint8_t row;               // the reduction's row asked, 0 or 1
 };
 
 typedef struct CTapeX86Registers CTapeX86Registers;
