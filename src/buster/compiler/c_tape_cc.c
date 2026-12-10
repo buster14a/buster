@@ -4749,6 +4749,17 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
     {
         // A later declaration: its type where it says more (an array's size, a function's parameters).
         TapeObjSym* const symbol = compiled->syms + sym;
+        bool aligned = cc->alignas_count > BUSTER_TAPE_ALIGNAS_SYMS;
+        for (uint32_t i = 0; !is_function && !aligned && i < cc->alignas_count; i += 1)
+        {
+            aligned = cc->alignas_syms[i] == sym;
+        }
+        if (__builtin_expect(!is_function && ((flags & BUSTER_TAPE_ATTR_ALIGNAS) != 0 || aligned), 0))
+        {
+            // An object's declarations must write the same _Alignas, its definition too where one does (C11 6.7.5p7):
+            // clang's errors, which the full pipeline gives (#4749).
+            tape_cc_bail(cc, "a redeclared object whose declarations write _Alignas");
+        }
         if (__builtin_expect(cc->symbol_hooks != 0, 0))
         {
             tape_cc_declared_again(cc, name, symbol, spec, is_function, block, flags);
@@ -4803,6 +4814,15 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
         }
     }
     TapeObjSym* const symbol = compiled->syms + sym;
+    if (__builtin_expect(!is_function && (flags & BUSTER_TAPE_ATTR_ALIGNAS) != 0, 0))
+    {
+        // (A redeclaration that writes it has left: each symbol is listed once.)
+        if (cc->alignas_count < BUSTER_TAPE_ALIGNAS_SYMS)
+        {
+            cc->alignas_syms[cc->alignas_count] = sym;
+        }
+        cc->alignas_count += cc->alignas_count <= BUSTER_TAPE_ALIGNAS_SYMS ? 1u : 0u;
+    }
     if (__builtin_expect((attributes->aligned | spec->attributes.aligned) != 0, 0))
     {
         const uint32_t wanted = attributes->aligned > spec->attributes.aligned ? attributes->aligned : spec->attributes.aligned;

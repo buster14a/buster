@@ -811,6 +811,7 @@ struct TapeTypeof
 // The returns a protected function's checks are patched at (#4251): a function with more leaves under -fstack-protector.
 #define BUSTER_TAPE_GUARD_SITES 4096u
 
+#define BUSTER_TAPE_ALIGNAS_SYMS 32u
 // What looks at each declaration with linkage (TapeCC.symbol_hooks): #pragma weak or GCC visibility, a weakref or a
 // library builtin's function, and a declaration's `inline` without a storage class before it (#4252).
 #define BUSTER_TAPE_HOOK_PRAGMAS 1u
@@ -1209,6 +1210,12 @@ struct TapeCC
     uint32_t wide_helper_count;
     TapeArena* arena;
 
+    // The objects with linkage whose declarations so far wrote _Alignas (#4749), their symbols, and their count: a later
+    // declaration of one, or one that writes _Alignas itself, leaves the path, as C11 6.7.5p7 holds an object's
+    // declarations to the same _Alignas (the full pipeline's check_input_alignment_inherit). Past the room, any
+    // object's does.
+    uint32_t alignas_syms[BUSTER_TAPE_ALIGNAS_SYMS];
+    uint32_t alignas_count;
     TapeValue values[BUSTER_TAPE_VALUE_STACK];
     TapeOp ops[BUSTER_TAPE_OP_STACK];
 

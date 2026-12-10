@@ -1506,6 +1506,15 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud_too = true,
     },
     {
+        // #4749: the checker's _Alignas consistency rules are the full pipeline's; the path leaves a redeclared
+        // object whose declarations write _Alignas, consistent or not (as alignof-declared.c's requirements,
+        // #4252's bootstrap unit, whose slots the path would write on their attributes alone).
+        .name = "a redeclared object whose declarations write _Alignas, consistent ones included (#4749)",
+        .source_path = "tests/tape/selfhost/alignof-declared.c",
+        .reason = "a redeclared object whose declarations write _Alignas",
+        .loud_too = true,
+    },
+    {
         .name = "a _Bool bit-field wider than one bit (#4332)",
         .source_path = "tests/tape/invalid-units/bool-width.c",
         .reason = "a bit-field the path doesn't lay out",

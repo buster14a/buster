@@ -7705,20 +7705,6 @@
         .source_path = "tests/tape/selfhost/range-designators.c",
     },
     {
-        .name = "__alignof__ of file-scope arrays their declarations aligned past their types (#4252)",
-        .argument = 5,
-        .expected = 643328085,
-        .loud = true,
-        .source_path = "tests/tape/selfhost/alignof-declared.c",
-    },
-    {
-        .name = "__alignof__ of file-scope arrays their declarations aligned past their types, other elements (#4252)",
-        .argument = -3,
-        .expected = 643328077,
-        .loud = true,
-        .source_path = "tests/tape/selfhost/alignof-declared.c",
-    },
-    {
         .name = "__builtin_add_overflow, sub and mul of 128-bit integers at their edges (#4252)",
         .argument = 1,
         .expected = 804250730671904370,

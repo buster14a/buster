@@ -168,6 +168,8 @@ static const char* check_driver_input_message(CheckInputMessage message)
         case CHECK_INPUT_FUNCTION_MEMBER: result = "field declared as a function"; break;
         case CHECK_INPUT_INCOMPLETE_OBJECT: result = "object has incomplete type"; break;
         case CHECK_INPUT_INCOMPLETE_RESULT: result = "function definition has an incomplete result type"; break;
+        case CHECK_INPUT_ALIGNAS_MISMATCH: result = "redeclaration has different alignment requirement"; break;
+        case CHECK_INPUT_ALIGNAS_MISSING: result = "'_Alignas' must be specified on definition if it is specified on any declaration"; break;
         case CHECK_INPUT_MAIN: result = "invalid declaration of 'main'"; break;
         case CHECK_INPUT_LOOP_HINT: result = "invalid '#pragma clang loop' directive"; break;
         case CHECK_INPUT_LOOP_PLACEMENT: result = "expected a for, while, or do-while loop to follow '#pragma clang loop'"; break;
@@ -7241,6 +7243,31 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                                       (int)type.length, type.pointer);
                             }
                             arena_pop_to(scratch, type_mark);
+                        }
+                        else if (phase == 0 && (kind == CHECK_INPUT_ALIGNAS_MISMATCH || kind == CHECK_INPUT_ALIGNAS_MISSING))
+                        {
+                            // An object's _Alignas against its earlier declarations' (#4749, clang's mergeAlignedAttrs), with
+                            // its note at the earlier _Alignas, each named as written.
+                            const CheckInputReport* report = input->reports + index;
+                            const bool noted = report->note_token < count;
+                            const String8 keyword = check_semantic_name(parser, pp, noted ? report->note_token : located);
+                            const char* missing = check_warning_text(scratch, "declared with '%.*s' attribute here", (int)keyword.length, keyword.pointer);
+                            const PPOutputDiagnosticNote note = {
+                                .token = noted ? parse_source_index(&parser->tokens, report->note_token) : 0,
+                                .message = kind == CHECK_INPUT_ALIGNAS_MISMATCH ? "previous declaration is here" : missing,
+                            };
+                            if (kind == CHECK_INPUT_ALIGNAS_MISMATCH)
+                            {
+                                pp_diagnose_output_notes_at(pp, PP_SEVERITY_ERROR, source, publication, &note, noted ? 1u : 0u,
+                                                            "redeclaration has different alignment requirement (%u vs %u)", (uint32_t)(report->value >> 32),
+                                                            (uint32_t)report->value);
+                            }
+                            else
+                            {
+                                pp_diagnose_output_notes_at(pp, PP_SEVERITY_ERROR, source, publication, &note, noted && missing != NULL ? 1u : 0u,
+                                                            "'%.*s' must be specified on definition if it is specified on any declaration", (int)keyword.length,
+                                                            keyword.pointer);
+                            }
                         }
                         else if (phase == 0 && kind == CHECK_INPUT_MAIN)
                         {

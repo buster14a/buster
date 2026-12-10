@@ -1445,6 +1445,10 @@ Unevaluated operands such as `sizeof` retain their existing handling. The
 refusals under `tests/tape/constant-initializers/` cover ordinary and volatile
 object reads, static locals, and nested aggregate initializers.
 
+An object declared again where one of its declarations writes `_Alignas` leaves the path (#4749, `TapeCC.alignas_syms`;
+past its 32 objects, any object declared again): C11
+6.7.5p7 holds its declarations to one alignment and its definition to the `_Alignas` an earlier declaration wrote,
+which the full pipeline checks (clang's `mergeAlignedAttrs`, `check_input_alignment_inherit`).
 Lists clang refuses for their separators leave (#4707, #4708, #4709). A declarator's parameter list keeps, in its
 frame, whether a `,` or the `)` must come next (`TapeDeclaratorFrame.separator`): a parameter right after another
 (`f(int a int b)`) or anything but `)` after its `...` leaves. A parameter's brackets with `static` twice, or with
