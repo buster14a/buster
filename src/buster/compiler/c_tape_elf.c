@@ -103,6 +103,9 @@ struct TapeSectionBytes
 #define BUSTER_TAPE_SYM_ARRAY_ALIGN   0x40u // the array object's alignment came from one of its declarations
 #define BUSTER_TAPE_SYM_INLINE_ONLY   0x40u // on a function's symbol, ARRAY_ALIGN's bit: each file-scope declaration so far
                                             // had `inline` and no storage class (tape_cc_declared_first, #4252)
+#define BUSTER_TAPE_SYM_INLINE_BODY   BUSTER_TAPE_SYM_INLINE_ONLY // on an inline definition's body symbol (a STATIC
+                                            // function, tape_cc_inline_definition): the ELF writer omits it, as an
+                                            // inline-only definition has no emitted copy (#4850)
 #define BUSTER_TAPE_SYM_INCOMPLETE    0x80u // a tentative definition of an array without its size: a later declaration
                                             // must complete it (musl's towctrans.c, #3820)
 
@@ -1239,7 +1242,11 @@ static bool tape_object_finish(TapeCompiled* compiled)
             {
                 const TapeObjSym* const sym = syms + i;
                 const bool local = (sym->flags & BUSTER_TAPE_SYM_STATIC) != 0;
-                const bool wanted = (sym->flags & (BUSTER_TAPE_SYM_SECTION | BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_REFERENCED)) != 0;
+                // An inline definition's body (#4850) is no symbol of the object, as clang's and the full
+                // pipeline's aren't: a plain or recursive one's is also undefined by then (its references dropped
+                // with its unreachable code), and an always_inline one's calls still reach its bytes by fixup.
+                const bool wanted = (sym->flags & (BUSTER_TAPE_SYM_SECTION | BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_REFERENCED)) != 0 &&
+                                    !(local && (sym->flags & BUSTER_TAPE_SYM_FUNCTION) != 0 && (sym->extra_flags & BUSTER_TAPE_SYM_INLINE_BODY) != 0);
                 if (wanted && local == (pass == 0))
                 {
                     Elf64_Sym* const out = elf_syms + elf_sym_count;

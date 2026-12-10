@@ -2435,12 +2435,28 @@ static __attribute__((noinline, cold)) bool tape_cc_absolute_inline(TapeCC* cc, 
 
 // A call of an always_inline C99 inline definition's name (#4700): its body's, the unit's own local function. clang
 // inlines every such call, at -O0 too, so its object has no reference to the name, which no other unit need define;
-// the name's address stays the external one's, as clang's.
+// the name's address stays the external one's, as clang's. A call of the body being compiled is recursive (#4850):
+// clang inlines no call of a recursive always_inline definition, each stays a reference to the external name, so
+// the pair goes (its body is then suppressed at the unit's end); one in code no path reaches still reaches the body,
+// as its fixup is dropped with the dead span.
 static __attribute__((noinline, cold)) void tape_cc_always_inline_callee(TapeCC* cc, TapeValue* callee)
 {
     for (uint32_t i = 0; i < cc->always_inline_count; i += 1)
     {
-        callee->sym = cc->always_inline_pairs[2u * i] == callee->sym ? cc->always_inline_pairs[2u * i + 1u] : callee->sym;
+        if (cc->always_inline_pairs[2u * i] == callee->sym)
+        {
+            if (cc->always_inline_pairs[2u * i + 1u] == cc->function_sym && cc->unreachable == 0)
+            {
+                cc->always_inline_count -= 1u;
+                cc->always_inline_pairs[2u * i] = cc->always_inline_pairs[2u * cc->always_inline_count];
+                cc->always_inline_pairs[2u * i + 1u] = cc->always_inline_pairs[2u * cc->always_inline_count + 1u];
+                i -= 1u;
+            }
+            else
+            {
+                callee->sym = cc->always_inline_pairs[2u * i + 1u];
+            }
+        }
     }
 }
 
