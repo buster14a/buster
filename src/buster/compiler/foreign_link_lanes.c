@@ -868,7 +868,9 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
                         const ForeignObject* c_in = &foreign->objects[obj];
                         const ImportObject* c_obj = &output->objects[obj];
                         import_fixup_check_for_object(active_check, c_obj->symbols, c_in->first_global, c_in->symbols.count, &cached_check);
-                        if (state->reloc_obj_special_state != 0 && __atomic_exchange_n(&state->reloc_obj_special_state[obj], 1, __ATOMIC_ACQ_REL) == 0)
+                        uint8_t expected = 0;
+                        if (state->reloc_obj_special_state != 0 &&
+                            __atomic_compare_exchange_n(&state->reloc_obj_special_state[obj], &expected, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
                         {
                             ImportFixupObjSpecial* sp = &state->reloc_obj_special[obj];
                             sp->count = (uint8_t)cached_check.obj_special_count;

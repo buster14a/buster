@@ -7806,7 +7806,10 @@ static void foreign_winners(Foreign* foreign, ForeignLane* lane)
                     ForeignEntryOwner* owner = table->owners != 0 ? &table->owners[e] : &local_owner;
                     if (entry->visibility == 0)
                     {
-                        foreign_probe_libraries(foreign, entry, owner, BUSTER_FOREIGN_NO_POSITION);
+                        // Only persist BUSTER_FOREIGN_ENTRY_LIBRARIES_PROBED when table->owners holds the cached binding;
+                        // otherwise a later foreign_winners pass (foreign_retain_unversioned) would skip probing with an empty local_owner.
+                        ForeignEntry probe_entry = *entry;
+                        foreign_probe_libraries(foreign, table->owners != 0 ? entry : &probe_entry, owner, BUSTER_FOREIGN_NO_POSITION);
                     }
                     uint32_t bound = foreign_shared_position(foreign, entry, owner) != BUSTER_FOREIGN_NO_POSITION ? owner->shared_library : 0;
                     uint32_t export = owner->shared_export;
