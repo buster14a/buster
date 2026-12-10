@@ -1693,7 +1693,8 @@ static void check_common_shift_unreached(const Parser* parser, Preprocessor* pp,
         {
             root = parents[root];
         }
-        drop &= unselected != NULL && unselected[node] == 0 && unselected[root] == 0;
+        // (A shift the rejected unit's graph never reached has no node, though an earlier one marked the arms, #4740.)
+        drop &= unselected != NULL && node < graph->count && unselected[node] == 0 && unselected[root] == 0;
         drop |= silent;
         shifts->records[i].message = drop ? NULL : shifts->records[i].message;
         shifts->records[i].selection = !drop && unselected != NULL && node < graph->count && (unselected[node] != 0 || unselected[root] != 0);
