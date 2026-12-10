@@ -2606,9 +2606,20 @@ under `tests/tape/warnings/`, `tests/tape/invalid-units/` and `tests/tape/fortif
   leaves too, a silent unit).
 - A 0 unary `+` made, made a pointer (#4584, `BUSTER_TAPE_LAST_UNARY_PLUS`); a const object's read an implicit conversion
   narrows (`BUSTER_TAPE_CONST_READ`): a const symbol's bytes are read and checked as a constant's
-  (`tape_cc_const_value`), a const local with an initializer (`BUSTER_TAPE_LOCAL_CONST_KNOWN`), whose value the path
-  doesn't keep, leaves where the conversion narrows (`const long t = 1; return t;` from an `int` function leaves, a
-  silent unit: `tests/checker/source-extensions/0074.c`).
+  (`tape_cc_const_value`). A const local with an initializer (`BUSTER_TAPE_LOCAL_CONST_KNOWN`) is noted at its
+  declaration (#4252, `TapeConstLocal`, `tape_cc_const_local_note`, cold; a function's, the newest first, by its slot):
+  - a scalar integer's constant initializer gives its value, which a narrowing read checks as a constant's
+    (`const long t = 1; return t;` from an `int` function is now the path's, as clang's;
+    `tests/checker/source-extensions/0074.c`);
+  - an initializer clang can't fold makes every read of it, a member's or an element's too, quiet, as clang is: before
+    the initializer's first conditional, logical operator or comma, a call of a function the unit declared that isn't a
+    library function clang knows, or a read of an object that isn't const, of a parameter, or of a const local noted
+    so, outside sizeof, `_Alignof`, typeof and `_Generic`'s operands (`tape_cc_initializer_unfoldable`; a builtin's
+    call folds where its arguments do, but `__builtin_constant_p` and the others clang folds whatever their operands);
+  - every other initializer (a chain through another const local's, a constant record's) still leaves where the
+    conversion narrows, and so does a function's 65th const local and those after it.
+  The bootstrap's units read 17 such locals (an assembler's layout and source, a preprocessor's error kind, the class
+  sets of the -Wall variant); without `-w`, 11 more of its 49 units are the path's.
 - A pointer's constant step past its last possible element, clang's -Warray-bounds of pointer arithmetic (#4526,
   `tape_cc_bounds_step`, from `tape_cc_binary_pointer` and the compound assignments' in-place path), but from a bounded
   array's start (`tape_cc_bounded_array`).

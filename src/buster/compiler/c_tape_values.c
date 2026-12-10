@@ -664,6 +664,21 @@ static bool tape_imm_float_exact(const TapeCC* cc, uint32_t cls, const TapeValue
      ((((v)->kind == TAPE_VALUE_GLOBAL) | (((v)->kind == TAPE_VALUE_IND) & ((v)->sym != 0) & ((v)->index == 0))) & \
       (((v)->type & BUSTER_TAPE_TYPE_BASE_QUALIFIERS) == BUSTER_TAPE_TYPE_CONST)))
 
+// The note of the const local `v` reads (TapeConstLocal, #4252), the newest whose bytes hold its place (a member's or an
+// element's read is the local's), or NULL where none was noted or the function's overflowed.
+static __attribute__((noinline, cold)) const TapeConstLocal* tape_cc_const_local_find(const TapeCC* cc, const TapeValue* v)
+{
+    const TapeConstLocal* found = NULL;
+    const uint32_t count = cc->const_local_count <= BUSTER_TAPE_CONST_LOCALS ? cc->const_local_count : 0u;
+    for (uint32_t i = count; i > 0 && found == NULL; i -= 1)
+    {
+        const TapeConstLocal* const note = cc->const_locals + (i - 1u);
+        const bool inside = v->disp >= note->disp && (int64_t)v->disp < (int64_t)note->disp + (int64_t)note->size;
+        found = inside && note->reg == v->reg ? note : NULL;
+    }
+    return found;
+}
+
 // A const symbol's integer of class `cls` that `v` reads, as an immediate into `known`: its defined, not weak object's
 // bytes at the value's place (an object of the zero-fill section reads 0). False where the path doesn't know it.
 static __attribute__((noinline, cold)) bool tape_cc_const_value(const TapeCC* cc, const TapeValue* v, uint32_t cls, TapeValue* known)
@@ -773,7 +788,25 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
         }
         else if (v->kind == TAPE_VALUE_LOCAL && tape_class_sizes[to] < tape_class_sizes[from])
         {
+            // A scalar local's note (#4252): an initializer clang can't fold is quiet, a constant's value is checked as
+            // a symbol's is; anything else leaves.
+            const TapeConstLocal* const note = tape_cc_const_local_find(cc, v);
+            const uint32_t state = note != NULL ? note->state : BUSTER_TAPE_CONST_LOCAL_UNKNOWN;
             reason = "a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)";
+            if (state == BUSTER_TAPE_CONST_LOCAL_RUNTIME)
+            {
+                reason = NULL;
+            }
+            else if (state == BUSTER_TAPE_CONST_LOCAL_VALUE && note->disp == v->disp)
+            {
+                known = (TapeValue){ .type = v->type, .kind = TAPE_VALUE_IMM, .imm = note->value };
+                bool negative = false;
+                const uint32_t bits = tape_imm_bits(cc, from, &known, &negative);
+                const uint32_t width = tape_class_sizes[to] * 8u;
+                const bool same = bits == width && (!tape_class_in(to, BUSTER_TAPE_CLASSES_SIGNED) || !tape_class_in(from, BUSTER_TAPE_CLASSES_SIGNED));
+                const bool quiet = negative ? bits <= width : (bits < width || same);
+                reason = quiet ? NULL : "a const object's value an implicit conversion changes (-Wconstant-conversion)";
+            }
         }
         gated = true;
     }

@@ -455,6 +455,26 @@ typedef enum TapeValueKind
 // operand is checked (-Wconstant-logical-operand, #4730).
 #define BUSTER_TAPE_LOCAL_CONST_FOLDED 32u
 
+// A const local with an initializer, as clang's -Wconstant-conversion folds a read of it (#4252, TapeCC.const_locals):
+// its place (`reg`, `disp`: a home or rbp, and its slot), what clang makes of its initializer, and a constant's value
+// in the local's own class. A function's are noted at their declarations (tape_cc_const_local_note) and looked up,
+// the newest first, where a narrowing reads one (tape_cc_const_local_find), so that a slot another scope reuses never
+// gives the older local's note. Past BUSTER_TAPE_CONST_LOCALS a function's later ones are unknown.
+typedef struct TapeConstLocal TapeConstLocal;
+struct TapeConstLocal
+{
+    int64_t value;
+    int32_t disp;
+    uint32_t size;             // its bytes: a member's or an element's read, inside them, is the local's
+    uint8_t reg;
+    uint8_t state;             // BUSTER_TAPE_CONST_LOCAL_*
+};
+
+#define BUSTER_TAPE_CONST_LOCALS 64u
+#define BUSTER_TAPE_CONST_LOCAL_UNKNOWN 0u   // clang may fold it, to a value the path doesn't know: a narrowing read leaves
+#define BUSTER_TAPE_CONST_LOCAL_VALUE 1u     // its initializer was a constant, `value`
+#define BUSTER_TAPE_CONST_LOCAL_RUNTIME 2u   // clang can't fold its initializer: a read is never a constant to clang
+
 typedef struct TapeValue TapeValue;
 struct TapeValue
 {
@@ -1387,6 +1407,13 @@ struct TapeCC
     uint32_t format_arms_callee;
     uint32_t format_arms_count;
     uint32_t format_arms[BUSTER_TAPE_FORMAT_ARMS * 2u];
+    // The function's const locals (TapeConstLocal, #4252): `const_local_count` of them noted, BUSTER_TAPE_CONST_LOCALS + 1
+    // once they overflowed; and the last automatic scalar's initializer's value and type, as tape_cc_init_store stored
+    // it (a constant's where TapeCC.init_runtime is clear).
+    uint32_t const_local_count;
+    uint32_t init_type;
+    int64_t init_imm;
+    TapeConstLocal const_locals[BUSTER_TAPE_CONST_LOCALS];
     struct TapeCleanups* cleanups; // the cleanup attribute's state, from a unit's first one (c_tape_cleanup.c)
     struct TapePretty* pretty;     // __PRETTY_FUNCTION__'s printer, from a unit's first one (c_tape_pretty.c)
 #if BUSTER_TAPE_DWARF

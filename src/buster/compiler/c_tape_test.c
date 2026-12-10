@@ -459,6 +459,24 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a const local's read a conversion narrows: clang folds its initializer (#4584)",
         .source_path = "tests/tape/warnings/const-read-local.c",
+        .reason = "a const object's value an implicit conversion changes (-Wconstant-conversion)",
+        .loud = true,
+    },
+    {
+        .name = "a const local's read through another const local's, which clang folds (#4252: the path keeps no chain's value)",
+        .source = "char f(void)\n{\n    const int a = 3;\n    const int b = a + 400;\n    char c = b;\n    return c;\n}\n",
+        .reason = "a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)",
+        .loud = true,
+    },
+    {
+        .name = "a const local whose initializer's condition is a const local's, which clang folds (#4252: an arm after it is no read)",
+        .source = "char f(int x)\n{\n    const int k = 1;\n    const int n = k ? 300 : x;\n    char c = n;\n    return c;\n}\n",
+        .reason = "a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)",
+        .loud = true,
+    },
+    {
+        .name = "a const record's member in a slot an earlier block's const scalar had (#4252: the newest local's note)",
+        .source = "char f(int x)\n{\n    {\n        const int a = 3;\n        x += a;\n    }\n    struct S { int a; };\n    const struct S s = { 1000 };\n    char c = s.a;\n    return (char)(c + x);\n}\n",
         .reason = "a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)",
         .loud = true,
     },
@@ -11374,6 +11392,43 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
           "typedef float f4 __attribute__((vector_size(16)));\nf4 f(f4 a) { return __builtin_elementwise_abs(a); }\n", "an elementwise builtin of something but vectors of integers" },
         { "__builtin_clz of 0, which clang doesn't evaluate, in a _Static_assert", "-march=x86-64", true, "_Static_assert(__builtin_clz(0) == 32, \"\");\n",
           "an expression that isn't a constant where one is needed" },
+        // Const locals' reads a conversion narrows (#4252, #4584's direct reads): where clang can't fold the initializer (a
+        // call, a read through a pointer, a builtin of a variable, a const bool's of one) they are quiet, as clang is,
+        // and a constant's that fits is too.
+        { "const locals' reads that clang can't fold, and a constant's that fits", "-march=x86-64", true,
+          "typedef struct\n"
+          "{\n"
+          "    unsigned long long length;\n"
+          "    unsigned pad;\n"
+          "} S8;\n"
+          "typedef struct\n"
+          "{\n"
+          "    S8 source;\n"
+          "    unsigned long long value;\n"
+          "} P;\n"
+          "static __attribute__((noinline)) int g(int x)\n"
+          "{\n"
+          "    return x * 3;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    P p = { { (unsigned long long)x * 1000, 1 }, (unsigned long long)x << 9 };\n"
+          "    P* parser = &p;\n"
+          "    const int e = g((int)x);\n"
+          "    unsigned char k = e;\n"
+          "    const unsigned long long n = 3;\n"
+          "    unsigned m = n;\n"
+          "    const S8 source = parser->source;\n"
+          "    unsigned start = source.length;\n"
+          "    unsigned char pad = source.pad;\n"
+          "    const unsigned log = __builtin_ctzll(parser->value);\n"
+          "    unsigned char b = log;\n"
+          "    const _Bool o = x != 0;\n"
+          "    const int message = (o ? 3 : 4) + 300;\n"
+          "    unsigned char c = message;\n"
+          "    return k + m + start + pad * 1000 + b + c;\n"
+          "}\n"
+          , NULL, INT64_C(8080) },
         // A _Float16 constant leaves (#4801: its double's bits were added as an integer); GNU's q constants, hex and
         // decimal, at __float128's limits (c_check_control_input.c's), are glibc's strtof128's bits, as clang's.
         { "a _Float16 constant (#4801)", "-march=x86-64", true, "long run(long x)\n{\n    return x + (long)1.5f16;\n}\n", "a _Float16 constant, a type the path doesn't have" },

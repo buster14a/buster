@@ -784,6 +784,8 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
     {
         cc->init_zero = (uint32_t)(cc->vtop->kind == TAPE_VALUE_IMM) & (uint32_t)(cc->vtop->imm == 0);
         cc->init_runtime |= (uint32_t)(cc->vtop->kind != TAPE_VALUE_IMM);
+        cc->init_imm = cc->vtop->imm;
+        cc->init_type = cc->vtop->type;
         TapeValue place = tape_cc_init_place(cc, target, type, offset, cc->vtop);
         tape_cc_store(cc, &place, cc->vtop);
         tape_cc_release(cc, &place);
@@ -7968,6 +7970,125 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_refusals(TapeCC* c
     }
 }
 
+// Whether clang certainly can't fold a const local's initializer, its tokens [start, end) (#4252): before its first
+// conditional, logical operator or comma at any depth (where all that is evaluated), it calls a function the unit
+// declared that isn't a library function clang knows, or reads an object that isn't const, a parameter, or a const
+// local clang can't fold either; outside sizeof, _Alignof, typeof and _Generic's operands and a unary &'s, which read
+// nothing. A builtin's call, an address taken, or any of those operators without a parenthesized operand, make it
+// unknown, as does anything this doesn't recognize, so that the read keeps leaving.
+static bool tape_cc_initializer_unfoldable(const TapeCC* cc, uint32_t start, uint32_t end)
+{
+    const uint8_t* const kinds = cc->kinds;
+    bool unfoldable = false;
+    bool unknown = false;
+    bool ordered = true;
+    for (uint32_t at = start; at < end && !unknown && ordered; at += 1)
+    {
+        const uint32_t kind = kinds[at];
+        const uint32_t previous = at > start ? kinds[at - 1u] : TAPE_LPAREN;
+        if (kind == TAPE_KW_SIZEOF || kind == TAPE_KW_ALIGNOF || kind == TAPE_KW_TYPEOF || kind == TAPE_KW_GENERIC)
+        {
+            // Its operand, unevaluated: a parenthesized one is passed over.
+            const uint32_t close = kinds[at + 1u] == TAPE_LPAREN ? tape_cc_group_close(kinds, at + 1u) : UINT32_MAX;
+            unknown = close == UINT32_MAX || close >= end;
+            at = unknown ? at : close;
+        }
+        else if (kind == TAPE_AMP)
+        {
+            // A unary & takes an address, which reads nothing: unknown. A binary one is an operator.
+            unknown = !(previous == TAPE_IDENT || previous == TAPE_INT || previous == TAPE_NUMBER || previous == TAPE_RPAREN || previous == TAPE_RBRACKET);
+        }
+        else if (kind == TAPE_QUESTION || kind == TAPE_AMPAMP || kind == TAPE_PIPEPIPE || kind == TAPE_COMMA)
+        {
+            ordered = false;
+        }
+        else if (kind == TAPE_IDENT && previous != TAPE_ARROW && previous != TAPE_DOT)
+        {
+            // (A member's name, after -> or ., is no object's.)
+            const TapeValue* const binding = cc->bindings + cc->data[at];
+            const uint32_t cls = binding->kind == TAPE_VALUE_LOCAL || binding->kind == TAPE_VALUE_GLOBAL || binding->kind == TAPE_VALUE_GLOBAL_GOT ? tape_cc_class(cc, binding->type) : TAPE_CLASS_VOID;
+            const bool constant = (tape_cc_own_qualifiers(binding->type) & BUSTER_TAPE_QUALIFIER_CONST) != 0;
+            if (cls == TAPE_CLASS_FUNCTION)
+            {
+                // A call of a function clang doesn't know as a library one (it folds strlen of a literal) is never a
+                // constant to it; a function's name otherwise is an address.
+                const TapeIdents* const names = cc->tape->names;
+                const char* const text = tape_ident_text(names, cc->data[at]);
+                uint32_t descriptor_length = 0;
+                bool unchecked = false;
+                const bool library = cc->request->library_prototype != NULL &&
+                                     cc->request->library_prototype(cc->request->feature_context, (const uint8_t*)text, tape_ident_length(names, cc->data[at]), &descriptor_length, &unchecked) != NULL;
+                unfoldable = unfoldable || (kinds[at + 1u] == TAPE_LPAREN && !library);
+                unknown = kinds[at + 1u] != TAPE_LPAREN;
+            }
+            else if (cls == TAPE_CLASS_ARRAY)
+            {
+                unknown = true;
+            }
+            else if (binding->kind == TAPE_VALUE_LOCAL && (binding->sym & BUSTER_TAPE_LOCAL_PARAM) != 0)
+            {
+                unfoldable = true;
+            }
+            else if (binding->kind == TAPE_VALUE_LOCAL && constant)
+            {
+                const TapeConstLocal* const note = tape_cc_const_local_find(cc, binding);
+                unfoldable = unfoldable || (note != NULL && note->state == BUSTER_TAPE_CONST_LOCAL_RUNTIME);
+            }
+            else if (cls != TAPE_CLASS_VOID && !constant)
+            {
+                unfoldable = true;
+            }
+            else if (binding->kind == TAPE_VALUE_BUILTIN || binding->kind == TAPE_VALUE_NONE)
+            {
+                // A builtin's call folds where its arguments do (__builtin_ctzll(x) of a variable doesn't), but those
+                // clang folds whatever their operands: __builtin_constant_p, _choose_expr, _object_size,
+                // _dynamic_object_size, _classify_type and _types_compatible_p.
+                static const char* const folded[] = { "__builtin_constant_p", "__builtin_choose_expr", "__builtin_object_size", "__builtin_dynamic_object_size",
+                                                      "__builtin_classify_type", "__builtin_types_compatible_p" };
+                const char* const text = tape_ident_text(cc->tape->names, cc->data[at]);
+                for (uint32_t f = 0; f < sizeof(folded) / sizeof(folded[0]); f += 1)
+                {
+                    unknown = unknown || strcmp(text, folded[f]) == 0;
+                }
+                unknown = unknown || strncmp(text, "__builtin_", 10) != 0;
+            }
+        }
+    }
+    return unfoldable && !unknown;
+}
+
+// A const local's note (#4252, TapeConstLocal), at its declaration's end: a scalar integer's constant initializer gives
+// its value (in the local's class), one clang can't fold says so (tape_cc_initializer_unfoldable over its tokens,
+// [start, end)), and every other const local is noted unknown, so that its slot's older note isn't found for it.
+static __attribute__((noinline, cold)) void tape_cc_const_local_note(TapeCC* cc, uint32_t name, uint32_t type, uint32_t start, uint32_t end)
+{
+    const TapeValue* const local = cc->bindings + name;
+    const uint32_t cls = tape_cc_class(cc, type);
+    uint32_t state = BUSTER_TAPE_CONST_LOCAL_UNKNOWN;
+    int64_t value = 0;
+    // (A record's or an array's, all of whose members and elements clang folds or none: its initializer is one constant to
+    // clang, which a value that isn't makes none.)
+    if (tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) && cc->init_runtime == 0 && tape_class_in(tape_cc_class(cc, cc->init_type), BUSTER_TAPE_CLASSES_INTEGER))
+    {
+        state = BUSTER_TAPE_CONST_LOCAL_VALUE;
+        value = tape_imm_normalize(cls, cc->init_imm);
+    }
+    else if ((tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) || cls == TAPE_CLASS_RECORD || cls == TAPE_CLASS_ARRAY) && cc->init_runtime != 0 &&
+             tape_cc_initializer_unfoldable(cc, start, end))
+    {
+        state = BUSTER_TAPE_CONST_LOCAL_RUNTIME;
+    }
+    if (cc->const_local_count < BUSTER_TAPE_CONST_LOCALS)
+    {
+        cc->const_locals[cc->const_local_count] = (TapeConstLocal){ .value = value, .disp = local->disp, .size = tape_cc_size(cc, type), .reg = local->reg, .state = (uint8_t)state };
+        cc->const_local_count += 1;
+    }
+    else
+    {
+        cc->const_local_count = BUSTER_TAPE_CONST_LOCALS + 1u;
+    }
+}
+
 static bool tape_cc_declaration(TapeCC* cc)
 {
     TapeSpec spec;
@@ -8526,6 +8647,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                         TapeSeq seq;
                         BUSTER_TAPE_SEQ_BEGIN(cc, seq);
                         tape_cc_initializer(cc, &target, type, NULL);
+                        const uint32_t initializer_start = cc->seq_start + seq.offset;
                         BUSTER_TAPE_SEQ_END(cc, seq, BUSTER_TAPE_SEQ_SOLE(cc) & (uint32_t)(cc->kinds[cc->seq_start + seq.offset] != TAPE_LBRACE));
                         if (__builtin_expect(cc->vectors_made != 0, 0))
                         {
@@ -8550,6 +8672,10 @@ static bool tape_cc_declaration(TapeCC* cc)
                         cc->bindings[name].sym |= constant * (scalar | aggregate) * BUSTER_TAPE_LOCAL_CONST_ZERO |
                                                   constant * BUSTER_TAPE_LOCAL_CONST_KNOWN |
                                                   constant * (cc->init_runtime ^ 1u) * BUSTER_TAPE_LOCAL_CONST_FOLDED;
+                        if (__builtin_expect(constant != 0, 0))
+                        {
+                            tape_cc_const_local_note(cc, name, type, initializer_start, cc->pos);
+                        }
                     }
                 }
             }
@@ -12904,6 +13030,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     cc->function_type = type;
     cc->function_start = start;
     cc->locals = 0;
+    cc->const_local_count = 0;
     cc->frame_count = 0;
     cc->frame_overflow = false;
     cc->step_valid = false;
