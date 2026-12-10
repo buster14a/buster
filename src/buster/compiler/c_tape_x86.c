@@ -213,6 +213,9 @@ typedef enum TapeTypeKind
 // An array whose size isn't in the type (#4244): a declaration's whose size waits to be read (c_tape_constants.c), or a
 // variable length array's, its size in bytes in the frame's slot its count names (c_tape_vla.c).
 #define BUSTER_TAPE_MARK_VARIABLE 0x04u
+// A function's record that a noreturn attribute on a typedef, an object, a parameter or a member made its own (#4720,
+// tape_cc_noreturn_type): a pointer to a function without it may not be converted to a pointer to it.
+#define BUSTER_TAPE_MARK_NORETURN 0x08u
 // A typedef's aligned(N) below its type's alignment (tape_cc_aligned_view, #4329): the type's copy with the smaller
 // alignment, compatible with the type; an array of such copies carries the mark too.
 #define BUSTER_TAPE_MARK_ALIGNED_VIEW 0x02u

@@ -6268,7 +6268,8 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_next(Tape
             // Its value is no literal, as a cast's isn't: a 0 is no null pointer constant (clang's -Wint-conversion
             // error, `int *p = ({ 0; })`), #3820.
             cc->last |= BUSTER_TAPE_LAST_CAST;
-            // Its value is no object, as clang's rvalue: an array decays, and typeof's type is unqualified (#4683).
+            // Its value is no object, as clang's rvalue: an array decays, and typeof's type is unqualified (#4683); an
+            // assignment, ++, -- or & of it is clang's error (#4719).
             tape_cc_not_object(cc, cc->vtop);
             state = TAPE_EXPR_OPERATOR;
         }
@@ -8231,7 +8232,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                                         spec.storage == TAPE_STORAGE_TYPEDEF ? TAPE_SUBJECT_TYPEDEF :
                                         spec.storage == TAPE_STORAGE_EXTERN ? TAPE_SUBJECT_EXTERN :
                                         local && spec.storage != TAPE_STORAGE_STATIC ? TAPE_SUBJECT_AUTOMATIC : TAPE_SUBJECT_OBJECT;
-            tape_cc_attribute_subject(cc, declared_flags, type, subject, (spec.flags & BUSTER_TAPE_SPEC_INLINE) != 0);
+            type = tape_cc_attribute_subject(cc, declared_flags, type, subject, (spec.flags & BUSTER_TAPE_SPEC_INLINE) != 0);
         }
         // A format on a block's pointer to a function: clang checks the calls through it, which name no symbol the
         // path keeps a mark for (#4725; wider: one never called).

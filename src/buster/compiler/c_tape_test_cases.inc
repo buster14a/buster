@@ -7410,6 +7410,13 @@
         .source_path = "tests/tape/valid-units/braced-scalars.c",
     },
     {
+        .name = "the values of assignments, prefix ++, statement expressions and va_arg read, live logical operands, a record's cast to its own type and noreturn function pointers stay on the path (#4719, #4720)",
+        .argument = 17,
+        .expected = 177,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/non-object-results.c",
+    },
+    {
         .name = "an ordinary vector's elements and a volatile vector read whole stay on the path (#4722)",
         .argument = 17,
         .expected = 75,
