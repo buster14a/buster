@@ -4872,7 +4872,8 @@ static bool tape_cc_const_fold(TapeCC* cc, TapeConst* result)
                 case TAPE_INT:
                 case TAPE_INT_PATTERN:
                 case TAPE_CHAR:
-                    values[vcount++] = (TapeConst){ .value = (int64_t)cc->data[cc->pos] };
+                    // The top bit marks a -fshort-wchar L'x' (c_tape_front.c); the value is under it either way.
+                    values[vcount++] = (TapeConst){ .value = (int64_t)(cc->data[cc->pos] & 0x7fffffffu) };
                     cc->pos += 1;
                     operand = false;
                     break;
@@ -7395,7 +7396,8 @@ static __attribute__((noinline)) uint32_t tape_cc_enum_definition(TapeCC* cc, ui
     }
     const uint32_t count = cc->enum_value_count - first;
     // (An enum that is unsigned long already, as one past INT64_MAX is, whose values read as signed here, stays so.)
-    if ((attributes->flags & BUSTER_TAPE_ATTR_PACKED) != 0 && count != 0 && cc->bail == NULL && *underlying != BUSTER_TAPE_T_ULONG)
+    // A packed enum's underlying type is the smallest that fits its enumerators, and -fshort-enums' is (#4251).
+    if (((attributes->flags & BUSTER_TAPE_ATTR_PACKED) != 0 || cc->request->short_enums) && count != 0 && cc->bail == NULL && *underlying != BUSTER_TAPE_T_ULONG)
     {
         *underlying = tape_cc_packed_enum_type(cc->enum_values + first, count);
     }

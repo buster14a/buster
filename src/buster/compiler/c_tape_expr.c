@@ -7339,10 +7339,12 @@ static void tape_cc_string_operand(TapeCC* cc, TapeValue* out, bool persistent)
         }
         else
         {
-            // Wide string literal L"..." (4-byte wchar_t / int code units in .rodata, aligned to 4 bytes).
+            // Wide string literal L"..." (wchar_t code units in .rodata, aligned to their width: 4 bytes,
+            // 2 under -fshort-wchar (#4251)).
+            const uint32_t unit = cc->request->short_wchar ? 2u : 4u;
             TapeSectionBytes* const ro = cc->compiled->sections + TAPE_SECTION_RODATA;
-            const uint32_t align_used = (ro->used + 3u) & ~3u;
-            const uint32_t total = first->length + 4u;
+            const uint32_t align_used = (ro->used + unit - 1u) & ~(unit - 1u);
+            const uint32_t total = first->length + unit;
             if (align_used + total > ro->capacity)
             {
                 tape_cc_bail(cc, ".rodata is full");
@@ -7358,9 +7360,10 @@ static void tape_cc_string_operand(TapeCC* cc, TapeValue* out, bool persistent)
                 {
                     memcpy(ro->bytes + align_used, cc->tape->string_bytes + first->offset, first->length);
                 }
-                memset(ro->bytes + align_used + first->length, 0, 4u);
+                memset(ro->bytes + align_used + first->length, 0, unit);
                 ro->used = align_used + total;
-                const uint32_t type = tape_cc_array_of(cc, BUSTER_TAPE_T_INT, (uint64_t)(first->length / 4u) + 1u, false);
+                const uint32_t type = tape_cc_array_of(cc, cc->request->short_wchar ? BUSTER_TAPE_TYPE(TAPE_BASIC_USHORT) : BUSTER_TAPE_T_INT,
+                                                       (uint64_t)(first->length / unit) + 1u, false);
                 *out = (TapeValue){ .type = type, .kind = TAPE_VALUE_GLOBAL, .disp = (int32_t)align_used, .sym = cc->compiled->section_syms[TAPE_SECTION_RODATA] };
             }
             cc->pos += 1;
@@ -7914,8 +7917,10 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
             break;
         }
         case TAPE_CHAR:
-            // A character constant as an int's, marked on its value for -Wstring-plus-char (#4729).
-            *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = (int64_t)cc->data[cc->pos] };
+            // A character constant as an int's, marked on its value for -Wstring-plus-char (#4729); a
+            // -fshort-wchar L'x' carries the top bit and is an unsigned short's, a wchar_t's (#4251).
+            *v = (TapeValue){ .type = (cc->data[cc->pos] & 0x80000000u) != 0 ? BUSTER_TAPE_TYPE(TAPE_BASIC_USHORT) : BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM,
+                               .imm = (int64_t)(cc->data[cc->pos] & 0x7fffffffu) };
             if (__builtin_expect(cc->extension_at == 0 || cc->pos != cc->extension_at, 1))
             {
                 v->flags = BUSTER_TAPE_VALUE_CHAR;

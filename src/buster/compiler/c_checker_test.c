@@ -1246,7 +1246,7 @@ static __attribute__((noinline)) void check_test_literals(CheckTest* test, Arena
     };
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(characters); i += 1)
     {
-        const CheckLiteral value = check_literal_character((const uint8_t*)characters[i].spelling, (uint32_t)strlen(characters[i].spelling), false, false);
+        const CheckLiteral value = check_literal_character((const uint8_t*)characters[i].spelling, (uint32_t)strlen(characters[i].spelling), false, false, false);
         check_test_expect(test, value.valid == characters[i].valid && (!value.valid || (value.type == characters[i].type && value.integer == characters[i].integer)),
                           "bounded character decoding matches the expected target value");
     }
@@ -1270,8 +1270,8 @@ static __attribute__((noinline)) void check_test_literals(CheckTest* test, Arena
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(unsigned_characters); i += 1)
     {
         const char* spelling = unsigned_characters[i].spelling;
-        const CheckLiteral value = check_literal_character((const uint8_t*)spelling, (uint32_t)strlen(spelling), false, true);
-        const CheckLiteral signed_value = check_literal_character((const uint8_t*)spelling, (uint32_t)strlen(spelling), false, false);
+        const CheckLiteral value = check_literal_character((const uint8_t*)spelling, (uint32_t)strlen(spelling), false, true, false);
+        const CheckLiteral signed_value = check_literal_character((const uint8_t*)spelling, (uint32_t)strlen(spelling), false, false, false);
         check_test_expect(test, value.valid && value.integer == unsigned_characters[i].integer &&
                                     (unsigned_characters[i].single || (signed_value.valid && signed_value.integer == value.integer)),
                           "a character constant has its unsigned char's value where plain char is unsigned");
@@ -1282,11 +1282,11 @@ static __attribute__((noinline)) void check_test_literals(CheckTest* test, Arena
         0,
         '\''
     };
-    check_test_expect(test, !check_literal_character(embedded_zero, sizeof(embedded_zero), false, false).valid, "an escaped NUL byte does not index past the escape table");
-    check_test_expect(test, !check_literal_character(embedded_zero + 2, 0, false, false).valid, "an empty character spelling is invalid");
+    check_test_expect(test, !check_literal_character(embedded_zero, sizeof(embedded_zero), false, false, false).valid, "an escaped NUL byte does not index past the escape table");
+    check_test_expect(test, !check_literal_character(embedded_zero + 2, 0, false, false, false).valid, "an empty character spelling is invalid");
     const uint8_t basic_ucn[] = "'\\u0041'";
-    const CheckLiteral old_ucn = check_literal_character(basic_ucn, sizeof(basic_ucn) - 1, false, false);
-    const CheckLiteral new_ucn = check_literal_character(basic_ucn, sizeof(basic_ucn) - 1, true, false);
+    const CheckLiteral old_ucn = check_literal_character(basic_ucn, sizeof(basic_ucn) - 1, false, false, false);
+    const CheckLiteral new_ucn = check_literal_character(basic_ucn, sizeof(basic_ucn) - 1, true, false, false);
     check_test_expect(test, !old_ucn.valid && new_ucn.valid && new_ucn.integer == 65, "basic-character UCNs are accepted only from C23 onward");
     const uint64_t mark = scratch->length;
     CheckLiteral floating = { 0 };
@@ -4352,11 +4352,11 @@ static __attribute__((noinline)) void check_test_type_capacity(CheckTest* test)
     if (ready)
     {
         CheckInput input;
-        pp.options.predefines.short_wchar = true;
+        pp.options.predefines.long_double = BUSTER_PREDEFINES_LONG_DOUBLE_64;
         const bool target = check_input(&input, &parser, &pp, &table, &storage, &scratch);
         check_test_expect(test, !target && !input.resource && input.graph.count == 0 && input.report_count == 1 && input.reports[0].message == CHECK_INPUT_TARGET,
                           "source adapter rejects a mismatched target model before type construction");
-        pp.options.predefines.short_wchar = false;
+        pp.options.predefines.long_double = BUSTER_PREDEFINES_LONG_DOUBLE_80;
         const bool adapted = check_input(&input, &parser, &pp, &table, &storage, &scratch);
         bool resource_report = false;
         for (uint32_t i = 0; i < input.report_count; i += 1)
@@ -4403,7 +4403,7 @@ static __attribute__((noinline)) void check_test_target_options(CheckTest* test)
     check_test_expect(test, check_input_target_supported(&options), "unsigned plain-char target is supported");
     options.predefines.char_unsigned = false;
     options.predefines.short_wchar = true;
-    check_test_expect(test, !check_input_target_supported(&options), "short wchar target is explicit unsupported input");
+    check_test_expect(test, check_input_target_supported(&options), "short wchar target is supported (#4251)");
     options.predefines.short_wchar = false;
     options.predefines.long_double = BUSTER_PREDEFINES_LONG_DOUBLE_64;
     check_test_expect(test, !check_input_target_supported(&options), "64-bit long double target is explicit unsupported input");
