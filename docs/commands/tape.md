@@ -2627,11 +2627,14 @@ is one test where the code is hot, without a branch inside, and a cold function 
   `tests/tape/selfhost/x87-records.c` runs by the driver; a caller and a callee by clang and the path, each way, agree.
 - **A static element's compound literal** (#4252, part 16: `c_check_program_vector_convert.c`'s tables of
   `BUSTER_CHECK_VECTOR_FORMS`, `((CheckVectorForms){ { ... } })`, in `main_unit_checker.c`): in a static initializer,
-  an element of record or array type (or the whole object) whose initializer is a compound literal of that very type,
-  named by a typedef, in parentheses or not (GNU's constant), is read as the element's braced list (`tape_cc_init_compound`, a nested
-  `tape_cc_initializer` at the element's offset). Only the shape's tokens are looked at before it is taken, so a cast
-  under brace elision stays an expression; a literal of another type or of a tag's, anything after the list but its
-  parentheses, and a list that moves the object (an address in a constant object) leave.
+  an element of record type (or the whole object) whose initializer is a compound literal of that very type, named by
+  a typedef, in parentheses or not (GNU's constant), is read as the element's braced list: `tape_cc_init_compound`
+  reads the parentheses and the type, and the initializer's own walk takes the list as a braced sub-object's frame
+  (`TapeInitFrame.literal`), whose `}` closes the parentheses too (`tape_cc_init_compound_close`; the path doesn't
+  recurse). Only the shape's tokens are looked at before it is taken, so a cast under brace elision stays an
+  expression; a literal of another type or of a tag's, an array's (clang's error), anything after the list but its
+  parentheses, and a literal where the walk checks overrides (a designator went back, in a literal's list too)
+  leave.
   `tests/tape/selfhost/static-compound.c` runs by the driver.
 - **`__real__` and `__imag__`** (#4252, part 16: `c_check_complex.c`'s folds, in `main_unit_checker.c`,
   `main_unit_backend.c` and `c_checker_benchmark.c`): clang's unary operators, which the front's reserved keyword's

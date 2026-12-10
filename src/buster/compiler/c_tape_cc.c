@@ -1292,6 +1292,7 @@ struct TapeInitFrame
     bool braced;
     bool is_array;
     bool automatic;            // an automatic object's: a flexible array member in it isn't initialized (#4332)
+    uint8_t literal;           // a compound literal's list (tape_cc_init_compound): 1 plus the parentheses its `}` closes
 };
 
 static bool tape_cc_is_char_array(const TapeCC* cc, uint32_t type)
@@ -1315,6 +1316,7 @@ static void tape_cc_init_frame(const TapeCC* cc, TapeInitFrame* frame, uint32_t 
     frame->braced = braced;
     frame->is_array = record->kind == TAPE_TYPE_ARRAY;
     frame->automatic = automatic;
+    frame->literal = 0;
     frame->count = frame->is_array ? ((record->flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0 ? UINT32_MAX : record->count) : (record->kind == TAPE_TYPE_UNION ? (record->count != 0 ? 1u : 0u) : record->count);
 }
 
@@ -3819,16 +3821,14 @@ static __attribute__((noinline, cold)) void tape_cc_init_separator(TapeCC* cc)
     tape_cc_bail(cc, "an initializer list's elements without a comma between them, or an empty element");
 }
 
-static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t type, uint32_t* count);
-
-// A static initializer's element (or whole object, at offset 0) of record or array type `type` at `offset`, whose
-// initializer is a compound literal of that very type named by a typedef, in parentheses or not (GNU's constant, as
-// clang reads it: #4252, c_check_program_vector_convert.c's tables of BUSTER_CHECK_VECTOR_FORMS's
-// `((CheckVectorForms){ { ... } })`, and its `static const CheckVectorForms shifts = ...`): its list read as the
-// element's, and true. False, and nothing read, for any other initializer (a cast under brace
-// elision's included); past the list, anything but its parentheses' ends and the element's end leaves, and so does a
-// list that moved the object (an address in a constant object).
-static __attribute__((noinline, cold)) bool tape_cc_init_compound(TapeCC* cc, TapeInitTarget* target, uint32_t type, uint64_t offset)
+// A static initializer's element (or whole object) of record or array type `type`, whose initializer is a compound
+// literal of that very type named by a typedef, in parentheses or not (GNU's constant, as clang reads it: #4252,
+// c_check_program_vector_convert.c's tables of BUSTER_CHECK_VECTOR_FORMS's `((CheckVectorForms){ { ... } })`, and its
+// `static const CheckVectorForms shifts = ...`): its parentheses and type read, and true, `*literal` 1 plus the
+// parentheses around it; its list is then the element's (or the object's), read by tape_cc_initializer's own walk (the
+// path doesn't recurse), and tape_cc_init_compound_close reads past it. False, and nothing read, for any other
+// initializer (a cast under brace elision's included).
+static __attribute__((noinline, cold)) bool tape_cc_init_compound(TapeCC* cc, uint32_t type, uint32_t* literal)
 {
     uint32_t parens = 0;
     while (parens < 8u && tape_cc_peek(cc, parens) == TAPE_LPAREN && tape_cc_peek(cc, parens + 1u) == TAPE_LPAREN)
@@ -3840,35 +3840,30 @@ static __attribute__((noinline, cold)) bool tape_cc_init_compound(TapeCC* cc, Ta
     if (shaped)
     {
         cc->pos += parens + 1u;
-        const uint32_t literal = tape_cc_type_name(cc);
+        const uint32_t named = tape_cc_type_name(cc);
         tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a compound literal's type");
-        if (cc->bail == NULL && tape_cc_unqualified(literal) != tape_cc_unqualified(type))
+        if (cc->bail == NULL && tape_cc_unqualified(named) != tape_cc_unqualified(type))
         {
             tape_cc_bail(cc, "a compound literal in a constant");
         }
-        if (cc->bail == NULL)
-        {
-            TapeInitTarget part = *target;
-            part.offset = target->offset + offset;
-            part.size = target->size > offset ? target->size - offset : 0u;
-            tape_cc_initializer(cc, &part, type, NULL);
-            if (part.section != target->section || part.offset != target->offset + offset)
-            {
-                tape_cc_bail(cc, "a compound literal in a constant");
-            }
-            target->size = offset + part.size > target->size ? offset + part.size : target->size;
-        }
-        for (uint32_t p = 0; p < parens && cc->bail == NULL; p += 1)
-        {
-            tape_cc_expect(cc, TAPE_RPAREN, "a compound literal in a constant");
-        }
-        const uint32_t after = tape_cc_peek(cc, 0);
-        if (cc->bail == NULL && after != TAPE_COMMA && after != TAPE_RBRACE && after != TAPE_SEMI)
-        {
-            tape_cc_bail(cc, "a compound literal in a constant");
-        }
+        *literal = parens + 1u;
     }
     return shaped;
+}
+
+// Past a compound literal's list (tape_cc_init_compound's `literal`): its parentheses' ends, then anything but the
+// element's or the object's end leaves.
+static __attribute__((noinline, cold)) void tape_cc_init_compound_close(TapeCC* cc, uint32_t literal)
+{
+    for (uint32_t p = 1; p < literal && cc->bail == NULL; p += 1)
+    {
+        tape_cc_expect(cc, TAPE_RPAREN, "a compound literal in a constant");
+    }
+    const uint32_t after = tape_cc_peek(cc, 0);
+    if (cc->bail == NULL && after != TAPE_COMMA && after != TAPE_RBRACE && after != TAPE_SEMI)
+    {
+        tape_cc_bail(cc, "a compound literal in a constant");
+    }
 }
 
 static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t type, uint32_t* count)
@@ -3876,6 +3871,9 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
     const uint32_t cls = tape_cc_class(cc, type);
     const bool aggregate = cls == TAPE_CLASS_RECORD || cls == TAPE_CLASS_ARRAY;
     const bool chars = tape_cc_is_char_array(cc, type);
+    // A compound literal of the object's type: its list is the object's (#4252, tape_cc_init_compound).
+    uint32_t literal = 0;
+    const bool compound = __builtin_expect(tape_cc_peek(cc, 0) == TAPE_LPAREN, 0) && cls == TAPE_CLASS_RECORD && target->is_static && tape_cc_init_compound(cc, type, &literal);
     const uint32_t first = tape_cc_peek(cc, 0);
     if (count != NULL)
     {
@@ -3895,10 +3893,6 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
             (void)tape_cc_accept(cc, TAPE_COMMA);
             tape_cc_expect(cc, TAPE_RBRACE, "expected } after a string initializer");
         }
-    }
-    else if (__builtin_expect(first == TAPE_LPAREN, 0) && aggregate && target->is_static && tape_cc_init_compound(cc, target, type, 0))
-    {
-        // A compound literal of the object's type: the object's list (#4252).
     }
     else if (first != TAPE_LBRACE || !aggregate)
     {
@@ -3973,8 +3967,13 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                 {
                     *count = frames[0].high;
                 }
+                const uint32_t closed = frames[depth - 1u].literal;
                 depth -= 1;
                 cc->pos += 1;
+                if (__builtin_expect(closed != 0, 0))
+                {
+                    tape_cc_init_compound_close(cc, closed);
+                }
             }
             else if (kind == TAPE_COMMA)
             {
@@ -4118,6 +4117,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                     tape_cc_init_cursor(cc, f, &sub_type, &sub_offset);
                     uint32_t sub_class = tape_cc_class(cc, sub_type);
                     const uint32_t token = tape_cc_peek(cc, 0);
+                    uint32_t literal = 0;
                     if (token == TAPE_LBRACE)
                     {
                         if (target->is_static && track.checking == 0 && f->is_array && sub_class == TAPE_CLASS_RECORD && f->count - f->index >= 2u &&
@@ -4247,14 +4247,27 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                             f->high = f->index;
                         }
                     }
-                    else if (__builtin_expect(token == TAPE_LPAREN, 0) && target->is_static && (sub_class == TAPE_CLASS_RECORD || sub_class == TAPE_CLASS_ARRAY) &&
-                             track.checking == 0 && tape_cc_init_compound(cc, target, sub_type, sub_offset))
+                    else if (__builtin_expect(token == TAPE_LPAREN, 0) && target->is_static && sub_class == TAPE_CLASS_RECORD && track.checking == 0 &&
+                             tape_cc_init_compound(cc, sub_type, &literal))
                     {
-                        // A compound literal of the element's type: the element's list (#4252).
+                        // A compound literal of the element's record type: its list is the element's, a braced
+                        // sub-object's, its parentheses closed with it (#4252; an array's is clang's error). Where the
+                        // walk checks overrides (a designator went back, in a literal's list too), one leaves.
                         f->index += 1;
                         if (f->index > f->high)
                         {
                             f->high = f->index;
+                        }
+                        if (depth >= BUSTER_TAPE_INIT_FRAMES)
+                        {
+                            tape_cc_bail(cc, "an initializer nested too deep for the path");
+                        }
+                        else if (cc->bail == NULL)
+                        {
+                            cc->pos += 1;
+                            tape_cc_init_sub_frame(cc, frames, depth, sub_type, sub_offset, true);
+                            frames[depth].literal = (uint8_t)literal;
+                            depth += 1;
                         }
                     }
                     else
@@ -4349,6 +4362,10 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
             tape_cc_init_resolve(cc, &track, target, type);
         }
         cc->init_span_count = track.base;
+    }
+    if (__builtin_expect(compound, 0))
+    {
+        tape_cc_init_compound_close(cc, literal);
     }
 }
 

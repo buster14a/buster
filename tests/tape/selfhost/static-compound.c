@@ -19,7 +19,7 @@ typedef struct Pair
 
 #define FORMS(a, b, c) ((Forms){ { a, b, c } })
 
-static const Pair pairs[4] = { (Pair){ 1, 10, 'a' }, ((Pair){ .value = 20, .key = 2 }), { 3, 30, 'c' }, ((((Pair){ .key = 4 }))) };
+static const Pair pairs[4] = { (Pair){ 1, 10, 'a' }, ((Pair){ .key = 2, .value = 20 }), { 3, 30, 'c' }, ((((Pair){ .key = 4 }))) };
 
 static long forms_at(int signed_side, int e, int k)
 {
