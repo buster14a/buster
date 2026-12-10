@@ -289,7 +289,12 @@ neither honours a level, a version, split DWARF or compression, and the options
 that would change the DWARF's paths (`-fdebug-prefix-map`, `-ffile-prefix-map`,
 `-fdebug-compilation-dir`, `-fno-dwarf-directory-asm`) are refused before
 either path, so none keeps a unit on the full pipeline. A link with `-g` stays
-the full pipeline's.
+the full pipeline's. A name the unit defines but no atom defines externally
+and no fixup refers to (a call of an `always_inline` C99 inline definition
+Tier 0 spliced, #4700), is dropped from the unit's link, unnamed and weak, when
+its sections are placed (`check_program_sections`), as `-c`'s object omits it
+and clang's does; a name the unit only declares keeps its binding, referred or
+folded away, and fails the link where nothing defines it.
 Its third, `c_tape_stream.c`, writes typed streams and no object ([tape-stream](tape-stream.md), #4191): no
 command compiles by it yet, and `test-tape-stream` compares its streams with the lowering's.
 `BUSTER_TEST_TAPE_BAILS=FILE` appends the reason the path leaves a unit, and
