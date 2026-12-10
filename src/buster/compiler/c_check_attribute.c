@@ -474,6 +474,9 @@ struct CheckInputAttributes
     // (check_input_alignment_inherit, #4162), log2 + 1, or 0. Only the declaration's alignment reads it
     // (check_input_declared_alignment): the layout summary and a symbol's alignment are each declaration's own.
     uint8_t inherited_alignment_log2;
+    // The _Alignas keyword the entity's earlier declarations carry where this one writes none (check_input_alignment_inherit,
+    // #4749: clang's mergeAlignedAttrs clones it), plus one, or 0; a later redeclaration's checks read it as this one's.
+    uint32_t inherited_alignas;
     CheckInputCallingConvention calling_convention;
     bool packed;
     bool has_alignas;

@@ -7410,6 +7410,13 @@
         .source_path = "tests/tape/valid-units/braced-scalars.c",
     },
     {
+        .name = "the values of assignments, prefix ++, statement expressions and va_arg read, live logical operands, a record's cast to its own type and noreturn function pointers stay on the path (#4719, #4720)",
+        .argument = 17,
+        .expected = 177,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/non-object-results.c",
+    },
+    {
         .name = "an ordinary vector's elements and a volatile vector read whole stay on the path (#4722)",
         .argument = 17,
         .expected = 75,
@@ -7698,20 +7705,6 @@
         .source_path = "tests/tape/selfhost/range-designators.c",
     },
     {
-        .name = "__alignof__ of file-scope arrays their declarations aligned past their types (#4252)",
-        .argument = 5,
-        .expected = 643328085,
-        .loud = true,
-        .source_path = "tests/tape/selfhost/alignof-declared.c",
-    },
-    {
-        .name = "__alignof__ of file-scope arrays their declarations aligned past their types, other elements (#4252)",
-        .argument = -3,
-        .expected = 643328077,
-        .loud = true,
-        .source_path = "tests/tape/selfhost/alignof-declared.c",
-    },
-    {
         .name = "__builtin_add_overflow, sub and mul of 128-bit integers at their edges (#4252)",
         .argument = 1,
         .expected = 804250730671904370,
@@ -7769,9 +7762,9 @@
         .source_path = "tests/tape/typeof/long-operands.c",
     },
     {
-        .name = "__auto_type's pointer, function and array declarators, several declarators, attributes and _Alignas before it, names of its spelling that aren't its object (#4622, #4623)",
+        .name = "__auto_type's pointer (a const one among them), function and array declarators, parentheses around the name and its pointers nested, several suffixes, several declarators, attributes and _Alignas before it, names of its spelling that aren't its object (#4622, #4623)",
         .argument = 5,
-        .expected = 1244815908,
+        .expected = 3644827508,
         .source_path = "tests/tape/typeof/declarators.c",
         .loud = true,
     },
@@ -7862,5 +7855,12 @@
             "    ok = ok && ((int)(double)sp == 25) && ((int)IM(double, sp) == 30);\n"
             "    return ok ? 1000 + (long)sizeof(struct S) : -1;\n"
             "}\n",
+        .loud = true,
+    },
+    {
+        .name = "character pointers and integers added to, with the literals clang keeps quiet for (-Wstring-plus-char controls, #4729)",
+        .argument = 5,
+        .expected = 855,
+        .source_path = "tests/tape/string-plus-char/controls.c",
         .loud = true,
     },

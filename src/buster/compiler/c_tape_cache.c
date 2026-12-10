@@ -286,6 +286,7 @@ struct TapePreambleSnap
     uint32_t obj_names_used;
     uint32_t obj_fixup_count;
     uint32_t obj_function_count;
+    uint32_t obj_return_count;
     uint32_t obj_alias_count;
     uint32_t obj_labels;
     uint32_t obj_labeled[64];  // TapeCompiled.labeled
@@ -299,6 +300,7 @@ struct TapePreambleSnap
     uint32_t obj_names_off;
     uint32_t obj_fixups_off;
     uint32_t obj_functions_off;
+    uint32_t obj_returns_off;
     uint32_t obj_aliases_off;
     uint32_t obj_sec_off[9];
     uint32_t obj_reloc_off[9];
@@ -1222,6 +1224,8 @@ static void tape_cache_options_sync(CTapeLaneCache* cache, const CTapeRequest* r
         ph = tape_cache_hash_bytes(request->predefines_text, plen, UINT64_C(0x2222222222222222));
     }
     uint64_t h = tape_cache_hash_bytes(&flags, sizeof(flags), ph ^ ((uint64_t)request->flt_eval_method << 32) ^ cache->dir_key_hash);
+    // (The default warnings it can't print change which units leave, #4733.)
+    h = tape_cache_hash_bytes(&request->quiet_families, sizeof(request->quiet_families), h);
     for (uint32_t i = 0; i < request->macro_count; i += 1u)
     {
         const char* const m = request->macros[i];

@@ -22,8 +22,10 @@
 //     back at the construct's first token, which it reads again with the type known. The tokens from that first one
 //     are held while the frame is open (TapeCC.hold), so the window keeps them.
 // A typeof of a type name that holds typeofs of type names reads them from the innermost out (tape_cc_typeof_type_name).
-// An __auto_type's declarator may have pointers, a function's or an array's parentheses (tape_cc_auto_type_deduce), and
-// its name is marked while its initializer is read (tape_cc_auto_type_mark, #4623).
+// An __auto_type's declarator is scanned as the declarator reader reads it (tape_cc_auto_type_declarator): pointers with
+// their qualifiers, parentheses nested around the name, a function's parameters or an array's size after any closing
+// parenthesis; the deduced type peels its layers off the initializer's (tape_cc_auto_type_deduce). Its name is marked
+// while its initializer is read (tape_cc_auto_type_mark, #4623).
 //
 // In an expression the typeof may follow const, volatile and restrict (`(const typeof(e))x`, tape_cc_typeof_qualified),
 // as many as the frame's offset holds. Anything else (a typeof after other specifiers in a cast, in a parameter's type
@@ -327,104 +329,169 @@ static uint32_t tape_cc_typeof_type_name(TapeCC* cc)
     return type;
 }
 
-// The qualifiers from `ahead` on skipped: the token after them.
-static uint32_t tape_cc_auto_type_qualifiers(TapeCC* cc, uint32_t ahead)
+// An __auto_type declarator's levels, outermost first (tape_cc_auto_type_declarator): each level's pointers before a
+// parenthesized declarator or the name, and the suffixes after its closing parenthesis (BUSTER_TAPE_AUTO_TYPE_*).
+#define BUSTER_TAPE_AUTO_TYPE_LEVELS 8u
+#define BUSTER_TAPE_AUTO_TYPE_SUFFIXES 8u
+
+typedef struct TapeAutoTypeLevel TapeAutoTypeLevel;
+struct TapeAutoTypeLevel
+{
+    uint32_t pointers;
+    uint32_t suffix_count;
+    uint32_t suffixes[BUSTER_TAPE_AUTO_TYPE_SUFFIXES];
+};
+
+typedef struct TapeAutoTypeShape TapeAutoTypeShape;
+struct TapeAutoTypeShape
+{
+    TapeAutoTypeLevel levels[BUSTER_TAPE_AUTO_TYPE_LEVELS];
+    uint32_t count;
+};
+
+// The tokens from `ahead` on that are balanced parentheses or brackets (a suffix's parameters or size), skipped: the
+// token after them.
+static uint32_t tape_cc_auto_type_skip_group(TapeCC* cc, uint32_t ahead)
 {
     uint32_t at = ahead;
-    while (tape_cc_peek(cc, at) == TAPE_KW_CONST || tape_cc_peek(cc, at) == TAPE_KW_VOLATILE || tape_cc_peek(cc, at) == TAPE_KW_RESTRICT)
+    uint32_t depth = 0;
+    bool more = tape_cc_peek(cc, ahead) == TAPE_LPAREN || tape_cc_peek(cc, ahead) == TAPE_LBRACKET;
+    while (more)
     {
+        const uint32_t kind = tape_cc_peek(cc, at);
+        depth += kind == TAPE_LPAREN || kind == TAPE_LBRACKET;
+        depth -= kind == TAPE_RPAREN || kind == TAPE_RBRACKET;
         at += 1;
+        more = depth != 0 && kind != TAPE_EOF;
     }
     return at;
 }
 
-// An __auto_type declarator from `first` tokens after the current one (past the __auto_type, or a comma): qualifiers,
-// pointers with theirs, parentheses around pointers and the name followed by a function's parameters or an array's
-// size (`(*name)(void)`, `(*name)[3]`), attributes, `=`. The name,
-// with `*equals` the `=`'s place after the current token and `*shape` the pointers (BUSTER_TAPE_AUTO_TYPE_*); 0 where
-// the declarator isn't one of these.
-static uint32_t tape_cc_auto_type_declarator(TapeCC* cc, uint32_t first, uint32_t* equals, uint32_t* shape)
+// The tokens from `ahead` on that are qualifiers or an attribute with its parentheses, skipped: the token after them.
+static uint32_t tape_cc_auto_type_lead(TapeCC* cc, uint32_t ahead)
 {
-    uint32_t ahead = tape_cc_auto_type_qualifiers(cc, first);
-    uint32_t outer = 0;
-    while (tape_cc_peek(cc, ahead) == TAPE_STAR)
+    uint32_t at = ahead;
+    bool more = true;
+    while (more)
     {
-        outer += 1;
-        ahead = tape_cc_auto_type_qualifiers(cc, ahead + 1u);
+        const uint32_t kind = tape_cc_peek(cc, at);
+        const bool group = kind == TAPE_KW_ATTRIBUTE && tape_cc_peek(cc, at + 1u) == TAPE_LPAREN;
+        more = group || kind == TAPE_KW_CONST || kind == TAPE_KW_VOLATILE || kind == TAPE_KW_RESTRICT;
+        at = group ? tape_cc_typeof_skip_parens(cc, at + 1u) : at + (uint32_t)more;
     }
-    uint32_t inner = 0;
-    const bool parenthesized = tape_cc_peek(cc, ahead) == TAPE_LPAREN && tape_cc_peek(cc, ahead + 1u) == TAPE_STAR;
-    uint32_t suffix = 0;
-    if (parenthesized)
-    {
-        ahead += 1;
-        while (tape_cc_peek(cc, ahead) == TAPE_STAR)
-        {
-            inner += 1;
-            ahead = tape_cc_auto_type_qualifiers(cc, ahead + 1u);
-        }
-    }
+    return at;
+}
+
+// An __auto_type declarator from `first` tokens after the current one (past the __auto_type, or a comma), scanned as
+// the declarator reader reads it: at each level, pointers with their qualifiers, then the name or a parenthesized
+// declarator, whose closing parenthesis takes a function's parameters or an array's size as suffixes, attributes
+// between them, then `=`. The name, with `*equals` the `=`'s place after the current token and `*shape` the levels;
+// 0 where the declarator is not one the scan reads (a suffix on the name itself, which clang refuses for an array, a
+// declarator past the levels or suffixes above).
+static uint32_t tape_cc_auto_type_declarator(TapeCC* cc, uint32_t first, uint32_t* equals, TapeAutoTypeShape* shape)
+{
+    shape->count = 0;
+    uint32_t ahead = first;
     uint32_t name = 0;
-    if (tape_cc_peek(cc, ahead) == TAPE_IDENT)
+    bool valid = true;
+    while (valid && name == 0)
     {
-        const uint32_t at = ahead;
-        ahead += 1;
-        bool closed = !parenthesized;
-        if (parenthesized && tape_cc_peek(cc, ahead) == TAPE_RPAREN)
+        if (shape->count >= BUSTER_TAPE_AUTO_TYPE_LEVELS)
         {
-            // The parameters' parentheses, or one array's size: brackets balanced as parentheses are.
-            const uint32_t open = tape_cc_peek(cc, ahead + 1u);
-            uint32_t at_suffix = ahead + 1u;
-            uint32_t depth = 0;
-            bool more = open == TAPE_LPAREN || open == TAPE_LBRACKET;
-            while (more)
+            valid = false;
+        }
+        else
+        {
+            TapeAutoTypeLevel* const level = shape->levels + shape->count;
+            *level = (TapeAutoTypeLevel){ .pointers = 0, .suffix_count = 0 };
+            shape->count += 1;
+            ahead = tape_cc_auto_type_lead(cc, ahead);
+            while (tape_cc_peek(cc, ahead) == TAPE_STAR)
             {
-                const uint32_t kind = tape_cc_peek(cc, at_suffix);
-                depth += kind == TAPE_LPAREN || kind == TAPE_LBRACKET;
-                depth -= kind == TAPE_RPAREN || kind == TAPE_RBRACKET;
-                at_suffix += 1;
-                more = depth != 0 && kind != TAPE_EOF;
+                level->pointers += 1;
+                ahead = tape_cc_auto_type_lead(cc, ahead + 1u);
             }
-            closed = open == TAPE_LPAREN || open == TAPE_LBRACKET;
-            suffix = open == TAPE_LPAREN ? BUSTER_TAPE_AUTO_TYPE_FUNCTION : open == TAPE_LBRACKET ? BUSTER_TAPE_AUTO_TYPE_ARRAY : 0u;
-            ahead = at_suffix;
+            if (level->pointers > BUSTER_TAPE_TYPE_DEPTH)
+            {
+                valid = false;
+            }
+            else if (tape_cc_peek(cc, ahead) == TAPE_LPAREN)
+            {
+                ahead += 1;
+            }
+            else if (tape_cc_peek(cc, ahead) == TAPE_IDENT)
+            {
+                name = cc->data[cc->pos + ahead];
+                ahead += 1;
+            }
+            else
+            {
+                valid = false;
+            }
         }
-        while (tape_cc_peek(cc, ahead) == TAPE_KW_ATTRIBUTE)
+    }
+    if (valid)
+    {
+        ahead = tape_cc_auto_type_lead(cc, ahead);
+    }
+    // (The name's own level takes no suffix: an array there is clang's error, and a function's takes no initializer.)
+    const bool suffixed = tape_cc_peek(cc, ahead) == TAPE_LPAREN || tape_cc_peek(cc, ahead) == TAPE_LBRACKET;
+    valid = valid && !suffixed;
+    for (uint32_t level = shape->count; valid && level > 1u; level -= 1)
+    {
+        ahead = tape_cc_auto_type_lead(cc, ahead);
+        if (tape_cc_peek(cc, ahead) != TAPE_RPAREN)
         {
-            ahead = tape_cc_typeof_skip_parens(cc, ahead + 1u);
+            valid = false;
         }
-        const bool fits = outer <= BUSTER_TAPE_TYPE_DEPTH && inner <= BUSTER_TAPE_TYPE_DEPTH;
-        name = closed && fits && tape_cc_peek(cc, ahead) == TAPE_ASSIGN ? cc->data[cc->pos + at] : 0u;
+        else
+        {
+            TapeAutoTypeLevel* const outer = shape->levels + (level - 2u);
+            ahead += 1;
+            ahead = tape_cc_auto_type_lead(cc, ahead);
+            while (valid && (tape_cc_peek(cc, ahead) == TAPE_LPAREN || tape_cc_peek(cc, ahead) == TAPE_LBRACKET))
+            {
+                if (outer->suffix_count >= BUSTER_TAPE_AUTO_TYPE_SUFFIXES)
+                {
+                    valid = false;
+                }
+                else
+                {
+                    outer->suffixes[outer->suffix_count] = tape_cc_peek(cc, ahead) == TAPE_LPAREN ? BUSTER_TAPE_AUTO_TYPE_FUNCTION : BUSTER_TAPE_AUTO_TYPE_ARRAY;
+                    outer->suffix_count += 1;
+                    ahead = tape_cc_auto_type_lead(cc, tape_cc_auto_type_skip_group(cc, ahead));
+                }
+            }
+        }
     }
     *equals = ahead;
-    *shape = outer | (inner << BUSTER_TAPE_AUTO_TYPE_INNER_SHIFT) | suffix;
-    return name;
+    return valid && tape_cc_peek(cc, ahead) == TAPE_ASSIGN ? name : 0u;
 }
 
 // The type __auto_type stands for in a declarator of `shape` whose initializer's type is `type` (converted and
-// unqualified, tape_cc_auto_type_value): its pointers and its function's result peeled off. One the initializer's type
-// doesn't have (`__auto_type *p = 1`) is clang's error.
-static uint32_t tape_cc_auto_type_deduce(TapeCC* cc, uint32_t type, uint32_t shape)
+// unqualified, tape_cc_auto_type_value): the declarator's layers peeled off it, innermost level first, each level's
+// suffixes reversed before its pointers. One the initializer's type doesn't have (`__auto_type *p = 1`) is clang's
+// error.
+static uint32_t tape_cc_auto_type_deduce(TapeCC* cc, uint32_t type, const TapeAutoTypeShape* shape)
 {
     uint32_t deduced = type;
     bool matched = true;
-    if ((shape & (BUSTER_TAPE_AUTO_TYPE_FUNCTION | BUSTER_TAPE_AUTO_TYPE_ARRAY)) != 0)
+    for (uint32_t level = shape->count; level > 0u; level -= 1)
     {
-        for (uint32_t i = 0; i < ((shape >> BUSTER_TAPE_AUTO_TYPE_INNER_SHIFT) & BUSTER_TAPE_AUTO_TYPE_OUTER); i += 1)
+        const TapeAutoTypeLevel* const entry = shape->levels + (level - 1u);
+        for (uint32_t suffix = entry->suffix_count; suffix > 0u; suffix -= 1)
+        {
+            // (A function's result, or an array's element; their parameters and size are the declarator's, which the
+            // initialization compares as any.)
+            const uint32_t kind = entry->suffixes[suffix - 1u] == BUSTER_TAPE_AUTO_TYPE_FUNCTION ? (uint32_t)TAPE_TYPE_FUNCTION : (uint32_t)TAPE_TYPE_ARRAY;
+            matched = matched && !tape_cc_is_pointer(deduced) && cc->types[deduced >> BUSTER_TAPE_TYPE_SHIFT].kind == kind;
+            deduced = matched ? cc->types[deduced >> BUSTER_TAPE_TYPE_SHIFT].inner : deduced;
+        }
+        for (uint32_t i = 0; i < entry->pointers; i += 1)
         {
             matched = matched && tape_cc_is_pointer(deduced);
             deduced = matched ? tape_cc_pointee(cc, deduced) : deduced;
         }
-        // (A function's result, or an array's element; their parameters and size are the declarator's, which the
-        // initialization compares as any.)
-        const uint32_t kind = (shape & BUSTER_TAPE_AUTO_TYPE_FUNCTION) != 0 ? (uint32_t)TAPE_TYPE_FUNCTION : (uint32_t)TAPE_TYPE_ARRAY;
-        matched = matched && !tape_cc_is_pointer(deduced) && cc->types[deduced >> BUSTER_TAPE_TYPE_SHIFT].kind == kind;
-        deduced = matched ? cc->types[deduced >> BUSTER_TAPE_TYPE_SHIFT].inner : deduced;
-    }
-    for (uint32_t i = 0; i < (shape & BUSTER_TAPE_AUTO_TYPE_OUTER); i += 1)
-    {
-        matched = matched && tape_cc_is_pointer(deduced);
-        deduced = matched ? tape_cc_pointee(cc, deduced) : deduced;
     }
     if (!matched)
     {
@@ -508,7 +575,7 @@ static __attribute__((noinline, cold)) void tape_cc_typeof_ahead(TapeCC* cc)
         // (clang's rule).
         const uint32_t marked = cc->auto_type_marked;
         uint32_t equals = 0;
-        uint32_t shape = 0;
+        TapeAutoTypeShape shape;
         uint32_t name = tape_cc_auto_type_declarator(cc, 1, &equals, &shape);
         uint32_t type = 0;
         bool first = true;
@@ -519,7 +586,7 @@ static __attribute__((noinline, cold)) void tape_cc_typeof_ahead(TapeCC* cc)
             tape_cc_dead_enter(cc);
             tape_cc_expr(cc, BUSTER_TAPE_EXPR_NO_COMMA);
             TapeValue* const v = cc->vtop;
-            const uint32_t deduced = tape_cc_auto_type_deduce(cc, tape_cc_auto_type_value(cc, v), shape);
+            const uint32_t deduced = tape_cc_auto_type_deduce(cc, tape_cc_auto_type_value(cc, v), &shape);
             tape_cc_discard(cc, v);
             cc->vtop -= 1;
             tape_cc_dead_leave(cc);
@@ -571,7 +638,7 @@ static __attribute__((noinline, cold)) bool tape_cc_typeof_open(TapeCC* cc, uint
     if ((flags & BUSTER_TAPE_TYPEOF_AUTO) != 0)
     {
         uint32_t equals = 0;
-        uint32_t shape = 0;
+        TapeAutoTypeShape shape;
         const uint32_t name = tape_cc_typeof_find(cc, cc->pos) == NULL ? tape_cc_auto_type_declarator(cc, 1, &equals, &shape) : 0u;
         if (name != 0)
         {
@@ -651,10 +718,10 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_typeof_close(TapeCC
             const uint32_t pos = cc->pos;
             cc->pos = at;
             uint32_t equals = 0;
-            uint32_t shape = 0;
+            TapeAutoTypeShape shape;
             (void)tape_cc_auto_type_declarator(cc, 1, &equals, &shape);
             cc->pos = pos;
-            type = tape_cc_auto_type_deduce(cc, tape_cc_auto_type_value(cc, v), shape);
+            type = tape_cc_auto_type_deduce(cc, tape_cc_auto_type_value(cc, v), &shape);
             tape_cc_auto_type_unmark(cc, cc->auto_type_marked - 1u);
         }
         else

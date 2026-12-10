@@ -170,8 +170,13 @@ into its first 16 ([why](#the-identifier-tables-hash-and-growth-3743)).
 - **Bindings by id**: a name's value is `bindings[id]`, with an undo log for scopes.
 - **Code by words.** An instruction is assembled in a register and stored as one 8-byte word; a rel32 to a static
   function not yet defined is a fixup, not a relocation.
-- **The object** (`c_tape_elf.c`): sections, symbols, relocations and one FDE a function, written with `writev` over
-  the file without truncating it first.
+- **The object** (`c_tape_elf.c`): sections, symbols (the source's `STT_FILE` first, its last component as clang
+  names it), relocations and one FDE a function, whose rows after the prologue's give each epilogue its own: from the
+  end of `leave` the CFA is `rsp+8` and `rbp` the caller's, for the `ret` or a musttail call's jump, bracketed by
+  `DW_CFA_remember_state`/`DW_CFA_restore_state` where code follows it (#4734). It is written with `writev` over a file
+  of one name without truncating it first; an output with other names (a hard link, another owner's file, a symbolic
+  link) is written beside it and renamed over it, as the full pipeline's is, so the other names keep the old object
+  (#4735).
 
 ## What the operating system costs
 
@@ -243,7 +248,8 @@ and close 320.1 µs. A header is read, not mapped.
 | no `O_TRUNC`: one write over the file, then `ftruncate` | 129.6 µs | 56.9 µs | 230.0 µs | 233.8 µs |
 
 One write over the file that is there, then a truncate to the length: truncating first gives the pages back and
-takes as many again, and on btrfs costs seven times the write.
+takes as many again, and on btrfs costs seven times the write. (Only a file of one name that the user owns is
+written over: one with other links is replaced, #4735, `executable_open`'s rule.)
 
 **A process.** A static program that does nothing takes 0.100 ms from its parent's side (56 K user cycles, 112 K
 the kernel's); the product compiling a one-function unit 0.295 ms (318 K and 650 K).
@@ -1919,13 +1925,16 @@ are read, and handed to them by its own token (`c_tape_typeof.c`):
   (`enum { A = sizeof(__typeof__(x + 1)) }`), a member's type, an attribute's argument. What the failed read bound is
   unbound before the specifiers are read again (`tape_cc_typeof_unbind`): the enumerators it read, and the tags of the
   records and enums whose types it made (the reader binds what it read whether or not it left).
-- **`__auto_type`'s declarators** (#4622): pointers with their qualifiers, and parentheses around pointers and the name
-  followed by a function's parameters or an array's size (`__auto_type *p`, `__auto_type (*f)(void)`,
-  `__auto_type (*row)[3]`); the type `__auto_type` stands for is the initializer's (converted, unqualified) with those
-  pointers, that function's result or that array's element peeled off (`tape_cc_auto_type_deduce`), and the
-  declarator then reads as any, its initialization checked as any. Several declarators are read ahead in turn, and each
-  must give one type (clang's rule). An initializer is typed as an lvalue converted (an array's or a function's a
-  pointer) and unqualified, and generated once, after, as any initializer.
+- **`__auto_type`'s declarators** (#4622): pointers with their qualifiers (a const pointer among them), and parentheses
+  around the name or its pointers, nested, followed by a function's parameters or an array's size as suffixes, several
+  of them after one closing parenthesis (`__auto_type *p`, `__auto_type *const p`, `__auto_type (*p)`,
+  `__auto_type (p)`, `__auto_type (*f)(void)`, `__auto_type (*row)[3]`, `__auto_type (*(*f))(void)`); the declarator is
+  scanned level by level (`tape_cc_auto_type_declarator`), and the type `__auto_type` stands for is the initializer's
+  (converted, unqualified) with those layers peeled off, innermost level first, each level's suffixes reversed before
+  its pointers (`tape_cc_auto_type_deduce`); the declarator then reads as any, its initialization checked as any. A
+  suffix on the name itself (an array there is clang's error) is not read ahead. Several declarators are read ahead in
+  turn, and each must give one type (clang's rule). An initializer is typed as an lvalue converted (an array's or a
+  function's a pointer) and unqualified, and generated once, after, as any initializer.
 - **Its own name** (#4623): while the initializers are read ahead, each declarator's name is bound to a mark
   (`tape_cc_auto_type_mark`, a small stack of the bindings it hid), and the engine leaves where a name resolves to one:
   clang's error for the declarator's own initializer. That is the binding, not the spelling: a statement expression in

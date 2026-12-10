@@ -32,8 +32,14 @@
 // directory they work in): a copy of its inputs, its standard input /dev/null, its standard output and errors into one
 // file. Each build's run must have clang's build's exit status and output, and leave the same files, byte for byte
 // (diff -r); clang's run must have exited 0 and written the run's own outputs, so that two failures don't agree.
-// radlink's threads make two things no build decides: the order of its printed lines, compared sorted, and its PDB's
-// numbers for its modules' streams, so the PDB is compared as clang's build's radbin --rdi of it, made in the run's
+// Every run that writes an RDI is pinned to one worker (--thread_count:1 for radbin and raddbg's --bin, which is
+// radbin's entry point; /RAD_WORKERS:1 for radlink): at their default the count is the processor count
+// (get_nprocs(), linux_base.c) and the RDI's lane-numbered records differ with it, and with the lanes' finish order
+// where they truly run in parallel, whoever built the program (#4468: the same clang radbin's RDI at 4, 16 and 96
+// faked processors is three files, stable at one thread (--breakpad's bytes never move)). One thread numbers the
+// records in sequence, so the bytes compare what the builds decide. radlink's threads still make two things no
+// build decides: the order of its printed lines, compared sorted, and its PDB's numbers for its modules' streams,
+// so the PDB is compared as clang's build's radbin --rdi of it, made in the run's
 // directory after each build's link (its PE and RDI are compared as they are). A
 // compile, a link or a run has 600 s, 600 s or 120 s. DIR is a new directory under --directory ($TMPDIR, or /tmp),
 // removed at the end unless --keep or a failure; each compile's errors are in DIR/BUILD/NAME.log, printed on a failure.
@@ -172,7 +178,7 @@ static const RadTestRun rad_test_runs[] = {
         .program = RAD_TEST_RADBIN,
         .inputs = RAD_TEST_INPUT_PROGRAM,
         .input = "radbin",
-        .arguments = { "--rdi", "radbin", "--out:radbin.rdi", NULL },
+        .arguments = { "--rdi", "radbin", "--out:radbin.rdi", "--thread_count:1", NULL },
         .outputs = { "radbin.rdi", NULL },
     },
     {
@@ -181,7 +187,7 @@ static const RadTestRun rad_test_runs[] = {
         .program = RAD_TEST_RADBIN,
         .inputs = RAD_TEST_INPUT_PROGRAM,
         .input = "raddbg_server",
-        .arguments = { "--rdi", "raddbg_server", "--out:raddbg_server.rdi", NULL },
+        .arguments = { "--rdi", "raddbg_server", "--out:raddbg_server.rdi", "--thread_count:1", NULL },
         .outputs = { "raddbg_server.rdi", NULL },
     },
     {
@@ -190,7 +196,7 @@ static const RadTestRun rad_test_runs[] = {
         .program = RAD_TEST_RADBIN,
         .inputs = RAD_TEST_INPUT_PROGRAM,
         .input = "raddbg",
-        .arguments = { "--rdi", "raddbg", "--out:raddbg.rdi", NULL },
+        .arguments = { "--rdi", "raddbg", "--out:raddbg.rdi", "--thread_count:1", NULL },
         .outputs = { "raddbg.rdi", NULL },
     },
     {
@@ -199,7 +205,7 @@ static const RadTestRun rad_test_runs[] = {
         .program = RAD_TEST_RADBIN,
         .inputs = RAD_TEST_INPUT_PROGRAM,
         .input = "raddbg_server",
-        .arguments = { "--breakpad", "raddbg_server", "--out:raddbg_server.sym", NULL },
+        .arguments = { "--breakpad", "raddbg_server", "--out:raddbg_server.sym", "--thread_count:1", NULL },
         .outputs = { "raddbg_server.sym", NULL },
     },
     {
@@ -208,21 +214,22 @@ static const RadTestRun rad_test_runs[] = {
         .program = RAD_TEST_RADDBG,
         .inputs = RAD_TEST_INPUT_PROGRAM,
         .input = "raddbg_server",
-        .arguments = { "--bin", "--rdi", "raddbg_server", "--out:raddbg_server.rdi", NULL },
+        .arguments = { "--bin", "--rdi", "raddbg_server", "--out:raddbg_server.rdi", "--thread_count:1", NULL },
         .outputs = { "raddbg_server.rdi", NULL },
     },
     {
         // (radlink reads an argument that starts with a slash as an option: the objects are named from the directory.
-        // Its threads write the PE and the PDB and print their lines in the order they finish, and the PDB numbers its
-        // modules' streams so: two runs of one build differ there under load, the buster#3880 merge queue's ASan row
-        // found. The PE and the RDI are the same bytes every time.)
+        // /RAD_WORKERS:1 pins its pool to one worker, as every RDI run above is pinned. Its threads still write the
+        // PDB and print their lines in the order they finish, and the PDB numbers its modules' streams so: two runs
+        // of one build differ there under load, the buster#3880 merge queue's ASan row found. The PE and the RDI are
+        // the same bytes every time.)
         .name = "radlink /BREPRO of the Windows program",
         .slug = "radlink",
         .program = RAD_TEST_RADLINK,
         .inputs = RAD_TEST_INPUT_WINDOWS,
         .unordered = true,
         .converted = "windows.pdb",
-        .arguments = { "/BREPRO", "/NODEFAULTLIB", "/ENTRY:mainCRTStartup", "/SUBSYSTEM:CONSOLE", "/DEBUG:FULL", "/RAD_DEBUG", "/OUT:windows.exe", NULL },
+        .arguments = { "/BREPRO", "/NODEFAULTLIB", "/ENTRY:mainCRTStartup", "/SUBSYSTEM:CONSOLE", "/DEBUG:FULL", "/RAD_DEBUG", "/RAD_WORKERS:1", "/OUT:windows.exe", NULL },
         .outputs = { "windows.exe", "windows.pdb", "windows.rdi", "windows.pdb.rdi", NULL },
     },
     {
@@ -230,7 +237,7 @@ static const RadTestRun rad_test_runs[] = {
         .slug = "rdi-pdb",
         .program = RAD_TEST_RADBIN,
         .inputs = RAD_TEST_INPUT_PDB,
-        .arguments = { "--rdi", "windows.pdb", "--out:pdb.rdi", NULL },
+        .arguments = { "--rdi", "windows.pdb", "--out:pdb.rdi", "--thread_count:1", NULL },
         .outputs = { "pdb.rdi", NULL },
     },
 };
@@ -915,7 +922,7 @@ static bool rad_test_check(Arena* arena, RadTest* t, uint32_t r)
             }
             arguments[count] = NULL;
             statuses[b] = ok ? sqlite_test_spawn_with(arguments, working, outputs[b], NULL, home, BUSTER_RAD_TEST_RUN_SECONDS) : -1;
-            char* convert[] = { converter, "--rdi", (char*)run->converted, converted_output, NULL };
+            char* convert[] = { converter, "--rdi", (char*)run->converted, converted_output, "--thread_count:1", NULL };
             char log[PATH_MAX];
             ok = ok && statuses[b] != -1 && (run->converted == NULL || sqlite_test_path(log, "%s/%s.log", directory, run->converted));
             conversions[b] = ok && run->converted != NULL ? sqlite_test_spawn_with(convert, directory, log, NULL, home, BUSTER_RAD_TEST_RUN_SECONDS) : 0;

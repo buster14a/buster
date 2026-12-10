@@ -663,6 +663,30 @@ static void check_test_pointer_integer_casts(CheckTest* test, TypeTable* table, 
                            result.value.object == 0 && (uint64_t)result.value.offset == bits &&
                            (result.value.flags & (BUSTER_CHECK_ICE | BUSTER_CHECK_NULL_POINTER)) == 0,
                       "known integer-to-pointer casts preserve absolute roundtrips without inventing null-pointer-constant status");
+    // Integer-made absolute addresses (object 0, #4743) subtract and compare as folded integers, scaled by the
+    // pointee and truncating toward zero, without becoming strict ICEs (an alignment still refuses them).
+    const CheckValue made_eight = { .type = type_pointer(table, BUSTER_TYPE_CHAR), .constant_kind = CHECK_CONSTANT_ADDRESS, .offset = 8 };
+    const CheckValue made_four = { .type = type_pointer(table, BUSTER_TYPE_CHAR), .constant_kind = CHECK_CONSTANT_ADDRESS, .offset = 4 };
+    action = (CheckAction){ .op = CHECK_OP_SUBTRACT, .operands = { made_eight, made_four } };
+    result = check_test_action(test, table, action);
+    check_test_expect(test, result.diagnostic == CHECK_DIAG_NONE && result.value.constant_kind == CHECK_CONSTANT_INTEGER && result.value.integer == 4 &&
+                           (result.value.flags & BUSTER_CHECK_ICE) == 0,
+                      "integer-made char pointer difference folds without becoming a strict integer constant expression");
+    action.operands[0].type = type_pointer(table, BUSTER_TYPE_INT);
+    action.operands[1].type = type_pointer(table, BUSTER_TYPE_INT);
+    action.operands[0].offset = 6;
+    result = check_test_action(test, table, action);
+    check_test_expect(test, result.diagnostic == CHECK_DIAG_NONE && result.value.constant_kind == CHECK_CONSTANT_INTEGER && result.value.integer == 0,
+                      "integer-made pointer difference scales truncating toward zero");
+    action = (CheckAction){ .op = CHECK_OP_GREATER, .operands = { made_eight, made_four } };
+    result = check_test_action(test, table, action);
+    check_test_expect(test, result.diagnostic == CHECK_DIAG_NONE && result.value.constant_kind == CHECK_CONSTANT_INTEGER && result.value.integer == 1 &&
+                           (result.value.flags & BUSTER_CHECK_ICE) == 0,
+                      "integer-made pointer comparison folds without becoming a strict integer constant expression");
+    action.operands[0].offset = -4;
+    result = check_test_action(test, table, action);
+    check_test_expect(test, result.diagnostic == CHECK_DIAG_NONE && result.value.constant_kind == CHECK_CONSTANT_INTEGER && result.value.integer == 1,
+                      "integer-made absolute addresses compare as unsigned target addresses");
     action = (CheckAction){ .op = CHECK_OP_CAST, .operands = { symbolic }, .type = BUSTER_TYPE_ULONG };
     result = check_test_action(test, table, action);
     check_test_expect(test, result.diagnostic == CHECK_DIAG_NONE && result.value.constant_kind == CHECK_CONSTANT_ADDRESS &&
