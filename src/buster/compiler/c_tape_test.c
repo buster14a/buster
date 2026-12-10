@@ -7322,16 +7322,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud_too = true,
     },
     {
-        .name = "a function's own section (#4252)",
-        .source = "long run(long x) __attribute__((section(\"tape_code\")));\n"
-                  "long run(long x)\n"
-                  "{\n"
-                  "    return x;\n"
-                  "}\n",
-        .reason = "a function's section",
-        .loud_too = true,
-    },
-    {
         .name = "a 128-bit division by a constant zero (#4252)",
         .source = "long run(long x)\n"
                   "{\n"
@@ -11332,6 +11322,26 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
         { "a parameter pointing to a function of preserve_most's convention", "-march=x86-64-v4", true,
           "void f(__attribute__((preserve_most)) void (*p)(void)) { p(); }\n", "on something without static storage" },
         { "a function in .rodata (clang puts its code there)", "-march=x86-64-v4", true, "__attribute__((section(\".rodata\"))) void f(void) {}\n", "a function in .rodata" },
+        // Functions in sections of their own (#4252: main.c's #pragma clang section and file-scope assembly, a section
+        // attribute): the code moves to the section at the function's end; what the move or the directives' reader
+        // don't take leaves.
+        { "#pragma clang section's text around a definition, cleared with the objects' kinds", "-march=x86-64", true,
+          "#pragma clang section text = \".text.tape_p\" data = \"\"\nstatic long f(long x) { return x * 3; }\n#pragma clang section text = \"\"\nlong run(long x) { return f(x) + 1; }\n", NULL, 22 },
+        { "#pragma clang section of an object's kind", "-march=x86-64", true, "#pragma clang section data = \".d\"\nint x = 1;\nint f(void) { return x; }\n",
+          "a #pragma clang section the path doesn't take" },
+        { "a malformed #pragma clang section (clang's error)", "-march=x86-64", true, "#pragma clang section text = 4\nint f(void) { return 1; }\n",
+          "a #pragma clang section the path doesn't take" },
+        { "#pragma clang section inside a function", "-march=x86-64", true, "int f(void) {\n#pragma clang section text = \".t\"\nreturn 1; }\n",
+          "a #pragma clang section inside a function" },
+        { "file-scope assembly of an instruction", "-march=x86-64", true, "__asm__(\"nop\");\nint f(void) { return 1; }\n",
+          "assembly at file scope the path doesn't place" },
+        { "file-scope assembly of a data section's bytes", "-march=x86-64", true, "__asm__(\".section .x,\\\"aw\\\",@progbits\\n.skip 4\\n.text\");\nint f(void) { return 1; }\n",
+          "assembly at file scope the path doesn't place" },
+        { "a function in a section an object names (clang's section type conflict)", "-march=x86-64", true,
+          "__attribute__((section(\".same\"))) int x = 1;\n__attribute__((section(\".same\"))) int f(void) { return x; }\n", "a section the path doesn't place an object in" },
+        { "a function in a section of its own with a label's address", "-march=x86-64", true,
+          "__attribute__((section(\".t.l\"))) long f(long x) { static void* t[] = { &&a, &&b }; goto *t[x & 1]; a: return 1; b: return 2; }\n",
+          "a function in a section of its own with a label's address" },
         // -Wformat's `*` width and precision: an unsigned int's, a short's and a _Bool's are quiet, as clang is; a
         // long's is -Wformat's.
         { "a format's `*` width and precision of an unsigned int, an unsigned short and a _Bool", "-march=x86-64", false,
@@ -11542,6 +11552,8 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
         { "the same of a negative value", "tests/tape/selfhost/x86-immediates.c", -3, INT64_C(-3008902803009) },
         { "functions of clang's preserve_most convention", "tests/tape/selfhost/preserve-most.c", 1, INT64_C(53544176273) },
         { "the same of another seed", "tests/tape/selfhost/preserve-most.c", -7, INT64_C(51425054525) },
+        { "functions in sections of their own, by file-scope assembly, #pragma clang section and an attribute", "tests/tape/selfhost/function-sections.c", 1, INT64_C(7969) },
+        { "the same of another seed", "tests/tape/selfhost/function-sections.c", -7, INT64_C(-11234) },
     };
     bool ok = true;
     for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)

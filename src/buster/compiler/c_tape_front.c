@@ -10110,6 +10110,42 @@ static __attribute__((noinline, cold)) void front_pragma_pack(TapeFront* F, cons
     }
 }
 
+// #pragma clang section (#4252, main.c's checker code): its settings, each KIND = "NAME" (adjacent literals aren't
+// joined: the line leaves). text's names the section of the code of the functions defined after it ("" none), a
+// TAPE_PRAGMA_SECTION token with its string's index from 1 (0 for none), which the generator reads at file scope. The
+// objects' kinds (data, bss, rodata, relro) leave unless cleared, and a malformed line (clang's error) leaves too.
+static __attribute__((noinline, cold)) void front_pragma_section(TapeFront* F, const FrontSink* sink)
+{
+    const uint32_t n = sink->count;
+    const TapeIdents* const idents = &F->tape->idents;
+    bool ok = n > 2u;
+    uint32_t text = UINT32_MAX;
+    for (uint32_t i = 2; ok && i < n; i += 3u)
+    {
+        const char* const kind = front_kind_is_name(sink->kinds[i]) ? tape_ident_text(idents, sink->data[i]) : "";
+        ok = i + 2u < n && sink->kinds[i + 1u] == TAPE_ASSIGN && sink->kinds[i + 2u] == TAPE_STRING;
+        const TapeString* const string = ok ? F->tape->strings + sink->data[i + 2u] : NULL;
+        ok = ok && string->prefix == 0 && (string->flags & BUSTER_TAPE_STRING_U8) == 0;
+        if (ok && strcmp(kind, "text") == 0)
+        {
+            text = string->length == 0 ? 0u : sink->data[i + 2u] + 1u;
+        }
+        else if (ok)
+        {
+            ok = (strcmp(kind, "data") == 0 || strcmp(kind, "bss") == 0 || strcmp(kind, "rodata") == 0 || strcmp(kind, "relro") == 0) && string->length == 0;
+        }
+    }
+    if (!ok)
+    {
+        front_bail(F, "a #pragma clang section the path doesn't take (but text's, and the objects' kinds cleared)");
+    }
+    else if (text != UINT32_MAX)
+    {
+        const FrontTok tok = { .kind = TAPE_PRAGMA_SECTION, .data = text };
+        front_emit(F, &tok);
+    }
+}
+
 // #pragma weak NAME and #pragma weak ALIAS = TARGET (#4248): a TAPE_PRAGMA_WEAK token with the name (the alias's),
 // and for an alias a TAPE_PRAGMA_WEAK_ALIAS token after it with the target; the generator applies them
 // (tape_cc_pragma_weak). Each name is an identifier no macro names (clang reads the line expanded): any other form
@@ -10631,6 +10667,10 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     else if (strcmp(first, "clang") == 0 && strcmp(second, "assume_nonnull") == 0)
     {
         front_pragma_nonnull(F, sink);
+    }
+    else if (strcmp(first, "clang") == 0 && strcmp(second, "section") == 0)
+    {
+        front_pragma_section(F, sink);
     }
     else if (strcmp(first, "GCC") == 0 && strcmp(second, "visibility") == 0)
     {

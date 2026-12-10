@@ -208,6 +208,8 @@ typedef enum TapeKind
     TAPE_CACHE_DECL_BEGIN, // Layer 6 per-lane cache: begin recording file-scope declaration delta (data: replay slot)
     TAPE_CACHE_DECL_END,   // Layer 6 per-lane cache: commit file-scope declaration delta (data: replay slot)
     TAPE_CACHE_DECL_REPLAY,// Layer 6 per-lane cache: replay cached file-scope declaration delta (data: replay slot)
+    TAPE_PRAGMA_SECTION,   // #pragma clang section's text: data the section's name's string (Tape.strings) from 1, or 0 for
+                           // none: the code of the functions defined from here on (front_pragma_section, #4252)
 
     TAPE_KIND_COUNT,
     // Kinds from here to 255 are the front's own (a macro's name, `#`, `##`, a placemarker); the generator never sees one.
@@ -385,6 +387,7 @@ static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
     [TAPE_PRAGMA_FP] = "#pragma STDC FENV_ACCESS",
     [TAPE_PRAGMA_NONNULL] = "#pragma clang assume_nonnull",
     [TAPE_PRAGMA_VISIBILITY] = "#pragma GCC visibility",
+    [TAPE_PRAGMA_SECTION] = "#pragma clang section",
     [TAPE_RAW_BYTES] = "<raw-bytes>",
     [TAPE_RAW_FUNC] = "<raw-func>",
     [TAPE_INT_PATTERN] = "<int>",

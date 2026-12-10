@@ -324,6 +324,7 @@ struct TapeDeferred
     uint32_t name_count;
     uint32_t compiled;
     uint32_t fp;               // the floating-point pragmas' state at its definition (BUSTER_TAPE_FP_SLOT's)
+    uint32_t text_section;     // and #pragma clang section's text there (TapeCC.text_section, #4252)
 };
 
 typedef struct TapeType TapeType;
@@ -1367,6 +1368,14 @@ struct TapeCC
     uint32_t cpu_model_syms[2]; // __cpu_model and __cpu_features2, each from its first use (tape_cc_builtin_cpu_supports)
     struct TapePlaced* placed; // the symbols a section, constructor or destructor attribute placed (tape_cc_placed, #4252)
     uint32_t placed_count;
+    // #pragma clang section's text (#4252): its string's index (Tape.strings) from 1, or 0; and the section of the
+    // function being compiled, its attribute's or the pragma's at its definition (tape_cc_function_place), whose code
+    // goes there at its end (tape_cc_function_move).
+    uint32_t text_section;
+    uint32_t function_section;
+    // Whether a call of a function the unit defined already is its displacement in .text, without a relocation: not
+    // under -fPIC, nor in a function bound for another section (tape_cc_function_place, #4252).
+    bool direct_calls;
     uint32_t rare_count;       // the records of rarer attributes (TapeAttributes.rare, #4252), the unit's
     struct TapeRareAttributes* rare;
     uint32_t format_arm_top;

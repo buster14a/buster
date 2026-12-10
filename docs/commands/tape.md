@@ -2267,6 +2267,22 @@ is one test where the code is hot, without a branch inside, and a cold function 
   calls of their function (`tests/tape/library-builtins/floating.c` runs the four by the driver), and
   `__builtin_frame_address(0)` the machine's, of a level that is an integer constant expression and outside a constant
   one. `tests/tape/selfhost/builtin-bits.c` runs the counts and the frame's address.
+- **Functions in sections of their own** (#4252, part 6: `main.c`'s checker code, `tier1_frame.c`'s sort): a function's
+  `section` attribute, or `#pragma clang section`'s text at its definition (the front's `TAPE_PRAGMA_SECTION`; a
+  deferred body keeps the one at its definition), puts its code in that section. The code is made in `.text` and
+  moved at the function's end (`tape_cc_function_move`): its bytes to the section's end at the function's alignment,
+  its relocations (the last of `.text`'s) with them, its static calls (fixups) made relocations, its symbol the
+  section's, its FDE's start the section's symbol (`TapeCompiled.moved`, `tape_elf_fde_rare`), and `.text` cut back.
+  A call of a function the unit defined is no direct displacement in a function bound for a section, nor to one in
+  another section (`TapeCC.direct_calls`); `.text`'s calls of a moved static function become relocations at the unit's
+  end, and a code section's PC-relative references to its own static functions are resolved there, as an assembler
+  resolves a local symbol's (`tape_object_resolve_moved`). File-scope assembly takes a code section's
+  `.section NAME,"ax",@progbits`, `.text`, and `.p2align`, `.balign`, `.skip`, `.space` and `.zero` there
+  (`tape_cc_file_asm`: `main.c`'s page alignment of `.text.buster_checker`). The pragma's objects' kinds but cleared,
+  the pragma inside a function, any other file-scope assembly, a section an object names too, and a moved function
+  with a label's address, under `-g`, the typed stream or patchable entries leave. The graph of unreached internal
+  functions (#4590) takes its roots from the named sections' relocations too (#4802). `tests/tape/selfhost/function-sections.c`
+  runs by the driver.
 - **`preserve_most`** (#4252, part 4: `c_tape_base.c`'s and `c_tape_front.c`'s two functions): clang's convention,
   which keeps every general register but r11 and the result's. The attribute is a function's alone, given at its first
   declaration (a later one's alone is clang's error), and goes through the placed records (`tape_cc_placed`). A

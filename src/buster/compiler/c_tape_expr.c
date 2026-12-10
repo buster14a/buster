@@ -1896,7 +1896,7 @@ static __attribute__((noinline)) bool tape_cc_call_record_fast(TapeCC* cc, TapeV
                         // what calls it (tape_cc_unreached_end, #4590).
                         tape_object_fixup(cc->compiled, at, callee->sym);
                     }
-                    else if ((flags & BUSTER_TAPE_SYM_DEFINED) != 0 && !cc->pic)
+                    else if ((flags & BUSTER_TAPE_SYM_DEFINED) != 0 && cc->direct_calls && symbol->section == TAPE_SECTION_TEXT)
                     {
                         const int32_t rel = (int32_t)((int64_t)symbol->value - ((int64_t)at + 4));
                         memcpy(p + 1, &rel, 4);
@@ -2324,7 +2324,7 @@ static __attribute__((noinline, cold)) bool tape_cc_tail_call(TapeCC* cc, TapeVa
                     // what calls it (tape_cc_unreached_end, #4590).
                     tape_object_fixup(cc->compiled, at, callee->sym);
                 }
-                else if ((flags & BUSTER_TAPE_SYM_DEFINED) != 0 && !cc->pic)
+                else if ((flags & BUSTER_TAPE_SYM_DEFINED) != 0 && cc->direct_calls && symbol->section == TAPE_SECTION_TEXT)
                 {
                     const int32_t rel = (int32_t)((int64_t)symbol->value - ((int64_t)at + 4));
                     memcpy(p + 1, &rel, 4);
@@ -2612,7 +2612,7 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
                         // what calls it (tape_cc_unreached_end, #4590).
                         tape_object_fixup(cc->compiled, at, callee->sym);
                     }
-                    else if ((flags & BUSTER_TAPE_SYM_DEFINED) != 0 && !cc->pic)
+                    else if ((flags & BUSTER_TAPE_SYM_DEFINED) != 0 && cc->direct_calls && symbol->section == TAPE_SECTION_TEXT)
                     {
                         const int32_t rel = (int32_t)((int64_t)symbol->value - ((int64_t)at + 4));
                         memcpy(p + 1, &rel, 4);
@@ -3208,7 +3208,7 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
                     {
                         tape_object_fixup(cc->compiled, at, callee->sym);
                     }
-                    else if ((symbol->flags & BUSTER_TAPE_SYM_DEFINED) != 0)
+                    else if ((symbol->flags & BUSTER_TAPE_SYM_DEFINED) != 0 && cc->function_section == 0 && symbol->section == TAPE_SECTION_TEXT)
                     {
                         const int32_t rel = (int32_t)((int64_t)symbol->value - ((int64_t)at + 4));
                         memcpy(p + 1, &rel, 4);
@@ -8343,7 +8343,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
     TapeExprState state = TAPE_EXPR_OPERAND;
     // Direct 1-level dispatch tables for hot transitions (one load from pairs[]/kinds[] instead of two); cold
     // transitions route to operand_dispatch/operator_dispatch to keep the BTB indirect-branch footprint compact (#4594).
-    _Static_assert(TAPE_KIND_COUNT == 126u, "update operator_table when adding TapeKind values");
+    _Static_assert(TAPE_KIND_COUNT == 127u, "update operator_table when adding TapeKind values");
     static const void* const operand_table[64] = {
         [0] = &&operand_dispatch, [1] = &&operand_dispatch, [2] = &&operand_dispatch, [3] = &&operand_dispatch,
         [4] = &&operand_dispatch, [5] = &&operand_dispatch, [6] = &&operand_dispatch, [7] = &&operand_dispatch,
@@ -8516,7 +8516,8 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
         [TAPE_CACHE_DECL_BEGIN] = &&operator_dispatch,
         [TAPE_CACHE_DECL_END] = &&operator_dispatch,
         [TAPE_CACHE_DECL_REPLAY] = &&operator_dispatch,
-        [126] = &&operator_dispatch, [127] = &&operator_dispatch,
+        [TAPE_PRAGMA_SECTION] = &&operator_dispatch,
+        [127] = &&operator_dispatch,
     };
     while (state != TAPE_EXPR_END)
     {
