@@ -2624,6 +2624,32 @@ unit leave; converted.c's products clang doesn't fuse written.
   (`x86_register_name_valid`, as an asm clobber's). `tape_test_asm_labels` compiles each, and the forms the path writes
   with clang's results.
 
+## The preprocessor's odd inputs (#4688, #4690, #4691, #4692, #4704)
+
+Shapes the front kept where clang and the full pipeline read otherwise now leave (or, where noted, are read as clang
+reads them):
+
+- **Skipped groups** (`front_skip_scan`, #4688): a comment or a NUL between a line's `#` and its name leaves; a NUL is
+  white space before a `#` (the line is a directive, as clang reads it); a block with a `\u`, `\U` or `\N` takes no
+  quiet-stretch jump, so a universal character name far from any `#` is checked; an `#elifdef` or `#elifndef` leaves
+  at any nesting depth.
+- **The command line** (#4690): its `-D` and `-U` are read from `<command line>`, a user file as clang has it, so a
+  definition another one or a predefined macro's differs from leaves (`-Wmacro-redefined`); a value with a line's end
+  or a final backslash leaves (`front_command_line_text`).
+- **Diagnostics** (#4691): `#pragma GCC system_header` in the main file leaves (ignored under `-w`, as clang does); a
+  `#define` or `#undef` of a `__STDC...` macro or `__FLT_EVAL_METHOD__` outside the predefines leaves without `-w`
+  (`-Wbuiltin-macro-redefined`); a redefinition that differs only in white space after a stringifying `#` leaves;
+  `defined(` whose name no `)` follows before anything expands leaves; an `#if` of 1,024 `!` goes to the full
+  evaluator, which leaves; an include candidate that can't be opened for another reason than its absence (a loop of
+  symbolic links, a name too long) leaves. `#include "/dev/null"` stays the path's, as clang compiles it (the full
+  pipeline's "file not found" there is its own).
+- **Poison** (#4692): `_Pragma("GCC poison ...")` leaves, and a poisoned name a `##` makes leaves.
+- **FIFOs** (#4704): the main file and every include candidate are opened with `O_NONBLOCK`; what isn't a regular file
+  (or an empty character device) leaves, so a FIFO no process writes no longer blocks the path.
+
+`test-tape`'s refusals hold each, `tape_test_command_line_macros` the command line's, `tape_test_skipped_nul` a NUL
+before an `#else` (the path's, `run(5)` 7), and the search directories' test a FIFO and a loop of symbolic links.
+
 ## -Wall (#4250)
 
 #4243's list 3 sends a command to the full pipeline before the path is tried when it has any warning option but

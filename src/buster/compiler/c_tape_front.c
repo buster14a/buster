@@ -5027,6 +5027,31 @@ static bool front_define_simple(TapeFront* F, FrontCursor* cursor)
 
 static uint32_t front_macro_use(TapeFront* F, uint32_t id);
 
+// A macro the language defines (clang's isLanguageDefinedBuiltin, #4691): a `__STDC...` name or __FLT_EVAL_METHOD__ that
+// is a macro, outside the predefines' own text, where clang's #define and #undef of it are -Wbuiltin-macro-redefined,
+// which -w turns off (a name of the unit's own that starts so leaves too: the front doesn't know which file defined a
+// macro).
+static bool front_language_macro(TapeFront* F, uint32_t id)
+{
+    const TapeIdents* const idents = &F->tape->idents;
+    const char* const name = tape_ident_text(idents, id);
+    const uint32_t length = tape_ident_length(idents, id);
+    const FrontFile* const file = F->files + (F->file_depth - 1u);
+    const bool predefines = F->file_depth == 0 || (file->synthetic != 0 && file->system != 0);
+    const bool language = (length >= 6u && memcmp(name, "__STDC", 6) == 0) || (length == 19u && memcmp(name, "__FLT_EVAL_METHOD__", 19) == 0);
+    return language && !predefines && !F->request->quiet && front_macro_of(F, id) != 0;
+}
+
+// Whether white space (a blank, a comment) separates the `#` (or `%:`) whose spelling is at `spell` from its parameter
+// (#4691): two definitions of a function-like macro that differ only there are clang's -Wmacro-redefined. A line splice
+// there is no white space.
+static bool front_stringify_spaced(const TapeFront* F, uint32_t spell)
+{
+    const uint8_t* q = F->text + spell + (F->text[spell] == '%' ? 2u : 1u);
+    q += front_splices_at(q);
+    return !((F->classes[*q] & BUSTER_FRONT_CODE_LETTER) != 0 || *q == '\\');
+}
+
 // A #define from its line's tokens (from the macro's name on). `existing`: the macro the name is now, its body read
 // (front_define looks it up, so that nothing here reads a lazy line: this also fills one). `lazy`: 0, or the lazy macro
 // whose line the tokens are, read where it is first used: its record is filled where it stands, as the #define would
@@ -5100,6 +5125,11 @@ static void front_define_from(TapeFront* F, FrontTok* const* line, uint32_t n, u
     else if (existing != 0 && (F->macros[existing].flags & BUSTER_FRONT_MACRO_BUILTIN) != 0)
     {
         front_bail(F, "a builtin macro redefined");
+        ok = false;
+    }
+    else if (existing != 0 && front_language_macro(F, id))
+    {
+        front_bail(F, "a macro the language defines, redefined (-Wbuiltin-macro-redefined)");
         ok = false;
     }
     const uint32_t body = F->body_count;
@@ -5220,7 +5250,8 @@ static void front_define_from(TapeFront* F, FrontTok* const* line, uint32_t n, u
         {
             const uint8_t kind = F->body_kinds[body + k];
             same = F->body_kinds[old->body + k] == kind && (k == 0 || ((F->body_flags[old->body + k] ^ F->body_flags[body + k]) & BUSTER_FRONT_TOK_SPACE) == 0) &&
-                   (kind == TAPE_FRONT_PARAMETER || kind == TAPE_FRONT_STRINGIFY ? F->body_data[old->body + k] == F->body_data[body + k] : front_spelling_same(F, F->body_spell[old->body + k], F->body_spell[body + k]));
+                   (kind == TAPE_FRONT_PARAMETER || kind == TAPE_FRONT_STRINGIFY ? F->body_data[old->body + k] == F->body_data[body + k] : front_spelling_same(F, F->body_spell[old->body + k], F->body_spell[body + k])) &&
+                   (kind != TAPE_FRONT_STRINGIFY || front_stringify_spaced(F, F->body_spell[old->body + k]) == front_stringify_spaced(F, F->body_spell[body + k]));
         }
         if (!same && F->files[F->file_depth - 1u].system != 0)
         {
@@ -6504,6 +6535,14 @@ static bool front_paste(TapeFront* F, const FrontTok* left, const FrontTok* righ
         front_hrec_note_consumed(F, result);
     }
 #endif
+    for (uint32_t k = 0; ok && k < F->poison_count; k += 1)
+    {
+        // A name a paste makes is read as a file's is (#4692): a poisoned one is clang's error.
+        if ((result->kind == TAPE_IDENT || result->kind == TAPE_FRONT_MACRO) && result->data == F->poison[k])
+        {
+            front_bail(F, "a name #pragma GCC poison poisoned, made by ## after the pragma (clang's error)");
+        }
+    }
     return ok;
 }
 
@@ -7583,8 +7622,14 @@ static FrontEngineStatus front_engine(TapeFront* F)
             }
             else if (F->defined_skip != 0)
             {
-                // `defined`'s operand, in a directive's line: a name (in parentheses or not) that isn't expanded.
-                F->defined_skip = tok.kind == TAPE_LPAREN && F->defined_skip == 2 ? 1 : 0;
+                // `defined`'s operand, in a directive's line: a name (in parentheses or not) that isn't expanded, and
+                // after `(` and the name its `)`, before anything is expanded: `defined(A E)` with E a macro of nothing
+                // is clang's error (#4691).
+                if (F->defined_skip == 3 && tok.kind != TAPE_RPAREN)
+                {
+                    front_bail(F, "a defined( whose name no ) follows");
+                }
+                F->defined_skip = tok.kind == TAPE_LPAREN && F->defined_skip == 2 ? 1 : F->defined_skip == 1 && front_kind_is_name(tok.kind) ? 3 : 0;
                 front_emit(F, &tok);
             }
             else if (front_kind_is_name(tok.kind) && (tok.flags & BUSTER_FRONT_TOK_NOEXPAND) == 0)
@@ -8250,7 +8295,8 @@ static bool front_condition_simple(TapeFront* F, FrontCursor* cursor, bool* valu
     {
         q = front_condition_ws(q);
         uint32_t nots = 0;
-        while (*q == '!' && q[1] != '=')
+        // (As many as the full evaluator's stack holds: past them, it decides, #4691.)
+        while (*q == '!' && q[1] != '=' && nots < BUSTER_FRONT_EVALUATE_DEPTH)
         {
             nots += 1;
             q = front_condition_ws(q + 1);
@@ -9483,7 +9529,12 @@ static __attribute__((noinline)) FrontSkipStop front_skip_scan(TapeFront* F, Fro
             bool jumped = false;
             // A quiet stretch: when the current 64 bytes have no `#`, `%`, or `R"` (or trailing `R`), skip straight
             // to the next mark via front_skip_mark without reloading `v` on short blocks that already contain `#` (#3743).
-            if (q > hold && carry.in_comment == 0 && (hash | pct | maybe_raw) == 0)
+            // A `\u`, `\U` or `\N` in them is a mark too (#4688): the jump starts past these 64 bytes, and the
+            // universal character name's check is the block's own.
+            const uint64_t backslashes = _mm512_cmpeq_epi8_mask(v, byte_backslash);
+            const uint64_t named = backslashes == 0 ? 0u : _mm512_mask_cmpeq_epi8_mask(backslashes, _mm512_or_si512(_mm512_loadu_si512(q + 1), byte_case), byte_u) |
+                                                            _mm512_mask_cmpeq_epi8_mask(backslashes, _mm512_loadu_si512(q + 1), byte_n);
+            if (q > hold && carry.in_comment == 0 && (hash | pct | maybe_raw | named) == 0)
             {
                 const uint8_t* const mark = front_skip_mark(F, cursor, q + 64, raw_strings);
                 const uint8_t* const line = mark < end ? front_skip_line(cursor->start, q, mark) : NULL;
@@ -9527,7 +9578,8 @@ static __attribute__((noinline)) FrontSkipStop front_skip_scan(TapeFront* F, Fro
                 // Outside every comment, and none of those: no directive, no comment and no splice is here, so
                 // the block only moves the two carries that follow a line.
                 const uint64_t newline = _mm512_cmpeq_epi8_mask(v, byte_newline);
-                const uint64_t solid = ~(_mm512_cmpeq_epi8_mask(v, byte_space) | _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, byte_tab), byte_five));
+                // (A NUL is white space in a skipped group, as clang reads one, #4688.)
+                const uint64_t solid = ~(_mm512_cmpeq_epi8_mask(v, byte_space) | _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, byte_tab), byte_five) | _mm512_testn_epi8_mask(v, v));
                 const uint64_t after = newline != 0 ? solid >> (63u - (uint32_t)_lzcnt_u64(newline)) : solid;
                 carry.fresh = (uint64_t)(after == 0) & (newline != 0 ? UINT64_C(1) : carry.fresh);
                 carry.danger = newline != 0 ? 0 : carry.danger;
@@ -9550,7 +9602,7 @@ static __attribute__((noinline)) FrontSkipStop front_skip_scan(TapeFront* F, Fro
                 {
                     // Plain `#`-only block (no comments, quotes, backslashes, or digraphs): skips CLMUL, splices, danger, and odd checks (#3743).
                     line_ends = _mm512_cmpeq_epi8_mask(v, byte_newline);
-                    const uint64_t blank = _mm512_cmpeq_epi8_mask(v, byte_space) | _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, byte_tab), byte_five);
+                    const uint64_t blank = _mm512_cmpeq_epi8_mask(v, byte_space) | _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, byte_tab), byte_five) | _mm512_testn_epi8_mask(v, v);
                     const uint64_t transparent = blank & ~line_ends;
                     const uint64_t starts = line_ends << 1;
                     unsigned long long fresh_sum = 0;
@@ -9573,7 +9625,7 @@ static __attribute__((noinline)) FrontSkipStop front_skip_scan(TapeFront* F, Fro
                     splices = backslash & _mm512_cmpeq_epi8_mask(v1, byte_newline);
                     line_ends = newline & ~comment & ~((splices << 1) | carry.spliced);
                     // A line's first token: where the carry from the line's start stops.
-                    const uint64_t blank = _mm512_cmpeq_epi8_mask(v, byte_space) | _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, byte_tab), byte_five);
+                    const uint64_t blank = _mm512_cmpeq_epi8_mask(v, byte_space) | _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, byte_tab), byte_five) | _mm512_testn_epi8_mask(v, v);
                     const uint64_t transparent = (blank | comment | splices) & ~line_ends;
                     const uint64_t starts = line_ends << 1;
                     unsigned long long fresh_sum = 0;
@@ -9623,6 +9675,11 @@ static __attribute__((noinline)) FrontSkipStop front_skip_scan(TapeFront* F, Fro
                     {
                         // (A name that goes on after a splice is clang's whole name.)
                         front_bail(F, "a line splice inside a token");
+                    }
+                    else if ((word[0] == '/' && word[1] == '*') || (*word == 0 && word < end))
+                    {
+                        // A comment or a NUL between the `#` and its name is white space (#4688): `#/**/else` is an #else.
+                        front_bail(F, "a comment or a NUL after a skipped line's #");
                     }
                     else if (directive == FRONT_DIRECTIVE_IF || directive == FRONT_DIRECTIVE_IFDEF || directive == FRONT_DIRECTIVE_IFNDEF)
                     {
@@ -9707,8 +9764,9 @@ static __attribute__((noinline)) FrontSkipStop front_skip_scan(TapeFront* F, Fro
                             skipping = false;
                         }
                     }
-                    else if (directive == FRONT_DIRECTIVE_OTHER && depth == 0 && after - at >= 8 && (memcmp(after - 7, "elifdef", 7) == 0 || memcmp(after - 8, "elifndef", 8) == 0))
+                    else if (directive == FRONT_DIRECTIVE_OTHER && after - at >= 8 && (memcmp(after - 7, "elifdef", 7) == 0 || memcmp(after - 8, "elifndef", 8) == 0))
                     {
+                        // (Nested too: before C23 clang warns of one wherever it is, #4688.)
                         front_bail(F, "#elifdef or #elifndef");
                     }
                 }
@@ -10394,6 +10452,15 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
         F->infos[file->info].once = 1;
         F->any_once = true;
     }
+    else if (compiler && strcmp(second, "system_header") == 0 && n == 2 && file->info == F->files[0].info)
+    {
+        // In the main file clang ignores it and says so (-Wpragma-system-header-outside-header, #4691): the main file
+        // stays a user file.
+        if (!F->request->quiet)
+        {
+            front_bail(F, "#pragma system_header in the main file (-Wpragma-system-header-outside-header)");
+        }
+    }
     else if (compiler && strcmp(second, "system_header") == 0 && n == 2)
     {
         file->system = 1;
@@ -10554,6 +10621,11 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     else if (strcmp(first, "GCC") == 0 && strcmp(second, "visibility") == 0)
     {
         front_pragma_visibility(F, sink);
+    }
+    else if (strcmp(first, "GCC") == 0 && strcmp(second, "poison") == 0 && F->pragma_operator)
+    {
+        // The tokens after the _Pragma are lexed already, unscanned for the names it poisons (#4692).
+        front_bail(F, "a _Pragma that poisons a name");
     }
     else if (strcmp(first, "GCC") == 0 && strcmp(second, "poison") == 0)
     {
@@ -10787,6 +10859,10 @@ static void front_directive(TapeFront* F, bool inside)
                 {
                     front_bail(F, "an #undef the front doesn't take");
                 }
+                else if (name != 0 && front_language_macro(F, name))
+                {
+                    front_bail(F, "a macro the language defines, undefined (-Wbuiltin-macro-redefined)");
+                }
                 else if (name != 0)
                 {
                     front_undefine(F, name);
@@ -10796,6 +10872,10 @@ static void front_directive(TapeFront* F, bool inside)
                      F->line.data[0] == F->id_defined)
             {
                 front_bail(F, "an #undef the front doesn't take");
+            }
+            else if (front_language_macro(F, F->line.data[0]))
+            {
+                front_bail(F, "a macro the language defines, undefined (-Wbuiltin-macro-redefined)");
             }
             else
             {
@@ -11310,6 +11390,13 @@ static bool front_file_load(TapeFront* F, int fd, uint32_t info_index, const str
                 got = read(fd, text, BUSTER_FRONT_MAPPED_BYTES);
             }
             while (got < 0 && errno == EINTR);
+            // (Nothing read: an empty file or device, `/dev/null` as clang includes it, or a FIFO whose open waited for
+            // no writer, #4704, which leaves. Only then is the descriptor stated.)
+            struct stat empty;
+            if (got == 0 && (fstat(fd, &empty) != 0 || !(S_ISREG(empty.st_mode) || S_ISCHR(empty.st_mode))))
+            {
+                got = -1;
+            }
             if (got >= 0 && (uint64_t)got < BUSTER_FRONT_MAPPED_BYTES)
             {
                 const uint64_t length = (uint64_t)got;
@@ -11754,6 +11841,16 @@ static inline uint64_t front_include_hash(const uint8_t* name, uint32_t length, 
     return hash | UINT64_C(0x8000000000000000);
 }
 
+// An include candidate's open that failed for another reason than its absence (a loop of symbolic links, a name too
+// long, no permission): clang's fatal error, not a miss that goes on to the next directory (#4691).
+static inline void front_include_unopened(TapeFront* F, int fd)
+{
+    if (fd < 0 && errno != ENOENT && errno != ENOTDIR)
+    {
+        front_bail(F, "an include candidate that can't be opened");
+    }
+}
+
 // The file an include names, by the search: the including file's directory for a quoted name, then the search
 // directories (from the first angled one for an angled name; from the one after the including file's for
 // #include_next). A file is opened only when the unit hasn't read it: a path it has is known to exist. The answer is
@@ -11899,8 +11996,9 @@ static uint32_t front_include_find(TapeFront* F, const uint8_t* name, uint32_t l
             found = front_info_find(F, path, length);
             if (found == UINT32_MAX)
             {
-                *fd = open((const char*)path, O_RDONLY | O_CLOEXEC);
+                *fd = open((const char*)path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
                 found = *fd >= 0 ? front_info_add(F, path, length, UINT32_MAX, 0, false) : UINT32_MAX;
+                front_include_unopened(F, *fd);
             }
             searching = false;
         }
@@ -11937,7 +12035,11 @@ static uint32_t front_include_find(TapeFront* F, const uint8_t* name, uint32_t l
                     // By the search directory's descriptor where the including file came from one: a shorter walk.
                     const int base = from->directory != UINT32_MAX ? front_directory_fd(F, from->directory) : AT_FDCWD;
                     const char* const relative = from->directory != UINT32_MAX ? (const char*)path + F->directory_lengths[from->directory] + 1u : (const char*)path;
-                    *fd = base == -1 ? -1 : openat(base, relative, O_RDONLY | O_CLOEXEC);
+                    *fd = base == -1 ? -1 : openat(base, relative, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+                    if (base != -1)
+                    {
+                        front_include_unopened(F, *fd);
+                    }
                     if (*fd >= 0)
                     {
                         found = front_info_add(F, path, prefix_length + length, UINT32_MAX, prefix_length, includer->system != 0);
@@ -11969,7 +12071,11 @@ static uint32_t front_include_find(TapeFront* F, const uint8_t* name, uint32_t l
                 if (found == UINT32_MAX)
                 {
                     const int base = front_directory_fd(F, d);
-                    *fd = base < 0 ? -1 : openat(base, (const char*)path + directory_length + 1u, O_RDONLY | O_CLOEXEC);
+                    *fd = base < 0 ? -1 : openat(base, (const char*)path + directory_length + 1u, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+                    if (base >= 0)
+                    {
+                        front_include_unopened(F, *fd);
+                    }
                     if (*fd >= 0)
                     {
                         found = front_info_add(F, path, directory_length + 1u + length, d, directory_length + 1u, F->directory_system[d] != 0);
@@ -14996,7 +15102,7 @@ static void front_include(TapeFront* F, FrontFile* file, const uint8_t* at, bool
                 {
                     if (fd < 0)
                     {
-                        fd = open((const char*)(F->names + info->path), O_RDONLY | O_CLOEXEC);
+                        fd = open((const char*)(F->names + info->path), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
                         has_fd_stat = false;
                     }
                     loaded = fd >= 0 && front_file_load(F, fd, found, has_fd_stat ? &fd_stat : NULL);
@@ -18702,11 +18808,40 @@ static __attribute__((noinline, cold)) bool tape_front_lex_raw_func(Tape* tape, 
     return ok;
 }
 
+// The command line's -D and -U, in order, as the lines of a text (#4690): `#define NAME VALUE` (1 without one) and
+// `#undef NAME`. A value that one line can't hold as clang's leaves the unit: a line's end in it, where clang keeps
+// what is before it and warns, and a backslash at its end, which would join the next definition to it. The text's
+// length; `text` has `bytes`, enough for every line.
+static uint64_t front_command_line_text(TapeFront* F, const CTapeRequest* request, char* text, uint64_t bytes)
+{
+    uint64_t n = 0;
+    for (uint32_t i = 0; i < request->macro_count && !F->bailed; i += 1u)
+    {
+        const char* const macro = request->macros[i];
+        const size_t length = macro != NULL ? strlen(macro) : 0;
+        if (length != 0 && (strpbrk(macro, "\n\r") != NULL || macro[length - 1u] == '\\'))
+        {
+            front_bail(F, "a -D or -U with a line's end or a final backslash");
+        }
+        else if (length != 0 && macro[0] == 'D')
+        {
+            const char* const equal = strchr(macro + 1, '=');
+            const size_t name_length = equal != NULL ? (size_t)(equal - (macro + 1)) : length - 1u;
+            n += (uint64_t)snprintf(text + n, bytes - n, "#define %.*s %s\n", (int)name_length, macro + 1, equal != NULL ? equal + 1 : "1");
+        }
+        else if (length != 0 && macro[0] == 'U')
+        {
+            n += (uint64_t)snprintf(text + n, bytes - n, "#undef %s\n", macro + 1);
+        }
+    }
+    return n;
+}
+
 // A text the front makes itself (the predefines given as text, the command line's macros), entered as a file.
-static bool front_synthetic(TapeFront* F, const char* name, const char* bytes, uint64_t length)
+static bool front_synthetic(TapeFront* F, const char* name, const char* bytes, uint64_t length, bool system)
 {
     bool ok = false;
-    const uint32_t info = front_info_add(F, (const uint8_t*)name, (uint32_t)strlen(name), UINT32_MAX, 0, true);
+    const uint32_t info = front_info_add(F, (const uint8_t*)name, (uint32_t)strlen(name), UINT32_MAX, 0, system);
 #if BUSTER_TAPE_CACHE
     uint32_t offset = 0;
     if (info != UINT32_MAX && length < (UINT64_C(1) << 30))
@@ -18757,7 +18892,7 @@ static bool front_named_file(TapeFront* F, const char* path, bool system, bool s
         ok = F->infos[info].loaded != 0;
         if (!ok)
         {
-            const int fd = open(path, O_RDONLY | O_CLOEXEC);
+            const int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
             ok = fd >= 0 && front_file_load(F, fd, info, NULL);
         }
         if (ok)
@@ -19224,7 +19359,7 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
     // The main file: its size sets the tables' first sizes, and its mapping is the span's start. Standard input's text
     // (#4251) is copied there, a file of no device and inode (no file the unit includes is it).
     const bool main_text = ok && request->input_text != NULL;
-    const int main_fd = ok && !main_text ? open(request->input_path, O_RDONLY | O_CLOEXEC) : -1;
+    const int main_fd = ok && !main_text ? open(request->input_path, O_RDONLY | O_CLOEXEC | O_NONBLOCK) : -1;
     struct stat status;
     memset(&status, 0, sizeof(status));
     status.st_size = main_text ? (off_t)request->input_length : 0;
@@ -19484,29 +19619,15 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
             bytes += request->macros[i] != NULL ? strlen(request->macros[i]) + 16u : 0;
         }
         char* const text = (char*)front_heap(F, bytes, 16);
-        uint64_t n = 0;
         ok = text != NULL;
-        for (uint32_t i = 0; ok && i < request->macro_count; i += 1)
-        {
-            const char* const macro = request->macros[i];
-            if (macro != NULL && macro[0] == 'D')
-            {
-                const char* const equal = strchr(macro + 1, '=');
-                const size_t name_length = equal != NULL ? (size_t)(equal - (macro + 1)) : strlen(macro + 1);
-                n += (uint64_t)snprintf(text + n, bytes - n, "#define %.*s %s\n", (int)name_length, macro + 1, equal != NULL ? equal + 1 : "1");
-            }
-            else if (macro != NULL && macro[0] == 'U')
-            {
-                n += (uint64_t)snprintf(text + n, bytes - n, "#undef %s\n", macro + 1);
-            }
-        }
-        ok = ok && front_synthetic(F, "<command line>", text, n);
+        const uint64_t n = ok ? front_command_line_text(F, request, text, bytes) : 0;
+        ok = ok && !F->bailed && front_synthetic(F, "<command line>", text, n, false);
     }
     if (ok && request->predefines_path != NULL)
     {
         char text[64];
         const int length = snprintf(text, sizeof(text), "#define __FLT_EVAL_METHOD__ %u\n", request->flt_eval_method);
-        ok = front_synthetic(F, "<built-in>", text, (uint64_t)length) && front_named_file(F, request->predefines_path, true, true);
+        ok = front_synthetic(F, "<built-in>", text, (uint64_t)length, true) && front_named_file(F, request->predefines_path, true, true);
         if (ok)
         {
             F->files[F->file_depth - 1u].observe = (uint8_t)F->collecting;
@@ -19518,10 +19639,10 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
         {
             char text[64];
             const int length = snprintf(text, sizeof(text), "#define __FLT_EVAL_METHOD__ %u\n", request->flt_eval_method);
-            ok = front_synthetic(F, "<built-in>", text, (uint64_t)length);
+            ok = front_synthetic(F, "<built-in>", text, (uint64_t)length, true);
             if (ok && request->predefines_text != NULL && request->predefines_length != 0)
             {
-                ok = front_synthetic(F, "<built-in>", request->predefines_text, request->predefines_length);
+                ok = front_synthetic(F, "<built-in>", request->predefines_text, request->predefines_length, true);
             }
         }
     }
@@ -19785,7 +19906,7 @@ static bool tape_front_open_cached(Tape* tape, TapeArena* arena, const CTapeRequ
         {
             if (cache->cmdline_text_off != 0)
             {
-                const uint32_t cinfo = front_info_add(F, (const uint8_t*)"<command line>", 14u, UINT32_MAX, 0, true);
+                const uint32_t cinfo = front_info_add(F, (const uint8_t*)"<command line>", 14u, UINT32_MAX, 0, false);
                 ok = cinfo != UINT32_MAX;
                 if (ok)
                 {
@@ -19804,22 +19925,9 @@ static bool tape_front_open_cached(Tape* tape, TapeArena* arena, const CTapeRequ
                     bytes += request->macros[i] != NULL ? strlen(request->macros[i]) + 16u : 0;
                 }
                 char* const text = (char*)front_heap(F, bytes, 16);
-                uint64_t n = 0;
                 ok = text != NULL;
-                for (uint32_t i = 0; ok && i < request->macro_count; i += 1u)
-                {
-                    const char* const macro = request->macros[i];
-                    if (macro != NULL && macro[0] == 'D')
-                    {
-                        const char* const equal = strchr(macro + 1, '=');
-                        const size_t name_length = equal != NULL ? (size_t)(equal - (macro + 1)) : strlen(macro + 1);
-                        n += (uint64_t)snprintf(text + n, bytes - n, "#define %.*s %s\n", (int)name_length, macro + 1, equal != NULL ? equal + 1 : "1");
-                    }
-                    else if (macro != NULL && macro[0] == 'U')
-                    {
-                        n += (uint64_t)snprintf(text + n, bytes - n, "#undef %s\n", macro + 1);
-                    }
-                }
+                const uint64_t n = ok ? front_command_line_text(F, request, text, bytes) : 0;
+                ok = ok && !F->bailed;
                 if (ok)
                 {
                     const uint32_t poff = tape_cache_text_pool_add(cache, (const uint8_t*)text, (uint32_t)n);
@@ -19827,7 +19935,7 @@ static bool tape_front_open_cached(Tape* tape, TapeArena* arena, const CTapeRequ
                     {
                         cache->cmdline_text_off = poff;
                         cache->cmdline_text_len = (uint32_t)n;
-                        const uint32_t cinfo = front_info_add(F, (const uint8_t*)"<command line>", 14u, UINT32_MAX, 0, true);
+                        const uint32_t cinfo = front_info_add(F, (const uint8_t*)"<command line>", 14u, UINT32_MAX, 0, false);
                         ok = cinfo != UINT32_MAX;
                         if (ok)
                         {
@@ -19840,7 +19948,7 @@ static bool tape_front_open_cached(Tape* tape, TapeArena* arena, const CTapeRequ
                     }
                     else
                     {
-                        ok = front_synthetic(F, "<command line>", text, n);
+                        ok = front_synthetic(F, "<command line>", text, n, false);
                     }
                 }
             }
@@ -19849,7 +19957,7 @@ static bool tape_front_open_cached(Tape* tape, TapeArena* arena, const CTapeRequ
         {
             if (cache->predef.src_pool_offset == 0)
             {
-                const int pfd = open(request->predefines_path, O_RDONLY | O_CLOEXEC);
+                const int pfd = open(request->predefines_path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
                 struct stat pst;
                 if (pfd >= 0 && fstat(pfd, &pst) == 0 && S_ISREG(pst.st_mode) && pst.st_size >= 0 && (uint64_t)pst.st_size < (UINT64_C(1) << 20))
                 {
@@ -19916,7 +20024,7 @@ static bool tape_front_open_cached(Tape* tape, TapeArena* arena, const CTapeRequ
             {
                 char text[64];
                 const int length = snprintf(text, sizeof(text), "#define __FLT_EVAL_METHOD__ %u\n", request->flt_eval_method);
-                ok = front_synthetic(F, "<built-in>", text, (uint64_t)length) && front_named_file(F, request->predefines_path, true, true);
+                ok = front_synthetic(F, "<built-in>", text, (uint64_t)length, true) && front_named_file(F, request->predefines_path, true, true);
                 if (ok)
                 {
                     F->files[F->file_depth - 1u].observe = (uint8_t)F->collecting;
@@ -19929,10 +20037,10 @@ static bool tape_front_open_cached(Tape* tape, TapeArena* arena, const CTapeRequ
             {
                 char text[64];
                 const int length = snprintf(text, sizeof(text), "#define __FLT_EVAL_METHOD__ %u\n", request->flt_eval_method);
-                ok = front_synthetic(F, "<built-in>", text, (uint64_t)length);
+                ok = front_synthetic(F, "<built-in>", text, (uint64_t)length, true);
                 if (ok && request->predefines_text != NULL && request->predefines_length != 0)
                 {
-                    ok = front_synthetic(F, "<built-in>", request->predefines_text, request->predefines_length);
+                    ok = front_synthetic(F, "<built-in>", request->predefines_text, request->predefines_length, true);
                 }
             }
         }
