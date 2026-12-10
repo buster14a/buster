@@ -22,5 +22,19 @@ int main(void)
     const wide_unsigned unsigned_quotient = wide_divide_unsigned(big, (wide_unsigned)1 << 66 | 3, &unsigned_remainder);
     errors += unsigned_quotient * ((wide_unsigned)1 << 66 | 3) + unsigned_remainder != big || unsigned_remainder >= ((wide_unsigned)1 << 66 | 3);
     errors += quotient / 3 * 3 + quotient % 3 != quotient;
+    // 128-bit integers for parameters of other types (#4252): converted as the casts convert them, the floating ones by
+    // libgcc's helpers, called while the arguments before them wait in their registers.
+    // (Values of a call, which no conversion's warning reads: big * 5 and -big / 3.)
+    const wide_unsigned u = wide_combine(big, 0, 0) / 8u * 5u;
+    const wide_signed s = -(wide_signed)(u / 5u) / 3;
+    struct wide_narrow implicit;
+    struct wide_narrow cast;
+    wide_narrowed(&implicit, s, s, u, u, s, u, u, s, s, u, s, u, s, u);
+    wide_narrowed(&cast, (long)s, (double)s, (float)u, (int)u, (long double)s, (unsigned char)u, (double)u, (long)s, (float)s, (double)u, (double)s, (double)u,
+                  (double)s, (double)u);
+    errors += implicit.a != cast.a || implicit.b != cast.b || implicit.c != cast.c || implicit.d != cast.d || implicit.e != cast.e;
+    errors += implicit.f != cast.f || implicit.g != cast.g || implicit.h != cast.h || implicit.i != cast.i || implicit.j != cast.j;
+    errors += implicit.k != cast.k || implicit.l != cast.l || implicit.m != cast.m || implicit.n != cast.n;
+    errors += cast.b != -0x1.845c8a0ce5129p+118 || cast.f != (unsigned char)u || cast.n != (double)u;
     return errors;
 }

@@ -18633,9 +18633,13 @@ static const char* check_driver_tape_x86_row(void* context, const CTapeX86Builti
     return reason;
 }
 
-// CTapeRequest.x86_vector: the row of a vector operator at an element and a size (check_vector_lower_element_row), or
-// of a scalar's splat; one the full pipeline runs element by element (a division, a product or a shift of bytes) is its
-// own.
+// CTapeRequest.x86_vector: the row of a vector operator at an element and a size (check_vector_lower_element_row), of
+// a scalar's splat, of an elementwise builtin of integers (check_vector_elementwise_shape_row), or of
+// __builtin_convertvector (check_vector_convert_shape_row, #4252); one the full pipeline runs element by element (a
+// division, a product or a shift of bytes) is its own. The path runs rows at targets with AVX-512F and AVX512VL alone
+// (check_driver_tape_x86_target), so an elementwise builtin's row is the EVEX form (qwords' two rows of a minimum
+// without SSE4.2 don't arise), and so isn't a conversion's baseline sequence; an elementwise row that takes constants
+// besides its operands (the baseline's forms', the leading zero counts of bytes and words) has none the path passes.
 static const char* check_driver_tape_x86_vector(void* context, const CTapeX86Vector* operation, const uint8_t* target_text, uint32_t target_length, CTapeX86Row* out)
 {
     static const uint8_t ops[C_TAPE_X86_OPERATION_COUNT] = {
@@ -18666,6 +18670,9 @@ static const char* check_driver_tape_x86_vector(void* context, const CTapeX86Vec
         .is_signed = operation->is_signed,
     };
     const bool splat = operation->operation == C_TAPE_X86_SPLAT;
+    const bool elementwise = operation->operation == C_TAPE_X86_ELEMENTWISE;
+    const bool convert = operation->operation == C_TAPE_X86_CONVERT;
+    const bool reduce = operation->operation == C_TAPE_X86_REDUCE;
     const uint32_t op = splat ? (uint32_t)BUSTER_CHECK_VECTOR_SPLAT : operation->operation < C_TAPE_X86_OPERATION_COUNT ? ops[operation->operation] : 0u;
     // A splat's scalar: the element's own type, an integer's widened to 32 bits by its sign (check_lower_vector_splat).
     const uint8_t scalar_class = !splat ? (uint8_t)0 :
@@ -18678,9 +18685,72 @@ static const char* check_driver_tape_x86_vector(void* context, const CTapeX86Vec
     if (reason != NULL)
     {
     }
-    else if (op == 0 || (operation->bytes != 16 && operation->bytes != 32 && operation->bytes != 64) || (operation->floating && operation->element_bytes != 4 && operation->element_bytes != 8))
+    else if ((op == 0 && !elementwise && !convert && !reduce) || (operation->bytes != 16 && operation->bytes != 32 && operation->bytes != 64) ||
+             (operation->floating && operation->element_bytes != 4 && operation->element_bytes != 8))
     {
         reason = "a vector operation the path has no row for";
+    }
+    else if (elementwise)
+    {
+        const CheckVectorShape shape = {
+            .lanes = operation->bytes / operation->element_bytes,
+            .bytes = operation->bytes,
+            .element = operation->element_bytes,
+            .integer = !operation->floating,
+            .is_signed = operation->is_signed,
+            .floating = operation->floating,
+        };
+        CheckVectorConstants constants = { 0 };
+        reason = check_vector_elementwise_shape_row(&target, (CBuiltinId)operation->builtin, shape, operation->arguments, 0, &row, &constants);
+        if (reason == NULL && constants.count != 0)
+        {
+            reason = "an elementwise vector builtin whose row takes constants the path doesn't pass";
+        }
+    }
+    else if (reduce)
+    {
+        // The row asked of the reduction's one or two (the second's operand the first's vector, at its bytes).
+        const CheckVectorShape shape = {
+            .lanes = operation->bytes / operation->element_bytes,
+            .bytes = operation->bytes,
+            .element = operation->element_bytes,
+            .integer = !operation->floating,
+            .is_signed = operation->is_signed,
+            .floating = operation->floating,
+        };
+        Tier0Operation rows[BUSTER_CHECK_VECTOR_REDUCE_ROWS];
+        uint32_t rows_made = 0;
+        reason = check_vector_reduce_shape_rows(&target, (CBuiltinId)operation->builtin, shape, rows, &rows_made);
+        if (reason == NULL && operation->row >= rows_made)
+        {
+            reason = "a reduction's row past its rows";
+        }
+        else if (reason == NULL)
+        {
+            row = rows[operation->row];
+        }
+    }
+    else if (convert)
+    {
+        // The elements converted: the operand's, or a shuffle's first ones, which the operand's register holds.
+        const CheckVectorShape in = {
+            .lanes = operation->converted_bytes / operation->element_bytes,
+            .bytes = operation->converted_bytes,
+            .element = operation->element_bytes,
+            .integer = !operation->floating,
+            .is_signed = operation->is_signed,
+            .floating = operation->floating,
+        };
+        // (The path asks for a conversion between vectors of one count of elements alone.)
+        const CheckVectorShape out = {
+            .lanes = in.lanes,
+            .bytes = operation->result_bytes,
+            .element = operation->result_element_bytes,
+            .integer = !operation->result_floating,
+            .is_signed = operation->result_signed,
+            .floating = operation->result_floating,
+        };
+        reason = check_vector_convert_shape_row(&target, in, operation->bytes, out, &row);
     }
     else if (!splat && (check_vector_lower_lanewise(&target, op, element, operation->bytes) || check_vector_baseline_complement(&target, op, element) != 0))
     {
@@ -18863,8 +18933,9 @@ static uint32_t check_driver_tape_feature(void* context, uint32_t query, const u
             { PREDEFINES_FEATURE_BMI2, 9 },
             { PREDEFINES_FEATURE_SHA, 10 },
             { PREDEFINES_FEATURE_XSAVE, 11 },
+            { PREDEFINES_FEATURE_FMA, 15 },
         };
-        _Static_assert(BUSTER_C_TAPE_FEATURE_XSAVE == 1u << 11, "a feature's bit is its row's");
+        _Static_assert(BUSTER_C_TAPE_FEATURE_XSAVE == 1u << 11 && BUSTER_C_TAPE_FEATURE_FMA == 1u << 15, "a feature's bit is its row's");
         bool unit_read = false;
         bool read = false;
         const PredefinesFeatures unit = check_driver_tape_target_map(options, NULL, 0, &unit_read);
