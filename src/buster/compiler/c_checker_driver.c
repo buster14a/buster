@@ -20898,18 +20898,22 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 tape_status = __builtin_expect(check_driver_tape_streams != NULL, 0) ? c_tape_stream_compile(&tape_request, check_driver_tape_stream_reader, check_driver_tape_streams) :
                               source_rows ? c_tape_try_compile_g(&tape_request) :
                               tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL ? c_tape_try_compile_w(&tape_request) : c_tape_try_compile(&tape_request);
-                if (tape_status == 1 && tape_reportable && !source_rows && check_driver_tape_streams == NULL &&
+                if (tape_status == 1 && tape_reportable && check_driver_tape_streams == NULL &&
                     (tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL ? check_driver_tape_wall_reports(&options) : check_driver_tape_reports(&options)))
                 {
                     // The unit again by the reporting variant (c_tape_r.c), which says the warning and writes the
                     // object; what it can't say exactly it leaves, with its own reason, for the full pipeline. It
                     // runs on this thread alone: a piped compile's windows (BUSTER_TEST_TAPE_PIPED, below) are those
-                    // of the plain unit's read, which is the read the pipe carried.
+                    // of the plain unit's read, which is the read the pipe carried. With -g, the reporting variant
+                    // with debug information (c_tape_rg.c, #4613) writes the -g unit's object; a -Wall command
+                    // with -g never reaches here (tape_command above leaves it to the full pipeline whole). A link
+                    // with -g stays the full pipeline's likewise (tape_link above).
                     tape_request.out_bail_reportable = NULL;
                     tape_request.say = check_driver_tape_say;
                     tape_request.say_context = &tape_said;
                     // (Under -Wall, the -Wall variant that reports, c_tape_wr.c, #4647.)
-                    tape_status = tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL ? c_tape_try_compile_wr(&tape_request) : c_tape_try_compile_r(&tape_request);
+                    tape_status = source_rows ? c_tape_try_compile_rg(&tape_request) :
+                                  tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL ? c_tape_try_compile_wr(&tape_request) : c_tape_try_compile_r(&tape_request);
                 }
                 if (tape_status != 0)
                 {
