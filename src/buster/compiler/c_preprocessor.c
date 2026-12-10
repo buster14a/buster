@@ -436,6 +436,9 @@ struct PPOptions
     bool statement_controls;
     // The C driver is emitting code. Report incomplete libc fortification once for this unit.
     bool diagnose_fortify;
+    // The C driver is emitting code. Diagnose calls of functions declared with the error or warning attribute
+    // (#4744), which clang gives only there, never under -fsyntax-only or -E.
+    bool diagnose_error_attributes;
     // The same path for a reader whose output is not a compile's fresh one (measure-node-machine --shadow
     // --statement-controls: the shadow's pipeline reads a unit as -c does). No compile sets it.
     bool statement_controls_anywhere;

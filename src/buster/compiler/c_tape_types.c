@@ -2347,7 +2347,7 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_no_builtin(TapeCC*
             uint32_t length = 0;
             bool unchecked = false;
             if (request != NULL && request->library_prototype != NULL &&
-                request->library_prototype(request->feature_context, cc->tape->string_bytes + string->offset, string->length, &length, &unchecked) == NULL)
+                request->library_prototype(request->feature_context, cc->tape->string_bytes + string->offset, string->length, &length, &unchecked, false) == NULL)
             {
                 tape_cc_bail(cc, "a no_builtin attribute's name that isn't one of the unit's library builtins (-Winvalid-no-builtin-names, or every one's)");
             }
@@ -2906,7 +2906,16 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                             case TAPE_ATTRIBUTE_FUNCTION: attributes->flags |= BUSTER_TAPE_ATTR_FUNCTION | BUSTER_TAPE_ATTR_DECLARATION; break;
                             case TAPE_ATTRIBUTE_HOT: attributes->flags |= BUSTER_TAPE_ATTR_FUNCTION | BUSTER_TAPE_ATTR_HOT | BUSTER_TAPE_ATTR_DECLARATION; break;
                             case TAPE_ATTRIBUTE_COLD: attributes->flags |= BUSTER_TAPE_ATTR_FUNCTION | BUSTER_TAPE_ATTR_COLD | BUSTER_TAPE_ATTR_DECLARATION; break;
-                            case TAPE_ATTRIBUTE_DIAGNOSE: attributes->flags |= BUSTER_TAPE_ATTR_FUNCTION_ALONE | BUSTER_TAPE_ATTR_DECLARATION; break;
+                            case TAPE_ATTRIBUTE_DIAGNOSE:
+                            {
+                                attributes->flags |= BUSTER_TAPE_ATTR_FUNCTION_ALONE | BUSTER_TAPE_ATTR_DECLARATION;
+                                TapeRareAttributes* const rare = tape_cc_rare_make(cc, attributes);
+                                if (rare != NULL)
+                                {
+                                    rare->diagnose = 1;
+                                }
+                                break;
+                            }
                             // (no_sanitize is a global variable's too, for some sanitizers: wider, it leaves there.)
                             case TAPE_ATTRIBUTE_NO_SANITIZE: attributes->flags |= BUSTER_TAPE_ATTR_FUNCTION | BUSTER_TAPE_ATTR_DECLARATION; break;
                             case TAPE_ATTRIBUTE_UNAVAILABLE: attributes->flags |= BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_UNAVAILABLE | BUSTER_TAPE_ATTR_DECLARATION; break;

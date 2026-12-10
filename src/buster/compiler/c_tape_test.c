@@ -68,6 +68,7 @@ struct TapeTestRefusal
     bool loud_too;         // a semantic refusal: also leaves with warnings enabled, for the same reason
     bool pic;              // compiled as position-independent code: an object another module may define is reached
                            // through the GOT
+    bool c23;              // compiled with -std=c23: a keyword there only (#4744)
 };
 
 // A unit whose functions `first` and `second` have the same statements in another order.
@@ -1012,6 +1013,18 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud_too = true,
     },
     {
+        .name = "a function declared with the error attribute, called (#4744)",
+        .source_path = "tests/tape/attributes/error-function.c",
+        .reason = "a function declared with the error or warning attribute",
+        .loud_too = true,
+    },
+    {
+        .name = "a function declared with the warning attribute, called (#4744)",
+        .source_path = "tests/tape/attributes/warning-function.c",
+        .reason = "a function declared with the error or warning attribute",
+        .loud_too = true,
+    },
+    {
         .name = "a flatten attribute on a variable (#4351)",
         .source_path = "tests/tape/attributes/flatten-variable.c",
         .reason = "a flatten attribute on something that isn't a function",
@@ -1555,6 +1568,37 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source_path = "tests/tape/selfhost/alignof-declared.c",
         .reason = "a redeclared object whose declarations write _Alignas",
         .loud_too = true,
+    },
+    {
+        .name = "an asm label on a function definition (#4744)",
+        .source_path = "tests/tape/invalid-units/asm-definition.c",
+        .reason = "an asm label on a function definition",
+        .loud_too = true,
+    },
+    {
+        .name = "an asm label after an object declarator's attribute (#4744)",
+        .source_path = "tests/tape/invalid-units/asm-after-attribute.c",
+        .reason = "expected ; after a declaration",
+        .loud_too = true,
+    },
+    {
+        .name = "a second asm label (#4744)",
+        .source_path = "tests/tape/invalid-units/asm-twice.c",
+        .reason = "expected ; after a declaration",
+        .loud_too = true,
+    },
+    {
+        .name = "nullability on a non-pointer parameter (#4744)",
+        .source_path = "tests/tape/invalid-units/nullability-parameter.c",
+        .reason = "a parameter without a type",
+        .loud_too = true,
+    },
+    {
+        .name = "C23 constexpr on a function parameter (#4744)",
+        .source_path = "tests/tape/invalid-units/constexpr-parameter.c",
+        .reason = "a parameter without a type",
+        .loud_too = true,
+        .c23 = true,
     },
     {
         .name = "a _Bool bit-field wider than one bit (#4332)",
@@ -8429,6 +8473,9 @@ static bool tape_test_pic;
 // -fPIC's own (CTapeRequest.library, #4702): with tape_test_pic, a library's code (thread-locals by general-dynamic).
 static bool tape_test_library;
 
+// Whether the compiles are C23's, as a refusal may ask (TapeTestRefusal.c23).
+static bool tape_test_c23;
+
 // Whether the compiles take no huge pages, as a busy host's do (CTapeRequest.avoid_huge_pages).
 static bool tape_test_avoid_huge_pages;
 
@@ -8477,6 +8524,7 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
         .predefines_length = 0,
         .pic = tape_test_pic,
         .library = tape_test_pic && tape_test_library,
+        .c23 = tape_test_c23,
         .unwind_tables = true,
         .quiet = tape_test_quiet,
         .release = true,
@@ -12689,6 +12737,15 @@ static bool tape_test_no_builtin(TapeTestPaths* paths, const char* tape_log)
 #define BUSTER_TAPE_TEST_EXIT "void exit(int);\nint f(void) { exit(1); }\n"
 #define BUSTER_TAPE_TEST_HAS "long run(long x) { return x + 10 * __has_builtin(abs) + 100 * __has_builtin(strlen) + 1000 * __has_builtin(__builtin_abs); }\n"
 #define BUSTER_TAPE_TEST_NO_BUILTIN(name) "__attribute__((no_builtin(\"" name "\"))) long run(long x) { return x + 1; }\n"
+#define BUSTER_TAPE_TEST_FABS "double fabs(double);\ndouble f(double x) { return fabs(x); }\n"
+#define BUSTER_TAPE_TEST_BMEMCPY \
+    "char buf[32];\nchar src[32];\nlong run(long x) { for (long i = 0; i < 32; i += 1) src[i] = (char)(i + x); char* p = __builtin_memcpy(buf, src, 32); return p[31] * 1000 + p[0] + x; }\n"
+#define BUSTER_TAPE_TEST_BABSU "int f(unsigned u) { return __builtin_abs(u); }\n"
+#define BUSTER_TAPE_TEST_BPRINTF "int f(double d) { return __builtin_printf(\"%d\", d); }\n"
+#define BUSTER_TAPE_TEST_MEMSET0 "void* memset(void*, int, unsigned long);\nchar buf[32];\nchar* g(void) { char* p = memset(buf, 0, 0); return p; }\n"
+#define BUSTER_TAPE_TEST_MEMCPY "void* memcpy(void*, const void*, unsigned long);\nchar buf[32];\nchar src[32];\nchar* g(void) { return memcpy(buf, src, 32); }\n"
+#define BUSTER_TAPE_TEST_STRLEN "unsigned long strlen(const char*);\nunsigned long f(void) { return strlen(\"hello\"); }\n"
+#define BUSTER_TAPE_TEST_EXPECT "long run(long x) { return __builtin_expect(x, 1) + 1; }\n"
     static const struct
     {
         const char* name;
@@ -12716,6 +12773,26 @@ static bool tape_test_no_builtin(TapeTestPaths* paths, const char* tape_log)
         // clang's no_builtin attribute names the library's builtins as the driver has them (#4252).
         { "no_builtin naming memset", NULL, BUSTER_TAPE_TEST_NO_BUILTIN("memset"), NULL, 6 },
         { "no_builtin naming no builtin", NULL, BUSTER_TAPE_TEST_NO_BUILTIN("no_such_function"), "-Winvalid-no-builtin-names", 0 },
+        // A plain name under -fno-builtin or -fno-builtin-NAME is an ordinary call (#4251): fabs isn't inlined,
+        // a constant-size memcpy or strlen stays a call, and a memset of size 0 draws no warning.
+        { "fabs plain", NULL, BUSTER_TAPE_TEST_FABS, NULL, 0 },
+        { "fabs with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_FABS, NULL, 0 },
+        { "fabs with -fno-builtin-fabs", "-fno-builtin-fabs", BUSTER_TAPE_TEST_FABS, NULL, 0 },
+        { "memcpy of a constant size with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_MEMCPY, NULL, 0 },
+        { "memcpy of a constant size with -fno-builtin-memcpy", "-fno-builtin-memcpy", BUSTER_TAPE_TEST_MEMCPY, NULL, 0 },
+        { "strlen of a literal with -fno-builtin-strlen", "-fno-builtin-strlen", BUSTER_TAPE_TEST_STRLEN, NULL, 0 },
+        { "a memset of size 0 with -fno-builtin-memset", "-fno-builtin-memset", BUSTER_TAPE_TEST_MEMSET0, NULL, 0 },
+        { "a memset of size 0 with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_MEMSET0, NULL, 0 },
+        // An explicit __builtin_X stays a builtin under -fno-builtin and -fno-builtin-X (#4251), as clang's does:
+        // __builtin_memcpy of a constant size is the path's object under them (its call of memcpy), and
+        // __builtin_abs's and __builtin_printf's warnings still leave the unit.
+        { "__builtin_memcpy of a constant size", NULL, BUSTER_TAPE_TEST_BMEMCPY, NULL, 0 },
+        { "__builtin_memcpy of a constant size with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_BMEMCPY, NULL, 0 },
+        { "__builtin_memcpy of a constant size with -fno-builtin-memcpy", "-fno-builtin-memcpy", BUSTER_TAPE_TEST_BMEMCPY, NULL, 0 },
+        { "__builtin_abs of an unsigned value with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_BABSU, "-Wabsolute-value", 0 },
+        { "__builtin_abs of an unsigned value with -fno-builtin-abs", "-fno-builtin-abs", BUSTER_TAPE_TEST_BABSU, "-Wabsolute-value", 0 },
+        { "__builtin_printf's double for %d with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_BPRINTF, "-Wformat", 0 },
+        { "__builtin_expect with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_EXPECT, NULL, 6 },
     };
 #undef BUSTER_TAPE_TEST_ABS
 #undef BUSTER_TAPE_TEST_PRINTF
@@ -12723,6 +12800,14 @@ static bool tape_test_no_builtin(TapeTestPaths* paths, const char* tape_log)
 #undef BUSTER_TAPE_TEST_EXIT
 #undef BUSTER_TAPE_TEST_HAS
 #undef BUSTER_TAPE_TEST_NO_BUILTIN
+#undef BUSTER_TAPE_TEST_FABS
+#undef BUSTER_TAPE_TEST_BMEMCPY
+#undef BUSTER_TAPE_TEST_BABSU
+#undef BUSTER_TAPE_TEST_BPRINTF
+#undef BUSTER_TAPE_TEST_MEMSET0
+#undef BUSTER_TAPE_TEST_MEMCPY
+#undef BUSTER_TAPE_TEST_STRLEN
+#undef BUSTER_TAPE_TEST_EXPECT
     bool ok = true;
     for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
     {
@@ -15884,6 +15969,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     {
         const TapeTestRefusal* const test = &tape_test_refusals[i];
         tape_test_pic = test->pic;
+        tape_test_c23 = test->c23;
         uint64_t source_size = 0;
         uint8_t* const source_bytes = test->source_path != NULL ? tape_test_read(test->source_path, &source_size) : NULL;
         const char* const source_text = test->source_path != NULL ? (const char*)source_bytes : test->source;
@@ -15962,6 +16048,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             passed = passed && same && quiet_passed && loud_left;
         }
         tape_test_pic = false;
+        tape_test_c23 = false;
         ok = ok && passed;
         refused += passed;
     }

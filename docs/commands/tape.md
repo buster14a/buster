@@ -849,7 +849,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   is past its caller's and one that isn't, and a target string clang ignores
   with and without `-w`. A unit the features allow is the path's object; one
   they don't names its reason in the path's log and isn't.
-- **`-fno-builtin`** (#4251, `tape_test_no_builtin`). Sixteen units by the
+- **`-fno-builtin`** (#4251, `tape_test_no_builtin`). Thirty-three units by the
   driver, plain and with `-fno-builtin` or `-fno-builtin-NAME`: `abs` of an
   unsigned value (`-Wabsolute-value`), a library `printf`'s `double` for
   `%d` (`-Wformat`), `abs`'s unused value (a const builtin's
@@ -857,7 +857,17 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   once it isn't the noreturn builtin), each as clang 23 takes it: the unit
   leaves for the reason where clang warns and is the path's object where it
   doesn't. Three run their `__has_builtin` answers of `abs`, `strlen` and
-  `__builtin_abs`.
+  `__builtin_abs`. A plain name under the options is an ordinary call:
+  `fabs` is not inlined, a constant-size `memcpy` or a literal's `strlen`
+  stays a call, and a `memset` of size 0 draws no warning (the fortify and
+  zero-size checks ask the library-builtin marks, as `-Wabsolute-value`
+  does; the `sizeof`-pointer check clang gives by the name under the
+  options too, measured, so it still leaves). An explicit `__builtin_X` stays a builtin
+  under them, as clang's does: `__builtin_memcpy` of a constant size is
+  the path's object under them (its call of `memcpy`), while
+  `__builtin_abs` of an unsigned value and
+  `__builtin_printf`'s `double` for `%d` still leave for their warnings;
+  `__builtin_expect` runs under `-fno-builtin`.
 - **Refusals.** 734 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
@@ -2619,6 +2629,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
   Only a name that is a library builtin of the unit is marked (the driver's `BUSTER_C_TAPE_LIBRARY_BUILTIN`, from
   `pp_library_builtin`): under `-fno-builtin` or `-fno-builtin-abs` clang doesn't warn, and the path takes such
   commands (#4251), whose library marks (const, pure, noreturn, a `printf`'s format) the same answer drops.
+  The fortify and zero-size `memset` checks ask that answer too (the `sizeof`-pointer-memaccess check clang
+  gives by the name under the options too, measured); an explicit
+  `__builtin_X`'s marks (`C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS_EXPLICIT`) ignore the no-builtin options, as
+  clang's explicit builtin does, so its warnings still leave the unit under them (#4251).
   A marked call of fabs, fabsf or fabsl, prototyped as the library's, is no call (#4732,
   `tape_cc_absolute_inline`): its argument converted to the parameter's type, its sign cleared (`__builtin_fabs`'s
   code; x87's `fabs` for fabsl), as clang -O0 has it, so the object needs no libm. `-fno-builtin` keeps the call.
