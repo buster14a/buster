@@ -234,6 +234,8 @@ _Static_assert(sizeof(AsmMnemonic) == 64, "a mnemonic's facts are one cache line
 #define BUSTER_ASM_MNEMONIC_XCHG 128u
 // An x87 name, whose stack operands asm_x87_operands completes.
 #define BUSTER_ASM_MNEMONIC_X87 256u
+// Port I/O (in/out), whose AT&T %dx port register has width 2 beside a byte or dword suffix (#4641).
+#define BUSTER_ASM_MNEMONIC_PORT 512u
 
 typedef struct AsmOptions AsmOptions;
 struct AsmOptions
@@ -2500,7 +2502,8 @@ static void asm_prefixed_mnemonic(AsmParser* parser, String8* name, uint32_t end
 static bool asm_string_mnemonic(AsmParser* parser, String8* name, uint32_t end)
 {
     static const char* const prefixes[][2] = { { "rep", "rep" }, { "repe", "repe" }, { "repz", "repe" }, { "repne", "repne" }, { "repnz", "repne" } };
-    static const char* const bases[] = { "movs", "stos", "lods", "cmps", "scas" };
+    static const char* const bases[] = { "movs", "stos", "lods", "cmps", "scas", "ins", "outs" };
+    static const uint8_t base_lens[] = { 4, 4, 4, 4, 4, 3, 4 };
     const bool candidate = (name->length >= 3 && name->pointer[0] == 'r') || (!parser->options.intel && name->length == 5 && name->pointer[4] == 'l');
     const char* prefix = NULL;
     for (uint32_t i = 0; candidate && prefix == NULL && i < BUSTER_ARRAY_LENGTH(prefixes); i += 1)
@@ -2536,17 +2539,21 @@ static bool asm_string_mnemonic(AsmParser* parser, String8* name, uint32_t end)
         parser->at += 1;
     }
     uint32_t base = BUSTER_ARRAY_LENGTH(bases);
-    for (uint32_t i = 0; candidate && instruction.length == 5 && i < BUSTER_ARRAY_LENGTH(bases); i += 1)
+    for (uint32_t i = 0; candidate && i < BUSTER_ARRAY_LENGTH(bases); i += 1)
     {
-        base = memcmp(instruction.pointer, bases[i], 4) == 0 ? i : base;
+        const uint32_t bl = base_lens[i];
+        base = instruction.length == bl + 1u && memcmp(instruction.pointer, bases[i], bl) == 0 ? i : base;
     }
-    const char written = base < BUSTER_ARRAY_LENGTH(bases) ? instruction.pointer[4] : 0;
+    const uint32_t blen = base < BUSTER_ARRAY_LENGTH(bases) ? base_lens[base] : 0u;
+    const char written = base < BUSTER_ARRAY_LENGTH(bases) ? instruction.pointer[blen] : 0;
     const char size = !parser->options.intel && written == 'l' ? 'd' : written;
-    if (!rep_nop && !scan && (size == 'b' || size == 'w' || size == 'd' || size == 'q') && (prefixed || size != written))
+    if (!rep_nop && !scan && (size == 'b' || size == 'w' || size == 'd' || (base < 5u && size == 'q')) && (prefixed || size != written))
     {
-        const char* spelled = prefixed && base >= 3 && strcmp(prefix, "rep") == 0 ? "repe" : prefixed ? prefix : "";
+        const char* spelled = prefixed && (base == 3u || base == 4u) && strcmp(prefix, "rep") == 0 ? "repe"
+                            : prefixed && base >= 5u && strcmp(prefix, "repe") == 0 ? "rep"
+                            : prefixed ? prefix : "";
         const uint64_t prefix_length = strlen(spelled);
-        const uint64_t length = prefix_length + (prefixed ? 1 : 0) + 5;
+        const uint64_t length = prefix_length + (prefixed ? 1u : 0u) + blen + 1u;
         char* bytes = arena_push(parser->arena, length, 1);
         if (bytes == 0)
         {
@@ -2556,7 +2563,7 @@ static bool asm_string_mnemonic(AsmParser* parser, String8* name, uint32_t end)
         {
             memcpy(bytes, spelled, prefix_length);
             bytes[prefix_length] = ' ';
-            memcpy(bytes + length - 5, bases[base], 4);
+            memcpy(bytes + length - (blen + 1u), bases[base], blen);
             bytes[length - 1] = size;
             *name = (String8){ .pointer = bytes, .length = length };
             parser->at += prefixed ? 1 : 0;
@@ -2854,6 +2861,7 @@ static uint32_t asm_mnemonic_rules(String8 name)
     }
     rules |= x86_match_name(name, "xchg") ? BUSTER_ASM_MNEMONIC_XCHG : 0;
     rules |= name.length != 0 && name.pointer[0] == 'f' ? BUSTER_ASM_MNEMONIC_X87 : 0;
+    rules |= x86_match_name(name, "in") || x86_match_name(name, "out") ? BUSTER_ASM_MNEMONIC_PORT : 0;
     return rules;
 }
 
@@ -3089,7 +3097,8 @@ static void asm_instruction(AsmParser* parser, uint32_t end, uint32_t encoding)
             }
             const bool counted = (facts.flags & BUSTER_ASM_MNEMONIC_COUNTED) != 0;
             const bool count_register = !parser->options.intel && i == 0 && counted && operand->kind == X86_OPERAND_REGISTER && operand->class == BUSTER_X86_CLASS_GPR8 && operand->reg == 1;
-            if (checked && width != 0 && operand->kind != X86_OPERAND_IMMEDIATE && !count_register && !(address && operand->kind == X86_OPERAND_MEMORY))
+            const bool port_register = !parser->options.intel && (facts.flags & BUSTER_ASM_MNEMONIC_PORT) != 0 && operand->kind == X86_OPERAND_REGISTER && operand->class == BUSTER_X86_CLASS_GPR16 && operand->reg == 2;
+            if (checked && width != 0 && operand->kind != X86_OPERAND_IMMEDIATE && !count_register && !port_register && !(address && operand->kind == X86_OPERAND_MEMORY))
             {
                 const uint32_t expected_width = i == 0 && source_width != 0 ? source_width : width;
                 if (operand->width != 0 && operand->width != expected_width)

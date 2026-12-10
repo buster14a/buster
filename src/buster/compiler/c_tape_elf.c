@@ -1278,10 +1278,11 @@ static bool tape_object_finish(TapeCompiled* compiled)
     const uint64_t eh_relas_alloc = function_count != 0 ? (((uint64_t)function_count * sizeof(Elf64_Rela) + 63u) & ~UINT64_C(63)) : 0u;
     cursor += eh_relas_alloc;
     const uint64_t strtab_start = cursor;
-    const uint64_t small_need = strtab_start + 16384u;
+    const uint64_t strtab_est = arena->huge ? (uint64_t)sym_count * 24u + 16384u : 16384u;
+    const uint64_t small_need = strtab_start + strtab_est;
     bool strtab_in_small = arena->small_base != NULL && arena->small_size - arena->small_used >= small_need + 4096u;
     const uint64_t est_total = strtab_start + (uint64_t)sym_count * 20u;
-    const bool finish_huge = !strtab_in_small && arena->spans == NULL && arena->huge_way != BUSTER_TAPE_HUGE_NONE && est_total >= (UINT64_C(1) << 20);
+    const bool finish_huge = !strtab_in_small && arena->spans == NULL && arena->huge_way != BUSTER_TAPE_HUGE_NONE && est_total >= (arena->huge ? (UINT64_C(1) << 19) : (UINT64_C(1) << 20));
     const uint64_t span_bytes = strtab_in_small ? small_need
                                                 : finish_huge ? ((strtab_start + (UINT64_C(1) << 21) + BUSTER_TAPE_HUGE_PAGE - 1u) & ~(BUSTER_TAPE_HUGE_PAGE - 1u))
                                                               : ((strtab_start + 64u + 256u + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u));

@@ -141,7 +141,9 @@ static __attribute__((noinline, cold)) void tape_cc_const_skipped(TapeCC* cc, co
 // (c_tape_vla.c) and the array is variable.
 static __attribute__((noinline, cold)) uint32_t tape_cc_const_resolve(TapeCC* cc, uint32_t placeholder, bool variable)
 {
-    const uint32_t element = cc->types[placeholder >> BUSTER_TAPE_TYPE_SHIFT].inner;
+    const bool is_ptr = (placeholder & BUSTER_TAPE_TYPE_DEPTH) == 1u;
+    const uint32_t arr_ph = is_ptr ? tape_cc_pointee(cc, placeholder) : placeholder;
+    const uint32_t element = cc->types[arr_ph >> BUSTER_TAPE_TYPE_SHIFT].inner;
     const uint32_t resume = cc->pos - cc->hold;
     cc->const_pending = 0;
     cc->pos = cc->hold + cc->const_pending_start;
@@ -151,7 +153,11 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_const_resolve(TapeCC* cc
     const bool constant = tape_cc_constant(cc, &value);
     const uint32_t start = cc->hold + cc->const_pending_start;
     const uint32_t cls = tape_cc_class(cc, value.type);
-    if (constant && (value.kind != TAPE_VALUE_IMM || !tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER)))
+    if (is_ptr && !tape_cc_is_variable(cc, arr_ph))
+    {
+        tape_cc_bail(cc, "a pointer to a variable length array shape the path doesn't place");
+    }
+    else if (constant && (value.kind != TAPE_VALUE_IMM || !tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER)))
     {
         // (A pointer is none: clang's error, #4714.)
         tape_cc_bail(cc, "an expression that isn't an integer constant where one is needed");
@@ -179,9 +185,13 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_const_resolve(TapeCC* cc
     const int64_t count = value.imm;
     uint32_t type = BUSTER_TAPE_T_UNSUPPORTED;
     int32_t slot = 0;
-    if (cc->bail != NULL && variable && tape_cc_vla_count(cc, start, &slot))
+    if (cc->bail != NULL && variable && (!is_ptr || tape_cc_is_variable(cc, arr_ph)) && tape_cc_vla_count(cc, start, &slot))
     {
         type = tape_cc_vla_array_of(cc, element, slot);
+        if (is_ptr && cc->bail == NULL)
+        {
+            tape_cc_vla_typedef(cc);
+        }
     }
     else if (cc->bail != NULL)
     {
@@ -198,12 +208,16 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_const_resolve(TapeCC* cc
         }
         type = tape_cc_array_of(cc, element, (uint64_t)count, false);
 #if BUSTER_TAPE_DWARF
-        const uint32_t spelled = cc->dwarf->inners[placeholder >> BUSTER_TAPE_TYPE_SHIFT];
+        const uint32_t spelled = cc->dwarf->inners[arr_ph >> BUSTER_TAPE_TYPE_SHIFT];
         if (spelled != 0)
         {
             tape_cc_derived(cc, type, spelled);
         }
 #endif
+    }
+    if (is_ptr && cc->bail == NULL)
+    {
+        type = tape_cc_pointer_to(cc, type);
     }
     const uint32_t moved = cc->const_pending_held - cc->hold;
     cc->pos = cc->hold + resume;
