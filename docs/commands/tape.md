@@ -1416,7 +1416,11 @@ catalog number. A plain compile without one runs none of it:
 - **Quiet comparisons** (#4253): `__builtin_isgreater`, `isgreaterequal`, `isless`, `islessequal`,
   `islessgreater` and `isunordered` of two floats or doubles (a float beside a double made a double): `ucomiss` or
   `ucomisd`, whose flags give the condition (above, above or equal, not equal, parity), false for an unordered pair
-  but to `isunordered`. An integer's operand, which clang converts and may warn of, or a long double's leaves.
+  but to `isunordered`. Of a long double (#4252, part 16: `c_check_builtin_float.c`'s checker folds; a float or double
+  beside one made a long double), both on the x87 stack, the first operand on top (the second for `isless` and
+  `islessequal`), `fucomip` (quiet in any floating environment) and the other popped, whose flags are read the same
+  way (`tests/tape/machine-builtins/compare-long.c`). An integer's operand, which clang converts and may warn of,
+  leaves.
 - **The machine's** (#4253): `__builtin_thread_pointer` (`fs:0`'s word), `__builtin_frame_address(0)` and
   `__builtin_return_address(0)` (rbp, and the word above the saved one: every function the path makes keeps rbp as
   its frame's), and `__builtin_debugtrap` (`int3`). The catalog has no row of the thread pointer or the debug trap,

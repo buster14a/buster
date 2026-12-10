@@ -1532,18 +1532,32 @@ static TapeValue tape_cc_builtin_overflow(TapeCC* cc, uint32_t id, TapeValue* ar
 // Quiet comparisons (#4253): __builtin_isgreater, isgreaterequal, isless, islessequal, islessgreater and isunordered of
 // two floats or doubles (a float beside a double made a double, exactly), as clang 23 makes them: ucomiss or ucomisd,
 // which raises no invalid-operation exception for a quiet NaN, and an unordered result is false but to isunordered.
-// Each operand is evaluated once, in order. An integer's operand (clang converts it, and may warn of the conversion)
-// or a long double's leaves.
+// Each operand is evaluated once, in order. Of a long double (#4252: c_check_builtin_float.c's checker folds), both
+// are long doubles on the x87 stack, the first operand on top (the second for isless and islessequal), compared by
+// fucomip (quiet in any floating environment, as the builtins are) with the other popped, its flags read as ucomisd's.
+// An integer's operand (clang converts it, and may warn of the conversion) leaves.
 
 static TapeValue tape_cc_builtin_compare(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc)
 {
     TapeValue result = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
     uint32_t a = argc == 2u ? tape_cc_decay(cc, args) : TAPE_CLASS_VOID;
     uint32_t b = argc == 2u ? tape_cc_decay(cc, args + 1) : TAPE_CLASS_VOID;
-    const bool floats = (a == TAPE_CLASS_F32 || a == TAPE_CLASS_F64) && (b == TAPE_CLASS_F32 || b == TAPE_CLASS_F64);
+    const bool floats = (a == TAPE_CLASS_F32 || a == TAPE_CLASS_F64 || a == TAPE_CLASS_F80) && (b == TAPE_CLASS_F32 || b == TAPE_CLASS_F64 || b == TAPE_CLASS_F80);
+    // isless and islessequal compare the other way: b above a.
+    const bool swap = id == CBUILTIN_ISLESS || id == CBUILTIN_ISLESSEQUAL;
     if (!floats)
     {
         tape_cc_bail(cc, "a quiet comparison builtin of something but two floats or doubles");
+    }
+    else if (a == TAPE_CLASS_F80 || b == TAPE_CLASS_F80)
+    {
+        tape_cc_f80_push(cc, swap ? args : args + 1, swap ? a : b);
+        tape_cc_f80_push(cc, swap ? args + 1 : args, swap ? b : a);
+        // fucomip st, st1; fstp st0.
+        tape_x_x87(cc, 0xdf, 0xe9);
+        tape_x_x87(cc, 0xdd, 0xd8);
+        args[0].kind = TAPE_VALUE_VOID;
+        args[1].kind = TAPE_VALUE_VOID;
     }
     else
     {
@@ -1556,14 +1570,15 @@ static TapeValue tape_cc_builtin_compare(TapeCC* cc, uint32_t id, TapeValue* arg
         }
         tape_cc_to_xmm(cc, args, a);
         tape_cc_to_xmm(cc, args + 1, b);
-        // isless and islessequal compare the other way: b above a.
-        const bool swap = id == CBUILTIN_ISLESS || id == CBUILTIN_ISLESSEQUAL;
         const uint32_t first = swap ? args[1].reg : args[0].reg;
         const uint32_t second = swap ? args[0].reg : args[1].reg;
         tape_x_rr(cc, 0x2e | BUSTER_TAPE_X_0F | (a == TAPE_CLASS_F64 ? BUSTER_TAPE_X_66 : 0u), first, second);
         cc->xmm_free |= (1u << args[0].reg) | (1u << args[1].reg);
         args[0].kind = TAPE_VALUE_VOID;
         args[1].kind = TAPE_VALUE_VOID;
+    }
+    if (floats)
+    {
         // Unordered sets ZF, PF and CF: above, above or equal and not equal are false then.
         const uint32_t condition = id == CBUILTIN_ISGREATER || id == CBUILTIN_ISLESS ? TAPE_CC_A :
                                    id == CBUILTIN_ISGREATEREQUAL || id == CBUILTIN_ISLESSEQUAL ? TAPE_CC_AE :

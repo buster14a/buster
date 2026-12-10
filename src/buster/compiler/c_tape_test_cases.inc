@@ -7529,6 +7529,13 @@
         .source_path = "tests/tape/machine-builtins/compare.c",
     },
     {
+        .name = "quiet comparison builtins of long doubles, and of a long double beside a double and a float, over zeros, infinities, a denormal and NaNs (#4252)",
+        .argument = 7,
+        .expected = INT64_C(5493105825423265946),
+        .loud = true,
+        .source_path = "tests/tape/machine-builtins/compare-long.c",
+    },
+    {
         .name = "__builtin_frame_address(0) and its caller's chain read from it, __builtin_return_address(0) and __builtin_thread_pointer (#4253)",
         .argument = 7,
         .expected = INT64_C(3389859480671907207),
