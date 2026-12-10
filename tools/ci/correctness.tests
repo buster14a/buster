@@ -1203,7 +1203,12 @@ clang -std=c17 -O2 -march=native -fwrapv -funsigned-char -fno-strict-aliasing -W
 == Test selective lowering against its independent oracle and Clang symbols
 "$BUSTER_COMPILER" test-lowering --clang
 == Test RSS accounting across exec from small and large parents
-clang -std=c17 -O2 -Wall -Wextra -Werror tests/peak-rss.c -o build/test-peak-rss
+# The harness itself stays unsanitized (it is the measuring instrument for the fresh-exec workload);
+# BUSTER_SANITIZER instead tells it that the compiler under test carries a sanitizer runtime, so it
+# skips only the compiler cross-launch comparison (#4479 proposal 2; docs/peak-rss.md).
+rss_compiler_sanitized=0
+case "${BUSTER_SANITIZER:-none}" in address|thread|memory) rss_compiler_sanitized=1 ;; esac
+clang -std=c17 -O2 -Wall -Wextra -Werror -DBUSTER_RSS_COMPILER_SANITIZED=$rss_compiler_sanitized tests/peak-rss.c -o build/test-peak-rss
 ./build/test-peak-rss "$BUSTER_COMPILER"
 == Test the preprocessor directive tables
 "$BUSTER_COMPILER" test-preprocessor --tables src
