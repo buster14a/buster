@@ -1536,7 +1536,7 @@ typedef enum TapeAttributeAction
     TAPE_ATTRIBUTE_NONSTRING,
     TAPE_ATTRIBUTE_TYPE,       // a type's attribute the path has nothing to do for (may_alias, cdecl), #3820
     // (#4351: attributes whose arguments or subject clang checks, each ignored otherwise.)
-    TAPE_ATTRIBUTE_BARE,       // one that takes no arguments (unused, maybe_unused, noescape, ...)
+    TAPE_ATTRIBUTE_BARE,       // one that takes no arguments (unused, noescape, ...)
     TAPE_ATTRIBUTE_HOT,        // hot and cold: a function's alone (BUSTER_TAPE_ATTR_FUNCTION), and not together
     TAPE_ATTRIBUTE_COLD,
     TAPE_ATTRIBUTE_DIAGNOSE,   // error and warning: a function's alone, clang's error elsewhere; their strings not read
@@ -1607,7 +1607,7 @@ static const TapeAttributeName tape_attribute_names[] = {
     { "error", TAPE_ATTRIBUTE_DIAGNOSE },
     { "noescape", TAPE_ATTRIBUTE_BARE },
     { "nodiscard", TAPE_ATTRIBUTE_IGNORE },
-    { "maybe_unused", TAPE_ATTRIBUTE_BARE },
+    { "maybe_unused", TAPE_ATTRIBUTE_UNKNOWN },
     { "flatten", TAPE_ATTRIBUTE_FLATTEN },
     { "cdecl", TAPE_ATTRIBUTE_TYPE },
     // The intrinsic headers' (clang's immintrin.h): their functions, each static and nodebug, wait for a use.
@@ -1713,7 +1713,8 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_attr_lookup(const TapeCC
                 if (len == 6u && memcmp(name, "malloc", 6u) == 0) { action = TAPE_ATTRIBUTE_MALLOC; }
                 else if (len == 4u && memcmp(name, "mode", 4u) == 0) { action = TAPE_ATTRIBUTE_MODE; }
                 else if (len == 9u && memcmp(name, "may_alias", 9u) == 0) { action = TAPE_ATTRIBUTE_TYPE; }
-                else if (len == 12u && memcmp(name, "maybe_unused", 12u) == 0) { action = TAPE_ATTRIBUTE_BARE; }
+                // (C23's [[maybe_unused]] alone: GNU's spelling is one clang doesn't know, -Wunknown-attributes, #4673.)
+                else if (len == 12u && memcmp(name, "maybe_unused", 12u) == 0) { action = TAPE_ATTRIBUTE_UNKNOWN; }
                 else if (len == 16u && memcmp(name, "min_vector_width", 16u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
                 else if (len == 8u && memcmp(name, "musttail", 8u) == 0) { action = TAPE_ATTRIBUTE_MUSTTAIL; }
                 break;
@@ -2438,6 +2439,11 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                         action = tape_cc_attr_action(cc, cc->data[cc->pos]);
                     }
                     BUSTER_TAPE_STREAM_ATTRIBUTE(cc);
+                    if (action == TAPE_ATTRIBUTE_BARE)
+                    {
+                        // (The -Wall variants keep the unused attribute, #4673; the other units have no use for it.)
+                        BUSTER_TAPE_WALL_ATTRIBUTE(cc, attributes, cc->data[cc->pos]);
+                    }
                     cc->pos += 1;
                     if (action == UINT32_MAX)
                     {

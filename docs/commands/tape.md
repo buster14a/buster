@@ -2577,6 +2577,12 @@ code is instruction for instruction what it was (G2), and run its checks (`c_tap
   clang's CFG builder's tautologies, read from the tokens beside a logical operator or an equality and decided at the
   operand's own type (`-Wtautological-negation-compare`, `-overlap-compare`, `-bitwise-compare`, and a | of a nonzero
   constant as a truth); and in the front, a pragma no handler knows (`-Wunknown-pragmas`, `fenv_access` among them).
+- **The unused attribute** (#4673): a block's object or typedef, or a file-scope function or object with internal
+  linkage, that any of its declarations marks `__attribute__((unused))` is never unused nor only set, as with clang. The
+  -Wall variants keep the attribute in the declaration's rarer record (`TapeRareAttributes.unused`,
+  `tape_wall_attribute`); the other units read it as before. GNU's spelling `__attribute__((maybe_unused))` is an
+  attribute clang doesn't know (`-Wunknown-attributes`): every unit leaves for it (the plain unit wrote it before).
+  `tests/tape/wall/marked-unused.c` and `marked-one.c` hold both ways.
 - **Wider than the full pipeline**, so the unit leaves where clang is quiet: an assignment to itself a macro wrote
   (musl's `regcomp.c` and `strsignal.c`), a static object's or function's in a header, a tautology's shape the window
   doesn't hold whole.

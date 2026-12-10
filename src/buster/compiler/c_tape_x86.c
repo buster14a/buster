@@ -527,6 +527,7 @@ struct TapeRareAttributes
     uint32_t constructor;      // 0, or a constructor attribute's priority from 1 (65536: none given), and
     uint32_t destructor;       // a destructor's (#4252)
     uint32_t no_builtin;       // 1 where clang's no_builtin attribute is (#4252)
+    uint32_t unused;           // 1 where the unused attribute is: the -Wall variants' alone keep it (#4673)
 };
 typedef struct TapeRareAttributes TapeRareAttributes;
 

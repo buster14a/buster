@@ -5761,7 +5761,7 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
 #else
                 tape_cc_bind(cc, d.name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TYPEDEF });
 #endif
-                BUSTER_TAPE_WALL_LOCAL(cc, d.name, BUSTER_TAPE_WALL_DECLARE_TYPEDEF, type, false, d.attributes.flags);
+                BUSTER_TAPE_WALL_LOCAL(cc, d.name, BUSTER_TAPE_WALL_DECLARE_TYPEDEF, type, false, &d.attributes, &d.attributes);
             }
             else if (cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_FUNCTION || cls == TAPE_CLASS_VOID || !tape_cc_type_complete(cc, type) ||
                      ((tape_cc_align(cc, type) > 16u || wanted > 16u) && !tape_cc_is_vector(cc, type)))
@@ -5779,7 +5779,7 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
                 const TapeValue object = { .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = at };
                 tape_cc_bind(cc, d.name, object);
                 // (An initializer's assignment sets it at its end: its operator names it.)
-                BUSTER_TAPE_WALL_LOCAL(cc, d.name, BUSTER_TAPE_WALL_DECLARE_AUTOMATIC, type, false, d.attributes.flags);
+                BUSTER_TAPE_WALL_LOCAL(cc, d.name, BUSTER_TAPE_WALL_DECLARE_AUTOMATIC, type, false, &d.attributes, &d.attributes);
 #if BUSTER_TAPE_DWARF
                 tape_dwarf_local(cc, d.name, d.dtype, d.place, &object);
 #endif
@@ -6709,11 +6709,11 @@ static __attribute__((noinline, cold)) void tape_cc_thread_declaration(TapeCC* c
                 tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TLS, .sym = sym });
                 if (local_static)
                 {
-                    BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_STATIC, type, false, spec->attributes.flags | declarator.attributes.flags);
+                    BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_STATIC, type, false, &spec->attributes, &declarator.attributes);
                 }
                 else if (!local)
                 {
-                    BUSTER_TAPE_WALL_FILE(cc, name, (cc->compiled->syms[sym].flags & BUSTER_TAPE_SYM_STATIC) != 0, false, spec->attributes.flags | declarator.attributes.flags, false);
+                    BUSTER_TAPE_WALL_FILE(cc, name, (cc->compiled->syms[sym].flags & BUSTER_TAPE_SYM_STATIC) != 0, false, &spec->attributes, &declarator.attributes, false);
                 }
                 const bool initialized = tape_cc_accept(cc, TAPE_ASSIGN);
                 if (local && !local_static && initialized)
@@ -7961,7 +7961,7 @@ static bool tape_cc_declaration(TapeCC* cc)
             }
             if (local)
             {
-                BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_TYPEDEF, type, false, spec.attributes.flags | declarator.attributes.flags);
+                BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_TYPEDEF, type, false, &spec.attributes, &declarator.attributes);
             }
         }
         else if (cls == TAPE_CLASS_FUNCTION && (block_storage || (local && spec.storage == TAPE_STORAGE_STATIC)))
@@ -7982,7 +7982,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                 if (!local)
                 {
                     BUSTER_TAPE_WALL_FILE(cc, name, (cc->compiled->syms[sym].flags & BUSTER_TAPE_SYM_STATIC) != 0, (spec.flags & BUSTER_TAPE_SPEC_INLINE) != 0,
-                                          spec.attributes.flags | declarator.attributes.flags, true);
+                                          &spec.attributes, &declarator.attributes, true);
                 }
                 if (tape_cc_peek(cc, 0) == TAPE_LBRACE)
                 {
@@ -8132,7 +8132,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                             tape_cc_bail(cc, "an over-aligned register or asm-labelled local with an initializer");
                         }
                         tape_cc_overaligned_local(cc, name, type, align);
-                        BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_AUTOMATIC, type, initialized, spec.attributes.flags | declarator.attributes.flags);
+                        BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_AUTOMATIC, type, initialized, &spec.attributes, &declarator.attributes);
                         if (cc->bail == NULL)
                         {
 #if BUSTER_TAPE_DWARF
@@ -8186,7 +8186,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                     tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .reg = (uint8_t)(home | (TAPE_RBP & ~homed)), .flags = own_const, .disp = at,
                                                         .sym = (uint32_t)(spec.storage == TAPE_STORAGE_REGISTER) * BUSTER_TAPE_LOCAL_REGISTER });
                     BUSTER_TAPE_STREAM_LOCAL(cc, &cc->bindings[name]);
-                    BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_AUTOMATIC, type, initialized, spec.attributes.flags | declarator.attributes.flags);
+                    BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_AUTOMATIC, type, initialized, &spec.attributes, &declarator.attributes);
 #if BUSTER_TAPE_DWARF
                     // (An array its initializer sized is spelled by its handle, which has the size.)
                     tape_dwarf_local(cc, name, type == declarator.type || (declarator.dtype & BUSTER_TAPE_DTYPE_SUGAR) != 0 ? declarator.dtype : type, declarator.place, &cc->bindings[name]);
@@ -8250,7 +8250,7 @@ static bool tape_cc_declaration(TapeCC* cc)
             if (sym != 0)
             {
                 tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_GLOBAL, .flags = own_const, .sym = sym });
-                BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_STATIC, type, false, spec.attributes.flags | declarator.attributes.flags);
+                BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_STATIC, type, false, &spec.attributes, &declarator.attributes);
                 const bool initialized = tape_cc_accept(cc, TAPE_ASSIGN);
                 if (((declarator.attributes.flags | spec.attributes.flags) & BUSTER_TAPE_ATTR_PLACED) != 0)
                 {
@@ -8277,7 +8277,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                 cc->bindings[name].flags = own_const;
                 if (!local)
                 {
-                    BUSTER_TAPE_WALL_FILE(cc, name, (cc->compiled->syms[sym].flags & BUSTER_TAPE_SYM_STATIC) != 0, false, spec.attributes.flags | declarator.attributes.flags, false);
+                    BUSTER_TAPE_WALL_FILE(cc, name, (cc->compiled->syms[sym].flags & BUSTER_TAPE_SYM_STATIC) != 0, false, &spec.attributes, &declarator.attributes, false);
                 }
                 const bool initialized = tape_cc_accept(cc, TAPE_ASSIGN);
                 if (initialized || spec.storage != TAPE_STORAGE_EXTERN)
