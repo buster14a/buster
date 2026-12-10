@@ -987,6 +987,14 @@ struct PPRange
     // Its line notes (indices in Preprocessor.line_directives, linked by next_in_range), or BUSTER_PP_NONE.
     uint32_t first_line_directive;
     uint32_t last_line_directive;
+    // Those notes' indices again, in next_in_range order (non-decreasing location), grown in the unit's arena by
+    // pp_add_line_note, so pp_line_note_at binary-searches them instead of walking the chain per lookup (#4808).
+    // Null and count 0 until the first note; `line_notes_failed` (its growth refused) leaves the chain walk in use,
+    // as does an index whose last entry is not `last_line_directive` (a chain no pp_add_line_note built).
+    uint32_t* line_notes;
+    uint32_t line_note_count;
+    uint32_t line_note_capacity;
+    bool line_notes_failed;
     // What the file was when this inclusion started (PPFile.system then: #pragma GCC system_header changes it later).
     uint8_t system;
     // The line markers with flag 1 in it that no marker with flag 2 has left yet (pp_apply_line).
@@ -2254,6 +2262,7 @@ struct PPDiagnosticNote
 static uint32_t pp_find_range(const Preprocessor* pp, uint32_t location);
 static uint32_t pp_line_of(Preprocessor* pp, uint32_t range, uint32_t location, uint32_t* column);
 static uint32_t pp_presumed(Preprocessor* pp, uint32_t location, const char** name, uint32_t* name_length);
+static uint32_t pp_line_note_at(const Preprocessor* pp, uint32_t range, uint32_t location);
 
 static void pp_diagnostic_lines(Preprocessor* pp, uint32_t range);
 
@@ -5578,6 +5587,57 @@ struct PPEmitPlan
 // ---------------------------------------------------------------------------------------------------------------------
 // Built-in macros
 
+// The line note in effect at `location` in `range` (the latest one at or before it), or BUSTER_PP_NONE. A range's
+// notes are recorded in the order the range is read, so their locations do not decrease along next_in_range (the
+// chain walk this replaces already relied on it, stopping at the first note past `location`): its index
+// (PPRange.line_notes) is searched by binary search for the last note at or before `location`, or the chain is
+// walked where there is no complete index (#4808). Defined here, not in c_preprocessor_impl.c, because pp_presumed
+// below reads it in units that compile this file without the impl.
+static uint32_t pp_line_note_at(const Preprocessor* pp, uint32_t range, uint32_t location)
+{
+    uint32_t result = BUSTER_PP_NONE;
+    // A note made after a diagnostic being rendered was given is left out (Preprocessor.presumed_note_limit).
+    const uint32_t limit = pp->presumed_note_limit != 0 ? pp->presumed_note_limit - 1 : UINT32_MAX;
+    if (range != BUSTER_PP_NONE)
+    {
+        const PPRange* record = &pp->ranges[range];
+        const uint32_t count = record->line_note_count;
+        const bool indexed = !record->line_notes_failed &&
+                             (count != 0 ? record->line_notes[count - 1] == record->last_line_directive
+                                         : record->first_line_directive == BUSTER_PP_NONE);
+        if (indexed)
+        {
+            // The notes at or before `location` under `limit` are a prefix of the index (both keys increase
+            // along it), so the answer is the entry just before the first note past either bound.
+            uint32_t low = 0;
+            uint32_t high = count;
+            while (low < high)
+            {
+                const uint32_t middle = low + (high - low) / 2;
+                const uint32_t candidate = record->line_notes[middle];
+                if (candidate < limit && pp->line_directives[candidate].location <= location)
+                {
+                    low = middle + 1;
+                }
+                else
+                {
+                    high = middle;
+                }
+            }
+            result = low != 0 ? record->line_notes[low - 1] : BUSTER_PP_NONE;
+        }
+        else
+        {
+            for (uint32_t i = record->first_line_directive;
+                 i != BUSTER_PP_NONE && i < limit && pp->line_directives[i].location <= location; i = pp->line_directives[i].next_in_range)
+            {
+                result = i;
+            }
+        }
+    }
+    return result;
+}
+
 // The presumed line of a location (after any #line), and its presumed file's name.
 static uint32_t pp_presumed(Preprocessor* pp, uint32_t location, const char** name, uint32_t* name_length)
 {
@@ -5591,19 +5651,15 @@ static uint32_t pp_presumed(Preprocessor* pp, uint32_t location, const char** na
         const PPFile* file = &pp->files[pp->ranges[range].file];
         *name = file->path;
         *name_length = file->path_length;
-        const uint32_t notes = pp->presumed_note_limit != 0 && pp->presumed_note_limit - 1 < pp->line_directive_count ? pp->presumed_note_limit - 1 : pp->line_directive_count;
-        for (uint32_t i = notes; i > 0; i -= 1)
+        const uint32_t note = pp_line_note_at(pp, range, location);
+        if (note != BUSTER_PP_NONE)
         {
-            const PPLineDirective* line = &pp->line_directives[i - 1];
-            if (line->range == range && line->location <= location)
+            const PPLineDirective* line = &pp->line_directives[note];
+            result = (uint32_t)((int64_t)result + line->delta);
+            if (line->name != 0)
             {
-                result = (uint32_t)((int64_t)result + line->delta);
-                if (line->name != 0)
-                {
-                    *name = line->name;
-                    *name_length = line->name_length;
-                }
-                break;
+                *name = line->name;
+                *name_length = line->name_length;
             }
         }
     }

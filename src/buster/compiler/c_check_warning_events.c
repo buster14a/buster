@@ -343,6 +343,10 @@ enum
     // A call of a function declared with the warning attribute (#4744, clang's DiagnoseAttribute): -Wattribute-warning,
     // on by default, given only where an object is emitted.
     CHECK_WARNING_ID_ATTRIBUTE_WARNING,
+    // A const or volatile qualifier on a function type, which clang drops (#4744): each qualifier, at its token, with
+    // payload.first_type the function type, payload.name the qualifier's canonical name and payload.data the typedef
+    // declaration that spells it.
+    CHECK_WARNING_ID_IGNORED_QUALIFIERS,
     CHECK_WARNING_ID_COUNT,
 };
 
@@ -758,6 +762,17 @@ typedef enum CheckWarningEventKind
     // A call of a function declared with the warning attribute (#4744), at the callee: payload.name the callee's
     // name, payload.token its message's string token.
     CHECK_WARNING_EVENT_ATTRIBUTE_WARNING,
+    // A _Static_assert with no message before C23 (#4744, -Wc23-extensions, its ID CHECK_WARNING_ID_C23_PARAMETER's
+    // group): at its `)`, with clang's fix-it inserting the message.
+    CHECK_WARNING_EVENT_STATIC_ASSERT_NO_MESSAGE,
+    // A declaration right after a case, default or goto label before C23 (#4744, -Wc23-extensions): at the
+    // declaration's first specifier, completing at its `;`, after its declarators' and initializers' diagnostics.
+    CHECK_WARNING_EVENT_LABEL_DECLARATION,
+    // A label at a compound statement's end before C23 (#4744, -Wc23-extensions): at its `}`.
+    CHECK_WARNING_EVENT_LABEL_AT_END,
+    // A const or volatile qualifier on a function type (#4744, -Wignored-qualifiers): at the qualifier, completing at
+    // its specifiers' end, with payload as CHECK_WARNING_ID_IGNORED_QUALIFIERS's.
+    CHECK_WARNING_EVENT_IGNORED_FUNCTION_QUALIFIER,
     CHECK_WARNING_EVENT_KIND_COUNT,
 } CheckWarningEventKind;
 

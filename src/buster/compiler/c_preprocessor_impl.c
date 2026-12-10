@@ -464,8 +464,8 @@ static __attribute__((noinline, cold, format(printf, 4, 5))) void pp_diagnose_gr
     }
 }
 
-// The line marker's note that a location in range `range` is in (#1954), defined below; the history's include stacks
-// read it.
+// The line marker's note that a location in range `range` is in (#1954), defined in c_preprocessor.c; the
+// history's include stacks read it.
 static uint32_t pp_line_note_at(const Preprocessor* pp, uint32_t range, uint32_t location);
 #include "buster/compiler/c_preprocessor_history_impl.c"
 
@@ -11149,19 +11149,7 @@ static uint32_t pp_lexed_start(const Preprocessor* pp, uint32_t location)
     return record != 0 && record->file != BUSTER_PP_NONE ? record->base + pp_start_with_splices(record->bytes, location - record->base, pp->options.trigraphs) : location;
 }
 
-// The line note in effect at `location` in `range` (the latest one at or before it), or BUSTER_PP_NONE.
-static uint32_t pp_line_note_at(const Preprocessor* pp, uint32_t range, uint32_t location)
-{
-    uint32_t result = BUSTER_PP_NONE;
-    // A note made after a diagnostic being rendered was given is left out (Preprocessor.presumed_note_limit).
-    const uint32_t limit = pp->presumed_note_limit != 0 ? pp->presumed_note_limit - 1 : UINT32_MAX;
-    for (uint32_t i = range != BUSTER_PP_NONE ? pp->ranges[range].first_line_directive : BUSTER_PP_NONE;
-         i != BUSTER_PP_NONE && i < limit && pp->line_directives[i].location <= location; i = pp->line_directives[i].next_in_range)
-    {
-        result = i;
-    }
-    return result;
-}
+// pp_line_note_at is defined in c_preprocessor.c, before this file is included there.
 
 // Adds a line note to a range, from `location` on (PPLineDirective): `name` null keeps the presumed name, the name of
 // the range's latest note, and `system` BUSTER_PP_NONE keeps the system level (that note's, else the inclusion's).
@@ -11200,6 +11188,25 @@ static void pp_add_line_note(Preprocessor* pp, uint32_t range, uint32_t location
             record->first_line_directive = index;
         }
         record->last_line_directive = index;
+        // Keep the range's index (PPRange.line_notes) in next_in_range order beside the chain, as pp_note_system_run
+        // grows its runs: a refused growth marks the range unindexed for good, and pp_line_note_at walks its chain.
+        if (!record->line_notes_failed && record->line_note_count == record->line_note_capacity)
+        {
+            const uint32_t capacity = record->line_note_count != 0 ? record->line_note_count * 2 : 64;
+            uint32_t* grown = arena_push(&pp->arena, (uint64_t)capacity * sizeof(uint32_t), _Alignof(uint32_t));
+            if (grown != 0 && record->line_note_count != 0)
+            {
+                memcpy(grown, record->line_notes, (uint64_t)record->line_note_count * sizeof(uint32_t));
+            }
+            record->line_notes_failed = grown == 0;
+            record->line_notes = grown != 0 ? grown : record->line_notes;
+            record->line_note_capacity = grown != 0 ? capacity : record->line_note_capacity;
+        }
+        if (!record->line_notes_failed)
+        {
+            record->line_notes[record->line_note_count] = index;
+            record->line_note_count += 1;
+        }
         pp_note_system_run(pp, range, location, pp->line_directives[index].system);
     }
 }

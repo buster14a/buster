@@ -129,6 +129,20 @@ rule the full pipeline's, which lists nothing for it; `-o -` writes the object t
 driver's arenas under `--tape` (its text doesn't fit the lean ones). `test-tape`'s `tape_test_standard_streams`
 compiles both ways, with and without `-MD`, against the full pipeline's rules, and runs the objects.
 
+Already-preprocessed input (a `.i` by suffix, never `-x c`'s) is the path's too (#4251), in the front's
+preprocessed mode (`CTapeRequest.preprocessed`, `front_line_marker`): no predefines (and no `--predefines` file),
+command-line macros, forced includes or builtin macros reach it, so a macro's name there is a plain identifier, as
+the full pipeline keeps it, and the generator leaves the unit for the full pipeline to name it. Line markers
+(`# NUMBER "NAME" FLAGS`) are taken as `#line` is, with flag 3's system-header region marked on the tokens that
+follow it (`front_sys_note`); `#line` and `#pragma` keep their ordinary handling, and every other named directive
+(`#define`, `#include`, a conditional) leaves the unit, whose directives the full pipeline still runs. A unit of
+several inputs keeps its preprocessed ones on the full pipeline (`check_units_tape`), and a lane's cached compile
+never takes one, whose snapshot carries an earlier unit's macro table. An assembly input (`.S`, `.s`) never
+reaches the path: a single input goes to it only as C, and each of several by its own kind, so `options.assembly`
+needed no term at the gate. `test-tape`'s `tape_test_preprocessed` holds the markers, a system region, the
+identifier forms, `-x c`'s override, a warning at a marker, `-g -MD` against `--no-tape`'s rule, and a `.S` unit
+the driver-assembler writes with no bail line.
+
 An output file with other names is replaced, not written through (#4735): a hard link of the old object keeps it, a
 source hard-linked to the output stays the source, and a symbolic link becomes the object with its target left alone,
 as the full pipeline (`executable_open`) and clang leave them; a file of one name is written over in place.
@@ -2054,7 +2068,14 @@ is one test where the code is hot, without a branch inside, and a cold function 
   or a floating type; an object-like macro's body right after its name (`-Wc99-extensions`, the front's #define);
   a `#pragma pack(push)` open at the unit's end (`-Wpragma-pack`); a `void` parameter beside others; `...` without a
   comma before it; an array of an incomplete element (an array without its size among them); a `nonnull` index past
-  a non-variadic function's parameters.
+  a non-variadic function's parameters; a message-less `_Static_assert` before C23 (`-Wc23-extensions`,
+  `tape_cc_static_assertion_end`), a const or volatile on a function type (`-Wignored-qualifiers`,
+  `tape_cc_spec_type`), a `packed` attribute on an object, a typedef, a parameter, a local or a function
+  (`-Wignored-attributes`, `tape_cc_attribute_subject`: a record's and a member's keep the path's), and a
+  declaration after a case, default or goto label or a label at a compound's end before C23 (`-Wc23-extensions`,
+  `tape_cc_label_followed`); each leaves where the command can print its family (`tape_cc_bail_quiet`'s
+  `BUSTER_C_TAPE_QUIET_*`, #4744) and stays where it turns that family off (`-w`, `-Wno-everything`, a `-Wno-` of
+  the group), the full pipeline's warnings.
 - **Statements and operators**: a switch on a value known to be 0 or 1 (`-Wswitch-bool`: the condition's truth shape
   or a `_Bool`), a pointer's compound assignment of anything but an integer added or subtracted (`p -= q`; a 128-bit
   integer is an index narrowed to 64 bits, as clang has it, #4205), and a pointer given to any object's compound
