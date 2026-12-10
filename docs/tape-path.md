@@ -1919,13 +1919,16 @@ are read, and handed to them by its own token (`c_tape_typeof.c`):
   (`enum { A = sizeof(__typeof__(x + 1)) }`), a member's type, an attribute's argument. What the failed read bound is
   unbound before the specifiers are read again (`tape_cc_typeof_unbind`): the enumerators it read, and the tags of the
   records and enums whose types it made (the reader binds what it read whether or not it left).
-- **`__auto_type`'s declarators** (#4622): pointers with their qualifiers, and parentheses around pointers and the name
-  followed by a function's parameters or an array's size (`__auto_type *p`, `__auto_type (*f)(void)`,
-  `__auto_type (*row)[3]`); the type `__auto_type` stands for is the initializer's (converted, unqualified) with those
-  pointers, that function's result or that array's element peeled off (`tape_cc_auto_type_deduce`), and the
-  declarator then reads as any, its initialization checked as any. Several declarators are read ahead in turn, and each
-  must give one type (clang's rule). An initializer is typed as an lvalue converted (an array's or a function's a
-  pointer) and unqualified, and generated once, after, as any initializer.
+- **`__auto_type`'s declarators** (#4622): pointers with their qualifiers (a const pointer among them), and parentheses
+  around the name or its pointers, nested, followed by a function's parameters or an array's size as suffixes, several
+  of them after one closing parenthesis (`__auto_type *p`, `__auto_type *const p`, `__auto_type (*p)`,
+  `__auto_type (p)`, `__auto_type (*f)(void)`, `__auto_type (*row)[3]`, `__auto_type (*(*f))(void)`); the declarator is
+  scanned level by level (`tape_cc_auto_type_declarator`), and the type `__auto_type` stands for is the initializer's
+  (converted, unqualified) with those layers peeled off, innermost level first, each level's suffixes reversed before
+  its pointers (`tape_cc_auto_type_deduce`); the declarator then reads as any, its initialization checked as any. A
+  suffix on the name itself (an array there is clang's error) is not read ahead. Several declarators are read ahead in
+  turn, and each must give one type (clang's rule). An initializer is typed as an lvalue converted (an array's or a
+  function's a pointer) and unqualified, and generated once, after, as any initializer.
 - **Its own name** (#4623): while the initializers are read ahead, each declarator's name is bound to a mark
   (`tape_cc_auto_type_mark`, a small stack of the bindings it hid), and the engine leaves where a name resolves to one:
   clang's error for the declarator's own initializer. That is the binding, not the spelling: a statement expression in
