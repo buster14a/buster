@@ -4748,6 +4748,16 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a variable length array with an initializer",
     },
     {
+        .name = "a definition of a builtin's name, clang's error under -w too (#4744)",
+        .source = "int __builtin_abs(int x)\n{\n    return x;\n}\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a declaration of a builtin's name",
+    },
+    {
+        .name = "an object named as a builtin, clang's error under -w too (#4744)",
+        .source = "int __builtin_memcpy;\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a declaration of a builtin's name",
+    },
+    {
         .name = "a zero array bound in a type name in an enumerator",
         .source = "enum { A = sizeof(int[0]) + 1 };\nlong run(long x)\n{\n    return x + A;\n}\n",
     },

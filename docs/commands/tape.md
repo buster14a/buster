@@ -1453,7 +1453,9 @@ is one test where the code is hot, without a branch inside, and a cold function 
   handles, `tape_cc_library_type`; a function of an incompatible type is `-Wincompatible-library-redeclaration` and
   an object "redefinition as different kind of symbol"; a prototype naming a `FILE` the unit hasn't declared at file
   scope is `-Wbuiltin-requires-header`, and one the path doesn't read, a `_Complex` or a typedef'd type in a block,
-  leaves too; a header's compatible prototypes go on), an attribute on a
+  leaves too; a header's compatible prototypes go on), any first declaration with external linkage of a `__builtin_`
+  name, under `-w` too, which clang checks against the builtin it declares first (an object's, a definition's and an
+  incompatible type's are its errors, #4744; the full pipeline says which), an attribute on a
   declaration after its symbol's definition (wider: even one the definition had), `weak` on a typedef, `stdcall`
   (x86-64 ignores it), a function declared without a prototype and with parameters, arguments passed to one
   without a prototype (`-Wdeprecated-non-prototype`: the call's old-style branch, the redeclaration's), a const

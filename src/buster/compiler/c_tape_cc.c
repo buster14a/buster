@@ -6415,6 +6415,13 @@ static inline bool tape_cc_leaf_candidate(const TapeCC* cc, uint32_t name)
     return tape_ident_length(cc->tape->names, name) >= 7u && (memcmp(text, "_mm_", 4) == 0 || memcmp(text, "__rdtsc", 7) == 0);
 }
 
+// Whether `name` is spelled `__builtin_...`, a name clang may have declared as a builtin (#4744).
+static inline bool tape_cc_builtin_prefixed(const TapeCC* cc, uint32_t name)
+{
+    const uint32_t length = tape_ident_length(cc->tape->names, name);
+    return length > sizeof("__builtin_") - 1 && memcmp(tape_ident_text(cc->tape->names, name), "__builtin_", sizeof("__builtin_") - 1) == 0;
+}
+
 static __attribute__((noinline)) bool tape_cc_library_declaration(TapeCC* cc, uint32_t name, uint32_t type, uint32_t cls)
 {
     const CTapeRequest* const request = cc->request;
@@ -6423,6 +6430,13 @@ static __attribute__((noinline)) bool tape_cc_library_declaration(TapeCC* cc, ui
     bool unchecked = false;
     const char* const text = tape_ident_text(cc->tape->names, name);
     const uint32_t text_length = tape_ident_length(cc->tape->names, name);
+    // A declaration of a `__builtin_` name, which clang checks against the builtin it declares first: an object's, a
+    // definition's and an incompatible type's are its errors (#4744), which -w keeps. The full pipeline says which.
+    if (__builtin_expect(tape_cc_builtin_prefixed(cc, name), 0))
+    {
+        tape_cc_bail(cc, "a declaration of a builtin's name");
+        return true;
+    }
     // (`_mm_...` and `__rdtsc` may be one of the target's library builtins, bound and not declared: tape_cc_leaf_declared.
     // That binding and its errors stand under -w too.)
     if (__builtin_expect(tape_cc_leaf_candidate(cc, name), 0) && tape_cc_leaf_declared(cc, name, type, function))
@@ -7798,7 +7812,8 @@ static bool tape_cc_declaration(TapeCC* cc)
             tape_cc_bail(cc, "a file-scope name declared again as another kind of symbol");
         }
         else if (spec.storage != TAPE_STORAGE_TYPEDEF && spec.storage != TAPE_STORAGE_STATIC && (!local || cls == TAPE_CLASS_FUNCTION || spec.storage == TAPE_STORAGE_EXTERN) &&
-                 cc->globals[name] == 0 && (cls != TAPE_CLASS_FUNCTION || cc->request == NULL || !cc->request->quiet || __builtin_expect(tape_cc_leaf_candidate(cc, name), 0)) &&
+                 cc->globals[name] == 0 && (cls != TAPE_CLASS_FUNCTION || cc->request == NULL || !cc->request->quiet || __builtin_expect(tape_cc_leaf_candidate(cc, name), 0) ||
+                                            __builtin_expect(tape_cc_builtin_prefixed(cc, name), 0)) &&
                  tape_cc_library_declaration(cc, name, type, cls))
         {
             // A first declaration with external linkage that the full pipeline checks against the library or as main (#4383):
