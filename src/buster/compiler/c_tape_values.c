@@ -2122,10 +2122,17 @@ static __attribute__((noinline)) void tape_cc_bitfield_load64(TapeCC* cc, TapeVa
         tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 4, reg);
         tape_x_imm8(cc, (int32_t)(64u - offset - width));
     }
+    // A signed field's int has its upper half zero, as every 32-bit register value's (#4681): one of 32 bits is its
+    // bits shifted down logically, and a narrower one's 64-bit sar, which leaves its sign's copies there, is followed
+    // by a 32-bit move.
     if (64u - width != 0)
     {
-        tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, is_signed ? 7u : 5u, reg);
+        tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, is_signed && width != 32u ? 7u : 5u, reg);
         tape_x_imm8(cc, (int32_t)(64u - width));
+    }
+    if (is_signed && width < 32u)
+    {
+        tape_x_rr(cc, 0x8b, reg, reg);
     }
     v->kind = TAPE_VALUE_REG;
     v->reg = (uint8_t)reg;
@@ -2874,13 +2881,15 @@ static void tape_cc_store_classes(TapeCC* cc, TapeValue* target, TapeValue* valu
         }
         else if (to == TAPE_CLASS_BITFIELD)
         {
-            // (A _Bool bit-field takes its value as a _Bool, 0 or 1, not the value's low bit, #3820.)
+            // (A _Bool bit-field takes its value as a _Bool, 0 or 1, not the value's low bit, #3820.) A floating or
+            // 128-bit value is converted to the field's declared type, not to int, whose range a wider or unsigned field
+            // passes (#4682).
             const uint32_t declared = cc->types[to_type >> BUSTER_TAPE_TYPE_SHIFT].inner;
-            if (!tape_class_in(from, BUSTER_TAPE_CLASSES_GP) || (tape_cc_class(cc, declared) == TAPE_CLASS_BOOL && from != TAPE_CLASS_BOOL))
+            const uint32_t declared_class = tape_cc_class(cc, declared);
+            if (!tape_class_in(from, BUSTER_TAPE_CLASSES_GP) || (declared_class == TAPE_CLASS_BOOL && from != TAPE_CLASS_BOOL))
             {
-                const bool boolean = tape_cc_class(cc, declared) == TAPE_CLASS_BOOL;
-                tape_cc_convert(cc, value, from, boolean ? BUSTER_TAPE_T_BOOL : BUSTER_TAPE_T_INT);
-                from = boolean ? TAPE_CLASS_BOOL : TAPE_CLASS_I32;
+                tape_cc_convert(cc, value, from, declared);
+                from = declared_class;
                 if (value->kind == TAPE_VALUE_FLAGS)
                 {
                     tape_cc_flags_to_reg(cc, value);
