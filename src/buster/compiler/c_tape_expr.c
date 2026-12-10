@@ -3517,6 +3517,11 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
                 tape_cc_vector_result(cc, result_type, result_slot);
             }
         }
+        else if ((cc->types[result_type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_X87) != 0 && cc->bail == NULL)
+        {
+            // Long doubles alone, 16 bytes (#4252): the first from the x87 stack, popped into the slot (fstp tbyte).
+            tape_x_rb(cc, 0xdb, 7, TAPE_RBP, result_slot);
+        }
         else if (!result_memory && cc->bail == NULL)
         {
             // The record's eightbytes from rax and rdx, xmm0 and xmm1, into its slot (which is 16 bytes or more).

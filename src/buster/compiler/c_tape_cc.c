@@ -12189,6 +12189,15 @@ static void tape_cc_return_value(TapeCC* cc)
                     tape_cc_vector_return(cc, v);
                 }
             }
+            else if ((record->flags & BUSTER_TAPE_TYPE_X87) != 0)
+            {
+                // Long doubles alone, 16 bytes (#4252: tier0_x87_test.c's): the first on the x87 stack, as a long
+                // double's return, where clang's is.
+                TapeValue first = *v;
+                first.type = BUSTER_TAPE_T_LDOUBLE;
+                tape_cc_f80_push(cc, &first, TAPE_CLASS_F80);
+                v->kind = TAPE_VALUE_VOID;
+            }
             else if (record->abi == BUSTER_TAPE_ABI_MEMORY)
             {
                 // Copied to where the caller said; that address is the result.
@@ -15119,9 +15128,11 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     {
         tape_x_rr(cc, 0x31, TAPE_RAX, TAPE_RAX);
     }
-    if (result_class == TAPE_CLASS_F80 && !final_return)
+    if ((result_class == TAPE_CLASS_F80 || (result_class == TAPE_CLASS_RECORD && (cc->types[result_type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_X87) != 0)) &&
+        !final_return)
     {
-        // Control that reaches the end of a function returning a long double leaves a zero for the caller's pop.
+        // Control that reaches the end of a function returning a long double (or a record of one) leaves a zero for
+        // the caller's pop.
         tape_x_x87(cc, 0xd9, 0xee);
     }
     else if (result_class == TAPE_CLASS_CF80 && !final_return)

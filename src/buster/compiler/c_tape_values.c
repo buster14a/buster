@@ -218,7 +218,8 @@ static inline bool tape_cc_record_holds_vector(const TapeCC* cc, uint32_t type)
 static inline bool tape_cc_result_in_memory(const TapeCC* cc, uint32_t result_type)
 {
     const TapeType* const record = cc->types + (result_type >> BUSTER_TAPE_TYPE_SHIFT);
-    return record->abi == BUSTER_TAPE_ABI_MEMORY && record->kind != TAPE_TYPE_VECTOR &&
+    // (A record of long doubles alone, memory's as an argument, comes back on the x87 stack: #4252.)
+    return record->abi == BUSTER_TAPE_ABI_MEMORY && record->kind != TAPE_TYPE_VECTOR && (record->flags & BUSTER_TAPE_TYPE_X87) == 0 &&
            !(tape_cc_record_holds_vector(cc, result_type) && tape_cc_vector_record(cc, result_type) >= 16u);
 }
 

@@ -3027,18 +3027,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    long double v = 1e-5000L;\n    return x + (v > 0);\n}\n",
     },
     {
-        .name = "a function that returns a record of one long double",
-        .source = "struct wrapped { long double v; };\nstatic struct wrapped make(long x) { struct wrapped w = { x }; return w; }\nlong run(long x)\n{\n    return (long)make(x).v;\n}\n",
-    },
-    {
-        .name = "a call whose result is a union of long doubles",
-        .source = "union both { long double f; long double g[1]; };\nextern union both elsewhere(long);\nlong run(long x)\n{\n    return (long)elsewhere(x).g[0];\n}\n",
-    },
-    {
-        .name = "a function that returns a record of one long double, uncalled",
-        .source = "struct wrapped { long double v; };\nstruct wrapped make(long x) { struct wrapped w = { x }; return w; }\nlong run(long x)\n{\n    return x;\n}\n",
-    },
-    {
         .name = "an argument that is a union of a long double and a float",
         .source = "union mixed { long double f; float g; };\nextern long take(union mixed u);\nlong run(long x)\n{\n    union mixed u;\n    u.g = x;\n    return take(u);\n}\n",
     },
@@ -12820,6 +12808,9 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
         { "static tables of compound literals of their elements' types, in parentheses or not, beside braced elements", "tests/tape/selfhost/static-compound.c", 1,
           INT64_C(293126161350) },
         { "the same of another seed", "tests/tape/selfhost/static-compound.c", -7, INT64_C(293126161342) },
+        { "records of long doubles alone returned on the x87 stack: from values, parameters, calls and a global, directly and through a pointer",
+          "tests/tape/selfhost/x87-records.c", 1, INT64_C(88348) },
+        { "the same of another seed", "tests/tape/selfhost/x87-records.c", -7, INT64_C(-354901) },
         { "a pointer object's compare-exchange: a static record's member and a local's", "tests/tape/atomic-compare-exchange/pointer-object.c", 1, INT64_C(101116) },
         { "the same of another seed", "tests/tape/atomic-compare-exchange/pointer-object.c", 2, INT64_C(102216) },
     };

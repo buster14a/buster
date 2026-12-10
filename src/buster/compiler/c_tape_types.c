@@ -7210,7 +7210,7 @@ static bool tape_cc_type_f128(const TapeCC* cc, uint32_t type)
 // or one it doesn't class (BUSTER_TAPE_TYPE_UNCLASSED).
 static inline bool tape_cc_result_refused(const TapeCC* cc, uint32_t type, uint32_t cls)
 {
-    return cls == TAPE_CLASS_RECORD && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & (BUSTER_TAPE_TYPE_X87 | BUSTER_TAPE_TYPE_UNCLASSED)) != 0;
+    return cls == TAPE_CLASS_RECORD && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_UNCLASSED) != 0;
 }
 
 // Whether an argument or a parameter of `type` is one the path doesn't pass: a record it doesn't class, or one aligned

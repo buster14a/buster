@@ -2584,6 +2584,12 @@ is one test where the code is hot, without a branch inside, and a cold function 
   CIE's `rsp + 8` throughout). The checks ride the frame's rarer parts' tests (`TapeCC.frame_rare`'s bit 4), so other
   functions pay nothing. `tests/tape/selfhost/naked.c` runs by the driver; `tape_test_naked` reads each function's size
   and FDE and runs it under the frame options.
+- **A record of long doubles alone as a result** (#4252, part 16: `tier0_x87_test.c`'s `Tier0TestX87Struct`, in
+  `main_unit_backend.c`): a 16-byte record or union that is long doubles and nothing else (`BUSTER_TAPE_TYPE_X87`,
+  passed in memory as before) comes back on the x87 stack, as the System V convention returns it: no hidden result
+  pointer (`tape_cc_result_in_memory`), its first long double pushed at a return (and a zero where control reaches the
+  function's end, as a long double's), and the caller's `fstp` of `st0` into the result's slot.
+  `tests/tape/selfhost/x87-records.c` runs by the driver; a caller and a callee by clang and the path, each way, agree.
 - **A static element's compound literal** (#4252, part 16: `c_check_program_vector_convert.c`'s tables of
   `BUSTER_CHECK_VECTOR_FORMS`, `((CheckVectorForms){ { ... } })`, in `main_unit_checker.c`): in a static initializer,
   an element of record or array type (or the whole object) whose initializer is a compound literal of that very type,
