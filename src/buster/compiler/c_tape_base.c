@@ -182,6 +182,7 @@ typedef enum TapeKind
     TAPE_KW_TYPES_COMPATIBLE, // __builtin_types_compatible_p
     TAPE_KW_CHOOSE_EXPR,   // __builtin_choose_expr
     TAPE_KW_CONSTANT_P,    // __builtin_constant_p: its argument isn't code (TAPE_BUILTIN_CONSTANT_P, #4122)
+    TAPE_KW_CONVERTVECTOR, // __builtin_convertvector: its second argument is a type (tape_cc_vector_convert, #4252)
     TAPE_KW_FUNC_NAME,     // __func__, __FUNCTION__ and __PRETTY_FUNCTION__: clang's keywords, no declaration's name (#3820)
     TAPE_KW_LAST = TAPE_KW_FUNC_NAME,
     TAPE_PRAGMA_PACK,      // #pragma pack, at file scope: data the alignment records' members are packed to from here
@@ -370,6 +371,7 @@ static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
     [TAPE_KW_TYPES_COMPATIBLE] = "__builtin_types_compatible_p",
     [TAPE_KW_CHOOSE_EXPR] = "__builtin_choose_expr",
     [TAPE_KW_CONSTANT_P] = "__builtin_constant_p",
+    [TAPE_KW_CONVERTVECTOR] = "__builtin_convertvector",
     [TAPE_KW_FUNC_NAME] = "__func__",
     [TAPE_PRAGMA_PACK] = "#pragma pack",
     [TAPE_PRAGMA_LOOP] = "#pragma clang loop",
@@ -490,6 +492,7 @@ static const TapeKeyword tape_keywords[] = {
     BUSTER_TAPE_KW("__builtin_types_compatible_p", TAPE_KW_TYPES_COMPATIBLE, 0),
     BUSTER_TAPE_KW("__builtin_choose_expr", TAPE_KW_CHOOSE_EXPR, 0),
     BUSTER_TAPE_KW("__builtin_constant_p", TAPE_KW_CONSTANT_P, 0),
+    BUSTER_TAPE_KW("__builtin_convertvector", TAPE_KW_CONVERTVECTOR, 0),
     BUSTER_TAPE_KW("__func__", TAPE_KW_FUNC_NAME, 0),
     BUSTER_TAPE_KW("__FUNCTION__", TAPE_KW_FUNC_NAME, 0),
     BUSTER_TAPE_KW("__PRETTY_FUNCTION__", TAPE_KW_FUNC_NAME, 0),
