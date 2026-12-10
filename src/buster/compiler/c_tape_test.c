@@ -11491,6 +11491,8 @@ static bool tape_test_rare_lane(TapeTestPaths* paths, const char* tape_log)
 // either path), so each spelling's object is plain -g's, byte for byte, the path's, with .debug_info, and runs; -g0
 // after it is no -g. -S -g prints the same object's text with its debug sections, and a -c of two files with -g gives
 // each unit the path's object with its debug information (check_units_tape). The path logs no reason for any of them.
+// A warned unit with -g is the reporting unit with debug information's (#4613): its object is plain -g's under -w,
+// at -c, at -S -g and as one of two files with -g.
 static bool tape_test_debug_options(TapeTestPaths* paths, const char* tape_log)
 {
     static const char source[] =
@@ -11659,6 +11661,124 @@ static bool tape_test_debug_options(TapeTestPaths* paths, const char* tape_log)
         }
         (void)unlink(second);
     }
+    // A unit the -g unit leaves for a warning the reporting variant says (#4613): the reporting unit with debug
+    // information (c_tape_rg.c) writes it, its object byte for byte the -g unit's under -w; -S -g and a -c -g of
+    // two files likewise (the reporting half holds the warning's text). No line of the path's reasons.
+    static const char warned[] = "long run(long x) { return x + 1 << 2; }\n";
+    static const char warned_other[] = "long other(long x) { return x - 1; }\n";
+    uint8_t* warned_g = NULL;
+    uint64_t warned_g_size = 0;
+    if (ok)
+    {
+        ok = tape_test_write(paths->source, warned, sizeof(warned) - 1u);
+    }
+    if (ok)
+    {
+        char* arguments[] = { "buster", "-c", "-w", "-g", paths->source, "-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        (void)unlink(tape_log);
+        const int status = tape_test_driver(arguments, 7, tape_log);
+        warned_g = status == 0 ? tape_test_read(paths->object, &warned_g_size) : NULL;
+        ok = warned_g != NULL;
+        if (!ok)
+        {
+            fprintf(stderr, "test-tape: -g reporting (#4613): the -g unit under -w did not write the warned source (status %d)\n", status);
+        }
+    }
+    if (ok)
+    {
+        char* arguments[] = { "buster", "-c", "-g", paths->source, "-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        (void)unlink(tape_log);
+        const int status = tape_test_driver_quiet(arguments, 6, tape_log);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        const bool same = object != NULL && size == warned_g_size && memcmp(object, warned_g, size) == 0;
+        ok = status == 0 && same && lines == 0 && tape_test_call(object, size, "the warned -g unit", 5, 24);
+        if (!ok)
+        {
+            fprintf(stderr, "test-tape: -g reporting (#4613): status %d, the object %s, %u lines of the tape path's reasons (expected 0)\n", status,
+                    object == NULL ? "is missing" : same ? "is the -g unit's under -w" : "isn't the -g unit's under -w", lines);
+        }
+        free(object);
+    }
+    if (ok)
+    {
+        char* arguments[] = { "buster", "-S", "-g", paths->source, "-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        (void)unlink(tape_log);
+        const int status = tape_test_driver_quiet(arguments, 6, tape_log);
+        uint64_t size = 0;
+        uint8_t* const text = tape_test_read(paths->object, &size);
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        ok = status == 0 && text != NULL && memmem(text, (size_t)size, "buster tape", 11) != NULL && memmem(text, (size_t)size, ".debug_info", 11) != NULL && lines == 0;
+        if (!ok)
+        {
+            fprintf(stderr, "test-tape: -g reporting (#4613), -S -g: status %d, the text %s, %u lines of the tape path's reasons (expected 0)\n", status,
+                    text == NULL ? "is missing" : "isn't the tape path's with .debug_info", lines);
+        }
+        free(text);
+    }
+    if (ok)
+    {
+        ok = tape_test_write(second, warned_other, sizeof(warned_other) - 1u);
+    }
+    if (ok)
+    {
+        char directory[sizeof(paths->object)];
+        snprintf(directory, sizeof(directory), "%s", paths->object);
+        char* const slash = strrchr(directory, '/');
+        const bool placed = slash != NULL;
+        if (placed)
+        {
+            *slash = 0;
+        }
+        char cwd[1024];
+        const bool moved = placed && getcwd(cwd, sizeof(cwd)) != NULL && chdir(directory) == 0;
+        if (moved)
+        {
+            char* arguments[] = { "buster", "-c", "-g", paths->source, second, NULL };
+            (void)unlink(tape_log);
+            const int status = tape_test_driver_quiet(arguments, 5, tape_log);
+            const char* const names[2] = { strrchr(paths->source, '/') + 1, strrchr(second, '/') + 1 };
+            uint32_t by_tape = 0;
+            for (uint32_t u = 0; u < 2; u += 1)
+            {
+                char object_name[sizeof(second) + 8];
+                snprintf(object_name, sizeof(object_name), "%s", names[u]);
+                char* const dot = strrchr(object_name, '.');
+                if (dot != NULL)
+                {
+                    snprintf(dot, sizeof(object_name) - (size_t)(dot - object_name), ".o");
+                }
+                uint64_t size = 0;
+                uint8_t* const object = tape_test_read(object_name, &size);
+                by_tape += object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL && memmem(object, (size_t)size, ".debug_info", 11) != NULL;
+                free(object);
+                (void)unlink(object_name);
+            }
+            bool logged = false;
+            const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+            ok = status == 0 && by_tape == 2 && lines == 0;
+            if (!ok)
+            {
+                fprintf(stderr, "test-tape: -g reporting (#4613), -c -g of two files: status %d, %u of 2 objects the tape path's with .debug_info, %u lines of the tape path's "
+                                "reasons (expected 0)\n",
+                        status, by_tape, lines);
+            }
+            ok = chdir(cwd) == 0 && ok;
+        }
+        else
+        {
+            ok = false;
+            fprintf(stderr, "test-tape: -g reporting (#4613), -c -g of two files: couldn't enter the test's directory\n");
+        }
+        (void)unlink(second);
+    }
+    free(warned_g);
     (void)unlink(paths->object);
     free(plain_g);
     free(plain);
