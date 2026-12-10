@@ -258,7 +258,6 @@ static const CheckWarningDescription check_warning_descriptions[] =
     [CHECK_WARNING_ID_BITWISE_CONDITIONAL_PARENTHESES] = { "-Wbitwise-conditional-parentheses", "-Wparentheses", "operator '?:' has lower precedence than a bitwise operator" },
     [CHECK_WARNING_ID_KNR_PROMOTED_PARAMETER] = { "-Wknr-promoted-parameter", NULL, "promoted type of K&R function parameter is not compatible with the parameter type declared in a previous prototype" },
     [CHECK_WARNING_ID_BRACED_SCALAR_INIT] = { "-Wbraced-scalar-init", NULL, "braces around scalar initializer" },
-    [CHECK_WARNING_ID_IGNORED_QUALIFIERS] = { "-Wignored-qualifiers", NULL, "qualifier on function type has no effect" },
     [CHECK_WARNING_ID_MAIN_NORETURN] = { "-Wmain", NULL, "'main' is not allowed to be declared _Noreturn" },
     [CHECK_WARNING_ID_SWITCH_BOOL] = { "-Wswitch-bool", NULL, "switch condition has boolean value" },
     [CHECK_WARNING_ID_CHAR_SUBSCRIPTS] = { "-Wchar-subscripts", NULL, "array subscript is of type 'char'" },
@@ -269,6 +268,7 @@ static const CheckWarningDescription check_warning_descriptions[] =
     [CHECK_WARNING_ID_MISSING_FORMAT_ATTRIBUTE] = { "-Wmissing-format-attribute", "-Wformat-nonliteral", "function may benefit from a format attribute" },
     [CHECK_WARNING_ID_MISSING_VARIABLE_DECLARATIONS] = { "-Wmissing-variable-declarations", NULL, "no previous extern declaration for non-static variable" },
     [CHECK_WARNING_ID_LOGICAL_OP_PARENTHESES] = { "-Wlogical-op-parentheses", "-Wparentheses", "'&&' within '||'" },
+    [CHECK_WARNING_ID_IGNORED_QUALIFIERS] = { "-Wignored-qualifiers", NULL, "qualifier on function type has no effect and is a Clang extension" },
 };
 
 _Static_assert(BUSTER_ARRAY_LENGTH(check_warning_descriptions) == CHECK_WARNING_ID_COUNT, "every sparse policy ID has a description");

@@ -7455,7 +7455,7 @@
     {
         .name = "const objects' reads whose conversions keep their values stay on the path with warnings (#4584)",
         .argument = 17,
-        .expected = 247,
+        .expected = 447,
         .loud = true,
         .source_path = "tests/tape/valid-units/const-reads.c",
     },
@@ -7505,6 +7505,13 @@
         .argument = 5,
         .expected = 2048,
         .source_path = "tests/tape/int128/widened-spilled.c",
+        .loud = true,
+    },
+    {
+        .name = "a switch on __int128 and on unsigned __int128: wider-than-64-bit cases, fallthrough, default, break and continue in a loop (#4246)",
+        .argument = 5,
+        .expected = 229499111,
+        .source_path = "tests/tape/int128/switch.c",
         .loud = true,
     },
     {
@@ -7810,6 +7817,13 @@
         .argument = 5,
         .expected = 402,
         .source_path = "tests/tape/typeof/qualified-casts.c",
+        .loud = true,
+    },
+    {
+        .name = "nullability qualifiers after __auto_type, bare and after its pointer, in all three spellings, with const pointers and a function-pointer declarator (#4622)",
+        .argument = 5,
+        .expected = 1255,
+        .source_path = "tests/tape/typeof/nullability.c",
         .loud = true,
     },
     {

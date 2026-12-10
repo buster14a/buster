@@ -340,8 +340,9 @@ enum
     CHECK_WARNING_ID_KNR_PROMOTED_PARAMETER,
     // A scalar member or element of an aggregate initialized by one value in braces of its own (#4531).
     CHECK_WARNING_ID_BRACED_SCALAR_INIT,
-    // A const or volatile qualifier on a typedef'd function type, which has no effect (#4744): -Wignored-qualifiers,
-    // on by default.
+    // A const or volatile qualifier on a function type, which clang drops (#4744): each qualifier, at its token, with
+    // payload.first_type the function type, payload.name the qualifier's canonical name and payload.data the typedef
+    // declaration that spells it.
     CHECK_WARNING_ID_IGNORED_QUALIFIERS,
     // A hosted main declared _Noreturn (#4744): -Wmain, on by default.
     CHECK_WARNING_ID_MAIN_NORETURN,
@@ -778,6 +779,9 @@ typedef enum CheckWarningEventKind
     // A warn_unused_result attribute on a function without a return value (#4744, check_input_attribute_subjects):
     // "attribute 'warn_unused_result' cannot be applied to functions without return value", at the attribute.
     CHECK_WARNING_EVENT_UNUSED_RESULT_NO_RETURN,
+    // A const or volatile qualifier on a function type (#4744, -Wignored-qualifiers): at the qualifier, completing at
+    // its specifiers' end, with payload as CHECK_WARNING_ID_IGNORED_QUALIFIERS's.
+    CHECK_WARNING_EVENT_IGNORED_FUNCTION_QUALIFIER,
     CHECK_WARNING_EVENT_KIND_COUNT,
 } CheckWarningEventKind;
 

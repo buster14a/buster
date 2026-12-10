@@ -11962,6 +11962,16 @@ static bool check_input_attribute_subjects_ordered(CheckInputReader* reader, Che
                                                  attribute->argument_first);
             attribute->subject_ignored = true;
         }
+        // packed on a declaration that isn't a record's, an enum's or a member's (#4744): clang ignores it there with
+        // -Wignored-attributes' "'packed' attribute ignored" at the attribute (an object, a typedef, a parameter and a
+        // local among them; a packed with arguments is its count's error alone, as clang's).
+        if (valid && attribute->kind == CHECK_ATTRIBUTE_PACKED && !attribute->ignored && !attribute->subject_ignored && attribute->argument_count == 0 &&
+            (declaration & (BUSTER_CHECK_SUBJECT_STRUCT | BUSTER_CHECK_SUBJECT_UNION | BUSTER_CHECK_SUBJECT_ENUM | BUSTER_CHECK_SUBJECT_FIELD)) == 0)
+        {
+            check_input_attribute_named_event(reader, attribute, CHECK_WARNING_ID_IGNORED_ATTRIBUTES, CHECK_WARNING_EVENT_ATTRIBUTE_IGNORED);
+            attribute->ignored = true;
+            attribute->subject_ignored = true;
+        }
         // After its subject's check, as clang's handleCommonAttributeFeatures has them (#147): an attribute already on the
         // declaration that excludes it (diagMutualExclusion), with the note at that one, then its count of arguments.
         const bool kept = valid && !attribute->ignored && !attribute->subject_ignored && !attribute->keyword;
