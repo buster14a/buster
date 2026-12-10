@@ -719,3 +719,68 @@ static const char* check_vector_contract_row(const X86Target* target, uint8_t cl
     }
     return reason;
 }
+
+// Whether a packed FMA row exists at `target` for a vector of `bytes` bytes: EVEX's at AVX512F (AVX512VL for
+// a 16- or 32-byte form), else VEX's at AVX+FMA up to 32 bytes. A 64-byte vector at a VEX-only target has
+// none (clang splits it into halves there); the contraction planner leaves those unfused.
+static bool check_vector_contract_vector_forms(const X86Target* target, uint32_t bytes)
+{
+    const bool evex = (target->features & BUSTER_X86_FEATURE(AVX512F)) != 0 &&
+                      (bytes == 64 || (target->features & BUSTER_X86_FEATURE(AVX512VL)) != 0);
+    const bool vex = bytes <= 32 && (target->features & (BUSTER_X86_FEATURE(AVX) | BUSTER_X86_FEATURE(FMA))) ==
+                                         (BUSTER_X86_FEATURE(AVX) | BUSTER_X86_FEATURE(FMA));
+    return evex || vex;
+}
+
+// A GNU vector's contracted product (#4803), the packed form of check_vector_contract_row: a, b, c for
+// a * b + c, or c, a, b for c + a * b, of three VECTOR operands of `bytes` bytes of `element`-byte float or
+// double elements. The product's second operand stays the destructive destination, as clang -O0's
+// vfmadd213ps or pd does (the same NaN priority), and its register is moved to VECTOR(0), the first
+// operand's, where the result replaces it.
+static const char* check_vector_contract_vector_row(const X86Target* target, uint32_t element, uint64_t bytes, bool product_right, Tier0Operation* row)
+{
+    static const uint16_t evex_forms[2][3] = {
+        { X86_FORM_VFMADD213PS_X_X_XM128_EVEX, X86_FORM_VFMADD213PS_Y_Y_YM256_EVEX, X86_FORM_VFMADD213PS_Z_Z_ZM512 },
+        { X86_FORM_VFMADD213PD_X_X_XM128_EVEX, X86_FORM_VFMADD213PD_Y_Y_YM256_EVEX, X86_FORM_VFMADD213PD_Z_Z_ZM512 },
+    };
+    static const uint16_t vex_forms[2][3] = {
+        { X86_FORM_VFMADD213PS_X_X_XM128, X86_FORM_VFMADD213PS_Y_Y_YM256, X86_FORM_NONE },
+        { X86_FORM_VFMADD213PD_X_X_XM128, X86_FORM_VFMADD213PD_Y_Y_YM256, X86_FORM_NONE },
+    };
+    const char* reason = NULL;
+    const bool single = element == 4;
+    const bool evex = (target->features & BUSTER_X86_FEATURE(AVX512F)) != 0 &&
+                      (bytes == 64 || (target->features & BUSTER_X86_FEATURE(AVX512VL)) != 0);
+    const uint32_t width = bytes <= 16 ? 0 : bytes == 32 ? 1 : 2;
+    const uint8_t v0 = BUSTER_TIER0_ROLE_VECTOR(0);
+    const uint8_t v1 = BUSTER_TIER0_ROLE_VECTOR(1);
+    const uint8_t v2 = BUSTER_TIER0_ROLE_VECTOR(2);
+    const uint16_t form = evex ? evex_forms[!single][width] : vex_forms[!single][width];
+    if (!single && element != 8)
+    {
+        reason = "contraction of vectors of elements of this size";
+    }
+    else if (form == X86_FORM_NONE || !check_vector_contract_vector_forms(target, (uint32_t)bytes))
+    {
+        reason = "vector fused multiply-adds unavailable at this target";
+    }
+    else
+    {
+        static const uint16_t evex_move[3] = { X86_FORM_VMOVAPS_X_XM128_EVEX, X86_FORM_VMOVAPS_Y_YM256_EVEX, X86_FORM_VMOVAPS_Z_ZM512 };
+        static const uint16_t vex_move[3] = { X86_FORM_VMOVAPS_X_XM128, X86_FORM_VMOVAPS_Y_YM256, X86_FORM_NONE };
+        const uint8_t destination = product_right ? v2 : v1;
+        memset(row, 0, sizeof(*row));
+        row->result_class = BUSTER_TYPED_CLASS_VECTOR;
+        row->result_bytes = (uint8_t)bytes;
+        row->operand_count = 3;
+        for (uint32_t j = 0; j < 3; j += 1)
+        {
+            row->operand_classes[j] = BUSTER_TYPED_CLASS_VECTOR;
+            row->operand_bytes[j] = (uint8_t)bytes;
+        }
+        row->records[0] = product_right ? check_vector_lower_record(form, destination, v1, v0) : check_vector_lower_record(form, destination, v0, v2);
+        row->records[1] = check_vector_lower_record(evex ? evex_move[width] : vex_move[width], v0, 0, destination);
+        row->record_count = 2;
+    }
+    return reason;
+}

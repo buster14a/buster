@@ -296,3 +296,21 @@
             "1 warning generated.\n"
         ,
     },
+    {
+        .name = "unused-static-system-header",
+        .source =
+            "#include <unused_sys.h>\n"
+            "int f(void) { return 0; }\n"
+        ,
+        .said =
+            ""
+        ,
+    },
+    {
+        .name = "unused-static-user-header",
+        .source =
+            "#include <unused_user.h>\n"
+            "int f(void) { return 0; }\n"
+        ,
+        .leaves_plain = "a function or an object with internal linkage nothing names (-Wunused-function, -Wunused-variable, -Wunused-const-variable)",
+    },

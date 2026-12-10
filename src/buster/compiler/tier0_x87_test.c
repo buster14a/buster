@@ -169,7 +169,9 @@ static long double tier0_test_x87_sum(int count, ...)
 #define BUSTER_TIER0_TEST_X87_TO_I32 11
 #define BUSTER_TIER0_TEST_X87_FROM_U64 12
 #define BUSTER_TIER0_TEST_X87_FROM_I64 13
-#define BUSTER_TIER0_TEST_X87_SIGNATURES 14
+#define BUSTER_TIER0_TEST_X87_TO_I16 14
+#define BUSTER_TIER0_TEST_X87_TO_I8 15
+#define BUSTER_TIER0_TEST_X87_SIGNATURES 16
 
 typedef struct Tier0TestX87Abi Tier0TestX87Abi;
 struct Tier0TestX87Abi
@@ -198,10 +200,10 @@ static bool tier0_test_x87_abi(Tier0Tables* tables, Tier0TestX87Abi* abi)
         abi_classify_all(&tables->abi, &tables->types);
         const TypeId ld = BUSTER_TYPE_LONG_DOUBLE;
         const TypeId results[BUSTER_TIER0_TEST_X87_SIGNATURES] = { ld, ld, BUSTER_TYPE_VOID, ld, abi->record, ld, abi->record, ld, ld,
-                                                                  BUSTER_TYPE_ULONG, BUSTER_TYPE_LONG, BUSTER_TYPE_INT, ld, ld };
-        uint32_t counts[BUSTER_TIER0_TEST_X87_SIGNATURES] = { 2, 3, 4, 3, 1, 1, 1, 2, 3, 1, 1, 1, 1, 1 };
-        uint32_t named[BUSTER_TIER0_TEST_X87_SIGNATURES] = { 2, 3, 4, 3, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1 };
-        uint8_t variadic[BUSTER_TIER0_TEST_X87_SIGNATURES] = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0 };
+                                                                  BUSTER_TYPE_ULONG, BUSTER_TYPE_LONG, BUSTER_TYPE_INT, ld, ld, BUSTER_TYPE_SHORT, BUSTER_TYPE_SCHAR };
+        uint32_t counts[BUSTER_TIER0_TEST_X87_SIGNATURES] = { 2, 3, 4, 3, 1, 1, 1, 2, 3, 1, 1, 1, 1, 1, 1, 1 };
+        uint32_t named[BUSTER_TIER0_TEST_X87_SIGNATURES] = { 2, 3, 4, 3, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1 };
+        uint8_t variadic[BUSTER_TIER0_TEST_X87_SIGNATURES] = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0 };
         const TypeId arguments[] = {
             ld, ld,
             BUSTER_TYPE_LONG, ld, BUSTER_TYPE_DOUBLE,
@@ -217,6 +219,8 @@ static bool tier0_test_x87_abi(Tier0Tables* tables, Tier0TestX87Abi* abi)
             ld,
             BUSTER_TYPE_ULONG,
             BUSTER_TYPE_LONG,
+            ld,
+            ld,
         };
         uint32_t at = 0;
         for (uint32_t s = 0; s < BUSTER_TIER0_TEST_X87_SIGNATURES; s += 1)
@@ -1493,7 +1497,8 @@ static __attribute__((no_sanitize("function"))) void tier0_test_x87_run_boundary
     const uint16_t upward = BUSTER_TIER0_TEST_X87_UPWARD;
     const uint16_t original = BUSTER_TIER0_TEST_X87_DEFAULT_CONTROL;
     const uint32_t signature = shared->boundary_signature;
-    const bool to_integer = signature == BUSTER_TIER0_TEST_X87_TO_U64 || signature == BUSTER_TIER0_TEST_X87_TO_I64 || signature == BUSTER_TIER0_TEST_X87_TO_I32;
+    const bool to_integer = signature == BUSTER_TIER0_TEST_X87_TO_U64 || signature == BUSTER_TIER0_TEST_X87_TO_I64 || signature == BUSTER_TIER0_TEST_X87_TO_I32 ||
+                            signature == BUSTER_TIER0_TEST_X87_TO_I16 || signature == BUSTER_TIER0_TEST_X87_TO_I8;
     ToInteger to = 0;
     FromInteger from = 0;
     memcpy(&to, &code, sizeof(to));
@@ -1506,7 +1511,9 @@ static __attribute__((no_sanitize("function"))) void tier0_test_x87_run_boundary
         {
             // An int result is eax's: the upper half of rax isn't the function's.
             const uint64_t result = to(shared->boundary_values[k]);
-            shared->boundary_integers[k] = signature == BUSTER_TIER0_TEST_X87_TO_I32 ? (uint64_t)(int64_t)(int32_t)result : result;
+            shared->boundary_integers[k] = signature == BUSTER_TIER0_TEST_X87_TO_I32 ? (uint64_t)(int64_t)(int32_t)result :
+                                           signature == BUSTER_TIER0_TEST_X87_TO_I16 ? (uint64_t)(int64_t)(int16_t)result :
+                                           signature == BUSTER_TIER0_TEST_X87_TO_I8 ? (uint64_t)(int64_t)(int8_t)result : result;
         }
         else
         {
@@ -1591,6 +1598,63 @@ static void tier0_test_x87_boundaries(Tier0TestTally* tally, const Tier0TestX87A
                 tier0_test_expect(tally, tier0_test_x87_same(shared->boundary_values[k], expected), "x87", "%s: %#" PRIx64 " gave %La, %La expected", names[which],
                                   integers[k], shared->boundary_values[k], expected);
             }
+            tier0_test_expect(tally, shared->boundary_controls[k] == BUSTER_TIER0_TEST_X87_UPWARD, "x87", "%s: case %u left the control word %#x, %#x expected",
+                              names[which], k, shared->boundary_controls[k], BUSTER_TIER0_TEST_X87_UPWARD);
+        }
+    }
+    arena_release(&arena);
+    free(image);
+}
+
+// A long double to a narrow signed int out of range (#4804): the indefinite value at the target's width, as clang's
+// and gcc's fisttp at that width gives (m16 for signed char too, its low byte taken), never the 64-bit store's low
+// bits. C leaves these conversions undefined; the expected values are the runtime code's, in range cases included.
+static void tier0_test_x87_narrow_boundaries(Tier0TestTally* tally, const Tier0TestX87Abi* abi, Tier0TestX87Shared* shared)
+{
+    static const long double i32_values[] = { 3.0e9L, -3.0e9L, 1.0e19L, __builtin_nanl(""), __builtin_infl(), 2147483647.0L, -2147483648.0L, 1.5L, -1.5L };
+    static const int64_t i32_expected[] = { INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN, INT32_MAX, INT32_MIN, 1, -1 };
+    static const long double i16_values[] = { 70000.0L, 40000.0L, -70000.0L, __builtin_nanl(""), 32767.0L, -32768.0L, 200.5L };
+    static const int64_t i16_expected[] = { -32768, -32768, -32768, -32768, 32767, -32768, 200 };
+    static const long double i8_values[] = { 70000.0L, 40000.0L, -70000.0L, __builtin_nanl(""), 200.0L, -200.0L, 127.5L, -128.0L, 1.5L };
+    static const int64_t i8_expected[] = { 0, 0, 0, 0, -56, 56, 127, -128, 1 };
+    static const char* const names[] = { "to int (narrow)", "to short (narrow)", "to signed char (narrow)" };
+    static const uint32_t signatures[] = { BUSTER_TIER0_TEST_X87_TO_I32, BUSTER_TIER0_TEST_X87_TO_I16, BUSTER_TIER0_TEST_X87_TO_I8 };
+    static const uint32_t classes[] = { BUSTER_TYPED_CLASS_I32, BUSTER_TYPED_CLASS_I16, BUSTER_TYPED_CLASS_I8 };
+    const long double* const all_values[] = { i32_values, i16_values, i8_values };
+    const int64_t* const all_expected[] = { i32_expected, i16_expected, i8_expected };
+    const uint32_t counts[] = { BUSTER_ARRAY_LENGTH(i32_values), BUSTER_ARRAY_LENGTH(i16_values), BUSTER_ARRAY_LENGTH(i8_values) };
+    uint8_t* image = calloc(2, 4 * BUSTER_TIER0_TEST_PAGE);
+    Arena arena = arena_reserve(1ull << 24);
+    const bool ready = tier0_test_expect(tally, image != 0 && arena.base != 0, "x87", "no memory");
+    for (uint32_t which = 0; which < BUSTER_ARRAY_LENGTH(names) && ready; which += 1)
+    {
+        Tier0TestX87Written written;
+        memset(&written, 0, sizeof(written));
+        written.parameter_count = 1;
+        tier0_test_x87_local(&written, 0, BUSTER_TYPED_CLASS_VOID);
+        tier0_test_x87_put(&written, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, 0);
+        tier0_test_x87_put(&written, BUSTER_TYPED_LOAD, BUSTER_TYPED_CLASS_F80, 0);
+        tier0_test_x87_put(&written, BUSTER_TYPED_CONVERT, classes[which], 0);
+        tier0_test_x87_put(&written, BUSTER_TYPED_RETURN, classes[which], 0);
+        shared->boundary_signature = signatures[which];
+        shared->boundary_count = counts[which];
+        for (uint32_t k = 0; k < shared->boundary_count; k += 1)
+        {
+            shared->boundary_values[k] = all_values[which][k];
+            shared->boundary_integers[k] = 0;
+            shared->boundary_controls[k] = 0;
+        }
+        arena_pop_to(&arena, 0);
+        const Tier0Function function = tier0_test_x87_written_function(&written, abi, signatures[which], 0);
+        Tier0Error error = TIER0_OK;
+        const uint32_t length = tier0_test_x87_encode(tally, names[which], &function, &arena, image, false, &error);
+        const bool ran = length != 0 &&
+                         tier0_test_expect(tally, tier0_test_x87_native(image, length, tier0_test_x87_run_boundary, shared), "x87", "%s: the native run failed", names[which]);
+        for (uint32_t k = 0; k < shared->boundary_count && ran; k += 1)
+        {
+            const uint64_t expected = (uint64_t)all_expected[which][k];
+            tier0_test_expect(tally, shared->boundary_integers[k] == expected, "x87", "%s: %La gave %#" PRIx64 ", %#" PRIx64 " expected", names[which],
+                              all_values[which][k], shared->boundary_integers[k], expected);
             tier0_test_expect(tally, shared->boundary_controls[k] == BUSTER_TIER0_TEST_X87_UPWARD, "x87", "%s: case %u left the control word %#x, %#x expected",
                               names[which], k, shared->boundary_controls[k], BUSTER_TIER0_TEST_X87_UPWARD);
         }
@@ -1960,6 +2024,7 @@ static void tier0_test_x87(Tier0TestTally* tally, Tier0Tables* tables, uint64_t 
         tier0_test_x87_rules(tally, &abi);
         tier0_test_x87_functions(tally, &abi, shared);
         tier0_test_x87_boundaries(tally, &abi, shared);
+        tier0_test_x87_narrow_boundaries(tally, &abi, shared);
         tier0_test_x87_transfers(tally, &abi, shared);
         tier0_test_x87_programs(tally, &abi, seed, count, shared, too_deep, entries);
     }
