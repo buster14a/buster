@@ -220,6 +220,49 @@ static uint32_t tape_cache_capture_snap(CTapeLaneCache* cache, Tape* tape, const
     return created;
 }
 
+static void tape_cache_perm_reset(CTapeLaneCache* cache)
+{
+    if (cache->perm_ready)
+    {
+        if (cache->cc_dirty_id_n < cache->perm_idents.count + 32u)
+        {
+            cache->cc_dirty_id_n = cache->perm_idents.count + 32u;
+        }
+        cache->cc_dirty_overflow = true;
+    }
+    tape_cc_flush_dirty(cache);
+    if (cache->perm_ready)
+    {
+        if (cache->perm_dirty_count != 0u)
+        {
+            const uint32_t n = cache->perm_dirty_count;
+            for (uint32_t i = 0u; i < n; i += 1u)
+            {
+                cache->perm_macro_of[cache->perm_dirty_ids[i]] = 0u;
+            }
+            cache->perm_dirty_count = 0u;
+        }
+        const uint64_t cap_bytes = (uint64_t)(cache->perm_idents.capacity != 0u ? cache->perm_idents.capacity : BUSTER_TAPE_IDENT_SLOTS_MAX) * sizeof(TapeSlot);
+        (void)madvise(cache->spans.ident_span, cap_bytes, MADV_DONTNEED);
+        (void)madvise(cache->spans.ident_aside, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot), MADV_DONTNEED);
+        if (cache->perm_idents.bytes_used != 0u)
+        {
+            const uint64_t zbytes = ((uint64_t)cache->perm_idents.bytes_used + 4095u) & ~UINT64_C(4095);
+            (void)madvise(cache->spans.ident_bytes, zbytes, MADV_DONTNEED);
+        }
+        cache->perm_ready = false;
+    }
+    tape_cache_snaps_reset(cache);
+    cache->perm_need_reset = false;
+    cache->perm_dirty_count = 0u;
+    cache->perm_active_snap = UINT32_MAX;
+    cache->perm_snap_dirty_mark = 0u;
+    cache->perm_snap_macro_count = 0u;
+    cache->perm_predef_count = 0u;
+    cache->perm_snap_mutated = false;
+    cache->cc_active_snap = UINT32_MAX;
+}
+
 // Fast per-lane cached compile path (Layers 1-5; reporting variant uses Layers 1-4).
 // Returns: 0 success, 1 bailout, -1 write error, 2 fallback to uncached.
 static int c_tape_compile_cached(const CTapeRequest* request, const char* output, CTapeLaneCache* cache)
@@ -255,6 +298,10 @@ static int c_tape_compile_cached(const CTapeRequest* request, const char* output
         {
             memset(main_text + main_size, 0, BUSTER_FRONT_TEXT_PAD);
             tape_cache_options_sync(cache, request);
+            if (__builtin_expect(cache->perm_need_reset, 0))
+            {
+                tape_cache_perm_reset(cache);
+            }
             TapePreamblePlan plan = { 0 };
             plan.main_size = main_size;
             plan.main_stat = main_stat;
@@ -374,7 +421,6 @@ static int c_tape_compile_cached(const CTapeRequest* request, const char* output
             if (__builtin_expect(cache->unit_gen == 0, 0))
             {
                 memset(cache->macro_hashes, 0, (size_t)BUSTER_TAPE_CACHE_MACRO_HASHES * sizeof(TapeCacheMacroHash));
-                memset(cache->unit_sym_map, 0, (size_t)BUSTER_TAPE_CACHE_SYM_MAX * sizeof(uint64_t));
                 memset(cache->unit_cf_to_info, 0, (size_t)BUSTER_TAPE_CACHE_FILES_MAX * sizeof(uint64_t));
                 cache->unit_gen = 1u;
             }
@@ -398,7 +444,8 @@ static int c_tape_compile_cached(const CTapeRequest* request, const char* output
             if (plan.restore_snap != UINT32_MAX)
             {
                 const TapePreambleSnap* const rsnap = cache->snaps + plan.restore_snap;
-                front_opened = tape_front_open_cached(&tape, &cache->arena, request, cache, &plan, true, rsnap->id_capacity, plan.restore_snap);
+                front_opened = tape_front_open_cached(&tape, &cache->arena, request, cache, &plan, true);
+                cc->lane_cache = cache;
                 ok = front_opened &&
                      tape_object_init(&compiled, &cache->arena, tape.names, request->unwind_tables, 0u) &&
                      tape_cc_init_tables(cc, &tape, &cache->arena, request, &compiled, 0u);
@@ -406,16 +453,13 @@ static int c_tape_compile_cached(const CTapeRequest* request, const char* output
                 if (ok)
                 {
                     cc->asm_cache = cache->asm_cache;
-#if !BUSTER_TAPE_VARIANT
-                    cc->lane_cache = cache;
-#endif
                 }
                 if (ok)
                 {
                     ok = tape_front_snap_restore_front(&tape, cache, rsnap, plan.restore_snap, &plan, request);
                     if (ok)
                     {
-                        tape_cc_snap_restore_cc(cc, cache, rsnap);
+                        tape_cc_snap_restore_cc(cc, cache, rsnap, plan.restore_snap);
 #if BUSTER_TAPE_REPORT
                         if (rsnap->report_warnings != 0u)
                         {
@@ -448,7 +492,7 @@ static int c_tape_compile_cached(const CTapeRequest* request, const char* output
                 memset(cache->active_macro_bloom, 0, sizeof(cache->active_macro_bloom));
                 memset(cache->active_macro_bloom256, 0, sizeof(cache->active_macro_bloom256));
 #endif
-                front_opened = tape_front_open_cached(&tape, &cache->arena, request, cache, &plan, false, 0u, UINT32_MAX);
+                front_opened = tape_front_open_cached(&tape, &cache->arena, request, cache, &plan, false);
                 if (front_opened)
                 {
                     tape_cc_flush_dirty(cache);
@@ -456,6 +500,7 @@ static int c_tape_compile_cached(const CTapeRequest* request, const char* output
                     uint8_t saved0 = 0;
                     tape_front_preamble_slice_begin(&tape, 0u, 0u, &saved0);
                     (void)tape_refill(&tape, 0u);
+                    cc->lane_cache = cache;
                     ok = tape.bail == NULL &&
                          tape_object_init(&compiled, &cache->arena, tape.names, request->unwind_tables, 0u) &&
                          tape_cc_init(cc, &tape, &cache->arena, request, &compiled, 0u);
@@ -463,9 +508,6 @@ static int c_tape_compile_cached(const CTapeRequest* request, const char* output
                     if (ok)
                     {
                         cc->asm_cache = cache->asm_cache;
-#if !BUSTER_TAPE_VARIANT
-                        cc->lane_cache = cache;
-#endif
                     }
                     if (ok)
                     {
@@ -574,7 +616,7 @@ static int c_tape_compile_cached(const CTapeRequest* request, const char* output
                         }
                         else
                         {
-                        tape_front_snap_capture_start(&tape, cache->snaps[parent_snap].missing_bloom);
+                        tape_front_snap_capture_start(&tape, cache->snaps[parent_snap].missing_bloom, cache->snaps[parent_snap].seen_ident_bloom);
                         uint8_t saved = 0;
                         tape_front_preamble_slice_begin(&tape, cur_offset, st->after_offset, &saved);
                         (void)tape_refill(&tape, 0u);
@@ -765,9 +807,7 @@ CTapeLaneCache* c_tape_lane_cache_create(void)
         cache->hrec_ident_hash = (uint32_t*)((uint8_t*)mem + ihash_start);
         const uint64_t mhash_start = (ihash_start + UINT64_C(8192) * sizeof(uint32_t) + 63u) & ~UINT64_C(63);
         cache->macro_hashes = (TapeCacheMacroHash*)((uint8_t*)mem + mhash_start);
-        const uint64_t smap_start = (mhash_start + (uint64_t)BUSTER_TAPE_CACHE_MACRO_HASHES * sizeof(TapeCacheMacroHash) + 63u) & ~UINT64_C(63);
-        cache->unit_sym_map = (uint64_t*)((uint8_t*)mem + smap_start);
-        const uint64_t cfmap_start = (smap_start + (uint64_t)BUSTER_TAPE_CACHE_SYM_MAX * sizeof(uint64_t) + 63u) & ~UINT64_C(63);
+        const uint64_t cfmap_start = (mhash_start + (uint64_t)BUSTER_TAPE_CACHE_MACRO_HASHES * sizeof(TapeCacheMacroHash) + 63u) & ~UINT64_C(63);
         cache->unit_cf_to_info = (uint64_t*)((uint8_t*)mem + cfmap_start);
         const uint64_t drec_start = (cfmap_start + (uint64_t)BUSTER_TAPE_CACHE_FILES_MAX * sizeof(uint64_t) + 63u) & ~UINT64_C(63);
         cache->decl_rec = (TapeDeclRec*)((uint8_t*)mem + drec_start);
@@ -777,8 +817,19 @@ CTapeLaneCache* c_tape_lane_cache_create(void)
         cache->decl_replay_ids = (uint32_t*)((uint8_t*)mem + dids_start);
         const uint64_t asm_start = (dids_start + (uint64_t)BUSTER_TAPE_CACHE_DECL_IDS_MAX * sizeof(uint32_t) + 63u) & ~UINT64_C(63);
         cache->asm_cache = (TapeAsmCache*)((uint8_t*)mem + asm_start);
-        cache->dirty_snap_idx = UINT32_MAX;
-        const uint64_t blob_start = (asm_start + sizeof(TapeAsmCache) + 4095u) & ~UINT64_C(4095);
+        const uint64_t pd_start = (asm_start + sizeof(TapeAsmCache) + 63u) & ~UINT64_C(63);
+        cache->perm_dirty_ids = (uint32_t*)((uint8_t*)mem + pd_start);
+        const uint64_t pm_start = (pd_start + (uint64_t)BUSTER_TAPE_CACHE_PERM_IDS_MAX * sizeof(uint32_t) + 63u) & ~UINT64_C(63);
+        cache->perm_macro_of = (uint32_t*)((uint8_t*)mem + pm_start);
+        const uint64_t cb_start = (pm_start + (uint64_t)BUSTER_TAPE_CACHE_PERM_IDS_MAX * sizeof(uint32_t) + 63u) & ~UINT64_C(63);
+        cache->cc_dirty_bind_ids = (uint32_t*)((uint8_t*)mem + cb_start);
+        const uint64_t ct_start = (cb_start + (uint64_t)BUSTER_TAPE_CACHE_CC_DIRTY_MAX * sizeof(uint32_t) + 63u) & ~UINT64_C(63);
+        cache->cc_dirty_tag_ids = (uint32_t*)((uint8_t*)mem + ct_start);
+        const uint64_t cg_start = (ct_start + (uint64_t)BUSTER_TAPE_CACHE_CC_DIRTY_MAX * sizeof(uint32_t) + 63u) & ~UINT64_C(63);
+        cache->cc_dirty_global_ids = (uint32_t*)((uint8_t*)mem + cg_start);
+        cache->perm_active_snap = UINT32_MAX;
+        cache->cc_active_snap = UINT32_MAX;
+        const uint64_t blob_start = (cg_start + (uint64_t)BUSTER_TAPE_CACHE_CC_DIRTY_MAX * sizeof(uint32_t) + 4095u) & ~UINT64_C(4095);
         (void)madvise(mem, blob_start, MADV_NOHUGEPAGE);
         cache->blob_pool = (uint8_t*)mem + blob_start;
         cache->blob_cap = BUSTER_TAPE_CACHE_META_BYTES - blob_start;

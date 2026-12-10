@@ -185,6 +185,12 @@ static __attribute__((noinline, cold)) bool tape_cc_resolve_builtin(TapeCC* cc, 
         {
             if (strlen(tape_builtin_names[i].text) == len && memcmp(tape_builtin_names[i].text, name, len) == 0)
             {
+#if BUSTER_TAPE_CACHE
+                if (__builtin_expect(cc->lane_cache != NULL && cc->bindings[ident].kind == TAPE_VALUE_NONE, 0))
+                {
+                    tape_cc_mark_bind_dirty(cc, ident);
+                }
+#endif
                 cc->bindings[ident] = (TapeValue){ .type = BUSTER_TAPE_T_UNSUPPORTED, .kind = TAPE_VALUE_BUILTIN, .imm = tape_builtin_names[i].builtin };
                 found = true;
             }

@@ -37,7 +37,10 @@
 #define BUSTER_TAPE_CACHE_SNAP_SLOTS   1024u
 #define BUSTER_TAPE_CACHE_PREAMBLE_MAX 16u
 #define BUSTER_TAPE_CACHE_DEFERRED_MAX 4u
-#define BUSTER_TAPE_CACHE_PREDEF_SLOTS 1024u
+#define BUSTER_TAPE_CACHE_PREDEF_SLOTS     1024u
+#define BUSTER_TAPE_CACHE_PERM_IDS_MAX     65536u
+#define BUSTER_TAPE_CACHE_CC_DIRTY_MAX     32768u
+#define BUSTER_TAPE_CACHE_PERM_PREDEFS_MAX 128u
 
 // Layer 5: sound compositional slice-based per-header preprocessed cache bounds.
 #define BUSTER_TAPE_CACHE_HEADERS_MAX      3072u
@@ -131,6 +134,58 @@ struct TapeCacheSnapDep
     uint8_t system;
 };
 
+// Sparse active TapeSlot + macro_of entry inside a Layer 4 snapshot (persistent monotonic lane TapeIdents, #4638).
+typedef struct TapeSnapSlot TapeSnapSlot;
+struct TapeSnapSlot
+{
+    uint32_t id;
+    uint32_t data;
+    uint32_t macro_idx;
+    uint8_t kind;
+    uint8_t flags;
+    uint16_t pad;
+};
+
+// Sparse file-scope TapeCC binding/tag/global entries inside a Layer 4 snapshot (#4638).
+typedef struct TapeSnapCCBind TapeSnapCCBind;
+struct TapeSnapCCBind
+{
+    uint32_t id;
+    uint32_t pad;
+    uint64_t val[2];        // sizeof(TapeValue) == 16
+};
+
+typedef struct TapeSnapCCTag TapeSnapCCTag;
+struct TapeSnapCCTag
+{
+    uint32_t id;
+    uint32_t tag;
+    uint32_t mark;
+};
+
+typedef struct TapeSnapCCGlobal TapeSnapCCGlobal;
+struct TapeSnapCCGlobal
+{
+    uint32_t id;
+    uint32_t sym;
+};
+
+// Lane-persistent lazy predefine activation record (O(actually-used) instead of binding all ~450 predefines, #4638).
+typedef struct TapePermPredef TapePermPredef;
+struct TapePermPredef
+{
+    uint32_t id;
+    uint32_t rel_off;       // UINT32_MAX for __FLT_EVAL_METHOD__
+    uint32_t length;
+};
+
+typedef struct TapePermPredefSlot TapePermPredefSlot;
+struct TapePermPredefSlot
+{
+    uint32_t hash;
+    uint32_t info;
+};
+
 // One node of the Layer 4 preamble snapshot trie.
 typedef struct TapePreambleSnap TapePreambleSnap;
 struct TapePreambleSnap
@@ -148,18 +203,18 @@ struct TapePreambleSnap
     uint32_t step_val_len;
     // 128-bit bloom filter of every undefined identifier queried via #ifdef/#ifndef/defined() up through this snap.
     uint64_t missing_bloom[2];
+    // 4096-bit bloom filter of every identifier referenced as token/macro/binding/tag up through this snap.
+    uint64_t seen_ident_bloom[64];
 
     // Blob base inside cache->blob_pool.
     uint64_t blob_offset;
     uint64_t blob_bytes;
 
-    // TapeIdents summary.
+    // Sparse active TapeSlot/macro_of snapshot summary (#4638).
     uint32_t id_count;
-    uint32_t id_capacity;
-    uint32_t id_bytes_used;
-    uint32_t id_slots_off;
-    uint32_t id_slot_of_off;
-    uint32_t id_bytes_off;
+    uint32_t snap_slot_count;
+    uint32_t snap_slots_off;
+    uint32_t perm_predef_count;
 
     // TapeFront summary.
     uint32_t keyword_count;
@@ -262,9 +317,11 @@ struct TapePreambleSnap
     uint32_t cc_calls;
     uint32_t cc_last;
     uint32_t cc_last_sizeof_type;
-    uint32_t cc_bindings_off;
+    uint32_t cc_bind_count;
+    uint32_t cc_binds_off;
+    uint32_t cc_tag_count;
     uint32_t cc_tags_off;
-    uint32_t cc_tag_marks_off;
+    uint32_t cc_global_count;
     uint32_t cc_globals_off;
     uint32_t cc_types_off;
     uint32_t cc_type_classes_off;
@@ -385,11 +442,10 @@ struct TapeHeaderDep
     uint8_t name16[16];     // zero-padded first 16 bytes (matches TapeSlot.name directly)
     uint32_t name_hash;     // precomputed tape_ident_name_hash
     uint32_t name_off;      // offset in cache->names
+    uint32_t perm_id;       // permanent lane TapeIdents id (direct O(1) macro_of[perm_id], #4638)
     uint16_t name_len;
-    uint16_t name_sym;      // dense symbol id in [1..BUSTER_TAPE_CACHE_SYM_MAX-1] for O(1) unit_sym_map (0 = unmapped)
     uint8_t exact;          // 0: existence only (#ifdef/#ifndef/defined/guard); 1: exact macro definition hash
     uint8_t flags;          // bit 0: MAY_PREDEF (name_len >= 2 && name[0] == '_')
-    uint16_t pad;
 };
 
 // Layer 5: unique identifier spelling referenced by a cached header's tokens, macro ops, or guards.
@@ -399,10 +455,10 @@ struct TapeHeaderIdent
     uint8_t name16[16];     // zero-padded first 16 bytes (matches TapeSlot.name directly)
     uint32_t name_hash;     // precomputed tape_ident_name_hash
     uint32_t name_off;      // offset in cache->names
+    uint32_t perm_id;       // permanent lane TapeIdents id (#4638)
     uint16_t name_len;
-    uint16_t name_sym;      // dense symbol id in [1..BUSTER_TAPE_CACHE_SYM_MAX-1] for O(1) unit_sym_map (0 = unmapped)
     uint8_t flags;          // BUSTER_HIDENT_*
-    uint8_t pad[3];
+    uint8_t pad;
 };
 
 // Per-unit cached macro definition hash (keyed by generation to avoid per-unit memset).
@@ -419,7 +475,7 @@ typedef struct TapeHeaderSubFile TapeHeaderSubFile;
 struct TapeHeaderSubFile
 {
     uint32_t cache_file;     // index in cache->files
-    uint32_t guard_local_id; // local ident index (UINT32_MAX if no guard)
+    uint32_t guard_id;       // permanent lane ident id (0 if no guard)
     uint8_t system;
     uint8_t once;
     uint8_t pad[2];
@@ -438,10 +494,11 @@ struct TapeHeaderSubDep
 typedef struct TapeHeaderMacroOp TapeHeaderMacroOp;
 struct TapeHeaderMacroOp
 {
-    uint32_t name_local_id; // index in entry->idents
+    uint32_t name_id;       // permanent lane ident id (#4638)
+    uint32_t name_hash;     // precomputed tape_ident_name_hash
     uint32_t a;             // LAZY: text offset in front_span; BODY: offset in entry body arrays
     uint32_t b;             // LAZY: index in entry->sub_files; BODY: body_count
-    uint32_t param_off;     // BODY: offset in entry param_local_ids
+    uint32_t param_off;     // BODY: offset in entry param_ids
     uint32_t plain;         // BODY: FrontMacro.plain
     uint32_t used;          // BODY: FrontMacro.used
     uint8_t op_kind;        // BUSTER_TAPE_HOP_*
@@ -459,7 +516,7 @@ struct TapeHeaderEntry
     uint32_t end_offset;        // END_INCLUDE: byte offset of '#' of #include; END_EOF: 0
     uint32_t start_cond_sig;    // packed conditional depth + else_seen + guard_state + guard_depth_rel
     uint32_t end_cond_sig;      // END_INCLUDE: packed conditional/guard state at end_offset
-    uint32_t end_guard_lid;     // END_INCLUDE: local ident id of file->guard_candidate (UINT32_MAX if none)
+    uint32_t end_guard_id;      // END_INCLUDE: permanent ident id of file->guard_candidate (0 if none)
     uint8_t system;
     uint8_t valid;
     uint8_t end_kind;           // BUSTER_TAPE_HEND_EOF or BUSTER_TAPE_HEND_INCLUDE
@@ -480,7 +537,8 @@ struct TapeHeaderEntry
     uint32_t inc_dir_way;           // info->directory for "..." quotes, UINT32_MAX for <...>
     uint8_t inc_system;
     uint8_t inc_edge_only;          // 1: 0-byte immediate #include edge (no blob payload)
-    uint16_t fail_neg_sym;          // CDCL watched literal: dense name_sym of a negative dep / non-colliding ident
+    uint16_t pad_inc;
+    uint32_t fail_neg_id;           // CDCL watched literal: permanent ident id of a negative dep / non-colliding ident
 
     uint64_t blob_offset;
     uint32_t dep_count;
@@ -513,10 +571,8 @@ struct TapeHeaderEntry
     uint32_t strings_off;
     uint32_t string_bytes_off;
     uint32_t nc_bloom_count;        // count of (TOKEN | OP_NOCOLLIDE) idents for upfront 8-wide bloom check
-    uint32_t nc_predef_count;       // subset of (TOKEN | OP_NOCOLLIDE) idents with BUSTER_HIDENT_MAY_PREDEF
     uint32_t nc_hashes_off;         // uint32_t[nc_bloom_count]
-    uint32_t nc_lids_off;           // uint16_t[nc_bloom_count]
-    uint32_t nc_predef_lids_off;    // uint16_t[nc_predef_count]
+    uint32_t nc_ids_off;            // uint32_t[nc_bloom_count] permanent lane ident ids (#4638)
 };
 
 // Layer 5b: AVX-512 bloom-indexed conditional-dispatch header (for unguarded multi-include headers).
@@ -525,22 +581,15 @@ struct TapeHeaderEntry
 typedef struct TapeCondBlock TapeCondBlock;
 struct TapeCondBlock
 {
-    uint8_t pos_name16[16];
-    uint8_t neg_name16[16];
     uint32_t pos_hash;
-    uint32_t pos_off;
-    uint16_t pos_len;
-    uint16_t pos_sym;
+    uint32_t pos_id;                // permanent lane ident id (#4638)
     uint32_t neg_hash;
-    uint32_t neg_off;
-    uint16_t neg_len;
-    uint16_t neg_sym;
+    uint32_t neg_id;                // permanent lane ident id (0 if no neg)
     uint32_t body_start;
     uint32_t body_end;
-    uint8_t pos_predef;
-    uint8_t neg_predef;
     uint8_t has_neg;
     uint8_t item_slot;
+    uint16_t pad;
 };
 
 typedef struct TapeCondItem TapeCondItem;
@@ -560,16 +609,9 @@ struct TapeCondHeader
     uint32_t items_off;
     uint32_t blocks_off;
     uint32_t pos_hashes_off;
-    uint32_t predef_count;
-    uint32_t predef_idxs_off;
     uint64_t blob_offset;
     uint32_t du_count;              // >0: every CH_SPAN contains only simple #define/#undef over these symbols
-    uint8_t du_predef[BUSTER_TAPE_CH_DU_MAX];
-    uint16_t du_syms[BUSTER_TAPE_CH_DU_MAX];
-    uint32_t du_hashes[BUSTER_TAPE_CH_DU_MAX];
-    uint32_t du_offs[BUSTER_TAPE_CH_DU_MAX];
-    uint16_t du_lens[BUSTER_TAPE_CH_DU_MAX];
-    uint8_t du_name16[BUSTER_TAPE_CH_DU_MAX][16];
+    uint32_t du_ids[BUSTER_TAPE_CH_DU_MAX];
 };
 
 // Layer 5: per-lane transient recorder state active while recording one header.
@@ -795,17 +837,11 @@ struct TapeHeaderDecl
     uint32_t rodata_off;
     uint32_t no_tag_slots_off;
 
-    // Compact packed replay tables for O(active) + 8-wide AVX-512 bloom Layer 5/6 replay.
-    uint32_t active_count;
-    uint32_t tok_only_count;
-    uint32_t tok_predef_count;
+    // Compact direct-perm_id replay tables for zero-translation Layer 6 replay (#4638).
     uint32_t td_check_count;
-    uint32_t active_lids_off;
-    uint32_t tok_only_hashes_off;
-    uint32_t tok_only_lids_off;
-    uint32_t tok_predef_lids_off;
+    uint32_t need_ids_off;          // uint32_t[need_count] permanent lane ident ids
     uint32_t td_check_hashes_off;
-    uint32_t td_check_lids_off;
+    uint32_t td_check_ids_off;      // uint32_t[td_check_count] permanent lane ident ids
 
     uint8_t declared_alignment;
     uint8_t underaligned_members;
@@ -898,12 +934,9 @@ struct TapeDeclRec
     TapeDeclGlobal global_writes[BUSTER_TAPE_DECL_WRITES_MAX];
     TapeDeclTagComplete tag_completes[64];
     uint32_t tag_complete_bases[64];
-    uint16_t active_lids[BUSTER_TAPE_HREC_IDENTS_MAX];
-    uint32_t tok_only_hashes[BUSTER_TAPE_HREC_IDENTS_MAX];
-    uint16_t tok_only_lids[BUSTER_TAPE_HREC_IDENTS_MAX];
-    uint16_t tok_predef_lids[BUSTER_TAPE_HREC_IDENTS_MAX];
+    uint32_t need_perm_ids[BUSTER_TAPE_HREC_IDENTS_MAX];
     uint32_t td_check_hashes[BUSTER_TAPE_HREC_IDENTS_MAX];
-    uint16_t td_check_lids[BUSTER_TAPE_HREC_IDENTS_MAX];
+    uint32_t td_check_ids[BUSTER_TAPE_HREC_IDENTS_MAX];
 };
 
 typedef struct TapeCacheNameSlot TapeCacheNameSlot;
@@ -980,7 +1013,7 @@ struct CTapeLaneCache
     uint8_t header_whole_taints[BUSTER_TAPE_CACHE_FILES_MAX];  // whole-header taints per cache_file (>= 2 falls back to slices)
     uint16_t header_hits_cf[BUSTER_TAPE_CACHE_FILES_MAX];
     uint16_t header_misses_cf[BUSTER_TAPE_CACHE_FILES_MAX];
-    uint16_t file_guard_sym[BUSTER_TAPE_CACHE_FILES_MAX];      // dense name_sym of file's include guard (0: unknown)
+    uint32_t file_guard_id[BUSTER_TAPE_CACHE_FILES_MAX];       // permanent lane ident id of file's include guard (0: unknown)
     uint8_t header_route[BUSTER_TAPE_CACHE_FILES_MAX];         // 0: normal, 1: step-0 reportable bail, 2: step-0 non-reportable bail
     uint8_t header_route_way_sys[BUSTER_TAPE_CACHE_FILES_MAX];
     const char* header_route_reason[BUSTER_TAPE_CACHE_FILES_MAX];
@@ -990,7 +1023,6 @@ struct CTapeLaneCache
     uint32_t* hrec_id_map;                                     // scratch [BUSTER_TAPE_HREC_IDENTS_MAX]
     uint32_t* hrec_ident_hash;                                 // scratch [8192] for commit-time ident dedup (gen<<16 | (local+1))
     TapeCacheMacroHash* macro_hashes;                          // [BUSTER_TAPE_CACHE_MACRO_HASHES] per-unit cached macro hashes
-    uint64_t* unit_sym_map;                                    // [BUSTER_TAPE_CACHE_SYM_MAX] ((uint64_t)unit_gen << 32) | unit_ident_id
     uint64_t* unit_cf_to_info;                                 // [BUSTER_TAPE_CACHE_FILES_MAX] ((uint64_t)unit_gen << 32) | info_idx
 
     // Layer 6: TapeCC file-scope declaration delta cache.
@@ -1036,10 +1068,33 @@ struct CTapeLaneCache
     // Persistent lane-private inline assembly template cache (zero pages faulted when unused, #4637).
     TapeAsmCache* asm_cache;
 
-    // Deferred differential TapeIdents & TapeCC reset state for multi-TU lane reuse (#4638).
-    uint32_t dirty_ident_count;
-    uint32_t dirty_ident_cap;
-    uint32_t dirty_snap_idx;
+    // Persistent monotonic lane TapeIdents + sparse TapeCC dirty tracking (#4638).
+    TapeIdents perm_idents;
+    bool perm_ready;
+    bool perm_need_reset;
+    bool perm_snap_mutated;
+    bool cc_dirty_overflow;
+    uint32_t perm_keyword_count;
+    uint32_t perm_id_defined;
+    uint32_t perm_id_va_args;
+    uint32_t perm_id_va_opt;
+    uint32_t perm_dirty_count;
+    uint32_t perm_active_snap;
+    uint32_t perm_snap_dirty_mark;
+    uint32_t perm_snap_macro_count;
+    uint32_t perm_predef_count;
+    uint8_t perm_kw_kinds[256];
+    TapePermPredef perm_predefs[BUSTER_TAPE_CACHE_PERM_PREDEFS_MAX];
+    TapePermPredefSlot perm_predef_slots[BUSTER_TAPE_CACHE_PREDEF_SLOTS];
+    uint32_t* perm_dirty_ids;
+    uint32_t* perm_macro_of;
+    uint32_t* cc_dirty_bind_ids;
+    uint32_t cc_dirty_bind_count;
+    uint32_t* cc_dirty_tag_ids;
+    uint32_t cc_dirty_tag_count;
+    uint32_t* cc_dirty_global_ids;
+    uint32_t cc_dirty_global_count;
+    uint32_t cc_active_snap;
     uint32_t cc_dirty_id_n;
     uint32_t cc_dirty_type_count;
     uint32_t cc_dirty_enum_type_count;
@@ -1097,6 +1152,23 @@ static inline bool tape_cache_bloom_has(const uint64_t bloom[2], const uint8_t* 
     const uint64_t h = tape_cache_bloom_hash(s, len);
     const uint32_t b0 = (uint32_t)h & 127u;
     const uint32_t b1 = (uint32_t)(h >> 16) & 127u;
+    return ((bloom[b0 >> 6] >> (b0 & 63u)) & 1u) != 0 && ((bloom[b1 >> 6] >> (b1 & 63u)) & 1u) != 0;
+}
+
+static inline void tape_cache_seen_bloom_set(uint64_t bloom[64], const uint8_t* s, uint32_t len)
+{
+    const uint64_t h = tape_cache_bloom_hash(s, len);
+    const uint32_t b0 = (uint32_t)h & 4095u;
+    const uint32_t b1 = (uint32_t)(h >> 16) & 4095u;
+    bloom[b0 >> 6] |= UINT64_C(1) << (b0 & 63u);
+    bloom[b1 >> 6] |= UINT64_C(1) << (b1 & 63u);
+}
+
+static inline bool tape_cache_seen_bloom_has(const uint64_t bloom[64], const uint8_t* s, uint32_t len)
+{
+    const uint64_t h = tape_cache_bloom_hash(s, len);
+    const uint32_t b0 = (uint32_t)h & 4095u;
+    const uint32_t b1 = (uint32_t)(h >> 16) & 4095u;
     return ((bloom[b0 >> 6] >> (b0 & 63u)) & 1u) != 0 && ((bloom[b1 >> 6] >> (b1 & 63u)) & 1u) != 0;
 }
 
@@ -1238,13 +1310,16 @@ static void tape_cache_snaps_reset(CTapeLaneCache* cache)
     memset(cache->header_whole_taints, 0, sizeof(cache->header_whole_taints));
     memset(cache->header_hits_cf, 0, sizeof(cache->header_hits_cf));
     memset(cache->header_misses_cf, 0, sizeof(cache->header_misses_cf));
-    memset(cache->file_guard_sym, 0, sizeof(cache->file_guard_sym));
+    memset(cache->file_guard_id, 0, sizeof(cache->file_guard_id));
     memset(cache->header_route, 0, sizeof(cache->header_route));
     memset(cache->header_route_way_sys, 0, sizeof(cache->header_route_way_sys));
     memset(cache->header_route_reason, 0, sizeof(cache->header_route_reason));
     memset(cache->header_next, 0, sizeof(cache->header_next));
     cache->blob_used = 0;
-    cache->dirty_snap_idx = UINT32_MAX;
+    cache->cc_builtin_ids_len = 0u;
+    cache->perm_active_snap = UINT32_MAX;
+    cache->perm_snap_mutated = true;
+    cache->cc_active_snap = UINT32_MAX;
 }
 
 static bool tape_cache_edge_seen(CTapeLaneCache* cache, uint32_t parent, uint8_t kind, uint8_t angled, const uint8_t* name, uint32_t nlen, const uint8_t* val, uint32_t vlen)
@@ -1394,6 +1469,8 @@ static void tape_cache_options_sync(CTapeLaneCache* cache, const CTapeRequest* r
             cache->asm_cache->used = 0u;
         }
         tape_cache_snaps_reset(cache);
+        cache->perm_need_reset = true;
+        cache->cc_dirty_overflow = true;
         cache->predef.valid = false;
         cache->predef.src_pool_offset = 0;
         cache->predef.src_pool_len = 0;
@@ -1609,28 +1686,11 @@ static void tape_cache_snap_index(CTapeLaneCache* cache, uint32_t snap_idx)
     }
 }
 
-// Check whether `name[0..len)` appears anywhere in `snap`'s compact live TapeSlot list (exact scan; only runs when deferred_count > 0).
+// Check whether `name[0..len)` appeared anywhere in `snap` (512-bit sound bloom filter; O(1), #4638).
 static bool tape_cache_snap_has_ident(const CTapeLaneCache* cache, const TapePreambleSnap* snap, const uint8_t* name, uint32_t len)
 {
-    bool found = false;
-    if (len != 0 && len <= BUSTER_TAPE_IDENT_LENGTH_MAX && snap->id_count != 0)
-    {
-        const uint8_t* const blob = cache->blob_pool + snap->blob_offset;
-        const TapeSlot* const live = (const TapeSlot*)(blob + snap->id_slots_off);
-        const uint8_t* const bytes = blob + snap->id_bytes_off;
-        const __m128i key = _mm256_castsi256_si128(tape_ident_first32(name, len));
-        for (uint32_t i = 0; i < snap->id_count; i += 1u)
-        {
-            if (live[i].length == len &&
-                _mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)live[i].name)) == 0 &&
-                (len <= 16u || memcmp(bytes + live[i].text + 16u, name + 16u, len - 16u) == 0))
-            {
-                found = true;
-                break;
-            }
-        }
-    }
-    return found;
+    (void)cache;
+    return len != 0u && len <= BUSTER_TAPE_IDENT_LENGTH_MAX && tape_cache_seen_bloom_has(snap->seen_ident_bloom, name, len);
 }
 
 static inline bool tape_cache_is_id_start(uint8_t c)

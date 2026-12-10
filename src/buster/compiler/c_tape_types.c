@@ -962,6 +962,59 @@ static __attribute__((noinline)) void tape_cc_frame_list(TapeCC* cc, uint32_t id
     }
 }
 
+#if BUSTER_TAPE_CACHE
+static __attribute__((noinline, cold)) void tape_cc_mark_bind_dirty(TapeCC* cc, uint32_t ident)
+{
+    CTapeLaneCache* const cache = cc->lane_cache;
+    if (cache != NULL)
+    {
+        if (__builtin_expect(cache->cc_dirty_bind_count < BUSTER_TAPE_CACHE_CC_DIRTY_MAX, 1))
+        {
+            cache->cc_dirty_bind_ids[cache->cc_dirty_bind_count] = ident;
+            cache->cc_dirty_bind_count += 1u;
+        }
+        else
+        {
+            cache->cc_dirty_overflow = true;
+        }
+    }
+}
+
+static __attribute__((noinline, cold)) void tape_cc_mark_tag_dirty(TapeCC* cc, uint32_t ident)
+{
+    CTapeLaneCache* const cache = cc->lane_cache;
+    if (cache != NULL)
+    {
+        if (__builtin_expect(cache->cc_dirty_tag_count < BUSTER_TAPE_CACHE_CC_DIRTY_MAX, 1))
+        {
+            cache->cc_dirty_tag_ids[cache->cc_dirty_tag_count] = ident;
+            cache->cc_dirty_tag_count += 1u;
+        }
+        else
+        {
+            cache->cc_dirty_overflow = true;
+        }
+    }
+}
+
+static __attribute__((noinline, cold)) void tape_cc_mark_global_dirty(TapeCC* cc, uint32_t ident)
+{
+    CTapeLaneCache* const cache = cc->lane_cache;
+    if (cache != NULL)
+    {
+        if (__builtin_expect(cache->cc_dirty_global_count < BUSTER_TAPE_CACHE_CC_DIRTY_MAX, 1))
+        {
+            cache->cc_dirty_global_ids[cache->cc_dirty_global_count] = ident;
+            cache->cc_dirty_global_count += 1u;
+        }
+        else
+        {
+            cache->cc_dirty_overflow = true;
+        }
+    }
+}
+#endif
+
 static inline void tape_cc_bind(TapeCC* cc, uint32_t ident, TapeValue value)
 {
     if (cc->scope_depth != 0)
@@ -977,22 +1030,31 @@ static inline void tape_cc_bind(TapeCC* cc, uint32_t ident, TapeValue value)
             tape_cc_bail(cc, "the scopes' undo records are full");
         }
     }
+#if BUSTER_TAPE_CACHE
+    else
+    {
+        if (__builtin_expect(cc->lane_cache != NULL && cc->bindings[ident].kind == TAPE_VALUE_NONE, 0))
+        {
+            tape_cc_mark_bind_dirty(cc, ident);
+        }
+#if !BUSTER_TAPE_VARIANT
+        if (__builtin_expect(value.kind == TAPE_VALUE_TYPEDEF && cc->lane_cache != NULL, 0))
+        {
+            const TapeIdents* const names = cc->tape->names;
+            const uint32_t th = tape_ident_slot_hash(names, names->slots + names->slot_of[ident]);
+            const uint32_t b0 = th & 4095u;
+            const uint32_t b1 = (th >> 12) & 4095u;
+            cc->typedef_bloom[b0 >> 6] |= UINT64_C(1) << (b0 & 63u);
+            cc->typedef_bloom[b1 >> 6] |= UINT64_C(1) << (b1 & 63u);
+        }
+#endif
+    }
+#endif
     cc->bindings[ident] = value;
     if (value.kind == TAPE_VALUE_IND_SLOT || (value.kind == TAPE_VALUE_LOCAL && value.reg == TAPE_RBP))
     {
         tape_cc_frame_list(cc, ident);
     }
-#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
-    if (__builtin_expect(value.kind == TAPE_VALUE_TYPEDEF && cc->lane_cache != NULL && cc->scope_depth == 0, 0))
-    {
-        const TapeIdents* const names = cc->tape->names;
-        const uint32_t th = tape_ident_slot_hash(names, names->slots + names->slot_of[ident]);
-        const uint32_t b0 = th & 4095u;
-        const uint32_t b1 = (th >> 12) & 4095u;
-        cc->typedef_bloom[b0 >> 6] |= UINT64_C(1) << (b0 & 63u);
-        cc->typedef_bloom[b1 >> 6] |= UINT64_C(1) << (b1 & 63u);
-    }
-#endif
 }
 
 static void tape_cc_bind_tag(TapeCC* cc, uint32_t ident, uint32_t type)
@@ -1016,6 +1078,12 @@ static void tape_cc_bind_tag(TapeCC* cc, uint32_t ident, uint32_t type)
             tape_cc_bail(cc, "the scopes' undo records are full");
         }
     }
+#if BUSTER_TAPE_CACHE
+    else if (__builtin_expect(cc->lane_cache != NULL && cc->tags[ident] == 0u, 0))
+    {
+        tape_cc_mark_tag_dirty(cc, ident);
+    }
+#endif
     cc->tags[ident] = type;
     cc->tag_marks[ident] = made;
 #if BUSTER_TAPE_DWARF

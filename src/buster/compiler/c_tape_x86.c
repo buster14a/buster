@@ -1343,12 +1343,12 @@ struct TapeCC
     uint32_t typeof_wanted_window;
     uint32_t windows;          // the windows tape_cc_refill has moved to: a declaration's tokens still where they were
 #if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
-    CTapeLaneCache* lane_cache;
     uint32_t decl_rec_ridx;
     bool decl_rec_active;
     uint64_t typedef_bloom[64]; // 4096-bit monotonic L1D bloom filter of file-scope typedef name hashes
 #endif
 #if BUSTER_TAPE_CACHE
+    CTapeLaneCache* lane_cache;
     uint32_t census_marked_count;
     uint32_t census_marked[12]; // exact ids marked with BUSTER_TAPE_CENSUS_SPECIAL for O(1) cached reset (#4638)
 #endif
