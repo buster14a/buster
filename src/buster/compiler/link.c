@@ -126,7 +126,10 @@ typedef uint32_t FixupId;
 #define BUSTER_LINK_CLASS_DATA_RELRO 11
 #define BUSTER_LINK_CLASS_DATA 12
 #define BUSTER_LINK_CLASS_BSS 13
-#define BUSTER_LINK_CLASS_COUNT 14
+// Exception tables (#4701): LSDA bytes a personality reads through an FDE's augmentation, .gcc_except_table in
+// an object. In an executable they go to .rodata, which nothing parses as frames.
+#define BUSTER_LINK_CLASS_EXCEPT_TABLE 14
+#define BUSTER_LINK_CLASS_COUNT 15
 // An atom's alignment is at most 2^this: 4 GB.
 #define BUSTER_LINK_MAX_ALIGNMENT_LOG2 32
 // The unit of an atom that merges several units' input sections (a foreign link's section of a name that __start_ and

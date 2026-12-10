@@ -416,6 +416,14 @@ static const ObjectSectionFormat object_class_sections[BUSTER_LINK_CLASS_COUNT] 
         .flags = SHF_WRITE | SHF_ALLOC,
         .entry_size = 0,
     },
+    // LSDA bytes (#4701), as clang's .gcc_except_table.
+    [BUSTER_LINK_CLASS_EXCEPT_TABLE] = {
+        .name = ".gcc_except_table",
+        .name_length = sizeof(".gcc_except_table") - 1,
+        .type = SHT_PROGBITS,
+        .flags = SHF_ALLOC,
+        .entry_size = 0,
+    },
 };
 
 // The relocation each fixup kind names (the table in docs/object-writer-and-linker.md, "Representation").

@@ -97,6 +97,9 @@ static const char* const check_tier1_call_kind_names[CHECK_TIER1_CALL_KIND_COUNT
 // A function whose indirect branches' targets Tier 0 marks (#3570, Tier0Function.branch_tracking): labels, or
 // __builtin_setjmp.
 #define BUSTER_CHECK_TIER1_TRACKED 4u
+// A function with cleanup landing pads (#4701, Tier0Function.eh_pads), whose exception-object entries Tier 1's
+// lowering doesn't take: Tier 0's pads and LSDA are its code's alone.
+#define BUSTER_CHECK_TIER1_EH_PADS 5u
 #define BUSTER_CHECK_TIER1_ARENA_RESERVE 1u
 #define BUSTER_CHECK_TIER1_ARENA_OUTPUT 2u
 #define BUSTER_CHECK_TIER1_FRAME_PUBLICATION 1u

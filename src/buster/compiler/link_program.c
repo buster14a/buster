@@ -1967,9 +1967,9 @@ static LinkCapacity link_program_capacity(LinkProgramOptions options)
     const uint32_t variables = options.globals + options.thread_locals;
     LinkCapacity result = {
         .names = options.functions + variables + hooks + 16,
-        .atoms = options.functions + variables + hooks + 4 * options.units + 11,
+        .atoms = options.functions + variables + hooks + 5 * options.units + 11,
         .symbols = options.functions + variables + hooks + options.units * options.strings + 17 + (options.shared ? options.functions + 2 : 0),
-        .fixups = 13 * options.functions + options.globals + 3 * hooks + 68,
+        .fixups = 13 * options.functions + options.globals + 3 * hooks + 68 + options.units,
         .wide_addends = BUSTER_LINK_PROGRAM_FAR_POINTERS,
     };
     return result;
