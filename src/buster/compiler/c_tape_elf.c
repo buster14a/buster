@@ -358,14 +358,6 @@ static bool tape_object_init(TapeCompiled* compiled, TapeArena* arena, const Tap
             ok = ok && compiled->sections[s].bytes != NULL && compiled->relocs[s] != NULL;
         }
     }
-    // Four empty strings reserve the strings section's start (#4849): a PC32 relocation to a literal at offset 0
-    // would carry addend -4 against the (mergeable) section symbol, which a merging linker reads as before the
-    // section; at offset 4 and past, its lookup lands inside the section, as clang's per-string symbols' do.
-    if (ok && compiled->sections[TAPE_SECTION_STRINGS].bytes != NULL)
-    {
-        memset(compiled->sections[TAPE_SECTION_STRINGS].bytes, 0, 4u);
-        compiled->sections[TAPE_SECTION_STRINGS].used = 4u;
-    }
     compiled->reloc_capacity = reloc_cap;
     compiled->syms = ls != NULL ? (TapeObjSym*)ls->syms
                    : (compact ? (TapeObjSym*)tape_arena_bump(arena, (uint64_t)sym_cap * sizeof(TapeObjSym), 64u)
@@ -498,6 +490,49 @@ static __attribute__((noinline, cold)) uint32_t tape_object_extra_section(TapeCo
 
 static inline void tape_object_reloc(TapeCompiled* compiled, uint32_t section, uint64_t offset, uint32_t sym, int64_t addend, uint32_t type)
 {
+    // A reference to a string literal (#4849): through a local symbol of its own at its start in the mergeable
+    // strings section, as clang's .L.str is, never the section symbol at an offset (merging moves offsets). The
+    // symbol is made at its first reference (a literal no code names gets none); an unmerged unit keeps the
+    // section symbol, whose offsets merging won't move.
+    if (!compiled->strings_unmerged && sym == compiled->section_syms[TAPE_SECTION_STRINGS] && (type == R_X86_64_PC32 || type == R_X86_64_64))
+    {
+        const TapeSectionBytes* const strings = compiled->sections + TAPE_SECTION_STRINGS;
+        const int64_t bias = type == R_X86_64_PC32 ? 4 : 0;
+        const int64_t target = addend + bias;
+        if (target >= 0 && (uint64_t)target < strings->used)
+        {
+            uint64_t start = (uint64_t)target;
+            while (start > 0 && strings->bytes[start - 1u] != 0)
+            {
+                start -= 1u;
+            }
+            uint32_t literal = 0;
+            for (uint32_t i = 1; i < compiled->sym_count && literal == 0; i += 1)
+            {
+                const TapeObjSym* const candidate = compiled->syms + i;
+                literal = candidate->section == TAPE_SECTION_STRINGS && (candidate->flags & BUSTER_TAPE_SYM_SECTION) == 0 && candidate->value == start ? i : 0;
+            }
+            if (literal == 0)
+            {
+                literal = tape_object_symbol(compiled, 0, 0, BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_DEFINED);
+                if (literal == 0)
+                {
+                    compiled->bail = "the symbol table is full";
+                    return;
+                }
+                uint64_t end = start;
+                while (end < strings->used && strings->bytes[end] != 0)
+                {
+                    end += 1u;
+                }
+                compiled->syms[literal].section = (uint8_t)TAPE_SECTION_STRINGS;
+                compiled->syms[literal].value = start;
+                compiled->syms[literal].size = (uint32_t)(end + 1u - start);
+            }
+            sym = literal;
+            addend = target - bias - (int64_t)start;
+        }
+    }
     const uint32_t count = compiled->reloc_counts[section];
     if (count < compiled->reloc_capacity)
     {
@@ -1605,8 +1640,7 @@ static bool tape_object_finish(TapeCompiled* compiled)
         {
             const uint32_t e = elf_of[s];
             contents[e] = compiled->sections[s].bytes;
-            // The reserved prefix alone (#4849) is no strings section.
-            sizes[e] = s == TAPE_SECTION_STRINGS && compiled->sections[s].used <= 4u ? 0 : compiled->sections[s].used;
+            sizes[e] = compiled->sections[s].used;
             if (elf_rela_of[s] != 0)
             {
                 contents[elf_rela_of[s]] = relas[s];
