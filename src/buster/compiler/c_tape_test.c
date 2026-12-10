@@ -1512,6 +1512,63 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "a void pointer's dereference cast to void (-Wvoid-ptr-dereference, #4730)",
+        .source = "long run(long x)\n{\n    void* p = &x;\n    (void)*p;\n    return x;\n}\n",
+        .reason = "-Wvoid-ptr-dereference",
+        .loud = true,
+    },
+    {
+        .name = "a conditional of a void pointer and a function pointer (-Wpointer-type-mismatch, #4730)",
+        .source = "static long g(void)\n{\n    return 1;\n}\nlong run(long x)\n{\n    void* p = &x;\n    long (*c)(void) = g;\n    return (x ? p : c) != 0;\n}\n",
+        .reason = "-Wpointer-type-mismatch",
+        .loud = true,
+    },
+    {
+        .name = "a char's compound shift by its width (-Wshift-count-overflow, #4730)",
+        .source = "long run(long x)\n{\n    char c = (char)x;\n    c <<= 8;\n    return c;\n}\n",
+        .reason = "-Wshift-count-overflow",
+    },
+    {
+        .name = "a short's compound shift by its width through a pointer (-Wshift-count-overflow, #4730)",
+        .source = "long run(long x)\n{\n    short s = (short)x;\n    short* p = &s;\n    *p >>= 16;\n    return s;\n}\n",
+        .reason = "-Wshift-count-overflow",
+    },
+    {
+        .name = "a local's address cast to long, returned (-Wreturn-stack-address, #4730)",
+        .source = "static long f(void)\n{\n    int y = 0;\n    return (long)&y;\n}\nlong run(long x)\n{\n    return x + (f() != 0);\n}\n",
+        .reason = "-Wreturn-stack-address",
+        .loud = true,
+    },
+    {
+        .name = "a local's address cast to long and back, returned (-Wreturn-stack-address, #4730)",
+        .source = "static int* f(void)\n{\n    int y = 0;\n    return (int*)(long)&y;\n}\nlong run(long x)\n{\n    return x + (f() != 0);\n}\n",
+        .reason = "-Wreturn-stack-address",
+        .loud = true,
+    },
+    {
+        .name = "a const local as a logical operator's operand (-Wconstant-logical-operand, #4730)",
+        .source = "long run(long x)\n{\n    const int c = 5;\n    return x && c;\n}\n",
+        .reason = "-Wconstant-logical-operand",
+        .loud = true,
+    },
+    {
+        .name = "a static const object as a logical operator's operand (-Wconstant-logical-operand, #4730)",
+        .source = "static const int c = 5;\nlong run(long x)\n{\n    return x && c;\n}\n",
+        .reason = "-Wconstant-logical-operand",
+    },
+    {
+        .name = "a returns_nonnull function (-Wtautological-pointer-compare, #4730)",
+        .source = "int* r(void) __attribute__((returns_nonnull));\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "returns_nonnull",
+        .loud = true,
+    },
+    {
+        .name = "pointers to pointers of distinct const compared as a condition (-Wcompare-distinct-pointer-types, #4730)",
+        .source = "long run(long x)\n{\n    long* p = &x;\n    long** v = &p;\n    const long** w = 0;\n    if (w != v)\n        return 1;\n    return 0;\n}\n",
+        .reason = "-Wcompare-distinct-pointer-types",
+        .loud = true,
+    },
+    {
         .name = "the address of a parameter returned (-Wreturn-stack-address)",
         .source_path = "tests/tape/strictness-4331/return-parameter-address.c",
         .reason = "-Wreturn-stack-address",
@@ -9771,6 +9828,7 @@ static bool tape_test_library_builtins(TapeTestPaths* paths, const char* tape_lo
         { "tests/tape/library-builtins/sizeof-pointer.c", "-Wsizeof-pointer-memaccess", 0 },
         { "tests/tape/library-builtins/zero-size.c", "a memset call with a zero size", 0 },
         { "tests/tape/library-builtins/absolute.c", "-Wabsolute-value", 0 },
+        { "tests/tape/library-builtins/complex-absolute.c", "-Wabsolute-value", 0 },
         { "tests/tape/library-builtins/not-called.c", "the address of something that isn't an object", 0 },
     };
     bool ok = true;

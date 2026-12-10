@@ -1076,7 +1076,9 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_pointer_join(TapeCC* cc,
         const uint32_t y = tape_cc_pointee(cc, b);
         const bool to_void = tape_cc_void_pointer(cc, a) || tape_cc_void_pointer(cc, b);
         const uint32_t qualifiers = tape_cc_array_qualifiers(cc, x) | tape_cc_array_qualifiers(cc, y);
-        if (!to_void && !tape_cc_pointees_compatible(cc, a, b))
+        // (A void pointer joins an object's pointer alone: beside a function's it is clang's mismatch too, #4730.)
+        const bool function = tape_cc_class(cc, x) == TAPE_CLASS_FUNCTION || tape_cc_class(cc, y) == TAPE_CLASS_FUNCTION;
+        if ((!to_void || function) && !tape_cc_pointees_compatible(cc, a, b))
         {
             tape_cc_bail_warning(cc, "a conditional between pointers to distinct types (-Wpointer-type-mismatch)");
             type = tape_cc_pointer_to(cc, tape_cc_qualify(cc, BUSTER_TAPE_T_VOID, qualifiers));

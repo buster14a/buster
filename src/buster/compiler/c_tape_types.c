@@ -1535,6 +1535,7 @@ typedef enum TapeAttributeAction
     TAPE_ATTRIBUTE_ARTIFICIAL,
     TAPE_ATTRIBUTE_NONSTRING,
     TAPE_ATTRIBUTE_TYPE,       // a type's attribute the path has nothing to do for (may_alias, cdecl), #3820
+    TAPE_ATTRIBUTE_RETURNS_NONNULL, // its calls compared with null or as truths, which the path doesn't follow (#4730)
     // (#4351: attributes whose arguments or subject clang checks, each ignored otherwise.)
     TAPE_ATTRIBUTE_BARE,       // one that takes no arguments (unused, maybe_unused, noescape, ...)
     TAPE_ATTRIBUTE_HOT,        // hot and cold: a function's alone (BUSTER_TAPE_ATTR_FUNCTION), and not together
@@ -1593,7 +1594,7 @@ static const TapeAttributeName tape_attribute_names[] = {
     { "leaf", TAPE_ATTRIBUTE_FUNCTION },
     { "alloc_size", TAPE_ATTRIBUTE_ALLOC_SIZE },
     { "alloc_align", TAPE_ATTRIBUTE_ALLOC_ALIGN },
-    { "returns_nonnull", TAPE_ATTRIBUTE_BARE },
+    { "returns_nonnull", TAPE_ATTRIBUTE_RETURNS_NONNULL },
     { "returns_twice", TAPE_ATTRIBUTE_FUNCTION },
     { "sentinel", TAPE_ATTRIBUTE_SENTINEL },
     { "artificial", TAPE_ATTRIBUTE_ARTIFICIAL },
@@ -1740,7 +1741,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_attr_lookup(const TapeCC
                 else if (len == 6u && memcmp(name, "packed", 6u) == 0) { action = TAPE_ATTRIBUTE_PACKED; }
                 break;
             case 'r':
-                if (len == 15u && memcmp(name, "returns_nonnull", 15u) == 0) { action = TAPE_ATTRIBUTE_BARE; }
+                if (len == 15u && memcmp(name, "returns_nonnull", 15u) == 0) { action = TAPE_ATTRIBUTE_RETURNS_NONNULL; }
                 else if (len == 13u && memcmp(name, "returns_twice", 13u) == 0) { action = TAPE_ATTRIBUTE_FUNCTION; }
                 break;
             case 's':
@@ -2508,6 +2509,13 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                             case TAPE_ATTRIBUTE_NONSTRING: attributes->flags |= BUSTER_TAPE_ATTR_NONSTRING | BUSTER_TAPE_ATTR_DECLARATION; break;
                             case TAPE_ATTRIBUTE_VECTOR_SIZE: break;
                             case TAPE_ATTRIBUTE_TYPE: break;
+                            case TAPE_ATTRIBUTE_RETURNS_NONNULL:
+                                // A call of such a function compared with null is -Wtautological-pointer-compare's, and
+                                // one as a truth -Wpointer-bool-conversion's: the path keeps no mark for its calls'
+                                // values (#4730; wider: one never so used; glibc's headers use none).
+                                tape_cc_bail_warning(cc, "a returns_nonnull function, whose calls' null comparisons and truths the path doesn't follow");
+                                attributes->flags |= BUSTER_TAPE_ATTR_DECLARATION;
+                                break;
                             default: attributes->flags |= BUSTER_TAPE_ATTR_DECLARATION; break;
                         }
                         if (action == TAPE_ATTRIBUTE_MODE)
