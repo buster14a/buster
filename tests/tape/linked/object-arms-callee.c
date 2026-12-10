@@ -67,6 +67,21 @@ static __attribute__((noinline)) long arms(long x, int i, unsigned u, float f, d
     return h;
 }
 
+// Two results live at once: the first conditional's object while the second is made, in one operation.
+static __attribute__((noinline)) long both(long x, int i, unsigned u, float f, double d, long double e)
+{
+    const __float128 q = quad_of(x);
+    const __float128 r = quad_of(x + 5);
+    const long double g = e * 3;
+    const __int128 w = (__int128)x << 66;
+    long h = 0;
+    h = h * 31 + quad_bits((x & 1 ? i : q) * (x & 2 ? d : r));
+    h = h * 31 + quad_bits((x & 4 ? f : q) - (x & 8 ? u : r));
+    h = h * 31 + extended_bits((x & 1 ? i : e) + (x & 2 ? f : g));
+    h = h * 31 + wide_bits((unsigned __int128)((x & 4 ? i : w) ^ (x & 8 ? (long)u : w + 3)));
+    return h;
+}
+
 // The same with every general register holding a value of the sum around it.
 static __attribute__((noinline)) long pressed(long x, int i, double d)
 {
@@ -84,6 +99,7 @@ long object_arms_run(long x)
     {
         h = h * 31 + arms(x * 1000 + k, (int)(x - k), (unsigned)(x * k), (float)k * 0.5f, (double)x / 3, (long double)k / 7);
         h = h * 31 + pressed(x + k, (int)k, (double)k * 1.25);
+        h = h * 31 + both(x * 7 + k, (int)(k - x), (unsigned)(k * 3), (float)k * 0.25f, (double)k / 5, (long double)x / 9);
     }
     return h;
 }

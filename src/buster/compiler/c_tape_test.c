@@ -476,7 +476,7 @@ static const TapeTestRefusal tape_test_refusals[] = {
     },
     {
         .name = "a const record's member in a slot an earlier block's const scalar had (#4252: the newest local's note)",
-        .source = "char f(int x)\n{\n    {\n        const int a = 3;\n        x += a;\n    }\n    struct S { int a; };\n    const struct S s = { 1000 };\n    char c = s.a;\n    return (char)(c + x);\n}\n",
+        .source = "char f(int x)\n{\n    {\n        const int a = 3;\n        const int* p = &a;\n        x += *p;\n    }\n    struct S { int a; };\n    const struct S s = { 1000 };\n    char c = s.a;\n    return (char)(c + x);\n}\n",
         .reason = "a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)",
         .loud = true,
     },
@@ -11416,6 +11416,8 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
           "    P* parser = &p;\n"
           "    const int e = g((int)x);\n"
           "    unsigned char k = e;\n"
+          "    const int five = g(5);\n"
+          "    unsigned char k5 = five;\n"
           "    const unsigned long long n = 3;\n"
           "    unsigned m = n;\n"
           "    const S8 source = parser->source;\n"
@@ -11426,9 +11428,9 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
           "    const _Bool o = x != 0;\n"
           "    const int message = (o ? 3 : 4) + 300;\n"
           "    unsigned char c = message;\n"
-          "    return k + m + start + pad * 1000 + b + c;\n"
+          "    return k + m + start + pad * 1000 + b + c + k5 * 10000;\n"
           "}\n"
-          , NULL, INT64_C(8080) },
+          , NULL, INT64_C(158080) },
         // A _Float16 constant leaves (#4801: its double's bits were added as an integer); GNU's q constants, hex and
         // decimal, at __float128's limits (c_check_control_input.c's), are glibc's strtof128's bits, as clang's.
         { "a _Float16 constant (#4801)", "-march=x86-64", true, "long run(long x)\n{\n    return x + (long)1.5f16;\n}\n", "a _Float16 constant, a type the path doesn't have" },

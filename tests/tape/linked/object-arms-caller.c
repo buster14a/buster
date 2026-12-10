@@ -5,7 +5,7 @@ long object_arms_run(long x);
 
 int main(void)
 {
-    const int first = object_arms_run(1) != -6327118545577003520L;
-    const int second = object_arms_run(-7) != 7499000328097219827L;
+    const int first = object_arms_run(1) != -2580858666968159285L;
+    const int second = object_arms_run(-7) != 5452858975197094613L;
     return first | second << 1;
 }
