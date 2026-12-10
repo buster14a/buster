@@ -10,3 +10,9 @@ typeof-variably-modified-compound-operand-without-initializer	typeof-variably-mo
 # The operand is evaluated before the declared object's initializer, as Clang orders a declaration's effects.
 typeof-variably-modified-operand-precedes-initializer	typeof-variably-modified-operand-precedes-initializer.c	-	typeof-variably-modified-operand-precedes-initializer
 typeof-fixed-operand-does-not-precede-initializer	typeof-fixed-operand-does-not-precede-initializer.c	-	typeof-fixed-operand-does-not-precede-initializer
+# An ordinary (not compound) operand of variably modified type is evaluated too (#4296): its increments and
+# calls run, before the initializer; with a fixed type it stays unevaluated.
+typeof-variably-modified-postincrement-operand-is-evaluated	typeof-variably-modified-postincrement-operand-is-evaluated.c	-	typeof-variably-modified-postincrement-operand-is-evaluated
+typeof-variably-modified-call-operand-is-evaluated	typeof-variably-modified-call-operand-is-evaluated.c	-	typeof-variably-modified-call-operand-is-evaluated
+typeof-variably-modified-expression-operand-precedes-initializer	typeof-variably-modified-expression-operand-precedes-initializer.c	-	typeof-variably-modified-expression-operand-precedes-initializer
+typeof-fixed-expression-operand-is-unevaluated	typeof-fixed-expression-operand-is-unevaluated.c	-	typeof-fixed-expression-operand-is-unevaluated

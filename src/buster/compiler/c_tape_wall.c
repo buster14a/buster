@@ -14,7 +14,8 @@
 //       comma's left operand (check_input_discarded_set); a volatile one's increment is a read
 //   -Wunused-local-typedef  a block's typedef its scope never names
 //   -Wunused-function, -Wunused-variable, -Wunused-const-variable  a file-scope function or object with internal
-//       linkage that nothing names (a function's own body's call counts), but an inline function's or a `used` one
+//       linkage that nothing names (a function's own body's call counts), but an inline function's or a `used` one,
+//       or one's every declaration is a system header's (#4800)
 //   -Wuninitialized  a plain scalar automatic object read before anything writes it (the full pipeline's first read
 //       before its first write, which its flow analysis then proves), in the order the path compiles, which is the
 //       text's but for a for statement's step: a name the step reads unset must be written on every way through the
@@ -79,6 +80,7 @@
 #define BUSTER_TAPE_WALL_LISTED 0x20u  // in TapeWall.statics
 #define BUSTER_TAPE_WALL_TYPEDEF 0x40u // a block's typedef: its name read as a specifier is its use
 #define BUSTER_TAPE_WALL_MARKED 0x80u  // a file-scope name a declaration of marked unused: never unused (#4673)
+#define BUSTER_TAPE_WALL_SYSTEM 0x200u // (reporting variant) every declaration of a listed static is a system header's (#4800)
 // Above the bits, the uses of it that aren't only its setting, counted: a setting whose value is used counts as one, and
 // a comma or a cast to void that discards it after all takes it back (tape_wall_discarded).
 #define BUSTER_TAPE_WALL_READ 0x100u
@@ -752,6 +754,20 @@ static void tape_wall_initialized(TapeCC* cc, uint32_t ident)
     cc->wall->words[ident] &= ~BUSTER_TAPE_WALL_UNSET;
 }
 
+#if BUSTER_TAPE_REPORT
+// Whether the declaration just read is a system header's, by its last token (`cc->pos - 1`, as the parameter code
+// reads the definition's `{`): the reporting variant's places and origins say so, where the plain variant's front
+// keeps neither. A token in an aliased window (a replay) or one a macro wrote has no place there and counts as a
+// user file's: wider, so the unit leaves.
+static bool tape_wall_declaration_system(const TapeCC* cc)
+{
+    const Tape* const tape = cc->tape;
+    const uint32_t origin = cc->kinds == tape->kinds && cc->pos != 0 && tape->places[cc->pos - 1u] != BUSTER_TAPE_PLACE_NONE ? tape->origins[cc->pos - 1u] :
+                                                                                                                              BUSTER_TAPE_INCLUSION_NONE;
+    return origin < tape->inclusion_count && tape->inclusions[origin].exact != 0 && tape->inclusions[origin].system != 0;
+}
+#endif
+
 // A file-scope declaration of `ident`: a function or an object with internal linkage (`internal`), but an inline
 // function, a `used` one and one any declaration of marks unused (#4673), is listed for the unit's end.
 static void tape_wall_file(TapeCC* cc, uint32_t ident, bool internal, bool is_inline, const TapeAttributes* a, const TapeAttributes* b, bool function)
@@ -768,6 +784,13 @@ static void tape_wall_file(TapeCC* cc, uint32_t ident, bool internal, bool is_in
     else if (internal && !(function && is_inline) && (attributes & BUSTER_TAPE_ATTR_USED) == 0)
     {
         word |= BUSTER_TAPE_WALL_STATIC;
+#if BUSTER_TAPE_REPORT
+        // (A listed static clang never says unused for is one every declaration of which is a system header's
+        // (#4800): a user file's later declaration of it clears the mark.)
+        const bool listed = (word & BUSTER_TAPE_WALL_LISTED) != 0;
+        word &= ~BUSTER_TAPE_WALL_SYSTEM;
+        word |= (!listed || (wall->words[ident] & BUSTER_TAPE_WALL_SYSTEM) != 0) && tape_wall_declaration_system(cc) ? BUSTER_TAPE_WALL_SYSTEM : 0u;
+#endif
         if ((word & BUSTER_TAPE_WALL_LISTED) == 0)
         {
             word |= BUSTER_TAPE_WALL_LISTED;
@@ -906,8 +929,10 @@ static __attribute__((noinline, cold)) void tape_wall_pedantic(TapeCC* cc, const
     }
 }
 
-// The unit's end: a function or an object with internal linkage that nothing named leaves; a unit without a token, with
-// -Wpedantic (-Wempty-translation-unit), leaves for the -Wall variant that reports, which says it.
+// The unit's end: a function or an object with internal linkage that nothing named leaves, unless every declaration
+// of it is a system header's, which clang never says unused for (#4800): the plain variant leaves reportable there as
+// tape_wall_pedantic does, and the reporting variant, which knows each declaration's inclusion, stays; a unit without
+// a token, with -Wpedantic (-Wempty-translation-unit), leaves for the -Wall variant that reports, which says it.
 static void tape_wall_unit_end(TapeCC* cc)
 {
     const TapeWall* const wall = cc->wall;
@@ -928,7 +953,18 @@ static void tape_wall_unit_end(TapeCC* cc)
         {
             if (tape_wall_on(cc, BUSTER_C_TAPE_WALL_UNUSED_FUNCTION | BUSTER_C_TAPE_WALL_UNUSED_VARIABLE | BUSTER_C_TAPE_WALL_UNUSED_CONST_VARIABLE))
             {
+#if BUSTER_TAPE_REPORT
+                // (The reporting variant stays for a system header's unused static (#4800), as clang is quiet there.)
+                if ((word & BUSTER_TAPE_WALL_SYSTEM) == 0)
+                {
+                    tape_cc_bail_warning(cc, "a function or an object with internal linkage nothing names (-Wunused-function, -Wunused-variable, -Wunused-const-variable)");
+                }
+#else
+                // (The plain variant knows no inclusion: it leaves reportable, as tape_wall_pedantic does, and the
+                // reporting variant stays where every declaration is a system header's.)
+                cc->tape->bail_reportable |= cc->bail == NULL && !cc->request->quiet;
                 tape_cc_bail_warning(cc, "a function or an object with internal linkage nothing names (-Wunused-function, -Wunused-variable, -Wunused-const-variable)");
+#endif
             }
         }
     }

@@ -2872,10 +2872,11 @@ static Tier1EmitError tier1_emit_cfg_x87(const IrFunction* function, Tier1EmitRe
     }
     else if (valid && kind == BUSTER_TIER1_X87_TO_INT)
     {
-        // Truncating: the control word saved and loaded with rounding toward zero (RC 11), fistp of 64 bits, the control
-        // word back. An unsigned 64-bit result of 2^63 or more: 2^63 taken away first and its top bit set after (fcmovbe
-        // chooses what to take away, setbe the bit, both from one fucomi with 2^63), as Tier 0's. A narrower result in its
-        // canonical zero-extended storage.
+        // Truncating: the control word saved and loaded with rounding toward zero (RC 11), fistp, the control word
+        // back. An unsigned 64-bit result of 2^63 or more: 2^63 taken away first and its top bit set after (fcmovbe
+        // chooses what to take away, setbe the bit, both from one fucomi with 2^63), as Tier 0's. A signed narrow
+        // result stores at its own width (m16 for 1 byte too, #4804), so out of range takes that width's indefinite
+        // value instead of the 64-bit store's low bits; every narrower result in its canonical zero-extended storage.
         const uint32_t bytes = holes->width;
         const bool is_signed = holes->operation != 0;
         const uint8_t d = holes->destination;
@@ -2907,7 +2908,8 @@ static Tier1EmitError tier1_emit_cfg_x87(const IrFunction* function, Tier1EmitRe
         }
         else
         {
-            records[count++] = tier1_emit_cfg_x87_memory(X86_FORM_FISTP_M64, base, temporary + 8);
+            const uint16_t fistp = is_signed && bytes == 4 ? X86_FORM_FISTP_M32 : is_signed && bytes < 4 ? X86_FORM_FISTP_M16 : X86_FORM_FISTP_M64;
+            records[count++] = tier1_emit_cfg_x87_memory(fistp, base, temporary + 8);
             records[count++] = tier1_emit_cfg_x87_memory(X86_FORM_FLDCW_M16, base, temporary);
             const uint16_t form = bytes == 8 ? X86_FORM_MOV_R64_RM64 : bytes == 4 ? X86_FORM_MOV_R32_RM32 : bytes == 2 ? X86_FORM_MOVZX_R32_RM16 : X86_FORM_MOVZX_R32_RM8;
             records[count++] = (X86Instruction){ .form = form, .reg = d, .rm = base, .mode = BUSTER_X86_MEMORY_BASE, .displacement = temporary + 8 };
