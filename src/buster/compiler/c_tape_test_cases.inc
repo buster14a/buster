@@ -5,6 +5,14 @@
         .source = "#define E\n#define A\n#if defined(A) E && defined A E\nlong a = 10;\n#else\nlong a = 20;\n#endif\nlong run(long x)\n{\n    long r = 1;\n#if 0\n    r = 3;\n#else/* after */\n    r = 1;\n#endif\n    return a + r + x;\n}\n",
     },
     {
+        .name = "a valid unreferenced static nodebug function of the user's own, compiled at its definition (#4718)",
+        .argument = 5,
+        .expected = 46,
+        .source = "static int __attribute__((__nodebug__)) four(int x) { return x * 4; }\n"
+                  "static int __attribute__((__nodebug__)) six(int x) { return x + 1; }\n"
+                  "long run(long x) { return four((int)x) + 26; }\n",
+    },
+    {
         .name = "a wide literal whose prefix ends a front segment: the literal is the stopped call's (#4677)",
         .argument = 5,
         .expected = 103,

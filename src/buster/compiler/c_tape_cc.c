@@ -7748,6 +7748,32 @@ static __attribute__((noinline, cold)) void tape_cc_materialize_raw_func(TapeCC*
     }
 }
 
+// Whether the token at the current position was written in a system header (#4718, TapeSysTrans): the last
+// transition at or before its global sequence number, or the initial kind where there is none. A tape with no
+// transitions reads as the user's own file throughout, so its bodies are checked where they stand.
+static __attribute__((noinline, cold)) bool tape_cc_system_token(TapeCC* cc)
+{
+    const Tape* const tape = cc->tape;
+    const uint64_t seq = tape->sys_base + cc->pos;
+    uint8_t system = tape->sys_initial;
+    uint32_t lo = 0;
+    uint32_t hi = tape->sys_trans_count;
+    while (lo < hi)
+    {
+        const uint32_t mid = lo + (hi - lo) / 2u;
+        if (tape->sys_trans[mid].seq <= seq)
+        {
+            system = tape->sys_trans[mid].system;
+            lo = mid + 1u;
+        }
+        else
+        {
+            hi = mid;
+        }
+    }
+    return system != 0;
+}
+
 // A static nodebug function's body (clang's intrinsic headers' functions are), set aside for its first use: its tokens from the { at the current token to
 // its }, and its parameters' names (cc->param_names, the declarator's). tape_cc_deferred_run compiles it at the unit's
 // end if anything referred to its symbol; clang's intrinsic headers define thousands, and a unit uses a few.
@@ -8384,8 +8410,12 @@ static bool tape_cc_declaration(TapeCC* cc)
                     {
                         // A nonnull parameter left the unit (tape_cc_nonnull_definition): the body isn't compiled.
                     }
-                    else if (__builtin_expect(((spec.attributes.flags | declarator.attributes.flags) & BUSTER_TAPE_ATTR_NODEBUG) != 0, 0) && spec.storage == TAPE_STORAGE_STATIC)
+                    else if (__builtin_expect(((spec.attributes.flags | declarator.attributes.flags) & BUSTER_TAPE_ATTR_NODEBUG) != 0, 0) && spec.storage == TAPE_STORAGE_STATIC &&
+                             tape_cc_system_token(cc))
                     {
+                        // Only a system header's body is set aside unread (#4718): the intrinsic headers define
+                        // thousands a unit uses a few of. The user's own is compiled below, at its definition,
+                        // referred to or not, as clang checks it there.
                         tape_cc_defer(cc, sym, type, name);
                     }
                     else
@@ -8393,6 +8423,12 @@ static bool tape_cc_declaration(TapeCC* cc)
                         // The body is the caller's to compile (tape_cc_compile): a block's declarations come here. A C99
                         // inline definition's is compiled under a symbol of its own (one that an earlier declaration
                         // made static is static: its name has internal linkage).
+                        if (__builtin_expect(((spec.attributes.flags | declarator.attributes.flags) & BUSTER_TAPE_ATTR_NODEBUG) != 0, 0) && spec.storage == TAPE_STORAGE_STATIC)
+                        {
+                            // A deferred body reads with its builtins' names bound (tape_cc_defer_ensure, in
+                            // tape_cc_defer); this one's is compiled here, so bind them here (#4718).
+                            tape_cc_vector_builtins_bind(cc);
+                        }
                         // Under GNU's inline semantics (#4251) it is an extern inline one's, and a plain inline
                         // definition is external.
                         const bool inline_definition = (spec.flags & BUSTER_TAPE_SPEC_INLINE) != 0 &&

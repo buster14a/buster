@@ -211,6 +211,16 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a name #pragma GCC poison poisoned, made by ## after the pragma",
     },
     {
+        // The user's own static nodebug body is compiled at its definition, referred to or not (#4718): clang
+        // errors in it, so the path leaves it to the full pipeline rather than setting it aside unread as a
+        // system header's body is set aside (tape_test_nodebug_system).
+        .name = "an unreferenced static nodebug function's body in the user's own file, with errors in it (#4718)",
+        .source = "static int __attribute__((__nodebug__)) four(void) { this is not C at all ((( }\n"
+                  "int g(void) { return 1; }\n",
+        .reason = "a name that isn't declared",
+        .loud_too = true,
+    },
+    {
         // Two definitions of one name, the second's by its asm label: clang's error.
         .name = "an asm label that defines a name the unit defines (#4620)",
         .source = "int target(int x) { return x + 1; }\n"
@@ -14650,6 +14660,46 @@ static bool tape_test_volatile(const TapeTestPaths* paths, bool cross_check)
 // tape_test_lazy's #4748 unit with -g (tape_test_lazy_redefined_header): its debug sections as tape_debug_check wants
 // them, a function entry for _lazy_second alone, whose attributes don't say nodebug (clang's object has one for it and
 // none for the other two), and run(5) is 151203.
+// A system header's static nodebug bodies are set aside at their definitions (#4718): an unused one the path
+// cannot compile where it stands (an x86 builtin the unit has no row for) does not leave the unit, and a used
+// one's body is compiled at the unit's end. The user's own such body is compiled at its definition instead
+// (a refusal and a case beside this one: tape_test_refusals, tape_test_cases).
+static bool tape_test_nodebug_system(const TapeTestPaths* paths, const char* directory)
+{
+    static const char name[] = "a system header's unused static nodebug body set aside, its used one compiled at the end (#4718)";
+    static const char header[] =
+        "static int __attribute__((__nodebug__)) sys_unused(int x) { return __builtin_ia32_crc32si(0, x); }\n"
+        "static int __attribute__((__nodebug__)) sys_used(int x) { return x * 3; }\n";
+    static const char source[] =
+        "#include <sysnodebug.h>\n"
+        "long run(long x) { return sys_used((int)x); }\n";
+    char root[512];
+    char header_path[640];
+    const int root_length = snprintf(root, sizeof(root), "%s/buster_tape_test_%ld_nodebug", directory, (long)getpid());
+    bool ok = root_length > 0 && (size_t)root_length < sizeof(root) - 64u && mkdir(root, 0700) == 0;
+    (void)snprintf(header_path, sizeof(header_path), "%s/sysnodebug.h", root);
+    ok = ok && tape_test_write(header_path, header, strlen(header)) && tape_test_write(paths->source, source, strlen(source));
+    const char* const search[1] = { root };
+    static const uint8_t system[1] = { 1 };
+    tape_test_directories = search;
+    tape_test_directory_count = 1;
+    tape_test_directory_system = system;
+    uint64_t size = 0;
+    uint8_t* const object = ok ? tape_test_objects(paths, name, &size) : NULL;
+    const bool passed = object != NULL && tape_test_call(object, size, name, 5, 15);
+    if (!passed)
+    {
+        fprintf(stderr, "test-tape: %s: the object %s, run(5) theirs\n", name, object != NULL ? "was written" : "is missing");
+    }
+    free(object);
+    tape_test_directories = NULL;
+    tape_test_directory_count = 0;
+    tape_test_directory_system = NULL;
+    (void)unlink(header_path);
+    (void)rmdir(root);
+    return passed;
+}
+
 static __attribute__((no_sanitize("function"))) bool tape_test_lazy_debug(const TapeTestPaths* paths, const char* directory)
 {
     static const char name[] = "a system header's nodebug answer through a macro defined again, with -g";
@@ -15461,6 +15511,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         ok = tape_test_search(&paths, directory) && ok;
         ok = tape_test_lazy(&paths, directory) && ok;
         ok = tape_test_lazy_debug(&paths, directory) && ok;
+        ok = tape_test_nodebug_system(&paths, directory) && ok;
         ok = tape_test_reports(directory) && ok;
         ok = tape_test_file_name(&paths) && ok;
         ok = tape_test_forced_file_name(&paths) && ok;
