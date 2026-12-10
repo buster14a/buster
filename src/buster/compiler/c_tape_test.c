@@ -4062,6 +4062,16 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "an assignment to something that isn't an object",
     },
     {
+        .name = "a compound assignment to a negative constant, a constant expression or a register's value (clang's error; #4678)",
+        .source = "enum E\n{\n    A = -1\n};\nlong run(long x)\n{\n    -1 += 1;\n    ~0 |= 1;\n    -1.0 += 1;\n    1 - 2 += 1;\n    (char)-1 += 1;\n    A += 1;\n    x = -1 <<= 1;\n    (x + 1) += 1;\n    return x;\n}\n",
+        .reason = "an assignment to something that isn't an object",
+    },
+    {
+        .name = "a floating binary operator without its right operand in __builtin_constant_p under FENV_ACCESS (clang's error; #4678)",
+        .source = "#pragma STDC FENV_ACCESS ON\nlong run(long x)\n{\n    double d = (double)x;\n    return __builtin_constant_p(1.0 /) + __builtin_constant_p(1.0f *) + __builtin_constant_p(d /) + __builtin_constant_p(1.0 <);\n}\n",
+        .reason = "expected an expression",
+    },
+    {
         .name = "a constant conditional assigned (clang's error; #4206)",
         .source = "long run(long x)\n{\n    long a = x;\n    long b = 2;\n    (1 ? a : b) = 5;\n    return a;\n}\n",
         .reason = "an assignment to something that isn't an object",

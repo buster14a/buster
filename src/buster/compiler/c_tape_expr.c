@@ -6484,6 +6484,12 @@ static inline __attribute__((always_inline)) void tape_expr_assign(TapeCC* cc, u
         tape_cc_reduce(cc);
     }
     tape_cc_const_place_check(cc, cc->vtop);
+    if (__builtin_expect(((BUSTER_TAPE_KINDS_MEMORY >> cc->vtop->kind) & 1u) == 0, 0))
+    {
+        // A constant, a register's value or an address is no place: `-1 += 1` is clang's error, and no store may take
+        // it for an object (#4678).
+        tape_cc_bail(cc, "an assignment to something that isn't an object");
+    }
     TapeOp op = { .kind = TAPE_OP_ASSIGN, .prec = 2, .token = (uint8_t)token };
     BUSTER_TAPE_WALL_ASSIGN_OP(cc, op, target);
     tape_cc_push_op(cc, op);
