@@ -6063,6 +6063,7 @@ struct TapeRecordFrame
     uint8_t max_align;         // #pragma pack's cap on its members' alignment past 1 (2 to 16), or 0 (#4248)
     uint8_t abi;
     uint8_t memory;            // it can't be passed in registers whatever its size
+    uint8_t flexible;          // a flexible array member of its own (a union's too): memory's as clang classes it (#4695)
     uint8_t qualified;         // its const fields so far (BUSTER_TAPE_RECORD_CONST_*)
     uint8_t has_bitfield;      // a trailing packed attribute needs a different bit-field layout
     uint8_t bitfield_active;   // a run ends at an ordinary member, a zero-width field or the record's end
@@ -7315,8 +7316,11 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                 }
                 cc->packed_records += (uint32_t)(f->packed && !cc->request->quiet);
                 record->qualified = f->qualified;
-                record->abi = f->memory || size > 16u || size == 0 ? BUSTER_TAPE_ABI_MEMORY : f->abi;
-                if (size == 16u && f->memory && cc->bail == NULL)
+                // A record with a flexible array member (a union's too), or a struct that ends with such a struct, is
+                // memory's as clang classes it (hasFlexibleArrayMember, #4695), whatever its other members. A record of no bytes has no
+                // class (#4694): no register, no stack, no result's address, as clang's empty record has none.
+                record->abi = f->memory || size > 16u || flexible || f->flexible ? BUSTER_TAPE_ABI_MEMORY : f->abi;
+                if (size == 16u && f->memory && !flexible && !f->flexible && cc->bail == NULL)
                 {
                     // Memory's by a member: by a long double, perhaps, which the ABI doesn't class so, or a __float128.
                     uint8_t x87_flags = 0;
@@ -7569,6 +7573,7 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                             tape_cc_bail(cc, "a member of a type that has no objects");
                         }
                         const uint32_t size = tape_cc_size(cc, type);
+                        f->flexible |= (uint8_t)flexible;
                         if (f->is_union)
                         {
                             if (size > f->size)
