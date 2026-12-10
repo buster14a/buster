@@ -8811,13 +8811,11 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                 operand_ident_rparen:
                     tape_expr_push_ident(cc, kinds + pos, data + pos, false);
                     pos += 1u;
-                    state = TAPE_EXPR_OPERATOR;
                     goto operator_rparen;
                 case BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_COMMA:
                 operand_ident_comma:
                     tape_expr_push_ident(cc, kinds + pos, data + pos, false);
                     pos += 1u;
-                    state = TAPE_EXPR_OPERATOR;
                     goto operator_comma;
                 case BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_SEMI:
                 operand_ident_semi:
@@ -8867,7 +8865,6 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                 operand_ident_rbracket:
                     tape_expr_push_ident(cc, kinds + pos, data + pos, false);
                     pos += 1u;
-                    state = TAPE_EXPR_OPERATOR;
                     goto operator_rbracket;
                 case BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_ASSIGN:
                 operand_ident_assign:
@@ -8875,7 +8872,6 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                     const uint32_t assign_name = data[pos];
                     tape_expr_push_ident(cc, kinds + pos, data + pos, false);
                     pos += 1u;
-                    state = TAPE_EXPR_OPERATOR;
                     const void* const next = operand_table[pairs[pos + 1u]];
                     tape_expr_assign(cc, kinds[pos], assign_name);
                     pos += 1u;
@@ -8886,17 +8882,14 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                 operand_ident_binary:
                     tape_expr_push_ident(cc, kinds + pos, data + pos, false);
                     pos += 1u;
-                    state = TAPE_EXPR_OPERATOR;
                     goto operator_binary;
                 case BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_QUESTION:
                     tape_expr_push_ident(cc, kinds + pos, data + pos, false);
                     pos += 1u;
-                    state = TAPE_EXPR_OPERATOR;
                     goto operator_question;
                 case BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_COLON:
                     tape_expr_push_ident(cc, kinds + pos, data + pos, false);
                     pos += 1u;
-                    state = TAPE_EXPR_OPERATOR;
                     goto operator_colon;
                 case BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_OTHER:
                 operand_ident_other:
@@ -8911,13 +8904,11 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                 operand_int_rparen:
                     tape_expr_push_int(cc, data[pos]);
                     pos += 1u;
-                    state = TAPE_EXPR_OPERATOR;
                     goto operator_rparen;
                 case BUSTER_TAPE_LEAD_INT + TAPE_FOLLOW_COMMA:
                 operand_int_comma:
                     tape_expr_push_int(cc, data[pos]);
                     pos += 1u;
-                    state = TAPE_EXPR_OPERATOR;
                     goto operator_comma;
                 case BUSTER_TAPE_LEAD_INT + TAPE_FOLLOW_SEMI:
                 operand_int_semi:
@@ -8928,23 +8919,19 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                 operand_int_rbracket:
                     tape_expr_push_int(cc, data[pos]);
                     pos += 1u;
-                    state = TAPE_EXPR_OPERATOR;
                     goto operator_rbracket;
                 case BUSTER_TAPE_LEAD_INT + TAPE_FOLLOW_BINARY:
                 operand_int_binary:
                     tape_expr_push_int(cc, data[pos]);
                     pos += 1u;
-                    state = TAPE_EXPR_OPERATOR;
                     goto operator_binary;
                 case BUSTER_TAPE_LEAD_INT + TAPE_FOLLOW_QUESTION:
                     tape_expr_push_int(cc, data[pos]);
                     pos += 1u;
-                    state = TAPE_EXPR_OPERATOR;
                     goto operator_question;
                 case BUSTER_TAPE_LEAD_INT + TAPE_FOLLOW_COLON:
                     tape_expr_push_int(cc, data[pos]);
                     pos += 1u;
-                    state = TAPE_EXPR_OPERATOR;
                     goto operator_colon;
                 case BUSTER_TAPE_LEAD_INT + TAPE_FOLLOW_OTHER:
                 case BUSTER_TAPE_LEAD_INT + TAPE_FOLLOW_ARROW:
