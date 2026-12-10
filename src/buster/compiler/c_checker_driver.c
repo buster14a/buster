@@ -20823,7 +20823,9 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         // it only deferred (sections_deferred above): the path's own sections on a single-file -c, the refusal
         // where it leaves the unit. -fno-omit-frame-pointer isn't either: the path's
         // every function keeps rbp as its frame's pointer (tape_cc_function's prologue), whatever the option says. Nor
-        // is an assembly unit: a single input goes to the path only as C, and each of several by its own kind.)
+        // is an assembly unit: a single input goes to the path only as C, and each of several by its own kind. An
+        // assembly (.S) input is the driver-assembler's, never this C front's, so options.assembly needed no term
+        // here; a preprocessed (.i) one is C the front reads with no macro table (#4251, below).)
         // (-v's lines are the full pipeline's preprocessing's, pp_driver_verbose: a command with it is the full
         // pipeline's, #4738.)
         // (-shared without -fPIC or -fpic is the full pipeline's, whose link refuses the objects' absolute and PC-relative
@@ -20832,7 +20834,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         // (--lanes N asks for one unit's compile on N lanes, the full pipeline's; of several units it is how many compile
         // at once, by either path.)
         const bool tape_single = tape_command && input_count == 1 && !mixed_inputs && input_kinds[0].kind == CHECK_DRIVER_INPUT_C &&
-                                 !input_kinds[0].preprocessed && (!lanes->every_lane || lanes->lanes <= 1);
+                                 (!lanes->every_lane || lanes->lanes <= 1);
         // A link (#3817) takes the path's objects by the foreign objects' link (check_driver_mixed_link), which has the
         // objects' own debug information: with -g it stays the full pipeline's.
         const bool tape_link = tape_command && link && !source_rows && libraries.arguments != NULL;
@@ -20898,6 +20900,22 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 // otherwise, runs through it too: the checks that ask are checks of the pipe's thread.
                 const char* const tape_piped = tape_pipe ? getenv("BUSTER_TEST_TAPE_PIPED") : NULL;
                 CTapeRequest tape_request = check_driver_tape_request(&options, &tape_search, predef_buf, predef_len, flt_eval_method, unwind_tables, quiet);
+                // Already-preprocessed input (#4251): its text was expanded where it was made, so the front gets no
+                // predefines (and no --predefines file), no command-line macros and no forced includes, and
+                // registers no builtin macro; its line markers are the front's #line handling without flags' system
+                // region lost. A directive but those leaves the unit to the full pipeline there.
+                if (input_kinds[0].preprocessed)
+                {
+                    tape_request.preprocessed = true;
+                    tape_request.predefines_text = NULL;
+                    tape_request.predefines_length = 0;
+                    tape_request.predefines_path = NULL;
+                    tape_request.flt_eval_method = 0;
+                    tape_request.macros = NULL;
+                    tape_request.macro_count = 0;
+                    tape_request.includes = NULL;
+                    tape_request.include_count = 0;
+                }
                 if (defer_search)
                 {
                     tape_request.prepare_search = check_driver_tape_prepare_search;
