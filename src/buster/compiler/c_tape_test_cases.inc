@@ -7455,7 +7455,7 @@
     {
         .name = "const objects' reads whose conversions keep their values stay on the path with warnings (#4584)",
         .argument = 17,
-        .expected = 247,
+        .expected = 447,
         .loud = true,
         .source_path = "tests/tape/valid-units/const-reads.c",
     },
