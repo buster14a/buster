@@ -1341,6 +1341,39 @@ static uint32_t tape_cc_vector_gp_arg(TapeCC* cc, TapeValue* v, uint32_t to)
     return reg;
 }
 
+// __builtin_nontemporal_store(value, pointer) of a 64-byte vector (c_tape_builtins.c, #4252: the intrinsic headers'
+// _mm512_stream_si512, _pd and _ps): vmovntdq, vmovntpd or vmovntps by the element's type, as clang selects them,
+// through a pointer to a vector of the value's type aligned to 64 (the instruction's own alignment), AVX-512F's. Clang's
+// errors (another count of arguments, a pointer to another type) and what the path doesn't make (a scalar's store, a
+// 16- or 32-byte vector's, an unaligned or qualified vector's pointee) leave.
+static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_nontemporal(TapeCC* cc, TapeValue* args, uint32_t argc)
+{
+    TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
+    const uint32_t type = argc == 2u ? tape_cc_unqualified(args[0].type) : BUSTER_TAPE_T_VOID;
+    const bool vector = argc == 2u && tape_cc_is_vector(cc, type) && tape_cc_size(cc, type) == 64u;
+    const uint32_t pointer_class = argc == 2u ? tape_cc_decay(cc, args + 1) : TAPE_CLASS_VOID;
+    const uint32_t pointee = pointer_class == TAPE_CLASS_PTR ? tape_cc_pointee(cc, args[1].type) : BUSTER_TAPE_T_VOID;
+    if (!vector || pointer_class != TAPE_CLASS_PTR || tape_cc_own_qualifiers(pointee) != 0 || !tape_cc_types_compatible(cc, tape_cc_unqualified(pointee), type) ||
+        tape_cc_align(cc, pointee) < 64u)
+    {
+        tape_cc_bail(cc, "a nontemporal store the path doesn't make (but of a 64-byte vector through an aligned pointer to its type)");
+    }
+    else
+    {
+        const uint32_t element = tape_cc_class(cc, tape_cc_vector_element(cc, type));
+        // vmovntps (0F 2B), vmovntpd (66 0F 2B W1), vmovntdq (66 0F E7).
+        const uint32_t op = element == TAPE_CLASS_F32 ? TAPE_V_OP(1, 0, 0, 0x2b) : element == TAPE_CLASS_F64 ? TAPE_V_OP(1, 1, 1, 0x2b) : TAPE_V_OP(1, 1, 0, 0xe7);
+        const uint32_t v = tape_v_to_reg(cc, args, 64);
+        const uint32_t address = tape_cc_vector_gp_arg(cc, args + 1, TAPE_CLASS_U64);
+        tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, address);
+        cc->gp_free |= (1u << address) & BUSTER_TAPE_GP_TEMPS;
+        args[1].kind = TAPE_VALUE_VOID;
+        tape_v_emit(cc, op, TAPE_V_EVEX, 64, v, 0, TAPE_V_MEM_R11, 0, false, TAPE_V_NO_IMM);
+        cc->xmm_free |= 1u << v;
+    }
+    return result;
+}
+
 // An opmask argument in k`k`: none needed (false) where it is a constant of all ones.
 static bool tape_cc_vector_mask_arg(TapeCC* cc, TapeValue* v, uint32_t k)
 {
