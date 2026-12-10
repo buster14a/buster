@@ -113,7 +113,10 @@ before this path is tried.
 The driver's gate (`tape_eligible` in `check_driver_command`) names the options that send a command to the full
 pipeline before this path is tried; #4251 takes them out a row at a time. It doesn't name the options
 `check_request_refusal` refuses wherever code is emitted, by either path: the sanitizers, coverage, OpenMP,
-`-fblocks`, `-ffunction-sections`, `-fdata-sections` and an invalid `-fpack-struct=` value. Nor
+`-fblocks` and an invalid `-fpack-struct=` value; `-fshort-enums`, `-fpack-struct` and `-fshort-wchar` it
+doesn't refuse, both pipelines laying out by them. `-ffunction-sections` and `-fdata-sections` it refuses too,
+but a single-file `-c` nothing else refuses is tried on the path first (below), and refused where the path
+leaves the unit. Nor
 `-fno-omit-frame-pointer` and `-mno-omit-leaf-frame-pointer`: the path's every function begins with `push rbp;
 mov rbp, rsp` (`tape_cc_function`), which is what they ask. `test-tape`'s `tape_test_gate_options` holds both: the
 refused options' commands write nothing and log no reason, and a frame pointer's command is the path's, each
@@ -177,11 +180,27 @@ thread-local sections, whose headers are inactive (`SHT_NULL`) in a unit without
 note and skips them. `test-tape`'s `tape_test_cf_protection` reads each object's note, entries and table jump and runs
 it.
 
+`-ffunction-sections` and `-fdata-sections` are the path's, on a single-file `-c` (#4251): at the unit's end
+(`tape_object_split`, `c_tape_elf.c`) each function's code range and each named object's bytes are sliced out
+of the one section the generator wrote them into a section of their own — `.text.<name>`, `.data.<name>`,
+`.bss.<name>`, `.rodata.<name>`, `.data.rel.ro.<name>` — with clang's types and flags, their symbols at their
+sections' starts and their relocations partitioned by the range each patches, so a `--gc-sections` link drops
+an unreferenced function's and object's sections alike (calls of static functions, resolved in place while
+`.text` was one section, are PC32 relocations against the callee now). The bytes no named object owns —
+padding, the constant pool — stay compacted in the section they were written in, whose .text is empty under
+`-ffunction-sections` and whose .data/.bss/.rodata are empty of named objects under `-fdata-sections`; string
+literals keep `.rodata.str1.1`, an object in a section it names keeps that section, and a common symbol stays
+common. Shapes the split can't make leave the unit, and the driver's refusal is the command's: debug
+information (`-g`), a thread-local object under `-fdata-sections`, a weakref, a wide relocation. A link's,
+several units', `-S`'s and `--scalar`/`--tier1` commands keep the refusal. `test-tape`'s `tape_test_sections`
+reads each symbol's section under the four forms and runs each object.
+
 `-fpatchable-function-entry=N[,M[,SECTION]]` is the path's (#4251): each function has N bytes of nops at its entry, M of
 them before its symbol and the rest after it (after `endbr64` where there is one), and the object a section
 (`__patchable_function_entries`, or SECTION) linked to `.text` (`SHF_LINK_ORDER`) with each patch area's address, as
 one 8-byte entry a function. Clang writes a section a function, all of them linked to `.text` without
-`-ffunction-sections`; the path writes one, which a link places alike. The section follows the CET note in the
+`-ffunction-sections`; the path writes one, which a link places alike (under it, each entry names its function's
+symbol in the function's own section). The section follows the CET note in the
 object's fixed order, the optional ones it hasn't before it inactive. A C99 inline definition's body, which the path
 compiles under a local symbol and clang doesn't emit, has an entry too. More than 62 bytes before a function's
 `push rbp` leave (its FDE's advance). `test-tape`'s `tape_test_patchable` reads the section and the entries under
