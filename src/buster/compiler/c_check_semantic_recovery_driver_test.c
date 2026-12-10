@@ -323,6 +323,15 @@ static void check_test_driver_semantic_recovery(CheckTest* test, const char* cla
         "__attribute__((constructor(\"x\"))) void a9(void);\n__attribute__((visibility(1))) int a10;\nvoid u(void) { a5(1); a6(2); }\n",
         // An enumerator's attribute of no enumerator's subject.
         "enum G { G0 __attribute__((mode(SI))), G1 __attribute__((mode(SI))) };\n",
+        // Invalid _BitInt widths and _Atomic operands (#4855, #4856): clang's messages at the specifiers, later
+        // declarations still checked.
+        "unsigned _BitInt(0) a;\n"
+        "_BitInt(1) b;\n"
+        "unsigned _BitInt(8388609) c;\n"
+        "_Atomic(void) d;\n"
+        "_Atomic(int[3]) e;\n"
+        "_Atomic(unsigned _BitInt(3)) f;\n"
+        "int ok(void) { return 1; }\n",
         // Phase 2: a redeclaration that conflicts with the visible declaration is dropped, its name's later uses finding
         // the earlier one, with clang's wording and note for each kind of conflict.
         "int a;\nfloat a;\nint b = 1;\ndouble b = 2;\nextern int c;\nextern float c;\nextern int d;\nfloat d;\n"

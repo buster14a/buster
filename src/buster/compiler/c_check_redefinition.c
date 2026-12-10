@@ -39,6 +39,8 @@ typedef enum CheckRedeclarationKind
     // A linked declaration's explicit visibility conflicts with the entity's earlier visibility. Its note token is a
     // preprocessor output token so the earlier spelling can be an attribute or a retained pragma.
     CHECK_REDECLARATION_VISIBILITY,
+    // A record member declared twice (#4859): clang's "duplicate member 'N'" with a previous-declaration note.
+    CHECK_REDECLARATION_MEMBER,
 } CheckRedeclarationKind;
 
 // Whether the declaration of `token`, a declarator's name, says extern or __private_extern__: a storage-class specifier
