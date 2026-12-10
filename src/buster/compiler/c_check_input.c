@@ -466,7 +466,22 @@ typedef enum CheckInputMessage
     // A cleanup variable under -fexceptions (#4701): an unwind through its frame must run the cleanup at a landing pad,
     // which code generation doesn't make yet (no LSDA or personality), so the unit is refused rather than skip it.
     CHECK_INPUT_CLEANUP_EXCEPTIONS,
+    // A hosted main's signature that clang's Sema::CheckMain refuses (#4752), its detail which rule:
+    // BUSTER_CHECK_MAIN_RETURN at the return type's first specifier, value its last token (the range and the fix-it
+    // `int`); BUSTER_CHECK_MAIN_SURPLUS at the name, value the parameter count; or a parameter's index (0 to 2) at the
+    // name, for one not of its type.
+    CHECK_INPUT_MAIN,
 } CheckInputMessage;
+
+#define BUSTER_CHECK_MAIN_RETURN 3u
+#define BUSTER_CHECK_MAIN_SURPLUS 4u
+// CheckMain's order among one declarator's diagnostics, all published where it completes (#4752): static, the return type,
+// variadic, too many parameters, each parameter's, one parameter.
+#define BUSTER_CHECK_MAIN_ORDER_STATIC 1u
+#define BUSTER_CHECK_MAIN_ORDER_RETURN 2u
+#define BUSTER_CHECK_MAIN_ORDER_VARIADIC 3u
+#define BUSTER_CHECK_MAIN_ORDER_SURPLUS 4u
+#define BUSTER_CHECK_MAIN_ORDER_ONE 8u
 
 typedef enum CheckInputBitField
 {
@@ -660,6 +675,7 @@ static const char* const check_input_messages[] =
     [CHECK_INPUT_AUTO_TYPE_NULLABILITY] = "nullability specifier cannot be applied to non-pointer type",
     [CHECK_INPUT_BIT_FIELD] = "invalid bit-field",
     [CHECK_INPUT_FUNCTION_MEMBER] = "field declared as a function",
+    [CHECK_INPUT_MAIN] = "invalid declaration of 'main'",
 };
 
 // The type/action tables currently describe one C LP64 model: 32-bit wchar_t, x87 long double stored in 16 bytes, and
@@ -13299,17 +13315,37 @@ static bool check_input_main_arguments(const TypeTable* types, TypeId type)
     return valid && (type_qualifiers(inner) & ~BUSTER_TYPE_CONST) == 0 && type_unqualified(inner) == BUSTER_TYPE_CHAR;
 }
 
-// The token clang reports a declaration of a hosted program's main at, as Sema::CheckMain checks it, or
-// BUSTER_CHECK_NONE: a result other than int outside GNU's modes, at the first type specifier (clang only warns in
-// GNU's), and with a prototype more than three parameters, or a first one other than int and others other than char **,
-// at the name. Its warnings (static, _Noreturn, variadic, one parameter) don't change the verdict; an inline main, which
-// clang refuses at the inline before these, is its caller's.
-static uint32_t check_input_main(CheckInputReader* reader, TypeId type, uint32_t first, uint32_t name, uint32_t completion)
+// check_input_report of CHECK_INPUT_MAIN with its rule (detail) and value.
+// It is published where the declarator completes (`completion`), as its -Wmain warnings are, `suborder` its place among
+// them in CheckMain's order (BUSTER_CHECK_MAIN_ORDER_*).
+static void check_input_report_main(CheckInputReader* reader, uint32_t token, uint32_t rule, uint64_t value, uint32_t completion, uint64_t suborder)
+{
+    const uint32_t before = reader->output->report_count;
+    check_input_report(reader, token, CHECK_INPUT_MAIN);
+    if (reader->output->report_count > before)
+    {
+        reader->output->reports[before].detail = rule;
+        reader->output->reports[before].value = value;
+        // (Each of clang's errors at the name is kept: CheckMain gives them all.)
+        reader->output->reports[before].repeated = true;
+        reader->output->reports[before].completion = completion;
+        reader->output->reports[before].suborder = suborder;
+    }
+}
+
+// Whether a hosted program's main declaration is one clang's Sema::CheckMain makes invalid, reporting each of its errors
+// in its order (#4752): a result other than int outside GNU's modes, at the first type specifier, ranged to the return
+// type's last token before the name (a pointer's `*`, not a qualifier after the specifiers) with the fix-it `int` (clang
+// only warns in GNU's); then, with a prototype, the variadic warning (check_input_main_warnings), more than three
+// parameters at the name, and each of the first three whose type isn't int (the first) or char ** (the others), at the
+// name. Its other warnings (static before these, one parameter after them where it is still valid) are its caller's; an
+// inline main, which clang refuses at the inline before these, is its caller's too.
+static bool check_input_main(CheckInputReader* reader, TypeId type, uint32_t first, uint32_t name, uint32_t completion)
 {
     const Parser* parser = reader->parser;
     const TypeTable* types = reader->types;
     const TypeId function = type_strip_aligned(types, type);
-    uint32_t result = BUSTER_CHECK_NONE;
+    bool invalid = false;
     const TypeId returned = type_strip_aligned(types, type_return(types, function));
     if ((parser->language.gnu ? type_unqualified(returned) : returned) != BUSTER_TYPE_INT)
     {
@@ -13321,6 +13357,15 @@ static uint32_t check_input_main(CheckInputReader* reader, TypeId type, uint32_t
             token = check_input_attribute_starts(parser, token, name) ? check_input_skip_attributes(parser, token, name) : token + 1;
         }
         token = token < name ? token : first;
+        // The return type's last token: the last before the name that is no qualifier, attribute or parenthesis.
+        uint32_t last = token;
+        for (uint32_t at = token; at < name;)
+        {
+            const bool attribute = check_input_attribute_starts(parser, at, name);
+            uint32_t ignored = 0;
+            last = !attribute && parser->tokens.kinds[at] != PARSE_KIND_L_PAREN && !check_input_qualifier(parser, at, &ignored) ? at : last;
+            at = attribute ? check_input_skip_attributes(parser, at, name) : at + 1;
+        }
         if (parser->language.gnu)
         {
             const CheckWarningEvent event = {
@@ -13330,33 +13375,57 @@ static uint32_t check_input_main(CheckInputReader* reader, TypeId type, uint32_t
                 .source = BUSTER_CHECK_WARNING_NO_SOURCE,
                 .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
                 .completion = completion,
-                .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+                .suborder = BUSTER_CHECK_MAIN_ORDER_RETURN,
+            .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
             };
             const CheckWarningNote note = {
                 .kind = CHECK_WARNING_NOTE_MAIN_RETURN_TYPE,
                 .token = token,
                 .source = BUSTER_CHECK_WARNING_NO_SOURCE,
-                .payload = { .data = token + 1 == name },
+                .payload = { .data = last + 1 },
             };
             check_input_warning_event(reader, &event, &note, 1);
         }
         else
         {
-            result = token;
+            check_input_report_main(reader, token, BUSTER_CHECK_MAIN_RETURN, last, completion, BUSTER_CHECK_MAIN_ORDER_RETURN);
+            invalid = true;
         }
     }
-    if (result == BUSTER_CHECK_NONE && (types->types.flags[type_index(function)] & BUSTER_TYPE_FLAG_PROTOTYPE) != 0)
+    if ((types->types.flags[type_index(function)] & BUSTER_TYPE_FLAG_PROTOTYPE) != 0)
     {
         uint32_t count = 0;
         const TypeId* parameters = type_parameters(types, function, &count);
-        bool valid = count <= 3;
-        for (uint32_t i = 0; valid && i < count; i += 1)
+        if ((types->types.flags[type_index(function)] & BUSTER_TYPE_FLAG_VARIADIC) != 0)
         {
-            valid = i == 0 ? type_strip_aligned(types, type_unqualified(parameters[i])) == BUSTER_TYPE_INT : check_input_main_arguments(types, parameters[i]);
+            const CheckWarningEvent event = {
+                .id = CHECK_WARNING_ID_MAIN_VARIADIC,
+                .kind = CHECK_WARNING_EVENT_MAIN_VARIADIC,
+                .token = name,
+                .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+                .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+                .completion = completion,
+                .suborder = BUSTER_CHECK_MAIN_ORDER_VARIADIC,
+            .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+            };
+            check_input_warning_event(reader, &event, NULL, 0);
         }
-        result = valid ? result : name;
+        if (count > 3)
+        {
+            check_input_report_main(reader, name, BUSTER_CHECK_MAIN_SURPLUS, count, completion, BUSTER_CHECK_MAIN_ORDER_SURPLUS);
+            invalid = true;
+        }
+        for (uint32_t i = 0; i < count && i < 3; i += 1)
+        {
+            const bool valid = i == 0 ? type_strip_aligned(types, type_unqualified(parameters[i])) == BUSTER_TYPE_INT : check_input_main_arguments(types, parameters[i]);
+            if (!valid)
+            {
+                check_input_report_main(reader, name, i, 0, completion, BUSTER_CHECK_MAIN_ORDER_SURPLUS + 1 + i);
+                invalid = true;
+            }
+        }
     }
-    return result;
+    return invalid;
 }
 
 // The token of a declaration's static keyword, the first in [first, end) (a later declarator's array parameter's comes
@@ -13371,15 +13440,15 @@ static uint32_t check_input_static_token(const Parser* parser, uint32_t first, u
     return result != BUSTER_CHECK_NONE ? result : first;
 }
 
-// The -Wmain warnings clang's Sema::CheckMain gives a hosted main's declaration, at file scope or in a block, beside
-// check_input_main's verdict, in its order: static (at the static keyword among the specifiers from first, the
-// declaration group's, underlined as the fix-it that removes it), then variadic and one parameter (both at the name).
-static void check_input_main_warnings(CheckInputReader* reader, TypeId type, uint32_t first, uint32_t name, uint32_t completion, bool is_static)
+// The -Wmain warnings clang's Sema::CheckMain gives a hosted main's declaration, at file scope or in a block, around
+// check_input_main's errors: static before them (at the static keyword among the specifiers from first, the declaration
+// group's, underlined as the fix-it that removes it); one parameter after them, at the name, where it is still valid
+// (`one`). The variadic warning, between them, is check_input_main's.
+static void check_input_main_warnings(CheckInputReader* reader, TypeId type, uint32_t first, uint32_t name, uint32_t completion, bool is_static, bool one)
 {
     const TypeId function = type_strip_aligned(reader->types, type);
     uint32_t count = 0;
     type_parameters(reader->types, function, &count);
-    const bool variadic = (reader->types->types.flags[type_index(function)] & BUSTER_TYPE_FLAG_VARIADIC) != 0;
     if (is_static)
     {
         const uint32_t keyword = check_input_static_token(reader->parser, first, name);
@@ -13390,26 +13459,14 @@ static void check_input_main_warnings(CheckInputReader* reader, TypeId type, uin
             .source = BUSTER_CHECK_WARNING_NO_SOURCE,
             .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
             .completion = completion,
+            .suborder = BUSTER_CHECK_MAIN_ORDER_STATIC,
             .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
             .range_begin = keyword,
             .range_end = keyword + 1,
         };
         check_input_warning_event(reader, &event, NULL, 0);
     }
-    if (variadic)
-    {
-        const CheckWarningEvent event = {
-            .id = CHECK_WARNING_ID_MAIN_VARIADIC,
-            .kind = CHECK_WARNING_EVENT_MAIN_VARIADIC,
-            .token = name,
-            .source = BUSTER_CHECK_WARNING_NO_SOURCE,
-            .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
-            .completion = completion,
-            .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
-        };
-        check_input_warning_event(reader, &event, NULL, 0);
-    }
-    if (count == 1)
+    if (one && count == 1)
     {
         const CheckWarningEvent event = {
             .id = CHECK_WARNING_ID_MAIN_ONE_PARAMETER,
@@ -13418,6 +13475,7 @@ static void check_input_main_warnings(CheckInputReader* reader, TypeId type, uin
             .source = BUSTER_CHECK_WARNING_NO_SOURCE,
             .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
             .completion = completion,
+            .suborder = BUSTER_CHECK_MAIN_ORDER_ONE,
             .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
         };
         check_input_warning_event(reader, &event, NULL, 0);
@@ -15153,15 +15211,23 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 // A hosted program's main, at file scope or in a block, as clang checks it there too: an inline one
                 // first, at its inline.
                 const uint32_t specifier = is_inline ? check_input_inline_token(parser, first, name) : BUSTER_CHECK_NONE;
-                const uint32_t failed = !is_inline ? check_input_main(reader, type, first, name, i) : specifier != BUSTER_CHECK_NONE ? specifier : name;
-                if (failed != BUSTER_CHECK_NONE)
+                if (is_inline)
                 {
-                    check_input_report(reader, failed, CHECK_INPUT_DECLARATION);
+                    check_input_report(reader, specifier != BUSTER_CHECK_NONE ? specifier : name, CHECK_INPUT_DECLARATION);
                     valid = false;
                 }
-                else if (!is_inline)
+                else
                 {
-                    check_input_main_warnings(reader, type, declaration_group, name, i, static_storage);
+                    check_input_main_warnings(reader, type, declaration_group, name, i, static_storage, false);
+                    // Clang marks an invalid main and reads on (#4752): its errors are recovered reports, so that the
+                    // reader goes on to later declarations' diagnostics, another main's among them.
+                    const uint32_t before = reader->output->report_count;
+                    const bool invalid = check_input_main(reader, type, first, name, i);
+                    valid = !invalid || (reader->output->report_count > before && check_input_recover_reports(reader, before));
+                    if (!invalid)
+                    {
+                        check_input_main_warnings(reader, type, declaration_group, name, i, false, true);
+                    }
                 }
             }
             else if (valid && !function && !is_typedef && ((file && !static_storage) || (!file && storage == C_NAME_EXTERN)) && !reader->pp->options.freestanding &&

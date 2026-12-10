@@ -168,6 +168,7 @@ static const char* check_driver_input_message(CheckInputMessage message)
         case CHECK_INPUT_FUNCTION_MEMBER: result = "field declared as a function"; break;
         case CHECK_INPUT_INCOMPLETE_OBJECT: result = "object has incomplete type"; break;
         case CHECK_INPUT_INCOMPLETE_RESULT: result = "function definition has an incomplete result type"; break;
+        case CHECK_INPUT_MAIN: result = "invalid declaration of 'main'"; break;
         case CHECK_INPUT_LOOP_HINT: result = "invalid '#pragma clang loop' directive"; break;
         case CHECK_INPUT_LOOP_PLACEMENT: result = "expected a for, while, or do-while loop to follow '#pragma clang loop'"; break;
         case CHECK_INPUT_LOOP_MISSING: result = "missing argument; expected an integer value"; break;
@@ -7240,6 +7241,32 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                                       (int)type.length, type.pointer);
                             }
                             arena_pop_to(scratch, type_mark);
+                        }
+                        else if (phase == 0 && kind == CHECK_INPUT_MAIN)
+                        {
+                            // Clang's Sema::CheckMain errors (#4752, check_input_main): the return type's, ranged with its
+                            // fix-it; too many parameters; each of the first three of the wrong type.
+                            const CheckInputReport* report = input->reports + index;
+                            static const char* const ordinals[] = { "first", "second", "third" };
+                            static const char* const roles[] = { "argument count", "argument array", "environment" };
+                            if (report->detail == BUSTER_CHECK_MAIN_RETURN)
+                            {
+                                const uint32_t last = report->value < count ? parse_source_index(&parser->tokens, (uint32_t)report->value) : source;
+                                pp_diagnostic_range_tokens(pp, source, last);
+                                pp_diagnostic_fixit_tokens(pp, source, last, "int");
+                                pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication, "'main' must return 'int'");
+                            }
+                            else if (report->detail == BUSTER_CHECK_MAIN_SURPLUS)
+                            {
+                                pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication, "too many parameters (%llu) for 'main': must be 0, 2, or 3",
+                                                      (unsigned long long)report->value);
+                            }
+                            else
+                            {
+                                const uint32_t at = report->detail < 3 ? report->detail : 0;
+                                pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication, "%s parameter of 'main' (%s) must be of type '%s'", ordinals[at],
+                                                      roles[at], at == 0 ? "int" : "char **");
+                            }
                         }
                         else if (phase == 0 && kind == CHECK_INPUT_INCOMPLETE_RESULT)
                         {

@@ -10474,9 +10474,16 @@ static void check_lower_update(CheckLowerWriter* writer, uint32_t node)
         if (stored_class == BUSTER_TYPED_CLASS_VECTOR)
         {
             const bool scalar = check_lower_vector_bytes(program->types, check_stream_type(stream, graph->operand1[node])) == 0;
-            check_lower_vector_half_chain(writer, calculated, vector_op, BUSTER_CHECK_NONE, graph->operand1[node]);
-            check_lower_vector_row(writer, vector_op, calculated, 0);
-            check_lower_vector_operand(writer, node, 1, scalar ? calculated : right_type);
+            if (check_lower_contract(writer, node, true))
+            {
+                // A vector product's compound sum or difference (#4803): the old value below the RHS.
+            }
+            else
+            {
+                check_lower_vector_half_chain(writer, calculated, vector_op, BUSTER_CHECK_NONE, graph->operand1[node]);
+                check_lower_vector_row(writer, vector_op, calculated, 0);
+                check_lower_vector_operand(writer, node, 1, scalar ? calculated : right_type);
+            }
         }
         else
         {
@@ -14604,13 +14611,19 @@ static __attribute__((noinline)) void check_lower_vector_operation(CheckLowerWri
                                    BUSTER_TYPED_CLASS_U32);
             check_lower_convert(writer, count, BUSTER_TYPE_UINT);
             check_lower_operand(writer, node, 1, false, count);
+            check_lower_vector_operand(writer, node, 0, vector);
+        }
+        else if (check_lower_contract(writer, node, false))
+        {
+            // A vector product's sum or difference (#4803), the scalar planner's row: it pushed both
+            // operands, so the operand 0 below is this branch's alone.
         }
         else
         {
             check_lower_vector_row(writer, op, vector, 0);
             check_lower_vector_operand(writer, node, 1, scalar_count ? vector : stream->conversions[node].operands[1].type);
+            check_lower_vector_operand(writer, node, 0, vector);
         }
-        check_lower_vector_operand(writer, node, 0, vector);
     }
 }
 
