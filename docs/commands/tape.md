@@ -1283,7 +1283,8 @@ catalog number. A plain compile without one runs none of it:
   `signbitf`, `signbitl`, `isinf_sign`, `isfpclass`, `fpclassify`, `fabs`, `fabsf` and `canonicalize`, `canonicalizef`
   and `canonicalizel`. A float's or a double's bits make one class number (zero, subnormal, normal, infinity,
   signalling and quiet NaN, plus 6 if negative) by a carry chain of five compares, and a predicate's result is one `bt`
-  against its table of classes (`isinf_sign` subtracts two; `fabs` clears the sign). A long double's (#4252, the
+  against its table of classes (`isinf_sign` subtracts two; `fabs` clears the sign; `isfpclass`'s table is its mask's bits
+  on those numbers, a NaN's bit either sign). A long double's (#4252, the
   bootstrap's `c_builtin_float_lower_test.c`) are the x87's encodings, which clang tells apart: six bits of its fields
   (the fraction below the integer bit nonzero, the top fraction bit, the integer bit, the sign, a zero and an all-ones
   exponent; `tape_cc_x87_index`) index tables of 64 answers, one `bt` and `adc` for each bit of the answer
