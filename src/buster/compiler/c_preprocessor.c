@@ -5753,7 +5753,7 @@ typedef enum PPOperator
     PP_OPERATOR_COMMA,
 } PPOperator;
 
-#define BUSTER_PP_EXPRESSION_DEPTH 1024
+#define BUSTER_PP_EXPRESSION_DEPTH 8192
 
 
 // The length of the UTF-8 sequence at `bytes` (`available` long) and its code point, as LLVM's strict conversion reads
@@ -8269,7 +8269,9 @@ static __attribute__((unused)) int run_preprocessor_command_mode(int count, char
                 {
                     pp_driver_remove_output(output);
                 }
-                if (preprocessed && !options.dependencies.only)
+                // To stdout (or -) the recovered tokens print even on failure (#4852), as clang's do; to a file
+                // nothing is created (removed above), and the result stays a failure either way.
+                if ((preprocessed || output == NULL || strcmp(output, "-") == 0) && !options.dependencies.only)
                 {
                     FILE* stream = file_output ? fopen(output, "w") : stdout;
                     printed = stream != NULL && (options.dump_macros ? pp_print_macros(&pp, stream) : pp_print(&pp, stream, markers));

@@ -11131,10 +11131,14 @@ static void pp_add_line_note(Preprocessor* pp, uint32_t range, uint32_t location
 // in 32 bits doesn't go below the last (clang's overflow test, which lets some wrap). A leading 0 is a warning (the
 // number is decimal), named for a line marker's number with `marker` (and for a #line's, or a marker's flags, without).
 // Returns whether it is one.
-static bool pp_line_value(Preprocessor* pp, const PPTokens* tokens, uint32_t i, bool marker, uint64_t* number)
+static bool pp_line_value(Preprocessor* pp, const PPTokens* tokens, uint32_t i, bool marker, uint64_t* number, uint32_t* bad_digit)
 {
     bool result = tokens->kinds[i] == C_TOKEN_NUMERIC_CONSTANT;
     uint32_t value = 0;
+    if (bad_digit != NULL)
+    {
+        *bad_digit = UINT32_MAX;
+    }
     Scratch scratch = scratch_begin(0);
     uint8_t* buffer = result ? arena_push(scratch.arena, (uint64_t)(tokens->values[i] - tokens->locations[i]) + 1, 1) : 0;
     const uint8_t* digits = 0;
@@ -11145,6 +11149,11 @@ static bool pp_line_value(Preprocessor* pp, const PPTokens* tokens, uint32_t i, 
         const bool separator = digits[k] == '\'';
         const uint32_t next = separator ? value : value * 10u + (uint32_t)(digits[k] - '0');
         result = separator || (digits[k] >= '0' && digits[k] <= '9' && next >= value);
+        if (!result && bad_digit != NULL && !separator && !(digits[k] >= '0' && digits[k] <= '9'))
+        {
+            // A digit that is no digit (#4853): its offset in the spelling, where clang places the error.
+            *bad_digit = k;
+        }
         value = next;
     }
     if (result && digits[0] == '0' && value != 0)
@@ -11189,7 +11198,9 @@ static void pp_apply_line(Preprocessor* pp, PPContext* context, uint32_t d, cons
     const PPFileData* data = &pp->datas[context->data];
     uint64_t number = 0;
     const bool marker = data->directive_kind[d] == PP_DIRECTIVE_LINE_MARKER;
-    bool valid = begin < stop && pp_line_value(pp, tokens, begin, marker, &number);
+    uint32_t bad_digit = UINT32_MAX;
+    bool bad_filename = false;
+    bool valid = begin < stop && pp_line_value(pp, tokens, begin, marker, &number, &bad_digit);
     // The operands' spellings without their line splices (translation phase 2), as clang reads them.
     Scratch scratch = scratch_begin(0);
     const char* name = 0;
@@ -11198,6 +11209,7 @@ static void pp_apply_line(Preprocessor* pp, PPContext* context, uint32_t d, cons
     if (valid && begin + 1 < stop)
     {
         valid = tokens->kinds[begin + 1] == C_TOKEN_STRING_LITERAL;
+        bad_filename = !valid;
         const uint32_t spelled = tokens->values[begin + 1] - tokens->locations[begin + 1];
         uint8_t* buffer = valid ? arena_push(scratch.arena, (uint64_t)spelled + 1, 1) : 0;
         char* copy = valid ? arena_push(&pp->arena, (uint64_t)spelled + 1, 1) : 0;
@@ -11226,7 +11238,7 @@ static void pp_apply_line(Preprocessor* pp, PPContext* context, uint32_t d, cons
     for (uint32_t i = begin + 2; valid && marker && i < stop; i += 1)
     {
         uint64_t flag = 0;
-        const bool expected = pp_line_value(pp, tokens, i, false, &flag) && ((stage == 0 && flag >= 1 && flag <= 3) || (stage == 1 && flag == 3) || (stage == 2 && flag == 4));
+        const bool expected = pp_line_value(pp, tokens, i, false, &flag, NULL) && ((stage == 0 && flag >= 1 && flag <= 3) || (stage == 1 && flag == 3) || (stage == 2 && flag == 4));
         valid = expected;
         flags_reported = !expected;
         entered |= flag == 1;
@@ -11254,7 +11266,37 @@ static void pp_apply_line(Preprocessor* pp, PPContext* context, uint32_t d, cons
     }
     if (!valid && !name_reported && !flags_reported)
     {
-        pp_diagnose(pp, PP_SEVERITY_ERROR, location, "#line directive requires a simple digit sequence (and optionally a file name)");
+        // Clang's words for each invalid argument (#4853), at the argument (its line's end when there is none).
+        const char* message;
+        uint32_t at;
+        uint32_t origin = 0;
+        if (bad_filename)
+        {
+            at = tokens->locations[begin + 1];
+            origin = tokens->origins != 0 ? tokens->origins[begin + 1] : 0;
+            message = marker ? "invalid filename for line marker directive" : "invalid filename for #line directive";
+        }
+        else if (begin >= stop)
+        {
+            at = pp_line_end_location(pp, data, pp->ranges[context->range].base, data->directive_end[d] - 1);
+            message = "#line directive requires a positive integer argument";
+        }
+        else if (bad_digit != UINT32_MAX)
+        {
+            at = pp_spelling_offset_location(pp, tokens->locations[begin], bad_digit);
+            origin = tokens->origins != 0 ? tokens->origins[begin] : 0;
+            message = "#line directive requires a simple digit sequence";
+        }
+        else
+        {
+            at = tokens->locations[begin];
+            origin = tokens->origins != 0 ? tokens->origins[begin] : 0;
+            message = "#line directive requires a positive integer argument";
+        }
+        const uint32_t saved_origin = pp->diagnostic_origin;
+        pp->diagnostic_origin = origin;
+        pp_diagnose(pp, PP_SEVERITY_ERROR, at, "%s", message);
+        pp->diagnostic_origin = saved_origin;
     }
     else if (valid)
     {
@@ -13217,12 +13259,22 @@ static bool pp_reduce(Preprocessor* pp, PPValue* values, uint32_t* value_count, 
 static bool pp_evaluate_value(Preprocessor* pp, const PPTokens* tokens, uint32_t begin, uint32_t end, uint32_t location, PPValue* value)
 {
     const uint32_t saved_origin = pp->diagnostic_origin;
-    PPValue values[BUSTER_PP_EXPRESSION_DEPTH];
-    uint8_t operators[BUSTER_PP_EXPRESSION_DEPTH];
-    PPExpressionContext contexts[BUSTER_PP_EXPRESSION_DEPTH];
+    // The operator and value stacks in scratch (#4851): 8192 deep is past clang's recursive evaluator's crash
+    // point, and far too much automatic stack; the arena pages fault only as deep as the expression nests.
+    Scratch stacks = scratch_begin(0);
+    PPValue* values = BUSTER_ARENA_PUSH_ARRAY(stacks.arena, PPValue, BUSTER_PP_EXPRESSION_DEPTH);
+    uint8_t* operators = BUSTER_ARENA_PUSH_ARRAY(stacks.arena, uint8_t, BUSTER_PP_EXPRESSION_DEPTH);
+    PPExpressionContext* contexts = BUSTER_ARENA_PUSH_ARRAY(stacks.arena, PPExpressionContext, BUSTER_PP_EXPRESSION_DEPTH);
     uint32_t value_count = 0;
     uint32_t operator_count = 0;
-    bool valid = true;
+    bool valid = values != NULL && operators != NULL && contexts != NULL;
+    if (!valid)
+    {
+        pp_diagnose(pp, PP_SEVERITY_ERROR, location, "preprocessor expression nests too deeply");
+        pp->diagnostic_origin = saved_origin;
+        scratch_end(stacks);
+        return valid;
+    }
     bool expect_operand = true;
     bool live = true;
     for (uint32_t i = begin; valid && i < end; i += 1)
@@ -13432,6 +13484,7 @@ static bool pp_evaluate_value(Preprocessor* pp, const PPTokens* tokens, uint32_t
         valid = false;
     }
     *value = valid ? values[0] : (PPValue){ 0 };
+    scratch_end(stacks);
     return valid;
 }
 
