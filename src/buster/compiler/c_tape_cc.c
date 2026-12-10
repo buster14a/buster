@@ -4586,8 +4586,8 @@ static __attribute__((noinline, cold)) void tape_cc_aliases_end(TapeCC* cc)
 // A body no always_inline pair reaches (#4850: a plain inline one's, or a recursive always_inline one's, whose pair
 // its self-call took away) has no emitted copy, as clang's and the full pipeline's haven't: undefined here, its
 // references are dropped with its unreachable code (tape_cc_unreached_end). An always_inline pair's body keeps its
-// definition for its callers' fixups; the ELF writer omits its symbol. Under tape DWARF a body is a DIE's symbol,
-// which an omitted symbol can't be: the unit leaves.
+// definition for its callers' fixups; the ELF writer omits its symbol. Under tape DWARF a body keeps its symbol
+// and definition (its DIEs name it, as they did before #4850); its calls still stay external where recursive.
 static __attribute__((noinline, cold)) void tape_cc_inline_definitions_end(TapeCC* cc)
 {
     TapeCompiled* const compiled = cc->compiled;
@@ -4595,12 +4595,6 @@ static __attribute__((noinline, cold)) void tape_cc_inline_definitions_end(TapeC
     {
         tape_cc_bail(cc, "an alias in a unit with an inline definition");
     }
-#if BUSTER_TAPE_DWARF
-    if (cc->bail == NULL && cc->dwarf != NULL)
-    {
-        tape_cc_bail(cc, "an inline definition under tape DWARF, whose body has no symbol (#4850)");
-    }
-#endif
     for (uint32_t i = 1; i < compiled->sym_count; i += 1)
     {
         const uint8_t flags = compiled->syms[i].flags;
@@ -4613,12 +4607,21 @@ static __attribute__((noinline, cold)) void tape_cc_inline_definitions_end(TapeC
             uint8_t clear = (uint8_t)~BUSTER_TAPE_SYM_TENTATIVE;
             if ((flags & BUSTER_TAPE_SYM_STATIC) != 0 && (compiled->syms[i].extra_flags & BUSTER_TAPE_SYM_INLINE_BODY) != 0)
             {
-                bool paired = false;
-                for (uint32_t p = 0; p < cc->always_inline_count; p += 1)
+#if BUSTER_TAPE_DWARF
+                if (cc->dwarf != NULL)
                 {
-                    paired = paired || cc->always_inline_pairs[2u * p + 1u] == i;
+                    compiled->syms[i].extra_flags = (uint8_t)(compiled->syms[i].extra_flags & ~BUSTER_TAPE_SYM_INLINE_BODY);
                 }
-                clear = (uint8_t)(clear & ~(paired ? 0u : (BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_REFERENCED)));
+                else
+#endif
+                {
+                    bool paired = false;
+                    for (uint32_t p = 0; p < cc->always_inline_count; p += 1)
+                    {
+                        paired = paired || cc->always_inline_pairs[2u * p + 1u] == i;
+                    }
+                    clear = (uint8_t)(clear & ~(paired ? 0u : (BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_REFERENCED)));
+                }
             }
             compiled->syms[i].flags = (uint8_t)(flags & clear);
         }

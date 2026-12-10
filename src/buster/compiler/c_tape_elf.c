@@ -358,6 +358,14 @@ static bool tape_object_init(TapeCompiled* compiled, TapeArena* arena, const Tap
             ok = ok && compiled->sections[s].bytes != NULL && compiled->relocs[s] != NULL;
         }
     }
+    // Four empty strings reserve the strings section's start (#4849): a PC32 relocation to a literal at offset 0
+    // would carry addend -4 against the (mergeable) section symbol, which a merging linker reads as before the
+    // section; at offset 4 and past, its lookup lands inside the section, as clang's per-string symbols' do.
+    if (ok && compiled->sections[TAPE_SECTION_STRINGS].bytes != NULL)
+    {
+        memset(compiled->sections[TAPE_SECTION_STRINGS].bytes, 0, 4u);
+        compiled->sections[TAPE_SECTION_STRINGS].used = 4u;
+    }
     compiled->reloc_capacity = reloc_cap;
     compiled->syms = ls != NULL ? (TapeObjSym*)ls->syms
                    : (compact ? (TapeObjSym*)tape_arena_bump(arena, (uint64_t)sym_cap * sizeof(TapeObjSym), 64u)
@@ -1597,7 +1605,8 @@ static bool tape_object_finish(TapeCompiled* compiled)
         {
             const uint32_t e = elf_of[s];
             contents[e] = compiled->sections[s].bytes;
-            sizes[e] = compiled->sections[s].used;
+            // The reserved prefix alone (#4849) is no strings section.
+            sizes[e] = s == TAPE_SECTION_STRINGS && compiled->sections[s].used <= 4u ? 0 : compiled->sections[s].used;
             if (elf_rela_of[s] != 0)
             {
                 contents[elf_rela_of[s]] = relas[s];
