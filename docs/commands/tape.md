@@ -2256,6 +2256,12 @@ is one test where the code is hot, without a branch inside, and a cold function 
   aggregate whose initializer was constants (`TapeCC.init_runtime`; wider: any element or member). Wider: a const
   volatile object, which clang doesn't fold; a miss: a divisor clang folds through arithmetic, a cast or a unary
   operator (`x / (k - 5)`, `x / (int)k`), and a thread-local one a zero initializer left in `.tbss`.
+- **A sizeless local array's designators** (#4252, `tape_cc_count_initializers`): a local array or a compound literal
+  without a size is sized by looking ahead over its initializer's tokens. An array designator whose index is a
+  literal or a name bound to an integer constant (an enumerator: `main_unit_backend.c`'s
+  `executions[] = { [INTERPRETER_OK] = ... }`) moves the next element's index there, and the size is the highest
+  index reached, as clang's; another index (an expression, a const local, a negative one), a range or a designator
+  with another after it leaves. `tests/tape/selfhost/designated-arrays.c` has each taken form.
 - **Initializer overrides** (`-Winitializer-overrides`, #4203, #4218): without a designator a list's entries go
   forward through the object and none writes what an earlier one did, so the walk keeps only where its entries since
   its last jump started (`TapeInitTrack`, in bits: a bit-field's place is its first bit). A jump is a designator for a

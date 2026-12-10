@@ -6125,10 +6125,16 @@ static void tape_cc_define_static(TapeCC* cc, uint32_t sym, uint32_t type, bool 
 }
 
 // The elements of the braced initializer at the current token (which is its `{`), for a local array without a
-// size: counted by looking ahead, the tokens kept.
+// size: counted by looking ahead, the tokens kept. An array designator whose index is a literal or a name bound to
+// an integer constant, an enumerator's (#4252: interpreter_native_test.c's `arguments[] = { [6] = ..., [7] = ...,
+// [8] = ... }` and ir_reduce's `executions[] = { [INTERPRETER_OK] = ... }` in main_unit_backend.c), moves the next
+// element's index, and the count is the highest reached; another index, a range or a nested designator leaves,
+// and so does an index from BUSTER_TAPE_DESIGNATED_COUNT up (the count can't wrap).
+#define BUSTER_TAPE_DESIGNATED_COUNT (1u << 24)
 static uint32_t tape_cc_count_initializers(TapeCC* cc)
 {
     uint32_t count = 0;
+    uint32_t next = 0;
     uint32_t depth = 0;
     uint32_t ahead = 0;
     bool pending = false;
@@ -6145,13 +6151,28 @@ static uint32_t tape_cc_count_initializers(TapeCC* cc)
             tape_cc_bail(cc, "the unit ends inside an initializer");
             running = false;
         }
-        else if (kind == TAPE_LBRACE || kind == TAPE_LPAREN || kind == TAPE_LBRACKET)
+        else if (depth == 1u && kind == TAPE_LBRACKET && !pending)
         {
-            if (depth == 1u && kind == TAPE_LBRACKET && !pending)
+            const uint32_t index_kind = tape_cc_peek(cc, ahead);
+            const uint32_t word = cc->data[cc->pos + ahead];
+            const TapeValue* const bound = cc->bindings + (index_kind == TAPE_IDENT ? word : 0u);
+            const uint32_t bound_class = tape_cc_class(cc, bound->type);
+            const bool constant = index_kind == TAPE_IDENT && bound->kind == TAPE_VALUE_IMM && tape_class_in(bound_class, BUSTER_TAPE_CLASSES_INTEGER) &&
+                                  !tape_class_in(bound_class, BUSTER_TAPE_CLASSES_UNREAD) && bound->imm >= 0 && bound->imm < (int64_t)BUSTER_TAPE_DESIGNATED_COUNT;
+            const uint32_t index = (index_kind == TAPE_INT || index_kind == TAPE_INT_PATTERN) ? word : (constant ? (uint32_t)bound->imm : UINT32_MAX);
+            if (index < BUSTER_TAPE_DESIGNATED_COUNT && tape_cc_peek(cc, ahead + 1u) == TAPE_RBRACKET && tape_cc_peek(cc, ahead + 2u) == TAPE_ASSIGN)
+            {
+                next = index;
+                ahead += 3u;
+            }
+            else
             {
                 tape_cc_bail(cc, "an array designator in the initializer of a local array without a size");
                 running = false;
             }
+        }
+        else if (kind == TAPE_LBRACE || kind == TAPE_LPAREN || kind == TAPE_LBRACKET)
+        {
             if (depth >= 1u)
             {
                 pending = true;
@@ -6163,24 +6184,25 @@ static uint32_t tape_cc_count_initializers(TapeCC* cc)
             depth -= 1;
             if (depth == 0)
             {
-                count += pending;
+                next += pending;
                 running = false;
             }
         }
         else if (kind == TAPE_RAW_BYTES && depth == 1u)
         {
-            count += cc->tape->raw_bytes[cc->data[cc->pos + ahead - 1u]].length;
+            next += cc->tape->raw_bytes[cc->data[cc->pos + ahead - 1u]].length;
             pending = false;
         }
         else if (kind == TAPE_COMMA && depth == 1u)
         {
-            count += pending;
+            next += pending;
             pending = false;
         }
         else
         {
             pending = true;
         }
+        count = next > count ? next : count;
     }
     BUSTER_TAPE_HOLD_END(cc, start, outer);
     return count;

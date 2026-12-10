@@ -5950,6 +5950,21 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "an array designator out of its array",
     },
     {
+        .name = "a sizeless local array's designator of a computed index (#4252)",
+        .source = "long run(long x)\n{\n    int a[] = { [1 + 1] = 3 };\n    return (long)sizeof a + x;\n}\n",
+        .reason = "an array designator in the initializer of a local array without a size",
+    },
+    {
+        .name = "a sizeless local array's range designator (#4252)",
+        .source = "long run(long x)\n{\n    int a[] = { [2 ... 4] = 3 };\n    return (long)sizeof a + x;\n}\n",
+        .reason = "an array designator in the initializer of a local array without a size",
+    },
+    {
+        .name = "a sizeless local array's nested designator (#4252)",
+        .source = "long run(long x)\n{\n    struct { int x[2]; } a[] = { [1].x[0] = 3 };\n    return (long)sizeof a + x;\n}\n",
+        .reason = "an array designator in the initializer of a local array without a size",
+    },
+    {
         .name = "a range designator in a compound literal (#4252)",
         .source = "long run(long x)\n{\n    return ((const long[4]){ [0 ... 3] = 1 })[x & 3];\n}\n",
         .reason = "expected ] after a designator",
@@ -13000,6 +13015,9 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
         { "contraction pragmas held to their block, products after an FP_CONTRACT OFF block fused again",
           "tests/tape/selfhost/contraction-pragmas.c", 1, INT64_C(2032319700595113984) },
         { "the same of another seed", "tests/tape/selfhost/contraction-pragmas.c", -7, INT64_C(-5435880059696119808) },
+        { "local arrays and compound literals without a size, sized by their literal and enumerator array designators",
+          "tests/tape/selfhost/designated-arrays.c", 1, INT64_C(19660123098155907) },
+        { "the same of another seed", "tests/tape/selfhost/designated-arrays.c", -7, INT64_C(17901495510241605) },
         { "the intrinsic headers' narrowing conversions, a conversion to fewer than 16 bytes widened by a shuffle with its zero",
           "tests/tape/selfhost/narrowing.c", 1, INT64_C(-336049520587696292) },
         { "the same of another seed", "tests/tape/selfhost/narrowing.c", -7, INT64_C(5008844954086590894) },
