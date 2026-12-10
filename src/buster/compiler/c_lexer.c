@@ -431,6 +431,11 @@ typedef enum CTokenizerFlags
     // Raw lexing, preprocessing output and directive lines keep their ordinary token boundaries. Diagnostics are
     // collected separately by the preprocessor, after it knows whether the token's group is active.
     C_TOKENIZER_RECOVER_IDENTIFIER_UCNS = 512,
+    // Lex `//` comments as clang's compiler does in `-std=c89` and `-std=iso9899:199409` (#4751; its -E lexes them with
+    // C_TOKENIZER_NO_LINE_COMMENTS): a `//` starts one, but before the text's first one a `//*` is `/` and a block
+    // comment (clang's Lexer::LineComment, which the first one turns on). c_tokenize_late_line_comments lexes so; the
+    // entry points that take flags give it a text with this flag, but c_tokenize_scalar_range and c_tokenize_vectorized.
+    C_TOKENIZER_LATE_LINE_COMMENTS = 1024,
 } CTokenizerFlags;
 
 typedef enum CTokenizerError
@@ -475,6 +480,11 @@ BUSTER_LEXER_ENTRY BUSTER_LEX_UNUSED int64_t c_tokenize(const uint8_t* source, u
 // the source's), or C_TOKENIZER_ERROR_FILE_TOO_BIG; the arrays need BUSTER_C_TOKENIZER_CAPACITY(length - begin) entries.
 BUSTER_LEXER_ENTRY BUSTER_LEX_UNUSED int64_t c_tokenize_lines(const uint8_t* source, uint64_t length, uint64_t begin, uint8_t* kinds, uint32_t* starts, uint32_t* ends,
                                                         uint32_t flags);
+
+// c_tokenize_lines (c_tokenize where `begin` is 0) with C_TOKENIZER_LATE_LINE_COMMENTS (#4751), which also gives where the
+// text's first line comment starts, plus one, in `first` (0 for none): from there on, a `//*` starts one too.
+BUSTER_LEXER_ENTRY BUSTER_LEX_UNUSED int64_t c_tokenize_late_line_comments(const uint8_t* source, uint64_t length, uint64_t begin, uint8_t* kinds,
+                                                                     uint32_t* starts, uint32_t* ends, uint32_t flags, uint64_t* first);
 
 // c_tokenize without the scalar lexer: returns C_TOKENIZER_ERROR_NEEDS_SCALAR for the rare inputs that need it for a
 // part (see c_tokenizer.c), with the output arrays clobbered. For testing and benchmarking.
@@ -2086,6 +2096,8 @@ BUSTER_LEXER_ENTRY uint64_t c_tokenize_scalar_range(const uint8_t* source, uint6
     return output.count;
 }
 
+static uint64_t c_tokenize_first_line_comment(const uint8_t* source, uint64_t length, const uint8_t* kinds, const uint32_t* ends, uint64_t count, uint32_t flags);
+
 BUSTER_LEXER_ENTRY int64_t c_tokenize_scalar(const uint8_t* source, uint64_t length, uint8_t* kinds, uint32_t* starts, uint32_t* ends, uint32_t flags)
 {
     int64_t result;
@@ -2096,8 +2108,19 @@ BUSTER_LEXER_ENTRY int64_t c_tokenize_scalar(const uint8_t* source, uint64_t len
     else
     {
         const uint64_t begin = length >= 3 && source[0] == 0xEF && source[1] == 0xBB && source[2] == 0xBF ? 3 : 0;
+        const bool late = (flags & C_TOKENIZER_LATE_LINE_COMMENTS) != 0;
+        const uint32_t lines = flags & ~(uint32_t)(C_TOKENIZER_LATE_LINE_COMMENTS | C_TOKENIZER_NO_LINE_COMMENTS);
         uint64_t resume;
-        result = (int64_t)c_tokenize_scalar_range(source, length, begin, true, UINT64_MAX, kinds, starts, ends, 0, flags, &resume);
+        uint64_t count = c_tokenize_scalar_range(source, length, begin, true, UINT64_MAX, kinds, starts, ends, 0, late ? lines | C_TOKENIZER_NO_LINE_COMMENTS : flags,
+                                                 &resume);
+        // (C_TOKENIZER_LATE_LINE_COMMENTS's text, again from its first line comment: c_tokenize_late_line_comments.)
+        const uint64_t at = late ? c_tokenize_first_line_comment(source, length, kinds, ends, count, flags) : count;
+        if (at < count)
+        {
+            count = c_tokenize_scalar_range(source, length, starts[at], (kinds[at] & BUSTER_C_TOKEN_START_OF_LINE) != 0, UINT64_MAX, kinds, starts, ends, at, lines,
+                                            &resume);
+        }
+        result = (int64_t)count;
     }
     return result;
 }
@@ -3836,30 +3859,10 @@ static int64_t c_tokenize_from(const uint8_t* source, uint64_t length, uint64_t 
     return result;
 }
 
-BUSTER_LEXER_ENTRY int64_t c_tokenize(const uint8_t* source, uint64_t length, uint8_t* kinds, uint32_t* starts, uint32_t* ends, uint32_t flags)
-{
-    int64_t result;
-    if (length > UINT32_MAX - BUSTER_C_TOKENIZER_OUTPUT_SLACK)
-    {
-        result = C_TOKENIZER_ERROR_FILE_TOO_BIG;
-    }
-    else if (length == 0)
-    {
-        result = 0;
-    }
-    else if (c_tokenize_scalar_only(source, length, flags))
-    {
-        result = c_tokenize_scalar(source, length, kinds, starts, ends, flags);
-    }
-    else
-    {
-        const uint64_t begin = length >= 3 && source[0] == 0xEF && source[1] == 0xBB && source[2] == 0xBF ? 3 : 0;
-        result = c_tokenize_from(source, length, begin, kinds, starts, ends, flags);
-    }
-    return result;
-}
-
-BUSTER_LEXER_ENTRY int64_t c_tokenize_lines(const uint8_t* source, uint64_t length, uint64_t begin, uint8_t* kinds, uint32_t* starts, uint32_t* ends, uint32_t flags)
+// c_tokenize (`whole`) or c_tokenize_lines, but for C_TOKENIZER_LATE_LINE_COMMENTS, which c_tokenize_late_line_comments
+// lexes with this.
+static int64_t c_tokenize_text(const uint8_t* source, uint64_t length, uint64_t begin, uint8_t* kinds, uint32_t* starts, uint32_t* ends, uint32_t flags,
+                               bool whole)
 {
     int64_t result;
     if (length > UINT32_MAX - BUSTER_C_TOKENIZER_OUTPUT_SLACK)
@@ -3870,10 +3873,82 @@ BUSTER_LEXER_ENTRY int64_t c_tokenize_lines(const uint8_t* source, uint64_t leng
     {
         result = 0;
     }
+    else if (whole && c_tokenize_scalar_only(source, length, flags))
+    {
+        result = c_tokenize_scalar(source, length, kinds, starts, ends, flags);
+    }
     else
     {
         const bool mark = begin == 0 && length >= 3 && source[0] == 0xEF && source[1] == 0xBB && source[2] == 0xBF;
         result = c_tokenize_from(source, length, mark ? 3 : begin, kinds, starts, ends, flags);
+    }
+    return result;
+}
+
+BUSTER_LEXER_ENTRY int64_t c_tokenize(const uint8_t* source, uint64_t length, uint8_t* kinds, uint32_t* starts, uint32_t* ends, uint32_t flags)
+{
+    uint64_t first = 0;
+    return (flags & C_TOKENIZER_LATE_LINE_COMMENTS) != 0 ? c_tokenize_late_line_comments(source, length, 0, kinds, starts, ends, flags, &first) :
+                                                          c_tokenize_text(source, length, 0, kinds, starts, ends, flags, true);
+}
+
+BUSTER_LEXER_ENTRY int64_t c_tokenize_lines(const uint8_t* source, uint64_t length, uint64_t begin, uint8_t* kinds, uint32_t* starts, uint32_t* ends, uint32_t flags)
+{
+    uint64_t first = 0;
+    return (flags & C_TOKENIZER_LATE_LINE_COMMENTS) != 0 ? c_tokenize_late_line_comments(source, length, begin, kinds, starts, ends, flags, &first) :
+                                                          c_tokenize_text(source, length, begin, kinds, starts, ends, flags, false);
+}
+
+// The first of `count` tokens lexed without line comments that is a `/` whose next character (through line splices and,
+// with C_TOKENIZER_TRIGRAPHS, trigraphs) is a `/` too and the one after that no `*`: where the text's first line comment
+// starts once they are on (a `//*` before it is `/` and a block comment). Returns `count` for none. The `/` tokens are
+// found 64 kinds at a time.
+static uint64_t c_tokenize_first_line_comment(const uint8_t* source, uint64_t length, const uint8_t* kinds, const uint32_t* ends, uint64_t count, uint32_t flags)
+{
+    const ScalarLexer lexer = { .source = source, .length = length, .trigraphs = (flags & C_TOKENIZER_TRIGRAPHS) != 0 };
+    const __m512i kind_bits = _mm512_set1_epi8((char)~BUSTER_C_TOKEN_START_OF_LINE);
+    const __m512i slash = _mm512_set1_epi8((char)C_TOKEN_SLASH);
+    uint64_t result = count;
+    for (uint64_t base = 0; base < count && result == count; base += 64)
+    {
+        const __mmask64 live = count - base >= 64 ? ~(__mmask64)0 : ((__mmask64)1 << (count - base)) - 1;
+        const __m512i chunk = _mm512_and_si512(_mm512_maskz_loadu_epi8(live, kinds + base), kind_bits);
+        uint64_t slashes = _mm512_mask_cmpeq_epi8_mask(live, chunk, slash);
+        while (slashes != 0 && result == count)
+        {
+            const uint64_t at = base + (uint64_t)__builtin_ctzll(slashes);
+            uint64_t size;
+            uint64_t after;
+            // (A `//*` is `/` and a block comment until then: Lexer::LexTokenInternal's TreatAsComment.)
+            result = peek_char(&lexer, ends[at], &size) == '/' && peek_char(&lexer, ends[at] + size, &after) != '*' ? at : count;
+            slashes &= slashes - 1;
+        }
+    }
+    return result;
+}
+
+// c_tokenize_lines (or c_tokenize, from `begin` 0) with C_TOKENIZER_LATE_LINE_COMMENTS (#4751): lexed without line comments
+// to the text's first one, which lexes as `/` `/`, and from there again with them, its logical line by the scalar lexer
+// and the lines after it by c_tokenize_from (all by the scalar lexer where the text needs it whole). `first` is that
+// comment's position plus one, or 0 where the text has none.
+BUSTER_LEXER_ENTRY int64_t c_tokenize_late_line_comments(const uint8_t* source, uint64_t length, uint64_t begin, uint8_t* kinds, uint32_t* starts,
+                                                         uint32_t* ends, uint32_t flags, uint64_t* first)
+{
+    const uint32_t lines = flags & ~(uint32_t)(C_TOKENIZER_LATE_LINE_COMMENTS | C_TOKENIZER_NO_LINE_COMMENTS);
+    const uint32_t plain = lines | C_TOKENIZER_NO_LINE_COMMENTS;
+    int64_t result = c_tokenize_text(source, length, begin, kinds, starts, ends, plain, begin == 0);
+    const uint64_t at = result > 0 ? c_tokenize_first_line_comment(source, length, kinds, ends, (uint64_t)result, flags) : 0;
+    *first = 0;
+    if (result > 0 && at < (uint64_t)result)
+    {
+        const uint64_t position = starts[at];
+        const bool start_of_line = (kinds[at] & BUSTER_C_TOKEN_START_OF_LINE) != 0;
+        const bool whole = c_tokenize_scalar_only(source, length, lines);
+        uint64_t resume = length;
+        uint64_t count = c_tokenize_scalar_range(source, length, position, start_of_line, whole ? length : position, kinds, starts, ends, at, lines, &resume);
+        const int64_t rest = resume < length ? c_tokenize_from(source, length, resume, kinds + count, starts + count, ends + count, lines) : 0;
+        result = rest >= 0 ? (int64_t)(count + (uint64_t)rest) : rest;
+        *first = position + 1;
     }
     return result;
 }
