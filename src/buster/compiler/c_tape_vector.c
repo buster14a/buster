@@ -1039,6 +1039,8 @@ static __attribute__((noinline, cold)) bool tape_cc_vector_index(TapeCC* cc, Tap
     }
     else if (i->kind == TAPE_VALUE_IMM)
     {
+        const bool const_derived = BUSTER_TAPE_CONST_FOLDED(a) || BUSTER_TAPE_CONST_DERIVED(a);
+        const uint32_t qualifiers = tape_cc_own_qualifiers(a->type);
         tape_cc_ready(cc, a);
         // Bound the index before the product: a displacement in int32 needs |imm * size| below 2^33 (size >= 1), so any
         // index outside that bound is too far, and the signed product below cannot overflow (size is a scalar's, <= 2^16).
@@ -1054,8 +1056,9 @@ static __attribute__((noinline, cold)) bool tape_cc_vector_index(TapeCC* cc, Tap
             tape_cc_bail(cc, "an element at a constant index of a vector clang may know, and fold");
         }
         a->disp = (int32_t)disp;
-        a->type = element;
-        a->flags = 0;
+        // (An element of a const vector is const as an array's is: its read is a const object's read above.)
+        a->type = qualifiers != 0 ? tape_cc_qualify(cc, element, qualifiers) : element;
+        a->flags = (uint8_t)(const_derived ? BUSTER_TAPE_VALUE_CONST_DERIVED : 0u);
     }
     else
     {

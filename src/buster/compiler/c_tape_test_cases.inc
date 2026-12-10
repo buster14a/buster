@@ -7455,7 +7455,7 @@
     {
         .name = "const objects' reads whose conversions keep their values stay on the path with warnings (#4584)",
         .argument = 17,
-        .expected = 247,
+        .expected = 447,
         .loud = true,
         .source_path = "tests/tape/valid-units/const-reads.c",
     },
@@ -7824,6 +7824,13 @@
         .argument = 5,
         .expected = 1009483,
         .source_path = "tests/tape/type-constants/engine.c",
+        .loud = true,
+    },
+    {
+        .name = "constants inside specifiers the folder folds: enumerators, bit-fields, attributes, members' arrays (#4244)",
+        .argument = 5,
+        .expected = 42552560070,
+        .source_path = "tests/tape/type-constants/specifiers.c",
         .loud = true,
     },
     {

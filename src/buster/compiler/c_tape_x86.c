@@ -425,6 +425,13 @@ typedef enum TapeValueKind
 // a register's value has; a load clears it.
 #define BUSTER_TAPE_VALUE_KNOWN 0x40u
 
+// A register or element value made from a const object's read by an operator, a cast's operand aside (#4584): clang
+// folds such a value in an implicit conversion's check where its initializer is known, and the path leaves for a
+// narrowing conversion of it (tape_cc_conversion_check). The bit is BUSTER_TAPE_VALUE_OWN_CONST's, which only an
+// object's place carries (a register or indirect value is no place here, and a load sets flags anew); a conditional's
+// result carries its arms' summary in the bits below it instead (BUSTER_TAPE_CONST_DERIVED there).
+#define BUSTER_TAPE_VALUE_CONST_DERIVED 0x80u
+
 // An assignment's memory result was already written (#4196), so discarding it must not introduce a volatile load.
 // Actual volatile destinations keep their converted result separately (#4280); a nonvolatile destination can still
 // carry this mark when its pointed-to type is volatile. The bit is BUSTER_TAPE_VALUE_WIDE_POOL's, which a constant
@@ -455,8 +462,10 @@ typedef enum TapeValueKind
 #define BUSTER_TAPE_LOCAL_CONST_KNOWN 8u
 #define BUSTER_TAPE_LOCAL_PARAM 16u
 // ... and one whose initializer stored a constant (`const int c = 5;`), which clang folds where a logical operator's
-// operand is checked (-Wconstant-logical-operand, #4730).
+// operand is checked (-Wconstant-logical-operand, #4730) and in expressions generally (#4584, whose name it also
+// carries below: one fact, one bit).
 #define BUSTER_TAPE_LOCAL_CONST_FOLDED 32u
+#define BUSTER_TAPE_LOCAL_CONST_VALUE BUSTER_TAPE_LOCAL_CONST_FOLDED
 
 // A const local with an initializer, as clang's -Wconstant-conversion folds a read of it (#4252, TapeCC.const_locals):
 // its place (`reg`, `disp`: a home or rbp, and its slot), what clang makes of its initializer, and a constant's value
@@ -881,6 +890,7 @@ struct TapeCC
     uint8_t array_declaration; // a declaration's own declarator is being read (1: decl, 2: sizeof type-name)
     uint8_t array_suffix;
     uint8_t const_pending;
+    uint8_t const_depth;       // tape_cc_const_fold's nesting (a _Generic's arm, a type name's array size in sizeof's)
     // The size tape_cc_const_resolve reads by the engine, which must be an integer constant expression: 1 where the
     // array can't be variable, 2 where it can (tape_cc_const_skipped).
     uint8_t const_ice;
