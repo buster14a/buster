@@ -837,9 +837,13 @@ static TapeValue tape_cc_builtin_classify(TapeCC* cc, uint32_t id, TapeValue* ar
     uint32_t mask = 0;
     if (id == CBUILTIN_ISFPCLASS && argc == count)
     {
+        // Clang reads the mask sign-extended from its own type's width (a _Bool's 1 and an unsigned char's 200 are out
+        // of its range, its error, tests/checker/classify/0008.c and 0009.c).
         const uint32_t tested = tape_cc_decay(cc, args + 1);
-        constants = args[1].kind == TAPE_VALUE_IMM && tape_class_in(tested, BUSTER_TAPE_CLASSES_INTEGER) && ((ice >> 1) & 1u) != 0 && (uint64_t)args[1].imm <= 0x3ffu;
-        mask = (uint32_t)args[1].imm;
+        const uint32_t width = tested == TAPE_CLASS_BOOL ? 1u : tape_class_sizes[tested] * 8u;
+        const int64_t read = width >= 64u ? args[1].imm : (int64_t)((uint64_t)args[1].imm << (64u - width)) >> (64u - width);
+        constants = args[1].kind == TAPE_VALUE_IMM && tape_class_in(tested, BUSTER_TAPE_CLASSES_INTEGER) && ((ice >> 1) & 1u) != 0 && read >= 0 && read <= 0x3ff;
+        mask = (uint32_t)read;
     }
     const bool floating = cls == TAPE_CLASS_F32 || cls == TAPE_CLASS_F64 || cls == TAPE_CLASS_F80;
     const bool x87 = cls == TAPE_CLASS_F80 && id != CBUILTIN_FABS && id != CBUILTIN_FABSF;
