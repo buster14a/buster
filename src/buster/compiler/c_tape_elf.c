@@ -157,6 +157,27 @@ struct TapeReloc
     uint32_t type;             // R_X86_64_*
 };
 
+// A function of clang's preserve_most convention (#4252): the registers its prologue saves past System V's callee-saved
+// ones (BUSTER_TAPE_PRESERVE_*), their slots' rbp-relative start (each register's in the mask's order, 8 bytes each),
+// and where the stores end, from the function's start: its FDE says each is saved from there (tape_elf_fde_preserved).
+#define BUSTER_TAPE_PRESERVE_RAX 0x01u
+#define BUSTER_TAPE_PRESERVE_RCX 0x02u
+#define BUSTER_TAPE_PRESERVE_RDX 0x04u
+#define BUSTER_TAPE_PRESERVE_RSI 0x08u
+#define BUSTER_TAPE_PRESERVE_RDI 0x10u
+#define BUSTER_TAPE_PRESERVE_R8 0x20u
+#define BUSTER_TAPE_PRESERVE_R9 0x40u
+#define BUSTER_TAPE_PRESERVE_R10 0x80u
+#define BUSTER_TAPE_PRESERVED_MAX 256u
+typedef struct TapePreserved TapePreserved;
+struct TapePreserved
+{
+    uint32_t function;         // its index in TapeCompiled.functions
+    uint32_t mask;
+    int32_t slot;
+    uint32_t end;
+};
+
 typedef struct TapeFunctionRange TapeFunctionRange;
 struct TapeFunctionRange
 {
@@ -234,6 +255,8 @@ struct TapeCompiled
     uint64_t* returns;
     uint32_t return_count;
     uint32_t return_capacity;
+    TapePreserved* preserved;  // preserve_most's functions, in their functions' order (#4252): from the arena at the
+    uint32_t preserved_count;  // first, BUSTER_TAPE_PRESERVED_MAX of them
 
     TapeReloc* aliases;        // alias attributes: {offset: the alias's symbol, addend: the name it gives (in names),
                                // type: 0, or BUSTER_TAPE_ALIAS_TYPE_WEAKREF for a weakref's (tape_object_weakrefs)}
@@ -724,6 +747,80 @@ static uint8_t* tape_elf_fde_returns(uint8_t* p, const uint64_t* returns, uint32
     return q;
 }
 
+// A preserve_most function's FDE (#4252): its homes' template, then DW_CFA_advance_loc1 to where its prologue's stores
+// end (TapePreserved.end) and a DW_CFA_offset of each register it saves at its slot (rbp + slot is cfa - 16 + slot),
+// padded with DW_CFA_nop to 8 bytes: 56 at most (five homes' 36 bytes of rules, 2 of the advance, 16 of eight
+// registers').
+#define BUSTER_TAPE_FDE_PRESERVED_BYTES 56u
+static const uint8_t tape_elf_preserve_dwarf[8] = { 0, 2, 1, 4, 5, 8, 9, 10 }; // rax, rcx, rdx, rsi, rdi, r8, r9, r10
+
+// Every FDE of a unit with preserve_most's functions, from `eh_frame`'s first after the CIE, each at its function's
+// size, with each function's first advance past what is before its push rbp (TapeCompiled.entry_bytes) as the plain
+// loop's pass makes it. Cold: no other unit runs it. The end, from the section's start.
+static __attribute__((noinline, cold)) uint32_t tape_elf_fde_preserved(const TapeCompiled* compiled, uint8_t* eh_frame, Elf64_Rela* eh_relas, uint64_t text_rel_info, uint32_t function_count)
+{
+    const TapeFunctionRange* const funcs = compiled->functions;
+    uint32_t at = (uint32_t)sizeof(tape_elf_cie);
+    uint32_t next = 0;
+    for (uint32_t i = 0; i < function_count; i += 1u)
+    {
+        uint8_t* const fde = eh_frame + at;
+        const uint32_t homes = funcs[i].homes;
+        uint32_t bytes = 0;   // the FDE's padded size, from where its rows end below
+        memcpy(fde, tape_elf_fde_templates[homes], 64);
+        const uint32_t cie_pointer = at + 4u;
+        const uint32_t flen = funcs[i].length;
+        memcpy(fde + 4u, &cie_pointer, 4u);
+        memcpy(fde + 12u, &flen, 4u);
+        if (compiled->entry_bytes != 0)
+        {
+            fde[17] = (uint8_t)(0x40u | (1u + compiled->entry_bytes));
+        }
+        uint32_t end = 17u + tape_elf_fde_prologue_bytes[homes];
+        uint32_t location = compiled->entry_bytes + 4u + tape_elf_fde_push_bytes[homes];
+        if (next < compiled->preserved_count && compiled->preserved[next].function == i)
+        {
+            const TapePreserved* const preserved = compiled->preserved + next;
+            // Where the template's rules end, and the place they speak of: past push rbp, mov rbp, rsp and the homes'
+            // pushes (1 byte rbx's, 2 each other's).
+            uint32_t rule = homes == 0u ? 25u : 26u + 2u * homes;
+            const uint32_t place = compiled->entry_bytes + 4u + (homes == 0u ? 0u : 2u * homes - 1u);
+            fde[rule] = 0x02;
+            fde[rule + 1u] = (uint8_t)(preserved->end - place);
+            rule += 2u;
+            int32_t slot = preserved->slot;
+            for (uint32_t r = 0; r < 8u; r += 1u)
+            {
+                if (((preserved->mask >> r) & 1u) != 0)
+                {
+                    fde[rule] = (uint8_t)(0x80u | tape_elf_preserve_dwarf[r]);
+                    fde[rule + 1u] = (uint8_t)((16 - slot) / 8);
+                    rule += 2u;
+                    slot += 8;
+                }
+            }
+            end = rule;
+            location = preserved->end;
+            next += 1u;
+        }
+        if (funcs[i].return_count != 0)
+        {
+            // Its epilogues' rows after the prologue's (and the preserved registers'), as the plain loop's are (#4734).
+            uint8_t* p = tape_elf_fde_returns(fde + end, compiled->returns + funcs[i].returns, funcs[i].return_count, funcs[i].start, flen, homes, location);
+            end = (uint32_t)(p - fde);
+        }
+        bytes = (end + 7u) & ~7u;
+        memset(fde + end, 0, bytes - end);
+        const uint32_t length = bytes - 4u;
+        memcpy(fde, &length, 4u);
+        eh_relas[i].r_offset = at + 8u;
+        eh_relas[i].r_info = text_rel_info;
+        eh_relas[i].r_addend = funcs[i].start;
+        at += bytes;
+    }
+    return at;
+}
+
 // The vectors a file's layout may take: its header, its section headers with their padding, and a piece and its
 // padding a section (-g's .debug_info and .debug_line are of four and of two pieces).
 #if BUSTER_TAPE_DWARF
@@ -1079,8 +1176,11 @@ static bool tape_object_finish(TapeCompiled* compiled)
         }
     }
     const uint64_t eh_frame_offset = cursor;
-    // (An FDE is its template's bytes and padding to 8, and at most BUSTER_TAPE_FDE_RETURN_BYTES an epilogue, #4734.)
-    const uint64_t eh_frame_alloc = function_count != 0 ? ((sizeof(tape_elf_cie) + (uint64_t)function_count * (BUSTER_TAPE_FDE_HOMES_BYTES + 8u) + (uint64_t)compiled->return_count * BUSTER_TAPE_FDE_RETURN_BYTES + 64u + 63u) & ~UINT64_C(63)) : 0u;
+    // (An FDE is its template's bytes and padding to 8, and at most BUSTER_TAPE_FDE_RETURN_BYTES an epilogue, #4734;
+    // a preserve_most function's FDE takes up to BUSTER_TAPE_FDE_PRESERVED_BYTES, #4252.)
+    const uint64_t eh_frame_alloc = function_count != 0 ? ((sizeof(tape_elf_cie) + (uint64_t)function_count * (BUSTER_TAPE_FDE_HOMES_BYTES + 8u) + (uint64_t)compiled->return_count * BUSTER_TAPE_FDE_RETURN_BYTES +
+                                                            (uint64_t)compiled->preserved_count * (BUSTER_TAPE_FDE_PRESERVED_BYTES - BUSTER_TAPE_FDE_HOMES_BYTES) + 64u + 63u) & ~UINT64_C(63))
+                                                        : 0u;
     cursor += eh_frame_alloc;
     const uint64_t eh_relas_offset = cursor;
     const uint64_t eh_relas_alloc = function_count != 0 ? (((uint64_t)function_count * sizeof(Elf64_Rela) + 63u) & ~UINT64_C(63)) : 0u;
@@ -1353,7 +1453,13 @@ static bool tape_object_finish(TapeCompiled* compiled)
         const TapeFunctionRange* const funcs = compiled->functions;
         const uint32_t entry = compiled->entry_bytes;
         uint32_t at = (uint32_t)sizeof(tape_elf_cie);
-        for (uint32_t i = 0; i < function_count; i += 1u)
+        // (A unit with preserve_most's functions, #4252: every FDE, theirs longer. Its loop's function count is 0 here.)
+        const uint32_t plain_count = __builtin_expect(compiled->preserved_count != 0, 0) ? 0u : function_count;
+        if (plain_count != function_count)
+        {
+            at = tape_elf_fde_preserved(compiled, eh_frame, eh_relas, text_rel_info, function_count);
+        }
+        for (uint32_t i = 0; i < plain_count; i += 1u)
         {
             uint8_t* const fde = eh_frame + at;
             const uint32_t homes = funcs[i].homes;

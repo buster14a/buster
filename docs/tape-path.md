@@ -1206,7 +1206,9 @@ two causes:
 
 - **Carriage returns.** The RAD Debugger's own files end their lines with `\r\n`, and the reading took the `\r` for no
   white space: every condition in them (`#if COMPILER_MSVC`, `#if OS_WINDOWS`) went the full way. Its blanks are now
-  `front_is_blank`'s, C's. The full path's lines fell to 707-883 a unit.
+  `front_is_blank`'s, C's. The full path's lines fell to 707-883 a unit. A carriage return no newline follows ends a
+  line for clang (a line comment, a directive's line, a literal, `__LINE__`'s count): a file that has one leaves
+  (`front_has_lone_cr`, a 64-byte scan when the file is entered, #4689).
 - **Parentheses and the other operators.** `defined(__cplusplus) && (__cplusplus >= 201103L)`, lines continued by a
   splice, a comment after the condition. Such a line's tokens are now made straight from its text as the full path's
   expansion would give them (`front_condition_tokens`), and handed to `front_evaluate`, which the full path ends with
@@ -1885,6 +1887,13 @@ check is now a written size's, and the generator's pedantic checks leave as repo
 knows each token's file, is quiet in a system header. A plain `-c` of `sqlite3.c` runs 170,715,848 user instructions
 against main's 170,720,499 (-4,651): the plain tape unit's functions are main's, and the difference is the preprocessor
 unit's inlining around `pp_warning_command`, which the change makes a wrapper of `pp_warning_command_of`.
+
+**A system header's unused statics (#4800).** The file-scope check listed every internal function that isn't `inline`
+and every internal object wherever declared, so one such static in a system header — clang 23's `amxfp8intrin.h`
+declares four `always_inline` ones nothing calls, in every `<immintrin.h>` unit — left the path for a unit the full
+pipeline compiles silently. It now leaves reportable, as the pedantic checks do, and the reporting variant stays
+where every declaration of the static is a system header's (its last token's inclusion, kept at the declaration);
+a user file's declaration of it leaves as before, for the full pipeline to say. No timing is claimed for it here.
 
 ## typeof and `__auto_type` (#4249)
 

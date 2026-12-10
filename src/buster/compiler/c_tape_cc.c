@@ -158,6 +158,8 @@ static bool tape_cc_init_tables(TapeCC* cc, Tape* tape, TapeArena* arena, const 
     cc->cf_branch = request != NULL && (request->cf_protection & 1u) != 0;
     compiled->cf_protection = request != NULL ? (uint8_t)(request->cf_protection & 3u) : 0u;
     cc->stack_protector = request != NULL ? request->stack_protector : 0u;
+    // (The frame's rarer parts of every function, until a placed record makes them each function's: #4252.)
+    cc->frame_rare = (uint8_t)(cc->stack_protector != 0);
     cc->stack_clash = request != NULL && request->stack_clash;
     cc->gnu_inline = request != NULL && request->gnu_inline;
     // -fpatchable-function-entry (#4251): what goes before a function's push rbp, its FDE's first advance's.
@@ -598,7 +600,8 @@ static int64_t tape_cc_constant_int(TapeCC* cc)
     int64_t result = 0;
     if (tape_cc_constant(cc, &value))
     {
-        if (value.kind != TAPE_VALUE_IMM || !tape_class_in(tape_cc_class(cc, value.type), BUSTER_TAPE_CLASSES_GP))
+        // (A pointer is none: clang's error, #4714. A value a pointer cast made clang folds here, quietly.)
+        if (value.kind != TAPE_VALUE_IMM || !tape_class_in(tape_cc_class(cc, value.type), BUSTER_TAPE_CLASSES_INTEGER))
         {
             tape_cc_bail(cc, "an expression that isn't an integer constant where one is needed");
         }
@@ -4536,6 +4539,8 @@ static __attribute__((noinline, cold)) void tape_cc_function_place(TapeCC* cc, u
 {
     const TapePlaced* const placed = tape_cc_placed_of(cc, sym);
     const uint32_t align = placed != NULL && placed->align > 16u ? placed->align : 16u;
+    // (A preserve_most function's saves, #4252: TapeCC.frame_rare's, the unit's stack protector's beside them.)
+    cc->frame_rare = (uint8_t)((cc->stack_protector != 0 ? 1u : 0u) | (placed != NULL && placed->preserve_most != 0 ? 2u : 0u));
     if (align > cc->compiled->section_align[TAPE_SECTION_TEXT])
     {
         cc->compiled->section_align[TAPE_SECTION_TEXT] = align;
@@ -4583,7 +4588,9 @@ static inline void tape_cc_label_again(TapeCC* cc, const TapeObjSym* symbol, uin
 // and a function's leaves, as a section that differs from an earlier declaration's does (-Wsection). A constructor's
 // or a destructor's priority is kept for the unit's end (tape_cc_placed_end); one on an object is
 // -Wignored-attributes', and two priorities for one function leave (wider: clang takes the later).
-static __attribute__((noinline, cold)) void tape_cc_placed(TapeCC* cc, uint32_t sym, const TapeSpec* spec, const TapeAttributes* attributes, bool is_function)
+// preserve_most (#4252, tape_cc_attribute_preserve_most) is a function's, given at its first declaration (a later one's
+// alone is clang's error), kept in its placed record; on anything else it leaves (clang's error or -Wignored-attributes).
+static __attribute__((noinline, cold)) void tape_cc_placed(TapeCC* cc, uint32_t sym, const TapeSpec* spec, const TapeAttributes* attributes, bool is_function, bool again)
 {
     const TapeRareAttributes* const own = tape_cc_rare(cc, attributes);
     const TapeRareAttributes* const specified = tape_cc_rare(cc, &spec->attributes);
@@ -4591,6 +4598,7 @@ static __attribute__((noinline, cold)) void tape_cc_placed(TapeCC* cc, uint32_t 
     const uint32_t constructor = own->constructor != 0 ? own->constructor : specified->constructor;
     const uint32_t destructor = own->destructor != 0 ? own->destructor : specified->destructor;
     const uint32_t no_builtin = own->no_builtin | specified->no_builtin;
+    const uint32_t preserve_most = own->preserve_most | specified->preserve_most;
     const TapeString* const string = cc->tape->strings + (section != 0 ? section - 1u : 0u);
     const bool rodata = section != 0 && string->length == 7u && memcmp(cc->tape->string_bytes + string->offset, ".rodata", 7) == 0;
     TapeObjSym* const symbol = cc->compiled->syms + sym;
@@ -4603,6 +4611,15 @@ static __attribute__((noinline, cold)) void tape_cc_placed(TapeCC* cc, uint32_t 
     else if (is_function && section != 0 && !rodata)
     {
         tape_cc_bail(cc, "a function's section");
+    }
+    else if (is_function && rodata)
+    {
+        // (clang puts its code in .rodata; the path's is .text's.)
+        tape_cc_bail(cc, "a function in .rodata (#4252)");
+    }
+    else if (preserve_most != 0 && !is_function)
+    {
+        tape_cc_bail(cc, "a preserve_most attribute on something that isn't a function");
     }
     else if (no_builtin != 0 && (!is_function || tape_cc_peek(cc, 0) != TAPE_LBRACE || (spec->flags & BUSTER_TAPE_SPEC_INLINE) != 0))
     {
@@ -4637,10 +4654,15 @@ static __attribute__((noinline, cold)) void tape_cc_placed(TapeCC* cc, uint32_t 
         }
         else
         {
+            if (preserve_most != 0 && again && placed->preserve_most == 0)
+            {
+                tape_cc_bail(cc, "a preserve_most attribute on a function declared before without it");
+            }
             placed->section = section != 0 ? section : placed->section;
             placed->constructor = constructor != 0 ? constructor : placed->constructor;
             placed->destructor = destructor != 0 ? destructor : placed->destructor;
             placed->no_builtin |= no_builtin;
+            placed->preserve_most |= preserve_most;
             if (section != 0)
             {
                 symbol->extra_flags |= BUSTER_TAPE_SYM_NAMED_SECTION;
@@ -4653,6 +4675,7 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
 {
     TapeCompiled* const compiled = cc->compiled;
     uint32_t sym = cc->globals[name];
+    const bool again = sym != 0;
     const uint32_t flags = attributes->flags | spec->attributes.flags;
     const bool block = cc->scope_depth != 0;
     if (__builtin_expect(block, 0))
@@ -4755,7 +4778,7 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
     }
     if ((flags & BUSTER_TAPE_ATTR_PLACED) != 0)
     {
-        tape_cc_placed(cc, sym, spec, attributes, is_function);
+        tape_cc_placed(cc, sym, spec, attributes, is_function, again);
     }
     if (__builtin_expect((attributes->format_args | spec->attributes.format_args) != 0, 0) && is_function)
     {
@@ -8536,7 +8559,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                 const bool initialized = tape_cc_accept(cc, TAPE_ASSIGN);
                 if (((declarator.attributes.flags | spec.attributes.flags) & BUSTER_TAPE_ATTR_PLACED) != 0)
                 {
-                    tape_cc_placed(cc, sym, &spec, &declarator.attributes, false);
+                    tape_cc_placed(cc, sym, &spec, &declarator.attributes, false, false);
                 }
                 tape_cc_define_static(cc, sym, type, tape_cc_object_const(cc, type), initialized, wanted_align);
                 cc->bindings[name].type = cc->compiled->syms[sym].type;
@@ -12341,13 +12364,123 @@ static inline void tape_cc_return_site(TapeCC* cc, uint32_t at, uint32_t span)
     }
 }
 
-// A return: the homes' registers restored, then `leave; ret`. Its place is kept for tape_cc_homes_trim (not code that
-// isn't kept, which is elsewhere) and for .eh_frame. With a stack protector (#4251) the canary's check goes before it.
-static inline void tape_cc_epilogue(TapeCC* cc)
+// preserve_most (#4252): the registers its convention keeps past System V's callee-saved ones, every general register
+// but r11 and the result's (rax where the function returns in it), in BUSTER_TAPE_PRESERVE_*'s order.
+static const uint8_t tape_preserve_registers[8] = { TAPE_RAX, TAPE_RCX, TAPE_RDX, TAPE_RSI, TAPE_RDI, TAPE_R8, TAPE_R9, TAPE_R10 };
+
+// A preserve_most function's start, after its prologue (tape_cc_frame_rare_begin): its slots below the homes' saves
+// (and the canary's), and a store of each register to its own. The registers are its caller's still: the parameters
+// are read after. A result the path doesn't return in rax or xmm0 alone (rdx's half of a record or a complex value,
+// x87's, a 32- or 64-byte vector's) and a variadic function, whose registers' saves the path doesn't place around,
+// leave, as clang's convention there isn't one this keeps.
+static __attribute__((noinline, cold)) void tape_cc_preserve_begin(TapeCC* cc)
 {
-    if (__builtin_expect(cc->stack_protector != 0, 0))
+    const TapeType* const function = cc->types + (cc->function_type >> BUSTER_TAPE_TYPE_SHIFT);
+    const uint32_t result = function->inner;
+    const uint32_t cls = tape_cc_class(cc, result);
+    const bool vector16 = tape_cc_is_vector(cc, result) && tape_cc_size(cc, result) == 16u;
+    const bool in_rax = tape_class_in(cls, BUSTER_TAPE_CLASSES_GP);
+    const bool in_xmm0 = cls == TAPE_CLASS_F32 || cls == TAPE_CLASS_F64 || vector16;
+    if ((function->flags & BUSTER_TAPE_TYPE_VARIADIC) != 0 || !(cls == TAPE_CLASS_VOID || in_rax || in_xmm0))
+    {
+        tape_cc_bail(cc, "a preserve_most function whose result or variadic parameters the path doesn't keep the registers around");
+    }
+    const uint32_t mask = in_rax ? 0xfeu : 0xffu;
+    const uint32_t count = (uint32_t)__builtin_popcount(mask);
+    cc->locals += (int32_t)(8u * count);
+    cc->temps = cc->locals;
+    cc->frame_max = cc->locals;
+    cc->preserve_slot = -cc->locals;
+    cc->preserve_mask = (uint16_t)mask;
+    int32_t slot = cc->preserve_slot;
+    for (uint32_t i = 0; i < 8u; i += 1)
+    {
+        if (((mask >> i) & 1u) != 0)
+        {
+            tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, tape_preserve_registers[i], TAPE_RBP, slot);
+            slot += 8;
+        }
+    }
+    cc->preserve_end = tape_cc_here(cc) - cc->function_start;
+}
+
+// A preserve_most function's return (tape_cc_frame_rare_exit): each register loaded from its slot, before the homes'.
+static __attribute__((noinline, cold)) void tape_cc_preserve_exit(TapeCC* cc)
+{
+    int32_t slot = cc->preserve_slot;
+    for (uint32_t i = 0; i < 8u; i += 1)
+    {
+        if (((cc->preserve_mask >> i) & 1u) != 0)
+        {
+            tape_x_rb(cc, 0x8b | BUSTER_TAPE_X_W, tape_preserve_registers[i], TAPE_RBP, slot);
+            slot += 8;
+        }
+    }
+}
+
+// The function's frame's rarer parts (TapeCC.frame_rare), at its start: the stack protector's slot and room, then
+// preserve_most's saves.
+static __attribute__((noinline, cold)) void tape_cc_frame_rare_begin(TapeCC* cc)
+{
+    if ((cc->frame_rare & 1u) != 0)
+    {
+        tape_cc_guard_begin(cc);
+    }
+    if ((cc->frame_rare & 2u) != 0)
+    {
+        tape_cc_preserve_begin(cc);
+    }
+}
+
+// And at a return: the canary's check, then preserve_most's loads.
+static __attribute__((noinline, cold)) void tape_cc_frame_rare_exit(TapeCC* cc)
+{
+    if ((cc->frame_rare & 1u) != 0)
     {
         tape_cc_guard_site(cc);
+    }
+    if ((cc->frame_rare & 2u) != 0)
+    {
+        tape_cc_preserve_exit(cc);
+    }
+}
+
+// And at the function's end: the protector's code where the function asks for it, and preserve_most's record for its
+// FDE (TapeCompiled.preserved), `function` its index among the unit's functions.
+static __attribute__((noinline, cold)) void tape_cc_frame_rare_end(TapeCC* cc, uint32_t function)
+{
+    if ((cc->frame_rare & 1u) != 0)
+    {
+        tape_cc_guard_finish(cc);
+    }
+    TapeCompiled* const compiled = cc->compiled;
+    if ((cc->frame_rare & 2u) != 0 && compiled->preserved == NULL)
+    {
+        compiled->preserved = (TapePreserved*)tape_arena_bump(cc->arena, BUSTER_TAPE_PRESERVED_MAX * sizeof(TapePreserved), 64u);
+    }
+    if ((cc->frame_rare & 2u) == 0)
+    {
+        // (Not preserve_most's.)
+    }
+    else if (compiled->preserved == NULL || compiled->preserved_count == BUSTER_TAPE_PRESERVED_MAX)
+    {
+        tape_cc_bail(cc, "more preserve_most functions than the path's records keep");
+    }
+    else
+    {
+        compiled->preserved[compiled->preserved_count] = (TapePreserved){ .function = function, .mask = cc->preserve_mask, .slot = cc->preserve_slot, .end = cc->preserve_end };
+        compiled->preserved_count += 1;
+    }
+}
+
+// A return: the homes' registers restored, then `leave; ret`. Its place is kept for tape_cc_homes_trim (not code that
+// isn't kept, which is elsewhere). With a stack protector (#4251) the canary's check goes before it, and a
+// preserve_most function's loads (#4252).
+static inline void tape_cc_epilogue(TapeCC* cc)
+{
+    if (__builtin_expect(cc->frame_rare != 0, 0))
+    {
+        tape_cc_frame_rare_exit(cc);
     }
     uint8_t* const p = cc->cp;
     const uint32_t restores = 4u * cc->home_count;
@@ -12366,10 +12499,10 @@ static inline void tape_cc_epilogue(TapeCC* cc)
 static void tape_cc_tail_epilogue(TapeCC* cc, uint32_t jump)
 {
     // (With a stack protector, #4251, the canary's check goes before it, as before a return: clang checks before a
-    // musttail call too. r11 is no argument's.)
-    if (__builtin_expect(cc->stack_protector != 0, 0))
+    // musttail call too. r11 is no argument's. A preserve_most function's musttail call leaves, tape_cc_tail_call.)
+    if (__builtin_expect(cc->frame_rare != 0, 0))
     {
-        tape_cc_guard_site(cc);
+        tape_cc_frame_rare_exit(cc);
     }
     uint8_t* const p = cc->cp;
     const uint32_t restores = 4u * cc->home_count;
@@ -12637,9 +12770,9 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     cc->cp = q + 7;
     cc->home_push_at = (uint32_t)(p - cc->text) + 4u;
     cc->frame_patch = (uint32_t)(p - cc->text) + 7u + saves;
-    if (__builtin_expect(cc->stack_protector != 0, 0))
+    if (__builtin_expect(cc->frame_rare != 0, 0))
     {
-        tape_cc_guard_begin(cc);
+        tape_cc_frame_rare_begin(cc);
     }
 
     cc->pos += 1;
@@ -13304,9 +13437,9 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     cc->scope_depth = 0;
     cc->control_count = 0;
     cc->function_alignment_limit = 0;
-    if (__builtin_expect(cc->stack_protector != 0, 0))
+    if (__builtin_expect(cc->frame_rare != 0, 0))
     {
-        tape_cc_guard_finish(cc);
+        tape_cc_frame_rare_end(cc, compiled->function_count);
     }
     const uint32_t end = tape_cc_here(cc);
     compiled->syms[sym].size = end - start;
