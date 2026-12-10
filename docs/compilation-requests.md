@@ -34,7 +34,9 @@ extends the existing contracts (`PPOptions`, `CheckProgramOptions`,
   code generation (the hardening families of #1125 among them, and, when the
   request emits code, #1124's object and linkage options: a hidden,
   protected or internal default visibility, `-ffunction-sections` and
-  `-fdata-sections`; `-fcommon` is implemented, #147), then, when the request emits code, instrumentation (#1112: a sanitizer, coverage or
+  `-fdata-sections` — the tape path takes the two sections on a single-file
+  `-c`, `check_request_refusal_without_sections` telling the driver the
+  request nothing else refuses; `-fcommon` is implemented, #147), then, when the request emits code, instrumentation (#1112: a sanitizer, coverage or
   OpenMP, from the resolved predefines, which a later `-fno-` option may
   have cancelled), an invalid `-fpack-struct=` layout, then a
   language or target the checker doesn't take

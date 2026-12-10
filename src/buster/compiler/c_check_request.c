@@ -299,11 +299,11 @@ static bool check_request_scan_match(CheckRequestScan* scan, const char* argumen
 // reports before a usage error; then, with `options` (null before they are parsed), its instrumentation when it emits
 // code, its layout and its language and target too, the first that applies in that order. -fPIC and -fpic are taken
 // wherever code is emitted (#2101, CheckProgramOptions.pic).
-static CheckRequestRefusal check_request_refusal(const CheckRequestScan* scan, const PPOptions* options, CheckRequestCode code)
+static CheckRequestRefusal check_request_refusal_sections(const CheckRequestScan* scan, const PPOptions* options, CheckRequestCode code, bool refuse_sections)
 {
     CheckRequestRefusal result = { .error = CHECK_REQUEST_ACCEPTED };
     const bool emits = code != CHECK_REQUEST_CODE_NONE;
-    const char* object = !emits ? NULL : scan->function_sections != NULL ? scan->function_sections : scan->data_sections;
+    const char* object = !emits || !refuse_sections ? NULL : scan->function_sections != NULL ? scan->function_sections : scan->data_sections;
     const char* codegen = scan->codegen != NULL ? scan->codegen : object;
     const bool sanitized = options != NULL && emits && options->predefines.sanitizers != 0;
     const bool covered = options != NULL && emits && options->predefines.sanitize_coverage;
@@ -340,6 +340,21 @@ static CheckRequestRefusal check_request_refusal(const CheckRequestScan* scan, c
         result = (CheckRequestRefusal){ .error = CHECK_REQUEST_TARGET };
     }
     return result;
+}
+
+// What the request asks for that the driver doesn't implement (check_request_refusal_sections with the object
+// options refused, as every client but the tape path's driver takes it).
+static CheckRequestRefusal check_request_refusal(const CheckRequestScan* scan, const PPOptions* options, CheckRequestCode code)
+{
+    return check_request_refusal_sections(scan, options, code, true);
+}
+
+// The same without the object options' refusal (#4251): -ffunction-sections/-fdata-sections do not refuse here,
+// so the driver can tell a request nothing else refuses -- the tape path's alone to take, where it compiles the
+// unit with them, and the refusal above where it leaves the unit or the command is not its single-file -c.
+static CheckRequestRefusal check_request_refusal_without_sections(const CheckRequestScan* scan, const PPOptions* options, CheckRequestCode code)
+{
+    return check_request_refusal_sections(scan, options, code, false);
 }
 
 // The option `refusal` names: the command line's, the instrumentation's spelling, or null for an accepted request and
