@@ -180,7 +180,7 @@ static bool tier0_inline_has_loop(const Tier0Function* function)
 static bool tier0_inline_callee_valid(const Tier0Function* function, bool shapes, uint32_t* body)
 {
     const uint32_t count = function->count;
-    bool valid = function->incoming_variadic == 0 && !function->returns_twice && !function->calls_returns_twice && !function->eh_return && !function->unwind_init && function->interrupt == 0 &&
+    bool valid = function->incoming_variadic == 0 && !function->returns_twice && !function->calls_returns_twice && !function->eh_return && !function->unwind_init && !function->eh_pads && function->interrupt == 0 &&
                  function->swift_error_parameter == 0 &&
                  function->preserve_general == 0 && function->preserve_vectors == 0 && function->preserve_mask_bytes == 0 && !function->realign_stack &&
                  function->label_count == 0 && function->table_count == 0 && (shapes || function->result.kind != BUSTER_ABI_RESULT_MEMORY);

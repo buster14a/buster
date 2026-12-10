@@ -194,7 +194,6 @@ static const char* check_driver_input_message(CheckInputMessage message)
         case CHECK_INPUT_CLEANUP_PARAMETERS: result = "'cleanup' function must take 1 parameter"; break;
         case CHECK_INPUT_CLEANUP_TYPE: result = "'cleanup' function parameter has incompatible type"; break;
         case CHECK_INPUT_CLEANUP_ARGUMENTS: result = "'cleanup' attribute takes one argument"; break;
-        case CHECK_INPUT_CLEANUP_EXCEPTIONS: result = "unsupported: a 'cleanup' variable with -fexceptions (its landing pad, which runs it when the frame is unwound, isn't implemented)"; break;
         case CHECK_INPUT_WEAK_LINKAGE: result = "weak declaration cannot have internal linkage"; break;
         case CHECK_INPUT_ALIAS_DEFINITION: result = "definition cannot also be an alias"; break;
         case CHECK_INPUT_IFUNC_DEFINITION: result = "definition cannot also be an ifunc"; break;
@@ -17301,6 +17300,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                         // -fPIC's code where it may go into a shared library (#2101): -c's and -S's objects, and a
                         // -shared link's; a link's executable takes -fPIE's.
                         .pic = emit_object || (link && command->runtime_kind == RUNTIME_KIND_SHARED),
+                        .exceptions = pp->options.predefines.exceptions,
                         // A units lane with a unit left to take gives its scratch's pages back in whole huge pages
                         // (#777).
                         .discard_huge = lanes != NULL && lanes->units_lane != NULL && check_units_discard_huge(lanes->units_lane),

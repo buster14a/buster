@@ -240,6 +240,12 @@ static const ObjectTestSection object_test_sections[BUSTER_LINK_CLASS_COUNT] = {
         .flags = SHF_WRITE | SHF_ALLOC,
         .entry_size = 0,
     },
+    [BUSTER_LINK_CLASS_EXCEPT_TABLE] = {
+        .name = ".gcc_except_table",
+        .type = SHT_PROGBITS,
+        .flags = SHF_ALLOC,
+        .entry_size = 0,
+    },
 };
 
 static const uint32_t object_test_relocation_types[BUSTER_LINK_FIXUP_KINDS] = {
