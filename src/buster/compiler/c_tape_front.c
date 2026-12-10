@@ -4360,14 +4360,6 @@ static uint8_t* front_scratch(TapeFront* F, uint32_t bytes)
     {
         const uint32_t size = bytes + BUSTER_FRONT_TEXT_PAD > (UINT32_C(1) << 15) ? bytes + BUSTER_FRONT_TEXT_PAD : UINT32_C(1) << 15;
         const uint32_t offset = bytes < (UINT32_C(1) << 28) ? front_text_alloc(F, size) : 0;
-#if BUSTER_TAPE_CACHE
-        if (offset != 0 && F->lane_cache != NULL)
-        {
-            // A lane's heap holds an earlier unit's bytes (#4687): a piece is lexed up to the zero after it, so
-            // __LINE__'s digits would run on into a stale number.
-            memset(F->text + offset, 0, size);
-        }
-#endif
         F->scratch = offset;
         F->scratch_left = offset != 0 ? size : 0;
     }
@@ -4377,6 +4369,8 @@ static uint8_t* front_scratch(TapeFront* F, uint32_t bytes)
 #if BUSTER_TAPE_CACHE
         if (F->lane_cache != NULL)
         {
+            // A lane's heap holds an earlier unit's bytes (#4687): zero each piece and its pad without faulting the
+            // unused tail of the 32 KB scratch chunk.
             memset(result, 0, (size_t)bytes + BUSTER_FRONT_TEXT_PAD);
         }
 #endif

@@ -14757,7 +14757,11 @@ static __attribute__((noinline, cold)) void tape_cc_decl_end(TapeCC* cc, uint32_
                   cc->dotted_label_count == rec->dotted_start &&
                   cc->placed_count == rec->placed_start && obj->extra_count == rec->extra_start && cc->sym_inline_low >= rec->sym_start &&
                   tape_cc_decl_extra_used(obj) == rec->extra_used_start && cc->vector_const_unit == 0 &&
-                  cc->cleanups == NULL && cc->pretty == NULL;
+                  cc->wide_helper_count == 0 && cc->library_builtin_count == 0 &&
+                  cc->unreached_drops == 0 && cc->used_symbol_count == 0 &&
+                  cc->fma_pragma == 0 && cc->fma_marked == 0 &&
+                  cc->x86_bound_count == 0 && cc->rare_count == 0 && obj->preserved_count == 0 &&
+                  cc->cleanups == NULL && cc->pretty == NULL && cc->vlas == NULL;
         const uint32_t nfn = ok ? obj->function_count - rec->func_start : 0u;
         const uint32_t cur_text = (uint32_t)(cc->cp - cc->text);
         uint32_t first_fn_start = rec->sec_used_start[TAPE_SECTION_TEXT];
@@ -16478,7 +16482,7 @@ static bool tape_cc_snap_eligible(const TapeCC* cc)
     if (cc->target_calls) { rej |= 1u << 13; }
     if (cc->wide_offset_count != 0) { rej |= 1u << 14; }
     if (cc->f80_count > 1u) { rej |= 1u << 15; }
-    if (cc->cleanups != NULL || cc->pretty != NULL || cc->overaligned_locals != 0) { rej |= 1u << 16; }
+    if (cc->cleanups != NULL || cc->pretty != NULL || cc->vlas != NULL || cc->overaligned_locals != 0) { rej |= 1u << 16; }
     if (cc->member_bucket_mask > 2047u) { rej |= 1u << 18; }
     if (cc->type_count > 8192u) { rej |= 1u << 19; }
     if (cc->enum_type_count > 1024u) { rej |= 1u << 20; }
@@ -16493,7 +16497,7 @@ static bool tape_cc_snap_eligible(const TapeCC* cc)
     if (total_sec > 65536u) { rej |= 1u << 29; }
     // #4252's unit state, which the snapshot doesn't hold: named sections, placed symbols, x86 builtins bound (a binding
     // names its row's index), the const objects clang may know.
-    if (obj->extra_count != 0 || cc->placed_count != 0 || cc->x86_bound_count != 0 || cc->vector_const_unit != 0)
+    if (obj->extra_count != 0 || obj->preserved_count != 0 || cc->placed_count != 0 || cc->x86_bound_count != 0 || cc->vector_const_unit != 0)
     {
         rej |= 1u << 31;
     }
@@ -17630,6 +17634,19 @@ static void tape_cc_reset_cached(TapeCC* cc, TapeCompiled* obj, const Tape* tape
         cc->aligned_local_count = 0;
         cc->cleanups = NULL;
         cc->pretty = NULL;
+        cc->vlas = NULL;
+        cc->vla_names = NULL;
+        cc->vla_name_count = 0;
+#if BUSTER_TAPE_DWARF
+        cc->lines = NULL;
+        cc->line_files = NULL;
+        cc->replay_lines = NULL;
+        cc->replay_files = NULL;
+        cc->dwarf = NULL;
+#endif
+#if BUSTER_TAPE_WALL
+        cc->wall = NULL;
+#endif
 #if BUSTER_TAPE_REPORT
         if (cc->report != NULL && cc->report->used != 0)
         {
@@ -17637,7 +17654,11 @@ static void tape_cc_reset_cached(TapeCC* cc, TapeCompiled* obj, const Tape* tape
         }
         cc->report = NULL;
         cc->report_pending = 0;
-        cc->report_str_plus_count = 0;
+        if (cc->report_str_plus_count != 0)
+        {
+            memset(cc->report_str_plus_types, 0, sizeof(cc->report_str_plus_types));
+            cc->report_str_plus_count = 0;
+        }
 #endif
 #if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
         if (cc->decl_rec_active)
