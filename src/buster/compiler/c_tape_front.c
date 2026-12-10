@@ -154,6 +154,15 @@ struct FrontMacro
     uint64_t cache_met;    // the macros a kept expansion met (bit m & 63 for macro m): it holds only where none of
                            // them is being expanded, since such a macro's name would be painted instead
 };
+// One entry of the alias index (#4705): macro `macro` is simple and its whole body is the name whose list holds
+// this entry. Entries are append-only and never edited: a stale one is told apart at front_unalias by retesting
+// the macro then, and a head is cleared as its list is walked, so each entry is walked at most once.
+typedef struct FrontAliasNode FrontAliasNode;
+struct FrontAliasNode
+{
+    uint32_t macro;
+    uint32_t next;
+};
 _Static_assert(BUSTER_FRONT_PARAMETERS <= 255u, "a macro's parameters are counted in a byte");
 
 // A macro's cache_count once the engine has expanded it this epoch with nothing made: what is kept for it is made at
@@ -537,6 +546,12 @@ struct TapeFront
     uint32_t macro_log_capacity;
     uint32_t* macro_log_head;  // identifier id -> latest 1-based index in macro_log (0 = never a macro)
     uint32_t macro_log_head_capacity;
+    uint32_t* alias_heads;     // target name id -> alias node + 1, or 0: the simple macros whose whole body is
+                               // that name (#4705; front_alias_insert, front_unalias)
+    uint32_t alias_head_capacity;
+    FrontAliasNode* alias_nodes;
+    uint32_t alias_node_count;
+    uint32_t alias_node_capacity;
     uint32_t raw_func_text_offset; // 4096-byte NUL-padded scratch slice in F->text for tape_front_lex_raw_func
     bool in_raw_func;          // inside tape_front_lex_raw_func: skip DWARF line updates and SIMPLE shortcuts
     bool in_raw_hex_init;      // previous tape window ended inside a verified `= { 0xHH, ...` initializer (#3743)
@@ -5025,18 +5040,79 @@ static __attribute__((noinline, cold)) void front_predef_activate(TapeFront* F, 
     }
 }
 
+// Record macro `m`, made simple with the name `target` as its whole body, in the alias index (#4705): defining
+// `target` then walks only this list, not every macro. Called where a macro becomes simple (front_macro_simplify,
+// the only place a simple name body is made) and by front_alias_rebuild.
+static void front_alias_insert(TapeFront* F, uint32_t m, uint32_t target)
+{
+    bool ok = front_reserve_zero(F, &F->alias_heads, &F->alias_head_capacity, F->alias_head_capacity, (uint64_t)target + 1u, 4, 0);
+    ok = ok && front_reserve(F, &F->alias_nodes, &F->alias_node_capacity, F->alias_node_count, (uint64_t)F->alias_node_count + 1u, sizeof(FrontAliasNode), 0);
+    if (ok)
+    {
+        const uint32_t node = F->alias_node_count;
+        const uint32_t head = F->alias_heads[target];
+        F->alias_nodes[node] = (FrontAliasNode){ .macro = m, .next = head != 0 ? head - 1u : UINT32_MAX };
+        F->alias_heads[target] = node + 1u;
+        F->alias_node_count = node + 1u;
+    }
+}
+
+// The alias index of the macros a snapshot restore left in F->macros, rebuilt in one scan of them (#4705): the
+// restore replaced the table wholesale (or the front shell was remade over the lane's spans, losing the heads), so
+// no entry can be trusted. Once per restored unit, never per definition.
+static __attribute__((unused)) void front_alias_rebuild(TapeFront* F)
+{
+    if (F->alias_heads != NULL)
+    {
+        memset(F->alias_heads, 0, (uint64_t)F->alias_head_capacity * 4u);
+    }
+    F->alias_node_count = 0;
+    for (uint32_t m = 1u; m < F->macro_count; m += 1u)
+    {
+        FrontMacro* const macro = F->macros + m;
+        if ((macro->flags & BUSTER_FRONT_MACRO_SIMPLE) != 0 && macro->body < F->body_count && front_kind_is_name(F->body_kinds[macro->body]))
+        {
+            front_alias_insert(F, m, F->body_data[macro->body]);
+        }
+    }
+}
+
+static inline void front_unalias_one(TapeFront* F, uint32_t m, uint32_t id)
+{
+    FrontMacro* const macro = F->macros + m;
+    if ((macro->flags & BUSTER_FRONT_MACRO_SIMPLE) != 0 && macro->body < F->body_count && front_kind_is_name(F->body_kinds[macro->body]) && F->body_data[macro->body] == id && macro->ident < F->macro_of_capacity && F->macro_of[macro->ident] == m)
+    {
+        macro->flags &= (uint8_t)~BUSTER_FRONT_MACRO_SIMPLE;
+        tape_ident_set_token(&F->tape->idents, macro->ident, TAPE_FRONT_MACRO, macro->ident);
+    }
+}
+
 // The macros whose whole body is the name `id`, which the lexer replaced by that name itself: `id` is becoming a
-// macro, so their uses are expansions again.
+// macro, so their uses are expansions again. The alias index (#4705) lists exactly the candidates, stale entries
+// included; each is retested by front_unalias_one, so the outcome is the old scan's. A name the heads have no room
+// for (its insertion failed, and the front bailed) falls back to that scan.
 static __attribute__((noinline, cold)) void front_unalias(TapeFront* F, uint32_t id)
 {
     front_slot_mark_snap_mutated(F);
-    for (uint32_t m = 1; m < F->macro_count; m += 1)
+    if (id < F->alias_head_capacity)
     {
-        FrontMacro* const macro = F->macros + m;
-        if ((macro->flags & BUSTER_FRONT_MACRO_SIMPLE) != 0 && front_kind_is_name(F->body_kinds[macro->body]) && F->body_data[macro->body] == id && F->macro_of[macro->ident] == m)
+        uint32_t node = F->alias_heads[id] != 0 ? F->alias_heads[id] - 1u : UINT32_MAX;
+        F->alias_heads[id] = 0;
+        while (node != UINT32_MAX)
         {
-            macro->flags &= (uint8_t)~BUSTER_FRONT_MACRO_SIMPLE;
-            tape_ident_set_token(&F->tape->idents, macro->ident, TAPE_FRONT_MACRO, macro->ident);
+            const FrontAliasNode entry = F->alias_nodes[node];
+            node = entry.next;
+            if (entry.macro != 0 && entry.macro < F->macro_count)
+            {
+                front_unalias_one(F, entry.macro, id);
+            }
+        }
+    }
+    else
+    {
+        for (uint32_t m = 1; m < F->macro_count; m += 1)
+        {
+            front_unalias_one(F, m, id);
         }
     }
 }
@@ -5301,6 +5377,10 @@ static void front_macro_simplify(TapeFront* F, uint32_t m)
 #endif
             tape_ident_set_token(&F->tape->idents, id, kind, data);
             macro->flags |= BUSTER_FRONT_MACRO_SIMPLE;
+            if (name)
+            {
+                front_alias_insert(F, m, data);
+            }
             if (name && data != id)
             {
                 TapeSlot* const aslot = front_meta(F, data);
@@ -22006,6 +22086,10 @@ static bool tape_front_snap_restore_front(Tape* tape, CTapeLaneCache* cache, con
                 ok = !F->bailed;
             }
         }
+    }
+    if (ok)
+    {
+        front_alias_rebuild(F);
     }
     return ok;
 }
