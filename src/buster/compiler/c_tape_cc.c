@@ -158,6 +158,8 @@ static bool tape_cc_init_tables(TapeCC* cc, Tape* tape, TapeArena* arena, const 
     cc->cf_branch = request != NULL && (request->cf_protection & 1u) != 0;
     compiled->cf_protection = request != NULL ? (uint8_t)(request->cf_protection & 3u) : 0u;
     cc->stack_protector = request != NULL ? request->stack_protector : 0u;
+    // (The frame's rarer parts of every function, until a placed record makes them each function's: #4252.)
+    cc->frame_rare = (uint8_t)(cc->stack_protector != 0);
     cc->stack_clash = request != NULL && request->stack_clash;
     cc->gnu_inline = request != NULL && request->gnu_inline;
     // -fpatchable-function-entry (#4251): what goes before a function's push rbp, its FDE's first advance's.
@@ -4509,8 +4511,8 @@ static __attribute__((noinline, cold)) void tape_cc_function_place(TapeCC* cc, u
 {
     const TapePlaced* const placed = tape_cc_placed_of(cc, sym);
     const uint32_t align = placed != NULL && placed->align > 16u ? placed->align : 16u;
-    // (A preserve_most function's saves, #4252: TapeCC.frame_rare's.)
-    cc->frame_rare |= (uint8_t)(placed != NULL && placed->preserve_most != 0 ? 2u : 0u);
+    // (A preserve_most function's saves, #4252: TapeCC.frame_rare's, the unit's stack protector's beside them.)
+    cc->frame_rare = (uint8_t)((cc->stack_protector != 0 ? 1u : 0u) | (placed != NULL && placed->preserve_most != 0 ? 2u : 0u));
     if (align > cc->compiled->section_align[TAPE_SECTION_TEXT])
     {
         cc->compiled->section_align[TAPE_SECTION_TEXT] = align;
@@ -12498,7 +12500,6 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     // Its place: aligned to 16, the gap filled with int3: one store of 16 bytes and a step over the gap, not a store and a
     // test of cc->cp a byte (the prologue's own writes already reach past cp + 16); -fpatchable-function-entry's nops
     // before its symbol after them (#4251). One aligned past 16 (#4252) fills its larger gap first.
-    cc->frame_rare = (uint8_t)(cc->stack_protector != 0);
     if (__builtin_expect(cc->placed_count != 0, 0))
     {
         tape_cc_function_place(cc, sym);
