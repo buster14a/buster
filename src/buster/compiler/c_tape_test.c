@@ -2736,13 +2736,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "where it isn't read ahead",
     },
     {
-        // (One qualifier is read ahead since #4622, tests/tape/typeof/qualified-casts.c; the frame's offset holds one in
-        // sizeof.)
-        .name = "typeof of an expression after two qualifiers in sizeof's type name",
-        .source = "long run(long x)\n{\n    long y = (long)sizeof(const volatile __typeof__(x + 1));\n    return y;\n}\n",
-        .reason = "where it isn't read ahead",
-    },
-    {
         .name = "typeof of an expression in a parameter's type",
         .source = "static long g;\nstatic long f(__typeof__(g + 1) a)\n{\n    return a;\n}\nlong run(long x)\n{\n    return f(x);\n}\n",
         .reason = "where it isn't read ahead",
@@ -2751,11 +2744,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "__auto_type with two declarators that deduce other types (clang's error)",
         .source = "long run(long x)\n{\n    __auto_type a = x, b = 1;\n    return a + b;\n}\n",
         .reason = "__auto_type's declarators deducing other types",
-    },
-    {
-        .name = "__auto_type's second declarator naming the first's object (clang takes it; the path hasn't declared it yet)",
-        .source = "long run(long x)\n{\n    __auto_type a = x, b = a + 1;\n    return a + b;\n}\n",
-        .reason = "an __auto_type initializer naming an earlier declarator's object",
     },
     {
         .name = "__auto_type with a pointer declarator whose initializer isn't a pointer (clang's error)",

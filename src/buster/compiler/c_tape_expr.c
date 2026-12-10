@@ -7612,9 +7612,10 @@ static __attribute__((noinline, cold)) void tape_cc_offsetof_variable(TapeCC* cc
     }
 }
 
-// A name an __auto_type declaration declares, named while its initializers are read ahead (c_tape_typeof.c's
+// A name an __auto_type declaration declares, named while its initializer is read ahead (c_tape_typeof.c's
 // tape_cc_auto_type_mark): the newest mark's is its own initializer's (clang's error: the name isn't the object's until
-// its declarator ends), an older one's an earlier declarator's (which clang takes, but the path hasn't declared yet).
+// its declarator ends), an older one's an enclosing declarator's, whose initializer this use is nested in (the name
+// isn't the object's there either). An earlier declarator's is dead-bound once deduced, so it never resolves here.
 static __attribute__((noinline, cold)) void tape_cc_auto_type_named(TapeCC* cc, TapeValue* v)
 {
     const bool own = (uint64_t)(v->imm - BUSTER_TAPE_AUTO_TYPE_MARK) + 1u == cc->auto_type_marked;

@@ -1938,8 +1938,10 @@ are read, and handed to them by its own token (`c_tape_typeof.c`):
 - **Its own name** (#4623): while the initializers are read ahead, each declarator's name is bound to a mark
   (`tape_cc_auto_type_mark`, a small stack of the bindings it hid), and the engine leaves where a name resolves to one:
   clang's error for the declarator's own initializer. That is the binding, not the spelling: a statement expression in
-  the initializer that declares its own object of the name, and a member of the name, are not the object. A later
-  declarator's initializer naming an earlier one's object leaves too (clang takes it; the path hasn't declared it yet).
+  the initializer that declares its own object of the name, and a member of the name, are not the object. Once a
+  declarator is deduced (and checked against the others'), its mark is replaced by a dead local of the type it
+  declares, so a later declarator's initializer may name it, as clang reads them in turn (#4622); the code is not
+  kept, and the real declaration binds the name again when it is read.
 - **typeof of type names inside a type name** (`typeof(typeof(int))`): the reader leaves at the inner one, which is read
   and recorded first, and the outer type name read again; a chain is read from its innermost out, with a stack of the
   links waiting (`tape_cc_typeof_type_name`), in declarations and in an expression's casts and `sizeof`.
@@ -1954,14 +1956,15 @@ are read, and handed to them by its own token (`c_tape_typeof.c`):
   qualifier (some 9,000 of `sqlite3.c`'s) cost +0.49 M instructions, and one whose specifier case the compiler inlined
   into `tape_cc_spec_token` made each call of it save two more registers (+0.39 M).
 - **What leaves**, with its reason: a `typeof` of an expression after specifiers in a cast but `const`, `volatile`
-  and `restrict` (`(const typeof(e))` is read ahead since #4622, as many qualifiers as the frame's two offset bits
-  hold: two in a cast, one in `sizeof`; `tape_cc_typeof_qualified`, reached by one bitwise test of the type name's
+  and `restrict` (`(const typeof(e))` is read ahead since #4622, as many qualifiers as the frame's four offset bits
+  hold from the construct's first token (two in a cast were the two bits' limit, and one in `sizeof`; the four bits
+  take two in `sizeof` and `_Alignof` too); `tape_cc_typeof_qualified`, reached by one bitwise test of the type name's
   first two tokens), in a parameter's or a `_Generic` association's type, inside a `typeof`'s type name in an
   expression's frame (`(typeof(typeof(e)*))`), or inside a declaration's specifiers whose record or enum was declared
   before its definition (its tag isn't the failed read's to unbind); `__auto_type` without an initializer, after
-  `_Atomic` (#4246), with a nullability qualifier (which the path doesn't read anywhere), with more than one declarator
-  in a statement expression, or whose later declarator's initializer names an earlier one; a comma operator in a
-  frame's `typeof` operand; and clang's errors: a bit-field's `typeof` or `__auto_type`, an `__auto_type` object named
+  `_Atomic` (#4246), with a nullability qualifier (which the path doesn't read anywhere), or with more than one
+  declarator in a statement expression; a comma operator in a frame's `typeof` operand; and clang's errors: a
+  bit-field's `typeof` or `__auto_type`, an `__auto_type` object named
   in its own initializer, declarators that deduce other types, a pointer declarator over an initializer that isn't a
   pointer, a `typeof` type name whose pointer is const itself (a handle can't say so), and a `mode` or `vector_size`
   attribute on an `__auto_type`, among its specifiers or on its declarator (`spec.auto_type`, #4866: the deduced type
