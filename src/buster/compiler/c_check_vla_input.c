@@ -64,6 +64,37 @@ static uint32_t check_input_vla_compound(const CheckInputReader* reader, uint32_
     return opener;
 }
 
+// Whether the array declarator whose bound closes at `end` is a block's automatic object's, named `name`, that has an
+// initializer: past its bound's `]`, its later bounds' and its declarator's closing parentheses, an `=`. clang folds such
+// an object's bounds where they fold (Sema's tryToFixVariablyModifiedVarType), as a static one's, and warns
+// -Wgnu-folding-constant at its name (#4743); one that doesn't fold stays variable, and its initializer is an error.
+static bool check_input_vla_initialized_object(const CheckInputReader* reader, uint32_t end, uint32_t name, bool parameter)
+{
+    const Parser* parser = reader->parser;
+    const uint32_t count = parser->tokens.count;
+    bool result = !parameter && name < count && reader->function_body != BUSTER_CHECK_NONE && reader->declarator_storage != C_NAME_STATIC &&
+                  reader->declarator_storage != C_NAME_EXTERN && reader->declarator_storage != C_NAME_TYPEDEF;
+    uint32_t token = end + 1;
+    for (uint32_t steps = 0; result && token < count && steps < count; steps += 1)
+    {
+        const uint8_t kind = parser->tokens.kinds[token];
+        const uint32_t close = kind == PARSE_KIND_L_SQUARE ? parser->tree.parents[token] : token;
+        if (kind == PARSE_KIND_L_SQUARE && close > token && close < count)
+        {
+            token = close + 1;
+        }
+        else if (kind == PARSE_KIND_R_PAREN)
+        {
+            token += 1;
+        }
+        else
+        {
+            break;
+        }
+    }
+    return result && token < count && parser->tokens.kinds[token] == PARSE_KIND_EQUAL;
+}
+
 static bool check_input_vla_force_constant(const CheckInputReader* reader, uint32_t open, bool parameter)
 {
     const Parser* parser = reader->parser;
@@ -351,6 +382,7 @@ static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint3
     *definition = BUSTER_CHECK_NONE;
     bool member = false;
     const bool discard_type = discarded && !parameter;
+    const bool initialized_object = valid && check_input_vla_initialized_object(reader, end, name, parameter);
     if (valid && first != end && !star)
     {
         const uint32_t reports = reader->output->report_count;
@@ -382,7 +414,7 @@ static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint3
         }
         else if (valid && !resumed && !parameter && reader->function_body != BUSTER_CHECK_NONE &&
                  ((parser->tokens.flags[open] | parser->tokens.flags[end]) & BUSTER_PARSE_MEMBER_RECOVERY) == 0 &&
-                 check_input_vla_statements(reader, first, end) && !check_input_vla_force_constant(reader, open, parameter))
+                 check_input_vla_statements(reader, first, end) && !check_input_vla_force_constant(reader, open, parameter) && !initialized_object)
         {
             walked = true;
         }
@@ -427,10 +459,10 @@ static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint3
         const bool ice = check_input_integer_ice(reader, &value);
         const bool folded = constructing && !walked && check_input_integer_constant(reader, &value) &&
                             (value.flags & (BUSTER_CHECK_GNU_DIVISION | BUSTER_CHECK_GNU_FLOAT_RANGE)) == 0 &&
-                            (ice || check_input_vla_force_constant(reader, open, parameter));
+                            (ice || check_input_vla_force_constant(reader, open, parameter) || initialized_object);
         uint32_t context_token;
         const bool static_candidate = folded && !ice && !parameter && name < parser->tokens.count && reader->function_body != BUSTER_CHECK_NONE &&
-                                      reader->declarator_storage == C_NAME_STATIC &&
+                                      (reader->declarator_storage == C_NAME_STATIC || initialized_object) &&
                                       check_input_vla_context(reader, open, &context_token) != PARSE_ROLE_CLOSE_STRUCT;
         int64_t number = 0;
         const bool fixed = valid && constructing && (folded || (value.flags & BUSTER_CHECK_ICE) != 0);
