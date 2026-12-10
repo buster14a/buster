@@ -348,6 +348,7 @@ struct TapeAutoTypeShape
 {
     TapeAutoTypeLevel levels[BUSTER_TAPE_AUTO_TYPE_LEVELS];
     uint32_t count;
+    uint32_t nullability; // a _Nullable, _Nonnull or _Null_unspecified the scan skipped before the name (#4622)
 };
 
 // The tokens from `ahead` on that are balanced parentheses or brackets (a suffix's parameters or size), skipped: the
@@ -369,29 +370,37 @@ static uint32_t tape_cc_auto_type_skip_group(TapeCC* cc, uint32_t ahead)
 }
 
 // The tokens from `ahead` on that are qualifiers or an attribute with its parentheses, skipped: the token after them.
-static uint32_t tape_cc_auto_type_lead(TapeCC* cc, uint32_t ahead)
+// With `named`, one nullability qualifier among them too (#4622: `__auto_type _Nullable p`, `__auto_type *_Nullable
+// p`); the caller takes that lead only where the name itself follows it, so a nullability before a pointer or a
+// parenthesis is not read ahead.
+static uint32_t tape_cc_auto_type_lead(TapeCC* cc, uint32_t ahead, bool named)
 {
     uint32_t at = ahead;
+    bool skipped = false;
     bool more = true;
     while (more)
     {
         const uint32_t kind = tape_cc_peek(cc, at);
         const bool group = kind == TAPE_KW_ATTRIBUTE && tape_cc_peek(cc, at + 1u) == TAPE_LPAREN;
-        more = group || kind == TAPE_KW_CONST || kind == TAPE_KW_VOLATILE || kind == TAPE_KW_RESTRICT;
+        const bool qualified = named && !skipped && tape_cc_auto_nullability(cc, at);
+        skipped = skipped || qualified;
+        more = group || kind == TAPE_KW_CONST || kind == TAPE_KW_VOLATILE || kind == TAPE_KW_RESTRICT || qualified;
         at = group ? tape_cc_typeof_skip_parens(cc, at + 1u) : at + (uint32_t)more;
     }
     return at;
 }
 
 // An __auto_type declarator from `first` tokens after the current one (past the __auto_type, or a comma), scanned as
-// the declarator reader reads it: at each level, pointers with their qualifiers, then the name or a parenthesized
-// declarator, whose closing parenthesis takes a function's parameters or an array's size as suffixes, attributes
-// between them, then `=`. The name, with `*equals` the `=`'s place after the current token and `*shape` the levels;
+// the declarator reader reads it: at each level, pointers with their qualifiers and a nullability qualifier before
+// the name (#4622), then the name or a parenthesized declarator, whose closing parenthesis takes a function's
+// parameters or an array's size as suffixes, attributes between them, then `=`. The name, with `*equals` the `=`'s
+// place after the current token and `*shape` the levels;
 // 0 where the declarator is not one the scan reads (a suffix on the name itself, which clang refuses for an array, a
 // declarator past the levels or suffixes above).
 static uint32_t tape_cc_auto_type_declarator(TapeCC* cc, uint32_t first, uint32_t* equals, TapeAutoTypeShape* shape)
 {
     shape->count = 0;
+    shape->nullability = 0;
     uint32_t ahead = first;
     uint32_t name = 0;
     bool valid = true;
@@ -406,11 +415,25 @@ static uint32_t tape_cc_auto_type_declarator(TapeCC* cc, uint32_t first, uint32_
             TapeAutoTypeLevel* const level = shape->levels + shape->count;
             *level = (TapeAutoTypeLevel){ .pointers = 0, .suffix_count = 0 };
             shape->count += 1;
-            ahead = tape_cc_auto_type_lead(cc, ahead);
+            ahead = tape_cc_auto_type_lead(cc, ahead, false);
+            {
+                // A bare nullability qualifier before the name, at the first level only (`__auto_type _Nullable
+                // p`, #4622): taken only where the name follows it, never before a pointer or a parenthesis.
+                const uint32_t named = tape_cc_auto_type_lead(cc, ahead, true);
+                const bool bare = shape->count == 1u && tape_cc_peek(cc, named) == TAPE_IDENT;
+                shape->nullability |= (uint32_t)(bare) & (uint32_t)(named != ahead);
+                ahead = bare ? named : ahead;
+            }
             while (tape_cc_peek(cc, ahead) == TAPE_STAR)
             {
                 level->pointers += 1;
-                ahead = tape_cc_auto_type_lead(cc, ahead + 1u);
+                ahead = tape_cc_auto_type_lead(cc, ahead + 1u, false);
+                // A pointer's nullability qualifier before the name (`__auto_type *_Nullable p`, #4622), at any
+                // level: taken only where the name follows it.
+                const uint32_t named = tape_cc_auto_type_lead(cc, ahead, true);
+                const bool direct = tape_cc_peek(cc, named) == TAPE_IDENT;
+                shape->nullability |= (uint32_t)(direct) & (uint32_t)(named != ahead);
+                ahead = direct ? named : ahead;
             }
             if (level->pointers > BUSTER_TAPE_TYPE_DEPTH)
             {
@@ -433,14 +456,14 @@ static uint32_t tape_cc_auto_type_declarator(TapeCC* cc, uint32_t first, uint32_
     }
     if (valid)
     {
-        ahead = tape_cc_auto_type_lead(cc, ahead);
+        ahead = tape_cc_auto_type_lead(cc, ahead, false);
     }
     // (The name's own level takes no suffix: an array there is clang's error, and a function's takes no initializer.)
     const bool suffixed = tape_cc_peek(cc, ahead) == TAPE_LPAREN || tape_cc_peek(cc, ahead) == TAPE_LBRACKET;
     valid = valid && !suffixed;
     for (uint32_t level = shape->count; valid && level > 1u; level -= 1)
     {
-        ahead = tape_cc_auto_type_lead(cc, ahead);
+        ahead = tape_cc_auto_type_lead(cc, ahead, false);
         if (tape_cc_peek(cc, ahead) != TAPE_RPAREN)
         {
             valid = false;
@@ -449,7 +472,7 @@ static uint32_t tape_cc_auto_type_declarator(TapeCC* cc, uint32_t first, uint32_
         {
             TapeAutoTypeLevel* const outer = shape->levels + (level - 2u);
             ahead += 1;
-            ahead = tape_cc_auto_type_lead(cc, ahead);
+            ahead = tape_cc_auto_type_lead(cc, ahead, false);
             while (valid && (tape_cc_peek(cc, ahead) == TAPE_LPAREN || tape_cc_peek(cc, ahead) == TAPE_LBRACKET))
             {
                 if (outer->suffix_count >= BUSTER_TAPE_AUTO_TYPE_SUFFIXES)
@@ -460,7 +483,7 @@ static uint32_t tape_cc_auto_type_declarator(TapeCC* cc, uint32_t first, uint32_
                 {
                     outer->suffixes[outer->suffix_count] = tape_cc_peek(cc, ahead) == TAPE_LPAREN ? BUSTER_TAPE_AUTO_TYPE_FUNCTION : BUSTER_TAPE_AUTO_TYPE_ARRAY;
                     outer->suffix_count += 1;
-                    ahead = tape_cc_auto_type_lead(cc, tape_cc_auto_type_skip_group(cc, ahead));
+                    ahead = tape_cc_auto_type_lead(cc, tape_cc_auto_type_skip_group(cc, ahead), false);
                 }
             }
         }
@@ -477,6 +500,11 @@ static uint32_t tape_cc_auto_type_deduce(TapeCC* cc, uint32_t type, const TapeAu
 {
     uint32_t deduced = type;
     bool matched = true;
+    if (shape->nullability != 0 && !tape_cc_is_pointer(type))
+    {
+        // (A nullability qualifier on a non-pointer __auto_type: clang's error, #4622.)
+        tape_cc_bail(cc, "nullability on a non-pointer __auto_type (clang's error)");
+    }
     for (uint32_t level = shape->count; level > 0u; level -= 1)
     {
         const TapeAutoTypeLevel* const entry = shape->levels + (level - 1u);

@@ -7813,6 +7813,13 @@
         .loud = true,
     },
     {
+        .name = "nullability qualifiers after __auto_type, bare and after its pointer, in all three spellings, with const pointers and a function-pointer declarator (#4622)",
+        .argument = 5,
+        .expected = 1255,
+        .source_path = "tests/tape/typeof/nullability.c",
+        .loud = true,
+    },
+    {
         .name = "declarations' array sizes the folder leaves to the expression's engine: _Generic, declarators, strings, functions (#4244)",
         .argument = 5,
         .expected = 1009483,
