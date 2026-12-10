@@ -1619,9 +1619,15 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Formats** (`tape_cc_format_check`, cold): a call of a printf or a scanf, the library's (the driver's builtin
   metadata marks them, with the format's index) or a `format` attribute's, rides its callee's marks
   (`BUSTER_TAPE_CALL_FORMAT`). A literal format's conversions are read against the data arguments by clang's rules
-  (`long` and `long long` apart, `%hd` taking an int, `%c` of a `_Bool`, an int width), with too few or too many
-  arguments, a conversion clang doesn't take and a `'\0'` in the format; a format that isn't a literal is
-  `-Wformat-security`'s without data arguments. Positional arguments and scanf's sets leave the unit: wider.
+  (`long` and `long long` apart, `%hd` taking an int but `%hh` no short, `%c` and `%lc` of a `_Bool` or a `_Bool`
+  bit-field, a bit-field by its declared type, so a `long` one is no int's, `%n` of no pointer to const, an int
+  width), with too few or too many arguments, a conversion clang doesn't take and a `'\0'` in the format; a format
+  that isn't a literal is `-Wformat-security`'s without data arguments. A format made from a literal that isn't one
+  (a cast's, a constant conditional's arm) and a conditional of a literal and anything else
+  (`BUSTER_TAPE_FORMAT_PARTIAL`) leave: clang reads the literal (#4725). A `format` attribute on a pointer to a
+  function with static storage marks the pointer's symbol, which its calls name (through the GOT's `IND` too); one on
+  a block's or a parameter's pointer leaves (wider: never called). Positional arguments and scanf's sets leave the
+  unit: wider.
   The same call bit carries a `nonnull` attribute's parameters (every declaration's, merged; without indices, the
   pointers): a null pointer constant passed there is `-Wnonnull`'s. The functions are kept open-addressed by symbol.
   A declaration's nonnull alone sets the call bit with no format mark, as glibc's `fprintf`, `vfprintf` and `fscanf`

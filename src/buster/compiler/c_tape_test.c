@@ -2660,6 +2660,68 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    const char* f = \"hi\";\n    say(f);\n    return x;\n}\n",
     },
     {
+        .name = "a format attribute's function: %hhd given a short (-Wformat, #4725)",
+        .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say(\"%hhd\", (short)x);\n    return x;\n}\n",
+        .reason = "a format's conversion of a data argument of another type (-Wformat)",
+    },
+    {
+        .name = "a format attribute's function: %lc given a _Bool (-Wformat, #4725)",
+        .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say(\"%lc\", (_Bool)x);\n    return x;\n}\n",
+        .reason = "a format's conversion of a data argument of another type (-Wformat)",
+    },
+    {
+        .name = "a format attribute's function: %c given a _Bool bit-field (-Wformat, #4725)",
+        .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    struct { _Bool b : 1; } s = { 1 };\n    say(\"%c\", s.b);\n    return x;\n}\n",
+        .reason = "a format's conversion of a data argument of another type (-Wformat)",
+    },
+    {
+        .name = "a format attribute's function: %d given a bit-field declared long (-Wformat, #4725)",
+        .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    struct { long a : 33; } s = { 1 };\n    say(\"%d\", s.a);\n    return x;\n}\n",
+        .reason = "a format's conversion of a data argument of another type (-Wformat)",
+    },
+    {
+        .name = "a format attribute's function: %n given a pointer to a const int (-Wformat, #4725)",
+        .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    const int c = 0;\n    say(\"%n\", &c);\n    return x;\n}\n",
+        .reason = "a format's conversion of a data argument of another type (-Wformat)",
+    },
+    {
+        .name = "a format attribute's function: a cast string literal as the format (-Wformat, #4725)",
+        .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say((const char*)\"%d\", x);\n    return x;\n}\n",
+        .reason = "a format made from a string literal",
+    },
+    {
+        .name = "a format attribute's function: a constant conditional's literal arm as the format (-Wformat, #4725)",
+        .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say(1 ? \"%d\" : \"%ld\", x);\n    return x;\n}\n",
+        .reason = "a format made from a string literal",
+    },
+    {
+        .name = "a format attribute's function: a conditional of a literal and a null pointer as the format (-Wformat, #4725)",
+        .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say(x ? \"%d\" : 0, x);\n    return x;\n}\n",
+        .reason = "a format made from a string literal",
+    },
+    {
+        .name = "a format attribute's function: a conditional of a pointer and a literal as the format (-Wformat, #4725)",
+        .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    const char* f = \"%ld\";\n    say(x ? f : \"%d\", x);\n    return x;\n}\n",
+        .reason = "a format made from a string literal",
+    },
+    {
+        .name = "a format attribute on a pointer to a function, called with a long for %d (-Wformat, #4725)",
+        .source = "void (*say)(const char* format, ...) __attribute__((format(printf, 1, 2)));\nlong run(long x)\n{\n    say(\"%d\", x);\n    return x;\n}\n",
+        .reason = "a format's conversion of a data argument of another type (-Wformat)",
+    },
+    {
+        .name = "a format attribute on a block's pointer to a function (-Wformat, #4725)",
+        .source = "long run(long x)\n{\n    void (*say)(const char* format, ...) __attribute__((format(printf, 1, 2))) = 0;\n    if (x < 0)\n        say(\"%d\", x);\n    return x;\n}\n",
+        .reason = "a format attribute on a block's pointer to a function",
+        .loud = true,
+    },
+    {
+        .name = "a format attribute on a parameter, a pointer to a function (-Wformat, #4725)",
+        .source = "static long call(void (*say)(const char* format, ...) __attribute__((format(printf, 1, 2))), long x)\n{\n    if (x < 0)\n        say(\"%d\", x);\n    return x;\n}\nlong run(long x)\n{\n    return call(0, x);\n}\n",
+        .reason = "a format attribute on a parameter",
+        .loud = true,
+    },
+    {
         .name = "an attribute declared after its symbol's definition (-Wignored-attributes)",
         .source = "long value = 3;\nextern long value __attribute__((used));\nlong run(long x)\n{\n    return x + value;\n}\n",
     },

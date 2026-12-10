@@ -5000,6 +5000,10 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                 {
                     tape_cc_attribute_subject(cc, spec.attributes.flags, spec.type, TAPE_SUBJECT_AUTOMATIC, false);
                 }
+                if (__builtin_expect(typed && spec.attributes.format != 0, 0))
+                {
+                    tape_cc_bail_warning(cc, "a format attribute on a parameter, whose calls the path doesn't check (-Wformat)");
+                }
                 if (!typed)
                 {
                     tape_cc_bail(cc, "a parameter without a type (an identifier list or a syntax error)");
@@ -5358,6 +5362,12 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                 if (__builtin_expect((f->attributes.flags & BUSTER_TAPE_ATTR_SUBJECT) != 0, 0))
                 {
                     tape_cc_attribute_subject(cc, f->attributes.flags, type, TAPE_SUBJECT_AUTOMATIC, false);
+                }
+                // A format on a parameter, a pointer to a function: the calls through it name no symbol the path
+                // keeps a mark for (#4725).
+                if (__builtin_expect(f->attributes.format != 0, 0))
+                {
+                    tape_cc_bail_warning(cc, "a format attribute on a parameter, whose calls the path doesn't check (-Wformat)");
                 }
                 const uint32_t cls = tape_cc_class(cc, type);
 #if BUSTER_TAPE_DWARF
