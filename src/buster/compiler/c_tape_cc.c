@@ -12525,14 +12525,14 @@ static __attribute__((noinline, cold)) void tape_cc_preserve_exit(TapeCC* cc)
 // or a parameter's use, its error. The body must be asm statements alone, which its tokens to its closing brace say
 // (tape_cc_peek's, across the window's end), each operand an integer constant (tape_cc_asm: any other makes code or
 // reads the frame). The function's first asm statement takes back the code before it (TapeCC.naked_rewind), the
-// prologue, the protector's slot's nops and the parameters' stores, and the protector's bit is cleared, so its checks
-// aren't made; at its end (tape_cc_naked_end) the code must be the templates' bytes alone (TapeCC.naked_bytes). Its end
-// reached is no -Wreturn-type: TapeCC.function_noreturn sends it to that branch, where a naked function passes (as no
-// return statement is among its asm statements). It leaves under -g (no frame to describe) and with homes (a
-// parameter's use).
+// prologue, the protector's slot's nops and the parameters' stores, and refuses a parameter named anywhere in the body
+// (`sizeof x` too: clang's error; so no naked function has a home, which only a parameter's use makes); the protector's
+// bit is cleared, so its checks aren't made; at its end (tape_cc_naked_end) the code must be the templates' bytes alone
+// (TapeCC.naked_bytes). Its end reached is no -Wreturn-type (that branch passes it). It leaves under -g (no frame to
+// describe).
 static __attribute__((noinline, cold)) void tape_cc_naked_begin(TapeCC* cc)
 {
-    bool ok = cc->home_count == 0 && BUSTER_TAPE_DWARF == 0 && tape_cc_peek(cc, 0) == TAPE_LBRACE;
+    bool ok = BUSTER_TAPE_DWARF == 0 && tape_cc_peek(cc, 0) == TAPE_LBRACE;
     // (Each token by tape_cc_peek, across the window's end: a body may be longer than the window's rest.)
     uint32_t ahead = 1u;
     while (ok && tape_cc_peek(cc, ahead) != TAPE_RBRACE)
@@ -12565,7 +12565,6 @@ static __attribute__((noinline, cold)) void tape_cc_naked_begin(TapeCC* cc)
     cc->naked_start = cc->home_push_at - 4u;
     cc->naked_bytes = 0;
     cc->naked_rewind = 1;
-    cc->function_noreturn = true;
 }
 
 // A naked function's end (#4252), at its epilogue's start (tape_cc_frame_rare_exit): its code its templates' bytes
@@ -13785,8 +13784,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         tape_cc_unreached_span(cc);
     }
     // Control that reaches the end of a function with a result but main is clang's -Wreturn-type, and of a noreturn
-    // function its -Winvalid-noreturn (#3820). (A naked function, #4252, takes this branch, tape_cc_naked_begin: its end
-    // is its assembly's.)
+    // function its -Winvalid-noreturn (#3820). (A naked function's end is its assembly's, #4252: it passes here.)
     if (__builtin_expect(cc->unreachable == 0 && ((result_class != TAPE_CLASS_VOID && name != cc->id_main) || cc->function_noreturn), 0))
     {
         if ((cc->frame_rare & 4u) == 0)

@@ -2339,11 +2339,12 @@ is one test where the code is hot, without a branch inside, and a cold function 
   to the closing brace), each operand an integer constant (`tape_cc_asm`: a register's is loaded or stored around the
   template, a global's memory through a register, and a parameter's memory is the frame's, which a naked function
   hasn't). Its prologue and the parameters' stores are made as any function's, and its first asm statement takes them
-  back (`TapeCC.naked_rewind`); at the epilogue's start (`tape_cc_naked_end`) the code must be the templates' bytes
+  back (`TapeCC.naked_rewind`) and refuses a parameter named anywhere in the body (`sizeof x` too: clang's error,
+  `tape_cc_asm_naked_first`); at the epilogue's start (`tape_cc_naked_end`) the code must be the templates' bytes
   alone (`TapeCC.naked_bytes`), so that a body with no asm statement, main's `xor` and a long double's fldz at the end
   leave, and the function ends there. clang's `-fcf-protection` endbr64 and patchable entries' nops stay before it;
-  the stack protector's checks aren't made (its bit cleared), and `-g` leaves. Its end reached is no `-Wreturn-type`
-  (`TapeCC.function_noreturn` sends it to that branch). Its FDE has no rule (`tape_elf_fde_rare`: clang's CFA is the
+  the stack protector's checks aren't made (its bit cleared), and `-g` leaves. Its end reached is no `-Wreturn-type`.
+  Its FDE has no rule (`tape_elf_fde_rare`: clang's CFA is the
   CIE's `rsp + 8` throughout). The checks ride the frame's rarer parts' tests (`TapeCC.frame_rare`'s bit 4), so other
   functions pay nothing. `tests/tape/selfhost/naked.c` runs by the driver; `tape_test_naked` reads each function's size
   and FDE and runs it under the frame options.

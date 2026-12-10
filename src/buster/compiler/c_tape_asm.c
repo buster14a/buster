@@ -1433,6 +1433,25 @@ static bool tape_asm_blank(TapeCC* cc, const TapeAsm* statement)
     return blank;
 }
 
+// A naked function's first asm statement (#4252, tape_cc_naked_begin), at its `asm`: the prologue's code and the
+// parameters' stores taken back, and the body's identifiers to its closing brace (asm statements alone, which hold no
+// brace) read, now that the parameters are bound: one bound to a local is a parameter's, clang's error wherever it is
+// (an operand, sizeof, __builtin_constant_p).
+static __attribute__((noinline, cold)) void tape_cc_asm_naked_first(TapeCC* cc)
+{
+    cc->cp = cc->text + cc->naked_start;
+    cc->naked_rewind = 0;
+    bool named = false;
+    for (uint32_t ahead = 0; tape_cc_peek(cc, ahead) != TAPE_RBRACE && tape_cc_peek(cc, ahead) != TAPE_EOF; ahead += 1u)
+    {
+        named = named || (cc->kinds[cc->pos + ahead] == TAPE_IDENT && cc->bindings[cc->data[cc->pos + ahead]].kind == TAPE_VALUE_LOCAL);
+    }
+    if (named)
+    {
+        tape_cc_bail(cc, "a naked function's parameter named in its body (clang's error)");
+    }
+}
+
 // The asm statement at the current token (`asm`), to the token after its `)`.
 static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
 {
@@ -1440,9 +1459,7 @@ static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
     memset(&statement, 0, sizeof(statement));
     if (cc->naked_rewind != 0)
     {
-        // A naked function's first (#4252, tape_cc_naked_begin): the prologue's code and the parameters' stores taken back.
-        cc->cp = cc->text + cc->naked_start;
-        cc->naked_rewind = 0;
+        tape_cc_asm_naked_first(cc);
     }
     cc->pos += 1;
     bool is_goto = false;
