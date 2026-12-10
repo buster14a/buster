@@ -1378,19 +1378,29 @@ static __attribute__((noinline, cold)) bool tape_cc_preserve_most_of(const TapeC
     return preserve_most;
 }
 
-static __attribute__((noinline, cold)) void tape_cc_function_address(TapeCC* cc, const TapeValue* v)
+// A function designator's address (a decay or `&`): one of a deprecated or unavailable function is
+// -Wdeprecated-declarations', and a preserve_most function's (#4252) leaves: its convention is its type's to clang,
+// which the path's pointer to it doesn't keep, so a pointer's conversion or call could take what clang refuses. Its
+// direct calls are the convention's own: System V's arguments, and a caller that keeps no register across a call.
+static __attribute__((noinline, cold)) void tape_cc_function_address_rare(TapeCC* cc, const TapeValue* v)
 {
-    const bool global = v->kind == TAPE_VALUE_GLOBAL || v->kind == TAPE_VALUE_GLOBAL_GOT;
-    if (global && (cc->compiled->sym_calls[v->sym] & BUSTER_TAPE_CALL_DEPRECATED) != 0)
+    if ((cc->compiled->sym_calls[v->sym] & BUSTER_TAPE_CALL_DEPRECATED) != 0)
     {
         tape_cc_bail(cc, "the address of a deprecated or unavailable function (-Wdeprecated-declarations)");
     }
-    // A preserve_most function's (#4252): its convention is its type's to clang, which the path's pointer to it doesn't
-    // keep, so a pointer's conversion or call could take what clang refuses. Its direct calls are the convention's
-    // own: System V's arguments, and a caller that keeps no register across a call.
-    if (global && cc->placed_count != 0 && tape_cc_preserve_most_of(cc, v->sym))
+    if (cc->placed_count != 0 && tape_cc_preserve_most_of(cc, v->sym))
     {
         tape_cc_bail(cc, "the address of a preserve_most function (#4252)");
+    }
+}
+
+// (One test of a global's: the rare cases are a call's own, tape_cc_function_address_rare.)
+static __attribute__((noinline, cold)) void tape_cc_function_address(TapeCC* cc, const TapeValue* v)
+{
+    const bool global = v->kind == TAPE_VALUE_GLOBAL || v->kind == TAPE_VALUE_GLOBAL_GOT;
+    if (global && ((cc->compiled->sym_calls[v->sym] & BUSTER_TAPE_CALL_DEPRECATED) | cc->placed_count) != 0)
+    {
+        tape_cc_function_address_rare(cc, v);
     }
 }
 
