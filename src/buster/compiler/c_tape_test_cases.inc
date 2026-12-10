@@ -13,6 +13,18 @@
                   "long run(long x) { return four((int)x) + 26; }\n",
     },
     {
+        .name = "a wide literal whose prefix ends a front segment: the literal is the stopped call's (#4677)",
+        .argument = 5,
+        .expected = 103,
+        .source_path = "tests/tape/literal-prefix/segment-end.c",
+    },
+    {
+        .name = "CR LF line ends with a line comment, a directive and __LINE__: no lone carriage return, the path's (#4689)",
+        .argument = 5,
+        .expected = 610,
+        .source = "long run(long x)\r\n{\r\n    long r = x; // a comment\r\n#define TWO 2\r\n    r = r * TWO;\r\n    return r + __LINE__ * 100;\r\n}\r\n",
+    },
+    {
         .name = "__PRETTY_FUNCTION__ of a definition without a prototype after a declaration with one: clang's `()` (#4601)",
         .argument = 5,
         .expected = 15,
@@ -7384,6 +7396,13 @@
         .source_path = "tests/tape/volatile-vectors/kept.c",
     },
     {
+        .name = "address constants, sizeof of a pointer cast, integer casts and a function's own assignments beside constant expressions stay on the path (#4714)",
+        .argument = 17,
+        .expected = 65,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/constant-expressions.c",
+    },
+    {
         .name = "constants wider than their targets where no path reaches them, and bit patterns, stay on the path with warnings (#4530)",
         .argument = 17,
         .expected = 24,
@@ -7755,6 +7774,13 @@
         .argument = 5,
         .expected = 920424855,
         .source_path = "tests/tape/bitfield-conversions/conversions.c",
+        .loud = true,
+    },
+    {
+        .name = "typeof of an expression after qualifiers in a cast, a compound literal, sizeof and _Alignof (#4622)",
+        .argument = 5,
+        .expected = 402,
+        .source_path = "tests/tape/typeof/qualified-casts.c",
         .loud = true,
     },
     {

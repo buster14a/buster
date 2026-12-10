@@ -519,6 +519,7 @@ struct TapePlaced
     uint32_t destructor;
     uint32_t no_builtin;       // 1: the function's definition has clang's no_builtin attribute
     uint32_t align;            // 0, or a function's aligned attribute past 16: where its code starts
+    uint32_t preserve_most;    // 1: a function of clang's preserve_most convention (#4252, tape_cc_preserve_begin)
 };
 typedef struct TapePlaced TapePlaced;
 
@@ -534,6 +535,7 @@ struct TapeRareAttributes
     uint32_t destructor;       // a destructor's (#4252)
     uint32_t no_builtin;       // 1 where clang's no_builtin attribute is (#4252)
     uint32_t unused;           // 1 where the unused attribute is: the -Wall variants' alone keep it (#4673)
+    uint32_t preserve_most;    // 1 where clang's preserve_most attribute is (#4252)
 };
 typedef struct TapeRareAttributes TapeRareAttributes;
 
@@ -771,7 +773,7 @@ struct TapeWeakAlias
 // with the window), the token after it as the specifier reader goes on, and the type.
 #define BUSTER_TAPE_TYPEOFS 16u
 // The flags of a frame that reads one ahead in an expression: the typeof's token after the construct's first token
-// (0 to 2), and what the operand is.
+// (0 to 3), and what the operand is.
 #define BUSTER_TAPE_TYPEOF_OFFSET 0x03u
 #define BUSTER_TAPE_TYPEOF_AUTO 0x04u        // an __auto_type's initializer, which ends at `;`
 #define BUSTER_TAPE_TYPEOF_STATEMENT 0x08u   // ... in a statement expression, whose statements read on after it
@@ -854,6 +856,8 @@ struct TapeCC
     // The size tape_cc_const_resolve reads by the engine, which must be an integer constant expression: 1 where the
     // array can't be variable, 2 where it can (tape_cc_const_skipped).
     uint8_t const_ice;
+    // A pointer cast that size evaluated (#4714): no integer constant expression, though its value may fold to one.
+    uint8_t const_pointer_cast;
     uint32_t const_pending_start;
     uint32_t const_pending_outer;
     uint32_t const_pending_held;
@@ -1022,6 +1026,14 @@ struct TapeCC
     // where its prologue's store is and its returns' checks are (their count, past which the function leaves), the
     // canary's slot, and __stack_chk_fail's name and symbol.
     uint8_t stack_protector;
+    // The function's frame's rarer parts, read at its start, at each return and at its end (one test each): bit 0 the
+    // stack protector's, bit 1 preserve_most's (#4252): the registers its convention keeps past System V's, saved to
+    // slots from preserve_slot by the prologue (BUSTER_TAPE_PRESERVE_* of preserve_mask) and loaded before each return,
+    // the stores ending preserve_end bytes into the function.
+    uint8_t frame_rare;
+    uint16_t preserve_mask;
+    int32_t preserve_slot;
+    uint32_t preserve_end;
     bool guard;
     bool guard_addressed;      // a local's address was taken in the function (tape_cc_address): -strong's guard
     uint32_t guard_store;
