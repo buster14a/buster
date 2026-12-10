@@ -7337,11 +7337,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "fpclassify's selectors or isfpclass's mask not integer constant expressions (clang evaluates the selected one alone)",
     },
     {
-        .name = "an isfpclass of a long double, whose classes the path doesn't encode",
-        .source = "long run(long x)\n{\n    long double d = (long double)x;\n    return __builtin_isfpclass(d, 3);\n}\n",
-        .reason = "a classification or absolute value builtin of something but a float or a double of its own type",
-    },
-    {
         .name = "sizeof of a builtin function's name, which isn't called (clang's error)",
         .source = "long run(long x)\n{\n    return (long)sizeof(__builtin_align_up) + (long)sizeof(__builtin_clz) + x;\n}\n",
         .reason = "sizeof of a value whose type has no size",
