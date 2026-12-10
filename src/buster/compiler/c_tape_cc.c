@@ -10685,7 +10685,7 @@ static inline void tape_cc_unreached_if(TapeCC* cc, TapeControl* control)
     }
 }
 
-static void tape_cc_statement_end(TapeCC* cc)
+static __attribute__((noinline)) void tape_cc_statement_end(TapeCC* cc)
 {
     bool closing = true;
     if (__builtin_expect(cc->unreached_relocs != 0, 0))
@@ -11174,7 +11174,7 @@ static void tape_cc_return_value(TapeCC* cc)
 // Direct local scalar/pointer declaration fast path (`T x;`, `T x = c;`, `T x = y;`, `T *p;`, `T *p = 0;`, `T *p = y;`
 // where T is int/long/char or an unqualified typedef): emits byte-identical frame offsets, homes, and init stores (#3743).
 #if !BUSTER_TAPE_STREAM && !BUSTER_TAPE_DWARF && !BUSTER_TAPE_WALL
-static inline __attribute__((always_inline)) bool tape_cc_declaration_local_fast(TapeCC* cc, uint32_t base_type)
+static __attribute__((noinline)) bool tape_cc_declaration_local_fast(TapeCC* cc, uint32_t base_type)
 {
     bool handled = false;
     uint64_t ks;

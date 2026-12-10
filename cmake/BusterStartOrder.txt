@@ -19,6 +19,7 @@
 # start-order: 1019114 addresses, 0 of them in no function; 1162 local functions of main.c's units (4168 KB) and 279 by name (184 KB)
 c_tape.c tape_cc_expr
 c_tape.c tape_cc_function
+c_tape.c tape_cc_statement_end
 c_tape.c tape_cc_call
 c_tape.c tape_cc_reduce
 c_tape.c tape_cc_binary
@@ -33,6 +34,7 @@ c_tape.c tape_cc_index
 c_tape.c tape_cc_census
 c_tape.c tape_cc_scan
 c_tape.c tape_cc_declaration
+c_tape.c tape_cc_declaration_local_fast
 c_tape.c tape_cc_specifiers
 c_tape.c tape_cc_spec_token
 c_tape.c tape_cc_fast_fn_declarator
