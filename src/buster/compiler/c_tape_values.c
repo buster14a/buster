@@ -1143,9 +1143,10 @@ static inline bool tape_cc_record_copy_compatible(const TapeCC* cc, uint32_t a, 
     {
         const TapeType* const tx = cc->types + x;
         const TapeType* const ty = cc->types + y;
-        // Vector values also use the record class. Keep their existing same-size conversions.
+        // Vector values also use the record class. Keep their existing same-size conversions (not between an
+        // ext_vector_type's and vector_size's, #4252).
         compatible = tx->size == ty->size && tx->kind == ty->kind &&
-                     (tx->kind == TAPE_TYPE_VECTOR || tape_record_origin(tx, x) == tape_record_origin(ty, y));
+                     (tx->kind == TAPE_TYPE_VECTOR ? ((tx->flags ^ ty->flags) & BUSTER_TAPE_TYPE_EXT_VECTOR) == 0 : tape_record_origin(tx, x) == tape_record_origin(ty, y));
     }
     return compatible;
 }

@@ -7958,7 +7958,10 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_vector_typedef(TapeCC* c
 {
     const uint32_t declared = declarator->attributes.mode >> BUSTER_TAPE_MODE_VECTOR_SHIFT;
     const uint32_t specified = spec->attributes.mode >> BUSTER_TAPE_MODE_VECTOR_SHIFT;
-    const uint32_t bytes = declared != 0 ? declared : specified;
+    // (ext_vector_type's count is of elements, #4252: its vector is a vector_size's of as many bytes, but a type of its
+    // own, which a vector_size's doesn't take.)
+    const uint32_t ext = (declared != 0 ? declarator->attributes.mode : spec->attributes.mode) & BUSTER_TAPE_MODE_EXT_VECTOR;
+    uint32_t bytes = declared != 0 ? declared : specified;
     const uint32_t applied = (declared != 0) + (specified != 0);
     cc->vector_pending -= applied < cc->vector_pending ? applied : cc->vector_pending;
     uint32_t result = BUSTER_TAPE_T_UNSUPPORTED;
@@ -7968,6 +7971,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_vector_typedef(TapeCC* c
     type = tape_cc_class(cc, type) == TAPE_CLASS_HALF ? BUSTER_TAPE_T_UNKNOWN_LAYOUT : type;
     const uint32_t cls = tape_cc_class(cc, type);
     const uint32_t element_size = tape_cc_size(cc, type);
+    bytes = ext != 0 ? bytes * element_size : bytes;
     if (spec->storage != TAPE_STORAGE_TYPEDEF)
     {
         tape_cc_bail(cc, "a vector_size attribute on anything but a typedef");
@@ -7985,9 +7989,14 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_vector_typedef(TapeCC* c
         // An enum's elements: clang's "invalid vector element type" (#4717).
         tape_cc_bail(cc, "a vector of an enum's elements");
     }
+    else if (ext != 0 && (cls == TAPE_CLASS_UNSUPPORTED || (bytes != 16u && bytes != 32u && bytes != 64u)))
+    {
+        tape_cc_bail(cc, "an ext_vector_type the path doesn't make (of 16, 32 or 64 bytes of integers or floats)");
+    }
     else
     {
         result = tape_cc_vector_make(cc, type, bytes);
+        cc->types[result >> BUSTER_TAPE_TYPE_SHIFT].flags |= (uint8_t)(ext != 0 ? BUSTER_TAPE_TYPE_EXT_VECTOR : 0u);
     }
     return result;
 }

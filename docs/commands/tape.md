@@ -2327,6 +2327,11 @@ is one test where the code is hot, without a branch inside, and a cold function 
   `_AVX512FP16` and `_AVXNECONVERT` (the driver's query); a `__bf16` without AVX512-BF16 and VL leaves.
   `tests/tape/selfhost/float-atomics.c` runs every pair of the oracle's values; `bf16-atomics.c`, compiled for Cooper
   Lake (the driver programs' cases may name their own `-march`), checks clang's hash where the processor has AVX512-BF16.
+- **`ext_vector_type`** (#4252, part 16: `ir_simd_model_test.c`'s `ReferenceVector`, in `main_unit_backend.c`): on a
+  typedef, a vector of N elements (a power of two, 16, 32 or 64 bytes) as `vector_size`'s of as many bytes, but a type of
+  its own (`BUSTER_TAPE_TYPE_EXT_VECTOR`, which `tape_cc_record_copy_compatible` keeps from a `vector_size`'s), so that
+  initializers, subscripts and the operators are the same, and what only it does (a scalar's cast, its splat, a swizzle,
+  logical operators, another count's padding) leaves. `tests/tape/selfhost/ext-vectors.c` runs one.
 - **`__builtin_flt_rounds`** (#4252, part 16: `c_builtin_rounds_helper_test.c`'s, in `main_unit_backend.c`): `fnstcw`'s
   rounding field as clang's `llvm.get.rounding` maps it. `tests/tape/selfhost/flt-rounds.c` runs each mode.
 - **128-bit integers for parameters of other types** (#4252: `assembler.c`'s `link_add_fixup(..., addend)` passes an

@@ -1737,6 +1737,9 @@ _Static_assert((BUSTER_TAPE_ATTR_PACKED | BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAP
 #define BUSTER_TAPE_MODE_VECTOR 0x100u
 #define BUSTER_TAPE_MODE_TRANSPARENT 0x200u
 #define BUSTER_TAPE_MODE_FLOAT 0x400u // a floating or complex mode (SF, DC, ...): a floating type's alone (#4351)
+// ext_vector_type's (#4252, ir_simd_model_test.c's, in main_unit_backend.c), with BUSTER_TAPE_MODE_VECTOR: its bits from
+// BUSTER_TAPE_MODE_VECTOR_SHIFT are its elements' count, not bytes.
+#define BUSTER_TAPE_MODE_EXT_VECTOR 0x800u
 #define BUSTER_TAPE_MODE_VECTOR_SHIFT 16u
 
 typedef struct TapeAttributes TapeAttributes;
@@ -1808,6 +1811,7 @@ typedef enum TapeAttributeAction
     TAPE_ATTRIBUTE_MUSTTAIL,   // a return statement's alone (tape_cc_musttail, #4245): a declaration's leaves
     TAPE_ATTRIBUTE_UNKNOWN,    // GCC's, which clang doesn't know: -Wunknown-attributes (access, optimize)
     TAPE_ATTRIBUTE_NOESCAPE,   // a pointer parameter's alone, which the path doesn't tell apart: -Wignored-attributes (#4717)
+    TAPE_ATTRIBUTE_EXT_VECTOR, // ext_vector_type: a typedef's alone, as vector_size's (BUSTER_TAPE_MODE_EXT_VECTOR, #4252)
     // (The last six, one test in tape_cc_attributes' chain: tape_cc_attribute_last, #4252.)
     TAPE_ATTRIBUTE_CONSTRUCTOR, // constructor and destructor: a function's alone, with a priority (#4252)
     TAPE_ATTRIBUTE_DESTRUCTOR,
@@ -1879,6 +1883,7 @@ static const TapeAttributeName tape_attribute_names[] = {
     { "target", TAPE_ATTRIBUTE_TARGET },
     { "align_value", TAPE_ATTRIBUTE_IGNORE },
     { "vector_size", TAPE_ATTRIBUTE_VECTOR_SIZE },
+    { "ext_vector_type", TAPE_ATTRIBUTE_EXT_VECTOR },
     { "section", TAPE_ATTRIBUTE_SECTION },
     { "transparent_union", TAPE_ATTRIBUTE_TRANSPARENT_UNION },
     { "alias", TAPE_ATTRIBUTE_ALIAS },
@@ -1961,6 +1966,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_attr_lookup(TapeCC* cc, 
                 break;
             case 'e':
                 if (len == 5u && memcmp(name, "error", 5u) == 0) { action = TAPE_ATTRIBUTE_DIAGNOSE; }
+                else if (len == 15u && memcmp(name, "ext_vector_type", 15u) == 0) { action = TAPE_ATTRIBUTE_EXT_VECTOR; }
                 break;
             case 'f':
                 if (len == 6u && memcmp(name, "format", 6u) == 0) { action = TAPE_ATTRIBUTE_FORMAT; }
@@ -2155,7 +2161,9 @@ static __attribute__((noinline, cold)) bool tape_cc_string_is(const TapeCC* cc, 
 // The rarer attributes' arguments, out of tape_cc_attributes, which glibc's headers reach on every declaration.
 // vector_size's bytes: only a typedef applies them (tape_cc_declaration, which takes them from cc->vector_pending); one
 // read anywhere else is left unapplied and leaves the path.
-static __attribute__((noinline, cold)) void tape_cc_attribute_vector_size(TapeCC* cc, TapeAttributes* attributes, bool arguments)
+// ext_vector_type(N) (`ext`, #4252): its count the same way, a power of two (another's vector is padded past its
+// elements, which the path doesn't lay out).
+static __attribute__((noinline, cold)) void tape_cc_attribute_vector_size(TapeCC* cc, TapeAttributes* attributes, bool arguments, bool ext)
 {
     int64_t value = 0;
     if (arguments)
@@ -2168,7 +2176,8 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_vector_size(TapeCC
     {
         tape_cc_bail(cc, "a vector size the path doesn't make");
     }
-    attributes->mode = (attributes->mode & 0xffffu) | BUSTER_TAPE_MODE_VECTOR | ((uint32_t)value << BUSTER_TAPE_MODE_VECTOR_SHIFT);
+    attributes->mode = (attributes->mode & 0xffffu & ~BUSTER_TAPE_MODE_EXT_VECTOR) | BUSTER_TAPE_MODE_VECTOR | (ext ? BUSTER_TAPE_MODE_EXT_VECTOR : 0u) |
+                       ((uint32_t)value << BUSTER_TAPE_MODE_VECTOR_SHIFT);
     cc->vector_pending += 1;
 }
 
@@ -3072,9 +3081,9 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                         {
                             tape_cc_attribute_strings(cc, arguments, action == TAPE_ATTRIBUTE_DIAGNOSE ? 1u : 0u, action == TAPE_ATTRIBUTE_DEPRECATED ? 2u : 1u);
                         }
-                        else if (action == TAPE_ATTRIBUTE_VECTOR_SIZE)
+                        else if (action == TAPE_ATTRIBUTE_VECTOR_SIZE || action == TAPE_ATTRIBUTE_EXT_VECTOR)
                         {
-                            tape_cc_attribute_vector_size(cc, attributes, arguments);
+                            tape_cc_attribute_vector_size(cc, attributes, arguments, action == TAPE_ATTRIBUTE_EXT_VECTOR);
                         }
                         else if (action == TAPE_ATTRIBUTE_SECTION)
                         {

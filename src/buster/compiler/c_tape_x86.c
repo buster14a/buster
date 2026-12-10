@@ -207,7 +207,8 @@ typedef enum TapeTypeKind
 
 #define BUSTER_TAPE_TYPE_COMPLETE  0x01u
 #define BUSTER_TAPE_TYPE_VARIADIC  0x02u // a function's
-#define BUSTER_TAPE_TYPE_OLD_STYLE 0x04u // a function declared with ()
+#define BUSTER_TAPE_TYPE_OLD_STYLE 0x04u // a function declared with (); a vector's: ext_vector_type's (BUSTER_TAPE_TYPE_EXT_VECTOR)
+#define BUSTER_TAPE_TYPE_EXT_VECTOR 0x04u
 #define BUSTER_TAPE_TYPE_PACKED    0x08u
 #define BUSTER_TAPE_TYPE_SIGNED    0x10u // a bit-field's
 #define BUSTER_TAPE_TYPE_FLEXIBLE  0x20u // an array without a size
