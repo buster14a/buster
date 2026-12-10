@@ -6614,17 +6614,22 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "isinf of an integer (clang's error)",
         .source = "long run(long x)\n{\n    return __builtin_isinf(x);\n}\n",
-        .reason = "a classification or absolute value builtin of something but a float or a double of its own type",
+        .reason = "a classification or absolute value builtin of something but a float, a double or a long double of its own type",
     },
     {
-        .name = "isinf of a long double, whose classes the path doesn't encode",
-        .source = "long run(long x)\n{\n    long double d = (long double)x;\n    return __builtin_isinf(d);\n}\n",
-        .reason = "a classification or absolute value builtin of something but a float or a double of its own type",
+        .name = "signbitl of a double, which clang converts",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_signbitl(d) != 0;\n}\n",
+        .reason = "a classification or absolute value builtin of something but a float, a double or a long double of its own type",
+    },
+    {
+        .name = "canonicalizef of a double, which clang converts",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return (long)__builtin_canonicalizef(d);\n}\n",
+        .reason = "a classification or absolute value builtin of something but a float, a double or a long double of its own type",
     },
     {
         .name = "signbitf of a double, which clang converts",
         .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_signbitf(d) != 0;\n}\n",
-        .reason = "a classification or absolute value builtin of something but a float or a double of its own type",
+        .reason = "a classification or absolute value builtin of something but a float, a double or a long double of its own type",
     },
     {
         .name = "an unused classification, a const builtin's (-Wunused-value)",
@@ -6746,14 +6751,24 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "an overflow builtin's operand that isn't an integer",
     },
     {
-        .name = "fpclassify, which the path leaves: it evaluates only the selected class's argument",
-        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_fpclassify(0, 1, 2, 3, 4, d);\n}\n",
-        .reason = "a name that isn't declared",
+        .name = "fpclassify of a selector that isn't a constant: clang evaluates only the selected one",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_fpclassify((int)x, 1, 2, 3, 4, d);\n}\n",
+        .reason = "fpclassify's selectors or isfpclass's mask not integer constant expressions",
     },
     {
-        .name = "isfpclass, which the path leaves: its mask must be an integer constant expression",
-        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_isfpclass(d, 3);\n}\n",
-        .reason = "a name that isn't declared",
+        .name = "fpclassify of a constant selector after a side effect, which clang evaluates only where it's selected",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_fpclassify(0, 1, 2, 3, (x += 1, 4), d) + x;\n}\n",
+        .reason = "fpclassify's selectors or isfpclass's mask not integer constant expressions",
+    },
+    {
+        .name = "isfpclass of a mask past 1023 (clang's error)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_isfpclass(d, 1024);\n}\n",
+        .reason = "fpclassify's selectors or isfpclass's mask not integer constant expressions",
+    },
+    {
+        .name = "isfpclass of a mask that isn't an integer constant expression (clang's error)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_isfpclass(d, (0, 3));\n}\n",
+        .reason = "fpclassify's selectors or isfpclass's mask not integer constant expressions",
     },
     {
         .name = "sizeof of a builtin function's name, which isn't called (clang's error)",
@@ -11567,6 +11582,9 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
         { "the same of another seed", "tests/tape/selfhost/preserve-most.c", -7, INT64_C(51425054525) },
         { "functions in sections of their own, by file-scope assembly, #pragma clang section and an attribute", "tests/tape/selfhost/function-sections.c", 1, INT64_C(7969) },
         { "the same of another seed", "tests/tape/selfhost/function-sections.c", -7, INT64_C(-11234) },
+        { "the classifications of every floating type: x87 encodings, strictfp code, isfpclass's masks, fpclassify, canonicalize", "tests/tape/selfhost/float-classes.c", 1,
+          INT64_C(-3425869393261485576) },
+        { "the same of another seed", "tests/tape/selfhost/float-classes.c", -7, INT64_C(-7071516685582481072) },
     };
     bool ok = true;
     for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)

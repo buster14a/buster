@@ -3893,8 +3893,9 @@ static __attribute__((noinline, cold)) void tape_cc_builtin_open_scan(TapeCC* cc
     }
     else
     {
-        // (A row's integer constant expressions, for its immediate operands: tape_cc_builtin_row; and
-        // __builtin_frame_address's and __builtin_return_address's level, tape_cc_builtin_machine.)
+        // (A row's integer constant expressions, for its immediate operands: tape_cc_builtin_row; __builtin_frame_address's
+        // and __builtin_return_address's level, tape_cc_builtin_machine; and fpclassify's selectors and isfpclass's mask,
+        // tape_cc_builtin_classify.)
         callee->sym = tape_cc_ice_scan(cc, open);
     }
 }
@@ -4020,11 +4021,17 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
             // glibc's isnan(x), whatever x's floating type: x compared with itself, once computed, is unordered where
             // it is a NaN, which the comparison's parity flag says.
             const uint32_t cls = argc == 1u ? tape_cc_decay(cc, args) : TAPE_CLASS_VOID;
+            result = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_FLAGS, .reg = TAPE_CC_P };
             if (cls == TAPE_CLASS_F32 || cls == TAPE_CLASS_F64)
             {
                 tape_cc_to_xmm(cc, args, cls);
                 tape_x_rr(cc, 0x2e | BUSTER_TAPE_X_0F | (cls == TAPE_CLASS_F64 ? BUSTER_TAPE_X_66 : 0u), args->reg, args->reg);
                 tape_cc_release(cc, args);
+            }
+            else if (cls == TAPE_CLASS_F80 && (cc->bindings[BUSTER_TAPE_FP_SLOT].imm & (BUSTER_TAPE_FP_ENV | BUSTER_TAPE_FP_STRICT)) != 0)
+            {
+                // strictfp code's isnan is LLVM's integer test, a pseudo-denormal among the NaNs (#4252).
+                result = tape_cc_x87_classify(cc, CBUILTIN_ISNAN, args, 0, NULL);
             }
             else if (cls == TAPE_CLASS_F80)
             {
@@ -4036,7 +4043,6 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
             {
                 tape_cc_bail(cc, "__builtin_isnan of a value that isn't floating");
             }
-            result = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_FLAGS, .reg = TAPE_CC_P };
             args[0].kind = TAPE_VALUE_VOID;
             break;
         }
@@ -8653,7 +8659,9 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                     if (__builtin_expect(cc->vtop->kind == TAPE_VALUE_BUILTIN && ((uint64_t)(cc->vtop->imm - TAPE_BUILTIN_PREFETCH) < 2u || (uint64_t)(cc->vtop->imm - TAPE_BUILTIN_ROW) < TAPE_BUILTIN_LIBRARY - TAPE_BUILTIN_ROW ||
                                                                          cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_FRAME_ADDRESS ||
                                                                          cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_RETURN_ADDRESS ||
-                                                                         cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_CPU_SUPPORTS), 0))
+                                                                         cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_CPU_SUPPORTS ||
+                                                                         cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_FPCLASSIFY ||
+                                                                         cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_ISFPCLASS), 0))
                     {
                         // (__builtin_bit_cast is a keyword, TAPE_KW_BIT_CAST, whose call opens in tape_cc_operand_slow.)
                         tape_cc_builtin_open_scan(cc, pos + 1u);

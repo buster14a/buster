@@ -1239,10 +1239,23 @@ init, which would cost every unit its pages. A name with no binding already reac
 (`c_builtin_catalog.c`, the full pipeline's catalog) and binds a taken builtin as `TAPE_BUILTIN_LATE` plus its
 catalog number. A plain compile without one runs none of it:
 
-- **Classification**: `__builtin_isinf`, `isfinite`, `isnormal`, `issubnormal`, `iszero`, `signbit`, `signbitf`,
-  `isinf_sign`, `fabs` and `fabsf`, of a float or a double. The value's bits make one class number (zero, subnormal,
-  normal, infinity, signalling and quiet NaN, plus 6 if negative) by a carry chain of five compares, and a
-  predicate's result is one `bt` against its table of classes (`isinf_sign` subtracts two; `fabs` clears the sign).
+- **Classification**: `__builtin_isinf`, `isfinite`, `isnormal`, `issubnormal`, `iszero`, `issignaling`, `signbit`,
+  `signbitf`, `signbitl`, `isinf_sign`, `isfpclass`, `fpclassify`, `fabs`, `fabsf` and `canonicalize`, `canonicalizef`
+  and `canonicalizel`. A float's or a double's bits make one class number (zero, subnormal, normal, infinity,
+  signalling and quiet NaN, plus 6 if negative) by a carry chain of five compares, and a predicate's result is one `bt`
+  against its table of classes (`isinf_sign` subtracts two; `fabs` clears the sign). A long double's (#4252, the
+  bootstrap's `c_builtin_float_lower_test.c`) are the x87's encodings, which clang tells apart: six bits of its fields
+  (the fraction below the integer bit nonzero, the top fraction bit, the integer bit, the sign, a zero and an all-ones
+  exponent; `tape_cc_x87_index`) index tables of 64 answers, one `bt` and `adc` for each bit of the answer
+  (`tape_cc_class_select`); a constant's answer is folded. The answers are clang's for each encoding, from
+  `c_builtin_float_classes.c`, the full pipeline's own (`cbuiltin_float_class_table`): the x87's compares (isnan,
+  fpclassify and the masks one compare tests) take an unsupported encoding as unordered and a pseudo-denormal as a
+  number, the integer tests the rest, and under `FENV_ACCESS` or strict exceptions (strictfp code) the integer tests
+  alone, by which isnan counts a pseudo-denormal too. `fpclassify`'s five selectors must be integer constant
+  expressions, as must `isfpclass`'s mask (0 to 1023), both by the call's scan (`tape_cc_ice_scan`): clang evaluates
+  only the selected selector, and a mask that isn't one is its error. `canonicalize` is `x * 1.0`, `mulsd`, `mulss` or
+  `fmulp` as clang's, never folded. `tests/tape/selfhost/float-classes.c` runs every encoding of each sign through each
+  of them, plain, under `FENV_ACCESS` and under strict exceptions, with clang -O0's value.
 - **Fences**: `__atomic_thread_fence`, `__atomic_signal_fence` and the `__c11_` ones. On x86 only a thread fence
   that is sequentially consistent, or whose order isn't a constant, is code (`mfence`), as clang emits it.
 - **Alignment**: `__builtin_align_up`, `align_down` and `is_aligned`, of an integer, an object's pointer or an
@@ -1329,11 +1342,10 @@ typed stream's sink, which doesn't follow it. `[[clang::musttail]]` waits for th
 
 - `__builtin_setjmp` and `__builtin_longjmp`: every callee-saved register is the frame's, which register homes
   (#3820) change.
-- `__builtin_fpclassify`, which evaluates only the selected class's argument; `__builtin_isfpclass`, whose mask must
-  be an integer constant expression the path doesn't fold.
+- `__builtin_fpclassify` of a selector that isn't an integer constant expression, which clang evaluates only where
+  it's selected; `__builtin_isfpclass` of a mask that isn't one (clang's error).
 - `__builtin_verbose_trap` (its strings must be constant), `__builtin_expect_with_probability` (clang folds a const
-  global's probability), `__builtin_clzg` and `ctzg` (a bit-field's or an enum's promotion), `__builtin_clear_padding`,
-  and the classification of a `long double` (the x87 encodings).
+  global's probability), `__builtin_clzg` and `ctzg` (a bit-field's or an enum's promotion) and `__builtin_clear_padding`.
 - An alignment from a const object's initializer, which the path doesn't keep (`tests/checker/align/0043.c`).
 - Cleanup, ten units of `tests/`: a goto or a label in its scope (four), a for statement's first clause (two), a
   record returned past one (two), a statement expression's variable (one), and two cleanups on one declaration (one:
