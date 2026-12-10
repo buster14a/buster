@@ -1465,7 +1465,9 @@ empty list, in an automatic object or a compound literal, or below a static obje
 `CheckFlexibleArrayInit`; `tape_cc_init_sub_frame`); a mode clang doesn't know (`tape_cc_mode_known`; a mode it knows
 that the path has no type for still gives an unsupported type); an asm clobber that is no register clang knows
 (`tape_cc_asm_clobber`, with the checker's `x86_register_name_valid`); a bitwise atomic builtin on a pointer object;
-`__builtin_expect` of a value, or expecting one, that isn't arithmetic; `#undef defined`; and `#pragma push_macro` or
+`__builtin_expect` of a value, or expecting one, that isn't arithmetic (a pointer, array or function
+operand is clang's `-Wint-conversion` error, #4379; the refusals under `tests/tape/builtin-expect/` check the
+issue's forms); `#undef defined`; and `#pragma push_macro` or
 `pop_macro` of a prefixed string. The refusals under `tests/tape/invalid-units/` check each, and the cases under
 `tests/tape/valid-units/` the forms beside them that the path still takes.
 

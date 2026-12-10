@@ -1766,6 +1766,30 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud_too = true,
     },
     {
+        .name = "a pointer as __builtin_expect's value (#4379)",
+        .source_path = "tests/tape/builtin-expect/pointer-value.c",
+        .reason = "__builtin_expect of a value that isn't arithmetic",
+        .loud_too = true,
+    },
+    {
+        .name = "a pointer as __builtin_expect's expected value (#4379)",
+        .source_path = "tests/tape/builtin-expect/pointer-expected.c",
+        .reason = "__builtin_expect of a value that isn't arithmetic",
+        .loud_too = true,
+    },
+    {
+        .name = "a pointer in an if's __builtin_expect (#4379)",
+        .source_path = "tests/tape/builtin-expect/pointer-condition.c",
+        .reason = "__builtin_expect of a value that isn't arithmetic",
+        .loud_too = true,
+    },
+    {
+        .name = "an array as __builtin_expect's expected value (#4379)",
+        .source_path = "tests/tape/builtin-expect/array-expected.c",
+        .reason = "__builtin_expect of a value that isn't arithmetic",
+        .loud_too = true,
+    },
+    {
         .name = "#undef defined (#4332)",
         .source_path = "tests/tape/invalid-units/undef-defined.c",
         .reason = "an #undef the front doesn't take",
