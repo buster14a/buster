@@ -1925,13 +1925,16 @@ are read, and handed to them by its own token (`c_tape_typeof.c`):
   (`enum { A = sizeof(__typeof__(x + 1)) }`), a member's type, an attribute's argument. What the failed read bound is
   unbound before the specifiers are read again (`tape_cc_typeof_unbind`): the enumerators it read, and the tags of the
   records and enums whose types it made (the reader binds what it read whether or not it left).
-- **`__auto_type`'s declarators** (#4622): pointers with their qualifiers, and parentheses around pointers and the name
-  followed by a function's parameters or an array's size (`__auto_type *p`, `__auto_type (*f)(void)`,
-  `__auto_type (*row)[3]`); the type `__auto_type` stands for is the initializer's (converted, unqualified) with those
-  pointers, that function's result or that array's element peeled off (`tape_cc_auto_type_deduce`), and the
-  declarator then reads as any, its initialization checked as any. Several declarators are read ahead in turn, and each
-  must give one type (clang's rule). An initializer is typed as an lvalue converted (an array's or a function's a
-  pointer) and unqualified, and generated once, after, as any initializer.
+- **`__auto_type`'s declarators** (#4622): pointers with their qualifiers (a const pointer among them), and parentheses
+  around the name or its pointers, nested, followed by a function's parameters or an array's size as suffixes, several
+  of them after one closing parenthesis (`__auto_type *p`, `__auto_type *const p`, `__auto_type (*p)`,
+  `__auto_type (p)`, `__auto_type (*f)(void)`, `__auto_type (*row)[3]`, `__auto_type (*(*f))(void)`); the declarator is
+  scanned level by level (`tape_cc_auto_type_declarator`), and the type `__auto_type` stands for is the initializer's
+  (converted, unqualified) with those layers peeled off, innermost level first, each level's suffixes reversed before
+  its pointers (`tape_cc_auto_type_deduce`); the declarator then reads as any, its initialization checked as any. A
+  suffix on the name itself (an array there is clang's error) is not read ahead. Several declarators are read ahead in
+  turn, and each must give one type (clang's rule). An initializer is typed as an lvalue converted (an array's or a
+  function's a pointer) and unqualified, and generated once, after, as any initializer.
 - **Its own name** (#4623): while the initializers are read ahead, each declarator's name is bound to a mark
   (`tape_cc_auto_type_mark`, a small stack of the bindings it hid), and the engine leaves where a name resolves to one:
   clang's error for the declarator's own initializer. That is the binding, not the spelling: a statement expression in
@@ -1960,7 +1963,9 @@ are read, and handed to them by its own token (`c_tape_typeof.c`):
   in a statement expression, or whose later declarator's initializer names an earlier one; a comma operator in a
   frame's `typeof` operand; and clang's errors: a bit-field's `typeof` or `__auto_type`, an `__auto_type` object named
   in its own initializer, declarators that deduce other types, a pointer declarator over an initializer that isn't a
-  pointer, a `typeof` type name whose pointer is const itself (a handle can't say so).
+  pointer, a `typeof` type name whose pointer is const itself (a handle can't say so), and a `mode` or `vector_size`
+  attribute on an `__auto_type`, among its specifiers or on its declarator (`spec.auto_type`, #4866: the deduced type
+  had taken the mode as an ordinary `int`'s).
 - **Variably modified operands.** Clang evaluates a `typeof` operand of a variably modified type; the full pipeline
   drops its effects (#4296). Since #4244 the path has a block's own variable length arrays, so an operand read ahead
   whose type is one, or a pointer to one (`tape_cc_typeof_variable`), leaves the unit, as does an `__auto_type` that

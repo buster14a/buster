@@ -171,7 +171,8 @@ table. The kinds are:
     it), takes it from the stack and pushes the allocation's address, a multiple of 16;
   - `STACK_SAVE` pushes the stack's position, and `STACK_RESTORE` pops one, releasing what was allocated after it;
   - `FRAME_ADDRESS` pushes the frame's address, its frame pointer: where the prologue's push saved the caller's rbp,
-    under the return address, as clang -O0's frame has it.
+    under the return address, as clang -O0's frame has it. Of value 1 in a function with landing pads (#4701) it
+    pushes the exception object in rax instead, where the personality leaves it on entry to a pad; only there.
 - `FENCE` (#1059), a memory fence, which pops and pushes nothing (`class` VOID): `value` its order, C's `memory_order`
   0 to 5, with bit 3 for a signal fence. No consumer moves an access across it, eliminates one past it or drops it.
   Tier 0, which moves no access across an entry, defers it (`tier0_emit_deferred`) and emits `mfence` for a thread

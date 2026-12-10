@@ -209,12 +209,6 @@ static bool check_input_cleanup_declaration(CheckInputReader* reader, const Chec
             check_input_cleanup_type_error(reader, argument, function, parameter_types[0], name, type);
             valid = false;
         }
-        else if (applies && function != BUSTER_CHECK_NONE && reader->pp != NULL && reader->pp->options.predefines.exceptions)
-        {
-            // -fexceptions (#4701): an unwind through the frame would skip the cleanup, whose landing pad isn't made.
-            check_input_report(reader, argument, CHECK_INPUT_CLEANUP_EXCEPTIONS);
-            valid = false;
-        }
         else if (applies && function != BUSTER_CHECK_NONE && reader->scope_count != 0)
         {
             // The variable's scope: its block's, or its for statement's, to the token after its last.

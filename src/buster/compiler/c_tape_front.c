@@ -154,6 +154,15 @@ struct FrontMacro
     uint64_t cache_met;    // the macros a kept expansion met (bit m & 63 for macro m): it holds only where none of
                            // them is being expanded, since such a macro's name would be painted instead
 };
+// One entry of the alias index (#4705): macro `macro` is simple and its whole body is the name whose list holds
+// this entry. Entries are append-only and never edited: a stale one is told apart at front_unalias by retesting
+// the macro then, and a head is cleared as its list is walked, so each entry is walked at most once.
+typedef struct FrontAliasNode FrontAliasNode;
+struct FrontAliasNode
+{
+    uint32_t macro;
+    uint32_t next;
+};
 _Static_assert(BUSTER_FRONT_PARAMETERS <= 255u, "a macro's parameters are counted in a byte");
 
 // A macro's cache_count once the engine has expanded it this epoch with nothing made: what is kept for it is made at
@@ -413,9 +422,11 @@ struct FrontFrame
     uint32_t argument_start; // where it starts in xbuf
     uint32_t count;        // arguments read
     uint32_t end_text;     // where the invocation ends in the text being read (its name, then its parenthesis)
+    uint32_t paren_base;   // this collect's base in TapeFront.paren_stack (its open parentheses' offsets)
     FrontTok name;         // the name's token
     uint8_t state;
     uint8_t any;           // a token or a comma was read between the parentheses
+    uint8_t ranged;        // a by-range collect was tried for these arguments (front_collect_range)
 };
 
 typedef struct FrontMacroLog FrontMacroLog;
@@ -537,6 +548,12 @@ struct TapeFront
     uint32_t macro_log_capacity;
     uint32_t* macro_log_head;  // identifier id -> latest 1-based index in macro_log (0 = never a macro)
     uint32_t macro_log_head_capacity;
+    uint32_t* alias_heads;     // target name id -> alias node + 1, or 0: the simple macros whose whole body is
+                               // that name (#4705; front_alias_insert, front_unalias)
+    uint32_t alias_head_capacity;
+    FrontAliasNode* alias_nodes;
+    uint32_t alias_node_count;
+    uint32_t alias_node_capacity;
     uint32_t raw_func_text_offset; // 4096-byte NUL-padded scratch slice in F->text for tape_front_lex_raw_func
     bool in_raw_func;          // inside tape_front_lex_raw_func: skip DWARF line updates and SIMPLE shortcuts
     bool in_raw_hex_init;      // previous tape window ended inside a verified `= { 0xHH, ...` initializer (#3743)
@@ -562,6 +579,29 @@ struct TapeFront
     uint32_t* ranges;
     uint32_t range_count;
     uint32_t range_capacity;
+    // Matching parentheses in xbuf, for a collect that hands its arguments down by range (#4369): paren_match
+    // holds an opening one's closing offset plus one (0: none), paren_head its level's latest comma plus one,
+    // comma_next a comma's predecessor at its level; paren_gen stamps the slot, match_gen the generation.
+    uint32_t* paren_match;
+    uint32_t paren_match_capacity;
+    uint32_t* paren_head;
+    uint32_t paren_head_capacity;
+    uint32_t* comma_next;
+    uint32_t comma_next_capacity;
+    uint32_t* paren_gen;
+    uint32_t paren_gen_capacity;
+    uint32_t match_gen;
+    uint32_t* paren_stack;        // a collect's open parentheses, by offset (front_collect_range and the copy)
+    uint32_t paren_count;
+    uint32_t paren_stack_capacity;
+    uint32_t* scan_open;          // a range scan's deferred matches and commas, flushed only on its commit
+    uint32_t scan_open_capacity;
+    uint32_t* scan_close;
+    uint32_t scan_close_capacity;
+    uint32_t* scan_comma;
+    uint32_t scan_comma_capacity;
+    uint32_t* scan_comma_open;
+    uint32_t scan_comma_open_capacity;
     uint32_t current_end;      // the end_text of the list the last token came from
     uint32_t defined_skip;     // `defined` was read in a directive's line: its operand is not expanded
     uint32_t diagnostic_depth; // #pragma diagnostic push without its pop
@@ -5025,18 +5065,79 @@ static __attribute__((noinline, cold)) void front_predef_activate(TapeFront* F, 
     }
 }
 
+// Record macro `m`, made simple with the name `target` as its whole body, in the alias index (#4705): defining
+// `target` then walks only this list, not every macro. Called where a macro becomes simple (front_macro_simplify,
+// the only place a simple name body is made) and by front_alias_rebuild.
+static void front_alias_insert(TapeFront* F, uint32_t m, uint32_t target)
+{
+    bool ok = front_reserve_zero(F, &F->alias_heads, &F->alias_head_capacity, F->alias_head_capacity, (uint64_t)target + 1u, 4, 0);
+    ok = ok && front_reserve(F, &F->alias_nodes, &F->alias_node_capacity, F->alias_node_count, (uint64_t)F->alias_node_count + 1u, sizeof(FrontAliasNode), 0);
+    if (ok)
+    {
+        const uint32_t node = F->alias_node_count;
+        const uint32_t head = F->alias_heads[target];
+        F->alias_nodes[node] = (FrontAliasNode){ .macro = m, .next = head != 0 ? head - 1u : UINT32_MAX };
+        F->alias_heads[target] = node + 1u;
+        F->alias_node_count = node + 1u;
+    }
+}
+
+// The alias index of the macros a snapshot restore left in F->macros, rebuilt in one scan of them (#4705): the
+// restore replaced the table wholesale (or the front shell was remade over the lane's spans, losing the heads), so
+// no entry can be trusted. Once per restored unit, never per definition.
+static __attribute__((unused)) void front_alias_rebuild(TapeFront* F)
+{
+    if (F->alias_heads != NULL)
+    {
+        memset(F->alias_heads, 0, (uint64_t)F->alias_head_capacity * 4u);
+    }
+    F->alias_node_count = 0;
+    for (uint32_t m = 1u; m < F->macro_count; m += 1u)
+    {
+        FrontMacro* const macro = F->macros + m;
+        if ((macro->flags & BUSTER_FRONT_MACRO_SIMPLE) != 0 && macro->body < F->body_count && front_kind_is_name(F->body_kinds[macro->body]))
+        {
+            front_alias_insert(F, m, F->body_data[macro->body]);
+        }
+    }
+}
+
+static inline void front_unalias_one(TapeFront* F, uint32_t m, uint32_t id)
+{
+    FrontMacro* const macro = F->macros + m;
+    if ((macro->flags & BUSTER_FRONT_MACRO_SIMPLE) != 0 && macro->body < F->body_count && front_kind_is_name(F->body_kinds[macro->body]) && F->body_data[macro->body] == id && macro->ident < F->macro_of_capacity && F->macro_of[macro->ident] == m)
+    {
+        macro->flags &= (uint8_t)~BUSTER_FRONT_MACRO_SIMPLE;
+        tape_ident_set_token(&F->tape->idents, macro->ident, TAPE_FRONT_MACRO, macro->ident);
+    }
+}
+
 // The macros whose whole body is the name `id`, which the lexer replaced by that name itself: `id` is becoming a
-// macro, so their uses are expansions again.
+// macro, so their uses are expansions again. The alias index (#4705) lists exactly the candidates, stale entries
+// included; each is retested by front_unalias_one, so the outcome is the old scan's. A name the heads have no room
+// for (its insertion failed, and the front bailed) falls back to that scan.
 static __attribute__((noinline, cold)) void front_unalias(TapeFront* F, uint32_t id)
 {
     front_slot_mark_snap_mutated(F);
-    for (uint32_t m = 1; m < F->macro_count; m += 1)
+    if (id < F->alias_head_capacity)
     {
-        FrontMacro* const macro = F->macros + m;
-        if ((macro->flags & BUSTER_FRONT_MACRO_SIMPLE) != 0 && front_kind_is_name(F->body_kinds[macro->body]) && F->body_data[macro->body] == id && F->macro_of[macro->ident] == m)
+        uint32_t node = F->alias_heads[id] != 0 ? F->alias_heads[id] - 1u : UINT32_MAX;
+        F->alias_heads[id] = 0;
+        while (node != UINT32_MAX)
         {
-            macro->flags &= (uint8_t)~BUSTER_FRONT_MACRO_SIMPLE;
-            tape_ident_set_token(&F->tape->idents, macro->ident, TAPE_FRONT_MACRO, macro->ident);
+            const FrontAliasNode entry = F->alias_nodes[node];
+            node = entry.next;
+            if (entry.macro != 0 && entry.macro < F->macro_count)
+            {
+                front_unalias_one(F, entry.macro, id);
+            }
+        }
+    }
+    else
+    {
+        for (uint32_t m = 1; m < F->macro_count; m += 1)
+        {
+            front_unalias_one(F, m, id);
         }
     }
 }
@@ -5301,6 +5402,10 @@ static void front_macro_simplify(TapeFront* F, uint32_t m)
 #endif
             tape_ident_set_token(&F->tape->idents, id, kind, data);
             macro->flags |= BUSTER_FRONT_MACRO_SIMPLE;
+            if (name)
+            {
+                front_alias_insert(F, m, data);
+            }
             if (name && data != id)
             {
                 TapeSlot* const aslot = front_meta(F, data);
@@ -6544,6 +6649,83 @@ static inline bool front_obuf_reserve(TapeFront* F, uint32_t extra)
     return (uint64_t)F->obuf_count + extra <= F->obuf_capacity || front_reserve(F, &F->obuf, &F->obuf_capacity, F->obuf_count, (uint64_t)F->obuf_count + extra, sizeof(FrontTok), 0);
 }
 
+// The matching-parenthesis tables' generation: bumped wherever xbuf rewinds or a token in it is overwritten,
+// so an entry is read only for the tokens it was written for (front_collect_range, #4369).
+static inline void front_match_bump(TapeFront* F)
+{
+    F->match_gen += 1u;
+    if (F->match_gen == 0)
+    {
+        memset(F->paren_gen, 0, (uint64_t)F->paren_gen_capacity * sizeof(uint32_t));
+        F->match_gen = 1u;
+    }
+}
+
+static bool front_match_grow(TapeFront* F, uint32_t** table, uint32_t* capacity, uint32_t pos)
+{
+    const uint32_t prev = *capacity;
+    bool ok = true;
+    if (pos >= prev)
+    {
+        ok = front_reserve(F, table, capacity, prev, (uint64_t)pos + 1u, sizeof(uint32_t), 0);
+        if (ok)
+        {
+            memset(*table + prev, 0, (uint64_t)(*capacity - prev) * sizeof(uint32_t));
+        }
+    }
+    if (ok && F->match_gen == 0)
+    {
+        F->match_gen = 1u;
+    }
+    return ok;
+}
+
+static bool front_match_grow_all(TapeFront* F, uint32_t pos)
+{
+    bool ok = front_match_grow(F, &F->paren_match, &F->paren_match_capacity, pos);
+    ok = front_match_grow(F, &F->paren_head, &F->paren_head_capacity, pos) && ok;
+    ok = front_match_grow(F, &F->comma_next, &F->comma_next_capacity, pos) && ok;
+    ok = front_match_grow(F, &F->paren_gen, &F->paren_gen_capacity, pos) && ok;
+    return ok;
+}
+
+static inline bool front_match_reserve(TapeFront* F, uint32_t pos)
+{
+    const bool ok = pos < F->paren_match_capacity && pos < F->paren_head_capacity && pos < F->comma_next_capacity && pos < F->paren_gen_capacity;
+    return ok || front_match_grow_all(F, pos);
+}
+
+// The match of the opening parenthesis at `open` is the closing one at `close`, and its level has no comma
+// yet this generation (a comma there written earlier this generation keeps its chain).
+static inline bool front_match_write(TapeFront* F, uint32_t open, uint32_t close)
+{
+    const bool ok = front_match_reserve(F, close);
+    if (ok)
+    {
+        if (F->paren_gen[open] != F->match_gen)
+        {
+            F->paren_head[open] = 0;
+        }
+        F->paren_match[open] = close + 1u;
+        F->paren_gen[open] = F->match_gen;
+    }
+    return ok;
+}
+
+// The comma at `comma` joins the chain of the level whose opening parenthesis is at `open`.
+static inline bool front_comma_write(TapeFront* F, uint32_t comma, uint32_t open)
+{
+    const bool ok = front_match_reserve(F, comma);
+    if (ok && F->paren_gen[comma] != F->match_gen)
+    {
+        F->comma_next[comma] = F->paren_gen[open] == F->match_gen ? F->paren_head[open] : 0;
+        F->paren_gen[comma] = F->match_gen;
+        F->paren_head[open] = comma + 1u;
+        F->paren_gen[open] = F->match_gen;
+    }
+    return ok;
+}
+
 // The tape's arrays grown for `extra` more tokens: their copies, made rarely, apart from the test every write makes
 // (front_tape_reserve, inlined where it's called).
 static __attribute__((noinline, cold)) bool front_tape_grow(TapeFront* F, uint32_t extra)
@@ -7480,6 +7662,7 @@ static void front_substitute(TapeFront* F, uint32_t m, const FrontTok* name, con
                     if (absent && (!F->request->strict_iso || macro->parameter_count >= 2u))
                     {
                         F->xbuf_count -= 1;
+                        front_match_bump(F);
                     }
                     pastes = 0;
                 }
@@ -7516,6 +7699,7 @@ static void front_substitute(TapeFront* F, uint32_t m, const FrontTok* name, con
                         if (ok)
                         {
                             F->xbuf[F->xbuf_count - 1u] = joined;
+                            front_match_bump(F);
                         }
                         from = 1;
                         pastes = 0;
@@ -7871,6 +8055,196 @@ static bool front_engine_fast(TapeFront* F)
     return moved;
 }
 
+// A by-range collect is whole: the frame is in BUSTER_FRONT_FRAME_ARGUMENTS, its arguments' ranges as read
+// are sub-ranges of the top list, and that list is read past the closing parenthesis.
+static bool front_collect_commit(TapeFront* F, FrontFrame* frame, FrontContext* context, uint32_t close, uint32_t argument, uint32_t count, bool any)
+{
+    if ((F->xbuf[close].flags & BUSTER_FRONT_TOK_SOURCE) != 0)
+    {
+        frame->end_text = front_line_place(F, F->xbuf[close].spell);
+    }
+    context->cur = close + 1u;
+    F->current_end = context->end_text;
+    F->paren_count = frame->paren_base;
+    frame->argument_start = F->ranges[frame->ranges + argument * 2u];
+    frame->argument = argument;
+    frame->count = count;
+    frame->any = any ? 1 : 0;
+    frame->depth = 0;
+    frame->state = BUSTER_FRONT_FRAME_ARGUMENTS;
+    frame->next = 0;
+    return true;
+}
+
+// The arguments of the invocation whose parenthesis the top list just gave, where they lie whole in that
+// list: handed down by range instead of copied into xbuf again (#4369: ID(ID(...)) copied its argument at
+// every level, quadratic in time and in memory). False, with nothing consumed, where the engine's copy is
+// what the arguments need: a name among them whose macro is being expanded is painted in a copy, a trial's
+// reading is not handed down, and the white space the next token takes is a flag on a copy, not on the
+// list's token. A match the tables know settles the closing parenthesis and its level's commas without a
+// scan; the scan finds them in the list (mirroring the copy's reading, so its bail is the copy's) and, on
+// its commit alone, writes them for the collects inside: one scan per nesting, then none. Soundness for the
+// known match: its entry was written by a committed scan (which handed nothing down past a name needing
+// painting) or by a copy (which paints its tokens), and the macros disabled while an entry is consulted are
+// those of the contexts below the list that holds it, as they were when it was written.
+static bool front_collect_range(TapeFront* F, FrontFrame* frame, uint32_t parameters, bool variadic)
+{
+    bool done = false;
+    FrontContext* const context = F->context_count != 0 ? F->contexts + (F->context_count - 1u) : NULL;
+    if (context != NULL && context->kind == BUSTER_FRONT_CONTEXT_LIST && !F->pending_space && context->space == BUSTER_FRONT_FIRST_AS_IS && context->cur != 0 && F->xbuf[context->cur - 1u].kind == TAPE_LPAREN)
+    {
+        const uint32_t open = context->cur - 1u;
+        if (!variadic && F->match_gen != 0 && open < F->paren_match_capacity && F->paren_gen[open] == F->match_gen && F->paren_match[open] != 0)
+        {
+            const uint32_t known = F->paren_match[open] - 1u;
+            bool sound = known > open && known < context->end && F->xbuf[known].kind == TAPE_RPAREN;
+            uint32_t bound = known;
+            uint32_t commas = 0;
+            uint32_t comma = F->paren_head[open];
+            while (sound && comma != 0)
+            {
+                const uint32_t at = comma - 1u;
+                sound = at > open && at < bound && F->paren_gen[at] == F->match_gen && F->xbuf[at].kind == TAPE_COMMA;
+                if (sound)
+                {
+                    commas += 1;
+                    if (parameters != 0 && commas < parameters)
+                    {
+                        const uint32_t index = parameters - commas;
+                        F->ranges[frame->ranges + index * 2u] = at + 1u;
+                        F->ranges[frame->ranges + index * 2u + 1u] = bound - at - 1u;
+                    }
+                    bound = at;
+                    comma = F->comma_next[at];
+                }
+            }
+            if (sound && parameters == 0 && commas == 0 && known == open + 1u)
+            {
+                F->ranges[frame->ranges] = open + 1u;
+                F->ranges[frame->ranges + 1u] = 0;
+                done = front_collect_commit(F, frame, context, known, 0, 1, false);
+            }
+            else if (sound && parameters != 0 && commas == parameters - 1u)
+            {
+                F->ranges[frame->ranges] = open + 1u;
+                F->ranges[frame->ranges + 1u] = bound - open - 1u;
+                done = front_collect_commit(F, frame, context, known, parameters - 1u, parameters, known != open + 1u);
+            }
+        }
+        if (!done)
+        {
+            const uint32_t base = frame->paren_base;
+            uint32_t pairs = 0;
+            uint32_t records = 0;
+            uint32_t depth = 0;
+            uint32_t argument = 0;
+            uint32_t arg_start = context->cur;
+            uint32_t close = UINT32_MAX;
+            bool any = false;
+            bool abandon = false;
+            F->paren_count = base;
+            for (uint32_t pos = context->cur; !abandon && pos < context->end; pos += 1)
+            {
+                const FrontTok tok = F->xbuf[pos];
+                if (tok.kind == TAPE_RPAREN && depth == 0)
+                {
+                    close = pos;
+                    break;
+                }
+                else if (tok.kind == TAPE_COMMA && depth == 0 && !(variadic && argument + 1u == parameters))
+                {
+                    if (argument + 1u >= parameters)
+                    {
+                        abandon = true;
+                    }
+                    else
+                    {
+                        F->ranges[frame->ranges + argument * 2u] = arg_start;
+                        F->ranges[frame->ranges + argument * 2u + 1u] = pos - arg_start;
+                        argument += 1;
+                        arg_start = pos + 1u;
+                        any = true;
+                    }
+                }
+                else
+                {
+                    if (front_kind_is_name(tok.kind) && (tok.flags & BUSTER_FRONT_TOK_NOEXPAND) == 0)
+                    {
+                        const uint32_t m = front_macro_of(F, tok.data);
+                        abandon = m != 0 && (F->macros[m].flags & BUSTER_FRONT_MACRO_DISABLED) != 0;
+                    }
+                    if (!abandon && tok.kind == TAPE_LPAREN)
+                    {
+                        abandon = !front_reserve(F, &F->paren_stack, &F->paren_stack_capacity, F->paren_count, (uint64_t)F->paren_count + 1u, sizeof(uint32_t), 0);
+                        if (!abandon)
+                        {
+                            F->paren_stack[F->paren_count] = pos;
+                            F->paren_count += 1;
+                        }
+                    }
+                    else if (!abandon && tok.kind == TAPE_RPAREN)
+                    {
+                        F->paren_count -= 1;
+                        abandon = !front_reserve(F, &F->scan_open, &F->scan_open_capacity, pairs, (uint64_t)pairs + 1u, sizeof(uint32_t), 0) || !front_reserve(F, &F->scan_close, &F->scan_close_capacity, pairs, (uint64_t)pairs + 1u, sizeof(uint32_t), 0);
+                        if (!abandon)
+                        {
+                            F->scan_open[pairs] = F->paren_stack[F->paren_count];
+                            F->scan_close[pairs] = pos;
+                            pairs += 1;
+                        }
+                    }
+                    else if (!abandon && tok.kind == TAPE_COMMA && depth != 0)
+                    {
+                        abandon = !front_reserve(F, &F->scan_comma, &F->scan_comma_capacity, records, (uint64_t)records + 1u, sizeof(uint32_t), 0) || !front_reserve(F, &F->scan_comma_open, &F->scan_comma_open_capacity, records, (uint64_t)records + 1u, sizeof(uint32_t), 0);
+                        if (!abandon)
+                        {
+                            F->scan_comma[records] = pos;
+                            F->scan_comma_open[records] = F->paren_stack[F->paren_count - 1u];
+                            records += 1;
+                        }
+                    }
+                    depth += tok.kind == TAPE_LPAREN;
+                    depth -= tok.kind == TAPE_RPAREN;
+                    any = true;
+                }
+            }
+            F->paren_count = base;
+            if (!abandon && close != UINT32_MAX)
+            {
+                const uint32_t count = argument + 1u;
+                bool counted = count == parameters;
+                if (parameters == 0)
+                {
+                    counted = count == 1 && !any;
+                }
+                else if (variadic && (count + 1u == parameters || (parameters == 1 && !any)))
+                {
+                    abandon = true;
+                }
+                if (!counted)
+                {
+                    abandon = true;
+                }
+                if (!abandon)
+                {
+                    F->ranges[frame->ranges + argument * 2u] = arg_start;
+                    F->ranges[frame->ranges + argument * 2u + 1u] = close - arg_start;
+                    for (uint32_t k = 0; k < pairs; k += 1)
+                    {
+                        (void)front_match_write(F, F->scan_open[k], F->scan_close[k]);
+                    }
+                    for (uint32_t k = 0; k < records; k += 1)
+                    {
+                        (void)front_comma_write(F, F->scan_comma[k], F->scan_comma_open[k]);
+                    }
+                    done = front_collect_commit(F, frame, context, close, argument, count, any);
+                }
+            }
+        }
+    }
+    return done;
+}
+
 static FrontEngineStatus front_engine(TapeFront* F)
 {
     const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_ENGINE);
@@ -7926,6 +8300,8 @@ static FrontEngineStatus front_engine(TapeFront* F)
                     frame->argument_start = F->xbuf_count;
                     frame->depth = 0;
                     frame->any = 0;
+                    frame->ranged = 0;
+                    frame->paren_base = F->paren_count;
                     F->plan_nested = true;
                 }
             }
@@ -7935,7 +8311,13 @@ static FrontEngineStatus front_engine(TapeFront* F)
             const FrontMacro* const macro = F->macros + frame->macro;
             const uint32_t parameters = macro->parameter_count;
             const bool variadic = (macro->flags & BUSTER_FRONT_MACRO_VARIADIC) != 0;
+            const bool match_ok = !F->trial && !F->planning;
             bool collecting = true;
+            if (match_ok && frame->ranged == 0)
+            {
+                frame->ranged = 1;
+                collecting = !front_collect_range(F, frame, parameters, variadic);
+            }
             while (collecting && !F->bailed)
             {
                 FrontTok tok;
@@ -7998,6 +8380,7 @@ static FrontEngineStatus front_engine(TapeFront* F)
                         {
                             front_bail(F, "a macro's invocation with the wrong number of arguments");
                         }
+                        F->paren_count = frame->paren_base;
                         frame->state = BUSTER_FRONT_FRAME_ARGUMENTS;
                         frame->next = 0;
                     }
@@ -8018,6 +8401,8 @@ static FrontEngineStatus front_engine(TapeFront* F)
                     }
                     else if (front_xbuf_reserve(F, 1))
                     {
+                        const uint32_t depth_before = frame->depth;
+                        const uint32_t pos = F->xbuf_count;
                         frame->depth += tok.kind == TAPE_LPAREN;
                         frame->depth -= tok.kind == TAPE_RPAREN;
                         frame->any = 1;
@@ -8032,6 +8417,23 @@ static FrontEngineStatus front_engine(TapeFront* F)
                         }
                         F->xbuf[F->xbuf_count] = tok;
                         F->xbuf_count += 1;
+                        if (match_ok && tok.kind == TAPE_LPAREN)
+                        {
+                            if (front_reserve(F, &F->paren_stack, &F->paren_stack_capacity, F->paren_count, (uint64_t)F->paren_count + 1u, sizeof(uint32_t), 0))
+                            {
+                                F->paren_stack[F->paren_count] = pos;
+                                F->paren_count += 1;
+                            }
+                        }
+                        else if (match_ok && tok.kind == TAPE_RPAREN && depth_before != 0 && F->paren_count > frame->paren_base)
+                        {
+                            F->paren_count -= 1;
+                            (void)front_match_write(F, F->paren_stack[F->paren_count], pos);
+                        }
+                        else if (match_ok && tok.kind == TAPE_COMMA && depth_before != 0 && F->paren_count > frame->paren_base)
+                        {
+                            (void)front_comma_write(F, pos, F->paren_stack[F->paren_count - 1u]);
+                        }
                     }
                 }
             }
@@ -8602,6 +9004,7 @@ static bool front_line_expand(TapeFront* F, uint32_t directive_text, FrontLineRu
 static void front_line_expand_end(TapeFront* F, const FrontLineRun* run)
 {
     F->xbuf_count = run->xbuf_count;
+    front_match_bump(F);
     F->obuf_count = run->obuf_count;
     F->range_count = run->range_count;
     F->current_end = run->current_end;
@@ -18298,6 +18701,7 @@ static void front_trial_end(TapeFront* F, const FrontTrial* saved)
     F->context_count = saved->contexts;
     F->frame_count = saved->frames;
     F->xbuf_count = saved->xbuf_count;
+    front_match_bump(F);
     F->obuf_count = saved->obuf_count;
     F->range_count = saved->range_count;
     F->current_end = saved->current_end;
@@ -19541,6 +19945,7 @@ static void front_expand_hit(TapeFront* F)
         F->xbuf_count = 0;
         F->obuf_count = 0;
         F->range_count = 0;
+        front_match_bump(F);
         // The object-like macros the engine met with no expansion kept: kept now, for their next uses this epoch.
         for (uint32_t i = 0; i < F->kept_wanted_count && !F->bailed; i += 1)
         {
@@ -22006,6 +22411,10 @@ static bool tape_front_snap_restore_front(Tape* tape, CTapeLaneCache* cache, con
                 ok = !F->bailed;
             }
         }
+    }
+    if (ok)
+    {
+        front_alias_rebuild(F);
     }
     return ok;
 }
