@@ -1677,6 +1677,42 @@ static void check_common_shift_span(Preprocessor* pp, CheckCommonShiftWarnings* 
     }
 }
 
+// Whether `token` lies in an association arm of a static selection whose graph holds no selected operand (a
+// _Generic no association matches, a choose expression the reader refused): the selection's `)` holds no
+// CHECK_OP_SELECT, and `token` follows its first separator, so a controlling expression never qualifies (#4740).
+static bool check_common_shift_unmatched_arm(const Parser* parser, const CheckInput* input, uint32_t token)
+{
+    const CheckGraph* graph = &input->graph;
+    bool result = false;
+    for (uint32_t at = token, steps = 0; !result && at < parser->tokens.count && steps < parser->tokens.count; steps += 1)
+    {
+        const uint32_t parent = parser->tree.parents[at];
+        if (parent == at || parent >= parser->tokens.count)
+        {
+            break;
+        }
+        at = parent;
+        if (parser->tree.roles[at] == PARSE_ROLE_CLOSE_KEYWORD && parser->tree.depths != NULL)
+        {
+            const uint32_t open = check_warning_graph_void_opener(parser, at);
+            const uint32_t keyword = open != BUSTER_CHECK_NONE && open > 0 ? open - 1 : BUSTER_CHECK_NONE;
+            const bool selection = keyword < parser->tokens.count &&
+                                   (parser->tokens.kinds[keyword] == PARSE_KIND_GENERIC || parser->tokens.names[keyword] == C_NAME_BUILTIN_CHOOSE_EXPR);
+            const uint32_t node = selection && at < input->token_count && input->token_nodes != NULL ? input->token_nodes[at] : BUSTER_CHECK_NONE;
+            const bool chosen = node < graph->count && graph->ops[node] == CHECK_OP_SELECT;
+            const uint32_t inside =
+                open != BUSTER_CHECK_NONE && open + 1 < at && open + 1 < parser->tokens.count ? parser->tree.depths[open + 1] : 0;
+            uint32_t separators = 0;
+            for (uint32_t t = open + 1; selection && !chosen && t < token && t < at; t += 1)
+            {
+                separators += parser->tokens.kinds[t] == PARSE_KIND_COMMA && parser->tree.depths[t] == inside ? 1u : 0u;
+            }
+            result = selection && !chosen && separators != 0;
+        }
+    }
+    return result;
+}
+
 // The stashed warnings the walk never reached whose shift it proved unevaluated, dropped: clang's runtime shift
 // diagnostics drop themselves in code no path reaches — after a return, a goto or an endless loop, in a constant
 // condition's other branch. Only a complete walk (`evaluated` known, no fatal diagnostic) proves a node unevaluated. Two
@@ -1719,6 +1755,11 @@ static void check_common_shift_unreached(const Parser* parser, Preprocessor* pp,
         }
         // (A shift the rejected unit's graph never reached has no node, though an earlier one marked the arms, #4740.)
         drop &= unselected != NULL && node < graph->count && unselected[node] == 0 && unselected[root] == 0;
+        // (An unmatched selection's arm holds no mark for unselected to make, as a matched one's detached arms do, #4740.)
+        if (drop && node < graph->count && check_common_shift_unmatched_arm(parser, input, token))
+        {
+            drop = false;
+        }
         drop |= silent;
         shifts->records[i].message = drop ? NULL : shifts->records[i].message;
         shifts->records[i].selection = !drop && unselected != NULL && node < graph->count && (unselected[node] != 0 || unselected[root] != 0);
@@ -11809,6 +11850,14 @@ static void check_common_graph_warnings(const Parser* parser, Preprocessor* pp, 
                 check_common_emit_push(&emission, node, BUSTER_CHECK_EMIT_CONVERSIONS);
                 check_common_emit_run(&emission);
             }
+        }
+    }
+    if (!ready)
+    {
+        // (No walk ran in this reading: every stashed shift is nodeless here, its count range from its record, #4740.)
+        for (uint32_t i = 0; shifts != NULL && i < shifts->count; i += 1)
+        {
+            shifts->records[i].nodeless = true;
         }
     }
     check_common_shift_finish(pp, shifts);
