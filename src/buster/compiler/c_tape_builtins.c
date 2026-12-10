@@ -1305,10 +1305,15 @@ static void tape_cc_overflow_code(TapeCC* cc, uint32_t operation, uint32_t ca, u
 //                   either cross product's high half is (mul's carry), or where the cross products' low halves carry
 //                   out of the low product's high half. The product of a signed one is the magnitude with its sign,
 //                   which also doesn't fit where it is nonzero and its sign isn't the product's (2^127 and up).
-static void tape_cc_overflow_wide_code(TapeCC* cc, uint32_t operation, bool is_signed, int32_t a, int32_t b)
+// A signed operation's result as an unsigned _BitInt(128)'s (`unsigned_result`, #4252: c_builtin_test.c's oracle, of
+// __int128 operands), whose values are 0 to 2^128 - 1: a sum's or a difference's doesn't fit where its sign and the
+// overflow differ (a positive one past 2^127 has both, a negative one one of them); a product's where the magnitudes'
+// doesn't, or where it is nonzero and its sign negative.
+static void tape_cc_overflow_wide_code(TapeCC* cc, uint32_t operation, bool is_signed, bool unsigned_result, int32_t a, int32_t b)
 {
     const uint32_t W = BUSTER_TAPE_X_W;
     const uint32_t seto = 0;
+    const uint32_t sets = 8;
     const uint32_t or_byte = 0x08 | BUSTER_TAPE_X_BYTE | BUSTER_TAPE_X_BYTE_RM;
     if (operation != 2u)
     {
@@ -1319,6 +1324,13 @@ static void tape_cc_overflow_wide_code(TapeCC* cc, uint32_t operation, bool is_s
         tape_x_rb(cc, (operation == 0 ? 0x03u : 0x2bu) | W, TAPE_RAX, TAPE_RBP, b);
         tape_x_rb(cc, (operation == 0 ? 0x13u : 0x1bu) | W, TAPE_RDX, TAPE_RBP, b + 8);
         tape_x_setcc(cc, is_signed ? seto : (uint32_t)TAPE_CC_B, TAPE_R10);
+        if (unsigned_result)
+        {
+            // test rdx, rdx; sets r11b; xor r10b, r11b.
+            tape_x_rr(cc, 0x85 | W, TAPE_RDX, TAPE_RDX);
+            tape_x_setcc(cc, sets, TAPE_R11);
+            tape_x_rr(cc, 0x30 | BUSTER_TAPE_X_BYTE | BUSTER_TAPE_X_BYTE_RM, TAPE_R11, TAPE_R10);
+        }
     }
     else
     {
@@ -1376,10 +1388,14 @@ static void tape_cc_overflow_wide_code(TapeCC* cc, uint32_t operation, bool is_s
             tape_x_rr(cc, 0x31 | W, TAPE_RDI, TAPE_RDX);
             tape_x_rr(cc, 0x29 | W, TAPE_RDI, TAPE_RAX);
             tape_x_rr(cc, 0x19 | W, TAPE_RDI, TAPE_RDX);
-            tape_x_rr(cc, 0x8b | W, TAPE_R8, TAPE_RDX);
-            tape_x_rr(cc, 0xc1 | W, 7u, TAPE_R8);
-            tape_x_imm8(cc, 63);
-            tape_x_rr(cc, 0x31 | W, TAPE_RDI, TAPE_R8);
+            // (An unsigned result's: r8 = the product's sign, rdi's, where it isn't zero.)
+            tape_x_rr(cc, 0x8b | W, TAPE_R8, unsigned_result ? TAPE_RDI : TAPE_RDX);
+            if (!unsigned_result)
+            {
+                tape_x_rr(cc, 0xc1 | W, 7u, TAPE_R8);
+                tape_x_imm8(cc, 63);
+                tape_x_rr(cc, 0x31 | W, TAPE_RDI, TAPE_R8);
+            }
             tape_x_rr(cc, 0x8b | W, TAPE_R9, TAPE_RAX);
             tape_x_rr(cc, 0x09 | W, TAPE_RDX, TAPE_R9);
             tape_x_rr(cc, 0x85 | W, TAPE_R9, TAPE_R8);
@@ -1478,13 +1494,118 @@ static void tape_cc_overflow_narrow_store(TapeCC* cc, uint32_t operation, uint32
     tape_x_rb(cc, store, TAPE_RAX, TAPE_RSI, 0);
 }
 
+// tape_cc_overflow_bitint_store's code: r10 widened by the N bits' fit, and the normalized low bits stored.
+static void tape_cc_overflow_bitint_bits(TapeCC* cc, uint32_t width, uint32_t size, bool is_signed, bool result_signed, int32_t at, int32_t pointer)
+{
+    const uint32_t W = BUSTER_TAPE_X_W;
+    tape_x_rb(cc, 0x8b | W, TAPE_RAX, TAPE_RBP, at);
+    tape_x_rb(cc, 0x8b | W, TAPE_RDX, TAPE_RBP, at + 8);
+    if (result_signed)
+    {
+        // r8 = the bits extended from bit N - 1 (the low half's, r9 = its sign; or the high half's), against the value.
+        if (width <= 64u)
+        {
+            tape_x_rr(cc, 0x8b | W, TAPE_R8, TAPE_RAX);
+            tape_bitint_normalize(cc, TAPE_R8, width, true);
+            tape_x_rr(cc, 0x8b | W, TAPE_R9, TAPE_R8);
+            tape_x_rr(cc, 0xc1 | W, 7u, TAPE_R9);
+            tape_x_imm8(cc, 63);
+            tape_x_rr(cc, 0x31 | W, TAPE_RAX, TAPE_R8);
+            tape_x_rr(cc, 0x31 | W, TAPE_RDX, TAPE_R9);
+            tape_x_rr(cc, 0x09 | W, TAPE_R9, TAPE_R8);
+        }
+        else
+        {
+            tape_x_rr(cc, 0x8b | W, TAPE_R8, TAPE_RDX);
+            tape_bitint_normalize(cc, TAPE_R8, width - 64u, true);
+            tape_x_rr(cc, 0x31 | W, TAPE_RDX, TAPE_R8);
+        }
+    }
+    else
+    {
+        // r8 = the bits past N (an unsigned result's; a signed operation's negative value has its high half's sign).
+        if (width < 64u)
+        {
+            tape_x_rr(cc, 0x8b | W, TAPE_R8, TAPE_RAX);
+            tape_x_rr(cc, 0xc1 | W, 5u, TAPE_R8);
+            tape_x_imm8(cc, (int32_t)width);
+            tape_x_rr(cc, 0x09 | W, TAPE_RDX, TAPE_R8);
+        }
+        else if (width == 64u)
+        {
+            tape_x_rr(cc, 0x8b | W, TAPE_R8, TAPE_RDX);
+        }
+        else
+        {
+            const uint32_t shift = width - 64u < 64u ? width - 64u : (is_signed ? 63u : 64u);
+            tape_x_rr(cc, 0x8b | W, TAPE_R8, TAPE_RDX);
+            if (shift < 64u)
+            {
+                tape_x_rr(cc, 0xc1 | W, 5u, TAPE_R8);
+                tape_x_imm8(cc, (int32_t)shift);
+            }
+            else
+            {
+                tape_x_rr(cc, 0x31, TAPE_R8, TAPE_R8);
+            }
+        }
+    }
+    tape_x_rr(cc, 0x85 | W, TAPE_R8, TAPE_R8);
+    tape_x_setcc(cc, TAPE_CC_NE, TAPE_R11);
+    tape_x_rr(cc, 0x08 | BUSTER_TAPE_X_BYTE | BUSTER_TAPE_X_BYTE_RM, TAPE_R11, TAPE_R10);
+    // The normalized low bits through the result's pointer.
+    tape_x_rb(cc, 0x8b | W, TAPE_RSI, TAPE_RBP, pointer);
+    tape_x_rb(cc, 0x8b | W, TAPE_RAX, TAPE_RBP, at);
+    if (width <= 64u)
+    {
+        tape_bitint_normalize(cc, TAPE_RAX, width, result_signed);
+        const uint32_t store = tape_x_store_ops[size == 1u ? TAPE_CLASS_U8 : size == 2u ? TAPE_CLASS_U16 : size == 4u ? TAPE_CLASS_U32 : TAPE_CLASS_U64];
+        tape_x_rb(cc, store, TAPE_RAX, TAPE_RSI, 0);
+    }
+    else
+    {
+        tape_x_rb(cc, 0x8b | W, TAPE_RDX, TAPE_RBP, at + 8);
+        tape_bitint_normalize(cc, TAPE_RDX, width - 64u, result_signed);
+        tape_x_rb(cc, 0x89 | W, TAPE_RAX, TAPE_RSI, 0);
+        tape_x_rb(cc, 0x89 | W, TAPE_RDX, TAPE_RSI, 8);
+    }
+}
+
+// An overflow builtin's _BitInt result (tape_cc_overflow_wide, after tape_cc_overflow_wide_code): the exact result's 128
+// bits at [rbp + at], of the class `is_signed` says, r10 whether they overflowed; r10 also set where they don't fit
+// `type`'s N bits (a signed one's: their extension from bit N - 1 differs; an unsigned one's: a bit past N is set, or a
+// signed result is negative), and the low N bits, normalized, stored through the pointer at [rbp + pointer]. An
+// unsigned operation's result into a signed _BitInt (whose borrow's sign the narrower results' store reads) leaves.
+static void tape_cc_overflow_bitint_store(TapeCC* cc, uint32_t type, bool is_signed, int32_t at, int32_t pointer)
+{
+    const uint32_t width = tape_bitint_width(cc, type);
+    const bool result_signed = tape_bitint_signed(cc, type);
+    const uint32_t size = tape_cc_size(cc, type);
+    if (!is_signed && result_signed)
+    {
+        tape_cc_bail(cc, "an overflow builtin of unsigned operands into a signed _BitInt");
+    }
+    else
+    {
+        tape_cc_overflow_bitint_bits(cc, width, size, is_signed, result_signed, at, pointer);
+    }
+}
+
 static __attribute__((noinline, cold)) TapeValue tape_cc_overflow_wide(TapeCC* cc, uint32_t id, TapeValue* args, const uint32_t* classes, uint32_t result_class)
 {
     TapeValue result = { .type = BUSTER_TAPE_T_BOOL, .kind = TAPE_VALUE_IMM };
-    // The operation's own class: the result's where it is 128 bits; for a narrower one (#4252), unsigned where an
-    // operand is unsigned __int128, else signed, which holds every narrower operand exactly.
+    // The operation's own class: the result's where it is 128 bits, an unsigned _BitInt(128)'s too (whose values past
+    // a signed one's the signed operation can't say); for a narrower one (#4252), unsigned where an operand is
+    // unsigned __int128, else signed, which holds every narrower operand exactly, and whose overflow no narrower
+    // result holds.
     const bool narrow = !tape_class_in(result_class, BUSTER_TAPE_CLASSES_WIDE128);
-    const uint32_t operation_class = !narrow ? result_class : (classes[0] == TAPE_CLASS_U128 || classes[1] == TAPE_CLASS_U128) ? TAPE_CLASS_U128 : TAPE_CLASS_I128;
+    const uint32_t result_type = tape_cc_pointee(cc, args[2].type);
+    const bool unsigned_128 = result_class == TAPE_CLASS_BITINT && tape_bitint_width(cc, result_type) == 128u && !tape_bitint_signed(cc, result_type);
+    const bool signed_operand = classes[0] == TAPE_CLASS_I128 || classes[1] == TAPE_CLASS_I128 || tape_class_in(classes[0], BUSTER_TAPE_CLASSES_SIGNED) ||
+                                tape_class_in(classes[1], BUSTER_TAPE_CLASSES_SIGNED);
+    const uint32_t operation_class = !narrow ? result_class : ((unsigned_128 && !signed_operand) || classes[0] == TAPE_CLASS_U128 || classes[1] == TAPE_CLASS_U128) ? TAPE_CLASS_U128 : TAPE_CLASS_I128;
+    // (A signed operation into an unsigned _BitInt(128): its overflow is the result's, tape_cc_overflow_wide_code's.)
+    const bool unsigned_result = unsigned_128 && operation_class == TAPE_CLASS_I128;
     const bool is_signed = operation_class == TAPE_CLASS_I128;
     const uint32_t narrower = BUSTER_TAPE_CLASSES_INTEGER & ~BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL) & (is_signed ? ~0u : ~BUSTER_TAPE_CLASSES_SIGNED);
     const uint32_t fits = narrower | BUSTER_TAPE_CLASS_BIT(operation_class);
@@ -1524,8 +1645,12 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_overflow_wide(TapeCC* c
                 tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_RSI, TAPE_RBP, slot_pointer);
                 tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_RSI, TAPE_RBP, slot_result);
             }
-            tape_cc_overflow_wide_code(cc, tape_builtin_overflow_operation(id), is_signed, slot_a, slot_b);
-            if (narrow)
+            tape_cc_overflow_wide_code(cc, tape_builtin_overflow_operation(id), is_signed, unsigned_result, slot_a, slot_b);
+            if (narrow && result_class == TAPE_CLASS_BITINT)
+            {
+                tape_cc_overflow_bitint_store(cc, result_type, is_signed && !unsigned_result, slot_result, slot_pointer);
+            }
+            else if (narrow)
             {
                 tape_cc_overflow_narrow_store(cc, tape_builtin_overflow_operation(id), result_class, is_signed, slot_result, slot_pointer);
             }
@@ -1557,10 +1682,11 @@ static TapeValue tape_cc_builtin_overflow(TapeCC* cc, uint32_t id, TapeValue* ar
     const uint32_t pointee = argc == 3u && classes[2] == TAPE_CLASS_PTR ? tape_cc_pointee(cc, args[2].type) : BUSTER_TAPE_T_VOID;
     const uint32_t result_class = tape_cc_class(cc, pointee);
     // (A _Bool's result, clang's i1, is the 128-bit path's too: #4252.)
-    const bool wide = typed == 0 && (tape_class_in(result_class, BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL)) ||
+    // (So is a _BitInt's, #4252: tape_cc_overflow_bitint_store.)
+    const bool wide = typed == 0 && (tape_class_in(result_class, BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BITINT)) ||
                                      tape_class_in(classes[0], BUSTER_TAPE_CLASSES_WIDE128) || tape_class_in(classes[1], BUSTER_TAPE_CLASSES_WIDE128));
     if (argc != 3u || classes[2] != TAPE_CLASS_PTR || tape_cc_own_qualifiers(pointee) != 0 ||
-        !tape_class_in(result_class, operands | (typed == 0 ? BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL) : 0u)) ||
+        !tape_class_in(result_class, operands | (typed == 0 ? BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BITINT) : 0u)) ||
         (typed != 0 && tape_cc_unqualified(pointee) != typed))
     {
         tape_cc_bail(cc, "an overflow builtin whose result isn't a plain integer's pointer of its type");

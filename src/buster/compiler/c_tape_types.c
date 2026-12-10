@@ -3561,6 +3561,7 @@ static __attribute__((noinline, cold)) void tape_cc_atomic_type_name(TapeCC* cc)
 #define BUSTER_TAPE_SPEC_COMPLEX   0x8000u // _Complex: floating complex types lower on Tape (#4596)
 #define BUSTER_TAPE_SPEC_SMALL     0x10000u // _Float16 or __bf16, with BUSTER_TAPE_SPEC_REFUSED: a type of its own (#4716)
 #define BUSTER_TAPE_SPEC_REFUSED_NAMED 0x20000u // _Atomic(type name), _Float16 or __bf16: a type specifier of its own (#4711)
+#define BUSTER_TAPE_SPEC_BITINT    0x40000u // _BitInt(N): TapeSpec.bitint its N (c_tape_bitint.c, #4252)
 
 #define BUSTER_TAPE_SPEC_CONST     0x01u
 #define BUSTER_TAPE_SPEC_INLINE    0x02u
@@ -3598,6 +3599,7 @@ struct TapeSpec
     uint8_t auto_type;         // the type is __auto_type's, deduced: a mode or vector_size attribute is clang's error
     uint32_t named;            // the typedef's name the general reader read as the type (0: none): a member's and a
                                // typedef's spelling, for __builtin_dump_struct (c_tape_dump.c, #4252)
+    uint8_t bitint;            // _BitInt(N)'s N (BUSTER_TAPE_SPEC_BITINT)
     TapeAttributes attributes;
 #if BUSTER_TAPE_DWARF
     uint32_t sugar;            // what a typedef's name or an enum gave: the type as spelled (c_tape_dwarf.c), or 0
@@ -3636,6 +3638,43 @@ static __attribute__((noinline, cold)) void tape_cc_restrict_check(TapeCC* cc, u
     {
         tape_cc_bail(cc, "a restrict on something that isn't a pointer to an object");
     }
+}
+
+// _BitInt(N)'s type (#4252), signed or unsigned, made at its first use (TapeCC.bitint_types): clang's x86-64 layout, 1, 2,
+// 4 or 8 bytes aligned to their size to 64 bits and 16 bytes aligned to 8 past them, an integer class of its own
+// (TAPE_CLASS_BITINT: c_tape_bitint.c's operations). A signed one of 1 bit is clang's error.
+static __attribute__((noinline, cold)) uint32_t tape_cc_bitint_type(TapeCC* cc, uint32_t width, bool is_unsigned)
+{
+    uint32_t type = BUSTER_TAPE_T_INT;
+    if (width == 0 || width > 128u || (width == 1u && !is_unsigned))
+    {
+        tape_cc_bail(cc, "a _BitInt of a width clang refuses (a signed one of 1 bit)");
+    }
+    else
+    {
+        type = cc->bitint_types[is_unsigned ? 1 : 0][width];
+        if (type == 0)
+        {
+            const uint32_t size = width <= 8u ? 1u : width <= 16u ? 2u : width <= 32u ? 4u : width <= 64u ? 8u : 16u;
+            static const uint32_t containers[2][5] = {
+                { BUSTER_TAPE_TYPE(TAPE_BASIC_SCHAR), BUSTER_TAPE_TYPE(TAPE_BASIC_SHORT), BUSTER_TAPE_T_INT, BUSTER_TAPE_T_LONG, BUSTER_TAPE_T_INT128 },
+                { BUSTER_TAPE_TYPE(TAPE_BASIC_UCHAR), BUSTER_TAPE_TYPE(TAPE_BASIC_USHORT), BUSTER_TAPE_T_UINT, BUSTER_TAPE_T_ULONG, BUSTER_TAPE_T_UINT128 },
+            };
+            const uint32_t index = size == 1u ? 0u : size == 2u ? 1u : size == 4u ? 2u : size == 8u ? 3u : 4u;
+            const TapeType record = {
+                .kind = TAPE_TYPE_BITINT,
+                .flags = (uint8_t)(BUSTER_TAPE_TYPE_COMPLETE | (is_unsigned ? 0u : BUSTER_TAPE_TYPE_SIGNED)),
+                .abi = BUSTER_TAPE_ABI_MEMORY,
+                .bit_width = (uint8_t)width,
+                .size = size,
+                .align = size > 8u ? 8u : size,
+                .inner = containers[is_unsigned ? 1 : 0][index],
+            };
+            type = tape_cc_type_new(cc, record, TAPE_CLASS_BITINT);
+            cc->bitint_types[is_unsigned ? 1 : 0][width] = type;
+        }
+    }
+    return type;
 }
 
 // The specifiers' type once they end.
@@ -3709,6 +3748,7 @@ static uint32_t tape_cc_spec_type(TapeCC* cc, const TapeSpec* spec)
                 type = is_unsigned ? BUSTER_TAPE_T_ULLONG : BUSTER_TAPE_T_LLONG;
                 break;
             case BUSTER_TAPE_SPEC_INT128: type = is_unsigned ? BUSTER_TAPE_T_UINT128 : BUSTER_TAPE_T_INT128; break;
+            case BUSTER_TAPE_SPEC_BITINT: type = tape_cc_bitint_type(cc, spec->bitint, is_unsigned); break;
             case BUSTER_TAPE_SPEC_FLOAT: type = BUSTER_TAPE_T_FLOAT; signless = is_signed_or_unsigned; break;
             case BUSTER_TAPE_SPEC_DOUBLE: type = BUSTER_TAPE_T_DOUBLE; signless = is_signed_or_unsigned; break;
             case BUSTER_TAPE_SPEC_LONG | BUSTER_TAPE_SPEC_DOUBLE: type = BUSTER_TAPE_T_LDOUBLE; signless = is_signed_or_unsigned; break;
@@ -3784,7 +3824,33 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
         case TAPE_KW_SIGNED: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & (BUSTER_TAPE_SPEC_SIGNED | BUSTER_TAPE_SPEC_UNSIGNED)) != 0); spec->bits |= BUSTER_TAPE_SPEC_SIGNED; cc->pos += 1; break;
         case TAPE_KW_UNSIGNED: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & (BUSTER_TAPE_SPEC_SIGNED | BUSTER_TAPE_SPEC_UNSIGNED)) != 0); spec->bits |= BUSTER_TAPE_SPEC_UNSIGNED; cc->pos += 1; break;
         case TAPE_KW_BOOL: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & BUSTER_TAPE_SPEC_BOOL) != 0); spec->bits |= BUSTER_TAPE_SPEC_BOOL; cc->pos += 1; break;
-        case TAPE_KW_INT128: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & BUSTER_TAPE_SPEC_INT128) != 0); spec->bits |= BUSTER_TAPE_SPEC_INT128; cc->pos += 1; break;
+        case TAPE_KW_INT128:
+            if (cc->data[cc->pos] != cc->id_bitint)
+            {
+                BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & BUSTER_TAPE_SPEC_INT128) != 0);
+                spec->bits |= BUSTER_TAPE_SPEC_INT128;
+                cc->pos += 1;
+            }
+            // `_BitInt ( N )`, N an int's constant from 1 to 128 (a wider one, or one a constant expression spells, leaves);
+            // it shares __int128's kind, the kinds' byte being full.
+            else if ((spec->bits & BUSTER_TAPE_SPEC_BITINT) != 0)
+            {
+                BUSTER_TAPE_SPEC_REPEAT(spec, true);
+                cc->pos += 1;
+            }
+            else if (tape_cc_peek(cc, 1) == TAPE_LPAREN && BUSTER_TAPE_KIND_INT(tape_cc_peek(cc, 2)) && tape_cc_peek(cc, 3) == TAPE_RPAREN && cc->data[cc->pos + 2u] >= 1u &&
+                cc->data[cc->pos + 2u] <= 128u)
+            {
+                spec->bits |= BUSTER_TAPE_SPEC_BITINT;
+                spec->bitint = (uint8_t)cc->data[cc->pos + 2u];
+                cc->pos += 4;
+            }
+            else
+            {
+                tape_cc_bail(cc, "a _BitInt of more than 128 bits, or whose width isn't an integer's constant");
+                cc->pos += 1;
+            }
+            break;
         case TAPE_KW_FLOAT128:
             BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & BUSTER_TAPE_SPEC_OTHER) != 0);
             spec->bits |= BUSTER_TAPE_SPEC_OTHER;

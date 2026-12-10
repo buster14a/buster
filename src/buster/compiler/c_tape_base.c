@@ -519,7 +519,7 @@ static const TapeKeyword tape_keywords[] = {
     BUSTER_TAPE_KW("__builtin_bit_cast", TAPE_KW_BIT_CAST, 0),
     // The rest of clang's keywords in C (its TokenKinds.def, LLVM 23.1: KEYALL's, and C23's), which the path doesn't
     // take: a unit that spells one, as a name or as the keyword, leaves (#4716).
-    BUSTER_TAPE_KW("_BitInt", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("_BitInt", TAPE_KW_INT128, 0),
     BUSTER_TAPE_KW("_Countof", TAPE_KW_RESERVED, 0),
     BUSTER_TAPE_KW("_Decimal128", TAPE_KW_RESERVED, 0),
     BUSTER_TAPE_KW("_Decimal32", TAPE_KW_RESERVED, 0),

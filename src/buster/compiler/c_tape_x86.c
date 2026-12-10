@@ -136,6 +136,9 @@ typedef enum TapeClass
     TAPE_CLASS_CF32,           // float _Complex: 8 bytes (re, im), align 4 (c_tape_complex.c)
     TAPE_CLASS_CF64,           // double _Complex: 16 bytes (re, im), align 8
     TAPE_CLASS_CF80,           // long double _Complex: 32 bytes (re, im), align 16
+    TAPE_CLASS_BITINT,         // _BitInt(N) of N to 128 bits: its type's size, an integer's of 1 to 16 bytes, its value
+                               // the low N bits extended by its signedness (c_tape_bitint.c, #4252); no class table
+                               // holds it, and an operation that doesn't name it leaves
     TAPE_CLASS_COUNT
 } TapeClass;
 
@@ -191,7 +194,9 @@ typedef enum TapeTypeKind
     TAPE_TYPE_ARRAY,
     TAPE_TYPE_FUNCTION,
     TAPE_TYPE_BITFIELD,
-    TAPE_TYPE_VECTOR       // a vector_size typedef's: `inner` its element, `count` its elements
+    TAPE_TYPE_VECTOR,      // a vector_size typedef's: `inner` its element, `count` its elements
+    TAPE_TYPE_BITINT       // _BitInt(N): bit_width N, BUSTER_TAPE_TYPE_SIGNED, `inner` the standard integer type of its
+                           // size and signedness (c_tape_bitint.c)
 } TapeTypeKind;
 
 #define BUSTER_TAPE_TYPE_COMPLETE  0x01u
@@ -1248,6 +1253,7 @@ struct TapeCC
     uint32_t id_main;
     uint32_t id_c11_alignof;   // _Alignof's spelling, which a keyword's token data is
     uint32_t id_pretty_function;   // __PRETTY_FUNCTION__'s spelling, the same way (#4345)
+    uint32_t id_bitint;            // _BitInt's spelling: it shares __int128's keyword kind, the kinds' byte being full (#4252)
     uint32_t id_memcpy;
     uint32_t id_memset;
     // The typedefs a library prototype names (#4383), interned before a piped front starts: the generator reads their
@@ -1362,6 +1368,7 @@ struct TapeCC
     uint32_t* raw_func_data;
     uint32_t raw_funcs_visible; // lexical visibility watermark in Tape.raw_funcs
     uint32_t vector_types[TAPE_BASIC_COUNT][3]; // the operators' vector types by element and size (c_tape_vector.c)
+    uint32_t bitint_types[2][129]; // _BitInt(N)'s types by signedness (0 signed) and N, made once (c_tape_bitint.c)
     uint32_t vectors_made;     // vector types made (tape_cc_vector_make): none, and no record holds a vector
     // The x86 builtins bound by their rows (#4252, c_tape_vector.c's tape_cc_x86_bind): made at the first one. And the
     // last function with a compound literal that holds a vector, as its function_start + 1: clang folds an operation of

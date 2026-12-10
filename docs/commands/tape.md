@@ -1666,7 +1666,7 @@ taking a function declared noreturn stay quiet. `tests/tape/invalid-units/` has 
 `tests/tape/valid-units/non-object-results.c` the forms beside them.
 Clang's other keywords in C leave the path too (#4716): the keyword table (`tape_keywords`, `c_tape_base.c`) has
 every spelling of LLVM 23.1's TokenKinds.def that is a keyword in C, C23's `true`, `false`, `nullptr`, `constexpr`
-and `typeof_unqual` from C23 and the rest (`_BitInt`, `_Decimal32`, `_Imaginary`, `_Nonnull`, `__real__`,
+and `typeof_unqual` from C23 and the rest (`_Decimal32`, `_Imaginary`, `_Nonnull`, `__real__`,
 `__builtin_FILE`, `__cdecl`, `__fp16`, ...) in every mode, as `TAPE_KW_RESERVED`, which no construct of the generator
 starts with: a unit that spells one, as a name or as the keyword, leaves, where it would have left at the undeclared
 name before. `__complex` is `_Complex`'s spelling, and `__builtin_bit_cast` a keyword of its own
@@ -2698,6 +2698,25 @@ is one test where the code is hot, without a branch inside, and a cold function 
   specifiers named (a plain unit's typedef binding's `sym`) gives `size_t`'s `%zu` through `typedef size_t usize`. A
   floating member, an unnamed record, a member spelled by its enum's tag or of a function pointer's type, another
   argument, and the `-g` and stream variants leave. `tests/tape/selfhost/dump-struct.c` runs by the driver.
+- **`_BitInt(N)`** (#4252, part 16: `c_builtin_test.c`'s overflow oracle, `T destination;` of each width from 1 to
+  128 into which `__builtin_*_overflow` writes, in `main_unit_types.c`; `c_tape_bitint.c`): `_BitInt ( N )` with N an
+  integer's constant from 1 to 128 (2 for a signed one), a type of its own (`TAPE_TYPE_BITINT`, `TapeType.bit_width`
+  its N) of clang's layout (1, 2, 4 or 8 bytes aligned to their size to 64 bits, 16 aligned to 8 past them) and class
+  `TAPE_CLASS_BITINT`, in no class set. `_BitInt` shares `__int128`'s keyword kind, the kinds' byte being full
+  (`TapeCC.id_bitint` tells them apart, where the specifiers, the raw signatures' parser and `__PRETTY_FUNCTION__` read
+  the kind). A value is its low N bits extended by its signedness, as clang keeps it: in a register to 64 bits, as 16
+  bytes of the frame past them, made again where one is read, converted (`tape_cc_convert_bitint`, behind
+  `tape_cc_convert_wide`: from and to the other integers, 128-bit ones too, and between widths) and stored
+  (`tape_cc_bitint_store`). Objects, arrays, pointers' objects, records' members, typedefs, casts, `sizeof` and
+  `_Alignof` take them; an overflow builtin's `_BitInt` result is `tape_cc_overflow_wide`'s narrower one
+  (`tape_cc_overflow_bitint_store`), its exact 128 bits checked against N, an unsigned `_BitInt(128)` of signed operands
+  by the operation's sign (`tape_cc_overflow_wide_code`'s `unsigned_result`). Arithmetic, conditions, conditionals,
+  bit-fields, a parameter, an argument, a return and a static initializer leave, as does an operation of unsigned
+  `__int128` operands into a signed one. Implicit conversions are checked as an integer's
+  (`tape_cc_bitint_conversion_reason`: a constant against N, a const object's read and a conditional's constant arms
+  leave as -Wconstant-conversion, a pointer's as -Wint-conversion), and a value of another type stored to a `_BitInt` of
+  fewer than 8 bits leaves, but under -w, since a conditional's small arms carry no summary.
+  `tests/tape/selfhost/bitint.c` runs by the driver.
 - **A pointer object's compare-exchange** (#4252, part 15: `c_check_wide.c`'s region, in `main_unit_checker.c`,
   `main_unit_backend.c` and `c_checker_benchmark.c`): `__atomic_compare_exchange_n` takes a pointer object as an
   8-byte integer's (`tape_cc_atomic_object`'s `wide_ok`), its expected object and its new value of the object's very

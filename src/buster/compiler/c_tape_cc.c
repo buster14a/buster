@@ -422,6 +422,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
         cc->id_memset = tape_intern(names, "memset", 6);
         cc->id_c11_alignof = tape_intern(names, "_Alignof", 8);
         cc->id_pretty_function = tape_intern(names, "__PRETTY_FUNCTION__", 19);
+        cc->id_bitint = tape_intern(names, "_BitInt", 7);
         cc->id_file = tape_intern(names, "FILE", 4);
         cc->id_jmp_buf = tape_intern(names, "jmp_buf", 7);
         cc->id_sigjmp_buf = tape_intern(names, "sigjmp_buf", 10);
@@ -433,7 +434,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
         cc->guard_addressed = false;
         // (Interned here, before a pipe's thread starts, and only where a stack protector is asked for, #4251.)
         cc->id_stack_chk_fail = cc->stack_protector != 0 ? (cc->guard_sites != NULL ? tape_intern(names, "__stack_chk_fail", 16) : 0u) : 1u;
-        ok = cc->id_stack_chk_fail != 0 && cc->id_va_list != 0 && cc->id_main != 0 && cc->id_memset != 0 && cc->id_c11_alignof != 0 && cc->id_pretty_function != 0 &&
+        ok = cc->id_stack_chk_fail != 0 && cc->id_va_list != 0 && cc->id_main != 0 && cc->id_memset != 0 && cc->id_c11_alignof != 0 && cc->id_pretty_function != 0 && cc->id_bitint != 0 &&
              cc->id_file != 0 && cc->id_jmp_buf != 0 && cc->id_sigjmp_buf != 0 && cc->id_ucontext_t != 0;
         const uint32_t id_int128 = tape_intern(names, "__int128_t", 10);
         const uint32_t id_uint128 = tape_intern(names, "__uint128_t", 11);
@@ -8263,7 +8264,13 @@ static bool tape_cc_raw_parse_type(TapeCC* cc, const uint8_t* kinds, const uint3
             case TAPE_KW_FLOAT: saw_float += 1; has_type = true; pos += 1; break;
             case TAPE_KW_DOUBLE: saw_double += 1; has_type = true; pos += 1; break;
             case TAPE_KW_BOOL: saw_bool += 1; has_type = true; pos += 1; break;
-            case TAPE_KW_INT128: saw_int128 += 1; has_type = true; pos += 1; break;
+            case TAPE_KW_INT128:
+                // (A _BitInt, which shares the kind, isn't a raw signature's: its function goes the declaration's way.)
+                ok = data[pos] != cc->id_bitint;
+                saw_int128 += 1;
+                has_type = true;
+                pos += 1;
+                break;
             case TAPE_KW_FLOAT128: saw_float128 += 1; has_type = true; pos += 1; break;
             case TAPE_KW_STRUCT:
             case TAPE_KW_UNION:

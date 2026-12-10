@@ -6007,7 +6007,8 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                     BUSTER_TAPE_WALL_PEDANTIC(cc, "a cast of a record to its own type (-Wpedantic)");
                 }
 #endif
-                if (!tape_class_in(to, BUSTER_TAPE_CLASSES_TRUTH | BUSTER_TAPE_CLASSES_WIDE128) && !(to == TAPE_CLASS_RECORD && from == TAPE_CLASS_RECORD))
+                // (A _BitInt is its class alone, in no set: tape_cc_convert_bitint makes its casts, #4252.)
+                if (!tape_class_in(to, BUSTER_TAPE_CLASSES_TRUTH | BUSTER_TAPE_CLASSES_WIDE128) && to != TAPE_CLASS_BITINT && !(to == TAPE_CLASS_RECORD && from == TAPE_CLASS_RECORD))
                 {
                     tape_cc_bail(cc, "a cast to a type that isn't scalar");
                 }

@@ -759,6 +759,8 @@ static __attribute__((noinline, cold)) bool tape_cc_const_value(const TapeCC* cc
 #define BUSTER_TAPE_GATE_EVALUATED 1u
 #define BUSTER_TAPE_GATE_REACHED 2u
 
+static __attribute__((noinline, cold)) const char* tape_cc_bitint_conversion_reason(const TapeCC* cc, const TapeValue* v, uint32_t from, uint32_t to, uint32_t to_type, uint32_t* family, bool* same_width);
+
 // The check itself: the unit leaves where the full pipeline would warn of `v`'s implicit conversion to `to_type`.
 static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc, const TapeValue* v, uint32_t to_type, uint32_t shape, uint32_t gate)
 {
@@ -822,6 +824,13 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
     }
     if (reason != NULL)
     {
+    }
+    else if (__builtin_expect(from == TAPE_CLASS_BITINT || to == TAPE_CLASS_BITINT, 0))
+    {
+        // A _BitInt's own (#4252: c_tape_bitint.c). A bit-field's declared _BitInt type isn't laid out.
+        reason = tape_cc_bitint_conversion_reason(cc, v, from, to, to_type, &family, &same_width);
+        gated = family != 0;
+        warning_only = family != 0;
     }
     else if (tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE128) && v->kind != TAPE_VALUE_IMM && (v->flags & BUSTER_TAPE_VALUE_ARMS) != 0)
     {
@@ -1065,9 +1074,10 @@ static const int64_t tape_conversion_high[TAPE_CLASS_COUNT] = {
     [TAPE_CLASS_UNSUPPORTED] = INT64_MAX, [TAPE_CLASS_I128] = INT64_MAX, [TAPE_CLASS_U128] = INT64_MAX,
     [TAPE_CLASS_CF32] = INT64_MAX, [TAPE_CLASS_CF64] = INT64_MAX, [TAPE_CLASS_CF80] = INT64_MAX,
 };
-// The constants' classes whose 64 bits aren't their value: a floating one's, a 128-bit one's extension, and an unsigned
-// long's past INT64_MAX.
-#define BUSTER_TAPE_CLASSES_UNREAD (BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80) | BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U64))
+// The constants' classes whose 64 bits aren't their value: a floating one's, a 128-bit one's extension, an unsigned
+// long's past INT64_MAX, and a _BitInt's (its width isn't its class's: tape_cc_bitint_conversion_reason reads it).
+#define BUSTER_TAPE_CLASSES_UNREAD (BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80) | BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U64) | \
+                                    BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BITINT))
 
 // The classes a conversion from each class can be questioned at (tape_cc_conversion_check): a narrower integer, a floating
 // type an integer may not be exact in, an integer from a floating value, a _Bool from an address or a floating value,
@@ -1076,7 +1086,7 @@ static const int64_t tape_conversion_high[TAPE_CLASS_COUNT] = {
 // of nonzero constants, #4733). A conversion to the same
 // class, to a wider integer, or between integers of one width never is: each site tests its pair's bit before
 // BUSTER_TAPE_CONVERSION_SUSPECT, one load and a shift (#3820).
-#define BUSTER_TAPE_TARGETS(...) (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BITFIELD) | __VA_ARGS__)
+#define BUSTER_TAPE_TARGETS(...) (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BITFIELD) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BITINT) | __VA_ARGS__)
 #define BUSTER_TAPE_TARGETS_8 (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U8))
 #define BUSTER_TAPE_TARGETS_16 (BUSTER_TAPE_TARGETS_8 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I16) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U16))
 #define BUSTER_TAPE_TARGETS_32 (BUSTER_TAPE_TARGETS_16 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U32))
@@ -1100,6 +1110,7 @@ static const uint32_t tape_conversion_targets[TAPE_CLASS_COUNT] = {
     [TAPE_CLASS_BITFIELD] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_64),
     [TAPE_CLASS_I128] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_64 | BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR)),
     [TAPE_CLASS_U128] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_64 | BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR)),
+    [TAPE_CLASS_BITINT] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_64 | BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL) | BUSTER_TAPE_CLASSES_WIDE128),
 };
 #define BUSTER_TAPE_CONVERSION_TARGET(from, to) (((tape_conversion_targets[(from)] >> (to)) & 1u) != 0)
 
@@ -2744,6 +2755,10 @@ static void tape_cc_convert_wide(TapeCC* cc, TapeValue* v, uint32_t from, uint32
 static void tape_cc_wide_divide(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t cls, uint32_t type);
 static void tape_cc_wide_shift_variable(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t cls, uint32_t cb);
 static void tape_cc_wide_convert_float(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to, uint32_t to_type);
+// _BitInt's conversions and stores (c_tape_bitint.c, included at this file's end).
+static void tape_cc_convert_bitint(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to, uint32_t to_type);
+static void tape_cc_bitint_store(TapeCC* cc, TapeValue* target, TapeValue* value, uint32_t from);
+
 // __float128's conversions and operators (c_tape_f128.c, included by c_tape_expr.c after c_tape_i128.c).
 static void tape_cc_convert_f128(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to, uint32_t to_type);
 static void tape_cc_binary_f128(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t ca, uint32_t cb);
@@ -2758,7 +2773,8 @@ static bool tape_cc_convert_narrow(TapeCC* cc, TapeValue* v, uint32_t from, uint
 {
     bool done = true;
     const uint32_t to = tape_cc_class(cc, to_type);
-    if (from == to)
+    // (Two _BitInt types are one class: of two widths or signednesses, tape_cc_convert_bitint's conversion.)
+    if (from == to && (to != TAPE_CLASS_BITINT || tape_cc_unqualified(v->type) == tape_cc_unqualified(to_type)))
     {
         v->type = to_type;
     }
@@ -2868,7 +2884,7 @@ static bool tape_cc_convert_narrow(TapeCC* cc, TapeValue* v, uint32_t from, uint
     }
     else if (tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE128) || tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE128) ||
              tape_class_in(from, BUSTER_TAPE_CLASSES_COMPLEX) || tape_class_in(to, BUSTER_TAPE_CLASSES_COMPLEX) ||
-             from == TAPE_CLASS_F80 || to == TAPE_CLASS_F80 || from == TAPE_CLASS_F128 || to == TAPE_CLASS_F128)
+             from == TAPE_CLASS_F80 || to == TAPE_CLASS_F80 || from == TAPE_CLASS_F128 || to == TAPE_CLASS_F128 || from == TAPE_CLASS_BITINT || to == TAPE_CLASS_BITINT)
     {
         done = false;
     }
@@ -3044,6 +3060,10 @@ static void tape_cc_store_classes(TapeCC* cc, TapeValue* target, TapeValue* valu
         if (((BUSTER_TAPE_KINDS_MEMORY >> target->kind) & 1u) == 0)
         {
             tape_cc_bail(cc, "an assignment to something that isn't an object");
+        }
+        else if (__builtin_expect(to == TAPE_CLASS_BITINT, 0))
+        {
+            tape_cc_bitint_store(cc, target, value, from);
         }
         else if (tape_class_in(to, BUSTER_TAPE_CLASSES_GP))
         {
@@ -4320,7 +4340,12 @@ static __attribute__((noinline)) void tape_cc_convert_wide(TapeCC* cc, TapeValue
     const bool from_wide = tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE128);
     const bool to_wide = tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE128);
     const uint32_t floating = BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80);
-    if (__builtin_expect(tape_class_in(from, BUSTER_TAPE_CLASSES_COMPLEX) || tape_class_in(to, BUSTER_TAPE_CLASSES_COMPLEX), 0))
+    if (__builtin_expect(from == TAPE_CLASS_BITINT || to == TAPE_CLASS_BITINT, 0))
+    {
+        // _BitInt's own (c_tape_bitint.c).
+        tape_cc_convert_bitint(cc, v, from, to, to_type);
+    }
+    else if (__builtin_expect(tape_class_in(from, BUSTER_TAPE_CLASSES_COMPLEX) || tape_class_in(to, BUSTER_TAPE_CLASSES_COMPLEX), 0))
     {
         tape_cc_convert_complex(cc, v, from, to, to_type);
     }
@@ -5781,5 +5806,6 @@ static void tape_cc_index(TapeCC* cc, TapeValue* a, TapeValue* i, uint32_t follo
 
 #include "buster/compiler/c_tape_f80.c"
 #include "buster/compiler/c_tape_complex.c"
+#include "buster/compiler/c_tape_bitint.c"
 
 #endif
