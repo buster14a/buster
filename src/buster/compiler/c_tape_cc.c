@@ -600,7 +600,8 @@ static int64_t tape_cc_constant_int(TapeCC* cc)
     int64_t result = 0;
     if (tape_cc_constant(cc, &value))
     {
-        if (value.kind != TAPE_VALUE_IMM || !tape_class_in(tape_cc_class(cc, value.type), BUSTER_TAPE_CLASSES_GP))
+        // (A pointer is none: clang's error, #4714. A value a pointer cast made clang folds here, quietly.)
+        if (value.kind != TAPE_VALUE_IMM || !tape_class_in(tape_cc_class(cc, value.type), BUSTER_TAPE_CLASSES_INTEGER))
         {
             tape_cc_bail(cc, "an expression that isn't an integer constant where one is needed");
         }
