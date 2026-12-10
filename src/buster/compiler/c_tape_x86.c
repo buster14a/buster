@@ -828,6 +828,8 @@ struct TapeCC
     TapeScan window_scan;      // the tape's window's
     TapeScan deferred_scan;    // a set-aside body's
     uint32_t pos;
+    uint32_t extension_at;     // 0, or the token after an __extension__ last read: its operand isn't a literal
+                               // for -Wstring-plus-char, as clang's extension expression isn't (#4729)
     uint32_t hold;             // UINT32_MAX, or the oldest token a reader still needs across refills
     uint32_t seq_start;        // UINT32_MAX, or the first token of the full expression being compiled, kept across
                                // refills for -Wunsequenced's second look (c_tape_sequence.c)

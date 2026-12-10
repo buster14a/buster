@@ -6291,6 +6291,11 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_next(Tape
             // Its value is no object, as clang's rvalue: an array decays, and typeof's type is unqualified (#4683); an
             // assignment, ++, -- or & of it is clang's error (#4719).
             tape_cc_not_object(cc, cc->vtop);
+            // (Nor is it a literal, for -Wstring-plus-char: #4729.)
+            if (__builtin_expect(cc->vtop->kind == TAPE_VALUE_IMM && (cc->vtop->flags & BUSTER_TAPE_VALUE_CHAR) != 0, 0))
+            {
+                cc->vtop->flags &= (uint8_t)~BUSTER_TAPE_VALUE_CHAR;
+            }
             state = TAPE_EXPR_OPERATOR;
         }
         else
@@ -11836,6 +11841,7 @@ static const uint8_t tape_census_two[128] = {
     [TAPE_IDENT] = BUSTER_TAPE_CENSUS_OPERAND,
     [TAPE_INT] = BUSTER_TAPE_CENSUS_OPERAND,
     [TAPE_INT_PATTERN] = BUSTER_TAPE_CENSUS_OPERAND,
+    [TAPE_CHAR] = BUSTER_TAPE_CENSUS_OPERAND,
     [TAPE_NUMBER] = BUSTER_TAPE_CENSUS_OPERAND,
     [TAPE_STRING] = BUSTER_TAPE_CENSUS_OPERAND,
     [TAPE_RBRACKET] = BUSTER_TAPE_CENSUS_OPERAND,

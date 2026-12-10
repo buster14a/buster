@@ -7857,3 +7857,10 @@
             "}\n",
         .loud = true,
     },
+    {
+        .name = "character pointers and integers added to, with the literals clang keeps quiet for (-Wstring-plus-char controls, #4729)",
+        .argument = 5,
+        .expected = 855,
+        .source_path = "tests/tape/string-plus-char/controls.c",
+        .loud = true,
+    },
