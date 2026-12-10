@@ -2835,7 +2835,15 @@ reads them):
   or a final backslash leaves (`front_command_line_text`).
 - **Diagnostics** (#4691): `#pragma GCC system_header` in the main file leaves (ignored under `-w`, as clang does); a
   `#define` or `#undef` of a `__STDC...` macro or `__FLT_EVAL_METHOD__` outside the predefines leaves without `-w`
-  (`-Wbuiltin-macro-redefined`); a redefinition that differs only in white space after a stringifying `#` leaves;
+  (`-Wbuiltin-macro-redefined`); the preprocessor's four default warnings (#4744, `front_bail_quiet`'s
+  `BUSTER_C_TAPE_QUIET_*` from `pp_tape_quiet_warnings`): an empty character constant where its token is read
+  (`-Winvalid-pp-token`, `front_lex_literal`), `__VA_OPT__` as a `#define`'s or `#undef`'s name
+  (`-Wvariadic-macros`), an undefined `true` in a condition (`-Wundef-true`, live in `front_evaluate`, wider where
+  the simple/token paths resolve a name to it), and a macro expansion producing `defined` in a condition
+  (`-Wexpansion-to-defined`: an object-like body token in `front_condition_expand_name` and in
+  `front_substitute`'s in-line scans of a body and of a substituted argument); each leaves where the command
+  can print its family and stays where it turns the family off;
+  a redefinition that differs only in white space after a stringifying `#` leaves;
   `defined(` whose name no `)` follows before anything expands leaves; an `#if` of 1,024 `!` goes to the full
   evaluator, which leaves; an include candidate that can't be opened for another reason than its absence (a loop of
   symbolic links, a name too long) leaves. `#include "/dev/null"` stays the path's, as clang compiles it (the full

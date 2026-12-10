@@ -350,6 +350,17 @@ BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) uint32_t pp_tape_pedantic_warn
            (embedded != BUSTER_PP_IGNORED ? BUSTER_PP_TAPE_EMBEDDED : 0u) | (comment != BUSTER_PP_IGNORED ? BUSTER_PP_TAPE_LINE_COMMENT : 0u);
 }
 
+// The four default warnings of #4744 the tape front leaves for where the command can print them
+// (pp_tape_quiet_warnings' BUSTER_PP_TAPE_QUIET_* bits): each set where the command line gives it no warning, as
+// pp_warning_command_of reads the options (-w itself the request's quiet, which the front checks first).
+BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) uint32_t pp_tape_quiet_warnings(const PPOptions* options)
+{
+    return (pp_warning_command_of(options, PP_WARNING_EXPANSION_TO_DEFINED) == BUSTER_PP_IGNORED ? BUSTER_PP_TAPE_QUIET_EXPANSION_TO_DEFINED : 0u) |
+           (pp_warning_command_of(options, PP_WARNING_UNDEF_TRUE) == BUSTER_PP_IGNORED ? BUSTER_PP_TAPE_QUIET_UNDEF_TRUE : 0u) |
+           (pp_warning_command_of(options, PP_WARNING_INVALID_PP_TOKEN) == BUSTER_PP_IGNORED ? BUSTER_PP_TAPE_QUIET_INVALID_PP_TOKEN : 0u) |
+           (pp_warning_command_of(options, PP_WARNING_VARIADIC_MACROS) == BUSTER_PP_IGNORED ? BUSTER_PP_TAPE_QUIET_VARIADIC_MACROS : 0u);
+}
+
 _Static_assert(BUSTER_PP_WARNINGS <= sizeof(((Preprocessor*)0)->warning_commands), "a command line's severity for each warning");
 _Static_assert(BUSTER_PP_WARNINGS <= sizeof(((Preprocessor*)0)->warnings_possible) * 8, "a bit for each warning");
 

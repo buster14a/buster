@@ -1034,6 +1034,18 @@ static __attribute__((noinline, cold)) void front_bail(TapeFront* F, const char*
     }
 }
 
+// A leave for a default warning of the families `families` (BUSTER_C_TAPE_QUIET_*, as the tape CC's, #4733): none
+// where the command can print none of them (-w, -Wno-everything, a -Wno-NAME of each: CTapeRequest.quiet_families).
+// For the preprocessor's four default warnings (#4744), whose kinds live in c_preprocessor_impl.c: the full
+// pipeline says the warning.
+static __attribute__((noinline, cold)) void front_bail_quiet(TapeFront* F, uint32_t families, const char* reason)
+{
+    if (!F->request->quiet && (F->request->quiet_families & families) != families)
+    {
+        front_bail(F, reason);
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Memory: the heap after the main file, written from its start, in huge pages where the host gives them (a fresh base
 // page costs the kernel 320 ns on the 9700X, a huge page 20 us: the price of 63 base pages).
@@ -1840,6 +1852,25 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
                 front_bail(F, "an unterminated literal");
                 ok = false;
             }
+        }
+    }
+    // An empty character constant (#4744): clang's -Winvalid-pp-token where its token is read (a directive's line
+    // once, as in a #define body, and active code, whose expected-expression error follows in the full pipeline
+    // either way). Between its quotes are splices only, as the lexer reads them. Where its family is off, the
+    // untaken handling below keeps the token for where it is used, as before.
+    if (ok && quote == '\'' && close != NULL)
+    {
+        const uint8_t* r = q + 1;
+        bool empty = true;
+        while (r < close && empty)
+        {
+            empty = *r == '\\' && (r[1] == '\n' || (r[1] == '\r' && r[2] == '\n'));
+            r += empty ? (r[1] == '\n' ? 2u : 3u) : 0u;
+        }
+        if (empty && r == close)
+        {
+            front_bail_quiet(F, BUSTER_C_TAPE_QUIET_INVALID_PP_TOKEN, "an empty character constant (-Winvalid-pp-token)");
+            ok = !F->bailed;
         }
     }
     uint32_t kind = TAPE_INT;
@@ -5540,6 +5571,12 @@ static void front_define_from(TapeFront* F, FrontTok* const* line, uint32_t n, u
     uint8_t flags = 0;
     bool ok = n != 0 && front_kind_is_name(toks[0].kind) && toks[0].data != F->id_defined;
     const uint32_t id = ok ? toks[0].data : 0;
+    if (ok && id == F->id_va_opt)
+    {
+        // __VA_OPT__ as a macro's name (#4744): clang's -Wvariadic-macros, which the full pipeline says. The lazy
+        // paths refuse a `__VA_` line's bytes, so every path that defines it here reads it this way.
+        front_bail_quiet(F, BUSTER_C_TAPE_QUIET_VARIADIC_MACROS, "a __VA_OPT__ macro name (-Wvariadic-macros)");
+    }
     uint32_t i = 1;
     if (ok && n > 1 && toks[1].kind == TAPE_LPAREN && (toks[1].flags & BUSTER_FRONT_TOK_SPACE) == 0)
     {
@@ -7365,6 +7402,24 @@ static void front_substitute(TapeFront* F, uint32_t m, const FrontTok* name, con
     const FrontMacro* const macro = F->macros + m;
     const uint32_t body = macro->body;
     const uint32_t count = macro->body_count;
+    // A `defined` body token of a macro that is no function-like one's, read in a directive's line (#4744):
+    // clang's -Wexpansion-to-defined, which the full pipeline says. A function-like macro's own body token is
+    // quiet, as clang's, a paste's operand is paste-formed (also quiet there), and outside a directive's line
+    // no `defined` operator is read at all. A `defined` an argument substitutes is scanned for below, where
+    // the parameter's tokens enter.
+    if (F->in_line && (macro->flags & BUSTER_FRONT_MACRO_FUNCTION) == 0)
+    {
+        for (uint32_t k = 0; k < count; k += 1u)
+        {
+            const bool pasted = (k != 0 && F->body_kinds[body + k - 1u] == TAPE_FRONT_PASTE) ||
+                                (k + 1u < count && F->body_kinds[body + k + 1u] == TAPE_FRONT_PASTE);
+            if (!pasted && front_kind_is_name(F->body_kinds[body + k]) && F->body_data[body + k] == F->id_defined)
+            {
+                front_bail_quiet(F, BUSTER_C_TAPE_QUIET_EXPANSION_TO_DEFINED, "a macro expansion producing 'defined' (-Wexpansion-to-defined)");
+                break;
+            }
+        }
+    }
     const uint32_t out_start = F->xbuf_count;
     bool carry_space = false;   // an argument without tokens had white space before it: the next token takes it
     bool ok = true;
@@ -7465,6 +7520,21 @@ static void front_substitute(TapeFront* F, uint32_t m, const FrontTok* name, con
                     // After the reservation: xbuf, where an argument as read lies, may have moved.
                     const uint32_t* const range = F->ranges + frame->ranges + ((pasted ? 0u : macro->parameter_count) + parameter) * 2u;
                     items = (range[0] & BUSTER_FRONT_RANGE_OBUF) != 0 ? F->obuf + (range[0] & ~BUSTER_FRONT_RANGE_OBUF) : F->xbuf + range[0];
+                    // A `defined` an argument substitutes in a directive's line (#4744): clang's
+                    // -Wexpansion-to-defined there too, the argument's own token it is and no body token (a
+                    // pasted argument's is paste-formed, quiet there as clang's).
+                    if (F->in_line && !pasted)
+                    {
+                        for (uint32_t t = 0; t < item_count; t += 1u)
+                        {
+                            if (front_kind_is_name(items[t].kind) && items[t].data == F->id_defined)
+                            {
+                                front_bail_quiet(F, BUSTER_C_TAPE_QUIET_EXPANSION_TO_DEFINED,
+                                                     "a macro expansion producing 'defined' (-Wexpansion-to-defined)");
+                                break;
+                            }
+                        }
+                    }
                 }
                 // GNU's `, ## __VA_ARGS__`: nothing is pasted. Without variable arguments at all the comma goes (in a
                 // strict ISO mode only when the macro has a named parameter too); with them, empty or not, it stays.
@@ -8448,6 +8518,12 @@ static bool front_evaluate(TapeFront* F, const FrontTok* toks, uint32_t count, b
                     front_hrec_read_exist_id(F, tok.data, false);
                 }
 #endif
+                if (!F->request->c23 && dead == 0 && tok.data != 0 && tape_ident_length(&F->tape->idents, tok.data) == 4u &&
+                    memcmp(tape_ident_text(&F->tape->idents, tok.data), "true", 4u) == 0)
+                {
+                    // An undefined `true` read live (#4744): clang's -Wundef-true, which the full pipeline says.
+                    front_bail_quiet(F, BUSTER_C_TAPE_QUIET_UNDEF_TRUE, "an undefined 'true' in a directive's condition (-Wundef-true)");
+                }
                 const bool is_true = F->request->c23 && tok.data != 0 && strcmp(tape_ident_text(&F->tape->idents, tok.data), "true") == 0;
                 values[value_count] = (FrontValue){ .bits = is_true, .is_unsigned = false };
                 value_count += 1;
@@ -8709,6 +8785,14 @@ static bool front_condition_resolve_id(TapeFront* F, uint32_t id, uint32_t spell
                 front_hrec_read_exist_id(F, id, false);
             }
 #endif
+            if (!F->request->c23 && id != 0 && tape_ident_length(&F->tape->idents, id) == 4u &&
+                memcmp(tape_ident_text(&F->tape->idents, id), "true", 4u) == 0)
+            {
+                // An undefined `true` reached where a condition's name is resolved (#4744): clang's
+                // -Wundef-true. Wider than the full pipeline's live read (a dead operand's token is built
+                // here too): the unit leaves and the full pipeline decides.
+                front_bail_quiet(F, BUSTER_C_TAPE_QUIET_UNDEF_TRUE, "an undefined 'true' in a directive's condition (-Wundef-true)");
+            }
             const bool is_true = F->request->c23 && strcmp(tape_ident_text(&F->tape->idents, id), "true") == 0;
             *tok = (FrontTok){ .data = is_true ? 1u : 0u, .spell = spell, .kind = TAPE_INT, .flags = 0 };
             resolving = false;
@@ -8796,6 +8880,12 @@ static inline bool front_condition_name(TapeFront* F, const uint8_t* q, const ui
         front_hrec_read_exist_str(F, q, length, 0u, false);
     }
 #endif
+    if (ok && slot == NULL && !F->request->c23 && length == 4u && memcmp(q, "true", 4u) == 0)
+    {
+        // An undefined `true` in a condition (#4744): clang's -Wundef-true. Wider than its live read (a
+        // short-circuited term's name is read here too): the unit leaves and the full pipeline decides.
+        front_bail_quiet(F, BUSTER_C_TAPE_QUIET_UNDEF_TRUE, "an undefined 'true' in a directive's condition (-Wundef-true)");
+    }
     *end = after;
     *value = result;
     return ok;
@@ -9014,6 +9104,12 @@ static bool front_condition_expand_name(TapeFront* F, const uint8_t* q, const ui
     const uint8_t* next_q = after;
     if (ok && slot == NULL)
     {
+        if (!raw && !F->request->c23 && length == 4u && memcmp(q, "true", 4u) == 0)
+        {
+            // An undefined `true` in a condition (#4744): clang's -Wundef-true. Wider than its live read (a
+            // dead operand's token is built here too): the unit leaves and the full pipeline decides.
+            front_bail_quiet(F, BUSTER_C_TAPE_QUIET_UNDEF_TRUE, "an undefined 'true' in a directive's condition (-Wundef-true)");
+        }
         const uint32_t is_true = !raw && F->request->c23 && length == 4u && memcmp(q, "true", 4u) == 0;
         toks[count] = (FrontTok){ .data = is_true, .spell = spell, .kind = (uint8_t)(raw ? TAPE_IDENT : TAPE_INT), .flags = 0 };
         count += 1u;
@@ -9062,6 +9158,14 @@ static bool front_condition_expand_name(TapeFront* F, const uint8_t* q, const ui
                         }
                         else if (front_kind_is_name(bk))
                         {
+                            if (bd == F->id_defined)
+                            {
+                                // An object-like macro's body token `defined` (#4744): clang's
+                                // -Wexpansion-to-defined, which the full pipeline says. (A function-like
+                                // macro's own body token below is quiet, as clang's.)
+                                front_bail_quiet(F, BUSTER_C_TAPE_QUIET_EXPANSION_TO_DEFINED,
+                                                     "a macro expansion producing 'defined' (-Wexpansion-to-defined)");
+                            }
                             ok = front_condition_resolve_id(F, bd, spell, id, toks + count);
                             count += ok ? 1u : 0u;
                         }
@@ -11452,6 +11556,12 @@ static __attribute__((noinline)) void front_directive(TapeFront* F, bool inside)
                 {
                     front_bail(F, "an #undef the front doesn't take");
                 }
+                else if (name == F->id_va_opt)
+                {
+                    // __VA_OPT__ as an #undef's name (#4744): clang's -Wvariadic-macros.
+                    front_bail_quiet(F, BUSTER_C_TAPE_QUIET_VARIADIC_MACROS, "a __VA_OPT__ macro name (-Wvariadic-macros)");
+                    front_undefine(F, name);
+                }
                 else if (name != 0 && front_language_macro(F, name))
                 {
                     front_bail(F, "a macro the language defines, undefined (-Wbuiltin-macro-redefined)");
@@ -11465,6 +11575,12 @@ static __attribute__((noinline)) void front_directive(TapeFront* F, bool inside)
                      F->line.data[0] == F->id_defined)
             {
                 front_bail(F, "an #undef the front doesn't take");
+            }
+            else if (F->line.data[0] == F->id_va_opt)
+            {
+                // __VA_OPT__ as an #undef's name (#4744): clang's -Wvariadic-macros.
+                front_bail_quiet(F, BUSTER_C_TAPE_QUIET_VARIADIC_MACROS, "a __VA_OPT__ macro name (-Wvariadic-macros)");
+                front_undefine(F, F->line.data[0]);
             }
             else if (front_language_macro(F, F->line.data[0]))
             {

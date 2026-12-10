@@ -2292,6 +2292,13 @@ BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnose_eval_method_u
 #define BUSTER_PP_TAPE_EMBEDDED 4u         // -Wembedded-directive is given
 #define BUSTER_PP_TAPE_LINE_COMMENT 8u     // -Wcomment's // in a mode without line comments is given (#4791)
 BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) uint32_t pp_tape_pedantic_warnings(const PPOptions* options);
+// What a command's options make of the preprocessor's four default warnings the tape front leaves for (#4744):
+// BUSTER_PP_TAPE_QUIET_* bits, set where the command gives no warning of the family (its severity ignored).
+#define BUSTER_PP_TAPE_QUIET_EXPANSION_TO_DEFINED 1u // -Wexpansion-to-defined is not given
+#define BUSTER_PP_TAPE_QUIET_UNDEF_TRUE 2u           // -Wundef-true is not given
+#define BUSTER_PP_TAPE_QUIET_INVALID_PP_TOKEN 4u     // -Winvalid-pp-token is not given
+#define BUSTER_PP_TAPE_QUIET_VARIADIC_MACROS 8u      // -Wvariadic-macros is not given
+BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) uint32_t pp_tape_quiet_warnings(const PPOptions* options);
 
 #include "c_preprocessor_history.c"
 
