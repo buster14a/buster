@@ -11579,11 +11579,12 @@ static void front_file_enter(TapeFront* F, uint32_t info_index, bool synthetic)
             // Where trigraphs are replaced, a file that has one isn't this front's.
             front_bail(F, "a trigraph");
         }
-        else if (__builtin_expect(F->request->c89 && F->request->strict_iso, 0) && memmem(file->cursor.start, (size_t)(file->cursor.end - file->cursor.start), "//", 2) != NULL)
+        else if (__builtin_expect(F->request->c89 && F->request->strict_iso, 0) && memmem(file->cursor.start, (size_t)(file->cursor.end - file->cursor.start), "//*", 3) != NULL)
         {
-            // -std=c89 and -std=c90 have no line comments (#4251): `a //* */ b` is a division there. A file with a
-            // `//` anywhere, in a literal or a comment too, isn't this front's.
-            front_bail(F, "a // where C89 has no line comments");
+            // -std=c89 and -std=c90 compile `//` comments as clang does, but for a `//*` before a file's first one, which is
+            // a division and a block comment there (#4251, #4751). A file with a `//*` anywhere, in a literal or a comment
+            // too, isn't this front's; one without lexes as a later C's.
+            front_bail(F, "a //* where C89 has no line comment yet");
         }
     }
 }

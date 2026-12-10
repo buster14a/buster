@@ -179,8 +179,8 @@ frames of 20,000 and 200,000 bytes.
 
 A standard before C99 and `-fgnu89-inline` are the path's (#4251). Before C99 `restrict` is an identifier, and so is
 `inline` but in GNU's modes (`tape_idents_keywords`, as clang's keyword table has them); `-std=c89` and
-`-std=iso9899:199409` have no line comments, so a file with a `//` anywhere leaves the path, as one with a trigraph
-does where they are replaced. Under GNU's inline semantics (`CTapeRequest.gnu_inline`: `-std=gnu89`, `-fgnu89-inline`)
+`-std=iso9899:199409` compile `//` comments as clang does but for a `//*` before a file's first one (#4751), so a file
+with a `//*` anywhere leaves the path, as one with a trigraph does where they are replaced. Under GNU's inline semantics (`CTapeRequest.gnu_inline`: `-std=gnu89`, `-fgnu89-inline`)
 a plain inline definition is external and an extern inline one is the one not emitted (`tape_cc_inline_definition`);
 any later file-scope declaration of such a name leaves. `test-tape`'s `tape_test_old_standards` covers each and runs
 the units it writes.
