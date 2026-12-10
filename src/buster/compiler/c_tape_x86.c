@@ -1013,6 +1013,9 @@ struct TapeCC
     uint32_t label_ref_capacity;
     uint32_t asm_local_count;
     uint32_t asm_unique;       // the asm statements compiled so far: %='s number (c_tape_asm.c)
+    // The labels templates defined that the object names (#4252, c_tape_asm.c's tape_asm_labels): their symbols.
+    uint32_t asm_labels[16];
+    uint32_t asm_label_count;
     struct TapeAsmCache* asm_cache; // the templates assembled so far (c_tape_asm.c), from the first asm statement on
     bool computed_gotos;       // the function has a `goto *`,
     bool label_addresses;      // and a `&&name`

@@ -2674,6 +2674,17 @@ is one test where the code is hot, without a branch inside, and a cold function 
   leaves; so it does for an external object (which it reaches through the GOT), an immediate's absolute relocation, a
   reference past an internal function's start, and the symbols clang refuses. `tests/tape/selfhost/asm-symbols.c` runs
   by the driver.
+- **Names in templates** (#4252, part 16: `x86_semantics_test.c`'s trampoline in `main.c`, 187 strings and 11 KB of
+  Intel syntax reading `used` statics as `[rip + name]` and defining `x86_semantics_test_return:`, which a later
+  function's `leaq x86_semantics_test_return(%rip)` reads): a template's text is up to 16 KB of 256 strings
+  (`BUSTER_TAPE_ASM_TEXT`, `_STRINGS`). `c_tape_assemble` reports the names the code reads and doesn't define
+  (`BUSTER_C_TAPE_ASM_FIXUP_NAME` and `_CALL`, the names' bytes in `CTapeAsmCode.names`) and the local labels it defines
+  (`CTapeAsmCode.labels`). Each label becomes a local symbol of no type in `.text` where it is (`tape_asm_labels`, as
+  clang's assembler makes it); each name is a label an earlier template defined, or the unit's file-scope object or
+  function of that name (`tape_asm_name_symbol`), referred to as an operand's symbol is (`tape_asm_symbols`). A name the
+  unit doesn't declare, a later template's label, a label defined twice or of a declaration's name (clang's error), a
+  global label and a template with labels taken from the cache leave or don't arise (a template with labels isn't
+  cached). `tests/tape/selfhost/asm-names.c` runs by the driver.
 - **A pointer object's compare-exchange** (#4252, part 15: `c_check_wide.c`'s region, in `main_unit_checker.c`,
   `main_unit_backend.c` and `c_checker_benchmark.c`): `__atomic_compare_exchange_n` takes a pointer object as an
   8-byte integer's (`tape_cc_atomic_object`'s `wide_ok`), its expected object and its new value of the object's very

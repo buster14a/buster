@@ -46,8 +46,11 @@
 // another symbol's address as one; a symbol's printed as an immediate (an absolute relocation) or referred to otherwise
 // than by a PC-relative field; two operands of one fixed register; a clobber of rsp or rbp; a register variable of a
 // register the path doesn't name; an asm goto under a cleanup; and every template the assembler refuses
-// or whose code isn't the function's own bytes (c_tape_assemble's reasons: sections, data relocations, named
-// labels, other symbols).
+// or whose code isn't the function's own bytes (c_tape_assemble's reasons: sections, data relocations, global labels,
+// other symbols). A template's names (#4252) are the unit's: a name its code reads is an earlier template's label or the
+// unit's file-scope object or function of that name (tape_asm_name_symbol), and a local label it defines a symbol the
+// object names (tape_asm_labels); a name the unit doesn't declare, a later template's label and a label defined twice
+// leave.
 
 #ifndef BUSTER_C_TAPE_ASM_C
 #define BUSTER_C_TAPE_ASM_C
@@ -56,8 +59,12 @@
 
 #define BUSTER_TAPE_ASM_OPERANDS 30u
 #define BUSTER_TAPE_ASM_LABELS 16u
-#define BUSTER_TAPE_ASM_TEXT 4096u
-#define BUSTER_TAPE_ASM_STRINGS 64u
+// (A template's text and code: x86_semantics_test.c's trampoline is 187 strings and 11 KB, #4252.)
+#define BUSTER_TAPE_ASM_TEXT 16384u
+#define BUSTER_TAPE_ASM_STRINGS 256u
+// The names a template's code reads and the labels it defines (#4252), their bytes.
+#define BUSTER_TAPE_ASM_NAMES 2048u
+#define BUSTER_TAPE_ASM_CODE_LABELS 8u
 #define BUSTER_TAPE_ASM_NO_REGISTER 0xffu
 // A register variable whose label names a register the path doesn't place (ah, mm2, xmm0...): an asm statement that
 // names it leaves the unit.
@@ -437,35 +444,97 @@ static uint32_t tape_asm_named(TapeCC* cc, const TapeAsm* statement, const char*
 // function's start (a call's, or an address's) is a call's fixup, which the unit's end resolves in place as the C calls'
 // (and an assembler its local symbol's); any other is a relocation against the symbol, R_X86_64_PLT32 for a call's and
 // R_X86_64_PC32 for another, as clang's (an internal object's is against the symbol, as the path's C code's are).
+//
+// A name the template spells and doesn't define (#4252: x86_semantics_test.c's `[rip + x86_semantics_test_state]` and
+// `leaq x86_semantics_test_return(%rip)`) is the symbol of that name: a label an earlier template defined
+// (tape_asm_labels), or the unit's file-scope object or function the identifier names, whose symbol has that name (not
+// an asm label's); its references are an operand's symbol's. Any other name (an undeclared one, a later label's)
+// leaves the unit.
+static uint32_t tape_asm_name_symbol(TapeCC* cc, const uint8_t* name, uint32_t length)
+{
+    TapeCompiled* const compiled = cc->compiled;
+    uint32_t sym = 0;
+    for (uint32_t i = 0; i < cc->asm_label_count && sym == 0; i += 1)
+    {
+        const char* const label = (const char*)compiled->names + compiled->syms[cc->asm_labels[i]].name;
+        sym = strlen(label) == length && memcmp(label, name, length) == 0 ? cc->asm_labels[i] : 0u;
+    }
+    if (sym == 0)
+    {
+        const uint32_t ident = tape_ident_find(compiled->identifiers, name, length);
+        sym = ident != 0 ? cc->globals[ident] : 0u;
+        sym = sym != 0 && compiled->syms[sym].name == 0 && compiled->syms[sym].ident == ident ? sym : 0u;
+    }
+    return sym;
+}
+
 static __attribute__((noinline, cold)) void tape_asm_symbols(TapeCC* cc, const TapeAsm* statement, const CTapeAsmCode* code, uint64_t start)
 {
     TapeCompiled* const compiled = cc->compiled;
     const uint8_t internal = BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_FUNCTION;
-    bool ok = true;
-    for (uint32_t f = 0; f < code->fixup_count && ok; f += 1)
+    const char* reason = NULL;
+    for (uint32_t f = 0; f < code->fixup_count && reason == NULL; f += 1)
     {
         const CTapeAsmFixup* const fixup = code->fixups + f;
         if (fixup->kind != BUSTER_C_TAPE_ASM_FIXUP_LABEL)
         {
-            const TapeAsmOperand* const operand = fixup->label < statement->count ? statement->operands + fixup->label : NULL;
-            ok = operand != NULL && operand->kind == TAPE_ASM_SYMBOL;
-            const uint32_t sym = ok ? operand->place.sym : 0u;
-            const bool call = ok && (compiled->syms[sym].flags & internal) == internal;
-            ok = ok && (!call || fixup->addend == -4);
-            if (ok && call)
+            const bool named = fixup->kind == BUSTER_C_TAPE_ASM_FIXUP_NAME || fixup->kind == BUSTER_C_TAPE_ASM_FIXUP_NAME_CALL;
+            const TapeAsmOperand* const operand = !named && fixup->label < statement->count ? statement->operands + fixup->label : NULL;
+            const uint32_t sym = named ? tape_asm_name_symbol(cc, code->names + fixup->label, fixup->name_length) : operand != NULL && operand->kind == TAPE_ASM_SYMBOL ? operand->place.sym : 0u;
+            const bool call = sym != 0 && (compiled->syms[sym].flags & internal) == internal;
+            reason = sym == 0 ? "inline assembly that names a symbol the unit doesn't declare (or a later template's label)" :
+                     call && fixup->addend != -4 ? "inline assembly's reference to a function past its start" : NULL;
+            if (reason == NULL && call)
             {
                 tape_object_fixup(compiled, start + fixup->offset, sym);
             }
-            else if (ok)
+            else if (reason == NULL)
             {
-                tape_object_reloc(compiled, TAPE_SECTION_TEXT, start + fixup->offset, sym, fixup->addend,
-                                  fixup->kind == BUSTER_C_TAPE_ASM_FIXUP_SYMBOL_CALL ? R_X86_64_PLT32 : R_X86_64_PC32);
+                const bool plt = fixup->kind == BUSTER_C_TAPE_ASM_FIXUP_SYMBOL_CALL || fixup->kind == BUSTER_C_TAPE_ASM_FIXUP_NAME_CALL;
+                compiled->syms[sym].flags |= BUSTER_TAPE_SYM_REFERENCED;
+                tape_object_reloc(compiled, TAPE_SECTION_TEXT, start + fixup->offset, sym, fixup->addend, plt ? R_X86_64_PLT32 : R_X86_64_PC32);
             }
         }
     }
-    if (!ok)
+    if (reason != NULL)
     {
-        tape_cc_bail(cc, "inline assembly's reference to a function past its start");
+        tape_cc_bail(cc, reason);
+    }
+}
+
+// The labels a template's code defines that the object names (#4252: x86_semantics_test.c's trampoline's
+// `x86_semantics_test_return:`, which a later function's template reads), the code at `start` in .text: each a local
+// symbol of no type there, as clang's assembler makes it, which later templates' names find (tape_asm_name_symbol). A
+// label defined twice, or of a name the unit declares, is clang's error; past the unit's room for them the unit leaves.
+static __attribute__((noinline, cold)) void tape_asm_labels(TapeCC* cc, const CTapeAsmCode* code, uint64_t start)
+{
+    TapeCompiled* const compiled = cc->compiled;
+    for (uint32_t l = 0; l < code->label_count && cc->bail == NULL; l += 1)
+    {
+        const CTapeAsmLabel* const label = code->labels + l;
+        const uint8_t* const name = code->names + label->name;
+        const uint32_t ident = tape_ident_find(compiled->identifiers, name, label->name_length);
+        if (tape_asm_name_symbol(cc, name, label->name_length) != 0 || (ident != 0 && cc->bindings[ident].kind != TAPE_VALUE_NONE))
+        {
+            tape_cc_bail(cc, "inline assembly that defines a label twice, or of a declaration's name");
+        }
+        else
+        {
+            const uint32_t text = cc->asm_label_count < sizeof(cc->asm_labels) / sizeof(cc->asm_labels[0]) ? tape_object_name(compiled, (const char*)name, label->name_length) : 0u;
+            const uint32_t sym = text != 0 ? tape_object_symbol(compiled, 0, BUSTER_TAPE_T_VOID, BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_STATIC) : 0u;
+            if (sym == 0)
+            {
+                tape_cc_bail(cc, "more inline assembly labels than the path keeps");
+            }
+            else
+            {
+                compiled->syms[sym].name = text;
+                compiled->syms[sym].section = TAPE_SECTION_TEXT;
+                compiled->syms[sym].value = start + label->offset;
+                cc->asm_labels[cc->asm_label_count] = sym;
+                cc->asm_label_count += 1u;
+            }
+        }
     }
 }
 
@@ -1674,7 +1743,10 @@ static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
         ok = ok && cc->bail == NULL;
         uint8_t bytes[BUSTER_TAPE_ASM_TEXT];
         CTapeAsmFixup fixups[BUSTER_TAPE_ASM_LABELS * 4u];
-        CTapeAsmCode code = { .alignment = 1, .bytes = bytes, .capacity = sizeof(bytes), .fixups = fixups, .fixup_capacity = sizeof(fixups) / sizeof(fixups[0]) };
+        uint8_t names[BUSTER_TAPE_ASM_NAMES];
+        CTapeAsmLabel labels[BUSTER_TAPE_ASM_CODE_LABELS];
+        CTapeAsmCode code = { .alignment = 1, .bytes = bytes, .capacity = sizeof(bytes), .fixups = fixups, .fixup_capacity = sizeof(fixups) / sizeof(fixups[0]),
+                              .names = names, .names_capacity = sizeof(names), .labels = labels, .label_capacity = BUSTER_TAPE_ASM_CODE_LABELS };
         bool blank = true;
         for (uint32_t at = 0; at < length; at += 1)
         {
@@ -1700,7 +1772,8 @@ static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
             else
             {
                 ok = cc->request->assemble != NULL && cc->request->assemble((const uint8_t*)text, length, &code, &reason);
-                if (ok && code.alignment == 1u && code.fixup_count == 0)
+                // (A template with labels defines them where it is: no other place's copy.)
+                if (ok && code.alignment == 1u && code.fixup_count == 0 && code.label_count == 0)
                 {
                     tape_asm_cache(cc, text, length, text_hash, &code);
                 }
@@ -1725,6 +1798,10 @@ static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
             for (uint32_t f = 0; f < code.fixup_count; f += 1)
             {
                 label_fixups += (uint32_t)(code.fixups[f].kind == BUSTER_C_TAPE_ASM_FIXUP_LABEL);
+            }
+            if (code.label_count != 0)
+            {
+                tape_asm_labels(cc, &code, (uint64_t)(start - cc->text));
             }
             if (label_fixups != code.fixup_count)
             {

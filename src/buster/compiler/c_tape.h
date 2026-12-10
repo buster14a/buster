@@ -316,7 +316,9 @@ struct CTapePiece
 // `capacity`), and its references, a 32-bit PC-relative field each at `offset` in the bytes, to `label` plus `addend`
 // (the field's value is the target's address plus the addend less the field's): by `kind`, the statement's asm goto
 // label of that number, or the symbol its operand of that number names (#4252), by a PC-relative reference or a call's
-// (the relocation an object gives it: R_X86_64_PC32 or R_X86_64_PLT32).
+// (the relocation an object gives it: R_X86_64_PC32 or R_X86_64_PLT32); or a name the template spells and doesn't
+// define (#4252: x86_semantics_test.c's `[rip + x86_semantics_test_state]`), `name_length` bytes at `label` in
+// CTapeAsmCode.names.
 typedef struct CTapeAsmFixup CTapeAsmFixup;
 struct CTapeAsmFixup
 {
@@ -324,11 +326,25 @@ struct CTapeAsmFixup
     uint32_t label;
     int32_t addend;
     uint32_t kind;
+    uint32_t name_length;
 };
 
 #define BUSTER_C_TAPE_ASM_FIXUP_LABEL 0u
 #define BUSTER_C_TAPE_ASM_FIXUP_SYMBOL 1u
 #define BUSTER_C_TAPE_ASM_FIXUP_SYMBOL_CALL 2u
+#define BUSTER_C_TAPE_ASM_FIXUP_NAME 3u
+#define BUSTER_C_TAPE_ASM_FIXUP_NAME_CALL 4u
+
+// A label a template defines that the object names (#4252: x86_semantics_test.c's `x86_semantics_test_return:`, which
+// another statement's template reads), local: at `offset` in the code's bytes, its name `name_length` bytes at `name` in
+// CTapeAsmCode.names.
+typedef struct CTapeAsmLabel CTapeAsmLabel;
+struct CTapeAsmLabel
+{
+    uint32_t offset;
+    uint32_t name;
+    uint32_t name_length;
+};
 
 // The name a template's operand substitution gives a reference to its asm goto label N: the prefix, then N.
 #define BUSTER_C_TAPE_ASM_GOTO_PREFIX "buster_tape_goto_"
@@ -349,6 +365,14 @@ struct CTapeAsmCode
     CTapeAsmFixup* fixups;
     uint32_t fixup_capacity;
     uint32_t fixup_count;
+    // The names of its fixups' names and of its labels (room for `names_capacity` bytes), and its labels; NULL where
+    // the caller takes neither (the template's names then refuse).
+    uint8_t* names;
+    uint32_t names_capacity;
+    uint32_t names_used;
+    CTapeAsmLabel* labels;
+    uint32_t label_capacity;
+    uint32_t label_count;
 };
 
 // A per-lane reusable cache across multi-file compiles (--lanes): persistent arena spans, predefines index, header
