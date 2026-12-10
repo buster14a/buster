@@ -440,6 +440,16 @@ for set in "961 tests" "198 build/c-testsuite/tests/single-exec" "1190 $musl/src
     cat "$directory/run.txt"
     grep -q "^test-tape: with --tape-pipe: 0 files not the default compile; the same object for \([0-9]*\) of the tape path's \1, \1 of those piped$" "$directory/run.txt"
 done
+# -w and -Wno-everything (#4733): the plain unit doesn't leave for a default warning the command can't print
+# (CTapeRequest.quiet_families), so these write more of tests/ and c-testsuite's programs than a plain -c: tests/ 1343
+# and 993, c-testsuite 202, before it.
+for set in "1511 tests -w" "207 build/c-testsuite/tests/single-exec -w" "1163 tests -Wno-everything"; do
+    rest="${set#* }"
+    "$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor "${set%% *}" "${rest% *}" -- "${corpus[@]}" "${rest##* }" \
+        > "$directory/run.txt" 2>&1 || { cat "$directory/run.txt"; exit 1; }
+    cat "$directory/run.txt"
+    grep -q "^test-tape: with --tape-pipe: 0 files not the default compile; the same object for \([0-9]*\) of the tape path's \1, \1 of those piped$" "$directory/run.txt"
+done
 == Hold the tape path's -S text to its -c object [4 CPUs]
 # #3817's step 2: -S of one C file prints the object the tape path made of it (c_tape_assembly.c) where the path takes
 # the unit. Every C file under tests/, c-testsuite's programs (with -g --tape too), musl's src/ and SQLite's two files
@@ -1193,7 +1203,12 @@ clang -std=c17 -O2 -march=native -fwrapv -funsigned-char -fno-strict-aliasing -W
 == Test selective lowering against its independent oracle and Clang symbols
 "$BUSTER_COMPILER" test-lowering --clang
 == Test RSS accounting across exec from small and large parents
-clang -std=c17 -O2 -Wall -Wextra -Werror tests/peak-rss.c -o build/test-peak-rss
+# The harness itself stays unsanitized (it is the measuring instrument for the fresh-exec workload);
+# BUSTER_SANITIZER instead tells it that the compiler under test carries a sanitizer runtime, so it
+# skips only the compiler cross-launch comparison (#4479 proposal 2; docs/peak-rss.md).
+rss_compiler_sanitized=0
+case "${BUSTER_SANITIZER:-none}" in address|thread|memory) rss_compiler_sanitized=1 ;; esac
+clang -std=c17 -O2 -Wall -Wextra -Werror -DBUSTER_RSS_COMPILER_SANITIZED=$rss_compiler_sanitized tests/peak-rss.c -o build/test-peak-rss
 ./build/test-peak-rss "$BUSTER_COMPILER"
 == Test the preprocessor directive tables
 "$BUSTER_COMPILER" test-preprocessor --tables src

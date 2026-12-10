@@ -81,7 +81,7 @@ published run was contaminated.
 `tools/ci/correctness.tests` on the existing approved CI host:
 
 ```sh
-clang -std=c17 -O2 -Wall -Wextra -Werror tests/peak-rss.c -o build/test-peak-rss && ./build/test-peak-rss ./build/compiler
+clang -std=c17 -O2 -Wall -Wextra -Werror -DBUSTER_RSS_COMPILER_SANITIZED=0 tests/peak-rss.c -o build/test-peak-rss && ./build/test-peak-rss ./build/compiler
 ```
 
 Without the compiler argument it tests the production stage clock with an
@@ -103,10 +103,48 @@ recovery; the report must retain explicit unavailability.
 
 Each comparison also prints one `launch distance` line on stdout (#4479): the
 post-exec peak distance between the two launches, the widest per-stage distance
-with its stage name, and the tolerance it was checked against. The tolerance,
-not the line, decides pass or fail, and it is the same in every build. A failed
+with its stage name, and the tolerance it was checked against. A failed
 comparison also prints both launches' peak, start, `rusage`, `wait4` and each
 stage's growth to stderr.
+
+**Sanitizer builds (#4479 proposal 2).** Under AddressSanitizer,
+ThreadSanitizer or MemorySanitizer the compiler comparison skips only the two
+cross-launch distances (post-exec peak and per-stage growth); the line still
+prints, marked `cross-launch comparison skipped under sanitizer runtime`. The
+per-launch checks keep running in every build: the accounting identity when
+each report is read, positive stage attribution in both launches, the
+`rusage`/`wait4` exposure of the large pre-exec image, the 768 MiB fixture
+bound, and byte-identical objects. Release and UndefinedSanitizer builds keep
+the full comparison and its tolerance, unchanged.
+
+The measurements behind this are the ones filed in #4479. Over 1,500 Release
+runs the 4,096-function compile peaked at about 6,000 KiB with `tier0` growth
+of 2,560–2,564 KiB (a 4 KiB spread). Over 2,000 ThreadSanitizer runs it peaked
+at 48,092–49,128 KiB with `tier0` growth of 7,268–7,664 KiB (a 0.4 MiB spread),
+against a 16 MiB tolerance — yet one hosted ThreadSanitizer run put one
+launch's `tier0` growth at least 16 MiB past the other's. The sanitizer
+runtime owns most of the sanitized peak (48.8 MiB against 6.0 MiB unsanitized)
+and grows it lazily, in discrete shadow/allocator segments, so a one-off
+segment allocation in a single launch is indistinguishable from launcher
+dependence at this tolerance. Scaling the tolerance with the peak was
+rejected: covering a segment-sized one-off of unknown size would push the
+tolerance toward the peak itself, keeping no useful signal while still
+flaking on the next larger segment. Skipping loses only a check whose signal
+the runtime drowns; the remaining per-launch checks still catch broken
+attribution and gross blowups.
+
+Detection is compile-time, never inferred from an observed peak. `tools/ci/
+correctness.tests` builds this harness unsanitized — it is the measuring
+instrument for the fresh-exec workload, and instrumenting it breaks that
+workload's own peak and stage bounds under ThreadSanitizer and
+MemorySanitizer — and passes `-DBUSTER_RSS_COMPILER_SANITIZED=1` exactly when
+`BUSTER_SANITIZER` is `address`, `thread` or `memory`, the same variable that
+built the compiler under test. UndefinedSanitizer alone has no shadow
+allocator and does not set it. A harness compiled with a sanitizer instead
+reads `__SANITIZE_ADDRESS__`/`__SANITIZE_THREAD__`/`__SANITIZE_MEMORY__` and
+likewise skips its own fresh-exec cross-launch comparison. To run the harness
+against a sanitizer compiler by hand, pass the same
+`-DBUSTER_RSS_COMPILER_SANITIZED=1` at compile time.
 
 ## Basis
 
