@@ -11285,7 +11285,7 @@ static void front_pragma_text(TapeFront* F, const uint8_t* bytes, uint32_t lengt
 static void front_source_renamed(TapeFront* F, FrontFile* file, uint32_t name);
 #endif
 
-static void front_directive(TapeFront* F, bool inside)
+static __attribute__((noinline)) void front_directive(TapeFront* F, bool inside)
 {
 #if BUSTER_TAPE_WALL
     // A directive between a macro's arguments, which -Wpedantic's -Wembedded-directive speaks of (#4648): the -Wall
