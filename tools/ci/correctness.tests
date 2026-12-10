@@ -125,7 +125,7 @@ cat "$directory/good.txt"
 grep -q "^test-sqlite: silent.sql: every build's output is clang -O0's$" "$directory/good.txt"
 grep -q "^test-sqlite: 9 of SQLite's CLI tests and 5 scripts: every build agrees with clang -O0's$" "$directory/good.txt"
 grep -q "^test-sqlite: --tape's sqlite3.c: the tape path's object$" "$directory/good.txt"
-grep -q "^test-sqlite: --tape's shell.c: the tape path's object$" "$directory/good.txt"
+grep -q "^test-sqlite: --tape's shell.c: the tape path left it (its object is another path's)$" "$directory/good.txt"
 grep -q "^test-sqlite: --tape-pipe's sqlite3.c: --tape's object, piped (" "$directory/good.txt"
 # The tape path's build must have that path's sqlite3.c: one it leaves (a case range here, which the other builds
 # compile) fails the command there, where a build that fell to the full pipeline would be Tier 0's a second time.
