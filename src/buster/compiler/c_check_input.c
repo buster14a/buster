@@ -19317,10 +19317,12 @@ static __attribute__((noinline)) void check_input_expression_act(CheckInputReade
             op = CHECK_OP_CONVERT;
         }
         else if (check_action_kind(reader->types, result) != BUSTER_TYPE_KIND_VOID &&
-                 !check_graph_relaxed_token(graph, token))
+                 !check_graph_relaxed_token(graph, token) &&
+                 (token + 1 >= parser->tokens.count || parser->tokens.kinds[token + 1] == PARSE_KIND_SEMI))
         {
             // No value for a non-void function: -Wreturn-mismatch, which clang suppresses in a system header (and a
-            // relaxed token's the driver words, #1963).
+            // relaxed token's the driver words, #1963). An operand that produced no value (an invalid literal, #4805)
+            // has its own error; clang gives no second one at the return.
             check_input_report(reader, token, CHECK_INPUT_RETURN);
         }
     }
