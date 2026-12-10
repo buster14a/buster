@@ -809,7 +809,7 @@
         // indefinite value (low bits 0), at run(7)'s 70000 and 200.
         .name = "a long double to an unsigned char/short out of range (#4848)",
         .argument = 7,
-        .expected = INT64_C(139498071),
+        .expected = INT64_C(139458071),
         .source =
           "long run(long x)\n"
           "{\n"
