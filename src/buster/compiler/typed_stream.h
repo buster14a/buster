@@ -643,6 +643,10 @@ struct Tier0Function
     bool calls_returns_twice;
     // Whether the function calls __builtin_eh_return (#148): its frame, and its TAIL_CALL of a BUSTER_TIER0_TAIL_EH row.
     bool eh_return;
+    // Whether the function has cleanup landing pads (#4701, under -fexceptions): FRAME_ADDRESS entries of value 1
+    // (the exception object in rax, where value 0 is the frame pointer's) after its body's, unreachable by its
+    // branches, which the LSDA ranges reach. Tier 1 leaves it to Tier 0, and neither inliner splices it or into it.
+    bool eh_pads;
     const uint64_t* vector_constants;
     const uint8_t* vector_constant_bytes;
     uint32_t vector_constant_count;

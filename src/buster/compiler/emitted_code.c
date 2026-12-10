@@ -96,6 +96,17 @@ struct EmittedValueTable
     uint32_t table;
 };
 
+// One resolved LSDA call-site range (#4701): function bytes [start,end) land at pad (a byte offset from the
+// function's start) with action `action` (1-based; the abort pad's is last).
+typedef struct EmittedEhSite EmittedEhSite;
+struct EmittedEhSite
+{
+    uint32_t start;
+    uint32_t end;
+    uint32_t pad;
+    uint32_t action;
+};
+
 typedef struct EmittedCode EmittedCode;
 struct EmittedCode
 {
@@ -129,6 +140,14 @@ struct EmittedCode
     const uint32_t* source_records;
     const uint32_t* source_origins;
     uint32_t source_count;
+    // Each typed entry's first record (Tier0Code.entry_records), where Tier 0 made them: the emission's landing
+    // pad ranges (#4701) resolve through it where source rows don't ask for them.
+    const uint32_t* entry_records;
+    uint32_t entry_count;
+    // The resolved LSDA call-site ranges (#4701), sorted by start: its body's sites then its pads' cleanup calls
+    // (to the abort pad). Null for a function without landing pads.
+    const EmittedEhSite* eh_sites;
+    uint32_t eh_site_count;
     const EmittedInline* source_inlines;
     uint32_t source_inline_count;
     const EmissionFrameEvent* frames;
@@ -577,6 +596,12 @@ static EmittedCode emitted_from_tier0(const Tier0Code* code, bool frames, bool s
         result.local_count = code->local_count;
         result.source_records = code->entry_records;
         result.source_count = code->entry_count;
+    }
+    if (code->error == TIER0_OK && code->entry_records != NULL)
+    {
+        // The entries' first records where source rows don't take them (#4701's pad ranges read them).
+        result.entry_records = code->entry_records;
+        result.entry_count = code->entry_count;
     }
     if (code->error == TIER0_OK && frames)
     {
