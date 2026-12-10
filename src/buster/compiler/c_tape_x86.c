@@ -360,13 +360,13 @@ struct TapeMember
 };
 
 // A 64-byte cache-line 4-way bucket of record members keyed by (record | ((uint64_t)name << 32)):
-// packs all 4 keys contiguously for pure 128-bit AVX-512VL vpcmpeqq lookup with zero YMM/ZMM vzerouppers (#3743).
+// packs all 4 keys contiguously for pure 128-bit XMM vpcmpeqq+vpackssdw+vmovmskps lookup with single 64-bit
+// packed vals[w] load (low 32: type, high 32: offset | underaligned) and zero YMM/ZMM vzerouppers (#4640).
 typedef struct TapeMemberBucket TapeMemberBucket;
 struct TapeMemberBucket
 {
     uint64_t keys[4];      // record | ((uint64_t)name << 32); 0 for an empty slot
-    uint32_t types[4];
-    uint32_t offsets[4];   // from the record's start, an anonymous member's members included
+    uint64_t vals[4];      // (uint64_t)type | ((uint64_t)(offset | underaligned) << 32)
 };
 _Static_assert(sizeof(TapeMemberBucket) == 64u, "a member bucket is one cache line");
 
@@ -829,6 +829,8 @@ struct TapeCC
     TapeScan window_scan;      // the tape's window's
     TapeScan deferred_scan;    // a set-aside body's
     uint32_t pos;
+    uint32_t extension_at;     // 0, or the token after an __extension__ last read: its operand isn't a literal
+                               // for -Wstring-plus-char, as clang's extension expression isn't (#4729)
     uint32_t hold;             // UINT32_MAX, or the oldest token a reader still needs across refills
     uint32_t seq_start;        // UINT32_MAX, or the first token of the full expression being compiled, kept across
                                // refills for -Wunsequenced's second look (c_tape_sequence.c)
@@ -855,7 +857,7 @@ struct TapeCC
     // tape_cc_const_int may take back; the suffix being read is the declaration's own outermost (1); a size waits for
     // tape_cc_declaration, its first token's place past the hold, and the hold before it and the one it took.
     const char* const_unread;
-    uint8_t array_declaration; // a declaration's own declarator is being read (tape_cc_declaration)
+    uint8_t array_declaration; // a declaration's own declarator is being read (1: decl, 2: sizeof type-name)
     uint8_t array_suffix;
     uint8_t const_pending;
     // The size tape_cc_const_resolve reads by the engine, which must be an integer constant expression: 1 where the
@@ -863,9 +865,11 @@ struct TapeCC
     uint8_t const_ice;
     // A pointer cast that size evaluated (#4714): no integer constant expression, though its value may fold to one.
     uint8_t const_pointer_cast;
+    uint8_t sizeof_vla_active;
     uint32_t const_pending_start;
     uint32_t const_pending_outer;
     uint32_t const_pending_held;
+    uint32_t sizeof_vla_held;
     // What code that isn't kept did that its bytes don't show (#4122): a volatile object's read it skipped, a comma's
     // left operand that isn't a constant. __builtin_constant_p's argument starts it at 0 (tape_cc_constant_p).
     uint32_t unseen;
@@ -939,6 +943,7 @@ struct TapeCC
     uint8_t home_regs[8];      // by census slot: its register, 0 until a declaration takes one
     uint32_t home_held;        // by register: the homes a declaration in scope holds (tape_cc_scope_close gives them back)
     uint32_t home_push_at;     // the prologue's pushes
+    uint32_t function_returns;  // the function's first epilogue in TapeCompiled.returns (#4734)
     uint32_t home_return_count; // the returns' restores (each where the code is), BUSTER_TAPE_HOME_RETURNS of them kept
     uint32_t home_returns[BUSTER_TAPE_HOME_RETURNS];
     uint32_t census_ready;     // a census ran: setjmp's family is marked
@@ -965,7 +970,7 @@ struct TapeCC
     bool stack_cast; // a stack address cast to a 64-bit integer since the return began (#4730)
 
     TapeLabel* labels;
-    uint16_t* label_indices;   // identifier -> candidate index in this function's labels
+    uint32_t* label_idents;    // dense parallel identifier array for 16-wide AVX-512 lookup (#4637)
     uint32_t label_count;
     TapeLabelRef* label_refs;
     uint32_t label_ref_count;
@@ -1094,6 +1099,7 @@ struct TapeCC
     uint32_t function_features;
     uint64_t function_target;
     bool target_calls;         // a function has a target attribute: calls are looked at (tape_cc_target_call)
+    bool sym_targets_used;     // tape_cc_target_record wrote to sym_targets[] (avoids per-unit memset, #4638)
     // Constant expressions' addresses whose offsets pass 32 bits (TAPE_VALUE_ADDR_WIDE, #3820): each offset, and the
     // count its value names; the one tape_cc_constant hands to the static initializer that takes it; and the
     // initializers' relocations of them, {offset: the relocation's index in its section's, sym: the section, addend:
@@ -1116,6 +1122,7 @@ struct TapeCC
     uint32_t row_cache_mcount;
     uint32_t row_cache_stride;
     bool row_cache_ok;
+    bool row_cache_all_scalar;
     TapeRowField row_cache_fields[64];
     // Hints' operands open (#4207): __builtin_assume's, and __builtin_expect's second argument. Their code isn't kept
     // (cc->dead counts them), but the diagnostics take them as evaluated, as clang's do; an effect there leaves
@@ -1203,13 +1210,14 @@ struct TapeCC
     uint32_t id_sigjmp_buf;
     uint32_t id_ucontext_t;
     uint32_t attribute_ids[128];
-    uint8_t* attribute_actions;    // an identifier's attribute action + 1 (0: not an attribute's name), by its slot (#3820)
     uint32_t mode_ids[16];
     // libgcc's 128-bit helpers' symbols, 0 before a call (c_tape_i128.c), and how many the unit made: past the
     // builtin ids' block a preamble snapshot restores (c_tape_cache.c), and a unit with any takes no snapshot.
     uint32_t wide_helpers[48];
     uint32_t wide_helper_count;
     TapeArena* arena;
+    uint32_t attr_cache_keys[256]; // inline L1D direct-mapped attribute lookup cache (#4637)
+    uint8_t attr_cache_vals[256];
 
     // The objects with linkage whose declarations so far wrote _Alignas (#4749), their symbols, and their count: a later
     // declaration of one, or one that writes _Alignas itself, leaves the path, as C11 6.7.5p7 holds an object's
@@ -1350,10 +1358,14 @@ struct TapeCC
     uint32_t typeof_wanted_window;
     uint32_t windows;          // the windows tape_cc_refill has moved to: a declaration's tokens still where they were
 #if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
-    CTapeLaneCache* lane_cache;
     uint32_t decl_rec_ridx;
     bool decl_rec_active;
     uint64_t typedef_bloom[64]; // 4096-bit monotonic L1D bloom filter of file-scope typedef name hashes
+#endif
+#if BUSTER_TAPE_CACHE
+    CTapeLaneCache* lane_cache;
+    uint32_t census_marked_count;
+    uint32_t census_marked[12]; // exact ids marked with BUSTER_TAPE_CENSUS_SPECIAL for O(1) cached reset (#4638)
 #endif
     // The fixed tables of the fields above (asm labels, forward enums and typedefs, static locals, dotted labels, the
     // target cache, wide offsets, checked calls), here so that a unit that uses none of them writes no page of them:
@@ -1507,6 +1519,30 @@ static void tape_report_expression(TapeCC* cc, uint32_t start, uint32_t end);
 static inline uint32_t tape_cc_here(const TapeCC* cc)
 {
     return (uint32_t)(cc->cp - cc->text);
+}
+
+static inline uint32_t tape_cc_label_find(const TapeCC* cc, uint32_t ident)
+{
+    uint32_t found = UINT32_MAX;
+    const uint32_t count = cc->label_count;
+    if (count != 0)
+    {
+        const uint32_t* const label_ids = cc->label_idents;
+        const __m512i needle = _mm512_set1_epi32((int32_t)ident);
+        for (uint32_t i = 0; i < count; i += 16u)
+        {
+            const uint32_t rem = count - i;
+            const __mmask16 k = rem >= 16u ? (__mmask16)0xffffu : (__mmask16)((1u << rem) - 1u);
+            const __m512i v = _mm512_maskz_loadu_epi32(k, label_ids + i);
+            const __mmask16 hit = _mm512_mask_cmpeq_epi32_mask(k, v, needle);
+            if (hit != 0)
+            {
+                found = i + (uint32_t)_tzcnt_u32((uint32_t)hit);
+                break;
+            }
+        }
+    }
+    return found;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

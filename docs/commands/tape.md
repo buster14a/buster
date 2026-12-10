@@ -124,6 +124,19 @@ rule the full pipeline's, which lists nothing for it; `-o -` writes the object t
 driver's arenas under `--tape` (its text doesn't fit the lean ones). `test-tape`'s `tape_test_standard_streams`
 compiles both ways, with and without `-MD`, against the full pipeline's rules, and runs the objects.
 
+An output file with other names is replaced, not written through (#4735): a hard link of the old object keeps it, a
+source hard-linked to the output stays the source, and a symbolic link becomes the object with its target left alone,
+as the full pipeline (`executable_open`) and clang leave them; a file of one name is written over in place.
+`tape_test_output_links` checks the three. The object has the source's `STT_FILE` symbol, named as clang names it
+(the path's last component, `-` for standard input), which `-S` prints as `.file`; internal symbols are of `DEFAULT`
+visibility whatever their declarations ask; constant pointers (`T *const p = &x`, arrays of them, a block's `static`
+one) with addresses are `.data.rel.ro`'s; `-g`'s compile unit names `DW_AT_addr_base` before its first address, the
+order GNU readelf reads; and `-v` sends the command to the full pipeline, whose preprocessing prints its lines (#4738,
+`tape_test_object_details` with `tests/tape/object-details/symbols.c`). Each FDE has a row at each epilogue (#4734):
+`--cross-check`'s linked programs step through `tests/tape/linked/unwind-callee.c` an instruction at a time and
+compare `_Unwind_Backtrace`'s frames there with the calls still open, with PIC and without, and clang's `-O0` object
+of the same source as the control.
+
 ```sh
 ./build/compiler -c -x c - < file.c                 # -.o
 ./build/compiler -c file.c -o - | llvm-objdump -d -
@@ -1482,6 +1495,16 @@ issue's forms); `#undef defined`; and `#pragma push_macro` or
 `pop_macro` of a prefixed string. The refusals under `tests/tape/invalid-units/` check each, and the cases under
 `tests/tape/valid-units/` the forms beside them that the path still takes.
 
+Specifier sequences clang refuses leave too (#4706, #4711). A tag's specifier or definition after another tag or a
+typedef's name (`struct S {..} struct T {..} x`, `T struct S x`, in declarations, members and type names) sets the
+specifiers' repeat mark, as a keyword again does; so do `_Atomic(T)`, `_Float16` and `__bf16` beside another type's
+keyword, and `_Complex` with `void` or `_Bool`. `_Alignas` between a record's or an enum's keyword and its tag, or
+right after a record's body; `_Atomic( )`; a storage class, `_Thread_local`, a function specifier or `_Alignas` in a
+type name (`tape_cc_type_name`: `_Generic`'s associations, `offsetof`, `va_arg`); and `_Thread_local` or `_Atomic` on
+a tag's declaration alone (-Wmissing-declarations) leave. A qualifier again on one pointer or in a parameter's
+brackets (`int *const const p`, `int a[const const]`) is -Wduplicate-decl-specifier's, which `-w` keeps
+(`tape_cc_qualifier_again`; the fast declarators' scans hand such a shape to the complex reader). The refusals are
+under `tests/tape/specifier-sequences/`, and `tests/tape/valid-units/specifier-neighbours.c` has the forms beside them.
 The values of an assignment, a compound assignment, a prefix `++` or `--`, a statement expression and `va_arg` are no
 objects (#4719): each is marked `BUSTER_TAPE_VALUE_TEMPORARY` where it stays in memory, so that its assignment, `++`,
 `--` or address leaves the unit as clang's "expression is not assignable" and "cannot take the address of an rvalue"
@@ -1632,8 +1655,18 @@ is one test where the code is hot, without a branch inside, and a cold function 
   under `tests/tape/shufflevector/` put each call in one.
 - **Addresses and strings**: an array's or a function's designator, or `&x`, as a truth or compared with null (not a
   string literal's, not a weak symbol's), and a string literal compared or added to (a wide one's too, which is in
-  `.rodata` by the section's symbol, #4729). Not yet `-Wstring-plus-char`: a character constant is a `TAPE_INT` the
-  path can't tell from its value's int (#4729 says what it would take).
+  `.rodata` by the section's symbol, #4729). A character pointer added to a character literal leaves
+  (`-Wstring-plus-char`, #4729): a character constant that fits an int is a `TAPE_CHAR` token, told from its value's
+  int as a bit pattern's `TAPE_INT_PATTERN` is, and one a `TAPE_NUMBER` holds (a zero, a signed byte's negative, a
+  wide or char32_t literal past int) says so in its number (`BUSTER_TAPE_NUMBER_CHAR`, resp.
+  `BUSTER_TAPE_NUMBER_NULL_CHAR`); the literal's mark (`BUSTER_TAPE_VALUE_CHAR`) rides its value until an operator
+  makes another value of it (a parenthesis, a cast, a unary or binary operator, a comma or a conditional, a
+  `_Generic` arm, a statement expression, an `__extension__` before it), as clang takes only the literal itself, a
+  direct operand of the `+`. Only a binary `+` leaves: a compound assignment's, a subtraction's and a subscript's
+  don't, in clang or here.
+  A char16_t or C23 u8 character constant leaves at the front already (`a UTF character constant` before C23's u8
+  reads as a name), under `-w` too. Fixtures under `tests/tape/string-plus-char/`, refused by `test-tape`'s refusal
+  table and controlled by one of its programs (which stays on the path at 855 of clang's).
 - **sizeof's objects** (#4729): a sizeof's operand is a named object for `-Wsizeof-array-div` and
   `-Wsizeof-pointer-div` where it is a local, a global, a TLS object, an external one read through the GOT (its `IND`
   keeps the symbol) or a variable length array (its slot). As a memory function's whole length (`__builtin_` spellings

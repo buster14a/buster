@@ -231,6 +231,8 @@ static bool tape_assembly_read(TapeAssembly* assembly, Arena* scratch)
         const char* name = ok ? assembly->strings + symbol->st_name : "";
         const uint64_t length = strlen(name);
         const bool own = s != 0 && type != STT_SECTION && type != STT_FILE;
+        // (The source's STT_FILE, #4738, is the first local, absolute: `.file`'s, which tape_assembly_print writes first.)
+        const bool file = type == STT_FILE && s == 1u && symbol->st_shndx == SHN_ABS && ELF64_ST_BIND(symbol->st_info) == STB_LOCAL;
         link->names.bytes[s] = (const uint8_t*)name;
         link->names.length[s] = (uint32_t)length;
         link->symbols.name[s] = s;
@@ -242,8 +244,8 @@ static bool tape_assembly_read(TapeAssembly* assembly, Arena* scratch)
         // a power of two.)
         const bool common = symbol->st_shndx == SHN_COMMON && type == STT_OBJECT && ELF64_ST_BIND(symbol->st_info) == STB_GLOBAL && symbol->st_value != 0 &&
                             (symbol->st_value & (symbol->st_value - 1u)) == 0 && symbol->st_value <= UINT32_MAX;
-        ok = ok && type != STT_FILE && type != STT_COMMON && (symbol->st_shndx < SHN_LORESERVE || type == STT_SECTION || common);
-        ok = ok && (symbol->st_shndx == SHN_UNDEF || symbol->st_shndx < assembly->section_count || common);
+        ok = ok && (type != STT_FILE || file) && type != STT_COMMON && (symbol->st_shndx < SHN_LORESERVE || type == STT_SECTION || common || file);
+        ok = ok && (symbol->st_shndx == SHN_UNDEF || symbol->st_shndx < assembly->section_count || common || file);
         ok = ok && (s == 0 || ELF64_ST_BIND(symbol->st_info) == STB_LOCAL || ELF64_ST_BIND(symbol->st_info) == STB_GLOBAL || ELF64_ST_BIND(symbol->st_info) == STB_WEAK);
         assembly->reason = ok ? NULL : "a symbol the -S writer doesn't print (a local label's name, one with a line break, a file's, a common or absolute one)";
         if (ok && own)
@@ -500,12 +502,17 @@ struct TapeAssemblyCode
 #define BUSTER_TAPE_ASSEMBLY_RELATIVE 8u
 
 // Whether GNU as and clang encode the record's spelling differently: xchg between two registers, whose AT&T first
-// operand GNU as puts in ModRM.reg and clang in ModRM.rm.
+// operand GNU as puts in ModRM.reg and clang in ModRM.rm; and a 16-bit legacy form with a REP/REPE/REPNE or
+// XACQUIRE/XRELEASE prefix, where GNU as and Buster's encoder put 66 before F2/F3 and clang puts F2/F3 before 66.
 static bool tape_assembly_assemblers_differ(const X86Instruction* record, const X86FormDescription* form)
 {
     const uint32_t opcode = assembly_opcode(form);
     const bool register_direct = (record->mode & BUSTER_X86_MODE_MEMORY) == 0 && form->rm != BUSTER_X86_OPERAND_NONE;
-    return form->family == BUSTER_X86_FAMILY_LEGACY && form->opcode_bytes == 1 && (opcode == 0x86 || opcode == 0x87) && register_direct && record->reg != record->rm;
+    const bool xchg = form->family == BUSTER_X86_FAMILY_LEGACY && form->opcode_bytes == 1 && (opcode == 0x86 || opcode == 0x87) && register_direct && record->reg != record->rm;
+    const uint32_t second = (form->prefixes >> 8) & 0xffu;
+    const bool prefixed_16 = form->family == BUSTER_X86_FAMILY_LEGACY && (form->prefixes & 0xffu) == 0x66u && (second == 0xf2u || second == 0xf3u) &&
+                             strchr(form->mnemonic, ' ') != NULL;
+    return xchg || prefixed_16;
 }
 
 // Tape's switch dispatch (c_tape_cc.c's tape_cc_switch_end): lea rcx, [rip + 9]; movsxd rax, dword [rcx + rax * 4];
@@ -1334,6 +1341,26 @@ static __attribute__((unused)) AssemblyResult tape_assembly_print(const uint8_t*
         .arena = output,
     };
     uint8_t* const start = (uint8_t*)output->base + output->length;
+    // The source's name (#4738): `.file "name"`, its STT_FILE, its bytes escaped as .ident's.
+    if (ok && assembly.symbol_count > 1u && ELF64_ST_TYPE(assembly.symbols[1].st_info) == STT_FILE)
+    {
+        const uint8_t* const name = (const uint8_t*)assembly.strings + assembly.symbols[1].st_name;
+        BUSTER_ASSEMBLY_LITERAL(&text, "\t.file\t\"");
+        for (uint64_t i = 0; name[i] != 0; i += 1)
+        {
+            const uint8_t c = name[i];
+            if (c == '"' || c == '\\' || c < 32 || c >= 127)
+            {
+                const char octal[4] = { '\\', (char)('0' + (c >> 6)), (char)('0' + ((c >> 3) & 7)), (char)('0' + (c & 7)) };
+                assembly_bytes(&text, octal, 4);
+            }
+            else
+            {
+                assembly_bytes(&text, &c, 1);
+            }
+        }
+        BUSTER_ASSEMBLY_LITERAL(&text, "\"\n");
+    }
     for (uint32_t s = 1; ok && !text.full && s < assembly.section_count; s += 1)
     {
         const Elf64_Shdr* header = assembly.headers + s;

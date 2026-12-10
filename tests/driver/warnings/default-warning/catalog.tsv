@@ -66,6 +66,9 @@ constant-conversions-to-enumerations	constant-conversions-to-enumerations.c	6	0	
 # An assignment's or an increment's value is no constant to clang's evaluator (#1447), in a list's element too
 # (`{ y = 300 }`), but a comma's right operand is.
 no-constant-conversion-of-an-assignment-s-value	no-constant-conversion-of-an-assignment-s-value.c	2	0	0	-	-	no constant conversion of an assignment's value
+# A cast's implicit conversion reports at the cast's `(` (#4788), in arguments, arms, commas, assignments,
+# initializers and returns, past grouping parentheses and nested casts; a non-cast root keeps its own place.
+constant-conversions-of-casts-at-the-cast	constant-conversions-of-casts-at-the-cast.c	17	0	0	-	-	constant conversions of a cast at the cast
 # -Wunreachable-code-generic-assoc (#1447): an association of array type or a qualified one (an address space's,
 # restrict, a typedef's const spelled as its typedef), at its type's first token past the qualifiers, at file
 # scope and in a body, in sizeof's operand too; not _Atomic.

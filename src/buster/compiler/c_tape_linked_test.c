@@ -105,6 +105,7 @@ static bool tape_test_linked(const TapeTestPaths* paths)
         { "record classes", "tests/tape/linked/record-classes-caller.c", "tests/tape/linked/record-classes-callee.c" },
         { "packed records", "tests/tape/linked/packed-records-caller.c", "tests/tape/linked/packed-records-callee.c" },
         { "preserve_most", "tests/tape/linked/preserve-most-caller.c", "tests/tape/linked/preserve-most-callee.c" },
+        { "complex floating ABI", "tests/tape/linked/complex-caller.c", "tests/tape/linked/complex-callee.c" },
     };
     for (uint32_t program = 0; program < sizeof(programs) / sizeof(programs[0]) && ok; program += 1)
     {
@@ -128,6 +129,24 @@ static bool tape_test_linked(const TapeTestPaths* paths)
                 ok = tape_test_linked_command(programs[program][0], link) && tape_test_linked_command(programs[program][0], run);
             }
         }
+    }
+    // #4734: the path's functions unwound from each of their instructions, returns among them, with PIC and without; and
+    // clang's -O0 object of the same source as the control.
+    for (uint32_t side = 0; side < 3u && ok; side += 1)
+    {
+        tape_test_pic = side == 1u;
+        if (side < 2u)
+        {
+            ok = tape_test_linked_object("tests/tape/linked/unwind-callee.c", tape[0]);
+        }
+        else
+        {
+            char* compile[] = { (char*)"clang", (char*)"-c", (char*)"-O0", (char*)"tests/tape/linked/unwind-callee.c", (char*)"-o", tape[0], NULL };
+            ok = tape_test_linked_command("unwinding", compile);
+        }
+        char* link[] = { (char*)"clang", (char*)(side == 1u ? "-pie" : "-no-pie"), (char*)"tests/tape/linked/unwind-caller.c", tape[0], (char*)"-o", executable, NULL };
+        char* run[] = { executable, NULL };
+        ok = ok && tape_test_linked_command("unwinding", link) && tape_test_linked_command("unwinding", run);
     }
     // #4702: a library of the path's -fPIC object whose thread-locals don't fit the static TLS block's surplus (1 MB),
     // loaded by dlopen, which refuses a library marked DF_STATIC_TLS: general-dynamic accesses, as clang's -fPIC has
@@ -160,7 +179,7 @@ static bool tape_test_linked(const TapeTestPaths* paths)
     }
     if (ok)
     {
-        printf("test-tape: weak addresses matched absent, object and shared definitions with PIC and without; a non-PIC executable copied a library's objects with flexible array members whole; record varargs, aligned typedefs' records, 128-bit integers, __float128, 128-bit values, sections with constructors, records' classes, packed records and preserve_most's registers and unwinding matched Clang -O0/-O2 across caller/callee pairs; -fPIC's thread-locals loaded by dlopen\n");
+        printf("test-tape: weak addresses matched absent, object and shared definitions with PIC and without; a non-PIC executable copied a library's objects with flexible array members whole; record varargs, aligned typedefs' records, 128-bit integers, __float128, 128-bit values, sections with constructors, records' classes, packed records and preserve_most's registers and unwinding matched Clang -O0/-O2 across caller/callee pairs; every instruction unwound to its callers; -fPIC's thread-locals loaded by dlopen\n");
     }
     return ok;
 }

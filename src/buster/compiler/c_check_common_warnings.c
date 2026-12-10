@@ -1378,8 +1378,16 @@ struct CheckCommonShiftWarning
     uint32_t source;
     uint32_t publication;
     uint32_t queue;
+    // A count warning's count range in source indices (check_semantic_token_range's), BUSTER_CHECK_NONE at
+    // count_begin for a negative left operand's. Source indices, not the reading's tokens: a rejected unit's
+    // view renumbers the latter (#4740).
+    uint32_t count_begin;
+    uint32_t count_end;
     uint8_t severity;
     uint8_t phase;
+    // The common walk's graph has no node for this shift (check_common_shift_unreached): no walk presets its
+    // count range, so check_common_shift_report sets it (#4740).
+    bool nodeless;
     // In an unselected static-selection arm or controlling expression, which check_common_shift_span leaves to the
     // selection's walk (CheckCommonShiftExtras), in its order, or to the end (review on #1778).
     bool selection;
@@ -1413,14 +1421,24 @@ struct CheckCommonShiftExtras
     uint32_t count;
 };
 
-// A stashed warning's report, once.
+// A stashed warning's report, once. A nodeless count warning's range is set here, no walk having preset it
+// (check_common_shift_count presets a replayed one's, which this leaves alone).
 static void check_common_shift_report(Preprocessor* pp, CheckCommonShiftWarning* warning)
 {
     if (warning->message != NULL)
     {
         const PPDiagnosticRecord* previous = pp->diagnostic_last;
+        const bool highlight = warning->nodeless && warning->count_begin != BUSTER_CHECK_NONE && pp->diagnostic_range_count == 0;
+        if (highlight)
+        {
+            pp_diagnostic_range_tokens(pp, warning->count_begin, warning->count_end);
+        }
         pp_diagnose_output_phase(pp, (PPSeverity)warning->severity, warning->source, warning->publication, (PPDiagnosticPhase)warning->phase, "%s",
                                  warning->message);
+        if (highlight)
+        {
+            pp_diagnostic_ranges_clear(pp);
+        }
         if (warning->queue != 0)
         {
             pp_diagnostic_queued(pp, previous, warning->queue);
@@ -1704,6 +1722,7 @@ static void check_common_shift_unreached(const Parser* parser, Preprocessor* pp,
         drop |= silent;
         shifts->records[i].message = drop ? NULL : shifts->records[i].message;
         shifts->records[i].selection = !drop && unselected != NULL && node < graph->count && (unselected[node] != 0 || unselected[root] != 0);
+        shifts->records[i].nodeless = !(node < graph->count);
     }
 }
 
@@ -9322,6 +9341,20 @@ static void check_common_floating_conversion(const Parser* parser, Preprocessor*
     }
 }
 
+// Where clang reports the implicit conversion of `source` when it is a C-style cast (#4788): the cast's `(` (its
+// CastExpr getExprLoc), though the cast node's own token is its `)`. Implicit conversions and static selections
+// preserve the written expression, so they are peeled as check_common_bool_expression peels them, which stops at
+// the explicit cast. Any other source keeps its own token.
+static uint32_t check_common_conversion_place(const Parser* parser, const CheckGraph* graph, uint32_t source)
+{
+    const uint32_t expression = check_common_bool_expression(graph, source);
+    const uint32_t token = expression < graph->count ? graph->tokens[expression] : BUSTER_CHECK_NONE;
+    const uint32_t opener = expression < graph->count && graph->ops[expression] == CHECK_OP_CAST && token < parser->tokens.count &&
+                            parser->tree.roles[token] == PARSE_ROLE_CLOSE_CAST ? check_common_cast_opener(parser, token) : BUSTER_CHECK_NONE;
+    const uint32_t result = opener != BUSTER_CHECK_NONE ? opener : source < graph->count ? graph->tokens[source] : BUSTER_CHECK_NONE;
+    return result;
+}
+
 // Where clang reports the conversion of a const object's read `read` (#4584), its expression's getExprLoc: a member's
 // name; a subscript's base's (the operand that is an array or a pointer, either order), whose implicit conversion starts
 // where it does, at the parentheses around it too; a name's own token.
@@ -9414,7 +9447,7 @@ static void check_common_conversion_leaf(const Parser* parser, Preprocessor* pp,
             // (A const object's read, #4584, at its expression's first token: a member's or an element's base.)
             const bool read = check_stream_constant_kind(stream, source) == CHECK_CONSTANT_ADDRESS;
             const uint32_t token = condition < graph->count ? graph->tokens[condition] : read ? check_common_read_location(parser, graph, stream, types, source) :
-                                                                                         graph->tokens[source];
+                                                                                         check_common_conversion_place(parser, graph, source);
             // A same-width conversion is clang's Diag, at once, as its full expression completes (a literal's place).
             const bool body = !width && check_common_function_end(parser, token) != token;
             const uint32_t publication = body ? check_common_function_boundary(parser, token) :
@@ -9440,7 +9473,8 @@ static void check_common_conversion_leaf(const Parser* parser, Preprocessor* pp,
         // casts and folded arithmetic belong to other floating-conversion groups.
         const uint32_t publication = at_once != BUSTER_CHECK_NONE ? at_once : check_common_full_expression_end(parser, &input->graph, parents, source);
         const uint32_t literal = check_common_bool_expression(&input->graph, source);
-        check_common_floating_conversion(parser, pp, input, types, spell, input->graph.tokens[literal], value, target, publication, false, scratch);
+        check_common_floating_conversion(parser, pp, input, types, spell, check_common_conversion_place(parser, &input->graph, literal), value, target,
+                                         publication, false, scratch);
     }
 }
 
