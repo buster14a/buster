@@ -125,7 +125,7 @@ cat "$directory/good.txt"
 grep -q "^test-sqlite: silent.sql: every build's output is clang -O0's$" "$directory/good.txt"
 grep -q "^test-sqlite: 9 of SQLite's CLI tests and 5 scripts: every build agrees with clang -O0's$" "$directory/good.txt"
 grep -q "^test-sqlite: --tape's sqlite3.c: the tape path's object$" "$directory/good.txt"
-grep -q "^test-sqlite: --tape's shell.c: the tape path's object$" "$directory/good.txt"
+grep -q "^test-sqlite: --tape's shell.c: the tape path left it (its object is another path's)$" "$directory/good.txt"
 grep -q "^test-sqlite: --tape-pipe's sqlite3.c: --tape's object, piped (" "$directory/good.txt"
 # The tape path's build must have that path's sqlite3.c: one it leaves (a case range here, which the other builds
 # compile) fails the command there, where a build that fell to the full pipeline would be Tier 0's a second time.
@@ -363,7 +363,7 @@ if BUSTER_TEST_PIPE_FAULT=BUSTER_PIPE_FAULT "$BUSTER_COMPILER" test-tape --diffe
 grep -q "^test-tape: DIFF .*/fault/object\.c: --tape-pipe isn't the default compile: its object (" "$directory/fault.txt"
 grep -q "^test-tape: DIFF .*/fault/warning\.c: --tape-pipe isn't the default compile: its output, its bail log, its object (" "$directory/fault.txt"
 grep -q "^test-tape: with --tape-pipe: 2 files not the default compile; the same object for 1 of the tape path's 3, 1 of those piped (FAILED)$" "$directory/fault.txt"
-for set in "932 tests" "198 build/c-testsuite/tests/single-exec"; do
+for set in "942 tests" "198 build/c-testsuite/tests/single-exec"; do
     "$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor "${set%% *}" "${set#* }" -- "${corpus[@]}" \
         > "$directory/run.txt" 2>&1 || { cat "$directory/run.txt"; exit 1; }
     cat "$directory/run.txt"
@@ -383,7 +383,7 @@ grep -q "^test-tape: with --tape-pipe: 0 files not the default compile; the same
 # compiles silently with -Wall too (tests/tape/wall/ has a unit each family leaves and one it writes), but one the -Wall
 # variant that reports (c_tape_wr.c, #4647) says: musl's src/ (1162 before it) has include/endian.h's -Wshift-op-parentheses. tests/'s set adds
 # the options that only change a printed diagnostic's severity, which leave the path its units: the same 805.
-for set in "805 tests" "181 build/c-testsuite/tests/single-exec" "1190 $musl/src"; do
+for set in "806 tests" "181 build/c-testsuite/tests/single-exec" "1190 $musl/src"; do
     options=("${corpus[@]}")
     if [ "${set#* }" = "tests" ]; then
         options+=(-Werror -Wno-error=unused-variable -Werror=unused-label)
@@ -402,7 +402,7 @@ done
 # write). Since #4647 the -Wall variant that reports (c_tape_wr.c) says an unused parameter where the -Wall variant leaves
 # for it (tests/ 788 and musl's src/ 550 before it). Then tests/ and musl's src/ with two of them turned off, whose units the variant writes where the full pipeline
 # is quiet (CTapeRequest.wall_families): musl's at -Wall's count.
-for set in "803 tests" "179 build/c-testsuite/tests/single-exec" "1099 $musl/src"; do
+for set in "804 tests" "179 build/c-testsuite/tests/single-exec" "1099 $musl/src"; do
     options=("${corpus[@]}")
     if [ "${set#* }" = "$musl/src" ]; then
         options=(-std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 -I "$musl/arch/x86_64" -I "$musl/arch/generic" -I "$BUSTER_CORPUS/musl-generated/obj/src/internal"
@@ -413,7 +413,7 @@ for set in "803 tests" "179 build/c-testsuite/tests/single-exec" "1099 $musl/src
     cat "$directory/run.txt"
     grep -q "^test-tape: with --tape-pipe: 0 files not the default compile; the same object for \([0-9]*\) of the tape path's \1, \1 of those piped$" "$directory/run.txt"
 done
-for set in "809 tests" "1190 $musl/src"; do
+for set in "810 tests" "1190 $musl/src"; do
     options=("${corpus[@]}")
     if [ "${set#* }" = "$musl/src" ]; then
         options=(-std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 -I "$musl/arch/x86_64" -I "$musl/arch/generic" -I "$BUSTER_CORPUS/musl-generated/obj/src/internal"
@@ -429,7 +429,7 @@ done
 # unevaluated operand, a format that isn't a literal; an empty unit, which the -Wall variant that reports says;
 # tests/tape/pedantic/ has a unit each leaves and ones they write): tests/ and c-testsuite's programs alone, musl's src/
 # with -Wall too.
-for set in "961 tests" "198 build/c-testsuite/tests/single-exec" "1190 $musl/src"; do
+for set in "962 tests" "198 build/c-testsuite/tests/single-exec" "1190 $musl/src"; do
     options=("${corpus[@]}" -Wpedantic -Wformat=2)
     if [ "${set#* }" = "$musl/src" ]; then
         options=(-std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 -I "$musl/arch/x86_64" -I "$musl/arch/generic" -I "$BUSTER_CORPUS/musl-generated/obj/src/internal"
@@ -443,7 +443,7 @@ done
 # -w and -Wno-everything (#4733): the plain unit doesn't leave for a default warning the command can't print
 # (CTapeRequest.quiet_families), so these write more of tests/ and c-testsuite's programs than a plain -c: tests/ 1343
 # and 993, c-testsuite 202, before it.
-for set in "1511 tests -w" "207 build/c-testsuite/tests/single-exec -w" "1163 tests -Wno-everything"; do
+for set in "1512 tests -w" "207 build/c-testsuite/tests/single-exec -w" "1164 tests -Wno-everything"; do
     rest="${set#* }"
     "$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor "${set%% *}" "${rest% *}" -- "${corpus[@]}" "${rest##* }" \
         > "$directory/run.txt" 2>&1 || { cat "$directory/run.txt"; exit 1; }
@@ -463,7 +463,7 @@ done
 test -f build/c-testsuite/tests/single-exec/00001.c
 corpus=(--predefines "$BUSTER_CORPUS/provenance/gnu17-pinned-predefines.txt" --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
     -isystem "$BUSTER_CORPUS/headers/usr/lib/clang/23/include" -isystem "$BUSTER_CORPUS/headers/usr/local/include" -isystem "$BUSTER_CORPUS/headers/usr/include")
-"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 931 --leave-ceiling 3 tests -- "${corpus[@]}"
+"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 941 --leave-ceiling 3 tests -- "${corpus[@]}"
 "$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 198 build/c-testsuite/tests/single-exec -- "${corpus[@]}"
 "$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 198 build/c-testsuite/tests/single-exec -- -g --tape "${corpus[@]}"
 musl="$BUSTER_CORPUS/libc/musl"
