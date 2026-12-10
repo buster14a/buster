@@ -5974,11 +5974,14 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
     const uint32_t constant_warnings = input->constant_warnings_prepared ? input->constant_warning_count : scanned;
     const uint32_t node_warnings = stream != NULL && stream->warnings_prepared ? stream->warning_count : nodes;
     const bool show_warnings = !quiet;
+    // A rejected first reading queues its runtime shift counts in unmatched arms with the folded ones below (#4740).
+    const bool unmatched_shifts = show_warnings && shifts != NULL && pp->options.collect_diagnostics && stream != NULL && input->report_count != 0 && from == 0;
     // Room for every report or warning a token may have, and a key past them, which no token's reaches: the walk's end.
     const uint64_t kr_offset64 = (uint64_t)input->report_count + stream_reports + extra_count + input->implicit_function_count;
     const uint64_t call_offset64 = kr_offset64 + input->kr_diagnostic_count;
     const uint64_t report_room = call_offset64 + (show_warnings ? node_warnings : 0) + 1;
-    const uint64_t warning_room = show_warnings ? (uint64_t)constant_warnings + (uint64_t)node_warnings * 2 + excess_count + 1 : 0;
+    const uint64_t warning_room =
+        show_warnings ? (uint64_t)constant_warnings + (uint64_t)node_warnings * 2 + excess_count + (unmatched_shifts ? input->graph.count : 0) + 1 : 0;
     const uint32_t completion_count = show_warnings ? input->warning_events.count : 0;
     const bool reports = report_room > 1;
     const bool fits = count < UINT32_MAX && call_offset64 + nodes <= UINT32_MAX && report_room <= UINT32_MAX && warning_room <= UINT32_MAX;
@@ -6221,6 +6224,35 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
             if (excess_tokens[i] < count)
             {
                 warning_keys[warning_total++] = check_driver_warning_key(excess_tokens[i], CHECK_WARNING_EXCESS_INITIALIZERS, CHECK_WARNING_EXCESS_INITIALIZERS);
+            }
+        }
+        // A runtime shift count in an arm no association selected: the common walk generates these for a matched
+        // selection's detached arms, and no walk reaches an unmatched one's, so queue them here as the folded
+        // ones are, under the same gates the walk's generation asks (#4740).
+        if (unmatched_shifts)
+        {
+            const CheckGraph* graph = &input->graph;
+            const uint32_t counts = CHECK_WARNING_SHIFT_COUNT_NEGATIVE | CHECK_WARNING_SHIFT_COUNT_OVERFLOW;
+            for (uint32_t node = 0; node < graph->count; node += 1)
+            {
+                const uint32_t token = graph->tokens[node];
+                const uint32_t flag =
+                    check_common_shift_op(graph->ops[node]) && token < count && token < input->token_count ? check_common_shift_warning(graph, stream, types, node) : 0;
+                const uint32_t retained = flag != 0 ? ((stream->warnings != NULL ? stream->warnings[node] : 0) |
+                                                       (input->constant_warnings != NULL ? input->constant_warnings[token] : 0)) :
+                                                    0;
+                const uint32_t suppressed = flag != 0 && graph->warning_suppressed != NULL ? graph->warning_suppressed[node] : 0;
+                const uint32_t contexts = flag != 0 && graph->contexts != NULL ? graph->contexts[node] : 0;
+                const bool runtime = flag != 0 && (retained & counts) == 0 && (suppressed & counts) == 0 &&
+                                     (contexts & (BUSTER_CHECK_CONTEXT_ICE | BUSTER_CHECK_CONTEXT_ASSERT)) == 0 &&
+                                     !check_common_integer_constant(stream, graph->operand0[node]) && !check_common_unevaluated(parser, pp, input, token, scratch) &&
+                                     !check_common_bound(parser, pp, input, token, scratch) && check_common_shift_unmatched_arm(parser, input, token);
+                if (runtime)
+                {
+                    const uint32_t ignored = (stream->warning_ignored != NULL ? stream->warning_ignored[node] : 0) |
+                                             (input->constant_warning_ignored != NULL ? input->constant_warning_ignored[token] : 0);
+                    warning_keys[warning_total++] = check_driver_warning_key(token, flag, flag & ~ignored);
+                }
             }
         }
         uint32_t warning_kept = 0;
