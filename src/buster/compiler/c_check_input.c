@@ -15630,9 +15630,13 @@ static bool check_input_builtin_function(CheckInputReader* reader, uint32_t name
     const bool library = info != NULL && memchr(info->attributes, 'f', info->attributes_length) != NULL;
     const bool catalog = builtin != CBUILTIN_NONE && !cbuiltin_stdc_library(builtin);
     const bool intrinsic = !library && info != NULL && cbuiltin_source_intrinsic((const uint8_t*)spelling, span.length);
+    // A library function's `__builtin_` spelling (clang's 'F' attribute: `__builtin_abs`, `__builtin_strlen`), which clang
+    // declares as it does the catalog's, though the catalog doesn't evaluate it (#4744).
+    const bool prefixed = !library && info != NULL && memchr(info->attributes, 'F', info->attributes_length) != NULL &&
+                          span.length > sizeof("__builtin_") - 1 && memcmp(spelling, "__builtin_", sizeof("__builtin_") - 1) == 0;
     // (Of a C unit's languages: not Microsoft's, OpenCL's or C++'s alone.)
     const bool language = info == NULL || strcmp(info->language_token, "ALL_LANGUAGES") == 0 || strcmp(info->language_token, "ALL_GNU_LANGUAGES") == 0;
-    const bool result = language && ((catalog && !library) || intrinsic);
+    const bool result = language && ((catalog && !library) || intrinsic || prefixed);
     *type = 0;
     char attributes[64];
     uint32_t attribute_count = 0;
@@ -16213,6 +16217,19 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
                          check_input_builtin_named(reader, name), 0))
     {
         builtin_function = check_input_builtin_declaration(reader, token);
+    }
+    else if (__builtin_expect(kind == C_BINDING_OBJECT && check_input_linkage(reader->declaration_bits, token) == 2 && old == 0 &&
+                              check_input_builtin_named(reader, name), 0))
+    {
+        // An object with external linkage named as a builtin clang declares (#4744): clang's lookup finds the builtin's
+        // implicit function first, so `int __builtin_memcpy;` is "redefinition as different kind of symbol", as a library
+        // function's name is (check_input_library_first_declaration).
+        TypeId builtin = 0;
+        bool custom = false;
+        if (check_input_builtin_function(reader, name, &builtin, &custom))
+        {
+            check_input_report(reader, token, CHECK_INPUT_LIBRARY_KIND_REDEFINITION);
+        }
     }
     const uint32_t linked_library = kind == C_BINDING_FUNCTION && check_input_linkage(reader->declaration_bits, token) == 2 && reader->linked_declarations != NULL ? reader->linked_declarations[name] : 0;
     const bool library_redeclaration = kind == C_BINDING_FUNCTION && check_input_linkage(reader->declaration_bits, token) == 2 && linked_library != 0 && reader->output->function_flags != NULL &&

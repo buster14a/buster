@@ -87,3 +87,10 @@ buster-fixtures v2 checker-warnings
 0086	0074.c	0	1	0	-	-pedantic-errors	K&R strlen's promoted parameter as -pedantic-errors' error
 0087	0079.c	2	0	0	-	-std=c89	K&R sprintf against __restrict parameters in C89
 0088	0074.c	0	0	0	-	-Wno-knr-promoted-parameter	K&R strlen's promoted parameter, its warning off
+0089	0089.c	0	1	2	-	-	an object named as a __builtin_ function is a different kind (#4744)
+0090	0090.c	0	1	2	-	-	an extern object named as __builtin_trap (#4744)
+0091	0091.c	0	1	2	-	-	an object named as an x86 builtin (#4744)
+0092	0092.c	0	1	0	-	-	a definition of __builtin_abs, a library builtin's __builtin_ spelling (#4744)
+0093	0093.c	0	1	1	-	-	__builtin_abs declared with conflicting types (#4744)
+0094	0094.c	0	0	0	-	-	compatible, internal, block-scope and unknown __builtin_ names stay quiet (#4744)
+0095	0095.c	0	1	2	-	-	a block's extern object named as a builtin (#4744)

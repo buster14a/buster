@@ -11270,6 +11270,7 @@ static bool tape_test_library_builtins(TapeTestPaths* paths, const char* tape_lo
         { "tests/tape/library-builtins/unknown-library.c", "a name that isn't declared", 0 },
         { "tests/tape/library-builtins/redeclared.c", "a declaration of a builtin function's name", 0 },
         { "tests/tape/library-builtins/defined.c", "a declaration of a builtin function's name", 0 },
+        { "tests/tape/library-builtins/object.c", "a declaration of a builtin function's name", 0 },
         { "tests/tape/library-builtins/spelled-names.c", NULL, 21 },
     };
     bool ok = true;
