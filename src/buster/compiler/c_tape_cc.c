@@ -8879,8 +8879,10 @@ static bool tape_cc_initializer_unfoldable(const TapeCC* cc, uint32_t start, uin
                 const char* const text = tape_ident_text(names, cc->data[at]);
                 uint32_t descriptor_length = 0;
                 bool unchecked = false;
+                const uint32_t text_length = tape_ident_length(names, cc->data[at]);
+                const bool explicit_builtin = text_length > 10u && memcmp(text, "__builtin_", 10u) == 0;
                 const bool library = cc->request->library_prototype != NULL &&
-                                     cc->request->library_prototype(cc->request->feature_context, (const uint8_t*)text, tape_ident_length(names, cc->data[at]), &descriptor_length, &unchecked) != NULL;
+                                     cc->request->library_prototype(cc->request->feature_context, (const uint8_t*)text + (explicit_builtin ? 10u : 0u), text_length - (explicit_builtin ? 10u : 0u), &descriptor_length, &unchecked, explicit_builtin) != NULL;
                 unfoldable = unfoldable || (kinds[at + 1u] == TAPE_LPAREN && !library);
                 unknown = kinds[at + 1u] != TAPE_LPAREN;
             }
