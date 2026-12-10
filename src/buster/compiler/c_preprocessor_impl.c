@@ -214,6 +214,15 @@ typedef enum PPWarning
     PP_WARNING_PLAIN_EXTENSION,
     // A mode without line comments' first `//` (#4791): clang's ext_line_comment, in -Wmost's -Wcomment group.
     PP_WARNING_COMMENT,
+    // A trigraph's conversion (or its being ignored with trigraphs off), a NUL byte, and a backslash separated
+    // from its newline by space (#4854): clang's -Wtrigraphs, -Wnull-character and -Wbackslash-newline-escape.
+    PP_WARNING_TRIGRAPHS,
+    PP_WARNING_NULL_CHARACTER,
+    PP_WARNING_BACKSLASH_NEWLINE_ESCAPE,
+    // A macro expansion producing `defined` in a #if line (#4854): clang's -Wexpansion-to-defined.
+    PP_WARNING_EXPANSION_TO_DEFINED,
+    // A `/*` within a block comment (#4854): clang's warn_comment, the -Wcomment group's other diagnostic.
+    PP_WARNING_COMMENT_BLOCK,
     BUSTER_PP_WARNINGS,
 } PPWarning;
 
@@ -267,6 +276,11 @@ static const PPWarningKind pp_warnings[BUSTER_PP_WARNINGS] =
     { NULL, NULL, NULL, false, true, false, false },
     { NULL, NULL, NULL, true, true, false, false },
     { "comment", NULL, "most all", true, false, false, false },
+    { "trigraphs", NULL, NULL, false, true, false, false },
+    { "null-character", NULL, NULL, false, true, false, false },
+    { "backslash-newline-escape", NULL, NULL, false, true, false, false },
+    { "expansion-to-defined", NULL, NULL, false, true, false, false },
+    { "comment", NULL, "most all", false, true, false, false },
 };
 
 _Static_assert(BUSTER_PP_WARNINGS <= sizeof(((Preprocessor*)0)->warning_mappings), "a mapping for each warning");
@@ -367,7 +381,7 @@ static bool pp_warning_possible(Preprocessor* pp, PPWarning warning)
     const uint8_t mapping = pp->warning_mappings[warning];
     const bool possible = !pp->options.suppress_warnings &&
                           (mapping == PP_PRAGMA_MAPPING_NONE ? pp_warning_command_read(pp, warning) != BUSTER_PP_IGNORED : mapping != PP_PRAGMA_MAPPING_IGNORED);
-    pp->warnings_possible &= possible ? UINT32_MAX : ~(1u << warning);
+    pp->warnings_possible &= possible ? UINT64_MAX : ~(UINT64_C(1) << warning);
     return possible;
 }
 
@@ -3375,6 +3389,28 @@ static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor
                         pp_diagnose_group(pp, PP_WARNING_COMMENT, location, "// comments are not allowed in this language");
                     }
                     break;
+                case BUSTER_PP_TRIGRAPH_CONVERTED:
+                    pp_diagnose_group(pp, PP_WARNING_TRIGRAPHS, location, "trigraph converted to '%c' character",
+                                      pp_trigraph_converted(error.offset + 2 < data->length ? data->bytes[error.offset + 2] : 0));
+                    break;
+                case BUSTER_PP_TRIGRAPH_IGNORED:
+                    pp_diagnose_group(pp, PP_WARNING_TRIGRAPHS, location, "trigraph ignored");
+                    break;
+                case BUSTER_PP_NULL_CHARACTER:
+                    pp_diagnose_group(pp, PP_WARNING_NULL_CHARACTER, location, "null character ignored");
+                    break;
+                case BUSTER_PP_NULL_IN_STRING:
+                    pp_diagnose_group(pp, PP_WARNING_NULL_CHARACTER, location, "null character(s) preserved in string literal");
+                    break;
+                case BUSTER_PP_NULL_IN_CHAR:
+                    pp_diagnose_group(pp, PP_WARNING_NULL_CHARACTER, location, "null character(s) preserved in char literal");
+                    break;
+                case BUSTER_PP_BLOCK_COMMENT_NESTED:
+                    pp_diagnose_group(pp, PP_WARNING_COMMENT_BLOCK, location, "'/*' within block comment");
+                    break;
+                case BUSTER_PP_BACKSLASH_NEWLINE:
+                    pp_diagnose_group(pp, PP_WARNING_BACKSLASH_NEWLINE_ESCAPE, location, "backslash and newline separated by space");
+                    break;
                 case C_RAW_STRING_OK:
                     break;
             }
@@ -3466,6 +3502,58 @@ static void pp_read_file_comment(Preprocessor* pp, PPContext* context, bool dire
         if (!skipping)
         {
             pp_diagnose_group(pp, PP_WARNING_COMMENT, pp->ranges[context->range].base + data->line_comment - 1, "// comments are not allowed in this language");
+        }
+    }
+    // The lexical warnings past the last token (#4854): no token's reading carries them either (a comment-only
+    // file has none), so the file's end gives them, in their order, as clang's lexer does.
+    if (!context->lexical_read)
+    {
+        context->lexical_read = true;
+        uint32_t first = data->raw_error_count;
+        while (first > 0 && data->raw_errors[first - 1].token == data->token_count)
+        {
+            first -= 1;
+        }
+        for (uint32_t i = first; !skipping && i < data->raw_error_count; i += 1)
+        {
+            const PPRawError error = data->raw_errors[i];
+            bool opaque = false;
+            for (const PPOpaqueSpan* span = context->opaque_spans; !opaque && span != 0; span = span->next)
+            {
+                opaque = error.offset >= span->begin && error.offset < span->end;
+            }
+            if (opaque)
+            {
+                continue;
+            }
+            const uint32_t location = pp->ranges[context->range].base + error.offset;
+            switch (error.kind)
+            {
+            case BUSTER_PP_TRIGRAPH_CONVERTED:
+                pp_diagnose_group(pp, PP_WARNING_TRIGRAPHS, location, "trigraph converted to '%c' character",
+                                  pp_trigraph_converted(error.offset + 2 < data->length ? data->bytes[error.offset + 2] : 0));
+                break;
+            case BUSTER_PP_TRIGRAPH_IGNORED:
+                pp_diagnose_group(pp, PP_WARNING_TRIGRAPHS, location, "trigraph ignored");
+                break;
+            case BUSTER_PP_NULL_CHARACTER:
+                pp_diagnose_group(pp, PP_WARNING_NULL_CHARACTER, location, "null character ignored");
+                break;
+            case BUSTER_PP_NULL_IN_STRING:
+                pp_diagnose_group(pp, PP_WARNING_NULL_CHARACTER, location, "null character(s) preserved in string literal");
+                break;
+            case BUSTER_PP_NULL_IN_CHAR:
+                pp_diagnose_group(pp, PP_WARNING_NULL_CHARACTER, location, "null character(s) preserved in char literal");
+                break;
+            case BUSTER_PP_BLOCK_COMMENT_NESTED:
+                pp_diagnose_group(pp, PP_WARNING_COMMENT_BLOCK, location, "'/*' within block comment");
+                break;
+            case BUSTER_PP_BACKSLASH_NEWLINE:
+                pp_diagnose_group(pp, PP_WARNING_BACKSLASH_NEWLINE_ESCAPE, location, "backslash and newline separated by space");
+                break;
+            default:
+                break;
+            }
         }
     }
 }
@@ -9103,6 +9191,14 @@ static void pp_expand_builtin(Preprocessor* pp, PPMacroId id, PPToken name, uint
                 const bool parenthesized = valid && token.kind == C_TOKEN_L_PAREN;
                 valid = parenthesized ? pp_read_token(pp, &token, &end) : valid;
                 valid = valid && token.kind == C_TOKEN_RAW_IDENTIFIER;
+                // A `defined` a macro expansion produced (#4854): clang's -Wexpansion-to-defined at its place,
+                // unless its operand came from the same expansion (a function-like macro's `defined(x)`, whose
+                // argument supplies x, is not warned). Token flags only, so a deferred-history replay agrees.
+                if (valid && (name.flags & BUSTER_PP_FROM_MACRO) != 0 && (token.flags & BUSTER_PP_FROM_MACRO) == 0)
+                {
+                    pp_diagnose_group(pp, PP_WARNING_EXPANSION_TO_DEFINED, name.location,
+                                      "macro expansion producing 'defined' has undefined behavior");
+                }
                 const bool defined = valid && pp_is_defined(pp, token.value);
                 if (defined)
                 {
@@ -11773,7 +11869,7 @@ static void pp_pragma_diagnostic(Preprocessor* pp, const PPTokens* tokens, uint3
             pp->warning_mappings[g] = *slot;
         }
         pp->diagnostic_depth = push ? pp->diagnostic_depth + 1 : pp->diagnostic_depth - 1;
-        pp->warnings_possible = UINT32_MAX;
+        pp->warnings_possible = UINT64_MAX;
         printed = true;
         if (begin + 1 < end)
         {
@@ -11813,7 +11909,7 @@ static void pp_pragma_diagnostic(Preprocessor* pp, const PPTokens* tokens, uint3
         {
             pp->warning_mappings[g] = pp_warning_group_named(g, (const char*)name + 2, length - 2) ? mapping : pp->warning_mappings[g];
         }
-        pp->warnings_possible = UINT32_MAX;
+        pp->warnings_possible = UINT64_MAX;
     }
     else
     {
@@ -15044,7 +15140,7 @@ static bool pp_initialize_once(Preprocessor* pp, const PPOptions* options, Inter
     pp->table = table;
     // No warning's command-line severity read yet, and each may be given (#2547).
     memset(pp->warning_commands, BUSTER_PP_COMMAND_UNREAD, sizeof(pp->warning_commands));
-    pp->warnings_possible = UINT32_MAX;
+    pp->warnings_possible = UINT64_MAX;
     // A deferred history records nothing until pp_history_ensure (PPOptions.defer_history); its run prints no
     // diagnostic (pp_run), but this setup's are printed, its fatal errors among them.
     pp->history_deferred = options->defer_history && !options->no_history && !options->show_includes;
