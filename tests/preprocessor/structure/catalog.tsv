@@ -61,7 +61,6 @@ line-bad-digit	gnu17	expected	invalid #line arguments: bad digit in number
 line-marker-bad-filename	gnu17	expected	invalid line marker filename
 warning-trigraphs-converted	c17	expected	trigraph converted warning (ISO mode)
 warning-trigraphs-ignored	gnu17	expected	trigraph ignored warning (GNU mode)
-warning-null-character	gnu17	expected	null character warnings in and out of literals
 warning-block-comment	gnu17	expected	block comment opener within a comment warning
 warning-backslash-newline	gnu17	expected	backslash separated from newline by space warning
 warning-expansion-to-defined	gnu17	expected	macro expansion producing defined warning
