@@ -305,6 +305,8 @@ struct CTapePiece
 #define BUSTER_C_TAPE_QUIET_INT_IN_BOOL_CONTEXT 0x8000u
 #define BUSTER_C_TAPE_QUIET_TAUTOLOGICAL_CONSTANT_COMPARE 0x10000u
 #define BUSTER_C_TAPE_QUIET_DEPRECATED_DECLARATIONS 0x20000u
+#define BUSTER_C_TAPE_QUIET_IGNORED_QUALIFIERS 0x80000u
+#define BUSTER_C_TAPE_QUIET_IGNORED_ATTRIBUTES 0x100000u
 
 // An asm statement's template assembled (#4247, CTapeRequest.assemble): its code's bytes, written to `bytes` (room for
 // `capacity`), and its references to the statement's asm goto labels, a 32-bit PC-relative field each at `offset` in
@@ -372,6 +374,10 @@ struct CTapeRequest
     bool unsigned_char;
     bool common;                     // -fcommon (#4251): a tentative definition of external linkage nothing initializes,
                                      // not weak, thread-local or in a named section, is a common symbol (SHN_COMMON)
+    bool function_sections;          // -ffunction-sections (#4251): each function's code in its own .text.<name> section
+    bool data_sections;              // -fdata-sections (#4251): each named object's bytes in its own
+                                     // .data.<name>/.bss.<name>/.rodata.<name> section (a named section's object
+                                     // keeps the section it names, as clang's does)
     uint8_t default_visibility;      // -fvisibility= (#4251): 0 default, 1 hidden (internal's too), 2 protected, as
                                      // predefines_default_visibility; a definition of external linkage without a
                                      // visibility of its own (an attribute's or a pragma's) takes it
@@ -498,6 +504,11 @@ struct CTapeRequest
     // The plain unit's (#4733): the default warnings the command can't print, the full pipeline's own verdict for each
     // (BUSTER_C_TAPE_QUIET_*); a leave for those alone is no leave.
     uint32_t quiet_families;
+    // Already-preprocessed input (#4251, a `.i` by suffix, never `-x c`'s): no predefines, command-line macros or
+    // forced includes reach the front, no builtin macro is registered and no directive but a line marker, `#line`
+    // and `#pragma` is taken, as the full pipeline keeps a preprocessed unit's macro names as identifiers. The
+    // driver zeroes those fields where it sets this; the front gates them too, for a direct caller.
+    bool preprocessed;
 };
 
 // CTapeRequest.assemble's function: the template assembled by assembler.c's asm_assemble, on a scratch arena of the
@@ -542,6 +553,15 @@ int c_tape_try_compile_g(const CTapeRequest* request);
 
 // The tests' entry to that unit: a compile at the windows' sizes given (0: the front's own).
 int c_tape_compile_g(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens);
+
+// The reporting variant with debug information (#4613): the path compiled a seventh time (c_tape_rg.c, both
+// BUSTER_TAPE_REPORT and BUSTER_TAPE_DWARF), for a -g unit the -g unit left for a warning the reporting variant
+// says (CTapeRequest.out_bail_reportable). It says the warning through CTapeRequest.say, as c_tape_try_compile_r
+// does, and writes the -g unit's object. What it can't say exactly it leaves (1), as the others do.
+int c_tape_try_compile_rg(const CTapeRequest* request);
+
+// The tests' entry to that unit: a compile at the windows' sizes given (0: the front's own).
+int c_tape_compile_rg(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens);
 
 // The stream variant (#4191, step 3 of #3817): the path compiled a third time (c_tape_stream.c), with its second sink
 // compiled in. Where the generator's x86 sink writes an instruction for a reduction, the stream sink writes an entry of

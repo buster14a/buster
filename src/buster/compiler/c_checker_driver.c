@@ -6495,12 +6495,13 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             const PPDiagnosticRecord* previous = pp->diagnostic_last;
                             const bool count_shift = (warning_flag & (CHECK_WARNING_SHIFT_COUNT_NEGATIVE | CHECK_WARNING_SHIFT_COUNT_OVERFLOW)) != 0;
                             // A shift with no graph node has no operand to read: its count's root comes from the parse tree (#4740).
+                            // Immediate where no walk presets the range (a deferred one's stash is the walk's to report): a
+                            // rejected unit's second reading reports past its first reading's stop here, node or none (#4740).
                             const uint32_t count_root = node < input->graph.count && input->graph.operand1[node] < input->graph.count ?
                                                         input->graph.tokens[input->graph.operand1[node]] :
                                                         token + 1 < parser->tokens.count ? check_common_operand_root_of(parser, token, token + 1) :
                                                         BUSTER_CHECK_NONE;
-                            const bool highlight_count = count_shift && count_root != BUSTER_CHECK_NONE &&
-                                                         (phase == PP_DIAGNOSTIC_RUNTIME || !(node < input->graph.count));
+                            const bool highlight_count = count_shift && count_root != BUSTER_CHECK_NONE && pp->diagnostic_range_count == 0;
                             if (highlight_count)
                             {
                                 check_semantic_range(parser, pp, count_root, true);
@@ -11745,6 +11746,15 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
         }
     }
     arena_pop_to(scratch, events_mark);
+    // The unit tokens this reading's view drops whole (check_driver_view_edit's DROP, not kept back as an
+    // operand the view scans): the common walk's token scans still warn at them in the unit (#4740).
+    uint8_t* dropped = valid && edited ? BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, count) : NULL;
+    for (uint32_t token = 0; dropped != NULL && token < count; token += 1)
+    {
+        dropped[token] = check_driver_view_edit(edits, casts, token, count) == CHECK_DRIVER_EDIT_DROP &&
+                         (casts == NULL || (casts[token] & CHECK_DRIVER_CAST_OPERAND) == 0);
+    }
+    valid &= !edited || dropped != NULL;
     // Where a reader's error stopped the first reading's walk (`stop`), the second's reports and warnings from there on,
     // which are its warnings alone: it has no error. (Not a repaired view's, whose reports' whitelist is the view's own
     // tokens': check_repair_input_report.) The new bodyless operand pass skips a suffix already published by the original reading.
@@ -11771,6 +11781,9 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
             errored[token] = flushed[token] != 0 && held ? 2 : flushed[token];
         }
         check_driver_default_error_warnings(parser, pp, &input, &stream, &types, &program, scratch);
+        check_common_view.dropped_parser = dropped != NULL ? unit : NULL;
+        check_common_view.dropped_input = dropped != NULL ? first_input : NULL;
+        check_common_view.dropped = dropped;
         check_driver_common_warnings(parser, pp, &input, &stream, &types, &program, errored != NULL ? errored : flushed, shifts, scratch);
         arena_pop_to(scratch, flushed_mark);
         round = CHECK_DRIVER_ROUND_DONE;
@@ -18487,6 +18500,9 @@ static uint32_t check_driver_tape_quiet(const PPOptions* options)
         { BUSTER_C_TAPE_QUIET_TAUTOLOGICAL_CONSTANT_COMPARE, CHECK_WARNING_ID_TAUTOLOGICAL_CONSTANT_COMPARE },
         { BUSTER_C_TAPE_QUIET_DEPRECATED_DECLARATIONS, CHECK_WARNING_ID_DEPRECATED_DECLARATIONS },
         { BUSTER_C_TAPE_QUIET_C23_EXTENSIONS, CHECK_WARNING_ID_C23_ATTRIBUTES },
+        { BUSTER_C_TAPE_QUIET_C23_EXTENSIONS, CHECK_WARNING_ID_C23_PARAMETER },
+        { BUSTER_C_TAPE_QUIET_IGNORED_QUALIFIERS, CHECK_WARNING_ID_IGNORED_QUALIFIERS },
+        { BUSTER_C_TAPE_QUIET_IGNORED_ATTRIBUTES, CHECK_WARNING_ID_IGNORED_ATTRIBUTES },
     };
     uint32_t bits = 0;
     if (options->semantic_warning_option_count != 0 || options->suppress_warnings)
@@ -20452,6 +20468,11 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // another link may take; a link's into its executable alone, which takes -fPIC and -fpic (#2101).
     const CheckRequestCode request_code = link ? CHECK_REQUEST_CODE_EXECUTABLE : emit_object ? CHECK_REQUEST_CODE_OBJECT : CHECK_REQUEST_CODE_NONE;
     const CheckRequestRefusal codegen = check_request_refusal(&request, NULL, request_code);
+    // -ffunction-sections/-fdata-sections (#4251) alone among the object options: the tape path takes them (each
+    // function's and each named object's own section), so a request they alone refuse is read and tried there
+    // below, and refused as before wherever the path leaves the unit or the command is not its single-file -c.
+    const bool sections_codegen = request_code != CHECK_REQUEST_CODE_NONE && request.codegen == NULL &&
+                                  (request.function_sections != NULL || request.data_sections != NULL);
     // Zero until pp_parse_options fills them, which a failed allocation or an option without its value skips.
     PPOptions options = { 0 };
     const char* path = 0;
@@ -20459,7 +20480,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     bool markers = false;
     const bool arguments_ready = filtered != NULL && inputs != NULL && libraries.names != NULL && libraries.directories != NULL && linker_ready;
     invalid_lanes |= pinned_cpus_seen && (!lanes->every_lane || pinned_cpu_count != lanes->lanes);
-    bool parsed = reserved && arguments_ready && linker_valid && !runtime_path_refused && !pie_conflict && codegen.error == CHECK_REQUEST_ACCEPTED && !missing_value &&
+    bool parsed = reserved && arguments_ready && linker_valid && !runtime_path_refused && !pie_conflict && (codegen.error == CHECK_REQUEST_ACCEPTED || sections_codegen) && !missing_value &&
                   !invalid_lanes && !invalid_id_order && !invalid_units_memory && !invalid_attested && !invalid_root_image && !invalid_helper_forms && !invalid_tier1_schedule && !invalid_tier1_passes && pp_parse_options((int)filtered_count, filtered, &options, &arena, &path, &output, &markers);
     // The language placed for the exemption decides nothing else: the command's options stay a C compile's, as without
     // it, and each unit's own (check_driver_assembly) are assembly's.
@@ -20500,6 +20521,12 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // Resolve the remaining request refusals before the archive probe or any source stream is opened: PIC/PIE,
     // instrumentation, ABI layouts and the language/target. The Tier 1 combination check has no source dependency.
     const CheckRequestRefusal refusal = parsed ? check_request_refusal(&request, &options, request_code) : codegen;
+    // The deferred object refusal (#4251): nothing else refuses the request, and it is a single C file's -c
+    // (not a link's, not -S's, not several units'), so the tape path is tried with the options below and the
+    // refusal is said where the path leaves the unit.
+    const bool sections_deferred = parsed && sections_codegen && !link && !emit_assembly && input_count == 1 && !mixed_inputs &&
+                                   input_kinds[0].kind == CHECK_DRIVER_INPUT_C && !input_kinds[0].preprocessed &&
+                                   check_request_refusal_without_sections(&request, &options, request_code).error == CHECK_REQUEST_ACCEPTED;
     const bool invalid_tier1 = !lanes->tier1 && (lanes->tier1_strict || tier1_report || lanes->tier1_refusals != NULL || lanes->tier1_no_rematerialize ||
                                                tier1_gvn || lanes->tier1_no_lifetimes || lanes->tier1_no_inline || lanes->tier1_no_hold || tier1_schedule_seen || tier1_passes_seen || tier1_sweeps_seen);
     const bool libraries_ready = !parsed || refusal.error != CHECK_REQUEST_ACCEPTED || !link || mixed_inputs || libraries.count == 0 ||
@@ -20507,7 +20534,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // The sources are read, standard input's to its end, only for a request accepted so far (#4223): a refusal known
     // already (the request's, Tier 1's options without --tier1, -S's mixed inputs, a missing input) is said below without
     // waiting for input that a caller may keep open.
-    const bool sources_wanted = parsed && libraries_ready && !inputs_missing && refusal.error == CHECK_REQUEST_ACCEPTED && !invalid_tier1 &&
+    const bool sources_wanted = parsed && libraries_ready && !inputs_missing && (refusal.error == CHECK_REQUEST_ACCEPTED || sections_deferred) && !invalid_tier1 &&
                                 !(emit_assembly && mixed_inputs);
     Arena stream_arena = { 0 };
     if (lean_arenas && reserved && sources_wanted)
@@ -20717,7 +20744,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     {
         fprintf(stderr, "error: cannot specify '-no-pie' along with '-static-pie'\n");
     }
-    else if (codegen.error != CHECK_REQUEST_ACCEPTED)
+    else if (codegen.error != CHECK_REQUEST_ACCEPTED && !sections_deferred)
     {
         fprintf(stderr, "error: ");
         check_request_describe(stderr, &codegen);
@@ -20737,7 +20764,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // opened: the instrumentation's, decided from the resolved predefines rather than from an enabling option, which a
     // later -fno-sanitize= or -fno-openmp may have cancelled, then position-independent code (but in a link's
     // executable, #2101), the layouts and the language and target.
-    else if (refusal.error != CHECK_REQUEST_ACCEPTED)
+    else if (refusal.error != CHECK_REQUEST_ACCEPTED && !sections_deferred)
     {
         fprintf(stderr, "error: ");
         check_request_describe(stderr, &refusal);
@@ -20807,10 +20834,14 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         // (#4251: -M and -MM alone never reach this: they are -E's action (main_preprocessing), as clang's -M implies
         // -E, and options.dependencies.only is never set here.)
         // (#4251: a command reaches this only once check_request_refusal has accepted it, which refuses, wherever code is
-        // emitted, the sanitizers, coverage, OpenMP, -fblocks, -ffunction-sections, -fdata-sections, -fshort-enums,
-        // -fpack-struct and -fshort-wchar: none of them is a term here. -fno-omit-frame-pointer isn't either: the path's
+        // emitted, the sanitizers, coverage, OpenMP, -fblocks, -fshort-enums,
+        // -fpack-struct and -fshort-wchar: none of them is a term here. -ffunction-sections/-fdata-sections reach
+        // it only deferred (sections_deferred above): the path's own sections on a single-file -c, the refusal
+        // where it leaves the unit. -fno-omit-frame-pointer isn't either: the path's
         // every function keeps rbp as its frame's pointer (tape_cc_function's prologue), whatever the option says. Nor
-        // is an assembly unit: a single input goes to the path only as C, and each of several by its own kind.)
+        // is an assembly unit: a single input goes to the path only as C, and each of several by its own kind. An
+        // assembly (.S) input is the driver-assembler's, never this C front's, so options.assembly needed no term
+        // here; a preprocessed (.i) one is C the front reads with no macro table (#4251, below).)
         // (-v's lines are the full pipeline's preprocessing's, pp_driver_verbose: a command with it is the full
         // pipeline's, #4738.)
         // (-shared without -fPIC or -fpic is the full pipeline's, whose link refuses the objects' absolute and PC-relative
@@ -20819,7 +20850,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         // (--lanes N asks for one unit's compile on N lanes, the full pipeline's; of several units it is how many compile
         // at once, by either path.)
         const bool tape_single = tape_command && input_count == 1 && !mixed_inputs && input_kinds[0].kind == CHECK_DRIVER_INPUT_C &&
-                                 !input_kinds[0].preprocessed && (!lanes->every_lane || lanes->lanes <= 1);
+                                 (!lanes->every_lane || lanes->lanes <= 1);
         // A link (#3817) takes the path's objects by the foreign objects' link (check_driver_mixed_link), which has the
         // objects' own debug information: with -g it stays the full pipeline's.
         const bool tape_link = tape_command && link && !source_rows && libraries.arguments != NULL;
@@ -20885,6 +20916,22 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 // otherwise, runs through it too: the checks that ask are checks of the pipe's thread.
                 const char* const tape_piped = tape_pipe ? getenv("BUSTER_TEST_TAPE_PIPED") : NULL;
                 CTapeRequest tape_request = check_driver_tape_request(&options, &tape_search, predef_buf, predef_len, flt_eval_method, unwind_tables, quiet);
+                // Already-preprocessed input (#4251): its text was expanded where it was made, so the front gets no
+                // predefines (and no --predefines file), no command-line macros and no forced includes, and
+                // registers no builtin macro; its line markers are the front's #line handling without flags' system
+                // region lost. A directive but those leaves the unit to the full pipeline there.
+                if (input_kinds[0].preprocessed)
+                {
+                    tape_request.preprocessed = true;
+                    tape_request.predefines_text = NULL;
+                    tape_request.predefines_length = 0;
+                    tape_request.predefines_path = NULL;
+                    tape_request.flt_eval_method = 0;
+                    tape_request.macros = NULL;
+                    tape_request.macro_count = 0;
+                    tape_request.includes = NULL;
+                    tape_request.include_count = 0;
+                }
                 if (defer_search)
                 {
                     tape_request.prepare_search = check_driver_tape_prepare_search;
@@ -20916,6 +20963,9 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 tape_request.object_sink_context = &tape_assembly;
                 tape_request.object_memory = link ? check_driver_tape_object : NULL;
                 tape_request.linked = link;
+                // -ffunction-sections/-fdata-sections (#4251): the deferred refusal's options, the path's alone.
+                tape_request.function_sections = sections_deferred && request.function_sections != NULL;
+                tape_request.data_sections = sections_deferred && request.data_sections != NULL;
                 tape_request.object_context = &tape_object;
                 // Before the link, its tables go back: the link's memory is its own.
                 tape_request.release = release || link;
@@ -20926,18 +20976,22 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 tape_status = __builtin_expect(check_driver_tape_streams != NULL, 0) ? c_tape_stream_compile(&tape_request, check_driver_tape_stream_reader, check_driver_tape_streams) :
                               source_rows ? c_tape_try_compile_g(&tape_request) :
                               tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL ? c_tape_try_compile_w(&tape_request) : c_tape_try_compile(&tape_request);
-                if (tape_status == 1 && tape_reportable && !source_rows && check_driver_tape_streams == NULL &&
+                if (tape_status == 1 && tape_reportable && check_driver_tape_streams == NULL &&
                     (tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL ? check_driver_tape_wall_reports(&options) : check_driver_tape_reports(&options)))
                 {
                     // The unit again by the reporting variant (c_tape_r.c), which says the warning and writes the
                     // object; what it can't say exactly it leaves, with its own reason, for the full pipeline. It
                     // runs on this thread alone: a piped compile's windows (BUSTER_TEST_TAPE_PIPED, below) are those
-                    // of the plain unit's read, which is the read the pipe carried.
+                    // of the plain unit's read, which is the read the pipe carried. With -g, the reporting variant
+                    // with debug information (c_tape_rg.c, #4613) writes the -g unit's object; a -Wall command
+                    // with -g never reaches here (tape_command above leaves it to the full pipeline whole). A link
+                    // with -g stays the full pipeline's likewise (tape_link above).
                     tape_request.out_bail_reportable = NULL;
                     tape_request.say = check_driver_tape_say;
                     tape_request.say_context = &tape_said;
                     // (Under -Wall, the -Wall variant that reports, c_tape_wr.c, #4647.)
-                    tape_status = tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL ? c_tape_try_compile_wr(&tape_request) : c_tape_try_compile_r(&tape_request);
+                    tape_status = source_rows ? c_tape_try_compile_rg(&tape_request) :
+                                  tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL ? c_tape_try_compile_wr(&tape_request) : c_tape_try_compile_r(&tape_request);
                 }
                 if (tape_status != 0)
                 {
@@ -20995,7 +21049,16 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 }
             }
         }
-        if (tape_status == 1)
+        if (tape_status == 1 && sections_deferred)
+        {
+            // The path left the unit (#4251): the full pipeline refuses these options where code is emitted, so
+            // its refusal is the command's, as before the path took them at all.
+            fprintf(stderr, "error: ");
+            check_request_describe(stderr, &refusal);
+            fprintf(stderr, "\n");
+            result = 1;
+        }
+        else if (tape_status == 1)
         {
             Arena full_arena = { 0 };
             Arena full_scratch = { 0 };
