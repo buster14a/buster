@@ -191,6 +191,7 @@ static const char* check_driver_input_message(CheckInputMessage message)
         case CHECK_INPUT_CLEANUP_PARAMETERS: result = "'cleanup' function must take 1 parameter"; break;
         case CHECK_INPUT_CLEANUP_TYPE: result = "'cleanup' function parameter has incompatible type"; break;
         case CHECK_INPUT_CLEANUP_ARGUMENTS: result = "'cleanup' attribute takes one argument"; break;
+        case CHECK_INPUT_CLEANUP_EXCEPTIONS: result = "unsupported: a 'cleanup' variable with -fexceptions (its landing pad, which runs it when the frame is unwound, isn't implemented)"; break;
         case CHECK_INPUT_WEAK_LINKAGE: result = "weak declaration cannot have internal linkage"; break;
         case CHECK_INPUT_ALIAS_DEFINITION: result = "definition cannot also be an alias"; break;
         case CHECK_INPUT_IFUNC_DEFINITION: result = "definition cannot also be an ifunc"; break;
@@ -18864,7 +18865,8 @@ static uint32_t check_driver_tape_feature(void* context, uint32_t query, const u
         for (uint32_t i = 0; info != NULL && i < info->attributes_length; i += 1)
         {
             const char letter = info->attributes[i];
-            marks |= letter == 'c' || letter == 'U' ? BUSTER_C_TAPE_LIBRARY_PURE : 0u;
+            // ('g' is const but under strict floating-point exceptions, which the full pipeline reads as 'c': rint, #4728.)
+            marks |= letter == 'c' || letter == 'g' || letter == 'U' ? BUSTER_C_TAPE_LIBRARY_PURE : 0u;
             marks |= letter == 'r' ? BUSTER_C_TAPE_LIBRARY_NORETURN : 0u;
             if ((letter == 'p' || letter == 'P' || letter == 's' || letter == 'S') && i + 2u < info->attributes_length && info->attributes[i + 1u] == ':')
             {
@@ -19199,6 +19201,7 @@ static CTapeRequest check_driver_tape_request(const PPOptions* options, const PP
         .includes = options->includes,
         .include_count = options->include_count,
         .pic = options->predefines.pic != BUSTER_PREDEFINES_PIC_OFF,
+        .exceptions = options->predefines.exceptions,
         .unwind_tables = unwind_tables,
         .unsigned_char = options->predefines.char_unsigned,
         .common = options->predefines.common,
