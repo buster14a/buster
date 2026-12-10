@@ -280,6 +280,8 @@ struct TapeCompiled
 
     const TapeIdents* identifiers; // Tape.names: the unit's identifiers (c_tape.c poisons `idents`)
     TapeArena* arena;
+    bool strings_unmerged;       // a literal with an embedded NUL is in .rodata.str1.1: the section carries no merge
+                                 // flags in this object, as a merging linker would split it there (#4849)
     bool unwind_tables;
     bool common;               // CTapeRequest.common: the tentative objects that stay so are common symbols
     uint8_t default_visibility; // CTapeRequest.default_visibility, of the definitions without one of their own
@@ -610,8 +612,8 @@ static const TapeElfSection tape_elf_sections[TAPE_ELF_SECTIONS_PATCH] = {
     [TAPE_ELF_RODATA] = { ".rodata", SHT_PROGBITS, SHF_ALLOC, 16, 0 },
     [TAPE_ELF_RELA_RODATA] = { ".rela.rodata", SHT_RELA, SHF_INFO_LINK, 8, 24 },
     // SHF_MERGE|SHF_STRINGS (#4849), as full pipeline and clang write it: identical literals (and suffixes) merge
-    // across objects at link time. A literal with an embedded NUL leaves the path instead (tape_cc_store_literal),
-    // as a merging linker would split it there.
+    // across objects at link time. A unit with a literal holding an embedded NUL writes this section unmerged
+    // (tape_cc_store_literal marks it), as a merging linker would split that literal there.
     [TAPE_ELF_STRINGS] = { ".rodata.str1.1", SHT_PROGBITS, SHF_ALLOC | SHF_MERGE | SHF_STRINGS, 1, 1 },
     [TAPE_ELF_DATA] = { ".data", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, 16, 0 },
     [TAPE_ELF_RELA_DATA] = { ".rela.data", SHT_RELA, SHF_INFO_LINK, 8, 24 },
@@ -1741,6 +1743,12 @@ static bool tape_object_finish(TapeCompiled* compiled)
             headers[e].sh_size = sizes[e];
             headers[e].sh_addralign = align;
             headers[e].sh_entsize = section->entry_size;
+            if (e == TAPE_ELF_STRINGS && compiled->strings_unmerged)
+            {
+                // An embedded-NUL literal (#4849): unmerged here only, as the full pipeline writes it.
+                headers[e].sh_flags = SHF_ALLOC;
+                headers[e].sh_entsize = 0;
+            }
             if (section->type == SHT_RELA)
             {
                 headers[e].sh_link = TAPE_ELF_SYMTAB;

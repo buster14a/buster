@@ -16662,6 +16662,8 @@ static bool tape_cc_snap_eligible(const TapeCC* cc)
     if (cc->wide_offset_count != 0) { rej |= 1u << 14; }
     if (cc->f80_count > 1u) { rej |= 1u << 15; }
     if (cc->cleanups != NULL || cc->pretty != NULL || cc->vlas != NULL || cc->overaligned_locals != 0) { rej |= 1u << 16; }
+    // The snapshot doesn't hold an unmerged strings section's mark (#4849).
+    if (obj->strings_unmerged) { rej |= 1u << 17; }
     if (cc->member_bucket_mask > 2047u) { rej |= 1u << 18; }
     if (cc->type_count > 8192u) { rej |= 1u << 19; }
     if (cc->enum_type_count > 1024u) { rej |= 1u << 20; }
