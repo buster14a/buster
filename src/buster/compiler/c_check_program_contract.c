@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// Expression-scoped scalar contraction (#1239), included by c_check_program_lower.c. The checked source tree still
-// distinguishes a product's value from a stored result: only the former can be consumed by a sum's FMA. The shared
-// matcher also keeps the ordinary binary batch/templates from emitting an unfused copy. No graph is rewritten, no
-// operand is evaluated twice, and the existing exact x86 row is carried through both native tiers.
+// Expression-scoped contraction (#1239 scalars, #4803 GNU vectors), included by c_check_program_lower.c. The
+// checked source tree still distinguishes a product's value from a stored result: only the former can be
+// consumed by a sum's FMA. One planner (check_lower_contract_plan) serves the scalar and vector producers;
+// the matcher also keeps the ordinary binary batch/templates from emitting an unfused copy. No graph is
+// rewritten, no operand is evaluated twice, and the existing exact x86 rows are carried through both tiers.
 //
 // Clang 23's `on` contracts during expression emission; `fast` instead marks ordinary operations for its optimizer,
 // whose -O0 pipeline leaves them separate. This lowering follows that -O0 contract. The explicit task walk retains
@@ -16,6 +17,9 @@ struct CheckLowerContract
     uint32_t product;
     uint32_t wrapper;
     uint8_t class;
+    uint32_t bytes;
+    uint8_t element;
+    bool vector;
     bool right;
     bool negative_product;
     bool negative_addend;
@@ -174,16 +178,33 @@ static CheckLowerContract check_lower_contract_plan(const CheckLowerWriter* writ
     const bool subtract = op == CHECK_OP_SUBTRACT || op == CHECK_OP_SUBTRACT_ASSIGN;
     const uint64_t fused = BUSTER_X86_FEATURE(FMA) | BUSTER_X86_FEATURE(AVX512F);
     CheckLowerContract plan = { .product = BUSTER_CHECK_NONE };
-    if (arithmetic && (writer->target.features & fused) != 0 && check_graph_fp_contract(graph, node) == BUSTER_CHECK_FP_CONTRACT_ON)
+    if (arithmetic && (writer->target.features & fused) != 0 && check_graph_fp_contract(graph, node) != 0)
     {
+        const TypeTable* types = program->types;
         const TypeId type = update ? stream->conversions[node].operands[0].type : check_stream_type(stream, node);
         const uint8_t class = check_lower_class(writer, type);
         const bool scalar = class == BUSTER_TYPED_CLASS_F32 || class == BUSTER_TYPED_CLASS_F64;
+        // A GNU vector of float or double elements, of a width a packed FMA row reaches at this target
+        // (#4803): half-precision and bf16 elements, a splat operand, and a 64-byte vector at a VEX-only
+        // target keep the unfused rows (check_vector_contract_vector_forms).
+        const CheckVectorElement element = class == BUSTER_TYPED_CLASS_VECTOR && !check_lower_transport_type(types, type) ?
+                                               check_vector_lower_element(types, type) :
+                                               (CheckVectorElement){ 0 };
+        const uint32_t bytes = element.bytes != 0 ? check_lower_vector_bytes(types, type) : 0;
+        const bool vector = (element.bytes == 4 || element.bytes == 8) && element.floating && bytes >= element.bytes &&
+                            (bytes == 4 || bytes == 8 || bytes == 16 || bytes == 32 || bytes == 64) &&
+                            check_vector_contract_vector_forms(&writer->target, bytes);
+        // Clang's `fast` contracts a scalarized vector of under 16 bytes during DAG lowering, where a
+        // scalar or a wide vector's contraction is its optimizer's (#4803's v2f lanes): `on` contracts all.
+        const bool contract_ok = check_graph_fp_contract(graph, node) == BUSTER_CHECK_FP_CONTRACT_ON ||
+                                 (vector && bytes < 16 && check_graph_fp_contract(graph, node) == BUSTER_CHECK_FP_CONTRACT_FAST);
         const bool folded = check_stream_constant_kind(stream, node) == CHECK_CONSTANT_FLOATING &&
                             (check_stream_flags(stream, node) & (BUSTER_CHECK_SIDE_EFFECT | BUSTER_CHECK_FP_ENVIRONMENT)) == 0;
-        const bool same = scalar && check_lower_class(writer, stream->conversions[node].operands[0].type) == class &&
-                          check_lower_class(writer, stream->conversions[node].operands[1].type) == class;
-        for (uint32_t side = update ? 1 : 0; same && !folded && side < 2 && plan.product == BUSTER_CHECK_NONE; side += 1)
+        const bool same = (scalar && check_lower_class(writer, stream->conversions[node].operands[0].type) == class &&
+                           check_lower_class(writer, stream->conversions[node].operands[1].type) == class) ||
+                          (vector && check_lower_vector_bytes(types, stream->conversions[node].operands[0].type) == bytes &&
+                           check_lower_vector_bytes(types, stream->conversions[node].operands[1].type) == bytes);
+        for (uint32_t side = update ? 1 : 0; same && contract_ok && !folded && side < 2 && plan.product == BUSTER_CHECK_NONE; side += 1)
         {
             const uint32_t wrapper = side == 0 ? graph->operand0[node] : graph->operand1[node];
             uint32_t product = wrapper;
@@ -193,17 +214,25 @@ static CheckLowerContract check_lower_contract_plan(const CheckLowerWriter* writ
                 negative ^= graph->ops[product] == CHECK_OP_NEGATIVE;
                 product = check_lower_contract_child(writer, product, class);
             }
-            if (product < node && graph->ops[product] == CHECK_OP_MULTIPLY && check_graph_fp_contract(graph, product) == BUSTER_CHECK_FP_CONTRACT_ON &&
+            if (product < node && graph->ops[product] == CHECK_OP_MULTIPLY &&
+                (check_graph_fp_contract(graph, product) == BUSTER_CHECK_FP_CONTRACT_ON ||
+                 (vector && bytes < 16 && check_graph_fp_contract(graph, product) == BUSTER_CHECK_FP_CONTRACT_FAST)) &&
                 check_lower_class(writer, check_stream_type(stream, product)) == class &&
                 check_lower_class(writer, stream->conversions[product].operands[0].type) == class &&
                 check_lower_class(writer, stream->conversions[product].operands[1].type) == class)
             {
-                if (check_lower_contract_runtime_product(writer, product))
+                // Clang scalarizes a vector of 4 or 8 bytes and folds a negation into its per-lane
+                // subtraction FMA, whose NaN keeps its sign; the explicit negation above would flip
+                // it, and Tier 0 has no subtraction FMA row to fold into, so those stay unfused.
+                if (check_lower_contract_runtime_product(writer, product) && !(vector && bytes < 16 && (negative || (subtract && side == 0))))
                 {
                     plan = (CheckLowerContract){
                         .product = product,
                         .wrapper = wrapper,
                         .class = class,
+                        .bytes = bytes,
+                        .element = element.bytes,
+                        .vector = vector,
                         .right = side != 0,
                         .negative_product = negative,
                         .negative_addend = subtract && side == 0,
@@ -220,6 +249,17 @@ static bool check_lower_contract_candidate(const CheckLowerWriter* writer, uint3
     return check_lower_contract_plan(writer, node).product != BUSTER_CHECK_NONE;
 }
 
+// A contracted vector operand's negation: the sign-bit row of check_lower_vector_operation's NEGATIVE (the
+// operand on the vector stack, the sign constant pushed after it), where a scalar's is a typed NEG. Pushed
+// before the operand it negates, as that row's row, constant, operand order.
+static void check_lower_contract_vector_negate(CheckLowerWriter* writer, TypeId vector)
+{
+    const CheckVectorElement element = check_vector_lower_element(writer->program->types, vector);
+    check_lower_vector_row(writer, CHECK_OP_NEGATIVE, vector, 0);
+    check_lower_instruction(writer, BUSTER_TYPED_CONST, element.bytes == 8 ? BUSTER_TYPED_CLASS_U64 : BUSTER_TYPED_CLASS_U32,
+                            element.bytes == 8 ? UINT64_C(0x8000000000000000) : UINT64_C(0x80000000));
+}
+
 // Continue down a previously matched wrapper chain. Its task holds the product identity and the already-combined
 // sign. A comma's discarded operand (or a selected conditional's condition) runs before the next wrapper. At the
 // product, only its two operands are emitted; its multiplication is the consuming row's single fused rounding.
@@ -231,10 +271,20 @@ static void check_lower_contract_product(CheckLowerWriter* writer, uint32_t node
     const uint8_t class = check_lower_class(writer, check_stream_type(stream, product));
     if (node == product)
     {
-        check_lower_operand(writer, product, 1, false, stream->conversions[product].operands[1].type);
-        if (negative)
+        if (negative && class == BUSTER_TYPED_CLASS_VECTOR)
         {
-            check_lower_instruction(writer, BUSTER_TYPED_NEG, class, 0);
+            // The first operand is negated where the scalar NEG negates it: on top of the stack, before
+            // the second operand is pushed above it.
+            check_lower_operand(writer, product, 1, false, stream->conversions[product].operands[1].type);
+            check_lower_contract_vector_negate(writer, stream->conversions[product].operands[0].type);
+        }
+        else
+        {
+            check_lower_operand(writer, product, 1, false, stream->conversions[product].operands[1].type);
+            if (negative)
+            {
+                check_lower_instruction(writer, BUSTER_TYPED_NEG, class, 0);
+            }
         }
         check_lower_operand(writer, product, 0, false, stream->conversions[product].operands[0].type);
     }
@@ -266,7 +316,8 @@ static bool check_lower_contract(CheckLowerWriter* writer, uint32_t node, bool u
     {
         const CheckStream* stream = writer->program->stream;
         Tier0Operation row;
-        const char* reason = check_vector_contract_row(&writer->target, plan.class, plan.right, &row);
+        const char* reason = plan.vector ? check_vector_contract_vector_row(&writer->target, plan.element, plan.bytes, plan.right, &row) :
+                                           check_vector_contract_row(&writer->target, plan.class, plan.right, &row);
         if (reason != NULL)
         {
             check_lower_unsupported(writer, reason);
@@ -276,7 +327,11 @@ static bool check_lower_contract(CheckLowerWriter* writer, uint32_t node, bool u
             check_lower_instruction(writer, BUSTER_TYPED_X86, plan.class, check_lower_operation_index(writer, &row));
             if (!plan.right)
             {
-                if (plan.negative_addend)
+                if (plan.negative_addend && plan.vector)
+                {
+                    check_lower_contract_vector_negate(writer, stream->conversions[node].operands[1].type);
+                }
+                else if (plan.negative_addend)
                 {
                     check_lower_instruction(writer, BUSTER_TYPED_NEG, plan.class, 0);
                 }

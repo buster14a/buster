@@ -3566,6 +3566,55 @@ static void ir_simd_typed_test_fma(IrTestTally* tally)
         }
     }
     ir_test_expect(tally, decodes == 3 * 2 * 3, "every FMA row decodes at every target with FMA");
+    // The packed vector contraction rows (#4803, check_vector_contract_vector_row): of float and double
+    // vectors of 16, 32 and 64 bytes, each way round, at the same targets. A row exists exactly where a
+    // packed form reaches (EVEX's at AVX512F, VL for 16 and 32 bytes; VEX's at AVX+FMA to 32 bytes), only
+    // its forms the target carries, its destination the product's second operand and the copy to
+    // VECTOR(0); the IR decoder leaves it a machine row, as the elementwise packed FMA's.
+    for (uint32_t t = 0; parsed && t < 4; t += 1)
+    {
+        for (uint32_t d = 0; d < 2; d += 1)
+        {
+            for (uint32_t w = 0; w < 3; w += 1)
+            {
+                const uint32_t bytes = w == 0 ? 16 : w == 1 ? 32 : 64;
+                for (uint32_t shape = 0; shape < 2; shape += 1)
+                {
+                    Tier0Operation row;
+                    const char* reason = check_vector_contract_vector_row(&targets[t], d == 0 ? 4 : 8, bytes, shape == 1, &row);
+                    char description[192];
+                    snprintf(description, sizeof(description), "%s: the %s %u-byte vector contraction row is %s", names[t], d == 0 ? "float" : "double", bytes,
+                             shape == 1 ? "right-hand" : "left-hand");
+                    const bool available = check_vector_contract_vector_forms(&targets[t], bytes);
+                    ir_test_expect(tally, (reason == NULL) == available, description);
+                    if (reason != NULL)
+                    {
+                        continue;
+                    }
+                    const uint8_t v0 = BUSTER_TIER0_ROLE_VECTOR(0);
+                    const uint8_t v1 = BUSTER_TIER0_ROLE_VECTOR(1);
+                    const uint8_t v2 = BUSTER_TIER0_ROLE_VECTOR(2);
+                    const X86Instruction* product = &row.records[0];
+                    const X86Instruction* copy = &row.records[1];
+                    const bool roles = product->reg == (shape == 1 ? v2 : v1) && product->vvvv == (shape == 1 ? v1 : v0) && product->rm == (shape == 1 ? v0 : v2) &&
+                                       copy->reg == v0 && copy->rm == product->reg && product->vvvv != 0;
+                    const uint64_t needed = x86_target_requirement(product->form) & ~BUSTER_X86_TARGET_KNOWN;
+                    const uint64_t move_needed = x86_target_requirement(copy->form) & ~BUSTER_X86_TARGET_KNOWN;
+                    const bool shaped = row.result_class == BUSTER_TYPED_CLASS_VECTOR && row.result_bytes == bytes && row.record_count == 2 &&
+                                        row.operand_count == 3 && roles && (needed & ~targets[t].features) == 0 && (move_needed & ~targets[t].features) == 0;
+                    snprintf(description, sizeof(description), "%s: the %s %u-byte vector contraction row has its operands, roles and forms", names[t],
+                             d == 0 ? "float" : "double", bytes);
+                    ir_test_expect(tally, shaped, description);
+                    IrSimdTypedOperation decoded;
+                    memset(&decoded, 0xa5, sizeof(decoded));
+                    const IrSimdTypedStatus status = ir_simd_typed_row(&row, targets[t].features, &decoded);
+                    snprintf(description, sizeof(description), "%s: the %s %u-byte vector contraction row stays the IR's machine row", names[t],
+                             d == 0 ? "float" : "double", bytes);
+                    ir_test_expect(tally, !(status == IR_SIMD_TYPED_OK && decoded.fma), description);
+                }
+            }
+        }
+    }
     // IR_FMA's semantics against the hardware's.
     static const uint64_t doubles[16] = { 0x7ff8000000000001, 0xfff8000000000002, 0x7ff0000000000003, 0x7ff0000000000000, 0xfff0000000000000, 0, 0x8000000000000000,
                                           0x3ff0000000000000, 0x4000000000000000, 0xbff8000000000000, 0x0000000000000001, 0x7fefffffffffffff, 0x3ff0000000000001,
