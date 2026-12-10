@@ -681,7 +681,9 @@ static bool check_common_conversion_changes(const TypeTable* types, TypeId sourc
         }
         else
         {
-            changes = target_width < 128 && source_width < 128 ? original != target_value : (unsigned __int128)original != bits;
+            // The converted value, sign-extended where the target is signed: a 128-bit source's 2^63 changes in a 64-bit
+            // signed target though its low bits are its own (#4750).
+            changes = original != target_value;
         }
     }
     return changes;
@@ -9627,6 +9629,20 @@ static void check_common_floating_conversion(const Parser* parser, Preprocessor*
     }
 }
 
+// Where clang reports the implicit conversion of `source` when it is a C-style cast (#4788): the cast's `(` (its
+// CastExpr getExprLoc), though the cast node's own token is its `)`. Implicit conversions and static selections
+// preserve the written expression, so they are peeled as check_common_bool_expression peels them, which stops at
+// the explicit cast. Any other source keeps its own token.
+static uint32_t check_common_conversion_place(const Parser* parser, const CheckGraph* graph, uint32_t source)
+{
+    const uint32_t expression = check_common_bool_expression(graph, source);
+    const uint32_t token = expression < graph->count ? graph->tokens[expression] : BUSTER_CHECK_NONE;
+    const uint32_t opener = expression < graph->count && graph->ops[expression] == CHECK_OP_CAST && token < parser->tokens.count &&
+                            parser->tree.roles[token] == PARSE_ROLE_CLOSE_CAST ? check_common_cast_opener(parser, token) : BUSTER_CHECK_NONE;
+    const uint32_t result = opener != BUSTER_CHECK_NONE ? opener : source < graph->count ? graph->tokens[source] : BUSTER_CHECK_NONE;
+    return result;
+}
+
 // Where clang reports the conversion of a const object's read `read` (#4584), its expression's getExprLoc: a member's
 // name; a subscript's base's (the operand that is an array or a pointer, either order), whose implicit conversion starts
 // where it does, at the parentheses around it too; a name's own token.
@@ -9692,7 +9708,15 @@ static void check_common_conversion_leaf(const Parser* parser, Preprocessor* pp,
             bool target_signed = false;
             check_common_integer(types, value->type, &source_width, &source_signed);
             check_common_integer(types, target, &target_width, &target_signed);
-            check_common_number(original, sizeof(original), check_common_integer_value(value, source_width, source_signed));
+            // (An unsigned 128-bit value past __int128's range is printed whole, #4750, not as its signed bits.)
+            if (source_signed)
+            {
+                check_common_number(original, sizeof(original), check_common_integer_value(value, source_width, source_signed));
+            }
+            else
+            {
+                check_common_integer_text(original, sizeof(original), value->integer & check_action_mask(source_width), false);
+            }
             check_common_number(changed, sizeof(changed), converted);
             const char* original_text = original;
             const char* changed_text = changed;
@@ -9714,7 +9738,7 @@ static void check_common_conversion_leaf(const Parser* parser, Preprocessor* pp,
             const bool read = check_stream_constant_kind(stream, source) == CHECK_CONSTANT_ADDRESS ||
                               (op == CHECK_OP_SUBSCRIPT && value->constant_kind == CHECK_CONSTANT_INTEGER);
             const uint32_t token = condition < graph->count ? graph->tokens[condition] : read ? check_common_read_location(parser, graph, stream, types, source) :
-                                                                                         graph->tokens[source];
+                                                                                         check_common_conversion_place(parser, graph, source);
             // A same-width conversion is clang's Diag, at once, as its full expression completes (a literal's place).
             const bool body = !width && check_common_function_end(parser, token) != token;
             const uint32_t publication = body ? check_common_function_boundary(parser, token) :
@@ -9740,7 +9764,8 @@ static void check_common_conversion_leaf(const Parser* parser, Preprocessor* pp,
         // casts and folded arithmetic belong to other floating-conversion groups.
         const uint32_t publication = at_once != BUSTER_CHECK_NONE ? at_once : check_common_full_expression_end(parser, &input->graph, parents, source);
         const uint32_t literal = check_common_bool_expression(&input->graph, source);
-        check_common_floating_conversion(parser, pp, input, types, spell, input->graph.tokens[literal], value, target, publication, false, scratch);
+        check_common_floating_conversion(parser, pp, input, types, spell, check_common_conversion_place(parser, &input->graph, literal), value, target,
+                                         publication, false, scratch);
     }
 }
 

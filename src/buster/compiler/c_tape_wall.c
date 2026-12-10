@@ -125,6 +125,9 @@ struct TapeWall
     uint32_t last_set;         // the name whose setting by the last assignment, ++ or -- counted a read (0: none)
     uint32_t target_counted;   // the name just read is an assignment's target whose setting counted a read
     uint32_t jumps;            // the returns, breaks and gotos read
+    uint8_t goto_reached;      // a goto or a label's address in code something reaches: a label may be reached (#4731)
+    uint8_t top_entry;         // the function body's outermost statement now open began in code nothing reaches
+    uint8_t tail_dead;         // the function's rest is code nothing reaches, its labels too (#4731)
     uint32_t families;         // the families the command turns on (CTapeRequest.wall_families)
     uint32_t truths;           // a comparison's operands that are truths, 1 the left's and 2 the right's, while it reduces
     uint32_t tokens;           // a token at file scope was read: the unit isn't empty (-Wempty-translation-unit)
@@ -152,6 +155,15 @@ struct TapeWall
 };
 
 static void tape_wall_set(TapeCC* cc, uint32_t ident, bool address);
+
+// Whether a write now reaches what follows, for -Wuninitialized (#4731): not in code the generator doesn't keep (a
+// short circuit's or a ?:'s operand it doesn't evaluate, a constant condition's branch never taken, sizeof's or typeof's
+// operand) nor in code no way reaches (after a return, a goto, a break or a continue, before a switch's first case). The
+// full pipeline's flow analysis discards such a write; one the generator can't tell (`if (c && 0)`) still counts.
+static inline bool tape_wall_reaches(const TapeCC* cc)
+{
+    return (cc->dead | cc->unreachable | cc->unevaluated | cc->wall->tail_dead) == 0;
+}
 
 // Whether the command turns on any of the families `bits` (BUSTER_C_TAPE_WALL_*): the variant leaves for those alone.
 static inline bool tape_wall_on(const TapeCC* cc, uint32_t bits)
@@ -242,11 +254,13 @@ static uint32_t tape_wall_used(TapeCC* cc, uint32_t ident, uint32_t word, bool r
     {
         if (address)
         {
-            result &= ~BUSTER_TAPE_WALL_UNSET;
+            // (Where it doesn't reach the read, the name stays unset, #4731.)
+            result &= tape_wall_reaches(cc) ? ~BUSTER_TAPE_WALL_UNSET : ~0u;
             tape_wall_set(cc, ident, true);
         }
-        else if (!written)
+        else if (!written && tape_wall_reaches(cc))
         {
+            // (A read in code nothing reaches, as its writes there, is no flow analysis's, #4731.)
             if (tape_wall_on(cc, BUSTER_C_TAPE_WALL_UNINITIALIZED))
             {
                 tape_cc_bail_warning(cc, "a local object read before anything writes it (-Wuninitialized)");
@@ -333,7 +347,24 @@ static __attribute__((noinline)) void tape_wall_named(TapeCC* cc, const uint8_t*
         tape_wall_changed(cc, ident);
     }
     // `x = x`, `x = (x)` (-Wself-assign): clang's look past parentheses on both sides. A window's end where the right
-    // side would be leaves too.
+    // side would be leaves too. A target in parentheses (`(x) = x`, `((p)) = p`, #4731): the name alone inside them, no
+    // unary operator before them, then the assignment's operator, read as the plain target's (wider: a macro's).
+    uint32_t closing = 0;
+    while (next == TAPE_RPAREN && closing < 4u && at[1u + closing] == TAPE_RPAREN && op[-(int32_t)closing].kind == TAPE_OP_PAREN && op[-(int32_t)closing].token == 0)
+    {
+        closing += 1;
+    }
+    if (closing != 0 && at[1u + closing] == TAPE_ASSIGN && op[-(int32_t)closing].kind != TAPE_OP_UNARY)
+    {
+        const uint8_t* const right = at + 1u + closing;
+        const uint32_t* const right_data = data + 1u + closing;
+        const bool plain = right[1] == TAPE_IDENT && right_data[1] == ident && (right[2] == TAPE_SEMI || right[2] == TAPE_RPAREN || right[2] == TAPE_COMMA || right[2] == TAPE_END);
+        const bool paren = right[1] == TAPE_LPAREN && right[2] == TAPE_IDENT && right_data[2] == ident && right[3] == TAPE_RPAREN;
+        if ((plain || paren) && tape_wall_on(cc, BUSTER_C_TAPE_WALL_SELF_ASSIGN))
+        {
+            tape_cc_bail_warning(cc, "an assignment of a parenthesized name to itself (-Wself-assign)");
+        }
+    }
     if (next == TAPE_ASSIGN)
     {
         const bool plain = at[2] == TAPE_IDENT && data[2] == ident && (at[3] == TAPE_SEMI || at[3] == TAPE_RPAREN || at[3] == TAPE_COMMA || at[3] == TAPE_END);
@@ -366,7 +397,8 @@ static inline void tape_wall_name(TapeCC* cc, const uint8_t* at, const uint32_t*
     {
         tape_wall_folded(cc, data[0]);
     }
-    if ((wall->words[data[0]] | wall->loop_count) != 0 || at[1] == TAPE_ASSIGN)
+    // (A name in parentheses an assignment's operator follows, `(x) = x`, is looked at too: -Wself-assign's, #4731.)
+    if ((wall->words[data[0]] | wall->loop_count) != 0 || at[1] == TAPE_ASSIGN || (at[1] == TAPE_RPAREN && (at[2] == TAPE_ASSIGN || at[2] == TAPE_RPAREN)))
     {
         tape_wall_named(cc, at, data);
     }
@@ -718,6 +750,7 @@ static void tape_wall_local(TapeCC* cc, uint32_t ident, uint32_t declare, uint32
 // An automatic object's initializer has ended: its value is set.
 static void tape_wall_initialized(TapeCC* cc, uint32_t ident)
 {
+    // (Wherever it stands: a declaration's own initializer, which code a label later reaches still sees, as before.)
     cc->wall->words[ident] &= ~BUSTER_TAPE_WALL_UNSET;
 }
 
@@ -791,7 +824,7 @@ static void tape_wall_assigned(TapeCC* cc, const TapeOp* op)
     cc->wall->last_set = (op->c & BUSTER_TAPE_WALL_ASSIGN_COUNTED) != 0 ? name : 0u;
     if (name != 0 && op->token == TAPE_ASSIGN)
     {
-        cc->wall->words[name] &= ~BUSTER_TAPE_WALL_UNSET;
+        cc->wall->words[name] &= tape_wall_reaches(cc) ? ~BUSTER_TAPE_WALL_UNSET : ~0u;
         tape_wall_set(cc, name, false);
     }
 }
@@ -800,6 +833,9 @@ static void tape_wall_function_begin(TapeCC* cc, uint32_t name)
 {
     (void)name;
     cc->wall->loop_count = 0;
+    cc->wall->goto_reached = 0;
+    cc->wall->top_entry = 0;
+    cc->wall->tail_dead = 0;
 #if BUSTER_TAPE_REPORT
     cc->wall->param_count = 0;
     cc->wall->list_open = 0;
@@ -936,8 +972,25 @@ static void tape_wall_unit_end(TapeCC* cc)
 
 static void tape_wall_label_used(TapeCC* cc, TapeLabel* label)
 {
-    (void)cc;
     label->pad = 1;
+    cc->wall->goto_reached |= (uint8_t)(cc->unreachable == 0);
+}
+
+// A statement opened (its control now on top): the function body's outermost one records whether code reaches it.
+static void tape_wall_control(TapeCC* cc)
+{
+    cc->wall->top_entry = cc->control_count == 2u ? (uint8_t)(cc->unreachable != 0) : cc->wall->top_entry;
+}
+
+// A label, before it makes what follows reached: where the function's outermost level is code nothing reaches (after a
+// return there, or inside a statement that began so) and no goto nor label's address in reached code came before, only
+// code nothing reaches can come to it, and so to anything after it: the full pipeline's flow analysis keeps none of the
+// rest (musl's recvmsg.c, #4731).
+static void tape_wall_label(TapeCC* cc)
+{
+    TapeWall* const wall = cc->wall;
+    const uint32_t top = cc->control_count == 1u ? (uint32_t)(cc->unreachable != 0) : wall->top_entry;
+    wall->tail_dead |= (uint8_t)(top & (uint32_t)(wall->goto_reached == 0));
 }
 
 static void tape_wall_jump(TapeCC* cc)
@@ -1893,7 +1946,10 @@ static void tape_wall_index(TapeCC* cc, const TapeValue* base, const TapeValue* 
 {
     const uint32_t plain_char = BUSTER_TAPE_T_CHAR;
     const uint32_t mask = ~(uint32_t)(BUSTER_TAPE_TYPE_QUALIFIERS);
-    if ((base->type & mask) == plain_char || (index->type & mask) == plain_char)
+    // (A bit-field's value is its declared type's, which a plain char's is too, #4731.)
+    const uint32_t base_type = tape_cc_class(cc, base->type) == TAPE_CLASS_BITFIELD ? cc->types[base->type >> BUSTER_TAPE_TYPE_SHIFT].inner : base->type;
+    const uint32_t index_type = tape_cc_class(cc, index->type) == TAPE_CLASS_BITFIELD ? cc->types[index->type >> BUSTER_TAPE_TYPE_SHIFT].inner : index->type;
+    if ((base_type & mask) == plain_char || (index_type & mask) == plain_char)
     {
         if (tape_wall_on(cc, BUSTER_C_TAPE_WALL_CHAR_SUBSCRIPTS))
         {
@@ -1918,6 +1974,32 @@ static void tape_wall_truth(TapeCC* cc, uint32_t shape)
         if (tape_wall_on(cc, BUSTER_C_TAPE_WALL_TAUTOLOGICAL_BITWISE))
         {
             tape_cc_bail_warning(cc, "a | of a nonzero constant whose value is a truth (-Wtautological-bitwise-compare)");
+        }
+    }
+}
+
+// A value of the shape `shape` converted to _Bool other than as a truth (an initializer, an assignment, an argument, a
+// return, #4731): a signed << is -Wint-in-bool-context's there too.
+static __attribute__((noinline, cold)) void tape_wall_bool(TapeCC* cc, uint32_t shape)
+{
+    if ((shape & BUSTER_TAPE_LAST_WALL_SHIFT) != 0 && tape_wall_on(cc, BUSTER_C_TAPE_WALL_INT_IN_BOOL_CONTEXT))
+    {
+        tape_cc_bail_warning(cc, "a << converted to _Bool (-Wint-in-bool-context)");
+    }
+}
+
+// A call's argument `argument` ends with the shape `shape`, `callee` the called value: a << for a parameter of _Bool's type
+// (`take(a << 1)`, #4731), whose conversion the call's checks see without the argument's shape.
+static __attribute__((noinline, cold)) void tape_wall_argument(TapeCC* cc, const TapeValue* callee, uint32_t argument, uint32_t shape)
+{
+    uint32_t function_type = callee->type;
+    function_type -= tape_cc_class(cc, function_type) == TAPE_CLASS_PTR ? 1u : 0u;
+    if (tape_cc_class(cc, function_type) == TAPE_CLASS_FUNCTION)
+    {
+        const TapeType* const function = cc->types + (function_type >> BUSTER_TAPE_TYPE_SHIFT);
+        if (argument < function->count && tape_cc_class(cc, cc->params[function->first + argument]) == TAPE_CLASS_BOOL)
+        {
+            tape_wall_bool(cc, shape);
         }
     }
 }

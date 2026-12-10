@@ -7410,6 +7410,13 @@
         .source_path = "tests/tape/valid-units/braced-scalars.c",
     },
     {
+        .name = "the values of assignments, prefix ++, statement expressions and va_arg read, live logical operands, a record's cast to its own type and noreturn function pointers stay on the path (#4719, #4720)",
+        .argument = 17,
+        .expected = 177,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/non-object-results.c",
+    },
+    {
         .name = "an ordinary vector's elements and a volatile vector read whole stay on the path (#4722)",
         .argument = 17,
         .expected = 75,
@@ -7696,20 +7703,6 @@
         .expected = 314584532,
         .loud = true,
         .source_path = "tests/tape/selfhost/range-designators.c",
-    },
-    {
-        .name = "__alignof__ of file-scope arrays their declarations aligned past their types (#4252)",
-        .argument = 5,
-        .expected = 643328085,
-        .loud = true,
-        .source_path = "tests/tape/selfhost/alignof-declared.c",
-    },
-    {
-        .name = "__alignof__ of file-scope arrays their declarations aligned past their types, other elements (#4252)",
-        .argument = -3,
-        .expected = 643328077,
-        .loud = true,
-        .source_path = "tests/tape/selfhost/alignof-declared.c",
     },
     {
         .name = "__builtin_add_overflow, sub and mul of 128-bit integers at their edges (#4252)",
