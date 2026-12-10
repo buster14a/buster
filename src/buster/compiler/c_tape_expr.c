@@ -78,7 +78,7 @@ typedef enum TapeBuiltin
     TAPE_BUILTIN_ROTR64,
     TAPE_BUILTIN_ASSUME,
     TAPE_BUILTIN_PREFETCH,
-    TAPE_BUILTIN_BIT_CAST,     // right after PREFETCH: the two whose calls open their own way (the operand loop's one test)
+    TAPE_BUILTIN_BIT_CAST,     // __builtin_bit_cast's call, whose keyword (TAPE_KW_BIT_CAST) opens it its own way
     TAPE_BUILTIN_ATOMIC_ADD_FETCH,
     TAPE_BUILTIN_ATOMIC_SUB_FETCH,
     TAPE_BUILTIN_ATOMIC_FETCH_ADD,
@@ -152,7 +152,6 @@ static const TapeBuiltinName tape_builtin_names[] = {
     { "__builtin_rotateright64", TAPE_BUILTIN_ROTR64 },
     { "__builtin_assume", TAPE_BUILTIN_ASSUME },
     { "__builtin_prefetch", TAPE_BUILTIN_PREFETCH },
-    { "__builtin_bit_cast", TAPE_BUILTIN_BIT_CAST },
     { "__atomic_add_fetch", TAPE_BUILTIN_ATOMIC_ADD_FETCH },
     { "__atomic_sub_fetch", TAPE_BUILTIN_ATOMIC_SUB_FETCH },
     { "__atomic_fetch_add", TAPE_BUILTIN_ATOMIC_FETCH_ADD },
@@ -647,6 +646,13 @@ static void tape_cc_compound(TapeCC* cc, uint32_t token)
         tape_cc_flags_to_reg(cc, value);
     }
     uint32_t vc = tape_cc_decay(cc, value);
+    // A compound shift of a char, a short or a _Bool by its own width or more, below an int's (#4730): clang compares the
+    // count with the left operand's type, the operation's own check with the promoted one's.
+    if (__builtin_expect((token == TAPE_SHL || token == TAPE_SHR) && value->kind == TAPE_VALUE_IMM && tape_class_in(pc, BUSTER_TAPE_CLASSES_NARROW), 0) &&
+        (uint64_t)value->imm >= tape_class_sizes[pc] * 8u && tape_cc_diagnosed(cc))
+    {
+        tape_cc_bail(cc, "a compound shift of a narrower object by its width or more (-Wshift-count-overflow)");
+    }
     tape_cc_ready(cc, place);
     const bool keep_value = (tape_cc_own_qualifiers(place->type) & BUSTER_TAPE_QUALIFIER_VOLATILE) != 0;
     const bool in_place = !keep_value && ((BUSTER_TAPE_KINDS_MEMORY >> place->kind) & 1u) != 0 && tape_class_in(vc, BUSTER_TAPE_CLASSES_INTEGER) &&
@@ -1204,7 +1210,7 @@ static __attribute__((noinline, cold)) void tape_cc_format_joined(TapeCC* cc, co
 
 // The library's absolute value functions (-Wabsolute-value, #3820) and fortified memory/string functions
 // (-Wfortify-source, #4293): matched once per symbol in tape_cc_call_ask so ordinary calls pay zero name lookups.
-static const char* const tape_absolutes[] = { "abs", "labs", "llabs", "fabs", "fabsf", "fabsl" };
+static const char* const tape_absolutes[] = { "abs", "labs", "llabs", "fabs", "fabsf", "fabsl", "cabs", "cabsf", "cabsl" };
 
 #define BUSTER_TAPE_FORTIFY_MEMORY  0u
 #define BUSTER_TAPE_FORTIFY_STRING  1u
@@ -1259,7 +1265,9 @@ static __attribute__((noinline, cold)) void tape_cc_absolute_check(TapeCC* cc, u
             const bool integer = tape_class_in(argument, BUSTER_TAPE_CLASSES_INTEGER);
             const bool unsigned_argument = integer && (!tape_class_in(argument, BUSTER_TAPE_CLASSES_SIGNED) || argument == TAPE_CLASS_BOOL);
             const bool kind = integer != tape_class_in(parameter, BUSTER_TAPE_CLASSES_INTEGER) || tape_class_in(argument, floats) != tape_class_in(parameter, floats);
-            const bool wider = tape_class_in(argument, BUSTER_TAPE_CLASSES_INTEGER | floats) && tape_class_sizes[argument] > tape_class_sizes[parameter];
+            // (cabs, cabsf and cabsl take a complex value: a floating argument is the other kind, and a wider complex one
+            // is truncated, #4730.)
+            const bool wider = tape_class_in(argument, BUSTER_TAPE_CLASSES_INTEGER | floats | BUSTER_TAPE_CLASSES_COMPLEX) && tape_class_sizes[argument] > tape_class_sizes[parameter];
             if (unsigned_argument || kind || wider)
             {
                 tape_cc_bail_warning(cc, "an absolute value function's argument of an unsigned type, of the other kind or wider than its parameter (-Wabsolute-value)");
@@ -5301,6 +5309,27 @@ static __attribute__((noinline, cold)) void tape_cc_logical_constant_check(TapeC
     }
 }
 
+// A const object's read as a logical operator's right operand (#4730: `const int c = 5; return x && c;`): clang folds
+// its initializer's value for -Wconstant-logical-operand. A symbol's value is read and checked as a constant's; a
+// local's, which the path doesn't keep, leaves (wider: one of 0 or 1).
+static __attribute__((noinline, cold)) void tape_cc_logical_const_object(TapeCC* cc, uint32_t left, const TapeValue* b, uint32_t shape)
+{
+    const uint32_t cls = tape_cc_class(cc, b->type);
+    const uint32_t integers = BUSTER_TAPE_CLASSES_INTEGER & ~BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL);
+    TapeValue known;
+    if (tape_class_in(cls, integers) && tape_class_in(left & 0xffu, integers) && (left & BUSTER_TAPE_LOGICAL_MACRO) == 0 && (shape & BUSTER_TAPE_LAST_EFFECT) == 0)
+    {
+        if (b->kind != TAPE_VALUE_LOCAL && tape_cc_const_value(cc, b, cls, &known))
+        {
+            tape_cc_logical_constant_check(cc, left, &known, cls, shape);
+        }
+        else if (b->kind == TAPE_VALUE_LOCAL && (b->sym & BUSTER_TAPE_LOCAL_CONST_FOLDED) != 0)
+        {
+            tape_cc_bail_warning(cc, "a const local as a logical operator's operand, whose value clang folds (-Wconstant-logical-operand)");
+        }
+    }
+}
+
 // An == or != of `cast`, whose shape `shape` says it is a cast's from a float or a double to a wider floating type, with a
 // constant `other` of the cast's type: clang compares the constant with the cast's operand's type, and one it doesn't
 // hold exactly makes the comparison always false or always true (-Wliteral-range, #3820). (Wider: a constant that is no
@@ -5597,6 +5626,12 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                 {
                     tape_cc_bail(cc, "a builtin function that isn't called");
                 }
+                // `(void)*p` of a void pointer: an object of type void, clang's -Wvoid-ptr-dereference (#4730; `*p;` leaves
+                // as an unused value).
+                if (__builtin_expect(((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) != 0 && tape_cc_class(cc, v->type) == TAPE_CLASS_VOID, 0))
+                {
+                    tape_cc_bail_warning(cc, "an object of type void, a void pointer's dereference (-Wvoid-ptr-dereference)");
+                }
                 tape_cc_discard(cc, v);
                 v->kind = TAPE_VALUE_VOID;
                 v->type = op.a;
@@ -5606,6 +5641,12 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
             }
             else
             {
+                // A stack address cast to an integer as wide keeps no kind: a return whose value is a cast reads its mark
+                // (`return (long)&x;`, `return (int *)(long)&x;`, #4730; `(long)&x + 1` is quiet in clang, and here).
+                if (__builtin_expect(tape_cc_stack_arm(cc, v) && (to == TAPE_CLASS_I64 || to == TAPE_CLASS_U64), 0))
+                {
+                    cc->stack_cast = true;
+                }
                 const uint32_t from = tape_cc_decay(cc, v);
                 // A pointer cast to an integer narrower than itself, but _Bool: clang's -Wpointer-to-int-cast (#3820).
                 if (__builtin_expect(from == TAPE_CLASS_PTR, 0) && to != TAPE_CLASS_BOOL && tape_class_in(to, BUSTER_TAPE_CLASSES_INTEGER) && tape_class_sizes[to] < 8u)
@@ -5658,6 +5699,10 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                 tape_cc_packed_operand(cc, 0);
             }
             BUSTER_TAPE_WALL_TRUTH(cc, before);
+            if (__builtin_expect(BUSTER_TAPE_CONST_READ(b), 0))
+            {
+                tape_cc_logical_const_object(cc, op.c, b, before);
+            }
             const uint32_t cls = tape_cc_decay_truth(cc, b);
             const bool is_and = op.kind == TAPE_OP_ANDAND;
             if (__builtin_expect(b->kind == TAPE_VALUE_IMM, 0))
@@ -7147,9 +7192,10 @@ static uint32_t tape_cc_type_name(TapeCC* cc)
         {
             tape_cc_type_name_defining(cc, &spec);
         }
-        else
+        else if (!tape_cc_specifiers_list(cc, &spec))
         {
-            (void)tape_cc_specifiers_list(cc, &spec);
+            // No specifier at all, `_Generic(1, :0)`: clang's "expected a type" (#4709).
+            tape_cc_bail(cc, "a type name without a specifier");
         }
         // An attribute among its specifiers that a type doesn't take (#3820). The single reader takes none.
         if (__builtin_expect((spec.attributes.flags & BUSTER_TAPE_ATTR_DECLARATION) != 0, 0))
@@ -7450,6 +7496,20 @@ static inline uint32_t tape_cc_number_shape(const TapeNumber* number)
 
 // typeof's operands and __auto_type's initializers read ahead of their specifiers: frames too (c_tape_typeof.c).
 static __attribute__((noinline, cold)) bool tape_cc_typeof_open(TapeCC* cc, uint32_t restart, uint32_t at, uint32_t flags);
+static __attribute__((noinline, cold)) bool tape_cc_typeof_qualified(TapeCC* cc, uint32_t restart, uint32_t first);
+
+// Whether the type name at `first` tokens after the current one may be a typeof after qualifiers, `const typeof(`:
+// a qualifier followed by typeof or by another qualifier (tape_cc_typeof_qualified reads the rest). One test where a
+// type name starts with a qualifier, `(const char *)`, without a branch before it; at a window's end the token after
+// is the padding's, which says no (#4622).
+static inline uint32_t tape_cc_typeof_lead_qualified(const TapeCC* cc, uint32_t first)
+{
+    const uint32_t k0 = cc->kinds[cc->pos + first];
+    const uint32_t k1 = cc->kinds[cc->pos + first + 1u];
+    const uint32_t qualifier0 = (uint32_t)(k0 == TAPE_KW_CONST) | (uint32_t)(k0 == TAPE_KW_VOLATILE) | (uint32_t)(k0 == TAPE_KW_RESTRICT);
+    const uint32_t qualifier1 = (uint32_t)(k1 == TAPE_KW_CONST) | (uint32_t)(k1 == TAPE_KW_VOLATILE) | (uint32_t)(k1 == TAPE_KW_RESTRICT);
+    return qualifier0 & (qualifier1 | (uint32_t)(k1 == TAPE_KW_TYPEOF));
+}
 static __attribute__((noinline, cold)) TapeExprState tape_cc_typeof_close(TapeCC* cc, uint32_t token);
 
 // The operand at the current token, which is none of the loop's own: its value pushed, or its operator. The state after it.
@@ -7519,7 +7579,7 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
             cc->pos += 1;
             if (tape_cc_peek(cc, 0) == TAPE_LPAREN && tape_cc_peek(cc, 1) != TAPE_KW_EXTENSION && tape_cc_starts_type_at(cc, 1))
             {
-                if (__builtin_expect(tape_cc_peek(cc, 1) == TAPE_KW_TYPEOF, 0) && tape_cc_typeof_open(cc, cc->pos - 1u, cc->pos + 1u, 0))
+                if (__builtin_expect(((uint32_t)(tape_cc_peek(cc, 1) == TAPE_KW_TYPEOF) | tape_cc_typeof_lead_qualified(cc, 1)) != 0, 0) && tape_cc_typeof_qualified(cc, cc->pos - 1u, cc->pos + 1u))
                 {
                     // Its operand first, then sizeof again (c_tape_typeof.c).
                     state = TAPE_EXPR_OPERAND;
@@ -7645,6 +7705,21 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
             cc->unevaluated += 1;
             state = TAPE_EXPR_OPERAND;
             break;
+        case TAPE_KW_BIT_CAST:
+            // clang's keyword (#4716): its call opens as a builtin's name's does (operand_ident_lparen).
+            *v = (TapeValue){ .type = BUSTER_TAPE_T_UNSUPPORTED, .kind = TAPE_VALUE_BUILTIN, .imm = TAPE_BUILTIN_BIT_CAST };
+            cc->vtop = v;
+            if (tape_cc_peek(cc, 1) != TAPE_LPAREN)
+            {
+                tape_cc_bail(cc, "expected ( after __builtin_bit_cast");
+                state = TAPE_EXPR_END;
+            }
+            else
+            {
+                tape_cc_bit_cast_open(cc, v, cc->pos);
+                state = TAPE_EXPR_OPERAND;
+            }
+            break;
         case TAPE_KW_VA_ARG:
         case TAPE_KW_CONVERTVECTOR:
             // `(`, the list (the vector), `,`, the type, `)`: the operand is one of a frame the comma closes.
@@ -7695,7 +7770,7 @@ static __attribute__((noinline)) void tape_cc_open_paren(TapeCC* cc, bool macro)
     // (`__extension__` after a parenthesis starts an expression: a type name has none.)
     if (next != TAPE_KW_EXTENSION && tape_cc_starts_type(cc, next, cc->data[cc->pos]))
     {
-        if (__builtin_expect(next == TAPE_KW_TYPEOF, 0) && tape_cc_typeof_open(cc, cc->pos - 1u, cc->pos, 0))
+        if (__builtin_expect(((uint32_t)(next == TAPE_KW_TYPEOF) | tape_cc_typeof_lead_qualified(cc, 0)) != 0, 0) && tape_cc_typeof_qualified(cc, cc->pos - 1u, cc->pos))
         {
             // (Its operand first, then the parenthesis again: c_tape_typeof.c.)
         }
@@ -8182,6 +8257,8 @@ static const uint8_t tape_expr_leads[256] = {
     [TAPE_KW_CONSTANT_P] = BUSTER_TAPE_LEAD_SINGLE + 4,
     [TAPE_KW_CONVERTVECTOR] = BUSTER_TAPE_LEAD_SINGLE + 4,
     [TAPE_KW_FUNC_NAME] = BUSTER_TAPE_LEAD_SINGLE + 4,
+    [TAPE_KW_BIT_CAST] = BUSTER_TAPE_LEAD_SINGLE + 4,
+    [TAPE_KW_RESERVED] = BUSTER_TAPE_LEAD_SINGLE + 4,
 };
 
 // Every token's operand case at once: pairs[i] is tape_expr_leads[kinds[i]], plus tape_expr_follows[kinds[i + 1]] where
@@ -8270,7 +8347,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
     TapeExprState state = TAPE_EXPR_OPERAND;
     // Direct 1-level dispatch tables for hot transitions (one load from pairs[]/kinds[] instead of two); cold
     // transitions route to operand_dispatch/operator_dispatch to keep the BTB indirect-branch footprint compact (#4594).
-    _Static_assert(TAPE_KIND_COUNT == 124u, "update operator_table when adding TapeKind values");
+    _Static_assert(TAPE_KIND_COUNT == 126u, "update operator_table when adding TapeKind values");
     static const void* const operand_table[64] = {
         [0] = &&operand_dispatch, [1] = &&operand_dispatch, [2] = &&operand_dispatch, [3] = &&operand_dispatch,
         [4] = &&operand_dispatch, [5] = &&operand_dispatch, [6] = &&operand_dispatch, [7] = &&operand_dispatch,
@@ -8428,6 +8505,8 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
         [TAPE_KW_CONSTANT_P] = &&operator_dispatch,
         [TAPE_KW_CONVERTVECTOR] = &&operator_dispatch,
         [TAPE_KW_FUNC_NAME] = &&operator_dispatch,
+        [TAPE_KW_BIT_CAST] = &&operator_dispatch,
+        [TAPE_KW_RESERVED] = &&operator_dispatch,
         [TAPE_PRAGMA_PACK] = &&operator_dispatch,
         [TAPE_PRAGMA_LOOP] = &&operator_dispatch,
         [TAPE_PRAGMA_WEAK] = &&operator_dispatch,
@@ -8441,7 +8520,6 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
         [TAPE_CACHE_DECL_BEGIN] = &&operator_dispatch,
         [TAPE_CACHE_DECL_END] = &&operator_dispatch,
         [TAPE_CACHE_DECL_REPLAY] = &&operator_dispatch,
-        [124] = &&operator_dispatch, [125] = &&operator_dispatch,
         [126] = &&operator_dispatch, [127] = &&operator_dispatch,
     };
     while (state != TAPE_EXPR_END)
@@ -8563,23 +8641,8 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                                                                          cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_RETURN_ADDRESS ||
                                                                          cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_CPU_SUPPORTS), 0))
                     {
-                        if (cc->vtop->imm != TAPE_BUILTIN_BIT_CAST)
-                        {
-                            tape_cc_builtin_open_scan(cc, pos + 1u);
-                        }
-                        else
-                        {
-                            // __builtin_bit_cast: its type isn't an operand, and its call's frame is its own. Its operand's
-                            // case is the jump's (a jump back to operand_dispatch cost sqlite3.c's plain -c 0.17 M
-                            // instructions on the 9700X, #4252).
-                            tape_cc_bit_cast_open(cc, cc->vtop, pos);
-                            kinds = cc->kinds;
-                            pairs = cc->pairs;
-                            data = cc->data;
-                            pos = cc->pos;
-                            next = operand_table[pairs[pos]];
-                            goto *next;
-                        }
+                        // (__builtin_bit_cast is a keyword, TAPE_KW_BIT_CAST, whose call opens in tape_cc_operand_slow.)
+                        tape_cc_builtin_open_scan(cc, pos + 1u);
                     }
 #if BUSTER_TAPE_DWARF
                     // (A call's frame keeps where its callee was named: the call's row, tape_cc_call.)

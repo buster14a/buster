@@ -179,8 +179,8 @@ frames of 20,000 and 200,000 bytes.
 
 A standard before C99 and `-fgnu89-inline` are the path's (#4251). Before C99 `restrict` is an identifier, and so is
 `inline` but in GNU's modes (`tape_idents_keywords`, as clang's keyword table has them); `-std=c89` and
-`-std=iso9899:199409` have no line comments, so a file with a `//` anywhere leaves the path, as one with a trigraph
-does where they are replaced. Under GNU's inline semantics (`CTapeRequest.gnu_inline`: `-std=gnu89`, `-fgnu89-inline`)
+`-std=iso9899:199409` compile `//` comments as clang does but for a `//*` before a file's first one (#4751), so a file
+with a `//*` anywhere leaves the path, as one with a trigraph does where they are replaced. Under GNU's inline semantics (`CTapeRequest.gnu_inline`: `-std=gnu89`, `-fgnu89-inline`)
 a plain inline definition is external and an extern inline one is the one not emitted (`tape_cc_inline_definition`);
 any later file-scope declaration of such a name leaves. `test-tape`'s `tape_test_old_standards` covers each and runs
 the units it writes.
@@ -405,6 +405,9 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   function-pointer and array-pointer declarators, several declarators, `_Alignas`, attributes and a cleanup before
   it, a statement expression's own object of the declared name and a member of it; and `typeof` in enumerators'
   values, members' types and chains of `typeof`s of type names, in declarations, casts, compound literals and `sizeof`.
+  `tests/tape/typeof/qualified-casts.c` has a `typeof` of an expression after `const`, `volatile` or both in a cast, a
+  compound literal, `sizeof` and `_Alignof` (#4622, `tape_cc_typeof_qualified`: as many qualifiers as the frame's
+  offset holds, two in a cast and one in `sizeof`; a longer run leaves as before).
   Six are `long double` (`c_tape_f80.c`): arithmetic with constants in
   every form (a zero, a one and a negative zero, which load differently, a
   subnormal, the largest, hexadecimal, folded ones and folded NaNs);
@@ -1041,7 +1044,14 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   comparison (a NaN's among them) and conversion, static initializers and
   `++`/`--` through pointers. Planted faults (a parameter's, an argument's and
   `va_arg`'s stack alignment, the parameters' registers swapped, the save
-  area's end, a result read from xmm1) each failed a mixed pair. A
+  area's end, a result read from xmm1) each failed a mixed pair. The
+  packed-record inputs (#4696, #4697) lay out packed and `#pragma pack(1)`
+  records with zero-width bit-fields, which round the next member up to
+  their type's alignment there too, and pass and return records that hold
+  a packed or `#pragma pack(2)` record: memory's where one of its members
+  lands off its type's alignment counted from the outermost record (a packed
+  `int` at 1, 2 or 6, a packed `double` at 3 or 4, an array's second
+  element), registers where all land at theirs. A
   matching mistake in both tape objects therefore cannot conceal an ABI
   disagreement.
 
@@ -1435,6 +1445,18 @@ Unevaluated operands such as `sizeof` retain their existing handling. The
 refusals under `tests/tape/constant-initializers/` cover ordinary and volatile
 object reads, static locals, and nested aggregate initializers.
 
+Lists clang refuses for their separators leave (#4707, #4708, #4709). A declarator's parameter list keeps, in its
+frame, whether a `,` or the `)` must come next (`TapeDeclaratorFrame.separator`): a parameter right after another
+(`f(int a int b)`) or anything but `)` after its `...` leaves. A parameter's brackets with `static` twice, or with
+`static` and no size (`[static]`, `[static *]`), leave. A member's declarator without a name is a bit-field's or an
+anonymous record's alone (`int a, ;`, `int *;` leave), and a member's qualifiers without a type's specifier
+(`const a;`) are implicit int, which the specifiers' end refuses as a declaration's. An initializer list's or a
+compound literal's element after another without a comma, or a comma after the list's `{` or another comma, leaves
+(`tape_cc_init_separated`: the token before, where the window has it; a run of bytes, `TAPE_RAW_BYTES`, ends with its
+comma). Two attributes in one list without a comma, a type name with no specifier (`_Generic(1, :0)`) and a static
+assertion's comma without a message leave too. The refusals are under `tests/tape/list-separators/`, and
+`tests/tape/valid-units/list-neighbours.c` has the forms beside them.
+
 Fifteen more units the full pipeline refuses leave the path (#4332): `_Alignas` on a bit-field, a parameter
 or a register object; a `_Bool` bit-field wider than a bit; an enum without an enumerator; a file-scope name declared
 again as another kind of symbol (an enumerator's, a typedef's as an object's or a function's, or theirs as a
@@ -1446,6 +1468,18 @@ that the path has no type for still gives an unsupported type); an asm clobber t
 `__builtin_expect` of a value, or expecting one, that isn't arithmetic; `#undef defined`; and `#pragma push_macro` or
 `pop_macro` of a prefixed string. The refusals under `tests/tape/invalid-units/` check each, and the cases under
 `tests/tape/valid-units/` the forms beside them that the path still takes.
+
+Clang's other keywords in C leave the path too (#4716): the keyword table (`tape_keywords`, `c_tape_base.c`) has
+every spelling of LLVM 23.1's TokenKinds.def that is a keyword in C, C23's `true`, `false`, `nullptr`, `constexpr`
+and `typeof_unqual` from C23 and the rest (`_BitInt`, `_Decimal32`, `_Imaginary`, `_Nonnull`, `__real__`,
+`__builtin_FILE`, `__cdecl`, `__fp16`, ...) in every mode, as `TAPE_KW_RESERVED`, which no construct of the generator
+starts with: a unit that spells one, as a name or as the keyword, leaves, where it would have left at the undeclared
+name before. `__complex` is `_Complex`'s spelling, and `__builtin_bit_cast` a keyword of its own
+(`TAPE_KW_BIT_CAST`) whose call opens as the builtin's did. A type keyword taken for a parameter's name
+(`int f(int _Float16)`: `_Float16` or `__bf16` with another type specifier), `__extension__` after a specifier, and a
+thread-local declaration that declares nothing (`int _Thread_local;`, `typedef int thread_local;`) leave too.
+`tape_test_keywords` compiles each reserved spelling as an object's name under `-std=c23`, C23's in the other places
+a name goes, and the forms the path still writes.
 
 #3817's step 1 makes the path leave every unit the full pipeline would print something for, so that a unit it writes
 is one the full pipeline would write silently. A check is the full pipeline's rule where the path holds what the rule
@@ -1608,6 +1642,17 @@ is one test where the code is hot, without a branch inside, and a cold function 
   is `-Wstring-compare`'s). Pointers of distinct types compared, relationally too (a `void *` is exempt in an equality
   alone, as the full pipeline's rule has it) leave (`-Wcompare-distinct-pointer-types`), tested where the two type handles
   differ. Regressions: `tests/tape/strictness-4331/`, refused by `test-tape`'s refusal table.
+- **More defaults (#4730)**: `(void)*p` of a void pointer (`-Wvoid-ptr-dereference`); a conditional of a void pointer
+  and a function's pointer (`-Wpointer-type-mismatch`: void joins an object's pointer alone); a compound shift of a
+  char, a short or a `_Bool` by its own width or more (`-Wshift-count-overflow`, the count against the left operand's
+  type); a stack address cast to a 64-bit integer, which marks `TapeCC.stack_arm` for the return
+  (`-Wreturn-stack-address`); a const object as a logical operator's right operand (`-Wconstant-logical-operand`: a
+  symbol's value read, a local's wider); a `returns_nonnull` declaration (wider: its calls aren't followed; glibc's
+  headers declare none); `cabs`, `cabsf` and `cabsl` in the absolute value family; and the condition fast paths take
+  pointers differing by a base `const` only at one level (`const int **` against `int **` is
+  `-Wcompare-distinct-pointer-types`). Not yet: `-Wempty-body` after a loop by its next statement's column (the path
+  keeps no columns outside `-g`), and a self-comparison through a pointer, of a global array's element or of
+  enumerators (each read is its own register, and an enumerator is a constant as a literal is).
 - **Qualifiers**: an assignment, `++` or `--` of a const object (a const record's members and a const array's
   elements are const: member access and an array's decay keep the bit), and a pointer's implicit conversion that drops
   its pointee's const or volatile (`-Wincompatible-pointer-types-discards-qualifiers`, nested pointers' too), tested
@@ -2629,6 +2674,32 @@ unit leave; converted.c's products clang doesn't fuse written.
   (`tape_cc_label_again`), and so does a register variable's label that names no register clang knows
   (`x86_register_name_valid`, as an asm clobber's). `tape_test_asm_labels` compiles each, and the forms the path writes
   with clang's results.
+
+## The preprocessor's odd inputs (#4688, #4690, #4691, #4692, #4704)
+
+Shapes the front kept where clang and the full pipeline read otherwise now leave (or, where noted, are read as clang
+reads them):
+
+- **Skipped groups** (`front_skip_scan`, #4688): a comment or a NUL between a line's `#` and its name leaves; a NUL is
+  white space before a `#` (the line is a directive, as clang reads it); a block with a `\u`, `\U` or `\N` takes no
+  quiet-stretch jump, so a universal character name far from any `#` is checked; an `#elifdef` or `#elifndef` leaves
+  at any nesting depth.
+- **The command line** (#4690): its `-D` and `-U` are read from `<command line>`, a user file as clang has it, so a
+  definition another one or a predefined macro's differs from leaves (`-Wmacro-redefined`); a value with a line's end
+  or a final backslash leaves (`front_command_line_text`).
+- **Diagnostics** (#4691): `#pragma GCC system_header` in the main file leaves (ignored under `-w`, as clang does); a
+  `#define` or `#undef` of a `__STDC...` macro or `__FLT_EVAL_METHOD__` outside the predefines leaves without `-w`
+  (`-Wbuiltin-macro-redefined`); a redefinition that differs only in white space after a stringifying `#` leaves;
+  `defined(` whose name no `)` follows before anything expands leaves; an `#if` of 1,024 `!` goes to the full
+  evaluator, which leaves; an include candidate that can't be opened for another reason than its absence (a loop of
+  symbolic links, a name too long) leaves. `#include "/dev/null"` stays the path's, as clang compiles it (the full
+  pipeline's "file not found" there is its own).
+- **Poison** (#4692): `_Pragma("GCC poison ...")` leaves, and a poisoned name a `##` makes leaves.
+- **FIFOs** (#4704): the main file and every include candidate are opened with `O_NONBLOCK`; what isn't a regular file
+  (or an empty character device) leaves, so a FIFO no process writes no longer blocks the path.
+
+`test-tape`'s refusals hold each, `tape_test_command_line_macros` the command line's, `tape_test_skipped_nul` a NUL
+before an `#else` (the path's, `run(5)` 7), and the search directories' test a FIFO and a loop of symbolic links.
 
 ## -Wall (#4250)
 

@@ -450,6 +450,9 @@ typedef enum TapeValueKind
 // (tape_cc_conversion_check leaves where it narrows).
 #define BUSTER_TAPE_LOCAL_CONST_KNOWN 8u
 #define BUSTER_TAPE_LOCAL_PARAM 16u
+// ... and one whose initializer stored a constant (`const int c = 5;`), which clang folds where a logical operator's
+// operand is checked (-Wconstant-logical-operand, #4730).
+#define BUSTER_TAPE_LOCAL_CONST_FOLDED 32u
 
 typedef struct TapeValue TapeValue;
 struct TapeValue
@@ -768,7 +771,7 @@ struct TapeWeakAlias
 // with the window), the token after it as the specifier reader goes on, and the type.
 #define BUSTER_TAPE_TYPEOFS 16u
 // The flags of a frame that reads one ahead in an expression: the typeof's token after the construct's first token
-// (0 to 2), and what the operand is.
+// (0 to 3), and what the operand is.
 #define BUSTER_TAPE_TYPEOF_OFFSET 0x03u
 #define BUSTER_TAPE_TYPEOF_AUTO 0x04u        // an __auto_type's initializer, which ends at `;`
 #define BUSTER_TAPE_TYPEOF_STATEMENT 0x08u   // ... in a statement expression, whose statements read on after it
@@ -950,6 +953,7 @@ struct TapeCC
     // an over-aligned one's, whose kind the load drops: #4668), a bit each: a comparison's or a difference's operand
     // drops its bit, and a return of a pointer refuses while one is set (tape_cc_return_value resets them).
     uint32_t slot_regs;
+    bool stack_cast; // a stack address cast to a 64-bit integer since the return began (#4730)
 
     TapeLabel* labels;
     uint16_t* label_indices;   // identifier -> candidate index in this function's labels
@@ -1964,7 +1968,7 @@ static inline int32_t tape_cc_temp_slot(TapeCC* cc, uint32_t size, uint32_t alig
 {
     const int32_t at = (int32_t)(((uint32_t)cc->temps + size + align - 1u) & ~(align - 1u));
     cc->temps = at;
-    if (at > cc->frame_max)
+    if ((uint32_t)at > (uint32_t)cc->frame_max)
     {
         cc->frame_max = at;
     }
