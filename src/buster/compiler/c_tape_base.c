@@ -70,8 +70,9 @@ typedef enum TapeKind
     TAPE_END = 0,          // past a window's last token: tape_refill has more, or leaves TAPE_EOF
     TAPE_EOF,              // the unit's end
     TAPE_IDENT,            // data: the identifier's id (TapeIdents)
-    TAPE_INT,              // data: the value of a constant of type int that fits 31 bits (decimal, octal, hex, character;
-                           // not a hexadecimal, octal or binary one at a narrower type's edge: TAPE_INT_PATTERN)
+    TAPE_INT,              // data: the value of a constant of type int that fits 31 bits (decimal, octal, hex;
+                           // not a hexadecimal, octal or binary one at a narrower type's edge: TAPE_INT_PATTERN;
+                           // not a character constant's: TAPE_CHAR)
     TAPE_NUMBER,           // data: index into Tape.numbers, every other arithmetic constant
     TAPE_STRING,           // data: index into Tape.strings, one string literal (adjacent ones are separate tokens)
 
@@ -205,6 +206,12 @@ typedef enum TapeKind
                            // conversion to a signed type of its width clang keeps quiet (BUSTER_TAPE_NUMBER_BIT_PATTERN).
                            // Every reader of a TAPE_INT reads it as one (BUSTER_TAPE_KIND_INT); the mark rides with the
                            // token through macros, windows and pipes, as its kind (#4406)
+    TAPE_CHAR,             // data: the value, as TAPE_INT's, of a character constant that fits an int ('a', L'a'):
+                           // clang's -Wstring-plus-char tells it from that value's int (97), as a bit pattern's
+                           // TAPE_INT_PATTERN is told (#4729). Every reader of a TAPE_INT reads it as one
+                           // (BUSTER_TAPE_KIND_INT); the mark rides with the token through macros, windows and
+                           // pipes, as its kind. A character constant a TAPE_NUMBER holds (a zero's is
+                           // BUSTER_TAPE_NUMBER_NULL_CHAR) says so in its number (BUSTER_TAPE_NUMBER_CHAR)
     TAPE_CACHE_DECL_BEGIN, // Layer 6 per-lane cache: begin recording file-scope declaration delta (data: replay slot)
     TAPE_CACHE_DECL_END,   // Layer 6 per-lane cache: commit file-scope declaration delta (data: replay slot)
     TAPE_CACHE_DECL_REPLAY,// Layer 6 per-lane cache: replay cached file-scope declaration delta (data: replay slot)
@@ -216,8 +223,8 @@ typedef enum TapeKind
 
 _Static_assert(TAPE_KIND_COUNT <= TAPE_FRONT_FIRST, "the public kinds fit below the front's own");
 
-// Whether a kind is an int constant's, its value the token's data: a TAPE_INT or a TAPE_INT_PATTERN.
-#define BUSTER_TAPE_KIND_INT(kind) ((kind) == TAPE_INT || (kind) == TAPE_INT_PATTERN)
+// Whether a kind is an int constant's, its value the token's data: a TAPE_INT, a TAPE_INT_PATTERN or a TAPE_CHAR.
+#define BUSTER_TAPE_KIND_INT(kind) ((kind) == TAPE_INT || (kind) == TAPE_INT_PATTERN || (kind) == TAPE_CHAR)
 
 // #pragma clang loop's hints, three bits for each of its eight categories (vectorize, interleave, unroll,
 // unroll_and_jam, distribute, vectorize_predicate, pipeline, licm): bit 3c a state given (enable, disable, ...), 3c + 1 a
@@ -388,6 +395,7 @@ static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
     [TAPE_RAW_BYTES] = "<raw-bytes>",
     [TAPE_RAW_FUNC] = "<raw-func>",
     [TAPE_INT_PATTERN] = "<int>",
+    [TAPE_CHAR] = "<int>",
     [TAPE_CACHE_DECL_BEGIN] = "<decl-begin>",
     [TAPE_CACHE_DECL_END] = "<decl-end>",
     [TAPE_CACHE_DECL_REPLAY] = "<decl-replay>",
@@ -1553,6 +1561,9 @@ typedef enum TapeNumberType
 // narrower type's width would hold so, 0x80 to 0xff and 0x8000 to 0xffff (BUSTER_TAPE_BIT_PATTERN_EDGE), is a
 // TAPE_INT_PATTERN token instead, and any other int can't be one a conversion of its width changes.
 #define BUSTER_TAPE_NUMBER_BIT_PATTERN (UINT32_MAX - 1u)
+// A TapeNumber a character constant holds (a zero's is BUSTER_TAPE_NUMBER_NULL_CHAR, above): its text says so, and the
+// expression's engine marks its value a literal's for -Wstring-plus-char (#4729), as a pattern's mark rides its number.
+#define BUSTER_TAPE_NUMBER_CHAR (UINT32_MAX - 2u)
 #define BUSTER_TAPE_BIT_PATTERN_EDGE(value) (((value) >> 7) == 1u || ((value) >> 15) == 1u)
 
 typedef struct TapeNumber TapeNumber;

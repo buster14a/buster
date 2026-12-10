@@ -4535,6 +4535,7 @@ static bool tape_cc_const_fold(TapeCC* cc, TapeConst* result)
             {
                 case TAPE_INT:
                 case TAPE_INT_PATTERN:
+                case TAPE_CHAR:
                     values[vcount++] = (TapeConst){ .value = (int64_t)cc->data[cc->pos] };
                     cc->pos += 1;
                     operand = false;
