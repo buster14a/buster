@@ -105,6 +105,7 @@ static bool tape_test_linked(const TapeTestPaths* paths)
         { "record classes", "tests/tape/linked/record-classes-caller.c", "tests/tape/linked/record-classes-callee.c" },
         { "packed records", "tests/tape/linked/packed-records-caller.c", "tests/tape/linked/packed-records-callee.c" },
         { "preserve_most", "tests/tape/linked/preserve-most-caller.c", "tests/tape/linked/preserve-most-callee.c" },
+        { "complex floating ABI", "tests/tape/linked/complex-caller.c", "tests/tape/linked/complex-callee.c" },
     };
     for (uint32_t program = 0; program < sizeof(programs) / sizeof(programs[0]) && ok; program += 1)
     {

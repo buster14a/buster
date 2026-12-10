@@ -6483,13 +6483,17 @@ static bool pp_builtin_features(const PPOptions* options, const char* features)
 // the catalog (check_input_library_enabled).
 static bool pp_library_builtin(const PPOptions* options, const uint8_t* name, uint32_t length)
 {
-    const CBuiltinLibraryPlain* plain = cbuiltin_library_plain((const char*)name, length);
-    bool result = plain != NULL && !options->no_builtin && !options->freestanding && (plain->modes != BUSTER_CBUILTIN_LIBRARY_GNU || options->language.gnu) &&
-                  (plain->modes != BUSTER_CBUILTIN_LIBRARY_C23 || options->language.standard >= 2023);
-    for (uint32_t i = 0; result && i < options->no_builtin_function_count; i += 1)
+    bool result = false;
+    if (!options->no_builtin && !options->freestanding)
     {
-        const char* excluded = options->no_builtin_functions[i];
-        result = strlen(excluded) != length || memcmp(excluded, name, length) != 0;
+        const CBuiltinLibraryPlain* plain = cbuiltin_library_plain((const char*)name, length);
+        result = plain != NULL && (plain->modes != BUSTER_CBUILTIN_LIBRARY_GNU || options->language.gnu) &&
+                 (plain->modes != BUSTER_CBUILTIN_LIBRARY_C23 || options->language.standard >= 2023);
+        for (uint32_t i = 0; result && i < options->no_builtin_function_count; i += 1)
+        {
+            const char* excluded = options->no_builtin_functions[i];
+            result = strlen(excluded) != length || memcmp(excluded, name, length) != 0;
+        }
     }
     return result;
 }

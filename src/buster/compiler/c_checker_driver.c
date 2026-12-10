@@ -6434,11 +6434,21 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             if (owned != NULL)
                             {
                                 memcpy(owned, text, length + 1u);
+                                // A count warning's count range in source indices, kept for a nodeless report
+                                // (check_common_shift_report): a rejected unit's view renumbers this reading's tokens (#4740).
+                                const bool count_warning = (warning_flag & (CHECK_WARNING_SHIFT_COUNT_NEGATIVE |
+                                                                            CHECK_WARNING_SHIFT_COUNT_OVERFLOW)) != 0;
+                                const PPDiagnosticRange count_range = count_warning && node < input->graph.count &&
+                                                                        input->graph.operand1[node] < input->graph.count ?
+                                                                        check_semantic_token_range(parser, input->graph.tokens[input->graph.operand1[node]], true) :
+                                                                        (PPDiagnosticRange){ 0 };
                                 shifts->records[shifts->count++] = (CheckCommonShiftWarning){
                                     .token = token,
                                     .source = parse_source_index(&parser->tokens, located),
                                     .publication = publication,
                                     .queue = queue,
+                                    .count_begin = count_range.pending == PP_RANGE_TOKENS ? count_range.begin : BUSTER_CHECK_NONE,
+                                    .count_end = count_range.end,
                                     .severity = (uint8_t)pp_severity,
                                     .phase = (uint8_t)phase,
                                     .message = owned,
@@ -6453,11 +6463,16 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                         {
                             const PPDiagnosticRecord* previous = pp->diagnostic_last;
                             const bool count_shift = (warning_flag & (CHECK_WARNING_SHIFT_COUNT_NEGATIVE | CHECK_WARNING_SHIFT_COUNT_OVERFLOW)) != 0;
-                            const bool highlight_count = phase == PP_DIAGNOSTIC_RUNTIME && count_shift && node < input->graph.count &&
-                                                         input->graph.operand1[node] < input->graph.count;
+                            // A shift with no graph node has no operand to read: its count's root comes from the parse tree (#4740).
+                            const uint32_t count_root = node < input->graph.count && input->graph.operand1[node] < input->graph.count ?
+                                                        input->graph.tokens[input->graph.operand1[node]] :
+                                                        token + 1 < parser->tokens.count ? check_common_operand_root_of(parser, token, token + 1) :
+                                                        BUSTER_CHECK_NONE;
+                            const bool highlight_count = count_shift && count_root != BUSTER_CHECK_NONE &&
+                                                         (phase == PP_DIAGNOSTIC_RUNTIME || !(node < input->graph.count));
                             if (highlight_count)
                             {
-                                check_semantic_range(parser, pp, input->graph.tokens[input->graph.operand1[node]], true);
+                                check_semantic_range(parser, pp, count_root, true);
                             }
                             pp_diagnose_output_phase(pp, pp_severity, parse_source_index(&parser->tokens, located), publication, phase, "%s%s", message, suffix);
                             if (highlight_count)
@@ -18912,7 +18927,7 @@ static const char* check_driver_tape_library_prototype(void* context, const uint
 {
     const PPOptions* options = (const PPOptions*)context;
     bool candidate = false;
-    if (length != 0)
+    if (!options->no_builtin && !options->freestanding && length != 0)
     {
         const uint32_t hash = builtin_intrinsic_filter_hash(builtin_intrinsic_filter_key((const char*)name, length));
         candidate = ((builtin_intrinsic_filter_bits[hash / 64] >> (hash % 64)) & 1) != 0;
@@ -18951,43 +18966,56 @@ static uint32_t check_driver_tape_feature(void* context, uint32_t query, const u
     if (query == C_TAPE_QUERY_PURE_LIBRARY_FUNCTION)
     {
         // A library builtin of the unit whose clang attributes say const ('c') or pure ('U').
-        const BuiltinIntrinsicInfo* info = builtin_intrinsic_lookup((const char*)name, length);
-        bool pure = false;
-        for (uint32_t i = 0; info != NULL && i < info->attributes_length; i += 1)
+        if (!options->no_builtin && !options->freestanding && length != 0)
         {
-            pure = pure || info->attributes[i] == 'c' || info->attributes[i] == 'U';
+            const uint32_t hash = builtin_intrinsic_filter_hash(builtin_intrinsic_filter_key((const char*)name, length));
+            const bool candidate = ((builtin_intrinsic_filter_bits[hash / 64] >> (hash % 64)) & 1) != 0;
+            const bool table = candidate && (builtin_intrinsic_table_ready || builtin_intrinsic_table_initialize());
+            const BuiltinIntrinsicInfo* info = table ? builtin_intrinsic_table_lookup((const char*)name, length) : NULL;
+            bool pure = false;
+            for (uint32_t i = 0; info != NULL && i < info->attributes_length; i += 1)
+            {
+                pure = pure || info->attributes[i] == 'c' || info->attributes[i] == 'U';
+            }
+            result = info != NULL && pure && pp_library_builtin(options, name, length);
         }
-        result = info != NULL && pure && pp_library_builtin(options, name, length);
     }
     else if (query == C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS)
     {
         // The tape path's (#3820): const or pure, and noreturn ('r'), of a library builtin of the unit; and a printf
         // ('p'), vprintf ('P'), scanf ('s') or vscanf ('S') with its format's index (":N:" after the letter).
-        const BuiltinIntrinsicInfo* info = builtin_intrinsic_lookup((const char*)name, length);
-        uint32_t marks = 0;
-        for (uint32_t i = 0; info != NULL && i < info->attributes_length; i += 1)
+        if (!options->no_builtin && !options->freestanding && length != 0)
         {
-            const char letter = info->attributes[i];
-            // ('g' is const but under strict floating-point exceptions, which the full pipeline reads as 'c': rint, #4728.)
-            marks |= letter == 'c' || letter == 'g' || letter == 'U' ? BUSTER_C_TAPE_LIBRARY_PURE : 0u;
-            marks |= letter == 'r' ? BUSTER_C_TAPE_LIBRARY_NORETURN : 0u;
-            if ((letter == 'p' || letter == 'P' || letter == 's' || letter == 'S') && i + 2u < info->attributes_length && info->attributes[i + 1u] == ':')
+            const uint32_t hash = builtin_intrinsic_filter_hash(builtin_intrinsic_filter_key((const char*)name, length));
+            const bool candidate = ((builtin_intrinsic_filter_bits[hash / 64] >> (hash % 64)) & 1) != 0;
+            const bool table = candidate && (builtin_intrinsic_table_ready || builtin_intrinsic_table_initialize());
+            const BuiltinIntrinsicInfo* info = table ? builtin_intrinsic_table_lookup((const char*)name, length) : NULL;
+            if (info != NULL && pp_library_builtin(options, name, length))
             {
-                uint32_t index = 0;
-                uint32_t k = i + 2u;
-                while (k < info->attributes_length && info->attributes[k] >= '0' && info->attributes[k] <= '9')
+                uint32_t marks = 0;
+                for (uint32_t i = 0; i < info->attributes_length; i += 1)
                 {
-                    index = index * 10u + (uint32_t)(info->attributes[k] - '0');
-                    k += 1;
+                    const char letter = info->attributes[i];
+                    // ('g' is const but under strict floating-point exceptions, which the full pipeline reads as 'c': rint, #4728.)
+                    marks |= letter == 'c' || letter == 'g' || letter == 'U' ? BUSTER_C_TAPE_LIBRARY_PURE : 0u;
+                    marks |= letter == 'r' ? BUSTER_C_TAPE_LIBRARY_NORETURN : 0u;
+                    if ((letter == 'p' || letter == 'P' || letter == 's' || letter == 'S') && i + 2u < info->attributes_length && info->attributes[i + 1u] == ':')
+                    {
+                        uint32_t index = 0;
+                        uint32_t k = i + 2u;
+                        while (k < info->attributes_length && info->attributes[k] >= '0' && info->attributes[k] <= '9')
+                        {
+                            index = index * 10u + (uint32_t)(info->attributes[k] - '0');
+                            k += 1;
+                        }
+                        const uint32_t kind = letter == 'p' ? 1u : (letter == 'P' ? 2u : (letter == 's' ? 3u : 4u));
+                        marks |= index < 16u ? BUSTER_C_TAPE_LIBRARY_FORMAT | (kind << 4) | (index << 8) : 0u;
+                        i = k;
+                    }
                 }
-                const uint32_t kind = letter == 'p' ? 1u : (letter == 'P' ? 2u : (letter == 's' ? 3u : 4u));
-                marks |= index < 16u ? BUSTER_C_TAPE_LIBRARY_FORMAT | (kind << 4) | (index << 8) : 0u;
-                i = k;
+                result = marks | BUSTER_C_TAPE_LIBRARY_BUILTIN;
             }
         }
-        // (A name the builtins' table doesn't know is no library builtin, and isn't looked up again: most of a unit's
-        // external functions, #4251.)
-        result = info != NULL && pp_library_builtin(options, name, length) ? marks | BUSTER_C_TAPE_LIBRARY_BUILTIN : 0u;
     }
     else if (query == C_TAPE_QUERY_HAS_WARNING)
     {
@@ -19257,6 +19285,34 @@ static int check_driver_tape_left(int status, const char* reason, const char* pa
     return 1;
 }
 
+typedef struct CheckDriverTapeSearchContext CheckDriverTapeSearchContext;
+struct CheckDriverTapeSearchContext
+{
+    const PPOptions* options;
+    Arena* scratch;
+    PPSearchDirectories* search;
+    bool ready;
+};
+
+static bool check_driver_tape_prepare_search(void* context, const char* const** directories, const uint8_t** directory_system, uint32_t* directory_count, uint32_t* angled_first)
+{
+    CheckDriverTapeSearchContext* const state = (CheckDriverTapeSearchContext*)context;
+    bool ok = state->ready;
+    if (!ok)
+    {
+        ok = pp_prepare_search(state->search, state->scratch, state->options);
+        state->ready = ok;
+    }
+    if (ok)
+    {
+        *directories = (const char* const*)state->search->directories;
+        *directory_system = state->search->directory_system;
+        *directory_count = state->search->directory_count;
+        *angled_first = state->search->angled_first;
+    }
+    return ok;
+}
+
 // The tape path's request for a unit of a command (#3743): what the command's options, its include search and its
 // predefines' text give it, the same for each of its units. Its caller adds the unit's files, the callbacks' own
 // state and the compile's switches.
@@ -19378,23 +19434,18 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     const char* warm_base_pages = getenv("BUSTER_TEST_ARENA_BASE_PAGES");
     const uint32_t warm_flags = (warm_fill != NULL && strcmp(warm_fill, "1") == 0 ? BUSTER_ARENA_WARM_FILL : 0) |
                                 (warm_base_pages != NULL && strcmp(warm_base_pages, "1") == 0 ? BUSTER_ARENA_WARM_BASE_PAGES : 0);
-    // For single-TU --tape compiles to an object file, back driver option parsing and predefines with borrowed stack
+    // For single-TU -c compiles to an object file, back driver option parsing and predefines with borrowed stack
     // arenas and defer the three 64 GB reservations (and 16 TB pool setup) until the full pipeline is actually entered
-    // (#3743). A link and -S keep the reservations: the path puts a link's object, and -S's copy of the object and its
-    // text, on `arena` and `scratch`, a unit's size that a stack buffer leaves to the full pipeline (#4473); so does a
-    // command that reads standard input (a "-": tape_disabled, #4251).
-    bool tape_hint = getenv("BUSTER_TAPE") != NULL && strcmp(getenv("BUSTER_TAPE"), "0") != 0;
-    bool tape_disabled = false;
+    // (#3743, #4637). A link and -S keep the reservations: the path puts a link's object, and -S's copy of the object
+    // and its text, on `arena` and `scratch`, a unit's size that a stack buffer leaves to the full pipeline (#4473);
+    // so does a command that reads standard input (a "-": tape_disabled, #4251).
+    bool tape_disabled = getenv("BUSTER_NO_TAPE") != NULL || (getenv("BUSTER_TAPE") != NULL && strcmp(getenv("BUSTER_TAPE"), "0") == 0);
     bool compile_only = false;
     bool assembly = false;
     bool dependency_opt = false;
     uint64_t arg_bytes = 0;
     for (int i = 0; i < count; i += 1)
     {
-        if (!tape_hint && c_option_is(arguments[i], "--tape"))
-        {
-            tape_hint = true;
-        }
         if (c_option_is(arguments[i], "--no-tape") || strcmp(arguments[i], "-") == 0 ||
             c_option_is(arguments[i], "-fsyntax-only") || c_option_is(arguments[i], "-E") ||
             c_option_is(arguments[i], "--tier1") || c_option_is(arguments[i], "--verify") ||
@@ -19413,7 +19464,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         }
         arg_bytes += strlen(arguments[i]) + 1u;
     }
-    const bool lean_arenas = tape_hint && !tape_disabled && compile_only && !assembly && !dependency_opt && !BUSTER_SANITIZER_RESOURCES &&
+    const bool lean_arenas = !tape_disabled && compile_only && !assembly && !dependency_opt && !BUSTER_SANITIZER_RESOURCES &&
                              (warm_directory == NULL || warm_directory[0] == 0) &&
                              warm_flags == 0 && count <= 128 && arg_bytes <= 8192u && getenv("BUSTER_NO_DIRECT") == NULL;
     _Alignas(64) uint8_t lean_arena_buf[65536];
@@ -20312,7 +20363,11 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         parsed = driver_read_stdin(read_arena, &options.stdin_source);
         options.stdin_ready = parsed;
     }
-    if (reserved && sources_wanted && parsed)
+    // On single-lane multi-file `-c` compiles (--lanes 1), skip the upfront per-file stat() sweep:
+    // c_tape_compile_cached opens with O_NONBLOCK + fstat() directly (regular files compile in one open;
+    // non-regular files fall back cleanly to driver_read_nonregular inside the legacy preprocessor, #4637).
+    const bool defer_streams = emit_object && !link && input_count > 1u && lanes->lanes == 1u && stdin_count == 0u;
+    if (reserved && sources_wanted && parsed && !defer_streams)
     {
         parsed = driver_cache_streams(read_arena, inputs, input_kinds, input_count, &options);
     }
@@ -20608,9 +20663,17 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         if (tape_eligible)
         {
             PPSearchDirectories tape_search = { 0 };
+            CheckDriverTapeSearchContext tape_search_ctx = {
+                .options = &options,
+                .scratch = &scratch,
+                .search = &tape_search,
+                .ready = false,
+            };
             const uint64_t arena_mark = arena.length;
             const uint64_t scratch_mark = scratch.length;
-            bool tape_ready = pp_prepare_search(&tape_search, &scratch, &options);
+            const bool defer_search = !tape_pipe;
+            bool tape_ready = defer_search ? true : pp_prepare_search(&tape_search, &scratch, &options);
+            tape_search_ctx.ready = !defer_search && tape_ready;
             char* predef_buf = NULL;
             uint32_t predef_len = 0;
             uint32_t flt_eval_method = 0;
@@ -20652,6 +20715,11 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 // otherwise, runs through it too: the checks that ask are checks of the pipe's thread.
                 const char* const tape_piped = tape_pipe ? getenv("BUSTER_TEST_TAPE_PIPED") : NULL;
                 CTapeRequest tape_request = check_driver_tape_request(&options, &tape_search, predef_buf, predef_len, flt_eval_method, unwind_tables, quiet);
+                if (defer_search)
+                {
+                    tape_request.prepare_search = check_driver_tape_prepare_search;
+                    tape_request.search_context = &tape_search_ctx;
+                }
                 tape_request.input_path = path;
                 tape_request.output_path = output;
                 // Standard input (#4251): its text, read already; "-" names the default output, -.o.

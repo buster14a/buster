@@ -7857,3 +7857,114 @@
             "}\n",
         .loud = true,
     },
+    {
+        .name = "a goto back out of a variable length array's scope restores the stack pointer (#4641)",
+        .argument = 5,
+        .expected = 2,
+        .source =
+            "long run(long x)\n"
+            "{\n"
+            "    long k = 0;\n"
+            "again:;\n"
+            "    long a[x + 1];\n"
+            "    a[0] = k;\n"
+            "    if (++k < 3)\n"
+            "        goto again;\n"
+            "    return a[0];\n"
+            "}\n",
+    },
+    {
+        .name = "a goto back from a nested VLA block to an outer non-VLA label (#4641)",
+        .argument = 5,
+        .expected = 15,
+        .source =
+            "long run(long x)\n"
+            "{\n"
+            "    long acc = 0;\n"
+            "    long n = x;\n"
+            "top:\n"
+            "    if (n <= 0)\n"
+            "        return acc;\n"
+            "    {\n"
+            "        long buf[n + 1];\n"
+            "        buf[n] = n;\n"
+            "        acc += buf[n];\n"
+            "        n -= 1;\n"
+            "        goto top;\n"
+            "    }\n"
+            "}\n",
+    },
+    {
+        .name = "non-prototype declaration and call under -w (#4641)",
+        .argument = 7,
+        .expected = 21,
+        .source =
+            "static long helper();\n"
+            "static long caller(long x)\n"
+            "{\n"
+            "    return helper(x, x + 7);\n"
+            "}\n"
+            "static long helper(long a, long b)\n"
+            "{\n"
+            "    return a + b;\n"
+            "}\n"
+            "long run(long x)\n"
+            "{\n"
+            "    return caller(x);\n"
+            "}\n",
+    },
+    {
+        .name = "sizeof of a 1D variable length array type name (#4641)",
+        .argument = 5,
+        .expected = 309,
+        .source =
+            "struct Item { unsigned int idx; char *name; };\n"
+            "long run(long x)\n"
+            "{\n"
+            "    unsigned int n = (unsigned int)x;\n"
+            "    long a = (long)sizeof(struct Item[n + 1]) + (long)sizeof(char[n + 3]) + (long)sizeof(int[n * 2]);\n"
+            "    long b = (long)sizeof(long[x + 1]) + (long)sizeof(struct { char c[3]; }[n + 2]);\n"
+            "    return a + b + (long)sizeof(struct Item[n + 1]);\n"
+            "}\n",
+    },
+    {
+        .name = "pointer to a 1D variable length array subscript and arithmetic (#4641)",
+        .argument = 6,
+        .expected = 302,
+        .source =
+            "static long stride_sum(void *base, unsigned long count, unsigned long width)\n"
+            "{\n"
+            "    char (*p)[width] = base;\n"
+            "    long sum = 0;\n"
+            "    for (unsigned long i = 0; i < count; i++)\n"
+            "    {\n"
+            "        sum += (unsigned char)p[i][0] + (unsigned char)p[i][width - 1];\n"
+            "    }\n"
+            "    char (*q)[width] = p + (count - 1);\n"
+            "    sum += (unsigned char)(*q)[0] + (long)sizeof(char[width]);\n"
+            "    return sum;\n"
+            "}\n"
+            "long run(long x)\n"
+            "{\n"
+            "    unsigned char buf[64];\n"
+            "    for (int i = 0; i < 64; i++) buf[i] = (unsigned char)(i + 1);\n"
+            "    long a[x + 1];\n"
+            "    long (*ap)[x + 1] = &a;\n"
+            "    (*ap)[0] = x * 10;\n"
+            "    return stride_sum(buf, 5, (unsigned long)x) + a[0] + (long)sizeof(a);\n"
+            "}\n",
+    },
+    {
+        .name = "native _Complex float, double, and long double operations, layout, and local ABI calls (#4641)",
+        .argument = 5,
+        .expected = 187,
+        .source_path = "tests/tape/complex/operations.c",
+        .loud = true,
+    },
+    {
+        .name = "character pointers and integers added to, with the literals clang keeps quiet for (-Wstring-plus-char controls, #4729)",
+        .argument = 5,
+        .expected = 855,
+        .source_path = "tests/tape/string-plus-char/controls.c",
+        .loud = true,
+    },

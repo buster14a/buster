@@ -137,6 +137,8 @@ enum
     X86_MATCH_XMM0,
     // The x87's st(0), which an ST_RM or RM_ST form names beside its st(i) (#147).
     X86_MATCH_ST0,
+    // DX, written out as the port operand of in/out (#4641).
+    X86_MATCH_DX,
 };
 
 static uint32_t x86_match_roles(uint8_t syntax, uint8_t roles[4])
@@ -181,6 +183,21 @@ static uint32_t x86_match_roles(uint8_t syntax, uint8_t roles[4])
     case X86_SYNTAX_ACC_IMM:
         roles[0] = X86_MATCH_ACC;
         roles[1] = X86_MATCH_IMM;
+        count = 2;
+        break;
+    case X86_SYNTAX_ACC_DX:
+        roles[0] = X86_MATCH_ACC;
+        roles[1] = X86_MATCH_DX;
+        count = 2;
+        break;
+    case X86_SYNTAX_DX_ACC:
+        roles[0] = X86_MATCH_DX;
+        roles[1] = X86_MATCH_ACC;
+        count = 2;
+        break;
+    case X86_SYNTAX_IMM_ACC:
+        roles[0] = X86_MATCH_IMM;
+        roles[1] = X86_MATCH_ACC;
         count = 2;
         break;
     case X86_SYNTAX_ACC:
@@ -371,7 +388,8 @@ static bool x86_match_descriptor_parsed(uint16_t descriptor)
 static bool x86_match_spelled(const char* name)
 {
     static const char* const branches[] = { "notrack call", "notrack jmp", "bnd call", "bnd jmp", "notrack bnd call", "notrack bnd jmp", "rep ret", "repne ret" };
-    static const char* const strings[] = { "movs", "stos", "lods", "cmps", "scas" };
+    static const char* const strings[] = { "movs", "stos", "lods", "cmps", "scas", "ins", "outs" };
+    static const uint8_t string_lens[] = { 4, 4, 4, 4, 4, 3, 4 };
     const char* space = strchr(name, ' ');
     bool spelled = space == 0 || (strncmp(name, "lock ", 5) == 0 && strchr(name + 5, ' ') == 0);
     for (uint32_t i = 0; !spelled && i < BUSTER_ARRAY_LENGTH(branches); i += 1)
@@ -380,10 +398,12 @@ static bool x86_match_spelled(const char* name)
     }
     const bool repeated = space != 0 && (strncmp(name, "rep ", 4) == 0 || strncmp(name, "repe ", 5) == 0 || strncmp(name, "repne ", 6) == 0);
     const char* base = repeated ? space + 1 : "";
+    const size_t base_len = repeated ? strlen(base) : 0;
     for (uint32_t i = 0; !spelled && repeated && i < BUSTER_ARRAY_LENGTH(strings); i += 1)
     {
-        const char size = strlen(base) == 5 ? base[4] : 0;
-        spelled = strncmp(base, strings[i], 4) == 0 && (size == 'b' || size == 'w' || size == 'd' || size == 'q');
+        const uint32_t slen = string_lens[i];
+        const char size = base_len == slen + 1u ? base[slen] : 0;
+        spelled = strncmp(base, strings[i], slen) == 0 && (size == 'b' || size == 'w' || size == 'd' || (i < 5u && size == 'q'));
     }
     return spelled;
 }
@@ -564,6 +584,12 @@ static void x86_match_initialize(X86MatchIndex* index, const X86Target* target)
                     kinds = 1u << X86_OPERAND_REGISTER;
                     class = role == X86_MATCH_ST0 ? BUSTER_X86_CLASS_ST : BUSTER_X86_CLASS_XMM;
                     fixed = 1;
+                }
+                else if (role == X86_MATCH_DX)
+                {
+                    kinds = 1u << X86_OPERAND_REGISTER;
+                    class = BUSTER_X86_CLASS_GPR16;
+                    fixed = 3;
                 }
                 else if (role == X86_MATCH_ACC || role == X86_MATCH_CL)
                 {

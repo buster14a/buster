@@ -1655,8 +1655,18 @@ is one test where the code is hot, without a branch inside, and a cold function 
   under `tests/tape/shufflevector/` put each call in one.
 - **Addresses and strings**: an array's or a function's designator, or `&x`, as a truth or compared with null (not a
   string literal's, not a weak symbol's), and a string literal compared or added to (a wide one's too, which is in
-  `.rodata` by the section's symbol, #4729). Not yet `-Wstring-plus-char`: a character constant is a `TAPE_INT` the
-  path can't tell from its value's int (#4729 says what it would take).
+  `.rodata` by the section's symbol, #4729). A character pointer added to a character literal leaves
+  (`-Wstring-plus-char`, #4729): a character constant that fits an int is a `TAPE_CHAR` token, told from its value's
+  int as a bit pattern's `TAPE_INT_PATTERN` is, and one a `TAPE_NUMBER` holds (a zero, a signed byte's negative, a
+  wide or char32_t literal past int) says so in its number (`BUSTER_TAPE_NUMBER_CHAR`, resp.
+  `BUSTER_TAPE_NUMBER_NULL_CHAR`); the literal's mark (`BUSTER_TAPE_VALUE_CHAR`) rides its value until an operator
+  makes another value of it (a parenthesis, a cast, a unary or binary operator, a comma or a conditional, a
+  `_Generic` arm, a statement expression, an `__extension__` before it), as clang takes only the literal itself, a
+  direct operand of the `+`. Only a binary `+` leaves: a compound assignment's, a subtraction's and a subscript's
+  don't, in clang or here.
+  A char16_t or C23 u8 character constant leaves at the front already (`a UTF character constant` before C23's u8
+  reads as a name), under `-w` too. Fixtures under `tests/tape/string-plus-char/`, refused by `test-tape`'s refusal
+  table and controlled by one of its programs (which stays on the path at 855 of clang's).
 - **sizeof's objects** (#4729): a sizeof's operand is a named object for `-Wsizeof-array-div` and
   `-Wsizeof-pointer-div` where it is a local, a global, a TLS object, an external one read through the GOT (its `IND`
   keeps the symbol) or a variable length array (its slot). As a memory function's whole length (`__builtin_` spellings

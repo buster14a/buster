@@ -350,6 +350,48 @@ static __attribute__((noinline, cold)) void tape_cc_vla_sizeof(TapeCC* cc, TapeV
     *v = (TapeValue){ .type = BUSTER_TAPE_T_ULONG, .kind = TAPE_VALUE_REG, .reg = (uint8_t)reg };
 }
 
+// `p + i` / `p - i` where `p` points to a 1D variable length array `element` whose stride in bytes lives in `[rbp + slot]` (#4641).
+static __attribute__((noinline, cold)) void tape_cc_vla_pointer_add(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t cb, uint32_t element)
+{
+    const int32_t slot = -(int32_t)cc->types[element >> BUSTER_TAPE_TYPE_SHIFT].count;
+    if (b->kind == TAPE_VALUE_IMM && b->imm == 0)
+    {
+        tape_cc_to_reg(cc, a, TAPE_CLASS_PTR);
+    }
+    else
+    {
+        if (cb != TAPE_CLASS_I64 && cb != TAPE_CLASS_U64)
+        {
+            tape_cc_convert(cc, b, cb, tape_class_in(cb, BUSTER_TAPE_CLASSES_SIGNED) || tape_class_in(cb, BUSTER_TAPE_CLASSES_NARROW) ? BUSTER_TAPE_T_LONG : BUSTER_TAPE_T_ULONG);
+        }
+        tape_cc_to_reg(cc, b, TAPE_CLASS_I64);
+        tape_x_rb(cc, 0xaf | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_W, b->reg, TAPE_RBP, slot);
+        tape_cc_to_reg(cc, a, TAPE_CLASS_PTR);
+        if (__builtin_expect(b->kind != TAPE_VALUE_REG, 0))
+        {
+            tape_x_rm(cc, (token == TAPE_PLUS ? 0x03u : 0x2bu) | BUSTER_TAPE_X_W, a->reg, b, 0);
+            tape_cc_release(cc, b);
+        }
+        else
+        {
+            tape_x_rr(cc, (token == TAPE_PLUS ? 0x01u : 0x29u) | BUSTER_TAPE_X_W, b->reg, a->reg);
+            cc->gp_free |= 1u << b->reg;
+        }
+    }
+}
+
+// `p[i]` where `p` points to a 1D variable length array `element` whose stride in bytes lives in `[rbp + slot]` (#4641).
+static __attribute__((noinline, cold)) void tape_cc_vla_index(TapeCC* cc, TapeValue* a, TapeValue* i, uint32_t ci, uint32_t element)
+{
+    tape_cc_vla_pointer_add(cc, TAPE_PLUS, a, i, ci, element);
+    a->kind = TAPE_VALUE_IND;
+    a->index = 0;
+    a->disp = 0;
+    a->sym = 0;
+    a->flags = 0;
+    a->type = element;
+}
+
 // The stack pointer given back to the mark of the outermost block with variable arrays inside the control at `outer`.
 static void tape_cc_vla_release(TapeCC* cc, TapeVlas* state, uint32_t outer)
 {
@@ -375,8 +417,8 @@ static inline uint32_t tape_cc_vla_here(const TapeVlas* state)
 static uint32_t tape_cc_vla_label_state(const TapeCC* cc, const TapeVlas* state, uint32_t ident)
 {
     uint32_t found = UINT32_MAX;
-    const uint32_t index = cc->label_indices[ident];
-    if (index < cc->label_count && cc->labels[index].ident == ident && cc->labels[index].offset != 0)
+    const uint32_t index = tape_cc_label_find(cc, ident);
+    if (index < cc->label_count && cc->labels[index].offset != 0)
     {
         found = 0;
         for (uint32_t i = 0; i < state->label_count; i += 1)
@@ -402,7 +444,39 @@ static void tape_cc_vla_goto(TapeCC* cc, TapeVlas* state)
         const uint32_t there = tape_cc_vla_label_state(cc, state, ident);
         if (there != UINT32_MAX && there != here)
         {
-            tape_cc_bail(cc, "a goto into or out of a variable length array's scope");
+            // Backward goto out of one or more enclosing VLA scopes: restore rsp to the outermost exited scope's mark (#4641).
+            int32_t mark = 0;
+            bool restore = false;
+            if (cc->cleanups == NULL)
+            {
+                if (there == 0u && state->count != 0u)
+                {
+                    mark = state->scopes[0].mark;
+                    restore = true;
+                }
+                else
+                {
+                    for (uint32_t i = 0u; i + 1u < state->count && !restore; i += 1u)
+                    {
+                        if (state->scopes[i].serial == there)
+                        {
+                            mark = state->scopes[i + 1u].mark;
+                            restore = true;
+                        }
+                    }
+                }
+            }
+            if (restore)
+            {
+                if (cc->unreachable == 0)
+                {
+                    tape_x_rb(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RSP, TAPE_RBP, mark);
+                }
+            }
+            else
+            {
+                tape_cc_bail(cc, "a goto into or out of a variable length array's scope");
+            }
         }
         else if (there == UINT32_MAX && state->goto_count == BUSTER_TAPE_VLA_JUMPS)
         {
@@ -422,8 +496,8 @@ static void tape_cc_vla_label(TapeCC* cc, TapeVlas* state)
 {
     const uint32_t here = tape_cc_vla_here(state);
     const uint32_t ident = cc->data[cc->pos];
-    const uint32_t index = cc->label_indices[ident];
-    const bool referred = index < cc->label_count && cc->labels[index].ident == ident;
+    const uint32_t index = tape_cc_label_find(cc, ident);
+    const bool referred = index < cc->label_count;
     bool same = !(referred && index < state->labels_before && here != 0);
     for (uint32_t i = 0; i < state->goto_count; i += 1)
     {

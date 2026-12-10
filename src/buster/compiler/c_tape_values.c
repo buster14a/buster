@@ -205,6 +205,7 @@ static inline bool tape_cc_record_holds_vector(const TapeCC* cc, uint32_t type)
             holds = tape_cc_record_holds_vector_walk(cc, type);
             if ((record->flags & BUSTER_TAPE_TYPE_COMPLETE) != 0)
             {
+                tape_cc_note_type_mutated((TapeCC*)cc, type >> BUSTER_TAPE_TYPE_SHIFT);
                 record->vector_state = holds ? 2u : 1u;
             }
         }
@@ -227,6 +228,11 @@ static inline bool tape_cc_result_in_memory(const TapeCC* cc, uint32_t result_ty
 // constants' pool (TapeCC.f80_values, never the first), whose 16 bytes hold its low half, then its high one. (A
 // constant's other flags above WIDE_SIGNED are never read: BUSTER_TAPE_VALUE_ARMS is a conditional's.)
 #define BUSTER_TAPE_VALUE_WIDE_POOL 0x04u
+// A character literal's value, until an operator makes another value of it: a character pointer added to it is
+// -Wstring-plus-char's (#4729). Bit 3 of a constant's flags (never a FLAGS value's, whose bits 2-7 are a
+// conditional's arms, below); cleared where the value stops being the literal (a parenthesis, a cast, a unary or
+// binary operator's result, a comma's or a conditional's value, a _Generic's chosen arm's).
+#define BUSTER_TAPE_VALUE_CHAR 0x08u
 
 // A 128-bit constant's halves (`v` an IMM of a 128-bit class).
 static inline void tape_cc_wide_halves(const TapeCC* cc, const TapeValue* v, uint64_t* low, uint64_t* high)
@@ -1128,7 +1134,8 @@ static bool tape_cc_pointees_compatible(const TapeCC* cc, uint32_t a, uint32_t b
         {
             const TapeType* const tx = cc->types + (x >> BUSTER_TAPE_TYPE_SHIFT);
             const TapeType* const ty = cc->types + (y >> BUSTER_TAPE_TYPE_SHIFT);
-            if (tx->kind == TAPE_TYPE_ARRAY && ty->kind == TAPE_TYPE_ARRAY && (tx->count == ty->count || ((tx->flags | ty->flags) & BUSTER_TAPE_TYPE_FLEXIBLE) != 0))
+            if (tx->kind == TAPE_TYPE_ARRAY && ty->kind == TAPE_TYPE_ARRAY &&
+                (tx->count == ty->count || ((tx->flags | ty->flags) & BUSTER_TAPE_TYPE_FLEXIBLE) != 0 || ((tx->marks | ty->marks) & BUSTER_TAPE_MARK_VARIABLE) != 0))
             {
                 x = tx->inner;
                 y = ty->inner;
@@ -3725,6 +3732,18 @@ static __attribute__((noinline, cold)) void tape_cc_pointer_check(TapeCC* cc, ui
     }
 }
 
+// A character pointer added to a character literal (-Wstring-plus-char, #4729): the literal's value carries
+// BUSTER_TAPE_VALUE_CHAR, and the pointer's pointee is a char type, as tape_cc_character_type has it. The unit
+// leaves (#3820), but under -w, which turns the warning off. A string literal's own addition is the check above's
+// (-Wstring-plus-int, as clang names it), which has already left by the time this is asked.
+static __attribute__((noinline, cold)) void tape_cc_string_char_check(TapeCC* cc, const TapeValue* pointer)
+{
+    if (tape_cc_character_type(tape_cc_unqualified(tape_cc_pointee(cc, pointer->type))))
+    {
+        tape_cc_bail_warning(cc, "a character literal added to a character pointer (-Wstring-plus-char)");
+    }
+}
+
 // A comparison of a pointer whose operands' types differ, the right one no null pointer constant (#3820): a pointer and
 // an integer are clang's -Wpointer-integer-compare (== and !=) or its ordered comparison's warning, and pointers to
 // types that aren't compatible, neither a void*, -Wcompare-distinct-pointer-types; each a warning -w turns off. (Its
@@ -3862,8 +3881,19 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
         ca = cb;
         cb = c;
     }
+    if (__builtin_expect(token == TAPE_PLUS && ca == TAPE_CLASS_PTR && b->kind == TAPE_VALUE_IMM && (b->flags & BUSTER_TAPE_VALUE_CHAR) != 0, 0))
+    {
+        tape_cc_string_char_check(cc, a);
+    }
     if ((token == TAPE_PLUS || token == TAPE_MINUS) && ca == TAPE_CLASS_PTR && tape_class_in(cb, BUSTER_TAPE_CLASSES_INTEGER))
     {
+        const uint32_t vla_pointee = tape_cc_pointee(cc, a->type);
+        if (__builtin_expect(!tape_cc_type_complete(cc, vla_pointee) && tape_cc_is_variable(cc, vla_pointee), 0))
+        {
+            tape_cc_vla_pointer_add(cc, token, a, b, cb, vla_pointee);
+        }
+        else
+        {
         const int64_t size = tape_cc_pointer_step(cc, a->type);
         if (b->kind == TAPE_VALUE_IMM)
         {
@@ -3957,6 +3987,7 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
             tape_cc_to_reg(cc, a, ca);
             tape_x_rr(cc, (token == TAPE_PLUS ? 0x01u : 0x29u) | BUSTER_TAPE_X_W, b->reg, a->reg);
             cc->gp_free |= 1u << b->reg;
+        }
         }
     }
     else if (token == TAPE_MINUS && ca == TAPE_CLASS_PTR && cb == TAPE_CLASS_PTR)
@@ -5111,6 +5142,12 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
             a->type = type;
             a->flags = (uint8_t)(const_derived && a->kind == TAPE_VALUE_REG ? BUSTER_TAPE_VALUE_CONST_DERIVED : 0u);
         }
+        // (An operator's result isn't the literal either of its operands was, for -Wstring-plus-char: #4729. A
+        // comparison's FLAGS value keeps its arms bits, which this never touches.)
+        if (__builtin_expect(a->kind == TAPE_VALUE_IMM && (a->flags & BUSTER_TAPE_VALUE_CHAR) != 0, 0))
+        {
+            a->flags &= (uint8_t)~BUSTER_TAPE_VALUE_CHAR;
+        }
     }
 }
 
@@ -5544,6 +5581,12 @@ static void tape_cc_index(TapeCC* cc, TapeValue* a, TapeValue* i, uint32_t follo
         const uint32_t element = tape_cc_pointee(cc, a->type);
         const int64_t size = tape_cc_size(cc, element);
         // (A pointer to a function has no elements: clang's error, #4343.)
+        if (__builtin_expect(!tape_cc_type_complete(cc, element) && tape_cc_is_variable(cc, element), 0))
+        {
+            tape_cc_vla_index(cc, a, i, ci, element);
+        }
+        else
+        {
         if (!tape_cc_type_complete(cc, element) || tape_cc_class(cc, element) == TAPE_CLASS_FUNCTION)
         {
             tape_cc_bail(cc, "a subscript of a pointer to an incomplete type or a function");
@@ -5645,6 +5688,7 @@ static void tape_cc_index(TapeCC* cc, TapeValue* a, TapeValue* i, uint32_t follo
             a->sym = 0;
             a->flags = 0;
             a->type = element;
+        }
         }
     }
 }
