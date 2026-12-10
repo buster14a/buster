@@ -4679,6 +4679,50 @@ static bool executable_test_kernel(uint64_t seed)
             }
         }
     }
+    // #4819: a wide addend in full int64 range and a symbol size past it are computed modulo 2^64, never in a signed
+    // sum: the 8-byte fields take the wrapped bits (as GNU ld and lld write them), the 4-byte ones refuse exactly
+    // when the wrapped value doesn't fit, zeroing the field.
+    {
+        const int64_t extreme[1] = { INT64_MAX };
+        uint8_t field[8];
+        reference[0] = 0x1000;
+        got_slots[0] = 0;
+        offsets[0] = 0;
+        targets[0] = 0;
+        addends[0] = 0;
+        const ExecutablePatch extreme_patch = {
+            .offsets = offsets,
+            .targets = targets,
+            .addends = addends,
+            .kinds = kinds,
+            .wide_addends = extreme,
+            .reference = reference,
+            .got_slots = got_slots,
+            .sizes = sizes,
+            .base = BUSTER_EXECUTABLE_BASE,
+            .got = 1u << 20,
+            .checked = true,
+        };
+        sizes[0] = UINT64_MAX;
+        kinds[0] = BUSTER_LINK_FIXUP_SIZE64;
+        addends[0] = 2;
+        memset(field, 0xff, sizeof(field));
+        const uint64_t wrapped_size = 1;
+        executable_test_expect(&tally, executable_patch_other(extreme_patch, field, 0x1000, 0, 1, 0) && memcmp(field, &wrapped_size, 8) == 0, "SIZE64 past int64 wraps", 0);
+        kinds[0] = BUSTER_LINK_FIXUP_ABS64 | BUSTER_LINK_FIXUP_WIDE;
+        addends[0] = 0;
+        memset(field, 0xff, sizeof(field));
+        const uint64_t wrapped_abs64 = BUSTER_EXECUTABLE_BASE + 0x1000 + (uint64_t)INT64_MAX;
+        executable_test_expect(&tally, executable_patch_other(extreme_patch, field, 0x1000, 0, 1, 0) && memcmp(field, &wrapped_abs64, 8) == 0, "ABS64 with INT64_MAX wraps", 0);
+        kinds[0] = BUSTER_LINK_FIXUP_ABS32S | BUSTER_LINK_FIXUP_WIDE;
+        memset(field, 0xff, sizeof(field));
+        const uint32_t zero32 = 0;
+        executable_test_expect(&tally, !executable_patch_other(extreme_patch, field, 0x1000, 0, 1, 0) && memcmp(field, &zero32, 4) == 0, "ABS32S wrapped out of range refuses and zeroes", 0);
+        kinds[0] = BUSTER_LINK_FIXUP_SIZE32 | BUSTER_LINK_FIXUP_WIDE;
+        sizes[0] = 0xffffffffull;
+        memset(field, 0xff, sizeof(field));
+        executable_test_expect(&tally, !executable_patch_other(extreme_patch, field, 0x1000, 0, 1, 0) && memcmp(field, &zero32, 4) == 0, "SIZE32 wrapped past uint32 refuses and zeroes", 0);
+    }
     scratch_end(scratch);
     if (guarded != MAP_FAILED)
     {

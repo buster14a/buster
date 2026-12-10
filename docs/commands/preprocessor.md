@@ -189,7 +189,7 @@ or `test-preprocessor --tables path...`:
   expectations outside the checkout. A later in-process run reloads its data;
   it cannot reuse the previous root's catalog or digest cache.
 
-- without files, the 437 built-in cases (`pp_test_cases`), runtime data
+- without files, the 438 built-in cases (`pp_test_cases`), runtime data
   (#2053): `tests/preprocessor/cases/catalog.tsv` (`buster-fixtures v1
   preprocessor-cases`: ID, STANDARD, FLAGS, OPTIONS and NAME a line; FLAGS
   `fails`, `warnings=N`, `errors=N`, `other`, `markers` and `files=TREE`)
@@ -231,6 +231,9 @@ or `test-preprocessor --tables path...`:
     `-f[no-]short-wchar`'s width and signedness in `#if`;
   - c89's and C94's lexing without `//` comments, and c89's without digraphs,
     pasted and stringized too, and `-f[no-]digraphs` in four modes (#288);
+    a compile's first `//` in those modes and its `-Wcomment` warning, once
+    a file, none where it is in a skipped group, and `#endif // GUARD` at a
+    file's end (`pp_test_line_comment_warnings`, #4791);
   - each difference from clang that #109's fuzzing found, minimized, and the
     ones probing around it found;
   - raw-string errors in active text, definitions and unused macro arguments,
