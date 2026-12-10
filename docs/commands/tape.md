@@ -2644,7 +2644,11 @@ code is instruction for instruction what it was (G2), and run its checks (`c_tap
   for statement's step or a comma's left operand (`-Wunused-but-set-variable`: a read is counted, and a comma that
   discards an assignment whose value was taken for one takes it back); a block's typedef never named; a file-scope
   function or object with internal linkage nothing names at the unit's end, but an inline function and a `used` one
-  (`-Wunused-function`, `-Wunused-variable`, `-Wunused-const-variable`); a label nothing names; a plain scalar
+  (`-Wunused-function`, `-Wunused-variable`, `-Wunused-const-variable`); a file-scope static every declaration of
+  which is a system header's is never such a leave (#4800: clang 23's `amxfp8intrin.h`, in every `<immintrin.h>`
+  unit, declares `always_inline` statics that aren't `inline` and nothing calls; the plain variant leaves there as
+  reportable, and the reporting variant, which knows each declaration's inclusion, stays, as it does for a system
+  header's pedantic forms); a label nothing names; a plain scalar
   automatic object read before anything writes it (`-Wuninitialized`), where a for statement's step, read before the
   body in the text, needs the body to write what it reads on every way to the step and leaves it unset past the
   loop; a for statement whose condition's variables nothing changes and nothing jumps out of, and a step repeated as
