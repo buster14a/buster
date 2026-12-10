@@ -97,6 +97,10 @@ static uint32_t asm_round_trip_operands(const X86Instruction* record, AsmRoundTr
             operand->class = BUSTER_X86_CLASS_GPR8;
             operand->reg = 1;
             break;
+        case X86_MATCH_DX:
+            operand->class = BUSTER_X86_CLASS_GPR16;
+            operand->reg = 2;
+            break;
         case X86_MATCH_ACC:
             operand->class = form->operand_bytes == 1 ? BUSTER_X86_CLASS_GPR8 : form->operand_bytes == 2 ? BUSTER_X86_CLASS_GPR16 : form->operand_bytes == 4 ? BUSTER_X86_CLASS_GPR32 : BUSTER_X86_CLASS_GPR64;
             break;

@@ -3007,20 +3007,23 @@ static int check_driver_units_once(const CheckDriverCommand* command, char** inp
     else
     {
         // The units in the command line's order, and their costs, their sizes: each a key whose high half is its cost
-        // inverted, so that the stable sort puts the costliest first, the command line's order among equals.
+        // inverted, so that the stable sort puts the costliest first, the command line's order among equals. On a
+        // single lane (--lanes 1), skip the per-file stat() and descending sort: there is no straggler tail across
+        // lanes, and command-line order preserves directory locality for header snapshots (#4637).
         memset(units, 0, (uint64_t)count * sizeof(*units));
         uint32_t preprocessing_units = 0;
         uint32_t assembly_units = 0;
         uint32_t tape_units = 0;
+        const bool single_lane = lanes->lanes == 1u;
         for (uint32_t u = 0; u < count; u += 1)
         {
-            uint64_t size;
+            uint64_t size = 0;
             if (command->inputs != NULL && command->inputs[u].probed)
             {
                 size = command->inputs[u].size;
                 units[u].probed = true;
             }
-            else
+            else if (!single_lane)
             {
                 struct stat status;
                 size = stat(inputs[u], &status) == 0 && status.st_size > 0 ? (uint64_t)status.st_size : 0;
@@ -3035,10 +3038,20 @@ static int check_driver_units_once(const CheckDriverCommand* command, char** inp
             units[u].bytes = units[u].kind != CHECK_DRIVER_INPUT_LINK ? size : 0;
             keys[u] = (uint64_t)(UINT32_MAX - cost) << 32 | u;
         }
-        const uint64_t* sorted = c_bindings_sort(keys, sorting, count, UINT32_MAX);
-        for (uint32_t i = 0; i < count; i += 1)
+        if (single_lane)
         {
-            order[i] = (uint32_t)sorted[i];
+            for (uint32_t i = 0; i < count; i += 1)
+            {
+                order[i] = i;
+            }
+        }
+        else
+        {
+            const uint64_t* sorted = c_bindings_sort(keys, sorting, count, UINT32_MAX);
+            for (uint32_t i = 0; i < count; i += 1)
+            {
+                order[i] = (uint32_t)sorted[i];
+            }
         }
         const bool named = !command->emit_object || command->output != NULL || check_units_objects(units, count, command->assembly ? ".s" : ".o", &arena);
         // Initialize the front end's shared tables before any lane reads them.

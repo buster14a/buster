@@ -64,7 +64,7 @@ function(buster_start_order_files list script symbols shift_source checker_shift
         if(line MATCHES "^#" OR line STREQUAL "")
             continue()
         endif()
-        if(line MATCHES "^(main|main_unit_[a-z0-9_]+)\\.c ([A-Za-z_][A-Za-z0-9_.]*)$")
+        if(line MATCHES "^(main|main_unit_[a-z0-9_]+|c_tape)\\.c ([A-Za-z_][A-Za-z0-9_.]*)$")
             set(stem "${CMAKE_MATCH_1}")
             set(name "${CMAKE_MATCH_2}")
             if(NOT padded AND "${stem}.c" STREQUAL "${shift_source}")

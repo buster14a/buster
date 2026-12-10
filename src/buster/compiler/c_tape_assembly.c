@@ -502,12 +502,17 @@ struct TapeAssemblyCode
 #define BUSTER_TAPE_ASSEMBLY_RELATIVE 8u
 
 // Whether GNU as and clang encode the record's spelling differently: xchg between two registers, whose AT&T first
-// operand GNU as puts in ModRM.reg and clang in ModRM.rm.
+// operand GNU as puts in ModRM.reg and clang in ModRM.rm; and a 16-bit legacy form with a REP/REPE/REPNE or
+// XACQUIRE/XRELEASE prefix, where GNU as and Buster's encoder put 66 before F2/F3 and clang puts F2/F3 before 66.
 static bool tape_assembly_assemblers_differ(const X86Instruction* record, const X86FormDescription* form)
 {
     const uint32_t opcode = assembly_opcode(form);
     const bool register_direct = (record->mode & BUSTER_X86_MODE_MEMORY) == 0 && form->rm != BUSTER_X86_OPERAND_NONE;
-    return form->family == BUSTER_X86_FAMILY_LEGACY && form->opcode_bytes == 1 && (opcode == 0x86 || opcode == 0x87) && register_direct && record->reg != record->rm;
+    const bool xchg = form->family == BUSTER_X86_FAMILY_LEGACY && form->opcode_bytes == 1 && (opcode == 0x86 || opcode == 0x87) && register_direct && record->reg != record->rm;
+    const uint32_t second = (form->prefixes >> 8) & 0xffu;
+    const bool prefixed_16 = form->family == BUSTER_X86_FAMILY_LEGACY && (form->prefixes & 0xffu) == 0x66u && (second == 0xf2u || second == 0xf3u) &&
+                             strchr(form->mnemonic, ' ') != NULL;
+    return xchg || prefixed_16;
 }
 
 // Tape's switch dispatch (c_tape_cc.c's tape_cc_switch_end): lea rcx, [rip + 9]; movsxd rax, dword [rcx + rax * 4];
