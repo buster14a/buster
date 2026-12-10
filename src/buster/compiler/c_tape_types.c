@@ -5375,6 +5375,30 @@ static inline void tape_cc_derived(TapeCC* cc, uint32_t type, uint32_t inner_dty
 }
 #endif
 
+// Whether the token `ahead` after the current one is _Nullable, _Nonnull or _Null_unspecified, by its spelling: their
+// kind (TAPE_KW_RESERVED, c_tape_base.c) is a hundred reserved words', so the kind alone says nothing (#4622).
+static inline bool tape_cc_auto_nullability(TapeCC* cc, uint32_t ahead)
+{
+    bool matched = false;
+    if (tape_cc_peek(cc, ahead) == TAPE_KW_RESERVED)
+    {
+        const uint32_t ident = cc->data[cc->pos + ahead];
+        const char* const text = tape_ident_text(cc->tape->names, ident);
+        const uint32_t length = tape_ident_length(cc->tape->names, ident);
+        matched = (length == 9u && memcmp(text, "_Nullable", 9u) == 0) || (length == 8u && memcmp(text, "_Nonnull", 8u) == 0) ||
+                  (length == 17u && memcmp(text, "_Null_unspecified", 17u) == 0);
+    }
+    return matched;
+}
+
+// Whether the token before the current one is __auto_type: a declarator read after its specifiers is then that
+// __auto_type's, whose nullability qualifiers the declarator loops skip (#4622). Any other declarator's token before
+// it is a specifier, a comma or a parenthesis, so the gate is shut there.
+static inline bool tape_cc_after_auto_type(const TapeCC* cc)
+{
+    return cc->pos != 0u && cc->kinds[cc->pos - 1u] == TAPE_KW_AUTO_TYPE;
+}
+
 // The plain declarator, most of them: pointers, then a name or none, then a token that ends it. Taken where it is
 // one; else nothing is taken.
 static inline bool tape_cc_plain_declarator(TapeCC* cc, uint32_t base, uint32_t* type, uint32_t* name, uint8_t* own_const)
@@ -5384,7 +5408,9 @@ static inline bool tape_cc_plain_declarator(TapeCC* cc, uint32_t base, uint32_t*
     uint32_t own = 0;
     uint32_t kind = tape_cc_peek(cc, 0);
     uint32_t qualifiers = 0;
-    while (kind == TAPE_STAR || kind == TAPE_KW_CONST || kind == TAPE_KW_VOLATILE || kind == TAPE_KW_RESTRICT)
+    const bool nullability = tape_cc_after_auto_type(cc);
+    while (kind == TAPE_STAR || kind == TAPE_KW_CONST || kind == TAPE_KW_VOLATILE || kind == TAPE_KW_RESTRICT ||
+           (nullability && tape_cc_auto_nullability(cc, ahead)))
     {
         if (kind == TAPE_STAR)
         {
@@ -5504,6 +5530,7 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
 #if BUSTER_TAPE_DWARF
     frames[0].dbase = dbase;
 #endif
+    const bool nullability = tape_cc_after_auto_type(cc);
     bool running = true;
     while (running && cc->bail == NULL)
     {
@@ -5701,6 +5728,12 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
             {
                 f->stars[f->level] += 1;
                 f->star_const[f->level] = 0;
+                cc->pos += 1;
+            }
+            else if (depth == 0 && nullability && tape_cc_auto_nullability(cc, 0))
+            {
+                // An __auto_type declarator's nullability qualifier (#4622), before its name: depth 0 is the
+                // declarator's own frame; a parameter list's frame (depth past 0) takes none here.
                 cc->pos += 1;
             }
             else if (kind == TAPE_KW_CONST || kind == TAPE_KW_VOLATILE || kind == TAPE_KW_RESTRICT)
