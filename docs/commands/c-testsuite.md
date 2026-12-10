@@ -234,6 +234,17 @@ offline bundle alike. CI puts it in `build/raddebugger`.
   and written the run's own outputs, so that two failures can't agree. A
   compile and a link have 600 s, a run 120 s. `DIR` is a new directory under
   `--directory` (`$TMPDIR`, or `/tmp`), kept on a failure or with `--keep`.
+- **Every run that writes an RDI is pinned to one worker** (`radbin` and
+  `raddbg --bin` get `--thread_count:1`, `radlink` `/RAD_WORKERS:1`; the PDB
+  conversion too). At their defaults the worker count is the processor count
+  (`get_nprocs()`) and the RDI's lane-numbered records differ with it — the
+  same clang `radbin` writes three different RDIs at 4, 16 and 96 faked
+  processors, one file at one thread, as does `raddbg --bin` (`--breakpad`'s
+  bytes never move) — and with the lanes' finish order where they truly run
+  in parallel. That is #4468's hosted 96-core failure, where every RDI run of
+  the tape build differed while Tier 0's and `--tier1`'s agreed: no build
+  decides it. One thread numbers the records in sequence, so the comparison
+  still catches a build whose program converts differently.
 - **`radlink` is not reproducible run to run** under load, whoever built it:
   its threads print their "File ... written" lines in the order they finish,
   and its PDB numbers two modules' streams in that order too. The merge queue's
