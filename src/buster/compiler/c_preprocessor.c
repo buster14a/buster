@@ -662,6 +662,9 @@ typedef struct PPFileData PPFileData;
 // clang's -Wcomment extension warning, at the comment, carried by a record at the token after it (past the last
 // token when none follows), read only where that token, or a range spanning the comment, is read actively.
 #define BUSTER_PP_LINE_COMMENT 0x88
+// An empty character constant (`''`, or with a prefix), which the lexer reads as C_TOKEN_UNKNOWN: clang's
+// -Winvalid-pp-token warning at the token, read where a definition or active text reads the token.
+#define BUSTER_PP_EMPTY_CHARACTER 0x89
 // The bytes of a bad name pp_diagnose_named_ucn's error prints, at most.
 #define BUSTER_PP_NAMED_UCN_NAME_BYTES 1024
 
@@ -1911,7 +1914,7 @@ struct Preprocessor
     // The mappings those pragmas give the preprocessor's warning groups (#1934, pp_warning_severity): a PPPragmaMapping
     // each, by PPWarning, and the ones each open push saved, which its pop restores, BUSTER_PP_WARNINGS bytes a
     // depth (room for `warning_capacity` depths, grown in the arena as the pushes nest: any depth).
-    uint8_t warning_mappings[32];
+    uint8_t warning_mappings[64];
     uint8_t* warning_saved;
     uint32_t warning_capacity;
     // The severity the command line gives each warning, by PPWarning (pp_warning_command_read, #2547): what
@@ -1919,8 +1922,8 @@ struct Preprocessor
     // use in the unit, BUSTER_PP_COMMAND_UNREAD before. And a bit by PPWarning, clear for each that no location can give
     // from here on (pp_warning_possible), set again for all by each #pragma clang diagnostic push, pop or mapping. A
     // path that reaches a warning off by default at every directive (-Wreserved-macro-identifier's) tests its bit first.
-    uint8_t warning_commands[32];
-    uint32_t warnings_possible;
+    uint8_t warning_commands[64];
+    uint64_t warnings_possible;
     // A diagnostic given while `diagnostic_line_notes` is nonzero is rendered with its place presumed under the first
     // diagnostic_line_notes - 1 line notes alone, those that clang, which prints it at once, had then (#2222: a line
     // marker's -Wgnu-line-marker, given before its own note); PPDiagnosticRecord.line_notes keeps it, and rendering a
@@ -3412,13 +3415,13 @@ typedef enum PPPrepareStatus
     PP_PREPARE_NO_MEMORY,
 } PPPrepareStatus;
 
-// The UNKNOWN tokens among `count` kinds, where a raw string literal's error can be (raw strings on, or C++), 64 kinds at
-// a time: 0 otherwise.
+// The UNKNOWN tokens among `count` kinds, where a raw string literal's error can be (raw strings on, or C++) or an
+// empty character constant can, 64 kinds at a time.
 static uint32_t pp_count_raw_candidates(const PPPrepare* prepare, const uint8_t* kinds, uint64_t count)
 {
+    (void)prepare;
     uint32_t unknowns = 0;
-    const bool raw = (prepare->refine_flags & (C_TOKENIZER_RAW_STRINGS | C_TOKENIZER_CPLUSPLUS)) != 0;
-    for (uint64_t t = 0; raw && t < count; t += 64)
+    for (uint64_t t = 0; t < count; t += 64)
     {
         const uint32_t chunk = count - t < 64 ? (uint32_t)(count - t) : 64;
         const __mmask64 valid = _bzhi_u64(~0ull, chunk);
@@ -3426,6 +3429,30 @@ static uint32_t pp_count_raw_candidates(const PPPrepare* prepare, const uint8_t*
         unknowns += (uint32_t)__builtin_popcountll(_mm512_mask_cmpeq_epi8_mask(valid, chunk_kinds, _mm512_set1_epi8(C_TOKEN_UNKNOWN)));
     }
     return unknowns;
+}
+
+// Whether the UNKNOWN token at `bytes` (to its file's end) is an empty character constant: an optional L, u, U or
+// u8 prefix and two quotes, line splices between them apart.
+static bool pp_empty_character_constant(const uint8_t* bytes, uint32_t length)
+{
+    uint8_t significant[4];
+    uint32_t count = 0;
+    for (uint32_t at = 0; count < 4 && at < length; at += 1)
+    {
+        if (bytes[at] == '\\' && at + 1 < length && (bytes[at + 1] == '\n' || bytes[at + 1] == '\r'))
+        {
+            at += bytes[at + 1] == '\r' && at + 2 < length && bytes[at + 2] == '\n' ? 2 : 1;
+        }
+        else
+        {
+            significant[count] = bytes[at];
+            count += 1;
+        }
+    }
+    const bool plain = count >= 2 && significant[0] == '\'' && significant[1] == '\'';
+    const bool prefixed = count >= 3 && (significant[0] == 'L' || significant[0] == 'u' || significant[0] == 'U') && significant[1] == '\'' && significant[2] == '\'';
+    const bool utf8 = count >= 4 && significant[0] == 'u' && significant[1] == '8' && significant[2] == '\'' && significant[3] == '\'';
+    return plain || prefixed || utf8;
 }
 
 // Keep only exceptional raw errors, never a per-token diagnostic column. Ordinary files allocate nothing. A scalar
@@ -3456,12 +3483,20 @@ static bool pp_record_raw_errors(const PPPrepare* prepare, Arena* arena, PPFileD
         }
         if (unknowns != 0 && (data->kinds[t] & 0x7F) == C_TOKEN_UNKNOWN)
         {
-            uint64_t offset;
-            const CRawStringError error = c_raw_string_error(data->bytes + data->starts[t], data->length - data->starts[t], prepare->refine_flags, &offset);
-            if (error != C_RAW_STRING_OK)
+            if (pp_empty_character_constant(data->bytes + data->starts[t], data->length - data->starts[t]))
             {
-                data->raw_errors[data->raw_error_count] = (PPRawError){ .token = t, .offset = data->starts[t] + (uint32_t)offset, .kind = error };
+                data->raw_errors[data->raw_error_count] = (PPRawError){ .token = t, .offset = data->starts[t], .kind = BUSTER_PP_EMPTY_CHARACTER };
                 data->raw_error_count += 1;
+            }
+            else
+            {
+                uint64_t offset;
+                const CRawStringError error = c_raw_string_error(data->bytes + data->starts[t], data->length - data->starts[t], prepare->refine_flags, &offset);
+                if (error != C_RAW_STRING_OK)
+                {
+                    data->raw_errors[data->raw_error_count] = (PPRawError){ .token = t, .offset = data->starts[t] + (uint32_t)offset, .kind = error };
+                    data->raw_error_count += 1;
+                }
             }
         }
     }

@@ -1882,6 +1882,12 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
             }
         }
     }
+    if (ok && quote == '\'' && close == q + 1)
+    {
+        // An empty character constant: clang's -Winvalid-pp-token, the full pipeline's warning.
+        front_bail(F, "an empty character constant (-Winvalid-pp-token)");
+        ok = false;
+    }
     uint32_t kind = TAPE_INT;
     uint32_t data = 0;
     if (__builtin_expect(high != 0, 0) && ok && untaken == NULL && prefix == 0 && !front_utf8_valid(q + 1, close))
@@ -5713,6 +5719,11 @@ static void front_define_from(TapeFront* F, FrontTok* const* line, uint32_t n, u
         front_bail(F, "a macro the language defines, redefined (-Wbuiltin-macro-redefined)");
         ok = false;
     }
+    else if (id == F->id_va_opt)
+    {
+        front_bail(F, "a macro named __VA_OPT__ (-Wvariadic-macros)");
+        ok = false;
+    }
     const uint32_t body = F->body_count;
     uint32_t count = 0;
     uint32_t plain = 0;
@@ -8784,7 +8795,7 @@ static bool front_evaluate_unsigned(const TapeFront* F, TapeNumber number)
     return result;
 }
 
-static bool front_evaluate(TapeFront* F, const FrontTok* toks, uint32_t count, bool* result)
+static bool front_evaluate(TapeFront* F, const FrontTok* toks, uint32_t count, bool* result, uint32_t line_begin, uint32_t line_end)
 {
     FrontValue values[BUSTER_FRONT_EVALUATE_DEPTH];
     uint8_t ops[BUSTER_FRONT_EVALUATE_DEPTH];
@@ -8823,11 +8834,19 @@ static bool front_evaluate(TapeFront* F, const FrontTok* toks, uint32_t count, b
             }
             else if (front_kind_is_name(tok.kind) && tok.data == F->id_defined)
             {
+                if ((tok.flags & BUSTER_FRONT_TOK_SOURCE) == 0 && (tok.spell < line_begin || tok.spell >= line_end))
+                {
+                    front_bail(F, "a macro expansion producing 'defined' (-Wexpansion-to-defined)");
+                }
                 const bool parenthesized = i < count && toks[i].kind == TAPE_LPAREN;
                 i += parenthesized ? 1u : 0u;
                 ok = i < count && front_kind_is_name(toks[i].kind) && (!parenthesized || (i + 1u < count && toks[i + 1u].kind == TAPE_RPAREN));
                 if (ok)
                 {
+                    if (toks[i].data == F->id_va_opt)
+                    {
+                        front_bail(F, "a __VA_OPT__ named in a directive (-Wvariadic-macros)");
+                    }
                     const bool is_def = front_macro_of(F, toks[i].data) != 0;
 #if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
                     if (__builtin_expect(F->hrec_active, 0))
@@ -8851,6 +8870,12 @@ static bool front_evaluate(TapeFront* F, const FrontTok* toks, uint32_t count, b
                 }
 #endif
                 const bool is_true = F->request->c23 && tok.data != 0 && strcmp(tape_ident_text(&F->tape->idents, tok.data), "true") == 0;
+                if (dead == 0 && !F->request->c23 &&
+                    ((tok.data != 0 && strcmp(tape_ident_text(&F->tape->idents, tok.data), "true") == 0) ||
+                     (tok.data == 0 && tok.spell != 0 && memcmp(F->text + tok.spell, "true", 4) == 0 && front_name_end(F->text + tok.spell) == F->text + tok.spell + 4)))
+                {
+                    front_bail(F, "an undefined true in a #if (-Wundef-true)");
+                }
                 values[value_count] = (FrontValue){ .bits = is_true, .is_unsigned = false };
                 value_count += 1;
                 operand = false;
@@ -9113,6 +9138,11 @@ static bool front_condition_resolve_id(TapeFront* F, uint32_t id, uint32_t spell
             }
 #endif
             const bool is_true = F->request->c23 && strcmp(tape_ident_text(&F->tape->idents, id), "true") == 0;
+            if (!is_true && !F->request->c23 && strcmp(tape_ident_text(&F->tape->idents, id), "true") == 0)
+            {
+                front_bail(F, "an undefined true in a #if (-Wundef-true)");
+                ok = false;
+            }
             *tok = (FrontTok){ .data = is_true ? 1u : 0u, .spell = spell, .kind = TAPE_INT, .flags = 0 };
             resolving = false;
         }
@@ -9161,11 +9191,21 @@ static inline bool front_condition_name(TapeFront* F, const uint8_t* q, const ui
     bool ok = length != 0 && length <= BUSTER_TAPE_IDENT_LENGTH_MAX && *after != '\\';
     const TapeSlot* const slot = ok ? front_find_slot(F, q, length) : NULL;
     int64_t result = 0;
+    if (ok && slot == NULL && !F->request->c23 && length == 4u && memcmp(q, "true", 4u) == 0)
+    {
+        front_bail(F, "an undefined true in a #if (-Wundef-true)");
+        ok = false;
+    }
     if (ok && slot != NULL)
     {
         const uint32_t id = slot->id;
         ok = id != F->id_defined;
         const uint32_t m = ok && (slot->flags & BUSTER_FRONT_SLOT_MACRO) != 0 ? front_macro_of(F, id) : 0;
+        if (m == 0 && !F->request->c23 && length == 4u && memcmp(q, "true", 4u) == 0)
+        {
+            front_bail(F, "an undefined true in a #if (-Wundef-true)");
+            ok = false;
+        }
         ok = ok && (m != 0 || slot->kind == TAPE_IDENT);
         if (ok && m != 0)
         {
@@ -9237,6 +9277,11 @@ static bool front_condition_simple(TapeFront* F, FrontCursor* cursor, bool* valu
             const uint8_t* const after = ok ? front_name_end(q) : q;
             const uint32_t nlen = (uint32_t)(after - q);
             ok = ok && nlen <= BUSTER_TAPE_IDENT_LENGTH_MAX && *after != '\\';
+            if (ok && nlen == 10u && memcmp(q, "__VA_OPT__", 10) == 0)
+            {
+                front_bail(F, "a __VA_OPT__ named in a directive (-Wvariadic-macros)");
+                ok = false;
+            }
 #if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
             if (__builtin_expect(ok && !F->hrec_active && !F->snap_capturing, 1))
             {
@@ -9415,7 +9460,12 @@ static bool front_condition_expand_name(TapeFront* F, const uint8_t* q, const ui
     bool ok = length != 0 && length <= BUSTER_TAPE_IDENT_LENGTH_MAX && *after != '\\' && count < BUSTER_FRONT_CONDITION_TOKENS;
     const TapeSlot* const slot = ok ? front_find_slot(F, q, length) : NULL;
     const uint8_t* next_q = after;
-    if (ok && slot == NULL)
+    if (ok && slot == NULL && !raw && !F->request->c23 && length == 4u && memcmp(q, "true", 4u) == 0)
+    {
+        front_bail(F, "an undefined true in a #if (-Wundef-true)");
+        ok = false;
+    }
+    else if (ok && slot == NULL)
     {
         const uint32_t is_true = !raw && F->request->c23 && length == 4u && memcmp(q, "true", 4u) == 0;
         toks[count] = (FrontTok){ .data = is_true, .spell = spell, .kind = (uint8_t)(raw ? TAPE_IDENT : TAPE_INT), .flags = 0 };
@@ -9526,7 +9576,12 @@ static bool front_condition_expand_name(TapeFront* F, const uint8_t* q, const ui
                                     memcpy(pasted + alen, fixed_txt, flen);
                                 }
                                 const TapeSlot* const pslot = front_find_slot(F, pasted, total);
-                                if (pslot == NULL)
+                                if (pslot == NULL && !F->request->c23 && total == 4u && memcmp(pasted, "true", 4u) == 0)
+                                {
+                                    front_bail(F, "an undefined true in a #if (-Wundef-true)");
+                                    ok = false;
+                                }
+                                else if (pslot == NULL)
                                 {
                                     const uint32_t is_true = F->request->c23 && total == 4u && memcmp(pasted, "true", 4u) == 0;
                                     toks[count] = (FrontTok){ .data = is_true, .spell = spell, .kind = TAPE_INT, .flags = 0 };
@@ -9596,7 +9651,12 @@ static bool front_condition_expand_name(TapeFront* F, const uint8_t* q, const ui
                                     if (ok)
                                     {
                                         const TapeSlot* const aslot = front_find_slot(F, ap, alen);
-                                        if (aslot == NULL)
+                                        if (aslot == NULL && !F->request->c23 && alen == 4u && memcmp(ap, "true", 4u) == 0)
+                                        {
+                                            front_bail(F, "an undefined true in a #if (-Wundef-true)");
+                                            ok = false;
+                                        }
+                                        else if (aslot == NULL)
                                         {
                                             const uint32_t is_true = F->request->c23 && alen == 4u && memcmp(ap, "true", 4u) == 0;
                                             args[ai] = (FrontTok){ .data = is_true, .spell = (uint32_t)(ap - F->text), .kind = TAPE_INT, .flags = 0 };
@@ -9709,6 +9769,7 @@ static __attribute__((noinline)) bool front_condition_tokens(TapeFront* F, Front
     FrontTok toks[BUSTER_FRONT_CONDITION_TOKENS];
     uint32_t count = 0;
     const uint8_t* q = cursor->cur;
+    const uint32_t line_begin = (uint32_t)(q - F->text);
     bool ok = true;
     bool reading = true;
     bool raw = false;      // the next name is `defined`'s operand
@@ -9798,7 +9859,7 @@ static __attribute__((noinline)) bool front_condition_tokens(TapeFront* F, Front
     if (ok)
     {
         cursor->cur = q;
-        (void)front_evaluate(F, toks, count, value);
+        (void)front_evaluate(F, toks, count, value, line_begin, (uint32_t)(q - F->text));
     }
     return ok;
 }
@@ -9823,7 +9884,7 @@ static bool front_condition(TapeFront* F, FrontCursor* cursor, uint32_t directiv
         FrontLineRun run;
         if (front_line_expand(F, directive_text, &run))
         {
-            (void)front_evaluate(F, F->obuf + run.start, run.count, &value);
+            (void)front_evaluate(F, F->obuf + run.start, run.count, &value, directive_text, (uint32_t)(cursor->cur - F->text));
             front_line_expand_end(F, &run);
         }
     }
@@ -9991,6 +10052,12 @@ static bool front_line_name_query(TapeFront* F, FrontCursor* cursor, bool need_i
     const bool lead_ok = (uint32_t)((*word | 0x20u) - 'a') < 26u || *word == '_';
     q = lead_ok ? front_name_end(word) : word;
     const uint32_t length = (uint32_t)(q - word);
+    const bool va_opt = length == 10u && memcmp(word, "__VA_OPT__", 10) == 0;
+    if (va_opt)
+    {
+        // Clang's -Wvariadic-macros for the name in #ifdef, #ifndef or #undef: the full pipeline's warning.
+        front_bail(F, "a __VA_OPT__ named in a directive (-Wvariadic-macros)");
+    }
     while (front_is_blank(*q))
     {
         q += 1;
@@ -9998,7 +10065,7 @@ static bool front_line_name_query(TapeFront* F, FrontCursor* cursor, bool need_i
     bool ok = false;
     uint32_t id = 0;
     bool defined = false;
-    if (length != 0 && length <= BUSTER_TAPE_IDENT_LENGTH_MAX && *q == '\n' && q[-1] != '\\' && q < cursor->end)
+    if (!va_opt && length != 0 && length <= BUSTER_TAPE_IDENT_LENGTH_MAX && *q == '\n' && q[-1] != '\\' && q < cursor->end)
     {
         if (need_id)
         {
@@ -11739,6 +11806,10 @@ static __attribute__((noinline)) void front_directive(TapeFront* F, bool inside)
             {
                 front_bail(F, "an #ifdef the front doesn't take");
             }
+            else if (id == F->id_va_opt)
+            {
+                front_bail(F, "a __VA_OPT__ named in a directive (-Wvariadic-macros)");
+            }
             else
             {
                 if (guard_start)
@@ -11872,6 +11943,10 @@ static __attribute__((noinline)) void front_directive(TapeFront* F, bool inside)
             else if (front_language_macro(F, F->line.data[0]))
             {
                 front_bail(F, "a macro the language defines, undefined (-Wbuiltin-macro-redefined)");
+            }
+            else if (F->line.data[0] == F->id_va_opt)
+            {
+                front_bail(F, "a __VA_OPT__ named in a directive (-Wvariadic-macros)");
             }
             else
             {

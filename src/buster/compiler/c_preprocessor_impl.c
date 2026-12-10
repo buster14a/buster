@@ -214,6 +214,12 @@ typedef enum PPWarning
     PP_WARNING_PLAIN_EXTENSION,
     // A mode without line comments' first `//` (#4791): clang's ext_line_comment, in -Wmost's -Wcomment group.
     PP_WARNING_COMMENT,
+    // A macro expansion producing 'defined' in a #if: clang's -Wexpansion-to-defined.
+    PP_WARNING_EXPANSION_TO_DEFINED,
+    // 'true' undefined in a #if before C23: clang's -Wundef-true.
+    PP_WARNING_UNDEF_TRUE,
+    // An empty character constant: clang's -Winvalid-pp-token (an extension, as clang maps it).
+    PP_WARNING_INVALID_PP_TOKEN,
     BUSTER_PP_WARNINGS,
 } PPWarning;
 
@@ -267,6 +273,9 @@ static const PPWarningKind pp_warnings[BUSTER_PP_WARNINGS] =
     { NULL, NULL, NULL, false, true, false, false },
     { NULL, NULL, NULL, true, true, false, false },
     { "comment", NULL, "most all", true, false, false, false },
+    { "expansion-to-defined", NULL, NULL, false, true, false, false },
+    { "undef-true", NULL, NULL, false, true, false, false },
+    { "invalid-pp-token", NULL, NULL, true, true, false, false },
 };
 
 _Static_assert(BUSTER_PP_WARNINGS <= sizeof(((Preprocessor*)0)->warning_mappings), "a mapping for each warning");
@@ -367,7 +376,7 @@ static bool pp_warning_possible(Preprocessor* pp, PPWarning warning)
     const uint8_t mapping = pp->warning_mappings[warning];
     const bool possible = !pp->options.suppress_warnings &&
                           (mapping == PP_PRAGMA_MAPPING_NONE ? pp_warning_command_read(pp, warning) != BUSTER_PP_IGNORED : mapping != PP_PRAGMA_MAPPING_IGNORED);
-    pp->warnings_possible &= possible ? UINT32_MAX : ~(1u << warning);
+    pp->warnings_possible &= possible ? UINT64_MAX : ~(1ull << warning);
     return possible;
 }
 
@@ -2484,6 +2493,10 @@ static void pp_define(Preprocessor* pp, uint32_t data_index, uint32_t base, uint
     {
         const IdentId name = data->values[begin];
         pp_reserved_macro_name(pp, data, name, location, true);
+        if (name == C_NAME_VA_OPT)
+        {
+            pp_diagnose_group(pp, PP_WARNING_VARIADIC_MACROS, location, "__VA_OPT__ can only appear in the expansion of a variadic macro");
+        }
         PPMacro macro = {
             .name = name,
             .data = data_index,
@@ -3374,6 +3387,9 @@ static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor
                     {
                         pp_diagnose_group(pp, PP_WARNING_COMMENT, location, "// comments are not allowed in this language");
                     }
+                    break;
+                case BUSTER_PP_EMPTY_CHARACTER:
+                    pp_diagnose_group(pp, PP_WARNING_INVALID_PP_TOKEN, location, "empty character constant");
                     break;
                 case C_RAW_STRING_OK:
                     break;
@@ -8974,6 +8990,22 @@ static void pp_eval_method_use(Preprocessor* pp, PPToken name)
     }
 }
 
+// Whether the `defined` token `name` read in a #if line came from a macro expansion rescan, not from a paste
+// (whose first pasted token's spelling is not "defined") and not from the line as written: by its origin where
+// history is recorded, and, where it is deferred (origins read 0), by the expansions buffer being rescanned
+// for a macro at a location whose identifier is "defined".
+static bool pp_defined_from_macro(const Preprocessor* pp, const PPToken* name)
+{
+    const PPContext* context = &pp->contexts[pp->context_count - 1];
+    const uint32_t range = pp_find_range(pp, name->location);
+    const PPRange* source = range != BUSTER_PP_NONE ? &pp->ranges[range] : 0;
+    const uint32_t offset = source != 0 ? name->location - source->base : 0;
+    const bool spelled = source != 0 && source->file != BUSTER_PP_NONE && pp_identifier_end(pp, source->bytes, source->length, offset) - offset == 7 &&
+                         memcmp(source->bytes + offset, "defined", 7) == 0;
+    const bool buffered = context->kind == BUSTER_PP_CONTEXT_BUFFER && context->tokens == &pp->expansions && context->macro != 0 && spelled;
+    return (name->origin != 0 && (name->origin & ~BUSTER_PP_ORIGIN_INDEX) != BUSTER_PP_ORIGIN_GENERATED) || buffered;
+}
+
 static void pp_expand_builtin(Preprocessor* pp, PPMacroId id, PPToken name, uint32_t expansion_end)
 {
     const uint32_t saved_history = pp->history_current;
@@ -9096,13 +9128,19 @@ static void pp_expand_builtin(Preprocessor* pp, PPMacroId id, PPToken name, uint
             }
             else
             {
-                // `defined X` or `defined ( X )`: X unexpanded.
+                // Read before the operand pops the expansion context that says where this `defined` came from.
+                const bool from_macro = pp_defined_from_macro(pp, &name);
+                // `defined X` or `defined ( X )`: X unexpanded; a valid one a macro expansion produced warns below.
                 PPToken token;
                 uint32_t end;
                 bool valid = pp_read_token(pp, &token, &end);
                 const bool parenthesized = valid && token.kind == C_TOKEN_L_PAREN;
                 valid = parenthesized ? pp_read_token(pp, &token, &end) : valid;
                 valid = valid && token.kind == C_TOKEN_RAW_IDENTIFIER;
+                if (valid && token.value == C_NAME_VA_OPT)
+                {
+                    pp_diagnose_group(pp, PP_WARNING_VARIADIC_MACROS, token.location, "__VA_OPT__ can only appear in the expansion of a variadic macro");
+                }
                 const bool defined = valid && pp_is_defined(pp, token.value);
                 if (defined)
                 {
@@ -9117,6 +9155,10 @@ static void pp_expand_builtin(Preprocessor* pp, PPMacroId id, PPToken name, uint
                 if (!valid)
                 {
                     pp_diagnose(pp, PP_SEVERITY_ERROR, name.location, "macro name missing or malformed after 'defined'");
+                }
+                if (valid && from_macro)
+                {
+                    pp_diagnose_group(pp, PP_WARNING_EXPANSION_TO_DEFINED, name.location, "macro expansion producing 'defined' has undefined behavior");
                 }
                 pp_emit(pp, pp_number_token(pp, defined, flags));
             }
@@ -10149,7 +10191,12 @@ static bool pp_condition_direct(Preprocessor* pp, PPContext* context, uint32_t d
                 // pp_expand_builtin's `defined`: its record, and its answer with its record as origin.
                 const uint32_t record = pp_history_expansion(pp, id, name_location, 0);
                 const bool parenthesized = (data->kinds[t + 1] & 0x7F) == C_TOKEN_L_PAREN;
-                const IdentId operand = data->values[t + (parenthesized ? 2 : 1)];
+                const uint32_t operand_at = t + (parenthesized ? 2 : 1);
+                const IdentId operand = data->values[operand_at];
+                if (operand == C_NAME_VA_OPT)
+                {
+                    pp_diagnose_group(pp, PP_WARNING_VARIADIC_MACROS, base + data->starts[operand_at], "__VA_OPT__ can only appear in the expansion of a variadic macro");
+                }
                 const uint32_t saved_history = pp->history_current;
                 pp->history_current = record;
                 const PPToken answer = pp_number_token(pp, pp_is_defined(pp, operand), name_flags);
@@ -10383,9 +10430,16 @@ static void pp_conditional(Preprocessor* pp, PPContext* context, uint32_t d, uin
             {
                 pp_report_macro_name(pp, data, base, hash, end);
             }
-            else if (hash + 3 < end)
+            else
             {
-                pp_diagnose_extra_tokens(pp, pp_token_location(pp, context, data, hash + 3), kind == PP_DIRECTIVE_IFDEF ? "ifdef" : "ifndef");
+                if (data->values[hash + 2] == C_NAME_VA_OPT)
+                {
+                    pp_diagnose_group(pp, PP_WARNING_VARIADIC_MACROS, pp_token_location(pp, context, data, hash + 2), "__VA_OPT__ can only appear in the expansion of a variadic macro");
+                }
+                if (hash + 3 < end)
+                {
+                    pp_diagnose_extra_tokens(pp, pp_token_location(pp, context, data, hash + 3), kind == PP_DIRECTIVE_IFDEF ? "ifdef" : "ifndef");
+                }
             }
             const bool defined = named && pp_is_defined(pp, data->values[hash + 2]);
             if (defined)
@@ -10427,9 +10481,16 @@ static void pp_conditional(Preprocessor* pp, PPContext* context, uint32_t d, uin
                 {
                     pp_report_macro_name(pp, data, base, hash, end);
                 }
-                else if (hash + 3 < end)
+                else
                 {
-                    pp_diagnose_extra_tokens(pp, pp_token_location(pp, context, data, hash + 3), pp_conditional_name(kind));
+                    if (data->values[hash + 2] == C_NAME_VA_OPT)
+                    {
+                        pp_diagnose_group(pp, PP_WARNING_VARIADIC_MACROS, pp_token_location(pp, context, data, hash + 2), "__VA_OPT__ can only appear in the expansion of a variadic macro");
+                    }
+                    if (hash + 3 < end)
+                    {
+                        pp_diagnose_extra_tokens(pp, pp_token_location(pp, context, data, hash + 3), pp_conditional_name(kind));
+                    }
                 }
                 const bool defined = named && pp_is_defined(pp, data->values[hash + 2]);
                 pp_apply_condition(pp, context, d, kind, named && (kind == PP_DIRECTIVE_ELIFDEF ? defined : !defined));
@@ -11738,7 +11799,7 @@ static void pp_pragma_diagnostic(Preprocessor* pp, const PPTokens* tokens, uint3
             pp->warning_mappings[g] = *slot;
         }
         pp->diagnostic_depth = push ? pp->diagnostic_depth + 1 : pp->diagnostic_depth - 1;
-        pp->warnings_possible = UINT32_MAX;
+        pp->warnings_possible = UINT64_MAX;
         printed = true;
         if (begin + 1 < end)
         {
@@ -11778,7 +11839,7 @@ static void pp_pragma_diagnostic(Preprocessor* pp, const PPTokens* tokens, uint3
         {
             pp->warning_mappings[g] = pp_warning_group_named(g, (const char*)name + 2, length - 2) ? mapping : pp->warning_mappings[g];
         }
-        pp->warnings_possible = UINT32_MAX;
+        pp->warnings_possible = UINT64_MAX;
     }
     else
     {
@@ -12305,6 +12366,10 @@ static void pp_prepared_directive(Preprocessor* pp, PPContext* context)
                 else
                 {
                     pp_reserved_macro_name(pp, data, name, name_location, false);
+                    if (name == C_NAME_VA_OPT)
+                    {
+                        pp_diagnose_group(pp, PP_WARNING_VARIADIC_MACROS, name_location, "__VA_OPT__ can only appear in the expansion of a variadic macro");
+                    }
                     if (hash + 3 < end)
                     {
                         pp_diagnose_extra_tokens(pp, pp_define_location(pp, data, base, hash + 3, end), "undef");
@@ -13306,8 +13371,13 @@ static bool pp_evaluate_value(Preprocessor* pp, const PPTokens* tokens, uint32_t
                 }
                 else
                 {
-                    // An identifier left after expansion is 0; in C23, true is 1 (and false 0).
+                    // An identifier left after expansion is 0; in C23, true is 1 (and false 0). Before C23 an
+                    // undefined true read live warns, as clang's -Wundef-true; false warns never.
                     const bool is_true = tokens->values[i] == C_NAME_TRUE && pp->options.language.standard >= 2023;
+                    if (live && tokens->values[i] == C_NAME_TRUE && !is_true)
+                    {
+                        pp_diagnose_group(pp, PP_WARNING_UNDEF_TRUE, token_location, "'true' is not defined, evaluates to 0");
+                    }
                     values[value_count] = (PPValue){ .bits = is_true };
                     value_count += 1;
                     expect_operand = false;
@@ -14998,7 +15068,7 @@ static bool pp_initialize_once(Preprocessor* pp, const PPOptions* options, Inter
     pp->table = table;
     // No warning's command-line severity read yet, and each may be given (#2547).
     memset(pp->warning_commands, BUSTER_PP_COMMAND_UNREAD, sizeof(pp->warning_commands));
-    pp->warnings_possible = UINT32_MAX;
+    pp->warnings_possible = UINT64_MAX;
     // A deferred history records nothing until pp_history_ensure (PPOptions.defer_history); its run prints no
     // diagnostic (pp_run), but this setup's are printed, its fatal errors among them.
     pp->history_deferred = options->defer_history && !options->no_history && !options->show_includes;
