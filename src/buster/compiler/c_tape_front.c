@@ -22493,7 +22493,7 @@ static void tape_front_reset_cached(Tape* tape, CTapeLaneCache* cache, uint32_t 
     if (F != NULL)
     {
         const TapeLaneSpans* const ls = &cache->spans;
-        if (F->include_count != 0u && F->includes == (FrontIncludeEntry*)ls->front_includes)
+        if (F->include_count != 0u || F->includes != (FrontIncludeEntry*)ls->front_includes)
         {
             cache->front_includes_dirty = true;
         }
