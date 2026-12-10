@@ -1202,7 +1202,8 @@ static uint32_t tape_cache_request_flags(const CTapeRequest* request)
            ((uint32_t)(request->dependencies != NULL) << 13) |
            ((uint32_t)request->c89 << 14) |
            ((uint32_t)request->before_c11 << 15) |
-           ((uint32_t)request->exceptions << 16);
+           ((uint32_t)request->exceptions << 16) |
+           ((uint32_t)request->library << 17);
 }
 
 static void tape_cache_options_sync(CTapeLaneCache* cache, const CTapeRequest* request)
@@ -1221,6 +1222,8 @@ static void tape_cache_options_sync(CTapeLaneCache* cache, const CTapeRequest* r
         ph = tape_cache_hash_bytes(request->predefines_text, plen, UINT64_C(0x2222222222222222));
     }
     uint64_t h = tape_cache_hash_bytes(&flags, sizeof(flags), ph ^ ((uint64_t)request->flt_eval_method << 32) ^ cache->dir_key_hash);
+    // (The default warnings it can't print change which units leave, #4733.)
+    h = tape_cache_hash_bytes(&request->quiet_families, sizeof(request->quiet_families), h);
     for (uint32_t i = 0; i < request->macro_count; i += 1u)
     {
         const char* const m = request->macros[i];

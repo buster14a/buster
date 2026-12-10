@@ -648,6 +648,9 @@ struct TapeFront
     uint8_t loc_lut_c1[64];      // AVX-512 vpermb 8-group mask by c1 & 63 (all bits set if len == 1)
     uint8_t loc_lut_c2[64];      // AVX-512 vpermb 8-group mask by c2 & 63 (all bits set if len <= 2)
     uint8_t loc_lut_fallback;    // nonzero if any loc macro starts outside [0x40..0x7F]
+    uint64_t fill_tokens;      // Tape.tokens when the fill in progress began (#4718): with fill_kept, the global
+    uint32_t fill_kept;        // sequence number of the next token the fill will write is the one plus the other's
+    uint8_t sys_last;          // the system flag the last transition (or Tape.sys_initial) stands at
     uint32_t window_target;    // new tokens a refill aims for (a test knob: tape_front_window)
     uint32_t segment_target;
     uint32_t base_file_string; // __BASE_FILE__'s string + 1
@@ -4299,6 +4302,7 @@ static inline uint32_t front_predef_hash(const uint8_t* text, uint32_t length)
 }
 
 static uint32_t front_info_add(TapeFront* F, const uint8_t* path, uint32_t length, uint32_t directory, uint32_t name_offset, bool system);
+static void front_sys_note(TapeFront* F);
 
 static void front_predef_bind_entry(TapeFront* F, uint32_t id, uint32_t rel_off, uint32_t name_len)
 {
@@ -10523,6 +10527,7 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     {
         file->system = 1;
         F->infos[file->info].system = 1;
+        front_sys_note(F);
 #if BUSTER_TAPE_REPORT
         // (Its tokens before the pragma were no system header's: the reporting variant says nothing of either part.)
         front_report_inexact(F, file);
@@ -11783,6 +11788,50 @@ static bool front_has_trigraph(const uint8_t* start, const uint8_t* end)
     return found;
 }
 
+// The innermost file's system flag changed (#4718, TapeSysTrans): note where, at the next token to be written.
+// Between fills the window's kept tokens are already counted in fill_tokens, so the next token's number is
+// fill_tokens plus what this fill has written past the kept ones; a switch with no token between two collapses
+// into one entry. A deferred raw function's own lexing writes no tape token and notes nothing.
+static __attribute__((noinline, cold)) void front_sys_note(TapeFront* F)
+{
+    Tape* const tape = F->tape;
+    const uint8_t flag = F->file_depth != 0 ? F->files[F->file_depth - 1u].system : 0u;
+    if (!F->in_raw_func && flag != F->sys_last && tape->count >= F->fill_kept)
+    {
+        const uint64_t seq = F->fill_tokens + (tape->count - F->fill_kept);
+        const uint32_t count = tape->sys_trans_count;
+        if (count != 0 && tape->sys_trans[count - 1u].seq == seq)
+        {
+            tape->sys_trans[count - 1u].system = flag;
+        }
+        else if (front_reserve(F, &tape->sys_trans, &tape->sys_trans_capacity, count, (uint64_t)count + 1u, sizeof(TapeSysTrans), 0))
+        {
+            tape->sys_trans[count] = (TapeSysTrans){ .seq = seq, .system = flag };
+            tape->sys_trans_count = count + 1u;
+        }
+        if (!F->bailed)
+        {
+            F->sys_last = flag;
+        }
+    }
+}
+
+// The tape's transitions start over (#4718): a restored snapshot's preamble tokens this unit never writes, and
+// a preamble slice's tokens the generator never reads, so the sequence numbers before this point are none of
+// the new window's. The file at the top from here on is the initial kind.
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+static __attribute__((noinline, cold)) void front_sys_reset(TapeFront* F)
+{
+    Tape* const tape = F->tape;
+    tape->sys_trans_count = 0;
+    tape->sys_initial = F->file_depth != 0 ? F->files[F->file_depth - 1u].system : 0u;
+    tape->sys_base = tape->tokens >= tape->count ? tape->tokens - tape->count : 0;
+    F->fill_tokens = tape->tokens;
+    F->fill_kept = tape->count;
+    F->sys_last = tape->sys_initial;
+}
+#endif
+
 // Whether four 64-byte blocks from `p` hold a carriage return.
 static inline __attribute__((always_inline)) bool front_carriage_in_four(const uint8_t* p, __m512i carriage)
 {
@@ -11847,6 +11896,7 @@ static void front_file_enter(TapeFront* F, uint32_t info_index, bool synthetic)
         front_report_enter(F, file, info, synthetic);
 #endif
         F->file_depth += 1;
+        front_sys_note(F);
 #if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
         if (__builtin_expect(F->hrec_active && !synthetic, 0))
         {
@@ -11892,6 +11942,13 @@ static void front_file_enter(TapeFront* F, uint32_t info_index, bool synthetic)
             // a division and a block comment there (#4251, #4751). A file with a `//*` anywhere, in a literal or a comment
             // too, isn't this front's; one without lexes as a later C's.
             front_bail(F, "a //* where C89 has no line comment yet");
+        }
+        else if (__builtin_expect(F->request->c89 && F->request->strict_iso, 0) &&
+                 (F->request->wall_families & BUSTER_C_TAPE_WALL_LINE_COMMENT) != 0 &&
+                 memmem(file->cursor.start, (size_t)(file->cursor.end - file->cursor.start), "//", 2) != NULL)
+        {
+            // -Wcomment warns of a c89 or C94 file's first `//` (#4791), which the full pipeline gives.
+            front_bail(F, "a // comment -Wcomment warns of in C89");
         }
     }
 }
@@ -14696,6 +14753,7 @@ static uint32_t front_header_try_replay_slice(TapeFront* F, uint32_t info_index,
                     const FrontFile* const top = F->files + (F->file_depth - 1u);
                     F->conditional_count = top->conditional_base;
                     F->file_depth -= 1u;
+                    front_sys_note(F);
                     if (__builtin_expect(F->collecting, 0))
                     {
                         front_dependency_surface(F);
@@ -15332,6 +15390,7 @@ static void front_file_end(TapeFront* F)
         const bool commit_hrec = F->hrec_active && F->file_depth == F->lane_cache->hrec->depth;
 #endif
         F->file_depth -= 1;
+        front_sys_note(F);
         if (F->file_depth == 0)
         {
             F->unit_done = true;
@@ -18477,6 +18536,8 @@ static inline __attribute__((always_inline)) void front_resolve(TapeFront* F)
 static __attribute__((noinline)) void front_window_fill(TapeFront* F, uint32_t kept)
 {
     Tape* const tape = F->tape;
+    F->fill_tokens = tape->tokens;
+    F->fill_kept = kept;
 #if BUSTER_TAPE_DWARF
     F->tape_lined = kept;
     F->tape_filed = kept;
@@ -18523,6 +18584,7 @@ static __attribute__((noinline)) void front_window_fill(TapeFront* F, uint32_t k
 #endif
     memset(tape->kinds + tape->count, TAPE_END, BUSTER_TAPE_WINDOW_PAD);
     tape->tokens += tape->count - kept;
+    tape->sys_base = tape->tokens >= tape->count ? tape->tokens - tape->count : 0;
     // Preserve verified `= { 0xHH, ...` initializer context across window boundaries (including piped mode, #3743).
     if (tape->count != 0)
     {
@@ -20308,6 +20370,9 @@ static bool tape_front_snap_restore_front(Tape* tape, CTapeLaneCache* cache, con
         memcpy(F->loc_lut_c2, snap->loc_lut_c2, sizeof(F->loc_lut_c2));
         F->bytes_included = snap->bytes_included;
         tape->tokens = snap->tokens_emitted;
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+        front_sys_reset(F);
+#endif
         F->any_once = snap->any_once != 0;
         F->nonnull_open = snap->nonnull_open != 0;
         F->once_count = snap->once_count;
@@ -20566,6 +20631,9 @@ static void tape_front_preamble_slice_end(Tape* tape, uint32_t stop_offset, uint
     {
         tape->tokens -= 1u;
     }
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+    front_sys_reset(F);
+#endif
 #if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
     if (F->lane_cache != NULL)
     {

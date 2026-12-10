@@ -274,6 +274,30 @@ struct CTapePiece
 #define BUSTER_C_TAPE_WALL_FORMAT_NONLITERAL 0x100000u
 // -Wempty-translation-unit's (#4648, -Wpedantic's): a unit without a token, which the -Wall variant that reports says.
 #define BUSTER_C_TAPE_WALL_EMPTY_UNIT 0x200000u
+// -Wcomment's #4791 extension warning in c89 and C94: a file with a `//` comment, which the full pipeline warns of.
+#define BUSTER_C_TAPE_WALL_LINE_COMMENT 0x400000u
+
+// The warnings, on by default, the plain unit leaves a unit for which the command can't print (#4733,
+// CTapeRequest.quiet_families), a bit each: -w, -Wno-everything or a -Wno-NAME turns them off, and the unit stays where
+// one would be its only diagnostic. Each is a warning, never an error by default; a leave whose reason may be either
+// keeps leaving.
+#define BUSTER_C_TAPE_QUIET_CONSTANT_CONVERSION 0x1u
+#define BUSTER_C_TAPE_QUIET_LITERAL_CONVERSION 0x2u
+#define BUSTER_C_TAPE_QUIET_BITFIELD_CONSTANT_CONVERSION 0x4u
+#define BUSTER_C_TAPE_QUIET_IMPLICIT_CONST_INT_FLOAT_CONVERSION 0x8u
+#define BUSTER_C_TAPE_QUIET_POINTER_BOOL_CONVERSION 0x10u
+#define BUSTER_C_TAPE_QUIET_FORMAT 0x40u
+#define BUSTER_C_TAPE_QUIET_TAUTOLOGICAL_OUT_OF_RANGE_COMPARE 0x80u
+#define BUSTER_C_TAPE_QUIET_NONNULL 0x100u
+#define BUSTER_C_TAPE_QUIET_SIZEOF_POINTER_MEMACCESS 0x200u
+#define BUSTER_C_TAPE_QUIET_SIZEOF_ARRAY_ARGUMENT 0x400u
+#define BUSTER_C_TAPE_QUIET_CONSTANT_LOGICAL_OPERAND 0x800u
+#define BUSTER_C_TAPE_QUIET_DISCARDED_QUALIFIERS 0x1000u
+#define BUSTER_C_TAPE_QUIET_DIVISION_BY_ZERO 0x2000u
+#define BUSTER_C_TAPE_QUIET_TAUTOLOGICAL_POINTER_COMPARE 0x4000u
+#define BUSTER_C_TAPE_QUIET_INT_IN_BOOL_CONTEXT 0x8000u
+#define BUSTER_C_TAPE_QUIET_TAUTOLOGICAL_CONSTANT_COMPARE 0x10000u
+#define BUSTER_C_TAPE_QUIET_DEPRECATED_DECLARATIONS 0x20000u
 
 // An asm statement's template assembled (#4247, CTapeRequest.assemble): its code's bytes, written to `bytes` (room for
 // `capacity`), and its references to the statement's asm goto labels, a 32-bit PC-relative field each at `offset` in
@@ -335,6 +359,7 @@ struct CTapeRequest
     uint32_t include_count;
     bool pic;
     bool exceptions;                 // -fexceptions: a cleanup variable leaves, its landing pad unmade (#4701)
+    bool library;                    // -fPIC or -fpic (pic without PIE's): thread-locals by general-dynamic (#4702)
     bool popcnt;                     // the selected output target permits POPCNT
     bool unwind_tables;
     bool unsigned_char;
@@ -456,6 +481,9 @@ struct CTapeRequest
     // verdict for each (BUSTER_C_TAPE_WALL_*); the variant leaves a unit for those alone. (Last, so that the fields the
     // other units read keep their places.)
     uint32_t wall_families;
+    // The plain unit's (#4733): the default warnings the command can't print, the full pipeline's own verdict for each
+    // (BUSTER_C_TAPE_QUIET_*); a leave for those alone is no leave.
+    uint32_t quiet_families;
     // SOURCE_DATE_EPOCH (#4251): set (nonzero), its seconds, which __DATE__ and __TIME__ spell in UTC as clang's do; the
     // driver checked it as the preprocessor does (check_driver_tape_epoch). Unset, they spell the time of day, local.
     uint8_t source_date_epoch_set;

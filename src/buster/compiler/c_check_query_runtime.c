@@ -216,6 +216,7 @@ struct CheckQueryProof
     CheckValue values[3];
     bool valid[3];
     bool syntax_effects;
+    bool may_trap;
     uint8_t evaluated;
     uint32_t source_warnings;
 };
@@ -330,6 +331,82 @@ static bool check_query_syntax(const TypeTable* types, const CheckGraph* graph, 
         }
     }
     return effect;
+}
+
+// Whether evaluating `node` may trap (#4292): a dereference, subscript or arrow through a pointer no proof shows
+// constant, or an integer division by a divisor no proof shows a nonzero constant other than -1. A constant_p
+// operand the query publishes as evaluated is lowered, so one that may trap is never published evaluated: clang
+// does not evaluate the operand at all.
+static bool check_query_may_trap(TypeTable* types, const CheckGraph* graph, const CheckStream* stream, const uint32_t* indices,
+                                 const CheckQueryProof* proofs, uint32_t node)
+{
+    const CheckOp op = graph->ops[node];
+    const CBuiltinId builtin = (CBuiltinId)(graph->members != NULL ? graph->members[node] : 0);
+    const bool unevaluated = op == CHECK_OP_SIZEOF || op == CHECK_OP_ALIGNOF || op == CHECK_OP_BUILTIN_QUERY ||
+                             (op == CHECK_OP_BUILTIN_FLOAT && cbuiltin_float_nan(builtin)) ||
+                             (op == CHECK_OP_BUILTIN_VECTOR && builtin == CBUILTIN_NONDETERMINISTIC_VALUE);
+    if (unevaluated)
+    {
+        return false;
+    }
+    bool trap = false;
+    const uint32_t operands[3] = { graph->operand0[node], graph->operand1[node], graph->operand2[node] };
+    // The operand as the action reads it (check_query_convert of its lane 2 value): a dereference's pointer leaf
+    // is the variable's address, always "constant"; the load the conversion does is what may be any pointer.
+    const CheckAction context = { .node = node, .context = check_graph_context(graph, node, false) };
+    if (op == CHECK_OP_DEREFERENCE || op == CHECK_OP_ARROW)
+    {
+        trap = operands[0] != BUSTER_CHECK_NONE &&
+               check_query_convert(types, &context, proofs[indices[operands[0]]].values[2], stream->conversions[node].operands[0], false)
+                       .constant_kind == CHECK_CONSTANT_NONE;
+    }
+    else if (op == CHECK_OP_SUBSCRIPT)
+    {
+        for (uint32_t i = 0; i < 2; i += 1)
+        {
+            if (operands[i] == BUSTER_CHECK_NONE)
+            {
+                continue;
+            }
+            const CheckValue converted = check_query_convert(types, &context, proofs[indices[operands[i]]].values[2],
+                                                             stream->conversions[node].operands[i], false);
+            trap |= converted.constant_kind == CHECK_CONSTANT_NONE &&
+                    check_action_kind(types, converted.type) == BUSTER_TYPE_KIND_POINTER;
+        }
+    }
+    else if ((op == CHECK_OP_DIVIDE || op == CHECK_OP_REMAINDER) && operands[1] != BUSTER_CHECK_NONE &&
+             check_action_is_integer(types, check_stream_value(stream, operands[1]).type))
+    {
+        const CheckValue divisor = check_query_convert(types, &context, proofs[indices[operands[1]]].values[2],
+                                                       stream->conversions[node].operands[1], false);
+        trap = divisor.constant_kind != CHECK_CONSTANT_INTEGER || divisor.integer == 0 || divisor.integer == -1;
+    }
+    const CheckRegionProof* region = op == CHECK_OP_STATEMENT_VALUE ? check_graph_region_proof(graph, node) : NULL;
+    if (region != NULL)
+    {
+        for (uint32_t i = 0; i < region->count; i += 1)
+        {
+            const CheckRegionProofStep* step = graph->region_steps + region->first + i;
+            trap |= step->node != BUSTER_CHECK_NONE && proofs[indices[step->node]].may_trap;
+        }
+    }
+    for (uint32_t i = 0; i < 3; i += 1)
+    {
+        trap |= operands[i] != BUSTER_CHECK_NONE && proofs[indices[operands[i]]].may_trap;
+    }
+    if (check_graph_has_arguments(op))
+    {
+        uint32_t count = graph->argument_counts[node];
+        if (op == CHECK_OP_BUILTIN_VECTOR && builtin == CBUILTIN_SHUFFLEVECTOR && count > 2)
+        {
+            count = 2;
+        }
+        for (uint32_t i = 0; i < count; i += 1)
+        {
+            trap |= proofs[indices[graph->argument_nodes[graph->argument_offsets[node] + i]]].may_trap;
+        }
+    }
+    return trap;
 }
 
 static uint32_t check_query_operand_mask(const TypeTable* types, const CheckAction* action)
@@ -578,7 +655,9 @@ static void check_query_prove(TypeTable* types, const CheckGraph* graph, const C
     }
     const uint8_t kind = check_action_kind(types, child->values[2].type);
     const bool numeric = check_action_is_integer(types, child->values[2].type) || kind == BUSTER_TYPE_KIND_FLOATING;
-    proof->evaluated = !proof->valid[1] && !syntax && numeric;
+    // An operand that may trap is not evaluated (#4292): the lowering would emit its dereference (through a
+    // nested builtin's call, as __builtin_floor(*p)'s), where clang evaluates nothing.
+    proof->evaluated = !proof->valid[1] && !syntax && numeric && !child->may_trap;
     if (child->values[2].fault != CHECK_FAULT_NONE && (child->values[2].flags & (BUSTER_CHECK_SIDE_EFFECT | BUSTER_CHECK_FP_ENVIRONMENT)) == 0)
     {
         // A pure invalid constant emits poison, not a CPU operation. is.constant(poison) answers false.
@@ -751,6 +830,7 @@ static bool check_graph_query_runtime(TypeTable* types, const CheckGraph* graph,
         {
             CheckQueryProof* proof = proofs + indices[node];
             proof->syntax_effects = check_query_syntax(types, graph, stream, indices, proofs, node);
+            proof->may_trap = check_query_may_trap(types, graph, stream, indices, proofs, node);
             if (graph->ops[node] == CHECK_OP_BUILTIN_QUERY && (graph->members != NULL ? graph->members[node] : 0) == CBUILTIN_CONSTANT_P && graph->argument_counts[node] == 1 && stream->diagnostics[node] == CHECK_DIAG_NONE)
             {
                 check_query_prove(types, graph, stream, indices, proofs, node);

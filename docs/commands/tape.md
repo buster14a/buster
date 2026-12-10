@@ -1053,14 +1053,21 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   `++`/`--` through pointers. Planted faults (a parameter's, an argument's and
   `va_arg`'s stack alignment, the parameters' registers swapped, the save
   area's end, a result read from xmm1) each failed a mixed pair. The
-  packed-record inputs (#4696, #4697) lay out packed and `#pragma pack(1)`
+  record-class inputs (#4694, #4695, #4698) pass and return records as clang
+  classes them: an empty record (`struct {}`, `int z[0]`) or one of unnamed
+  bit-fields alone carries nothing (no register, no stack, no result's
+  address), also beside an ordinary member; one whose first eightbyte is
+  only unnamed bit-fields or padding passes its second alone in its class's
+  next register, also past the registers; and a record with a flexible array
+  member (a union's, or a struct ending with such a struct) is memory's.
+  (`va_arg` of a record whose first eightbyte has no class leaves.)
+  The packed-record inputs (#4696, #4697) lay out packed and `#pragma pack(1)`
   records with zero-width bit-fields, which round the next member up to
   their type's alignment there too, and pass and return records that hold
   a packed or `#pragma pack(2)` record: memory's where one of its members
   lands off its type's alignment counted from the outermost record (a packed
   `int` at 1, 2 or 6, a packed `double` at 3 or 4, an array's second
-  element), registers where all land at theirs. A
-  matching mistake in both tape objects therefore cannot conceal an ABI
+  element), registers where all land at theirs. A matching mistake in both tape objects therefore cannot conceal an ABI
   disagreement.
 
 Twenty-two faults planted in the debug information's writer, one at a time,
@@ -1465,6 +1472,10 @@ Unevaluated operands such as `sizeof` retain their existing handling. The
 refusals under `tests/tape/constant-initializers/` cover ordinary and volatile
 object reads, static locals, and nested aggregate initializers.
 
+An object declared again where one of its declarations writes `_Alignas` leaves the path (#4749, `TapeCC.alignas_syms`;
+past its 32 objects, any object declared again): C11
+6.7.5p7 holds its declarations to one alignment and its definition to the `_Alignas` an earlier declaration wrote,
+which the full pipeline checks (clang's `mergeAlignedAttrs`, `check_input_alignment_inherit`).
 Lists clang refuses for their separators leave (#4707, #4708, #4709). A declarator's parameter list keeps, in its
 frame, whether a `,` or the `)` must come next (`TapeDeclaratorFrame.separator`): a parameter right after another
 (`f(int a int b)`) or anything but `)` after its `...` leaves. A parameter's brackets with `static` twice, or with
@@ -1491,6 +1502,17 @@ issue's forms); `#undef defined`; and `#pragma push_macro` or
 `pop_macro` of a prefixed string. The refusals under `tests/tape/invalid-units/` check each, and the cases under
 `tests/tape/valid-units/` the forms beside them that the path still takes.
 
+The values of an assignment, a compound assignment, a prefix `++` or `--`, a statement expression and `va_arg` are no
+objects (#4719): each is marked `BUSTER_TAPE_VALUE_TEMPORARY` where it stays in memory, so that its assignment, `++`,
+`--` or address leaves the unit as clang's "expression is not assignable" and "cannot take the address of an rvalue"
+do, a static initializer's `&++x` too. #4720 adds the operand checks beside them: the operand `1 ||` or `0 &&` doesn't
+evaluate must still be a scalar; `va_arg` of an incomplete type and an incomplete record's object cast to `void` leave;
+a record's cast to another record type, or an incomplete one, leaves (wider: GNU's cast to a union of a member's record
+type leaves too); and a `noreturn` attribute on a function type or a pointer to one gives the declaration its own copy of
+the function's record marked `BUSTER_TAPE_MARK_NORETURN` (`tape_cc_noreturn_type`), so that converting a pointer to a
+function that returns to it leaves as clang's -Wincompatible-function-pointer-types error, while dropping the mark and
+taking a function declared noreturn stay quiet. `tests/tape/invalid-units/` has each refusal and
+`tests/tape/valid-units/non-object-results.c` the forms beside them.
 Clang's other keywords in C leave the path too (#4716): the keyword table (`tape_keywords`, `c_tape_base.c`) has
 every spelling of LLVM 23.1's TokenKinds.def that is a keyword in C, C23's `true`, `false`, `nullptr`, `constexpr`
 and `typeof_unqual` from C23 and the rest (`_BitInt`, `_Decimal32`, `_Imaginary`, `_Nonnull`, `__real__`,
@@ -1570,7 +1592,8 @@ is one test where the code is hot, without a branch inside, and a cold function 
   an object "redefinition as different kind of symbol"; a prototype naming a `FILE` the unit hasn't declared at file
   scope is `-Wbuiltin-requires-header`, and one the path doesn't read, a `_Complex` or a typedef'd type in a block,
   leaves too; a header's compatible prototypes go on), an attribute on a
-  declaration after its symbol's definition (wider: even one the definition had), `weak` on a typedef, `stdcall`
+  declaration after its symbol's definition (wider: even one the definition had; an object's `extern` declaration's
+  `weak` after its tentative definition is dropped silently, as clang drops it, #4703), `weak` on a typedef, `stdcall`
   (x86-64 ignores it), a function declared without a prototype and with parameters, arguments passed to one
   without a prototype (`-Wdeprecated-non-prototype`: the call's old-style branch, the redeclaration's), a const
   automatic object without an initializer (`-Wdefault-const-init-var-unsafe`), a specifier
@@ -1608,6 +1631,20 @@ is one test where the code is hot, without a branch inside, and a cold function 
   finds in the body (`-Wtautological-pointer-compare`, `-Wpointer-bool-conversion`), both wider than clang, which
   speaks at a use the path doesn't follow. Wider too: nonnull on a pointer to a function, and noreturn on a deeper
   pointer to one. glibc's extern inline definitions of its nonnull functions leave already, for `gnu_inline`.
+- **Attributes' arguments and more subjects** (#4717): weak, const, pure, noreturn, used, always_inline, nodebug,
+  may_alias and cdecl take no arguments; mode one identifier; error, warning and target one string (adjacent
+  literals joined), deprecated up to two, unavailable and warn_unused_result up to one (`tape_cc_attribute_strings`);
+  malloc with a deallocator leaves (wider under `-w`, where clang ignores `malloc(free)` but refuses one that is no
+  function); and two aliases on one declaration. An alias on a typedef, a block's object, a member or a parameter
+  leaves (`tape_cc_declaration_aliased`, and the parameter's and member's one test), as does one whose type isn't its
+  aliasee's at the unit's end (`tape_cc_aliases_end`, -Wattribute-alias; wider where clang's lowered types agree). A
+  format attribute on a pointer to a function or a typedef of a function's type is checked against that function's
+  parameters, and a vector of an enum leaves. The subjects grow by `TAPE_SUBJECT_MEMBER` and `_PARAMETER`: weak on a
+  member, a typedef or a tag, visibility on a typedef, and warn_unused_result on anything but a function, a
+  function's pointer or a typedef are -Wignored-attributes'. noescape leaves where warnings are on (wider: the path
+  doesn't tell a pointer parameter's from another's), as returns_nonnull does anywhere (#4730's), and GNU's spelling
+  of nodiscard and maybe_unused, which clang doesn't know, is -Wunknown-attributes'.
+  `tape_test_attributes` compiles each of the issue's lines alone and the forms the path writes with clang's results.
 - **Vector builtins** (#4298): `__builtin_shufflevector`'s two operands of one element type (their sizes already
   checked), and each selector an integer constant of a type that holds it, from -1 (a don't-care lane) to 2n - 1, or
   unsigned from 0 to 2n - 1; the check runs before both the four-lane route and the generic one. The path takes the
@@ -1912,6 +1949,30 @@ is one test where the code is hot, without a branch inside, and a cold function 
   (`-Wunknown-warning-option`: the driver's `C_TAPE_QUERY_HAS_WARNING`, `-Weverything` beside it; without the query
   every group leaves). `tests/tape/warnings/` has the units, `test-tape`'s refusals and a run case of quiet controls;
   the differential compiles them too, the unknown group's among them, which `test-tape` (no query) can't tell.
+- **Default warnings the command can't print** (#4733): the plain unit's leaves for a default warning say its family
+  (`tape_cc_bail_quiet`, `BUSTER_C_TAPE_QUIET_*`), and the unit stays where the command turns that family off: `-w`,
+  `-Wno-everything`, or `-Wno-` of the group or a parent of it (the driver's `check_driver_tape_quiet` asks the full
+  pipeline's `check_diagnostic_may_report` of each, `CTapeRequest.quiet_families`; a command without warning options
+  asks nothing). The families: `-Wconstant-conversion`, `-Wliteral-conversion`, `-Wbitfield-constant-conversion`,
+  `-Wimplicit-const-int-float-conversion`, `-Wpointer-bool-conversion`, `-Wformat`
+  (with its children), `-Wtautological-constant-out-of-range-compare`, `-Wnonnull`, `-Wsizeof-pointer-memaccess`,
+  `-Wsizeof-array-argument`, `-Wconstant-logical-operand`, `-Wincompatible-pointer-types-discards-qualifiers` (a
+  qualifier dropped; a nested one's still leaves), `-Wdivision-by-zero`, `-Wdeprecated-declarations` (not an unavailable
+  function's), and a truth clang knows (`-Wpointer-bool-conversion`, `-Wtautological-constant-compare` and
+  `-Wint-in-bool-context` all off). An error by default (`-Wint-conversion`, `-Wincompatible-pointer-types`) and a leave
+  for what the path doesn't read still leave; a `#pragma clang diagnostic warning` that turns one back on is the front's
+  leave. The lane cache's options hash holds the mask. `test-tape`'s `tape_test_warning_errors` has the cases; the
+  differential holds `-w` and the families' `-Wno-` options at 0 differ, and the correctness row pins `-w` over
+  `tests/` (1,511, 1,343 before) and c-testsuite's programs (207, 202 before) and `-Wno-everything` over `tests/` (1,163,
+  993 before); musl's `src/` writes 1,472 under `-w` either way. With the constant-conversion leave gone under
+  `-Wno-constant-conversion`, a missed warning showed: a value whose truth clang knows (a shift of constants or of 0, a
+  conditional of nonzero constants) made a `_Bool` by an initializer, an assignment, a return or an argument
+  (`-Wtautological-constant-compare`): an int's or a long's conversion to `_Bool` is now a target the check reads
+  (`tape_conversion_targets`), suspect where its shape has `BUSTER_TAPE_LAST_CONSTANT_TRUTH`, and the unit leaves
+  (`tests/tape/warnings/constant-truth-bool.c`). And with the division by zero's leave gone under `-Wno-division-by-zero`,
+  a condition whose constant comes after a tested operand, `n && 1` or `n || 0`, was taken for that constant, which left
+  an if's other side unreached and missed `-Wreturn-type`: `tape_cc_condition` drops a constant whose value has jumps
+  to the other side (`tests/tape/warnings/tested-constant-condition.c`).
 - **Unselected `_Generic` associations** (`cc->detached`): the run-time diagnostics (a shift's count, a division by
   zero) speak there even under a constant condition that skips them, as clang's queue does for code its CFG doesn't
   hold (`tape_cc_diagnosed`), but not in sizeof's operand or a constant expression.
@@ -2426,6 +2487,8 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **C99 inline definitions** (`inline` without static or extern, its name declared nowhere else at file scope without
   `inline`): the body is compiled and checked under a local symbol of the function's name that nothing calls, and the
   name stays undefined, its references another unit's definition, as clang's are (`tape_cc_inline_definition`, cold).
+  An `always_inline` one's calls reach the body (`tape_cc_always_inline_callee`, #4700): clang inlines them at `-O0`
+  too, so its object refers to no other unit's definition; the name's address stays the external one's, as clang's.
   The name's symbol is marked until the unit's end. Leaving: a name declared before its inline definition (but where
   each of those declarations was a file-scope function's with `inline` and no storage class, #4252: the compiler's
   own units declare their modules' entry points so, `BUSTER_ELSEWHERE`), a later
@@ -2560,6 +2623,9 @@ is one test where the code is hot, without a branch inside, and a cold function 
   Only a name that is a library builtin of the unit is marked (the driver's `BUSTER_C_TAPE_LIBRARY_BUILTIN`, from
   `pp_library_builtin`): under `-fno-builtin` or `-fno-builtin-abs` clang doesn't warn, and the path takes such
   commands (#4251), whose library marks (const, pure, noreturn, a `printf`'s format) the same answer drops.
+  A marked call of fabs, fabsf or fabsl, prototyped as the library's, is no call (#4732,
+  `tape_cc_absolute_inline`): its argument converted to the parameter's type, its sign cleared (`__builtin_fabs`'s
+  code; x87's `fabs` for fabsl), as clang -O0 has it, so the object needs no libm. `-fno-builtin` keeps the call.
 - **A statement expression's value** is no literal (`TapeCC.last` takes the cast's mark at its end): its 0 made a
   pointer leaves, as clang's `-Wint-conversion` error.
 - **Not placed:** a comma's value as an object (`&(f(), x)`, `(f(), x) = 1`). Each placement measured on the
@@ -2861,6 +2927,19 @@ code is instruction for instruction what it was (G2), and run its checks (`c_tap
   clang's CFG builder's tautologies, read from the tokens beside a logical operator or an equality and decided at the
   operand's own type (`-Wtautological-negation-compare`, `-overlap-compare`, `-bitwise-compare`, and a | of a nonzero
   constant as a truth); and in the front, a pragma no handler knows (`-Wunknown-pragmas`, `fenv_access` among them).
+- **The forms #4731 added.** A write counts for `-Wuninitialized` only where the flow analysis keeps it
+  (`tape_wall_reaches`): not in a constant condition's branch never taken, an operand a short circuit or ?: doesn't
+  evaluate, sizeof's or typeof's operand, nor in code nothing reaches (after a return, a goto, a break or a continue,
+  before a switch's first case), so a read the text order puts after such a write still leaves; a read in code nothing
+  reaches doesn't, and a declaration's own initializer always counts. A label makes what follows reached, except where
+  the function's outermost level is already code nothing reaches and no goto nor label's address in reached code came
+  before it (`tape_wall_label`: musl's `recvmsg.c`, whose `if (SCM_TIMESTAMP == SCM_TIMESTAMP_OLD) return;` leaves the
+  rest to a `goto` before any case). A << converted to `_Bool` anywhere a conversion reads its shape: an initializer, an
+  assignment, a return, a call's argument to a `_Bool` parameter (`tape_wall_argument`) and a ?: arm
+  (`-Wint-in-bool-context`); a subscript by a bit-field of plain char (`-Wchar-subscripts`); a parenthesized name
+  assigned to itself, `(x) = x` and `((p)) = (p)` (`-Wself-assign`); a | of a nonzero constant whose parentheses make it
+  a truth, `!(x | 2)`, `y && (x | 2)`, a do statement's condition (`BUSTER_TAPE_LAST_WALL_OR` passes through them).
+  `tests/tape/wall/` has a unit each leaves and `forms-fine.c` and `uninitialized-dead-tail.c`, which it writes.
 - **The unused attribute** (#4673): a block's object or typedef, or a file-scope function or object with internal
   linkage, that any of its declarations marks `__attribute__((unused))` is never unused nor only set, as with clang. The
   -Wall variants keep the attribute in the declaration's rarer record (`TapeRareAttributes.unused`,

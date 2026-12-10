@@ -3041,6 +3041,38 @@ static const CheckSemanticFixture check_semantic_fixtures[] =
         "void function 'g' should not return a value [-Wreturn-mismatch]",
     },
     {
+        // #4805: an operand that produced no value (an invalid literal) is not a bare return's -Wreturn-mismatch.
+        "int f(void) { return 18446744073709551616ULL; }\n",
+        "int f(void) { return 18446744073709551615ULL; }\n",
+        22,
+        "integer literal is too large to be represented in any integer type",
+    },
+    {
+        "int f(void) { return 1z; }\n",
+        "int f(void) { return 1; }\n",
+        22,
+        "'size_t' suffix for literals is a C++23 feature",
+    },
+    {
+        // #4805: a declarator constant that failed at its literal keeps the literal's error, not the generic declaration one.
+        "int a[18446744073709551616ULL];\n",
+        "int a[16];\n",
+        7,
+        "integer literal is too large to be represented in any integer type",
+    },
+    {
+        "int f(void) { int a[18446744073709551616ULL]; return a[0]; }\n",
+        "int f(void) { int a[16]; return a[0]; }\n",
+        21,
+        "integer literal is too large to be represented in any integer type",
+    },
+    {
+        "enum E { X = 18446744073709551616ULL };\n",
+        "enum E { X = 18446744073709551615ULL };\n",
+        14,
+        "integer literal is too large to be represented in any integer type",
+    },
+    {
         "int main(void) { int x = \"s\"; }\n",
         "int main(void) { int x = 0; return x; }\n",
         22,

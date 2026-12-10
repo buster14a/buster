@@ -25,6 +25,28 @@
 #define BUSTER_RSS_MIB ((size_t)1024 * 1024)
 #define BUSTER_RSS_TOLERANCE_KIB (16u * 1024u)
 
+// #4479 proposal 2: a sanitizer runtime owns most of a sanitized compiler's peak and grows it
+// lazily, in discrete allocator/shadow segments, so the cross-launch distance stops measuring
+// the launcher. Detection is compile-time only: the __SANITIZE_*__ macros when this harness is
+// itself built with the sanitizer, or BUSTER_RSS_COMPILER_SANITIZED=1, which tools/ci/
+// correctness.tests passes when BUSTER_SANITIZER (the build that produced the compiler under
+// test) is address, thread or memory. Undefined alone has no shadow allocator and keeps the
+// comparison. The harness stays unsanitized in CI: instrumenting it breaks the fresh-exec
+// workload's own peak and stage bounds under ThreadSanitizer and MemorySanitizer.
+#ifndef BUSTER_RSS_COMPILER_SANITIZED
+#define BUSTER_RSS_COMPILER_SANITIZED 0
+#endif
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__) || defined(__SANITIZE_MEMORY__)
+#define BUSTER_RSS_HARNESS_SANITIZED 1
+#else
+#define BUSTER_RSS_HARNESS_SANITIZED 0
+#endif
+#if BUSTER_RSS_HARNESS_SANITIZED || BUSTER_RSS_COMPILER_SANITIZED
+#define BUSTER_RSS_COMPILER_SANITIZED_RUNTIME 1
+#else
+#define BUSTER_RSS_COMPILER_SANITIZED_RUNTIME 0
+#endif
+
 typedef struct RssReport RssReport;
 struct RssReport
 {
@@ -244,7 +266,8 @@ static void rss_report_print(const char* label, const char* side, const RssRepor
 }
 
 // Every comparison reports how far apart the two launches are: the post-exec peak, and the stage whose growth differs most.
-static void rss_distance_print(const char* label, const RssReport* small, const RssReport* large, FILE* stream)
+// Under a sanitizer runtime the distance is still printed, marked skipped: the tolerance no longer decides pass or fail.
+static void rss_distance_print(const char* label, const RssReport* small, const RssReport* large, bool sanitizer_runtime, FILE* stream)
 {
     uint64_t widest = 0;
     uint32_t widest_stage = 0;
@@ -255,24 +278,34 @@ static void rss_distance_print(const char* label, const RssReport* small, const 
         widest = wider ? distance : widest;
         widest_stage = wider ? s : widest_stage;
     }
-    fprintf(stream, "launch distance (%s): post-exec peak %llu KiB, widest stage %llu KiB (%s), tolerance %llu KiB\n", label,
+    fprintf(stream, "launch distance (%s): post-exec peak %llu KiB, widest stage %llu KiB (%s), tolerance %llu KiB%s\n", label,
             (unsigned long long)rss_distance(small->peak, large->peak), (unsigned long long)widest,
-            check_stage_names[widest_stage], (unsigned long long)rss_tolerance(small));
+            check_stage_names[widest_stage], (unsigned long long)rss_tolerance(small),
+            sanitizer_runtime ? ", cross-launch comparison skipped under sanitizer runtime" : "");
 }
 
-static void rss_compare(const char* label, const RssReport* small, const RssReport* large, size_t padding)
+// Only the cross-launch distances are skipped under a sanitizer runtime (#4479 proposal 2): the
+// per-launch checks below (positive attribution, inherited-peaks exposure) keep their signal, and
+// the accounting identity is enforced when each report is read in rss_run.
+static void rss_compare(const char* label, const RssReport* small, const RssReport* large, size_t padding, bool sanitizer_runtime)
 {
     const uint32_t failures = rss_failures;
     const uint64_t tolerance = rss_tolerance(small);
-    rss_expect(rss_distance(small->peak, large->peak) <= tolerance, "post-exec peaks are independent of launcher size");
+    if (!sanitizer_runtime)
+    {
+        rss_expect(rss_distance(small->peak, large->peak) <= tolerance, "post-exec peaks are independent of launcher size");
+    }
     rss_expect(small->peak > small->start && large->peak > large->start, "both launchers retain positive stage attribution");
     rss_expect(large->rusage >= padding / 1024 * 3 / 4 && large->waited >= padding / 1024 * 3 / 4, "rusage and wait4 expose the large pre-exec image");
     rss_expect(large->rusage > large->peak + 32 * 1024 && large->waited > large->peak + 32 * 1024, "raw inherited peaks remain separate from compiler-only peaks");
-    for (uint32_t s = 0; s < CHECK_STAGE_COUNT; s += 1)
+    if (!sanitizer_runtime)
     {
-        rss_expect(rss_distance(small->added[s], large->added[s]) <= tolerance, check_stage_names[s]);
+        for (uint32_t s = 0; s < CHECK_STAGE_COUNT; s += 1)
+        {
+            rss_expect(rss_distance(small->added[s], large->added[s]) <= tolerance, check_stage_names[s]);
+        }
     }
-    rss_distance_print(label, small, large, stdout);
+    rss_distance_print(label, small, large, sanitizer_runtime, stdout);
     if (rss_failures != failures)
     {
         rss_report_print(label, "small", small, stderr);
@@ -496,7 +529,7 @@ static void rss_compiler_tests(const char* compiler)
         }
         if (good)
         {
-            rss_compare("compiler", &reports[0], &reports[1], padding);
+            rss_compare("compiler", &reports[0], &reports[1], padding, BUSTER_RSS_COMPILER_SANITIZED_RUNTIME != 0);
             rss_expect(rss_same_files(objects[0], objects[1]), "identical objects from both launchers");
             char* const measure[] = { (char*)compiler, "measure-compile", "--runs", "1", "--warmups", "0", "--", "--lanes", "1", "-c", source, NULL };
             char* text = NULL;
@@ -543,7 +576,7 @@ static void rss_distance_tests(void)
     rss_expect(stream != NULL, "distance report stream");
     if (stream != NULL)
     {
-        rss_distance_print("fresh exec", &small, &large, stream);
+        rss_distance_print("fresh exec", &small, &large, false, stream);
         char* text = rss_text(stream);
         rss_expect(text != NULL && strcmp(text, "launch distance (fresh exec): post-exec peak 412 KiB, widest stage 2112 KiB (tier0), tolerance 16384 KiB\n") == 0,
                    "launch distance names the post-exec peak and the widest stage");
@@ -562,6 +595,27 @@ static void rss_distance_tests(void)
         free(text);
         fclose(dump);
     }
+    // #4479 proposal 2: under a sanitizer runtime the cross-launch distances are skipped, however
+    // far apart the fixed reports are; the per-launch checks in rss_compare still ran and passed.
+    FILE* skipped = tmpfile();
+    rss_expect(skipped != NULL, "skipped distance report stream");
+    if (skipped != NULL)
+    {
+        rss_distance_print("compiler", &small, &large, true, skipped);
+        char* text = rss_text(skipped);
+        rss_expect(text != NULL && strcmp(text, "launch distance (compiler): post-exec peak 412 KiB, widest stage 2112 KiB (tier0), tolerance 16384 KiB, cross-launch comparison skipped under sanitizer runtime\n") == 0,
+                   "launch distance marks the sanitizer skip");
+        free(text);
+        fclose(skipped);
+    }
+    RssReport far = large;
+    far.peak = 90000;
+    far.rusage = 200000;
+    far.waited = 200000;
+    far.added[CHECK_STAGE_TIER0] = 52112;
+    const uint32_t failures = rss_failures;
+    rss_compare("fixed sanitizer reports", &small, &far, 64 * BUSTER_RSS_MIB, true);
+    rss_expect(rss_failures == failures, "sanitizer runtime skips only the cross-launch distances");
 }
 
 int main(int argc, char** argv)
@@ -590,7 +644,7 @@ int main(int argc, char** argv)
         }
         if (good)
         {
-            rss_compare("fresh exec", &reports[0], &reports[1], padding);
+            rss_compare("fresh exec", &reports[0], &reports[1], padding, BUSTER_RSS_HARNESS_SANITIZED != 0);
             for (uint32_t p = 0; p < 2; p += 1)
             {
                 rss_expect(reports[p].peak >= 56 * 1024 && reports[p].peak < 96 * 1024, "post-exec peak covers the workload, not the launcher");

@@ -816,8 +816,8 @@ static __attribute__((noinline)) void check_test_action_constraints(CheckTest* t
         }
     };
     result = check_test_action(test, table, action);
-    check_test_expect(test, result.diagnostic == CHECK_DIAG_NONE && result.value.constant_kind == CHECK_CONSTANT_NONE,
-                      "absolute pointers do not invent same-object provenance");
+    check_test_expect(test, result.diagnostic == CHECK_DIAG_NONE && result.value.constant_kind == CHECK_CONSTANT_INTEGER && result.value.integer == 0,
+                      "integer-made absolute pointers subtract as addresses, inventing no object (#4743)");
 }
 
 static __attribute__((noinline)) void check_test_integer_float_rounding(CheckTest* test, TypeTable* table)

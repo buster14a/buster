@@ -289,7 +289,12 @@ neither honours a level, a version, split DWARF or compression, and the options
 that would change the DWARF's paths (`-fdebug-prefix-map`, `-ffile-prefix-map`,
 `-fdebug-compilation-dir`, `-fno-dwarf-directory-asm`) are refused before
 either path, so none keeps a unit on the full pipeline. A link with `-g` stays
-the full pipeline's.
+the full pipeline's. A name the unit defines but no atom defines externally
+and no fixup refers to (a call of an `always_inline` C99 inline definition
+Tier 0 spliced, #4700), is dropped from the unit's link, unnamed and weak, when
+its sections are placed (`check_program_sections`), as `-c`'s object omits it
+and clang's does; a name the unit only declares keeps its binding, referred or
+folded away, and fails the link where nothing defines it.
 Its third, `c_tape_stream.c`, writes typed streams and no object ([tape-stream](tape-stream.md), #4191): no
 command compiles by it yet, and `test-tape-stream` compares its streams with the lowering's.
 `BUSTER_TEST_TAPE_BAILS=FILE` appends the reason the path leaves a unit, and
@@ -366,6 +371,10 @@ objects from passing where the kept links' fails:
   symbols wait for the unit's end in
   one vector of 16; a unit with more that its object neither defines nor
   refers to, all at once, leaves.
+- `-shared` without `-fPIC` or `-fpic` is the full pipeline's (#4723): its
+  link refuses the units' absolute and PC-relative references to preemptible
+  names, as GNU ld refuses clang's objects, while the path's objects reach
+  every external name through the GOT and the PLT whatever `-fPIC` says.
 
 The path's object may refer to more than the full pipeline's (dead code, an
 uncalled static function's body): such a link fails and is linked again, as

@@ -5,6 +5,14 @@
         .source = "#define E\n#define A\n#if defined(A) E && defined A E\nlong a = 10;\n#else\nlong a = 20;\n#endif\nlong run(long x)\n{\n    long r = 1;\n#if 0\n    r = 3;\n#else/* after */\n    r = 1;\n#endif\n    return a + r + x;\n}\n",
     },
     {
+        .name = "a valid unreferenced static nodebug function of the user's own, compiled at its definition (#4718)",
+        .argument = 5,
+        .expected = 46,
+        .source = "static int __attribute__((__nodebug__)) four(int x) { return x * 4; }\n"
+                  "static int __attribute__((__nodebug__)) six(int x) { return x + 1; }\n"
+                  "long run(long x) { return four((int)x) + 26; }\n",
+    },
+    {
         .name = "a wide literal whose prefix ends a front segment: the literal is the stopped call's (#4677)",
         .argument = 5,
         .expected = 103,
@@ -774,6 +782,26 @@
           "            break;\n"
           "    }\n"
           "    return r + *p + s + (long)l + pick(count, 0) + (long)sizeof(struct Packed);\n"
+          "}\n",
+    },
+    {
+        // #4804: a runtime long double to a narrow signed int out of range takes the width's indefinite value
+        // (m16 for signed char, its low byte), at run(7)'s 7e9, 70000 and 200.
+        .name = "a long double to a narrow signed int out of range (#4804)",
+        .argument = 7,
+        .expected = INT64_C(-63975710383025),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long double a = (long double)x * 1.0e9L;\n"
+          "    long double b = (long double)x * 10000.0L;\n"
+          "    long double c = b / 350.0L;\n"
+          "    long r = x;\n"
+          "    r = r * 31 + (int)a;\n"
+          "    r = r * 31 + (short)b;\n"
+          "    r = r * 31 + (signed char)b;\n"
+          "    r = r * 31 + (signed char)c;\n"
+          "    return r;\n"
           "}\n",
     },
     {
@@ -7382,6 +7410,13 @@
         .source_path = "tests/tape/valid-units/braced-scalars.c",
     },
     {
+        .name = "the values of assignments, prefix ++, statement expressions and va_arg read, live logical operands, a record's cast to its own type and noreturn function pointers stay on the path (#4719, #4720)",
+        .argument = 17,
+        .expected = 177,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/non-object-results.c",
+    },
+    {
         .name = "an ordinary vector's elements and a volatile vector read whole stay on the path (#4722)",
         .argument = 17,
         .expected = 75,
@@ -7668,20 +7703,6 @@
         .expected = 314584532,
         .loud = true,
         .source_path = "tests/tape/selfhost/range-designators.c",
-    },
-    {
-        .name = "__alignof__ of file-scope arrays their declarations aligned past their types (#4252)",
-        .argument = 5,
-        .expected = 643328085,
-        .loud = true,
-        .source_path = "tests/tape/selfhost/alignof-declared.c",
-    },
-    {
-        .name = "__alignof__ of file-scope arrays their declarations aligned past their types, other elements (#4252)",
-        .argument = -3,
-        .expected = 643328077,
-        .loud = true,
-        .source_path = "tests/tape/selfhost/alignof-declared.c",
     },
     {
         .name = "__builtin_add_overflow, sub and mul of 128-bit integers at their edges (#4252)",

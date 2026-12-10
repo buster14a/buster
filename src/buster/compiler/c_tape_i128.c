@@ -198,6 +198,7 @@ enum
     TAPE_TF_TO_UDI,
     TAPE_TF_TO_TI,
     TAPE_TF_TO_UTI,
+    TAPE_TLS_GET_ADDR, // a thread-local's address under -fPIC (#4702, tape_cc_tls_address), libc's rather than libgcc's
     TAPE_WIDE_HELPERS
 };
 
@@ -236,7 +237,7 @@ static void tape_cc_wide_call(TapeCC* cc, uint32_t which)
         "__addtf3", "__subtf3", "__multf3", "__divtf3", "__lttf2", "__gttf2", "__letf2", "__getf2", "__eqtf2", "__netf2",
         "__extendsftf2", "__extenddftf2", "__extendxftf2", "__trunctfsf2", "__trunctfdf2", "__trunctfxf2",
         "__floatsitf", "__floatunsitf", "__floatditf", "__floatunditf", "__floattitf", "__floatuntitf",
-        "__fixtfsi", "__fixunstfsi", "__fixtfdi", "__fixunstfdi", "__fixtfti", "__fixunstfti",
+        "__fixtfsi", "__fixunstfsi", "__fixtfdi", "__fixunstfdi", "__fixtfti", "__fixunstfti", "__tls_get_addr",
     };
     uint32_t sym = cc->wide_helpers[which];
     if (sym == 0)
@@ -298,7 +299,7 @@ static __attribute__((noinline)) void tape_cc_wide_divide(TapeCC* cc, uint32_t t
     else if (b->kind == TAPE_VALUE_IMM && (b->flags & BUSTER_TAPE_VALUE_WIDE_POOL) == 0 && b->imm == 0 && tape_cc_diagnosed(cc))
     {
         // -Wdivision-by-zero's (#3820).
-        tape_cc_bail(cc, "a division or a remainder by a constant zero");
+        tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_DIVISION_BY_ZERO, "a division or a remainder by a constant zero");
     }
     else
     {

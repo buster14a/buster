@@ -2399,11 +2399,19 @@ static void check_action_pointer_arithmetic(TypeTable* table, const CheckAction*
             check_action_diagnose(result, CHECK_DIAG_INCOMPATIBLE, 1);
         }
         result->value.type = BUSTER_TYPE_LONG;
-        if (complete && result->diagnostic == CHECK_DIAG_NONE && check_action_foldable(&left) && check_action_foldable(&right) && left.constant_kind == CHECK_CONSTANT_ADDRESS && right.constant_kind == CHECK_CONSTANT_ADDRESS && left.object != 0 && left.object == right.object)
+        if (complete && result->diagnostic == CHECK_DIAG_NONE && check_action_foldable(&left) && check_action_foldable(&right) && left.constant_kind == CHECK_CONSTANT_ADDRESS && right.constant_kind == CHECK_CONSTANT_ADDRESS && left.object == right.object)
         {
             const uint64_t stride = check_action_pointer_stride(table, left.type);
             int64_t difference = 0;
-            if (stride != 0 && stride <= INT64_MAX && !__builtin_sub_overflow(left.offset, right.offset, &difference) && difference % (int64_t)stride == 0)
+            if (stride != 0 && stride <= INT64_MAX && left.object == 0)
+            {
+                // An integer-made absolute address (object 0, #4743) subtracts as unsigned target bits, the byte
+                // difference scaled truncating toward zero as clang's evaluator divides it: (int *)6 - (int *)4 is 0.
+                difference = (int64_t)((uint64_t)left.offset - (uint64_t)right.offset);
+                result->value.constant_kind = CHECK_CONSTANT_INTEGER;
+                result->value.integer = (uint64_t)(difference / (int64_t)stride);
+            }
+            else if (stride != 0 && stride <= INT64_MAX && !__builtin_sub_overflow(left.offset, right.offset, &difference) && difference % (int64_t)stride == 0)
             {
                 result->value.constant_kind = CHECK_CONSTANT_INTEGER;
                 result->value.integer = (uint64_t)(difference / (int64_t)stride);
@@ -2566,16 +2574,20 @@ static void check_action_pointer_compare(TypeTable* table, const CheckAction* ac
         result->value.type = BUSTER_TYPE_INT;
         check_action_inherit(&result->value, &left);
         check_action_inherit(&result->value, &right);
-        // Addresses with the same base compare by their displacements.
-        if (left.constant_kind == CHECK_CONSTANT_ADDRESS && right.constant_kind == CHECK_CONSTANT_ADDRESS && left.object == right.object && (equality || left.object != 0) && result->value.fault == CHECK_FAULT_NONE)
+        // Addresses with the same base compare by their displacements. An integer-made absolute address has no
+        // object (object 0, #4743) and compares as the unsigned target address it is, so (char *)-4 is past (char *)2.
+        if (left.constant_kind == CHECK_CONSTANT_ADDRESS && right.constant_kind == CHECK_CONSTANT_ADDRESS && left.object == right.object && result->value.fault == CHECK_FAULT_NONE)
         {
+            const bool absolute = left.object == 0;
+            const uint64_t left_bits = (uint64_t)left.offset;
+            const uint64_t right_bits = (uint64_t)right.offset;
             bool answer = false;
             switch (action->op)
             {
-                case CHECK_OP_LESS: answer = left.offset < right.offset; break;
-                case CHECK_OP_LESS_EQUAL: answer = left.offset <= right.offset; break;
-                case CHECK_OP_GREATER: answer = left.offset > right.offset; break;
-                case CHECK_OP_GREATER_EQUAL: answer = left.offset >= right.offset; break;
+                case CHECK_OP_LESS: answer = absolute ? left_bits < right_bits : left.offset < right.offset; break;
+                case CHECK_OP_LESS_EQUAL: answer = absolute ? left_bits <= right_bits : left.offset <= right.offset; break;
+                case CHECK_OP_GREATER: answer = absolute ? left_bits > right_bits : left.offset > right.offset; break;
+                case CHECK_OP_GREATER_EQUAL: answer = absolute ? left_bits >= right_bits : left.offset >= right.offset; break;
                 case CHECK_OP_EQUAL: answer = left.offset == right.offset; break;
                 case CHECK_OP_NOT_EQUAL: answer = left.offset != right.offset; break;
                 default: break;

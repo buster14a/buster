@@ -90,11 +90,12 @@ static bool tape_test_linked(const TapeTestPaths* paths)
     // Record varargs (#4303), records with members of aligned typedefs' types passed, returned and shared (#4329),
     // 128-bit integers and __float128 passed, returned, fetched by va_arg and given to libgcc's helpers (#4246), and
     // objects in a section both units name with constructors and destructors of both units (#4252), beside #4252's
-    // own 128-bit values passed, returned, divided and passed for parameters of other types; packed records with
-    // zero-width bit-fields (#4696) and records holding packed ones whose members land off their alignment (#4697),
-    // laid out, passed and returned; preserve_most's functions, whose optimized callers keep values in the registers
-    // the convention keeps and whose frames the unwinder walks; and conditionals whose result is an object after a
-    // narrower first arm (__float128's helpers).
+    // own 128-bit values passed, returned, divided and passed for parameters of other types; and records of eightbytes
+    // with no class (empty records, unnamed bit-fields, #4694, #4698) and with flexible array members (#4695) passed and
+    // returned, and packed records with zero-width bit-fields (#4696) and records holding packed ones whose members land
+    // off their alignment (#4697), laid out, passed and returned; preserve_most's functions, whose optimized callers
+    // keep values in the registers the convention keeps and whose frames the unwinder walks; and conditionals whose
+    // result is an object after a narrower first arm (__float128's helpers).
     static const char* const programs[][3] = {
         { "variadic record", "tests/tape/linked/va-records-caller.c", "tests/tape/linked/va-records-callee.c" },
         { "aligned typedef record", "tests/tape/linked/aligned-typedef-caller.c", "tests/tape/linked/aligned-typedef-callee.c" },
@@ -102,6 +103,7 @@ static bool tape_test_linked(const TapeTestPaths* paths)
         { "__float128", "tests/tape/linked/float128-caller.c", "tests/tape/linked/float128-callee.c" },
         { "128-bit values", "tests/tape/linked/wide-caller.c", "tests/tape/linked/wide-callee.c" },
         { "sections and constructors", "tests/tape/linked/structors-caller.c", "tests/tape/linked/structors-callee.c" },
+        { "record classes", "tests/tape/linked/record-classes-caller.c", "tests/tape/linked/record-classes-callee.c" },
         { "packed records", "tests/tape/linked/packed-records-caller.c", "tests/tape/linked/packed-records-callee.c" },
         { "preserve_most", "tests/tape/linked/preserve-most-caller.c", "tests/tape/linked/preserve-most-callee.c" },
         { "a conditional's object after a narrower first arm", "tests/tape/linked/object-arms-caller.c", "tests/tape/linked/object-arms-callee.c" },
@@ -129,6 +131,24 @@ static bool tape_test_linked(const TapeTestPaths* paths)
             }
         }
     }
+    // #4702: a library of the path's -fPIC object whose thread-locals don't fit the static TLS block's surplus (1 MB),
+    // loaded by dlopen, which refuses a library marked DF_STATIC_TLS: general-dynamic accesses, as clang's -fPIC has
+    // them; and the same object linked into an executable, whose link relaxes them, read by four threads.
+    tape_test_pic = true;
+    tape_test_library = true;
+    ok = ok && tape_test_linked_object("tests/tape/linked/tls-library.c", tape[0]);
+    tape_test_library = false;
+    tape_test_pic = false;
+    {
+        char* shared[] = { (char*)"clang", (char*)"-shared", tape[0], (char*)"-o", library, NULL };
+        char* loader[] = { (char*)"clang", (char*)"tests/tape/linked/tls-loader.c", (char*)"-ldl", (char*)"-lpthread", (char*)"-o", executable, NULL };
+        char* load[] = { executable, library, NULL };
+        ok = ok && tape_test_linked_command("thread-locals in a library", shared) && tape_test_linked_command("thread-locals in a library", loader) &&
+             tape_test_linked_command("thread-locals in a library", load);
+        char* linked[] = { (char*)"clang", (char*)"-DTLS_LINKED", (char*)"tests/tape/linked/tls-loader.c", tape[0], (char*)"-lpthread", (char*)"-o", executable, NULL };
+        char* run[] = { executable, NULL };
+        ok = ok && tape_test_linked_command("thread-locals linked", linked) && tape_test_linked_command("thread-locals linked", run);
+    }
     tape_test_quiet = true;
     tape_test_pic = false;
     (void)unlink(executable);
@@ -142,7 +162,7 @@ static bool tape_test_linked(const TapeTestPaths* paths)
     }
     if (ok)
     {
-        printf("test-tape: weak addresses matched absent, object and shared definitions with PIC and without; a non-PIC executable copied a library's objects with flexible array members whole; record varargs, aligned typedefs' records, 128-bit integers, __float128, 128-bit values, sections with constructors, packed records, preserve_most's registers and unwinding and conditionals' objects after a narrower arm matched Clang -O0/-O2 across caller/callee pairs\n");
+        printf("test-tape: weak addresses matched absent, object and shared definitions with PIC and without; a non-PIC executable copied a library's objects with flexible array members whole; record varargs, aligned typedefs' records, 128-bit integers, __float128, 128-bit values, sections with constructors, records' classes, packed records, preserve_most's registers and unwinding and conditionals' objects after a narrower arm matched Clang -O0/-O2 across caller/callee pairs; -fPIC's thread-locals loaded by dlopen\n");
     }
     return ok;
 }

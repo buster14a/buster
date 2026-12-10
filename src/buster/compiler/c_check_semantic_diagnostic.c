@@ -490,7 +490,27 @@ static const char* check_semantic_input(const Parser* parser, Preprocessor* pp, 
     const uint32_t count = input->token_count;
     const String8 name = check_semantic_name(parser, pp, token);
     const char* result = check_driver_input_report_message(input, report);
-    if (report->message == CHECK_INPUT_BUILTIN_ARGUMENT_COUNT)
+    if ((report->message == CHECK_INPUT_LITERAL || report->message == CHECK_INPUT_DECLARATION) && token < parser->tokens.count &&
+        parser->tokens.kinds[token] == PARSE_KIND_NUMBER)
+    {
+        // A refused numeric constant worded as clang words it (#4805, c_check_literal_diagnostic.c): the driver's
+        // literal branch prints it for a LITERAL report; this word serves its fallthrough, a declaration report at
+        // the literal (an array bound, an enumerator's value) and the corpus comparison. A literal clang takes
+        // keeps the generic message.
+        const String8 spelling = check_warning_string_spelling(parser, pp, token, scratch);
+        CheckLiteralDiagnostic diagnostic;
+        if (spelling.length != 0 && check_literal_diagnose((const uint8_t*)spelling.pointer, spelling.length, parser->language.standard >= 2023, &diagnostic))
+        {
+            result = diagnostic.kind == CHECK_LITERAL_DIAGNOSTIC_TOO_LARGE ? "integer literal is too large to be represented in any integer type" :
+                     diagnostic.kind == CHECK_LITERAL_DIAGNOSTIC_SIZE_T ? "'size_t' suffix for literals is a C++23 feature" :
+                     diagnostic.kind == CHECK_LITERAL_DIAGNOSTIC_EXPONENT ? "exponent has no digits" :
+                     diagnostic.kind == CHECK_LITERAL_DIAGNOSTIC_DIGIT ? check_warning_text(scratch, "invalid digit '%c' in %s constant", diagnostic.character, diagnostic.radix == 2 ? "binary" : diagnostic.radix == 8 ? "octal" : "decimal") :
+                     diagnostic.kind == CHECK_LITERAL_DIAGNOSTIC_SUFFIX ? check_warning_text(scratch, "invalid suffix '%.*s' on %s constant", (int)(spelling.length - diagnostic.offset), spelling.pointer + diagnostic.offset, diagnostic.floating ? "floating" : "integer") :
+                     diagnostic.kind == CHECK_LITERAL_DIAGNOSTIC_SEPARATOR ? check_warning_text(scratch, "digit separator cannot appear at %s of digit sequence", diagnostic.floating ? "end" : "start") :
+                     check_warning_text(scratch, "hexadecimal floating constant requires %s", diagnostic.kind == CHECK_LITERAL_DIAGNOSTIC_HEX_EXPONENT ? "an exponent" : "a significand");
+        }
+    }
+    else if (report->message == CHECK_INPUT_BUILTIN_ARGUMENT_COUNT)
     {
         const uint32_t expected = report->detail & 0xffffu;
         const uint32_t have = report->detail >> 16;

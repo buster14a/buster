@@ -556,7 +556,9 @@ does, each rule checked against clang's answers on probes of it:
   to off. Scalar and SIMD input publication preserve the same bits, and
   deferred expression slices retain the source graph's default and column.
   Shared native lowering (`c_check_program_contract.c`) contracts scalar float
-  and double multiply/add/subtract expressions when both operations permit
+  and double multiply/add/subtract expressions, and GNU float/double vectors'
+  (#4803; a packed row at the target's width, EVEX's at AVX512F, VEX's at
+  AVX+FMA to 32 bytes), when both operations permit
   `on` and the function's effective target has FMA or AVX512F. Parentheses,
   same-format casts and selected wrappers retain the opportunity; stored
   products, statement-expression results, dynamic conditional joins and
