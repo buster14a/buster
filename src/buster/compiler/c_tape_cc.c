@@ -5669,7 +5669,7 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
             else if (__builtin_expect((d.attributes.flags & BUSTER_TAPE_ATTR_DEPRECATED) != 0, 0))
             {
                 // (clang speaks where the name is used, which the path doesn't follow: tape_cc_attribute_subject.)
-                tape_cc_bail_warning(cc, "a deprecated declaration in a statement expression (-Wdeprecated-declarations)");
+                tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_DEPRECATED_DECLARATIONS, "a deprecated declaration in a statement expression (-Wdeprecated-declarations)");
             }
             else if (s->typedef_names != 0)
             {
@@ -5873,7 +5873,7 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
             {
                 tape_cc_bail(cc, "a statement expression's declaration the path doesn't make (static, extern, thread-local, function specifier)");
             }
-            else if (__builtin_expect((spec.attributes.flags & BUSTER_TAPE_ATTR_DEPRECATED) != 0, 0) && !cc->request->quiet)
+            else if (__builtin_expect((spec.attributes.flags & BUSTER_TAPE_ATTR_DEPRECATED) != 0, 0) && tape_cc_printable(cc, BUSTER_C_TAPE_QUIET_DEPRECATED_DECLARATIONS))
             {
                 tape_cc_bail(cc, "a deprecated declaration in a statement expression (-Wdeprecated-declarations)");
             }
@@ -7869,7 +7869,7 @@ static bool tape_cc_declaration(TapeCC* cc)
             // use inside a system header, or by another deprecated declaration, is silent in clang. With -w the name
             // is the type's. A block's leaves where it is declared: only a file-scope name's later declarations are
             // asked what they change (tape_cc_kind_changes).
-            if (__builtin_expect((declared_flags & BUSTER_TAPE_ATTR_DEPRECATED) != 0, 0) && !cc->request->quiet)
+            if (__builtin_expect((declared_flags & BUSTER_TAPE_ATTR_DEPRECATED) != 0, 0) && tape_cc_printable(cc, BUSTER_C_TAPE_QUIET_DEPRECATED_DECLARATIONS))
             {
                 if (cc->scope_depth == 0)
                 {
@@ -8657,7 +8657,11 @@ static uint32_t tape_cc_condition(TapeCC* cc)
         else
         {
             tape_cc_to_flags(cc, v, cls);
-            cc->condition = BUSTER_TAPE_CONDITION_CONSTANT(v);
+            // A constant whose operand was tested before it, `n && 1` (true, with jumps to false) or `n || 0`, is none
+            // clang's CFG knows: both branches are reached, and code after an if whose then-body returns too
+            // (-Wreturn-type, #4733).
+            const uint32_t untested = (v->false_list != 0 ? BUSTER_TAPE_CONDITION_TRUE : 0u) | (v->true_list != 0 ? BUSTER_TAPE_CONDITION_FALSE : 0u);
+            cc->condition = BUSTER_TAPE_CONDITION_CONSTANT(v) & ~untested;
             // A constant clang's code doesn't fold (#4590): one of a pointer or a floating type, or one the path made
             // code for (`x && 0`): clang branches on it, and its branches are reached.
             const uint32_t integer = (uint32_t)tape_class_in(cls, BUSTER_TAPE_CLASSES_GP) & (uint32_t)(cls != TAPE_CLASS_PTR);

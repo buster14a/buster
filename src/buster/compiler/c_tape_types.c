@@ -2820,7 +2820,7 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_subject(TapeCC* cc
         }
         if ((flags & BUSTER_TAPE_ATTR_DEPRECATED) != 0 && subject != TAPE_SUBJECT_TYPEDEF)
         {
-            tape_cc_bail_warning(cc, "a deprecated declaration that isn't a function's or a typedef's (-Wdeprecated-declarations)");
+            tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_DEPRECATED_DECLARATIONS, "a deprecated declaration that isn't a function's or a typedef's (-Wdeprecated-declarations)");
         }
     }
 }
@@ -2843,7 +2843,7 @@ static __attribute__((noinline, cold)) void tape_cc_record_attributes(TapeCC* cc
     }
     if ((flags & BUSTER_TAPE_ATTR_DEPRECATED) != 0)
     {
-        tape_cc_bail_warning(cc, "a deprecated tag (-Wdeprecated-declarations)");
+        tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_DEPRECATED_DECLARATIONS, "a deprecated tag (-Wdeprecated-declarations)");
     }
 }
 
@@ -4474,7 +4474,7 @@ static bool tape_cc_const_fold(TapeCC* cc, TapeConst* result)
                         // tape_cc_logical_constant_check, -Wconstant-logical-operand's.
                         if (__builtin_expect((top.token == TAPE_AMPAMP || top.token == TAPE_PIPEPIPE) && top.cast_unsigned == 0 && (uint64_t)values[vcount - 1u].value > 1u, 0))
                         {
-                            tape_cc_bail(cc, "a logical operator's constant operand other than 0 or 1 (-Wconstant-logical-operand)");
+                            tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_CONSTANT_LOGICAL_OPERAND, "a logical operator's constant operand other than 0 or 1 (-Wconstant-logical-operand)");
                         }
                         if (__builtin_expect(tape_const_precedence(top.token, values[vcount - 2u].made, values[vcount - 1u].made), 0))
                         {

@@ -1424,6 +1424,21 @@ static __attribute__((noinline, cold)) void tape_cc_bail_warning(TapeCC* cc, con
     }
 }
 
+// A leave for a default warning of the families `families` (BUSTER_C_TAPE_QUIET_*, #4733): none where the command can
+// print none of them (-w, -Wno-everything, a -Wno-NAME of each: CTapeRequest.quiet_families).
+static inline bool tape_cc_printable(const TapeCC* cc, uint32_t families)
+{
+    return !cc->request->quiet && (cc->request->quiet_families & families) != families;
+}
+
+static __attribute__((noinline, cold)) void tape_cc_bail_quiet(TapeCC* cc, uint32_t families, const char* reason)
+{
+    if (tape_cc_printable(cc, families))
+    {
+        tape_cc_bail(cc, reason);
+    }
+}
+
 #if BUSTER_TAPE_REPORT
 // The reporting variant's (c_tape_report.c): the full expression being compiled has a shift or string+int to say,
 // and what a full expression says at its end.

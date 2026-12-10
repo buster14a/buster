@@ -1279,7 +1279,7 @@ static __attribute__((noinline, cold)) void tape_cc_format_check(TapeCC* cc, uin
         const bool pointer = i < function->count && tape_cc_class(cc, cc->params[function->first + i]) == TAPE_CLASS_PTR;
         if (null && (pointer || nonnull != UINT32_MAX))
         {
-            tape_cc_bail(cc, "a null pointer constant for a nonnull parameter (-Wnonnull)");
+            tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_NONNULL, "a null pointer constant for a nonnull parameter (-Wnonnull)");
         }
     }
     const uint32_t kind = mark & 255u;
@@ -1288,6 +1288,8 @@ static __attribute__((noinline, cold)) void tape_cc_format_check(TapeCC* cc, uin
     const bool scan = kind == BUSTER_TAPE_FORMAT_SCANF || kind == BUSTER_TAPE_FORMAT_VSCANF;
     const bool listed = kind == BUSTER_TAPE_FORMAT_PRINTF || kind == BUSTER_TAPE_FORMAT_SCANF;
     const char* reason = NULL;
+    // A reason that is no -Wformat warning, which the unit leaves for whatever the command turns off (#4733).
+    bool unread = false;
     if (kind != 0 && index < argc)
     {
         const TapeValue* const format = args + index;
@@ -1315,8 +1317,10 @@ static __attribute__((noinline, cold)) void tape_cc_format_check(TapeCC* cc, uin
             reason = listed && argc == first ? "a format that isn't a string literal, without data arguments (-Wformat-security)" : NULL;
 #if BUSTER_TAPE_WALL
             // -Wformat=2's -Wformat-nonliteral (#4648): any format that isn't a literal, in the -Wall variant (wider than
-            // clang, which is quiet on one that is a parameter of a function whose own format attribute names it).
-            reason = reason == NULL && (cc->request->wall_families & BUSTER_C_TAPE_WALL_FORMAT_NONLITERAL) != 0 ? "a format that isn't a string literal (-Wformat-nonliteral)" : reason;
+            // clang, which is quiet on one that is a parameter of a function whose own format attribute names it), which no
+            // -Wno-format turns off.
+            unread = reason == NULL && (cc->request->wall_families & BUSTER_C_TAPE_WALL_FORMAT_NONLITERAL) != 0;
+            reason = unread ? "a format that isn't a string literal (-Wformat-nonliteral)" : reason;
 #endif
         }
         for (uint32_t literal = 0; literal < literal_count && reason == NULL; literal += 1)
@@ -1382,6 +1386,7 @@ static __attribute__((noinline, cold)) void tape_cc_format_check(TapeCC* cc, uin
                     if (digits < length && text[digits] == '$')
                     {
                         reason = "a format with positional arguments, which the path doesn't read";
+                        unread = true;
                         break;
                     }
                     // The length modifier.
@@ -1438,6 +1443,7 @@ static __attribute__((noinline, cold)) void tape_cc_format_check(TapeCC* cc, uin
                         else
                         {
                             reason = "a scanf's conversion the path doesn't read";
+                            unread = true;
                         }
                     }
                     else if (conversion == 'd' || conversion == 'i' || conversion == 'o' || conversion == 'u' || conversion == 'x' || conversion == 'X')
@@ -1486,6 +1492,7 @@ static __attribute__((noinline, cold)) void tape_cc_format_check(TapeCC* cc, uin
                     if (scan && conversion == '[')
                     {
                         reason = "a scanf's set, which the path doesn't read";
+                        unread = true;
                     }
                 }
             }
@@ -1496,9 +1503,14 @@ static __attribute__((noinline, cold)) void tape_cc_format_check(TapeCC* cc, uin
             reason = "a format with more data arguments than conversions (-Wformat-extra-args)";
         }
     }
-    if (reason != NULL)
+    if (reason != NULL && unread)
     {
         tape_cc_bail(cc, reason);
+    }
+    else if (reason != NULL)
+    {
+        // -Wformat's own, its children's too (-Wformat-security, -insufficient-args, -extra-args, -invalid-specifier).
+        tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_FORMAT, reason);
     }
 }
 
@@ -4927,7 +4939,7 @@ static __attribute__((noinline, cold)) void tape_cc_compare_questioned(TapeCC* c
         }
         if (out && to != TAPE_CLASS_I64 && tape_cc_evaluated(cc))
         {
-            tape_cc_bail(cc, "a comparison with a constant the operand's type doesn't hold (-Wtautological-constant-out-of-range-compare)");
+            tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_TAUTOLOGICAL_OUT_OF_RANGE_COMPARE, "a comparison with a constant the operand's type doesn't hold (-Wtautological-constant-out-of-range-compare)");
         }
     }
 }
@@ -4953,7 +4965,7 @@ static __attribute__((noinline, cold)) void tape_cc_logical_constant_check(TapeC
     const uint32_t integers = BUSTER_TAPE_CLASSES_INTEGER & ~BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL);
     if ((left & BUSTER_TAPE_LOGICAL_MACRO) == 0 && (shape & BUSTER_TAPE_LAST_EFFECT) == 0 && (uint64_t)b->imm > 1u && tape_class_in(left_class, integers) && tape_class_in(cls, integers))
     {
-        tape_cc_bail(cc, "a logical operator's constant operand other than 0 or 1 (-Wconstant-logical-operand)");
+        tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_CONSTANT_LOGICAL_OPERAND, "a logical operator's constant operand other than 0 or 1 (-Wconstant-logical-operand)");
     }
 }
 
@@ -5132,7 +5144,7 @@ static __attribute__((noinline, cold)) void tape_cc_sizeof_pointer(TapeCC* cc, c
         }
         if (same)
         {
-            tape_cc_bail(cc, "sizeof of a memory function's pointer as its length (-Wsizeof-pointer-memaccess)");
+            tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_SIZEOF_POINTER_MEMACCESS, "sizeof of a memory function's pointer as its length (-Wsizeof-pointer-memaccess)");
         }
     }
 }
@@ -5660,7 +5672,7 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
             // a pointer object's size as a memory function's length beside the same pointer (tape_cc_sizeof_pointer).
             if (__builtin_expect(v->kind == TAPE_VALUE_LOCAL && (v->sym & BUSTER_TAPE_LOCAL_ARRAY_PARAM) != 0, 0))
             {
-                tape_cc_bail(cc, "sizeof of a parameter declared as an array (-Wsizeof-array-argument)");
+                tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_SIZEOF_ARRAY_ARGUMENT, "sizeof of a parameter declared as an array (-Wsizeof-array-argument)");
             }
             if (__builtin_expect(cls == TAPE_CLASS_PTR && (v->kind == TAPE_VALUE_LOCAL || v->kind == TAPE_VALUE_GLOBAL), 0))
             {
@@ -5969,7 +5981,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                 cc->last = before & (BUSTER_TAPE_LAST_ADDRESS | BUSTER_TAPE_LAST_CONSTANT_TRUTH);
                 if (__builtin_expect(bang & ((cls == TAPE_CLASS_ARRAY) | (cls == TAPE_CLASS_FUNCTION)), 0) && tape_cc_designator_known(cc, cc->vtop))
                 {
-                    tape_cc_bail(cc, "an array or a function as a truth (-Wpointer-bool-conversion)");
+                    tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_POINTER_BOOL_CONVERSION, "an array or a function as a truth (-Wpointer-bool-conversion)");
                 }
                 tape_cc_unary(cc, op.token, cc->vtop);
                 cc->vtop->flags |= (uint8_t)(((BUSTER_TAPE_KINDS_MEMORY >> cc->vtop->kind) & 1u) * BUSTER_TAPE_VALUE_TEMPORARY);
@@ -6202,7 +6214,7 @@ static inline __attribute__((always_inline)) void tape_expr_binary(TapeCC* cc, u
             if (__builtin_expect((left & (BUSTER_TAPE_LAST_ADDRESS | BUSTER_TAPE_LAST_CONSTANT_TRUTH)) != 0, 0))
             {
                 // A constant operand clang knows the truth of by its shape, as tape_cc_to_flags asks (#3820).
-                tape_cc_bail(cc, "a truth clang knows: an address, a conditional of nonzero constants, a shift of constants");
+                tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_POINTER_BOOL_CONVERSION | BUSTER_C_TAPE_QUIET_TAUTOLOGICAL_CONSTANT_COMPARE | BUSTER_C_TAPE_QUIET_INT_IN_BOOL_CONTEXT, "a truth clang knows: an address, a conditional of nonzero constants, a shift of constants");
             }
             const bool truth = tape_cc_imm_truth(cc, a, cls);
             op.flags = (uint8_t)(BUSTER_TAPE_OP_CONSTANT | (truth ? BUSTER_TAPE_OP_TRUE : 0));
@@ -6297,7 +6309,7 @@ static __attribute__((noinline)) void tape_expr_question(TapeCC* cc)
         if (__builtin_expect((cc->last & (BUSTER_TAPE_LAST_ADDRESS | BUSTER_TAPE_LAST_CONSTANT_TRUTH)) != 0, 0))
         {
             // A constant condition clang knows the truth of by its shape, as tape_cc_to_flags asks (#3820).
-            tape_cc_bail(cc, "a truth clang knows: an address, a conditional of nonzero constants, a shift of constants");
+            tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_POINTER_BOOL_CONVERSION | BUSTER_C_TAPE_QUIET_TAUTOLOGICAL_CONSTANT_COMPARE | BUSTER_C_TAPE_QUIET_INT_IN_BOOL_CONTEXT, "a truth clang knows: an address, a conditional of nonzero constants, a shift of constants");
         }
         const bool truth = tape_cc_imm_truth(cc, c, cls);
         op.flags = (uint8_t)(BUSTER_TAPE_OP_CONSTANT | (truth ? BUSTER_TAPE_OP_TRUE : 0));
