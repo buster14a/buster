@@ -1,0 +1,10 @@
+_Static_assert((char *)1, "integer-made pointer is true");
+_Static_assert((char *)4 - (char *)2 == 2, "integer-made pointer difference");
+_Static_assert((char *)8 > (char *)4, "integer-made pointer comparison");
+_Static_assert((int *)8 - (int *)4 == 1, "scaled integer-made pointer difference");
+_Static_assert((int *)6 - (int *)4 == 0, "truncated integer-made pointer difference");
+_Static_assert((void *)8 - (void *)4 == 4, "void pointer difference scales by a byte");
+_Static_assert((char *)2 + 2 == (char *)4, "integer-made pointer arithmetic");
+_Static_assert((char *)4 - 2 < (char *)4, "integer-made pointer arithmetic comparison");
+_Static_assert((char *)-4 > (char *)2, "absolute addresses compare as unsigned");
+_Static_assert((long)(char *)4 == 4, "integer-made pointer cast to integer");

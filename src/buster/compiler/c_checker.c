@@ -3724,13 +3724,25 @@ static bool check_graph_floating_assertion(uint32_t context, const CheckValue* v
            (value->flags & (BUSTER_CHECK_SIDE_EFFECT | BUSTER_CHECK_DISCARDED_UNEVALUABLE)) == 0;
 }
 
+// Whether `value`, a static assertion's in its GNU context, is an integer-made absolute pointer constant (object
+// 0, as a cast of an integer constant to a pointer makes one, #4743): clang evaluates it as a boolean condition, so
+// (char *)1 holds and (char *)0 fails the assertion, where a bare pointer in an integer-required context (an
+// enumerator's, a case label's) still demands an integer type.
+static bool check_graph_pointer_assertion(uint32_t context, const CheckValue* value)
+{
+    return (context & BUSTER_CHECK_CONTEXT_ASSERT) != 0 && (context & BUSTER_CHECK_CONTEXT_GNU_CONSTANT) != 0 &&
+           value->constant_kind == CHECK_CONSTANT_ADDRESS && value->object == 0 && value->fault == CHECK_FAULT_NONE &&
+           (value->flags & (BUSTER_CHECK_SIDE_EFFECT | BUSTER_CHECK_DISCARDED_UNEVALUABLE)) == 0;
+}
+
 // Whether `value`, in `context`, is a GNU constant where an ICE is required: an integer constant that isn't an ICE, or a
-// static assertion's floating constant.
+// static assertion's floating or integer-made pointer constant.
 static bool check_graph_gnu_constant(const TypeTable* types, uint32_t context, const CheckValue* value)
 {
     return (context & (BUSTER_CHECK_CONTEXT_ICE | BUSTER_CHECK_CONTEXT_ASSERT)) != 0 && (context & BUSTER_CHECK_CONTEXT_GNU_CONSTANT) != 0 &&
            (value->flags & BUSTER_CHECK_ICE) == 0 && check_graph_constant_type(types, context, value->type) &&
-           (check_action_integer_constant(value, BUSTER_CHECK_EXTENSION_GNU_CONSTANT) || check_graph_floating_assertion(context, value));
+           (check_action_integer_constant(value, BUSTER_CHECK_EXTENSION_GNU_CONSTANT) || check_graph_floating_assertion(context, value) ||
+            check_graph_pointer_assertion(context, value));
 }
 
 // Whether `node` has a warning or a GNU constant where an ICE is required, which check_graph_warning_contexts must place.
@@ -4106,12 +4118,13 @@ static void check_graph_report_node(TypeTable* types, const CheckGraph* graph, C
             check_graph_report(graph, stream, source, CHECK_MESSAGE_CONSTANT, CHECK_DIAG_NONE, value->fault);
         }
         else if ((context & (BUSTER_CHECK_CONTEXT_ICE | BUSTER_CHECK_CONTEXT_ASSERT)) != 0 && !check_action_integer_constant(value, extensions) &&
-                 !check_graph_floating_assertion(context, value))
+                 !check_graph_floating_assertion(context, value) && !check_graph_pointer_assertion(context, value))
         {
             check_graph_report(graph, stream, node, CHECK_MESSAGE_ICE, CHECK_DIAG_NONE, CHECK_FAULT_NONE);
         }
         else if ((context & BUSTER_CHECK_CONTEXT_ASSERT) != 0 &&
-                 (value->constant_kind == CHECK_CONSTANT_FLOATING ? value->floating == 0 : value->integer == 0))
+                 (value->constant_kind == CHECK_CONSTANT_FLOATING ? value->floating == 0 :
+                  value->constant_kind == CHECK_CONSTANT_ADDRESS ? value->offset == 0 : value->integer == 0))
         {
             check_graph_report(graph, stream, node, CHECK_MESSAGE_STATIC_ASSERT, CHECK_DIAG_NONE, CHECK_FAULT_NONE);
         }
