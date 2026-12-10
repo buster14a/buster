@@ -240,7 +240,8 @@ static int check_test_driver_child_streams(char* const* arguments, char** text, 
     *text = NULL;
     check_driver_run_modes.child_runs += 1;
     const uint64_t begun = check_test_driver_nanoseconds();
-    if (captured != NULL)
+    // No program to run: never fork a child into execvp with a NULL path (#4836), which faults inside execvpe.
+    if (captured != NULL && arguments[0] != NULL)
     {
         fflush(NULL);
         child = fork();
@@ -9894,7 +9895,9 @@ static int run_checker_driver_tests(int argc, char** argv)
     const bool epoch = oracle_epoch_begin();
     CheckTest test = { 0 };
     const char* clang = "clang";
-    const char* executable = NULL;
+    // The bare form's executable is this process, as the spawn path already classifies it (check_test_driver_spawn_stream):
+    // a NULL default flowed into sections' argv[0] and the child spawn's execvp(NULL, ...) (#4836's coredump loop).
+    const char* executable = "/proc/self/exe";
     bool lazy = false;
     bool sign_compare_only = false;
     bool common_warnings_only = false;
