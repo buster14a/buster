@@ -2906,10 +2906,11 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
             {
                 // A vector, or a record one's register takes whole, in the next vector register (c_tape_vector.c); past
                 // the eighth, or a record of memory's class, on the stack at its own alignment (#4252).
+                // (To a variadic function, a 16-byte one as to any, #4252: clang passes a wider one in memory there.)
                 const uint32_t passed = tape_cc_vector_passed(cc, to_type);
-                if (passed == BUSTER_TAPE_VECTOR_RECORD_OTHER || variadic || old_style)
+                if (passed == BUSTER_TAPE_VECTOR_RECORD_OTHER || (variadic && passed != 16u) || old_style)
                 {
-                    tape_cc_bail(cc, "a vector argument the path doesn't pass (in a record of other classes, to a variadic function)");
+                    tape_cc_bail(cc, "a vector argument the path doesn't pass (in a record of other classes, to a variadic function past 16 bytes)");
                 }
                 else if (passed != BUSTER_TAPE_VECTOR_RECORD_MEMORY && xmm_used < 8u)
                 {
@@ -3634,6 +3635,44 @@ static __attribute__((noinline, cold)) void tape_cc_va_arg_record(TapeCC* cc, Ta
     *ap = (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
 }
 
+// va_arg of a 16-byte vector, or of a record a vector register holds whole (tape_cc_vector_passed's 16, #4252:
+// c_builtin_varargs_lower_test.c's CBuiltinVaTestVector): the register save area's next vector slot, its 16 bytes,
+// while one is left; else the overflow area's next 16 bytes at their alignment; either way into a temporary.
+static __attribute__((noinline, cold)) void tape_cc_va_arg_vector(TapeCC* cc, TapeValue* ap, uint32_t type)
+{
+    const uint32_t W = BUSTER_TAPE_X_W;
+    const int32_t slot = tape_cc_temp_slot(cc, 16, 16);
+    tape_cc_to_reg(cc, ap, TAPE_CLASS_PTR);
+    const uint32_t list = ap->reg;
+    const uint32_t reg = tape_cc_gp_alloc(cc);
+    // r11 = fp_offset; past 160 no vector slot is left: r11 = save area + it.
+    tape_x_rb(cc, 0x8b, TAPE_R11, list, 4);
+    tape_x_alu_ri(cc, TAPE_ALU_CMP, TAPE_R11, 160, false);
+    const uint32_t overflow = tape_cc_jump_if(cc, TAPE_CC_A, 0);
+    tape_x_rb(cc, 0x03 | W, TAPE_R11, list, 16);
+    tape_x_rb(cc, 0x8b | W, reg, TAPE_R11, 0);
+    tape_x_rb(cc, 0x89 | W, reg, TAPE_RBP, slot);
+    tape_x_rb(cc, 0x8b | W, reg, TAPE_R11, 8);
+    tape_x_rb(cc, 0x89 | W, reg, TAPE_RBP, slot + 8);
+    const TapeValue counter = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IND, .reg = (uint8_t)list, .disp = 4 };
+    tape_x_alu_mi(cc, TAPE_ALU_ADD, &counter, 16, 4);
+    const uint32_t done = tape_cc_jump(cc, 0);
+    tape_cc_patch_chain(cc, overflow, tape_cc_here(cc));
+    // r11 = the overflow area rounded up to 16; its 16 bytes; it moves past them.
+    tape_x_rb(cc, 0x8b | W, TAPE_R11, list, 8);
+    tape_x_alu_ri(cc, TAPE_ALU_ADD, TAPE_R11, 15, true);
+    tape_x_alu_ri(cc, TAPE_ALU_AND, TAPE_R11, -16, true);
+    tape_x_rb(cc, 0x8b | W, reg, TAPE_R11, 0);
+    tape_x_rb(cc, 0x89 | W, reg, TAPE_RBP, slot);
+    tape_x_rb(cc, 0x8b | W, reg, TAPE_R11, 8);
+    tape_x_rb(cc, 0x89 | W, reg, TAPE_RBP, slot + 8);
+    tape_x_alu_ri(cc, TAPE_ALU_ADD, TAPE_R11, 16, true);
+    tape_x_rb(cc, 0x89 | W, TAPE_R11, list, 8);
+    tape_cc_patch_chain(cc, done, tape_cc_here(cc));
+    cc->gp_free |= (1u << list) | (1u << reg);
+    *ap = (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
+}
+
 static void tape_cc_va_arg(TapeCC* cc, TapeValue* ap, uint32_t type)
 {
     const uint32_t cls = tape_cc_class(cc, type);
@@ -3656,6 +3695,11 @@ static void tape_cc_va_arg(TapeCC* cc, TapeValue* ap, uint32_t type)
     {
         // (clang's error, #4719 and #4720.)
         tape_cc_bail(cc, "va_arg of an incomplete type");
+    }
+    else if (cls == TAPE_CLASS_RECORD && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].kind == TAPE_TYPE_VECTOR || tape_cc_record_holds_vector(cc, type)) &&
+             !tape_cc_argument_refused(cc, type, cls) && tape_cc_vector_passed(cc, type) == 16u)
+    {
+        tape_cc_va_arg_vector(cc, ap, type);
     }
     else if (!(tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR | BUSTER_TAPE_CLASSES_WIDE128) || cls == TAPE_CLASS_RECORD || cls == TAPE_CLASS_F80) || tape_cc_argument_refused(cc, type, cls) ||
              (cls == TAPE_CLASS_RECORD && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].kind == TAPE_TYPE_VECTOR || tape_cc_record_holds_vector(cc, type))))

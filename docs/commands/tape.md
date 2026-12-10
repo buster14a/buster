@@ -2485,7 +2485,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
   own `_mm_insert_epi32(first, (int)id, BUSTER_INTERN_PREFIX_BYTES / sizeof(IdentId))` (`c_intern.c`, in 15 of its
   units) is one (`tests/tape/selfhost/x86-immediates.c` runs by the driver). Vectors'
   operators and calls take the same rows (`x86_vector`), and a record that holds a vector passes as clang's
-  X86_64ABIInfo classifies it (`tape_cc_vector_record`). Where clang may know every operand (constants, a compound
+  X86_64ABIInfo classifies it (`tape_cc_vector_record`); to a variadic function a 16-byte one passes as to any, and
+  `va_arg` fetches it from the save area's next 16-byte vector slot or the overflow area aligned to 16
+  (`tape_cc_va_arg_vector`, #4252 part 16: `c_builtin_varargs_lower_test.c`'s `CBuiltinVaTestVector`; a wider one,
+  which clang passes in memory there, leaves). `tests/tape/selfhost/va-vector.c` runs by the driver. Where clang may know every operand (constants, a compound
   literal's object, a const object an initializer clang knows set: `BUSTER_TAPE_VALUE_KNOWN`) a scalar read out of
   the result leaves, since clang folds it and may warn of it.
 - **x86 builtins of one instruction** (#4252, `tape_cc_builtin_leaf`): the builtins that have no lowering row are
