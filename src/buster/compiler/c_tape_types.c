@@ -6498,6 +6498,9 @@ static uint32_t tape_cc_enum_underlying(int64_t lowest, int64_t greatest)
 
 // An enum's body after its `{`: its enumerators bound, the `}` taken. Returns the enum's type. `*out_of_int` says whether
 // an enumerator leaves int, so that every enumerator takes the enum's type (clang's rule).
+// Whether a name's binding was made in the innermost block (c_tape_cc.c).
+static __attribute__((noinline, cold)) bool tape_cc_binding_in_block(const TapeCC* cc, uint32_t name);
+
 static uint32_t tape_cc_enum_body(TapeCC* cc, bool* out_of_int)
 {
     int64_t next = 0;
@@ -6537,8 +6540,10 @@ static uint32_t tape_cc_enum_body(TapeCC* cc, bool* out_of_int)
             TapeAttributes ignored = { 0 };
             tape_cc_attributes(cc, &ignored);
             // A name a file-scope declaration already has, an enumerator's among them, or a mode on an enumerator:
-            // clang's errors (#3820). (A block's enumerator may shadow an outer name: not looked at.)
-            if (__builtin_expect((cc->scope_depth == 0 && cc->bindings[ident].kind != TAPE_VALUE_NONE) || (ignored.mode | (ignored.flags & BUSTER_TAPE_ATTR_DEPRECATED)) != 0, 0))
+            // clang's errors (#3820). A block's enumerator may shadow an outer name, but not one of its own block's,
+            // a parameter's in a function's outermost block among them (#4713).
+            if (__builtin_expect((cc->bindings[ident].kind != TAPE_VALUE_NONE && (cc->scope_depth == 0 || tape_cc_binding_in_block(cc, ident))) ||
+                                     (ignored.mode | (ignored.flags & BUSTER_TAPE_ATTR_DEPRECATED)) != 0, 0))
             {
                 // (A deprecated one leaves where it is declared: wider than clang, which speaks where it is used.)
                 tape_cc_bail(cc, "an enumerator that redefines a name, or one with a mode or deprecated");
@@ -6880,10 +6885,12 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
             }
             else
             {
-                // `struct x;` alone declares the tag in this scope.
+                // `struct x;` alone declares the tag in this scope: a new, incomplete type in a block where an outer
+                // scope has the tag (whether it declares is read before the tag's own bit is set, #4713).
+                const bool declares = depth == 0 && spec.bits == 0 && spec.storage == 0 && tape_cc_peek(cc, 0) == TAPE_SEMI;
                 spec.flags |= BUSTER_TAPE_SPEC_TAGGED;
                 spec.bits |= BUSTER_TAPE_SPEC_OTHER;
-                spec.type = tape_cc_record_tag(cc, tag, is_union, depth == 0 && spec.bits == 0 && spec.storage == 0 && tape_cc_peek(cc, 0) == TAPE_SEMI);
+                spec.type = tape_cc_record_tag(cc, tag, is_union, declares);
             }
         }
         else if (depth == 0)
