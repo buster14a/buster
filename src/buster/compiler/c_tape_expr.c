@@ -3893,6 +3893,52 @@ static uint32_t tape_cc_atomic_size(uint32_t cls, uint32_t op)
     return size == 8u ? (op | BUSTER_TAPE_X_W) : (size == 2u ? (op | BUSTER_TAPE_X_66) : (size == 1u ? ((op - 1u) | BUSTER_TAPE_X_BYTE) : op));
 }
 
+// The memory orders' rules (tape_cc_atomic_orders), each the set of the six orders, as bits, clang takes for it without
+// -Watomic-memory-ordering (Sema's isValidOrderingForOp): any for a read-modify-write and a compare-exchange's success;
+// relaxed, consume, acquire and seq_cst for a load and a compare-exchange's failure; relaxed, release and seq_cst for a
+// store and a clear. A compare-exchange's weak flag (0) is no order.
+#define BUSTER_TAPE_ORDER_WEAK 0u
+#define BUSTER_TAPE_ORDER_RMW 0x3fu
+#define BUSTER_TAPE_ORDER_LOAD 0x27u
+#define BUSTER_TAPE_ORDER_STORE 0x29u
+#define BUSTER_TAPE_ORDER_FAILURE 0x27u
+
+// An atomic builtin's memory orders, `count` of them from `orders`, the k-th of rule (rules >> 8k) & 0xff (#4252): each an
+// integer (a constant one in int's range). A constant one outside its rule is clang's -Watomic-memory-ordering, which
+// leaves but under -w; one known only
+// when the code runs (c_builtin_atomic_rmw_helpers_test.c's, in main_unit_backend.c) is discarded and taken as seq_cst,
+// the strongest (an order's code on x86 differs only for a store, whose seq_cst one is mov then mfence here, as is a
+// clear's: clang's switch on it takes xchg there, mov for the others). False where one isn't an integer.
+static bool tape_cc_atomic_orders(TapeCC* cc, TapeValue* orders, uint32_t count, uint32_t rules)
+{
+    bool ok = true;
+    for (uint32_t k = 0; k < count && ok; k += 1)
+    {
+        TapeValue* const order = orders + k;
+        const uint32_t rule = (rules >> (8u * k)) & 0xffu;
+        const uint32_t cls = tape_cc_decay(cc, order);
+        const int64_t value = order->kind == TAPE_VALUE_IMM ? tape_imm_normalize(cls, order->imm) : 0;
+        // (A constant past int's range, which clang converts to int with a word of its own, isn't taken: #4295.)
+        ok = tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) && (order->kind != TAPE_VALUE_IMM || rule == BUSTER_TAPE_ORDER_WEAK || value == (int64_t)(int32_t)value);
+        if (ok && order->kind == TAPE_VALUE_IMM)
+        {
+            if (rule != BUSTER_TAPE_ORDER_WEAK && (value < 0 || value > 5 || ((rule >> value) & 1u) == 0))
+            {
+                tape_cc_bail_warning(cc, "an atomic builtin's memory order clang warns of (-Watomic-memory-ordering)");
+            }
+        }
+        else if (ok)
+        {
+            tape_cc_discard(cc, order);
+            *order = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = rule == BUSTER_TAPE_ORDER_WEAK ? 0 : 5 };
+        }
+    }
+    return ok;
+}
+
+// The atomic builtins of c_tape_atomic.c, and its read-modify-write loop, which the handlers below take too.
+#include "buster/compiler/c_tape_atomic.c"
+
 // __builtin_prefetch's operands that are integer constant expressions (#4290), by the C rule. The name's scan finds them
 // in its tokens, from the `(` to the matching `)`, where the name is read: an operand the path folds to a constant, `(int)
 // (0.5 + 0.5)` or `(g(), 1)`, is no integer constant expression, and the value alone can't say which it was. The bits
@@ -4380,7 +4426,7 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
         {
             // lock xadd (or xchg, locked by itself) of the value's register with the object: the old value is
             // then in the register; the operation's result is the old one combined with a copy of the value.
-            const uint32_t cls = argc == 3u && args[2].kind == TAPE_VALUE_IMM ? tape_cc_atomic_object(cc, args, false, false) : TAPE_CLASS_VOID;
+            const uint32_t cls = argc == 3u && tape_cc_atomic_orders(cc, args + 2, 1u, BUSTER_TAPE_ORDER_RMW) ? tape_cc_atomic_object(cc, args, false, false) : TAPE_CLASS_VOID;
             const uint32_t value_class = cls != TAPE_CLASS_VOID ? tape_cc_decay(cc, args + 1) : TAPE_CLASS_VOID;
             if (cls == TAPE_CLASS_VOID || !tape_class_in(value_class, BUSTER_TAPE_CLASSES_INTEGER))
             {
@@ -4443,7 +4489,7 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
         {
             // A lock cmpxchg loop: the old value in rax, the new one made from it in r11 and exchanged where the
             // object still holds the old (rax takes what it holds where it doesn't). The result is the old or the new.
-            const uint32_t cls = argc == 3u && args[2].kind == TAPE_VALUE_IMM ? tape_cc_atomic_object(cc, args, false, true) : TAPE_CLASS_VOID;
+            const uint32_t cls = argc == 3u && tape_cc_atomic_orders(cc, args + 2, 1u, BUSTER_TAPE_ORDER_RMW) ? tape_cc_atomic_object(cc, args, false, true) : TAPE_CLASS_VOID;
             const uint32_t value_class = cls != TAPE_CLASS_VOID ? tape_cc_decay(cc, args + 1) : TAPE_CLASS_VOID;
             const uint32_t which = builtin - TAPE_BUILTIN_ATOMIC_FETCH_OR;
             // (clang's min and max, #4252, compare in the object's width and signedness: a narrower object's register
@@ -4457,7 +4503,8 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
             }
             if (extreme && tape_class_sizes[cls] < 4u)
             {
-                tape_cc_bail(cc, "an atomic min or max of an object narrower than int");
+                // A narrower object's min or max compares the extended values: c_tape_atomic.c's loop (#4252).
+                result = tape_cc_atomic_loop(cc, which == 6u || which == 8u ? TAPE_ATOMIC_MIN : TAPE_ATOMIC_MAX, cls, args, args + 1, which >= 8u);
                 break;
             }
             static const uint8_t alus[6] = { 0x0b, 0x23, 0x33, 0x0b, 0x23, 0x33 }; // or, and, xor r, r/m
@@ -4509,7 +4556,8 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
             // lock cmpxchg (cmpxchg16b for 16 bytes) against the expected value in rax (rdx:rax), which is written
             // back to its object only where the exchange failed (#4294: a successful one leaves the object as the
             // desired value, even when the expected object is the same object); the result is ZF.
-            const uint32_t cls = argc == 6u && args[3].kind == TAPE_VALUE_IMM && args[4].kind == TAPE_VALUE_IMM && args[5].kind == TAPE_VALUE_IMM ? tape_cc_atomic_object(cc, args, true, false) : TAPE_CLASS_VOID;
+            const uint32_t orders = BUSTER_TAPE_ORDER_WEAK | (BUSTER_TAPE_ORDER_RMW << 8) | (BUSTER_TAPE_ORDER_FAILURE << 16);
+            const uint32_t cls = argc == 6u && tape_cc_atomic_orders(cc, args + 3, 3u, orders) ? tape_cc_atomic_object(cc, args, true, false) : TAPE_CLASS_VOID;
             const bool wide = tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE128);
             if (cls == TAPE_CLASS_VOID || tape_cc_decay(cc, args + 1) != TAPE_CLASS_PTR)
             {
@@ -5090,13 +5138,18 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
         case TAPE_BUILTIN_ATOMIC_STORE:
         {
             // A load or a store of an aligned scalar is atomic by itself; a sequentially consistent store is
-            // followed by a fence. The order must be a constant.
+            // followed by a fence. An order known only when the code runs is seq_cst's (tape_cc_atomic_orders).
             const bool is_store = builtin == TAPE_BUILTIN_ATOMIC_STORE;
             const uint32_t order_at = is_store ? 2u : 1u;
             int32_t order = 0;
-            if (argc != order_at + 1u || args[order_at].kind != TAPE_VALUE_IMM || tape_cc_decay(cc, args) != TAPE_CLASS_PTR)
+            if (argc != order_at + 1u || tape_cc_decay(cc, args) != TAPE_CLASS_PTR)
             {
                 tape_cc_bail(cc, "an atomic builtin the path doesn't make");
+            }
+            else if (!tape_cc_atomic_orders(cc, args + order_at, 1u, is_store ? BUSTER_TAPE_ORDER_STORE : BUSTER_TAPE_ORDER_LOAD))
+            {
+                // clang converts a floating or wider order (#4295): its int value is the one that picks the fence.
+                tape_cc_bail(cc, is_store ? "an atomic store whose order isn't an int" : "an atomic builtin the path doesn't make");
             }
             else
             {

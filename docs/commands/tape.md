@@ -2287,9 +2287,24 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Atomic min and max** (#4252: `foreign_link.c`'s `__atomic_fetch_min`, `foreign_debug_strings.c`'s
   `__atomic_fetch_max`): `__atomic_fetch_min`, `_fetch_max`, `__atomic_min_fetch` and `_max_fetch` take the bitwise
   ones' `lock cmpxchg` loop, the new value the old one's `cmp` and `cmov` with the operand by the object's signedness
-  (`cmovg`, `cmova`, `cmovl`, `cmovb`), the result the old or the new. An object narrower than int leaves (its
-  register isn't extended for the compare), and a pointer object is clang's error.
-  `tests/tape/selfhost/atomic-min-max.c` runs them.
+  (`cmovg`, `cmova`, `cmovl`, `cmovb`), the result the old or the new. An object narrower than int takes
+  `c_tape_atomic.c`'s loop, which extends the old value at the loop's top and the operand by the object's signedness
+  (part 16), and a pointer object is clang's error. `tests/tape/selfhost/atomic-min-max.c` runs them.
+- **The other atomic builtins and memory orders known at run time** (#4252, part 16:
+  `c_builtin_atomic_rmw_helpers_test.c`'s oracle, in `main_unit_backend.c`; `c_tape_atomic.c`, bound late by
+  `CBuiltinId`): the `__sync` family (the read-modify-writes and their `_and_fetch` forms, nand's too, `__sync_swap`
+  and `__sync_lock_test_and_set` as exchanges, `__sync_bool_compare_and_swap` and `_val_` as one `lock cmpxchg`,
+  `__sync_lock_release` as a store of 0), `__atomic_fetch_nand`, `_nand_fetch`, `_fetch_uinc` (0 where the old value is
+  at least the operand) and `_fetch_udec` (the operand where it is 0 or above it), each a `lock cmpxchg` loop
+  (`tape_cc_atomic_loop`) on an integer object of any width; `__atomic_test_and_set` as an `xchg` of 1 into the byte,
+  its result whether it was nonzero, and `__atomic_clear` as a store of 0, then `mfence` at seq_cst.
+  Every atomic builtin's order goes through `tape_cc_atomic_orders`. A constant must be an integer in `int`'s range,
+  in the operation's set, or it is clang's `-Watomic-memory-ordering` (`Sema`'s `isValidOrderingForOp`), which leaves
+  but under -w. One known only when the code runs is discarded and taken as seq_cst: x86's code differs by order only
+  for a store, and seq_cst there is `mov` then `mfence`; clang's switch takes `xchg` for it and `mov` for the others.
+  clang warns of `__sync`'s nand (`-Wsync-fetch-and-nand-semantics-changed`) and the full pipeline doesn't; the path
+  follows the full pipeline. A pointer object and a const one leave. `tests/tape/selfhost/atomics.c` runs them all at
+  every width and signedness.
 - **128-bit integers for parameters of other types** (#4252: `assembler.c`'s `link_add_fixup(..., addend)` passes an
   `__int128` for an `int64_t`): an `__int128` or `unsigned __int128` argument for a parameter of another integer,
   floating or long double type is converted first, as an assignment's value is (the floating ones by libgcc's

@@ -242,6 +242,29 @@ static bool tape_builtin_late_taken(uint32_t id)
         case CBUILTIN_ATOMIC_SIGNAL_FENCE:
         case CBUILTIN_C11_ATOMIC_THREAD_FENCE:
         case CBUILTIN_C11_ATOMIC_SIGNAL_FENCE:
+        case CBUILTIN_ATOMIC_FETCH_NAND:
+        case CBUILTIN_ATOMIC_NAND_FETCH:
+        case CBUILTIN_ATOMIC_FETCH_UINC:
+        case CBUILTIN_ATOMIC_FETCH_UDEC:
+        case CBUILTIN_ATOMIC_TEST_AND_SET:
+        case CBUILTIN_ATOMIC_CLEAR:
+        case CBUILTIN_SYNC_FETCH_AND_ADD:
+        case CBUILTIN_SYNC_FETCH_AND_SUB:
+        case CBUILTIN_SYNC_FETCH_AND_OR:
+        case CBUILTIN_SYNC_FETCH_AND_AND:
+        case CBUILTIN_SYNC_FETCH_AND_XOR:
+        case CBUILTIN_SYNC_FETCH_AND_NAND:
+        case CBUILTIN_SYNC_ADD_AND_FETCH:
+        case CBUILTIN_SYNC_SUB_AND_FETCH:
+        case CBUILTIN_SYNC_OR_AND_FETCH:
+        case CBUILTIN_SYNC_AND_AND_FETCH:
+        case CBUILTIN_SYNC_XOR_AND_FETCH:
+        case CBUILTIN_SYNC_NAND_AND_FETCH:
+        case CBUILTIN_SYNC_BOOL_COMPARE_AND_SWAP:
+        case CBUILTIN_SYNC_VAL_COMPARE_AND_SWAP:
+        case CBUILTIN_SYNC_LOCK_TEST_AND_SET:
+        case CBUILTIN_SYNC_LOCK_RELEASE:
+        case CBUILTIN_SYNC_SWAP:
         case CBUILTIN_ALIGN_UP:
         case CBUILTIN_ALIGN_DOWN:
         case CBUILTIN_IS_ALIGNED:
@@ -449,13 +472,16 @@ static inline uint32_t tape_builtin_calls(uint32_t builtin)
         const uint32_t id = builtin - TAPE_BUILTIN_LATE;
         const bool fence = id == CBUILTIN_ATOMIC_THREAD_FENCE || id == CBUILTIN_ATOMIC_SIGNAL_FENCE || id == CBUILTIN_C11_ATOMIC_THREAD_FENCE ||
                            id == CBUILTIN_C11_ATOMIC_SIGNAL_FENCE;
+        // (c_tape_atomic.c's builtins change memory.)
+        const bool atomic = (id >= CBUILTIN_SYNC_FETCH_AND_ADD && id <= CBUILTIN_SYNC_SWAP) || id == CBUILTIN_ATOMIC_FETCH_NAND || id == CBUILTIN_ATOMIC_NAND_FETCH ||
+                            id == CBUILTIN_ATOMIC_FETCH_UINC || id == CBUILTIN_ATOMIC_FETCH_UDEC || id == CBUILTIN_ATOMIC_TEST_AND_SET || id == CBUILTIN_ATOMIC_CLEAR;
         const bool overflow = id == CBUILTIN_ADD_OVERFLOW || id == CBUILTIN_SUB_OVERFLOW || id == CBUILTIN_MUL_OVERFLOW || id == CBUILTIN_UMULL_OVERFLOW ||
                               (id >= CBUILTIN_SADD_OVERFLOW && id <= CBUILTIN_UMULLL_OVERFLOW);
         // (The frame's addresses, the debug trap and the nontemporal store are neither const nor pure to clang; the
         // thread pointer and __builtin_unpredictable are const.)
         const bool machine = id == CBUILTIN_FRAME_ADDRESS || id == CBUILTIN_RETURN_ADDRESS || id == TAPE_BUILTIN_LATE_DEBUGTRAP || id == CBUILTIN_NONTEMPORAL_STORE;
         // (__builtin_dump_struct's calls are its printer's, c_tape_dump.c.)
-        calls = fence || overflow || machine || id == CBUILTIN_DUMP_STRUCT ? 0u : BUSTER_TAPE_CALL_PURE;
+        calls = fence || overflow || machine || atomic || id == CBUILTIN_DUMP_STRUCT ? 0u : BUSTER_TAPE_CALL_PURE;
     }
     return calls;
 }
@@ -2520,6 +2546,7 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_cpu_supports(Ta
 }
 
 static TapeValue tape_cc_builtin_dump_struct(TapeCC* cc, TapeValue* args, uint32_t argc, uint32_t scan);
+static TapeValue tape_cc_builtin_atomic(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc);
 
 static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_late_call(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc, uint32_t ice)
 {
@@ -2537,6 +2564,32 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_late_call(TapeC
         case CBUILTIN_C11_ATOMIC_THREAD_FENCE:
         case CBUILTIN_C11_ATOMIC_SIGNAL_FENCE:
             result = tape_cc_builtin_fence(cc, id, args, argc);
+            break;
+        case CBUILTIN_ATOMIC_FETCH_NAND:
+        case CBUILTIN_ATOMIC_NAND_FETCH:
+        case CBUILTIN_ATOMIC_FETCH_UINC:
+        case CBUILTIN_ATOMIC_FETCH_UDEC:
+        case CBUILTIN_ATOMIC_TEST_AND_SET:
+        case CBUILTIN_ATOMIC_CLEAR:
+        case CBUILTIN_SYNC_FETCH_AND_ADD:
+        case CBUILTIN_SYNC_FETCH_AND_SUB:
+        case CBUILTIN_SYNC_FETCH_AND_OR:
+        case CBUILTIN_SYNC_FETCH_AND_AND:
+        case CBUILTIN_SYNC_FETCH_AND_XOR:
+        case CBUILTIN_SYNC_FETCH_AND_NAND:
+        case CBUILTIN_SYNC_ADD_AND_FETCH:
+        case CBUILTIN_SYNC_SUB_AND_FETCH:
+        case CBUILTIN_SYNC_OR_AND_FETCH:
+        case CBUILTIN_SYNC_AND_AND_FETCH:
+        case CBUILTIN_SYNC_XOR_AND_FETCH:
+        case CBUILTIN_SYNC_NAND_AND_FETCH:
+        case CBUILTIN_SYNC_BOOL_COMPARE_AND_SWAP:
+        case CBUILTIN_SYNC_VAL_COMPARE_AND_SWAP:
+        case CBUILTIN_SYNC_LOCK_TEST_AND_SET:
+        case CBUILTIN_SYNC_LOCK_RELEASE:
+        case CBUILTIN_SYNC_SWAP:
+            // (c_tape_atomic.c, #4252.)
+            result = tape_cc_builtin_atomic(cc, id, args, argc);
             break;
         case CBUILTIN_ALIGN_UP:
         case CBUILTIN_ALIGN_DOWN:
