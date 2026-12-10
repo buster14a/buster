@@ -57,6 +57,9 @@
 // A sixth, c_tape_wr.c, sets both (#4647): the -Wall variant that reports, which says the warnings the -Wall variant
 // leaves for that it knows (an unused parameter's) and those the reporting variant says. It keeps no lane's cache: it
 // runs for the units the -Wall variant left, each read whole.
+// A seventh, c_tape_rg.c, sets BUSTER_TAPE_REPORT and BUSTER_TAPE_DWARF (#4613): the reporting variant with debug
+// information, for a -g unit the -g unit left for a warning the reporting variant says. It keeps no lane's cache
+// (BUSTER_TAPE_CACHE is already 0 under BUSTER_TAPE_DWARF) and no pipe, as the reporting variant does.
 #define BUSTER_TAPE_VARIANT (BUSTER_TAPE_DWARF || BUSTER_TAPE_STREAM || BUSTER_TAPE_REPORT || BUSTER_TAPE_WALL)
 #define BUSTER_TAPE_CACHE (!BUSTER_TAPE_DWARF && !BUSTER_TAPE_STREAM && !(BUSTER_TAPE_REPORT && BUSTER_TAPE_WALL))
 
