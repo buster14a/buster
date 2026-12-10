@@ -128,6 +128,12 @@ static __attribute__((noinline, cold)) void tape_cc_local_attributes(TapeCC* cc,
     {
         tape_cc_bail(cc, "a cleanup variable outside a block's statements (a for statement's first clause)");
     }
+    else if (((spec_flags | declarator_flags) & BUSTER_TAPE_ATTR_CLEANUP) != 0 && cc->request != NULL && cc->request->exceptions)
+    {
+        // -fexceptions (#4701): an unwind through the frame (a C++ throw, pthread_exit, cancellation) runs the cleanup at
+        // its landing pad, which the path doesn't make (no LSDA, no personality). The full pipeline refuses it too.
+        tape_cc_bail(cc, "a cleanup variable under -fexceptions, whose landing pad the path doesn't make");
+    }
     else if (state->count + state->pending >= BUSTER_TAPE_CLEANUPS_MAX)
     {
         tape_cc_bail(cc, "more cleanup variables in scope than the path keeps");

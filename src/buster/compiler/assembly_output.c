@@ -303,21 +303,23 @@ static void assembly_addend(AssemblyText* text, int64_t addend)
 // ---------------------------------------------------------------------------------------------------------------------
 // Names
 
-// Both assemblers read these plain names. GNU as also accepts `$`, which Buster's lexer splits out of section names.
-static bool assembly_plain_name(const uint8_t* bytes, uint64_t length, bool quote_dollar)
+// Both assemblers read these plain names. A `$` anywhere is quoted (#4736): GNU as reads one inside a name, but as an
+// operand's first byte AT&T syntax reads it as an immediate's, and Buster's lexer splits names at it; a quoted name is
+// read alike by GNU as, clang's integrated assembler and Buster's.
+static bool assembly_plain_name(const uint8_t* bytes, uint64_t length)
 {
     bool plain = length != 0 && !(bytes[0] >= '0' && bytes[0] <= '9');
     for (uint64_t i = 0; plain && i < length; i += 1)
     {
         const uint8_t c = bytes[i];
-        plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || (c == '$' && !quote_dollar);
+        plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.';
     }
     return plain;
 }
 
-static void assembly_identifier(AssemblyText* text, const uint8_t* bytes, uint64_t length, bool quote_dollar)
+static void assembly_identifier(AssemblyText* text, const uint8_t* bytes, uint64_t length)
 {
-    if (assembly_plain_name(bytes, length, quote_dollar))
+    if (assembly_plain_name(bytes, length))
     {
         assembly_bytes(text, bytes, length);
     }
@@ -358,7 +360,7 @@ static void assembly_name(AssemblyText* text, const Link* link, const AssemblyNa
     if (names->own[symbol] != 0)
     {
         const NameId name = link->symbols.name[symbol];
-        assembly_identifier(text, link->names.bytes[name], link->names.length[name], false);
+        assembly_identifier(text, link->names.bytes[name], link->names.length[name]);
     }
     else
     {
@@ -1436,7 +1438,7 @@ static bool assembly_section_directive(AssemblyText* text, AssemblySection secti
     if (spelled)
     {
         BUSTER_ASSEMBLY_LITERAL(text, "\t.section ");
-        assembly_identifier(text, (const uint8_t*)section.name, section.name_length, true);
+        assembly_identifier(text, (const uint8_t*)section.name, section.name_length);
         BUSTER_ASSEMBLY_LITERAL(text, ",\"");
         BUSTER_ASSEMBLY_LITERAL_IF(text, (section.flags & SHF_ALLOC) != 0, "a");
         BUSTER_ASSEMBLY_LITERAL_IF(text, (section.flags & SHF_WRITE) != 0, "w");
@@ -1463,7 +1465,7 @@ static bool assembly_section_directive(AssemblyText* text, AssemblySection secti
         {
             const LinkGroup group = link->groups.data[section.group];
             BUSTER_ASSEMBLY_LITERAL(text, ",");
-            assembly_identifier(text, link->names.bytes[group.name], link->names.length[group.name], true);
+            assembly_identifier(text, link->names.bytes[group.name], link->names.length[group.name]);
             assembly_append(text, (group.flags & BUSTER_LINK_GROUP_COMDAT) != 0 ? ",comdat" : identity != 0 ? "," : "");
         }
         if (identity != 0)

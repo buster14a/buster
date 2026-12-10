@@ -2988,7 +2988,15 @@ static void check_action_update(TypeTable* table, const CheckAction* action, Che
         }
         // This is one read-modify-store action, with one graph edge to the lvalue. The synthetic integer one
         // belongs to the update operation itself; no extra operand edge or duplicated lvalue evaluation exists.
-        if ((arithmetic.op == CHECK_OP_ADD || arithmetic.op == CHECK_OP_SUBTRACT) && kind == BUSTER_TYPE_KIND_POINTER)
+        // `x += p` with an integer `x` adds the pointer, as `x + p` does, and stores the sum converted to x's type: a
+        // _Bool takes it (clang's CheckAdditionOperands, then its assignment's conversion), an int refuses it
+        // (-Wint-conversion) (#4743).
+        const uint8_t added = action->op == CHECK_OP_ADD_ASSIGN ? check_action_kind(table, type_conversion_operand(table, action->operands[1].type)) : 0;
+        uint32_t target_width = 0;
+        bool target_signed = false;
+        const bool integer_target = added != 0 && check_action_integer_type(table, target.type, &target_width, &target_signed);
+        const bool add_pointer = integer_target && (added == BUSTER_TYPE_KIND_POINTER || type_kind_is_array(added) || added == BUSTER_TYPE_KIND_FUNCTION);
+        if (((arithmetic.op == CHECK_OP_ADD || arithmetic.op == CHECK_OP_SUBTRACT) && kind == BUSTER_TYPE_KIND_POINTER) || add_pointer)
         {
             check_action_pointer_arithmetic(table, &arithmetic, result);
             if (check_action_kind(table, result->value.type) != BUSTER_TYPE_KIND_POINTER && result->diagnostic == CHECK_DIAG_NONE)

@@ -15,6 +15,9 @@
 //   overflow         __builtin_add_overflow, sub and mul, and the typed ones, __builtin_sadd_overflow to umulll
 //   library          __builtin_X of a library function X (memset, strlen, sqrt, printf): a call of X, checked as X's
 //                    (tape_cc_builtin_library, in c_tape_cc.c beside the library declarations' checks, #4253)
+//   the bootstrap's  clrsb, clrsbl, clrsbll, cpu_supports, elementwise_max, _min, _clzg, _popcount, _fshl and _fshr of integer
+//                    vectors, and reduce_add, _mul, _and, _or, _xor, _min and _max of them; unpredictable, and the
+//                    nontemporal store of a 64-byte vector (#4252)
 //
 // Left listed (tape.md's builtins): fpclassify, whose selectors clang evaluates only on the class's path, which the
 // path's calls, every argument evaluated first, can't; isfpclass, whose class mask is an integer constant expression
@@ -41,6 +44,7 @@
 // The builtins the catalog doesn't have, bound late as the catalog's are, past its numbers (#4253).
 #define TAPE_BUILTIN_LATE_THREAD_POINTER 0xff00u
 #define TAPE_BUILTIN_LATE_DEBUGTRAP 0xff01u
+#define TAPE_BUILTIN_LATE_UNPREDICTABLE 0xff02u
 
 static uint32_t tape_cc_builtin_library(TapeCC* cc, uint32_t ident);
 
@@ -247,6 +251,25 @@ static bool tape_builtin_late_taken(uint32_t id)
         case CBUILTIN_RETURN_ADDRESS:
         case TAPE_BUILTIN_LATE_THREAD_POINTER:
         case TAPE_BUILTIN_LATE_DEBUGTRAP:
+        case TAPE_BUILTIN_LATE_UNPREDICTABLE:
+        case CBUILTIN_NONTEMPORAL_STORE:
+        case CBUILTIN_CLRSB:
+        case CBUILTIN_CLRSBL:
+        case CBUILTIN_CLRSBLL:
+        case CBUILTIN_CPU_SUPPORTS:
+        case CBUILTIN_ELEMENTWISE_MAX:
+        case CBUILTIN_ELEMENTWISE_MIN:
+        case CBUILTIN_ELEMENTWISE_CLZG:
+        case CBUILTIN_ELEMENTWISE_POPCOUNT:
+        case CBUILTIN_ELEMENTWISE_FSHL:
+        case CBUILTIN_ELEMENTWISE_FSHR:
+        case CBUILTIN_REDUCE_ADD:
+        case CBUILTIN_REDUCE_MUL:
+        case CBUILTIN_REDUCE_AND:
+        case CBUILTIN_REDUCE_OR:
+        case CBUILTIN_REDUCE_XOR:
+        case CBUILTIN_REDUCE_MIN:
+        case CBUILTIN_REDUCE_MAX:
             taken = true;
             break;
         default:
@@ -257,17 +280,19 @@ static bool tape_builtin_late_taken(uint32_t id)
     return taken;
 }
 
-// The name `ident`, which no declaration binds, as an operand (tape_cc_operand_ident_slow): a builtin of the families
-// above is bound for the rest of the unit; anything else leaves as an undeclared name.
-static __attribute__((noinline, cold)) void tape_cc_builtin_late(TapeCC* cc, TapeValue* v, uint32_t ident)
+// The name `ident`, which no declaration binds, as an operand (tape_cc_operand_ident_slow; `called`: its `(` follows):
+// a builtin of the families above is bound for the rest of the unit, and a called __builtin_memset is the unit's
+// memset (tape_cc_library_builtin); anything else leaves as an undeclared name.
+static __attribute__((noinline, cold)) void tape_cc_builtin_late(TapeCC* cc, TapeValue* v, uint32_t ident, bool called)
 {
     const TapeIdents* const names = cc->tape->names;
     const char* const text = tape_ident_text(names, ident);
     const uint32_t length = tape_ident_length(names, ident);
     const CBuiltinId resolved = cbuiltin_resolve(text, length);
-    // (The two the catalog doesn't have, by their names.)
+    // (The three the catalog doesn't have, by their names.)
     const uint32_t id = length == 24u && memcmp(text, "__builtin_thread_pointer", 24) == 0 ? TAPE_BUILTIN_LATE_THREAD_POINTER :
-                        length == 19u && memcmp(text, "__builtin_debugtrap", 19) == 0 ? TAPE_BUILTIN_LATE_DEBUGTRAP : (uint32_t)resolved;
+                        length == 19u && memcmp(text, "__builtin_debugtrap", 19) == 0 ? TAPE_BUILTIN_LATE_DEBUGTRAP :
+                        length == 23u && memcmp(text, "__builtin_unpredictable", 23) == 0 ? TAPE_BUILTIN_LATE_UNPREDICTABLE : (uint32_t)resolved;
     const uint32_t library = tape_builtin_late_taken(id) ? 0u : tape_cc_builtin_library(cc, ident);
     if (tape_builtin_late_taken(id) || library != 0)
     {
@@ -294,7 +319,6 @@ static __attribute__((noinline, cold)) void tape_cc_builtin_late(TapeCC* cc, Tap
 
 static uint32_t tape_cc_call_ask(TapeCC* cc, uint32_t sym);
 static TapeValue tape_cc_global_binding(const TapeCC* cc, uint32_t sym);
-static __attribute__((noinline, cold)) void tape_cc_bail_warning(TapeCC* cc, const char* reason);
 static void tape_cc_call_record(TapeCC* cc, uint32_t sym, uint32_t format, uint32_t nonnull);
 static uint32_t tape_cc_format_mark_of(const TapeCC* cc, uint32_t sym);
 
@@ -391,8 +415,9 @@ static inline uint32_t tape_builtin_calls(uint32_t builtin)
                            id == CBUILTIN_C11_ATOMIC_SIGNAL_FENCE;
         const bool overflow = id == CBUILTIN_ADD_OVERFLOW || id == CBUILTIN_SUB_OVERFLOW || id == CBUILTIN_MUL_OVERFLOW || id == CBUILTIN_UMULL_OVERFLOW ||
                               (id >= CBUILTIN_SADD_OVERFLOW && id <= CBUILTIN_UMULLL_OVERFLOW);
-        // (The frame's addresses and the debug trap are neither const nor pure to clang; the thread pointer is const.)
-        const bool machine = id == CBUILTIN_FRAME_ADDRESS || id == CBUILTIN_RETURN_ADDRESS || id == TAPE_BUILTIN_LATE_DEBUGTRAP;
+        // (The frame's addresses, the debug trap and the nontemporal store are neither const nor pure to clang; the
+        // thread pointer and __builtin_unpredictable are const.)
+        const bool machine = id == CBUILTIN_FRAME_ADDRESS || id == CBUILTIN_RETURN_ADDRESS || id == TAPE_BUILTIN_LATE_DEBUGTRAP || id == CBUILTIN_NONTEMPORAL_STORE;
         calls = fence || overflow || machine ? 0u : BUSTER_TAPE_CALL_PURE;
     }
     return calls;
@@ -883,8 +908,155 @@ static void tape_cc_overflow_code(TapeCC* cc, uint32_t operation, uint32_t ca, u
     tape_x_rb(cc, store, TAPE_RAX, TAPE_RSI, 0);
 }
 
-// clang's BuiltinOverflow and a typed builtin's prototype: two integers (the generic ones' of any class but bool and
-// __int128) and the result's pointer, to an integer that isn't const (the path takes none qualified) or, for a typed
+// The code of a generic overflow builtin of 128-bit integers (tape_cc_overflow_wide): the operands' 16 bytes at
+// [rbp + a] and [rbp + b], of the class `is_signed` says, rsi = where the result goes; whether the exact result doesn't
+// fit into r10 (0 or 1), and its low 128 bits stored whether it fits or not.
+//   add, subtract   the low halves' add or sub, the high halves' adc or sbb, and the latter's overflow (signed) or carry
+//   multiply        the magnitudes' product as unsigned 128-bit numbers (a signed operand's magnitude written over its
+//                   slot, the product's sign a mask in rdi): it doesn't fit where both high halves are nonzero, where
+//                   either cross product's high half is (mul's carry), or where the cross products' low halves carry
+//                   out of the low product's high half. The product of a signed one is the magnitude with its sign,
+//                   which also doesn't fit where it is nonzero and its sign isn't the product's (2^127 and up).
+static void tape_cc_overflow_wide_code(TapeCC* cc, uint32_t operation, bool is_signed, int32_t a, int32_t b)
+{
+    const uint32_t W = BUSTER_TAPE_X_W;
+    const uint32_t seto = 0;
+    const uint32_t or_byte = 0x08 | BUSTER_TAPE_X_BYTE | BUSTER_TAPE_X_BYTE_RM;
+    if (operation != 2u)
+    {
+        // xor r10d, r10d; rdx:rax = a; add rax, b; adc rdx, b + 8 (sub; sbb); seto r10b (setc).
+        tape_x_rr(cc, 0x31, TAPE_R10, TAPE_R10);
+        tape_x_rb(cc, 0x8b | W, TAPE_RAX, TAPE_RBP, a);
+        tape_x_rb(cc, 0x8b | W, TAPE_RDX, TAPE_RBP, a + 8);
+        tape_x_rb(cc, (operation == 0 ? 0x03u : 0x2bu) | W, TAPE_RAX, TAPE_RBP, b);
+        tape_x_rb(cc, (operation == 0 ? 0x13u : 0x1bu) | W, TAPE_RDX, TAPE_RBP, b + 8);
+        tape_x_setcc(cc, is_signed ? seto : (uint32_t)TAPE_CC_B, TAPE_R10);
+    }
+    else
+    {
+        if (is_signed)
+        {
+            // Each operand's magnitude over its slot: r8 = its sign as a mask, rdx:rax = (x ^ r8) - r8. rdi = the
+            // product's sign.
+            for (uint32_t i = 0; i < 2u; i += 1)
+            {
+                const int32_t slot = i == 0 ? a : b;
+                tape_x_rb(cc, 0x8b | W, TAPE_RAX, TAPE_RBP, slot);
+                tape_x_rb(cc, 0x8b | W, TAPE_RDX, TAPE_RBP, slot + 8);
+                tape_x_rr(cc, 0x8b | W, TAPE_R8, TAPE_RDX);
+                tape_x_rr(cc, 0xc1 | W, 7u, TAPE_R8);
+                tape_x_imm8(cc, 63);
+                tape_x_rr(cc, 0x31 | W, TAPE_R8, TAPE_RAX);
+                tape_x_rr(cc, 0x31 | W, TAPE_R8, TAPE_RDX);
+                tape_x_rr(cc, 0x29 | W, TAPE_R8, TAPE_RAX);
+                tape_x_rr(cc, 0x19 | W, TAPE_R8, TAPE_RDX);
+                tape_x_rb(cc, 0x89 | W, TAPE_RAX, TAPE_RBP, slot);
+                tape_x_rb(cc, 0x89 | W, TAPE_RDX, TAPE_RBP, slot + 8);
+                tape_x_rr(cc, (i == 0 ? 0x8bu : 0x33u) | W, TAPE_RDI, TAPE_R8);
+            }
+        }
+        // r10 = a's high half and b's both nonzero (rcx and r9 hold them).
+        tape_x_rr(cc, 0x31, TAPE_R10, TAPE_R10);
+        tape_x_rb(cc, 0x8b | W, TAPE_RCX, TAPE_RBP, a + 8);
+        tape_x_rb(cc, 0x8b | W, TAPE_R9, TAPE_RBP, b + 8);
+        tape_x_rr(cc, 0x85 | W, TAPE_RCX, TAPE_RCX);
+        tape_x_setcc(cc, TAPE_CC_NE, TAPE_R10);
+        tape_x_rr(cc, 0x85 | W, TAPE_R9, TAPE_R9);
+        tape_x_setcc(cc, TAPE_CC_NE, TAPE_R11);
+        tape_x_rr(cc, 0x20 | BUSTER_TAPE_X_BYTE | BUSTER_TAPE_X_BYTE_RM, TAPE_R11, TAPE_R10);
+        // r8 = the cross products' low halves summed, each one's high half (mul's carry) or'd into r10.
+        tape_x_rr(cc, 0x8b | W, TAPE_RAX, TAPE_RCX);
+        tape_x_rb(cc, 0xf7 | W, 4u, TAPE_RBP, b);
+        tape_x_setcc(cc, TAPE_CC_B, TAPE_R11);
+        tape_x_rr(cc, or_byte, TAPE_R11, TAPE_R10);
+        tape_x_rr(cc, 0x8b | W, TAPE_R8, TAPE_RAX);
+        tape_x_rb(cc, 0x8b | W, TAPE_RAX, TAPE_RBP, a);
+        tape_x_rr(cc, 0xf7 | W, 4u, TAPE_R9);
+        tape_x_setcc(cc, TAPE_CC_B, TAPE_R11);
+        tape_x_rr(cc, or_byte, TAPE_R11, TAPE_R10);
+        tape_x_rr(cc, 0x01 | W, TAPE_RAX, TAPE_R8);
+        // rdx:rax = the low halves' product, its high half plus r8, whose carry is or'd into r10.
+        tape_x_rb(cc, 0x8b | W, TAPE_RAX, TAPE_RBP, a);
+        tape_x_rb(cc, 0xf7 | W, 4u, TAPE_RBP, b);
+        tape_x_rr(cc, 0x01 | W, TAPE_R8, TAPE_RDX);
+        tape_x_setcc(cc, TAPE_CC_B, TAPE_R11);
+        tape_x_rr(cc, or_byte, TAPE_R11, TAPE_R10);
+        if (is_signed)
+        {
+            // rdx:rax = the product with its sign, (m ^ rdi) - rdi; r10 |= its sign isn't rdi's and it isn't zero.
+            tape_x_rr(cc, 0x31 | W, TAPE_RDI, TAPE_RAX);
+            tape_x_rr(cc, 0x31 | W, TAPE_RDI, TAPE_RDX);
+            tape_x_rr(cc, 0x29 | W, TAPE_RDI, TAPE_RAX);
+            tape_x_rr(cc, 0x19 | W, TAPE_RDI, TAPE_RDX);
+            tape_x_rr(cc, 0x8b | W, TAPE_R8, TAPE_RDX);
+            tape_x_rr(cc, 0xc1 | W, 7u, TAPE_R8);
+            tape_x_imm8(cc, 63);
+            tape_x_rr(cc, 0x31 | W, TAPE_RDI, TAPE_R8);
+            tape_x_rr(cc, 0x8b | W, TAPE_R9, TAPE_RAX);
+            tape_x_rr(cc, 0x09 | W, TAPE_RDX, TAPE_R9);
+            tape_x_rr(cc, 0x85 | W, TAPE_R9, TAPE_R8);
+            tape_x_setcc(cc, TAPE_CC_NE, TAPE_R11);
+            tape_x_rr(cc, or_byte, TAPE_R11, TAPE_R10);
+        }
+    }
+    tape_x_rb(cc, 0x89 | W, TAPE_RAX, TAPE_RSI, 0);
+    tape_x_rb(cc, 0x89 | W, TAPE_RDX, TAPE_RSI, 8);
+}
+
+// A generic overflow builtin with a 128-bit operand or result (#4252, c_tape_values.c's folds of 128-bit constants):
+// the result's class __int128 or unsigned __int128 and each operand of it, or of a narrower integer whose values all
+// fit it (an unsigned one for an unsigned __int128), converted to it first: the exact result fits the result's type
+// where the operation of that class doesn't overflow. Others, which need more than 128 bits, leave: a narrower result
+// (its class is the only one `fits` has, so a 128-bit operand isn't among them) and operands of the other signedness. The operands go to 16 bytes of the frame each, as a division's do
+// (tape_cc_wide_divide), every value leaves the registers, as for a call, and the code runs in fixed ones
+// (tape_cc_overflow_wide_code).
+static __attribute__((noinline, cold)) TapeValue tape_cc_overflow_wide(TapeCC* cc, uint32_t id, TapeValue* args, const uint32_t* classes, uint32_t result_class)
+{
+    TapeValue result = { .type = BUSTER_TAPE_T_BOOL, .kind = TAPE_VALUE_IMM };
+    const bool is_signed = result_class == TAPE_CLASS_I128;
+    const uint32_t narrower = BUSTER_TAPE_CLASSES_INTEGER & ~BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL) & (is_signed ? ~0u : ~BUSTER_TAPE_CLASSES_SIGNED);
+    const uint32_t fits = narrower | BUSTER_TAPE_CLASS_BIT(result_class);
+    if (!tape_class_in(classes[0], fits) || !tape_class_in(classes[1], fits))
+    {
+        tape_cc_bail(cc, "an overflow builtin of a 128-bit integer beside a narrower result or an operand of the other signedness");
+    }
+    else
+    {
+        const uint32_t type = is_signed ? BUSTER_TAPE_T_INT128 : BUSTER_TAPE_T_UINT128;
+        const int32_t slot_a = tape_cc_temp_slot(cc, 16, 16);
+        const int32_t slot_b = tape_cc_temp_slot(cc, 16, 16);
+        for (uint32_t i = 0; i < 2u; i += 1)
+        {
+            if (classes[i] != result_class)
+            {
+                tape_cc_convert(cc, args + i, classes[i], type);
+            }
+            TapeValue target = { .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = i == 0 ? slot_a : slot_b };
+            tape_cc_wide_write(cc, &target, args + i);
+            args[i] = target;
+        }
+        tape_cc_spill_all(cc, cc->values, args + 2);
+        if ((cc->gp_free & BUSTER_TAPE_GP_TEMPS) != BUSTER_TAPE_GP_TEMPS)
+        {
+            tape_cc_bail(cc, "an overflow builtin whose registers are held");
+        }
+        else
+        {
+            cc->gp_free &= ~BUSTER_TAPE_GP_TEMPS;
+            tape_cc_load_into(cc, args + 2, TAPE_CLASS_PTR, TAPE_CLASS_PTR, TAPE_RSI);
+            tape_cc_overflow_wide_code(cc, tape_builtin_overflow_operation(id), is_signed, slot_a, slot_b);
+            cc->gp_free = (cc->gp_free & ~BUSTER_TAPE_GP_TEMPS) | (BUSTER_TAPE_GP_TEMPS & ~(1u << TAPE_R10));
+            result = (TapeValue){ .type = BUSTER_TAPE_T_BOOL, .kind = TAPE_VALUE_REG, .reg = TAPE_R10 };
+        }
+    }
+    args[0].kind = TAPE_VALUE_VOID;
+    args[1].kind = TAPE_VALUE_VOID;
+    args[2].kind = TAPE_VALUE_VOID;
+    return result;
+}
+
+// clang's BuiltinOverflow and a typed builtin's prototype: two integers (the generic ones' of any class but bool; one
+// with a 128-bit operand or result is tape_cc_overflow_wide's) and the result's pointer, to an integer that isn't const (the path takes none qualified) or, for a typed
 // one, to its type exactly (another is -Wincompatible-pointer-types or -Wpointer-sign); a pointer's constant, `(int
 // *)0` too, is one. An int's 0, a null pointer constant a typed one's prototype takes, leaves, as a void pointer does. A typed one's integers are converted to its type as a call's arguments are, with the same checks. Then
 // every value leaves the registers, as for a call, and the code runs in fixed ones (tape_cc_overflow_code).
@@ -900,10 +1072,16 @@ static TapeValue tape_cc_builtin_overflow(TapeCC* cc, uint32_t id, TapeValue* ar
     }
     const uint32_t pointee = argc == 3u && classes[2] == TAPE_CLASS_PTR ? tape_cc_pointee(cc, args[2].type) : BUSTER_TAPE_T_VOID;
     const uint32_t result_class = tape_cc_class(cc, pointee);
+    const bool wide = typed == 0 && (tape_class_in(result_class, BUSTER_TAPE_CLASSES_WIDE128) || tape_class_in(classes[0], BUSTER_TAPE_CLASSES_WIDE128) ||
+                                     tape_class_in(classes[1], BUSTER_TAPE_CLASSES_WIDE128));
     if (argc != 3u || classes[2] != TAPE_CLASS_PTR || tape_cc_own_qualifiers(pointee) != 0 ||
-        !tape_class_in(result_class, operands) || (typed != 0 && tape_cc_unqualified(pointee) != typed))
+        !tape_class_in(result_class, operands | (typed == 0 ? BUSTER_TAPE_CLASSES_WIDE128 : 0u)) || (typed != 0 && tape_cc_unqualified(pointee) != typed))
     {
         tape_cc_bail(cc, "an overflow builtin whose result isn't a plain integer's pointer of its type");
+    }
+    else if (__builtin_expect(wide, 0))
+    {
+        result = tape_cc_overflow_wide(cc, id, args, classes, result_class);
     }
     else if (typed != 0)
     {
@@ -938,7 +1116,7 @@ static TapeValue tape_cc_builtin_overflow(TapeCC* cc, uint32_t id, TapeValue* ar
     {
         tape_cc_bail(cc, "an overflow builtin's operand that isn't an integer the path takes");
     }
-    if (cc->bail == NULL)
+    if (cc->bail == NULL && !wide)
     {
         tape_cc_spill_all(cc, cc->values, args + 2);
         if ((cc->gp_free & BUSTER_TAPE_GP_TEMPS) != BUSTER_TAPE_GP_TEMPS)
@@ -1013,13 +1191,15 @@ static TapeValue tape_cc_builtin_compare(TapeCC* cc, uint32_t id, TapeValue* arg
 // The machine's (#4253): __builtin_thread_pointer (fs:0's word, the thread control block's own address on x86-64),
 // __builtin_frame_address and __builtin_return_address of level 0 (rbp, and the word above the saved one: every
 // function the path makes keeps rbp as its frame's), and __builtin_debugtrap (int3, after which the code goes on). A
-// caller's frame, a level above 0, leaves: the full pipeline doesn't make it ("unsupported").
+// caller's frame, a level above 0, leaves: the full pipeline doesn't make it ("unsupported"). Clang wants the level as
+// an integer constant expression (`ice`, the call's scan: tape_cc_ice_scan, #4252), which a folded `(0, 0)` isn't, and
+// the frame's address is no constant of a static initializer: both leave.
 
-static TapeValue tape_cc_builtin_machine(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc)
+static TapeValue tape_cc_builtin_machine(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc, uint32_t ice)
 {
     TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
     const bool level_taken = argc == 1u && args[0].kind == TAPE_VALUE_IMM && tape_class_in(tape_cc_decay(cc, args), BUSTER_TAPE_CLASSES_INTEGER) &&
-                             args[0].imm == 0;
+                             args[0].imm == 0 && (ice & 1u) != 0 && cc->constant == 0;
     if (id == TAPE_BUILTIN_LATE_THREAD_POINTER || id == TAPE_BUILTIN_LATE_DEBUGTRAP ? argc != 0u : !level_taken)
     {
         tape_cc_bail(cc, "a machine builtin's arguments the path doesn't take");
@@ -1057,6 +1237,38 @@ static TapeValue tape_cc_builtin_machine(TapeCC* cc, uint32_t id, TapeValue* arg
         }
         args[0].kind = TAPE_VALUE_VOID;
         result = (TapeValue){ .type = BUSTER_TAPE_T_VOID + 1u, .kind = TAPE_VALUE_REG, .reg = (uint8_t)reg };
+    }
+    return result;
+}
+
+// __builtin_unpredictable (#4252): clang's `long __builtin_unpredictable(long)`, const, its operand's value as a long,
+// whose hint is a branch's the path doesn't take. A pointer, or anything but one arithmetic value, is clang's error
+// (-Wint-conversion's). It is no constant even of a constant (clang doesn't evaluate it: `_Static_assert` of it, or a
+// static initializer, is its error), so its value goes through a register and a constant expression leaves.
+static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_unpredictable(TapeCC* cc, TapeValue* args, uint32_t argc)
+{
+    TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
+    const uint32_t cls = argc == 1u ? tape_cc_decay(cc, args) : TAPE_CLASS_VOID;
+    if (argc != 1u || !tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR) || cls == TAPE_CLASS_PTR)
+    {
+        tape_cc_bail(cc, "__builtin_unpredictable of other than one arithmetic value");
+    }
+    else if (cc->constant != 0)
+    {
+        tape_cc_bail(cc, "__builtin_unpredictable in a constant expression, which clang doesn't evaluate");
+    }
+    else
+    {
+        if (args->kind == TAPE_VALUE_FLAGS)
+        {
+            tape_cc_flags_to_reg(cc, args);
+        }
+        tape_cc_convert(cc, args, cls, BUSTER_TAPE_T_LONG);
+        tape_cc_arith_reg(cc, args, TAPE_CLASS_I64, TAPE_CLASS_I64);
+        result = args[0];
+        result.type = BUSTER_TAPE_T_LONG;
+        result.flags = 0;
+        args[0].kind = TAPE_VALUE_VOID;
     }
     return result;
 }
@@ -1217,7 +1429,144 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_leaf(TapeCC* cc
     return result;
 }
 
-static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_late_call(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc)
+static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_elementwise(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc);
+static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_nontemporal(TapeCC* cc, TapeValue* args, uint32_t argc);
+static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_reduce(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc);
+
+// __builtin_clrsb, clrsbl and clrsbll (#4252): the bits after the sign bit that equal it, clang's
+// ctlz(x < 0 ? ~x : x) - 1 of an int, a long or a long long, computed as bsr((x ^ (x >> (w - 1))) << 1 | 1) ^ (w - 1),
+// whose operand is never zero. The argument is an integer of the parameter's width and sign (any other converts, which
+// clang may warn of); a constant one, which clang folds (a value its warnings may look at), leaves.
+static TapeValue tape_cc_builtin_clrsb(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc)
+{
+    const bool wide = id != CBUILTIN_CLRSB;
+    const uint32_t w = wide ? BUSTER_TAPE_X_W : 0u;
+    const uint32_t cls = argc == 1u ? tape_cc_decay(cc, args) : TAPE_CLASS_VOID;
+    TapeValue result = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
+    if (argc != 1u || cls != (wide ? TAPE_CLASS_I64 : TAPE_CLASS_I32))
+    {
+        tape_cc_bail(cc, "a clrsb builtin of something but an integer of its parameter's width and sign");
+    }
+    else if (cc->constant != 0 || args->kind == TAPE_VALUE_IMM || (args->flags & BUSTER_TAPE_VALUE_KNOWN) != 0)
+    {
+        tape_cc_bail(cc, "a count of sign bits of a constant, which clang folds");
+    }
+    else
+    {
+        tape_cc_arith_reg(cc, args, cls, cls);
+        const uint32_t reg = args->reg;
+        tape_x_rr(cc, 0x8b | w, TAPE_R11, reg);
+        tape_x_rr(cc, 0xc1 | w, 7, TAPE_R11);
+        tape_x_imm8(cc, wide ? 63 : 31);
+        tape_x_rr(cc, 0x33 | w, reg, TAPE_R11);
+        tape_x_rr(cc, 0xd1 | w, 4, reg);
+        tape_x_alu_ri(cc, TAPE_ALU_OR, reg, 1, wide);
+        tape_x_rr(cc, 0xbd | BUSTER_TAPE_X_0F | w, reg, reg);
+        tape_x_alu_ri(cc, TAPE_ALU_XOR, reg, wide ? 63 : 31, false);
+        result = args[0];
+        result.type = BUSTER_TAPE_T_INT;
+        result.flags = 0;
+        args[0].kind = TAPE_VALUE_VOID;
+    }
+    return result;
+}
+
+// __builtin_cpu_supports's names (c_builtin_cpu.inc, the full pipeline's table, #148): each feature's word of libgcc's
+// CPU model (compiler-rt's too) and its bit.
+typedef struct TapeCpuFeature TapeCpuFeature;
+struct TapeCpuFeature
+{
+    const char* name;
+    uint8_t word;
+    uint8_t bit;
+};
+
+static const TapeCpuFeature tape_cpu_features[] = {
+#define BUSTER_CBUILTIN_CPU_FEATURE(name, word, bit) { name, word, bit },
+#define BUSTER_CBUILTIN_CPU_NAME(name, field, value)
+#include "c_builtin_cpu.inc"
+#undef BUSTER_CBUILTIN_CPU_NAME
+#undef BUSTER_CBUILTIN_CPU_FEATURE
+};
+
+// __builtin_cpu_supports("feature") (#4252; c_tape_test.c's check of the host's popcnt): whether libgcc's CPU model has
+// the feature, a bool, as clang's code tests it: the model's word ANDed with the feature's bit and compared with it, word
+// 0 __cpu_model.features[0] (at __cpu_model + 12) and words 1 to 3 __cpu_features2's, each object reached directly
+// (R_X86_64_PC32), as clang's dso_local runtime variables and the full pipeline's are. The symbols are made as the
+// 128-bit division's helpers are (tape_cc_wide_divide), from their first use, no name of the unit's. The argument is
+// string literals, in parentheses or none, as `spelled` says (tape_cc_literal_scan's answer as the call opened: clang
+// tests the spelling past parentheses, IgnoreParenImpCasts, not the value, which `*&"popcnt"` shares); anything else is
+// clang's error, as is a call in a constant expression, and a name clang doesn't know its warning of no option
+// ("invalid cpu feature string", a false call): they leave.
+static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_cpu_supports(TapeCC* cc, TapeValue* args, uint32_t argc, uint32_t spelled)
+{
+    static const char* const names[2] = { "__cpu_model", "__cpu_features2" };
+    TapeCompiled* const compiled = cc->compiled;
+    TapeValue result = { .type = BUSTER_TAPE_T_BOOL, .kind = TAPE_VALUE_IMM };
+    const TapeValue* const v = args;
+    // One argument spelled as literals without a prefix (tape_cc_literal_scan, as the call opened) is their array of
+    // plain chars in the strings section, whose bytes are read: the section is tested, though the scan leaves no other.
+    // (`()` scans as spelled, and its args[0] is a slot an earlier value left: the count comes first.)
+    const bool literal = spelled != 0 && argc == 1u && v->sym == compiled->section_syms[TAPE_SECTION_STRINGS];
+    const uint32_t length = literal ? cc->types[v->type >> BUSTER_TAPE_TYPE_SHIFT].count - 1u : 0u;
+    const uint8_t* const text = literal ? compiled->sections[TAPE_SECTION_STRINGS].bytes + v->disp : NULL;
+    uint32_t found = UINT32_MAX;
+    for (uint32_t i = 0; i < sizeof(tape_cpu_features) / sizeof(tape_cpu_features[0]) && literal && found == UINT32_MAX; i += 1)
+    {
+        found = strlen(tape_cpu_features[i].name) == length && memcmp(tape_cpu_features[i].name, text, length) == 0 ? i : UINT32_MAX;
+    }
+    // (A constant expression first: its scan may have met the window's end, outside a function's body.)
+    if (cc->constant != 0)
+    {
+        tape_cc_bail(cc, "a __builtin_cpu_supports in a constant expression");
+    }
+    else if (!literal)
+    {
+        tape_cc_bail(cc, "a __builtin_cpu_supports of something but a string literal");
+    }
+    else if (found == UINT32_MAX)
+    {
+        tape_cc_bail(cc, "a __builtin_cpu_supports of a feature clang doesn't know (its warning of no option)");
+    }
+    else
+    {
+        const uint32_t word = tape_cpu_features[found].word;
+        const uint32_t which = word != 0 ? 1u : 0u;
+        if (cc->cpu_model_syms[which] == 0)
+        {
+            const uint32_t name = tape_object_name(compiled, names[which], (uint32_t)strlen(names[which]));
+            const uint32_t sym = name != 0 ? tape_object_symbol(compiled, 0, BUSTER_TAPE_T_UINT, 0) : 0u;
+            if (sym != 0)
+            {
+                compiled->syms[sym].name = name;
+            }
+            cc->cpu_model_syms[which] = sym;
+        }
+        const uint32_t sym = cc->cpu_model_syms[which];
+        if (sym == 0)
+        {
+            tape_cc_bail(cc, "the symbol table is full");
+        }
+        else
+        {
+            // mov word, [rip + model]; and word, bit; xor truth, truth; cmp word, bit; sete truth.
+            const int32_t mask = (int32_t)(UINT32_C(1) << tape_cpu_features[found].bit);
+            const uint32_t reg = tape_cc_gp_alloc(cc);
+            const uint32_t truth = tape_cc_gp_alloc(cc);
+            tape_x_global(cc, 0x8b, reg, sym, (word != 0 ? (int64_t)(word - 1u) * 4 : 12) - 4, R_X86_64_PC32);
+            tape_x_alu_ri(cc, TAPE_ALU_AND, reg, mask, false);
+            tape_x_rr(cc, 0x31, truth, truth);
+            tape_x_alu_ri(cc, TAPE_ALU_CMP, reg, mask, false);
+            tape_x_setcc(cc, TAPE_CC_E, truth);
+            cc->gp_free |= 1u << reg;
+            args[0].kind = TAPE_VALUE_VOID;
+            result = (TapeValue){ .type = BUSTER_TAPE_T_BOOL, .kind = TAPE_VALUE_REG, .reg = (uint8_t)truth };
+        }
+    }
+    return result;
+}
+
+static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_late_call(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc, uint32_t ice)
 {
     // The typed stream's sink (#4191) writes none of these: the function is the lowering's.
     BUSTER_TAPE_STREAM_REFUSE(cc, "a builtin bound late (c_tape_builtins.c)");
@@ -1253,7 +1602,38 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_late_call(TapeC
         case CBUILTIN_RETURN_ADDRESS:
         case TAPE_BUILTIN_LATE_THREAD_POINTER:
         case TAPE_BUILTIN_LATE_DEBUGTRAP:
-            result = tape_cc_builtin_machine(cc, id, args, argc);
+            result = tape_cc_builtin_machine(cc, id, args, argc, ice);
+            break;
+        case CBUILTIN_CLRSB:
+        case CBUILTIN_CLRSBL:
+        case CBUILTIN_CLRSBLL:
+            result = tape_cc_builtin_clrsb(cc, id, args, argc);
+            break;
+        case CBUILTIN_CPU_SUPPORTS:
+            result = tape_cc_builtin_cpu_supports(cc, args, argc, ice);
+            break;
+        case TAPE_BUILTIN_LATE_UNPREDICTABLE:
+            result = tape_cc_builtin_unpredictable(cc, args, argc);
+            break;
+        case CBUILTIN_NONTEMPORAL_STORE:
+            result = tape_cc_builtin_nontemporal(cc, args, argc);
+            break;
+        case CBUILTIN_ELEMENTWISE_MAX:
+        case CBUILTIN_ELEMENTWISE_MIN:
+        case CBUILTIN_ELEMENTWISE_CLZG:
+        case CBUILTIN_ELEMENTWISE_POPCOUNT:
+        case CBUILTIN_ELEMENTWISE_FSHL:
+        case CBUILTIN_ELEMENTWISE_FSHR:
+            result = tape_cc_builtin_elementwise(cc, id, args, argc);
+            break;
+        case CBUILTIN_REDUCE_ADD:
+        case CBUILTIN_REDUCE_MUL:
+        case CBUILTIN_REDUCE_AND:
+        case CBUILTIN_REDUCE_OR:
+        case CBUILTIN_REDUCE_XOR:
+        case CBUILTIN_REDUCE_MIN:
+        case CBUILTIN_REDUCE_MAX:
+            result = tape_cc_builtin_reduce(cc, id, args, argc);
             break;
         default:
             if (id >= CBUILTIN_SADD_OVERFLOW && id <= CBUILTIN_UMULLL_OVERFLOW)
