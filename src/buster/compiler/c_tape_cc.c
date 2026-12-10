@@ -7531,7 +7531,7 @@ static __attribute__((noinline)) bool tape_cc_library_declaration(TapeCC* cc, ui
     }
     const bool quiet_fn = request != NULL && request->quiet && function;
     const char* const descriptor = quiet_fn || name == cc->id_main || request == NULL || request->library_prototype == NULL ? NULL :
-                                   request->library_prototype(request->feature_context, (const uint8_t*)text, text_length, &length, &unchecked);
+                                   request->library_prototype(request->feature_context, (const uint8_t*)text, text_length, &length, &unchecked, false);
     const bool hosted = request == NULL || !request->freestanding;
     const char* reason = name == cc->id_main && !function && hosted ? "a variable named main with external linkage (-Wmain)" : NULL;
     // An object of a library function's name is clang's error, which -w keeps (and one whose row the path doesn't read
@@ -7584,7 +7584,8 @@ static __attribute__((noinline)) bool tape_cc_library_declaration(TapeCC* cc, ui
 // reach, X's, or 0 where the path doesn't take it. Clang's builtin has X's prototype and its call is X's, checked as X's
 // (the format, -Wfortify-source, -Wabsolute-value, a memset's zero size) and made as a call of X where it isn't folded.
 // The name's row must be one the path reads (a FILE the unit hasn't declared leaves, as -Wbuiltin-requires-header's
-// does), and X a library builtin of the unit (none under -fno-builtin). An earlier declaration of X gives its symbol, which
+// does), and X a library builtin's name (kept under -fno-builtin and -fno-builtin-X, #4251: an explicit builtin
+// stays one). An earlier declaration of X gives its symbol, which
 // must be an external function compatible with the prototype; else the symbol is made with the prototype's type, under
 // the builtin's identifier and X's name (TapeObjSym.name), and a later declaration of X leaves
 // (tape_cc_library_builtin_declared). Those whose builtin isn't a plain call of X leave: alloca's is the frame's, and
@@ -7612,7 +7613,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_builtin_library(TapeCC* 
     candidate = candidate && request->feature_query != NULL && request->feature_query(request->feature_context, C_TAPE_QUERY_HAS_BUILTIN, (const uint8_t*)text, length) != 0;
     uint32_t descriptor_length = 0;
     bool unchecked = false;
-    const char* const descriptor = candidate ? request->library_prototype(request->feature_context, (const uint8_t*)name, name_length, &descriptor_length, &unchecked) : NULL;
+    const char* const descriptor = candidate ? request->library_prototype(request->feature_context, (const uint8_t*)name, name_length, &descriptor_length, &unchecked, true) : NULL;
     uint32_t sym = 0;
     uint32_t types[BUSTER_TAPE_LIBRARY_TYPES];
     uint32_t count = 0;

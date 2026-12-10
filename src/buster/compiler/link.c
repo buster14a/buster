@@ -831,6 +831,30 @@ static inline uint64_t link_hash_tail_scalar(uint64_t hash, const uint8_t* ptr, 
     return hash;
 }
 
+// Hashes two lanes' remaining full 8-byte words in lockstep so Zen 5's dual multipliers overlap their imul chains, then finishes each lane.
+static inline void link_hash_tail_scalar2(uint64_t* hash0, const uint8_t* ptr0, uint32_t length0, uint64_t* hash1, const uint8_t* ptr1, uint32_t length1, uint64_t word_offset)
+{
+    uint64_t h0 = *hash0;
+    uint64_t h1 = *hash1;
+    const uint64_t full0 = length0 / 8;
+    const uint64_t full1 = length1 / 8;
+    const uint64_t shared = full0 < full1 ? full0 : full1;
+    for (uint64_t i = word_offset; i < shared; i += 1)
+    {
+        uint64_t word0 = 0;
+        uint64_t word1 = 0;
+        memcpy(&word0, ptr0 + i * 8, 8);
+        memcpy(&word1, ptr1 + i * 8, 8);
+        h0 = (h0 ^ word0) * BUSTER_LINK_HASH_MULTIPLIER;
+        h1 = (h1 ^ word1) * BUSTER_LINK_HASH_MULTIPLIER;
+        h0 ^= h0 >> 32;
+        h1 ^= h1 >> 32;
+    }
+    const uint64_t next = shared > word_offset ? shared : word_offset;
+    *hash0 = link_hash_tail_scalar(h0, ptr0, length0, next);
+    *hash1 = link_hash_tail_scalar(h1, ptr1, length1, next);
+}
+
 // Mixes remaining 64-byte chunks from `(start_word_offset, start_offset)` across up to `batch` active lanes without reading past lengths[lane].
 static inline __m512i link_hash_batch_tail_from(__m512i hash, __m512i word_counts, uint64_t max_words, const uint8_t* const* names, const uint32_t* lengths, uint32_t batch,
                                                   uint64_t start_word_offset, uint64_t start_offset)
@@ -840,11 +864,21 @@ static inline __m512i link_hash_batch_tail_from(__m512i hash, __m512i word_count
          word_offset += BUSTER_LINK_HASH_BATCH, offset += BUSTER_LINK_HASH_VECTOR_BYTES)
     {
         const __mmask8 active_mask = _mm512_cmpgt_epu64_mask(word_counts, _mm512_set1_epi64((long long)word_offset));
-        if (__builtin_popcount((uint32_t)active_mask) <= 3)
+        uint32_t m = (uint32_t)active_mask;
+        const uint32_t pop = (uint32_t)__builtin_popcount(m);
+        if (pop <= 3)
         {
             uint64_t state[BUSTER_LINK_HASH_BATCH];
             _mm512_storeu_si512(state, hash);
-            for (uint32_t m = active_mask; m != 0; m &= m - 1)
+            if (pop >= 2)
+            {
+                const uint32_t l0 = (uint32_t)__builtin_ctz(m);
+                m &= m - 1;
+                const uint32_t l1 = (uint32_t)__builtin_ctz(m);
+                m &= m - 1;
+                link_hash_tail_scalar2(&state[l0], names[l0], lengths[l0], &state[l1], names[l1], lengths[l1], word_offset);
+            }
+            if (m != 0)
             {
                 const uint32_t lane = (uint32_t)__builtin_ctz(m);
                 state[lane] = link_hash_tail_scalar(state[lane], names[lane], lengths[lane], word_offset);
@@ -901,11 +935,21 @@ static __m512i link_hash_batch_rows2(const __m512i* rows0, const __m512i* rows1,
     else
     {
         const __mmask8 long_mask = _mm512_cmpgt_epu64_mask(word_counts, _mm512_set1_epi64(BUSTER_LINK_HASH_BATCH));
-        if (__builtin_popcount(long_mask) <= 3)
+        uint32_t m = (uint32_t)long_mask;
+        const uint32_t pop = (uint32_t)__builtin_popcount(m);
+        if (pop <= 3)
         {
             uint64_t state[BUSTER_LINK_HASH_BATCH];
             _mm512_storeu_si512(state, mixed);
-            for (uint32_t m = long_mask; m != 0; m &= m - 1)
+            if (pop >= 2)
+            {
+                const uint32_t l0 = (uint32_t)__builtin_ctz(m);
+                m &= m - 1;
+                const uint32_t l1 = (uint32_t)__builtin_ctz(m);
+                m &= m - 1;
+                link_hash_tail_scalar2(&state[l0], names[l0], scalar_lengths[l0], &state[l1], names[l1], scalar_lengths[l1], BUSTER_LINK_HASH_BATCH);
+            }
+            if (m != 0)
             {
                 const uint32_t lane = (uint32_t)__builtin_ctz(m);
                 state[lane] = link_hash_tail_scalar(state[lane], names[lane], scalar_lengths[lane], BUSTER_LINK_HASH_BATCH);
@@ -2075,7 +2119,8 @@ static LinkError link_check_symbols(const Link* link, uint64_t* targets, const L
 
 static __attribute__((unused)) LinkError link_check_symbols_and_mark_special(const Link* link, uint32_t* special_bits, uint32_t* shared_func_bits, uint64_t qword_begin,
                                                                              uint64_t qword_end, uint32_t global_sym_begin, bool* out_globals_nonlocal,
-                                                                             SymbolId* out_min_special, SymbolId* out_max_special)
+                                                                             SymbolId* out_min_local_special, SymbolId* out_max_local_special,
+                                                                             SymbolId* out_min_global_special, SymbolId* out_max_global_special)
 {
     const LinkSymbols* symbols = &link->symbols;
     const LinkAtoms* atoms = &link->atoms;
@@ -2087,8 +2132,10 @@ static __attribute__((unused)) LinkError link_check_symbols_and_mark_special(con
     const uint64_t tls_classes = (1ull << BUSTER_LINK_CLASS_TDATA) | (1ull << BUSTER_LINK_CLASS_TBSS);
     LinkError result = LINK_ERROR_NONE;
     bool globals_nonlocal = out_globals_nonlocal != 0 ? *out_globals_nonlocal : true;
-    SymbolId min_special = UINT32_MAX;
-    SymbolId max_special = 0;
+    SymbolId min_local_special = UINT32_MAX;
+    SymbolId max_local_special = 0;
+    SymbolId min_global_special = UINT32_MAX;
+    SymbolId max_global_special = 0;
     for (uint64_t q = qword_begin; result == LINK_ERROR_NONE && q < qword_end; q += 1)
     {
         const uint64_t q_first = q * 64;
@@ -2137,11 +2184,63 @@ static __attribute__((unused)) LinkError link_check_symbols_and_mark_special(con
                 sf_qw |= ((uint64_t)(uint8_t)sf) << (b * 8);
                 if (spec != 0)
                 {
-                    if (min_special == UINT32_MAX)
+                    const uint32_t spec_u = (uint32_t)spec;
+                    const SymbolId first_sym = (SymbolId)(at + (uint32_t)__builtin_ctz(spec_u));
+                    const SymbolId last_sym = (SymbolId)(at + 31u - (uint32_t)__builtin_clz(spec_u));
+                    if (last_sym < global_sym_begin)
                     {
-                        min_special = (SymbolId)(at + (uint32_t)__builtin_ctz((uint32_t)spec));
+                        if (first_sym < min_local_special)
+                        {
+                            min_local_special = first_sym;
+                        }
+                        if (last_sym > max_local_special)
+                        {
+                            max_local_special = last_sym;
+                        }
                     }
-                    max_special = (SymbolId)(at + 31u - (uint32_t)__builtin_clz((uint32_t)spec));
+                    else if (first_sym >= global_sym_begin)
+                    {
+                        if (first_sym < min_global_special)
+                        {
+                            min_global_special = first_sym;
+                        }
+                        if (last_sym > max_global_special)
+                        {
+                            max_global_special = last_sym;
+                        }
+                    }
+                    else
+                    {
+                        const uint32_t split_mask = _bzhi_u32(0xff, (unsigned)(global_sym_begin - at));
+                        const uint32_t local_spec = spec_u & split_mask;
+                        const uint32_t global_spec = spec_u & ~split_mask;
+                        if (local_spec != 0)
+                        {
+                            const SymbolId l_first = (SymbolId)(at + (uint32_t)__builtin_ctz(local_spec));
+                            const SymbolId l_last = (SymbolId)(at + 31u - (uint32_t)__builtin_clz(local_spec));
+                            if (l_first < min_local_special)
+                            {
+                                min_local_special = l_first;
+                            }
+                            if (l_last > max_local_special)
+                            {
+                                max_local_special = l_last;
+                            }
+                        }
+                        if (global_spec != 0)
+                        {
+                            const SymbolId g_first = (SymbolId)(at + (uint32_t)__builtin_ctz(global_spec));
+                            const SymbolId g_last = (SymbolId)(at + 31u - (uint32_t)__builtin_clz(global_spec));
+                            if (g_first < min_global_special)
+                            {
+                                min_global_special = g_first;
+                            }
+                            if (g_last > max_global_special)
+                            {
+                                max_global_special = g_last;
+                            }
+                        }
+                    }
                 }
                 if (globals_nonlocal && at + BUSTER_LINK_CHECK_BATCH > global_sym_begin)
                 {
@@ -2163,13 +2262,21 @@ static __attribute__((unused)) LinkError link_check_symbols_and_mark_special(con
     {
         *out_globals_nonlocal = globals_nonlocal;
     }
-    if (out_min_special != 0)
+    if (out_min_local_special != 0)
     {
-        *out_min_special = min_special;
+        *out_min_local_special = min_local_special;
     }
-    if (out_max_special != 0)
+    if (out_max_local_special != 0)
     {
-        *out_max_special = max_special;
+        *out_max_local_special = max_local_special;
+    }
+    if (out_min_global_special != 0)
+    {
+        *out_min_global_special = min_global_special;
+    }
+    if (out_max_global_special != 0)
+    {
+        *out_max_global_special = max_global_special;
     }
     return result;
 }
