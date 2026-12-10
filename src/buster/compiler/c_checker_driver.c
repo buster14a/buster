@@ -18864,7 +18864,8 @@ static uint32_t check_driver_tape_feature(void* context, uint32_t query, const u
         for (uint32_t i = 0; info != NULL && i < info->attributes_length; i += 1)
         {
             const char letter = info->attributes[i];
-            marks |= letter == 'c' || letter == 'U' ? BUSTER_C_TAPE_LIBRARY_PURE : 0u;
+            // ('g' is const but under strict floating-point exceptions, which the full pipeline reads as 'c': rint, #4728.)
+            marks |= letter == 'c' || letter == 'g' || letter == 'U' ? BUSTER_C_TAPE_LIBRARY_PURE : 0u;
             marks |= letter == 'r' ? BUSTER_C_TAPE_LIBRARY_NORETURN : 0u;
             if ((letter == 'p' || letter == 'P' || letter == 's' || letter == 'S') && i + 2u < info->attributes_length && info->attributes[i + 1u] == ':')
             {

@@ -2854,6 +2854,12 @@ static __attribute__((noinline, cold)) void tape_cc_record_attributes(TapeCC* cc
     {
         tape_cc_bail_warning(cc, "a deprecated tag (-Wdeprecated-declarations)");
     }
+    // warn_unused_result on a tag: a discarded call that returns its type is clang's -Wunused-value, at a call the path
+    // doesn't follow to the type (#4728; wider: a tag never returned).
+    if ((flags & BUSTER_TAPE_ATTR_MUST_USE) != 0)
+    {
+        tape_cc_bail_warning(cc, "a warn_unused_result attribute on a tag (-Wunused-value)");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -6680,6 +6686,10 @@ static __attribute__((noinline)) uint32_t tape_cc_enum_definition(TapeCC* cc, ui
     {
         tape_cc_bail(cc, "an enum with a mode attribute");
     }
+    if (__builtin_expect((attributes->flags & BUSTER_TAPE_ATTR_MUST_USE) != 0, 0))
+    {
+        tape_cc_record_attributes(cc, attributes);
+    }
     const uint32_t count = cc->enum_value_count - first;
     // (An enum that is unsigned long already, as one past INT64_MAX is, whose values read as signed here, stays so.)
     if ((attributes->flags & BUSTER_TAPE_ATTR_PACKED) != 0 && count != 0 && cc->bail == NULL && *underlying != BUSTER_TAPE_T_ULONG)
@@ -6746,6 +6756,10 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
             any = true;
             TapeAttributes attributes = { 0 };
             tape_cc_attributes(cc, &attributes);
+            if (__builtin_expect((attributes.flags & BUSTER_TAPE_ATTR_MUST_USE) != 0, 0))
+            {
+                tape_cc_record_attributes(cc, &attributes);
+            }
             uint32_t tag = 0;
             if (tape_cc_peek(cc, 0) == TAPE_IDENT)
             {
@@ -6857,7 +6871,7 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
             any = true;
             TapeAttributes attributes = { 0 };
             tape_cc_attributes(cc, &attributes);
-            if (__builtin_expect(((attributes.flags & (BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_REFUSED | BUSTER_TAPE_ATTR_FLATTEN | BUSTER_TAPE_ATTR_PLACED)) | (attributes.mode & 0xffu)) != 0, 0))
+            if (__builtin_expect(((attributes.flags & (BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_REFUSED | BUSTER_TAPE_ATTR_FLATTEN | BUSTER_TAPE_ATTR_PLACED | BUSTER_TAPE_ATTR_MUST_USE)) | (attributes.mode & 0xffu)) != 0, 0))
             {
                 tape_cc_record_attributes(cc, &attributes);
             }
@@ -6943,7 +6957,7 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                 cc->pos += 1;
                 TapeAttributes attributes = { 0 };
                 tape_cc_attributes(cc, &attributes);
-                if (__builtin_expect(((attributes.flags & (BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_REFUSED | BUSTER_TAPE_ATTR_FLATTEN | BUSTER_TAPE_ATTR_PLACED)) | (attributes.mode & 0xffu)) != 0, 0))
+                if (__builtin_expect(((attributes.flags & (BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_REFUSED | BUSTER_TAPE_ATTR_FLATTEN | BUSTER_TAPE_ATTR_PLACED | BUSTER_TAPE_ATTR_MUST_USE)) | (attributes.mode & 0xffu)) != 0, 0))
                 {
                     tape_cc_record_attributes(cc, &attributes);
                 }

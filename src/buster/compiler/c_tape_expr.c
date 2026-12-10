@@ -2283,7 +2283,10 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
     cc->calls += 1;
     // What the call is to the full pipeline's checks (#3820): an effect, but for a const or pure function's; and a
     // noreturn or warn_unused_result function's mark. A builtin's call counts as an effect.
-    uint32_t calls = callee->kind == TAPE_VALUE_GLOBAL ? cc->compiled->sym_calls[callee->sym] : BUSTER_TAPE_CALL_ASKED;
+    // (`(&g)()` calls g by its address: the same marks, #4728.)
+    const bool named_function = callee->kind == TAPE_VALUE_GLOBAL ||
+                                (__builtin_expect(callee->kind == TAPE_VALUE_ADDR_GLOBAL, 0) && tape_cc_class(cc, cc->compiled->syms[callee->sym].type) == TAPE_CLASS_FUNCTION);
+    uint32_t calls = named_function ? cc->compiled->sym_calls[callee->sym] : BUSTER_TAPE_CALL_ASKED;
     if (__builtin_expect((calls & BUSTER_TAPE_CALL_ASKED) == 0, 0))
     {
         calls = tape_cc_call_ask(cc, callee->sym);
@@ -5584,7 +5587,8 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                 tape_cc_logical_constant_check(cc, op.c, b, cls, before);
             }
             // (`&x` as the right operand is a truth: its mark stays for tape_cc_to_flags.)
-            cc->last = ((before | op.b) & BUSTER_TAPE_LAST_EFFECT) | BUSTER_TAPE_LAST_TRUTH | (before & BUSTER_TAPE_LAST_ADDRESS);
+            // (A warn_unused_result call's mark, either operand's: the value discarded is clang's -Wunused-value, #4728.)
+            cc->last = ((before | op.b) & (BUSTER_TAPE_LAST_EFFECT | BUSTER_TAPE_LAST_MUST_USE)) | BUSTER_TAPE_LAST_TRUTH | (before & BUSTER_TAPE_LAST_ADDRESS);
             if ((op.flags & BUSTER_TAPE_OP_CONSTANT) != 0 && ((op.flags & BUSTER_TAPE_OP_TRUE) != 0) != is_and)
             {
                 // 0 && b, 1 || b: the right operand's code isn't kept.
@@ -5641,7 +5645,9 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
             uint32_t known = first & second;
             // (Both arms truths: a truth, as clang's isKnownToHaveBooleanValue has it.)
             const uint32_t truth = (op.c >> 17) & BUSTER_TAPE_TRUTH(cc, before, cc->vtop);
-            cc->last = ((before | (op.c >> 16)) & BUSTER_TAPE_LAST_EFFECT) | known * BUSTER_TAPE_LAST_CONSTANT_TRUTH | truth * BUSTER_TAPE_LAST_TRUTH;
+            // (Either arm's warn_unused_result call marks the value: discarded, clang's -Wunused-result or -Wunused-value, #4728.)
+            cc->last = ((before | (op.c >> 16)) & BUSTER_TAPE_LAST_EFFECT) | known * BUSTER_TAPE_LAST_CONSTANT_TRUTH | truth * BUSTER_TAPE_LAST_TRUTH |
+                       ((before & BUSTER_TAPE_LAST_MUST_USE) | ((op.c >> 20) & 1u) * BUSTER_TAPE_LAST_MUST_USE);
             if ((op.flags & BUSTER_TAPE_OP_ELSE) == 0)
             {
                 tape_cc_bail(cc, "a conditional without its colon");
@@ -6477,7 +6483,7 @@ static inline __attribute__((always_inline)) void tape_expr_binary(TapeCC* cc, u
         BUSTER_TAPE_WALL_TRUTH(cc, cc->last);
         // The left operand's effect, for the value's (#3820); the right one's are its own.
         // The left operand's class and where the operator came from wait for a constant right operand (#3820).
-        TapeOp op = { .kind = (uint8_t)(is_and ? TAPE_OP_ANDAND : TAPE_OP_OROR), .prec = (uint8_t)prec, .token = (uint8_t)token, .b = cc->last & BUSTER_TAPE_LAST_EFFECT, .c = cls | (*operator_data != 0) * BUSTER_TAPE_LOGICAL_MACRO };
+        TapeOp op = { .kind = (uint8_t)(is_and ? TAPE_OP_ANDAND : TAPE_OP_OROR), .prec = (uint8_t)prec, .token = (uint8_t)token, .b = cc->last & (BUSTER_TAPE_LAST_EFFECT | BUSTER_TAPE_LAST_MUST_USE), .c = cls | (*operator_data != 0) * BUSTER_TAPE_LOGICAL_MACRO };
         const uint32_t left = cc->last;
         if (__builtin_expect((left & BUSTER_TAPE_LAST_PACKED) != 0, 0))
         {
@@ -6800,7 +6806,7 @@ static __attribute__((noinline)) TapeExprState tape_expr_colon(TapeCC* cc)
         op->flags |= BUSTER_TAPE_OP_ELSE;
         // The first arm's effect and whether it is a truth beside what op->c holds, for the value's (#3820); the second
         // arm's are its own.
-        op->c |= ((cc->last & BUSTER_TAPE_LAST_EFFECT) << 16) | (first_truth << 17);
+        op->c |= ((cc->last & BUSTER_TAPE_LAST_EFFECT) << 16) | (first_truth << 17) | ((uint32_t)((cc->last & BUSTER_TAPE_LAST_MUST_USE) != 0) << 20);
         cc->last = 0;
     }
     return state;
