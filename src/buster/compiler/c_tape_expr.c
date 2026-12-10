@@ -962,7 +962,8 @@ typedef enum TapeArgWhere
     TAPE_ARG_VECTOR,           // a vector in a vector register (xmm, ymm or zmm)
     TAPE_ARG_STACK,            // a scalar on the stack
     TAPE_ARG_RECORD_STACK,     // a record on the stack
-    TAPE_ARG_F80               // a long double: 16 bytes of the stack, aligned to 16
+    TAPE_ARG_F80,              // a long double: 16 bytes of the stack, aligned to 16
+    TAPE_ARG_NONE              // a record of no class: nothing (#4694)
 } TapeArgWhere;
 
 typedef struct TapeArg TapeArg;
@@ -1002,6 +1003,19 @@ static inline uint32_t tape_abi_eightbyte(uint32_t abi, uint32_t which)
     const uint32_t low = (abi >> (which * 4u)) & 3u;
     const uint32_t high = (abi >> (which * 4u + 2u)) & 3u;
     return low == BUSTER_TAPE_ABI_INTEGER || high == BUSTER_TAPE_ABI_INTEGER ? BUSTER_TAPE_ABI_INTEGER : (low | high);
+}
+
+// A record's registers as a call passes or returns it, as clang classes it: an eightbyte of no class (an empty
+// record's, unnamed bit-fields', alignment padding: #4694, #4698) takes none. Where only the second has a class it
+// travels alone, in its class's next register, and the offset of its bytes, 8, is the answer; where neither has, the
+// record carries nothing (both 0). A record of memory's class has none (both 0).
+static inline uint32_t tape_abi_registers(uint32_t abi, uint32_t* first, uint32_t* second)
+{
+    const uint32_t low = abi == BUSTER_TAPE_ABI_MEMORY ? 0u : tape_abi_eightbyte(abi, 0);
+    const uint32_t high = abi == BUSTER_TAPE_ABI_MEMORY ? 0u : tape_abi_eightbyte(abi, 1);
+    *first = low != 0 ? low : high;
+    *second = low != 0 ? high : 0u;
+    return low == 0 && high != 0 ? 8u : 0u;
 }
 
 // 128-bit integers' conventions, division and shifts by a count known at run time (#4246).
@@ -2871,11 +2885,17 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
                 }
                 continue;
             }
-            const uint32_t first = record->abi == BUSTER_TAPE_ABI_MEMORY ? 0u : tape_abi_eightbyte(record->abi, 0);
-            const uint32_t second = record->abi == BUSTER_TAPE_ABI_MEMORY ? 0u : tape_abi_eightbyte(record->abi, 1);
+            uint32_t first = 0;
+            uint32_t second = 0;
+            const uint32_t skipped = tape_abi_registers(record->abi, &first, &second);
             const uint32_t need_gp = (first == BUSTER_TAPE_ABI_INTEGER) + (second == BUSTER_TAPE_ABI_INTEGER);
             const uint32_t need_xmm = (first == BUSTER_TAPE_ABI_SSE) + (second == BUSTER_TAPE_ABI_SSE);
-            if (record->abi != BUSTER_TAPE_ABI_MEMORY && first != 0 && gp_used + need_gp <= 6u && xmm_used + need_xmm <= 8u)
+            if (record->abi != BUSTER_TAPE_ABI_MEMORY && first == 0)
+            {
+                // A record of no class (an empty one, or one of unnamed bit-fields alone) is passed as nothing (#4694).
+                place->where = TAPE_ARG_NONE;
+            }
+            else if (record->abi != BUSTER_TAPE_ABI_MEMORY && gp_used + need_gp <= 6u && xmm_used + need_xmm <= 8u)
             {
                 place->where = TAPE_ARG_RECORD_REGS;
                 place->reg_classes = (uint8_t)((first == BUSTER_TAPE_ABI_SSE) | ((second == BUSTER_TAPE_ABI_SSE) << 1));
@@ -2884,13 +2904,15 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
                 {
                     place->reg2 = (uint8_t)(second == BUSTER_TAPE_ABI_SSE ? xmm_used++ : tape_arg_gp_regs[gp_used++]);
                 }
-                if ((record->size & 7u) != 0 || record->size > 16u)
+                if ((record->size & 7u) != 0 || record->size > 16u || skipped != 0)
                 {
                     // Loaded by whole eightbytes: from a copy that is that long, so the load reads nothing past the object.
+                    // (Where the first eightbyte has no class, the second alone, from the copy's second, #4698.)
                     const int32_t slot = tape_cc_temp_slot(cc, 16, 8);
                     TapeValue copy = { .type = to_type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
                     tape_cc_copy_record(cc, &copy, v, record->size);
                     tape_cc_release(cc, v);
+                    copy.disp += (int32_t)skipped;
                     *v = copy;
                 }
             }
@@ -3079,6 +3101,11 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
             {
                 tape_cc_f80_push(cc, v, place->from);
                 tape_x_rb(cc, 0xdb, 7, TAPE_RSP, (int32_t)place->stack);
+            }
+            else if (__builtin_expect(place->where == TAPE_ARG_NONE, 0))
+            {
+                tape_cc_release(cc, v);
+                v->kind = TAPE_VALUE_VOID;
             }
         }
 
@@ -3462,26 +3489,27 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
         else if (!result_memory && cc->bail == NULL)
         {
             // The record's eightbytes from rax and rdx, xmm0 and xmm1, into its slot (which is 16 bytes or more).
+            // (An eightbyte of no class comes back in none: a record of none, nothing; one whose first has none, its
+            // second in rax or xmm0, #4694, #4698.)
             const uint32_t abi = cc->types[result_type >> BUSTER_TAPE_TYPE_SHIFT].abi;
-            const uint32_t first = tape_abi_eightbyte(abi, 0);
-            const uint32_t second = tape_abi_eightbyte(abi, 1);
-            uint32_t gp = 0;
-            uint32_t xmm = 0;
+            uint32_t first = 0;
+            uint32_t second = 0;
+            const int32_t at = result_slot + (int32_t)tape_abi_registers(abi, &first, &second);
             if (first == BUSTER_TAPE_ABI_SSE)
             {
-                tape_x_rb(cc, 0x11 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F2, xmm++, TAPE_RBP, result_slot);
+                tape_x_rb(cc, 0x11 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F2, 0, TAPE_RBP, at);
             }
-            else
+            else if (first != 0)
             {
-                tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, gp++ == 0 ? TAPE_RAX : TAPE_RDX, TAPE_RBP, result_slot);
+                tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_RAX, TAPE_RBP, at);
             }
             if (second == BUSTER_TAPE_ABI_SSE)
             {
-                tape_x_rb(cc, 0x11 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F2, xmm, TAPE_RBP, result_slot + 8);
+                tape_x_rb(cc, 0x11 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F2, first == BUSTER_TAPE_ABI_SSE ? 1u : 0u, TAPE_RBP, at + 8);
             }
             else if (second != 0)
             {
-                tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, gp == 0 ? TAPE_RAX : TAPE_RDX, TAPE_RBP, result_slot + 8);
+                tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, first == BUSTER_TAPE_ABI_INTEGER ? TAPE_RDX : TAPE_RAX, TAPE_RBP, at + 8);
             }
         }
     }
@@ -3581,6 +3609,12 @@ static void tape_cc_va_arg(TapeCC* cc, TapeValue* ap, uint32_t type)
              (cls == TAPE_CLASS_RECORD && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].kind == TAPE_TYPE_VECTOR || tape_cc_record_holds_vector(cc, type))))
     {
         tape_cc_bail(cc, "va_arg of a type the path doesn't fetch (a vector, a record whose classes the path doesn't decide)");
+    }
+    else if (cls == TAPE_CLASS_RECORD && cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].abi != BUSTER_TAPE_ABI_MEMORY &&
+             tape_abi_eightbyte(cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].abi, 0) == 0)
+    {
+        // (An eightbyte of no class first, #4694, #4698: clang fetches the second alone, or nothing. Rare.)
+        tape_cc_bail(cc, "va_arg of a record whose first eightbyte has no class");
     }
     else if ((cls == TAPE_CLASS_RECORD && cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].abi != BUSTER_TAPE_ABI_MEMORY) || tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE128))
     {

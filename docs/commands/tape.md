@@ -1045,14 +1045,21 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   `++`/`--` through pointers. Planted faults (a parameter's, an argument's and
   `va_arg`'s stack alignment, the parameters' registers swapped, the save
   area's end, a result read from xmm1) each failed a mixed pair. The
-  packed-record inputs (#4696, #4697) lay out packed and `#pragma pack(1)`
+  record-class inputs (#4694, #4695, #4698) pass and return records as clang
+  classes them: an empty record (`struct {}`, `int z[0]`) or one of unnamed
+  bit-fields alone carries nothing (no register, no stack, no result's
+  address), also beside an ordinary member; one whose first eightbyte is
+  only unnamed bit-fields or padding passes its second alone in its class's
+  next register, also past the registers; and a record with a flexible array
+  member (a union's, or a struct ending with such a struct) is memory's.
+  (`va_arg` of a record whose first eightbyte has no class leaves.)
+  The packed-record inputs (#4696, #4697) lay out packed and `#pragma pack(1)`
   records with zero-width bit-fields, which round the next member up to
   their type's alignment there too, and pass and return records that hold
   a packed or `#pragma pack(2)` record: memory's where one of its members
   lands off its type's alignment counted from the outermost record (a packed
   `int` at 1, 2 or 6, a packed `double` at 3 or 4, an array's second
-  element), registers where all land at theirs. A
-  matching mistake in both tape objects therefore cannot conceal an ABI
+  element), registers where all land at theirs. A matching mistake in both tape objects therefore cannot conceal an ABI
   disagreement.
 
 Twenty-two faults planted in the debug information's writer, one at a time,
