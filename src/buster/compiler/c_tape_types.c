@@ -5291,7 +5291,7 @@ static bool tape_cc_const_fold(TapeCC* cc, TapeConst* result)
                 case TAPE_INT_PATTERN:
                 case TAPE_CHAR:
                     // The top bit marks a -fshort-wchar L'x' (c_tape_front.c); the value is under it either way.
-                    values[vcount++] = (TapeConst){ .value = (int64_t)(cc->data[cc->pos] & 0x7fffffffu) };
+                    values[vcount++] = (TapeConst){ .value = (int64_t)(cc->data[cc->pos] & 0x7fffffffu), .type = BUSTER_TAPE_T_INT };
                     cc->pos += 1;
                     operand = false;
                     break;
