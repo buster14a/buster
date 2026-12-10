@@ -1473,11 +1473,15 @@ static bool check_common_shift_replay(Preprocessor* pp, CheckCommonShiftWarnings
 static uint8_t* check_common_unselected(const CheckGraph* graph, const Parser* parser, Arena* scratch);
 // The program's statement expressions (CheckProgram.regions) by body, for check_common_body_reached: body b's are
 // order[offsets[b]] up to order[offsets[b + 1]], in region order. Without them (order NULL), a walk scans all the unit's.
+// With `stops` (check_program_return_facts' bytes, a node each), an entry whose expression surely doesn't return (a
+// noreturn function's call, __builtin_abort, __builtin_unreachable) ends its edge, as clang's CFG ends a block there
+// for the runtime warnings' reachability (#4743); without them (NULL), it falls through.
 typedef struct CheckCommonBodyRegions CheckCommonBodyRegions;
 struct CheckCommonBodyRegions
 {
     const uint32_t* offsets;
     const uint32_t* order;
+    const uint8_t* stops;
 };
 static uint32_t check_common_body_reached(const CheckProgram* program, const CheckProgramBody* body, CheckCommonBodyRegions regions, uint8_t* seen,
                                           uint32_t* queue);
@@ -11818,7 +11822,10 @@ static bool check_common_format_integer_class(TypeTable* types, TypeId type, cha
 {
     uint32_t width = 0;
     bool sign = false;
-    const TypeId stripped = type_unqualified(type_strip_aligned(types, type));
+    const TypeId unqualified = type_unqualified(type_strip_aligned(types, type));
+    // An enumeration has its underlying type's class, as clang matches it: `enum E { A = 1L << 32 }` is a long (#4743).
+    const bool enumeration = type_kind(types, unqualified) == BUSTER_TYPE_KIND_ENUM && type_is_complete(types, unqualified);
+    const TypeId stripped = enumeration ? type_unqualified(types->types.base[type_index(unqualified)]) : unqualified;
     // Equal widths do not make a _BitInt a printf builtin integer class, including through a %n pointer.
     bool result = type_kind(types, stripped) != BUSTER_TYPE_KIND_BIT_INT && check_action_integer_type(types, type, &width, &sign);
     if (result)
@@ -12323,18 +12330,23 @@ static void check_common_format_report_type(const Parser* parser, Preprocessor* 
     const TypeId argument_type = check_common_format_argument_type(graph, stream, types, offset, argument);
     uint32_t spelling = argument_node < graph->count && argument_type == check_stream_type(stream, argument_node) ?
                         check_common_operand_spelling(parser, input, graph, stream, types, argument_node) : 0;
-    const TypeId type = check_common_format_value(parser, input, types, argument_type, &spelling);
+    const TypeId value_type = check_common_format_value(parser, input, types, argument_type, &spelling);
+    // An enumeration's is its underlying type's, which clang names as such (#4743): "has underlying type 'unsigned int'".
+    const TypeId plain = value_type != 0 ? type_unqualified(type_strip_aligned(types, value_type)) : 0;
+    const bool enumeration = !width && plain != 0 && type_kind(types, plain) == BUSTER_TYPE_KIND_ENUM && type_is_complete(types, plain);
+    const TypeId type = enumeration ? type_unqualified(types->types.base[type_index(plain)]) : value_type;
+    spelling = enumeration ? 0 : spelling;
     // A counted_by family member's argument keeps its sugar (#1842's 3c).
-    const String8 counted = !width && argument_node < graph->count ? check_driver_counted_operand_type(parser, pp, input, stream, types, spell, scratch, type, argument_node) :
-                            (String8){ 0 };
+    const String8 counted = !width && !enumeration && argument_node < graph->count ?
+                            check_driver_counted_operand_type(parser, pp, input, stream, types, spell, scratch, type, argument_node) : (String8){ 0 };
     const String8 actual = counted.length != 0 ? counted : check_common_type_text(parser, pp, input, types, spell, scratch, type, spelling);
     const uint32_t at_token = argument_node < graph->count ? check_common_argument_start(parser, graph->tokens[argument_node]) : format_token;
     if (actual.length != 0)
     {
         const char* message = width ? check_warning_text(scratch, "field width should have type 'int', but argument has type '%.*s'",
                                                           (int)actual.length, actual.pointer) :
-                                     check_warning_text(scratch, "format specifies type %s but the argument has type %.*s",
-                                                        expected, (int)actual.length, actual.pointer);
+                                     check_warning_text(scratch, "format specifies type %s but the argument has %stype %.*s",
+                                                        expected, enumeration ? "underlying " : "", (int)actual.length, actual.pointer);
         if (message != NULL)
         {
             // The literal's scan emits a conversion's diagnostics together: an argument report carries the order
@@ -13959,6 +13971,26 @@ static void check_common_mark_written(const CheckGraph* graph, const CheckStream
 // `regions` lists the body's statement expressions, so that a unit's bodies visit their own (#1360: each glibc assert is
 // one, and every body of a debug build scanned all of the unit's); without the lists, the walk scans them all.
 // The queue length on exit is the number of distinct controls marked in seen.
+// Whether control entry `entry`'s expression, or an initializer's value, surely doesn't return (`stops`, a node each:
+// check_program_return_facts'), as check_program_return_flow reads them for -Wreturn-type.
+static bool check_common_entry_stops(const CheckProgram* program, const CheckControl* entry, const uint8_t* stops)
+{
+    const uint32_t count = program->input->graph.count;
+    const bool expression = entry->kind == CHECK_CONTROL_EVALUATE || entry->kind == CHECK_CONTROL_RESULT || entry->kind == CHECK_CONTROL_VLA ||
+                            entry->kind == CHECK_CONTROL_SWITCH || entry->kind == CHECK_CONTROL_BRANCH_FALSE || entry->kind == CHECK_CONTROL_BRANCH_TRUE;
+    uint8_t fact = expression && entry->node < count ? stops[entry->node] : 0;
+    if (entry->kind == CHECK_CONTROL_INITIALIZE && program->initializers != NULL && entry->target < program->initializers->count)
+    {
+        const CheckInitializer* plan = program->initializers->plans + entry->target;
+        for (uint32_t part = 0; part < plan->count; part += 1)
+        {
+            const CheckInitPart* value = plan->parts + part;
+            fact |= value->kind == CHECK_INIT_VALUE && value->node < count ? stops[value->node] : 0;
+        }
+    }
+    return (fact & BUSTER_CHECK_RETURN_STOPS) != 0;
+}
+
 static uint32_t check_common_body_reached(const CheckProgram* program, const CheckProgramBody* body, CheckCommonBodyRegions regions, uint8_t* seen,
                                           uint32_t* queue)
 {
@@ -14039,6 +14071,11 @@ static uint32_t check_common_body_reached(const CheckProgram* program, const Che
             }
             next = entry->kind != CHECK_CONTROL_JUMP_INDIRECT;
         }
+        if (regions.stops != NULL && check_common_entry_stops(program, entry, regions.stops))
+        {
+            targets[0] = BUSTER_CHECK_NONE;
+            next = false;
+        }
         targets[1] = next && index + 1 < body->count ? index + 1 : BUSTER_CHECK_NONE;
         for (uint32_t t = 0; t < BUSTER_ARRAY_LENGTH(targets); t += 1)
         {
@@ -14104,6 +14141,9 @@ static bool check_common_unreachable(const CheckProgram* program, const CheckGra
 {
     CheckCommonBodyRegions regions = { 0 };
     bool valid = check_common_body_regions(program, &regions, scratch);
+    // What surely doesn't return, which ends its edge (#4743). The facts read the program but write it only where a
+    // builtin's arguments are malformed, which a checked program that reached its warnings never has.
+    regions.stops = valid && program->status == CHECK_PROGRAM_OK ? check_program_return_facts((CheckProgram*)program, scratch, NULL, false) : NULL;
     for (uint32_t b = 0; valid && b < program->body_count; b += 1)
     {
         const CheckProgramBody* body = program->bodies + b;

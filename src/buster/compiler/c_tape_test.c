@@ -4883,7 +4883,7 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
-        .name = "a block's array whose size only folds is variable: with an initializer it leaves (#4671)",
+        .name = "a block's array whose size only folds, with an initializer, which clang folds: it leaves (#4671, #4743)",
         .source_path = "tests/tape/folded-sizes/initialized.c",
         .reason = "a variable length array with an initializer",
     },
