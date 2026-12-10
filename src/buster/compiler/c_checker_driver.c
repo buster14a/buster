@@ -6495,12 +6495,13 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             const PPDiagnosticRecord* previous = pp->diagnostic_last;
                             const bool count_shift = (warning_flag & (CHECK_WARNING_SHIFT_COUNT_NEGATIVE | CHECK_WARNING_SHIFT_COUNT_OVERFLOW)) != 0;
                             // A shift with no graph node has no operand to read: its count's root comes from the parse tree (#4740).
+                            // Immediate where no walk presets the range (a deferred one's stash is the walk's to report): a
+                            // rejected unit's second reading reports past its first reading's stop here, node or none (#4740).
                             const uint32_t count_root = node < input->graph.count && input->graph.operand1[node] < input->graph.count ?
                                                         input->graph.tokens[input->graph.operand1[node]] :
                                                         token + 1 < parser->tokens.count ? check_common_operand_root_of(parser, token, token + 1) :
                                                         BUSTER_CHECK_NONE;
-                            const bool highlight_count = count_shift && count_root != BUSTER_CHECK_NONE &&
-                                                         (phase == PP_DIAGNOSTIC_RUNTIME || !(node < input->graph.count));
+                            const bool highlight_count = count_shift && count_root != BUSTER_CHECK_NONE && pp->diagnostic_range_count == 0;
                             if (highlight_count)
                             {
                                 check_semantic_range(parser, pp, count_root, true);
@@ -11745,6 +11746,15 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
         }
     }
     arena_pop_to(scratch, events_mark);
+    // The unit tokens this reading's view drops whole (check_driver_view_edit's DROP, not kept back as an
+    // operand the view scans): the common walk's token scans still warn at them in the unit (#4740).
+    uint8_t* dropped = valid && edited ? BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, count) : NULL;
+    for (uint32_t token = 0; dropped != NULL && token < count; token += 1)
+    {
+        dropped[token] = check_driver_view_edit(edits, casts, token, count) == CHECK_DRIVER_EDIT_DROP &&
+                         (casts == NULL || (casts[token] & CHECK_DRIVER_CAST_OPERAND) == 0);
+    }
+    valid &= !edited || dropped != NULL;
     // Where a reader's error stopped the first reading's walk (`stop`), the second's reports and warnings from there on,
     // which are its warnings alone: it has no error. (Not a repaired view's, whose reports' whitelist is the view's own
     // tokens': check_repair_input_report.) The new bodyless operand pass skips a suffix already published by the original reading.
@@ -11771,6 +11781,9 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
             errored[token] = flushed[token] != 0 && held ? 2 : flushed[token];
         }
         check_driver_default_error_warnings(parser, pp, &input, &stream, &types, &program, scratch);
+        check_common_view.dropped_parser = dropped != NULL ? unit : NULL;
+        check_common_view.dropped_input = dropped != NULL ? first_input : NULL;
+        check_common_view.dropped = dropped;
         check_driver_common_warnings(parser, pp, &input, &stream, &types, &program, errored != NULL ? errored : flushed, shifts, scratch);
         arena_pop_to(scratch, flushed_mark);
         round = CHECK_DRIVER_ROUND_DONE;
