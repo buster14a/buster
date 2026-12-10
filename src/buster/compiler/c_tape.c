@@ -225,7 +225,7 @@ static uint32_t tape_cache_capture_snap(CTapeLaneCache* cache, Tape* tape, const
 static int c_tape_compile_cached(const CTapeRequest* request, const char* output, CTapeLaneCache* cache)
 {
     int status = 2;
-    const int main_fd = open(request->input_path, O_RDONLY | O_CLOEXEC);
+    const int main_fd = open(request->input_path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     struct stat main_stat;
     if (main_fd >= 0 && fstat(main_fd, &main_stat) == 0 && S_ISREG(main_stat.st_mode) &&
         main_stat.st_size >= 0 && (uint64_t)main_stat.st_size <= BUSTER_TAPE_CACHE_MAIN_MAX &&

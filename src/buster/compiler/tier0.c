@@ -6443,7 +6443,6 @@ static void tier0_emit_x87(const Tier0Function* function, const Tier0Entries* en
     {
         // CONVERT to F80 from the operand's class (the variant).
         const uint32_t from = entries->variants[i];
-        const uint8_t operand = tier0_integer_depths[depth != 0 ? depth - 1 : 0];
         if (from == BUSTER_TYPED_CLASS_F32 || from == BUSTER_TYPED_CLASS_F64)
         {
             const bool single = from == BUSTER_TYPED_CLASS_F32;
@@ -6453,6 +6452,8 @@ static void tier0_emit_x87(const Tier0Function* function, const Tier0Entries* en
         }
         else if (!tier0_class_x87(from))
         {
+            // An integer operand is in its depth's register; a float's isn't, and its depth can pass the table's (#4741).
+            const uint8_t operand = tier0_integer_depths[depth - 1];
             const bool wide = from == BUSTER_TYPED_CLASS_U32 || tier0_class_bytes(from) == 8;
             if (tier0_class_bytes(from) < 4)
             {

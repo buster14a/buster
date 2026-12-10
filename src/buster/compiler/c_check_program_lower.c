@@ -10430,7 +10430,11 @@ static void check_lower_update(CheckLowerWriter* writer, uint32_t node)
     // (check_lower_update_classless), a half-precision computation's into a destination of another type too, through
     // `through` (check_lower_update_through).
     const bool vector = stored_class >= BUSTER_TYPED_CLASS_VECTOR || calculated_class >= BUSTER_TYPED_CLASS_VECTOR;
-    const TypeId through = vector ? check_lower_update_through(writer, stored, calculated) : calculated;
+    // An integer's `x += p` adds the integer to the pointer and stores the sum converted to x's type (a _Bool's, which the
+    // checker takes, as clang does: #4743): the sum goes through the pointer's type.
+    const bool add_pointer = !vector && op == CHECK_OP_ADD_ASSIGN && (check_lower_facts(writer, stored) & BUSTER_CHECK_LOWER_TYPE_POINTER) == 0 &&
+                             (check_lower_facts(writer, right_type) & BUSTER_CHECK_LOWER_TYPE_POINTER) != 0;
+    const TypeId through = vector ? check_lower_update_through(writer, stored, calculated) : add_pointer ? right_type : calculated;
     const uint32_t vector_op = op <= CHECK_OP_SHIFT_RIGHT_ASSIGN ? CHECK_OP_ADD + (uint32_t)(op - CHECK_OP_ADD_ASSIGN) : CHECK_OP_BIT_AND + (uint32_t)(op - CHECK_OP_BIT_AND_ASSIGN);
     if (vector && increment && stored_class == BUSTER_TYPED_CLASS_VECTOR)
     {
@@ -10479,6 +10483,24 @@ static void check_lower_update(CheckLowerWriter* writer, uint32_t node)
             check_lower_update_classless(writer, node, increment ? subtract ? BUSTER_TYPED_SUB : BUSTER_TYPED_ADD : check_lower_binary(op), increment, calculated, through,
                                          right_type);
         }
+    }
+    else if (add_pointer)
+    {
+        // The old value, converted to long, times the pointer's stride, plus the pointer, as instructions pushed in reverse.
+        const uint64_t stride = check_lower_stride(writer, right_type);
+        check_lower_instruction(writer, BUSTER_TYPED_ADD, BUSTER_TYPED_CLASS_U64, 0);
+        check_lower_operand(writer, node, 1, false, right_type);
+        check_lower_instruction(writer, BUSTER_TYPED_CONVERT, BUSTER_TYPED_CLASS_U64, 0);
+        check_lower_instruction(writer, BUSTER_TYPED_MUL, BUSTER_TYPED_CLASS_I64, 0);
+        if (stride != 0)
+        {
+            check_lower_instruction(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_I64, stride);
+        }
+        else
+        {
+            check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_SIZE, .type = type_element(program->types, type_strip_aligned(program->types, right_type)) });
+        }
+        check_lower_convert(writer, calculated, BUSTER_TYPE_LONG);
     }
     else if (pointer)
     {
@@ -10552,11 +10574,11 @@ static void check_lower_update(CheckLowerWriter* writer, uint32_t node)
             check_lower_operand(writer, node, 1, false, right_type);
         }
     }
-    if (computing != calculated_class && !pointer)
+    if (computing != calculated_class && !pointer && !add_pointer)
     {
         check_lower_instruction(writer, BUSTER_TYPED_CONVERT, computing, 0);
     }
-    check_lower_convert(writer, stored, through);
+    check_lower_convert(writer, stored, add_pointer ? calculated : through);
     if (direct)
     {
         if (postfix)
@@ -10989,7 +11011,7 @@ static void check_lower_bit_update(CheckLowerWriter* writer, uint32_t node, bool
             {
                 check_lower_instruction(writer, BUSTER_TYPED_CONVERT, calculated_class, 0);
             }
-            check_lower_instruction(writer, kind, computing, 0);
+            check_lower_operation(writer, kind, computing);
             if (increment)
             {
                 check_lower_instruction(writer, BUSTER_TYPED_CONST, computing, 1);
