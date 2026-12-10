@@ -208,8 +208,7 @@ static inline bool tape_cc_result_in_memory(const TapeCC* cc, uint32_t result_ty
 }
 
 #define BUSTER_TAPE_VALUE_DIRTY 0x01u
-// A 128-bit integer in a register or a constant is a 64-bit value extended: by its sign with this flag, else by zeros.
-#define BUSTER_TAPE_VALUE_WIDE_SIGNED 0x02u
+// (A 128-bit integer in a register or a constant is extended by its sign with BUSTER_TAPE_VALUE_WIDE_SIGNED, c_tape_x86.c.)
 // A 128-bit constant its 64 bits extended either way don't hold (#3820): its imm is its entry in the long double
 // constants' pool (TapeCC.f80_values, never the first), whose 16 bytes hold its low half, then its high one. (A
 // constant's other flags above WIDE_SIGNED are never read: BUSTER_TAPE_VALUE_ARMS is a conditional's.)

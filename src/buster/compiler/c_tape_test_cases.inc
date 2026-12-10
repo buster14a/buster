@@ -7419,6 +7419,13 @@
         .source_path = "tests/tape/int128/float-rounding.c",
     },
     {
+        .name = "a value converted to a 128-bit integer and spilled before its use, by a call, a conditional, a || or a later argument, keeps its high half (#4679)",
+        .argument = 5,
+        .expected = 2048,
+        .source_path = "tests/tape/int128/widened-spilled.c",
+        .loud = true,
+    },
+    {
         .name = "attributes where clang takes them silently stay on the path (#4344)",
         .argument = 5,
         .expected = 10,
