@@ -1882,6 +1882,13 @@ knows each token's file, is quiet in a system header. A plain `-c` of `sqlite3.c
 against main's 170,720,499 (-4,651): the plain tape unit's functions are main's, and the difference is the preprocessor
 unit's inlining around `pp_warning_command`, which the change makes a wrapper of `pp_warning_command_of`.
 
+**A system header's unused statics (#4800).** The file-scope check listed every internal function that isn't `inline`
+and every internal object wherever declared, so one such static in a system header — clang 23's `amxfp8intrin.h`
+declares four `always_inline` ones nothing calls, in every `<immintrin.h>` unit — left the path for a unit the full
+pipeline compiles silently. It now leaves reportable, as the pedantic checks do, and the reporting variant stays
+where every declaration of the static is a system header's (its last token's inclusion, kept at the declaration);
+a user file's declaration of it leaves as before, for the full pipeline to say. No timing is claimed for it here.
+
 ## typeof and `__auto_type` (#4249)
 
 The specifier reader can't read an expression (the engine reads type names, which read specifiers, and nothing
