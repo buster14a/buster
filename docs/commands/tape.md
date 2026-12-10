@@ -1522,6 +1522,14 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Constants' implicit conversions** (`tape_cc_conversion_check`): clang's IntRange rule, an integer a floating type
   doesn't hold, a floating literal made an integer it isn't, and a constant a bit-field doesn't hold, at assignments,
   initializers, prototyped arguments and returns; a conditional's constant arms ride on its value as a summary.
+  An integer constant the usual arithmetic conversions make a float or a double (a binary operator's operand, a
+  compound assignment's, a conditional's arm beside a floating one: `x + 16777217`, `c ? x : 16777217`,
+  `tape_cc_float_operand_check`, `tape_cc_arms_float_check`) is checked as an assignment's (#4726). A constant
+  conditional's skipped floating arm that no integer holds marks the value (`BUSTER_TAPE_LAST_SKIPPED_FRACTION`), which
+  its conversion to an integer reads (`int x = 1 ? 0 : 1.5`, #4727); a binary operator or a conditional marks the value
+  it made through parentheses (`BUSTER_TAPE_LAST_MADE`), so a 0 it made is no literal null pointer constant
+  (`(1 - 1)`, `1 ? 0 : 5`); and a float's or a double's constant other than 0 or 1 made a truth (a logical operator's
+  operand, `!`'s, a condition) is -Wliteral-conversion's (`tape_cc_imm_truth_floating`).
   Quiet as clang's isSameWidthConstantConversion is: a positive constant exactly as wide as its signed target when it
   is written in hex, octal or binary (#4406, `BUSTER_TAPE_LAST_BIT_PATTERN`), or when a brace's own plain or signed
   char element takes it (#4514, `BUSTER_TAPE_LAST_LISTED`: `signed char t[] = { 1, 226 }`, a struct's
@@ -1626,7 +1634,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
   (`-Wtautological-constant-out-of-range-compare`, with clang's mixed-signedness hole for `==` and `!=`), an object
   compared with itself (not yet a subscript's element or a member through a pointer), and a conditional of nonzero
   constants, a shift of 0 or a shift of a constant by a constant as a truth (a constant condition's own branch, a
-  conditional's and a logical operator's, asks too).
+  conditional's and a logical operator's, asks too). Such a value made a `_Bool` (an initializer, an assignment, a
+  return, a `_Bool` parameter's argument, `tape_cc_truth_argument`), negated, or a logical operator's skipped operand
+  leaves too, and a conditional with such an arm is one (#4730, #4727; wider: clang reads a shift's literals alone,
+  so `(U)1 << 100` is quiet there; under -w the unit is written but where a branch tests it).
 - **Stack addresses, empty bodies and arrays (#4331)**: a pointer-returning `return` whose value is an address in the
   frame (`ADDR_LOCAL`: `&x`, a parameter's, a compound literal's, a cast or arithmetic of one) or a local array's decay
   leaves (`-Wreturn-stack-address`; under `-w` the unit is written, as the full pipeline prints nothing then). So does a
