@@ -72,11 +72,21 @@ whole compiler, none built.
   entered by `c_tape_try_compile_wr` for a unit the -Wall variant left with
   `CTapeRequest.out_bail_reportable` set. It says an unused parameter and the
   reporting variant's families ([-Wextra](#-wall-4250)).
+- `c_tape_rg.c` is the unit compiled a seventh time, with `BUSTER_TAPE_REPORT`
+  and `BUSTER_TAPE_DWARF` both set: the reporting variant with debug
+  information (#4613, #3817's step 4), entered by `c_tape_try_compile_rg` for
+  a `-g` unit the `-g` unit left with `CTapeRequest.out_bail_reportable` set.
+  It says the reporting variant's warnings and writes the `-g` unit's
+  object. It covers a plain `-c -g`, an `-S -g` of one file and each unit of
+  a `-c -g` of several files; a `-Wall` command with `-g` and a link with
+  `-g` stay the full pipeline's ([What the path says](#what-the-path-says-4403)).
+  The seventh compile costs one more compile of the unit in every build, as
+  `c_tape_wr.c`'s did; no compile pays for it at run time.
 - `c_tape_test.c` and `c_tape_test_cases.inc` are `test-tape`;
   `c_tape_debug_test.c` and `c_tape_debug_test_cases.inc` are its `-g` half,
   `c_tape_report_test.c` and `c_tape_report_test_cases.inc` the reporting
-  variant's, and `c_tape_wall_report_test_cases.inc` the -Wall variant that
-  reports.
+  variant's (with `-g` too, #4613), and `c_tape_wall_report_test_cases.inc`
+  the -Wall variant that reports.
 
 ## Compiling with it
 
@@ -314,7 +324,10 @@ the object `-c` writes. With `-g` the text has the debug sections.
 
 The object is the one without `-g` with `.debug_abbrev`, `.debug_info`,
 `.debug_line` and `.debug_addr` added (`llvm-objcopy --strip-debug` of it is
-that file). A unit the path leaves with `-g` goes to the full pipeline.
+that file). A unit the path leaves with `-g` goes to the full pipeline,
+unless it left for a warning the reporting variant says, which the reporting
+variant with debug information (`c_tape_rg.c`, #4613) writes as the `-g`
+unit's object under `-w` ([What the path says](#what-the-path-says-4403)).
 [What is in it, how it is made and what it costs](../tape-path.md#debug-information-3743).
 
 The RAD Debugger's Linux build compiles each unity unit from its `build/` directory with `build.sh`'s
@@ -3150,12 +3163,16 @@ measurements](../tape-path.md#what-the-path-says-4403)).
   shift whose operand is a `+` or a `-`, and no other rule of that reduction holds, it sets `Tape.bail_reportable`
   (`tape_cc_precedence_check`, cold), which the entry hands the driver in `CTapeRequest.out_bail_reportable`.
 - **The driver** then compiles the unit again by the reporting variant (`c_tape_try_compile_r`), where the command
-  is a `-c`, a `-S` or a link of one C file without `-g` whose diagnostics have the default layout
+  is a `-c`, a `-S` or a link of one C file whose diagnostics have the default layout
   (`check_driver_tape_reports`: carets and the gutter's line numbers, the count after, no `-ferror-limit`,
   `-Wfatal-errors` or `-W` option). The variant says through `CTapeRequest.say`, once, before it writes the object;
   the driver keeps the text and prints it when the unit is the path's for good (after a link's unit linked), so a
-  unit that leaves after all prints the full pipeline's text alone. A `-c` of several files, `-g` and
-  `--tape-stream` don't ask for it yet.
+  unit that leaves after all prints the full pipeline's text alone. Each unit of a `-c` of several files asks
+  likewise (`check_units_tape`). **With `-g` (#4613)** the same retry runs the reporting variant with debug
+  information (`c_tape_rg.c`, `c_tape_try_compile_rg`) in place of `c_tape_r.c`: a plain `-c -g`, an `-S -g` of one
+  file and each unit of a `-c -g` of several files, whose object is the `-g` unit's under `-w`. A `-Wall` command
+  with `-g` never reaches the path, and a link with `-g` stays the full pipeline's, so neither asks for it;
+  `--tape-stream` doesn't either.
 - **The reporting variant** (`c_tape_r.c`, `BUSTER_TAPE_REPORT`) is the plain unit with three additions. Its front
   keeps two words a token of the window: its first byte's place in the text (`Tape.places`, none for a token an
   expansion or a directive made) and the inclusion it came from (`Tape.origins`, an index into `Tape.inclusions`:
