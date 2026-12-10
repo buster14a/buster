@@ -729,6 +729,11 @@ static void tape_cc_compound(TapeCC* cc, uint32_t token)
         TapeValue* const operand = cc->vtop + 1;
         *operand = *value;
         cc->vtop = operand;
+        if (__builtin_expect(cc->fma_fuse != 0, 0))
+        {
+            // (The product to fuse taken back before the object's load, #4451.)
+            tape_cc_fma_take(cc);
+        }
         (void)tape_cc_load_copy(cc, place, current);
         if (__builtin_expect((cc->bindings[BUSTER_TAPE_FP_SLOT].imm & BUSTER_TAPE_FP_EVAL) != 0, 0))
         {
@@ -6532,9 +6537,10 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
 // does. Each floating or floating vector product made marks its place on the value stack, with its type;
 // a unary operator, a cast to the same type, a conditional's arms and a comma's right operand carry it (wider than
 // clang's). A + or - of an operand marked and still of that type is fused where its product is the last instruction
-// made (tape_cc_fma_fuse: `a * b + c`, `c - a * b` of scalars), and leaves otherwise (a negated or a vector's product,
-// one an operand's code follows, a compound assignment's). The marks last a statement; none is made where the target
-// has no FMA, contraction is off and no pragma may set it, or in code that isn't kept.
+// made (tape_cc_fma_fuse: `a * b + c`, `c - a * b` of scalars; a compound assignment's, `x += a * b`, its product taken
+// back before the object's load, tape_cc_fma_take), and leaves otherwise (a negated or a vector's product, one an
+// operand's code follows). The marks last a statement; none is made where the target has no FMA, contraction is off
+// and no pragma may set it, or in code that isn't kept.
 
 // Whether clang may contract here: the unit's target has FMA, or the function's target attribute may give it; and the
 // unit's contraction is on, or a pragma may make it so.
@@ -6645,10 +6651,11 @@ static __attribute__((noinline, cold)) void tape_cc_fma_operands(TapeCC* cc, uin
     const bool right = tape_cc_fma_mark(cc, slot + 1u) != 0 && tape_cc_fma_kept(cc, slot + 1u, slot);
     const bool sum = token == TAPE_PLUS || token == TAPE_MINUS;
     const bool compound = token == TAPE_PLUS_ASSIGN || token == TAPE_MINUS_ASSIGN;
-    // Clang fuses the left operand's product where both are; the path fuses the one its last instruction made.
-    const uint32_t fuse = !sum || cc->dead != 0 ? 0u
-                          : left ? (tape_cc_fma_last(cc, slot) ? 1u : (tape_cc_fma_again(cc, slot) ? 3u : 0u))
-                                 : (right && tape_cc_fma_last(cc, slot + 1u) ? 2u : 0u);
+    // Clang fuses the left operand's product where both are; the path fuses the one its last instruction made. A
+    // compound assignment's is its right operand's (its left is the object).
+    const uint32_t fuse = (!sum && !compound) || cc->dead != 0 ? 0u
+                          : left && sum ? (tape_cc_fma_last(cc, slot) ? 1u : (tape_cc_fma_again(cc, slot) ? 3u : 0u))
+                                        : (right && tape_cc_fma_last(cc, slot + 1u) ? 2u : 0u);
     cc->fma_fuse = fuse;
     if (fuse == 0 && ((sum && (left || right)) || (compound && right)) && cc->dead == 0)
     {

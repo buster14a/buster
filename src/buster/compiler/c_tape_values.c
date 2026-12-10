@@ -3285,11 +3285,13 @@ static void tape_cc_binary_float(TapeCC* cc, uint32_t token, TapeValue* a, TapeV
 // load) leaves the unit, and the sum is made unfused.
 static __attribute__((noinline, cold)) void tape_cc_fma_fuse(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t ca, uint32_t cb)
 {
-    const bool right = cc->fma_fuse == 2u;
+    // (4: a compound assignment's product, taken back already, tape_cc_fma_take.)
+    const bool taken = cc->fma_fuse == 4u;
+    const bool right = cc->fma_fuse == 2u || taken;
     const bool again = cc->fma_fuse == 3u;
     cc->fma_fuse = 0;
     const bool moved = (uint32_t)(cc->cp - cc->text) != cc->fma_end || cc->compiled->reloc_counts[TAPE_SECTION_TEXT] != cc->fma_relocs_end;
-    if (!again && moved)
+    if (!again && !taken && moved)
     {
         tape_cc_bail(cc, "a floating product's sum or difference, which clang fuses where the target has FMA (#4451)");
         tape_cc_binary_float(cc, token, a, b, ca, cb);
@@ -3311,7 +3313,7 @@ static __attribute__((noinline, cold)) void tape_cc_fma_fuse(TapeCC* cc, uint32_
             factor = cc->fma_b_source;
             tape_cc_to_xmm(cc, &factor, cls);
         }
-        else
+        else if (!taken)
         {
             // The product's instruction is taken back; its other operand stays in its register, held while the sum's
             // is loaded, or its memory is loaded again.
@@ -3346,6 +3348,31 @@ static __attribute__((noinline, cold)) void tape_cc_fma_fuse(TapeCC* cc, uint32_
         tape_cc_release(cc, other);
         cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
         *a = (TapeValue){ .type = type, .kind = TAPE_VALUE_XMM, .reg = (uint8_t)reg };
+    }
+}
+
+// A compound assignment's product to fuse (`x += a * b`, `x -= a * b`: clang's tryEmitFMulAdd takes the operation's
+// right operand, #4451), before the object's value is loaded, which would follow it: taken back as tape_cc_fma_fuse
+// takes a product back, its factor held in a register (TapeCC.fma_b), and the fusion told so (TapeCC.fma_fuse 4).
+// Where code followed the product already (the object's address made again), nothing changes, and the fusion leaves.
+static __attribute__((noinline, cold)) void tape_cc_fma_take(TapeCC* cc)
+{
+    const bool moved = (uint32_t)(cc->cp - cc->text) != cc->fma_end || cc->compiled->reloc_counts[TAPE_SECTION_TEXT] != cc->fma_relocs_end;
+    if (cc->fma_fuse == 2u && !moved)
+    {
+        cc->cp = cc->text + cc->fma_at;
+        cc->compiled->reloc_counts[TAPE_SECTION_TEXT] = cc->fma_relocs_at;
+        TapeValue factor = cc->fma_b;
+        if (factor.kind == TAPE_VALUE_XMM)
+        {
+            cc->xmm_free &= ~(1u << factor.reg);
+        }
+        else
+        {
+            tape_cc_to_xmm(cc, &factor, tape_cc_class(cc, cc->values[cc->fma_slot].type));
+        }
+        cc->fma_b = factor;
+        cc->fma_fuse = 4u;
     }
 }
 

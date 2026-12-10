@@ -3093,16 +3093,22 @@ conversion between (to a wider or an integer type) ends it, as it does clang's. 
   assignment, `++`, `--` or call since (`tape_cc_fma_again`), is made again into the FMA from them and the first product
   is left unused. The sum's other operand is converted first where it is an integer (`ms * 10.0 + *z - '0'`). A
   product a unary operator, a cast or a conditional took since is another value, which no fusion takes
-  (`TapeCC.fma_slot` forgets it): such a sum leaves.
+  (`TapeCC.fma_slot` forgets it): such a sum leaves. A compound assignment's product (`x += a * b`, `x -= a * b`;
+  #4252: `tier1_sweep.c`'s `c->reads += (double)lr * s->frequency[b]`), clang's right operand, is taken back before the
+  object's value is loaded, which would follow it (`tape_cc_fma_take`, `TapeCC.fma_fuse` 4), and fused with that value,
+  converted to the product's type where it is narrower or an integer; where the object's address was made again since
+  the product, it leaves.
 - **Left** to the full pipeline (#1239), which fuses as clang does: every other shape (a negated product's sum, a
-  compound assignment's, a vector's, a left product of computed operands that other code followed).
+  vector's, a left product of computed operands that other code followed).
 
 Without FMA (`-march` unset), with `-ffp-contract=off` or `fast` (whose -O0 code clang leaves unfused) nothing is
 marked and the path writes the unit as before. Under the differential's `-march=znver5`, sqlite3.c keeps the path with
 clang's nine FMAs (`setRawDateNumber`'s and the date functions'), and its run agrees with clang's build; shell.c's
 `timeDiff` (a computed operand) leaves. `test-tape`'s `tape_test_contraction` holds `tests/tape/contraction/`: fused.c's
-six shapes fused on znver5 and unfused without FMA or contraction, each run clang's; leaves.c's shapes and a pragma's
-unit leave; converted.c's products clang doesn't fuse written.
+six shapes fused on znver5 and unfused without FMA or contraction, each run clang's; compound.c's compound
+assignments (doubles, floats, a float object of a double product, an integer object, through a pointer, a volatile
+object, an array element) fused likewise, beside the compound shapes clang doesn't fuse; leaves.c's shapes and a
+pragma's unit leave; converted.c's products clang doesn't fuse written.
 
 ## Smaller semantic gaps (#4591, #4601, #4642)
 
