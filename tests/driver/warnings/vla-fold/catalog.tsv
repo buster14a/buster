@@ -118,3 +118,7 @@ a-file-scope-sizeof-s-runtime-sized-type-name-recovers	vla-sizeof-recovery-sourc
 # A compound literal can't have a variable array's type, so clang folds its bound, in a body too, with its warning at the
 # compound literal's `(` (#2252).
 compound-literals-bounds-fold-in-a-body-too	vla-compound-fold-source.c	8	0	0	-	-	compound literals' bounds fold, in a body too
+# A block's automatic array with an initializer whose bounds fold (#4743): clang folds it to a constant array, as a
+# static one's, with -Wgnu-folding-constant at its name; one that doesn't fold keeps the initializer's error.
+a-block-s-initialized-array-folds-its-bounds	vla-initializer-fold-source.c	8	3	0	-	-	a block's initialized array folds its bounds
+a-block-s-initialized-array-folds-its-bounds-under-werror	vla-initializer-fold-source.c	0	11	0	-	-Werror	a block's initialized array folds its bounds under -Werror

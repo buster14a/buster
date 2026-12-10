@@ -78,7 +78,7 @@ static bool tape_test_linked(const TapeTestPaths* paths)
     // Record varargs (#4303), records with members of aligned typedefs' types passed, returned and shared (#4329),
     // 128-bit integers and __float128 passed, returned, fetched by va_arg and given to libgcc's helpers (#4246), and
     // objects in a section both units name with constructors and destructors of both units (#4252), beside #4252's
-    // own 128-bit values passed, returned and divided.
+    // own 128-bit values passed, returned, divided and passed for parameters of other types.
     static const char* const programs[][3] = {
         { "variadic record", "tests/tape/linked/va-records-caller.c", "tests/tape/linked/va-records-callee.c" },
         { "aligned typedef record", "tests/tape/linked/aligned-typedef-caller.c", "tests/tape/linked/aligned-typedef-callee.c" },
