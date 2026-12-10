@@ -782,7 +782,6 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
     }
     if (!target->is_static)
     {
-        cc->init_zero = (uint32_t)(cc->vtop->kind == TAPE_VALUE_IMM) & (uint32_t)(cc->vtop->imm == 0);
         cc->init_runtime |= (uint32_t)(cc->vtop->kind != TAPE_VALUE_IMM);
         cc->init_imm = cc->vtop->imm;
         cc->init_type = cc->vtop->type;
@@ -8645,7 +8644,6 @@ static bool tape_cc_declaration(TapeCC* cc)
                     if (initialized)
                     {
                         TapeInitTarget target = { .is_static = false, .reg = (uint8_t)(home != 0 ? home : TAPE_RBP), .base = at };
-                        cc->init_zero = 0;
                         cc->init_runtime = 0;
                         const uint32_t known_made = cc->vector_known_stored;
                         const bool braced = tape_cc_peek(cc, 0) == TAPE_LBRACE;
@@ -8672,7 +8670,8 @@ static bool tape_cc_declaration(TapeCC* cc)
                                 element = cc->types[element >> BUSTER_TAPE_TYPE_SHIFT].inner;
                             }
                         }
-                        const uint32_t scalar = ((BUSTER_TAPE_CLASSES_INTEGER >> cls) & 1u) & cc->init_zero;
+                        // (A scalar's one store: the constant 0 where init_runtime is clear and init_imm is 0.)
+                        const uint32_t scalar = ((BUSTER_TAPE_CLASSES_INTEGER >> cls) & 1u) & (uint32_t)(cc->init_runtime == 0) & (uint32_t)(cc->init_imm == 0);
                         const uint32_t aggregate = (uint32_t)(cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_RECORD) & (cc->init_runtime ^ 1u);
                         const uint32_t constant = (uint32_t)((element & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_BASE_QUALIFIERS)) == BUSTER_TAPE_TYPE_CONST);
                         cc->bindings[name].sym |= constant * (scalar | aggregate) * BUSTER_TAPE_LOCAL_CONST_ZERO |

@@ -1141,8 +1141,11 @@ struct TapeCC
     // Where a call's comma looks further (tape_expr_comma): at the value stack's end, or lower while a __builtin_expect's
     // first argument is being read, whose comma opens the second (tape_cc_argument_watch).
     TapeValue* argument_limit;
-    uint32_t init_zero;        // the last automatic scalar's initializer stored the constant 0 (#3820, tape_cc_const_zero)
     uint32_t init_runtime;     // an automatic object's initializer stored a value that isn't a constant
+    // The last automatic scalar's initializer's value and type, as tape_cc_init_store stored it: a constant's where
+    // init_runtime is clear (the constant 0 for tape_cc_const_zero, #3820; a const local's value, #4252).
+    uint32_t init_type;
+    int64_t init_imm;
     uint64_t* init_spans;      // initializer walks' logs, [start, end) bit pairs (TapeInitTrack, tape_cc_init_log),
     uint8_t* init_kinds;       // and each entry's kind (BUSTER_TAPE_INIT_*)
     uint32_t init_span_count;
@@ -1164,6 +1167,9 @@ struct TapeCC
                                      // binding order, with repeats; an entry may be stale (a later bind or scope close changed it), so the
                                      // scans re-read each binding. The fortify check scans these, not every identifier
     uint32_t frame_count;            // the entries of frame_idents used
+    // The function's const locals noted (TapeCC.const_locals, #4252), BUSTER_TAPE_CONST_LOCALS + 1 once they overflowed:
+    // beside frame_count, whose reset at the function's start it shares (one store).
+    uint32_t const_local_count;
     uint32_t frame_capacity;         // frame_idents' capacity (the identifier capacity: a function's frame bindings fit, else it overflows)
     bool frame_overflow;             // a frame binding did not fit in frame_idents: the scans visit every identifier instead
     // The provenance the fortify check reads (#4507), which pointer arithmetic folds away: the last constant step of a
@@ -1409,17 +1415,12 @@ struct TapeCC
     uint32_t format_arms_callee;
     uint32_t format_arms_count;
     uint32_t format_arms[BUSTER_TAPE_FORMAT_ARMS * 2u];
-    // The function's const locals (TapeConstLocal, #4252): `const_local_count` of them noted, BUSTER_TAPE_CONST_LOCALS + 1
-    // once they overflowed; and the last automatic scalar's initializer's value and type, as tape_cc_init_store stored
-    // it (a constant's where TapeCC.init_runtime is clear).
-    uint32_t const_local_count;
+    // The function's const locals (TapeConstLocal, #4252; TapeCC.const_local_count noted).
     // A naked function's (#4252, tape_cc_naked_begin): where its code starts, its templates' bytes (c_tape_asm.c), and
     // 1 until its first asm statement takes back the code before it.
     uint32_t naked_start;
     uint32_t naked_bytes;
     uint32_t naked_rewind;
-    uint32_t init_type;
-    int64_t init_imm;
     TapeConstLocal const_locals[BUSTER_TAPE_CONST_LOCALS];
     struct TapeCleanups* cleanups; // the cleanup attribute's state, from a unit's first one (c_tape_cleanup.c)
     struct TapePretty* pretty;     // __PRETTY_FUNCTION__'s printer, from a unit's first one (c_tape_pretty.c)
