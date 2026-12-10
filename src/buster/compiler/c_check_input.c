@@ -5237,10 +5237,14 @@ static uint32_t check_input_enum_base_skip(const Parser* parser, uint32_t colon,
         // The base's specifiers, and GNU attributes among them (`enum E : int __attribute__((unused)) { ... }`), which clang
         // takes as the base type's.
         position = colon + 1;
-        while (position < end && (parser->tree.roles[position] == PARSE_ROLE_SPECIFIER || parser->tokens.kinds[position] == PARSE_KIND_ATTRIBUTE))
+        while (position < end && (parser->tree.roles[position] == PARSE_ROLE_SPECIFIER || parser->tokens.kinds[position] == PARSE_KIND_ATTRIBUTE ||
+                                  parser->tokens.kinds[position] == PARSE_KIND_TYPEOF || parser->tokens.kinds[position] == PARSE_KIND_ATOMIC))
         {
+            // A specifier group (`_BitInt(`, `_Atomic(`, `typeof(`) is skipped with its closing parenthesis (#4857).
             const uint32_t close = position + 1 < end ? parser->tree.parents[position + 1] : end;
-            position = parser->tokens.kinds[position] == PARSE_KIND_ATTRIBUTE && close < end ? close + 1 : position + 1;
+            const bool grouped = (parser->tokens.kinds[position] == PARSE_KIND_TYPEOF || parser->tokens.kinds[position] == PARSE_KIND_ATOMIC) &&
+                                 position + 1 < end && parser->tokens.kinds[position + 1] == PARSE_KIND_L_PAREN && close > position + 1 && close < end;
+            position = parser->tokens.kinds[position] == PARSE_KIND_ATTRIBUTE && close < end ? close + 1 : grouped ? close + 1 : position + 1;
         }
     }
     return position;
@@ -5722,6 +5726,9 @@ static TypeId check_input_enum_underlying(CheckInputReader* reader, uint32_t col
     bool complex_type = false;
     bool atomic = false;
     uint32_t sign_seen = 0;
+    bool bit_int = false;
+    int64_t bit_int_width = 0;
+    uint32_t bit_int_token = BUSTER_CHECK_NONE;
     bool attempt = true;
     while (attempt)
     {
@@ -5736,6 +5743,9 @@ static TypeId check_input_enum_underlying(CheckInputReader* reader, uint32_t col
         complex_type = false;
         atomic = false;
         sign_seen = 0;
+        bit_int = false;
+        bit_int_width = 0;
+        bit_int_token = BUSTER_CHECK_NONE;
         for (uint32_t i = colon + 1; valid && i < end; i += 1)
         {
             const uint32_t name = parser->tokens.names[i];
@@ -5831,6 +5841,47 @@ static TypeId check_input_enum_underlying(CheckInputReader* reader, uint32_t col
                     reader->declared_types[i] = base;
                 }
             }
+            else if (kind == PARSE_KIND_ATOMIC && i + 1 < end && parser->tokens.kinds[i + 1] == PARSE_KIND_L_PAREN)
+            {
+                // `_Atomic(T)` (#4857): the group read as a type name, as in the specifiers.
+                const uint32_t close = parser->tree.parents[i + 1];
+                const TypeId inner = close < end ? check_input_constant_type(reader, i, close + 1) : 0;
+                valid = inner != 0 && base == 0;
+                if (valid)
+                {
+                    // Already the atomic type (the keyword form's wrap below would refuse it again).
+                    base = inner;
+                }
+                i = close < end ? close : i;
+            }
+            else if (kind == PARSE_KIND_TYPEOF && i + 1 < end && parser->tokens.kinds[i + 1] == PARSE_KIND_L_PAREN &&
+                     (name == C_NAME_BITINT || name == C_NAME_EXTINT))
+            {
+                // `_BitInt(W)` / `_ExtInt(W)` (#4857): sized below with the base's signedness final.
+                const uint32_t close = parser->tree.parents[i + 1];
+                int64_t width = 0;
+                reader->constant_names = close > i + 2 && close < end ? CHECK_CONSTANT_NAMES_REPORT : CHECK_CONSTANT_NAMES_NONE;
+                const bool read = close > i + 2 && close < end && check_input_constant(reader, i + 2, close, &width);
+                reader->constant_names = CHECK_CONSTANT_NAMES_NONE;
+                valid = read && !bit_int && base == 0;
+                bit_int = valid;
+                bit_int_width = width;
+                bit_int_token = i;
+                i = close < end ? close : i;
+            }
+            else if (kind == PARSE_KIND_TYPEOF && i + 1 < end && parser->tokens.kinds[i + 1] == PARSE_KIND_L_PAREN)
+            {
+                // `typeof(...)` (#4857): its operand's type, as in the specifiers.
+                const uint32_t close = parser->tree.parents[i + 1];
+                const TypeId inner = close < end ? check_input_constant_type(reader, i, close + 1) : 0;
+                valid = inner != 0 && base == 0;
+                if (valid)
+                {
+                    base = inner;
+                    reader->declared_types[i] = inner;
+                }
+                i = close < end ? close : i;
+            }
             else
             {
                 valid = false;
@@ -5864,6 +5915,14 @@ static TypeId check_input_enum_underlying(CheckInputReader* reader, uint32_t col
         {
             valid = !longs && !shorts && !signedness && !integer_seen;
         }
+        if (valid && bit_int)
+        {
+            // A _BitInt base (#4857), sized with the sign final: the invalid-base error below reports it.
+            const bool sized = bit_int_width >= (signedness == 2 ? 1 : 2) && bit_int_width <= 8388608 && !longs && !shorts && !integer_seen;
+            valid = sized;
+            base = valid ? check_input_type_result(reader, type_bit_int(reader->types, (uint32_t)bit_int_width, signedness == 2)) : 0;
+            valid = valid && base != 0;
+        }
         if (valid && complex_type)
         {
             const uint8_t code = type_arithmetic_code(reader->types, base);
@@ -5895,9 +5954,16 @@ static TypeId check_input_enum_underlying(CheckInputReader* reader, uint32_t col
                         check_declspec_complex_name(parser->tokens.names[at]) || check_input_attribute_starts(parser, at, end)))
     {
         complex_at = complex_at == BUSTER_CHECK_NONE && check_declspec_complex_name(parser->tokens.names[at]) ? at : complex_at;
-        at = check_input_attribute_starts(parser, at, end) ? check_input_skip_attributes(parser, at, end) : at + 1;
+        // An _Atomic(T) group's written type begins inside it (#4857).
+        at = parser->tokens.kinds[at] == PARSE_KIND_ATOMIC && at + 1 < end && parser->tokens.kinds[at + 1] == PARSE_KIND_L_PAREN ? at + 2
+                 : check_input_attribute_starts(parser, at, end) ? check_input_skip_attributes(parser, at, end) : at + 1;
     }
     at = at == end && complex_at != BUSTER_CHECK_NONE ? complex_at : at;
+    // A bit-precise base's error is at its keyword (#4857), past any sign.
+    if (bit_int && bit_int_token != BUSTER_CHECK_NONE)
+    {
+        at = bit_int_token;
+    }
     TypeId integer = valid ? type_unqualified(type_strip_aligned(reader->types, base)) : 0;
     const bool atomic_type = valid && type_kind(reader->types, integer) == BUSTER_TYPE_KIND_ATOMIC;
     const uint32_t dropped = (qualifiers | type_qualifiers(base)) & (BUSTER_TYPE_CONST | BUSTER_TYPE_VOLATILE);

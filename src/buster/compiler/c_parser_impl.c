@@ -2958,6 +2958,15 @@ static void parse_scalar_enum_base(ParseScalar* parser, uint32_t i, ParseFrame* 
     {
         step->role = PARSE_ROLE_SPECIFIER;
     }
+    else if ((kind == PARSE_KIND_TYPEOF || kind == PARSE_KIND_ATOMIC) && parser->kinds[i + 1] == PARSE_KIND_L_PAREN)
+    {
+        // `_BitInt(`, `_ExtInt(`, `_Atomic(` and `typeof(` groups (#4857): the specifier-paren opener, continuing
+        // in the base when its group closes.
+        step->role = PARSE_ROLE_LEAF_RIGHT;
+        frame->flags |= BUSTER_PARSE_FRAME_SPECIFIED;
+        frame->mode = PARSE_MODE_SPECIFIER_PAREN;
+        frame->attribute_continuation = PARSE_MODE_ENUM_BASE;
+    }
     else if (kind == PARSE_KIND_ATTRIBUTE)
     {
         // GNU attributes among the base's specifiers, before, between or after them, which clang takes as the base type's:
@@ -4511,7 +4520,9 @@ static void parse_scalar_paren(ParseScalar* parser, uint32_t i, ParseFrame* fram
     }
     else if (mode == PARSE_MODE_SPECIFIER_PAREN)
     {
-        parse_scalar_open(parser, i, PARSE_ROLE_OPEN_SPECIFIER, PARSE_MODE_ITEM, PARSE_MODE_SPECIFIERS, false, step);
+        // An enum base's group continues in the base (#4857); ordinary specifiers continue in specifiers.
+        parse_scalar_open(parser, i, PARSE_ROLE_OPEN_SPECIFIER, PARSE_MODE_ITEM,
+                          frame->attribute_continuation != 0 ? frame->attribute_continuation : PARSE_MODE_SPECIFIERS, false, step);
     }
     else if (mode == PARSE_MODE_ASM_PAREN)
     {
