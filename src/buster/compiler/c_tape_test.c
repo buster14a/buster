@@ -10266,6 +10266,63 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
           "static __inline__ D2 __attribute__((__always_inline__, __nodebug__)) f(I4 a) { return __builtin_convertvector(__builtin_shufflevector(a, a, 0, 1), D2); }\n"
           "D2 g(I4 a) { return f(a); }\n",
           NULL },
+        // #4252's builtins of the bootstrap's units: __builtin_unpredictable, a const function of a long that clang never
+        // evaluates (no constant even of a constant), and __builtin_nontemporal_store of a 64-byte vector through an
+        // aligned pointer to its type (the intrinsic headers' _mm512_stream_*), which AVX-512F makes.
+        { "__builtin_unpredictable of a constant, which clang doesn't evaluate, in a _Static_assert", "-march=znver5", true,
+          "_Static_assert(__builtin_unpredictable(1), \"\");\n", "which clang doesn't evaluate" },
+        { "__builtin_unpredictable of a constant in a static initializer", "-march=znver5", true,
+          "long g = __builtin_unpredictable(1);\n", "which clang doesn't evaluate" },
+        { "__builtin_unpredictable of a pointer (clang's -Wint-conversion error)", "-march=znver5", true,
+          "long f(int* p) { return __builtin_unpredictable(p); }\n", "of other than one arithmetic value" },
+        { "__builtin_unpredictable of two arguments", "-march=znver5", true,
+          "long f(long a) { return __builtin_unpredictable(a, a); }\n", "of other than one arithmetic value" },
+        { "__builtin_unpredictable's value unused (-Wunused-value: clang declares it const)", "-march=znver5", false,
+          "void f(long a) { __builtin_unpredictable(a); }\n", "a statement's value without an effect" },
+        { "__builtin_unpredictable of a comparison, a double, a char, an unsigned int and a constant", "-march=znver5", true,
+          "long run(long x) { unsigned u = (unsigned)x; char c = (char)x; return __builtin_unpredictable(x > 3) + __builtin_unpredictable((double)x * 1.5) * 10 +\n"
+          "    __builtin_unpredictable(c) * 100 + __builtin_unpredictable(u) * 1000 + __builtin_unpredictable(7) * 10000 + (__builtin_unpredictable(x & 1) ? 300000 : 500000); }\n",
+          NULL, 377801 },
+        { "__builtin_bswap16, 32 and 64 of constants, folded into constants", "-march=x86-64", true,
+          "_Static_assert(__builtin_bswap16(0x1234) == 0x3412, \"\");\n_Static_assert(__builtin_bswap32(0x12345678u) == 0x78563412u, \"\");\n"
+          "_Static_assert(__builtin_bswap64(0x0102030405060708ull) == 0x0807060504030201ull, \"\");\nstatic unsigned long long k = __builtin_bswap64(7);\n"
+          "long run(long x) { return (long)(k >> 56) + __builtin_bswap16((unsigned short)(x << 8)) + x; }\n", NULL, 21 },
+        { "a nontemporal store of 64-byte integer, float and double vectors", "-march=znver5", true,
+          "#include <immintrin.h>\nlong run(long x) {\n    _Alignas(64) long long a[8]; _Alignas(64) double d[8]; _Alignas(64) float f[16];\n"
+          "    _mm512_stream_si512((void*)a, _mm512_set1_epi64(x * 3)); _mm512_stream_pd(d, _mm512_set1_pd((double)x / 4)); _mm512_stream_ps(f, _mm512_set1_ps((float)x * 2));\n"
+          "    _mm_sfence();\n    return a[7] + (long)(d[3] * 8) * 100 + (long)f[15] * 10000;\n}\n", NULL, 141421 },
+        { "a nontemporal store of a 64-byte vector without AVX-512", "-march=x86-64-v3", true,
+          BUSTER_TAPE_TEST_V16 "void f(v16* p, v16 v) { __builtin_nontemporal_store(v, p); }\n", "target features don't allow" },
+        { "a nontemporal store of a 16-byte vector", "-march=znver5", true,
+          "typedef long long v2 __attribute__((vector_size(16)));\nvoid f(v2* p, v2 v) { __builtin_nontemporal_store(v, p); }\n", "a nontemporal store the path doesn't make" },
+        { "a nontemporal store of an int", "-march=znver5", true,
+          "void f(int* p, int v) { __builtin_nontemporal_store(v, p); }\n", "a nontemporal store the path doesn't make" },
+        { "a nontemporal store of a vector through a pointer to int (clang's error)", "-march=znver5", true,
+          BUSTER_TAPE_TEST_V16 "void f(int* p, v16 v) { __builtin_nontemporal_store(v, p); }\n", "a nontemporal store the path doesn't make" },
+        { "a nontemporal store through a pointer to a record aligned to 64 (clang's error)", "-march=znver5", true,
+          BUSTER_TAPE_TEST_V16 "struct block { _Alignas(64) char bytes[64]; };\nvoid f(struct block* p, v16 v) { __builtin_nontemporal_store(v, p); }\n",
+          "a nontemporal store the path doesn't make" },
+        { "a nontemporal store through a pointer to an unaligned vector", "-march=znver5", true,
+          "typedef long long u8 __attribute__((vector_size(64), aligned(1)));\nvoid f(u8* p, u8 v) { __builtin_nontemporal_store(v, p); }\n",
+          "a nontemporal store the path doesn't make" },
+        { "a nontemporal store of three arguments (clang's error)", "-march=znver5", true,
+          BUSTER_TAPE_TEST_V16 "void f(v16* p, v16 v) { __builtin_nontemporal_store(v, p, 1); }\n", "a nontemporal store the path doesn't make" },
+        // An x86 builtin's immediate cast to an enumerated type, by its tag or a typedef, or to a typedef of an integer:
+        // an integer constant expression; one cast through a pointer is none (clang's error).
+        { "an x86 builtin's immediates cast to an enum tag, a typedef of an enumerated type and of an integer", "-march=znver5", true,
+          "#include <immintrin.h>\nenum turn { TWO = 2 };\ntypedef enum { THREE = 3 } shift;\ntypedef unsigned width;\n"
+          "long run(long x) {\n    __m512i a = _mm512_set1_epi32((int)x);\n    __m512i b = _mm512_set_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);\n"
+          "    return _mm512_reduce_add_epi32(_mm512_alignr_epi32(a, b, (enum turn)(TWO + 2))) + _mm512_reduce_add_epi32(_mm512_alignr_epi32(a, b, (shift)THREE)) * 3 +\n"
+          "        _mm512_reduce_add_epi32(_mm512_alignr_epi32(a, b, (width)5)) * 7;\n}\n", NULL, 1571 },
+        { "the same of a cast through a typedef of a pointer (clang's error)", "-march=znver5", true,
+          "#include <immintrin.h>\ntypedef char* bytes;\nlong run(long x) { __m512i a = _mm512_set1_epi32((int)x); return _mm512_reduce_add_epi32(_mm512_alignr_epi32(a, a, (long)(bytes)4)); }\n",
+          "isn't an integer constant expression" },
+        // -Wformat's `*` width and precision: an unsigned int's, a short's and a _Bool's are quiet, as clang is; a
+        // long's is -Wformat's.
+        { "a format's `*` width and precision of an unsigned int, an unsigned short and a _Bool", "-march=x86-64", false,
+          "#include <stdio.h>\nint f(unsigned u, unsigned short us, _Bool b) { return printf(\"%*d %.*s %*x\", u, 1, us, \"abc\", b, 2u); }\n", NULL },
+        { "a format's `*` width of a long (-Wformat)", "-march=x86-64", false,
+          "#include <stdio.h>\nint f(long w) { return printf(\"%*d\", w, 1); }\n", "-Wformat" },
     };
 #undef BUSTER_TAPE_TEST_V8
 #undef BUSTER_TAPE_TEST_V16

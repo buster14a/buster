@@ -1369,8 +1369,11 @@ static __attribute__((noinline, cold)) void tape_cc_format_check(TapeCC* cc, uin
                             i += 1;
                             if (next != UINT32_MAX)
                             {
+                                // (An unsigned int's too: clang's -Wformat takes a width's type by its size and
+                                // rank, as int's, #4252.)
                                 reason = next >= argc ? "a format with more conversions than data arguments (-Wformat-insufficient-args)"
-                                                      : (tape_cc_class(cc, args[next].type) == TAPE_CLASS_I32 || tape_cc_class(cc, args[next].type) == TAPE_CLASS_I16 ||
+                                                      : (tape_cc_class(cc, args[next].type) == TAPE_CLASS_I32 || tape_cc_class(cc, args[next].type) == TAPE_CLASS_U32 ||
+                                                         tape_cc_class(cc, args[next].type) == TAPE_CLASS_I16 ||
                                                          tape_cc_class(cc, args[next].type) == TAPE_CLASS_I8 || tape_cc_class(cc, args[next].type) == TAPE_CLASS_U8 ||
                                                          tape_cc_class(cc, args[next].type) == TAPE_CLASS_U16 || tape_cc_class(cc, args[next].type) == TAPE_CLASS_BOOL)
                                                             ? NULL
@@ -3694,6 +3697,20 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_ice_scan(const TapeCC* c
         {
             kind = TAPE_INT;
         }
+        else if (previous == TAPE_LPAREN && kind == TAPE_KW_ENUM && kinds[at + 1u] == TAPE_IDENT && kinds[at + 2u] == TAPE_RPAREN)
+        {
+            // A cast to an enumerated type by its tag (#4252), an integer type's: `(enum turn)`. The tag is read as the
+            // type's keyword is.
+            kind = TAPE_KW_INT;
+            at += 1u;
+        }
+        else if (previous == TAPE_LPAREN && kind == TAPE_IDENT && kinds[at + 1u] == TAPE_RPAREN && cc->bindings[cc->data[at]].kind == TAPE_VALUE_TYPEDEF &&
+                 tape_class_in(tape_cc_class(cc, cc->bindings[cc->data[at]].type), BUSTER_TAPE_CLASSES_INTEGER))
+        {
+            // A cast to a typedef of an integer or an enumerated type (#4252), as to its keywords' type: a typedef of a
+            // pointer's isn't (clang's error).
+            kind = TAPE_KW_INT;
+        }
         if (kind == TAPE_END || kind == TAPE_EOF)
         {
             ice = 0;
@@ -4623,9 +4640,22 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
                 const bool wide = builtin == TAPE_BUILTIN_CLZLL || builtin == TAPE_BUILTIN_CTZLL || builtin == TAPE_BUILTIN_BSWAP64;
                 const uint32_t w = wide ? BUSTER_TAPE_X_W : 0u;
                 const uint32_t cls = tape_cc_decay(cc, args);
+                const uint32_t swapped = builtin == TAPE_BUILTIN_BSWAP64 ? BUSTER_TAPE_T_ULONG : (builtin == TAPE_BUILTIN_BSWAP32 ? BUSTER_TAPE_T_UINT : BUSTER_TAPE_TYPE(TAPE_BASIC_USHORT));
                 if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER))
                 {
                     tape_cc_bail(cc, "a bit builtin of a value that isn't an integer");
+                }
+                else if (args->kind == TAPE_VALUE_IMM && builtin >= TAPE_BUILTIN_BSWAP16 && builtin <= TAPE_BUILTIN_BSWAP64)
+                {
+                    // A constant's swap is a constant (#4252), as clang folds it, an integer constant expression's too
+                    // (`_Static_assert(__builtin_bswap16(0x1234) == 0x3412, "")`): its argument converted to the
+                    // parameter's type, unsigned and of the swap's width, first.
+                    const uint64_t value = (uint64_t)args->imm;
+                    const uint64_t folded = builtin == TAPE_BUILTIN_BSWAP64 ? __builtin_bswap64(value)
+                                            : builtin == TAPE_BUILTIN_BSWAP32 ? (uint64_t)__builtin_bswap32((uint32_t)value)
+                                                                              : (uint64_t)__builtin_bswap16((uint16_t)value);
+                    result = (TapeValue){ .type = swapped, .kind = TAPE_VALUE_IMM, .imm = (int64_t)folded };
+                    args[0].kind = TAPE_VALUE_VOID;
                 }
                 else
                 {
