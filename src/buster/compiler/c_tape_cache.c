@@ -1199,7 +1199,8 @@ static uint32_t tape_cache_request_flags(const CTapeRequest* request)
            ((uint32_t)request->quiet << 10) |
            ((uint32_t)request->freestanding << 11) |
            ((uint32_t)request->linked << 12) |
-           ((uint32_t)(request->dependencies != NULL) << 13);
+           ((uint32_t)(request->dependencies != NULL) << 13) |
+           ((uint32_t)request->exceptions << 15);
 }
 
 static void tape_cache_options_sync(CTapeLaneCache* cache, const CTapeRequest* request)

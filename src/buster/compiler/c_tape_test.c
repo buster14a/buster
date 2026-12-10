@@ -10129,6 +10129,51 @@ static int tape_test_driver_at(char* const* arguments, int count, const char* ta
 // __FILE__ and __BASE_FILE__, a quoted #include is looked for in the directory the command runs in, and a dependency
 // rule is the full pipeline's bytes (stdin's lists nothing; -o -'s target is "-"). The object of -o - is the file's,
 // byte for byte, and each object runs.
+// #4701: a cleanup variable under -fexceptions, which neither path gives a landing pad: the tape path leaves the unit,
+// logging why, and the full pipeline refuses it (status 1, no object), where without -fexceptions, or with
+// -fno-exceptions after it, the path writes the object.
+static bool tape_test_cleanup_exceptions(const TapeTestPaths* paths, const char* tape_log)
+{
+    static const struct
+    {
+        const char* options[2];
+        bool refused;
+    } runs[] = {
+        { { "-fexceptions", NULL }, true },
+        { { NULL, NULL }, false },
+        { { "-fexceptions", "-fno-exceptions" }, false },
+    };
+    bool ok = true;
+    for (uint32_t r = 0; ok && r < sizeof(runs) / sizeof(runs[0]); r += 1)
+    {
+        char* arguments[8] = { (char*)"buster", (char*)"-c", (char*)"tests/tape/cleanup-exceptions/thread-exit.c", (char*)"-o", (char*)paths->object };
+        int count = 5;
+        for (uint32_t i = 0; i < 2u && runs[r].options[i] != NULL; i += 1)
+        {
+            arguments[count++] = (char*)runs[r].options[i];
+        }
+        arguments[count] = NULL;
+        (void)unlink(paths->object);
+        (void)unlink(tape_log);
+        const int status = tape_test_driver_quiet(arguments, count, tape_log);
+        bool word = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, "landing pad", &word);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        free(object);
+        ok = runs[r].refused ? status == 1 && object == NULL && lines == 1u && word : status == 0 && by_tape && lines == 0u;
+        if (!ok)
+        {
+            fprintf(stderr, "test-tape: a cleanup variable with %s %s: status %d, %u lines of the path's reasons, the object %s\n", runs[r].options[0] != NULL ? runs[r].options[0] : "no option",
+                    runs[r].options[1] != NULL ? runs[r].options[1] : "", status, lines, object == NULL ? "missing" : by_tape ? "the path's" : "the full pipeline's");
+        }
+    }
+    (void)unlink(paths->object);
+    (void)unlink(tape_log);
+    return ok;
+}
+
 static bool tape_test_standard_streams(const char* tape_log)
 {
     char directory[] = "/tmp/buster-tape-streams-XXXXXX";
@@ -13437,6 +13482,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_contraction(&paths, tape_log);
         driver = driver && tape_test_gate_options(&paths, tape_log);
         driver = driver && tape_test_standard_streams(tape_log);
+        driver = driver && tape_test_cleanup_exceptions(&paths, tape_log);
         driver = driver && tape_test_layout_options(&paths, tape_log);
         driver = driver && tape_test_cf_protection(&paths, tape_log);
         driver = driver && tape_test_patchable(&paths, tape_log);

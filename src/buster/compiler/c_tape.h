@@ -317,6 +317,7 @@ struct CTapeRequest
     const char* const* includes;     // -include files
     uint32_t include_count;
     bool pic;
+    bool exceptions;                 // -fexceptions: a cleanup variable leaves, its landing pad unmade (#4701)
     bool popcnt;                     // the selected output target permits POPCNT
     bool unwind_tables;
     bool unsigned_char;
