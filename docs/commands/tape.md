@@ -2584,6 +2584,15 @@ is one test where the code is hot, without a branch inside, and a cold function 
   CIE's `rsp + 8` throughout). The checks ride the frame's rarer parts' tests (`TapeCC.frame_rare`'s bit 4), so other
   functions pay nothing. `tests/tape/selfhost/naked.c` runs by the driver; `tape_test_naked` reads each function's size
   and FDE and runs it under the frame options.
+- **Overflow builtins into narrower results and a `_Bool`** (#4252, part 16: `c_builtin_lower_test.c`'s oracle, in
+  `main_unit_backend.c`, of `__int128` operands into every width): a generic builtin with a 128-bit operand and a
+  narrower result, or any operands and a `_Bool` (clang's i1), is `tape_cc_overflow_wide`'s: the exact operation in 128
+  bits of one signedness (unsigned where an operand is `unsigned __int128`, else signed, which holds every narrower
+  operand exactly) into a slot, then `tape_cc_overflow_narrow_store`: the 128-bit overflow, or a value the result's
+  width doesn't hold (a sign extension's compare, or the high half and the bits past the width), is the builtin's, and
+  the low bits are stored (a `_Bool`'s lowest alone). An unsigned subtraction's borrow is a negative exact result, which
+  a signed result may hold: its mask is the value's sign past 128 bits. `tests/tape/selfhost/overflow-narrow.c` runs by
+  the driver (29,625 cases, each clang's).
 - **An intrinsic header's function beside a block's floating-point pragma** (#4252, part 16: `tier0_test.c`'s,
   `ir_optimize_simd_test.c`'s and the other `FENV_ACCESS` oracles, in `main_unit_backend.c`): a header's function the
   front kept raw (`TAPE_RAW_FUNC`) is compiled at the unit's end in its definition's floating-point state, file scope's:

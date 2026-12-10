@@ -7480,11 +7480,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "an overflow builtin whose result isn't a plain integer's pointer of its type",
     },
     {
-        .name = "an overflow builtin into a bool, which the path leaves",
-        .source = "long run(long x)\n{\n    _Bool r;\n    return __builtin_mul_overflow(x, 2, &r) + r;\n}\n",
-        .reason = "an overflow builtin whose result isn't a plain integer's pointer of its type",
-    },
-    {
         .name = "a typed overflow builtin into another type's object (clang's -Wincompatible-pointer-types error)",
         .source = "long run(long x)\n{\n    long r;\n    return __builtin_sadd_overflow((int)x, 1, &r) + r;\n}\n",
         .reason = "an overflow builtin whose result isn't a plain integer's pointer of its type",
@@ -7492,11 +7487,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "an overflow builtin of signed operands into an unsigned __int128, whose exact result needs 129 bits",
         .source = "long run(long x)\n{\n    unsigned __int128 r;\n    return __builtin_add_overflow(x, 1, &r) + (long)r;\n}\n",
-        .reason = "an overflow builtin of a 128-bit integer beside a narrower result or an operand of the other signedness",
-    },
-    {
-        .name = "an overflow builtin of an __int128 into a long",
-        .source = "long run(long x)\n{\n    long r;\n    return __builtin_mul_overflow((__int128)x, 3, &r) + r;\n}\n",
         .reason = "an overflow builtin of a 128-bit integer beside a narrower result or an operand of the other signedness",
     },
     {
@@ -12817,6 +12807,9 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
         { "an intrinsic header's functions in a unit whose FENV_ACCESS pragmas are at blocks' starts, one of them used in a strict block",
           "tests/tape/selfhost/block-fenv-intrinsics.c", 1, INT64_C(81003) },
         { "the same of another seed", "tests/tape/selfhost/block-fenv-intrinsics.c", -7, INT64_C(80996) },
+        { "overflow builtins of 128-bit operands into every narrower width and a _Bool, and of narrower ones into a _Bool", "tests/tape/selfhost/overflow-narrow.c", 1,
+          INT64_C(4902305363965105668) },
+        { "the same of another seed", "tests/tape/selfhost/overflow-narrow.c", -7, INT64_C(4108552794776614170) },
         { "a pointer object's compare-exchange: a static record's member and a local's", "tests/tape/atomic-compare-exchange/pointer-object.c", 1, INT64_C(101116) },
         { "the same of another seed", "tests/tape/atomic-compare-exchange/pointer-object.c", 2, INT64_C(102216) },
     };
