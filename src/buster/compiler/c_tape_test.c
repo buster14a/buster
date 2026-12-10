@@ -13434,8 +13434,9 @@ static bool tape_test_contraction(TapeTestPaths* paths, const char* tape_log)
     return ok;
 }
 
-// The driver's gate (#4251): the options it no longer names. The instrumentation and layout options check_request_refusal
-// refuses where code is emitted are refused before the gate, by either path: no object, no reason in the log. A command
+// The driver's gate (#4251): the options it no longer names. The instrumentation options check_request_refusal
+// refuses where code is emitted are refused before the gate, by either path: no object, no reason in the log. The
+// layout options (-fshort-enums, -fpack-struct, -fshort-wchar) are the path's and the full pipeline's alike. A command
 // with -fno-omit-frame-pointer (or -mno-omit-leaf-frame-pointer) is the path's, whose every function begins with
 // push rbp; mov rbp, rsp, as the option asks, and runs. A C unit after an assembler-with-cpp one is the path's too.
 static bool tape_test_gate_options(TapeTestPaths* paths, const char* tape_log)
@@ -13454,10 +13455,10 @@ static bool tape_test_gate_options(TapeTestPaths* paths, const char* tape_log)
         { "-fblocks", { "-fblocks", NULL }, false },
         { "-ffunction-sections", { "-ffunction-sections", NULL }, false },
         { "-fdata-sections", { "-fdata-sections", NULL }, false },
-        { "-fshort-enums", { "-fshort-enums", NULL }, false },
-        { "-fpack-struct", { "-fpack-struct", NULL }, false },
-        { "-fpack-struct=2", { "-fpack-struct=2", NULL }, false },
-        { "-fshort-wchar", { "-fshort-wchar", NULL }, false },
+        { "-fshort-enums", { "-fshort-enums", NULL }, true },
+        { "-fpack-struct", { "-fpack-struct", NULL }, true },
+        { "-fpack-struct=2", { "-fpack-struct=2", NULL }, true },
+        { "-fshort-wchar", { "-fshort-wchar", NULL }, true },
         { "-fno-omit-frame-pointer", { "-fno-omit-frame-pointer", NULL }, true },
         { "-fomit-frame-pointer -mno-omit-leaf-frame-pointer", { "-fomit-frame-pointer", "-mno-omit-leaf-frame-pointer" }, true },
         { "-fsanitize=address -fno-sanitize=address", { "-fsanitize=address", "-fno-sanitize=address" }, true },
@@ -14158,6 +14159,152 @@ static bool tape_test_layout_options(TapeTestPaths* paths, const char* tape_log)
                     object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines);
         }
         passed = passed && tape_test_call(object, size, cases[i].name, 5, 24);
+        free(object);
+        ok = ok && passed;
+    }
+    return ok;
+}
+
+// -fshort-enums, -fpack-struct and -fshort-wchar (#4251): the path takes the commands, and its layout is clang's.
+// The program weighs every layout the three options move — enums' underlying types, records' and unions' sizes,
+// alignments and members' offsets (scalars, a double, a nested record, an enum and a wchar_t member),
+// wchar_t's width and its literals' — and writes through a packed double, so a layout decided
+// without the options fails the run. A second program does the same for bit-fields under a packing of 1. The
+// expected values are clang -O0's for each case (the last -fpack-struct=N
+// decides over a bare one, as clang's driver takes it).
+static bool tape_test_abi_layout(TapeTestPaths* paths, const char* tape_log)
+{
+    static const char source[] =
+        "typedef __WCHAR_TYPE__ wchar_t;\n"
+        "enum E1 { A, B };\n"
+        "enum E2 { X = -1, Y = 300 };\n"
+        "enum E3 { P = 70000, Q };\n"
+        "enum E5 { NEG = -300, POS = 300 };\n"
+        "struct S1 { char c; int i; short s; long l; };\n"
+        "struct S2 { char c; double d; char e; };\n"
+        "union U1 { char c; long l; };\n"
+        "struct SN { char c; struct { int i; char d; } inner; char e; };\n"
+        "struct SE { char c; enum E2 e; char z; };\n"
+        "struct SW { char c; wchar_t w; char z; };\n"
+        "enum E2 ge;\n"
+        "struct S1 gs1;\n"
+        "struct S2 gs2;\n"
+        "struct SE gse;\n"
+        "struct SW gsw;\n"
+        "wchar_t gw;\n"
+        "long run(long x) {\n"
+        "  long r = 0;\n"
+        "  r += (long)sizeof(enum E1) * 100000 + (long)sizeof(enum E2) * 10000 + (long)sizeof(enum E3) * 1000 + (long)sizeof(enum E5) * 100;\n"
+        "  r += (long)_Alignof(enum E1) * 10000 + (long)_Alignof(enum E2) * 1000 + (long)_Alignof(enum E5) * 100;\n"
+        "  ge = Y; r += (long)ge * 7;\n"
+        "  r += (long)sizeof(struct S1) * 10000 + (long)_Alignof(struct S1) * 1000 + (long)__builtin_offsetof(struct S1, i) * 100 + (long)__builtin_offsetof(struct S1, l) * 10;\n"
+        "  r += (long)sizeof(struct S2) * 1000 + (long)__builtin_offsetof(struct S2, d) * 100 + (long)__builtin_offsetof(struct S2, e) * 10;\n"
+        "  gs2.d = 1.5; r += (long)gs2.d * 2 + (gs2.d == 1.5 ? 5 : 11);\n"
+        "  r += (long)sizeof(union U1) * 100 + (long)_Alignof(union U1) * 10;\n"
+        "  r += (long)sizeof(struct SN) * 1000 + (long)__builtin_offsetof(struct SN, inner) * 100 + (long)__builtin_offsetof(struct SN, e) * 10;\n"
+        "  r += (long)sizeof(struct SE) * 1000 + (long)__builtin_offsetof(struct SE, e) * 100 + (long)__builtin_offsetof(struct SE, z) * 10;\n"
+        "  gse.e = X; r += (long)gse.e * -3;\n"
+        "  r += (long)sizeof(wchar_t) * 100000 + (long)_Alignof(wchar_t) * 10000;\n"
+        "  r += (long)sizeof(struct SW) * 1000 + (long)__builtin_offsetof(struct SW, w) * 100 + (long)__builtin_offsetof(struct SW, z) * 10;\n"
+        "  gw = L'a'; r += (long)gw * 3 + (long)sizeof(L'a') * 1000 + (long)sizeof(L\"ab\") * 100;\n"
+        "  r += (long)L'b' * 2 + (long)sizeof(L\"\") * 10;\n"
+        "  gs1.i = (int)x; r += gs1.i;\n"
+        "  return r;\n"
+        "}\n";
+    static const struct
+    {
+        const char* name;
+        const char* options[4];
+        long expected;
+    } cases[] = {
+        { "no option", { NULL }, 1252522 },
+        { "-fshort-enums", { "-fshort-enums", NULL }, 893882 },
+        { "-fshort-enums -fno-short-enums", { "-fshort-enums", "-fno-short-enums", NULL }, 1252522 },
+        { "-fpack-struct", { "-fpack-struct", NULL }, 1118272 },
+        { "-fpack-struct=2", { "-fpack-struct=2", NULL }, 1138842 },
+        { "-fpack-struct=2 -fpack-struct", { "-fpack-struct=2", "-fpack-struct", NULL }, 1138842 },
+        { "-fpack-struct=4", { "-fpack-struct=4", NULL }, 1200002 },
+        { "-fshort-wchar", { "-fshort-wchar", NULL }, 1023662 },
+        { "all three", { "-fshort-enums", "-fpack-struct=2", "-fshort-wchar", NULL }, 559782 },
+    };
+    bool ok = tape_test_write(paths->source, source, sizeof(source) - 1);
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[12] = { (char*)"buster", (char*)"-c" };
+        int count = 2;
+        for (uint32_t o = 0; o < 4 && cases[i].options[o] != NULL; o += 1)
+        {
+            arguments[count++] = (char*)cases[i].options[o];
+        }
+        arguments[count++] = paths->source;
+        arguments[count++] = (char*)"-o";
+        arguments[count++] = paths->object;
+        arguments[count] = NULL;
+        (void)unlink(paths->object);
+        const int status = tape_test_driver_quiet(arguments, count, tape_log);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        bool passed = status == 0 && by_tape && lines == 0;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: the ABI layout options, %s: status %d, the object %s, %u lines of the tape path's reasons\n", cases[i].name, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines);
+        }
+        passed = passed && tape_test_call(object, size, cases[i].name, 5, cases[i].expected);
+        free(object);
+        ok = ok && passed;
+    }
+    // Bit-fields under a packing of 1 (the bare option): packed at the record's next bit, as clang lays them.
+    // (A packing past 1 leaves, as it does for #pragma pack's; the full pipeline lays those out.)
+    static const char bitfields[] =
+        "struct SB { unsigned a:3; unsigned b:5; int c; };\n"
+        "struct SB gsb;\n"
+        "long run(long x) {\n"
+        "  long r = (long)sizeof(struct SB) * 1000 + (long)__builtin_offsetof(struct SB, c) * 100;\n"
+        "  gsb.a = 5; gsb.b = 17; gsb.c = 3; r += gsb.a * 10000 + gsb.b * 100 + gsb.c;\n"
+        "  return r + x;\n"
+        "}\n";
+    static const struct
+    {
+        const char* name;
+        const char* option;
+        long expected;
+    } bitfield_cases[] = {
+        { "bit-fields, no option", NULL, 60108 },
+        { "bit-fields, -fpack-struct", "-fpack-struct", 56808 },
+        { "bit-fields, -fshort-enums", "-fshort-enums", 60108 },
+        { "bit-fields, -fshort-wchar", "-fshort-wchar", 60108 },
+    };
+    ok = ok && tape_test_write(paths->source, bitfields, sizeof(bitfields) - 1);
+    for (uint32_t i = 0; ok && i < sizeof(bitfield_cases) / sizeof(bitfield_cases[0]); i += 1)
+    {
+        char* arguments[8] = { (char*)"buster", (char*)"-c" };
+        int count = 2;
+        if (bitfield_cases[i].option != NULL)
+        {
+            arguments[count++] = (char*)bitfield_cases[i].option;
+        }
+        arguments[count++] = paths->source;
+        arguments[count++] = (char*)"-o";
+        arguments[count++] = paths->object;
+        arguments[count] = NULL;
+        (void)unlink(paths->object);
+        const int status = tape_test_driver_quiet(arguments, count, tape_log);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        bool passed = status == 0 && by_tape && lines == 0;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: the ABI layout options, %s: status %d, the object %s, %u lines of the tape path's reasons\n", bitfield_cases[i].name, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines);
+        }
+        passed = passed && tape_test_call(object, size, bitfield_cases[i].name, 5, bitfield_cases[i].expected);
         free(object);
         ok = ok && passed;
     }
@@ -17504,6 +17651,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_cleanup_exceptions(&paths, tape_log);
         driver = driver && tape_test_symbol_rules(&paths, tape_log);
         driver = driver && tape_test_layout_options(&paths, tape_log);
+        driver = driver && tape_test_abi_layout(&paths, tape_log);
         driver = driver && tape_test_cf_protection(&paths, tape_log);
         driver = driver && tape_test_patchable(&paths, tape_log);
         driver = driver && tape_test_asm_labels(&paths, tape_log);

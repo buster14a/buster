@@ -5609,22 +5609,22 @@ static void check_test_driver_layout_options(CheckTest* test, const char* clang,
         bool reject;
         const char* diagnostic;
     } cases[] = {
-        { "-fshort-enums", NULL, true, "-fshort-enums" },
-        { "-fpack-struct", NULL, true, "-fpack-struct" },
-        { "-fpack-struct=2", NULL, true, "-fpack-struct=2" },
+        { "-fshort-enums", NULL, false, NULL },
+        { "-fpack-struct", NULL, false, NULL },
+        { "-fpack-struct=2", NULL, false, NULL },
         { "-fpack-struct=abc", "-fno-pack-struct", true, "-fpack-struct=abc" },
         { "-fpack-struct=08", "-fno-pack-struct", true, "-fpack-struct=08" },
         { "-fpack-struct=4294967296", "-fno-pack-struct", true, "-fpack-struct=4294967296" },
         { "-fshort-enums", "-fno-short-enums", false, NULL },
-        { "-fno-short-enums", "-fshort-enums", true, "-fshort-enums" },
-        { "-fpack-struct=2", "-fno-pack-struct", true, "-fpack-struct=2" },
+        { "-fno-short-enums", "-fshort-enums", false, NULL },
+        { "-fpack-struct=2", "-fno-pack-struct", false, NULL },
         { "-fpack-struct", "-fno-pack-struct", false, NULL },
         { "-fpack-struct", "-fpack-struct=0", false, NULL },
         { "-fpack-struct=0", "-fpack-struct", false, NULL },
         { "-fpack-struct=bad", "-fpack-struct=0", false, NULL },
         { "-fpack-struct=2", "-fpack-struct=0", false, NULL },
         { "-fpack-struct", "-fpack-struct=0x0", false, NULL },
-        { "-fpack-struct=0", "-fpack-struct=2", true, "-fpack-struct=2" },
+        { "-fpack-struct=0", "-fpack-struct=2", false, NULL },
     };
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(cases); i += 1)
     {
@@ -5661,8 +5661,7 @@ static void check_test_driver_layout_options(CheckTest* test, const char* clang,
     char* const syntax[] = { (char*)executable, "check", "-fsyntax-only", "-fshort-enums", source, NULL };
     char* text = NULL;
     const int syntax_status = check_test_driver_spawn(syntax, &text);
-    check_test_expect(test, syntax_status == 1 && text != NULL && strstr(text, "-fshort-enums") != NULL,
-                      "the check command refuses unsupported layout options");
+    check_test_expect(test, syntax_status == 0, "the check command takes a layout option both pipelines implement (#4251)");
     free(text);
     char* const preprocess[] = { (char*)executable, "-E", "-fshort-enums", "-fpack-struct=2", source, NULL };
     text = NULL;

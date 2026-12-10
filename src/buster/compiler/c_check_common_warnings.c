@@ -7338,7 +7338,7 @@ static void check_common_string_plus_int(const Parser* parser, Preprocessor* pp,
             const uint64_t mark = scratch->length;
             const String8 written = check_semantic_token(parser, pp, character, scratch);
             const CheckLiteral literal = check_literal_character_by((const uint8_t*)written.pointer, (uint32_t)written.length,
-                pp->options.language.standard >= 2023, pp->options.predefines.char_unsigned, true);
+                pp->options.language.standard >= 2023, pp->options.predefines.char_unsigned, true, pp->options.predefines.short_wchar);
             // Clang calls a value fitting one byte 'char', except for a UTF-8 literal's own unsigned char type. A
             // multi-character or wide literal whose value does not fit keeps its type; an ordinary negative byte too.
             const TypeId type = literal.integer <= UINT8_MAX && literal.type != BUSTER_TYPE_UCHAR ? BUSTER_TYPE_CHAR : literal.type;

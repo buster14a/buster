@@ -283,8 +283,9 @@ static const OptionTestCase option_test_cases[] = {
     { { "-c", "empty.c", "-o", "out.o", "-fvisibility=hidden" }, 0, NULL, NULL, "", NULL, NULL },
     { { "-c", "empty.c", "-o", "out.o", "-ffunction-sections" }, 1, NULL, NULL, "error: unsupported code generation option '-ffunction-sections'\n", NULL, NULL },
     { { "-fsyntax-only", "empty.c", "-fvisibility" }, 1, NULL, NULL, "error: unsupported code generation option '-fvisibility'\n", NULL, NULL },
-    { { "-fsyntax-only", "empty.c", "-fshort-enums" }, 1, NULL, NULL, "error: unsupported option '-fshort-enums' (the checker does not implement its ABI layout)\n", NULL, NULL },
+    { { "-fsyntax-only", "empty.c", "-fshort-enums" }, 0, NULL, NULL, "", NULL, NULL },
     { { "-fsyntax-only", "empty.c", "-fpack-struct=x" }, 1, NULL, NULL, "error: unsupported option '-fpack-struct=x' (the checker does not implement its ABI layout)\n", NULL, NULL },
+    { { "-fsyntax-only", "empty.c", "-fpack-struct=3" }, 1, NULL, NULL, "error: unsupported option '-fpack-struct=3' (the checker does not implement its ABI layout)\n", NULL, NULL },
 };
 
 // The text of the file at `path`, malloc'd (the caller's to free), or null.
