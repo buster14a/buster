@@ -3006,7 +3006,10 @@ static TypeId check_constant_control_type(CheckInputReader* reader, const CheckV
     const uint8_t kind = type_kind(reader->types, type);
     if (type_kind_is_array(kind))
     {
-        type = check_input_type_result(reader, type_pointer(reader->types, type_element(reader->types, type)));
+        // The array's qualifiers are its element's (C23 6.7.4.1), which the lvalue conversion above dropped with the
+        // array's: a `const char[2]` decays to `const char *` (#4743).
+        const TypeId element = type_element(reader->types, type) | type_qualifiers(value->type);
+        type = check_input_type_result(reader, type_pointer(reader->types, element));
     }
     else if (kind == BUSTER_TYPE_KIND_FUNCTION)
     {

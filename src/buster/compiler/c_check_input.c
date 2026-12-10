@@ -10810,8 +10810,10 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                 bool variable_bounds = false;
                 bool array_storage = true;
                 bool fold_storage = false;
+                bool static_folds = false;
                 for (uint32_t part = frame->first; part != BUSTER_CHECK_NONE;)
                 {
+                    static_folds |= parts[part].static_fold != 0;
                     array_errors |= type_kind_is_array(parts[part].kind) && parts[part].bound_report != BUSTER_CHECK_NONE;
                     array_zeros |= parts[part].zero_length;
                     variable_bounds |= parts[part].misplaced_bound || parts[part].kind == BUSTER_TYPE_KIND_VARIABLE_ARRAY;
@@ -10823,7 +10825,8 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                     part = next;
                 }
                 array_errors &= array_zeros;
-                if (reader->declarator_storage == C_NAME_STATIC && !frame->parameter_context)
+                // (A block's automatic object with an initializer folds as a static one does: its parts' static_fold, #4743.)
+                if ((reader->declarator_storage == C_NAME_STATIC || static_folds) && !frame->parameter_context)
                 {
                     const bool fold_all = fold_storage && !variable_bounds;
                     for (uint32_t p = reverse; p != BUSTER_CHECK_NONE; p = parts[p].next)

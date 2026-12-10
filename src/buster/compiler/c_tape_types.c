@@ -1536,7 +1536,7 @@ typedef enum TapeAttributeAction
     TAPE_ATTRIBUTE_NONSTRING,
     TAPE_ATTRIBUTE_TYPE,       // a type's attribute the path has nothing to do for (may_alias, cdecl), #3820
     // (#4351: attributes whose arguments or subject clang checks, each ignored otherwise.)
-    TAPE_ATTRIBUTE_BARE,       // one that takes no arguments (unused, maybe_unused, noescape, ...)
+    TAPE_ATTRIBUTE_BARE,       // one that takes no arguments (unused, noescape, ...)
     TAPE_ATTRIBUTE_HOT,        // hot and cold: a function's alone (BUSTER_TAPE_ATTR_FUNCTION), and not together
     TAPE_ATTRIBUTE_COLD,
     TAPE_ATTRIBUTE_DIAGNOSE,   // error and warning: a function's alone, clang's error elsewhere; their strings not read
@@ -1715,6 +1715,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_attr_lookup(const TapeCC
                 if (len == 6u && memcmp(name, "malloc", 6u) == 0) { action = TAPE_ATTRIBUTE_MALLOC; }
                 else if (len == 4u && memcmp(name, "mode", 4u) == 0) { action = TAPE_ATTRIBUTE_MODE; }
                 else if (len == 9u && memcmp(name, "may_alias", 9u) == 0) { action = TAPE_ATTRIBUTE_TYPE; }
+                // (C23's [[maybe_unused]] alone: GNU's spelling is one clang doesn't know, -Wunknown-attributes, #4673.)
                 else if (len == 12u && memcmp(name, "maybe_unused", 12u) == 0) { action = TAPE_ATTRIBUTE_UNKNOWN; }
                 else if (len == 16u && memcmp(name, "min_vector_width", 16u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
                 else if (len == 8u && memcmp(name, "musttail", 8u) == 0) { action = TAPE_ATTRIBUTE_MUSTTAIL; }
@@ -2479,6 +2480,11 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                         action = tape_cc_attr_action(cc, cc->data[cc->pos]);
                     }
                     BUSTER_TAPE_STREAM_ATTRIBUTE(cc);
+                    if (action == TAPE_ATTRIBUTE_BARE)
+                    {
+                        // (The -Wall variants keep the unused attribute, #4673; the other units have no use for it.)
+                        BUSTER_TAPE_WALL_ATTRIBUTE(cc, attributes, cc->data[cc->pos]);
+                    }
                     cc->pos += 1;
                     if (action == UINT32_MAX)
                     {
@@ -3274,7 +3280,15 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
         case TAPE_KW_VOLATILE: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_VOLATILE) != 0); spec->flags |= BUSTER_TAPE_SPEC_VOLATILE; cc->pos += 1; break;
         case TAPE_KW_RESTRICT: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_RESTRICT) != 0); spec->flags |= BUSTER_TAPE_SPEC_RESTRICT; cc->pos += 1; break;
         case TAPE_KW_EXTENSION: cc->pos += 1; break;
-        case TAPE_KW_INLINE: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_INLINE) != 0); spec->flags |= BUSTER_TAPE_SPEC_INLINE; cc->inline_mark = cc->compiled->sym_count; cc->pos += 1; break;
+        case TAPE_KW_INLINE:
+            BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_INLINE) != 0);
+            spec->flags |= BUSTER_TAPE_SPEC_INLINE;
+            cc->inline_mark = cc->compiled->sym_count;
+            // `inline` without a storage class before it (not `static inline`): the declarations from here on are looked
+            // at for their inline definitions (tape_cc_declared_first, #4252).
+            cc->symbol_hooks |= spec->storage == TAPE_STORAGE_NONE ? BUSTER_TAPE_HOOK_INLINE : 0u;
+            cc->pos += 1;
+            break;
         case TAPE_KW_NORETURN:
             BUSTER_TAPE_SPEC_REPEAT(spec, (spec->attributes.flags & BUSTER_TAPE_ATTR_NORETURN_SPEC) != 0);
             spec->attributes.flags |= BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAPE_ATTR_NORETURN_SPEC;
@@ -6600,12 +6614,20 @@ static uint32_t tape_cc_enum_underlying(int64_t lowest, int64_t greatest)
 
 // An enum's body after its `{`: its enumerators bound, the `}` taken. Returns the enum's type. `*out_of_int` says whether
 // an enumerator leaves int, so that every enumerator takes the enum's type (clang's rule).
+// Whether a name's binding was made in the innermost block (c_tape_cc.c).
+static __attribute__((noinline, cold)) bool tape_cc_binding_in_block(const TapeCC* cc, uint32_t name);
+
 static uint32_t tape_cc_enum_body(TapeCC* cc, bool* out_of_int)
 {
     int64_t next = 0;
     int64_t lowest = 0;
     int64_t greatest = 0;
     bool implicit_past = false;
+    // An enumerator past INT64_MAX, an unsigned constant's or one counted on from it (linux/perf_event.h's
+    // `(__u64)-32`, #4252): clang's enum is unsigned long, where no enumerator is negative. `counting` says the one
+    // just read is (its bits are negative here: not the least and greatest values, which are the others').
+    bool past = false;
+    bool counting = false;
     bool any = false;
     bool running = true;
     while (running)
@@ -6634,8 +6656,10 @@ static uint32_t tape_cc_enum_body(TapeCC* cc, bool* out_of_int)
             TapeAttributes ignored = { 0 };
             tape_cc_attributes(cc, &ignored);
             // A name a file-scope declaration already has, an enumerator's among them, or a mode on an enumerator:
-            // clang's errors (#3820). (A block's enumerator may shadow an outer name: not looked at.)
-            if (__builtin_expect((cc->scope_depth == 0 && cc->bindings[ident].kind != TAPE_VALUE_NONE) || (ignored.mode | (ignored.flags & BUSTER_TAPE_ATTR_DEPRECATED)) != 0, 0))
+            // clang's errors (#3820). A block's enumerator may shadow an outer name, but not one of its own block's,
+            // a parameter's in a function's outermost block among them (#4713).
+            if (__builtin_expect((cc->bindings[ident].kind != TAPE_VALUE_NONE && (cc->scope_depth == 0 || tape_cc_binding_in_block(cc, ident))) ||
+                                     (ignored.mode | (ignored.flags & BUSTER_TAPE_ATTR_DEPRECATED)) != 0, 0))
             {
                 // (A deprecated one leaves where it is declared: wider than clang, which speaks where it is used.)
                 tape_cc_bail(cc, "an enumerator that redefines a name, or one with a mode or deprecated");
@@ -6645,18 +6669,17 @@ static uint32_t tape_cc_enum_body(TapeCC* cc, bool* out_of_int)
                 TapeConst value;
                 (void)tape_cc_const_int(cc, &value);
                 next = value.value;
-                if (value.is_unsigned && next < 0)
-                {
-                    tape_cc_bail(cc, "an enumerator past INT64_MAX");
-                }
+                counting = value.is_unsigned && next < 0;
             }
             else if (implicit_past)
             {
+                // (Counted past INT64_MAX or UINT64_MAX: clang's -Wenum-too-large.)
                 tape_cc_bail(cc, "an enumerator past INT64_MAX");
             }
-            lowest = next < lowest ? next : lowest;
-            greatest = next > greatest ? next : greatest;
-            *out_of_int = *out_of_int || next < -0x80000000ll || next > 0x7fffffffll;
+            past = past || counting;
+            lowest = !counting && next < lowest ? next : lowest;
+            greatest = !counting && next > greatest ? next : greatest;
+            *out_of_int = *out_of_int || counting || next < -0x80000000ll || next > 0x7fffffffll;
             // An enumerator's type is its enum's enumerators' type (TapeCC.enum_constant), which tape_cc_enum_retype
             // gives the enum's integer type once the body is read when a value leaves int.
             const uint32_t type = cc->enum_constant != 0 ? cc->enum_constant : BUSTER_TAPE_T_INT;
@@ -6669,7 +6692,7 @@ static uint32_t tape_cc_enum_body(TapeCC* cc, bool* out_of_int)
 #if BUSTER_TAPE_DWARF
             tape_dwarf_enumerator(cc, cc->dwarf->enum_open, ident, next);
 #endif
-            implicit_past = next == INT64_MAX;
+            implicit_past = next == (counting ? -1 : INT64_MAX);
             next = (int64_t)((uint64_t)next + 1u);
             if (!tape_cc_accept(cc, TAPE_COMMA) && tape_cc_peek(cc, 0) != TAPE_RBRACE)
             {
@@ -6678,7 +6701,12 @@ static uint32_t tape_cc_enum_body(TapeCC* cc, bool* out_of_int)
             }
         }
     }
-    return tape_cc_enum_underlying(lowest, greatest);
+    // (A negative enumerator with one past INT64_MAX: clang's -Wenum-too-large.)
+    if (__builtin_expect(past && lowest < 0, 0))
+    {
+        tape_cc_bail(cc, "an enum with an enumerator past INT64_MAX and a negative one");
+    }
+    return past ? BUSTER_TAPE_T_ULONG : tape_cc_enum_underlying(lowest, greatest);
 }
 
 // For a packed enum the enumerators may select a char or short. Use signed types if any is negative.
@@ -6738,7 +6766,8 @@ static __attribute__((noinline)) uint32_t tape_cc_enum_definition(TapeCC* cc, ui
         tape_cc_bail_warning(cc, "a weak attribute on a tag (-Wignored-attributes)");
     }
     const uint32_t count = cc->enum_value_count - first;
-    if ((attributes->flags & BUSTER_TAPE_ATTR_PACKED) != 0 && count != 0 && cc->bail == NULL)
+    // (An enum that is unsigned long already, as one past INT64_MAX is, whose values read as signed here, stays so.)
+    if ((attributes->flags & BUSTER_TAPE_ATTR_PACKED) != 0 && count != 0 && cc->bail == NULL && *underlying != BUSTER_TAPE_T_ULONG)
     {
         *underlying = tape_cc_packed_enum_type(cc->enum_values + first, count);
     }
@@ -6776,6 +6805,7 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
 #endif
     uint32_t staged = 0;
     uint32_t depth = 0;            // open record definitions
+    uint32_t defined = 0;          // the record whose body closed last: a member declaration's own (#4685)
     TapeSpec spec;
     memset(&spec, 0, sizeof(spec));
     bool any = false;
@@ -6977,10 +7007,12 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
             }
             else
             {
-                // `struct x;` alone declares the tag in this scope.
+                // `struct x;` alone declares the tag in this scope: a new, incomplete type in a block where an outer
+                // scope has the tag (whether it declares is read before the tag's own bit is set, #4713).
+                const bool declares = depth == 0 && spec.bits == 0 && spec.storage == 0 && tape_cc_peek(cc, 0) == TAPE_SEMI;
                 spec.flags |= BUSTER_TAPE_SPEC_TAGGED;
                 spec.bits |= BUSTER_TAPE_SPEC_OTHER;
-                spec.type = tape_cc_record_tag(cc, tag, is_union, depth == 0 && spec.bits == 0 && spec.storage == 0 && tape_cc_peek(cc, 0) == TAPE_SEMI);
+                spec.type = tape_cc_record_tag(cc, tag, is_union, declares);
             }
         }
         else if (depth == 0)
@@ -7082,6 +7114,7 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                 spec = f->outer;
                 spec.bits |= BUSTER_TAPE_SPEC_OTHER;
                 spec.type = f->type;
+                defined = f->type;
                 spec.flags = (uint8_t)((spec.flags & ~(BUSTER_TAPE_SPEC_TAGGED | BUSTER_TAPE_SPEC_ENUMERATORS)) | (cc->types[f->type >> BUSTER_TAPE_TYPE_SHIFT].tag != 0 ? BUSTER_TAPE_SPEC_TAGGED : 0u));
                 any = true;
                 depth -= 1;
@@ -7124,9 +7157,11 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                 {
                     // No declarator: an anonymous record's members are this record's, and an untagged enum declares
                     // its constants. Anything else declares nothing, a tagged record's or enum's definition too
-                    // (-Wmissing-declarations, #3820).
+                    // (-Wmissing-declarations, #3820), and a typedef's name for an untagged record: the record must be
+                    // defined in this declaration (its body the last to close), as clang asks without -fms-extensions
+                    // (#4685).
                     const bool anonymous = tape_cc_class(cc, member_base) == TAPE_CLASS_RECORD && cc->types[member_base >> BUSTER_TAPE_TYPE_SHIFT].tag == 0 &&
-                                           (member_base & BUSTER_TAPE_TYPE_DEPTH) == 0;
+                                           (member_base & BUSTER_TAPE_TYPE_DEPTH) == 0 && (member_base >> BUSTER_TAPE_TYPE_SHIFT) == (defined >> BUSTER_TAPE_TYPE_SHIFT);
                     if (!anonymous)
                     {
                         if ((spec.flags & BUSTER_TAPE_SPEC_ENUMERATORS) == 0)
