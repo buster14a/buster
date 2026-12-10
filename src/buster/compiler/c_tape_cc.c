@@ -3159,6 +3159,21 @@ static __attribute__((noinline, cold)) void tape_cc_init_range(TapeCC* cc, TapeI
     }
 }
 
+// Whether the token before an initializer list's element separates it, 1 or 0: the list's `{`, a comma, or a run of
+// bytes (TAPE_RAW_BYTES ends with its comma). A comma after one of them has no element before it (#4709). At a
+// window's first token the window doesn't say: 2, which neither test takes. One test without a branch before it.
+static inline uint32_t tape_cc_init_separated(const TapeCC* cc)
+{
+    const uint32_t previous = cc->kinds[cc->pos - (uint32_t)(cc->pos != 0)];
+    return ((uint32_t)(previous == TAPE_COMMA) | (uint32_t)(previous == TAPE_LBRACE) | (uint32_t)(previous == TAPE_RAW_BYTES)) | ((uint32_t)(cc->pos == 0) << 1);
+}
+
+// An initializer list's element without a comma before it, or a comma without an element (#4709).
+static __attribute__((noinline, cold)) void tape_cc_init_separator(TapeCC* cc)
+{
+    tape_cc_bail(cc, "an initializer list's elements without a comma between them, or an empty element");
+}
+
 static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t type, uint32_t* count)
 {
     const uint32_t cls = tape_cc_class(cc, type);
@@ -3262,6 +3277,12 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
             }
             else if (kind == TAPE_COMMA)
             {
+                // (One after the list's `{` or after another comma, `{ , 1 }` or `{ 1,, 2 }`: clang's "expected
+                // expression", #4709. A window that starts at it doesn't say.)
+                if (__builtin_expect(tape_cc_init_separated(cc) == 1u, 0))
+                {
+                    tape_cc_init_separator(cc);
+                }
                 cc->pos += 1;
             }
             else if (kind == TAPE_EOF)
@@ -3270,6 +3291,12 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
             }
             else
             {
+                // (An element starts after the list's `{` or a comma: after another, `{ 1 2 }` or `{ {1} {2} }`, it is
+                // clang's "expected '}'", #4709. A window that starts at it doesn't say.)
+                if (__builtin_expect(tape_cc_init_separated(cc) == 0u, 0))
+                {
+                    tape_cc_init_separator(cc);
+                }
                 bool designated = false;
                 if (kind == TAPE_DOT || kind == TAPE_LBRACKET)
                 {
@@ -5286,7 +5313,7 @@ static __attribute__((noinline, cold)) void tape_cc_overaligned_local(TapeCC* cc
         const int32_t address_slot = -(int32_t)slot;
         cc->locals = (int32_t)frame;
         const int32_t room = -cc->locals;
-        cc->frame_max = cc->locals > cc->frame_max ? cc->locals : cc->frame_max;
+        cc->frame_max = (uint32_t)cc->locals > (uint32_t)cc->frame_max ? cc->locals : cc->frame_max;
         cc->temps = cc->temps < cc->locals ? cc->locals : cc->temps;
         tape_cc_aligned_address(cc, address_slot, room, align);
         tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_IND_SLOT, .sym = (uint32_t)address_slot });
@@ -5310,7 +5337,7 @@ static int32_t tape_cc_block_slot(TapeCC* cc, uint32_t size, uint32_t align)
     const uint32_t at = ((uint32_t)cc->temps + size + a - 1u) & ~(a - 1u);
     cc->locals = (int32_t)at;
     cc->temps = (int32_t)at;
-    if (cc->temps > cc->frame_max)
+    if ((uint32_t)cc->temps > (uint32_t)cc->frame_max)
     {
         cc->frame_max = cc->temps;
     }
@@ -5371,6 +5398,11 @@ static TapeExprState tape_cc_compound_elements(TapeCC* cc)
         }
         else if (kind == TAPE_COMMA)
         {
+            // (As an initializer's: a comma after the list's `{` or another comma, #4709.)
+            if (__builtin_expect(tape_cc_init_separated(cc) == 1u, 0))
+            {
+                tape_cc_init_separator(cc);
+            }
             cc->pos += 1;
         }
         else if (kind == TAPE_EOF)
@@ -5379,6 +5411,11 @@ static TapeExprState tape_cc_compound_elements(TapeCC* cc)
         }
         else
         {
+            // (And an element after another without a comma, #4709.)
+            if (__builtin_expect(tape_cc_init_separated(cc) == 0u, 0))
+            {
+                tape_cc_init_separator(cc);
+            }
             if ((kind == TAPE_DOT || kind == TAPE_LBRACKET) && frames[0].is_array && tape_cc_class(cc, c->type) != TAPE_CLASS_ARRAY)
             {
                 tape_cc_bail(cc, "a designator in a scalar's compound literal");
@@ -6892,6 +6929,12 @@ static __attribute__((noinline, cold)) bool tape_cc_block_again(TapeCC* cc, uint
 static __attribute__((noinline, cold)) void tape_cc_thread_declaration(TapeCC* cc, const TapeSpec* spec, bool local)
 {
     bool more = tape_cc_peek(cc, 0) != TAPE_SEMI;
+    if (!more)
+    {
+        // `int _Thread_local;`, `typedef int thread_local;`: clang's -Wmissing-declarations, or its error where
+        // typedef is there too (#4716).
+        tape_cc_bail(cc, "a declaration that declares nothing, or a tag's with a storage class or a qualifier");
+    }
     while (more && cc->bail == NULL)
     {
         TapeDeclarator declarator;
@@ -7182,6 +7225,7 @@ static bool tape_cc_raw_skip_attrs(const TapeCC* cc, const uint8_t* kinds, const
                         case TAPE_ATTRIBUTE_ARTIFICIAL:
                         case TAPE_ATTRIBUTE_NONSTRING:
                         case TAPE_ATTRIBUTE_TYPE:
+                        case TAPE_ATTRIBUTE_RETURNS_NONNULL:
                         case TAPE_ATTRIBUTE_BARE:
                         case TAPE_ATTRIBUTE_HOT:
                         case TAPE_ATTRIBUTE_COLD:
@@ -8403,7 +8447,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                     const uint32_t room = (size & ~homed) | (1u & homed);
                     const uint32_t room_align = (align & ~homed) | (1u & homed);
                     cc->locals = (int32_t)(((uint32_t)cc->locals + room + room_align - 1u) & ~(room_align - 1u));
-                    if (cc->locals > cc->frame_max)
+                    if ((uint32_t)cc->locals > (uint32_t)cc->frame_max)
                     {
                         cc->frame_max = cc->locals;
                     }
@@ -8468,7 +8512,8 @@ static bool tape_cc_declaration(TapeCC* cc)
                         const uint32_t aggregate = (uint32_t)(cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_RECORD) & (cc->init_runtime ^ 1u);
                         const uint32_t constant = (uint32_t)((element & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_BASE_QUALIFIERS)) == BUSTER_TAPE_TYPE_CONST);
                         cc->bindings[name].sym |= constant * (scalar | aggregate) * BUSTER_TAPE_LOCAL_CONST_ZERO |
-                                                  constant * BUSTER_TAPE_LOCAL_CONST_KNOWN;
+                                                  constant * BUSTER_TAPE_LOCAL_CONST_KNOWN |
+                                                  constant * (cc->init_runtime ^ 1u) * BUSTER_TAPE_LOCAL_CONST_FOLDED;
                     }
                 }
             }
@@ -8783,7 +8828,7 @@ static uint32_t tape_cc_condition(TapeCC* cc)
                         ((cls >= TAPE_CLASS_I32 && cls <= TAPE_CLASS_U64) || cls == TAPE_CLASS_PTR) &&
                         tape_cc_class(cc, y->type) == cls &&
                         (x->type == y->type || (cls != TAPE_CLASS_PTR && x->type < BUSTER_TAPE_ENUM_HANDLE && y->type < BUSTER_TAPE_ENUM_HANDLE) ||
-                         (cls == TAPE_CLASS_PTR && (x->type & ~BUSTER_TAPE_TYPE_CONST) == (y->type & ~BUSTER_TAPE_TYPE_CONST))))
+                         (cls == TAPE_CLASS_PTR && (x->type & BUSTER_TAPE_TYPE_DEPTH) == 1u && (x->type & ~BUSTER_TAPE_TYPE_CONST) == (y->type & ~BUSTER_TAPE_TYPE_CONST))))
                     {
                         const bool wide = tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE);
                         const bool is_signed = tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED);
@@ -8867,7 +8912,7 @@ static uint32_t tape_cc_condition(TapeCC* cc)
                              ((mcls >= TAPE_CLASS_I32 && mcls <= TAPE_CLASS_U64) || mcls == TAPE_CLASS_PTR) &&
                              tape_cc_class(cc, y->type) == mcls &&
                              (mtype == y->type || (mcls != TAPE_CLASS_PTR && mtype < BUSTER_TAPE_ENUM_HANDLE && y->type < BUSTER_TAPE_ENUM_HANDLE) ||
-                              (mcls == TAPE_CLASS_PTR && (mtype & ~BUSTER_TAPE_TYPE_CONST) == (y->type & ~BUSTER_TAPE_TYPE_CONST))))
+                              (mcls == TAPE_CLASS_PTR && (mtype & BUSTER_TAPE_TYPE_DEPTH) == 1u && (mtype & ~BUSTER_TAPE_TYPE_CONST) == (y->type & ~BUSTER_TAPE_TYPE_CONST))))
                     {
                         const bool wide = tape_class_in(mcls, BUSTER_TAPE_CLASSES_WIDE);
                         const bool is_signed = tape_class_in(mcls, BUSTER_TAPE_CLASSES_SIGNED);
@@ -10654,6 +10699,7 @@ static void tape_cc_return_value(TapeCC* cc)
     cc->pos += 1;
     cc->stack_arm = false;
     cc->slot_regs = 0;
+    cc->stack_cast = false;
     if (__builtin_expect(cc->function_noreturn, 0))
     {
         // A noreturn function's return, wherever it is (-Winvalid-noreturn, #3820).
@@ -10734,7 +10780,11 @@ static void tape_cc_return_value(TapeCC* cc)
         // The address of an object in this frame (`&x`, a parameter's, a compound literal's, a local array's decay), or a
         // conditional with one as an arm (cc->stack_arm): clang's -Wreturn-stack-address (#4331). A pointer's conversion or
         // arithmetic keeps the address, so it is the same test.
-        if (__builtin_expect(result_class == TAPE_CLASS_PTR && (cc->stack_arm || cc->slot_regs != 0 || v->kind == TAPE_VALUE_ADDR_LOCAL || (v->kind == TAPE_VALUE_LOCAL && tape_cc_class(cc, v->type) == TAPE_CLASS_ARRAY)), 0))
+        // (An integer's return of one, `return (long)&x;`, is clang's too, #4730.)
+        if (__builtin_expect((result_class == TAPE_CLASS_PTR || result_class == TAPE_CLASS_I64 || result_class == TAPE_CLASS_U64) &&
+                                 (cc->stack_arm || (cc->stack_cast && (cc->last & BUSTER_TAPE_LAST_CAST) != 0) ||
+                                  (result_class == TAPE_CLASS_PTR && cc->slot_regs != 0) || v->kind == TAPE_VALUE_ADDR_LOCAL ||
+                                  (v->kind == TAPE_VALUE_LOCAL && tape_cc_class(cc, v->type) == TAPE_CLASS_ARRAY)), 0))
         {
             tape_cc_bail_warning(cc, "the address of stack memory returned (-Wreturn-stack-address)");
         }
@@ -10957,7 +11007,7 @@ static inline __attribute__((always_inline)) bool tape_cc_declaration_local_fast
                     const uint32_t room = (size & ~homed) | (1u & homed);
                     const uint32_t room_align = (align & ~homed) | (1u & homed);
                     cc->locals = (int32_t)(((uint32_t)cc->locals + room + room_align - 1u) & ~(room_align - 1u));
-                    if (cc->locals > cc->frame_max)
+                    if ((uint32_t)cc->locals > (uint32_t)cc->frame_max)
                     {
                         cc->frame_max = cc->locals;
                     }
@@ -11085,7 +11135,7 @@ static __attribute__((noinline)) void tape_cc_for_head(TapeCC* cc)
                         ((cls >= TAPE_CLASS_I32 && cls <= TAPE_CLASS_U64) || cls == TAPE_CLASS_PTR) &&
                         tape_cc_class(cc, y->type) == cls &&
                         (x->type == y->type || (cls != TAPE_CLASS_PTR && x->type < BUSTER_TAPE_ENUM_HANDLE && y->type < BUSTER_TAPE_ENUM_HANDLE) ||
-                         (cls == TAPE_CLASS_PTR && (x->type & ~BUSTER_TAPE_TYPE_CONST) == (y->type & ~BUSTER_TAPE_TYPE_CONST))))
+                         (cls == TAPE_CLASS_PTR && (x->type & BUSTER_TAPE_TYPE_DEPTH) == 1u && (x->type & ~BUSTER_TAPE_TYPE_CONST) == (y->type & ~BUSTER_TAPE_TYPE_CONST))))
                     {
                         const bool wide = tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE);
                         const bool is_signed = tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED);
@@ -11479,7 +11529,7 @@ static __attribute__((noinline)) void tape_cc_parameters(TapeCC* cc, const TapeT
         cc->va_fp = xmm;
         cc->va_stack = stack;
     }
-    if (cc->locals > cc->frame_max)
+    if ((uint32_t)cc->locals > (uint32_t)cc->frame_max)
     {
         cc->frame_max = cc->locals;
     }
@@ -12719,7 +12769,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                         tape_cc_flags_to_reg(cc, v);
                     }
                     cc->locals = (int32_t)(((uint32_t)cc->locals + 8u + 7u) & ~7u);
-                    if (cc->locals > cc->frame_max)
+                    if ((uint32_t)cc->locals > (uint32_t)cc->frame_max)
                     {
                         cc->frame_max = cc->locals;
                     }
@@ -13164,6 +13214,13 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     if (__builtin_expect(cc->home_used < cc->home_count, 0))
     {
         homes = tape_cc_homes_trim(cc);
+    }
+    // A frame of 2 GiB or more leaves (#4684): its size is a sign-extended 32-bit immediate and its objects' places
+    // 32-bit displacements below rbp. (Every growth of the frame raises frame_max, compared unsigned: each object is
+    // below 2 GiB, so the sum can't pass 4 GiB unseen.)
+    if (__builtin_expect((uint64_t)(uint32_t)cc->frame_max + cc->out_args_max + 15u > (uint64_t)INT32_MAX, 0))
+    {
+        tape_cc_bail(cc, "a frame of 2 GiB or more, which 32-bit displacements can't address");
     }
     // (The saves took the frame's first 8 bytes a home.)
     const uint32_t frame = (((uint32_t)cc->frame_max + cc->out_args_max + 15u) & ~15u) - 8u * homes;
