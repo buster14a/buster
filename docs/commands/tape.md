@@ -129,6 +129,20 @@ rule the full pipeline's, which lists nothing for it; `-o -` writes the object t
 driver's arenas under `--tape` (its text doesn't fit the lean ones). `test-tape`'s `tape_test_standard_streams`
 compiles both ways, with and without `-MD`, against the full pipeline's rules, and runs the objects.
 
+Already-preprocessed input (a `.i` by suffix, never `-x c`'s) is the path's too (#4251), in the front's
+preprocessed mode (`CTapeRequest.preprocessed`, `front_line_marker`): no predefines (and no `--predefines` file),
+command-line macros, forced includes or builtin macros reach it, so a macro's name there is a plain identifier, as
+the full pipeline keeps it, and the generator leaves the unit for the full pipeline to name it. Line markers
+(`# NUMBER "NAME" FLAGS`) are taken as `#line` is, with flag 3's system-header region marked on the tokens that
+follow it (`front_sys_note`); `#line` and `#pragma` keep their ordinary handling, and every other named directive
+(`#define`, `#include`, a conditional) leaves the unit, whose directives the full pipeline still runs. A unit of
+several inputs keeps its preprocessed ones on the full pipeline (`check_units_tape`), and a lane's cached compile
+never takes one, whose snapshot carries an earlier unit's macro table. An assembly input (`.S`, `.s`) never
+reaches the path: a single input goes to it only as C, and each of several by its own kind, so `options.assembly`
+needed no term at the gate. `test-tape`'s `tape_test_preprocessed` holds the markers, a system region, the
+identifier forms, `-x c`'s override, a warning at a marker, `-g -MD` against `--no-tape`'s rule, and a `.S` unit
+the driver-assembler writes with no bail line.
+
 An output file with other names is replaced, not written through (#4735): a hard link of the old object keeps it, a
 source hard-linked to the output stays the source, and a symbolic link becomes the object with its target left alone,
 as the full pipeline (`executable_open`) and clang leave them; a file of one name is written over in place.
