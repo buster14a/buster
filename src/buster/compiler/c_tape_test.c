@@ -11800,9 +11800,13 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
 // The warning options the path takes (#4250, check_driver_tape_classify): the ones that only change a printed
 // diagnostic's severity (-Werror, -Wno-error, -Wno-error= of a known group, -Werror= of one -Wall or -Wextra holds, not
 // beside -w), -Wall, -Wextra and -W, -WNAME of a group either holds, -Wno-NAME of a known group, and -Wpedantic,
-// -pedantic, -pedantic-errors, -Wformat=2 and -Wformat-nonliteral (#4648) leave the path its units; -Werror= of a group
-// neither holds or of a family the full pipeline doesn't implement, beside -w, -Wno-error= or -Wno- of an unknown name,
-// -Weverything, -Wsystem-headers and a group neither holds leave a unit to the full pipeline before the path reads it. A
+// -pedantic, -pedantic-errors, -Wformat=2 and -Wformat-nonliteral (#4648) leave the path its units, as do the more
+// groups of #4648 they now take (check_driver_tape_taken: -WNAME and -Werror= of them, probe-verified), the driver
+// options with a value (-Wframe-larger-than= and its kin, which the full pipeline prints nothing for). -Werror= of a
+// group neither holds nor is taken or of a family the full pipeline doesn't implement, beside -w, -Wno-error= or
+// -Wno- of an unknown name,
+// -Weverything, -Wmissing-variable-declarations and a group neither holds leave a unit to the full pipeline before
+// the path reads it. A
 // unit with a warning one of them turns on is the full pipeline's either way, but one the -Wall variant that reports
 // says as a warning (#4647, an unused parameter: not beside -Werror or -Werror=unused-parameter, nor where a family of
 // the reporting variant is off).
@@ -11813,6 +11817,11 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
 #define BUSTER_TAPE_TEST_UNUSED "int twice(int x) { int unused; return x + x; }\n"
 #define BUSTER_TAPE_TEST_PARAMETER "int first(int x, int y) { return x; }\n"
 #define BUSTER_TAPE_TEST_ZERO "struct zero { int n; int items[0]; };\nint count(struct zero* z) { return z->n; }\n"
+#define BUSTER_TAPE_TEST_ADDRESS "int value; int check(void) { return &value == 0; }\n"
+#define BUSTER_TAPE_TEST_RANGE "int items[3] = { [0 ... 2] = 1 };\n"
+#define BUSTER_TAPE_TEST_BIGFRAME "int frame(void) { char buffer[64]; buffer[0] = 1; return buffer[0]; }\n"
+#define BUSTER_TAPE_TEST_EMPTY "struct empty { };\n"
+#define BUSTER_TAPE_TEST_TYPEDEF "int twice(int x) { typedef int number; return x + x; }\n"
 #define BUSTER_TAPE_TEST_NARROWED "char narrowed(void) { return 300; }\n"
 #define BUSTER_TAPE_TEST_REARMED "#pragma clang diagnostic warning \"-Wconstant-conversion\"\nchar narrowed(void) { return 300; }\n"
 #define BUSTER_TAPE_TEST_INTEGER "int* made(void) { return 1; }\n"
@@ -11867,7 +11876,27 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
         { { "-Wall" }, BUSTER_TAPE_TEST_ZERO, 0 },
         { { "-Wconversion" }, BUSTER_TAPE_TEST_CLEAN, 2 },
         { { "-Wno-nonesuch" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        // -Wsystem-headers stays the full pipeline's (#4648): under it clang's headers' -Wgcc-compat prints there
+        // (tests/peak-rss.c's differential), and the path has no check for an attribute in that position yet.
         { { "-Wsystem-headers" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        // More groups neither -Wall nor -Wextra holds (#4648): -WNAME and -Werror=NAME of them leave the path its
+        // clean units and leave a unit the full pipeline prints for; groups with no check stay the full pipeline's.
+        { { "-Waddress" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Waddress" }, BUSTER_TAPE_TEST_ADDRESS, 1 },
+        { { "-Werror=address" }, BUSTER_TAPE_TEST_ADDRESS, 1 },
+        { { "-Werror=gnu-empty-struct" }, BUSTER_TAPE_TEST_EMPTY, 1 },
+        { { "-Wmost" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wunused-local-typedefs" }, BUSTER_TAPE_TEST_TYPEDEF, 1 },
+        { { "-Wmissing-variable-declarations" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        { { "-Werror=missing-variable-declarations" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        { { "-Wgnu" }, BUSTER_TAPE_TEST_RANGE, 1 },
+        { { "-Wgnu-designator" }, BUSTER_TAPE_TEST_RANGE, 1 },
+        { { "-Wpedantic" }, BUSTER_TAPE_TEST_RANGE, 0 },
+        // The driver options with a value (#4648): the full pipeline prints nothing for them, a big frame included.
+        { { "-Wframe-larger-than=16" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wframe-larger-than=16" }, BUSTER_TAPE_TEST_BIGFRAME, 0 },
+        { { "-Wlarger-than=16" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wundef-prefix=FOO_" }, BUSTER_TAPE_TEST_CLEAN, 0 },
         // A default warning the command can't print leaves no unit (#4733, CTapeRequest.quiet_families): -w,
         // -Wno-everything, -Wno- of its group or a parent's; another's -Wno- doesn't, nor a pragma that turns it back on;
         // and an error by default (-Wint-conversion's) leaves under -w too.
@@ -11884,6 +11913,11 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
 #undef BUSTER_TAPE_TEST_UNUSED
 #undef BUSTER_TAPE_TEST_PARAMETER
 #undef BUSTER_TAPE_TEST_ZERO
+#undef BUSTER_TAPE_TEST_ADDRESS
+#undef BUSTER_TAPE_TEST_RANGE
+#undef BUSTER_TAPE_TEST_BIGFRAME
+#undef BUSTER_TAPE_TEST_EMPTY
+#undef BUSTER_TAPE_TEST_TYPEDEF
 #undef BUSTER_TAPE_TEST_NARROWED
 #undef BUSTER_TAPE_TEST_REARMED
 #undef BUSTER_TAPE_TEST_INTEGER

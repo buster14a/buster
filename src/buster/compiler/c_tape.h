@@ -276,6 +276,9 @@ struct CTapePiece
 #define BUSTER_C_TAPE_WALL_EMPTY_UNIT 0x200000u
 // -Wcomment's #4791 extension warning in c89 and C94: a file with a `//` comment, which the full pipeline warns of.
 #define BUSTER_C_TAPE_WALL_LINE_COMMENT 0x400000u
+// A GNU range designator (#4648): -Wgnu, -Wgnu-designator and -pedantic turn it on (not -Wpedantic, under which
+// the full pipeline is silent there).
+#define BUSTER_C_TAPE_WALL_GNU_RANGE 0x800000u
 
 // The warnings, on by default, the plain unit leaves a unit for which the command can't print (#4733,
 // CTapeRequest.quiet_families), a bit each: -w, -Wno-everything or a -Wno-NAME turns them off, and the unit stays where
