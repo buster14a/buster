@@ -1176,7 +1176,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 932 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 941 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`) compiles every C file
@@ -1197,7 +1197,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   engine took one and its fixture `tests/tape/type-constants/engine.c` one, 741 when its variable length arrays took
   13 and their fixture `tests/tape/variable-length-arrays/scopes.c` one, 783 when #4249's `typeof` and
   `__auto_type` took the rest, 36 of the units its inventory counted and its 4 `tests/tape/typeof/` fixtures among them,
-  and 932 now, with the batch merged after it: #4572's inline assembly, #4567's builtins, #4583's options and #4250's `-W` options stack, whose 47 `tests/tape/wall/` and `tests/tape/extra/` units say nothing without -Wall or -Wextra) and c-testsuite's programs at 0 and 198 (197 until #4244's variable length arrays took `00207.c`): since step 1's checks
+  and 941 now (932 until #4244's specifier constants took 8 constant-expression units and its fixture `tests/tape/type-constants/specifiers.c`; with the batch merged after it at 932: #4572's inline assembly, #4567's builtins, #4583's options and #4250's `-W` options stack, whose 47 `tests/tape/wall/` and `tests/tape/extra/` units say nothing without -Wall or -Wextra) and c-testsuite's programs at 0 and 198 (197 until #4244's variable length arrays took `00207.c`): since step 1's checks
   (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
@@ -1224,7 +1224,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
   `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
   file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
-  path's -S text to its -c object") holds `tests/` at 0, 931 and 3 (782 until the batch after #4249, #4572's inline assembly, #4567's builtins, #4583's options and #4250's `-W` options stack, whose 47 `tests/tape/wall/` and `tests/tape/extra/` units say nothing without -Wall or -Wextra; 740 until #4249's `typeof` and `__auto_type`, 705 until #4351's attribute units, 708 after them, 710 until #4345's two, 724 until #4244's array sizes, 726 until its variable length arrays; an inline definition beside an external
+  path's -S text to its -c object") holds `tests/` at 0, 940 and 3 (931 until #4244's specifier constants; 782 until the batch after #4249, #4572's inline assembly, #4567's builtins, #4583's options and #4250's `-W` options stack, whose 47 `tests/tape/wall/` and `tests/tape/extra/` units say nothing without -Wall or -Wextra; 740 until #4249's `typeof` and `__auto_type`, 705 until #4351's attribute units, 708 after them, 710 until #4345's two, 724 until #4244's array sizes, 726 until its variable length arrays; an inline definition beside an external
   reference of its own name, `tests/driver/programs/inline-modes/direct-source.c`'s and since #4252
   `tests/tape/selfhost/elsewhere.c`'s, which took the third: two symbols of one name, which an assembler can't make,
   and since #4252
@@ -1414,16 +1414,28 @@ type names, which read specifiers and declarators, so **types never call the eng
   beside sizes whose skipped operands are constants, and static initializers, which may only fold) and four refusals.
   sqlite3.c's instrumented count (`compile-count.sh`) is the base's to the instruction.
 - **Fixed on the way**, each also wrong before in a function's body: `__alignof__` of a function is 4, as clang's (the
-  engine gave 1); the folder's `sizeof(L"hi")` counted bytes, not `wchar_t`s (it leaves the folder now); a parameter
+  engine gave 1); the folder's `sizeof(L"hi")` counted bytes, not `wchar_t`s (it left the folder then; the folder
+  counts its units since, above); a parameter
   list's comma after its `(` or after another comma (`int (*)(int, , int)`) is clang's error, which the path took; and
   `_Generic`'s associations and choice compare a function without a prototype with one as C does (`int (*)()` and
   `int (*)(double)` are compatible, so two such associations are clang's error), while a typedef's redefinition still
   asks for the same type.
-- **Still left:** constants read inside specifiers (an enumerator's value, a bit-field's width, an attribute's argument,
-  a member's array: a type ahead of enum bodies would be the way), type names' arrays, `__builtin_choose_expr` and
-  `__builtin_types_compatible_p` (the engine doesn't read them: #4243's `_Generic` row), C23's `[[...]]` attributes
-  after a declarator (#4245), compound literals in constants, reads of const objects' initializers
-  (`const int a[2] = {2, 5}; enum { E = a[1] }`), and what variable length arrays still leave (below).
+- **Constants inside specifiers** (#4244): the folder reads more of them itself, where types still never call the
+  engine: a `_Generic` whose controlling type it tracks exactly (a literal's, a cast's, `sizeof`'s, a lone floating
+  constant's; an enumerator's leaves, clang giving each enumerator its value's type where the path gives its enum's
+  until the body ends), `__builtin_choose_expr` and `__builtin_types_compatible_p` (the engine doesn't read them:
+  #4243's `_Generic` row), `sizeof` and `_Alignof` of a function type or name (1 and 4, as the engine gives them) and
+  of void (1 and 1), a type name's folded array sizes (`int[1 + 2]`, `int[sizeof(int[3])]`) and function types
+  (`int(int)`), joined and wide string literals in `sizeof`, and `offsetof`'s folded index. That is every enumerator's
+  value, bit-field's width, attribute's argument and member's array the folder reaches, through the one
+  `tape_cc_const_int` they all read by (`tests/tape/type-constants/specifiers.c`, its result clang's at `-O0` and
+  `-O2`, and two refusals for the shapes still left).
+- **Still left:** the specifier constants above that the folder doesn't track (a `_Generic` of an enumerator or of a
+  variable, a cast to a type name more than specifiers, pointers, function types and folded arrays), type names'
+  variable length arrays, `__builtin_choose_expr` and `__builtin_types_compatible_p` in expressions (the engine
+  doesn't read them there), C23's `[[...]]` attributes after a declarator (#4245), compound literals in constants,
+  reads of const objects' initializers (`const int a[2] = {2, 5}; enum { E = a[1] }`), and what variable length
+  arrays still leave (below).
 
 `test-tape`'s case "declarations' array sizes the folder leaves to the expression's engine" (`tests/tape/type-constants/engine.c`,
 its result clang's at `-O0`, at `-O2 -fwrapv` and under its undefined-behaviour sanitizer) runs them, and five refusals

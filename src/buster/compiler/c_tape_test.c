@@ -6204,6 +6204,16 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "enum E { A = 0xffffffff, B, C = _Generic(B, unsigned long: 2, default: 9) };\nlong run(long x)\n{\n    return x + C;\n}\n",
     },
     {
+        .name = "an enumerator's _Generic of one before it, whose controlling type the folder doesn't track (#4244)",
+        .source = "enum E { A = 3, B = _Generic(A, int: 5, default: 9) };\nlong run(long x)\n{\n    return x + B;\n}\n",
+        .reason = "a _Generic in a type's constant whose controlling type the folder doesn't track",
+    },
+    {
+        .name = "a const object's element in an enumerator, which the folder doesn't read (#4244)",
+        .source = "static const int tbl[2] = { 3, 7 };\nenum { E = tbl[1] };\nlong run(long x)\n{\n    return x + E + tbl[0];\n}\n",
+        .reason = "a name that isn't a constant inside a type's constant",
+    },
+    {
         .name = "a _Generic whose associations are compatible through a function without a prototype (#4244)",
         .source = "static char n[_Generic(0, int (*)(): 1, int (*)(double): 2, default: 0)];\nlong run(long x)\n{\n    return x + (long)sizeof n;\n}\n",
         .reason = "a _Generic association's type",
