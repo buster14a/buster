@@ -2197,6 +2197,11 @@ static __attribute__((noinline, cold)) bool tape_cc_tail_call(TapeCC* cc, TapeVa
     {
         tape_cc_bail(cc, "a musttail call of a function whose type isn't the caller's");
     }
+    else if ((cc->frame_rare & 2u) != 0)
+    {
+        // (Its callee would return to the caller's caller past the saves' loads, #4252.)
+        tape_cc_bail(cc, "a musttail call in a function of preserve_most's convention");
+    }
     else
     {
         if (through_pointer && callee->kind == TAPE_VALUE_REG)

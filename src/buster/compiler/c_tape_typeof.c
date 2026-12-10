@@ -93,6 +93,16 @@ static bool tape_cc_typeof_named(TapeCC* cc)
     return named;
 }
 
+// typeof of a preserve_most function's designator (#4252): its convention is its type's to clang, which the path's
+// function type doesn't keep, so what the typeof declares would be another function's.
+static __attribute__((noinline, cold)) void tape_cc_typeof_preserve_most(TapeCC* cc, const TapeValue* v)
+{
+    if ((v->kind == TAPE_VALUE_GLOBAL || v->kind == TAPE_VALUE_GLOBAL_GOT) && tape_cc_class(cc, v->type) == TAPE_CLASS_FUNCTION && tape_cc_preserve_most_of(cc, v->sym))
+    {
+        tape_cc_bail(cc, "typeof of a preserve_most function (#4252)");
+    }
+}
+
 // typeof or __auto_type among a declaration's specifiers, at the current token: a declared name's type, or the type
 // read ahead for it. Anything else leaves the unit.
 static __attribute__((noinline, cold)) TapeSpecStep tape_cc_typeof_specifier(TapeCC* cc, TapeSpec* spec, uint32_t kind)
@@ -123,6 +133,10 @@ static __attribute__((noinline, cold)) TapeSpecStep tape_cc_typeof_specifier(Tap
     else
     {
         const TapeValue* const binding = cc->bindings + cc->data[cc->pos + 2u];
+        if (cc->placed_count != 0)
+        {
+            tape_cc_typeof_preserve_most(cc, binding);
+        }
         spec->bits = BUSTER_TAPE_SPEC_OTHER;
         spec->type = binding->type;
         spec->own_const = (uint8_t)(binding->flags >> 7);
@@ -599,6 +613,10 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_typeof_close(TapeCC
     else
     {
         TapeValue* const v = cc->vtop;
+        if (cc->placed_count != 0)
+        {
+            tape_cc_typeof_preserve_most(cc, v);
+        }
         uint32_t own_const = 0;
         const uint32_t start = op->a;
         const uint32_t outer = op->b;

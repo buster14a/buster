@@ -2140,6 +2140,22 @@ is one test where the code is hot, without a branch inside, and a cold function 
   calls of their function (`tests/tape/library-builtins/floating.c` runs the four by the driver), and
   `__builtin_frame_address(0)` the machine's, of a level that is an integer constant expression and outside a constant
   one. `tests/tape/selfhost/builtin-bits.c` runs the counts and the frame's address.
+- **`preserve_most`** (#4252, part 4: `c_tape_base.c`'s and `c_tape_front.c`'s two functions): clang's convention,
+  which keeps every general register but r11 and the result's. The attribute is a function's alone, given at its first
+  declaration (a later one's alone is clang's error), and goes through the placed records (`tape_cc_placed`). A
+  definition's prologue stores rax (but where the result is there), rcx, rdx, rsi, rdi and r8 to r10 to slots below
+  the homes' saves (and the canary's), each return loads them before the homes' restores (`tape_cc_preserve_begin`,
+  `_exit`), and its FDE says each is saved from the stores' end (`tape_elf_fde_preserved`: an advance and a
+  `DW_CFA_offset` a register, up to 56 bytes). The frame's rarer parts, the protector's and these, are one test of a
+  byte at a function's start, each return and its end (`TapeCC.frame_rare`). A direct call is System V's and needs
+  nothing. Any other use of its designator leaves (the address's, a pointer's, `(*f)()`, `typeof`: clang keeps the
+  convention in the function's type, the path doesn't), as do a variadic function, a result rdx, x87 or a 32- or
+  64-byte vector holds, a musttail call in one, the attribute anywhere but a function's declaration, and a function in
+  `.rodata` (clang puts its code there). `tests/tape/selfhost/preserve-most.c` runs by the driver; `tape_test_preserve_most`
+  calls each of its functions from a probe that sets every general register, under the frame options (the protector,
+  `-fcf-protection`, patchable entries), and reads each FDE's rules against the prologue's stores and each return's
+  loads; `tests/tape/linked/preserve-most-*.c` cross clang's `-O2` callers, which keep values in the convention's
+  registers, with the unwinder's walk through the frames.
 - **The bootstrap's swaps, hints and streams** (#4252, part 5): `__builtin_bswap16`, `32` and `64` of an integer
   constant are a constant (an integer constant expression's too: `main_unit_types.c`'s `_Static_assert`s), its argument
   first converted to the swap's unsigned width. `__builtin_unpredictable` (bound late, `tape_cc_builtin_unpredictable`)

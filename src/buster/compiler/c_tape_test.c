@@ -10317,6 +10317,41 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
         { "the same of a cast through a typedef of a pointer (clang's error)", "-march=znver5", true,
           "#include <immintrin.h>\ntypedef char* bytes;\nlong run(long x) { __m512i a = _mm512_set1_epi32((int)x); return _mm512_reduce_add_epi32(_mm512_alignr_epi32(a, a, (long)(bytes)4)); }\n",
           "isn't an integer constant expression" },
+        // preserve_most (#4252): a function's, given at its first declaration; its direct calls are the path's, and any
+        // other use of its designator (clang keeps the convention in its type, the path doesn't) and the shapes whose
+        // registers the path's saves don't keep around leave.
+        { "preserve_most with arguments (clang's error)", "-march=x86-64-v4", true, "__attribute__((preserve_most(1))) void f(void) {}\n", "preserve_most with arguments" },
+        { "preserve_most on an object (-Wignored-attributes)", "-march=x86-64-v4", true, "__attribute__((preserve_most)) int x;\n", "on something that isn't a function" },
+        { "preserve_most on a function declared before without it (clang's error)", "-march=x86-64-v4", true,
+          "void f(void);\n__attribute__((preserve_most)) void f(void) {}\n", "declared before without it" },
+        { "a definition without preserve_most of a function declared with it, which keeps the convention", "-march=x86-64-v4", true,
+          "__attribute__((preserve_most)) long f(long a);\nlong f(long a) { return a * 2; }\nlong run(long x) { return f(x) + 1; }\n", NULL, 15 },
+        { "a pointer to a preserve_most function (clang's error: another type)", "-march=x86-64-v4", true,
+          "__attribute__((preserve_most)) void f(void) {}\nvoid g(void) { void (*p)(void) = f; p(); }\n", "the address of a preserve_most function" },
+        { "the address of a preserve_most function", "-march=x86-64-v4", true,
+          "__attribute__((preserve_most)) void f(void) {}\nvoid* g(void) { return (void*)&f; }\n", "the address of a preserve_most function" },
+        { "a call of a preserve_most function through its dereferenced designator", "-march=x86-64-v4", true,
+          "__attribute__((preserve_most)) void f(void) {}\nvoid g(void) { (*f)(); }\n", "the address of a preserve_most function" },
+        { "typeof of a preserve_most function", "-march=x86-64-v4", true, "__attribute__((preserve_most)) void f(void) {}\n__typeof__(f) h;\n", "typeof of a preserve_most function" },
+        { "a variadic preserve_most function", "-march=x86-64-v4", true, "__attribute__((preserve_most)) int f(int a, ...) { return a; }\n",
+          "the path doesn't keep the registers around" },
+        { "a preserve_most function returning long double", "-march=x86-64-v4", true, "__attribute__((preserve_most)) long double f(void) { return 1.0L; }\n",
+          "the path doesn't keep the registers around" },
+        { "a preserve_most function returning a record in two registers", "-march=x86-64-v4", true,
+          "struct R { long a, b; };\n__attribute__((preserve_most)) struct R f(void) { struct R r = { 1, 2 }; return r; }\n", "the path doesn't keep the registers around" },
+        { "a preserve_most function returning a complex double", "-march=x86-64-v4", true, "__attribute__((preserve_most)) _Complex double f(void) { return 1.0; }\n",
+          "the path doesn't keep the registers around" },
+        { "a preserve_most function returning a vector of 32 bytes", "-march=x86-64-v4", true,
+          "typedef double v4 __attribute__((vector_size(32)));\n__attribute__((preserve_most)) v4 f(void) { v4 v = { 1 }; return v; }\n", "the path doesn't keep the registers around" },
+        { "a musttail call in a preserve_most function (clang's error)", "-march=x86-64-v4", true,
+          "long h(long);\n__attribute__((preserve_most)) long f(long a) { __attribute__((musttail)) return h(a); }\n", "a musttail call in a function of preserve_most's convention" },
+        { "a function type with preserve_most in a typedef", "-march=x86-64-v4", true, "typedef void __attribute__((preserve_most)) fn(void);\nfn* p;\n",
+          "on something without static storage" },
+        { "a pointer to a function of preserve_most's convention", "-march=x86-64-v4", true, "void (__attribute__((preserve_most)) *p)(void);\n",
+          "on something that isn't a function" },
+        { "a parameter pointing to a function of preserve_most's convention", "-march=x86-64-v4", true,
+          "void f(__attribute__((preserve_most)) void (*p)(void)) { p(); }\n", "on something without static storage" },
+        { "a function in .rodata (clang puts its code there)", "-march=x86-64-v4", true, "__attribute__((section(\".rodata\"))) void f(void) {}\n", "a function in .rodata" },
         // -Wformat's `*` width and precision: an unsigned int's, a short's and a _Bool's are quiet, as clang is; a
         // long's is -Wformat's.
         { "a format's `*` width and precision of an unsigned int, an unsigned short and a _Bool", "-march=x86-64", false,
@@ -10525,6 +10560,8 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
         { "the same of another seed", "tests/tape/selfhost/reduce.c", -7, INT64_C(6627057994122145371) },
         { "x86 builtins' immediates of sizeof, _Alignof and unsigned and long constants", "tests/tape/selfhost/x86-immediates.c", 1, INT64_C(1003101201003) },
         { "the same of a negative value", "tests/tape/selfhost/x86-immediates.c", -3, INT64_C(-3008902803009) },
+        { "functions of clang's preserve_most convention", "tests/tape/selfhost/preserve-most.c", 1, INT64_C(53544176273) },
+        { "the same of another seed", "tests/tape/selfhost/preserve-most.c", -7, INT64_C(51425054525) },
     };
     bool ok = true;
     for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
@@ -10549,6 +10586,306 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
     return ok;
 }
 
+// #4252's preserve_most probe: `function` called with rax, rcx, rdx, rsi, rdi, r8, r9 and r10 set from registers[0]
+// to [7], whose values after it are stored back there (r11, which the convention doesn't keep, holds the callee). Every
+// memory operand's instruction is spelled with its size, as buster's assembler wants it in the bootstrap's stage 2.
+static __attribute__((naked, noinline)) void tape_test_preserve_probe(const void* function __attribute__((unused)), uint64_t* registers __attribute__((unused)))
+{
+    __asm__("pushq %rbx\n"
+            "pushq %rbp\n"
+            "pushq %r12\n"
+            "pushq %r13\n"
+            "pushq %r14\n"
+            "pushq %r15\n"
+            "pushq %rsi\n"
+            "movq %rdi, %r11\n"
+            "movq 0(%rsi), %rax\n"
+            "movq 8(%rsi), %rcx\n"
+            "movq 16(%rsi), %rdx\n"
+            "movq 32(%rsi), %rdi\n"
+            "movq 40(%rsi), %r8\n"
+            "movq 48(%rsi), %r9\n"
+            "movq 56(%rsi), %r10\n"
+            "movq 24(%rsi), %rsi\n"
+            "callq *%r11\n"
+            "pushq %rsi\n"
+            "movq 8(%rsp), %rsi\n"
+            "movq %rax, 0(%rsi)\n"
+            "movq %rcx, 8(%rsi)\n"
+            "movq %rdx, 16(%rsi)\n"
+            "popq 24(%rsi)\n"
+            "movq %rdi, 32(%rsi)\n"
+            "movq %r8, 40(%rsi)\n"
+            "movq %r9, 48(%rsi)\n"
+            "movq %r10, 56(%rsi)\n"
+            "popq %rsi\n"
+            "popq %r15\n"
+            "popq %r14\n"
+            "popq %r13\n"
+            "popq %r12\n"
+            "popq %rbp\n"
+            "popq %rbx\n"
+            "retq\n");
+}
+
+// The FDE of the function at `start` in .text, its offset in .eh_frame (whose relocations name the function's start),
+// or UINT64_MAX.
+static uint64_t tape_test_fde_of(const uint8_t* object, uint64_t size, uint64_t start)
+{
+    uint64_t found = UINT64_MAX;
+    uint32_t index = 0;
+    Elf64_Shdr relocations;
+    if (tape_test_named_sections(object, size, ".rela.eh_frame", &index, &relocations) == 1u && relocations.sh_offset <= size && size - relocations.sh_offset >= relocations.sh_size)
+    {
+        for (uint64_t at = 0; at + sizeof(Elf64_Rela) <= relocations.sh_size && found == UINT64_MAX; at += sizeof(Elf64_Rela))
+        {
+            Elf64_Rela rela;
+            memcpy(&rela, object + relocations.sh_offset + at, sizeof(rela));
+            found = rela.r_addend == (int64_t)start && rela.r_offset >= 8u ? rela.r_offset - 8u : UINT64_MAX;
+        }
+    }
+    return found;
+}
+
+// A preserve_most function's FDE and code (#4252): every register the convention keeps but `kept`'s complement (rax
+// where the result is there) has one DW_CFA_offset rule, all at one place, no other register but rbp and the homes'
+// has one, and the instructions just before that place are the stores of those registers to the slots the rules name;
+// the loads of the same slots are before a `leave; ret` each, after the homes' restores, and there is one at least.
+// NULL, or what is wrong.
+static const char* tape_test_preserve_shape(const uint8_t* object, uint64_t size, const Elf64_Sym* symbol, uint32_t kept)
+{
+    static const uint8_t dwarf_of[8] = { 0, 2, 1, 4, 5, 8, 9, 10 };
+    static const uint8_t encoding_of[8] = { 0, 1, 2, 6, 7, 8, 9, 10 };
+    const char* wrong = NULL;
+    uint32_t index = 0;
+    Elf64_Shdr frames;
+    Elf64_Shdr text;
+    const uint64_t fde = tape_test_fde_of(object, size, symbol->st_value);
+    if (fde == UINT64_MAX || tape_test_named_sections(object, size, ".eh_frame", &index, &frames) != 1u || tape_test_named_sections(object, size, ".text", &index, &text) != 1u ||
+        frames.sh_offset > size || size - frames.sh_offset < frames.sh_size || fde + 20u > frames.sh_size || text.sh_offset > size || size - text.sh_offset < text.sh_size ||
+        symbol->st_value + symbol->st_size > text.sh_size)
+    {
+        wrong = "no FDE begins at the function, or its sections couldn't be read";
+    }
+    uint32_t length = 0;
+    if (wrong == NULL)
+    {
+        memcpy(&length, object + frames.sh_offset + fde, 4);
+        wrong = fde + 4u + length > frames.sh_size ? "an FDE past its section" : NULL;
+    }
+    // The rules: each register's slot (cfa - 8 N, rbp + 16 - 8 N) and the place it holds from.
+    int32_t slot[16];
+    uint32_t place[16];
+    uint32_t ruled = 0;
+    uint32_t homes = 0;
+    uint32_t at = 0;
+    const uint8_t* const code = object + text.sh_offset + symbol->st_value;
+    for (uint64_t i = 17u; wrong == NULL && i < 4u + length;)
+    {
+        const uint8_t op = object[frames.sh_offset + fde + i];
+        const uint8_t argument = i + 1u < 4u + length ? object[frames.sh_offset + fde + i + 1u] : 0u;
+        if ((op & 0xc0u) == 0x40u)
+        {
+            at += op & 0x3fu;
+            i += 1u;
+        }
+        else if (op == 0x02u)
+        {
+            at += argument;
+            i += 2u;
+        }
+        else if (op == 0x0eu || op == 0x0du)
+        {
+            i += 2u;
+        }
+        else if ((op & 0xc0u) == 0x80u && (op & 0x3fu) < 16u)
+        {
+            const uint32_t reg = op & 0x3fu;
+            wrong = ((ruled >> reg) & 1u) != 0 ? "a register saved twice" : (argument & 0x80u) != 0 ? "a rule the test doesn't read" : NULL;
+            ruled |= 1u << reg;
+            slot[reg] = 16 - 8 * (int32_t)argument;
+            place[reg] = at;
+            homes += (uint32_t)(reg == 3u || reg >= 12u);
+            i += 2u;
+        }
+        else if (op == 0u)
+        {
+            i += 1u;
+        }
+        else
+        {
+            wrong = "a rule the test doesn't read";
+        }
+    }
+    uint32_t expected = 0;
+    uint32_t count = 0;
+    for (uint32_t r = 0; r < 8u; r += 1)
+    {
+        expected |= ((kept >> r) & 1u) != 0 ? 1u << dwarf_of[r] : 0u;
+        count += (kept >> r) & 1u;
+    }
+    if (wrong == NULL && (ruled & ~(1u << 6) & ~(1u << 3) & ~(UINT32_C(0xf) << 12)) != expected)
+    {
+        wrong = "the FDE's rules save other registers than the convention keeps";
+    }
+    // The stores before the rules' place, and the loads before each return.
+    uint8_t stores[8][4];
+    uint8_t loads[8][4];
+    uint32_t saves_at = UINT32_MAX;
+    uint32_t n = 0;
+    for (uint32_t r = 0; wrong == NULL && r < 8u; r += 1)
+    {
+        if (((kept >> r) & 1u) != 0)
+        {
+            const uint32_t reg = encoding_of[r];
+            const uint32_t dwarf = dwarf_of[r];
+            saves_at = saves_at == UINT32_MAX ? place[dwarf] : saves_at;
+            wrong = place[dwarf] != saves_at ? "saves' rules at two places" : slot[dwarf] < -128 ? "a slot the test doesn't read" : NULL;
+            const uint8_t encoded[4] = { (uint8_t)(0x48u | (reg >= 8u ? 4u : 0u)), 0x89, (uint8_t)(0x45u | ((reg & 7u) << 3)), (uint8_t)(int8_t)slot[dwarf] };
+            memcpy(stores[n], encoded, 4);
+            memcpy(loads[n], encoded, 4);
+            loads[n][1] = 0x8b;
+            n += 1u;
+        }
+    }
+    if (wrong == NULL && (saves_at < 4u * count || saves_at > symbol->st_size))
+    {
+        wrong = "the saves' rules aren't at a place in the function";
+    }
+    for (uint32_t k = 0; wrong == NULL && k < n; k += 1)
+    {
+        bool stored = false;
+        for (uint32_t j = 0; j < n; j += 1)
+        {
+            stored |= memcmp(code + saves_at - 4u * count + 4u * j, stores[k], 4) == 0;
+        }
+        wrong = stored ? NULL : "the saves before the rules' place aren't the registers' stores to the rules' slots";
+    }
+    uint32_t returns = 0;
+    for (uint64_t o = 0; wrong == NULL && o + 4u * count + 4u * homes + 2u <= symbol->st_size; o += 1u)
+    {
+        bool loaded = true;
+        for (uint32_t k = 0; k < n && loaded; k += 1)
+        {
+            bool found = false;
+            for (uint32_t j = 0; j < n; j += 1)
+            {
+                found |= memcmp(code + o + 4u * j, loads[k], 4) == 0;
+            }
+            loaded = found;
+        }
+        if (loaded)
+        {
+            const uint8_t* const after = code + o + 4u * count + 4u * homes;
+            wrong = after[0] == 0xc9 && after[1] == 0xc3 ? NULL : "the saved registers' loads before something but the homes' restores and `leave; ret`";
+            returns += 1u;
+        }
+    }
+    if (wrong == NULL && returns == 0)
+    {
+        wrong = "no return with the saved registers' loads";
+    }
+    return wrong;
+}
+
+// #4252's preserve_most: tests/tape/selfhost/preserve-most.c's functions of the convention, compiled by the driver under
+// each set of options that changes a function's frame (none; the stack protector's slot and checks; -fcf-protection's
+// endbr64 and -fpatchable-function-entry's nops before the prologue, which move its rules' places), each called by the
+// probe with every general register set, for each of its paths: each register the convention keeps has its value
+// again (rax too where the result isn't there), and each function's FDE and code have the convention's shape
+// (tape_test_preserve_shape).
+static __attribute__((no_sanitize("function"))) bool tape_test_preserve_most(TapeTestPaths* paths, const char* tape_log)
+{
+    static const char* const option_sets[][2] = {
+        { "-march=x86-64-v4", NULL },
+        { "-march=x86-64-v4", "-fstack-protector-all" },
+        { "-march=x86-64-v4", "-fcf-protection=branch" },
+        { "-march=x86-64-v4", "-fpatchable-function-entry=5,2" },
+    };
+    // Each function, the registers it keeps (BUSTER_TAPE_PRESERVE_*'s order: rax, rcx, rdx, rsi, rdi, r8, r9, r10) and
+    // whether its first two arguments (rdi, rsi) are the ones the test varies.
+    static const struct
+    {
+        const char* name;
+        uint32_t kept;
+    } functions[] = {
+        { "preserve_void", 0xffu },
+        { "preserve_long", 0xfeu },
+        { "preserve_pointer", 0xfeu },
+        { "preserve_double", 0xffu },
+        { "preserve_pair", 0xffu },
+        { "preserve_static", 0xfeu },
+    };
+    bool ok = true;
+    for (uint32_t set = 0; set < sizeof(option_sets) / sizeof(option_sets[0]) && ok; set += 1)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)option_sets[set][0], (char*)"tests/tape/selfhost/preserve-most.c", (char*)"-o", paths->object, NULL, NULL };
+        int count = 6;
+        if (option_sets[set][1] != NULL)
+        {
+            arguments[6] = arguments[5];
+            arguments[5] = arguments[4];
+            arguments[4] = arguments[3];
+            arguments[3] = (char*)option_sets[set][1];
+            count = 7;
+        }
+        (void)unlink(paths->object);
+        const int status = tape_test_driver(arguments, count, tape_log);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool has_reason = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &has_reason);
+        const char* const options = option_sets[set][1] != NULL ? option_sets[set][1] : "no options";
+        TapeTestProgram program;
+        const char* why = NULL;
+        const bool loaded = status == 0 && by_tape && lines == 0 && tape_test_load(object, size, &program, &why);
+        ok = loaded;
+        if (!ok)
+        {
+            fprintf(stderr, "test-tape: preserve_most under %s: status %d, the object %s, %u lines of the tape path's reasons%s%s\n", options, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, why != NULL ? ": " : "", why != NULL ? why : "");
+        }
+        for (uint32_t f = 0; f < sizeof(functions) / sizeof(functions[0]) && ok; f += 1)
+        {
+            Elf64_Sym symbol;
+            memset(&symbol, 0, sizeof(symbol));
+            const char* wrong = !tape_test_typed_symbol(object, size, functions[f].name, STT_FUNC, &symbol) || symbol.st_shndx >= BUSTER_TAPE_TEST_SECTIONS ? "no symbol" : NULL;
+            wrong = wrong != NULL ? wrong : tape_test_preserve_shape(object, size, &symbol, functions[f].kept);
+            const void* const function = wrong == NULL ? (const void*)(program.base + program.address[symbol.st_shndx] + symbol.st_value) : NULL;
+            // Several arguments, so that preserve_long's three returns are each taken.
+            for (uint64_t a = 0; a < 8u && wrong == NULL; a += 1)
+            {
+                uint64_t registers[8] = { UINT64_C(0x1111111111111111), UINT64_C(0x2222222222222222), UINT64_C(0x3333333333333333), a * 3u + 1u, a,
+                                          UINT64_C(0x6666666666666666), UINT64_C(0x7777777777777777), UINT64_C(0x8888888888888888) };
+                uint64_t before[8];
+                memcpy(before, registers, sizeof(before));
+                tape_test_preserve_probe(function, registers);
+                BUSTER_TAPE_TEST_UNPOISON(registers, sizeof(registers));
+                for (uint32_t r = 0; r < 8u && wrong == NULL; r += 1)
+                {
+                    wrong = ((functions[f].kept >> r) & 1u) != 0 && registers[r] != before[r] ? "a register the convention keeps changed" : NULL;
+                }
+            }
+            if (wrong != NULL)
+            {
+                fprintf(stderr, "test-tape: preserve_most under %s: %s: %s\n", options, functions[f].name, wrong);
+                ok = false;
+            }
+        }
+        if (loaded)
+        {
+            tape_test_unload(&program);
+        }
+        free(object);
+    }
+    if (ok)
+    {
+        printf("test-tape: preserve_most's functions kept their registers under %u sets of options, each with its FDE's rules at its saves\n",
+               (uint32_t)(sizeof(option_sets) / sizeof(option_sets[0])));
+    }
+    return ok;
+}
 // __builtin_cpu_supports (#4252): a unit that tests features of each word of libgcc's CPU model (the bit 31 of two,
 // whose mask is negative as an int), one literal in parentheses and one of two adjacent literals, and the result's
 // type, a bool (_Generic's), is the path's, and its run over models the test sets (the loader's own __cpu_model and
@@ -14458,6 +14795,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_target_features(&paths, tape_log);
         driver = driver && tape_test_warning_errors(&paths, tape_log);
         driver = driver && tape_test_driver_programs(&paths, tape_log);
+        driver = driver && tape_test_preserve_most(&paths, tape_log);
         driver = driver && tape_test_cpu_supports(&paths, tape_log);
         driver = driver && tape_test_no_builtin(&paths, tape_log);
         driver = driver && tape_test_library_builtins(&paths, tape_log);

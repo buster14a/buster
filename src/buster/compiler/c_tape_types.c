@@ -1548,11 +1548,12 @@ typedef enum TapeAttributeAction
     TAPE_ATTRIBUTE_UNAVAILABLE,
     TAPE_ATTRIBUTE_MUSTTAIL,   // a return statement's alone (tape_cc_musttail, #4245): a declaration's leaves
     TAPE_ATTRIBUTE_UNKNOWN,    // GCC's, which clang doesn't know: -Wunknown-attributes (access, optimize)
-    // (The last four, one test in tape_cc_attributes' chain: tape_cc_attribute_last, #4252.)
+    // (The last five, one test in tape_cc_attributes' chain: tape_cc_attribute_last, #4252.)
     TAPE_ATTRIBUTE_CONSTRUCTOR, // constructor and destructor: a function's alone, with a priority (#4252)
     TAPE_ATTRIBUTE_DESTRUCTOR,
     TAPE_ATTRIBUTE_NO_BUILTIN, // clang's no_builtin: a function definition's, naming library functions (#4252)
     TAPE_ATTRIBUTE_WEAKREF,    // weakref: TapeAttributes.alias's BUSTER_TAPE_ALIAS_WEAKREF (tape_cc_weakref, #4245)
+    TAPE_ATTRIBUTE_PRESERVE_MOST, // clang's preserve_most convention: a function's alone (#4252, tape_cc_placed)
     TAPE_ATTRIBUTE_COUNT
 } TapeAttributeAction;
 
@@ -1623,6 +1624,7 @@ static const TapeAttributeName tape_attribute_names[] = {
     { "cleanup", TAPE_ATTRIBUTE_CLEANUP },
     { "weakref", TAPE_ATTRIBUTE_WEAKREF },
     { "musttail", TAPE_ATTRIBUTE_MUSTTAIL },
+    { "preserve_most", TAPE_ATTRIBUTE_PRESERVE_MOST },
     { "access", TAPE_ATTRIBUTE_UNKNOWN },
     { "optimize", TAPE_ATTRIBUTE_UNKNOWN },
 };
@@ -1738,6 +1740,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_attr_lookup(const TapeCC
             case 'p':
                 if (len == 4u && memcmp(name, "pure", 4u) == 0) { action = TAPE_ATTRIBUTE_PURE; }
                 else if (len == 6u && memcmp(name, "packed", 6u) == 0) { action = TAPE_ATTRIBUTE_PACKED; }
+                else if (len == 13u && memcmp(name, "preserve_most", 13u) == 0) { action = TAPE_ATTRIBUTE_PRESERVE_MOST; }
                 break;
             case 'r':
                 if (len == 15u && memcmp(name, "returns_nonnull", 15u) == 0) { action = TAPE_ATTRIBUTE_BARE; }
@@ -2379,16 +2382,42 @@ static __attribute__((noinline, cold)) bool tape_cc_target_arch(const TapeCC* cc
     return memmem(text, string->length, "arch=", 5) != NULL;
 }
 
-// constructor, destructor, no_builtin and weakref, the last actions (#4252): one test in tape_cc_attributes' chain, in
-// weakref's place there, as an action from constructor on.
+// preserve_most (#4252): clang's calling convention keeping every general register but r11 and the result's, a
+// function's alone and of no arguments (clang's error). It goes through the placed records (tape_cc_placed), where a
+// function's definition finds it (tape_cc_preserve_begin) and its address's use leaves (tape_cc_function_address): the
+// path keeps no convention in a function's type.
+static __attribute__((noinline, cold)) void tape_cc_attribute_preserve_most(TapeCC* cc, TapeAttributes* attributes, bool arguments)
+{
+    if (arguments)
+    {
+        tape_cc_bail(cc, "preserve_most with arguments");
+    }
+    else
+    {
+        TapeRareAttributes* const rare = tape_cc_rare_make(cc, attributes);
+        attributes->flags |= BUSTER_TAPE_ATTR_PLACED;
+        if (rare != NULL)
+        {
+            rare->preserve_most = 1;
+        }
+    }
+}
+
+// constructor, destructor, no_builtin, weakref and preserve_most, the last actions (#4252): one test in
+// tape_cc_attributes' chain, in weakref's place there, as an action from constructor on.
 _Static_assert(TAPE_ATTRIBUTE_DESTRUCTOR == TAPE_ATTRIBUTE_CONSTRUCTOR + 1 && TAPE_ATTRIBUTE_NO_BUILTIN == TAPE_ATTRIBUTE_CONSTRUCTOR + 2 &&
-                   TAPE_ATTRIBUTE_WEAKREF == TAPE_ATTRIBUTE_CONSTRUCTOR + 3 && TAPE_ATTRIBUTE_COUNT == TAPE_ATTRIBUTE_CONSTRUCTOR + 4,
-               "constructor, destructor, no_builtin and weakref are the last actions");
+                   TAPE_ATTRIBUTE_WEAKREF == TAPE_ATTRIBUTE_CONSTRUCTOR + 3 && TAPE_ATTRIBUTE_PRESERVE_MOST == TAPE_ATTRIBUTE_CONSTRUCTOR + 4 &&
+                   TAPE_ATTRIBUTE_COUNT == TAPE_ATTRIBUTE_CONSTRUCTOR + 5,
+               "constructor, destructor, no_builtin, weakref and preserve_most are the last actions");
 static __attribute__((noinline, cold)) void tape_cc_attribute_last(TapeCC* cc, TapeAttributes* attributes, bool arguments, uint32_t action)
 {
     if (action == TAPE_ATTRIBUTE_WEAKREF)
     {
         tape_cc_attribute_weakref(cc, attributes, arguments);
+    }
+    else if (action == TAPE_ATTRIBUTE_PRESERVE_MOST)
+    {
+        tape_cc_attribute_preserve_most(cc, attributes, arguments);
     }
     else if (action == TAPE_ATTRIBUTE_NO_BUILTIN)
     {
@@ -2816,7 +2845,7 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_subject(TapeCC* cc
         {
             // (A section there is clang's error, a constructor or a destructor -Wignored-attributes'; an object's
             // with static storage is tape_cc_placed's, #4252.)
-            tape_cc_bail(cc, "a section, constructor or destructor attribute on something without static storage");
+            tape_cc_bail(cc, "a section, constructor, destructor or preserve_most attribute on something without static storage");
         }
         if ((flags & BUSTER_TAPE_ATTR_DEPRECATED) != 0 && subject != TAPE_SUBJECT_TYPEDEF)
         {
