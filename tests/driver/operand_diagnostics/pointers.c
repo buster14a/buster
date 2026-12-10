@@ -27,3 +27,8 @@ void atomic_lvalue(Atomic a, _Atomic(int *) p, Record s)
     (void)p[s];
     (void)s[p];
 }
+void cast_array(int *p)
+{
+    int (*q)[3] = (int[3])p;
+    (void)q;
+}
