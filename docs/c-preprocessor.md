@@ -388,7 +388,10 @@ makes its own; with one, the units and lanes that share it read each file once
     are two punctuators each, so `%:define` is no directive and `<%=` is `<` and
     `%=`) and `C_TOKENIZER_NO_LINE_COMMENTS` (`//` is two slashes, so
     `a //* c */ b` is `a`, `/` and `b`), which `c_language_lexer_flags` gives
-    for the mode (#288). They are among the prepare flags, so files, `_Pragma`'s
+    for the mode (#288). A compile (a semantic consumer, `pp_line_comment_flags`)
+    lexes `//` as clang's compiler does instead, with
+    `C_TOKENIZER_LATE_LINE_COMMENTS` (#4751): a comment, but for a `//*` before
+    the file's first one, which is `/` and a block comment. They are among the prepare flags, so files, `_Pragma`'s
     text, pastes (`<` `##` `:` and `/` `##` `/` form no token in c89) and the
     file cache's key follow them. The vectorized lexer has a chunk loop for
     each mode: without digraphs it is the default loop with another table of
@@ -3586,9 +3589,11 @@ spellings alone would miss this change (#272).
   answers without options, but for the sanitizers': `-fblocks`, `-fno-builtin`,
   `-fno-gnu-inline-asm` and the other options that change clang's answers
   (#281's item 5) don't change ours.
-- c89 and C94 are lexed as clang's `-E` lexes them, without `//` comments. A
-  compile driver would need clang's compiling rule there (`//` comments but for a
-  `//*` before a file's first one), or to refuse those modes (#288).
+- c89 and C94's `//` comments, which a compile lexes as clang's compiler does
+  (`C_TOKENIZER_LATE_LINE_COMMENTS`, #4751), have no `-pedantic` warning yet
+  (clang's `-Wcomment` extension "// comments are not allowed in this
+  language", once a file at its first one, none where that one is in a skipped
+  group).
 - `#embed`'s line is expanded whole before its parameters are read, where clang
   expands it as it reads each one. The difference shows in one corner:
   `__has_include` and `__has_embed` inside `limit(...)` or `clang::offset(...)`

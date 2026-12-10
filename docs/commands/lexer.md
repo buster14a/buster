@@ -33,6 +33,16 @@ requirements. [Command index](README.md).
   lexer calls without the flag. Token-start UCNs, whitespace, basic characters
   and surrogates keep their existing behavior. `test-lexer` freezes token
   boundaries for both paths around 64/512-byte boundaries and a guard page.
+- `C_TOKENIZER_LATE_LINE_COMMENTS` lexes `//` comments as clang's compiler
+  does in c89 and C94 (#4751): before a text's first line comment a `//*` is
+  `/` and a block comment, and from it on a comment. The text is lexed without
+  line comments, its first `/` whose next character is `/` found 64 token
+  kinds at a time, and the rest lexed again from there with them
+  (`c_tokenize_late_line_comments`, which gives that place). The preprocessor
+  sets it for a semantic consumer (`PPOptions.semantic_pragmas`, a compile's),
+  carrying the first comment across its windows; `-E` keeps
+  `C_TOKENIZER_NO_LINE_COMMENTS` (#288). `test-lexer`'s late line comments
+  check freezes clang's tokens through each entry point.
 - `src/buster/compiler/c_lexer_test.c` holds the lexer tests. `main.c` includes
   it, and `./build/compiler test-lexer` runs them.
 - `src/buster/compiler/c_lexer_benchmark.c` provides the `benchmark-lexer`
