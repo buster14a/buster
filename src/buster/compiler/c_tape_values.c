@@ -454,9 +454,10 @@ static inline bool tape_double_truncates(uint32_t cls, double value)
 // one too, and a weak symbol's isn't (#3820).
 #define BUSTER_TAPE_KINDS_ADDRESS (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_ADDR_LOCAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_ADDR_GLOBAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_REG_DISP))
 
+// (A wide literal's, L"...", is in .rodata, by that section's symbol: no named object's, #4729.)
 static inline bool tape_cc_string_address(const TapeCC* cc, const TapeValue* v)
 {
-    return v->kind == TAPE_VALUE_ADDR_GLOBAL && v->sym == cc->compiled->section_syms[TAPE_SECTION_STRINGS];
+    return v->kind == TAPE_VALUE_ADDR_GLOBAL && (v->sym == cc->compiled->section_syms[TAPE_SECTION_STRINGS] || v->sym == cc->compiled->section_syms[TAPE_SECTION_RODATA]);
 }
 
 // Whether an address clang knows isn't null (BUSTER_TAPE_KINDS_ADDRESS) is one it warns of as a truth or against a

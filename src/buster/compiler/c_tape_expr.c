@@ -5119,7 +5119,14 @@ static __attribute__((noinline, cold)) void tape_cc_sizeof_pointer(TapeCC* cc, c
         const uint32_t position = (uint32_t)(v - callee);
         const TapeObjSym* const symbol = cc->compiled->syms + (library ? (uint32_t)callee->imm - TAPE_BUILTIN_LIBRARY : callee->sym);
         const uint32_t ident = symbol->ident;
-        const char* const name = library ? (const char*)cc->compiled->names + symbol->name : ident != 0 ? tape_ident_text(cc->tape->names, ident) : "";
+        // (A library builtin's symbol has its name in the names, or, declared before, its identifier spells it.)
+        const char* const spelled = library && symbol->name != 0 ? (const char*)cc->compiled->names + symbol->name : ident != 0 ? tape_ident_text(cc->tape->names, ident) : "";
+        // (`__builtin_memcpy` is memcpy's, #4729.)
+        const char* const name = strncmp(spelled, "__builtin_", 10) == 0 ? spelled + 10 : spelled;
+        // The same pointer: the same object, a global's read through the GOT by its symbol (`IND` keeps it), or, where
+        // the sizeof's operand is no object's name (a member, `&s`, `*a`), any argument of its type (#4729: clang compares
+        // the expressions; wider: another expression of the same pointer type).
+        const bool named = v->kind == TAPE_VALUE_LOCAL || v->kind == TAPE_VALUE_GLOBAL || (v->kind == TAPE_VALUE_IND && v->sym != 0 && v->index == 0);
         bool same = false;
         for (uint32_t i = 0; i < sizeof(tape_memaccess) / sizeof(tape_memaccess[0]); i += 1)
         {
@@ -5127,7 +5134,10 @@ static __attribute__((noinline, cold)) void tape_cc_sizeof_pointer(TapeCC* cc, c
             for (uint32_t k = 1; f->length == position && strcmp(f->name, name) == 0 && k < position; k += 1)
             {
                 const TapeValue* const arg = callee + k;
-                same |= ((f->pointers >> (k - 1u)) & 1u) != 0 && arg->kind == v->kind && arg->reg == v->reg && arg->disp == v->disp && arg->sym == v->sym;
+                const bool object = arg->kind == v->kind && (arg->reg == v->reg || (v->kind == TAPE_VALUE_IND && v->sym != 0)) && arg->disp == v->disp && arg->sym == v->sym &&
+                                    arg->index == v->index;
+                const bool typed = !named && tape_cc_unqualified(arg->type) == tape_cc_unqualified(v->type);
+                same |= ((f->pointers >> (k - 1u)) & 1u) != 0 && (object || typed);
             }
         }
         if (same)
@@ -5662,7 +5672,7 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
             {
                 tape_cc_bail(cc, "sizeof of a parameter declared as an array (-Wsizeof-array-argument)");
             }
-            if (__builtin_expect(cls == TAPE_CLASS_PTR && (v->kind == TAPE_VALUE_LOCAL || v->kind == TAPE_VALUE_GLOBAL), 0))
+            if (__builtin_expect(cls == TAPE_CLASS_PTR, 0))
             {
                 tape_cc_sizeof_pointer(cc, v);
             }
@@ -5693,8 +5703,11 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                 value = 4;
             }
             cc->last_sizeof_type = v->type;
+            // (An external object read through the GOT keeps its symbol in its IND, and a variable length array is
+            // reached through its slot: names too, #4729.)
             const bool object = (cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_PTR) &&
-                                (v->kind == TAPE_VALUE_LOCAL || v->kind == TAPE_VALUE_GLOBAL || v->kind == TAPE_VALUE_GLOBAL_GOT || v->kind == TAPE_VALUE_TLS);
+                                (v->kind == TAPE_VALUE_LOCAL || v->kind == TAPE_VALUE_GLOBAL || v->kind == TAPE_VALUE_GLOBAL_GOT || v->kind == TAPE_VALUE_TLS ||
+                                 v->kind == TAPE_VALUE_IND_SLOT || (v->kind == TAPE_VALUE_IND && v->sym != 0 && v->index == 0));
             tape_cc_discard(cc, v);
             tape_cc_dead_leave(cc);
             cc->unevaluated -= 1;

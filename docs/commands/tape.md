@@ -1498,7 +1498,15 @@ is one test where the code is hot, without a branch inside, and a cold function 
   builtin only in a `nodebug` static function (elsewhere it leaves, as "a name that isn't declared"), so the fixtures
   under `tests/tape/shufflevector/` put each call in one.
 - **Addresses and strings**: an array's or a function's designator, or `&x`, as a truth or compared with null (not a
-  string literal's, not a weak symbol's), and a string literal compared or added to.
+  string literal's, not a weak symbol's), and a string literal compared or added to (a wide one's too, which is in
+  `.rodata` by the section's symbol, #4729). Not yet `-Wstring-plus-char`: a character constant is a `TAPE_INT` the
+  path can't tell from its value's int (#4729 says what it would take).
+- **sizeof's objects** (#4729): a sizeof's operand is a named object for `-Wsizeof-array-div` and
+  `-Wsizeof-pointer-div` where it is a local, a global, a TLS object, an external one read through the GOT (its `IND`
+  keeps the symbol) or a variable length array (its slot). As a memory function's whole length (`__builtin_` spellings
+  too), sizeof of a pointer is `-Wsizeof-pointer-memaccess`'s where a pointer argument is the same object, or, where
+  the operand is no object's name (a member, `&s`, `*a`), any argument of its type (wider than clang, which compares
+  the expressions).
 - **Fortified memory and string calls** (#4293, `tape_cc_fortify_call`): a call of `memcpy`, `memmove`, `mempcpy`,
   `memset`, `strcpy`, `stpcpy`, `strcat`, `strncpy`, `stpncpy` or `strncat` leaves where clang's `-Wfortify-source`
   could print. The destination must name an object whose extent the path knows, as the full pipeline sizes it
