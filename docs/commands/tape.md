@@ -113,9 +113,10 @@ before this path is tried.
 The driver's gate (`tape_eligible` in `check_driver_command`) names the options that send a command to the full
 pipeline before this path is tried; #4251 takes them out a row at a time. It doesn't name the options
 `check_request_refusal` refuses wherever code is emitted, by either path: the sanitizers, coverage, OpenMP,
-`-fblocks`, `-fshort-enums`, `-fpack-struct` and `-fshort-wchar`. `-ffunction-sections` and `-fdata-sections` it
-refuses too, but a single-file `-c` nothing else refuses is tried on the path first (below), and refused where
-the path leaves the unit. Nor
+`-fblocks` and an invalid `-fpack-struct=` value; `-fshort-enums`, `-fpack-struct` and `-fshort-wchar` it
+doesn't refuse, both pipelines laying out by them. `-ffunction-sections` and `-fdata-sections` it refuses too,
+but a single-file `-c` nothing else refuses is tried on the path first (below), and refused where the path
+leaves the unit. Nor
 `-fno-omit-frame-pointer` and `-mno-omit-leaf-frame-pointer`: the path's every function begins with `push rbp;
 mov rbp, rsp` (`tape_cc_function`), which is what they ask. `test-tape`'s `tape_test_gate_options` holds both: the
 refused options' commands write nothing and log no reason, and a frame pointer's command is the path's, each
