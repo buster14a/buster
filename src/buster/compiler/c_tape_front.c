@@ -3193,6 +3193,22 @@ static __attribute__((noinline)) void front_lex_names_line(TapeFront* F, FrontSi
 #define BUSTER_FRONT_MARK_NAME BUSTER_FRONT_CODE_LETTER   // a name's token before its lookup
 #define BUSTER_FRONT_MARK_NUMBER BUSTER_FRONT_CODE_DIGIT  // a number's before its conversion
 
+// A text's `(`, `&&` and `||` have the data 0, which a macro's body's have as 1 (front_define_from, #3820): the lexer
+// writes no punctuator's data, so the slot would keep what an earlier window's token left there (#4724: a system
+// header's tokens made the unit's first `&&` a macro's, and -Wconstant-logical-operand and -Wparentheses-equality
+// were lost). One masked store of zeros for each 16 of a block's 64 kinds.
+static inline __attribute__((always_inline)) void front_text_marks_clear(uint32_t* data, __m512i kinds, uint64_t valid)
+{
+    const uint64_t marked = (_mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(TAPE_LPAREN)) |
+                             _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(TAPE_AMPAMP)) |
+                             _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(TAPE_PIPEPIPE))) & valid;
+    const __m512i zero = _mm512_setzero_si512();
+    _mm512_mask_storeu_epi32(data, (__mmask16)marked, zero);
+    _mm512_mask_storeu_epi32(data + 16, (__mmask16)(marked >> 16), zero);
+    _mm512_mask_storeu_epi32(data + 32, (__mmask16)(marked >> 32), zero);
+    _mm512_mask_storeu_epi32(data + 48, (__mmask16)(marked >> 48), zero);
+}
+
 static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront* F, FrontSink* sink, FrontCursor* cursor, const bool line_mode, const uint32_t budget)
 {
     const uint8_t* p = cursor->cur;
@@ -3671,6 +3687,7 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
             const __m512i chunk = _mm512_loadu_si512(kinds + i);
             name_tokens = front_places_append(word_tokens, name_tokens, _mm512_cmpeq_epi8_mask(chunk, code_letter) & valid, i);
             number_tokens = front_places_append(number_word_tokens, number_tokens, _mm512_cmpeq_epi8_mask(chunk, code_digit) & valid, i);
+            front_text_marks_clear(data + i, chunk, valid);
         }
     }
     else
@@ -3680,6 +3697,7 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
             const uint64_t valid = _bzhi_u64(~UINT64_C(0), count - i < 64u ? count - i : 64u);
             const __m512i chunk = _mm512_loadu_si512(kinds + i);
             name_tokens = front_places_append(word_tokens, name_tokens, _mm512_cmpeq_epi8_mask(chunk, code_letter) & valid, i);
+            front_text_marks_clear(data + i, chunk, valid);
         }
     }
     BUSTER_FRONT_COUNT(4, name_tokens);
