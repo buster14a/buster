@@ -7370,6 +7370,12 @@
         .source_path = "tests/tape/valid-units/braced-scalars.c",
     },
     {
+        .name = "an ordinary vector's elements and a volatile vector read whole stay on the path (#4722)",
+        .argument = 17,
+        .expected = 75,
+        .source_path = "tests/tape/volatile-vectors/kept.c",
+    },
+    {
         .name = "constants wider than their targets where no path reaches them, and bit patterns, stay on the path with warnings (#4530)",
         .argument = 17,
         .expected = 24,
