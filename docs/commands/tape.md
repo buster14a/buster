@@ -2588,6 +2588,14 @@ unit leave; converted.c's products clang doesn't fuse written.
   symbol (`TapeCC.library_builtins`, which a later declaration of its name reads), so that a unit restored from it
   leaves as it does alone; `tape_test_lane_library_builtins` compiles three such units on one lane, in both orders,
   against their objects alone.
+- **Asm labels** (#4712): only a declaration's declarator takes one, once, right where it ends and before its
+  attributes (`tape_cc_asm_label`, `TapeDeclarator.label`, its outermost frame alone), as clang parses it: a
+  parameter's, a member's, an enumerator's, one inside the declarator's parentheses, a second one and one after an
+  attribute are tokens no reader takes, and the unit leaves. A label other than an earlier declaration's ("conflicting
+  asm label") and one on a symbol the unit has used ("cannot apply asm label ... after its first use") leave
+  (`tape_cc_label_again`), and so does a register variable's label that names no register clang knows
+  (`x86_register_name_valid`, as an asm clobber's). `tape_test_asm_labels` compiles each, and the forms the path writes
+  with clang's results.
 
 ## -Wall (#4250)
 
