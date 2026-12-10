@@ -7661,7 +7661,7 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
             valid = false;
         }
     }
-    if (attributes != 0 && valid && auto_type == BUSTER_CHECK_NONE && !inferred_auto &&
+    if (attributes != 0 && valid && auto_type == BUSTER_CHECK_NONE && !inferred_auto && !free_standing &&
         type_kind(reader->types, type_strip_aligned(reader->types, base)) != BUSTER_TYPE_KIND_POINTER)
     {
         // A nullability specifier among the specifiers on a type that isn't a pointer is clang's error at each
