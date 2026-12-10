@@ -13077,7 +13077,9 @@ static bool tape_test_contraction(TapeTestPaths* paths, const char* tape_log)
 
 // The driver's gate (#4251): the options it no longer names. The instrumentation options check_request_refusal
 // refuses where code is emitted are refused before the gate, by either path: no object, no reason in the log. The
-// layout options (-fshort-enums, -fpack-struct, -fshort-wchar) are the path's and the full pipeline's alike. A command
+// layout options (-fshort-enums, -fpack-struct, -fshort-wchar) are the path's and the full pipeline's alike.
+// -ffunction-sections/-fdata-sections are the path's own sections (tape_test_sections), refused where it leaves
+// the unit -- under -g, whose debug information the split can't place. A command
 // with -fno-omit-frame-pointer (or -mno-omit-leaf-frame-pointer) is the path's, whose every function begins with
 // push rbp; mov rbp, rsp, as the option asks, and runs. A C unit after an assembler-with-cpp one is the path's too.
 static bool tape_test_gate_options(TapeTestPaths* paths, const char* tape_log)
@@ -13087,6 +13089,7 @@ static bool tape_test_gate_options(TapeTestPaths* paths, const char* tape_log)
         const char* name;
         const char* options[2];
         bool written;
+        bool logged;   // the path leaves it with a reason in the log (a deferred refusal's, #4251), not before it
     } cases[] = {
         { "-fsanitize=address", { "-fsanitize=address", NULL }, false },
         { "-fsanitize=undefined", { "-fsanitize=undefined", NULL }, false },
@@ -13094,8 +13097,10 @@ static bool tape_test_gate_options(TapeTestPaths* paths, const char* tape_log)
         { "-fopenmp", { "-fopenmp", NULL }, false },
         { "-fopenmp-simd", { "-fopenmp-simd", NULL }, false },
         { "-fblocks", { "-fblocks", NULL }, false },
-        { "-ffunction-sections", { "-ffunction-sections", NULL }, false },
-        { "-fdata-sections", { "-fdata-sections", NULL }, false },
+        { "-ffunction-sections", { "-ffunction-sections", NULL }, true },
+        { "-fdata-sections", { "-fdata-sections", NULL }, true },
+        { "-ffunction-sections -fdata-sections", { "-ffunction-sections", "-fdata-sections" }, true },
+        { "-ffunction-sections -g", { "-ffunction-sections", "-g" }, false, true },
         { "-fshort-enums", { "-fshort-enums", NULL }, true },
         { "-fpack-struct", { "-fpack-struct", NULL }, true },
         { "-fpack-struct=2", { "-fpack-struct=2", NULL }, true },
@@ -13149,7 +13154,8 @@ static bool tape_test_gate_options(TapeTestPaths* paths, const char* tape_log)
         static const uint8_t frame[] = { 0x55, 0x48, 0x89, 0xe5 };
         const uint8_t* const first = by_tape ? memmem(object, (size_t)size, frame, sizeof(frame)) : NULL;
         const uint8_t* const second = first != NULL ? memmem(first + 1, (size_t)(object + size - first - 1), frame, sizeof(frame)) : NULL;
-        bool passed = cases[i].written ? status == 0 && by_tape && lines == 0 && second != NULL : status != 0 && object == NULL && lines == 0;
+        bool passed = cases[i].written ? status == 0 && by_tape && lines == 0 && second != NULL :
+                                         status != 0 && object == NULL && lines == (cases[i].logged ? 1u : 0u);
         if (!passed)
         {
             fprintf(stderr, "test-tape: the gate's options, %s: status %d, the object %s, %u lines of the tape path's reasons%s\n", cases[i].name, status,
@@ -13160,6 +13166,8 @@ static bool tape_test_gate_options(TapeTestPaths* paths, const char* tape_log)
             passed = tape_test_call(object, size, cases[i].name, 5, 10);
         }
         free(object);
+        // The -g row's leave is logged (#4251): clear it for the tests after this one, which read the same log.
+        (void)unlink(tape_log);
         ok = ok && passed;
     }
     // An assembler-with-cpp unit, then a C one: the C one is the path's (its object in the directory the command runs in,
@@ -13683,6 +13691,144 @@ static bool tape_test_standard_streams(const char* tape_log)
 // With -fvisibility= a definition of external linkage without a visibility of its own takes the option's (its common
 // symbol too); a declaration keeps the default. Each object runs (the loader places the common symbols, zeroed),
 // with -fPIC too.
+// -ffunction-sections and -fdata-sections (#4251): each function's code and each named object's bytes in a
+// section of their own (.text.<name>, .data.<name>, .bss.<name>, .rodata.<name>), the generator sections they
+// were written in empty of them, their symbols at their sections' starts, as clang names and flags them; a
+// thread-local object under -fdata-sections leaves, and the driver's refusal is the command's.
+static bool tape_test_sections(TapeTestPaths* paths, const char* tape_log)
+{
+    static const char source[] =
+        "int data_init = 42;\n"
+        "int data_zero;\n"
+        "static int hidden_init = 7;\n"
+        "const int ro_init = 3;\n"
+        "static int leaf(int a) { return a + hidden_init; }\n"
+        "long run(long x) { return leaf((int)x) + data_init + data_zero + ro_init; }\n";
+    static const struct
+    {
+        const char* name;
+        const char* options[2];
+        bool functions;
+        bool data;
+    } cases[] = {
+        { "no option", { NULL }, false, false },
+        { "-ffunction-sections", { "-ffunction-sections", NULL }, true, false },
+        { "-fdata-sections", { "-fdata-sections", NULL }, false, true },
+        { "-ffunction-sections -fdata-sections", { "-ffunction-sections", "-fdata-sections" }, true, true },
+    };
+    static const struct
+    {
+        const char* symbol;
+        uint32_t type;
+        const char* section;
+        uint32_t type_flags;
+    } objects[] = {
+        { "data_init", STT_OBJECT, ".data.data_init", SHT_PROGBITS },
+        { "hidden_init", STT_OBJECT, ".data.hidden_init", SHT_PROGBITS },
+        { "ro_init", STT_OBJECT, ".rodata.ro_init", SHT_PROGBITS },
+        { "data_zero", STT_OBJECT, ".bss.data_zero", SHT_NOBITS },
+    };
+    bool ok = tape_test_write(paths->source, source, sizeof(source) - 1);
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[10] = { (char*)"buster", (char*)"-c" };
+        int count = 2;
+        for (uint32_t o = 0; o < 2 && cases[i].options[o] != NULL; o += 1)
+        {
+            arguments[count++] = (char*)cases[i].options[o];
+        }
+        arguments[count++] = paths->source;
+        arguments[count++] = (char*)"-o";
+        arguments[count++] = paths->object;
+        arguments[count] = NULL;
+        (void)unlink(paths->object);
+        const int status = tape_test_driver_quiet(arguments, count, tape_log);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        bool passed = status == 0 && by_tape && lines == 0;
+        if (passed && cases[i].functions)
+        {
+            uint32_t index = 0;
+            Elf64_Shdr section;
+            const bool text_empty = tape_test_named_sections(object, size, ".text", &index, &section) == 1u && section.sh_size == 0;
+            uint32_t leaf_index = 0;
+            Elf64_Shdr leaf;
+            const bool leaf_right = tape_test_named_sections(object, size, ".text.leaf", &leaf_index, &leaf) == 1u && leaf.sh_size != 0 &&
+                                    leaf.sh_type == SHT_PROGBITS && leaf.sh_flags == (SHF_ALLOC | SHF_EXECINSTR);
+            uint32_t run_index = 0;
+            Elf64_Shdr run_section;
+            const bool run_right = tape_test_named_sections(object, size, ".text.run", &run_index, &run_section) == 1u && run_section.sh_size != 0 &&
+                                   run_section.sh_flags == (SHF_ALLOC | SHF_EXECINSTR);
+            Elf64_Sym leaf_sym;
+            Elf64_Sym run_sym;
+            const bool syms_right = tape_test_typed_symbol(object, size, "leaf", STT_FUNC, &leaf_sym) && leaf_sym.st_shndx == leaf_index && leaf_sym.st_value == 0 &&
+                                    tape_test_typed_symbol(object, size, "run", STT_FUNC, &run_sym) && run_sym.st_shndx == run_index && run_sym.st_value == 0;
+            uint32_t rela_index = 0;
+            Elf64_Shdr rela;
+            const bool rela_right = tape_test_named_sections(object, size, ".rela.text.leaf", &rela_index, &rela) == 1u && rela.sh_size != 0 && rela.sh_info == leaf_index;
+            passed = text_empty && leaf_right && run_right && syms_right && rela_right;
+        }
+        if (passed && !cases[i].functions)
+        {
+            uint32_t index = 0;
+            Elf64_Shdr section;
+            passed = tape_test_named_sections(object, size, ".text.leaf", &index, &section) == 0 &&
+                     tape_test_named_sections(object, size, ".text", &index, &section) == 1u && section.sh_size != 0;
+        }
+        if (passed && cases[i].data)
+        {
+            uint32_t index = 0;
+            Elf64_Shdr section;
+            passed = tape_test_named_sections(object, size, ".data", &index, &section) == 1u && section.sh_size == 0;
+            for (uint32_t k = 0; passed && k < sizeof(objects) / sizeof(objects[0]); k += 1)
+            {
+                uint32_t at = 0;
+                Elf64_Shdr own;
+                Elf64_Sym symbol;
+                passed = tape_test_named_sections(object, size, objects[k].section, &at, &own) == 1u && own.sh_size != 0 && own.sh_type == objects[k].type_flags &&
+                         tape_test_typed_symbol(object, size, objects[k].symbol, objects[k].type, &symbol) && symbol.st_shndx == at && symbol.st_value == 0;
+            }
+        }
+        if (passed && !cases[i].data)
+        {
+            uint32_t index = 0;
+            Elf64_Shdr section;
+            passed = tape_test_named_sections(object, size, ".data.data_init", &index, &section) == 0;
+        }
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: sections, %s: status %d, the object %s, %u lines of the tape path's reasons\n", cases[i].name, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines);
+        }
+        else
+        {
+            passed = tape_test_call(object, size, cases[i].name, 5, 57);
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    // A thread-local object under -fdata-sections leaves: no object, the driver's refusal kept.
+    static const char tls_source[] = "__thread int per_thread = 3;\nlong run(long x) { return per_thread + x; }\n";
+    if (ok)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-fdata-sections", paths->source, (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        const int status = tape_test_write(paths->source, tls_source, sizeof(tls_source) - 1) ? tape_test_driver_quiet(arguments, 6, tape_log) : -1;
+        ok = status != 0 && access(paths->object, F_OK) != 0;
+        if (!ok)
+        {
+            fprintf(stderr, "test-tape: sections, a thread-local object under -fdata-sections: status %d, the object %s\n", status,
+                    access(paths->object, F_OK) == 0 ? "is written" : "is missing");
+        }
+        // Its leave is logged: clear it for the tests after this one, which read the same log.
+        (void)unlink(tape_log);
+    }
+    return ok;
+}
+
 static bool tape_test_layout_options(TapeTestPaths* paths, const char* tape_log)
 {
     static const char source[] =
@@ -17289,6 +17435,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_symbol_rules(&paths, tape_log);
         driver = driver && tape_test_layout_options(&paths, tape_log);
         driver = driver && tape_test_abi_layout(&paths, tape_log);
+        driver = driver && tape_test_sections(&paths, tape_log);
         driver = driver && tape_test_cf_protection(&paths, tape_log);
         driver = driver && tape_test_patchable(&paths, tape_log);
         driver = driver && tape_test_asm_labels(&paths, tape_log);
