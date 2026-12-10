@@ -165,6 +165,8 @@ static bool tape_cc_init_tables(TapeCC* cc, Tape* tape, TapeArena* arena, const 
     cc->pic = request != NULL && request->pic;
     cc->library = cc->pic && request->library;
     compiled->common = request != NULL && request->common;
+    compiled->function_sections = request != NULL && request->function_sections;
+    compiled->data_sections = request != NULL && request->data_sections;
     compiled->default_visibility = request != NULL ? request->default_visibility : 0u;
     cc->cf_branch = request != NULL && (request->cf_protection & 1u) != 0;
     compiled->cf_protection = request != NULL ? (uint8_t)(request->cf_protection & 3u) : 0u;

@@ -369,6 +369,10 @@ struct CTapeRequest
     bool unsigned_char;
     bool common;                     // -fcommon (#4251): a tentative definition of external linkage nothing initializes,
                                      // not weak, thread-local or in a named section, is a common symbol (SHN_COMMON)
+    bool function_sections;          // -ffunction-sections (#4251): each function's code in its own .text.<name> section
+    bool data_sections;              // -fdata-sections (#4251): each named object's bytes in its own
+                                     // .data.<name>/.bss.<name>/.rodata.<name> section (a named section's object
+                                     // keeps the section it names, as clang's does)
     uint8_t default_visibility;      // -fvisibility= (#4251): 0 default, 1 hidden (internal's too), 2 protected, as
                                      // predefines_default_visibility; a definition of external linkage without a
                                      // visibility of its own (an attribute's or a pragma's) takes it
