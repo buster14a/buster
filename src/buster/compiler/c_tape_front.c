@@ -11845,6 +11845,13 @@ static void front_file_enter(TapeFront* F, uint32_t info_index, bool synthetic)
             // too, isn't this front's; one without lexes as a later C's.
             front_bail(F, "a //* where C89 has no line comment yet");
         }
+        else if (__builtin_expect(F->request->c89 && F->request->strict_iso, 0) &&
+                 (F->request->wall_families & BUSTER_C_TAPE_WALL_LINE_COMMENT) != 0 &&
+                 memmem(file->cursor.start, (size_t)(file->cursor.end - file->cursor.start), "//", 2) != NULL)
+        {
+            // -Wcomment warns of a c89 or C94 file's first `//` (#4791), which the full pipeline gives.
+            front_bail(F, "a // comment -Wcomment warns of in C89");
+        }
     }
 }
 

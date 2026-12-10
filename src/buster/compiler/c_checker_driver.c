@@ -18262,6 +18262,7 @@ static uint32_t check_driver_tape_families(const PPOptions* options)
         const uint32_t preprocessor = pp_tape_pedantic_warnings(options);
         bits |= (preprocessor & BUSTER_PP_TAPE_EMBEDDED) != 0 ? BUSTER_C_TAPE_WALL_PEDANTIC : 0u;
         bits |= (preprocessor & BUSTER_PP_TAPE_EMPTY_UNIT) != 0 ? BUSTER_C_TAPE_WALL_EMPTY_UNIT : 0u;
+        bits |= (preprocessor & BUSTER_PP_TAPE_LINE_COMMENT) != 0 ? BUSTER_C_TAPE_WALL_LINE_COMMENT : 0u;
     }
     return bits;
 }
