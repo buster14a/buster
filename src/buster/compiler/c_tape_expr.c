@@ -2412,7 +2412,7 @@ static __attribute__((noinline, cold)) bool tape_cc_absolute_inline(TapeCC* cc, 
             }
             else
             {
-                result = tape_cc_builtin_classify(cc, cls == TAPE_CLASS_F64 ? CBUILTIN_FABS : CBUILTIN_FABSF, args, 1u);
+                result = tape_cc_builtin_classify(cc, cls == TAPE_CLASS_F64 ? CBUILTIN_FABS : CBUILTIN_FABSF, args, 1u, 0u);
                 result.type = function->inner;
             }
             if (args[0].kind != TAPE_VALUE_VOID)
