@@ -2201,6 +2201,67 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_weakref(TapeCC* cc
     }
 }
 
+// Whether identifier `ident` spells `text` exactly, as a [[...]] attribute's scope and name are spelled (no
+// underscore stripping, as __attribute__ names take).
+static __attribute__((noinline, cold)) bool tape_cc_ident_is(const TapeCC* cc, uint32_t ident, const char* text)
+{
+    const uint32_t length = ident != 0 ? tape_ident_length(cc->tape->names, ident) : 0u;
+    return strlen(text) == length && memcmp(tape_ident_text(cc->tape->names, ident), text, length) == 0;
+}
+
+// A C23 attribute list of gnu::weakref alone (#4245, tape_cc_attribute_weakref): `[[gnu::weakref("g"), ...]]`, one or
+// more lists at the current token. Every entry is gnu::weakref, with at most one string argument as that reader
+// takes, and at least one entry gives a name: a bare gnu::weakref borrows none from another list or place (clang's
+// "must also have an alias attribute" there), so a list without a name leaves. Every other [[...]] leaves here too.
+// Where it is read: before a declaration's specifiers (tape_cc_declaration) and after its declarator's name, before
+// any suffix (tape_cc_declarator_complex); clang takes it at those places, and ignores or refuses it after a
+// function's parameters, after an array suffix, between specifiers or parameters, where the path leaves above.
+static __attribute__((noinline, cold)) void tape_cc_bracket_weakref(TapeCC* cc, TapeAttributes* attributes)
+{
+    if (!cc->request->c23)
+    {
+        // Before C23 the full pipeline warns on the list itself (#2409): leave where that warning may print.
+        tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_C23_EXTENSIONS, "[[]] attributes are a C23 extension (-Wc23-extensions)");
+    }
+    bool named = false;
+    if (BUSTER_TAPE_STREAM)
+    {
+        tape_cc_bail(cc, "a [[gnu::weakref]] attribute the typed stream doesn't follow");
+    }
+    while (cc->bail == NULL && tape_cc_peek(cc, 0) == TAPE_LBRACKET && tape_cc_peek(cc, 1) == TAPE_LBRACKET)
+    {
+        cc->pos += 2;
+        bool listing = true;
+        while (listing && cc->bail == NULL)
+        {
+            if (!(tape_cc_peek(cc, 0) == TAPE_IDENT && tape_cc_ident_is(cc, cc->data[cc->pos], "gnu") && tape_cc_peek(cc, 1) == TAPE_COLON &&
+                  tape_cc_peek(cc, 2) == TAPE_COLON && tape_cc_peek(cc, 3) == TAPE_IDENT && tape_cc_ident_is(cc, cc->data[cc->pos + 3u], "weakref")))
+            {
+                tape_cc_bail(cc, "a [[...]] attribute the path doesn't take");
+                listing = false;
+            }
+            else
+            {
+                cc->pos += 4;
+                const bool arguments = tape_cc_peek(cc, 0) == TAPE_LPAREN;
+                named |= arguments && tape_cc_peek(cc, 1) == TAPE_STRING;
+                tape_cc_attribute_weakref(cc, attributes, arguments);
+                attributes->flags |= BUSTER_TAPE_ATTR_DECLARATION;
+                listing = cc->bail == NULL && tape_cc_accept(cc, TAPE_COMMA);
+            }
+        }
+        if (cc->bail == NULL)
+        {
+            tape_cc_expect(cc, TAPE_RBRACKET, "expected ]] after a weakref attribute");
+            tape_cc_expect(cc, TAPE_RBRACKET, "expected ]] after a weakref attribute");
+        }
+    }
+    if (cc->bail == NULL && !named)
+    {
+        tape_cc_bail(cc, "a [[gnu::weakref]] without the name it stands for (clang's error)");
+    }
+}
+
 static const TapeRareAttributes tape_rare_none = { 0 };
 
 // The attributes' rarer record (TapeAttributes.rare), or one of zeros where they have none.
@@ -6098,6 +6159,11 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
             {
                 tape_cc_attributes(cc, &f->attributes);
             }
+            else if (kind == TAPE_LBRACKET && tape_cc_peek(cc, 1) == TAPE_LBRACKET)
+            {
+                // A [[...]] before the name applies to the type there (clang's error or ignored): it leaves.
+                tape_cc_bail(cc, "a [[...]] attribute the path doesn't take");
+            }
             else if (kind == TAPE_IDENT)
             {
                 f->name = cc->data[cc->pos];
@@ -6136,6 +6202,13 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                 f->named = 1;
                 f->suffix_starts[f->level] = (uint8_t)(suffix_count - f->suffix_base);
             }
+        }
+        else if (kind == TAPE_LBRACKET && tape_cc_peek(cc, 1) == TAPE_LBRACKET && cc->param_lists == 0 && f->level == 0 && f->level_count == 1u &&
+                 f->suffix_counts[f->level] == 0 && f->name != 0)
+        {
+            // After the name and before any suffix, a declaration's own: [[gnu::weakref(...)]], as __attribute__'s
+            // there (tape_cc_bracket_weakref). After a suffix clang ignores it, and in a parameter list it leaves.
+            tape_cc_bracket_weakref(cc, &f->attributes);
         }
         else if (kind == TAPE_LBRACKET)
         {

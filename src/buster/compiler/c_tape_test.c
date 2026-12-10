@@ -2676,6 +2676,46 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a musttail attribute on anything but a return of a call (clang's error)",
     },
     {
+        .name = "a [[gnu::weakref]] on a definition (clang's error, #4245)",
+        .source = "static long there(long v) { return v; }\n[[gnu::weakref(\"there\")]] static long here(long v) { return v; }\nlong run(long x)\n{\n    return here(x);\n}\n",
+        .reason = "a weakref's definition (clang's error)",
+    },
+    {
+        .name = "a [[gnu::weakref]] without its name, its name in a later list (clang's error, #4245)",
+        .source = "static long there(long v) { return v; }\n[[gnu::weakref]] static long here(long) __attribute__((weakref(\"there\")));\nlong run(long x)\n{\n    return here(x);\n}\n",
+        .reason = "a [[gnu::weakref]] without the name it stands for (clang's error)",
+    },
+    {
+        .name = "a [[gnu::weakref]] after a function's parameters, where clang ignores it (#4245)",
+        .source = "static long there(long v) { return v; }\nstatic long here(long) [[gnu::weakref(\"there\")]];\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "an operand the path doesn't read inside a type's constant",
+    },
+    {
+        .name = "a [[gnu::weakref]] between specifiers, where clang refuses it (#4245)",
+        .source = "static long there;\nstatic [[gnu::weakref(\"there\")]] long here;\nlong run(long x)\n{\n    return x + here;\n}\n",
+        .reason = "declaration specifiers repeated, that don't combine, or without a type",
+    },
+    {
+        .name = "another [[...]] attribute before specifiers (#4245)",
+        .source = "[[maybe_unused]] static long here;\nlong run(long x)\n{\n    return x + here;\n}\n",
+        .reason = "a [[...]] attribute the path doesn't take",
+    },
+    {
+        .name = "a [[clang::musttail]] with an argument (clang's error, #4245)",
+        .source = "long f(long);\nlong run(long x)\n{\n    [[clang::musttail(1)]] return f(x);\n}\n",
+        .reason = "a [[...]] attribute the path doesn't take",
+    },
+    {
+        .name = "a [[clang::musttail]] repeated in one list (#4245)",
+        .source = "long f(long);\nlong run(long x)\n{\n    [[clang::musttail, clang::musttail]] return f(x);\n}\n",
+        .reason = "a [[...]] attribute the path doesn't take",
+    },
+    {
+        .name = "a [[clang::musttail]] on a statement but a return (clang's error, #4245)",
+        .source = "long f(long);\nlong run(long x)\n{\n    [[clang::musttail]] f(x);\n    return x;\n}\n",
+        .reason = "a musttail attribute on anything but a return of a call (clang's error)",
+    },
+    {
         .name = "a computed goto in a function that takes no label's address",
         .source = "long run(long x)\n{\n    void* place = (void*)x;\n    goto *place;\n}\n",
     },
@@ -15957,6 +15997,37 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         if (object != NULL && !passed)
         {
             fprintf(stderr, "test-tape: weakref's symbols: a symbol's binding, place or count is not clang's\n");
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    // [[gnu::weakref]] (#4245): the C23 spelling before specifiers and after a declarator's name, its first named
+    // entry of a repeated list the one, as the GNU spelling's above. The run's 26431713 is clang's at -O0 and -O2.
+    if (started)
+    {
+        static const char source[] =
+            "static long local_target(long v) { return v + 3; }\n"
+            "long global_target(long v) { return v * 2; }\n"
+            "static long storage = 5;\n"
+            "[[gnu::weakref(\"local_target\")]] static long call_local(long);\n"
+            "[[gnu::weakref(\"global_target\")]] static long call_global(long);\n"
+            "static long view [[gnu::weakref(\"storage\")]];\n"
+            "[[gnu::weakref(\"local_target\"), gnu::weakref(\"global_target\")]] static long twice(long);\n"
+            "static long after_name [[gnu::weakref(\"local_target\")]] (long);\n"
+            "static long below [[gnu::weakref(\"storage\")]];\n"
+            "long run(long x)\n"
+            "{\n"
+            "    long (*p)(long) = call_global;\n"
+            "    long *w = &view;\n"
+            "    *w += x;\n"
+            "    return call_local(x) + p(x) * 10 + storage * 100 + twice(x) * 10000 + after_name(x) * 100000 + below * 1000000 + (call_local != 0) * 10000000;\n"
+            "}\n";
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, source, sizeof(source) - 1u) ? tape_test_objects(&paths, "[[gnu::weakref]]", &size) : NULL;
+        const bool passed = object != NULL && tape_test_call(object, size, "[[gnu::weakref]]", 10, 26431713);
+        if (object != NULL && !passed)
+        {
+            fprintf(stderr, "test-tape: [[gnu::weakref]]: the run's result\n");
         }
         free(object);
         ok = ok && passed;
