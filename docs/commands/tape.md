@@ -1774,7 +1774,9 @@ is one test where the code is hot, without a branch inside, and a cold function 
   `-Wint-in-bool-context` all off). An error by default (`-Wint-conversion`, `-Wincompatible-pointer-types`) and a leave
   for what the path doesn't read still leave; a `#pragma clang diagnostic warning` that turns one back on is the front's
   leave. The lane cache's options hash holds the mask. `test-tape`'s `tape_test_warning_errors` has the cases; the
-  differential holds `-w` and the families' `-Wno-` options at 0 differ. With the constant-conversion leave gone under
+  differential holds `-w` and the families' `-Wno-` options at 0 differ, and the correctness row pins `-w` over
+  `tests/` (1,511, 1,343 before) and c-testsuite's programs (207, 202 before) and `-Wno-everything` over `tests/` (1,163,
+  993 before); musl's `src/` writes 1,472 under `-w` either way. With the constant-conversion leave gone under
   `-Wno-constant-conversion`, a missed warning showed: a value whose truth clang knows (a shift of constants or of 0, a
   conditional of nonzero constants) made a `_Bool` by an initializer, an assignment, a return or an argument
   (`-Wtautological-constant-compare`): an int's or a long's conversion to `_Bool` is now a target the check reads
