@@ -2584,6 +2584,13 @@ is one test where the code is hot, without a branch inside, and a cold function 
   CIE's `rsp + 8` throughout). The checks ride the frame's rarer parts' tests (`TapeCC.frame_rare`'s bit 4), so other
   functions pay nothing. `tests/tape/selfhost/naked.c` runs by the driver; `tape_test_naked` reads each function's size
   and FDE and runs it under the frame options.
+- **An intrinsic header's function beside a block's floating-point pragma** (#4252, part 16: `tier0_test.c`'s,
+  `ir_optimize_simd_test.c`'s and the other `FENV_ACCESS` oracles, in `main_unit_backend.c`): a header's function the
+  front kept raw (`TAPE_RAW_FUNC`) is compiled at the unit's end in its definition's floating-point state, file scope's:
+  the unit's first, 0, which only a file-scope pragma changes. A pragma at a block's start ends with its block, so
+  only a file-scope one that changed the state (`TapeCC.fp_used`'s bit 2; bit 1 is any pragma's, as before) makes a
+  later use leave; one at a block's start no longer does, and a use inside its block records state 0, not the block's.
+  `tests/tape/selfhost/block-fenv-intrinsics.c` runs by the driver.
 - **A record of long doubles alone as a result** (#4252, part 16: `tier0_x87_test.c`'s `Tier0TestX87Struct`, in
   `main_unit_backend.c`): a 16-byte record or union that is long doubles and nothing else (`BUSTER_TAPE_TYPE_X87`,
   passed in memory as before) comes back on the x87 stack, as the System V convention returns it: no hidden result

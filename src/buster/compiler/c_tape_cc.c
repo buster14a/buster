@@ -8433,10 +8433,11 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_find_raw_func(const Tape
 // Strictly leaf with respect to tape_cc_expr/tape_cc_specifiers/tape_cc_declarator (zero call-graph cycles).
 static __attribute__((noinline, cold)) void tape_cc_materialize_raw_func(TapeCC* cc, uint32_t name_id, uint32_t rf_idx)
 {
-    if (cc->fp_used)
+    if ((cc->fp_used & 2u) != 0)
     {
-        // (Its definition's floating-point state isn't kept, #4248.)
-        tape_cc_bail(cc, "an intrinsic header's function used in a unit with a floating-point pragma");
+        // (Its definition's floating-point state isn't kept, #4248: the unit's first, but where a file-scope pragma
+        // changed it. A block's pragma ends with its block, #4252: tier0_test.c's FENV_ACCESS oracles.)
+        tape_cc_bail(cc, "an intrinsic header's function used in a unit with a file-scope floating-point pragma");
     }
     tape_cc_defer_ensure(cc);
     uint32_t tok_count = 0;
@@ -8577,8 +8578,10 @@ static __attribute__((noinline, cold)) void tape_cc_materialize_raw_func(TapeCC*
 #endif
             cc->bindings[name_id] = (TapeValue){ .type = fn_type, .kind = TAPE_VALUE_GLOBAL, .sym = sym };
             TapeDeferred* const deferred = cc->deferred + cc->deferred_count;
+            // (Its floating-point state its definition's, file scope's: the unit's first, 0, which no file-scope pragma
+            // changed, whatever a block's pragma around the use is, #4252.)
             *deferred = (TapeDeferred){ .sym = sym, .type = fn_type, .name = name_id, .first = cc->deferred_used, .count = body_len, .names_first = cc->deferred_names_used, .name_count = pcount,
-                                        .fp = (uint32_t)cc->bindings[BUSTER_TAPE_FP_SLOT].imm };
+                                        .fp = 0u };
             if (pcount != 0)
             {
                 memcpy(cc->deferred_names + cc->deferred_names_used, pnames, (size_t)pcount * 4u);
@@ -10532,7 +10535,7 @@ static __attribute__((noinline, cold)) void tape_cc_pragma_fp(TapeCC* cc, bool f
         if (state != old)
         {
             tape_cc_bind(cc, BUSTER_TAPE_FP_SLOT, (TapeValue){ .kind = TAPE_VALUE_NONE, .imm = state });
-            cc->fp_used = true;
+            cc->fp_used = (uint8_t)(cc->fp_used | 1u | (file_scope ? 2u : 0u));
         }
     }
     cc->pos += 1;
@@ -18170,7 +18173,7 @@ static void tape_cc_snap_restore_cc(TapeCC* cc, CTapeLaneCache* cache, const Tap
     cc->symbol_hooks = snap->cc_symbol_hooks;
     cc->fp_depth = snap->cc_fp_depth;
     memcpy(cc->fp_stack, snap->cc_fp_stack, sizeof(cc->fp_stack));
-    cc->fp_used = snap->cc_fp_used != 0;
+    cc->fp_used = snap->cc_fp_used;
     cc->nonnull = snap->cc_nonnull != 0;
     cc->visibility = snap->cc_visibility;
     cc->visibility_used = snap->cc_visibility_used != 0;

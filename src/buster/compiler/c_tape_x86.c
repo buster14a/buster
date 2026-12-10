@@ -1331,7 +1331,8 @@ struct TapeCC
     bool window_block_start;
     uint32_t fp_depth;
     uint8_t fp_stack[16];
-    bool fp_used;              // a pragma changed the state: an intrinsic header's function (TAPE_RAW_FUNC) leaves
+    uint8_t fp_used;           // a pragma changed the state: 1, and 2 too where it was file scope's, after which an
+                               // intrinsic header's function (TAPE_RAW_FUNC) leaves
     bool nonnull;              // inside a #pragma clang assume_nonnull region: a function's type or a typedef leaves
     uint8_t visibility;        // #pragma GCC visibility's pushed BUSTER_TAPE_VISIBILITY_*, 0 for none (#4248)
     bool visibility_used;      // a visibility was pushed: tape_cc_pragma_visibility_apply looks at each declaration

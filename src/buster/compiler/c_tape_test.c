@@ -12404,6 +12404,9 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
           "__attribute__((naked)) void f(void) { __asm__(\"\" : : \"r\"(5)); __asm__(\"ret\"); }\n", "a naked function's asm operand that isn't an integer constant" },
         // A naked function's operands of symbols (#4252, c_tape_debug_test.c's probe): the path takes those clang addresses
         // PC-relative, by the template's PC-relative fields alone; the others leave.
+        { "an intrinsic header's function after a file-scope floating-point pragma", "-march=x86-64-v4", true,
+          "#include <immintrin.h>\n#pragma STDC FENV_ACCESS ON\nfloat f(void) { return _mm_cvtss_f32(_mm_add_ps(_mm_set1_ps(1.0f), _mm_set1_ps(2.0f))); }\n",
+          "an intrinsic header's function used in a unit with a file-scope floating-point pragma" },
         { "a static element's compound literal of another type", "-march=x86-64-v4", true,
           "typedef struct A { int a; } A;\ntypedef struct B { int b; } B;\nstatic const A t[1] = { ((B){ 1 }) };\nint f(void) { return t[0].a; }\n", "a compound literal in a constant" },
         { "a static element's compound literal of a struct tag's type", "-march=x86-64-v4", true,
@@ -12811,6 +12814,9 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
         { "records of long doubles alone returned on the x87 stack: from values, parameters, calls and a global, directly and through a pointer",
           "tests/tape/selfhost/x87-records.c", 1, INT64_C(88348) },
         { "the same of another seed", "tests/tape/selfhost/x87-records.c", -7, INT64_C(-354901) },
+        { "an intrinsic header's functions in a unit whose FENV_ACCESS pragmas are at blocks' starts, one of them used in a strict block",
+          "tests/tape/selfhost/block-fenv-intrinsics.c", 1, INT64_C(81003) },
+        { "the same of another seed", "tests/tape/selfhost/block-fenv-intrinsics.c", -7, INT64_C(80996) },
         { "a pointer object's compare-exchange: a static record's member and a local's", "tests/tape/atomic-compare-exchange/pointer-object.c", 1, INT64_C(101116) },
         { "the same of another seed", "tests/tape/atomic-compare-exchange/pointer-object.c", 2, INT64_C(102216) },
     };
