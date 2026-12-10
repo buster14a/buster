@@ -313,18 +313,28 @@ struct CTapePiece
 #define BUSTER_C_TAPE_QUIET_INVALID_PP_TOKEN 0x800000u
 
 // An asm statement's template assembled (#4247, CTapeRequest.assemble): its code's bytes, written to `bytes` (room for
-// `capacity`), and its references to the statement's asm goto labels, a 32-bit PC-relative field each at `offset` in
-// the bytes, to label `label` plus `addend` (the field's value is the label's address plus the addend less the field's).
+// `capacity`), and its references, a 32-bit PC-relative field each at `offset` in the bytes, to `label` plus `addend`
+// (the field's value is the target's address plus the addend less the field's): by `kind`, the statement's asm goto
+// label of that number, or the symbol its operand of that number names (#4252), by a PC-relative reference or a call's
+// (the relocation an object gives it: R_X86_64_PC32 or R_X86_64_PLT32).
 typedef struct CTapeAsmFixup CTapeAsmFixup;
 struct CTapeAsmFixup
 {
     uint32_t offset;
     uint32_t label;
     int32_t addend;
+    uint32_t kind;
 };
+
+#define BUSTER_C_TAPE_ASM_FIXUP_LABEL 0u
+#define BUSTER_C_TAPE_ASM_FIXUP_SYMBOL 1u
+#define BUSTER_C_TAPE_ASM_FIXUP_SYMBOL_CALL 2u
 
 // The name a template's operand substitution gives a reference to its asm goto label N: the prefix, then N.
 #define BUSTER_C_TAPE_ASM_GOTO_PREFIX "buster_tape_goto_"
+// The name it gives the symbol its operand N names (an "i" operand's address of a function or an object, #4252): the
+// prefix, then N.
+#define BUSTER_C_TAPE_ASM_SYMBOL_PREFIX "buster_tape_symbol_"
 
 // `offset` is where the code goes in .text, which a template's alignment directives are laid out against; `alignment`
 // receives the alignment the code then needs of .text (1 where it has no such directive).

@@ -2580,6 +2580,18 @@ is one test where the code is hot, without a branch inside, and a cold function 
   CIE's `rsp + 8` throughout). The checks ride the frame's rarer parts' tests (`TapeCC.frame_rare`'s bit 4), so other
   functions pay nothing. `tests/tape/selfhost/naked.c` runs by the driver; `tape_test_naked` reads each function's size
   and FDE and runs it under the frame options.
+- **A naked function's operands of symbols** (#4252, part 16: `c_tape_debug_test.c`'s probe, `call %P0` of
+  `"i"(tape_debug_probe)`): an `"i"` operand's address of a function or an object that clang addresses PC-relative (an
+  internal or hidden one, or a function the unit has defined, not weak, outside `-fPIC`) is a symbol (`TAPE_ASM_SYMBOL`,
+  `tape_asm_symbol`; an external object's address is the GOT's in the path's code). The template names it `buster_tape_symbol_` and the operand's number (`%c`,
+  `%p` and `%P` bare, `%a` with `(%rip)`), and the assembler's PC-relative fields against that name
+  (`c_tape_assemble`'s fixups of kind `BUSTER_C_TAPE_ASM_FIXUP_SYMBOL` or `_CALL`) become the object's: a reference to
+  an internal function's start a call's fixup, which the unit's end resolves in place as clang's assembler resolves its
+  local symbol's, and any other a relocation against the symbol (`R_X86_64_PLT32` for a call, `R_X86_64_PC32` else;
+  `tape_asm_symbols`). Outside a naked function the full pipeline refuses such an operand (#1845), and so the path
+  leaves; so it does for an external object (which it reaches through the GOT), an immediate's absolute relocation, a
+  reference past an internal function's start, and the symbols clang refuses. `tests/tape/selfhost/asm-symbols.c` runs
+  by the driver.
 - **A pointer object's compare-exchange** (#4252, part 15: `c_check_wide.c`'s region, in `main_unit_checker.c`,
   `main_unit_backend.c` and `c_checker_benchmark.c`): `__atomic_compare_exchange_n` takes a pointer object as an
   8-byte integer's (`tape_cc_atomic_object`'s `wide_ok`), its expected object and its new value of the object's very

@@ -35,10 +35,16 @@
 // a few instructions, and the assembler's call is per statement; docs/tape-path.md ("Inline assembly") has what it costs
 // musl's units.
 //
+// A naked function's "i" operand's address of a function or an object the unit defines, or of an internal one (clang's:
+// one it may address PC-relative, #4252), is a symbol (TAPE_ASM_SYMBOL; the full pipeline takes one there alone, #1845): the template names it by a name of its own (%c, %p and
+// %P print it bare, %a as `name(%rip)`), and the code's references to that name are the object's relocations against
+// the symbol, or a call's fixup where it is an internal function's, which the unit's end resolves as a call's.
+//
 // What leaves the unit, each with a reason: a constraint with alternatives (`,`) or a letter not above (f, k, Y...); an
 // operand whose type its place doesn't hold (a general register's 1, 2, 4 or 8 bytes; an XMM register's float or double;
-// an MMX register's 4 or 8 bytes; the x87's float, double or long double); a constant out of its letter's range or a
-// symbol's address as one; two operands of one fixed register; a clobber of rsp or rbp; a register variable of a
+// an MMX register's 4 or 8 bytes; the x87's float, double or long double); a constant out of its letter's range or
+// another symbol's address as one; a symbol's printed as an immediate (an absolute relocation) or referred to otherwise
+// than by a PC-relative field; two operands of one fixed register; a clobber of rsp or rbp; a register variable of a
 // register the path doesn't name; an asm goto under a cleanup; and every template the assembler refuses
 // or whose code isn't the function's own bytes (c_tape_assemble's reasons: sections, data relocations, named
 // labels, other symbols).
@@ -68,6 +74,7 @@ typedef enum TapeAsmKind
     TAPE_ASM_CONSTANT,
     TAPE_ASM_FLAG,
     TAPE_ASM_BARRIER,          // a barrier's operand: evaluated, and nothing else
+    TAPE_ASM_SYMBOL,           // an "i" operand's address of a symbol: place's sym and disp
 } TapeAsmKind;
 
 // What a constraint allows (TapeAsmConstraint.allows).
@@ -99,7 +106,8 @@ struct TapeAsmConstraint
     uint8_t read;              // `+`
     uint8_t unsigned32;        // Z: a constant whose zero-extended value fits 32 bits
     uint8_t early;             // `&`
-    uint8_t pad[2];
+    uint8_t symbolic;          // i: a symbol's address too (n is a number's alone)
+    uint8_t pad;
 };
 
 typedef struct TapeAsmOperand TapeAsmOperand;
@@ -425,6 +433,55 @@ static uint32_t tape_asm_named(TapeCC* cc, const TapeAsm* statement, const char*
 
 // A constraint's letters, as clang's x86 target reads them (check_asm_constraint_parse's), its first alternative alone:
 // false, with a reason, for one the path doesn't place.
+// The code's references to its operands' symbols (#4252), the code at `start` in .text: a PC-relative one to an internal
+// function's start (a call's, or an address's) is a call's fixup, which the unit's end resolves in place as the C calls'
+// (and an assembler its local symbol's); any other is a relocation against the symbol, R_X86_64_PLT32 for a call's and
+// R_X86_64_PC32 for another, as clang's (an internal object's is against the symbol, as the path's C code's are).
+static __attribute__((noinline, cold)) void tape_asm_symbols(TapeCC* cc, const TapeAsm* statement, const CTapeAsmCode* code, uint64_t start)
+{
+    TapeCompiled* const compiled = cc->compiled;
+    const uint8_t internal = BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_FUNCTION;
+    bool ok = true;
+    for (uint32_t f = 0; f < code->fixup_count && ok; f += 1)
+    {
+        const CTapeAsmFixup* const fixup = code->fixups + f;
+        if (fixup->kind != BUSTER_C_TAPE_ASM_FIXUP_LABEL)
+        {
+            const TapeAsmOperand* const operand = fixup->label < statement->count ? statement->operands + fixup->label : NULL;
+            ok = operand != NULL && operand->kind == TAPE_ASM_SYMBOL;
+            const uint32_t sym = ok ? operand->place.sym : 0u;
+            const bool call = ok && (compiled->syms[sym].flags & internal) == internal;
+            ok = ok && (!call || fixup->addend == -4);
+            if (ok && call)
+            {
+                tape_object_fixup(compiled, start + fixup->offset, sym);
+            }
+            else if (ok)
+            {
+                tape_object_reloc(compiled, TAPE_SECTION_TEXT, start + fixup->offset, sym, fixup->addend,
+                                  fixup->kind == BUSTER_C_TAPE_ASM_FIXUP_SYMBOL_CALL ? R_X86_64_PLT32 : R_X86_64_PC32);
+            }
+        }
+    }
+    if (!ok)
+    {
+        tape_cc_bail(cc, "inline assembly's reference to a function past its start");
+    }
+}
+
+// Whether an "i" operand may be the address of symbol `sym` (#4252): one clang's code addresses PC-relative, as its
+// constraint check asks (an "i" of another is clang's error): an internal or hidden one, or a function the unit has
+// defined, not weak, where the unit isn't a library's (-fPIC, where another module may take the function's place). (An
+// external object's address is the GOT's in the path's position-independent code, and a thread-local object's the
+// thread's: neither is a symbol's address here.)
+static bool tape_asm_symbol(const TapeCC* cc, uint32_t sym)
+{
+    const uint8_t flags = cc->compiled->syms[sym].flags;
+    const bool local = (flags & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_HIDDEN)) != 0;
+    const bool defined = (flags & (BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_FUNCTION)) == (BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_FUNCTION);
+    return (flags & BUSTER_TAPE_SYM_WEAK) == 0 && (local || (defined && !cc->library));
+}
+
 static bool tape_asm_constraint(TapeCC* cc, const TapeAsm* statement, const char* text, uint32_t length, bool output, TapeAsmConstraint* result)
 {
     *result = (TapeAsmConstraint){ .tied = BUSTER_TAPE_ASM_NO_REGISTER };
@@ -508,6 +565,7 @@ static bool tape_asm_constraint(TapeCC* cc, const TapeAsm* statement, const char
         {
             low = INT64_MIN;
             high = INT64_MAX;
+            result->symbolic = (uint8_t)(result->symbolic | (byte == 'i'));
         }
         else if (byte == 'e' && !output)
         {
@@ -875,6 +933,14 @@ static bool tape_cc_asm_operand(TapeCC* cc, TapeAsm* statement, bool output)
                     operand->size = (uint8_t)size;
                     tape_cc_release(cc, v);
                 }
+                else if (constraint.symbolic && v->kind == TAPE_VALUE_ADDR_GLOBAL && (cc->frame_rare & 4u) != 0 && tape_asm_symbol(cc, v->sym))
+                {
+                    // A symbol's address in a naked function, which the template names (#4252): the probes' "i"(function).
+                    // (The full pipeline takes one in a naked function's statements alone, #1845.)
+                    operand->kind = TAPE_ASM_SYMBOL;
+                    operand->place = *v;
+                    operand->type = v->type;
+                }
                 else if (statement->blank && kind != TAPE_ASM_X87)
                 {
                     // A blank template's input that isn't on the x87 stack: evaluated, and nothing reads it.
@@ -1055,8 +1121,8 @@ static bool tape_asm_emit_number(char* out, uint32_t* used, int64_t value)
 }
 
 // An operand as GCC and clang print it in AT&T syntax, with its modifier (0 for none): false where the path doesn't
-// print that modifier of that operand.
-static bool tape_asm_print(char* out, uint32_t* used, const TapeAsmOperand* operand, uint8_t modifier)
+// print that modifier of that operand. `index` is its number, which a symbol's name has.
+static bool tape_asm_print(char* out, uint32_t* used, const TapeAsmOperand* operand, uint32_t index, uint8_t modifier)
 {
     static const char* const registers[4][16] = {
         { "al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil", "r8b", "r9b", "r10b", "r11b", "r12b", "r13b", "r14b", "r15b" },
@@ -1121,6 +1187,17 @@ static bool tape_asm_print(char* out, uint32_t* used, const TapeAsmOperand* oper
         {
             ok = false;
         }
+    }
+    else if (kind == TAPE_ASM_SYMBOL)
+    {
+        // A symbol by its operand's name and its offset, as clang prints the symbol's ("call %P0" of "i"(f) is call f,
+        // "%c0" of "i"(a + 1) a+4, "%a0" a+4(%rip)); unmodified, an immediate ($a+4), whose absolute relocation the
+        // code's check refuses.
+        const bool bare = modifier == 'c' || modifier == 'P' || modifier == 'p' || modifier == 'a';
+        const int32_t disp = operand->place.disp;
+        ok = (modifier == 0 || bare) && tape_asm_emit_text(out, used, bare ? "" : "$") && tape_asm_emit_text(out, used, BUSTER_C_TAPE_ASM_SYMBOL_PREFIX) &&
+             tape_asm_emit_number(out, used, index) && (disp <= 0 || tape_asm_emit_text(out, used, "+")) && (disp == 0 || tape_asm_emit_number(out, used, disp)) &&
+             (modifier != 'a' || tape_asm_emit_text(out, used, "(%rip)"));
     }
     else if (kind == TAPE_ASM_CONSTANT)
     {
@@ -1230,7 +1307,7 @@ static uint32_t tape_asm_substitute(TapeCC* cc, const TapeAsm* statement, char* 
                     }
                     else
                     {
-                        ok = operand < statement->count && (dialect == 2u || tape_asm_print(out, &used, statement->operands + operand, modifier));
+                        ok = operand < statement->count && (dialect == 2u || tape_asm_print(out, &used, statement->operands + operand, operand, modifier));
                     }
                 }
             }
@@ -1552,16 +1629,16 @@ static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
     cc->pos += ok;
     if (ok && (cc->frame_rare & 4u) != 0)
     {
-        // A naked function's (#4252): each operand an integer constant. A register's is loaded or stored around the
+        // A naked function's (#4252): each operand an integer constant or a symbol's address. A register's is loaded or stored around the
         // template (and a blank template's isn't, where clang's is, for the next statement to read), a global's memory
         // through a register, and a local's memory, a parameter's, is the frame's, which a naked function hasn't.
         for (uint32_t i = 0; i < statement.count; i += 1)
         {
-            ok = ok && statement.operands[i].kind == TAPE_ASM_CONSTANT;
+            ok = ok && (statement.operands[i].kind == TAPE_ASM_CONSTANT || statement.operands[i].kind == TAPE_ASM_SYMBOL);
         }
         if (!ok)
         {
-            tape_cc_bail(cc, "a naked function's asm operand that isn't an integer constant");
+            tape_cc_bail(cc, "a naked function's asm operand that isn't an integer constant or a symbol's address");
         }
     }
     // An output stored where it is (a local) keeps the outputs' order only where every output before it is one too:
@@ -1644,6 +1721,15 @@ static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
             cc->cp += code.size;
             cc->naked_bytes += code.size;
             tape_asm_finish(cc, &statement);
+            uint32_t label_fixups = 0;
+            for (uint32_t f = 0; f < code.fixup_count; f += 1)
+            {
+                label_fixups += (uint32_t)(code.fixups[f].kind == BUSTER_C_TAPE_ASM_FIXUP_LABEL);
+            }
+            if (label_fixups != code.fixup_count)
+            {
+                tape_asm_symbols(cc, &statement, &code, (uint64_t)(start - cc->text));
+            }
             if (statement.label_count != 0)
             {
                 // An asm goto's ways out: past the labels' stubs on the way through, and each label's stub the outputs'
@@ -1655,7 +1741,7 @@ static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
                     tape_asm_finish(cc, &statement);
                     for (uint32_t f = 0; f < code.fixup_count; f += 1)
                     {
-                        if (code.fixups[f].label == l)
+                        if (code.fixups[f].kind == BUSTER_C_TAPE_ASM_FIXUP_LABEL && code.fixups[f].label == l)
                         {
                             const int32_t field = (int32_t)(start - cc->text) + (int32_t)code.fixups[f].offset;
                             const int32_t rel = (int32_t)stub + code.fixups[f].addend - field;
@@ -1674,7 +1760,7 @@ static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
                 }
                 for (uint32_t f = 0; f < code.fixup_count; f += 1)
                 {
-                    ok = ok && code.fixups[f].label < statement.label_count;
+                    ok = ok && (code.fixups[f].kind != BUSTER_C_TAPE_ASM_FIXUP_LABEL || code.fixups[f].label < statement.label_count);
                 }
                 tape_cc_patch_chain(cc, over, tape_cc_here(cc));
                 if (!ok)
@@ -1682,7 +1768,7 @@ static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
                     tape_cc_bail(cc, "an asm goto's reference to a label it doesn't name");
                 }
             }
-            else if (code.fixup_count != 0)
+            else if (label_fixups != 0)
             {
                 tape_cc_bail(cc, "an asm goto's reference to a label it doesn't name");
             }

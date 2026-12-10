@@ -18550,8 +18550,10 @@ static PredefinesFeatures check_driver_tape_target_map(const PPOptions* options,
 // by asm_assemble with the index every form is in (check_asm_matches, as the full pipeline's templates), on an arena of
 // the calling thread's pool, after `.skip` of the code's offset in .text modulo 4096, so that an alignment directive
 // pads as it would in place (the padding's bytes are then dropped, and .text must be aligned as far as the atom is).
-// What the path can place is one atom of code in .text, aligned to at most 4096 bytes, whose only fixups are 32-bit PC-relative references to the statement's asm goto labels and whose only symbols are
-// `.L` labels (which the object doesn't name) and those labels' names, undefined. Anything else refuses, with a reason.
+// What the path can place is one atom of code in .text, aligned to at most 4096 bytes, whose only fixups are 32-bit
+// PC-relative references to the statement's asm goto labels or to the symbols its operands name (#4252), and whose only
+// symbols are `.L` labels (which the object doesn't name) and those names, undefined. Anything else refuses, with a
+// reason.
 bool c_tape_assemble(const uint8_t* text, uint64_t length, CTapeAsmCode* code, const char** reason)
 {
     const X86MatchIndex* const index = check_asm_matches();
@@ -18578,18 +18580,20 @@ bool c_tape_assemble(const uint8_t* text, uint64_t length, CTapeAsmCode* code, c
     const uint32_t skip = (uint32_t)(code->offset & 4095u);
     const Link* const link = &result.link;
     const size_t prefix_length = sizeof(BUSTER_C_TAPE_ASM_GOTO_PREFIX) - 1u;
+    const size_t symbol_length = sizeof(BUSTER_C_TAPE_ASM_SYMBOL_PREFIX) - 1u;
     if (refused == NULL && (result.cfi_procedures != 0 || result.common_count != 0 || result.absolute_count != 0))
     {
         refused = "inline assembly with directives the path doesn't place";
     }
-    // Its symbols: `.L` labels and goto labels' references alone.
+    // Its symbols: `.L` labels, and goto labels' and operands' symbols' references alone.
     for (uint32_t s = 1; refused == NULL && s < link->symbols.count; s += 1)
     {
         const NameId name = link->symbols.name[s];
         const uint8_t* const bytes = name != 0 ? link->names.bytes[name] : NULL;
         const uint32_t name_length = name != 0 ? link->names.length[name] : 0;
         const bool local = name_length >= 2u && bytes[0] == '.' && bytes[1] == 'L';
-        const bool label = name_length > prefix_length && memcmp(bytes, BUSTER_C_TAPE_ASM_GOTO_PREFIX, prefix_length) == 0;
+        const bool label = (name_length > prefix_length && memcmp(bytes, BUSTER_C_TAPE_ASM_GOTO_PREFIX, prefix_length) == 0) ||
+                           (name_length > symbol_length && memcmp(bytes, BUSTER_C_TAPE_ASM_SYMBOL_PREFIX, symbol_length) == 0);
         const bool defined = link->symbols.atom[s] != 0;
         if (name != 0 && !(defined ? local : label))
         {
@@ -18628,9 +18632,12 @@ bool c_tape_assemble(const uint8_t* text, uint64_t length, CTapeAsmCode* code, c
             const uint8_t kind = link->fixups.kind[fixup];
             const SymbolId target = link->fixups.target[fixup];
             const NameId name = link->symbols.name[target];
+            // A goto label's name or an operand's symbol's, by its prefix, then its number.
+            const bool symbol = name != 0 && link->names.length[name] > symbol_length && memcmp(link->names.bytes[name], BUSTER_C_TAPE_ASM_SYMBOL_PREFIX, symbol_length) == 0;
+            const uint32_t digits = (uint32_t)(symbol ? symbol_length : prefix_length);
             uint32_t label = 0;
-            bool numbered = name != 0 && link->symbols.atom[target] == 0 && link->names.length[name] > prefix_length;
-            for (uint32_t at = (uint32_t)prefix_length; numbered && at < link->names.length[name]; at += 1)
+            bool numbered = name != 0 && link->symbols.atom[target] == 0 && link->names.length[name] > digits;
+            for (uint32_t at = digits; numbered && at < link->names.length[name]; at += 1)
             {
                 const uint8_t digit = link->names.bytes[name][at];
                 numbered = digit >= '0' && digit <= '9' && label < 1000000u;
@@ -18642,7 +18649,13 @@ bool c_tape_assemble(const uint8_t* text, uint64_t length, CTapeAsmCode* code, c
             }
             else
             {
-                code->fixups[f] = (CTapeAsmFixup){ .offset = link->fixups.offset[fixup] - skip, .label = label, .addend = link->fixups.addend[fixup] };
+                const uint32_t reference = !symbol ? BUSTER_C_TAPE_ASM_FIXUP_LABEL : kind == BUSTER_LINK_FIXUP_CALL ? BUSTER_C_TAPE_ASM_FIXUP_SYMBOL_CALL : BUSTER_C_TAPE_ASM_FIXUP_SYMBOL;
+                code->fixups[f] = (CTapeAsmFixup){
+                    .offset = link->fixups.offset[fixup] - skip,
+                    .label = label,
+                    .addend = link->fixups.addend[fixup],
+                    .kind = reference,
+                };
                 code->fixup_count = f + 1u;
             }
         }
