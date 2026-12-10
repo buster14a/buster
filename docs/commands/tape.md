@@ -101,7 +101,10 @@ each unit the path leaves. With `-MD` and its kin the path writes the dependency
 pipeline's byte for byte (and a unit it leaves goes to the full pipeline with
 them). `-Wall` goes to the path's -Wall variant (#4250, [-Wall](#-wall-4250)), which
 leaves a unit wherever a warning -Wall turns on could be printed, as with `-Wextra`, `-Wpedantic` and `-Wformat=2`
-(#4648); any other `-W` option but `-w` sends a unit to the full pipeline before this path is tried.
+(#4648), and the more groups #4648 takes (`check_driver_tape_taken`: `-WNAME` and `-Werror=NAME` of them, each
+probe-verified implemented and printed-for) and the driver options with a value (`-Wframe-larger-than=` and its
+kin, which the full pipeline prints nothing for); any other `-W` option but `-w` sends a unit to the full pipeline
+before this path is tried.
 
 ```sh
 ./build/compiler -Wall -c file.c -o file.o   # the -Wall variant: the plain unit's object, or the full pipeline's
@@ -870,7 +873,15 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   placed), a register variable of `ah`, and an asm goto under a cleanup. Three are aliases clang has an error for: of a name the
   unit only declares, a definition that is also one, and one by the C name
   of a function whose symbol has another. Two are `typeof` of an expression
-  and of a type name that isn't a typedef's; one is `__auto_type`. Three are
+  and of a type name that isn't a typedef's; one is `__auto_type`. Six are a `mode` or `vector_size` attribute on an
+  `__auto_type` (#4866): on its declarator, among its specifiers, at file scope, in a statement expression, a mode
+  before a vector and a vector among its specifiers, clang's errors; and two more are a mode and a vector_size on a
+  statement expression's `int` declarators, whose reader dropped them (clang's 2049, the path's 4305). Six are
+  array sizes whose `sizeof` of a pointer's sum the folder passed over unread (#4866, `tape_cc_simple_object_sum`):
+  a pointer to an incomplete struct, in a block and at file scope, a pointer, a floating constant, a record and an
+  undeclared name added to one, clang's errors; the folder now takes an integer literal or a named integer after a
+  complete object's pointer and leaves the rest to the engine, and a program runs the sums it takes and a comma
+  (`sizeof(p + 1, 1)`, `int`'s size) the engine reads. Three are
   `__builtin_isnan`'s: of an integer and of two arguments (clang's errors),
   and `__builtin_isnanf`, a name clang doesn't have. One is a volatile
   record's value discarded (#4196), which clang reads by copying it, as the
@@ -1261,9 +1272,13 @@ init, which would cost every unit its pages. A name with no binding already reac
 catalog number. A plain compile without one runs none of it:
 
 - **Classification**: `__builtin_isinf`, `isfinite`, `isnormal`, `issubnormal`, `iszero`, `signbit`, `signbitf`,
-  `isinf_sign`, `fabs` and `fabsf`, of a float or a double. The value's bits make one class number (zero, subnormal,
+  `isinf_sign`, `fabs` and `fabsf`, of a float or a double, and `__builtin_isfpclass` of one with a mask that is an
+  integer constant expression (`tape_cc_ice_scan`'s bit for the second argument, in [0, 1023] sign-extended from
+  the mask type's width, as clang's `BuiltinConstantArgRange`; a folded constant that isn't one -- a comma's, a
+  const object's -- leaves). The value's bits make one class number (zero, subnormal,
   normal, infinity, signalling and quiet NaN, plus 6 if negative) by a carry chain of five compares, and a
-  predicate's result is one `bt` against its table of classes (`isinf_sign` subtracts two; `fabs` clears the sign).
+  predicate's result is one `bt` against its table of classes (`isinf_sign` subtracts two; `fabs` clears the sign;
+  `isfpclass`'s table is its mask's bits on those numbers, a NaN's bit either sign).
 - **Fences**: `__atomic_thread_fence`, `__atomic_signal_fence` and the `__c11_` ones. On x86 only a thread fence
   that is sequentially consistent, or whose order isn't a constant, is code (`mfence`), as clang emits it.
 - **Alignment**: `__builtin_align_up`, `align_down` and `is_aligned`, of an integer, an object's pointer or an
@@ -1333,7 +1348,14 @@ external linkage is clang's error and leaves. These leave too, as clang's errors
 weakref in a block, without a name, of a name with external linkage, on a definition, beside `weak`, `visibility`,
 `used`, a section (any since #4252, and a constructor or a destructor) or an asm label, of a name already used, defined, tentative or thread-local, of an incomplete
 object, a declaration of its name after it, a function's weakref of an object or the other way, and any under `-g`.
-`[[gnu::weakref]]`'s units (two in `tests/`) wait for the standard attribute syntax at file scope.
+The C23 spelling `[[gnu::weakref("g")]]` (#4245, `tape_cc_bracket_weakref`) is read where clang applies it as the
+GNU spelling is: before a declaration's specifiers, and after its declarator's name before any suffix, one or more
+lists of `gnu::weakref` alone whose first named entry is the one (two units in `tests/`: `duplicate-weakref-functions`
+and `duplicate-weakref-objects`). It leaves everywhere else clang ignores or refuses it or the path has no place for
+it: after a function's parameters or an array suffix (ignored there), between specifiers or before the name, on a
+parameter, in a type name, bare without a name in its own lists (a later list's name is clang's error), beside another
+scoped name (`gnu::alias`, `maybe_unused`), unscoped or under another scope, with a trailing comma, empty lists, on
+a definition (the checks above leave it), and under the typed stream. Every other `[[...]]` leaves.
 
 **musttail** (#4245, `tape_cc_musttail`, `tape_cc_tail_call`). `__attribute__((musttail)) return f(x);` is a jump: the
 call's arguments are placed as for the common call (at most six general values), then the homes' registers are
@@ -1344,14 +1366,18 @@ postfix operators, the call. The callee's signature must be the caller's up to q
 `hasSimilarType`). These leave: another signature, a variadic or unprototyped one, a call in an argument or anything
 around the call, a callee the common call doesn't place (an indexed table's, records, floats, more than six arguments),
 a cleanup in scope, a statement expression, the attribute on a declaration or on a statement but a return, and the
-typed stream's sink, which doesn't follow it. `[[clang::musttail]]` waits for the standard attribute syntax.
+typed stream's sink, which doesn't follow it. The C23 spelling `[[clang::musttail]]` (#4245,
+`tape_cc_bracket_musttail`) is taken alone, without arguments, before a return in statement position (after a label
+or a case, as a selection's or a loop's body, in a nested block: the two units in `tests/`), with the same checks
+and jump. Every other bracket form leaves: repeated in one list or in two, with empty or other arguments, beside a
+sibling (`clang::nomerge`), in the `_Clang::__musttail__` and unscoped spellings, on a declaration or on any
+statement but a return, and every other `[[...]]`.
 
 **Left listed**, with why:
 
 - `__builtin_setjmp` and `__builtin_longjmp`: every callee-saved register is the frame's, which register homes
   (#3820) change.
-- `__builtin_fpclassify`, which evaluates only the selected class's argument; `__builtin_isfpclass`, whose mask must
-  be an integer constant expression the path doesn't fold.
+- `__builtin_fpclassify`, which evaluates only the selected class's argument.
 - `__builtin_verbose_trap` (its strings must be constant), `__builtin_expect_with_probability` (clang folds a const
   global's probability), `__builtin_clzg` and `ctzg` (a bit-field's or an enum's promotion), `__builtin_clear_padding`,
   and the classification of a `long double` (the x87 encodings).
@@ -1408,7 +1434,8 @@ type names, which read specifiers and declarators, so **types never call the eng
 - **Still left:** constants read inside specifiers (an enumerator's value, a bit-field's width, an attribute's argument,
   a member's array: a type ahead of enum bodies would be the way), type names' arrays, `__builtin_choose_expr` and
   `__builtin_types_compatible_p` (the engine doesn't read them: #4243's `_Generic` row), C23's `[[...]]` attributes
-  after a declarator (#4245), compound literals in constants, reads of const objects' initializers
+  other than the `[[gnu::weakref]]` after a declarator's name above (#4245), compound literals in constants, reads of
+  const objects' initializers
   (`const int a[2] = {2, 5}; enum { E = a[1] }`), and what variable length arrays still leave (below).
 
 `test-tape`'s case "declarations' array sizes the folder leaves to the expression's engine" (`tests/tape/type-constants/engine.c`,
@@ -3001,11 +3028,23 @@ takes, besides `-w` and the severity options:
   pipeline compiles quietly;
 - `-Wfatal-errors`, `-Wno-fatal-errors` and `-Wno-system-headers`.
 
-- `-Wpedantic`, `-pedantic`, `-pedantic-errors`, `-Wformat=2` and `-Wformat-nonliteral` (#4648, below).
+- `-Wpedantic`, `-pedantic`, `-pedantic-errors`, `-Wformat=2` and `-Wformat-nonliteral` (#4648, below);
+- `-WNAME` and `-Werror=NAME` of the more groups #4648 takes (`check_driver_tape_taken` in `c_checker_driver.c`:
+  each one the full pipeline implements and prints for, probed against clang and `--no-tape` per name and shape,
+  whose shapes the plain unit already leaves for or the variant checks with a bit - `-Waddress`, `-Wmost`,
+  `-Wgnu`, `-Wmissing-format-attribute`, `-Wenum-conversion`, `-Wformat-security` and the rest), and the driver
+  options with a value (`-Wframe-larger-than=`, `-Wlarger-than=`, `-Wlarge-by-value-copy=`, `-Wundef-prefix=`,
+  `-Wsystem-headers-in-module=`), for which the full pipeline prints nothing whatever the value;
+- a GNU range designator leaves under `BUSTER_C_TAPE_WALL_GNU_RANGE` (`-Wgnu`, `-Wgnu-designator`, `-pedantic`;
+  the plain unit writes it, as the full pipeline is silent there under `-Wpedantic`).
 
-Any other `-W` option (`-Weverything`, `-Wshadow`, `-Wconversion`, `-Wimplicit-fallthrough`, `-Wsystem-headers`, an
-unknown one) still sends the unit to the full pipeline first; of those, `-Wshadow`, `-Wconversion`,
-`-Wimplicit-fallthrough` and the others `pp_warning_unimplemented` names are the full pipeline's error. With
+Any other `-W` option (`-Weverything`, `-Wshadow`, `-Wconversion`, `-Wimplicit-fallthrough`, `-Wsystem-headers`,
+`-Wmissing-variable-declarations`, `-Wnon-gcc`, `-Wdouble-promotion`, the conversion family's, an unknown one) still
+sends the unit to the full pipeline first; of those, `-Wshadow`, `-Wconversion`, `-Wimplicit-fallthrough` and the
+others `pp_warning_unimplemented` names are the full pipeline's error. `-Weverything` turns on families the path has
+no check for (missing declarations and the conversions, above all); `-Wsystem-headers` unsuppresses `-Wgcc-compat`
+in clang's own headers (a differential over `tests/` differs on `tests/peak-rss.c` alone under it), whose shapes -
+an attribute after a declarator - the path has no check for yet. With
 `-Wall -Wextra -Wno-unused-parameter -Wno-sign-compare`, musl's `src/` is written at -Wall's 1,190 and `tests/` at 809;
 the correctness row runs both. `tape_test_warning_errors` holds each kind of option to what it writes or leaves.
 

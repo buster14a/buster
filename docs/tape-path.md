@@ -1963,7 +1963,9 @@ are read, and handed to them by its own token (`c_tape_typeof.c`):
   in a statement expression, or whose later declarator's initializer names an earlier one; a comma operator in a
   frame's `typeof` operand; and clang's errors: a bit-field's `typeof` or `__auto_type`, an `__auto_type` object named
   in its own initializer, declarators that deduce other types, a pointer declarator over an initializer that isn't a
-  pointer, a `typeof` type name whose pointer is const itself (a handle can't say so).
+  pointer, a `typeof` type name whose pointer is const itself (a handle can't say so), and a `mode` or `vector_size`
+  attribute on an `__auto_type`, among its specifiers or on its declarator (`spec.auto_type`, #4866: the deduced type
+  had taken the mode as an ordinary `int`'s).
 - **Variably modified operands.** Clang evaluates a `typeof` operand of a variably modified type; the full pipeline
   drops its effects (#4296). Since #4244 the path has a block's own variable length arrays, so an operand read ahead
   whose type is one, or a pointer to one (`tape_cc_typeof_variable`), leaves the unit, as does an `__auto_type` that

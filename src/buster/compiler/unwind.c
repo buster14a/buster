@@ -42,6 +42,10 @@
 #define BUSTER_UNWIND_EVENTS 14
 #define BUSTER_UNWIND_SAVED 6
 #define BUSTER_UNWIND_CIE_BYTES 40
+// The augmented CIE's bytes (#4701): zPLR, its personality (indirect pcrel sdata4) and LSDA/FDE encodings, the
+// plain CIE's initial instructions, and nops to eight bytes. Only with UnwindOutput.augmented, a shared batch's.
+#define BUSTER_UNWIND_AUG_CIE_BYTES 48
+#define BUSTER_UNWIND_AUG_PERSONALITY 19
 // An FDE's initial location field, from its start (past its length and its CIE pointer), and a pair's, from its CIE's.
 #define BUSTER_UNWIND_FDE_LOCATION 8
 #define BUSTER_UNWIND_LOCATION (BUSTER_UNWIND_CIE_BYTES + BUSTER_UNWIND_FDE_LOCATION)
@@ -103,6 +107,9 @@ struct UnwindFunction
     const EmissionFrameRow* rows;
     uint32_t row_count;
     uint32_t row_reserved;
+    // An LSDA pointer in the FDE's augmentation (#4701): a row program only, in an augmented batch
+    // (UnwindOutput.augmented); its location goes to lsda_locations. 0 for every other function.
+    uint8_t lsda;
 };
 
 typedef enum UnwindError
@@ -124,6 +131,13 @@ struct UnwindOutput
     uint32_t location_capacity;
     // One CIE for the batch rather than one per function (see the file's comment).
     bool shared;
+    // The batch's CIE augmented with a personality and LSDA encoding (#4701), shared batches only: its FDEs are
+    // row programs with UnwindFunction.lsda, their LSDA fields' locations in lsda_locations (room for count,
+    // where the batch has one), and personality_location the CIE's personality field's offset from the batch.
+    bool augmented;
+    uint32_t* lsda_locations;
+    uint32_t lsda_capacity;
+    uint32_t personality_location;
 };
 
 // Mask order is the producer's RBX, RBP, R12, R13, R14, R15. These are DWARF numbers, not encoder register numbers.
@@ -181,7 +195,7 @@ static UnwindError unwind_check(const UnwindFunction* functions, uint32_t count)
         // With a frame pointer, rbp is its push and the allocation moves no CFA: RBP's bit (1) and frame_size are 0.
         const bool pointer_valid = function->pointer == 0 || (function->pointer == 1 && (function->saved & 2) == 0 && function->frame_size == 0);
         const bool tails_valid = function->tail_count == 0 ? function->tails == 0 : function->tails != 0 && function->tail_count < function->size;
-        if (function->size == 0 || function->saved >= 64 || function->open > 1 || function->event_count != events || !pointer_valid || !tails_valid)
+        if (function->size == 0 || function->saved >= 64 || function->open > 1 || function->event_count != events || !pointer_valid || !tails_valid || function->lsda != 0)
         {
             result = UNWIND_ERROR_INVALID;
         }
@@ -249,7 +263,7 @@ static UnwindError unwind_rows_check(const UnwindFunction* function)
 {
     // A program of no rows may cover no bytes: an empty naked function's (#1845), whose FDE has no range, as clang's.
     UnwindError result = (function->size == 0 && function->row_count != 0) || function->saved != 0 || function->frame_size != 0 || function->event_count != 0 || function->pointer != 0 ||
-                                 function->tail_count != 0 || function->tails != 0 || (function->row_count != 0 && function->rows == 0) ? UNWIND_ERROR_INVALID : UNWIND_OK;
+                                 function->tail_count != 0 || function->tails != 0 || function->lsda > 1 || (function->row_count != 0 && function->rows == 0) ? UNWIND_ERROR_INVALID : UNWIND_OK;
     result = result == UNWIND_OK && function->size > INT32_MAX ? UNWIND_ERROR_LIMIT : result;
     uint32_t previous = 0;
     uint32_t depth = 0;
@@ -350,7 +364,7 @@ static inline void unwind_row_leb(UnwindWriter* writer, uint32_t prefix, uint32_
 // there are the ones in force since the last row, which are the ones to remember. A CFA's register or offset alone
 // changes by DW_CFA_def_cfa_register or DW_CFA_def_cfa_offset, both by DW_CFA_def_cfa, as the templates change
 // them; so the fixed shapes' rows (unwind_function_rows) are its bytes exactly. The rows satisfy unwind_rows_check.
-static inline __attribute__((always_inline)) void unwind_rows_impl(UnwindWriter* output, const UnwindFunction* function, uint64_t cie, bool emit)
+static inline __attribute__((always_inline)) void unwind_rows_impl(UnwindWriter* output, const UnwindFunction* function, uint64_t cie, bool emit, uint32_t* lsda_location)
 {
     _Static_assert(BUSTER_EMISSION_X86_DWARF_REGISTERS <= 128, "CFI rule prefixes encode registers in one byte");
     UnwindWriter cursor = {
@@ -363,7 +377,16 @@ static inline __attribute__((always_inline)) void unwind_rows_impl(UnwindWriter*
     unwind_integer(writer, (uint32_t)(fde + 4 - cie), 4);
     unwind_integer(writer, 0, 4); // relocated initial location
     unwind_integer(writer, function->size, 4);
-    unwind_integer(writer, 0, 1); // FDE augmentation data length
+    unwind_integer(writer, function->lsda != 0 ? 4 : 0, 1); // FDE augmentation data length
+    if (function->lsda != 0)
+    {
+        // The LSDA pointer (#4701), relocated by the caller: its field's offset where it asks.
+        if (lsda_location != NULL)
+        {
+            *lsda_location = (uint32_t)writer->size;
+        }
+        unwind_integer(writer, 0, 4);
+    }
     uint32_t previous = 0;
     uint32_t cfa_register = BUSTER_EMISSION_X86_RSP;
     int64_t cfa_offset = 8;
@@ -482,15 +505,15 @@ static inline __attribute__((always_inline)) void unwind_rows_impl(UnwindWriter*
 }
 
 // Specialize the sizing pass so its row loop has no output accesses or byte packing.
-static void unwind_rows(UnwindWriter* writer, const UnwindFunction* function, uint64_t cie)
+static void unwind_rows(UnwindWriter* writer, const UnwindFunction* function, uint64_t cie, uint32_t* lsda_location)
 {
     if (writer->bytes != 0)
     {
-        unwind_rows_impl(writer, function, cie, true);
+        unwind_rows_impl(writer, function, cie, true, lsda_location);
     }
     else
     {
-        unwind_rows_impl(writer, function, cie, false);
+        unwind_rows_impl(writer, function, cie, false, NULL);
     }
 }
 
@@ -498,7 +521,7 @@ static void unwind_rows(UnwindWriter* writer, const UnwindFunction* function, ui
 static uint64_t unwind_rows_bytes(const UnwindFunction* function)
 {
     UnwindWriter writer = { 0 };
-    unwind_rows(&writer, function, 0);
+    unwind_rows(&writer, function, 0, NULL);
     return writer.size;
 }
 
@@ -737,6 +760,15 @@ static const uint8_t unwind_cie[BUSTER_UNWIND_CIE_BYTES] = {
     36, 0, 0, 0, 0, 0, 0, 0, 1, 'z', 'R', 0, 1, 0x78, 16, 1,
     0x1b, 0x0c, 7, 8, 0x90, 1, 0x08, 3, 0x08, 6, 0x08, 12, 0x08, 13, 0x08, 14,
     0x08, 15, 0, 0, 0, 0, 0, 0,
+};
+
+// The augmented CIE (#4701): zPLR, a seven-byte augmentation (the personality's indirect pcrel sdata4 encoding
+// and its field at BUSTER_UNWIND_AUG_PERSONALITY, the LSDA's and FDE's pcrel sdata4), then the plain CIE's
+// initial instructions and nops to eight bytes.
+static const uint8_t unwind_aug_cie[BUSTER_UNWIND_AUG_CIE_BYTES] = {
+    44, 0, 0, 0, 0, 0, 0, 0, 1, 'z', 'P', 'L', 'R', 0, 1, 0x78,
+    16, 7, 0x9b, 0, 0, 0, 0, 0x1b, 0x1b, 0x0c, 7, 8, 0x90, 1, 0x08, 3,
+    0x08, 6, 0x08, 12, 0x08, 13, 0x08, 14, 0x08, 15, 0, 0, 0, 0, 0, 0,
 };
 
 // Each shape's FDE: its bytes, which hole (a byte of the two vectors unwind_function_vector permutes) fills each byte
@@ -1334,9 +1366,21 @@ static UnwindError unwind_write(const UnwindFunction* functions, uint32_t count,
     {
         result = UNWIND_ERROR_LIMIT;
     }
-    // The CIEs: the shared one, or one before each FDE.
+    // The CIEs: the shared one, or one before each FDE. An augmented batch (#4701) is shared, its CIE the
+    // personality's, and an LSDA function's batch is augmented or its FDE's pointer has no CIE to read it by.
     const bool shared = output != 0 && output->shared;
-    uint64_t required = shared ? (count != 0 ? BUSTER_UNWIND_CIE_BYTES : 0) : (uint64_t)count * BUSTER_UNWIND_CIE_BYTES;
+    const bool augmented = output != 0 && output->augmented;
+    const uint64_t cie_bytes = augmented ? BUSTER_UNWIND_AUG_CIE_BYTES : BUSTER_UNWIND_CIE_BYTES;
+    result = result == UNWIND_OK && augmented && !shared ? UNWIND_ERROR_INVALID : result;
+    for (uint32_t i = 0; result == UNWIND_OK && i < count; i += 1)
+    {
+        result = functions[i].lsda != 0 && !augmented ? UNWIND_ERROR_INVALID : result;
+    }
+    if (output != NULL)
+    {
+        output->personality_location = augmented && shared && count != 0 ? BUSTER_UNWIND_AUG_PERSONALITY : 0;
+    }
+    uint64_t required = shared ? (count != 0 ? cie_bytes : 0) : (uint64_t)count * cie_bytes;
     // The size pass's batch is the emission's when the call is a single one.
     UnwindBatch batch;
     for (uint32_t first = 0; result == UNWIND_OK && first < count;)
@@ -1366,8 +1410,8 @@ static UnwindError unwind_write(const UnwindFunction* functions, uint32_t count,
         uint64_t cie = 0;
         if (shared && count != 0)
         {
-            memcpy(writer.bytes, unwind_cie, BUSTER_UNWIND_CIE_BYTES);
-            writer.size = BUSTER_UNWIND_CIE_BYTES;
+            memcpy(writer.bytes, augmented ? unwind_aug_cie : unwind_cie, (size_t)cie_bytes);
+            writer.size = cie_bytes;
         }
         for (uint32_t first = 0; first < count;)
         {
@@ -1390,7 +1434,8 @@ static UnwindError unwind_write(const UnwindFunction* functions, uint32_t count,
                 const uint32_t cie_pointer = (uint32_t)(writer.size + 4 - cie);
                 if (shape == BUSTER_UNWIND_SHAPE_ROWS)
                 {
-                    unwind_rows(&writer, &functions[first + lane], cie);
+                    unwind_rows(&writer, &functions[first + lane], cie,
+                                output->lsda_locations != NULL && first + lane < output->lsda_capacity ? &output->lsda_locations[first + lane] : NULL);
                 }
                 else if ((shape & BUSTER_UNWIND_SHAPE_PARTS) != 0)
                 {

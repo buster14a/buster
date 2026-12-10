@@ -125,7 +125,7 @@ cat "$directory/good.txt"
 grep -q "^test-sqlite: silent.sql: every build's output is clang -O0's$" "$directory/good.txt"
 grep -q "^test-sqlite: 9 of SQLite's CLI tests and 5 scripts: every build agrees with clang -O0's$" "$directory/good.txt"
 grep -q "^test-sqlite: --tape's sqlite3.c: the tape path's object$" "$directory/good.txt"
-grep -q "^test-sqlite: --tape's shell.c: the tape path's object$" "$directory/good.txt"
+grep -q "^test-sqlite: --tape's shell.c: the tape path left it (its object is another path's)$" "$directory/good.txt"
 grep -q "^test-sqlite: --tape-pipe's sqlite3.c: --tape's object, piped (" "$directory/good.txt"
 # The tape path's build must have that path's sqlite3.c: one it leaves (a case range here, which the other builds
 # compile) fails the command there, where a build that fell to the full pipeline would be Tier 0's a second time.
@@ -1569,6 +1569,35 @@ for target in x86-64 x86-64-v3 x86-64-v4 znver5; do
     fi
 done
 rm -r "$objects"
+trap - EXIT
+== Test cleanup landing pads under -fexceptions [1 CPU]
+# #4701: a cleanup variable's function runs when its frame is unwound (pthread_exit, cancellation, a C++
+# throw through the C frame) at the full pipeline's landing pad, as clang's does; each program's output is
+# clang's, and its object carries .gcc_except_table. The tape path leaves these units to the full pipeline.
+cleanup_objects=$(mktemp -d)
+trap 'rm -rf "$cleanup_objects"' EXIT
+for fixture in thread_exit multi cancel; do
+    "$BUSTER_COMPILER" -c -fexceptions "tests/driver/cleanup_exceptions_$fixture.c" -o "$cleanup_objects/$fixture.o"
+    clang -fexceptions -c "tests/driver/cleanup_exceptions_$fixture.c" -o "$cleanup_objects/$fixture-clang.o"
+    clang "$cleanup_objects/$fixture.o" -o "$cleanup_objects/$fixture" -pthread
+    clang "$cleanup_objects/$fixture-clang.o" -o "$cleanup_objects/$fixture-clang" -pthread
+    "$cleanup_objects/$fixture" > "$cleanup_objects/$fixture.out"
+    "$cleanup_objects/$fixture-clang" > "$cleanup_objects/$fixture-clang.out"
+    cmp "$cleanup_objects/$fixture.out" "$cleanup_objects/$fixture-clang.out"
+    grep -q 'cleanup' "$cleanup_objects/$fixture.out"
+done
+readelf -SW "$cleanup_objects/thread_exit.o" | grep -q '\.gcc_except_table'
+"$BUSTER_COMPILER" -c -fexceptions tests/driver/cleanup_exceptions_frame.c -o "$cleanup_objects/frame.o"
+clang -fexceptions -c tests/driver/cleanup_exceptions_frame.c -o "$cleanup_objects/frame-clang.o"
+clang++ tests/driver/cleanup_exceptions_thrower.cpp "$cleanup_objects/frame.o" -o "$cleanup_objects/throw"
+clang++ tests/driver/cleanup_exceptions_thrower.cpp "$cleanup_objects/frame-clang.o" -o "$cleanup_objects/throw-clang"
+"$cleanup_objects/throw" > "$cleanup_objects/throw.out"
+"$cleanup_objects/throw-clang" > "$cleanup_objects/throw-clang.out"
+cmp "$cleanup_objects/throw.out" "$cleanup_objects/throw-clang.out"
+grep -q 'cleanup 7' "$cleanup_objects/throw.out"
+grep -q 'caught 42' "$cleanup_objects/throw.out"
+readelf -SW "$cleanup_objects/frame.o" | grep -q '\.gcc_except_table'
+rm -r "$cleanup_objects"
 trap - EXIT
 "$BUSTER_COMPILER" test-ir-inline
 == Test dataflow bitsets

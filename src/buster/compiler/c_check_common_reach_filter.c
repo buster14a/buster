@@ -436,6 +436,34 @@ static bool check_common_reach_filter_build(const CheckGraph* graph, const Check
                 filter->promoted[index] = promotes ? (uint8_t)(promoted < width ? promoted : width) : 0;
             }
             check_common_reach_traits(graph, stream, parents, filter->families, traits, children, node_families);
+            // A const object's read inside an expression (check_common_const_expr_integer, #4584): its trait handed up
+            // through the operators the replay evaluates, in node order (operands are earlier nodes), so a conversion
+            // whose source folds over such a read is kept for check_common_candidate_bits to decide.
+            for (uint32_t node = 0; node < count; node += 1)
+            {
+                if ((traits[node] & BUSTER_CHECK_TRAIT_ADDRESS) == 0 && check_common_const_expr_op(graph->ops[node]))
+                {
+                    const uint32_t operands[3] = { graph->operand0[node], graph->operand1[node], graph->operand2[node] };
+                    bool folded = false;
+                    for (uint32_t i = 0; i < 3 && !folded; i += 1)
+                    {
+                        folded = operands[i] < node && (traits[operands[i]] & BUSTER_CHECK_TRAIT_ADDRESS) != 0;
+                    }
+                    if (!folded && check_graph_has_arguments(graph->ops[node]) && graph->argument_offsets != NULL && graph->argument_counts != NULL)
+                    {
+                        for (uint32_t i = 0; i < graph->argument_counts[node] && !folded; i += 1)
+                        {
+                            const uint32_t argument = graph->argument_nodes[graph->argument_offsets[node] + i];
+                            folded = argument < node && (traits[argument] & BUSTER_CHECK_TRAIT_ADDRESS) != 0;
+                        }
+                    }
+                    if (folded)
+                    {
+                        traits[node] |= BUSTER_CHECK_TRAIT_ADDRESS;
+                        children[parents[node] < count ? parents[node] : count] |= BUSTER_CHECK_TRAIT_ADDRESS;
+                    }
+                }
+            }
             check_common_reach_type_classes(types, classes);
             filter->traits = traits;
             filter->children = children;

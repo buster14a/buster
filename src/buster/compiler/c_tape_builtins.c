@@ -8,8 +8,9 @@
 // is checked and computed as clang 23 does, and leaves wherever that is clang's diagnostic or a case the path can't
 // tell from one:
 //
-//   classification   __builtin_isinf, isfinite, isnormal, issubnormal, iszero, signbit, signbitf and isinf_sign of a
-//                    float or a double, from its bits; fabs and fabsf
+//   classification   __builtin_isinf, isfinite, isnormal, issubnormal, iszero, signbit, signbitf, isinf_sign and
+//                    isfpclass (an integer constant expression mask in [0, 1023]) of a float or a double, from its
+//                    bits; fabs and fabsf
 //   fences           __atomic_thread_fence and __atomic_signal_fence, and their __c11_ names
 //   alignment        __builtin_align_up, align_down and is_aligned
 //   overflow         __builtin_add_overflow, sub and mul, and the typed ones, __builtin_sadd_overflow to umulll
@@ -20,8 +21,7 @@
 //                    nontemporal store of a 64-byte vector (#4252)
 //
 // Left listed (tape.md's builtins): fpclassify, whose selectors clang evaluates only on the class's path, which the
-// path's calls, every argument evaluated first, can't; isfpclass, whose class mask is an integer constant expression
-// that a folded constant doesn't tell apart; long double's classes, x87's encodings that clang's lowering of each
+// path's calls, every argument evaluated first, can't; long double's classes, x87's encodings that clang's lowering of each
 // predicate tells apart; and the library builtins that aren't calls of their function or whose call clang folds to
 // another value (alloca, setjmp, strcmp: tape_cc_builtin_library).
 //
@@ -228,6 +228,7 @@ static bool tape_builtin_late_taken(uint32_t id)
         case CBUILTIN_SIGNBIT:
         case CBUILTIN_SIGNBITF:
         case CBUILTIN_ISINF_SIGN:
+        case CBUILTIN_ISFPCLASS:
         case CBUILTIN_FABS:
         case CBUILTIN_FABSF:
         case CBUILTIN_ATOMIC_THREAD_FENCE:
@@ -497,17 +498,32 @@ static void tape_x_setcc(TapeCC* cc, uint32_t condition, uint32_t reg)
     tape_x_rr(cc, (0x90u + condition) | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_BYTE_RM, 0, reg);
 }
 
-static TapeValue tape_cc_builtin_classify(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc)
+static TapeValue tape_cc_builtin_classify(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc, uint32_t ice)
 {
     TapeValue result = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
-    const uint32_t cls = argc == 1u ? tape_cc_decay(cc, args) : TAPE_CLASS_VOID;
+    const bool fpclass = id == CBUILTIN_ISFPCLASS;
+    const uint32_t cls = argc == 1u || (fpclass && argc == 2u) ? tape_cc_decay(cc, args) : TAPE_CLASS_VOID;
     // fabs and fabsf, and signbitf, take their prototype's type: any other is a conversion clang may warn of
     // (-Wabsolute-value, -Wliteral-conversion), which the path doesn't tell apart. The others take a float or a double
     // as it is; a long double's classes are x87 encodings clang's lowering of each predicate tells apart.
     const uint32_t wanted = id == CBUILTIN_FABS ? TAPE_CLASS_F64 : (id == CBUILTIN_FABSF || id == CBUILTIN_SIGNBITF ? TAPE_CLASS_F32 : TAPE_CLASS_VOID);
-    if (argc != 1u || (wanted != TAPE_CLASS_VOID && cls != wanted) || (cls != TAPE_CLASS_F32 && cls != TAPE_CLASS_F64))
+    // isfpclass's mask (args[1]), as clang's BuiltinConstantArgRange takes it: an integer constant expression
+    // (`ice` bit 1, the call's scan: tape_cc_ice_scan), which a folded constant doesn't tell apart -- a comma's or a
+    // const object's value folds to one here and isn't one -- unconverted, whose value sign-extended from its own
+    // type's width (a bool's 1, an unsigned char's 200 are negative there) is in [0, 1023].
+    const uint32_t mask_class = fpclass && argc == 2u ? tape_cc_class(cc, args[1].type) : TAPE_CLASS_VOID;
+    const uint32_t mask_width = mask_class == TAPE_CLASS_BOOL ? 1u : (uint32_t)tape_class_sizes[mask_class] * 8u;
+    const uint64_t mask_bits = !fpclass || argc != 2u ? 0u : mask_width >= 64u ? (uint64_t)args[1].imm : (uint64_t)args[1].imm & ((UINT64_C(1) << mask_width) - 1u);
+    const bool mask_negative = mask_width == 0u || mask_width >= 64u ? (int64_t)mask_bits < 0 : ((mask_bits >> (mask_width - 1u)) & 1u) != 0;
+    const bool mask_ok = fpclass && argc == 2u && (ice & 2u) != 0 && args[1].kind == TAPE_VALUE_IMM &&
+                         tape_class_in(mask_class, BUSTER_TAPE_CLASSES_INTEGER) && !mask_negative && mask_bits <= 1023u;
+    if (argc != (fpclass ? 2u : 1u) || (wanted != TAPE_CLASS_VOID && cls != wanted) || (cls != TAPE_CLASS_F32 && cls != TAPE_CLASS_F64))
     {
         tape_cc_bail(cc, "a classification or absolute value builtin of something but a float or a double of its own type");
+    }
+    else if (fpclass && !mask_ok)
+    {
+        tape_cc_bail(cc, "an isfpclass mask that isn't an integer constant expression in [0, 1023]");
     }
     else if (id == CBUILTIN_FABS || id == CBUILTIN_FABSF)
     {
@@ -560,6 +576,22 @@ static TapeValue tape_cc_builtin_classify(TapeCC* cc, uint32_t id, TapeValue* ar
                 break;
             case CBUILTIN_ISZERO:
                 table = 0x041u;
+                break;
+            case CBUILTIN_ISFPCLASS:
+                // The mask's bits (1 signaling NaN, 2 quiet, 4 -infinity, 8 -normal, 16 -subnormal, 32 -zero,
+                // 64 +zero, 128 +subnormal, 256 +normal, 512 +infinity; a NaN's bit takes either sign) on the
+                // class numbers above: 0 +zero, 1 +subnormal, 2 +normal, 3 +infinity, 4 signaling, 5 quiet,
+                // and 6 more for a negative one.
+                table = (mask_bits & 1u) != 0 ? 0x410u : 0u;
+                table |= (mask_bits & 2u) != 0 ? 0x820u : 0u;
+                table |= (mask_bits & 4u) != 0 ? 0x200u : 0u;
+                table |= (mask_bits & 8u) != 0 ? 0x100u : 0u;
+                table |= (mask_bits & 16u) != 0 ? 0x080u : 0u;
+                table |= (mask_bits & 32u) != 0 ? 0x040u : 0u;
+                table |= (mask_bits & 64u) != 0 ? 0x001u : 0u;
+                table |= (mask_bits & 128u) != 0 ? 0x002u : 0u;
+                table |= (mask_bits & 256u) != 0 ? 0x004u : 0u;
+                table |= (mask_bits & 512u) != 0 ? 0x008u : 0u;
                 break;
             default:
                 // signbit and signbitf: every negative class, a NaN's too.
@@ -1648,7 +1680,7 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_late_call(TapeC
             }
             else
             {
-                result = tape_cc_builtin_classify(cc, id, args, argc);
+                result = tape_cc_builtin_classify(cc, id, args, argc, ice);
             }
             break;
     }

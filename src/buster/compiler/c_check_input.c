@@ -470,9 +470,6 @@ typedef enum CheckInputMessage
     // A definition without _Alignas of an object an earlier declaration gives one (#4749, clang's
     // err_alignas_missing_on_definition): at its name, note_token that _Alignas ("declared with '_Alignas' attribute here").
     CHECK_INPUT_ALIGNAS_MISSING,
-    // A cleanup variable under -fexceptions (#4701): an unwind through its frame must run the cleanup at a landing pad,
-    // which code generation doesn't make yet (no LSDA or personality), so the unit is refused rather than skip it.
-    CHECK_INPUT_CLEANUP_EXCEPTIONS,
     // A hosted main's signature that clang's Sema::CheckMain refuses (#4752), its detail which rule:
     // BUSTER_CHECK_MAIN_RETURN at the return type's first specifier, value its last token (the range and the fix-it
     // `int`); BUSTER_CHECK_MAIN_SURPLUS at the name, value the parameter count; or a parameter's index (0 to 2) at the
