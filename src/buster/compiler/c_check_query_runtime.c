@@ -337,7 +337,7 @@ static bool check_query_syntax(const TypeTable* types, const CheckGraph* graph, 
 // constant, or an integer division by a divisor no proof shows a nonzero constant other than -1. A constant_p
 // operand the query publishes as evaluated is lowered, so one that may trap is never published evaluated: clang
 // does not evaluate the operand at all.
-static bool check_query_may_trap(const TypeTable* types, const CheckGraph* graph, const CheckStream* stream, const uint32_t* indices,
+static bool check_query_may_trap(TypeTable* types, const CheckGraph* graph, const CheckStream* stream, const uint32_t* indices,
                                  const CheckQueryProof* proofs, uint32_t node)
 {
     const CheckOp op = graph->ops[node];
@@ -351,24 +351,35 @@ static bool check_query_may_trap(const TypeTable* types, const CheckGraph* graph
     }
     bool trap = false;
     const uint32_t operands[3] = { graph->operand0[node], graph->operand1[node], graph->operand2[node] };
+    // The operand as the action reads it (check_query_convert of its lane 2 value): a dereference's pointer leaf
+    // is the variable's address, always "constant"; the load the conversion does is what may be any pointer.
+    const CheckAction context = { .node = node, .context = check_graph_context(graph, node, false) };
     if (op == CHECK_OP_DEREFERENCE || op == CHECK_OP_ARROW)
     {
-        trap = operands[0] != BUSTER_CHECK_NONE && !proofs[indices[operands[0]]].valid[2];
+        trap = operands[0] != BUSTER_CHECK_NONE &&
+               check_query_convert(types, &context, proofs[indices[operands[0]]].values[2], stream->conversions[node].operands[0], false)
+                       .constant_kind == CHECK_CONSTANT_NONE;
     }
     else if (op == CHECK_OP_SUBSCRIPT)
     {
         for (uint32_t i = 0; i < 2; i += 1)
         {
-            trap |= operands[i] != BUSTER_CHECK_NONE && !proofs[indices[operands[i]]].valid[2] &&
-                    check_action_kind(types, check_stream_value(stream, operands[i]).type) == BUSTER_TYPE_KIND_POINTER;
+            if (operands[i] == BUSTER_CHECK_NONE)
+            {
+                continue;
+            }
+            const CheckValue converted = check_query_convert(types, &context, proofs[indices[operands[i]]].values[2],
+                                                             stream->conversions[node].operands[i], false);
+            trap |= converted.constant_kind == CHECK_CONSTANT_NONE &&
+                    check_action_kind(types, converted.type) == BUSTER_TYPE_KIND_POINTER;
         }
     }
     else if ((op == CHECK_OP_DIVIDE || op == CHECK_OP_REMAINDER) && operands[1] != BUSTER_CHECK_NONE &&
              check_action_is_integer(types, check_stream_value(stream, operands[1]).type))
     {
-        const CheckQueryProof* divisor = proofs + indices[operands[1]];
-        trap = !divisor->valid[2] || divisor->values[2].constant_kind != CHECK_CONSTANT_INTEGER || divisor->values[2].integer == 0 ||
-               divisor->values[2].integer == -1;
+        const CheckValue divisor = check_query_convert(types, &context, proofs[indices[operands[1]]].values[2],
+                                                       stream->conversions[node].operands[1], false);
+        trap = divisor.constant_kind != CHECK_CONSTANT_INTEGER || divisor.integer == 0 || divisor.integer == -1;
     }
     const CheckRegionProof* region = op == CHECK_OP_STATEMENT_VALUE ? check_graph_region_proof(graph, node) : NULL;
     if (region != NULL)
