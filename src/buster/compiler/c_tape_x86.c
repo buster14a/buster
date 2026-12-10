@@ -1370,6 +1370,9 @@ struct TapeCC
     uint32_t vector_const_function;
     uint32_t vector_const_unit;
     uint32_t vector_known_stored;
+    // A narrowing conversion that took its shuffle's other operand and selectors (tape_cc_vector_narrowing): the value
+    // stack's place of its value plus 1, which the shuffle takes as its own; 0 for none.
+    uint32_t vector_narrowed;
     // Packed records' members whose type wants more alignment than packing gives (#4109): the records made where
     // warnings are on (none, and a member access looks for nothing), the last member access's value where it is such a
     // member (TAPE_VALUE_NONE otherwise, tape_cc_member_packed), and the packed views of the types such a member's

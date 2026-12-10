@@ -12862,6 +12862,9 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
         { "GNU case ranges in switches of every width and signedness, dense and sparse, nested, with fallthrough", "tests/tape/selfhost/case-ranges.c", 1,
           INT64_C(1197981762086109516) },
         { "the same of another seed", "tests/tape/selfhost/case-ranges.c", -7, INT64_C(-958979654036886229) },
+        { "the intrinsic headers' narrowing conversions, a conversion to fewer than 16 bytes widened by a shuffle with its zero",
+          "tests/tape/selfhost/narrowing.c", 1, INT64_C(-336049520587696292) },
+        { "the same of another seed", "tests/tape/selfhost/narrowing.c", -7, INT64_C(5008844954086590894) },
         { "a pointer object's compare-exchange: a static record's member and a local's", "tests/tape/atomic-compare-exchange/pointer-object.c", 1, INT64_C(101116) },
         { "the same of another seed", "tests/tape/atomic-compare-exchange/pointer-object.c", 2, INT64_C(102216) },
     };

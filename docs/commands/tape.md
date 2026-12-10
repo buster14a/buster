@@ -2647,6 +2647,15 @@ is one test where the code is hot, without a branch inside, and a cold function 
   an unsigned switch `-1 ... 1` is empty). A range of more than 64 values, an empty one (clang's warning; the full
   pipeline counts it for nothing), the stream's sink (one entry a case) and, with `-Wpedantic` (clang's
   `-Wc2y-extensions`), the `-Wall` variant leave. `tests/tape/selfhost/case-ranges.c` runs by the driver.
+- **The intrinsic headers' narrowing conversions** (#4252, part 16: `c_check_program_batch.c`'s `_mm_cvtepi32_epi8`, in
+  `main_unit_checker.c`): clang's headers write `__builtin_shufflevector(__builtin_convertvector(v, N), (N){0, ...},
+  0, 1, ..., n - 1, ...)`, a conversion to a vector N of fewer than 16 bytes, which the path doesn't make, widened by a
+  shuffle with N's zero. Where those tokens follow the conversion as the first argument of the shuffle
+  (`tape_cc_vector_narrowing`: the zero spelled so, the first n selectors in order, every other one an element of the
+  zero, 16 bytes in all), the full pipeline's row of the conversion makes the shuffle's vector: its instruction's
+  register destination zeroes the bytes past the conversion's (with AVX-512F and VL; the baseline's sequences may not,
+  and leave), and the shuffle takes the value (`TapeCC.vector_narrowed`). Any other shape leaves.
+  `tests/tape/selfhost/narrowing.c` runs ten of them by the driver.
 - **`__builtin_bitreverse8`, `16`, `32` and `64`** (#4252, part 16: `c_check_builtin_bits.c`'s wide folds, in
   `main_unit_checker.c`, `main_unit_backend.c` and `c_checker_benchmark.c`; `tape_cc_builtin_bitreverse`): the argument
   converted to the builtin's `unsigned char`, `short`, `int` or `long`, whose type the result has, as clang's. A
