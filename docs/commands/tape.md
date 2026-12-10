@@ -2584,6 +2584,14 @@ is one test where the code is hot, without a branch inside, and a cold function 
   CIE's `rsp + 8` throughout). The checks ride the frame's rarer parts' tests (`TapeCC.frame_rare`'s bit 4), so other
   functions pay nothing. `tests/tape/selfhost/naked.c` runs by the driver; `tape_test_naked` reads each function's size
   and FDE and runs it under the frame options.
+- **A static element's compound literal** (#4252, part 16: `c_check_program_vector_convert.c`'s tables of
+  `BUSTER_CHECK_VECTOR_FORMS`, `((CheckVectorForms){ { ... } })`, in `main_unit_checker.c`): in a static initializer,
+  an element of record or array type (or the whole object) whose initializer is a compound literal of that very type,
+  named by a typedef, in parentheses or not (GNU's constant), is read as the element's braced list (`tape_cc_init_compound`, a nested
+  `tape_cc_initializer` at the element's offset). Only the shape's tokens are looked at before it is taken, so a cast
+  under brace elision stays an expression; a literal of another type or of a tag's, anything after the list but its
+  parentheses, and a list that moves the object (an address in a constant object) leave.
+  `tests/tape/selfhost/static-compound.c` runs by the driver.
 - **`__real__` and `__imag__`** (#4252, part 16: `c_check_complex.c`'s folds, in `main_unit_checker.c`,
   `main_unit_backend.c` and `c_checker_benchmark.c`): clang's unary operators, which the front's reserved keyword's
   token reaches (`TAPE_KW_RESERVED`, its identifier's spelling telling them from the others, which leave): of a complex

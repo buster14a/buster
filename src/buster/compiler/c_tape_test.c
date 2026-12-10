@@ -12416,6 +12416,14 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
           "__attribute__((naked)) void f(void) { __asm__(\"\" : : \"r\"(5)); __asm__(\"ret\"); }\n", "a naked function's asm operand that isn't an integer constant" },
         // A naked function's operands of symbols (#4252, c_tape_debug_test.c's probe): the path takes those clang addresses
         // PC-relative, by the template's PC-relative fields alone; the others leave.
+        { "a static element's compound literal of another type", "-march=x86-64-v4", true,
+          "typedef struct A { int a; } A;\ntypedef struct B { int b; } B;\nstatic const A t[1] = { ((B){ 1 }) };\nint f(void) { return t[0].a; }\n", "a compound literal in a constant" },
+        { "a static element's compound literal of a struct tag's type", "-march=x86-64-v4", true,
+          "struct A { int a; };\nstatic const struct A t[1] = { (struct A){ 1 } };\nint f(void) { return t[0].a; }\n", "a compound literal in a constant" },
+        { "a static element's member of a compound literal", "-march=x86-64-v4", true,
+          "typedef struct A { int a; } A;\nstatic const A t[1] = { { ((A){ 1 }).a } };\nint f(void) { return t[0].a; }\n", "a compound literal in a constant" },
+        { "a static record element's cast under brace elision", "-march=x86-64-v4", true,
+          "typedef struct A { int a; long b; } A;\nstatic const A t[2] = { (int)1, 2, (int)3, 4 };\nlong f(void) { return t[1].b; }\n", NULL },
         { "__real__ of a double (clang's is the value)", "-march=x86-64-v4", true, "double f(double d) { return __real__ d; }\n",
           "__real__ or __imag__ of a value that isn't an unqualified complex object" },
         { "__imag__ of a const complex object", "-march=x86-64-v4", true, "double f(const double _Complex* z) { return __imag__ *z; }\n",
@@ -12809,6 +12817,9 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
         { "__real__ and __imag__ of complex locals, temporaries, a global, a pointer's object and a member, stored and read", "tests/tape/selfhost/complex-parts.c", 1,
           INT64_C(448166315) },
         { "the same of another seed", "tests/tape/selfhost/complex-parts.c", -7, INT64_C(-959506125) },
+        { "static tables of compound literals of their elements' types, in parentheses or not, beside braced elements", "tests/tape/selfhost/static-compound.c", 1,
+          INT64_C(293126161350) },
+        { "the same of another seed", "tests/tape/selfhost/static-compound.c", -7, INT64_C(293126161342) },
         { "a pointer object's compare-exchange: a static record's member and a local's", "tests/tape/atomic-compare-exchange/pointer-object.c", 1, INT64_C(101116) },
         { "the same of another seed", "tests/tape/atomic-compare-exchange/pointer-object.c", 2, INT64_C(102216) },
     };
