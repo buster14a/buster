@@ -13641,6 +13641,28 @@ static __attribute__((noinline, cold)) bool tape_cc_cf_returns_twice(const TapeC
     return twice;
 }
 
+// A declaration or a compound's end right after a label (#4744), just past its colon: clang's -Wc23-extensions
+// before C23 ("label followed by a declaration", "label at end of compound statement"), which the full pipeline
+// says. An attribute list or __extension__ there is taken as a declaration's start (wider: a fallthrough attribute
+// statement leaves too, and the full pipeline reads it).
+static __attribute__((noinline, cold)) void tape_cc_label_followed(TapeCC* cc)
+{
+    if (!cc->request->c23)
+    {
+        const uint32_t kind = tape_cc_peek(cc, 0);
+        if (kind == TAPE_RBRACE)
+        {
+            tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_C23_EXTENSIONS, "a label at the end of a compound statement (-Wc23-extensions)");
+        }
+        else if (kind == TAPE_KW_ATTRIBUTE || kind == TAPE_KW_EXTENSION || tape_cc_starts_type_at(cc, 0) ||
+                 (kind >= TAPE_KW_TYPEDEF && kind <= TAPE_KW_STATIC_ASSERT) ||
+                 (kind == TAPE_IDENT && tape_cc_peek(cc, 1) != TAPE_COLON && cc->bindings[cc->data[cc->pos]].kind == TAPE_VALUE_TYPEDEF))
+        {
+            tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_C23_EXTENSIONS, "a declaration after a label (-Wc23-extensions)");
+        }
+    }
+}
+
 static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t name)
 {
     TapeCompiled* const compiled = cc->compiled;
@@ -14077,9 +14099,11 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                     {
                         tape_cc_aligned_labels(cc);
                     }
+                    tape_cc_label_followed(cc);
                     break;
                 }
                 tape_cc_expect(cc, TAPE_COLON, "expected : after a case");
+                tape_cc_label_followed(cc);
                 if (__builtin_expect(cc->aligned_init_undo != 0, 0))
                 {
                     tape_cc_aligned_labels(cc);
@@ -14220,6 +14244,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                     tape_dwarf_label(cc, cc->data[cc->pos], tape_dwarf_place(cc, cc->pos));
 #endif
                     cc->pos += 2;
+                    tape_cc_label_followed(cc);
                 }
                 else
                 {

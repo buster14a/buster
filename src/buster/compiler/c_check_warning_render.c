@@ -313,6 +313,12 @@ static void check_warning_event_fixits(const Parser* parser, Preprocessor* pp, c
         pp->diagnostic_collection_failed |= text == NULL;
         pp_diagnostic_fixit_tokens(pp, source, parse_source_index(&parser->tokens, token + 1), text);
     }
+    else if (event->kind == CHECK_WARNING_EVENT_STATIC_ASSERT_NO_MESSAGE &&
+             (parser->tokens.flags == NULL || (parser->tokens.flags[token] & BUSTER_PP_FROM_MACRO) == 0))
+    {
+        // clang's fix-it inserts the missing message before the `)` (#4744); a macro's expansion has none there.
+        pp_diagnostic_fixit_insert(pp, source, false, ", \"\"");
+    }
 }
 
 // The name a use at `token` took, where its spelling `name` is a typo's that the reader corrected (#1447,
@@ -2956,6 +2962,26 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
         case CHECK_WARNING_EVENT_BIT_INT_SUFFIX:
             result = "'_BitInt' suffix for literals is a C23 extension";
             break;
+        case CHECK_WARNING_EVENT_STATIC_ASSERT_NO_MESSAGE:
+            result = "'_Static_assert' with no message is a C23 extension";
+            break;
+        case CHECK_WARNING_EVENT_LABEL_DECLARATION:
+            result = "label followed by a declaration is a C23 extension";
+            break;
+        case CHECK_WARNING_EVENT_LABEL_AT_END:
+            result = "label at end of compound statement is a C23 extension";
+            break;
+        case CHECK_WARNING_EVENT_IGNORED_FUNCTION_QUALIFIER:
+        {
+            // clang's "'const' qualifier on function type 'F' (aka 'int (void)') has no effect and is a Clang
+            // extension" (#4744): the qualifier canonical, the type through its typedef's spelling, quoted with its a.k.a.
+            const String8 type = check_driver_warning_type(parser, pp, input, types, spell, scratch, payload->first_type, payload->data);
+            const String8 qualifier = check_driver_warning_name(pp, payload->name);
+            result = type.length != 0 && qualifier.length != 0 ? check_warning_text(scratch, "'%.*s' qualifier on function type %.*s has no effect and is a Clang extension",
+                                                                                      (int)qualifier.length, qualifier.pointer, (int)type.length, type.pointer) :
+                                                                 NULL;
+            break;
+        }
         case CHECK_WARNING_EVENT_ASM_LABEL_ON_AUTO:
         {
             // The label's decoded string, as clang's warn_asm_label_on_auto_decl prints it (#2370).
@@ -3684,9 +3710,11 @@ static bool check_driver_warning_events_from(const Parser* parser, Preprocessor*
                                                    severity == CHECK_WARNING_ERROR ? PP_SEVERITY_MAPPED_ERROR : PP_SEVERITY_WARNING;
                     check_warning_event_ranges(parser, pp, input, event);
                     check_warning_event_fixits(parser, pp, event, scratch);
-                    if (event->kind == CHECK_WARNING_EVENT_CLANG_MACRO_SCOPE || event->kind == CHECK_WARNING_EVENT_BIT_INT_SUFFIX)
+                    if (event->kind == CHECK_WARNING_EVENT_CLANG_MACRO_SCOPE || event->kind == CHECK_WARNING_EVENT_BIT_INT_SUFFIX ||
+                        event->kind == CHECK_WARNING_EVENT_STATIC_ASSERT_NO_MESSAGE)
                     {
-                        // A literal suffix is diagnosed before its enclosing semantic action at the same boundary.
+                        // A literal suffix is diagnosed before its enclosing semantic action at the same boundary; a
+                        // message-less static assertion's warning likewise precedes its failure (#4744).
                         pp_diagnose_output_notes_phase(pp, disposition, source, boundary, PP_DIAGNOSTIC_LEXICAL, notes, note_total, "%s%s", message, suffix);
                     }
                     else if (event->kind == CHECK_WARNING_EVENT_PRAGMA)

@@ -305,6 +305,8 @@ struct CTapePiece
 #define BUSTER_C_TAPE_QUIET_INT_IN_BOOL_CONTEXT 0x8000u
 #define BUSTER_C_TAPE_QUIET_TAUTOLOGICAL_CONSTANT_COMPARE 0x10000u
 #define BUSTER_C_TAPE_QUIET_DEPRECATED_DECLARATIONS 0x20000u
+#define BUSTER_C_TAPE_QUIET_IGNORED_QUALIFIERS 0x80000u
+#define BUSTER_C_TAPE_QUIET_IGNORED_ATTRIBUTES 0x100000u
 
 // An asm statement's template assembled (#4247, CTapeRequest.assemble): its code's bytes, written to `bytes` (room for
 // `capacity`), and its references to the statement's asm goto labels, a 32-bit PC-relative field each at `offset` in
@@ -509,6 +511,11 @@ struct CTapeRequest
     // The plain unit's (#4733): the default warnings the command can't print, the full pipeline's own verdict for each
     // (BUSTER_C_TAPE_QUIET_*); a leave for those alone is no leave.
     uint32_t quiet_families;
+    // Already-preprocessed input (#4251, a `.i` by suffix, never `-x c`'s): no predefines, command-line macros or
+    // forced includes reach the front, no builtin macro is registered and no directive but a line marker, `#line`
+    // and `#pragma` is taken, as the full pipeline keeps a preprocessed unit's macro names as identifiers. The
+    // driver zeroes those fields where it sets this; the front gates them too, for a direct caller.
+    bool preprocessed;
 };
 
 // CTapeRequest.assemble's function: the template assembled by assembler.c's asm_assemble, on a scratch arena of the

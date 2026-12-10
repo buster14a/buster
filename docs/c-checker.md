@@ -1204,6 +1204,19 @@ enclosing block's scope (#4644): the parser and the checker open no scope at
 the clauses then, so a repeated loop variable is a redefinition and the
 variable outlives the loop. The tape path leaves such a unit to the full
 pipeline.
+Four declaration warnings clang gives by default are the reader's events
+(#4744): a `_Static_assert` with no message before C23 (`-Wc23-extensions`
+at its `)`, with clang's fix-it; a member's too), a declaration right after
+a case, default or goto label and a label at a compound's end, both
+`-Wc23-extensions` before C23 (the declaration's at its first specifier,
+completing at its `;` so its own diagnostics come first), a const or
+volatile on a function type (`-Wignored-qualifiers` at each distinct
+qualifier, spelling the type through its typedef), and `packed` off a
+record, an enum or a member (`-Wignored-attributes` at the attribute, in
+the attribute subjects' check: an object, a typedef, a parameter, a local
+and a function among them). The tape path leaves each such unit to the
+full pipeline where the command can print its family (a command that
+turns the family off keeps the path, as the full pipeline is silent then).
 Known direct calls with a wrong count have a separate arity warning.
 Source-ordered diagnostic pragmas control them, including promotion to errors,
 and quiet mode suppresses warnings. Calls in source-only `sizeof`/`typeof`
