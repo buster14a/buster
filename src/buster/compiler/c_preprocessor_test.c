@@ -5154,6 +5154,66 @@ static bool pp_test_named_ucn_scaling(const char* directory)
     return result;
 }
 
+// A #if expression nested thousands deep (#4851): parentheses and unary operators past the old 1024 stack depth
+// evaluate (the stacks are in scratch), on both kernels.
+static bool pp_test_expression_depth(const char* directory)
+{
+    static const uint32_t depths[] = { 1024, 4096 };
+    char path[4096];
+    snprintf(path, sizeof(path), "%s/case.c", directory);
+    bool result = true;
+    for (uint32_t d = 0; result && d < BUSTER_ARRAY_LENGTH(depths); d += 1)
+    {
+        const uint32_t depth = depths[d];
+        for (uint32_t shape = 0; result && shape < 2; shape += 1)
+        {
+            const uint32_t length = 4 + depth + 1 + (shape == 0 ? depth : 0) + 8;
+            char* source = malloc(length + 1);
+            result = source != 0;
+            uint32_t at = 0;
+            if (result)
+            {
+                memcpy(source, "#if ", 4);
+                at = 4;
+                for (uint32_t i = 0; i < depth; i += 1)
+                {
+                    source[at++] = shape == 0 ? '(' : '!';
+                }
+                source[at++] = '1';
+                for (uint32_t i = 0; shape == 0 && i < depth; i += 1)
+                {
+                    source[at++] = ')';
+                }
+                memcpy(source + at, "\nY\n#endif\n", 9);
+                at += 9;
+                result = pp_test_write_bytes(path, source, at);
+            }
+            free(source);
+            static InternTable table;
+            static Preprocessor pp;
+            for (uint32_t k = 0; result && k < 2; k += 1)
+            {
+                const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .scalar = k == 1, .quiet = true };
+                const bool ready = intern_initialize(&table) && pp_initialize(&pp, &options, &table);
+                const bool ran = ready && pp_run(&pp, path);
+                const uint32_t errors = ready ? pp.errors : 1;
+                if (ready)
+                {
+                    pp_release(&pp);
+                    intern_release(&table);
+                }
+                result = ready && ran && errors == 0;
+                if (!result)
+                {
+                    printf("expression depth %u shape %u kernel %u: %u errors\n", depth, shape, k, errors);
+                }
+            }
+        }
+    }
+    unlink(path);
+    return result;
+}
+
 // The count limit is gone, but real allocation/index exhaustion and an unchanged mask still fail closed. Restore
 // injected capacities before release; no failed repair may publish a new data index or overwrite a canonical view.
 static bool pp_test_raw_recovery_failures(void)
@@ -8859,6 +8919,7 @@ static bool pp_test_sections(PPTestDeal* deal, const char* directory, bool with_
     passed &= PP_TEST_SECTION(deal, 1, pp_test_raw_recovery_failures());
     passed &= PP_TEST_SECTION(deal, 1, pp_test_named_ucns(directory, with_clang));
     passed &= PP_TEST_SECTION(deal, 1, pp_test_named_ucn_scaling(directory));
+    passed &= PP_TEST_SECTION(deal, 1, pp_test_expression_depth(directory));
     passed &= PP_TEST_SECTION(deal, 2, pp_test_named_ucn_boundaries(directory));
     passed &= PP_TEST_SECTION(deal, 1, pp_test_prelude_failures());
     passed &= PP_TEST_SECTION(deal, 1, pp_test_raw_forced_include_contexts(directory));
