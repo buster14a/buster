@@ -7913,7 +7913,8 @@ static __attribute__((noinline)) void tape_cc_operand_ident_slow(TapeCC* cc, Tap
 static TapeLabel* tape_cc_label(TapeCC* cc, uint32_t ident);
 
 // A number of a type from long double on (tape_cc_number_operand's rare branch, #4801): a long double's constant, a
-// __float128's (GNU's q suffix), or a _Float16's, a type the path doesn't have, which leaves.
+// __float128's (GNU's q suffix), an imaginary constant (GNU's i suffix, tape_cc_imaginary_literal), or a _Float16's, a
+// type the path doesn't have, which leaves.
 static __attribute__((noinline, cold)) TapeValue tape_cc_number_rare(TapeCC* cc, const TapeNumber* number)
 {
     TapeValue value = { .type = BUSTER_TAPE_T_LDOUBLE, .kind = TAPE_VALUE_IMM };
@@ -7924,6 +7925,10 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_number_rare(TapeCC* cc,
     else if (number->type == TAPE_NUMBER_FLOAT128)
     {
         tape_cc_f128_literal(cc, number, &value);
+    }
+    else if (number->type >= TAPE_NUMBER_IFLOAT)
+    {
+        tape_cc_imaginary_literal(cc, number, &value);
     }
     else
     {

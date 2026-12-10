@@ -9,6 +9,7 @@
 //   tape_complex_real_class, tape_complex_common_class          component classes and usual arithmetic conversions
 //   tape_cc_complex_to_flags                                    truth test (re != 0 || im != 0, true for NaN)
 //   tape_cc_convert_complex, tape_cc_complex_store              conversions and stores (no call-graph cycle)
+//   tape_cc_imaginary_literal                                   GNU's imaginary constants (1.0i, 1.0fi, 1.0Li)
 //   tape_cc_complex_unary                                       unary +, -, ~ (conjugate)
 //   tape_cc_complex_libcall, tape_cc_complex_binary             +, -, *, / (__mul*c3/__div*c3), ==, !=
 //
@@ -46,21 +47,24 @@ static inline uint32_t tape_complex_common_class(uint32_t a, uint32_t b)
 // __real__ and __imag__ (#4252: c_check_complex.c's folds, in main_unit_checker.c, main_unit_backend.c and
 // c_checker_benchmark.c): of a complex value, its part, an object of the part's type at the value's place, the real
 // part first and the imaginary half past it; an lvalue where the value is one (`__real__ z = x` stores the part), and
-// no object where it isn't (a temporary's part is one too). Of a qualified complex type, or of a value that isn't
-// complex (clang's __real__ of a real value is the value, and its __imag__ a zero of its type), the path leaves.
+// no object where it isn't (a temporary's part is one too). The part has the complex type's qualifiers, as clang's
+// does (c_checker_driver_test.c reads the parts of const locals): a const one's isn't assigned, a volatile one's is
+// read and written as such. Of a value that isn't complex (clang's __real__ of a real value is the value, and its
+// __imag__ a zero of its type), the path leaves.
 static __attribute__((noinline, cold)) void tape_cc_complex_part(TapeCC* cc, TapeValue* v, bool imag)
 {
     tape_cc_ready(cc, v);
     const uint32_t cls = tape_cc_class(cc, v->type);
     const bool complex = cls == TAPE_CLASS_CF32 || cls == TAPE_CLASS_CF64 || cls == TAPE_CLASS_CF80;
-    if (!complex || tape_cc_unqualified(v->type) != v->type || ((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) == 0 || v->kind == TAPE_VALUE_IND_SLOT)
+    if (!complex || ((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) == 0 || v->kind == TAPE_VALUE_IND_SLOT)
     {
-        tape_cc_bail(cc, "__real__ or __imag__ of a value that isn't an unqualified complex object");
+        tape_cc_bail(cc, "__real__ or __imag__ of a value that isn't a complex object");
     }
     else
     {
+        // (A complex type is no pointer: its own qualifiers are the base's.)
         v->disp += imag ? (int32_t)tape_complex_half_size(cls) : 0;
-        v->type = tape_complex_real_type(cls);
+        v->type = tape_complex_real_type(cls) | (v->type & BUSTER_TAPE_TYPE_BASE_QUALIFIERS);
         v->flags &= (uint8_t)BUSTER_TAPE_VALUE_TEMPORARY;
     }
 }
@@ -306,6 +310,45 @@ static __attribute__((noinline, cold)) void tape_cc_complex_store(TapeCC* cc, Ta
         tape_cc_copy_record(cc, target, value, tape_class_sizes[to]);
         tape_cc_release(cc, value);
         cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
+    }
+}
+
+// GNU's imaginary constant (#4252: c_checker_driver_test.c's `ar + ai * 1.0i`, in main_unit_checker.c): a complex value
+// of the constant's real type (TAPE_NUMBER_IFLOAT to TAPE_NUMBER_ILDOUBLE), its real part a positive zero and its
+// imaginary part the constant, in a frame temporary as every complex value is. Outside a function's code, and in a
+// constant expression, which would fold it, the path leaves.
+static __attribute__((noinline, cold)) void tape_cc_imaginary_literal(TapeCC* cc, const TapeNumber* number, TapeValue* v)
+{
+    static const uint8_t classes[3] = { TAPE_CLASS_CF32, TAPE_CLASS_CF64, TAPE_CLASS_CF80 };
+    static const uint32_t types[3] = { BUSTER_TAPE_T_CFLOAT, BUSTER_TAPE_T_CDOUBLE, BUSTER_TAPE_T_CLDOUBLE };
+    const uint32_t which = number->type - TAPE_NUMBER_IFLOAT;
+    const uint32_t cls = classes[which];
+    *v = (TapeValue){ .type = types[which], .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP };
+    if (cc->scope_depth == 0 || cc->constant != 0)
+    {
+        tape_cc_bail(cc, "an imaginary constant outside a function's code, or in a constant expression");
+    }
+    else
+    {
+        const uint32_t real_cls = tape_complex_real_class(cls);
+        const uint32_t half = tape_complex_half_size(cls);
+        TapeValue part = { .type = tape_complex_real_type(cls), .kind = TAPE_VALUE_IMM, .imm = (int64_t)number->bits };
+        if (cls == TAPE_CLASS_CF32)
+        {
+            float narrow;
+            const uint32_t bits = (uint32_t)number->bits;
+            memcpy(&narrow, &bits, 4);
+            part.imm = tape_double_imm((double)narrow);
+        }
+        else if (cls == TAPE_CLASS_CF80)
+        {
+            part.imm = tape_cc_f80_literal(cc, number);
+        }
+        TapeValue zero = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = 0 };
+        const int32_t slot = tape_cc_temp_slot(cc, tape_class_sizes[cls], half);
+        tape_cc_complex_store_part(cc, slot, &zero, TAPE_CLASS_I32, real_cls);
+        tape_cc_complex_store_part(cc, slot + (int32_t)half, &part, real_cls, real_cls);
+        v->disp = slot;
     }
 }
 

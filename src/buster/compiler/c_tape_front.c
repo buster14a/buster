@@ -2214,10 +2214,27 @@ static const uint8_t* front_number_end(const TapeFront* F, const uint8_t* q)
 static __attribute__((noinline)) uint32_t front_number_floating(TapeFront* F, const uint8_t* q, uint32_t length, bool hex)
 {
     char copy[208];
+    // GNU's imaginary constants (#4252: c_checker_driver_test.c's 1.0i, 1.0fi and 1.0Li): an i or a j, in either case,
+    // last or before the type's suffix (clang takes both orders). The constant is read without it, and its number is
+    // the type's imaginary one; an imaginary _Float16 or __float128 is TAPE_FRONT_UNTAKEN.
+    const uint8_t end_lower = q[length - 1u] | 0x20u;
+    const uint8_t before_lower = length > 2u ? (uint8_t)(q[length - 2u] | 0x20u) : 0u;
+    const bool imaginary_last = end_lower == 'i' || end_lower == 'j';
+    const bool imaginary_before = !imaginary_last && (before_lower == 'i' || before_lower == 'j') && (end_lower == 'f' || end_lower == 'l');
+    uint8_t unsuffixed[208];
+    const uint8_t* spelled = q;
+    if (__builtin_expect(imaginary_last | imaginary_before, 0))
+    {
+        // (front_number refuses a number of 200 bytes or more, so the copy fits.)
+        length -= 1u;
+        memcpy(unsuffixed, q, length);
+        unsuffixed[length - 1u] = imaginary_before ? q[length] : unsuffixed[length - 1u];
+        spelled = unsuffixed;
+    }
     uint32_t digits = length;
     uint32_t type = TAPE_NUMBER_DOUBLE;
-    const uint8_t last = q[length - 1u];
-    if (length > 3 && (q[length - 3u] == 'f' || q[length - 3u] == 'F') && q[length - 2u] == '1' && last == '6' && !hex)
+    const uint8_t last = spelled[length - 1u];
+    if (length > 3 && (spelled[length - 3u] == 'f' || spelled[length - 3u] == 'F') && spelled[length - 2u] == '1' && last == '6' && !hex)
     {
         type = TAPE_NUMBER_FLOAT16;
         digits -= 3;
@@ -2238,7 +2255,7 @@ static __attribute__((noinline)) uint32_t front_number_floating(TapeFront* F, co
         type = TAPE_NUMBER_FLOAT128;
         digits -= 1;
     }
-    memcpy(copy, q, digits);
+    memcpy(copy, spelled, digits);
     copy[digits] = 0;
     char* parsed = copy;
     uint64_t bits = 0;
@@ -2269,6 +2286,17 @@ static __attribute__((noinline)) uint32_t front_number_floating(TapeFront* F, co
             exponent = exponent || copy[i] == 'p' || copy[i] == 'P';
         }
         ok = exponent;
+    }
+    if (__builtin_expect(imaginary_last | imaginary_before, 0))
+    {
+        ok = ok && type != TAPE_NUMBER_FLOAT16 && type != TAPE_NUMBER_FLOAT128;
+        type = type == TAPE_NUMBER_FLOAT ? TAPE_NUMBER_IFLOAT : type == TAPE_NUMBER_LDOUBLE ? TAPE_NUMBER_ILDOUBLE : TAPE_NUMBER_IDOUBLE;
+        // -Wpedantic speaks of one (clang's -Wgnu-imaginary-constant): the -Wall variant leaves, but in a system
+        // header's text, as for GNU's \e.
+        if (ok && F->file_depth != 0 && (F->request->wall_families & BUSTER_C_TAPE_WALL_PEDANTIC) != 0 && F->files[F->file_depth - 1u].system == 0)
+        {
+            front_bail(F, "an imaginary constant, which -Wpedantic speaks of");
+        }
     }
     uint32_t data = UINT32_MAX;
     if (ok && BUSTER_TAPE_NUMBER_SPELLED(type))
@@ -14637,7 +14665,7 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
                     for (uint32_t i = 0; ok && i < total_num_count; i += 1u)
                     {
                         const uint32_t nt = nout[i].text;
-                        if (nout[i].type == TAPE_NUMBER_LDOUBLE)
+                        if (BUSTER_TAPE_NUMBER_SPELLED(nout[i].type))
                         {
                             const uint32_t ms = front_hrec_map_str(tape, r->start_str, nt, ext_str_ids, &ext_str_count, &ext_str_bytes, false);
                             ok = ms != UINT32_MAX;
@@ -15187,7 +15215,7 @@ static __attribute__((noinline)) bool front_header_replay_literals(TapeFront* F,
             memcpy(ndst, blob + e->numbers_off, (size_t)e->number_count * sizeof(TapeNumber));
             for (uint32_t i = 0; i < e->number_count; i += 1u)
             {
-                if (ndst[i].type == TAPE_NUMBER_LDOUBLE)
+                if (BUSTER_TAPE_NUMBER_SPELLED(ndst[i].type))
                 {
                     ndst[i].text += str_base;
                 }
@@ -16667,7 +16695,7 @@ static __attribute__((noinline, cold)) bool tape_front_decl_prepare_tokens(Tape*
                     memcpy(ndst, blob + e->numbers_off, (size_t)e->number_count * sizeof(TapeNumber));
                     for (uint32_t i = 0; i < e->number_count; i += 1u)
                     {
-                        if (ndst[i].type == TAPE_NUMBER_LDOUBLE)
+                        if (BUSTER_TAPE_NUMBER_SPELLED(ndst[i].type))
                         {
                             ndst[i].text += str_base;
                         }

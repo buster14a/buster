@@ -1590,11 +1590,15 @@ typedef enum TapeNumberType
                            // text: its spelling without the suffix, a string of the tape's, for the consumer that
                            // compiles it to convert (the front doesn't: front_number_floating says why)
     TAPE_NUMBER_FLOAT16,   // a _Float16 constant (f16): bits the value as a double's, which holds every _Float16 value
-    TAPE_NUMBER_FLOAT128   // a __float128 constant (GNU's q or Q, #4801): bits and text as a long double's
+    TAPE_NUMBER_FLOAT128,  // a __float128 constant (GNU's q or Q, #4801): bits and text as a long double's
+    TAPE_NUMBER_IFLOAT,    // GNU's imaginary constants (an i or j suffix, #4252): a float _Complex whose real part is a
+    TAPE_NUMBER_IDOUBLE,   // zero and whose imaginary part the constant is, bits and text as TAPE_NUMBER_FLOAT's; a
+    TAPE_NUMBER_ILDOUBLE   // double _Complex's as TAPE_NUMBER_DOUBLE's; a long double _Complex's as TAPE_NUMBER_LDOUBLE's
 } TapeNumberType;
 
-// A number whose consumer reads its spelling (TapeNumber.text a string of the tape's): a long double's and a __float128's.
-#define BUSTER_TAPE_NUMBER_SPELLED(type) ((type) == TAPE_NUMBER_LDOUBLE || (type) == TAPE_NUMBER_FLOAT128)
+// A number whose consumer reads its spelling (TapeNumber.text a string of the tape's): a long double's, a __float128's and
+// an imaginary long double's.
+#define BUSTER_TAPE_NUMBER_SPELLED(type) ((type) == TAPE_NUMBER_LDOUBLE || (type) == TAPE_NUMBER_FLOAT128 || (type) == TAPE_NUMBER_ILDOUBLE)
 
 // An integer zero from a character literal keeps its spelling kind for pointer comparisons.
 #define BUSTER_TAPE_NUMBER_NULL_CHAR UINT32_MAX

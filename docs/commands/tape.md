@@ -2628,8 +2628,18 @@ is one test where the code is hot, without a branch inside, and a cold function 
   token reaches (`TAPE_KW_RESERVED`, its identifier's spelling telling them from the others, which leave): of a complex
   value (always in memory, `c_tape_complex.c`), its part, an object of the part's type at the value's place, the
   imaginary half past the real part (`tape_cc_complex_part`); an lvalue where the value is one, and no object where it
-  isn't. A qualified complex type's, or a real value's (clang's `__real__` of one is the value), leaves.
+  isn't. The part has the complex type's qualifiers, as clang's does (a const one's isn't assigned, a volatile one's
+  is read and written as such); a real value's (clang's `__real__` of one is the value) leaves.
   `tests/tape/selfhost/complex-parts.c` runs by the driver.
+- **GNU's imaginary constants** (#4252, part 16: `c_checker_driver_test.c`'s `ar + ai * 1.0i`, `1.0fi` and `1.0Li`, in
+  `main_unit_checker.c`): a floating constant with an `i` or a `j`, in either case, last or before the type's suffix,
+  is the front's `TAPE_NUMBER_IFLOAT`, `IDOUBLE` or `ILDOUBLE` (an imaginary long double's spelling kept as a long
+  double's, `BUSTER_TAPE_NUMBER_SPELLED`, which the header records' replays rebase too). The path makes it a complex
+  value of that real type in a frame temporary, a positive zero and the constant (`tape_cc_imaginary_literal`), and
+  clang's componentwise sums and products with reals follow (`tape_cc_complex_binary`). Outside a function's code and
+  in a constant expression it leaves (clang folds it there), and so do an imaginary integer (GNU's `_Complex int`), an
+  imaginary `_Float16` or `__float128`, and with `-Wpedantic` (`-Wgnu-imaginary-constant`) the `-Wall` variant.
+  `tests/tape/selfhost/imaginary.c` runs by the driver.
 - **`__builtin_bitreverse8`, `16`, `32` and `64`** (#4252, part 16: `c_check_builtin_bits.c`'s wide folds, in
   `main_unit_checker.c`, `main_unit_backend.c` and `c_checker_benchmark.c`; `tape_cc_builtin_bitreverse`): the argument
   converted to the builtin's `unsigned char`, `short`, `int` or `long`, whose type the result has, as clang's. A
