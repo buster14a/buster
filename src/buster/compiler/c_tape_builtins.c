@@ -245,6 +245,7 @@ static bool tape_builtin_late_taken(uint32_t id)
         case CBUILTIN_ALIGN_UP:
         case CBUILTIN_ALIGN_DOWN:
         case CBUILTIN_IS_ALIGNED:
+        case CBUILTIN_DUMP_STRUCT:
         case CBUILTIN_ADD_OVERFLOW:
         case CBUILTIN_SUB_OVERFLOW:
         case CBUILTIN_MUL_OVERFLOW:
@@ -453,7 +454,8 @@ static inline uint32_t tape_builtin_calls(uint32_t builtin)
         // (The frame's addresses, the debug trap and the nontemporal store are neither const nor pure to clang; the
         // thread pointer and __builtin_unpredictable are const.)
         const bool machine = id == CBUILTIN_FRAME_ADDRESS || id == CBUILTIN_RETURN_ADDRESS || id == TAPE_BUILTIN_LATE_DEBUGTRAP || id == CBUILTIN_NONTEMPORAL_STORE;
-        calls = fence || overflow || machine ? 0u : BUSTER_TAPE_CALL_PURE;
+        // (__builtin_dump_struct's calls are its printer's, c_tape_dump.c.)
+        calls = fence || overflow || machine || id == CBUILTIN_DUMP_STRUCT ? 0u : BUSTER_TAPE_CALL_PURE;
     }
     return calls;
 }
@@ -2192,6 +2194,8 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_cpu_supports(Ta
     return result;
 }
 
+static TapeValue tape_cc_builtin_dump_struct(TapeCC* cc, TapeValue* args, uint32_t argc, uint32_t scan);
+
 static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_late_call(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc, uint32_t ice)
 {
     // The typed stream's sink (#4191) writes none of these: the function is the lowering's.
@@ -2199,6 +2203,10 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_late_call(TapeC
     TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
     switch (id)
     {
+        case CBUILTIN_DUMP_STRUCT:
+            // (Its scan's answer in place of an integer constant expression's: tape_cc_dump_scan, c_tape_dump.c.)
+            result = tape_cc_builtin_dump_struct(cc, args, argc, ice);
+            break;
         case CBUILTIN_ATOMIC_THREAD_FENCE:
         case CBUILTIN_ATOMIC_SIGNAL_FENCE:
         case CBUILTIN_C11_ATOMIC_THREAD_FENCE:

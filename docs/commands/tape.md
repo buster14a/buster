@@ -2685,6 +2685,19 @@ is one test where the code is hot, without a branch inside, and a cold function 
   unit doesn't declare, a later template's label, a label defined twice or of a declaration's name (clang's error), a
   global label and a template with labels taken from the cache leave or don't arise (a template with labels isn't
   cached). `tests/tape/selfhost/asm-names.c` runs by the driver.
+- **`__builtin_dump_struct`** (#4252, part 16: `c_check_attested_test.c`'s census of `CheckInput`'s and
+  `CheckInputReader`'s fields, in `main_unit_checker.c`; `c_tape_dump.c`): clang's lines (the record's name, `" {\n"`, a
+  line a field with its indent, its type as its declaration spells it, its name, a bit-field's width and its value's
+  format, nested records one level deeper, anonymous members' fields flattened, `"}\n"`), each a direct call of the
+  printer with the rest of the arguments first, as the full pipeline's `c_check_program_dump.c` makes them. The record's
+  pointer is evaluated once, as clang's is; the printer and the rest, which clang evaluates again for each call, once
+  where that is the same (`tape_cc_dump_scan` at the call's `(`: a function's name or an unaddressed local's, a constant,
+  an object's address, an unaddressed local's value or its element's address; `TapeCC.guard_addressed` is now reset at
+  every function's start). A member's type is spelled by the typedef its specifiers named (`TapeSpec.named`, kept in the
+  plain units' `TapeMember.pad`) over its declarator's pointers and arrays; a typedef's link to the typedef its
+  specifiers named (a plain unit's typedef binding's `sym`) gives `size_t`'s `%zu` through `typedef size_t usize`. A
+  floating member, an unnamed record, a member spelled by its enum's tag or of a function pointer's type, another
+  argument, and the `-g` and stream variants leave. `tests/tape/selfhost/dump-struct.c` runs by the driver.
 - **A pointer object's compare-exchange** (#4252, part 15: `c_check_wide.c`'s region, in `main_unit_checker.c`,
   `main_unit_backend.c` and `c_checker_benchmark.c`): `__atomic_compare_exchange_n` takes a pointer object as an
   8-byte integer's (`tape_cc_atomic_object`'s `wide_ok`), its expected object and its new value of the object's very

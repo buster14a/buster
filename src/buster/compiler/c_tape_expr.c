@@ -4062,12 +4062,19 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_literal_scan(const TapeC
 // __builtin_bit_cast's (#4252), from `open`, its name's `(`: what the builtin's checks need of tokens the call's
 // operands don't keep. One call from the loop: the three calls there kept a register of the loop's on the stack for
 // each call it read (sqlite3.c's plain -c 54.2K instructions:u and 0.1% of its cycles on the 9700X).
+static uint32_t tape_cc_dump_scan(const TapeCC* cc, uint32_t open);
+
 static __attribute__((noinline, cold)) void tape_cc_builtin_open_scan(TapeCC* cc, uint32_t open)
 {
     TapeValue* const callee = cc->vtop;
     if (callee->imm == TAPE_BUILTIN_PREFETCH)
     {
         tape_cc_prefetch_scan(cc, callee, open);
+    }
+    else if (callee->imm == TAPE_BUILTIN_LATE + CBUILTIN_DUMP_STRUCT)
+    {
+        // (Whether its printer and other arguments are evaluated once: c_tape_dump.c.)
+        callee->sym = tape_cc_dump_scan(cc, open);
     }
     else if (callee->imm == TAPE_BUILTIN_LATE + CBUILTIN_CPU_SUPPORTS)
     {
@@ -7698,6 +7705,7 @@ static __attribute__((noinline, cold)) void tape_cc_name_operand(TapeCC* cc, con
 
 // __PRETTY_FUNCTION__'s signature, spelled from the definition's tokens (#4345).
 #include "buster/compiler/c_tape_pretty.c"
+#include "buster/compiler/c_tape_dump.c"
 
 // A thread-local object's binding made its address. Without -fPIC: its offset from the thread pointer, from the GOT
 // (initial-exec, which a linker relaxes to the offset itself in an executable), plus the thread pointer. With -fPIC or
@@ -9265,7 +9273,8 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                                                                          cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_RETURN_ADDRESS ||
                                                                          cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_CPU_SUPPORTS ||
                                                                          cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_FPCLASSIFY ||
-                                                                         cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_ISFPCLASS), 0))
+                                                                         cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_ISFPCLASS ||
+                                                                         cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_DUMP_STRUCT), 0))
                     {
                         // (__builtin_bit_cast is a keyword, TAPE_KW_BIT_CAST, whose call opens in tape_cc_operand_slow.)
                         tape_cc_builtin_open_scan(cc, pos + 1u);

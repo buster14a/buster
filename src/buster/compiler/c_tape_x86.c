@@ -1085,7 +1085,8 @@ struct TapeCC
     int32_t preserve_slot;
     uint32_t preserve_end;
     bool guard;
-    bool guard_addressed;      // a local's address was taken in the function (tape_cc_address): -strong's guard
+    bool guard_addressed;      // a local's address was taken in the function (tape_cc_address): -strong's guard,
+                               // and __builtin_dump_struct's arguments' (c_tape_dump.c)
     uint32_t guard_store;
     uint32_t guard_site_count;
     uint32_t* guard_sites;     // BUSTER_TAPE_GUARD_SITES of them, from the arena with a stack protector alone

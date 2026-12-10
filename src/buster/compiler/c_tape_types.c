@@ -3596,6 +3596,8 @@ struct TapeSpec
     uint8_t own_const;         // the type is a pointer const itself: const on a pointer's typedef, or a typedef or a
                                // name of one (BUSTER_TAPE_VALUE_OWN_CONST, #3820)
     uint8_t auto_type;         // the type is __auto_type's, deduced: a mode or vector_size attribute is clang's error
+    uint32_t named;            // the typedef's name the general reader read as the type (0: none): a member's and a
+                               // typedef's spelling, for __builtin_dump_struct (c_tape_dump.c, #4252)
     TapeAttributes attributes;
 #if BUSTER_TAPE_DWARF
     uint32_t sugar;            // what a typedef's name or an enum gave: the type as spelled (c_tape_dwarf.c), or 0
@@ -3872,6 +3874,7 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
                 spec->bits = BUSTER_TAPE_SPEC_OTHER;
                 spec->type = binding->type;
                 spec->own_const = (uint8_t)(binding->flags >> 7);
+                spec->named = cc->data[cc->pos];
 #if BUSTER_TAPE_DWARF
                 spec->sugar = binding->sym;
 #endif
@@ -8741,6 +8744,10 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                         }
                         stage[staged] = (TapeMember){ .name = declarator.name, .type = type, .offset = offset };
                         stage_alignments[staged] = (uint16_t)explicit_align;
+#if !BUSTER_TAPE_DWARF
+                        // The typedef its specifiers named, in the record's spare word (c_tape_dump.c's spelling).
+                        stage[staged].pad = spec.named;
+#endif
 #if BUSTER_TAPE_DWARF
                         // The member's type as spelled, where that says more than its handle (a bit-field's: than the
                         // type it was declared with), in the record's spare word.

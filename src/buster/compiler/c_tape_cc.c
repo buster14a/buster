@@ -9413,7 +9413,10 @@ static bool tape_cc_declaration(TapeCC* cc)
             const bool spelled = type == declarator.type || tape_cc_unview(cc, type) != type;
             tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TYPEDEF, .flags = own_const, .sym = tape_dwarf_typedef(cc, name, spelled ? declarator.dtype : type, declarator.place) });
 #else
-            tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TYPEDEF, .flags = own_const });
+            // (The typedef its specifiers named where the declarator added nothing to it: the typedefs that spell the
+            // whole type, whose names __builtin_dump_struct's formats read, c_tape_dump.c.)
+            const uint32_t parent = tape_cc_unqualified(declarator.type) == tape_cc_unqualified(spec.type) ? spec.named : 0u;
+            tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TYPEDEF, .flags = own_const, .sym = parent });
 #endif
             // A deprecated typedef's name (#4252) is no type's to any reader from here on: clang speaks where the name
             // is used (-Wdeprecated-declarations), and each such place then leaves the unit, as a name that is no
@@ -14500,6 +14503,9 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     cc->function_start = start;
     cc->function_returns = compiled->return_count;
     cc->locals = 0;
+    // (Whether a local's address was taken: the function's own, which the protector and __builtin_dump_struct's
+    // arguments read, c_tape_dump.c.)
+    cc->guard_addressed = false;
     cc->const_local_count = 0;
     cc->frame_count = 0;
     cc->frame_overflow = false;
