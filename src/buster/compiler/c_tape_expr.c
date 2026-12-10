@@ -6215,8 +6215,10 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
             bool variable = false;
             if (cls == TAPE_CLASS_BITFIELD || cls == TAPE_CLASS_UNSUPPORTED || (cls != TAPE_CLASS_VOID && cls != TAPE_CLASS_FUNCTION && !tape_cc_type_complete(cc, v->type)))
             {
-                // (A variable length array's is its slot's, read below, c_tape_vla.c.)
-                variable = cls == TAPE_CLASS_ARRAY && op.token == TAPE_KW_SIZEOF && tape_cc_is_variable(cc, v->type);
+                // (A variable length array's is its slot's, read below, c_tape_vla.c. Only a direct VLA object
+                // (`TAPE_VALUE_IND_SLOT`, `sizeof(a)`) needs no runtime operand evaluation; an indirect VLA lvalue
+                // such as `sizeof(*p)` must evaluate its operand (C99 6.5.3.4p2), including side effects and -Wuninitialized.)
+                variable = cls == TAPE_CLASS_ARRAY && op.token == TAPE_KW_SIZEOF && v->kind == TAPE_VALUE_IND_SLOT && tape_cc_is_variable(cc, v->type);
                 if (!variable)
                 {
                     tape_cc_bail(cc, "sizeof of a value whose type has no size");

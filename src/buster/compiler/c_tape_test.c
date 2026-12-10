@@ -5681,6 +5681,11 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    long (*p)[x + 1][x + 2] = 0;\n    return (long)sizeof(*p);\n}\n",
     },
     {
+        .name = "sizeof of a dereferenced pointer to a variable length array (#4641)",
+        .source = "long run(long x)\n{\n    long (*p)[x + 1];\n    return (long)sizeof(*p);\n}\n",
+        .reason = "sizeof of a value whose type has no size",
+    },
+    {
         .name = "sizeof of a 2D variable length array's type name (#4244)",
         .source = "long run(long x)\n{\n    return (long)sizeof(long[x + 1][x + 2]);\n}\n",
     },

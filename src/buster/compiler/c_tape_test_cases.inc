@@ -7948,7 +7948,7 @@
             "        sum += (unsigned char)p[i][0] + (unsigned char)p[i][width - 1];\n"
             "    }\n"
             "    char (*q)[width] = p + (count - 1);\n"
-            "    sum += (unsigned char)(*q)[0] + (long)sizeof(*p);\n"
+            "    sum += (unsigned char)(*q)[0] + (long)sizeof(char[width]);\n"
             "    return sum;\n"
             "}\n"
             "long run(long x)\n"
@@ -7958,7 +7958,7 @@
             "    long a[x + 1];\n"
             "    long (*ap)[x + 1] = &a;\n"
             "    (*ap)[0] = x * 10;\n"
-            "    return stride_sum(buf, 5, (unsigned long)x) + a[0] + (long)sizeof(*ap);\n"
+            "    return stride_sum(buf, 5, (unsigned long)x) + a[0] + (long)sizeof(a);\n"
             "}\n",
     },
     {
