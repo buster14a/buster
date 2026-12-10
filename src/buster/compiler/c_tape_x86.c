@@ -676,7 +676,8 @@ struct TapeAsmLocal
 typedef struct TapeCase TapeCase;
 struct TapeCase
 {
-    int64_t value;
+    int64_t value;             // the case value's low half (a 128-bit switch's: value_high its high one)
+    int64_t value_high;
     uint32_t offset;
     uint32_t pad;
 };
@@ -991,7 +992,7 @@ struct TapeCC
     TapeCase* cases;           // the open switches' cases, innermost last
     uint32_t case_count;
     uint32_t case_capacity;
-    uint64_t* case_keys;       // two scratch columns for sorting a completed switch's values
+    uint64_t* case_keys;       // four scratch columns (two halves, from and to) for sorting a completed switch's values
     uint64_t* enum_keys;       // two scratch columns for an enum switch's -Wswitch check (tape_cc_switch_enum_check)
 
     TapeF80* f80_values;       // the long double constants: a constant value's imm is its index here (c_tape_f80.c)
