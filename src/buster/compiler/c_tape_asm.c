@@ -235,7 +235,13 @@ static uint32_t tape_asm_register(const char* name)
 // has no room for is counted, and then any register object an operand names leaves.
 static void tape_cc_asm_local(TapeCC* cc, uint32_t ident, int32_t disp, uint32_t asm_name)
 {
-    const uint32_t reg = tape_asm_register((const char*)cc->compiled->names + asm_name);
+    const char* const label = (const char*)cc->compiled->names + asm_name;
+    if (__builtin_expect(!x86_register_name_valid(label, strlen(label)), 0))
+    {
+        // clang's "unknown register name in asm" (#4712), as an asm clobber's (tape_cc_asm_clobber).
+        tape_cc_bail(cc, "a register variable's asm label that names no register clang knows");
+    }
+    const uint32_t reg = tape_asm_register(label);
     if (cc->asm_local_count < BUSTER_TAPE_ASM_LOCALS)
     {
         cc->asm_locals[cc->asm_local_count] = (TapeAsmLocal){ .ident = ident, .disp = disp, .reg = reg };
