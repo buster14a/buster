@@ -2218,6 +2218,7 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a 128-bit constant passed for a long parameter that the conversion changes (#4252)",
         .source = "static long take(long v)\n{\n    return v;\n}\nlong run(long x)\n{\n    return take((__int128)1 << 70) + x;\n}\n",
         .reason = "an integer constant an implicit conversion changes (-Wconstant-conversion)",
+        .loud = true,
     },
     {
         .name = "a 128-bit integer passed for a pointer parameter (#4252)",
@@ -2749,51 +2750,61 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a format attribute's function: %hhd given a short (-Wformat, #4725)",
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say(\"%hhd\", (short)x);\n    return x;\n}\n",
         .reason = "a format's conversion of a data argument of another type (-Wformat)",
+        .loud = true,
     },
     {
         .name = "a format attribute's function: %lc given a _Bool (-Wformat, #4725)",
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say(\"%lc\", (_Bool)x);\n    return x;\n}\n",
         .reason = "a format's conversion of a data argument of another type (-Wformat)",
+        .loud = true,
     },
     {
         .name = "a format attribute's function: %c given a _Bool bit-field (-Wformat, #4725)",
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    struct { _Bool b : 1; } s = { 1 };\n    say(\"%c\", s.b);\n    return x;\n}\n",
         .reason = "a format's conversion of a data argument of another type (-Wformat)",
+        .loud = true,
     },
     {
         .name = "a format attribute's function: %d given a bit-field declared long (-Wformat, #4725)",
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    struct { long a : 33; } s = { 1 };\n    say(\"%d\", s.a);\n    return x;\n}\n",
         .reason = "a format's conversion of a data argument of another type (-Wformat)",
+        .loud = true,
     },
     {
         .name = "a format attribute's function: %n given a pointer to a const int (-Wformat, #4725)",
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    const int c = 0;\n    say(\"%n\", &c);\n    return x;\n}\n",
         .reason = "a format's conversion of a data argument of another type (-Wformat)",
+        .loud = true,
     },
     {
         .name = "a format attribute's function: a cast string literal as the format (-Wformat, #4725)",
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say((const char*)\"%d\", x);\n    return x;\n}\n",
         .reason = "a format made from a string literal",
+        .loud = true,
     },
     {
         .name = "a format attribute's function: a constant conditional's literal arm as the format (-Wformat, #4725)",
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say(1 ? \"%d\" : \"%ld\", x);\n    return x;\n}\n",
         .reason = "a format made from a string literal",
+        .loud = true,
     },
     {
         .name = "a format attribute's function: a conditional of a literal and a null pointer as the format (-Wformat, #4725)",
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say(x ? \"%d\" : 0, x);\n    return x;\n}\n",
         .reason = "a format made from a string literal",
+        .loud = true,
     },
     {
         .name = "a format attribute's function: a conditional of a pointer and a literal as the format (-Wformat, #4725)",
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    const char* f = \"%ld\";\n    say(x ? f : \"%d\", x);\n    return x;\n}\n",
         .reason = "a format made from a string literal",
+        .loud = true,
     },
     {
         .name = "a format attribute on a pointer to a function, called with a long for %d (-Wformat, #4725)",
         .source = "void (*say)(const char* format, ...) __attribute__((format(printf, 1, 2)));\nlong run(long x)\n{\n    say(\"%d\", x);\n    return x;\n}\n",
         .reason = "a format's conversion of a data argument of another type (-Wformat)",
+        .loud = true,
     },
     {
         .name = "a format attribute on a block's pointer to a function (-Wformat, #4725)",
@@ -3239,11 +3250,13 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a text's && after a header's macros (-Wconstant-logical-operand, #4724)",
         .source = BUSTER_TAPE_TEST_TYPES_PREAMBLE BUSTER_TAPE_TEST_FILLERS_38 "long run(long x) { return x && 5; }\n",
         .reason = "-Wconstant-logical-operand",
+        .loud = true,
     },
     {
         .name = "a text's || after a header's macros (-Wconstant-logical-operand, #4724)",
         .source = BUSTER_TAPE_TEST_TYPES_PREAMBLE BUSTER_TAPE_TEST_FILLERS_38 "long run(long x) { return x || 5; }\n",
         .reason = "-Wconstant-logical-operand",
+        .loud = true,
     },
     {
         .name = "a text's parenthesis after a header's macros (-Wparentheses-equality, #4724)",
@@ -4212,11 +4225,13 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "sizeof of an address as memset's length (-Wsizeof-pointer-memaccess, #4729)",
         .source = "void* memset(void* s, int c, unsigned long n);\nstruct S { long a, b; };\nlong run(long x)\n{\n    struct S s;\n    memset(&s, 0, sizeof(&s));\n    return x + s.a;\n}\n",
         .reason = "-Wsizeof-pointer-memaccess",
+        .loud = true,
     },
     {
         .name = "sizeof of an external pointer as memset's length (-Wsizeof-pointer-memaccess, #4729)",
         .source = "void* memset(void* s, int c, unsigned long n);\nextern int* gp;\nlong run(long x)\n{\n    if (x < 0)\n        memset(gp, 0, sizeof(gp));\n    return x;\n}\n",
         .reason = "-Wsizeof-pointer-memaccess",
+        .loud = true,
         .pic = true,
     },
     {
