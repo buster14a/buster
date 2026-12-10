@@ -7508,6 +7508,13 @@
         .loud = true,
     },
     {
+        .name = "a switch on __int128 and on unsigned __int128: wider-than-64-bit cases, fallthrough, default, break and continue in a loop (#4246)",
+        .argument = 5,
+        .expected = 229499111,
+        .source_path = "tests/tape/int128/switch.c",
+        .loud = true,
+    },
+    {
         .name = "attributes where clang takes them silently stay on the path (#4344)",
         .argument = 5,
         .expected = 10,
