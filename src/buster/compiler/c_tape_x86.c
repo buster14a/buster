@@ -519,6 +519,7 @@ struct TapePlaced
     uint32_t destructor;
     uint32_t no_builtin;       // 1: the function's definition has clang's no_builtin attribute
     uint32_t align;            // 0, or a function's aligned attribute past 16: where its code starts
+    uint32_t preserve_most;    // 1: a function of clang's preserve_most convention (#4252, tape_cc_preserve_begin)
 };
 typedef struct TapePlaced TapePlaced;
 
@@ -534,6 +535,7 @@ struct TapeRareAttributes
     uint32_t destructor;       // a destructor's (#4252)
     uint32_t no_builtin;       // 1 where clang's no_builtin attribute is (#4252)
     uint32_t unused;           // 1 where the unused attribute is: the -Wall variants' alone keep it (#4673)
+    uint32_t preserve_most;    // 1 where clang's preserve_most attribute is (#4252)
 };
 typedef struct TapeRareAttributes TapeRareAttributes;
 
@@ -1023,6 +1025,14 @@ struct TapeCC
     // where its prologue's store is and its returns' checks are (their count, past which the function leaves), the
     // canary's slot, and __stack_chk_fail's name and symbol.
     uint8_t stack_protector;
+    // The function's frame's rarer parts, read at its start, at each return and at its end (one test each): bit 0 the
+    // stack protector's, bit 1 preserve_most's (#4252): the registers its convention keeps past System V's, saved to
+    // slots from preserve_slot by the prologue (BUSTER_TAPE_PRESERVE_* of preserve_mask) and loaded before each return,
+    // the stores ending preserve_end bytes into the function.
+    uint8_t frame_rare;
+    uint16_t preserve_mask;
+    int32_t preserve_slot;
+    uint32_t preserve_end;
     bool guard;
     bool guard_addressed;      // a local's address was taken in the function (tape_cc_address): -strong's guard
     uint32_t guard_store;
