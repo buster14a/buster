@@ -13822,7 +13822,7 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
                             else if (k == TAPE_RPAREN) { pd -= 1; bal_ok = pd >= 0; }
                             else if (k == TAPE_LBRACKET) { sq += 1; }
                             else if (k == TAPE_RBRACKET) { sq -= 1; bal_ok = sq >= 0; }
-                            else if (k == TAPE_KW_ASM || (k > TAPE_KW_LAST && k != TAPE_INT_PATTERN))
+                            else if ((k == TAPE_KW_ASM && bd == 0) || (k > TAPE_KW_LAST && k != TAPE_INT_PATTERN))
                             {
                                 bal_ok = false;
                             }

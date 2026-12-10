@@ -621,6 +621,7 @@ struct TapeDeclExtType
     uint32_t size;
     uint32_t align;
     uint32_t type_deco;     // for typedef: expected low decoration bits of pre_binding.type
+    uint64_t layout_hash;   // member layout hash for complete STRUCT/UNION when compiled code is cached
     uint8_t is_tag;         // 0: cc->bindings[id] (TYPEDEF); 1: cc->tags[id]
     uint8_t kind;
     uint8_t flags;
@@ -639,6 +640,30 @@ struct TapeDeclExtVal
     int64_t imm;
     uint8_t flags;
     uint8_t pad[7];
+};
+
+typedef struct TapeDeclExtGlobal TapeDeclExtGlobal;
+struct TapeDeclExtGlobal
+{
+    uint32_t slot;          // index in decl's need_lids[]
+    uint32_t sym_flags;     // expected obj->syms[sym].flags & ~BUSTER_TAPE_SYM_REFERENCED
+    uint64_t val_type_sig;  // 64-bit structural fingerprint of TapeValue.type
+    uint64_t sym_type_sig;  // 64-bit structural fingerprint of TapeObjSym.type
+    uint8_t val_kind;       // TAPE_VALUE_GLOBAL / GLOBAL_GOT / TLS
+    uint8_t val_flags;      // expected TapeValue.flags
+    uint8_t sym_calls;      // expected obj->sym_calls[sym]
+    uint8_t mark_referenced; // 1 if slice referenced this external sym
+    uint32_t pad;
+};
+
+typedef struct TapeDeclTextReloc TapeDeclTextReloc;
+struct TapeDeclTextReloc
+{
+    uint32_t rel_offset;    // byte offset relative to first_fn_start
+    uint32_t target;        // 0x00000000|rel_new_sym, 0x40000000|ext_glob_idx, 0x80000000|section_idx
+    int64_t addend;         // for section_syms[TEXT/RODATA], relative to slice section start
+    uint32_t type;          // ELF relocation type
+    uint32_t pad;
 };
 
 typedef struct TapeDeclBucketEntry TapeDeclBucketEntry;
@@ -717,6 +742,7 @@ struct TapeHeaderDecl
     uint32_t need_count;
     uint32_t ext_type_count;
     uint32_t ext_val_count;
+    uint32_t ext_glob_count;
     uint32_t type_count;
     uint32_t enum_type_count;
     uint32_t enum_value_count;
@@ -730,10 +756,19 @@ struct TapeHeaderDecl
     uint32_t tag_write_count;
     uint32_t global_write_count;
     uint32_t tag_complete_count;
+    uint32_t func_count;
+    uint32_t text_len;
+    uint32_t text_reloc_count;
+    uint32_t rodata_len;
+    uint32_t no_tag_count;
+    uint32_t fn_target_unit;
+    uint32_t text_align;
+    uint32_t rodata_align;
 
     uint32_t need_lids_off;
     uint32_t ext_types_off;
     uint32_t ext_vals_off;
+    uint32_t ext_globs_off;
     uint32_t types_off;
     uint32_t type_classes_off;
     uint32_t enum_types_off;
@@ -750,6 +785,11 @@ struct TapeHeaderDecl
     uint32_t tags_off;
     uint32_t globals_off;
     uint32_t tag_completes_off;
+    uint32_t functions_off;
+    uint32_t text_off;
+    uint32_t text_relocs_off;
+    uint32_t rodata_off;
+    uint32_t no_tag_slots_off;
 
     // Compact packed replay tables for O(active) + 8-wide AVX-512 bloom Layer 5/6 replay.
     uint32_t active_count;
@@ -768,7 +808,9 @@ struct TapeHeaderDecl
     uint8_t packed_records;
     uint8_t symbol_hooks;
     uint8_t obj_tls;
-    uint8_t pad[3];
+    uint8_t fn_flags;
+    uint8_t rodata_align_mod;
+    uint8_t pad;
 };
 
 typedef struct TapeDeclReplaySlot TapeDeclReplaySlot;
@@ -820,6 +862,7 @@ struct TapeDeclRec
     uint64_t extra_used_start;
     uint32_t sec_used_start[9];
     uint32_t reloc_start[9];
+    uint32_t sec_align_start[9];
     uint8_t decl_align_start;
     uint8_t underaligned_start;
     uint8_t packed_rec_start;
@@ -831,12 +874,19 @@ struct TapeDeclRec
     uint32_t pre_tags[BUSTER_TAPE_HREC_IDENTS_MAX];
     uint32_t pre_tag_marks[BUSTER_TAPE_HREC_IDENTS_MAX];
     uint32_t pre_globals[BUSTER_TAPE_HREC_IDENTS_MAX];
+    uint32_t pre_sym_flags[BUSTER_TAPE_HREC_IDENTS_MAX];
+    uint32_t pre_sym_type[BUSTER_TAPE_HREC_IDENTS_MAX];
+    uint8_t pre_sym_calls[BUSTER_TAPE_HREC_IDENTS_MAX];
     uint64_t pre_tag_types[BUSTER_TAPE_HREC_IDENTS_MAX * 4u]; // sizeof(TapeType) == 32
     uint32_t lid_to_slot[BUSTER_TAPE_HREC_IDENTS_MAX];
     uint32_t need_lids[BUSTER_TAPE_HREC_IDENTS_MAX];
     TapeDeclExtType ext_types[BUSTER_TAPE_DECL_EXT_MAX];
     uint32_t ext_type_bases[BUSTER_TAPE_DECL_EXT_MAX];
     TapeDeclExtVal ext_vals[BUSTER_TAPE_DECL_EXT_MAX];
+    TapeDeclExtGlobal ext_globs[BUSTER_TAPE_DECL_EXT_MAX];
+    uint32_t ext_glob_syms[BUSTER_TAPE_DECL_EXT_MAX];
+    TapeDeclTextReloc text_relocs[256];
+    uint32_t no_tag_slots[BUSTER_TAPE_DECL_EXT_MAX];
     TapeDeclBucketEntry bucket_entries[BUSTER_TAPE_DECL_MEMBERS_MAX];
     TapeDeclFormat formats[256];
     TapeDeclBinding binding_writes[BUSTER_TAPE_DECL_WRITES_MAX];

@@ -47,7 +47,6 @@ c_tape.c tape_cc_init_struct_rows
 c_tape.c tape_cc_init_store
 c_tape.c tape_cc_constant
 c_tape.c tape_cc_run_until_eof
-c_tape.c tape_cc_decl_end
 c_tape.c tape_cc_finish_unit
 c_tape.c tape_cc_global_symbol
 c_tape.c tape_cc_member_insert
@@ -550,8 +549,10 @@ c_tape.c tape_cache_snap_find_define
 c_tape.c front_header_replay_sub_files_and_deps
 c_tape.c front_intern_slot_missing_slow
 c_tape.c front_header_replay_emit_tokens
+c_tape.c tape_cc_decl_try_replay
 c_tape.c front_at_file_scope_boundary
 c_tape.c tape_cc_decl_begin
+c_tape.c tape_cc_decl_end
 c_tape.c tape_decl_encode_type
 c_tape.c tape_cache_hash_bytes
 c_tape.c tape_cache_deferred_safe
