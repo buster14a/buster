@@ -101,6 +101,8 @@ struct TapeSectionBytes
 #define BUSTER_TAPE_SYM_TRANSPARENT_PLAIN 0x10u // and with its first member's type (tape_cc_transparent_spelling, #3820)
 #define BUSTER_TAPE_SYM_TARGET        0x20u // a target attribute on the function or an earlier declaration
 #define BUSTER_TAPE_SYM_ARRAY_ALIGN   0x40u // the array object's alignment came from one of its declarations
+#define BUSTER_TAPE_SYM_INLINE_ONLY   0x40u // on a function's symbol, ARRAY_ALIGN's bit: each file-scope declaration so far
+                                            // had `inline` and no storage class (tape_cc_declared_first, #4252)
 #define BUSTER_TAPE_SYM_INCOMPLETE    0x80u // a tentative definition of an array without its size: a later declaration
                                             // must complete it (musl's towctrans.c, #3820)
 

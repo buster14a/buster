@@ -982,7 +982,9 @@ The form contract, which its tests hold GNU as to:
   the exact ELF kind and addend. Buster's assembler accepts this current-location
   form, and diagnoses short, overlapping or nonzero fields.
 - **Labels and names.** A symbol's label at its offset, under its own name
-  (quoted where GNU as's plain names don't spell it), but an unnamed or
+  (quoted where GNU as's plain names don't spell it, and wherever it has a `$`:
+  a leading one is AT&T syntax's immediate and Buster's lexer splits names at
+  any, #4736; `tests/assembly-output/dollar.c` runs reassembled), but an unnamed or
   temporary symbol's and each branch target's under a local `.Lbuster.` name,
   which no object keeps; a link with a name of that prefix, or two symbols of
   one name, is refused.

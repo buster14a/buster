@@ -4038,13 +4038,20 @@ static PPPrepareStatus pp_prepare_windows(const PPPrepare* prepare, InternTable*
     uint64_t named_words = 0;
     uint32_t directives = 0;
     bool last = false;
+    // Where the file's first line comment starts, plus one, once a kept window has it (C_TOKENIZER_LATE_LINE_COMMENTS).
+    uint64_t line_comment = 0;
     while (result == PP_PREPARE_DONE && !last)
     {
         const uint64_t end = length - at <= size ? length : at + size;
         last = end == length;
         const uint64_t cut = last ? end : pp_window_cut(data->bytes, at, end, BUSTER_PP_WINDOW_TAIL_BYTES);
-        const int64_t lexed = cut > at ? c_tokenize_lines(data->bytes, cut, at, data->kinds + count, data->starts + count, data->values + count, pp_file_lex_flags(prepare))
-                                       : 0;
+        // (C_TOKENIZER_LATE_LINE_COMMENTS's text has `//*` comments too once a window had the file's first `//` one.)
+        const uint32_t flags = pp_file_lex_flags(prepare) & (line_comment != 0 ? ~(uint32_t)C_TOKENIZER_LATE_LINE_COMMENTS : ~0u);
+        uint64_t first_comment = 0;
+        const int64_t lexed = cut <= at ? 0 :
+                              (flags & C_TOKENIZER_LATE_LINE_COMMENTS) != 0 ?
+                              c_tokenize_late_line_comments(data->bytes, cut, at, data->kinds + count, data->starts + count, data->values + count, flags, &first_comment) :
+                              c_tokenize_lines(data->bytes, cut, at, data->kinds + count, data->starts + count, data->values + count, flags);
         int64_t kept = last ? lexed : 0;
         for (int64_t i = lexed - 1; !last && kept == 0 && i > 0; i -= 1)
         {
@@ -4071,6 +4078,8 @@ static PPPrepareStatus pp_prepare_windows(const PPPrepare* prepare, InternTable*
                 kept -= 1;
             }
             count += kept > 0 ? (uint64_t)kept : 0;
+            // (A first comment past the window's kept tokens is lexed again with the next window.)
+            line_comment = line_comment == 0 && first_comment != 0 && first_comment - 1 < next ? first_comment : line_comment;
             at = next;
             size = window;
         }
@@ -5165,12 +5174,22 @@ static void file_cache_count_miss(FileCache* cache, FileCacheDirectory* director
     }
 }
 
+// c_language_lexer_flags for a unit with these options: a semantic consumer's (a compile's) c89 and C94 have `//` comments
+// as clang's compiler lexes them (#4751, C_TOKENIZER_LATE_LINE_COMMENTS: but for a `//*` before a file's first one), and
+// -E's none (#288), as clang's lexer has them for preprocessed output.
+static uint32_t pp_line_comment_flags(const PPOptions* options)
+{
+    const uint32_t flags = c_language_lexer_flags(options->language);
+    const bool late = options->semantic_pragmas && (flags & C_TOKENIZER_NO_LINE_COMMENTS) != 0;
+    return late ? (flags & ~(uint32_t)C_TOKENIZER_NO_LINE_COMMENTS) | C_TOKENIZER_LATE_LINE_COMMENTS : flags;
+}
+
 // How a unit with these options prepares files: trigraphs or not, raw string literals or not, the literal prefixes its
 // language mode splits, and its kernels. A file cache that units share is made with it (file_cache_initialize).
 static PPPrepare pp_prepare_options(const PPOptions* options)
 {
     return (PPPrepare){
-        .refine_flags = (options->trigraphs ? C_TOKENIZER_TRIGRAPHS : 0) | pp_raw_strings(options) | c_language_lexer_flags(options->language) |
+        .refine_flags = (options->trigraphs ? C_TOKENIZER_TRIGRAPHS : 0) | pp_raw_strings(options) | pp_line_comment_flags(options) |
                         (options->language.standard < 2023 ? C_TOKENIZER_NO_DIGIT_SEPARATORS : 0) |
                         (options->recover_identifier_ucns && !options->assembly ? C_TOKENIZER_RECOVER_IDENTIFIER_UCNS : 0),
         .split_kinds = pp_split_kinds(options->language),

@@ -708,6 +708,81 @@ static bool check_comments(TokenArrays* vectorized, TokenArrays* scalar, uint32_
     return failed[0] == 0 && failed[1] == 0;
 }
 
+// C_TOKENIZER_LATE_LINE_COMMENTS (#4751), clang's compile-time c89 and C94: fixtures whose tokens, spelled and joined by
+// single spaces, are frozen from clang 23's -fsyntax-only, through c_tokenize, c_tokenize_scalar and
+// c_tokenize_late_line_comments (which gives the first comment's place), each after 0 and 600 bytes of `x` lines (past a
+// 512-byte chunk) and from a line's start past them (c_tokenize_lines' `begin`). A `//` comments; before the text's
+// first one, a `//*` is `/` and a block comment; through a line splice too; a `//=` too.
+static bool check_late_line_comments(TokenArrays* tokens)
+{
+    static const struct
+    {
+        const char* source;
+        const char* expected;
+        // The first line comment's offset in the source, or -1.
+        int32_t first;
+    } fixtures[] =
+    {
+        { "int a = 4 // 2\n;\n// first\nint b = 4 //* c */ 2;\n", "int a = 4 ; int b = 4", 10 },
+        { "a //* c */ b // d\ne //* f\n", "a / b e", 13 },
+        { "a /\\\n/ b\nc\n", "a c", 2 },
+        { "x //= y\nz\n", "x z", 2 },
+        { "\"//\" a //* b */ c\n", "\"//\" a / c", -1 },
+        { "p //* q\n r */ s\n", "p / s", -1 },
+    };
+    static const uint64_t paddings[] = { 0, 600 };
+    char source[2048];
+    char spelled[2048];
+    uint32_t failed = 0;
+    uint32_t checked = 0;
+    for (uint64_t f = 0; f < BUSTER_ARRAY_LENGTH(fixtures); f += 1)
+    {
+        for (uint64_t pad = 0; pad < BUSTER_ARRAY_LENGTH(paddings); pad += 1)
+        {
+            // `x` lines of 6 bytes each: "x x x\n".
+            uint64_t length = 0;
+            while (length < paddings[pad])
+            {
+                memcpy(source + length, "x x x\n", 6);
+                length += 6;
+            }
+            const uint64_t begin = length;
+            const uint64_t fixture_bytes = strlen(fixtures[f].source);
+            memcpy(source + length, fixtures[f].source, fixture_bytes);
+            length += fixture_bytes;
+            for (uint32_t entry = 0; entry < 4; entry += 1)
+            {
+                const uint32_t flags = C_TOKENIZER_LATE_LINE_COMMENTS;
+                uint64_t first = UINT64_MAX;
+                const int64_t count = entry == 0 ? c_tokenize((const uint8_t*)source, length, tokens->kinds, tokens->starts, tokens->ends, flags) :
+                                      entry == 1 ? c_tokenize_scalar((const uint8_t*)source, length, tokens->kinds, tokens->starts, tokens->ends, flags) :
+                                      entry == 2 ? c_tokenize_late_line_comments((const uint8_t*)source, length, 0, tokens->kinds, tokens->starts, tokens->ends, flags, &first) :
+                                                   c_tokenize_late_line_comments((const uint8_t*)source, length, begin, tokens->kinds, tokens->starts, tokens->ends, flags, &first);
+                // The padding's tokens, `x` each, are skipped but where the entry started past them.
+                const uint64_t skipped = entry == 3 ? 0 : (begin / 6) * 3;
+                uint64_t at = 0;
+                spelled[0] = 0;
+                for (int64_t t = (int64_t)skipped; t < count && at + 64 < sizeof(spelled); t += 1)
+                {
+                    const uint32_t bytes = tokens->ends[t] - tokens->starts[t];
+                    at += (uint64_t)snprintf(spelled + at, sizeof(spelled) - at, "%s%.*s", t == (int64_t)skipped ? "" : " ", (int)bytes, source + tokens->starts[t]);
+                }
+                const int64_t expected_first = fixtures[f].first < 0 ? 0 : (int64_t)begin + fixtures[f].first + 1;
+                const bool same = count >= (int64_t)skipped && strcmp(spelled, fixtures[f].expected) == 0 && (entry < 2 || (int64_t)first == expected_first);
+                if (!same && failed < BUSTER_TEST_REPORTED_INPUTS)
+                {
+                    printf("late line comments: fixture %lu after %lu bytes, entry %u: \"%s\", expected \"%s\" (first %lu)\n", (unsigned long)f,
+                           (unsigned long)begin, entry, spelled, fixtures[f].expected, (unsigned long)first);
+                }
+                failed += !same;
+                checked += 1;
+            }
+        }
+    }
+    printf("late line comments: %u of %u cases fail\n", failed, checked);
+    return failed == 0;
+}
+
 // The scalar lexer's comment tokens (C_TOKENIZER_KEEP_COMMENTS, -E's -C and -CC, #1380), against its own tokens without
 // them, on 20,000 random inputs (fuzz_input, from a sequence of their own) and five fixtures (splices in the delimiters, a
 // trigraph's splice, an unterminated comment, delimiters that overlap), in both number modes, with and without
@@ -1454,7 +1529,7 @@ static int run_c_lexer_tests(const char* program, int argument_count, char** arg
         const bool separators = check_separators(&vectorized, &scalar, flags) && check_separator_fixtures(&vectorized, &scalar, flags);
         const bool dollars = check_dollar_punctuation(&vectorized);
         const bool line_bom = check_line_bom(&vectorized, flags) && check_unicode_names() && check_kept_comments(&vectorized, &scalar, flags);
-        const bool identifier_ucns = check_identifier_ucn_recovery(&vectorized, &scalar);
+        const bool identifier_ucns = check_identifier_ucn_recovery(&vectorized, &scalar) && check_late_line_comments(&vectorized);
         // Random inputs and cut templates are meant to need the scalar lexer at times, but the snippet is meant to stay
         // on the vectorized path.
         result = snippet.different == 0 && snippet.fell_back == 0 && random_inputs.different == 0 && page_edges.different == 0 && comments && raw_strings && separators && dollars && line_bom && identifier_ucns

@@ -2017,6 +2017,7 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     }
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
+    /* Short aliases of the canonical -lowering tests below (test-builtin-lowering, test-builtin-varargs, test-builtin-misc-lowering, test-builtin-float-lowering): same functions, dispatched again there. */
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "test-builtin-lower") == 0)
     {
         result = run_builtin_lower_tests(argc - 2, argv + 2);
@@ -2289,6 +2290,7 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
 #endif
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
+    /* Canonical spellings; the short -lower names above are aliases of these four tests. */
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "test-builtin-lowering") == 0)
     {
         result = run_builtin_lower_tests(argc - 2, argv + 2);

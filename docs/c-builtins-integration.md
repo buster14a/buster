@@ -294,7 +294,7 @@ is whether the bits from its top bit up (past its width, unsigned) differ from
 its sign's (`check_lower_overflow_limbs`). Otherwise the destination stores its
 value before the recipe's last entry, the flag, which stays on the value stack.
 
-`test-builtin-lowering` runs every recipe natively against clang's builtins:
+`test-builtin-lowering` (canonical spelling; `test-builtin-lower` is its alias in `main.c`'s dispatch, as `test-builtin-varargs-lower`, `test-builtin-misc-lower` and `test-builtin-float-lower` alias `test-builtin-varargs`, `test-builtin-misc-lowering` and `test-builtin-float-lowering`, and CI runs the canonical names) runs every recipe natively against clang's builtins:
 every ordinary signed and unsigned 8/16/32/64-bit and `_Bool` operand and
 destination, `_BitInt` destinations (of 65 to 127 bits too, with 100- and 127-bit
 operands), and `_BitInt` operands narrower than their

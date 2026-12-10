@@ -182,8 +182,12 @@ typedef enum TapeKind
     TAPE_KW_TYPES_COMPATIBLE, // __builtin_types_compatible_p
     TAPE_KW_CHOOSE_EXPR,   // __builtin_choose_expr
     TAPE_KW_CONSTANT_P,    // __builtin_constant_p: its argument isn't code (TAPE_BUILTIN_CONSTANT_P, #4122)
+    TAPE_KW_CONVERTVECTOR, // __builtin_convertvector: its second argument is a type (tape_cc_vector_convert, #4252)
     TAPE_KW_FUNC_NAME,     // __func__, __FUNCTION__ and __PRETTY_FUNCTION__: clang's keywords, no declaration's name (#3820)
-    TAPE_KW_LAST = TAPE_KW_FUNC_NAME,
+    TAPE_KW_BIT_CAST,      // __builtin_bit_cast, clang's keyword: its call opens as a builtin's (tape_cc_bit_cast_open)
+    TAPE_KW_RESERVED,      // a keyword of clang's the path doesn't take (C23's true and nullptr, _BitInt, __real__, ...):
+                           // no token of the generator's starts with one, so a unit that holds one leaves (#4716)
+    TAPE_KW_LAST = TAPE_KW_RESERVED,
     TAPE_PRAGMA_PACK,      // #pragma pack, at file scope: data the alignment records' members are packed to from here
                            // on, 1, or 0 for their own (the front's pragma stack, front_pragma_pack)
     TAPE_PRAGMA_LOOP,      // #pragma clang loop: data its hints (tape_loop_hints_combine); a loop must follow (#3820)
@@ -370,7 +374,10 @@ static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
     [TAPE_KW_TYPES_COMPATIBLE] = "__builtin_types_compatible_p",
     [TAPE_KW_CHOOSE_EXPR] = "__builtin_choose_expr",
     [TAPE_KW_CONSTANT_P] = "__builtin_constant_p",
+    [TAPE_KW_CONVERTVECTOR] = "__builtin_convertvector",
     [TAPE_KW_FUNC_NAME] = "__func__",
+    [TAPE_KW_BIT_CAST] = "__builtin_bit_cast",
+    [TAPE_KW_RESERVED] = "a keyword the path doesn't take",
     [TAPE_PRAGMA_PACK] = "#pragma pack",
     [TAPE_PRAGMA_LOOP] = "#pragma clang loop",
     [TAPE_PRAGMA_WEAK] = "#pragma weak",
@@ -423,6 +430,7 @@ static const TapeKeyword tape_keywords[] = {
     BUSTER_TAPE_KW("bool", TAPE_KW_BOOL, BUSTER_TAPE_KEYWORD_C23),
     BUSTER_TAPE_KW("_Complex", TAPE_KW_COMPLEX, 0),
     BUSTER_TAPE_KW("__complex__", TAPE_KW_COMPLEX, 0),
+    BUSTER_TAPE_KW("__complex", TAPE_KW_COMPLEX, 0),
     BUSTER_TAPE_KW("__int128", TAPE_KW_INT128, 0),
     BUSTER_TAPE_KW("__float128", TAPE_KW_FLOAT128, 0),
     BUSTER_TAPE_KW("_Float16", TAPE_KW_SMALL_FLOAT, 0),
@@ -490,9 +498,66 @@ static const TapeKeyword tape_keywords[] = {
     BUSTER_TAPE_KW("__builtin_types_compatible_p", TAPE_KW_TYPES_COMPATIBLE, 0),
     BUSTER_TAPE_KW("__builtin_choose_expr", TAPE_KW_CHOOSE_EXPR, 0),
     BUSTER_TAPE_KW("__builtin_constant_p", TAPE_KW_CONSTANT_P, 0),
+    BUSTER_TAPE_KW("__builtin_convertvector", TAPE_KW_CONVERTVECTOR, 0),
     BUSTER_TAPE_KW("__func__", TAPE_KW_FUNC_NAME, 0),
     BUSTER_TAPE_KW("__FUNCTION__", TAPE_KW_FUNC_NAME, 0),
     BUSTER_TAPE_KW("__PRETTY_FUNCTION__", TAPE_KW_FUNC_NAME, 0),
+    BUSTER_TAPE_KW("__builtin_bit_cast", TAPE_KW_BIT_CAST, 0),
+    // The rest of clang's keywords in C (its TokenKinds.def, LLVM 23.1: KEYALL's, and C23's), which the path doesn't
+    // take: a unit that spells one, as a name or as the keyword, leaves (#4716).
+    BUSTER_TAPE_KW("_BitInt", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("_Countof", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("_Decimal128", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("_Decimal32", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("_Decimal64", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("_ExtInt", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("_Imaginary", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("_Nonnull", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("_Null_unspecified", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("_Nullable", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("_Nullable_result", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__builtin_COLUMN", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__builtin_FILE", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__builtin_FILE_NAME", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__builtin_FUNCTION", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__builtin_LINE", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__builtin_available", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__builtin_convertvector", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__builtin_omp_required_simd_align", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__builtin_ptrauth_type_discriminator", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__builtin_vectorelements", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__cdecl", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__fastcall", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__fp16", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__funcref", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__ibm128", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__imag", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__imag__", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__is_bitwise_cloneable", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__is_destructible", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__is_nothrow_destructible", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__module_private__", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__nullptr", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__ob_trap", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__ob_wrap", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__objc_no", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__objc_yes", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__pascal", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__private_extern__", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__ptrauth", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__real", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__real__", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__regcall", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__stdcall", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__thiscall", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__typeof_unqual", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__typeof_unqual__", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("__vectorcall", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("true", TAPE_KW_RESERVED, BUSTER_TAPE_KEYWORD_C23),
+    BUSTER_TAPE_KW("false", TAPE_KW_RESERVED, BUSTER_TAPE_KEYWORD_C23),
+    BUSTER_TAPE_KW("nullptr", TAPE_KW_RESERVED, BUSTER_TAPE_KEYWORD_C23),
+    BUSTER_TAPE_KW("constexpr", TAPE_KW_RESERVED, BUSTER_TAPE_KEYWORD_C23),
+    BUSTER_TAPE_KW("typeof_unqual", TAPE_KW_RESERVED, BUSTER_TAPE_KEYWORD_C23),
 };
 #undef BUSTER_TAPE_KW
 
@@ -1373,33 +1438,38 @@ static inline uint32_t tape_ident_length(const TapeIdents* idents, uint32_t id)
     return idents->name_of != NULL ? (uint32_t)(idents->name_of[id] >> 32) : idents->slots[idents->slot_of[id]].length;
 }
 
-// The keywords, each spelling a slot with its kind. `gnu` has `asm` and `typeof`, `c23` the C23 spellings.
+// Whether a keyword's spelling is one in the unit's language: `gnu` has `asm` and `typeof`, `c23` the C23 spellings,
+// `c99` restrict (and inline, which GNU's modes have before C99 too).
+static inline bool tape_keyword_wanted(const TapeKeyword* kw, bool gnu, bool c23, bool c99)
+{
+    return kw->when == 0 || (kw->when == BUSTER_TAPE_KEYWORD_GNU && gnu) || (kw->when == BUSTER_TAPE_KEYWORD_C23 && c23) ||
+           (kw->when == BUSTER_TAPE_KEYWORD_C99 && c99) || (kw->when == BUSTER_TAPE_KEYWORD_C99_GNU && (c99 || gnu)) ||
+           (kw->kind == TAPE_KW_TYPEOF && c23);
+}
+
+// The keywords, each spelling a slot with its kind.
 // Batched 4-wide VAESENC4 hashing + parallel slot prefetch + direct insertion into the fresh table (#3743).
+#define BUSTER_TAPE_KEYWORD_ROOM 256u
+_Static_assert(BUSTER_TAPE_KEYWORD_SPELLINGS <= BUSTER_TAPE_KEYWORD_ROOM, "every keyword's spelling fits the batch");
 static bool tape_idents_keywords(TapeIdents* idents, bool gnu, bool c23, bool c99)
 {
     bool ok = true;
     if (idents->count == 0 && idents->capacity >= 1024u)
     {
-        uint8_t picked[128];
+        uint8_t picked[BUSTER_TAPE_KEYWORD_ROOM];
         uint32_t n = 0;
         for (uint32_t i = 0; i < BUSTER_TAPE_KEYWORD_SPELLINGS; i += 1u)
         {
-            const TapeKeyword* const kw = tape_keywords + i;
-            if (kw->when == 0 || (kw->when == BUSTER_TAPE_KEYWORD_GNU && gnu) || (kw->when == BUSTER_TAPE_KEYWORD_C23 && c23) ||
-                (kw->when == BUSTER_TAPE_KEYWORD_C99 && c99) || (kw->when == BUSTER_TAPE_KEYWORD_C99_GNU && (c99 || gnu)) ||
-                (kw->kind == TAPE_KW_TYPEOF && c23))
-            {
-                picked[n] = (uint8_t)i;
-                n += 1u;
-            }
+            picked[n] = (uint8_t)i;
+            n += (uint32_t)tape_keyword_wanted(tape_keywords + i, gnu, c23, c99);
         }
         TapeSlot* const slots = idents->slots;
         uint32_t* const slot_of = idents->slot_of;
         uint8_t* const bytes = idents->bytes;
         const uint32_t mask = idents->mask;
         const uint32_t pmask = mask & ~1u;
-        _Alignas(64) __m128i keys[128];
-        _Alignas(64) uint32_t hashes[128];
+        _Alignas(64) __m128i keys[BUSTER_TAPE_KEYWORD_ROOM];
+        _Alignas(64) uint32_t hashes[BUSTER_TAPE_KEYWORD_ROOM];
         for (uint32_t j = 0; j < n; j += 1u)
         {
             const TapeKeyword* const kw = tape_keywords + picked[j];
@@ -1441,9 +1511,7 @@ static bool tape_idents_keywords(TapeIdents* idents, bool gnu, bool c23, bool c9
         for (uint32_t i = 0; i < BUSTER_TAPE_KEYWORD_SPELLINGS && ok; i += 1)
         {
             const TapeKeyword* const keyword = tape_keywords + i;
-            const bool wanted = keyword->when == 0 || (keyword->when == BUSTER_TAPE_KEYWORD_GNU && gnu) || (keyword->when == BUSTER_TAPE_KEYWORD_C23 && c23) ||
-                                (keyword->kind == TAPE_KW_TYPEOF && c23);
-            if (wanted)
+            if (tape_keyword_wanted(keyword, gnu, c23, c99))
             {
                 TapeSlot* const slot = tape_intern_slot(idents, (const uint8_t*)keyword->text, keyword->length);
                 ok = slot != NULL;
