@@ -20856,10 +20856,11 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         // (#4251: -M and -MM alone never reach this: they are -E's action (main_preprocessing), as clang's -M implies
         // -E, and options.dependencies.only is never set here.)
         // (#4251: a command reaches this only once check_request_refusal has accepted it, which refuses, wherever code is
-        // emitted, the sanitizers, coverage, OpenMP, -fblocks, -fshort-enums,
-        // -fpack-struct and -fshort-wchar: none of them is a term here. -ffunction-sections/-fdata-sections reach
-        // it only deferred (sections_deferred above): the path's own sections on a single-file -c, the refusal
-        // where it leaves the unit. -fno-omit-frame-pointer isn't either: the path's
+        // emitted, the sanitizers, coverage, OpenMP, -fblocks and an invalid -fpack-struct= value: none of them is
+        // a term here, and -fshort-enums, -fpack-struct and -fshort-wchar are the path's and the full pipeline's
+        // alike. -ffunction-sections/-fdata-sections reach it only deferred (sections_deferred above): the path's
+        // own sections on a single-file -c, the refusal where it leaves the unit. -fno-omit-frame-pointer isn't
+        // either: the path's
         // every function keeps rbp as its frame's pointer (tape_cc_function's prologue), whatever the option says. Nor
         // is an assembly unit: a single input goes to the path only as C, and each of several by its own kind. An
         // assembly (.S) input is the driver-assembler's, never this C front's, so options.assembly needed no term
