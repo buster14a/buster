@@ -2909,14 +2909,43 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "where it isn't read ahead",
     },
     {
-        .name = "__auto_type with a nullability specifier after it (the path takes no nullability anywhere)",
-        .source = "struct obj { long v; };\nstatic struct obj o = { 7 };\nlong run(long x)\n{\n    __auto_type _Nullable p = &o;\n    return p->v + x;\n}\n",
+        // (#4622: _Nullable, _Nonnull and _Null_unspecified after __auto_type are taken, tests/tape/typeof/
+        // nullability.c; _Nullable_result is a function result's qualifier, not taken in these positions.)
+        .name = "__auto_type with _Nullable_result after it (the path takes no other nullability spelling there)",
+        .source = "struct obj { long v; };\nstatic struct obj o = { 7 };\nlong run(long x)\n{\n    __auto_type _Nullable_result p = &o;\n    return p->v + x;\n}\n",
         .reason = "where it isn't read ahead",
     },
     {
-        .name = "__auto_type with a nullability after its pointer (the path takes no nullability anywhere)",
-        .source = "struct obj { long v; };\nstatic struct obj o = { 7 };\nlong run(long x)\n{\n    __auto_type *_Nullable p = &o;\n    return p->v + x;\n}\n",
+        .name = "__auto_type with _Nullable_result after its pointer (the path takes no other nullability spelling there)",
+        .source = "struct obj { long v; };\nstatic struct obj o = { 7 };\nlong run(long x)\n{\n    __auto_type *_Nullable_result p = &o;\n    return p->v + x;\n}\n",
         .reason = "where it isn't read ahead",
+    },
+    {
+        .name = "__auto_type with a nullability qualifier on a non-pointer (clang's error)",
+        .source = "long run(long x)\n{\n    __auto_type _Nullable p = 42L;\n    return p + x;\n}\n",
+        .reason = "nullability on a non-pointer __auto_type",
+    },
+    {
+        .name = "__auto_type with two nullability qualifiers after it (clang's error)",
+        .source = "struct obj { long v; };\nstatic struct obj o = { 7 };\nlong run(long x)\n{\n    __auto_type _Nullable _Nonnull p = &o;\n    return p->v + x;\n}\n",
+        .reason = "where it isn't read ahead",
+    },
+    {
+        .name = "__auto_type with a bare nullability qualifier before its pointer (not read ahead)",
+        .source = "struct obj { long v; };\nstatic struct obj o = { 7 };\nstatic struct obj *oo = &o;\nlong run(long x)\n{\n    __auto_type _Nullable *p = &oo;\n    return (*p)->v + x;\n}\n",
+        .reason = "where it isn't read ahead",
+    },
+    {
+        .name = "nullability on a declarator that isn't __auto_type's (the path takes no nullability there)",
+        .source = "struct obj { long v; };\nstatic struct obj o = { 7 };\nlong run(long x)\n{\n    struct obj *_Nullable p = &o;\n    return p->v + x;\n}\n",
+    },
+    {
+        .name = "nullability in a parameter's declarator (unchanged)",
+        .source = "struct obj { long v; };\nlong run(struct obj *_Nullable p)\n{\n    return p->v;\n}\n",
+    },
+    {
+        .name = "nullability in a member's declarator (unchanged)",
+        .source = "struct obj { long v; };\nstruct S { struct obj *_Nullable m; };\nlong run(long x)\n{\n    struct S s = { 0 };\n    return s.m != 0;\n}\n",
     },
     {
         .name = "__auto_type with an array declarator (clang's error)",
