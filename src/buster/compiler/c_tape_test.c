@@ -12362,6 +12362,16 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
           "on something without static storage" },
         { "a pointer to a function of preserve_most's convention", "-march=x86-64-v4", true, "void (__attribute__((preserve_most)) *p)(void);\n",
           "on something that isn't a function" },
+        // A record's members designated backward in a braced list, the record's padding after them (#4252,
+        // main_unit_types.c's tables): no override, as clang says none; one after the padding, which overrides, leaves.
+        { "a braced list's members designated backward, padding after them", "-march=x86-64-v4", false,
+          "struct H { char a; char b; };\nstruct E { struct H h; long s; };\nstatic const struct E table[] = { { .h = { .b = 2, .a = 1 } }, { .h = { .b = 4 }, .s = 9 } };\n"
+          "long run(long x)\n{\n    struct E e[2] = { { .h = { .b = 5, .a = 6 } }, { .s = x } };\n"
+          "    return table[0].h.a * 1000 + table[0].h.b * 100 + table[1].h.b * 10 + table[1].s + e[0].h.a * 100000 + e[0].h.b * 10000 + e[1].s * 1000000;\n}\n",
+          NULL, 7651249 },
+        { "the same with a member designated again after the list (-Winitializer-overrides)", "-march=x86-64-v4", false,
+          "struct H { char a; char b; };\nstruct E { struct H h; long s; };\nstatic const struct E table[] = { { .h = { .b = 2, .a = 1 }, .h.b = 3 } };\nlong run(long x) { return x + table[0].h.b; }\n",
+          "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)" },
         // naked (#4252): a function's, given at its first declaration, whose body is asm statements alone, each operand an
         // integer constant, and whose code is their templates' alone; anything else and the attribute elsewhere leave
         // (tape_test_naked has the frame options').

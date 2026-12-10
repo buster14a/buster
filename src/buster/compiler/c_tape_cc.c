@@ -1432,15 +1432,13 @@ static uint64_t tape_cc_init_bit(const TapeCC* cc, const TapeInitFrame* f)
     return bit;
 }
 
-// The place of the walk's next entry without a designator: the cursor of its innermost frame that isn't full.
+// Where the walk's current run ends, at a designator or a list's close: the cursor of its innermost frame, or that
+// frame's end where it is full (#4252). Not the place of the next entry without a designator, an outer frame's next
+// member: between the two is only padding, which a run that went back over it would count as an override clang
+// doesn't see (`{ .h = { .b = 2, .a = 1 } }` of a record whose h, two chars, a long follows).
 static uint64_t tape_cc_init_position(const TapeCC* cc, const TapeInitFrame* frames, uint32_t depth)
 {
-    uint32_t d = depth;
-    while (d > 1u && frames[d - 1u].index >= frames[d - 1u].count)
-    {
-        d -= 1;
-    }
-    return tape_cc_init_bit(cc, frames + d - 1u);
+    return tape_cc_init_bit(cc, frames + depth - 1u);
 }
 
 // The assignments, ++, -- and calls compiled so far: an initializer's entry that adds none has no effect to lose when a

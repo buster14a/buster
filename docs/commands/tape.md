@@ -2253,7 +2253,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
   its last jump started (`TapeInitTrack`, in bits: a bit-field's place is its first bit). A jump is a designator for a
   place other than the walk's next, or a braced list that closed before its end (the rest of its sub-object is zero,
   not written); it appends those entries as a run to the walk's log, `TapeCC.init_spans` and `init_kinds`, in the
-  walk's order: one store, whatever order the designators come in (`tape_cc_init_jump`). Once a jump goes below the
+  walk's order: one store, whatever order the designators come in (`tape_cc_init_jump`). A run ends at its innermost
+  frame's cursor, or at that frame's end where it is full, not at an outer frame's next member: what lies between is
+  padding, which a run that went back over it would count as an override clang doesn't see (#4252,
+  `tape_cc_init_position`; `main_unit_types.c`'s tables). Once a jump goes below the
   highest place a jump left, a braced list that may meet a run is logged too, since it replaces its whole sub-object
   (`tape_cc_init_braced`), and so is a local's record's value. The walk's end asks the log at once
   (`tape_cc_init_resolve`): runs that go down, or that sorted by their starts don't meet, override nothing; otherwise
