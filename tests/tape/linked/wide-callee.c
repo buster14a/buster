@@ -27,3 +27,23 @@ wide_unsigned wide_divide_unsigned(wide_unsigned a, wide_unsigned b, wide_unsign
     *remainder = a % b;
     return a / b;
 }
+
+// Each parameter stored as received: nine floating ones, the last on the stack, and integers between them.
+void wide_narrowed(struct wide_narrow* out, long a, double b, float c, int d, long double e, unsigned char f, double g, long h, float i, double j, double k, double l, double m,
+                   double n)
+{
+    out->a = a;
+    out->b = b;
+    out->c = c;
+    out->d = d;
+    out->e = e;
+    out->f = f;
+    out->g = g;
+    out->h = h;
+    out->i = i;
+    out->j = j;
+    out->k = k;
+    out->l = l;
+    out->m = m;
+    out->n = n;
+}

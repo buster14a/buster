@@ -197,8 +197,13 @@ static uint32_t tape_cc_typeof_value(TapeCC* cc, const TapeValue* v, uint32_t* o
     {
         tape_cc_bail(cc, "typeof of an operand of a variably modified type, which clang evaluates");
     }
-    *own_const = (uint32_t)(((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) != 0 && (v->flags & BUSTER_TAPE_VALUE_OWN_CONST) != 0);
-    return v->type;
+    // A value in memory marked as no object (BUSTER_TAPE_VALUE_TEMPORARY: a comma's, a cast's, a unary +'s, a
+    // statement expression's) has its type unqualified, as clang's rvalue (#4683). (A register's value keeps the type
+    // its operation gave: __builtin_align_up's is its argument's, qualifiers and all, as clang's is.)
+    const bool memory = ((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) != 0;
+    const bool temporary = memory && (v->flags & BUSTER_TAPE_VALUE_TEMPORARY) != 0;
+    *own_const = (uint32_t)(memory && !temporary && (v->flags & BUSTER_TAPE_VALUE_OWN_CONST) != 0);
+    return temporary ? tape_cc_unqualified(v->type) : v->type;
 }
 
 // __auto_type's type, of its initializer's value on top: converted as an lvalue (an array's or a function's a pointer),

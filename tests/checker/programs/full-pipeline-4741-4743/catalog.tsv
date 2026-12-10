@@ -1,0 +1,10 @@
+buster-fixtures v1 checker-sources
+# ID	FILE	FLAGS	NAME
+# A bit-field updated by / or % of a 128-bit integer (#4742), whose quotient goes through libgcc, as a plain object's does.
+bit-field-divide-by-int128	bit-field-divide-by-int128.c	-	bit-field-divide-by-int128
+# _Bool += a pointer, which clang takes (#4743), and a const array's decay in a _Generic (#4743).
+bool-add-pointer-and-generic-const-array	bool-add-pointer-and-generic-const-array.c	-	bool-add-pointer-and-generic-const-array
+# A double converted to long double 17 values deep (#4741), whose operand is no integer depth's register.
+long-double-deep-conversion	long-double-deep-conversion.c	-	long-double-deep-conversion
+# A _Generic association whose type name defines its tag (#4743): an unnamed or named struct, a union, an enum.
+generic-association-tag-definitions	generic-association-tag-definitions.c	-	generic-association-tag-definitions

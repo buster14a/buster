@@ -658,9 +658,9 @@ struct TapeFront
     uint32_t pack;             // #pragma pack's alignment (0: none) and its push stack (front_pragma_pack)
     uint32_t pack_depth;
     uint8_t pack_stack[16];
-    uint32_t raw_nodebug_ids[4]; // cached DEFAULT_FN_ATTRS* macro id -> m_idx for front_try_raw_static_fns (#3743)
-    uint32_t raw_nodebug_ms[4];
-    uint8_t raw_nodebug_vals[4];
+    uint32_t raw_nodebug_ids[4]; // DEFAULT_FN_ATTRS* macros found to name nodebug, for front_try_raw_static_fns (#3743):
+    uint32_t raw_nodebug_ms[4];  // the name, its macro and the macro it names nodebug through (0: itself), which must
+    uint32_t raw_nodebug_through[4]; // still be its name's for the answer to stand (front_raw_nodebug_cached)
     uint8_t raw_nodebug_count;
 #if BUSTER_TAPE_CACHE
     CTapeLaneCache* lane_cache;
@@ -799,6 +799,7 @@ static void front_hrec_write(TapeFront* F, uint32_t id, uint32_t old_m, uint32_t
 static void front_hrec_read_exact(TapeFront* F, uint32_t id, uint32_t m);
 static void front_hrec_read_exist_id(TapeFront* F, uint32_t id, bool defined);
 static void front_hrec_read_exist_str(TapeFront* F, const uint8_t* name, uint32_t len, uint32_t id, bool defined);
+static void front_hrec_note_consumed(TapeFront* F, const FrontTok* tok);
 #endif
 
 // A measuring build's clock (BUSTER_FRONT_CLOCK): the time-stamp counter's ticks by what the front is doing, each
@@ -3966,6 +3967,14 @@ static uint8_t* front_scratch(TapeFront* F, uint32_t bytes)
     {
         const uint32_t size = bytes + BUSTER_FRONT_TEXT_PAD > (UINT32_C(1) << 15) ? bytes + BUSTER_FRONT_TEXT_PAD : UINT32_C(1) << 15;
         const uint32_t offset = bytes < (UINT32_C(1) << 28) ? front_text_alloc(F, size) : 0;
+#if BUSTER_TAPE_CACHE
+        if (offset != 0 && F->lane_cache != NULL)
+        {
+            // A lane's heap holds an earlier unit's bytes (#4687): a piece is lexed up to the zero after it, so
+            // __LINE__'s digits would run on into a stale number.
+            memset(F->text + offset, 0, size);
+        }
+#endif
         F->scratch = offset;
         F->scratch_left = offset != 0 ? size : 0;
     }
@@ -4254,6 +4263,14 @@ static void front_predef_bind_entry(TapeFront* F, uint32_t id, uint32_t rel_off,
         F->macro_count += 1;
         TapeIdentMeta* const meta = front_meta(F, id);
         const uint8_t saved_kind = tape_ident_kind(&F->tape->idents, id);
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+        if (F->lane_cache != NULL)
+        {
+            // A header record's "must be undefined" is tested against the active macros' bloom (#4686): a predefined
+            // name bound here, not through the macro log (`unix`, `linux`: no underscore, so no lazy flag), is one.
+            front_active_macro_bloom_set(F, tape_ident_slot_hash(&F->tape->idents, F->tape->idents.slots + F->tape->idents.slot_of[id]));
+        }
+#endif
         if (simple_int && front_body_reserve(F, (uint64_t)F->body_count + 1u))
         {
             // Store spelling bytes in F->heap (or persistent lane cache text pool) so front_spelling_same works.
@@ -5904,6 +5921,14 @@ static void front_undefine(TapeFront* F, uint32_t id)
         front_macro_log_push(F, id, m, 0);
         F->epoch += (meta->flags & BUSTER_FRONT_SLOT_CACHED) != 0 ? 1u : 0u;
     }
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+    else if (__builtin_expect(F->hrec_active, 0))
+    {
+        // An #undef of a name that is no macro changes nothing here, and writes nothing a header's record replays: the
+        // record holds only where the name is no macro either (#4686).
+        front_hrec_read_exist_id(F, id, false);
+    }
+#endif
 }
 
 // A builtin macro, defined before the unit's first byte.
@@ -6177,6 +6202,12 @@ static void front_stringify(TapeFront* F, uint32_t start, uint32_t count, uint8_
     {
         bound += (uint64_t)front_spelling_length(F, F->xbuf[start + i].spell) * 2u + 1u;
     }
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+    for (uint32_t i = 0; i < count && __builtin_expect(F->hrec_active, 0); i += 1)
+    {
+        front_hrec_note_consumed(F, F->xbuf + start + i);
+    }
+#endif
     uint8_t* const spelled = bound < (UINT64_C(1) << 27) ? front_scratch(F, (uint32_t)bound) : NULL;
     bool ok = spelled != NULL;
     uint32_t n = 0;
@@ -6424,6 +6455,14 @@ static bool front_paste(TapeFront* F, const FrontTok* left, const FrontTok* righ
     const TapeIdentMeta* const right_meta = names ? idents->slots + idents->slot_of[right->data] : NULL;
     const bool short_names = names && left_meta->length < 64u && right_meta->length < 64u;
     const bool ok = short_names ? front_paste_names(F, left_meta, right_meta, (uint8_t)(left->flags & BUSTER_FRONT_TOK_SPACE), result) : front_paste_spellings(F, left, right, result);
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+    if (__builtin_expect(F->hrec_active && ok, 0))
+    {
+        front_hrec_note_consumed(F, left);
+        front_hrec_note_consumed(F, right);
+        front_hrec_note_consumed(F, result);
+    }
+#endif
     for (uint32_t k = 0; ok && k < F->poison_count; k += 1)
     {
         // A name a paste makes is read as a file's is (#4692): a poisoned one is clang's error.
@@ -10735,8 +10774,14 @@ static void front_directive(TapeFront* F, bool inside)
         {
             uint32_t name = 0;
             bool defined = false;
-            // (`defined` is no macro's name: clang's error, #4332.)
-            if (!inside && F->poison_count == 0 && front_line_name_query(F, cursor, false, false, &name, &defined))
+            // (`defined` is no macro's name: clang's error, #4332.) A header's record interns the name, so that an
+            // #undef of no macro is a dependency of it (front_undefine, #4686).
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+            const bool intern = F->hrec_active;
+#else
+            const bool intern = false;
+#endif
+            if (!inside && F->poison_count == 0 && front_line_name_query(F, cursor, intern, false, &name, &defined))
             {
                 if (__builtin_expect(name == F->id_defined, 0))
                 {
@@ -12501,6 +12546,25 @@ static void front_hrec_read_exist_str(TapeFront* F, const uint8_t* name, uint32_
     if (!r->tainted && len != 0 && (id == 0 || !front_hrec_is_written(r, id)))
     {
         front_hrec_dep_add(F, name, len, defined ? 1u : 0u, 0u);
+    }
+}
+
+// A name that a # or ## takes (#4686): what it was looked up as on its way there (an argument's pre-expansion) never
+// reaches the tape, where an emitted identifier's test would see it, so the record holds only where it is again what
+// it is here: no macro, or this macro.
+static __attribute__((noinline, cold)) void front_hrec_note_consumed(TapeFront* F, const FrontTok* tok)
+{
+    if ((tok->kind == TAPE_IDENT || tok->kind == TAPE_FRONT_MACRO) && tok->data != 0)
+    {
+        const uint32_t m = front_macro_of(F, tok->data);
+        if (m != 0)
+        {
+            front_hrec_read_exact(F, tok->data, m);
+        }
+        else
+        {
+            front_hrec_read_exist_id(F, tok->data, false);
+        }
     }
 }
 
@@ -15714,48 +15778,221 @@ static inline bool front_raw_is_ident_cont(uint8_t c)
     return front_raw_is_ident_start(c) || (c >= '0' && c <= '9');
 }
 
-static bool front_raw_macro_body_has_nodebug(const TapeFront* F, uint32_t m_idx)
+// Whether a name is nodebug's, the attribute's two spellings.
+static inline bool front_raw_is_nodebug(const uint8_t* text, uint32_t length)
+{
+    return (length == 7u && memcmp(text, "nodebug", 7) == 0) || (length == 11u && memcmp(text, "__nodebug__", 11) == 0);
+}
+
+// The names of an object-like macro's replacement list, one at a time, as it is defined, read or not: a read macro's
+// body tokens, or the bytes of a lazy one's unread #define line past its name (front_define_lazy and
+// front_define_lazy_batch take ASCII names, numbers, punctuators, spaces, spliced lines' ends, block comments that close
+// on the line and a final plain string). Reading the line here would leave a unit whose macro is never used where the
+// front doesn't take it; its names are its text's. A name a splice runs through is passed over, which a read macro's
+// token isn't, but a unit asks of such a line only where it leaves (a line splice inside a token, where a function's
+// declaration reads it: tape_test_lazy's case), so no unit the path writes has an answer it changes. Numbers' letters
+// and comments' and literals' bytes are no names, and a function-like or builtin macro has none (#4748).
+typedef struct FrontRawNames FrontRawNames;
+struct FrontRawNames
+{
+    const uint8_t* at;   // a lazy line's next byte, or NULL
+    const uint8_t* end;  // the end of its file's text
+    uint32_t next;       // a read macro's next body token
+    uint32_t last;       // its body's end
+    const uint8_t* text; // the name front_raw_names_next found
+    uint32_t length;
+    uint32_t id;         // its identifier where a body token gave it, or 0
+};
+
+static void front_raw_names_open(const TapeFront* F, uint32_t m_idx, FrontRawNames* names)
+{
+    const FrontMacro* const m = F->macros + m_idx;
+    const bool listed = (m->flags & (BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_BUILTIN)) == 0;
+    const bool lazy = listed && (m->flags & BUSTER_FRONT_MACRO_LAZY) != 0;
+    *names = (FrontRawNames){
+        .at = NULL,
+        .end = NULL,
+        .next = listed && !lazy ? m->body : 0u,
+        .last = listed && !lazy ? m->body + m->body_count : 0u,
+        .text = NULL,
+        .length = 0,
+        .id = 0,
+    };
+    if (lazy)
+    {
+        // (A lazy macro's `parameters` is its file's information, `body` its line's first byte past `define`.)
+        const FrontFileInfo* const info = F->infos + m->parameters;
+        const uint8_t* q = F->text + m->body;
+        names->end = F->text + info->text + info->text_length;
+        while (q < names->end && (*q == ' ' || *q == '\t'))
+        {
+            q += 1;
+        }
+        while (q < names->end && front_loc_ident_cont(*q))
+        {
+            q += 1;
+        }
+        names->at = q;
+    }
+}
+
+static bool front_raw_names_next(const TapeFront* F, FrontRawNames* names)
 {
     bool found = false;
-    const TapeIdents* const idents = &F->tape->idents;
-    const FrontMacro* const m = F->macros + m_idx;
-    if ((m->flags & BUSTER_FRONT_MACRO_FUNCTION) == 0 && (m->flags & BUSTER_FRONT_MACRO_BUILTIN) == 0)
+    if (names->at != NULL)
     {
-        for (uint32_t i = 0; i < m->body_count && !found; i += 1)
+        const uint8_t* q = names->at;
+        const uint8_t* const end = names->end;
+        bool line = true;
+        while (line && !found && q < end)
         {
-            const uint32_t bi = m->body + i;
+            const uint8_t c = *q;
+            const uint32_t splice = c == '\\' && q + 1 < end && q[1] == '\n' ? 2u : c == '\\' && q + 2 < end && q[1] == '\r' && q[2] == '\n' ? 3u : 0u;
+            if (c == '\n' || (c == '/' && q + 1 < end && q[1] == '/'))
+            {
+                line = false;
+            }
+            else if (splice != 0)
+            {
+                q += splice;
+            }
+            else if (c == '/' && q + 1 < end && q[1] == '*')
+            {
+                q += 2;
+                while (q + 1 < end && !(q[0] == '*' && q[1] == '/'))
+                {
+                    q += 1;
+                }
+                q = q + 1 < end ? q + 2 : end;
+            }
+            else if (c == '"' || c == '\'')
+            {
+                q += 1;
+                while (q < end && *q != c && *q != '\n')
+                {
+                    q += *q == '\\' && q + 1 < end ? 2u : 1u;
+                }
+                q += q < end && *q == c ? 1u : 0u;
+            }
+            else if ((uint8_t)(c - '0') < 10u || (c == '.' && q + 1 < end && (uint8_t)(q[1] - '0') < 10u))
+            {
+                // A number: its letters, dots and exponents' signs.
+                q += 1;
+                while (q < end && (front_loc_ident_cont(*q) || *q == '.' || ((*q == '+' || *q == '-') && ((q[-1] | 0x20u) == 'e' || (q[-1] | 0x20u) == 'p'))))
+                {
+                    q += 1;
+                }
+            }
+            else if (front_loc_ident_cont(c))
+            {
+                const uint8_t* const start = q;
+                bool spliced = false;
+                bool going = true;
+                while (going)
+                {
+                    while (q < end && front_loc_ident_cont(*q))
+                    {
+                        q += 1;
+                    }
+                    const uint32_t inside = q + 1 < end && q[0] == '\\' && q[1] == '\n' ? 2u : q + 2 < end && q[0] == '\\' && q[1] == '\r' && q[2] == '\n' ? 3u : 0u;
+                    going = inside != 0 && q + inside < end && front_loc_ident_cont(q[inside]);
+                    spliced = spliced || going;
+                    q += going ? inside : 0u;
+                }
+                names->text = start;
+                names->length = (uint32_t)(q - start);
+                names->id = 0;
+                found = !spliced;
+            }
+            else
+            {
+                q += 1;
+            }
+        }
+        names->at = found ? q : NULL;
+    }
+    else
+    {
+        while (!found && names->next < names->last)
+        {
+            const uint32_t bi = names->next;
+            names->next += 1;
             if (front_kind_is_name(F->body_kinds[bi]))
             {
                 const uint32_t tid = F->body_data[bi];
-                const char* const txt = tape_ident_text(idents, tid);
-                const uint32_t tlen = tape_ident_length(idents, tid);
-                if ((tlen == 7u && memcmp(txt, "nodebug", 7) == 0) || (tlen == 11u && memcmp(txt, "__nodebug__", 11) == 0))
-                {
-                    found = true;
-                }
-                else if (tid < F->macro_of_capacity && F->macro_of[tid] != 0)
-                {
-                    // One non-recursive hop for wrappers like __DEFAULT_FN_ATTRS_CONSTEXPR -> __DEFAULT_FN_ATTRS.
-                    const FrontMacro* const sub = F->macros + F->macro_of[tid];
-                    if ((sub->flags & BUSTER_FRONT_MACRO_FUNCTION) == 0 && (sub->flags & BUSTER_FRONT_MACRO_BUILTIN) == 0)
-                    {
-                        for (uint32_t j = 0; j < sub->body_count && !found; j += 1)
-                        {
-                            const uint32_t sbi = sub->body + j;
-                            if (front_kind_is_name(F->body_kinds[sbi]))
-                            {
-                                const uint32_t sid = F->body_data[sbi];
-                                const char* const stxt = tape_ident_text(idents, sid);
-                                const uint32_t slen = tape_ident_length(idents, sid);
-                                if ((slen == 7u && memcmp(stxt, "nodebug", 7) == 0) || (slen == 11u && memcmp(stxt, "__nodebug__", 11) == 0))
-                                {
-                                    found = true;
-                                }
-                            }
-                        }
-                    }
-                }
+                names->text = (const uint8_t*)tape_ident_text(&F->tape->idents, tid);
+                names->length = tape_ident_length(&F->tape->idents, tid);
+                names->id = tid;
+                found = true;
             }
+        }
+    }
+    return found;
+}
+
+// Whether an object-like macro's replacement list names nodebug.
+static bool front_raw_list_nodebug(const TapeFront* F, uint32_t m_idx)
+{
+    FrontRawNames names;
+    front_raw_names_open(F, m_idx, &names);
+    bool found = false;
+    while (!found && front_raw_names_next(F, &names))
+    {
+        found = front_raw_is_nodebug(names.text, names.length);
+    }
+    return found;
+}
+
+// Whether a DEFAULT_FN_ATTRS* macro names nodebug, in its list or in the list of an object-like macro its list names
+// (one hop, for wrappers like __DEFAULT_FN_ATTRS_CONSTEXPR -> __DEFAULT_FN_ATTRS), each as defined now, read or not:
+// the macro it was found through in *through, 0 where its own list names it.
+static bool front_raw_macro_nodebug(const TapeFront* F, uint32_t m_idx, uint32_t* through)
+{
+    FrontRawNames names;
+    front_raw_names_open(F, m_idx, &names);
+    bool found = false;
+    *through = 0;
+    while (!found && front_raw_names_next(F, &names))
+    {
+        found = front_raw_is_nodebug(names.text, names.length);
+        if (!found)
+        {
+            const uint32_t id = names.id != 0 ? names.id : tape_ident_find(&F->tape->idents, names.text, names.length);
+            const uint32_t sub = id != 0 && id < F->macro_of_capacity ? F->macro_of[id] : 0u;
+            found = sub != 0 && front_raw_list_nodebug(F, sub);
+            *through = found ? sub : 0u;
+        }
+    }
+    return found;
+}
+
+// Whether the DEFAULT_FN_ATTRS* name `mid`, whose macro is `m_idx`, names nodebug (front_raw_macro_nodebug), kept for
+// the next functions: an answer stands while the macro it was found through is still its name's, and only answers that
+// found it are kept, a list that doesn't being read again. So the same definitions answer alike whatever was read or
+// kept before. A no kept while a lazy list was unread still said no once the list was read, and a piped compile, whose
+// identifiers are numbered apart from a plain one's, kept other answers: the two deferred different functions, and their
+// objects' symbols and code were in different orders (#4748).
+static bool front_raw_nodebug_cached(TapeFront* F, uint32_t mid, uint32_t m_idx)
+{
+    bool found = false;
+    uint32_t slot = F->raw_nodebug_count < 4u ? F->raw_nodebug_count : (mid & 3u);
+    for (uint32_t ci = 0; ci < F->raw_nodebug_count && !found; ci += 1u)
+    {
+        const uint32_t through = F->raw_nodebug_through[ci];
+        const bool same = F->raw_nodebug_ids[ci] == mid && F->raw_nodebug_ms[ci] == m_idx;
+        found = same && (through == 0 || F->macro_of[F->macros[through].ident] == through);
+        slot = same ? ci : slot;
+    }
+    if (!found)
+    {
+        uint32_t through = 0;
+        found = front_raw_macro_nodebug(F, m_idx, &through);
+        if (found)
+        {
+            F->raw_nodebug_count += F->raw_nodebug_count < 4u && slot == F->raw_nodebug_count ? 1u : 0u;
+            F->raw_nodebug_ids[slot] = mid;
+            F->raw_nodebug_ms[slot] = m_idx;
+            F->raw_nodebug_through[slot] = through;
         }
     }
     return found;
@@ -16080,25 +16317,7 @@ static __attribute__((noinline)) bool front_try_raw_static_fns(TapeFront* F, Fro
                                     const uint32_t mid = tape_ident_find(&F->tape->idents, ms, (uint32_t)(me - ms));
                                     if (mid != 0 && mid < F->macro_of_capacity && F->macro_of[mid] != 0)
                                     {
-                                        const uint32_t m_idx = F->macro_of[mid];
-                                        bool cached = false;
-                                        for (uint32_t ci = 0; ci < F->raw_nodebug_count && !cached; ci += 1u)
-                                        {
-                                            if (F->raw_nodebug_ids[ci] == mid && F->raw_nodebug_ms[ci] == m_idx)
-                                            {
-                                                has_nodebug_hint = F->raw_nodebug_vals[ci] != 0;
-                                                cached = true;
-                                            }
-                                        }
-                                        if (!cached)
-                                        {
-                                            const bool v = front_raw_macro_body_has_nodebug(F, m_idx);
-                                            has_nodebug_hint = v;
-                                            const uint32_t slot = F->raw_nodebug_count < 4u ? F->raw_nodebug_count++ : (mid & 3u);
-                                            F->raw_nodebug_ids[slot] = mid;
-                                            F->raw_nodebug_ms[slot] = m_idx;
-                                            F->raw_nodebug_vals[slot] = (uint8_t)v;
-                                        }
+                                        has_nodebug_hint = front_raw_nodebug_cached(F, mid, F->macro_of[mid]);
                                     }
                                 }
                             }
