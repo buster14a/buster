@@ -2899,6 +2899,14 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
             result = check_warning_text(scratch, "%.*s", (int)message.length, message.pointer);
             break;
         }
+        case CHECK_WARNING_EVENT_ATTRIBUTE_WARNING:
+        {
+            // A call of a function declared with the warning attribute (#4744): its name and message as written.
+            const String8 message = check_warning_attribute_message(parser, pp, payload->token, scratch);
+            result = name.length == 0 ? NULL : check_warning_text(scratch, "call to '%.*s' declared with 'warning' attribute: %.*s", (int)name.length, name.pointer,
+                                                                  (int)message.length, message.pointer);
+            break;
+        }
         case CHECK_WARNING_EVENT_DEPRECATED_USE:
         {
             // The message is the attribute's string as written, without its quotes or prefix. An anonymous tag's name is its

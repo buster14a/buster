@@ -2462,6 +2462,19 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
     const bool named_function = callee->kind == TAPE_VALUE_GLOBAL ||
                                 (__builtin_expect(callee->kind == TAPE_VALUE_ADDR_GLOBAL, 0) && tape_cc_class(cc, cc->compiled->syms[callee->sym].type) == TAPE_CLASS_FUNCTION);
     uint32_t calls = named_function ? cc->compiled->sym_calls[callee->sym] : BUSTER_TAPE_CALL_ASKED;
+    if (__builtin_expect(callee->kind == TAPE_VALUE_GLOBAL && cc->diagnose_count != 0 && cc->dead == 0, 0))
+    {
+        // A direct call of a function declared with the error or warning attribute (#4744): clang diagnoses it
+        // where an object is emitted, which the path doesn't.
+        for (uint32_t i = 0; i < cc->diagnose_count; i += 1)
+        {
+            if (cc->diagnose_syms[i] == callee->sym + 1u)
+            {
+                tape_cc_bail(cc, "a call of a function declared with the error or warning attribute");
+                break;
+            }
+        }
+    }
     if (__builtin_expect((calls & BUSTER_TAPE_CALL_ASKED) == 0, 0))
     {
         calls = tape_cc_call_ask(cc, callee->sym);

@@ -9266,6 +9266,21 @@ static bool tape_cc_declaration(TapeCC* cc)
                 tape_cc_check_main(cc, type, (spec.flags & BUSTER_TAPE_SPEC_INLINE) != 0, spec.storage == TAPE_STORAGE_STATIC);
             }
             const uint32_t sym = tape_cc_global_symbol(cc, name, type, &spec, &declarator.attributes, true);
+            if (__builtin_expect(cc->bail == NULL && (tape_cc_rare(cc, &spec.attributes)->diagnose | tape_cc_rare(cc, &declarator.attributes)->diagnose) != 0, 0))
+            {
+                // The error or warning attribute (#4744): remember the symbol for its calls' sake; a call of it
+                // leaves where clang diagnoses it (tape_cc_call). On anything but a function the refusal above
+                // already left.
+                if (cc->diagnose_count < sizeof(cc->diagnose_syms) / sizeof(cc->diagnose_syms[0]))
+                {
+                    cc->diagnose_syms[cc->diagnose_count] = sym + 1u;
+                    cc->diagnose_count += 1;
+                }
+                else
+                {
+                    tape_cc_bail(cc, "a function declared with the error or warning attribute");
+                }
+            }
             if (cc->bail == NULL)
             {
                 tape_cc_bind(cc, name, tape_cc_global_binding(cc, sym));
@@ -9284,6 +9299,11 @@ static bool tape_cc_declaration(TapeCC* cc)
                     {
                         // `int x, f(void) { ... }`: clang's "expected ';' after top level declarator" (#4710).
                         tape_cc_bail(cc, "a function definition after another declarator");
+                    }
+                    else if (declarator.attributes.asm_name != 0)
+                    {
+                        // An asm label on the definition (#4744): clang asks for the `;` there.
+                        tape_cc_bail(cc, "an asm label on a function definition");
                     }
                     else if ((local || !declarator.function_params) && tape_cc_definition_refused(cc, local, declarator.attributes_after))
                     {
