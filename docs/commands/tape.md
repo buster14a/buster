@@ -2333,6 +2333,20 @@ is one test where the code is hot, without a branch inside, and a cold function 
   `-fcf-protection`, patchable entries), and reads each FDE's rules against the prologue's stores and each return's
   loads; `tests/tape/linked/preserve-most-*.c` cross clang's `-O2` callers, which keep values in the convention's
   registers, with the unwinder's walk through the frames.
+- **`naked`** (#4252, part 14: `c_tape_debug_test.c`'s probes, `x86_semantics_test.c`'s harness): a function's alone,
+  given at its first declaration, kept in the placed records as `preserve_most` is (the two together leave). Its code is
+  its body's assembly alone, as clang's: the body must be asm statements alone (`tape_cc_naked_begin` reads its tokens
+  to the closing brace), each operand an integer constant (`tape_cc_asm`: a register's is loaded or stored around the
+  template, a global's memory through a register, and a parameter's memory is the frame's, which a naked function
+  hasn't). Its prologue and the parameters' stores are made as any function's, and its first asm statement takes them
+  back (`TapeCC.naked_rewind`); at the epilogue's start (`tape_cc_naked_end`) the code must be the templates' bytes
+  alone (`TapeCC.naked_bytes`), so that a body with no asm statement, main's `xor` and a long double's fldz at the end
+  leave, and the function ends there. clang's `-fcf-protection` endbr64 and patchable entries' nops stay before it;
+  the stack protector's checks aren't made (its bit cleared), and `-g` leaves. Its end reached is no `-Wreturn-type`
+  (`TapeCC.function_noreturn` sends it to that branch). Its FDE has no rule (`tape_elf_fde_rare`: clang's CFA is the
+  CIE's `rsp + 8` throughout). The checks ride the frame's rarer parts' tests (`TapeCC.frame_rare`'s bit 4), so other
+  functions pay nothing. `tests/tape/selfhost/naked.c` runs by the driver; `tape_test_naked` reads each function's size
+  and FDE and runs it under the frame options.
 - **The bootstrap's swaps, hints and streams** (#4252, part 5): `__builtin_bswap16`, `32` and `64` of an integer
   constant are a constant (an integer constant expression's too: `main_unit_types.c`'s `_Static_assert`s), its argument
   first converted to the swap's unsigned width. `__builtin_unpredictable` (bound late, `tape_cc_builtin_unpredictable`)

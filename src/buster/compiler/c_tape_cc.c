@@ -4559,7 +4559,7 @@ static __attribute__((noinline, cold)) void tape_cc_function_place(TapeCC* cc, u
     cc->function_section = placed != NULL && placed->section != 0 ? placed->section : cc->text_section;
     cc->direct_calls = !cc->pic && cc->function_section == 0;
     // (A preserve_most function's saves, #4252: TapeCC.frame_rare's, the unit's stack protector's beside them.)
-    cc->frame_rare = (uint8_t)((cc->stack_protector != 0 ? 1u : 0u) | (placed != NULL && placed->preserve_most != 0 ? 2u : 0u));
+    cc->frame_rare = (uint8_t)((cc->stack_protector != 0 ? 1u : 0u) | (placed != NULL && placed->preserve_most != 0 ? 2u : 0u) | (placed != NULL && placed->naked != 0 ? 4u : 0u));
     if (align > cc->compiled->section_align[TAPE_SECTION_TEXT])
     {
         cc->compiled->section_align[TAPE_SECTION_TEXT] = align;
@@ -4618,6 +4618,7 @@ static __attribute__((noinline, cold)) void tape_cc_placed(TapeCC* cc, uint32_t 
     const uint32_t destructor = own->destructor != 0 ? own->destructor : specified->destructor;
     const uint32_t no_builtin = own->no_builtin | specified->no_builtin;
     const uint32_t preserve_most = own->preserve_most | specified->preserve_most;
+    const uint32_t naked = own->naked | specified->naked;
     const TapeString* const string = cc->tape->strings + (section != 0 ? section - 1u : 0u);
     const bool rodata = section != 0 && string->length == 7u && memcmp(cc->tape->string_bytes + string->offset, ".rodata", 7) == 0;
     TapeObjSym* const symbol = cc->compiled->syms + sym;
@@ -4635,6 +4636,10 @@ static __attribute__((noinline, cold)) void tape_cc_placed(TapeCC* cc, uint32_t 
     else if (preserve_most != 0 && !is_function)
     {
         tape_cc_bail(cc, "a preserve_most attribute on something that isn't a function");
+    }
+    else if (naked != 0 && (!is_function || preserve_most != 0))
+    {
+        tape_cc_bail(cc, "a naked attribute on something that isn't a function, or beside preserve_most");
     }
     else if (no_builtin != 0 && (!is_function || tape_cc_peek(cc, 0) != TAPE_LBRACE || (spec->flags & BUSTER_TAPE_SPEC_INLINE) != 0))
     {
@@ -4669,15 +4674,16 @@ static __attribute__((noinline, cold)) void tape_cc_placed(TapeCC* cc, uint32_t 
         }
         else
         {
-            if (preserve_most != 0 && again && placed->preserve_most == 0)
+            if ((preserve_most != 0 && again && placed->preserve_most == 0) || (naked != 0 && again && placed->naked == 0))
             {
-                tape_cc_bail(cc, "a preserve_most attribute on a function declared before without it");
+                tape_cc_bail(cc, "a preserve_most or naked attribute on a function declared before without it");
             }
             placed->section = section != 0 ? section : placed->section;
             placed->constructor = constructor != 0 ? constructor : placed->constructor;
             placed->destructor = destructor != 0 ? destructor : placed->destructor;
             placed->no_builtin |= no_builtin;
             placed->preserve_most |= preserve_most;
+            placed->naked |= naked;
             if (section != 0)
             {
                 symbol->extra_flags |= BUSTER_TAPE_SYM_NAMED_SECTION;
@@ -12513,8 +12519,70 @@ static __attribute__((noinline, cold)) void tape_cc_preserve_exit(TapeCC* cc)
     }
 }
 
+// A naked function's start (#4252), after its prologue (tape_cc_frame_rare_begin, the body's `{` the token): clang's
+// naked attribute makes its code its body's assembly alone, with no prologue, epilogue, canary or store of a parameter
+// (-fcf-protection's endbr64 and -fpatchable-function-entry's nops stay, before the prologue), and any other statement,
+// or a parameter's use, its error. The body must be asm statements alone, which its tokens to its closing brace say
+// (tape_cc_peek's, across the window's end), each operand an integer constant (tape_cc_asm: any other makes code or
+// reads the frame). The function's first asm statement takes back the code before it (TapeCC.naked_rewind), the
+// prologue, the protector's slot's nops and the parameters' stores, and the protector's bit is cleared, so its checks
+// aren't made; at its end (tape_cc_naked_end) the code must be the templates' bytes alone (TapeCC.naked_bytes). Its end
+// reached is no -Wreturn-type: TapeCC.function_noreturn sends it to that branch, where a naked function passes (as no
+// return statement is among its asm statements). It leaves under -g (no frame to describe) and with homes (a
+// parameter's use).
+static __attribute__((noinline, cold)) void tape_cc_naked_begin(TapeCC* cc)
+{
+    bool ok = cc->home_count == 0 && BUSTER_TAPE_DWARF == 0 && tape_cc_peek(cc, 0) == TAPE_LBRACE;
+    // (Each token by tape_cc_peek, across the window's end: a body may be longer than the window's rest.)
+    uint32_t ahead = 1u;
+    while (ok && tape_cc_peek(cc, ahead) != TAPE_RBRACE)
+    {
+        ok = tape_cc_peek(cc, ahead) == TAPE_KW_ASM;
+        ahead += 1u;
+        while (ok && (tape_cc_peek(cc, ahead) == TAPE_KW_VOLATILE || tape_cc_peek(cc, ahead) == TAPE_KW_INLINE))
+        {
+            ahead += 1u;
+        }
+        ok = ok && tape_cc_peek(cc, ahead) == TAPE_LPAREN;
+        // Its parentheses' tokens, to their match (a window's end or a brace stops it).
+        uint32_t depth = 1u;
+        ahead += 1u;
+        while (ok && depth != 0u)
+        {
+            const uint32_t kind = tape_cc_peek(cc, ahead);
+            ok = kind != TAPE_EOF && kind != TAPE_LBRACE && kind != TAPE_RBRACE && kind != TAPE_SEMI;
+            depth += (uint32_t)(kind == TAPE_LPAREN) - (uint32_t)(kind == TAPE_RPAREN);
+            ahead += 1u;
+        }
+        ok = ok && tape_cc_peek(cc, ahead) == TAPE_SEMI;
+        ahead += 1u;
+    }
+    if (!ok)
+    {
+        tape_cc_bail(cc, "a naked function whose body isn't asm statements alone, or one under -g");
+    }
+    cc->frame_rare = 4u;
+    cc->naked_start = cc->home_push_at - 4u;
+    cc->naked_bytes = 0;
+    cc->naked_rewind = 1;
+    cc->function_noreturn = true;
+}
+
+// A naked function's end (#4252), at its epilogue's start (tape_cc_frame_rare_exit): its code its templates' bytes
+// alone (a body with no asm statement keeps the prologue's, main's `xor` and a long double's fldz are the end's). The
+// epilogue's `leave; ret` and the frame's size, whose patch is put there, fall past it, where tape_cc_frame_rare_end
+// ends the function's code.
+static __attribute__((noinline, cold)) void tape_cc_naked_end(TapeCC* cc)
+{
+    if ((uint32_t)(cc->cp - cc->text) - cc->naked_start != cc->naked_bytes)
+    {
+        tape_cc_bail(cc, "a naked function's code that isn't its templates' (an operand's load, main's or a long double's end), or one with no asm statement");
+    }
+    cc->frame_patch = (uint32_t)(cc->cp - cc->text);
+}
+
 // The function's frame's rarer parts (TapeCC.frame_rare), at its start: the stack protector's slot and room, then
-// preserve_most's saves.
+// preserve_most's saves, and a naked function's checks.
 static __attribute__((noinline, cold)) void tape_cc_frame_rare_begin(TapeCC* cc)
 {
     if ((cc->frame_rare & 1u) != 0)
@@ -12524,6 +12592,10 @@ static __attribute__((noinline, cold)) void tape_cc_frame_rare_begin(TapeCC* cc)
     if ((cc->frame_rare & 2u) != 0)
     {
         tape_cc_preserve_begin(cc);
+    }
+    if ((cc->frame_rare & 4u) != 0)
+    {
+        tape_cc_naked_begin(cc);
     }
 }
 
@@ -12538,6 +12610,10 @@ static __attribute__((noinline, cold)) void tape_cc_frame_rare_exit(TapeCC* cc)
     {
         tape_cc_preserve_exit(cc);
     }
+    if ((cc->frame_rare & 4u) != 0)
+    {
+        tape_cc_naked_end(cc);
+    }
 }
 
 // And at the function's end: the protector's code where the function asks for it, and preserve_most's record for its
@@ -12549,21 +12625,29 @@ static __attribute__((noinline, cold)) void tape_cc_frame_rare_end(TapeCC* cc, u
         tape_cc_guard_finish(cc);
     }
     TapeCompiled* const compiled = cc->compiled;
-    if ((cc->frame_rare & 2u) != 0 && compiled->preserved == NULL)
+    const bool recorded = (cc->frame_rare & 6u) != 0;
+    if ((cc->frame_rare & 4u) != 0)
+    {
+        // (A naked function's code ends at its templates' bytes, before the epilogue's: tape_cc_naked_end.)
+        cc->cp = cc->text + cc->naked_start + cc->naked_bytes;
+    }
+    if (recorded && compiled->preserved == NULL)
     {
         compiled->preserved = (TapePreserved*)tape_arena_bump(cc->arena, BUSTER_TAPE_PRESERVED_MAX * sizeof(TapePreserved), 64u);
     }
-    if ((cc->frame_rare & 2u) == 0)
+    if (!recorded)
     {
-        // (Not preserve_most's.)
+        // (Neither preserve_most's nor naked's.)
     }
     else if (compiled->preserved == NULL || compiled->preserved_count == BUSTER_TAPE_PRESERVED_MAX)
     {
-        tape_cc_bail(cc, "more preserve_most functions than the path's records keep");
+        tape_cc_bail(cc, "more preserve_most or naked functions than the path's records keep");
     }
     else
     {
-        compiled->preserved[compiled->preserved_count] = (TapePreserved){ .function = function, .mask = cc->preserve_mask, .slot = cc->preserve_slot, .end = cc->preserve_end };
+        // (A naked function's FDE has no rule: tape_elf_fde_rare.)
+        compiled->preserved[compiled->preserved_count] = (TapePreserved){ .function = function, .mask = cc->preserve_mask, .slot = cc->preserve_slot, .end = cc->preserve_end,
+                                                                          .naked = (uint8_t)((cc->frame_rare & 4u) != 0) };
         compiled->preserved_count += 1;
     }
 }
@@ -13701,10 +13785,14 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         tape_cc_unreached_span(cc);
     }
     // Control that reaches the end of a function with a result but main is clang's -Wreturn-type, and of a noreturn
-    // function its -Winvalid-noreturn (#3820).
+    // function its -Winvalid-noreturn (#3820). (A naked function, #4252, takes this branch, tape_cc_naked_begin: its end
+    // is its assembly's.)
     if (__builtin_expect(cc->unreachable == 0 && ((result_class != TAPE_CLASS_VOID && name != cc->id_main) || cc->function_noreturn), 0))
     {
-        tape_cc_bail(cc, "control that reaches the end of a function with a result or a noreturn one (-Wreturn-type, -Winvalid-noreturn)");
+        if ((cc->frame_rare & 4u) == 0)
+        {
+            tape_cc_bail(cc, "control that reaches the end of a function with a result or a noreturn one (-Wreturn-type, -Winvalid-noreturn)");
+        }
     }
     // The function's end: main returns 0 where control reaches it; then the frame's size, known at last.
     if (name == cc->id_main && !final_return)

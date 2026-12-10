@@ -541,6 +541,7 @@ struct TapePlaced
     uint32_t no_builtin;       // 1: the function's definition has clang's no_builtin attribute
     uint32_t align;            // 0, or a function's aligned attribute past 16: where its code starts
     uint32_t preserve_most;    // 1: a function of clang's preserve_most convention (#4252, tape_cc_preserve_begin)
+    uint32_t naked;            // 1: a naked function (#4252, tape_cc_naked_begin)
 };
 typedef struct TapePlaced TapePlaced;
 
@@ -557,6 +558,7 @@ struct TapeRareAttributes
     uint32_t no_builtin;       // 1 where clang's no_builtin attribute is (#4252)
     uint32_t unused;           // 1 where the unused attribute is: the -Wall variants' alone keep it (#4673)
     uint32_t preserve_most;    // 1 where clang's preserve_most attribute is (#4252)
+    uint32_t naked;            // 1 where the naked attribute is (#4252)
 };
 typedef struct TapeRareAttributes TapeRareAttributes;
 
@@ -1411,6 +1413,11 @@ struct TapeCC
     // once they overflowed; and the last automatic scalar's initializer's value and type, as tape_cc_init_store stored
     // it (a constant's where TapeCC.init_runtime is clear).
     uint32_t const_local_count;
+    // A naked function's (#4252, tape_cc_naked_begin): where its code starts, its templates' bytes (c_tape_asm.c), and
+    // 1 until its first asm statement takes back the code before it.
+    uint32_t naked_start;
+    uint32_t naked_bytes;
+    uint32_t naked_rewind;
     uint32_t init_type;
     int64_t init_imm;
     TapeConstLocal const_locals[BUSTER_TAPE_CONST_LOCALS];

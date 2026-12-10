@@ -176,6 +176,7 @@ struct TapePreserved
     uint32_t mask;
     int32_t slot;
     uint32_t end;
+    uint32_t naked;            // 1: a naked function's (#4252), whose FDE has no rule
 };
 
 // A function whose code went to a named section (tape_cc_function_move, #4252): its index in TapeCompiled.functions
@@ -709,7 +710,13 @@ static __attribute__((noinline, cold)) uint32_t tape_elf_fde_rare(const TapeComp
         {
             fde[17] = (uint8_t)(0x40u | (1u + compiled->entry_bytes));
         }
-        if (next < compiled->preserved_count && compiled->preserved[next].function == i)
+        if (next < compiled->preserved_count && compiled->preserved[next].function == i && compiled->preserved[next].naked != 0)
+        {
+            // A naked function's (#4252): clang's has no rule, its CFA the CIE's rsp + 8 throughout (DW_CFA_nop's).
+            memset(fde + 17u, 0, bytes - 17u);
+            next += 1u;
+        }
+        else if (next < compiled->preserved_count && compiled->preserved[next].function == i)
         {
             const TapePreserved* const preserved = compiled->preserved + next;
             // Where the template's rules end, and the place they speak of: past push rbp, mov rbp, rsp and the homes'

@@ -11356,6 +11356,34 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
           "on something without static storage" },
         { "a pointer to a function of preserve_most's convention", "-march=x86-64-v4", true, "void (__attribute__((preserve_most)) *p)(void);\n",
           "on something that isn't a function" },
+        // naked (#4252): a function's, given at its first declaration, whose body is asm statements alone, each operand an
+        // integer constant, and whose code is their templates' alone; anything else and the attribute elsewhere leave
+        // (tape_test_naked has the frame options').
+        { "naked with arguments (clang's error)", "-march=x86-64-v4", true, "__attribute__((naked(1))) void f(void) { __asm__(\"ret\"); }\n", "naked with arguments" },
+        { "naked on an object (-Wignored-attributes)", "-march=x86-64-v4", true, "__attribute__((naked)) int v;\n", "a naked attribute on something that isn't a function" },
+        { "naked beside preserve_most", "-march=x86-64-v4", true, "__attribute__((naked, preserve_most)) void f(void) { __asm__(\"ret\"); }\n",
+          "a naked attribute on something that isn't a function, or beside preserve_most" },
+        { "naked on a function declared before without it", "-march=x86-64-v4", true,
+          "long f(long x);\n__attribute__((naked)) long f(long x) { __asm__(\"movq %rdi, %rax\\n ret\"); }\n", "declared before without it" },
+        { "a naked function's return statement (clang's error)", "-march=x86-64-v4", true, "__attribute__((naked)) long f(long x) { return x; }\n",
+          "a naked function whose body isn't asm statements alone" },
+        { "a naked function's call (clang's error)", "-march=x86-64-v4", true, "void g(void);\n__attribute__((naked)) void f(void) { g(); }\n",
+          "a naked function whose body isn't asm statements alone" },
+        { "a naked function's empty statement after its asm statement", "-march=x86-64-v4", true, "__attribute__((naked)) void f(void) { __asm__(\"ret\"); ; }\n",
+          "a naked function whose body isn't asm statements alone" },
+        { "a naked function's parameter as a register operand (clang's error)", "-march=x86-64-v4", true,
+          "__attribute__((naked)) long f(long x) { __asm__(\"movq %0, %%rax\\n ret\" : : \"r\"(x)); }\n", "a naked function's asm operand that isn't an integer constant" },
+        { "a naked function's parameter as a memory operand, the frame's (clang's error)", "-march=x86-64-v4", true,
+          "__attribute__((naked)) long f(long x) { __asm__(\"movq %0, %%rax\\n ret\" : : \"m\"(x)); }\n", "a naked function's asm operand that isn't an integer constant" },
+        { "a naked function's constant in a register", "-march=x86-64-v4", true, "__attribute__((naked)) long f(void) { __asm__(\"movq %0, %%rax\\n ret\" : : \"r\"(5L)); }\n",
+          "a naked function's asm operand that isn't an integer constant" },
+        { "a naked function's blank template with a register operand, which clang loads", "-march=x86-64-v4", true,
+          "__attribute__((naked)) void f(void) { __asm__(\"\" : : \"r\"(5)); __asm__(\"ret\"); }\n", "a naked function's asm operand that isn't an integer constant" },
+        { "a naked function with no asm statement", "-march=x86-64-v4", true, "__attribute__((naked)) void f(void) {}\n", "a naked function's code that isn't its templates'" },
+        { "a naked function returning long double (the path's fldz at its end)", "-march=x86-64-v4", true,
+          "__attribute__((naked)) long double f(void) { __asm__(\"fld1\\n ret\"); }\n", "a naked function's code that isn't its templates'" },
+        { "a naked main (the path's xor at its end)", "-march=x86-64-v4", true, "__attribute__((naked)) int main(void) { __asm__(\"xor %eax, %eax\\n ret\"); }\n",
+          "a naked function's code that isn't its templates'" },
         { "a parameter pointing to a function of preserve_most's convention", "-march=x86-64-v4", true,
           "void f(__attribute__((preserve_most)) void (*p)(void)) { p(); }\n", "on something without static storage" },
         { "a function in .rodata (clang puts its code there)", "-march=x86-64-v4", true, "__attribute__((section(\".rodata\"))) void f(void) {}\n", "a function in .rodata" },
@@ -11656,6 +11684,8 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
         { "the classifications of every floating type: x87 encodings, strictfp code, isfpclass's masks, fpclassify, canonicalize", "tests/tape/selfhost/float-classes.c", 1,
           INT64_C(-3425869393261485576) },
         { "the same of another seed", "tests/tape/selfhost/float-classes.c", -7, INT64_C(-7071516685582481072) },
+        { "naked functions: asm statements alone, called directly and through a pointer", "tests/tape/selfhost/naked.c", 1, INT64_C(42301040) },
+        { "the same of another seed", "tests/tape/selfhost/naked.c", -7, INT64_C(-296099024) },
     };
     bool ok = true;
     for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
@@ -11927,6 +11957,123 @@ static const char* tape_test_preserve_shape(const uint8_t* object, uint64_t size
         wrong = "no return with the saved registers' loads";
     }
     return wrong;
+}
+
+// #4252's naked functions: tests/tape/selfhost/naked.c by the driver under each option that puts code or a frame's
+// description around a function. Under -g the unit leaves with the naked function's reason; under the others each
+// function's code is its templates' bytes alone after what clang keeps before them too (-fcf-protection's endbr64,
+// -fpatchable-function-entry's nops past the symbol; the stack protector's canary none), its FDE has no rule
+// (DW_CFA_nop's: clang's CFA is the CIE's rsp + 8 throughout), and run's value is clang's.
+static __attribute__((no_sanitize("function"))) bool tape_test_naked(TapeTestPaths* paths, const char* tape_log)
+{
+    static const struct
+    {
+        const char* option;
+        uint64_t before;       // the code before the templates', past the symbol
+    } sets[] = {
+        { NULL, 0 },
+        { "-g", 0 },
+        { "-fstack-protector-all", 0 },
+        { "-fcf-protection=branch", 4u },
+        { "-fpatchable-function-entry=5,2", 3u },
+    };
+    static const struct
+    {
+        const char* name;
+        uint64_t size;
+    } functions[] = {
+        { "naked_add", 5u },
+        { "naked_narrow", 17u },
+        { "naked_global", 8u },
+        { "naked_scale", 12u },
+    };
+    bool ok = true;
+    for (uint32_t set = 0; set < sizeof(sets) / sizeof(sets[0]) && ok; set += 1)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-march=x86-64-v4", (char*)"tests/tape/selfhost/naked.c", (char*)"-o", paths->object, NULL, NULL };
+        int count = 6;
+        if (sets[set].option != NULL)
+        {
+            arguments[6] = arguments[5];
+            arguments[5] = arguments[4];
+            arguments[4] = arguments[3];
+            arguments[3] = (char*)sets[set].option;
+            count = 7;
+        }
+        (void)unlink(paths->object);
+        const int status = tape_test_driver(arguments, count, tape_log);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool has_reason = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, "a naked function whose body isn't asm statements alone, or one under -g", &has_reason);
+        const bool debug = sets[set].option != NULL && strcmp(sets[set].option, "-g") == 0;
+        const char* wrong = NULL;
+        if (debug)
+        {
+            wrong = status != 0 || object == NULL || by_tape || lines != 1u || !has_reason ? "no leave with the naked function's reason" : NULL;
+        }
+        else
+        {
+            wrong = status != 0 || !by_tape || lines != 0 ? "an object not the tape path's" : NULL;
+            Elf64_Shdr frames;
+            uint32_t index = 0;
+            const bool framed = wrong == NULL && tape_test_named_sections(object, size, ".eh_frame", &index, &frames) == 1u && frames.sh_offset <= size &&
+                                size - frames.sh_offset >= frames.sh_size;
+            wrong = wrong == NULL && !framed ? "no .eh_frame" : wrong;
+            for (uint32_t f = 0; f < sizeof(functions) / sizeof(functions[0]) && wrong == NULL; f += 1)
+            {
+                Elf64_Sym symbol;
+                memset(&symbol, 0, sizeof(symbol));
+                const bool found = tape_test_typed_symbol(object, size, functions[f].name, STT_FUNC, &symbol);
+                wrong = !found || symbol.st_size != sets[set].before + functions[f].size ? "a function whose code isn't its templates'" : NULL;
+                const uint64_t fde = wrong == NULL ? tape_test_fde_of(object, size, symbol.st_value) : UINT64_MAX;
+                uint32_t length = 0;
+                if (wrong == NULL && fde != UINT64_MAX && fde + 4u <= frames.sh_size)
+                {
+                    memcpy(&length, object + frames.sh_offset + fde, 4);
+                }
+                wrong = wrong == NULL && (fde == UINT64_MAX || length < 13u || fde + 4u + length > frames.sh_size) ? "no FDE at a naked function" : wrong;
+                for (uint64_t i = 17u; wrong == NULL && i < 4u + length; i += 1u)
+                {
+                    wrong = object[frames.sh_offset + fde + i] != 0 ? "a naked function's FDE with a rule" : NULL;
+                }
+                if (wrong != NULL)
+                {
+                    fprintf(stderr, "test-tape: naked: %s: %s\n", functions[f].name, wrong);
+                }
+            }
+            // run's value, as the driver's rows read it.
+            TapeTestProgram program;
+            const char* why = NULL;
+            const bool loaded = wrong == NULL && tape_test_load(object, size, &program, &why);
+            Elf64_Sym run;
+            memset(&run, 0, sizeof(run));
+            wrong = wrong == NULL && (!loaded || !tape_test_typed_symbol(object, size, "run", STT_FUNC, &run) || run.st_shndx >= BUSTER_TAPE_TEST_SECTIONS) ? "run couldn't be loaded" : wrong;
+            if (wrong == NULL)
+            {
+                long (*const function)(long) = (long (*)(long))(void*)(program.base + program.address[run.st_shndx] + run.st_value);
+                wrong = function(1) != 42301040L || function(-7) != -296099024L ? "run's value isn't clang's" : NULL;
+            }
+            if (loaded)
+            {
+                tape_test_unload(&program);
+            }
+        }
+        if (wrong != NULL)
+        {
+            fprintf(stderr, "test-tape: naked under %s: %s (status %d, %u lines of the tape path's reasons)\n", sets[set].option != NULL ? sets[set].option : "no options", wrong,
+                    status, lines);
+            ok = false;
+        }
+        free(object);
+    }
+    if (ok)
+    {
+        printf("test-tape: naked functions' code was their templates' alone with FDEs without rules under %u sets of options, and -g's left\n",
+               (uint32_t)(sizeof(sets) / sizeof(sets[0])) - 1u);
+    }
+    return ok;
 }
 
 // #4252's preserve_most: tests/tape/selfhost/preserve-most.c's functions of the convention, compiled by the driver under
@@ -16210,6 +16357,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_driver_programs(&paths, tape_log);
         driver = driver && tape_test_source_date_epoch(&paths, tape_log);
         driver = driver && tape_test_preserve_most(&paths, tape_log);
+        driver = driver && tape_test_naked(&paths, tape_log);
         driver = driver && tape_test_cpu_supports(&paths, tape_log);
         driver = driver && tape_test_no_builtin(&paths, tape_log);
         driver = driver && tape_test_library_builtins(&paths, tape_log);
