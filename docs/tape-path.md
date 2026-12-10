@@ -170,8 +170,13 @@ into its first 16 ([why](#the-identifier-tables-hash-and-growth-3743)).
 - **Bindings by id**: a name's value is `bindings[id]`, with an undo log for scopes.
 - **Code by words.** An instruction is assembled in a register and stored as one 8-byte word; a rel32 to a static
   function not yet defined is a fixup, not a relocation.
-- **The object** (`c_tape_elf.c`): sections, symbols, relocations and one FDE a function, written with `writev` over
-  the file without truncating it first.
+- **The object** (`c_tape_elf.c`): sections, symbols (the source's `STT_FILE` first, its last component as clang
+  names it), relocations and one FDE a function, whose rows after the prologue's give each epilogue its own: from the
+  end of `leave` the CFA is `rsp+8` and `rbp` the caller's, for the `ret` or a musttail call's jump, bracketed by
+  `DW_CFA_remember_state`/`DW_CFA_restore_state` where code follows it (#4734). It is written with `writev` over a file
+  of one name without truncating it first; an output with other names (a hard link, another owner's file, a symbolic
+  link) is written beside it and renamed over it, as the full pipeline's is, so the other names keep the old object
+  (#4735).
 
 ## What the operating system costs
 
@@ -243,7 +248,8 @@ and close 320.1 µs. A header is read, not mapped.
 | no `O_TRUNC`: one write over the file, then `ftruncate` | 129.6 µs | 56.9 µs | 230.0 µs | 233.8 µs |
 
 One write over the file that is there, then a truncate to the length: truncating first gives the pages back and
-takes as many again, and on btrfs costs seven times the write.
+takes as many again, and on btrfs costs seven times the write. (Only a file of one name that the user owns is
+written over: one with other links is replaced, #4735, `executable_open`'s rule.)
 
 **A process.** A static program that does nothing takes 0.100 ms from its parent's side (56 K user cycles, 112 K
 the kernel's); the product compiling a one-function unit 0.295 ms (318 K and 650 K).

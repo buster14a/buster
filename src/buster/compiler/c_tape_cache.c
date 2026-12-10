@@ -286,6 +286,7 @@ struct TapePreambleSnap
     uint32_t obj_names_used;
     uint32_t obj_fixup_count;
     uint32_t obj_function_count;
+    uint32_t obj_return_count;
     uint32_t obj_alias_count;
     uint32_t obj_labels;
     uint32_t obj_labeled[64];  // TapeCompiled.labeled
@@ -299,6 +300,7 @@ struct TapePreambleSnap
     uint32_t obj_names_off;
     uint32_t obj_fixups_off;
     uint32_t obj_functions_off;
+    uint32_t obj_returns_off;
     uint32_t obj_aliases_off;
     uint32_t obj_sec_off[9];
     uint32_t obj_reloc_off[9];

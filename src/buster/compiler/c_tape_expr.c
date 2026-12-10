@@ -2254,7 +2254,7 @@ static __attribute__((noinline, cold)) void tape_cc_packed_builtin(TapeCC* cc, c
         }
     }
 }
-static void tape_cc_tail_epilogue(TapeCC* cc);
+static void tape_cc_tail_epilogue(TapeCC* cc, uint32_t jump);
 
 // Whether two types are similar, as clang's musttail check asks of a caller's and a callee's parameters and results
 // (hasSimilarType): the same but for their qualifiers at any level, through pointers and arrays.
@@ -2328,7 +2328,7 @@ static __attribute__((noinline, cold)) bool tape_cc_tail_call(TapeCC* cc, TapeVa
         {
             tape_x_rm(cc, BUSTER_TAPE_X_W | 0x8b, TAPE_R11, callee, 0);
         }
-        tape_cc_tail_epilogue(cc);
+        tape_cc_tail_epilogue(cc, through_pointer ? 3u : 5u);
         if (through_pointer)
         {
             tape_x_rr(cc, 0xff, 4, TAPE_R11);

@@ -938,6 +938,7 @@ struct TapeCC
     uint8_t home_regs[8];      // by census slot: its register, 0 until a declaration takes one
     uint32_t home_held;        // by register: the homes a declaration in scope holds (tape_cc_scope_close gives them back)
     uint32_t home_push_at;     // the prologue's pushes
+    uint32_t function_returns;  // the function's first epilogue in TapeCompiled.returns (#4734)
     uint32_t home_return_count; // the returns' restores (each where the code is), BUSTER_TAPE_HOME_RETURNS of them kept
     uint32_t home_returns[BUSTER_TAPE_HOME_RETURNS];
     uint32_t census_ready;     // a census ran: setjmp's family is marked

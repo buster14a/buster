@@ -124,6 +124,19 @@ rule the full pipeline's, which lists nothing for it; `-o -` writes the object t
 driver's arenas under `--tape` (its text doesn't fit the lean ones). `test-tape`'s `tape_test_standard_streams`
 compiles both ways, with and without `-MD`, against the full pipeline's rules, and runs the objects.
 
+An output file with other names is replaced, not written through (#4735): a hard link of the old object keeps it, a
+source hard-linked to the output stays the source, and a symbolic link becomes the object with its target left alone,
+as the full pipeline (`executable_open`) and clang leave them; a file of one name is written over in place.
+`tape_test_output_links` checks the three. The object has the source's `STT_FILE` symbol, named as clang names it
+(the path's last component, `-` for standard input), which `-S` prints as `.file`; internal symbols are of `DEFAULT`
+visibility whatever their declarations ask; constant pointers (`T *const p = &x`, arrays of them, a block's `static`
+one) with addresses are `.data.rel.ro`'s; `-g`'s compile unit names `DW_AT_addr_base` before its first address, the
+order GNU readelf reads; and `-v` sends the command to the full pipeline, whose preprocessing prints its lines (#4738,
+`tape_test_object_details` with `tests/tape/object-details/symbols.c`). Each FDE has a row at each epilogue (#4734):
+`--cross-check`'s linked programs step through `tests/tape/linked/unwind-callee.c` an instruction at a time and
+compare `_Unwind_Backtrace`'s frames there with the calls still open, with PIC and without, and clang's `-O0` object
+of the same source as the control.
+
 ```sh
 ./build/compiler -c -x c - < file.c                 # -.o
 ./build/compiler -c file.c -o - | llvm-objdump -d -
