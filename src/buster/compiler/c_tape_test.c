@@ -13639,6 +13639,221 @@ static bool tape_test_standard_streams(const char* tape_log)
     return ok;
 }
 
+// Already-preprocessed input (#4251): a `.i` by suffix goes to the path with no macro table (no predefines,
+// command-line macros, forced includes or builtin macros), its line markers taken as #line with their
+// system-header flag, and every other named directive leaving it to the full pipeline, whose directives still
+// run. `-x c` on a `.i` stays ordinary C and takes the path as such. An assembly (.S) input stays the
+// driver-assembler's: its object is the full pipeline's, with no tape bail line. A unit a reporting variant
+// can't speak of exactly (a line marker made its places inexact) leaves for the warning it says, as a `.c` does.
+// Each written object runs; each refused form holds its exit status against --no-tape's.
+static bool tape_test_preprocessed(const char* tape_log)
+{
+    static const char markers[] =
+        "# 1 \"fake.c\"\n"
+        "# 1 \"fake.c\" 1\n"
+        "long run(long x) { return x + 1; }\n"
+        "# 10 \"other.c\" 1 3\n"
+        "typedef long other_type;\n"
+        "# 20 \"fake.c\" 2\n"
+        "long other(long x) { return x + 2; }\n";
+    static const struct
+    {
+        const char* name;
+        const char* text;
+        const char* option;
+        bool explicit_c;
+        bool written;
+        bool fails;
+        int64_t expected;
+    } cases[] = {
+        { "line markers", markers, NULL, false, true, false, 6 },
+        { "no markers", "long run(long x) { return x + 7; }\n", NULL, false, true, false, 12 },
+        { "a system-header region",
+          "# 1 \"sys.h\" 3\ntypedef long sys_type;\nextern long sys_value;\n# 1 \"fake.c\" 2\nlong run(long x) { return x + 3; }\n", NULL, false, true, false, 8 },
+        { "__LINE__ is an identifier", "long run(long x) { return x + __LINE__; }\n", NULL, false, false, true, 0 },
+        { "a predefine's name is an identifier", "long run(long x) { return x + __x86_64__; }\n", NULL, false, false, true, 0 },
+        { "-D names no macro", "long run(long x) { return x + VAL; }\n", "-DVAL=3", false, false, true, 0 },
+        { "a #define directive", "#define Y 3\nlong run(long x) { return x + Y; }\n", NULL, false, false, true, 0 },
+        { "-x c overrides the suffix", "#define Y 3\nlong run(long x) { return x + Y; }\n", NULL, true, true, false, 8 },
+        { "a warning at a line marker", "# 7 \"fake.c\"\nlong run(long x) { return x << 1 + 2; }\n", NULL, false, false, false, 40 },
+    };
+    char directory[] = "/tmp/buster-tape-preprocessed-XXXXXX";
+    bool ok = mkdtemp(directory) != NULL;
+    char source[96];
+    char object[96];
+    snprintf(source, sizeof(source), "%s/unit.i", directory);
+    snprintf(object, sizeof(object), "%s/unit.o", directory);
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        bool passed = tape_test_write(source, cases[i].text, strlen(cases[i].text));
+        int status = -1;
+        bool by_tape = false;
+        uint32_t lines = 0;
+        uint8_t* bytes = NULL;
+        uint64_t size = 0;
+        if (passed)
+        {
+            char* arguments[12] = { (char*)"buster", (char*)"-c" };
+            int count = 2;
+            if (cases[i].option != NULL)
+            {
+                arguments[count++] = (char*)cases[i].option;
+            }
+            if (cases[i].explicit_c)
+            {
+                arguments[count++] = (char*)"-x";
+                arguments[count++] = (char*)"c";
+            }
+            arguments[count++] = source;
+            arguments[count++] = (char*)"-o";
+            arguments[count++] = object;
+            arguments[count] = NULL;
+            (void)unlink(object);
+            status = tape_test_driver_at(arguments, count, tape_log, directory, NULL, NULL);
+            bool logged = false;
+            lines = tape_test_log_lines(tape_log, NULL, &logged);
+            bytes = tape_test_read(object, &size);
+            by_tape = bytes != NULL && memmem(bytes, (size_t)size, "buster tape", 11) != NULL;
+            passed = cases[i].fails ? status != 0 && !by_tape :
+                     cases[i].written ? status == 0 && by_tape && lines == 0 :
+                                        status == 0 && !by_tape && lines != 0;
+            if (!passed)
+            {
+                fprintf(stderr, "test-tape: preprocessed input, %s: status %d, the object %s, %u lines of the tape path's reasons\n", cases[i].name, status,
+                        bytes == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines);
+            }
+            else if (!cases[i].fails)
+            {
+                passed = tape_test_call(bytes, size, cases[i].name, 5, cases[i].expected);
+            }
+            free(bytes);
+            bytes = NULL;
+        }
+        if (passed && cases[i].fails)
+        {
+            char* arguments[12] = { (char*)"buster", (char*)"-c", (char*)"--no-tape" };
+            int count = 3;
+            if (cases[i].option != NULL)
+            {
+                arguments[count++] = (char*)cases[i].option;
+            }
+            arguments[count++] = source;
+            arguments[count++] = (char*)"-o";
+            arguments[count++] = object;
+            arguments[count] = NULL;
+            (void)unlink(object);
+            const int full_status = tape_test_driver_at(arguments, count, tape_log, directory, NULL, NULL);
+            bool logged = false;
+            (void)tape_test_log_lines(tape_log, NULL, &logged);
+            passed = full_status == status && full_status != 0;
+            if (!passed)
+            {
+                fprintf(stderr, "test-tape: preprocessed input, %s: --no-tape's status %d is not the path's %d\n", cases[i].name, full_status, status);
+            }
+        }
+        ok = ok && passed;
+    }
+    // -MD's rule is the full pipeline's, byte for byte, and -g's object is the path's with its debug sections.
+    ok = ok && tape_test_write(source, markers, sizeof(markers) - 1);
+    char tape_rule[96];
+    char full_rule[96];
+    snprintf(tape_rule, sizeof(tape_rule), "%s/tape.d", directory);
+    snprintf(full_rule, sizeof(full_rule), "%s/full.d", directory);
+    for (uint32_t side = 0; ok && side < 2; side += 1)
+    {
+        char* arguments[16] = { (char*)"buster", (char*)"-c" };
+        int count = 2;
+        if (side == 1)
+        {
+            arguments[count++] = (char*)"--no-tape";
+        }
+        else
+        {
+            arguments[count++] = (char*)"-g";
+        }
+        arguments[count++] = (char*)"-MD";
+        arguments[count++] = (char*)"-MF";
+        arguments[count++] = side == 0 ? tape_rule : full_rule;
+        arguments[count++] = source;
+        arguments[count++] = (char*)"-o";
+        arguments[count++] = object;
+        arguments[count] = NULL;
+        (void)unlink(object);
+        const int status = tape_test_driver_at(arguments, count, tape_log, directory, NULL, NULL);
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        uint64_t size = 0;
+        uint8_t* const bytes = tape_test_read(object, &size);
+        const bool by_tape = bytes != NULL && memmem(bytes, (size_t)size, "buster tape", 11) != NULL;
+        const bool has_debug = bytes != NULL && memmem(bytes, (size_t)size, ".debug_info", 11) != NULL;
+        bool passed = status == 0 && lines == 0 && (side == 1 || (by_tape && has_debug));
+        if (passed && side == 0)
+        {
+            passed = tape_test_call(bytes, size, "preprocessed input, -g -MD", 5, 6);
+        }
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: preprocessed input, %s: status %d, the object %s, %u lines of the tape path's reasons%s\n", side == 0 ? "-g -MD" : "-MD (--no-tape)", status,
+                    bytes == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, has_debug ? "" : ", without debug sections");
+        }
+        free(bytes);
+        ok = ok && passed;
+    }
+    if (ok)
+    {
+        uint64_t tape_size = 0;
+        uint64_t full_size = 0;
+        uint8_t* const tape_bytes = tape_test_read(tape_rule, &tape_size);
+        uint8_t* const full_bytes = tape_test_read(full_rule, &full_size);
+        ok = tape_bytes != NULL && full_bytes != NULL && tape_size == full_size && memcmp(tape_bytes, full_bytes, (size_t)tape_size) == 0;
+        if (!ok)
+        {
+            fprintf(stderr, "test-tape: preprocessed input, -MD: the rule isn't the full pipeline's: \"%.*s\" against \"%.*s\"\n", (int)tape_size,
+                    tape_bytes != NULL ? (const char*)tape_bytes : "", (int)full_size, full_bytes != NULL ? (const char*)full_bytes : "");
+        }
+        free(tape_bytes);
+        free(full_bytes);
+    }
+    // An assembly (.S) input: the driver-assembler's object (the loader runs it), and no tape bail line, since
+    // the gate never tries the path for it.
+    char assembly[96];
+    char assembly_object[96];
+    snprintf(assembly, sizeof(assembly), "%s/a.S", directory);
+    snprintf(assembly_object, sizeof(assembly_object), "%s/a.o", directory);
+    static const char assembly_text[] = ".globl run\n.text\nrun:\n mov $5, %rax\n ret\n";
+    bool passed = ok && tape_test_write(assembly, assembly_text, sizeof(assembly_text) - 1);
+    if (passed)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", assembly, (char*)"-o", assembly_object, NULL };
+        (void)unlink(assembly_object);
+        const int status = tape_test_driver_at(arguments, 5, tape_log, directory, NULL, NULL);
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        uint64_t size = 0;
+        uint8_t* const bytes = tape_test_read(assembly_object, &size);
+        const bool by_tape = bytes != NULL && memmem(bytes, (size_t)size, "buster tape", 11) != NULL;
+        passed = status == 0 && bytes != NULL && !by_tape && lines == 0;
+        if (passed)
+        {
+            passed = tape_test_call(bytes, size, "preprocessed input, a .S unit", 999, 5);
+        }
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: preprocessed input, a .S unit: status %d, the object %s, %u lines of the tape path's reasons\n", status,
+                    bytes == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines);
+        }
+        free(bytes);
+    }
+    (void)unlink(source);
+    (void)unlink(object);
+    (void)unlink(tape_rule);
+    (void)unlink(full_rule);
+    (void)unlink(assembly);
+    (void)unlink(assembly_object);
+    (void)rmdir(directory);
+    return ok && passed;
+}
+
 // -fcommon and -fvisibility= (#4251): the path takes the commands and its symbols are clang's. With -fcommon a
 // tentative definition of external linkage is a common symbol, its alignment its value (an array of 40 bytes 16's, an
 // aligned one its attribute's), but a static one, a weak one, a thread-local one and one an initializer defines later.
@@ -17099,6 +17314,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_contraction(&paths, tape_log);
         driver = driver && tape_test_gate_options(&paths, tape_log);
         driver = driver && tape_test_standard_streams(tape_log);
+        driver = driver && tape_test_preprocessed(tape_log);
         driver = driver && tape_test_output_links(tape_log);
         driver = driver && tape_test_object_details(&paths, tape_log);
         driver = driver && tape_test_cleanup_exceptions(&paths, tape_log);

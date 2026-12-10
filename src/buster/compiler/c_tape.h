@@ -492,6 +492,11 @@ struct CTapeRequest
     // The plain unit's (#4733): the default warnings the command can't print, the full pipeline's own verdict for each
     // (BUSTER_C_TAPE_QUIET_*); a leave for those alone is no leave.
     uint32_t quiet_families;
+    // Already-preprocessed input (#4251, a `.i` by suffix, never `-x c`'s): no predefines, command-line macros or
+    // forced includes reach the front, no builtin macro is registered and no directive but a line marker, `#line`
+    // and `#pragma` is taken, as the full pipeline keeps a preprocessed unit's macro names as identifiers. The
+    // driver zeroes those fields where it sets this; the front gates them too, for a direct caller.
+    bool preprocessed;
 };
 
 // CTapeRequest.assemble's function: the template assembled by assembler.c's asm_assemble, on a scratch arena of the
