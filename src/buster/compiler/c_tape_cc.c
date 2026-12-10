@@ -10972,6 +10972,71 @@ static bool tape_cc_switch_group(TapeCC* cc, const TapeCase* cases, uint32_t cou
     return emitted;
 }
 
+// A GNU case range (#4252, part 16: c_checker_driver_test.c's `case 0 ... 2:`, in main_unit_checker.c), at its `...`
+// after the low bound, whose value as a case's is `low`: the high bound, a constant read as a case's is, and a case of
+// each value past `low` up to it, at the case's place, appended here (the caller appends `low`'s), so that the dispatch
+// and the duplicates' check take them as they take a list of cases (an overlap is a duplicate, clang's error). The
+// bounds are compared as the promoted selector's type holds them. A range of more than 64 values, an empty one
+// (clang's warning, which the full pipeline counts for nothing), and in the -Wall variant one -Wpedantic speaks of
+// (clang's -Wc2y-extensions), leave; the stream's sink keeps one entry a case, and refuses.
+static __attribute__((noinline, cold)) void tape_cc_case_range(TapeCC* cc, const TapeControl* control, int64_t low)
+{
+    cc->pos += 1;
+    BUSTER_TAPE_STREAM_REFUSE(cc, "a case range");
+    if ((cc->request->wall_families & BUSTER_C_TAPE_WALL_PEDANTIC) != 0 && !cc->request->quiet)
+    {
+        tape_cc_bail(cc, "a case range, which -Wpedantic speaks of");
+    }
+    const uint32_t to = control->switch_class;
+    int64_t high = low;
+    TapeValue constant = { 0 };
+    if (tape_cc_constant(cc, &constant))
+    {
+        const uint32_t from = tape_cc_class(cc, constant.type);
+        if (constant.kind != TAPE_VALUE_IMM || !tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER))
+        {
+            tape_cc_bail(cc, "an expression that isn't an integer constant where one is needed");
+        }
+        else
+        {
+            high = tape_imm_normalize(from, constant.imm);
+            if (tape_class_sizes[from] > tape_class_sizes[to] && tape_imm_normalize(to, high) != high)
+            {
+                tape_cc_bail_warning(cc, "case value conversion at a switch");
+            }
+        }
+    }
+    // Each bound as a key that orders as the promoted type does: its width's bits, a signed type's biased by its sign.
+    const bool wide = (control->c >> 24) != 0;
+    const bool is_unsigned = to == TAPE_CLASS_U32 || to == TAPE_CLASS_U64;
+    const uint64_t mask = wide ? UINT64_MAX : UINT64_C(0xffffffff);
+    const uint64_t bias = is_unsigned ? 0u : wide ? UINT64_C(1) << 63 : UINT64_C(1) << 31;
+    const uint64_t low_key = ((uint64_t)low + bias) & mask;
+    const uint64_t high_key = ((uint64_t)high + bias) & mask;
+    if (high_key < low_key)
+    {
+        tape_cc_bail(cc, "an empty case range");
+    }
+    else if (high_key - low_key > 63u)
+    {
+        tape_cc_bail(cc, "a case range of more than 64 values");
+    }
+    else if (cc->case_count + (uint32_t)(high_key - low_key) >= cc->case_capacity)
+    {
+        tape_cc_bail(cc, "a function with too many cases for the path");
+    }
+    else
+    {
+        const uint32_t offset = tape_cc_here(cc);
+        for (uint64_t k = 1; k <= high_key - low_key; k += 1)
+        {
+            const int64_t value = (int64_t)((uint64_t)low + k);
+            cc->cases[cc->case_count] = (TapeCase){ .value = wide ? value : (int32_t)value, .offset = offset };
+            cc->case_count += 1;
+        }
+    }
+}
+
 // Sort only a completed switch's keys, preserving its dispatch order and the enclosing switches' cases. A
 // bottom-up merge bounds the work even when the keys have the same low bits or were written in reverse order.
 // A key is its two halves in two columns (a narrower switch's high column is all zero), sorted by the high half
@@ -14807,7 +14872,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                         }
                         if (tape_cc_peek(cc, 0) == TAPE_ELLIPSIS)
                         {
-                            tape_cc_bail(cc, "a case range");
+                            tape_cc_case_range(cc, control, value);
                         }
                         tape_cc_expect(cc, TAPE_COLON, "expected : after a case");
                     }

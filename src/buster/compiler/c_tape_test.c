@@ -12428,6 +12428,19 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
           "a number or literal the front doesn't take" },
         { "an imaginary _Float16 constant", "-march=x86-64-v4", true, "_Float16 _Complex f(void) { return 1.0f16i; }\n",
           "a number or literal the front doesn't take" },
+        { "a case range overlapping a case (clang's error)", "-march=x86-64-v4", true,
+          "int f(int x) { switch (x) { case 1 ... 3: return 1; case 3: return 2; default: return 0; } }\n", "duplicate case value" },
+        { "two overlapping case ranges (clang's error)", "-march=x86-64-v4", true,
+          "int f(long x) { switch (x) { case -5 ... 0: return 1; case -1 ... 4: return 2; default: return 0; } }\n", "duplicate case value" },
+        { "an empty case range (clang's warning)", "-march=x86-64-v4", true, "int f(int x) { switch (x) { case 3 ... 1: return 1; default: return 0; } }\n",
+          "an empty case range" },
+        { "a case range empty in an unsigned switch, whose -1 is its type's largest", "-march=x86-64-v4", true,
+          "int f(unsigned x) { switch (x) { case -1 ... 1: return 1; default: return 0; } }\n", "an empty case range" },
+        { "a case range of 65 values", "-march=x86-64-v4", true, "int f(int x) { switch (x) { case 0 ... 64: return 1; default: return 0; } }\n",
+          "a case range of more than 64 values" },
+        { "a case range of 64 values", "-march=x86-64-v4", true, "int f(int x) { switch (x) { case 0 ... 63: return 1; default: return 0; } }\n", NULL },
+        { "a case range whose high bound isn't a constant", "-march=x86-64-v4", true,
+          "int f(int x, int y) { switch (x) { case 0 ... y: return 1; default: return 0; } }\n", "an expression that isn't a constant where one is needed" },
         { "__builtin_bitreverse32 of a double (clang converts it)", "-march=x86-64-v4", true,
           "unsigned f(double d) { return __builtin_bitreverse32(d); }\n", "a bit builtin of a value that isn't an integer" },
         { "a naked function's operand of an external object (the path reaches one through the GOT)", "-march=x86-64-v4", true,
@@ -12618,6 +12631,8 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
 #define BUSTER_TAPE_TEST_ZERO "struct zero { int n; int items[0]; };\nint count(struct zero* z) { return z->n; }\n"
 #define BUSTER_TAPE_TEST_ADDRESS "int value; int check(void) { return &value == 0; }\n"
 #define BUSTER_TAPE_TEST_RANGE "int items[3] = { [0 ... 2] = 1 };\n"
+#define BUSTER_TAPE_TEST_CASE_RANGE "int tens(int x) { switch (x) { case 10 ... 19: return 1; default: return 0; } }\n"
+#define BUSTER_TAPE_TEST_IMAGINARY "double _Complex turned(double x) { return x * 1.0i; }\n"
 #define BUSTER_TAPE_TEST_BIGFRAME "int frame(void) { char buffer[64]; buffer[0] = 1; return buffer[0]; }\n"
 #define BUSTER_TAPE_TEST_EMPTY "struct empty { };\n"
 #define BUSTER_TAPE_TEST_TYPEDEF "int twice(int x) { typedef int number; return x + x; }\n"
@@ -12691,6 +12706,12 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
         { { "-Wgnu" }, BUSTER_TAPE_TEST_RANGE, 1 },
         { { "-Wgnu-designator" }, BUSTER_TAPE_TEST_RANGE, 1 },
         { { "-Wpedantic" }, BUSTER_TAPE_TEST_RANGE, 0 },
+        // A case range and an imaginary constant (#4252): -Wpedantic speaks of each (clang's -Wc2y-extensions and
+        // -Wgnu-imaginary-constant), so its -Wall variant leaves them; -Wall's takes them.
+        { { "-Wall" }, BUSTER_TAPE_TEST_CASE_RANGE, 0 },
+        { { "-Wpedantic" }, BUSTER_TAPE_TEST_CASE_RANGE, 1 },
+        { { "-Wall" }, BUSTER_TAPE_TEST_IMAGINARY, 0 },
+        { { "-Wpedantic" }, BUSTER_TAPE_TEST_IMAGINARY, 1 },
         // The driver options with a value (#4648): the full pipeline prints nothing for them, a big frame included.
         { { "-Wframe-larger-than=16" }, BUSTER_TAPE_TEST_CLEAN, 0 },
         { { "-Wframe-larger-than=16" }, BUSTER_TAPE_TEST_BIGFRAME, 0 },
@@ -12714,6 +12735,8 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
 #undef BUSTER_TAPE_TEST_ZERO
 #undef BUSTER_TAPE_TEST_ADDRESS
 #undef BUSTER_TAPE_TEST_RANGE
+#undef BUSTER_TAPE_TEST_CASE_RANGE
+#undef BUSTER_TAPE_TEST_IMAGINARY
 #undef BUSTER_TAPE_TEST_BIGFRAME
 #undef BUSTER_TAPE_TEST_EMPTY
 #undef BUSTER_TAPE_TEST_TYPEDEF
@@ -12836,6 +12859,9 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
         { "GNU's imaginary constants of each real type and suffix order: sums, products by reals, conversions, conditions, parts",
           "tests/tape/selfhost/imaginary.c", 1, INT64_C(-6013765238659478868) },
         { "the same of another seed", "tests/tape/selfhost/imaginary.c", -7, INT64_C(4195568272471370894) },
+        { "GNU case ranges in switches of every width and signedness, dense and sparse, nested, with fallthrough", "tests/tape/selfhost/case-ranges.c", 1,
+          INT64_C(1197981762086109516) },
+        { "the same of another seed", "tests/tape/selfhost/case-ranges.c", -7, INT64_C(-958979654036886229) },
         { "a pointer object's compare-exchange: a static record's member and a local's", "tests/tape/atomic-compare-exchange/pointer-object.c", 1, INT64_C(101116) },
         { "the same of another seed", "tests/tape/atomic-compare-exchange/pointer-object.c", 2, INT64_C(102216) },
     };

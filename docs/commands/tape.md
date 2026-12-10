@@ -2640,6 +2640,13 @@ is one test where the code is hot, without a branch inside, and a cold function 
   in a constant expression it leaves (clang folds it there), and so do an imaginary integer (GNU's `_Complex int`), an
   imaginary `_Float16` or `__float128`, and with `-Wpedantic` (`-Wgnu-imaginary-constant`) the `-Wall` variant.
   `tests/tape/selfhost/imaginary.c` runs by the driver.
+- **GNU case ranges** (#4252, part 16: `c_checker_driver_test.c`'s `case 0 ... 2:`, in `main_unit_checker.c`):
+  `tape_cc_case_range` reads the high bound as a case's value is read and appends a case of each value past the low
+  one at the case's place, so the dispatch (a table or compares) and the duplicates' check take them as a list of
+  cases; an overlap is a duplicate, clang's error. The bounds compare as the promoted selector's type holds them (in
+  an unsigned switch `-1 ... 1` is empty). A range of more than 64 values, an empty one (clang's warning; the full
+  pipeline counts it for nothing), the stream's sink (one entry a case) and, with `-Wpedantic` (clang's
+  `-Wc2y-extensions`), the `-Wall` variant leave. `tests/tape/selfhost/case-ranges.c` runs by the driver.
 - **`__builtin_bitreverse8`, `16`, `32` and `64`** (#4252, part 16: `c_check_builtin_bits.c`'s wide folds, in
   `main_unit_checker.c`, `main_unit_backend.c` and `c_checker_benchmark.c`; `tape_cc_builtin_bitreverse`): the argument
   converted to the builtin's `unsigned char`, `short`, `int` or `long`, whose type the result has, as clang's. A
