@@ -5852,6 +5852,20 @@ static void tape_cc_place_zero_static(TapeCompiled* compiled, TapeObjSym* symbol
 // A section holds const objects or others, never both (clang's section type conflict, tape_object_extra_section).
 // A definition without an initializer is defined here, as zeros, and not at the unit's end: a later one with an
 // initializer leaves (wider than clang, which takes it). Any other dotted name leaves.
+// Whether the initializer at the current token is a zero alone (`0`, `{ 0 }` or `{ }`), and then its tokens' count: a
+// section of zeros' object may have one (#4252: lane.c's BUSTER_START_DATA objects, `check_tier1_ready = 0`), as clang
+// takes any initializer of zeros there.
+static uint32_t tape_cc_zero_initializer(TapeCC* cc)
+{
+    const uint32_t first = tape_cc_peek(cc, 0);
+    const bool scalar = BUSTER_TAPE_KIND_INT(first) && cc->data[cc->pos] == 0;
+    const bool braced_zero = first == TAPE_LBRACE && BUSTER_TAPE_KIND_INT(tape_cc_peek(cc, 1)) && cc->data[cc->pos + 1u] == 0 && tape_cc_peek(cc, 2) == TAPE_RBRACE;
+    const bool empty = first == TAPE_LBRACE && tape_cc_peek(cc, 1) == TAPE_RBRACE;
+    const uint32_t count = scalar ? 1u : braced_zero ? 3u : empty ? 2u : 0u;
+    const uint32_t after = count != 0 ? tape_cc_peek(cc, count) : TAPE_EOF;
+    return after == TAPE_SEMI || after == TAPE_COMMA ? count : 0u;
+}
+
 static __attribute__((noinline, cold)) bool tape_cc_define_placed(TapeCC* cc, uint32_t sym, uint32_t type, bool is_const, bool initialized, uint32_t wanted_align)
 {
     TapeCompiled* const compiled = cc->compiled;
@@ -5885,12 +5899,18 @@ static __attribute__((noinline, cold)) bool tape_cc_define_placed(TapeCC* cc, ui
         {
             tape_cc_bail(cc, "a section the path doesn't place an object in");
         }
-        else if (zeros && initialized)
+        else if (zeros && initialized && tape_cc_zero_initializer(cc) == 0)
         {
             tape_cc_bail(cc, "an initialized object in a section of zeros");
         }
         else
         {
+            if (zeros && initialized)
+            {
+                // A zero's initializer: the object is as one without (#4252).
+                cc->pos += tape_cc_zero_initializer(cc);
+                initialized = false;
+            }
             const bool flexible = cls == TAPE_CLASS_ARRAY && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0;
             const uint32_t size = flexible ? 0u : tape_cc_size(cc, type);
             const uint32_t align = tape_cc_object_align(cc, type, cls, size, wanted_align);

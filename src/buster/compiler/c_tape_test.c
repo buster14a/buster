@@ -12394,6 +12394,10 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
           "__attribute__((naked)) void f(void) { __asm__(\"\" : : \"r\"(5)); __asm__(\"ret\"); }\n", "a naked function's asm operand that isn't an integer constant" },
         // A naked function's operands of symbols (#4252, c_tape_debug_test.c's probe): the path takes those clang addresses
         // PC-relative, by the template's PC-relative fields alone; the others leave.
+        { "an object in a section of zeros with a nonzero initializer (clang's error)", "-march=x86-64-v4", true,
+          "static __attribute__((section(\".bss.ones\"))) int one = 1;\nint *f(void) { return &one; }\n", "an initialized object in a section of zeros" },
+        { "an object in a section of zeros with a zero's initializer that isn't a zero's token", "-march=x86-64-v4", true,
+          "static __attribute__((section(\".bss.ones\"))) int one = 1 - 1;\nint *f(void) { return &one; }\n", "an initialized object in a section of zeros" },
         { "an intrinsic header's function after a file-scope floating-point pragma", "-march=x86-64-v4", true,
           "#include <immintrin.h>\n#pragma STDC FENV_ACCESS ON\nfloat f(void) { return _mm_cvtss_f32(_mm_add_ps(_mm_set1_ps(1.0f), _mm_set1_ps(2.0f))); }\n",
           "an intrinsic header's function used in a unit with a file-scope floating-point pragma" },
@@ -12810,6 +12814,8 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
         { "overflow builtins of 128-bit operands into every narrower width and a _Bool, and of narrower ones into a _Bool", "tests/tape/selfhost/overflow-narrow.c", 1,
           INT64_C(4902305363965105668) },
         { "the same of another seed", "tests/tape/selfhost/overflow-narrow.c", -7, INT64_C(4108552794776614170) },
+        { "objects in a section of zeros with an initializer of a zero alone, and one without", "tests/tape/selfhost/zero-sections.c", 1, INT64_C(109) },
+        { "the same of another seed", "tests/tape/selfhost/zero-sections.c", -7, INT64_C(-63) },
         { "a pointer object's compare-exchange: a static record's member and a local's", "tests/tape/atomic-compare-exchange/pointer-object.c", 1, INT64_C(101116) },
         { "the same of another seed", "tests/tape/atomic-compare-exchange/pointer-object.c", 2, INT64_C(102216) },
     };
