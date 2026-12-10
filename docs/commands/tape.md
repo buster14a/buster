@@ -1041,7 +1041,14 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   comparison (a NaN's among them) and conversion, static initializers and
   `++`/`--` through pointers. Planted faults (a parameter's, an argument's and
   `va_arg`'s stack alignment, the parameters' registers swapped, the save
-  area's end, a result read from xmm1) each failed a mixed pair. A
+  area's end, a result read from xmm1) each failed a mixed pair. The
+  packed-record inputs (#4696, #4697) lay out packed and `#pragma pack(1)`
+  records with zero-width bit-fields, which round the next member up to
+  their type's alignment there too, and pass and return records that hold
+  a packed or `#pragma pack(2)` record: memory's where one of its members
+  lands off its type's alignment counted from the outermost record (a packed
+  `int` at 1, 2 or 6, a packed `double` at 3 or 4, an array's second
+  element), registers where all land at theirs. A
   matching mistake in both tape objects therefore cannot conceal an ABI
   disagreement.
 

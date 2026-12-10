@@ -5994,7 +5994,10 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_packed_bitfield(TapeCC* 
     uint32_t offset = 0;
     if (width == 0)
     {
-        f->bits = (f->bits + 7u) & ~UINT64_C(7);
+        // A zero-width bit-field rounds the next member up to its type's alignment, packed or not, as clang lays it out
+        // (#4696); the record's alignment stays the packing's.
+        const uint64_t unit_bits = (uint64_t)tape_cc_align(cc, *type) * 8u;
+        f->bits = (f->bits + unit_bits - 1u) / unit_bits * unit_bits;
     }
     else
     {
@@ -6037,6 +6040,50 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_packed_bitfield(TapeCC* 
     return offset;
 }
 
+// The strictest alignment a member of a record needs at any depth: a member's type's (an array's element's, an aligned
+// view's original type's, as clang reads a canonical type; a bit-field needs none), and an inner record's members'.
+// Where it is above the record's own (a packed record's, one #pragma pack lays out, or one that holds such a record),
+// the record at an offset that is a multiple of its own alignment can still hold a member off its type's (#4697).
+// The inner records wait on a list rather than in a recursion; past its room (records nested past any real one's
+// depth) the answer is the strictest any type has, 16.
+static __attribute__((noinline, cold)) uint32_t tape_cc_record_natural_align(const TapeCC* cc, uint32_t type)
+{
+    uint32_t pending[32];
+    uint32_t waiting = 1;
+    uint32_t natural = 1;
+    pending[0] = type;
+    while (waiting != 0)
+    {
+        waiting -= 1;
+        const TapeType* const record = cc->types + (pending[waiting] >> BUSTER_TAPE_TYPE_SHIFT);
+        for (uint32_t m = 0; m < record->count; m += 1)
+        {
+            uint32_t member = cc->members[record->first + m].type;
+            uint32_t cls = tape_cc_class(cc, member);
+            const uint32_t need = cls == TAPE_CLASS_BITFIELD ? 1u : tape_cc_view_natural_align(cc, member);
+            natural = need > natural ? need : natural;
+            while (cls == TAPE_CLASS_ARRAY)
+            {
+                member = cc->types[member >> BUSTER_TAPE_TYPE_SHIFT].inner;
+                cls = tape_cc_class(cc, member);
+            }
+            if (cls == TAPE_CLASS_RECORD && cc->types[member >> BUSTER_TAPE_TYPE_SHIFT].count != 0)
+            {
+                if (waiting < sizeof(pending) / sizeof(pending[0]))
+                {
+                    pending[waiting] = member;
+                    waiting += 1;
+                }
+                else
+                {
+                    natural = 16;
+                }
+            }
+        }
+    }
+    return natural;
+}
+
 // The classes of the quarters a member of `type` at `offset` covers, merged into `abi` (two bits a quarter of the
 // first 16 bytes). False where the member makes the record one for memory.
 static bool tape_cc_abi_merge(const TapeCC* cc, uint8_t* abi, uint32_t type, uint32_t offset)
@@ -6063,10 +6110,14 @@ static bool tape_cc_abi_merge(const TapeCC* cc, uint8_t* abi, uint32_t type, uin
         else if (cls == TAPE_CLASS_RECORD)
         {
             const uint32_t inner = cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].abi;
-            if (inner == BUSTER_TAPE_ABI_MEMORY || (at & 3u) != 0)
+            // A member of the inner record off its type's alignment at this offset from the outermost record is
+            // memory's, as clang's classify finds each member at its offset from there (#4697): a packed record's
+            // `int` at an offset of 2 or 6, a packed double at 4.
+            const bool unaligned = inner != BUSTER_TAPE_ABI_MEMORY && (at & 15u) != 0 && (at & (tape_cc_record_natural_align(cc, type) - 1u)) != 0;
+            if (inner == BUSTER_TAPE_ABI_MEMORY || unaligned || (at & 3u) != 0)
             {
-                // A record at an odd offset holds only bytes and shorts: integer quarters.
-                if (inner == BUSTER_TAPE_ABI_MEMORY)
+                // A record at an odd offset, its members at theirs, holds only bytes and shorts: integer quarters.
+                if (inner == BUSTER_TAPE_ABI_MEMORY || unaligned)
                 {
                     ok = false;
                 }
