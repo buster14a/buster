@@ -6,6 +6,7 @@
 
 #include <limits.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
@@ -17,7 +18,25 @@
 #define BUSTER_LD_FILE_CACHE_MAX_ENTRIES 16384u
 #define BUSTER_LD_LINK_LRU_CAPACITY 16u
 #define BUSTER_LD_MAX_PATCH_OBJECTS 16u
+#define BUSTER_LD_MAX_LANES 64u
+#define BUSTER_LD_POOL_SLOTS 16u
+#define BUSTER_LD_POOL_MAX_BYTES (256ull << 20)
+#define BUSTER_LD_READ_TILE_BYTES (64ull << 10)
+#define BUSTER_LD_READ_TILE_PAGES 16u
+#define BUSTER_LD_HASH_FAST_THRESHOLD (1ull << 20)
+#define BUSTER_LD_OVERLAY_MAX_DIRTY_BYTES (4ull << 20)
+#define BUSTER_LD_MAX_SPARSE_DIRTY_PAGES 256u
+#define BUSTER_LD_DEBUG_TILE_BYTES (256ull << 10)
+#define BUSTER_LD_STAT_PARALLEL_THRESHOLD 16u
+#define DAEMON_RCMP_MODE_L2_SPARSE 0u
+#define DAEMON_RCMP_MODE_READ_ONLY 1u
+#define DAEMON_RCMP_MODE_SHIFTED_TILES 2u
 #define DAEMON_FLOW_STAT 100u
+#define DAEMON_FLOW_READ_CMP 101u
+#define DAEMON_FLOW_CMP_RANGES 102u
+#define DAEMON_FLOW_PATCH_ATOMS 103u
+#define DAEMON_FLOW_PATCH_DEBUG 104u
+#define DAEMON_FLOW_HASH_CHUNKS 105u
 
 typedef enum DaemonRequestKind
 {
@@ -209,7 +228,7 @@ static bool buster_ld_client_request(const char* socket_path, DaemonRequestKind 
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Thread-safe mapped file cache
+// Thread-safe mapped file cache & warm buffer pool
 // ---------------------------------------------------------------------------------------------------------------------
 
 typedef struct DaemonFileEntry DaemonFileEntry;
@@ -218,15 +237,25 @@ struct DaemonFileEntry
     uint64_t dev;
     uint64_t ino;
     uint64_t size;
+    uint64_t capacity;
     int64_t mtime_sec;
     int64_t mtime_nsec;
     uint8_t* bytes;
+    uint8_t* tile_hashes;
+    uint32_t tile_hash_count;
     uint32_t pin_count;
     bool retired;
     uint64_t generation;
     DaemonFileEntry* hash_next;
     DaemonFileEntry* lru_prev;
     DaemonFileEntry* lru_next;
+};
+
+typedef struct DaemonPoolBuffer DaemonPoolBuffer;
+struct DaemonPoolBuffer
+{
+    uint8_t* bytes;
+    uint64_t capacity;
 };
 
 typedef struct DaemonFileCache DaemonFileCache;
@@ -241,6 +270,9 @@ struct DaemonFileCache
     uint32_t entry_count;
     uint64_t total_bytes;
     uint64_t generation;
+    DaemonPoolBuffer pool[BUSTER_LD_POOL_SLOTS];
+    uint32_t pool_count;
+    uint64_t pool_bytes;
 };
 
 static uint64_t daemon_hash_identity(uint64_t dev, uint64_t ino)
@@ -270,6 +302,103 @@ static bool daemon_file_cache_init(DaemonFileCache* cache)
         }
     }
     return ok;
+}
+
+static void daemon_file_cache_buf_recycle_locked(DaemonFileCache* cache, uint8_t* bytes, uint64_t capacity)
+{
+    if (bytes != 0)
+    {
+        if (cache->buckets != 0 && capacity != 0 && cache->pool_count < BUSTER_LD_POOL_SLOTS &&
+            capacity <= BUSTER_LD_POOL_MAX_BYTES && cache->pool_bytes <= BUSTER_LD_POOL_MAX_BYTES - capacity)
+        {
+            cache->pool[cache->pool_count++] = (DaemonPoolBuffer){
+                .bytes = bytes,
+                .capacity = capacity,
+            };
+            cache->pool_bytes += capacity;
+        }
+        else
+        {
+            free(bytes);
+        }
+    }
+}
+
+static void daemon_file_cache_buf_recycle(DaemonFileCache* cache, uint8_t* bytes, uint64_t capacity)
+{
+    if (bytes != 0)
+    {
+        if (cache->buckets != 0)
+        {
+            pthread_mutex_lock(&cache->mutex);
+            daemon_file_cache_buf_recycle_locked(cache, bytes, capacity);
+            pthread_mutex_unlock(&cache->mutex);
+        }
+        else
+        {
+            free(bytes);
+        }
+    }
+}
+
+static uint8_t* daemon_file_cache_buf_checkout(DaemonFileCache* cache, uint64_t min_bytes, uint64_t* out_cap)
+{
+    uint8_t* buf = 0;
+    uint64_t cap = 0;
+    if (min_bytes != 0)
+    {
+        if (cache->buckets != 0)
+        {
+            pthread_mutex_lock(&cache->mutex);
+            uint32_t best = UINT32_MAX;
+            const uint64_t max_cap = min_bytes < 65536ull ? 65536ull : (min_bytes <= (UINT64_MAX >> 2) ? (min_bytes << 2) : UINT64_MAX);
+            for (uint32_t i = 0; i < cache->pool_count; i += 1)
+            {
+                const uint64_t pc = cache->pool[i].capacity;
+                if (pc >= min_bytes && pc <= max_cap && (best == UINT32_MAX || pc < cache->pool[best].capacity))
+                {
+                    best = i;
+                }
+            }
+            if (best != UINT32_MAX)
+            {
+                buf = cache->pool[best].bytes;
+                cap = cache->pool[best].capacity;
+                cache->pool_count -= 1;
+                cache->pool[best] = cache->pool[cache->pool_count];
+                cache->pool[cache->pool_count] = (DaemonPoolBuffer){ 0 };
+                cache->pool_bytes -= cap;
+            }
+            pthread_mutex_unlock(&cache->mutex);
+        }
+        if (buf == 0)
+        {
+            uint64_t alloc_cap = min_bytes;
+            if (min_bytes >= 65536ull && min_bytes <= (UINT64_MAX - (min_bytes >> 4) - 4096ull))
+            {
+                alloc_cap = (min_bytes + (min_bytes >> 4) + 4095ull) & ~4095ull;
+            }
+            if (alloc_cap >= (2ull << 20))
+            {
+                alloc_cap = (alloc_cap + ((2ull << 20) - 1ull)) & ~((2ull << 20) - 1ull);
+                void* aligned_buf = 0;
+                if (posix_memalign(&aligned_buf, 2ull << 20, alloc_cap) == 0 && aligned_buf != 0)
+                {
+                    buf = aligned_buf;
+#ifdef MADV_HUGEPAGE
+                    madvise(buf, alloc_cap, MADV_HUGEPAGE);
+#endif
+                }
+            }
+            if (buf == 0)
+            {
+                buf = malloc(alloc_cap);
+            }
+            cap = buf != 0 ? alloc_cap : 0ull;
+        }
+    }
+    *out_cap = cap;
+    return buf;
 }
 
 static void daemon_file_cache_lru_remove(DaemonFileCache* cache, DaemonFileEntry* entry)
@@ -325,12 +454,19 @@ static void daemon_file_cache_hash_unlink(DaemonFileCache* cache, DaemonFileEntr
     }
 }
 
-static void daemon_file_cache_destroy_entry(DaemonFileEntry* entry)
+static void daemon_file_cache_destroy_entry(DaemonFileCache* cache, DaemonFileEntry* entry, bool recycle)
 {
-    if (entry->bytes != 0)
+    if (recycle && cache != 0)
+    {
+        daemon_file_cache_buf_recycle_locked(cache, entry->bytes, entry->capacity);
+    }
+    else if (entry->bytes != 0)
     {
         free(entry->bytes);
     }
+    free(entry->tile_hashes);
+    entry->tile_hashes = 0;
+    entry->tile_hash_count = 0;
     free(entry);
 }
 
@@ -361,7 +497,7 @@ static void daemon_file_cache_evict_locked(DaemonFileCache* cache)
             daemon_file_cache_hash_unlink(cache, cur);
             cache->entry_count -= 1;
             cache->total_bytes -= cur->size;
-            daemon_file_cache_destroy_entry(cur);
+            daemon_file_cache_destroy_entry(cache, cur, true);
         }
         cur = prev;
     }
@@ -410,7 +546,7 @@ static void daemon_file_cache_unpin_locked(DaemonFileCache* cache, DaemonFileEnt
                 }
                 link = &(*link)->hash_next;
             }
-            daemon_file_cache_destroy_entry(entry);
+            daemon_file_cache_destroy_entry(cache, entry, true);
         }
     }
 }
@@ -423,6 +559,208 @@ static void daemon_file_cache_unpin(DaemonFileCache* cache, DaemonFileEntry* ent
         daemon_file_cache_unpin_locked(cache, entry);
         pthread_mutex_unlock(&cache->mutex);
     }
+}
+
+static void daemon_file_cache_refresh_mtime(DaemonFileCache* cache, DaemonFileEntry* entry, uint64_t dev, uint64_t ino, int64_t mtime_sec, int64_t mtime_nsec)
+{
+    if (entry != 0 && cache->buckets != 0)
+    {
+        pthread_mutex_lock(&cache->mutex);
+        if (!entry->retired && entry->dev == dev && entry->ino == ino)
+        {
+            entry->mtime_sec = mtime_sec;
+            entry->mtime_nsec = mtime_nsec;
+        }
+        pthread_mutex_unlock(&cache->mutex);
+    }
+}
+
+static bool daemon_file_cache_entry_is_exclusive(DaemonFileCache* cache, const DaemonFileEntry* entry)
+{
+    bool excl = false;
+    if (entry != 0 && cache->buckets != 0)
+    {
+        pthread_mutex_lock(&cache->mutex);
+        excl = !entry->retired && entry->pin_count == 1u;
+        pthread_mutex_unlock(&cache->mutex);
+    }
+    return excl;
+}
+
+static void daemon_file_cache_update_in_place(DaemonFileCache* cache, DaemonFileEntry* entry, uint64_t fdev, uint64_t fino, int64_t fsec, int64_t fnsec)
+{
+    if (entry != 0 && cache->buckets != 0)
+    {
+        pthread_mutex_lock(&cache->mutex);
+        if (!entry->retired)
+        {
+            if (entry->dev != fdev || entry->ino != fino)
+            {
+                DaemonFileEntry* collide = daemon_file_cache_find_locked(cache, fdev, fino);
+                if (collide != 0 && collide != entry)
+                {
+                    daemon_file_cache_lru_remove(cache, collide);
+                    daemon_file_cache_hash_unlink(cache, collide);
+                    cache->entry_count -= 1;
+                    cache->total_bytes -= collide->size;
+                    if (collide->pin_count == 0)
+                    {
+                        daemon_file_cache_destroy_entry(cache, collide, true);
+                    }
+                    else
+                    {
+                        collide->retired = true;
+                        collide->hash_next = cache->retired_head;
+                        cache->retired_head = collide;
+                    }
+                }
+                daemon_file_cache_hash_unlink(cache, entry);
+                entry->dev = fdev;
+                entry->ino = fino;
+                const uint32_t slot = (uint32_t)(daemon_hash_identity(fdev, fino) & (cache->bucket_count - 1u));
+                entry->hash_next = cache->buckets[slot];
+                cache->buckets[slot] = entry;
+            }
+            entry->mtime_sec = fsec;
+            entry->mtime_nsec = fnsec;
+            cache->generation += 1;
+            entry->generation = cache->generation;
+            daemon_file_cache_lru_remove(cache, entry);
+            daemon_file_cache_lru_push_front(cache, entry);
+        }
+        pthread_mutex_unlock(&cache->mutex);
+    }
+}
+
+static void daemon_hash_slice_128(const uint8_t* bytes, uint64_t len, uint8_t out[BUSTER_EXECUTABLE_BUILD_ID_BYTES])
+{
+    ExecutableHash h;
+    executable_hash_begin(&h);
+    if (len != 0)
+    {
+        executable_hash_bytes(&h, bytes, len);
+    }
+    executable_hash_end(&h, out);
+}
+
+static const uint8_t* daemon_file_cache_get_tile_hashes(DaemonFileCache* cache, const DaemonFileEntry* entry, uint32_t expect_count)
+{
+    const uint8_t* res = 0;
+    if (entry != 0 && cache->buckets != 0)
+    {
+        pthread_mutex_lock(&cache->mutex);
+        if (entry->tile_hashes != 0 && entry->tile_hash_count == expect_count)
+        {
+            res = entry->tile_hashes;
+        }
+        pthread_mutex_unlock(&cache->mutex);
+    }
+    return res;
+}
+
+static uint32_t daemon_file_cache_tile_hash_count(DaemonFileCache* cache, const DaemonFileEntry* entry)
+{
+    uint32_t cnt = 0;
+    if (entry != 0 && cache->buckets != 0)
+    {
+        pthread_mutex_lock(&cache->mutex);
+        if (!entry->retired && entry->tile_hashes != 0)
+        {
+            cnt = entry->tile_hash_count;
+        }
+        pthread_mutex_unlock(&cache->mutex);
+    }
+    return cnt;
+}
+
+static void daemon_file_cache_install_tile_hashes(DaemonFileCache* cache, DaemonFileEntry* entry, uint8_t* hashes, uint32_t count)
+{
+    if (hashes != 0)
+    {
+        bool adopted = false;
+        if (entry != 0 && cache->buckets != 0)
+        {
+            pthread_mutex_lock(&cache->mutex);
+            if (entry->tile_hashes == 0)
+            {
+                entry->tile_hashes = hashes;
+                entry->tile_hash_count = count;
+                adopted = true;
+            }
+            pthread_mutex_unlock(&cache->mutex);
+        }
+        if (!adopted)
+        {
+            free(hashes);
+        }
+    }
+}
+
+static void daemon_file_cache_set_tile_hash(DaemonFileCache* cache, DaemonFileEntry* entry, uint32_t tile_idx, const uint8_t digest[BUSTER_EXECUTABLE_BUILD_ID_BYTES])
+{
+    if (entry != 0 && cache->buckets != 0)
+    {
+        pthread_mutex_lock(&cache->mutex);
+        if (!entry->retired && entry->tile_hashes != 0 && tile_idx < entry->tile_hash_count)
+        {
+            memcpy(entry->tile_hashes + (uint64_t)tile_idx * BUSTER_EXECUTABLE_BUILD_ID_BYTES, digest, BUSTER_EXECUTABLE_BUILD_ID_BYTES);
+        }
+        pthread_mutex_unlock(&cache->mutex);
+    }
+}
+
+static DaemonFileEntry* daemon_file_cache_adopt(DaemonFileCache* cache, uint64_t fdev, uint64_t fino, uint64_t map_size, uint64_t cap, int64_t fsec, int64_t fnsec, uint8_t* buf, bool pin_ref)
+{
+    DaemonFileEntry* result = 0;
+    DaemonFileEntry* fresh = buf != 0 && map_size != 0 ? calloc(1, sizeof(*fresh)) : 0;
+    if (fresh == 0)
+    {
+        daemon_file_cache_buf_recycle(cache, buf, cap);
+    }
+    else
+    {
+        pthread_mutex_lock(&cache->mutex);
+        DaemonFileEntry* existing = daemon_file_cache_find_locked(cache, fdev, fino);
+        if (existing != 0)
+        {
+            daemon_file_cache_lru_remove(cache, existing);
+            daemon_file_cache_hash_unlink(cache, existing);
+            cache->entry_count -= 1;
+            cache->total_bytes -= existing->size;
+            if (existing->pin_count == 0)
+            {
+                daemon_file_cache_destroy_entry(cache, existing, true);
+            }
+            else
+            {
+                existing->retired = true;
+                existing->hash_next = cache->retired_head;
+                cache->retired_head = existing;
+            }
+        }
+        cache->generation += 1;
+        *fresh = (DaemonFileEntry){
+            .dev = fdev,
+            .ino = fino,
+            .size = map_size,
+            .capacity = cap,
+            .mtime_sec = fsec,
+            .mtime_nsec = fnsec,
+            .bytes = buf,
+            .pin_count = pin_ref ? 1u : 0u,
+            .generation = cache->generation,
+        };
+        const uint32_t slot = (uint32_t)(daemon_hash_identity(fdev, fino) & (cache->bucket_count - 1u));
+        fresh->hash_next = cache->buckets[slot];
+        cache->buckets[slot] = fresh;
+        daemon_file_cache_lru_push_front(cache, fresh);
+        cache->entry_count += 1;
+        cache->total_bytes += map_size;
+        daemon_file_cache_evict_locked(cache);
+        result = fresh;
+        pthread_mutex_unlock(&cache->mutex);
+    }
+    return result;
 }
 
 static bool daemon_read_file_exact(int fd, uint8_t* dst, uint64_t size, int* error)
@@ -450,6 +788,86 @@ static bool daemon_read_file_exact(int fd, uint8_t* dst, uint64_t size, int* err
         }
     }
     return ok;
+}
+
+static bool daemon_pread_exact(int fd, void* dst, uint64_t size, uint64_t offset)
+{
+    uint8_t* out = dst;
+    uint64_t done = 0;
+    bool ok = true;
+    while (ok && done < size)
+    {
+        const uint64_t rem = size - done;
+        const size_t chunk = rem > (64ull << 20) ? (64ull << 20) : (size_t)rem;
+        const ssize_t n = pread(fd, out + done, chunk, (off_t)(offset + done));
+        if (n > 0)
+        {
+            done += (uint64_t)n;
+        }
+        else if (n == 0 || errno != EINTR)
+        {
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+static bool daemon_pwrite_exact(int fd, const void* src, uint64_t size, uint64_t offset)
+{
+    const uint8_t* in = src;
+    uint64_t done = 0;
+    bool ok = true;
+    while (ok && done < size)
+    {
+        const uint64_t rem = size - done;
+        const size_t chunk = rem > (64ull << 20) ? (64ull << 20) : (size_t)rem;
+        const ssize_t n = pwrite(fd, in + done, chunk, (off_t)(offset + done));
+        if (n > 0)
+        {
+            done += (uint64_t)n;
+        }
+        else if (n == 0 || errno != EINTR)
+        {
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+static bool daemon_avx_bytes_equal(const uint8_t* a, const uint8_t* b, uint64_t len)
+{
+    uint64_t off = 0;
+    bool eq = true;
+    while (eq && off + 256 <= len)
+    {
+        const __m512i a0 = _mm512_loadu_si512(a + off);
+        const __m512i b0 = _mm512_loadu_si512(b + off);
+        const __m512i a1 = _mm512_loadu_si512(a + off + 64);
+        const __m512i b1 = _mm512_loadu_si512(b + off + 64);
+        const __m512i a2 = _mm512_loadu_si512(a + off + 128);
+        const __m512i b2 = _mm512_loadu_si512(b + off + 128);
+        const __m512i a3 = _mm512_loadu_si512(a + off + 192);
+        const __m512i b3 = _mm512_loadu_si512(b + off + 192);
+        const __mmask64 m = _mm512_cmpneq_epi8_mask(a0, b0) | _mm512_cmpneq_epi8_mask(a1, b1) |
+                            _mm512_cmpneq_epi8_mask(a2, b2) | _mm512_cmpneq_epi8_mask(a3, b3);
+        eq = m == 0;
+        off += 256;
+    }
+    while (eq && off + 64 <= len)
+    {
+        const __m512i va = _mm512_loadu_si512(a + off);
+        const __m512i vb = _mm512_loadu_si512(b + off);
+        eq = _mm512_cmpneq_epi8_mask(va, vb) == 0;
+        off += 64;
+    }
+    if (eq && off < len)
+    {
+        const __mmask64 tail = _bzhi_u64(UINT64_MAX, len - off);
+        const __m512i va = _mm512_maskz_loadu_epi8(tail, a + off);
+        const __m512i vb = _mm512_maskz_loadu_epi8(tail, b + off);
+        eq = _mm512_mask_cmpneq_epi8_mask(tail, va, vb) == 0;
+    }
+    return eq;
 }
 
 static DaemonFileEntry* daemon_file_cache_acquire(DaemonFileCache* cache, const char* path, int* error, ForeignFileIdentity* identity, int64_t* mtime_sec, int64_t* mtime_nsec, bool pin_ref, bool force_reload)
@@ -519,6 +937,7 @@ static DaemonFileEntry* daemon_file_cache_acquire(DaemonFileCache* cache, const 
                 {
                     struct stat fst = { 0 };
                     uint8_t* buf = 0;
+                    uint64_t buf_cap = 0;
                     uint64_t map_size = 0;
                     uint64_t fdev = 0;
                     uint64_t fino = 0;
@@ -550,14 +969,14 @@ static DaemonFileEntry* daemon_file_cache_acquire(DaemonFileCache* cache, const 
                         }
                         if (map_size != 0)
                         {
-                            buf = malloc(map_size);
+                            buf = daemon_file_cache_buf_checkout(cache, map_size, &buf_cap);
                             if (buf == 0)
                             {
                                 *error = ENOMEM;
                             }
                             else if (!daemon_read_file_exact(fd, buf, map_size, error))
                             {
-                                free(buf);
+                                daemon_file_cache_buf_recycle(cache, buf, buf_cap);
                                 buf = 0;
                             }
                         }
@@ -565,20 +984,13 @@ static DaemonFileEntry* daemon_file_cache_acquire(DaemonFileCache* cache, const 
                     close(fd);
                     if (*error == 0 && map_size != 0)
                     {
-                        DaemonFileEntry* fresh = calloc(1, sizeof(*fresh));
-                        if (fresh == 0)
-                        {
-                            free(buf);
-                            *error = ENOMEM;
-                        }
-                        else
+                        if (!force_reload)
                         {
                             pthread_mutex_lock(&cache->mutex);
                             DaemonFileEntry* existing = daemon_file_cache_find_locked(cache, fdev, fino);
-                            if (!force_reload && existing != 0 && existing->size == map_size && existing->mtime_sec == fsec && existing->mtime_nsec == fnsec)
+                            if (existing != 0 && existing->size == map_size && existing->mtime_sec == fsec && existing->mtime_nsec == fnsec)
                             {
-                                free(buf);
-                                free(fresh);
+                                daemon_file_cache_buf_recycle_locked(cache, buf, buf_cap);
                                 cache->generation += 1;
                                 existing->generation = cache->generation;
                                 daemon_file_cache_lru_remove(cache, existing);
@@ -588,47 +1000,17 @@ static DaemonFileEntry* daemon_file_cache_acquire(DaemonFileCache* cache, const 
                                     existing->pin_count += 1;
                                 }
                                 result_entry = existing;
-                            }
-                            else
-                            {
-                                if (existing != 0)
-                                {
-                                    daemon_file_cache_lru_remove(cache, existing);
-                                    daemon_file_cache_hash_unlink(cache, existing);
-                                    cache->entry_count -= 1;
-                                    cache->total_bytes -= existing->size;
-                                    if (existing->pin_count == 0)
-                                    {
-                                        daemon_file_cache_destroy_entry(existing);
-                                    }
-                                    else
-                                    {
-                                        existing->retired = true;
-                                        existing->hash_next = cache->retired_head;
-                                        cache->retired_head = existing;
-                                    }
-                                }
-                                cache->generation += 1;
-                                *fresh = (DaemonFileEntry){
-                                    .dev = fdev,
-                                    .ino = fino,
-                                    .size = map_size,
-                                    .mtime_sec = fsec,
-                                    .mtime_nsec = fnsec,
-                                    .bytes = buf,
-                                    .pin_count = pin_ref ? 1u : 0u,
-                                    .generation = cache->generation,
-                                };
-                                const uint32_t slot = (uint32_t)(daemon_hash_identity(fdev, fino) & (cache->bucket_count - 1u));
-                                fresh->hash_next = cache->buckets[slot];
-                                cache->buckets[slot] = fresh;
-                                daemon_file_cache_lru_push_front(cache, fresh);
-                                cache->entry_count += 1;
-                                cache->total_bytes += map_size;
-                                daemon_file_cache_evict_locked(cache);
-                                result_entry = fresh;
+                                buf = 0;
                             }
                             pthread_mutex_unlock(&cache->mutex);
+                        }
+                        if (buf != 0)
+                        {
+                            result_entry = daemon_file_cache_adopt(cache, fdev, fino, map_size, buf_cap, fsec, fnsec, buf, pin_ref);
+                            if (result_entry == 0)
+                            {
+                                *error = ENOMEM;
+                            }
                         }
                     }
                 }
@@ -660,7 +1042,7 @@ static void daemon_file_cache_release_all(DaemonFileCache* cache)
             while (cur != 0)
             {
                 DaemonFileEntry* next = cur->hash_next;
-                daemon_file_cache_destroy_entry(cur);
+                daemon_file_cache_destroy_entry(cache, cur, false);
                 cur = next;
             }
         }
@@ -668,9 +1050,15 @@ static void daemon_file_cache_release_all(DaemonFileCache* cache)
         while (ret != 0)
         {
             DaemonFileEntry* next = ret->hash_next;
-            daemon_file_cache_destroy_entry(ret);
+            daemon_file_cache_destroy_entry(cache, ret, false);
             ret = next;
         }
+        for (uint32_t i = 0; i < cache->pool_count; i += 1)
+        {
+            free(cache->pool[i].bytes);
+        }
+        cache->pool_count = 0;
+        cache->pool_bytes = 0;
         free(cache->buckets);
         cache->buckets = 0;
         pthread_mutex_destroy(&cache->mutex);
@@ -680,6 +1068,34 @@ static void daemon_file_cache_release_all(DaemonFileCache* cache)
 // ---------------------------------------------------------------------------------------------------------------------
 // Daemon Link Entry & Parallel Stat
 // ---------------------------------------------------------------------------------------------------------------------
+
+typedef struct DaemonSecOverride DaemonSecOverride;
+struct DaemonSecOverride
+{
+    uint8_t* bytes;
+    uint64_t cap;
+    uint64_t size;
+    bool pooled;
+};
+
+static void daemon_sec_override_release(DaemonFileCache* cache, DaemonSecOverride* ov)
+{
+    if (ov != 0 && ov->bytes != 0)
+    {
+        if (ov->pooled)
+        {
+            daemon_file_cache_buf_recycle(cache, ov->bytes, ov->cap);
+        }
+        else
+        {
+            free(ov->bytes);
+        }
+        ov->bytes = 0;
+        ov->cap = 0;
+        ov->size = 0;
+        ov->pooled = false;
+    }
+}
 
 typedef struct DaemonCachedInput DaemonCachedInput;
 struct DaemonCachedInput
@@ -692,6 +1108,15 @@ struct DaemonCachedInput
     int64_t mtime_nsec;
     uint32_t object_id;
     DaemonFileEntry* pinned;
+    bool overlay_active;
+    uint32_t overlay_sec_count;
+    uint64_t base_shdr_off;
+    uint16_t base_shstr_sec;
+    uint16_t cur_shstr_sec;
+    Elf64_Ehdr cur_ehdr;
+    Elf64_Shdr* cur_shdrs;
+    uint8_t* cur_sec_overridden;
+    DaemonSecOverride* sec_overrides;
 };
 
 typedef struct DaemonFixupOverride DaemonFixupOverride;
@@ -704,6 +1129,13 @@ struct DaemonFixupOverride
     uint8_t* kinds;
     int64_t* wide_addends;
     uint32_t wide_count;
+};
+
+typedef struct DaemonAtomOverride DaemonAtomOverride;
+struct DaemonAtomOverride
+{
+    AtomId atom;
+    DaemonFixupOverride fixups;
 };
 
 typedef struct DaemonLinkEntry DaemonLinkEntry;
@@ -748,9 +1180,13 @@ struct DaemonLinkEntry
     // Debug part lookup [obj_id * BUSTER_EXECUTABLE_DEBUG_KINDS + kind] = part_index + 1, or 0.
     uint32_t* obj_debug_parts;
 
-    // Per-atom overridden fixups for multi-edit chains.
+    // Compact per-atom overridden fixups for multi-edit chains.
     Arena override_arena;
-    DaemonFixupOverride* atom_overrides;
+    DaemonAtomOverride* overrides;
+    uint32_t override_count;
+    uint32_t override_capacity;
+    uint32_t* override_slots;
+    uint32_t override_slot_cap;
     AtomId* extra_atoms;
     uint32_t extra_atom_count;
     uint32_t extra_atom_capacity;
@@ -782,6 +1218,13 @@ static void daemon_stat_lane(void* argument)
     }
 }
 
+typedef struct DaemonLaneScratch DaemonLaneScratch;
+struct DaemonLaneScratch
+{
+    _Alignas(BUSTER_LANE_CACHE_LINE_BYTES) uint8_t* buf;
+    uint64_t cap;
+};
+
 typedef struct DaemonState DaemonState;
 struct DaemonState
 {
@@ -790,6 +1233,10 @@ struct DaemonState
     DaemonFileCache file_cache;
     DaemonLinkEntry entries[BUSTER_LD_LINK_LRU_CAPACITY];
     Arena aux_arena;
+    DaemonLaneScratch lane_scratch[BUSTER_LD_MAX_LANES];
+    uint8_t* shared_atom_buf;
+    uint64_t shared_atom_cap;
+    uint8_t* sparse_page_buf;
     const char* socket_path;
     int listen_fd;
     int orig_stderr;
@@ -802,6 +1249,86 @@ struct DaemonState
     uint32_t lane_count;
     bool stop_requested;
 };
+
+static uint8_t* daemon_lane_scratch_ensure(DaemonState* daemon, uint32_t lane, uint64_t need, Arena* fallback_arena)
+{
+    uint8_t* buf = 0;
+    if (need != 0)
+    {
+        if (lane < BUSTER_LD_MAX_LANES)
+        {
+            DaemonLaneScratch* ls = &daemon->lane_scratch[lane];
+            if (ls->cap < need)
+            {
+                uint64_t alloc = (need + 4095ull) & ~4095ull;
+                if (alloc < 262144ull)
+                {
+                    alloc = 262144ull;
+                }
+                uint8_t* next = malloc(alloc);
+                if (next == 0)
+                {
+                    alloc = need;
+                    next = malloc(alloc);
+                }
+                if (next != 0)
+                {
+                    free(ls->buf);
+                    ls->buf = next;
+                    ls->cap = alloc;
+                }
+            }
+            if (ls->cap >= need)
+            {
+                buf = ls->buf;
+            }
+        }
+        else if (fallback_arena != 0)
+        {
+            buf = BUSTER_ARENA_PUSH_ARRAY(fallback_arena, uint8_t, need);
+        }
+    }
+    return buf;
+}
+
+static uint8_t* daemon_shared_atom_buf_ensure(DaemonState* daemon, uint64_t need)
+{
+    if (need != 0 && daemon->shared_atom_cap < need)
+    {
+        uint64_t alloc = (need + 4095ull) & ~4095ull;
+        uint8_t* next = malloc(alloc);
+        if (next == 0)
+        {
+            alloc = need;
+            next = malloc(alloc);
+        }
+        if (next != 0)
+        {
+            free(daemon->shared_atom_buf);
+            daemon->shared_atom_buf = next;
+            daemon->shared_atom_cap = alloc;
+        }
+    }
+    return daemon->shared_atom_cap >= need ? daemon->shared_atom_buf : 0;
+}
+
+static uint8_t* daemon_sparse_page_buf_ensure(DaemonState* daemon)
+{
+    if (daemon->sparse_page_buf == 0)
+    {
+        const uint64_t bytes = (uint64_t)BUSTER_LD_MAX_SPARSE_DIRTY_PAGES * 4096ull;
+        void* aligned_buf = 0;
+        if (posix_memalign(&aligned_buf, 4096ull, bytes) == 0 && aligned_buf != 0)
+        {
+            daemon->sparse_page_buf = aligned_buf;
+        }
+        else
+        {
+            daemon->sparse_page_buf = malloc(bytes);
+        }
+    }
+    return daemon->sparse_page_buf;
+}
 
 static uint64_t daemon_hash_bytes_fnv(const void* data, size_t len, uint64_t seed)
 {
@@ -846,11 +1373,31 @@ static void daemon_entry_release(DaemonState* daemon, DaemonLinkEntry* entry)
     {
         for (uint32_t i = 0; i < entry->input_count; i += 1)
         {
-            if (entry->inputs[i].pinned != 0)
+            DaemonCachedInput* cin = &entry->inputs[i];
+            if (cin->pinned != 0)
             {
-                daemon_file_cache_unpin(&daemon->file_cache, entry->inputs[i].pinned);
-                entry->inputs[i].pinned = 0;
+                daemon_file_cache_unpin(&daemon->file_cache, cin->pinned);
+                cin->pinned = 0;
             }
+            if (cin->sec_overrides != 0)
+            {
+                for (uint32_t s = 0; s < cin->overlay_sec_count; s += 1)
+                {
+                    daemon_sec_override_release(&daemon->file_cache, &cin->sec_overrides[s]);
+                }
+                free(cin->sec_overrides);
+                cin->sec_overrides = 0;
+            }
+            free(cin->cur_shdrs);
+            free(cin->cur_sec_overridden);
+            cin->cur_shdrs = 0;
+            cin->cur_sec_overridden = 0;
+            cin->overlay_active = false;
+            cin->overlay_sec_count = 0;
+            cin->base_shdr_off = 0;
+            cin->base_shstr_sec = 0;
+            cin->cur_shstr_sec = 0;
+            cin->cur_ehdr = (Elf64_Ehdr){ 0 };
         }
         foreign_release(&entry->foreign);
         arena_release(&entry->names);
@@ -1051,7 +1598,7 @@ static void daemon_build_entry_indices(DaemonState* daemon, DaemonLinkEntry* ent
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Tier 1 (warm0) & Tier 2 (touch1)
+// Tier 1 (warm0) & Tier 2 (touch1) — Single-Read Parallel Compare
 // ---------------------------------------------------------------------------------------------------------------------
 
 static bool daemon_check_output_intact(const DaemonLinkEntry* entry)
@@ -1063,51 +1610,1309 @@ static bool daemon_check_output_intact(const DaemonLinkEntry* entry)
            (int64_t)st.st_mtim.tv_nsec == entry->out_mtime_nsec;
 }
 
-static bool daemon_files_byte_equal(const char* path, const uint8_t* old_bytes, uint64_t size)
+typedef struct DaemonDirtyPage DaemonDirtyPage;
+struct DaemonDirtyPage
 {
-    bool equal = false;
-    if (size == 0)
+    uint32_t page_index;
+    uint32_t length;
+    uint8_t* new_bytes;
+    uint8_t* old_bytes;
+};
+
+typedef struct DaemonChangedInput DaemonChangedInput;
+struct DaemonChangedInput
+{
+    uint32_t input_index;
+    DaemonFileEntry* preloaded;
+    const uint64_t* page_dirty;
+    uint32_t page_word_count;
+    bool sparse_in_place;
+    DaemonDirtyPage* dirty_pages;
+    uint32_t dirty_page_count;
+    uint64_t new_dev;
+    uint64_t new_ino;
+    int64_t new_mtime_sec;
+    int64_t new_mtime_nsec;
+    bool overlay_mode;
+    uint64_t new_size;
+    Elf64_Ehdr new_ehdr;
+    const Elf64_Shdr* new_shdrs;
+    uint32_t new_shdr_count;
+    uint16_t new_shstr_sec;
+    const uint8_t** new_sec_ptrs;
+    const uint8_t* sec_matches_base;
+    const uint8_t* pre_sec_equal;
+    uint32_t owned_sec_idx;
+    uint8_t* owned_sec_buf;
+    uint64_t owned_sec_cap;
+};
+
+typedef enum DaemonShiftJobKind
+{
+    DAEMON_SHIFT_JOB_CHECK = 0,
+    DAEMON_SHIFT_JOB_INIT_HASH = 1,
+    DAEMON_SHIFT_JOB_DIRECT_READ = 2,
+} DaemonShiftJobKind;
+
+typedef struct DaemonShiftedJob DaemonShiftedJob;
+struct DaemonShiftedJob
+{
+    uint32_t kind;
+    uint32_t index;
+    uint64_t new_off;
+    uint64_t dst_off;
+    uint64_t len;
+};
+
+typedef struct DaemonReadCmpTask DaemonReadCmpTask;
+struct DaemonReadCmpTask
+{
+    DaemonState* daemon;
+    int fd;
+    uint32_t mode;
+    uint8_t* dst;
+    const uint8_t* old_bytes;
+    uint64_t size;
+    uint32_t tile_count;
+    uint64_t* page_dirty;
+    uint8_t* sparse_buf;
+    uint32_t sparse_cap;
+    DaemonDirtyPage* dirty_pages;
+    uint32_t dirty_page_count;
+    const uint8_t* old_tile_hashes;
+    uint8_t* init_tile_hashes;
+    uint64_t base_size;
+    uint64_t base_shdr_off;
+    bool ehdr_safe_skip;
+    bool shdr_tail_safe;
+    const int64_t* tile_delta;
+    const uint8_t* tile_state;
+    uint8_t* tile_clean;
+    const DaemonShiftedJob* shift_jobs;
+    uint32_t shift_job_count;
+    uint8_t* direct_dst;
+    uint32_t read_failed;
+    uint32_t mismatch;
+};
+
+static void daemon_read_cmp_lane(void* argument)
+{
+    DaemonReadCmpTask* task = argument;
+    const int fd = task->fd;
+    const uint32_t mode = task->mode;
+    const uint32_t my_lane = lane_index();
+    uint8_t* const dst = task->dst;
+    const uint8_t* const old_bytes = task->old_bytes;
+    const uint64_t size = task->size;
+
+    if (mode == DAEMON_RCMP_MODE_SHIFTED_TILES)
     {
-        equal = true;
-    }
-    else if (old_bytes != 0)
-    {
-        const int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-        if (fd >= 0)
+        const Range64 range = lane_range(task->shift_job_count);
+        for (uint64_t ji = range.begin; ji < range.end; ji += 1)
         {
-            struct stat st = { 0 };
-            if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && (uint64_t)st.st_size == size)
+            const DaemonShiftedJob job = task->shift_jobs[ji];
+            if (job.kind == DAEMON_SHIFT_JOB_CHECK)
             {
-                uint8_t buf[16384];
-                uint64_t done = 0;
-                bool ok = true;
-                while (ok && done < size)
+                const uint32_t t = job.index;
+                const uint64_t b_off = job.dst_off;
+                const uint64_t b_len = job.len;
+                bool clean = false;
+                uint8_t* lbuf = daemon_lane_scratch_ensure(task->daemon, my_lane, b_len, 0);
+                if (lbuf == 0 || !daemon_pread_exact(fd, lbuf, b_len, job.new_off))
                 {
-                    const uint64_t rem = size - done;
-                    const size_t want = rem < sizeof(buf) ? (size_t)rem : sizeof(buf);
-                    const ssize_t n = read(fd, buf, want);
-                    if (n > 0)
+                    __atomic_store_n(&task->read_failed, 1u, __ATOMIC_RELAXED);
+                }
+                else if (task->old_tile_hashes != 0)
+                {
+                    uint8_t digest[BUSTER_EXECUTABLE_BUILD_ID_BYTES];
+                    daemon_hash_slice_128(lbuf, b_len, digest);
+                    if (memcmp(digest, task->old_tile_hashes + (uint64_t)t * BUSTER_EXECUTABLE_BUILD_ID_BYTES, BUSTER_EXECUTABLE_BUILD_ID_BYTES) == 0)
                     {
-                        if (memcmp(buf, old_bytes + done, (size_t)n) != 0)
-                        {
-                            ok = false;
-                        }
-                        else
-                        {
-                            done += (uint64_t)n;
-                        }
+                        clean = true;
                     }
-                    else if (n == 0 || errno != EINTR)
+                    else
                     {
-                        ok = false;
+                        const uint64_t cmp_lo = (t == 0 && task->tile_delta[0] == 0 && b_len > sizeof(Elf64_Ehdr) && task->ehdr_safe_skip) ? sizeof(Elf64_Ehdr) : 0ull;
+                        const uint64_t cmp_hi = (task->shdr_tail_safe && b_off <= task->base_shdr_off && task->base_shdr_off < b_off + b_len) ? (task->base_shdr_off - b_off) : b_len;
+                        if (cmp_lo != 0ull || cmp_hi != b_len)
+                        {
+                            clean = cmp_hi <= cmp_lo || daemon_avx_bytes_equal(lbuf + cmp_lo, old_bytes + b_off + cmp_lo, cmp_hi - cmp_lo);
+                        }
                     }
                 }
-                equal = ok && done == size;
+                else
+                {
+                    const uint64_t cmp_lo = (t == 0 && task->tile_delta[0] == 0 && b_len > sizeof(Elf64_Ehdr) && task->ehdr_safe_skip) ? sizeof(Elf64_Ehdr) : 0ull;
+                    const uint64_t cmp_hi = (task->shdr_tail_safe && b_off <= task->base_shdr_off && task->base_shdr_off < b_off + b_len) ? (task->base_shdr_off - b_off) : b_len;
+                    clean = cmp_hi <= cmp_lo || daemon_avx_bytes_equal(lbuf + cmp_lo, old_bytes + b_off + cmp_lo, cmp_hi - cmp_lo);
+                }
+                task->tile_clean[t] = clean ? 1u : 0u;
+                if (task->init_tile_hashes != 0)
+                {
+                    daemon_hash_slice_128(old_bytes + b_off, b_len, task->init_tile_hashes + (uint64_t)t * BUSTER_EXECUTABLE_BUILD_ID_BYTES);
+                }
+            }
+            else if (job.kind == DAEMON_SHIFT_JOB_INIT_HASH)
+            {
+                if (task->init_tile_hashes != 0)
+                {
+                    daemon_hash_slice_128(old_bytes + job.dst_off, job.len, task->init_tile_hashes + (uint64_t)job.index * BUSTER_EXECUTABLE_BUILD_ID_BYTES);
+                }
+            }
+            else if (job.kind == DAEMON_SHIFT_JOB_DIRECT_READ)
+            {
+                if (task->direct_dst == 0 || !daemon_pread_exact(fd, task->direct_dst + job.dst_off, job.len, job.new_off))
+                {
+                    __atomic_store_n(&task->read_failed, 1u, __ATOMIC_RELAXED);
+                }
+            }
+        }
+    }
+    else
+    {
+        const Range64 range = lane_range(task->tile_count);
+        for (uint64_t t = range.begin; t < range.end; t += 1)
+        {
+            const uint64_t off = t * BUSTER_LD_READ_TILE_BYTES;
+            const uint64_t rem = size - off;
+            const uint64_t len = rem < BUSTER_LD_READ_TILE_BYTES ? rem : BUSTER_LD_READ_TILE_BYTES;
+            if (mode == DAEMON_RCMP_MODE_L2_SPARSE)
+            {
+                uint8_t* lbuf = daemon_lane_scratch_ensure(task->daemon, my_lane, len, 0);
+                if (lbuf == 0 || !daemon_pread_exact(fd, lbuf, len, off))
+                {
+                    __atomic_store_n(&task->read_failed, 1u, __ATOMIC_RELAXED);
+                }
+                else if (old_bytes != 0 && task->page_dirty != 0)
+                {
+                    bool hash_match = false;
+                    if (task->old_tile_hashes != 0)
+                    {
+                        uint8_t digest[BUSTER_EXECUTABLE_BUILD_ID_BYTES];
+                        daemon_hash_slice_128(lbuf, len, digest);
+                        hash_match = memcmp(digest, task->old_tile_hashes + t * BUSTER_EXECUTABLE_BUILD_ID_BYTES, BUSTER_EXECUTABLE_BUILD_ID_BYTES) == 0;
+                    }
+                    if (hash_match)
+                    {
+                        task->page_dirty[t] = 0ull;
+                    }
+                    else
+                    {
+                        const uint32_t pages = (uint32_t)((len + 4095ull) >> 12);
+                        uint64_t mask = 0;
+                        for (uint32_t p = 0; p < pages; p += 1)
+                        {
+                            const uint64_t p_rel = (uint64_t)p * 4096ull;
+                            const uint64_t p_off = off + p_rel;
+                            const uint64_t p_rem = size - p_off;
+                            const uint64_t p_len = p_rem < 4096ull ? p_rem : 4096ull;
+                            if (!daemon_avx_bytes_equal(lbuf + p_rel, old_bytes + p_off, p_len))
+                            {
+                                mask |= (UINT64_C(1) << p);
+                                if (task->dirty_pages != 0 && task->sparse_buf != 0)
+                                {
+                                    const uint32_t slot = __atomic_fetch_add(&task->dirty_page_count, 1u, __ATOMIC_RELAXED);
+                                    if (slot < task->sparse_cap)
+                                    {
+                                        uint8_t* sdst = task->sparse_buf + (uint64_t)slot * 4096ull;
+                                        memcpy(sdst, lbuf + p_rel, p_len);
+                                        task->dirty_pages[slot] = (DaemonDirtyPage){
+                                            .page_index = (uint32_t)(p_off >> 12),
+                                            .length = (uint32_t)p_len,
+                                            .new_bytes = sdst,
+                                            .old_bytes = 0,
+                                        };
+                                    }
+                                }
+                            }
+                        }
+                        task->page_dirty[t] = mask;
+                        if (mask != 0)
+                        {
+                            __atomic_store_n(&task->mismatch, 1u, __ATOMIC_RELAXED);
+                        }
+                        if (task->init_tile_hashes != 0)
+                        {
+                            daemon_hash_slice_128(old_bytes + off, len, task->init_tile_hashes + t * BUSTER_EXECUTABLE_BUILD_ID_BYTES);
+                        }
+                    }
+                }
+            }
+            else if (!daemon_pread_exact(fd, dst + off, len, off))
+            {
+                __atomic_store_n(&task->read_failed, 1u, __ATOMIC_RELAXED);
+            }
+        }
+    }
+}
+
+typedef enum DaemonReadCmpOutcome
+{
+    DAEMON_RCMP_FALLBACK = 0,
+    DAEMON_RCMP_EQUAL = 1,
+    DAEMON_RCMP_CHANGED = 2,
+} DaemonReadCmpOutcome;
+
+static DaemonReadCmpOutcome daemon_read_and_compare(DaemonState* daemon, DaemonCachedInput* cin, const ForeignObject* old_obj, DaemonChangedInput* out, uint32_t* sparse_used, Arena* tmp)
+{
+    DaemonReadCmpOutcome outcome = DAEMON_RCMP_FALLBACK;
+    const uint32_t saved_idx = out->input_index;
+    *out = (DaemonChangedInput){ .input_index = saved_idx };
+    if (cin->path.pointer != 0)
+    {
+        const int fd = open(cin->path.pointer, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+        if (fd >= 0)
+        {
+            struct stat fst = { 0 };
+            if (fstat(fd, &fst) == 0 && S_ISREG(fst.st_mode))
+            {
+                const uint64_t new_size = (uint64_t)fst.st_size;
+                const uint64_t fdev = (uint64_t)fst.st_dev;
+                const uint64_t fino = (uint64_t)fst.st_ino;
+                const int64_t fsec = (int64_t)fst.st_mtim.tv_sec;
+                const int64_t fnsec = (int64_t)fst.st_mtim.tv_nsec;
+                if (new_size == 0)
+                {
+                    if (cin->size == 0)
+                    {
+                        cin->dev = fdev;
+                        cin->ino = fino;
+                        cin->mtime_sec = fsec;
+                        cin->mtime_nsec = fnsec;
+                        outcome = DAEMON_RCMP_EQUAL;
+                    }
+                }
+                else
+                {
+                    const uint8_t* old_bytes = cin->pinned != 0 ? cin->pinned->bytes : 0;
+                    const bool same_size = old_bytes != 0 && new_size == cin->size;
+                    const uint32_t tile_count = (uint32_t)((new_size + BUSTER_LD_READ_TILE_BYTES - 1ull) / BUSTER_LD_READ_TILE_BYTES);
+                    const uint32_t flow_lanes = lane_flow_lanes(&daemon->flow);
+                    const uint32_t max_lanes = (flow_lanes > 1 && daemon->lane_count > 1)
+                                                   ? (flow_lanes < daemon->lane_count ? flow_lanes : daemon->lane_count)
+                                                   : 1u;
+                    const uint32_t use_lanes = (tile_count >= 2 && max_lanes > 1)
+                                                   ? (tile_count < max_lanes ? tile_count : max_lanes)
+                                                   : 1u;
+                    if (!cin->overlay_active && same_size)
+                    {
+                        uint64_t* page_dirty = BUSTER_ARENA_PUSH_ARRAY(tmp, uint64_t, tile_count);
+                        bool scratch_ok = page_dirty != 0;
+                        for (uint32_t l = 0; scratch_ok && l < use_lanes; l += 1)
+                        {
+                            scratch_ok = daemon_lane_scratch_ensure(daemon, l, BUSTER_LD_READ_TILE_BYTES, 0) != 0;
+                        }
+                        if (scratch_ok)
+                        {
+                            memset(page_dirty, 0, (uint64_t)tile_count * sizeof(uint64_t));
+                            uint8_t* sbuf = daemon_sparse_page_buf_ensure(daemon);
+                            const uint32_t used = sparse_used != 0 ? *sparse_used : 0u;
+                            const uint32_t rem_sparse = used < BUSTER_LD_MAX_SPARSE_DIRTY_PAGES ? (BUSTER_LD_MAX_SPARSE_DIRTY_PAGES - used) : 0u;
+                            DaemonDirtyPage* dpages = (sbuf != 0 && rem_sparse != 0) ? BUSTER_ARENA_PUSH_ARRAY(tmp, DaemonDirtyPage, rem_sparse) : 0;
+                            const uint8_t* old_tile_hashes = daemon_file_cache_get_tile_hashes(&daemon->file_cache, cin->pinned, tile_count);
+                            uint8_t* init_tile_hashes = 0;
+                            if (old_tile_hashes == 0 && new_size >= BUSTER_LD_HASH_FAST_THRESHOLD)
+                            {
+                                init_tile_hashes = malloc((uint64_t)tile_count * BUSTER_EXECUTABLE_BUILD_ID_BYTES);
+                            }
+                            DaemonReadCmpTask task = {
+                                .daemon = daemon,
+                                .fd = fd,
+                                .mode = DAEMON_RCMP_MODE_L2_SPARSE,
+                                .old_bytes = old_bytes,
+                                .size = new_size,
+                                .tile_count = tile_count,
+                                .page_dirty = page_dirty,
+                                .sparse_buf = (sbuf != 0 && dpages != 0) ? (sbuf + (uint64_t)used * 4096ull) : 0,
+                                .sparse_cap = dpages != 0 ? rem_sparse : 0u,
+                                .dirty_pages = dpages,
+                                .old_tile_hashes = old_tile_hashes,
+                                .init_tile_hashes = init_tile_hashes,
+                            };
+                            if (use_lanes > 1u)
+                            {
+                                lane_flow_round_begin(&daemon->flow, DAEMON_FLOW_READ_CMP, &task, use_lanes);
+                                daemon_read_cmp_lane(&task);
+                                lane_flow_round_end(&daemon->flow);
+                            }
+                            else
+                            {
+                                daemon_read_cmp_lane(&task);
+                            }
+                            if (init_tile_hashes != 0)
+                            {
+                                if (task.read_failed == 0)
+                                {
+                                    daemon_file_cache_install_tile_hashes(&daemon->file_cache, cin->pinned, init_tile_hashes, tile_count);
+                                }
+                                else
+                                {
+                                    free(init_tile_hashes);
+                                }
+                            }
+                            if (task.read_failed == 0)
+                            {
+                                if (task.mismatch == 0)
+                                {
+                                    cin->dev = fdev;
+                                    cin->ino = fino;
+                                    cin->mtime_sec = fsec;
+                                    cin->mtime_nsec = fnsec;
+                                    daemon_file_cache_refresh_mtime(&daemon->file_cache, cin->pinned, fdev, fino, fsec, fnsec);
+                                    outcome = DAEMON_RCMP_EQUAL;
+                                }
+                                else
+                                {
+                                    const uint32_t dcnt = task.dirty_page_count;
+                                    bool done_sparse = false;
+                                    if (dcnt != 0 && dcnt <= rem_sparse && task.sparse_buf != 0 &&
+                                        daemon_file_cache_entry_is_exclusive(&daemon->file_cache, cin->pinned))
+                                    {
+                                        for (uint32_t i = 1; i < dcnt; i += 1)
+                                        {
+                                            const DaemonDirtyPage cur = dpages[i];
+                                            uint32_t j = i;
+                                            while (j > 0 && dpages[j - 1u].page_index > cur.page_index)
+                                            {
+                                                dpages[j] = dpages[j - 1u];
+                                                j -= 1u;
+                                            }
+                                            dpages[j] = cur;
+                                        }
+                                        uint8_t* old_pool = BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, (uint64_t)dcnt * 4096ull);
+                                        if (old_pool != 0)
+                                        {
+                                            for (uint32_t k = 0; k < dcnt; k += 1)
+                                            {
+                                                const uint64_t p_off = (uint64_t)dpages[k].page_index * 4096ull;
+                                                uint8_t* ob = old_pool + (uint64_t)k * 4096ull;
+                                                memcpy(ob, old_bytes + p_off, dpages[k].length);
+                                                dpages[k].old_bytes = ob;
+                                            }
+                                            if (sparse_used != 0)
+                                            {
+                                                *sparse_used += dcnt;
+                                            }
+                                            out->page_dirty = page_dirty;
+                                            out->page_word_count = tile_count;
+                                            out->sparse_in_place = true;
+                                            out->dirty_pages = dpages;
+                                            out->dirty_page_count = dcnt;
+                                            out->new_dev = fdev;
+                                            out->new_ino = fino;
+                                            out->new_mtime_sec = fsec;
+                                            out->new_mtime_nsec = fnsec;
+                                            outcome = DAEMON_RCMP_CHANGED;
+                                            done_sparse = true;
+                                        }
+                                    }
+                                    if (!done_sparse)
+                                    {
+                                        uint64_t buf_cap = 0;
+                                        uint8_t* buf = daemon_file_cache_buf_checkout(&daemon->file_cache, new_size, &buf_cap);
+                                        if (buf != 0)
+                                        {
+                                            DaemonReadCmpTask rtask = {
+                                                .daemon = daemon,
+                                                .fd = fd,
+                                                .mode = DAEMON_RCMP_MODE_READ_ONLY,
+                                                .dst = buf,
+                                                .size = new_size,
+                                                .tile_count = tile_count,
+                                            };
+                                            if (use_lanes > 1u)
+                                            {
+                                                lane_flow_round_begin(&daemon->flow, DAEMON_FLOW_READ_CMP, &rtask, use_lanes);
+                                                daemon_read_cmp_lane(&rtask);
+                                                lane_flow_round_end(&daemon->flow);
+                                            }
+                                            else
+                                            {
+                                                daemon_read_cmp_lane(&rtask);
+                                            }
+                                            if (rtask.read_failed != 0)
+                                            {
+                                                daemon_file_cache_buf_recycle(&daemon->file_cache, buf, buf_cap);
+                                            }
+                                            else
+                                            {
+                                                DaemonFileEntry* adopted = daemon_file_cache_adopt(&daemon->file_cache, fdev, fino, new_size, buf_cap, fsec, fnsec, buf, true);
+                                                if (adopted != 0)
+                                                {
+                                                    out->preloaded = adopted;
+                                                    out->page_dirty = page_dirty;
+                                                    out->page_word_count = tile_count;
+                                                    outcome = DAEMON_RCMP_CHANGED;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else
+                    {
+                        bool overlay_done = false;
+                        const bool try_overlay = (cin->overlay_active || (!same_size && new_size >= BUSTER_LD_HASH_FAST_THRESHOLD)) &&
+                                                 cin->pinned != 0 && cin->pinned->bytes != 0 && cin->pinned->size != 0 && old_obj != 0;
+                        if (try_overlay)
+                        {
+                            const uint64_t base_size = cin->pinned->size;
+                            const uint8_t* const base_bytes = cin->pinned->bytes;
+                            const uint32_t base_scnt = cin->overlay_active ? cin->overlay_sec_count : old_obj->elf.section_count;
+                            const uint64_t base_shdr_off = cin->overlay_active ? cin->base_shdr_off : old_obj->elf.section_offset;
+                            Elf64_Ehdr eh = { 0 };
+                            if (base_scnt > 1u && base_scnt < SHN_LORESERVE &&
+                                base_shdr_off <= base_size && (uint64_t)base_scnt * sizeof(Elf64_Shdr) <= base_size - base_shdr_off &&
+                                daemon_pread_exact(fd, &eh, sizeof(eh), 0) &&
+                                eh.e_ident[EI_MAG0] == ELFMAG0 && eh.e_ident[EI_MAG1] == ELFMAG1 &&
+                                eh.e_ident[EI_MAG2] == ELFMAG2 && eh.e_ident[EI_MAG3] == ELFMAG3 &&
+                                eh.e_ident[EI_CLASS] == ELFCLASS64 && eh.e_ident[EI_DATA] == ELFDATA2LSB &&
+                                eh.e_type == ET_REL && eh.e_machine == EM_X86_64 && eh.e_version == EV_CURRENT &&
+                                eh.e_shentsize == sizeof(Elf64_Shdr) && eh.e_shnum == base_scnt &&
+                                eh.e_shstrndx != 0u && eh.e_shstrndx < SHN_LORESERVE && eh.e_shstrndx < base_scnt &&
+                                eh.e_shoff <= new_size && (uint64_t)eh.e_shnum * sizeof(Elf64_Shdr) <= new_size - eh.e_shoff)
+                            {
+                                Elf64_Shdr* nsh = BUSTER_ARENA_PUSH_ARRAY(tmp, Elf64_Shdr, base_scnt);
+                                const uint32_t base_tile_count = (uint32_t)((base_size + BUSTER_LD_READ_TILE_BYTES - 1ull) / BUSTER_LD_READ_TILE_BYTES);
+                                int64_t* tile_delta = BUSTER_ARENA_PUSH_ARRAY(tmp, int64_t, base_tile_count);
+                                uint8_t* tile_state = BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, base_tile_count);
+                                uint8_t* tile_clean = BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, base_tile_count);
+                                uint32_t* dirty_secs = BUSTER_ARENA_PUSH_ARRAY(tmp, uint32_t, base_scnt);
+                                const uint8_t** new_sec_ptrs = BUSTER_ARENA_PUSH_ARRAY(tmp, const uint8_t*, base_scnt);
+                                uint8_t* sec_matches_base = BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, base_scnt);
+                                uint8_t* pre_sec_equal = BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, base_scnt);
+                                if (nsh != 0 && tile_delta != 0 && tile_state != 0 && tile_clean != 0 && dirty_secs != 0 &&
+                                    new_sec_ptrs != 0 && sec_matches_base != 0 && pre_sec_equal != 0 &&
+                                    daemon_pread_exact(fd, nsh, (uint64_t)base_scnt * sizeof(Elf64_Shdr), eh.e_shoff))
+                                {
+                                    memset(tile_state, 0, base_tile_count);
+                                    memset(tile_clean, 0, base_tile_count);
+                                    memset(new_sec_ptrs, 0, (uint64_t)base_scnt * sizeof(const uint8_t*));
+                                    memset(sec_matches_base, 0, base_scnt);
+                                    memset(pre_sec_equal, 0, base_scnt);
+                                    bool meta_ok = true;
+                                    uint64_t min_base_sec_off = UINT64_MAX;
+                                    uint64_t max_base_sec_end = 0ull;
+                                    uint32_t big_sec = 0u;
+                                    uint64_t big_sec_size = 0ull;
+                                    const uint8_t* const bsh_base = base_bytes + base_shdr_off;
+                                    for (uint32_t s = 1u; meta_ok && s < base_scnt; s += 1u)
+                                    {
+                                        const Elf64_Shdr nhdr = nsh[s];
+                                        if (nhdr.sh_type != SHT_NOBITS && (nhdr.sh_offset > new_size || nhdr.sh_size > new_size - nhdr.sh_offset))
+                                        {
+                                            meta_ok = false;
+                                            break;
+                                        }
+                                        Elf64_Shdr bhdr;
+                                        memcpy(&bhdr, bsh_base + (uint64_t)s * sizeof(Elf64_Shdr), sizeof(bhdr));
+                                        if (bhdr.sh_type != SHT_NOBITS && bhdr.sh_size != 0)
+                                        {
+                                            if (bhdr.sh_offset > base_size || bhdr.sh_size > base_size - bhdr.sh_offset)
+                                            {
+                                                meta_ok = false;
+                                                break;
+                                            }
+                                            if (bhdr.sh_offset < min_base_sec_off)
+                                            {
+                                                min_base_sec_off = bhdr.sh_offset;
+                                            }
+                                            if (bhdr.sh_offset + bhdr.sh_size > max_base_sec_end)
+                                            {
+                                                max_base_sec_end = bhdr.sh_offset + bhdr.sh_size;
+                                            }
+                                            const uint32_t t0 = (uint32_t)(bhdr.sh_offset >> 16);
+                                            const uint32_t t1 = (uint32_t)((bhdr.sh_offset + bhdr.sh_size - 1ull) >> 16);
+                                            const bool ok_shift = nhdr.sh_type == bhdr.sh_type && nhdr.sh_size == bhdr.sh_size;
+                                            const int64_t d = ok_shift ? ((int64_t)nhdr.sh_offset - (int64_t)bhdr.sh_offset) : 0;
+                                            for (uint32_t t = t0; t <= t1; t += 1u)
+                                            {
+                                                if (!ok_shift)
+                                                {
+                                                    tile_state[t] = 2u;
+                                                }
+                                                else if (tile_state[t] == 0u)
+                                                {
+                                                    tile_state[t] = 1u;
+                                                    tile_delta[t] = d;
+                                                }
+                                                else if (tile_state[t] == 1u && tile_delta[t] != d)
+                                                {
+                                                    tile_state[t] = 2u;
+                                                }
+                                            }
+                                        }
+                                        if (nhdr.sh_type != SHT_NOBITS && nhdr.sh_size >= (256ull << 10) &&
+                                            nhdr.sh_size <= new_size / 2ull && nhdr.sh_size <= BUSTER_LD_OVERLAY_MAX_DIRTY_BYTES &&
+                                            (nhdr.sh_type != bhdr.sh_type || nhdr.sh_size != bhdr.sh_size) &&
+                                            nhdr.sh_size > big_sec_size)
+                                        {
+                                            big_sec = s;
+                                            big_sec_size = nhdr.sh_size;
+                                        }
+                                    }
+                                    const uint8_t* old_tile_hashes = 0;
+                                    uint8_t* init_tile_hashes = 0;
+                                    uint8_t* big_buf = 0;
+                                    uint64_t big_buf_cap = 0ull;
+                                    DaemonShiftedJob* shift_jobs = 0;
+                                    uint32_t shift_job_count = 0u;
+                                    if (meta_ok)
+                                    {
+                                        old_tile_hashes = daemon_file_cache_get_tile_hashes(&daemon->file_cache, cin->pinned, base_tile_count);
+                                        if (old_tile_hashes == 0 && base_size >= BUSTER_LD_HASH_FAST_THRESHOLD)
+                                        {
+                                            init_tile_hashes = malloc((uint64_t)base_tile_count * BUSTER_EXECUTABLE_BUILD_ID_BYTES);
+                                        }
+                                        uint32_t big_tiles = 0u;
+                                        if (big_sec != 0u)
+                                        {
+                                            big_buf = daemon_file_cache_buf_checkout(&daemon->file_cache, big_sec_size, &big_buf_cap);
+                                            if (big_buf != 0)
+                                            {
+                                                big_tiles = (uint32_t)((big_sec_size + BUSTER_LD_READ_TILE_BYTES - 1ull) / BUSTER_LD_READ_TILE_BYTES);
+                                            }
+                                            else
+                                            {
+                                                big_sec = 0u;
+                                                big_sec_size = 0ull;
+                                            }
+                                        }
+                                        shift_jobs = BUSTER_ARENA_PUSH_ARRAY(tmp, DaemonShiftedJob, base_tile_count + big_tiles);
+                                        if (shift_jobs == 0)
+                                        {
+                                            meta_ok = false;
+                                        }
+                                        else
+                                        {
+                                            for (uint32_t t = 0u; t < base_tile_count; t += 1u)
+                                            {
+                                                const uint64_t b_off = (uint64_t)t * BUSTER_LD_READ_TILE_BYTES;
+                                                const uint64_t b_rem = base_size - b_off;
+                                                const uint64_t b_len = b_rem < BUSTER_LD_READ_TILE_BYTES ? b_rem : BUSTER_LD_READ_TILE_BYTES;
+                                                if (tile_state[t] == 1u)
+                                                {
+                                                    const int64_t n_off_s = (int64_t)b_off + tile_delta[t];
+                                                    if (n_off_s >= 0 && (uint64_t)n_off_s <= new_size && b_len <= new_size - (uint64_t)n_off_s)
+                                                    {
+                                                        shift_jobs[shift_job_count++] = (DaemonShiftedJob){
+                                                            .kind = DAEMON_SHIFT_JOB_CHECK,
+                                                            .index = t,
+                                                            .new_off = (uint64_t)n_off_s,
+                                                            .dst_off = b_off,
+                                                            .len = b_len,
+                                                        };
+                                                    }
+                                                    else if (init_tile_hashes != 0)
+                                                    {
+                                                        shift_jobs[shift_job_count++] = (DaemonShiftedJob){
+                                                            .kind = DAEMON_SHIFT_JOB_INIT_HASH,
+                                                            .index = t,
+                                                            .dst_off = b_off,
+                                                            .len = b_len,
+                                                        };
+                                                    }
+                                                }
+                                                else if (init_tile_hashes != 0)
+                                                {
+                                                    shift_jobs[shift_job_count++] = (DaemonShiftedJob){
+                                                        .kind = DAEMON_SHIFT_JOB_INIT_HASH,
+                                                        .index = t,
+                                                        .dst_off = b_off,
+                                                        .len = b_len,
+                                                    };
+                                                }
+                                            }
+                                            if (big_sec != 0u && big_buf != 0)
+                                            {
+                                                const Elf64_Shdr big_hdr = nsh[big_sec];
+                                                for (uint32_t bt = 0u; bt < big_tiles; bt += 1u)
+                                                {
+                                                    const uint64_t rel = (uint64_t)bt * BUSTER_LD_READ_TILE_BYTES;
+                                                    const uint64_t rem = big_sec_size - rel;
+                                                    const uint64_t blen = rem < BUSTER_LD_READ_TILE_BYTES ? rem : BUSTER_LD_READ_TILE_BYTES;
+                                                    shift_jobs[shift_job_count++] = (DaemonShiftedJob){
+                                                        .kind = DAEMON_SHIFT_JOB_DIRECT_READ,
+                                                        .index = bt,
+                                                        .new_off = big_hdr.sh_offset + rel,
+                                                        .dst_off = rel,
+                                                        .len = blen,
+                                                    };
+                                                }
+                                            }
+                                        }
+                                    }
+                                    const uint32_t ov_lanes = (shift_job_count >= 2u && max_lanes > 1u)
+                                                                  ? (shift_job_count < max_lanes ? shift_job_count : max_lanes)
+                                                                  : 1u;
+                                    bool scratch_ok = meta_ok;
+                                    for (uint32_t l = 0; scratch_ok && l < ov_lanes; l += 1u)
+                                    {
+                                        scratch_ok = daemon_lane_scratch_ensure(daemon, l, BUSTER_LD_READ_TILE_BYTES, 0) != 0;
+                                    }
+                                    if (!scratch_ok && init_tile_hashes != 0)
+                                    {
+                                        free(init_tile_hashes);
+                                        init_tile_hashes = 0;
+                                    }
+                                    if (scratch_ok)
+                                    {
+                                        DaemonReadCmpTask otask = {
+                                            .daemon = daemon,
+                                            .fd = fd,
+                                            .mode = DAEMON_RCMP_MODE_SHIFTED_TILES,
+                                            .old_bytes = base_bytes,
+                                            .size = new_size,
+                                            .tile_count = base_tile_count,
+                                            .old_tile_hashes = old_tile_hashes,
+                                            .init_tile_hashes = init_tile_hashes,
+                                            .base_size = base_size,
+                                            .base_shdr_off = base_shdr_off,
+                                            .ehdr_safe_skip = min_base_sec_off >= sizeof(Elf64_Ehdr),
+                                            .shdr_tail_safe = max_base_sec_end <= base_shdr_off,
+                                            .tile_delta = tile_delta,
+                                            .tile_state = tile_state,
+                                            .tile_clean = tile_clean,
+                                            .shift_jobs = shift_jobs,
+                                            .shift_job_count = shift_job_count,
+                                            .direct_dst = big_buf,
+                                        };
+                                        if (shift_job_count != 0u)
+                                        {
+                                            if (ov_lanes > 1u)
+                                            {
+                                                lane_flow_round_begin(&daemon->flow, DAEMON_FLOW_READ_CMP, &otask, ov_lanes);
+                                                daemon_read_cmp_lane(&otask);
+                                                lane_flow_round_end(&daemon->flow);
+                                            }
+                                            else
+                                            {
+                                                daemon_read_cmp_lane(&otask);
+                                            }
+                                        }
+                                        if (init_tile_hashes != 0)
+                                        {
+                                            if (otask.read_failed == 0)
+                                            {
+                                                daemon_file_cache_install_tile_hashes(&daemon->file_cache, cin->pinned, init_tile_hashes, base_tile_count);
+                                            }
+                                            else
+                                            {
+                                                free(init_tile_hashes);
+                                            }
+                                        }
+                                        if (otask.read_failed == 0)
+                                        {
+                                            uint32_t dirty_sec_cnt = 0;
+                                            uint64_t dirty_sec_bytes = 0ull;
+                                            bool edge_read_failed = false;
+                                            for (uint32_t s = 1u; !edge_read_failed && s < base_scnt; s += 1u)
+                                            {
+                                                const Elf64_Shdr nhdr = nsh[s];
+                                                Elf64_Shdr bhdr;
+                                                memcpy(&bhdr, bsh_base + (uint64_t)s * sizeof(Elf64_Shdr), sizeof(bhdr));
+                                                if (nhdr.sh_type == SHT_NOBITS || nhdr.sh_size == 0)
+                                                {
+                                                    if (bhdr.sh_type == nhdr.sh_type && bhdr.sh_size == nhdr.sh_size)
+                                                    {
+                                                        sec_matches_base[s] = 1u;
+                                                    }
+                                                }
+                                                else if (s == big_sec && big_buf != 0)
+                                                {
+                                                    sec_matches_base[s] = 0u;
+                                                    new_sec_ptrs[s] = big_buf;
+                                                }
+                                                else
+                                                {
+                                                    if (bhdr.sh_type == nhdr.sh_type && bhdr.sh_size == nhdr.sh_size)
+                                                    {
+                                                        const int64_t want_delta = (int64_t)nhdr.sh_offset - (int64_t)bhdr.sh_offset;
+                                                        const uint32_t t0 = (uint32_t)(bhdr.sh_offset >> 16);
+                                                        const uint32_t t1 = (uint32_t)((bhdr.sh_offset + bhdr.sh_size - 1ull) >> 16);
+                                                        uint32_t clean_cnt = 0u;
+                                                        uint32_t unclean_cnt = 0u;
+                                                        for (uint32_t t = t0; t <= t1; t += 1u)
+                                                        {
+                                                            if (tile_clean[t] != 0u && tile_delta[t] == want_delta)
+                                                            {
+                                                                clean_cnt += 1u;
+                                                            }
+                                                            else
+                                                            {
+                                                                unclean_cnt += 1u;
+                                                            }
+                                                        }
+                                                        if (unclean_cnt == 0u)
+                                                        {
+                                                            sec_matches_base[s] = 1u;
+                                                            new_sec_ptrs[s] = base_bytes + bhdr.sh_offset;
+                                                        }
+                                                        else if (clean_cnt > 0u && unclean_cnt <= 2u)
+                                                        {
+                                                            bool edge_ok = true;
+                                                            const uint64_t sec_base_lo = bhdr.sh_offset;
+                                                            const uint64_t sec_base_hi = bhdr.sh_offset + bhdr.sh_size;
+                                                            for (uint32_t t = t0; edge_ok && !edge_read_failed && t <= t1; t += 1u)
+                                                            {
+                                                                if (!(tile_clean[t] != 0u && tile_delta[t] == want_delta))
+                                                                {
+                                                                    const uint64_t tile_lo = (uint64_t)t * BUSTER_LD_READ_TILE_BYTES;
+                                                                    const uint64_t tile_hi = tile_lo + BUSTER_LD_READ_TILE_BYTES;
+                                                                    const uint64_t b_lo = tile_lo > sec_base_lo ? tile_lo : sec_base_lo;
+                                                                    const uint64_t b_hi = tile_hi < sec_base_hi ? tile_hi : sec_base_hi;
+                                                                    const uint64_t clen = b_hi - b_lo;
+                                                                    const uint64_t n_lo = (uint64_t)((int64_t)b_lo + want_delta);
+                                                                    uint8_t* const lbuf = daemon_lane_scratch_ensure(daemon, 0u, clen, 0);
+                                                                    if (lbuf == 0 || !daemon_pread_exact(fd, lbuf, clen, n_lo))
+                                                                    {
+                                                                        edge_read_failed = true;
+                                                                        edge_ok = false;
+                                                                    }
+                                                                    else
+                                                                    {
+                                                                        edge_ok = daemon_avx_bytes_equal(lbuf, base_bytes + b_lo, clen);
+                                                                    }
+                                                                }
+                                                            }
+                                                            if (edge_ok && !edge_read_failed)
+                                                            {
+                                                                sec_matches_base[s] = 1u;
+                                                                new_sec_ptrs[s] = base_bytes + bhdr.sh_offset;
+                                                            }
+                                                        }
+                                                    }
+                                                    if (!edge_read_failed && sec_matches_base[s] == 0u)
+                                                    {
+                                                        dirty_secs[dirty_sec_cnt++] = s;
+                                                        dirty_sec_bytes += nhdr.sh_size;
+                                                    }
+                                                }
+                                            }
+                                            const uint64_t total_dirty_bytes = dirty_sec_bytes + (big_buf != 0 ? big_sec_size : 0ull);
+                                            if (!edge_read_failed && total_dirty_bytes <= new_size / 2ull && total_dirty_bytes <= BUSTER_LD_OVERLAY_MAX_DIRTY_BYTES)
+                                            {
+                                                uint8_t* dirty_pool = dirty_sec_bytes != 0ull ? BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, dirty_sec_bytes) : 0;
+                                                bool dirty_ok = dirty_sec_bytes == 0ull || dirty_pool != 0;
+                                                uint64_t pool_cursor = 0ull;
+                                                for (uint32_t di = 0; dirty_ok && di < dirty_sec_cnt; di += 1u)
+                                                {
+                                                    const uint32_t s = dirty_secs[di];
+                                                    const Elf64_Shdr nhdr = nsh[s];
+                                                    uint8_t* const sec_buf = dirty_pool + pool_cursor;
+                                                    pool_cursor += nhdr.sh_size;
+                                                    if (!daemon_pread_exact(fd, sec_buf, nhdr.sh_size, nhdr.sh_offset))
+                                                    {
+                                                        dirty_ok = false;
+                                                    }
+                                                    else
+                                                    {
+                                                        Elf64_Shdr bhdr;
+                                                        memcpy(&bhdr, bsh_base + (uint64_t)s * sizeof(Elf64_Shdr), sizeof(bhdr));
+                                                        if (nhdr.sh_type == bhdr.sh_type && nhdr.sh_size == bhdr.sh_size &&
+                                                            daemon_avx_bytes_equal(sec_buf, base_bytes + bhdr.sh_offset, nhdr.sh_size))
+                                                        {
+                                                            sec_matches_base[s] = 1u;
+                                                            new_sec_ptrs[s] = base_bytes + bhdr.sh_offset;
+                                                        }
+                                                        else
+                                                        {
+                                                            new_sec_ptrs[s] = sec_buf;
+                                                        }
+                                                    }
+                                                }
+                                                if (dirty_ok)
+                                                {
+                                                    bool all_cur_equal = true;
+                                                    for (uint32_t s = 1u; s < base_scnt; s += 1u)
+                                                    {
+                                                        const Elf64_Shdr nhdr = nsh[s];
+                                                        const bool cur_ov = cin->overlay_active && cin->cur_sec_overridden[s] != 0u;
+                                                        if (!cur_ov && sec_matches_base[s] != 0u)
+                                                        {
+                                                            pre_sec_equal[s] = 1u;
+                                                        }
+                                                        else
+                                                        {
+                                                            Elf64_Shdr cur_hdr;
+                                                            if (cin->overlay_active)
+                                                            {
+                                                                cur_hdr = cin->cur_shdrs[s];
+                                                            }
+                                                            else
+                                                            {
+                                                                memcpy(&cur_hdr, bsh_base + (uint64_t)s * sizeof(Elf64_Shdr), sizeof(cur_hdr));
+                                                            }
+                                                            if (nhdr.sh_type != cur_hdr.sh_type || nhdr.sh_size != cur_hdr.sh_size)
+                                                            {
+                                                                pre_sec_equal[s] = 0u;
+                                                            }
+                                                            else if (nhdr.sh_type == SHT_NOBITS || nhdr.sh_size == 0)
+                                                            {
+                                                                pre_sec_equal[s] = 1u;
+                                                            }
+                                                            else
+                                                            {
+                                                                const uint8_t* cur_ptr = 0;
+                                                                if (cur_ov)
+                                                                {
+                                                                    cur_ptr = cin->sec_overrides[s].bytes;
+                                                                }
+                                                                else
+                                                                {
+                                                                    Elf64_Shdr bhdr;
+                                                                    memcpy(&bhdr, bsh_base + (uint64_t)s * sizeof(Elf64_Shdr), sizeof(bhdr));
+                                                                    cur_ptr = base_bytes + bhdr.sh_offset;
+                                                                }
+                                                                pre_sec_equal[s] = daemon_avx_bytes_equal(new_sec_ptrs[s], cur_ptr, nhdr.sh_size) ? 1u : 0u;
+                                                            }
+                                                            if (pre_sec_equal[s] == 0u)
+                                                            {
+                                                                all_cur_equal = false;
+                                                            }
+                                                        }
+                                                    }
+                                                    if (cin->overlay_active && all_cur_equal && new_size == cin->size &&
+                                                        memcmp(&eh, &cin->cur_ehdr, sizeof(eh)) == 0 &&
+                                                        memcmp(nsh, cin->cur_shdrs, (uint64_t)base_scnt * sizeof(Elf64_Shdr)) == 0)
+                                                    {
+                                                        cin->dev = fdev;
+                                                        cin->ino = fino;
+                                                        cin->mtime_sec = fsec;
+                                                        cin->mtime_nsec = fnsec;
+                                                        outcome = DAEMON_RCMP_EQUAL;
+                                                    }
+                                                    else
+                                                    {
+                                                        out->overlay_mode = true;
+                                                        out->new_size = new_size;
+                                                        out->new_dev = fdev;
+                                                        out->new_ino = fino;
+                                                        out->new_mtime_sec = fsec;
+                                                        out->new_mtime_nsec = fnsec;
+                                                        out->new_ehdr = eh;
+                                                        out->new_shdrs = nsh;
+                                                        out->new_shdr_count = base_scnt;
+                                                        out->new_shstr_sec = eh.e_shstrndx;
+                                                        out->new_sec_ptrs = new_sec_ptrs;
+                                                        out->sec_matches_base = sec_matches_base;
+                                                        out->pre_sec_equal = pre_sec_equal;
+                                                        out->owned_sec_idx = big_buf != 0 ? big_sec : 0u;
+                                                        out->owned_sec_buf = big_buf;
+                                                        out->owned_sec_cap = big_buf != 0 ? big_buf_cap : 0ull;
+                                                        big_buf = 0;
+                                                        outcome = DAEMON_RCMP_CHANGED;
+                                                    }
+                                                    overlay_done = true;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (big_buf != 0)
+                                    {
+                                        daemon_file_cache_buf_recycle(&daemon->file_cache, big_buf, big_buf_cap);
+                                        big_buf = 0;
+                                    }
+                                }
+                            }
+                        }
+                        if (!overlay_done)
+                        {
+                            uint64_t buf_cap = 0;
+                            uint8_t* buf = daemon_file_cache_buf_checkout(&daemon->file_cache, new_size, &buf_cap);
+                            if (buf != 0)
+                            {
+                                DaemonReadCmpTask task = {
+                                    .daemon = daemon,
+                                    .fd = fd,
+                                    .mode = DAEMON_RCMP_MODE_READ_ONLY,
+                                    .dst = buf,
+                                    .size = new_size,
+                                    .tile_count = tile_count,
+                                };
+                                if (use_lanes > 1u)
+                                {
+                                    lane_flow_round_begin(&daemon->flow, DAEMON_FLOW_READ_CMP, &task, use_lanes);
+                                    daemon_read_cmp_lane(&task);
+                                    lane_flow_round_end(&daemon->flow);
+                                }
+                                else
+                                {
+                                    daemon_read_cmp_lane(&task);
+                                }
+                                if (task.read_failed != 0)
+                                {
+                                    daemon_file_cache_buf_recycle(&daemon->file_cache, buf, buf_cap);
+                                }
+                                else
+                                {
+                                    DaemonFileEntry* adopted = daemon_file_cache_adopt(&daemon->file_cache, fdev, fino, new_size, buf_cap, fsec, fnsec, buf, true);
+                                    if (adopted != 0)
+                                    {
+                                        out->preloaded = adopted;
+                                        outcome = DAEMON_RCMP_CHANGED;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             close(fd);
         }
     }
-    return equal;
+    return outcome;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Compact Changed-Only Sets, Maps & Atom Override Helpers
+// ---------------------------------------------------------------------------------------------------------------------
+
+typedef struct DaemonIdSet DaemonIdSet;
+struct DaemonIdSet
+{
+    uint32_t* slots;
+    uint32_t cap;
+    uint32_t count;
+    uint32_t min_id;
+    uint32_t max_id;
+};
+
+typedef struct DaemonIdMap DaemonIdMap;
+struct DaemonIdMap
+{
+    uint32_t* keys;
+    uint32_t* vals;
+    uint32_t cap;
+    uint32_t count;
+};
+
+typedef struct DaemonSymDelta DaemonSymDelta;
+struct DaemonSymDelta
+{
+    SymbolId sym;
+    uint32_t obj_sec;
+    uint64_t old_val;
+    uint64_t new_val;
+    uint64_t old_size;
+    uint64_t new_size;
+    uint32_t old_ref;
+    uint32_t new_ref;
+    uint64_t old_dbg_addr;
+    uint64_t new_dbg_addr;
+    bool shifted;
+};
+
+static uint32_t daemon_mix_u32(uint32_t x)
+{
+    x ^= x >> 16;
+    x *= 0x85ebca6bu;
+    x ^= x >> 13;
+    x *= 0xc2b2ae35u;
+    x ^= x >> 16;
+    return x;
+}
+
+static bool daemon_id_set_contains(const DaemonIdSet* set, uint32_t id)
+{
+    bool found = false;
+    if (set->count != 0 && id >= set->min_id && id <= set->max_id && id != 0)
+    {
+        const uint32_t mask = set->cap - 1u;
+        uint32_t pos = daemon_mix_u32(id) & mask;
+        while (set->slots[pos] != 0)
+        {
+            if (set->slots[pos] == id)
+            {
+                found = true;
+                break;
+            }
+            pos = (pos + 1u) & mask;
+        }
+    }
+    return found;
+}
+
+static bool daemon_id_set_insert(DaemonIdSet* set, Arena* arena, uint32_t id, bool* out_inserted)
+{
+    bool ok = id != 0;
+    bool inserted = false;
+    if (ok && (set->slots == 0 || (set->count + 1u) * 2u > set->cap))
+    {
+        const uint32_t new_cap = set->cap == 0 ? 64u : set->cap * 2u;
+        uint32_t* next = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, new_cap);
+        if (next == 0)
+        {
+            ok = false;
+        }
+        else
+        {
+            memset(next, 0, (uint64_t)new_cap * sizeof(uint32_t));
+            const uint32_t new_mask = new_cap - 1u;
+            for (uint32_t i = 0; i < set->cap; i += 1)
+            {
+                const uint32_t k = set->slots[i];
+                if (k != 0)
+                {
+                    uint32_t pos = daemon_mix_u32(k) & new_mask;
+                    while (next[pos] != 0)
+                    {
+                        pos = (pos + 1u) & new_mask;
+                    }
+                    next[pos] = k;
+                }
+            }
+            set->slots = next;
+            set->cap = new_cap;
+        }
+    }
+    if (ok)
+    {
+        const uint32_t mask = set->cap - 1u;
+        uint32_t pos = daemon_mix_u32(id) & mask;
+        while (set->slots[pos] != 0)
+        {
+            if (set->slots[pos] == id)
+            {
+                break;
+            }
+            pos = (pos + 1u) & mask;
+        }
+        if (set->slots[pos] == 0)
+        {
+            set->slots[pos] = id;
+            set->count += 1;
+            if (set->count == 1)
+            {
+                set->min_id = id;
+                set->max_id = id;
+            }
+            else
+            {
+                if (id < set->min_id)
+                {
+                    set->min_id = id;
+                }
+                if (id > set->max_id)
+                {
+                    set->max_id = id;
+                }
+            }
+            inserted = true;
+        }
+    }
+    if (out_inserted != 0)
+    {
+        *out_inserted = inserted;
+    }
+    return ok;
+}
+
+static bool daemon_id_map_find(const DaemonIdMap* map, uint32_t key, uint32_t* out_val)
+{
+    bool found = false;
+    *out_val = 0;
+    if (map->count != 0 && key != 0)
+    {
+        const uint32_t mask = map->cap - 1u;
+        uint32_t pos = daemon_mix_u32(key) & mask;
+        while (map->keys[pos] != 0)
+        {
+            if (map->keys[pos] == key)
+            {
+                *out_val = map->vals[pos];
+                found = true;
+                break;
+            }
+            pos = (pos + 1u) & mask;
+        }
+    }
+    return found;
+}
+
+static bool daemon_id_map_put(DaemonIdMap* map, Arena* arena, uint32_t key, uint32_t val)
+{
+    bool ok = key != 0;
+    if (ok && (map->keys == 0 || (map->count + 1u) * 2u > map->cap))
+    {
+        const uint32_t new_cap = map->cap == 0 ? 64u : map->cap * 2u;
+        uint32_t* nk = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, new_cap);
+        uint32_t* nv = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, new_cap);
+        if (nk == 0 || nv == 0)
+        {
+            ok = false;
+        }
+        else
+        {
+            memset(nk, 0, (uint64_t)new_cap * sizeof(uint32_t));
+            const uint32_t new_mask = new_cap - 1u;
+            for (uint32_t i = 0; i < map->cap; i += 1)
+            {
+                const uint32_t k = map->keys[i];
+                if (k != 0)
+                {
+                    uint32_t pos = daemon_mix_u32(k) & new_mask;
+                    while (nk[pos] != 0)
+                    {
+                        pos = (pos + 1u) & new_mask;
+                    }
+                    nk[pos] = k;
+                    nv[pos] = map->vals[i];
+                }
+            }
+            map->keys = nk;
+            map->vals = nv;
+            map->cap = new_cap;
+        }
+    }
+    if (ok)
+    {
+        const uint32_t mask = map->cap - 1u;
+        uint32_t pos = daemon_mix_u32(key) & mask;
+        while (map->keys[pos] != 0 && map->keys[pos] != key)
+        {
+            pos = (pos + 1u) & mask;
+        }
+        if (map->keys[pos] == 0)
+        {
+            map->keys[pos] = key;
+            map->count += 1;
+        }
+        map->vals[pos] = val;
+    }
+    return ok;
+}
+
+static DaemonAtomOverride* daemon_find_atom_override(DaemonLinkEntry* entry, AtomId atom)
+{
+    DaemonAtomOverride* found = 0;
+    if (entry->override_count != 0 && atom != 0)
+    {
+        if (entry->override_count <= 8u)
+        {
+            for (uint32_t i = 0; i < entry->override_count; i += 1)
+            {
+                if (entry->overrides[i].atom == atom)
+                {
+                    found = &entry->overrides[i];
+                    break;
+                }
+            }
+        }
+        else if (entry->override_slots != 0)
+        {
+            const uint32_t mask = entry->override_slot_cap - 1u;
+            uint32_t pos = daemon_mix_u32(atom) & mask;
+            while (entry->override_slots[pos] != 0)
+            {
+                const uint32_t idx = entry->override_slots[pos] - 1u;
+                if (entry->overrides[idx].atom == atom)
+                {
+                    found = &entry->overrides[idx];
+                    break;
+                }
+                pos = (pos + 1u) & mask;
+            }
+        }
+    }
+    return found;
+}
+
+static DaemonAtomOverride* daemon_ensure_atom_override(DaemonLinkEntry* entry, AtomId atom, bool* out_is_new)
+{
+    DaemonAtomOverride* existing = daemon_find_atom_override(entry, atom);
+    bool is_new = false;
+    if (existing == 0)
+    {
+        if (entry->override_arena.base == 0)
+        {
+            entry->override_arena = arena_reserve(16ull << 20);
+        }
+        if (entry->override_arena.base != 0)
+        {
+            if (entry->overrides == 0 || entry->override_count == entry->override_capacity)
+            {
+                const uint32_t next_cap = entry->override_capacity == 0 ? 256u : entry->override_capacity * 2u;
+                DaemonAtomOverride* next = BUSTER_ARENA_PUSH_ARRAY(&entry->override_arena, DaemonAtomOverride, next_cap);
+                if (next != 0)
+                {
+                    if (entry->override_count != 0)
+                    {
+                        memcpy(next, entry->overrides, (uint64_t)entry->override_count * sizeof(DaemonAtomOverride));
+                    }
+                    entry->overrides = next;
+                    entry->override_capacity = next_cap;
+                }
+            }
+            if (entry->overrides != 0 && entry->override_count < entry->override_capacity)
+            {
+                if (entry->override_slots == 0 || (entry->override_count + 1u) * 2u > entry->override_slot_cap)
+                {
+                    const uint32_t next_scap = entry->override_slot_cap == 0 ? 512u : entry->override_slot_cap * 2u;
+                    uint32_t* nslots = BUSTER_ARENA_PUSH_ARRAY(&entry->override_arena, uint32_t, next_scap);
+                    if (nslots != 0)
+                    {
+                        memset(nslots, 0, (uint64_t)next_scap * sizeof(uint32_t));
+                        const uint32_t mask = next_scap - 1u;
+                        for (uint32_t i = 0; i < entry->override_count; i += 1)
+                        {
+                            uint32_t pos = daemon_mix_u32(entry->overrides[i].atom) & mask;
+                            while (nslots[pos] != 0)
+                            {
+                                pos = (pos + 1u) & mask;
+                            }
+                            nslots[pos] = i + 1u;
+                        }
+                        entry->override_slots = nslots;
+                        entry->override_slot_cap = next_scap;
+                    }
+                }
+                if (entry->override_slots != 0)
+                {
+                    const uint32_t idx = entry->override_count++;
+                    entry->overrides[idx] = (DaemonAtomOverride){ .atom = atom };
+                    const uint32_t mask = entry->override_slot_cap - 1u;
+                    uint32_t pos = daemon_mix_u32(atom) & mask;
+                    while (entry->override_slots[pos] != 0)
+                    {
+                        pos = (pos + 1u) & mask;
+                    }
+                    entry->override_slots[pos] = idx + 1u;
+                    existing = &entry->overrides[idx];
+                    is_new = true;
+                }
+            }
+        }
+    }
+    *out_is_new = is_new;
+    return existing;
+}
+
+static void daemon_push_extra_atom(DaemonLinkEntry* entry, AtomId atom)
+{
+    if (entry->override_arena.base != 0)
+    {
+        if (entry->extra_atoms == 0 || entry->extra_atom_count == entry->extra_atom_capacity)
+        {
+            const uint32_t next_cap = entry->extra_atom_capacity == 0 ? 256u : entry->extra_atom_capacity * 2u;
+            AtomId* next = BUSTER_ARENA_PUSH_ARRAY(&entry->override_arena, AtomId, next_cap);
+            if (next != 0)
+            {
+                if (entry->extra_atom_count != 0)
+                {
+                    memcpy(next, entry->extra_atoms, (uint64_t)entry->extra_atom_count * sizeof(AtomId));
+                }
+                entry->extra_atoms = next;
+                entry->extra_atom_capacity = next_cap;
+            }
+        }
+        if (entry->extra_atoms != 0 && entry->extra_atom_count < entry->extra_atom_capacity)
+        {
+            entry->extra_atoms[entry->extra_atom_count++] = atom;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1123,13 +2928,15 @@ struct DaemonPatchAtomData
     const uint8_t* raw_bytes;
     uint64_t new_size;
     uint64_t old_size;
+    uint32_t fixup_begin;
     uint32_t fixup_count;
     uint32_t* offsets;
     SymbolId* targets;
     int32_t* addends;
     uint8_t* kinds;
-    int64_t* wide_addends;
+    const int64_t* wide_addends;
     uint32_t wide_count;
+    bool reused_fixups;
 };
 
 typedef struct DaemonPatchDebugData DaemonPatchDebugData;
@@ -1153,8 +2960,45 @@ struct DaemonPatchObjectPlan
     uint32_t input_index;
     uint32_t object_id;
     DaemonFileEntry* new_file;
+    bool adopted_preload;
+    bool sparse_in_place;
+    bool sparse_applied;
+    bool shdr_clean;
+    const DaemonDirtyPage* dirty_pages;
+    uint32_t dirty_page_count;
+    const uint8_t* new_bytes;
+    uint64_t new_size;
+    uint64_t new_dev;
+    uint64_t new_ino;
+    int64_t new_mtime_sec;
+    int64_t new_mtime_nsec;
+    const uint8_t* old_shdrs_snap;
+    String8 old_shstr_snap;
+    ImportSymbols old_syms;
+    const uint64_t* page_dirty;
+    uint32_t page_word_count;
+    bool overlay_mode;
+    Elf64_Ehdr new_ehdr;
+    const Elf64_Shdr* new_shdrs;
+    uint32_t new_shdr_count;
+    uint16_t new_shstr_sec;
+    const uint8_t** new_sec_ptrs;
+    const uint8_t* sec_matches_base;
+    uint32_t owned_sec_idx;
+    uint8_t* owned_sec_buf;
+    uint64_t owned_sec_cap;
+    uint8_t** pending_sec_bufs;
+    uint64_t* pending_sec_caps;
+    Elf64_Shdr* pending_cur_shdrs;
+    uint8_t* pending_cur_overridden;
+    DaemonSecOverride* pending_sec_overrides;
     ImportElf new_elf;
     ImportSymbols new_syms;
+    uint32_t symtab_sec;
+    uint32_t strtab_sec;
+    uint32_t shndx_sec;
+    uint32_t* rela_for_sec;
+    uint8_t* sec_equal;
     uint32_t atom_begin;
     uint32_t atom_end;
     uint32_t debug_begin;
@@ -1176,27 +3020,625 @@ static bool daemon_patch_needs_got(uint8_t kind)
 static bool daemon_reloc_sorts_ok(const Elf64_Rela* relas, uint32_t count)
 {
     bool sorted = true;
-    for (uint32_t i = 1; sorted && i < count; i += 1)
+    const uint8_t* bytes = (const uint8_t*)(const void*)relas;
+    const __m512i cur_first = _mm512_set_epi64(0, 0, 15, 12, 9, 6, 3, 0);
+    const __m512i cur_last = _mm512_set_epi64(13, 10, 5, 4, 3, 2, 1, 0);
+    const __m512i prev_shuf = _mm512_set_epi64(6, 5, 4, 3, 2, 1, 0, 7);
+    uint64_t prev_tail = 0;
+    uint32_t i = 0;
+    while (sorted && i + 8 <= count)
     {
-        sorted = relas[i - 1].r_offset <= relas[i].r_offset;
+        const uint8_t* at = bytes + (uint64_t)i * sizeof(Elf64_Rela);
+        const __m512i r0 = _mm512_loadu_si512(at);
+        const __m512i r1 = _mm512_loadu_si512(at + 64);
+        const __m512i r2 = _mm512_loadu_si512(at + 128);
+        const __m512i cur = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(r0, cur_first, r1), cur_last, r2);
+        const __m512i shifted = _mm512_permutexvar_epi64(prev_shuf, cur);
+        const __m512i prev = _mm512_mask_set1_epi64(shifted, 0x01u, (long long)prev_tail);
+        const __mmask8 bad = _mm512_cmpgt_epu64_mask(prev, cur);
+        sorted = bad == 0;
+        prev_tail = (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(_mm512_permutexvar_epi64(_mm512_set1_epi64(7), cur)));
+        i += 8;
+    }
+    if (sorted)
+    {
+        for (; i < count; i += 1)
+        {
+            uint64_t cur_off = 0;
+            memcpy(&cur_off, bytes + (uint64_t)i * sizeof(Elf64_Rela), sizeof(cur_off));
+            if (cur_off < prev_tail)
+            {
+                sorted = false;
+                break;
+            }
+            prev_tail = cur_off;
+        }
     }
     return sorted;
 }
 
-static void daemon_mark_chunks_dirty(const ExecutableCapture* cap, uint8_t* dirty_chunks, uint64_t offset, uint64_t size)
+static bool daemon_range_clean(const uint64_t* page_dirty, uint32_t word_count, uint64_t offset, uint64_t length)
 {
-    if (size != 0 && offset != UINT64_MAX && cap->chunk_count != 0)
+    bool clean = length == 0;
+    if (!clean && page_dirty != 0 && word_count != 0)
     {
-        const uint64_t end = offset + size;
-        for (uint32_t c = 0; c < cap->chunk_count; c += 1)
+        const uint64_t first_page = offset >> 12;
+        const uint64_t last_page = (offset + length - 1ull) >> 12;
+        const uint64_t first_word = first_page >> 4;
+        const uint64_t last_word = last_page >> 4;
+        if (last_word < word_count)
         {
-            const uint64_t b0 = cap->chunk_boundaries[c];
-            const uint64_t b1 = cap->chunk_boundaries[c + 1];
-            if (b0 < end && b1 > offset)
+            clean = true;
+            for (uint64_t w = first_word; clean && w <= last_word; w += 1)
             {
-                dirty_chunks[c] = 1;
+                const uint32_t bit0 = w == first_word ? (uint32_t)(first_page & 15u) : 0u;
+                const uint32_t bit1 = w == last_word ? (uint32_t)(last_page & 15u) : 15u;
+                const uint64_t hi_mask = (UINT64_C(1) << (bit1 + 1u)) - 1ull;
+                const uint64_t want = hi_mask & ~((UINT64_C(1) << bit0) - 1ull);
+                clean = (page_dirty[w] & want) == 0;
             }
         }
+    }
+    return clean;
+}
+
+static uint8_t* daemon_alloc_copy(Arena* tmp, const uint8_t* src, uint64_t len)
+{
+    uint8_t* out = BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, len != 0 ? len : 1ull);
+    if (out != 0 && len != 0 && src != 0)
+    {
+        memcpy(out, src, len);
+    }
+    return out;
+}
+
+static Elf64_Shdr daemon_old_shdr(const DaemonPatchObjectPlan* plan, const ForeignObject* old_obj, uint32_t sec)
+{
+    Elf64_Shdr hdr;
+    if (plan != 0 && plan->sparse_in_place && plan->old_shdrs_snap != 0)
+    {
+        memcpy(&hdr, plan->old_shdrs_snap + (uint64_t)sec * sizeof(Elf64_Shdr), sizeof(hdr));
+    }
+    else
+    {
+        hdr = import_section_header(&old_obj->elf, sec);
+    }
+    return hdr;
+}
+
+static bool daemon_sparse_range_equal(const DaemonPatchObjectPlan* plan, uint64_t off, uint64_t len)
+{
+    bool equal = true;
+    if (len != 0 && plan->dirty_pages != 0 && plan->dirty_page_count != 0)
+    {
+        const uint64_t end = off + len;
+        const uint32_t first_pg = (uint32_t)(off >> 12);
+        const uint32_t last_pg = (uint32_t)((end - 1ull) >> 12);
+        uint32_t lo = 0;
+        uint32_t hi = plan->dirty_page_count;
+        while (lo < hi)
+        {
+            const uint32_t mid = lo + (hi - lo) / 2u;
+            if (plan->dirty_pages[mid].page_index < first_pg)
+            {
+                lo = mid + 1u;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+        for (uint32_t k = lo; equal && k < plan->dirty_page_count; k += 1)
+        {
+            const DaemonDirtyPage* dp = &plan->dirty_pages[k];
+            if (dp->page_index > last_pg)
+            {
+                break;
+            }
+            const uint64_t p_lo = (uint64_t)dp->page_index * 4096ull;
+            const uint64_t p_hi = p_lo + dp->length;
+            const uint64_t cmp_lo = off > p_lo ? off : p_lo;
+            const uint64_t cmp_hi = end < p_hi ? end : p_hi;
+            if (cmp_hi > cmp_lo)
+            {
+                equal = daemon_avx_bytes_equal(dp->old_bytes + (cmp_lo - p_lo), dp->new_bytes + (cmp_lo - p_lo), cmp_hi - cmp_lo);
+            }
+        }
+    }
+    return equal;
+}
+
+static const uint8_t* daemon_old_slice(const DaemonPatchObjectPlan* plan, const ForeignObject* old_obj, uint64_t off, uint64_t len, Arena* tmp)
+{
+    const uint8_t* result = (const uint8_t*)old_obj->bytes.pointer + off;
+    if (plan != 0 && plan->sparse_applied && len != 0)
+    {
+        if (daemon_range_clean(plan->page_dirty, plan->page_word_count, off, len))
+        {
+            result = plan->new_bytes + off;
+        }
+        else
+        {
+            uint8_t* buf = BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, len);
+            result = buf;
+            if (buf != 0)
+            {
+                memcpy(buf, plan->new_bytes + off, len);
+                const uint64_t end = off + len;
+                const uint32_t first_pg = (uint32_t)(off >> 12);
+                const uint32_t last_pg = (uint32_t)((end - 1ull) >> 12);
+                uint32_t lo = 0;
+                uint32_t hi = plan->dirty_page_count;
+                while (lo < hi)
+                {
+                    const uint32_t mid = lo + (hi - lo) / 2u;
+                    if (plan->dirty_pages[mid].page_index < first_pg)
+                    {
+                        lo = mid + 1u;
+                    }
+                    else
+                    {
+                        hi = mid;
+                    }
+                }
+                for (uint32_t k = lo; k < plan->dirty_page_count; k += 1)
+                {
+                    const DaemonDirtyPage* dp = &plan->dirty_pages[k];
+                    if (dp->page_index > last_pg)
+                    {
+                        break;
+                    }
+                    const uint64_t p_lo = (uint64_t)dp->page_index * 4096ull;
+                    const uint64_t p_hi = p_lo + dp->length;
+                    const uint64_t ov_lo = off > p_lo ? off : p_lo;
+                    const uint64_t ov_hi = end < p_hi ? end : p_hi;
+                    if (ov_hi > ov_lo)
+                    {
+                        memcpy(buf + (ov_lo - off), dp->old_bytes + (ov_lo - p_lo), ov_hi - ov_lo);
+                    }
+                }
+            }
+        }
+    }
+    return result;
+}
+
+static Elf64_Shdr daemon_base_shdr(const DaemonCachedInput* cin, const ForeignObject* old_obj, uint32_t s)
+{
+    Elf64_Shdr hdr;
+    const uint64_t shdr_off = cin->overlay_active ? cin->base_shdr_off : old_obj->elf.section_offset;
+    memcpy(&hdr, cin->pinned->bytes + shdr_off + (uint64_t)s * sizeof(Elf64_Shdr), sizeof(hdr));
+    return hdr;
+}
+
+static Elf64_Shdr daemon_cur_shdr(const DaemonPatchObjectPlan* plan, const DaemonCachedInput* cin, const ForeignObject* old_obj, uint32_t s)
+{
+    Elf64_Shdr hdr;
+    if (!(plan != 0 && plan->sparse_in_place && plan->old_shdrs_snap != 0) &&
+        cin != 0 && cin->overlay_active && s < cin->overlay_sec_count)
+    {
+        hdr = cin->cur_shdrs[s];
+    }
+    else
+    {
+        hdr = daemon_old_shdr(plan, old_obj, s);
+    }
+    return hdr;
+}
+
+static const uint8_t* daemon_cur_sec_ptr(const DaemonPatchObjectPlan* plan, const DaemonCachedInput* cin, const ForeignObject* old_obj, uint32_t s, const Elf64_Shdr* ohdr, Arena* tmp)
+{
+    const uint8_t* ptr = 0;
+    if (ohdr->sh_type != SHT_NOBITS && ohdr->sh_size != 0)
+    {
+        if (cin != 0 && cin->overlay_active && s < cin->overlay_sec_count)
+        {
+            if (cin->cur_sec_overridden[s] != 0)
+            {
+                ptr = cin->sec_overrides[s].bytes;
+            }
+            else if (cin->pinned != 0)
+            {
+                ptr = cin->pinned->bytes + daemon_base_shdr(cin, old_obj, s).sh_offset;
+            }
+        }
+        else
+        {
+            ptr = daemon_old_slice(plan, old_obj, ohdr->sh_offset, ohdr->sh_size, tmp);
+        }
+    }
+    return ptr;
+}
+
+static Elf64_Shdr daemon_plan_new_shdr(const DaemonPatchObjectPlan* plan, uint32_t s)
+{
+    return plan->overlay_mode ? plan->new_shdrs[s] : import_section_header(&plan->new_elf, s);
+}
+
+static String8 daemon_plan_new_sec_bytes(const DaemonPatchObjectPlan* plan, uint32_t s, const Elf64_Shdr* nhdr)
+{
+    String8 res = { 0 };
+    if (nhdr->sh_type != SHT_NOBITS && nhdr->sh_size != 0)
+    {
+        res = plan->overlay_mode
+                  ? (String8){ .pointer = (char*)(uintptr_t)plan->new_sec_ptrs[s], .length = nhdr->sh_size }
+                  : import_section_bytes(&plan->new_elf, nhdr);
+    }
+    return res;
+}
+
+static const uint8_t* daemon_cin_persistent_sec_ptr(const DaemonCachedInput* cin, uint32_t s)
+{
+    const uint8_t* ptr = 0;
+    if (cin != 0 && cin->overlay_active && s < cin->overlay_sec_count)
+    {
+        const Elf64_Shdr hdr = cin->cur_shdrs[s];
+        if (hdr.sh_type != SHT_NOBITS && hdr.sh_size != 0)
+        {
+            if (cin->cur_sec_overridden[s] != 0)
+            {
+                ptr = cin->sec_overrides[s].bytes;
+            }
+            else if (cin->pinned != 0)
+            {
+                Elf64_Shdr bhdr;
+                memcpy(&bhdr, cin->pinned->bytes + cin->base_shdr_off + (uint64_t)s * sizeof(Elf64_Shdr), sizeof(bhdr));
+                ptr = cin->pinned->bytes + bhdr.sh_offset;
+            }
+        }
+    }
+    return ptr;
+}
+
+static const DaemonPatchObjectPlan* daemon_find_plan_for_object(const DaemonPatchObjectPlan* plans, uint32_t count, uint32_t obj_id)
+{
+    const DaemonPatchObjectPlan* found = 0;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        if (plans[i].object_id == obj_id && plans[i].sparse_applied)
+        {
+            found = &plans[i];
+            break;
+        }
+    }
+    return found;
+}
+
+typedef struct DaemonCmpSlice DaemonCmpSlice;
+struct DaemonCmpSlice
+{
+    const uint8_t* a;
+    const uint8_t* b;
+    uint64_t len;
+    uint32_t obj_idx;
+    uint32_t sec_idx;
+};
+
+typedef struct DaemonCmpRangesTask DaemonCmpRangesTask;
+struct DaemonCmpRangesTask
+{
+    const DaemonCmpSlice* slices;
+    uint32_t count;
+    uint8_t* equal;
+};
+
+static void daemon_cmp_ranges_lane(void* argument)
+{
+    DaemonCmpRangesTask* task = argument;
+    const Range64 range = lane_range(task->count);
+    for (uint64_t i = range.begin; i < range.end; i += 1)
+    {
+        const DaemonCmpSlice s = task->slices[i];
+        task->equal[i] = daemon_avx_bytes_equal(s.a, s.b, s.len) ? 1u : 0u;
+    }
+}
+
+static void daemon_mark_chunks_dirty(const ExecutableCapture* cap, uint8_t* dirty_chunks, uint32_t* dirty_list, uint32_t* dirty_count, uint64_t offset, uint64_t size)
+{
+    if (size != 0 && offset != UINT64_MAX && cap->chunk_count != 0 && dirty_chunks != 0)
+    {
+        const uint64_t end = offset + size;
+        uint32_t lo = 0;
+        uint32_t hi = cap->chunk_count;
+        while (lo < hi)
+        {
+            const uint32_t mid = lo + (hi - lo) / 2u;
+            if (cap->chunk_boundaries[mid + 1] <= offset)
+            {
+                lo = mid + 1u;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+        for (uint32_t c = lo; c < cap->chunk_count; c += 1)
+        {
+            if (cap->chunk_boundaries[c] >= end)
+            {
+                break;
+            }
+            if (cap->chunk_boundaries[c + 1] > offset && dirty_chunks[c] == 0)
+            {
+                dirty_chunks[c] = 1;
+                if (dirty_list != 0 && dirty_count != 0)
+                {
+                    dirty_list[(*dirty_count)++] = c;
+                }
+            }
+        }
+    }
+}
+
+static bool daemon_copy_file_slice(int fd, uint64_t src_off, uint64_t dst_off, uint64_t size, uint8_t* scratch_buf, uint64_t scratch_cap)
+{
+    bool ok = true;
+    uint64_t done = 0;
+    while (ok && done < size)
+    {
+        const uint64_t rem = size - done;
+        const size_t chunk = rem < scratch_cap ? (size_t)rem : (size_t)scratch_cap;
+        ok = daemon_pread_exact(fd, scratch_buf, chunk, src_off + done) &&
+             daemon_pwrite_exact(fd, scratch_buf, chunk, dst_off + done);
+        done += chunk;
+    }
+    return ok;
+}
+
+typedef struct DaemonAtomJob DaemonAtomJob;
+struct DaemonAtomJob
+{
+    AtomId atom;
+    uint64_t foff;
+    uint64_t new_size;
+    uint64_t span;
+    uint32_t vaddr;
+    const uint8_t* raw_bytes;
+    uint32_t fixup_begin;
+    uint32_t fixup_count;
+    const uint32_t* offsets;
+    const SymbolId* targets;
+    const int32_t* addends;
+    const uint8_t* kinds;
+    const int64_t* wide_addends;
+    bool is_eh_hdr;
+};
+
+typedef struct DaemonAtomSlice DaemonAtomSlice;
+struct DaemonAtomSlice
+{
+    uint32_t job_idx;
+    uint64_t byte_begin;
+    uint64_t byte_end;
+    uint32_t fixup_begin;
+    uint32_t fixup_end;
+    bool shared;
+};
+
+typedef struct DaemonPatchAtomsTask DaemonPatchAtomsTask;
+struct DaemonPatchAtomsTask
+{
+    DaemonState* daemon;
+    int fd;
+    const DaemonAtomJob* jobs;
+    const DaemonAtomSlice* slices;
+    uint32_t slice_count;
+    uint8_t* shared_buf;
+    ExecutablePatch base_patch;
+    uint32_t next_slice;
+    uint32_t failed;
+};
+
+static void daemon_patch_atoms_lane(void* argument)
+{
+    DaemonPatchAtomsTask* task = argument;
+    const uint32_t my_lane = lane_index();
+    for (;;)
+    {
+        const uint32_t si = __atomic_fetch_add(&task->next_slice, 1u, __ATOMIC_RELAXED);
+        if (si >= task->slice_count || __atomic_load_n(&task->failed, __ATOMIC_RELAXED) != 0)
+        {
+            break;
+        }
+        const DaemonAtomSlice sl = task->slices[si];
+        const DaemonAtomJob* job = &task->jobs[sl.job_idx];
+        const uint64_t slice_len = sl.byte_end - sl.byte_begin;
+        uint8_t* base_ptr = 0;
+        uint8_t* write_ptr = 0;
+        if (sl.shared)
+        {
+            base_ptr = task->shared_buf;
+            write_ptr = task->shared_buf + sl.byte_begin;
+        }
+        else
+        {
+            base_ptr = daemon_lane_scratch_ensure(task->daemon, my_lane, job->span, 0);
+            write_ptr = base_ptr;
+        }
+        if (base_ptr == 0)
+        {
+            __atomic_store_n(&task->failed, 1u, __ATOMIC_RELAXED);
+            break;
+        }
+        const uint64_t raw_lo = sl.byte_begin < job->new_size ? sl.byte_begin : job->new_size;
+        const uint64_t raw_hi = sl.byte_end < job->new_size ? sl.byte_end : job->new_size;
+        if (raw_hi > raw_lo)
+        {
+            memcpy(base_ptr + raw_lo, job->raw_bytes + raw_lo, raw_hi - raw_lo);
+        }
+        if (sl.byte_end > raw_hi)
+        {
+            const uint64_t z_lo = raw_hi > sl.byte_begin ? raw_hi : sl.byte_begin;
+            memset(base_ptr + z_lo, 0, sl.byte_end - z_lo);
+        }
+        bool slice_ok = true;
+        if (sl.fixup_end > sl.fixup_begin)
+        {
+            ExecutablePatch ap = task->base_patch;
+            ap.offsets = job->offsets;
+            ap.targets = job->targets;
+            ap.addends = job->addends;
+            ap.kinds = job->kinds;
+            ap.wide_addends = job->wide_addends;
+            const FixupId bad = executable_patch_range(&ap, base_ptr, job->vaddr, sl.fixup_begin, sl.fixup_end);
+            slice_ok = bad == 0;
+        }
+        if (!slice_ok || (!sl.shared && !daemon_pwrite_exact(task->fd, write_ptr, slice_len, job->foff + sl.byte_begin)))
+        {
+            __atomic_store_n(&task->failed, 1u, __ATOMIC_RELAXED);
+        }
+    }
+}
+
+typedef struct DaemonDebugJob DaemonDebugJob;
+struct DaemonDebugJob
+{
+    ExecutableDebugPart part;
+    uint64_t part_file_off;
+    uint32_t kind;
+    bool sorted;
+};
+
+typedef struct DaemonDebugTile DaemonDebugTile;
+struct DaemonDebugTile
+{
+    uint32_t job_idx;
+    uint32_t tile_idx;
+};
+
+typedef struct DaemonPatchDebugTask DaemonPatchDebugTask;
+struct DaemonPatchDebugTask
+{
+    DaemonState* daemon;
+    int fd;
+    ExecutableDebugPatch dbg_patch;
+    const DaemonDebugJob* jobs;
+    const DaemonDebugTile* tiles;
+    uint32_t tile_count;
+    uint32_t failed;
+};
+
+static void daemon_patch_debug_lane(void* argument)
+{
+    DaemonPatchDebugTask* task = argument;
+    const uint32_t my_lane = lane_index();
+    const Range64 range = lane_range(task->tile_count);
+    uint32_t active_job = UINT32_MAX;
+    uint64_t reloc_cursor = UINT64_MAX;
+    for (uint64_t ti = range.begin; ti < range.end; ti += 1)
+    {
+        if (__atomic_load_n(&task->failed, __ATOMIC_RELAXED) != 0)
+        {
+            break;
+        }
+        const DaemonDebugTile dt = task->tiles[ti];
+        const DaemonDebugJob* job = &task->jobs[dt.job_idx];
+        if (dt.job_idx != active_job)
+        {
+            active_job = dt.job_idx;
+            reloc_cursor = UINT64_MAX;
+        }
+        const uint64_t lo = job->sorted ? (uint64_t)dt.tile_idx * BUSTER_LD_DEBUG_TILE_BYTES : 0ull;
+        const uint64_t hi = job->sorted ? (lo + BUSTER_LD_DEBUG_TILE_BYTES < job->part.size ? lo + BUSTER_LD_DEBUG_TILE_BYTES : job->part.size) : job->part.size;
+        const uint64_t len = hi - lo;
+        uint8_t* buf = daemon_lane_scratch_ensure(task->daemon, my_lane, len, 0);
+        if (buf == 0)
+        {
+            __atomic_store_n(&task->failed, 1u, __ATOMIC_RELAXED);
+            break;
+        }
+        memcpy(buf, job->part.bytes + lo, len);
+        bool ok = true;
+        if (job->part.relocation_count != 0)
+        {
+            if (job->sorted)
+            {
+                ExecutableLaneError lerr = { 0 };
+                uint8_t* biased = (uint8_t*)(uintptr_t)((uintptr_t)buf - lo);
+                executable_debug_apply_cursor(&task->dbg_patch, &job->part, EXECUTABLE_SECTION_DEBUG_INFO + job->kind, job->part_file_off, biased, lo, hi, &reloc_cursor, &lerr);
+                ok = lerr.error == EXECUTABLE_ERROR_NONE;
+            }
+            else
+            {
+                for (uint64_t r = 0; ok && r < job->part.relocation_count; r += 1)
+                {
+                    Elf64_Rela rel;
+                    memcpy(&rel, job->part.relocations + r * sizeof(Elf64_Rela), sizeof(rel));
+                    if (ELF64_R_TYPE(rel.r_info) == R_X86_64_NONE)
+                    {
+                        continue;
+                    }
+                    SymbolId bad_sym = 0;
+                    ok = executable_debug_exact(&task->dbg_patch, &job->part, EXECUTABLE_SECTION_DEBUG_INFO + job->kind, rel, buf, 0, len, &bad_sym);
+                }
+            }
+        }
+        if (!ok || !daemon_pwrite_exact(task->fd, buf, len, job->part_file_off + lo))
+        {
+            __atomic_store_n(&task->failed, 1u, __ATOMIC_RELAXED);
+        }
+    }
+}
+
+typedef struct DaemonHashChunksTask DaemonHashChunksTask;
+struct DaemonHashChunksTask
+{
+    DaemonState* daemon;
+    int fd;
+    const ExecutableCapture* cap;
+    const uint32_t* dirty_list;
+    uint32_t dirty_count;
+    uint8_t* out_hashes;
+    const uint8_t* shared_buf;
+    uint64_t shared_foff;
+    uint64_t shared_span;
+    uint32_t failed;
+};
+
+static void daemon_hash_chunks_lane(void* argument)
+{
+    DaemonHashChunksTask* task = argument;
+    const uint32_t my_lane = lane_index();
+    const ExecutableCapture* cap = task->cap;
+    const uint64_t digest_off = cap->build_id_digest_offset;
+    const uint64_t digest_end = digest_off + BUSTER_EXECUTABLE_BUILD_ID_BYTES;
+    const Range64 range = lane_range(task->dirty_count);
+    for (uint64_t idx = range.begin; idx < range.end; idx += 1)
+    {
+        if (__atomic_load_n(&task->failed, __ATOMIC_RELAXED) != 0)
+        {
+            break;
+        }
+        const uint32_t c = task->dirty_list[idx];
+        const uint64_t b0 = cap->chunk_boundaries[c];
+        const uint64_t b1 = cap->chunk_boundaries[c + 1];
+        const uint64_t clen = b1 - b0;
+        const bool overlaps_digest = b0 < digest_end && b1 > digest_off;
+        if (task->shared_buf != 0 && task->shared_span != 0 && b0 >= task->shared_foff &&
+            b1 <= task->shared_foff + task->shared_span && !overlaps_digest)
+        {
+            ExecutableHash ch;
+            executable_hash_begin(&ch);
+            executable_hash_bytes(&ch, task->shared_buf + (b0 - task->shared_foff), clen);
+            executable_hash_end(&ch, task->out_hashes + idx * BUSTER_EXECUTABLE_BUILD_ID_BYTES);
+            continue;
+        }
+        uint8_t* buf = daemon_lane_scratch_ensure(task->daemon, my_lane, clen, 0);
+        if (buf == 0 || !daemon_pread_exact(task->fd, buf, clen, b0))
+        {
+            __atomic_store_n(&task->failed, 1u, __ATOMIC_RELAXED);
+            break;
+        }
+        if (overlaps_digest)
+        {
+            const uint64_t z0 = b0 > digest_off ? b0 : digest_off;
+            const uint64_t z1 = b1 < digest_end ? b1 : digest_end;
+            memset(buf + (z0 - b0), 0, z1 - z0);
+        }
+        ExecutableHash ch;
+        executable_hash_begin(&ch);
+        executable_hash_bytes(&ch, buf, clen);
+        executable_hash_end(&ch, task->out_hashes + idx * BUSTER_EXECUTABLE_BUILD_ID_BYTES);
     }
 }
 
@@ -1260,7 +3702,7 @@ static bool daemon_eh_frame_records_match(const uint8_t* old_bytes, const uint8_
         else if (olen == 0)
         {
             off += 4;
-            match = off == size || memcmp(old_bytes + off, new_bytes + off, size - off) == 0;
+            match = off == size || daemon_avx_bytes_equal(old_bytes + off, new_bytes + off, size - off);
             off = size;
         }
         else if (off + 4 + olen > size)
@@ -1283,7 +3725,219 @@ static bool daemon_eh_frame_records_match(const uint8_t* old_bytes, const uint8_
     return match && off == size;
 }
 
-static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, const uint32_t* changed_inputs, uint32_t changed_count)
+static bool daemon_validate_one_symbol(const Link* link, const ExecutableCapture* cap, const ImportSymbols* old_syms, const ImportObject* imp_obj,
+                                       const DaemonPatchObjectPlan* plan, uint32_t si, bool strtab_equal, bool incremental,
+                                       DaemonSymDelta** deltas, uint32_t* delta_count, uint32_t* delta_cap,
+                                       DaemonIdMap* delta_map, DaemonIdSet* shifted_set, Arena* tmp)
+{
+    const Elf64_Sym osym = import_symbol(old_syms, si);
+    const Elf64_Sym nsym = import_symbol(&plan->new_syms, si);
+    uint32_t osec = 0;
+    uint32_t nsec = 0;
+    bool valid = import_symbol_section(old_syms, si, &osym, &osec) &&
+                 import_symbol_section(&plan->new_syms, si, &nsym, &nsec) &&
+                 osec == nsec && osym.st_info == nsym.st_info && osym.st_other == nsym.st_other;
+    if (valid && !(strtab_equal && osym.st_name == nsym.st_name))
+    {
+        String8 on = { 0 };
+        String8 nn = { 0 };
+        valid = import_string(old_syms->names, osym.st_name, &on) &&
+                import_string(plan->new_syms.names, nsym.st_name, &nn) &&
+                on.length == nn.length && (on.length == 0 || memcmp(on.pointer, nn.pointer, on.length) == 0);
+    }
+    if (valid && (osym.st_value != nsym.st_value || osym.st_size != nsym.st_size))
+    {
+        const SymbolId lsym = si < imp_obj->symbol_count ? imp_obj->symbols[si] : 0;
+        const AtomId satom = nsec < imp_obj->section_count ? imp_obj->section_atoms[nsec] : 0;
+        const bool owned_by_this_sec = lsym != 0 && satom != 0 && lsym < link->symbols.count && link->symbols.atom[lsym] == satom;
+        if (osec == SHN_COMMON)
+        {
+            valid = false;
+        }
+        else if (lsym != 0 && owned_by_this_sec)
+        {
+            bool do_shift = false;
+            uint64_t new_off = 0;
+            if (osym.st_value != nsym.st_value)
+            {
+                const uint8_t cls = link->atoms.class[satom];
+                const bool plain_slottable = incremental && daemon_atom_is_plain_slottable(&link->atoms, satom);
+                const bool has_dyn = link->symbols.dynamic_index != 0 && link->symbols.dynamic_index[lsym] != 0;
+                const bool has_got = cap->got_slots != 0 && cap->got_slots[lsym] != 0;
+                const bool has_tlsgd = cap->tlsgd_slots != 0 && cap->tlsgd_slots[lsym] != 0;
+                const bool has_far = cap->far_addresses != 0 && cap->far_addresses[lsym] != 0;
+                if (!plain_slottable || has_dyn || has_got || has_tlsgd || has_far || ELF64_ST_TYPE(nsym.st_info) == STT_SECTION)
+                {
+                    valid = false;
+                }
+                else if (cls == BUSTER_LINK_CLASS_TEXT || cls == BUSTER_LINK_CLASS_RODATA || cls == BUSTER_LINK_CLASS_DATA || cls == BUSTER_LINK_CLASS_BSS)
+                {
+                    new_off = cap->atom_addresses[satom] + nsym.st_value;
+                    if (new_off > (uint64_t)INT32_MAX)
+                    {
+                        valid = false;
+                    }
+                    else
+                    {
+                        do_shift = true;
+                    }
+                }
+                else
+                {
+                    valid = false;
+                }
+            }
+            if (valid)
+            {
+                uint32_t existing_idx_plus1 = 0;
+                if (daemon_id_map_find(delta_map, lsym, &existing_idx_plus1))
+                {
+                    DaemonSymDelta* d = &(*deltas)[existing_idx_plus1 - 1u];
+                    d->new_size = nsym.st_size;
+                    if (do_shift)
+                    {
+                        d->shifted = true;
+                        d->obj_sec = nsec;
+                        d->new_val = nsym.st_value;
+                        d->new_ref = (uint32_t)new_off;
+                        if (cap->debug_addresses != 0)
+                        {
+                            d->new_dbg_addr = cap->image_base + new_off;
+                        }
+                        valid = daemon_id_set_insert(shifted_set, tmp, lsym, 0);
+                    }
+                }
+                else
+                {
+                    if (*delta_count == *delta_cap)
+                    {
+                        const uint32_t ncap = *delta_cap == 0 ? 64u : (*delta_cap) * 2u;
+                        DaemonSymDelta* next = BUSTER_ARENA_PUSH_ARRAY(tmp, DaemonSymDelta, ncap);
+                        if (next == 0)
+                        {
+                            valid = false;
+                        }
+                        else
+                        {
+                            if (*delta_count != 0)
+                            {
+                                memcpy(next, *deltas, (uint64_t)(*delta_count) * sizeof(DaemonSymDelta));
+                            }
+                            *deltas = next;
+                            *delta_cap = ncap;
+                        }
+                    }
+                    if (valid)
+                    {
+                        const uint32_t d_idx = (*delta_count)++;
+                        (*deltas)[d_idx] = (DaemonSymDelta){
+                            .sym = lsym,
+                            .obj_sec = nsec,
+                            .old_val = link->symbols.value[lsym],
+                            .new_val = do_shift ? nsym.st_value : link->symbols.value[lsym],
+                            .old_size = link->symbols.size[lsym],
+                            .new_size = nsym.st_size,
+                            .old_ref = link->symbols.reference[lsym],
+                            .new_ref = do_shift ? (uint32_t)new_off : link->symbols.reference[lsym],
+                            .old_dbg_addr = cap->debug_addresses != 0 ? cap->debug_addresses[lsym] : 0ull,
+                            .new_dbg_addr = (cap->debug_addresses != 0 && do_shift) ? (cap->image_base + new_off) : (cap->debug_addresses != 0 ? cap->debug_addresses[lsym] : 0ull),
+                            .shifted = do_shift,
+                        };
+                        valid = daemon_id_map_put(delta_map, tmp, lsym, d_idx + 1u);
+                        if (valid && do_shift)
+                        {
+                            valid = daemon_id_set_insert(shifted_set, tmp, lsym, 0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return valid;
+}
+
+static bool daemon_atom_can_reuse_fixups(const Link* link, const ExecutableCapture* cap, uint32_t rcount, uint32_t fb,
+                                         const uint32_t* offsets, const SymbolId* targets, const uint8_t* kinds,
+                                         const uint8_t* obytes, uint64_t old_size, const uint8_t* nbytes, uint64_t new_size,
+                                         bool sec_bytes_equal, bool* out_can_reuse)
+{
+    bool valid = true;
+    bool reuse = true;
+    const bool shrink = new_size < old_size;
+    const __m512i low_mask = _mm512_set1_epi8(BUSTER_LINK_FIXUP_KIND);
+    const __m512i v_abs64 = _mm512_set1_epi8(BUSTER_LINK_FIXUP_ABS64);
+    const __m512i v_abs32 = _mm512_set1_epi8(BUSTER_LINK_FIXUP_ABS32);
+    const __m512i v_abs32s = _mm512_set1_epi8(BUSTER_LINK_FIXUP_ABS32S);
+    const __m512i v_got = _mm512_set1_epi8(BUSTER_LINK_FIXUP_GOTPCREL);
+    const __m512i v_call_got = _mm512_set1_epi8(BUSTER_LINK_FIXUP_CALL_GOT);
+    const __m512i v_load_got = _mm512_set1_epi8(BUSTER_LINK_FIXUP_LOAD_GOT);
+    const __m512i v_tlsgd = _mm512_set1_epi8(BUSTER_LINK_FIXUP_TLSGD);
+    const __m512i v_tlsld = _mm512_set1_epi8(BUSTER_LINK_FIXUP_TLSLD);
+
+    for (uint32_t g = 0; valid && reuse && g < rcount; g += 64u)
+    {
+        const uint32_t left = rcount - g;
+        const __mmask64 lane_m = left >= 64u ? ~0ull : ((UINT64_C(1) << left) - 1ull);
+        const __m512i raw = _mm512_maskz_loadu_epi8(lane_m, kinds + fb + g);
+        const __m512i k = _mm512_and_si512(raw, low_mask);
+        const uint64_t m_tls = _mm512_mask_cmpeq_epi8_mask(lane_m, k, v_tlsgd) | _mm512_mask_cmpeq_epi8_mask(lane_m, k, v_tlsld);
+        if (m_tls != 0)
+        {
+            reuse = false;
+            break;
+        }
+        const uint64_t m_abs64 = _mm512_mask_cmpeq_epi8_mask(lane_m, k, v_abs64);
+        const uint64_t m_abs = m_abs64 | _mm512_mask_cmpeq_epi8_mask(lane_m, k, v_abs32) | _mm512_mask_cmpeq_epi8_mask(lane_m, k, v_abs32s);
+        if (m_abs != 0)
+        {
+            if (cap->pie)
+            {
+                valid = false;
+                break;
+            }
+            for (uint64_t m = m_abs; valid && m != 0; m &= m - 1ull)
+            {
+                const uint32_t bit = (uint32_t)__builtin_ctzll(m);
+                const SymbolId tgt = targets[fb + g + bit];
+                if (link->symbols.source[tgt] == BUSTER_LINK_SOURCE_FOREIGN_SHARED)
+                {
+                    valid = false;
+                }
+            }
+        }
+        if (valid && !sec_bytes_equal)
+        {
+            const uint64_t m_got = _mm512_mask_cmpeq_epi8_mask(lane_m, k, v_got) |
+                                   _mm512_mask_cmpeq_epi8_mask(lane_m, k, v_call_got) |
+                                   _mm512_mask_cmpeq_epi8_mask(lane_m, k, v_load_got);
+            for (uint64_t m = m_got; reuse && m != 0; m &= m - 1ull)
+            {
+                const uint32_t bit = (uint32_t)__builtin_ctzll(m);
+                const uint32_t off = offsets[fb + g + bit];
+                const uint32_t pre = off >= 3u ? 3u : off;
+                if (off > old_size || off > new_size || (pre != 0 && memcmp(obytes + off - pre, nbytes + off - pre, pre) != 0))
+                {
+                    reuse = false;
+                }
+            }
+        }
+        if (valid && reuse && shrink)
+        {
+            for (uint32_t j = 0; j < left && j < 64u; j += 1)
+            {
+                if ((uint64_t)offsets[fb + g + j] > new_size)
+                {
+                    reuse = false;
+                    break;
+                }
+            }
+        }
+    }
+    *out_can_reuse = reuse && valid;
+    return valid;
+}
+
+static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, DaemonChangedInput* changed_inputs, uint32_t changed_count)
 {
     const ExecutableCapture* cap = &entry->capture;
     const Foreign* foreign = &entry->foreign;
@@ -1302,30 +3956,272 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, const 
 
     DaemonPatchObjectPlan* obj_plans = valid ? BUSTER_ARENA_PUSH_ARRAY(tmp, DaemonPatchObjectPlan, changed_count) : 0;
     valid = valid && obj_plans != 0;
+    if (obj_plans != 0)
+    {
+        memset(obj_plans, 0, (uint64_t)changed_count * sizeof(DaemonPatchObjectPlan));
+    }
 
     uint32_t total_patch_atoms = 0;
     uint32_t total_patch_debug = 0;
     for (uint32_t ci = 0; valid && ci < changed_count; ci += 1)
     {
-        const uint32_t in_idx = changed_inputs[ci];
+        const DaemonChangedInput* ch = &changed_inputs[ci];
+        const uint32_t in_idx = ch->input_index;
         valid = in_idx < entry->input_count && entry->inputs[in_idx].object_id != 0 &&
                 !foreign->inputs[in_idx].given && foreign->inputs[in_idx].kind == FOREIGN_KIND_OBJECT;
         if (valid)
         {
             const uint32_t obj_id = entry->inputs[in_idx].object_id;
+            DaemonCachedInput* cin = &entry->inputs[in_idx];
             const ForeignObject* old_obj = &foreign->objects[obj_id];
             const ImportObject* imp_obj = &entry->converted.objects[obj_id];
+            const uint32_t old_scnt = cin->overlay_active ? cin->overlay_sec_count : old_obj->elf.section_count;
             valid = old_obj->member == 0 && old_obj->library == 0;
-            if (valid)
+            if (valid && ch->sparse_in_place && !cin->overlay_active)
             {
-                int map_err = 0;
-                ForeignFileIdentity fid = { 0 };
-                int64_t fsec = 0;
-                int64_t fnsec = 0;
-                DaemonFileEntry* nf = daemon_file_cache_acquire(&daemon->file_cache, entry->inputs[in_idx].path.pointer, &map_err, &fid, &fsec, &fnsec, true, true);
-                if (nf == 0 || map_err != 0 || nf->size == 0)
+                DaemonFileEntry* pinned = cin->pinned;
+                const uint64_t old_pinned = pinned != 0 ? (uint64_t)(uintptr_t)pinned->bytes : 0ull;
+                valid = pinned != 0 && !pinned->retired && pinned->size != 0 &&
+                        old_pinned == (uint64_t)(uintptr_t)old_obj->bytes.pointer &&
+                        ch->dirty_pages != 0 && ch->dirty_page_count != 0 && ch->page_dirty != 0;
+                const uint8_t* old_base = valid ? (const uint8_t*)old_obj->bytes.pointer : 0;
+                const uint64_t shdr_off = old_obj->elf.section_offset;
+                const uint64_t shdr_len = (uint64_t)old_obj->elf.section_count * sizeof(Elf64_Shdr);
+                const bool shdr_clean = valid && daemon_range_clean(ch->page_dirty, ch->page_word_count, shdr_off, shdr_len);
+                const uint8_t* old_shdrs_snap = !valid ? 0 : (shdr_clean ? (old_base + shdr_off) : daemon_alloc_copy(tmp, old_base + shdr_off, shdr_len));
+                const uint64_t shstr_len = old_obj->elf.section_names.length;
+                const uint64_t shstr_off = shstr_len != 0 ? (uint64_t)(old_obj->elf.section_names.pointer - old_obj->bytes.pointer) : 0ull;
+                const bool shstr_clean = shstr_len == 0 || (valid && daemon_range_clean(ch->page_dirty, ch->page_word_count, shstr_off, shstr_len));
+                char* old_shstr_ptr = !valid ? 0 : ((shstr_clean || shstr_len == 0) ? (char*)(uintptr_t)old_obj->elf.section_names.pointer : (char*)daemon_alloc_copy(tmp, old_base + shstr_off, shstr_len));
+                ImportSymbols old_syms_snap = old_obj->symbols;
+                valid = valid && old_shdrs_snap != 0 && (shstr_len == 0 || old_shstr_ptr != 0);
+                if (valid && old_syms_snap.entries.length != 0)
                 {
-                    if (nf != 0)
+                    const uint64_t sym_off = (uint64_t)(old_syms_snap.entries.pointer - old_obj->bytes.pointer);
+                    if (!daemon_range_clean(ch->page_dirty, ch->page_word_count, sym_off, old_syms_snap.entries.length))
+                    {
+                        uint8_t* cp = daemon_alloc_copy(tmp, old_base + sym_off, old_syms_snap.entries.length);
+                        old_syms_snap.entries.pointer = (char*)cp;
+                        valid = cp != 0;
+                    }
+                }
+                if (valid && old_syms_snap.names.length != 0)
+                {
+                    const uint64_t str_off = (uint64_t)(old_syms_snap.names.pointer - old_obj->bytes.pointer);
+                    if (!daemon_range_clean(ch->page_dirty, ch->page_word_count, str_off, old_syms_snap.names.length))
+                    {
+                        uint8_t* cp = daemon_alloc_copy(tmp, old_base + str_off, old_syms_snap.names.length);
+                        old_syms_snap.names.pointer = (char*)cp;
+                        valid = cp != 0;
+                    }
+                }
+                if (valid && old_syms_snap.extended.length != 0)
+                {
+                    const uint64_t ext_off = (uint64_t)(old_syms_snap.extended.pointer - old_obj->bytes.pointer);
+                    if (!daemon_range_clean(ch->page_dirty, ch->page_word_count, ext_off, old_syms_snap.extended.length))
+                    {
+                        uint8_t* cp = daemon_alloc_copy(tmp, old_base + ext_off, old_syms_snap.extended.length);
+                        old_syms_snap.extended.pointer = (char*)cp;
+                        valid = cp != 0;
+                    }
+                }
+                if (valid)
+                {
+                    uint32_t* rela_for_sec = BUSTER_ARENA_PUSH_ARRAY(tmp, uint32_t, old_obj->elf.section_count);
+                    uint8_t* sec_equal = BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, old_obj->elf.section_count);
+                    valid = rela_for_sec != 0 && sec_equal != 0;
+                    if (valid)
+                    {
+                        memset(rela_for_sec, 0, (uint64_t)old_obj->elf.section_count * sizeof(uint32_t));
+                        memset(sec_equal, 0, old_obj->elf.section_count);
+                        obj_plans[ci] = (DaemonPatchObjectPlan){
+                            .input_index = in_idx,
+                            .object_id = obj_id,
+                            .sparse_in_place = true,
+                            .dirty_pages = ch->dirty_pages,
+                            .dirty_page_count = ch->dirty_page_count,
+                            .new_bytes = pinned->bytes,
+                            .new_size = pinned->size,
+                            .new_dev = ch->new_dev,
+                            .new_ino = ch->new_ino,
+                            .new_mtime_sec = ch->new_mtime_sec,
+                            .new_mtime_nsec = ch->new_mtime_nsec,
+                            .shdr_clean = shdr_clean,
+                            .old_shdrs_snap = old_shdrs_snap,
+                            .old_shstr_snap = (String8){ .pointer = old_shstr_ptr, .length = shstr_len },
+                            .old_syms = old_syms_snap,
+                            .page_dirty = ch->page_dirty,
+                            .page_word_count = ch->page_word_count,
+                            .rela_for_sec = rela_for_sec,
+                            .sec_equal = sec_equal,
+                        };
+                        for (uint32_t k = 0; k < ch->dirty_page_count; k += 1)
+                        {
+                            const DaemonDirtyPage* dp = &ch->dirty_pages[k];
+                            memcpy(pinned->bytes + (uint64_t)dp->page_index * 4096ull, dp->new_bytes, dp->length);
+                        }
+                        obj_plans[ci].sparse_applied = true;
+                        const String8 nbytes = { .pointer = (char*)pinned->bytes, .length = pinned->size };
+                        ImportElf nelf = { 0 };
+                        ImportSymbols nsyms = { 0 };
+                        const ImportResult r1 = import_elf(&nelf, nbytes, ET_REL);
+                        const ImportResult r2 = r1.error == IMPORT_ERROR_NONE ? import_symbols(&nelf, &nsyms) : r1;
+                        uint32_t new_first_global = 0;
+                        uint32_t strtab_sec = 0;
+                        if (r2.error == IMPORT_ERROR_NONE)
+                        {
+                            const Elf64_Shdr sym_hdr = import_section_header(&nelf, nsyms.section);
+                            new_first_global = sym_hdr.sh_info;
+                            strtab_sec = sym_hdr.sh_link;
+                        }
+                        valid = r2.error == IMPORT_ERROR_NONE && nelf.section_count == old_obj->elf.section_count &&
+                                nsyms.count == old_obj->symbols.count && new_first_global == old_obj->first_global &&
+                                strtab_sec < nelf.section_count;
+                        if (valid)
+                        {
+                            obj_plans[ci].new_elf = nelf;
+                            obj_plans[ci].new_syms = nsyms;
+                            obj_plans[ci].symtab_sec = nsyms.section;
+                            obj_plans[ci].strtab_sec = strtab_sec;
+                            total_patch_atoms += imp_obj->section_count;
+                            total_patch_debug += BUSTER_EXECUTABLE_DEBUG_KINDS;
+                        }
+                    }
+                }
+            }
+            else if (valid && ch->overlay_mode)
+            {
+                const uint32_t scnt = ch->new_shdr_count;
+                valid = cin->pinned != 0 && ch->new_shdrs != 0 && scnt == old_scnt &&
+                        ch->new_sec_ptrs != 0 && ch->sec_matches_base != 0 && ch->pre_sec_equal != 0 &&
+                        ch->new_shstr_sec < scnt && ch->new_shdrs[ch->new_shstr_sec].sh_type == SHT_STRTAB;
+                uint32_t symtab_sec = 0;
+                uint32_t symtab_count = 0;
+                uint32_t shndx_sec = 0;
+                for (uint32_t s = 1; valid && s < scnt; s += 1)
+                {
+                    if (ch->new_shdrs[s].sh_type == SHT_SYMTAB)
+                    {
+                        symtab_sec = s;
+                        symtab_count += 1u;
+                    }
+                }
+                valid = valid && symtab_count == 1u && symtab_sec == old_obj->symbols.section;
+                uint64_t sym_entries = 0;
+                uint32_t strtab_sec = 0;
+                uint32_t new_first_global = 0;
+                if (valid)
+                {
+                    const Elf64_Shdr sym_hdr = ch->new_shdrs[symtab_sec];
+                    strtab_sec = sym_hdr.sh_link;
+                    new_first_global = sym_hdr.sh_info;
+                    valid = import_table(&sym_hdr, sizeof(Elf64_Sym), &sym_entries) && sym_entries >= 1 &&
+                            sym_entries <= UINT32_MAX && sym_entries == old_obj->symbols.count &&
+                            new_first_global == old_obj->first_global &&
+                            strtab_sec != SHN_UNDEF && strtab_sec < scnt &&
+                            ch->new_shdrs[strtab_sec].sh_type == SHT_STRTAB;
+                }
+                if (valid)
+                {
+                    uint32_t shndx_count = 0;
+                    for (uint32_t s = 1; valid && s < scnt; s += 1)
+                    {
+                        if (ch->new_shdrs[s].sh_type == SHT_SYMTAB_SHNDX && ch->new_shdrs[s].sh_link == symtab_sec)
+                        {
+                            uint64_t ext_entries = 0;
+                            shndx_sec = s;
+                            shndx_count += 1u;
+                            valid = shndx_count == 1u && import_table(&ch->new_shdrs[s], sizeof(uint32_t), &ext_entries) &&
+                                    ext_entries == sym_entries;
+                        }
+                    }
+                }
+                if (valid)
+                {
+                    const uint8_t* sym_ptr = ch->new_sec_ptrs[symtab_sec];
+                    const uint8_t* str_ptr = ch->new_sec_ptrs[strtab_sec];
+                    const uint8_t* shstr_ptr = ch->new_sec_ptrs[ch->new_shstr_sec];
+                    const uint8_t* ext_ptr = shndx_sec != 0 ? ch->new_sec_ptrs[shndx_sec] : 0;
+                    const uint64_t shstr_len = ch->new_shdrs[ch->new_shstr_sec].sh_size;
+                    const uint64_t str_len = ch->new_shdrs[strtab_sec].sh_size;
+                    const uint64_t ext_len = shndx_sec != 0 ? ch->new_shdrs[shndx_sec].sh_size : 0ull;
+                    valid = sym_ptr != 0 && (str_len == 0 || str_ptr != 0) && (shstr_len == 0 || shstr_ptr != 0) &&
+                            (shndx_sec == 0 || ext_len == 0 || ext_ptr != 0);
+                    if (valid)
+                    {
+                        uint32_t* rela_for_sec = BUSTER_ARENA_PUSH_ARRAY(tmp, uint32_t, scnt);
+                        uint8_t* sec_equal = BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, scnt);
+                        valid = rela_for_sec != 0 && sec_equal != 0;
+                        if (valid)
+                        {
+                            memset(rela_for_sec, 0, (uint64_t)scnt * sizeof(uint32_t));
+                            memcpy(sec_equal, ch->pre_sec_equal, scnt);
+                            const ImportElf nelf = {
+                                .section_count = scnt,
+                                .section_names = { .pointer = (char*)(uintptr_t)shstr_ptr, .length = shstr_len },
+                            };
+                            const ImportSymbols nsyms = {
+                                .section = symtab_sec,
+                                .entries = { .pointer = (char*)(uintptr_t)sym_ptr, .length = ch->new_shdrs[symtab_sec].sh_size },
+                                .count = (uint32_t)sym_entries,
+                                .names = { .pointer = (char*)(uintptr_t)str_ptr, .length = str_len },
+                                .extended = { .pointer = (char*)(uintptr_t)ext_ptr, .length = ext_len },
+                            };
+                            obj_plans[ci] = (DaemonPatchObjectPlan){
+                                .input_index = in_idx,
+                                .object_id = obj_id,
+                                .overlay_mode = true,
+                                .new_size = ch->new_size,
+                                .new_dev = ch->new_dev,
+                                .new_ino = ch->new_ino,
+                                .new_mtime_sec = ch->new_mtime_sec,
+                                .new_mtime_nsec = ch->new_mtime_nsec,
+                                .new_ehdr = ch->new_ehdr,
+                                .new_shdrs = ch->new_shdrs,
+                                .new_shdr_count = scnt,
+                                .new_shstr_sec = ch->new_shstr_sec,
+                                .new_sec_ptrs = ch->new_sec_ptrs,
+                                .sec_matches_base = ch->sec_matches_base,
+                                .owned_sec_idx = ch->owned_sec_idx,
+                                .owned_sec_buf = ch->owned_sec_buf,
+                                .owned_sec_cap = ch->owned_sec_cap,
+                                .new_elf = nelf,
+                                .new_syms = nsyms,
+                                .symtab_sec = symtab_sec,
+                                .strtab_sec = strtab_sec,
+                                .shndx_sec = shndx_sec,
+                                .rela_for_sec = rela_for_sec,
+                                .sec_equal = sec_equal,
+                            };
+                            total_patch_atoms += imp_obj->section_count;
+                            total_patch_debug += BUSTER_EXECUTABLE_DEBUG_KINDS;
+                        }
+                    }
+                }
+            }
+            else if (valid)
+            {
+                DaemonFileEntry* nf = ch->preloaded;
+                bool adopted_preload = nf != 0;
+                if (nf == 0)
+                {
+                    int map_err = 0;
+                    ForeignFileIdentity fid = { 0 };
+                    int64_t fsec = 0;
+                    int64_t fnsec = 0;
+                    nf = daemon_file_cache_acquire(&daemon->file_cache, cin->path.pointer, &map_err, &fid, &fsec, &fnsec, true, true);
+                    if (map_err != 0)
+                    {
+                        if (nf != 0)
+                        {
+                            daemon_file_cache_unpin(&daemon->file_cache, nf);
+                            nf = 0;
+                        }
+                    }
+                }
+                if (nf == 0 || nf->size == 0)
+                {
+                    if (nf != 0 && !adopted_preload)
                     {
                         daemon_file_cache_unpin(&daemon->file_cache, nf);
                     }
@@ -1339,26 +4235,48 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, const 
                     const ImportResult r1 = import_elf(&nelf, nbytes, ET_REL);
                     const ImportResult r2 = r1.error == IMPORT_ERROR_NONE ? import_symbols(&nelf, &nsyms) : r1;
                     uint32_t new_first_global = 0;
+                    uint32_t strtab_sec = 0;
                     if (r2.error == IMPORT_ERROR_NONE)
                     {
                         const Elf64_Shdr sym_hdr = import_section_header(&nelf, nsyms.section);
                         new_first_global = sym_hdr.sh_info;
+                        strtab_sec = sym_hdr.sh_link;
                     }
-                    valid = r2.error == IMPORT_ERROR_NONE && nelf.section_count == old_obj->elf.section_count &&
-                            nsyms.count == old_obj->symbols.count && new_first_global == old_obj->first_global;
+                    valid = r2.error == IMPORT_ERROR_NONE && nelf.section_count == old_scnt &&
+                            nsyms.count == old_obj->symbols.count && new_first_global == old_obj->first_global &&
+                            strtab_sec < nelf.section_count;
                     if (valid)
                     {
-                        obj_plans[ci] = (DaemonPatchObjectPlan){
-                            .input_index = in_idx,
-                            .object_id = obj_id,
-                            .new_file = nf,
-                            .new_elf = nelf,
-                            .new_syms = nsyms,
-                        };
-                        total_patch_atoms += imp_obj->section_count;
-                        total_patch_debug += BUSTER_EXECUTABLE_DEBUG_KINDS;
+                        const uint64_t old_pinned = cin->pinned != 0 ? (uint64_t)(uintptr_t)cin->pinned->bytes : 0ull;
+                        const bool dirty_ok = !cin->overlay_active && ch->page_dirty != 0 && old_pinned == (uint64_t)(uintptr_t)old_obj->bytes.pointer;
+                        uint32_t* rela_for_sec = BUSTER_ARENA_PUSH_ARRAY(tmp, uint32_t, nelf.section_count);
+                        uint8_t* sec_equal = BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, nelf.section_count);
+                        valid = rela_for_sec != 0 && sec_equal != 0;
+                        if (valid)
+                        {
+                            memset(rela_for_sec, 0, (uint64_t)nelf.section_count * sizeof(uint32_t));
+                            memset(sec_equal, 0, nelf.section_count);
+                            obj_plans[ci] = (DaemonPatchObjectPlan){
+                                .input_index = in_idx,
+                                .object_id = obj_id,
+                                .new_file = nf,
+                                .adopted_preload = adopted_preload,
+                                .new_bytes = nf->bytes,
+                                .new_size = nf->size,
+                                .page_dirty = dirty_ok ? ch->page_dirty : 0,
+                                .page_word_count = dirty_ok ? ch->page_word_count : 0u,
+                                .new_elf = nelf,
+                                .new_syms = nsyms,
+                                .symtab_sec = nsyms.section,
+                                .strtab_sec = strtab_sec,
+                                .rela_for_sec = rela_for_sec,
+                                .sec_equal = sec_equal,
+                            };
+                            total_patch_atoms += imp_obj->section_count;
+                            total_patch_debug += BUSTER_EXECUTABLE_DEBUG_KINDS;
+                        }
                     }
-                    else
+                    if (!valid && !adopted_preload && nf != 0)
                     {
                         daemon_file_cache_unpin(&daemon->file_cache, nf);
                     }
@@ -1369,94 +4287,168 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, const 
 
     DaemonPatchAtomData* patch_atoms = valid && total_patch_atoms != 0 ? BUSTER_ARENA_PUSH_ARRAY(tmp, DaemonPatchAtomData, total_patch_atoms) : 0;
     DaemonPatchDebugData* patch_debugs = valid && total_patch_debug != 0 ? BUSTER_ARENA_PUSH_ARRAY(tmp, DaemonPatchDebugData, total_patch_debug) : 0;
-    uint8_t* sym_changed = valid && link->symbols.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, link->symbols.count) : 0;
-    uint8_t* sym_shifted = valid && link->symbols.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, link->symbols.count) : 0;
-    uint64_t* new_sym_values = valid && link->symbols.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(tmp, uint64_t, link->symbols.count) : 0;
-    uint64_t* new_sym_sizes = valid && link->symbols.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(tmp, uint64_t, link->symbols.count) : 0;
-    uint32_t* new_sym_refs = valid && link->symbols.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(tmp, uint32_t, link->symbols.count) : 0;
-    uint64_t* new_dbg_addrs = valid && cap->debug_addresses != 0 && link->symbols.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(tmp, uint64_t, link->symbols.count) : 0;
-    uint32_t* sym_obj_sec = valid && link->symbols.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(tmp, uint32_t, link->symbols.count) : 0;
+    DaemonCmpSlice* cmp_slices = 0;
+    uint32_t cmp_slice_count = 0;
+    uint32_t cmp_slice_cap = 0;
+    uint64_t total_cmp_bytes = 0;
+
+    DaemonSymDelta* deltas = 0;
+    uint32_t delta_count = 0;
+    uint32_t delta_cap = 0;
+    DaemonIdMap delta_map = { 0 };
+    DaemonIdSet shifted_set = { 0 };
+
     if (valid)
     {
-        valid = (total_patch_atoms == 0 || patch_atoms != 0) && (total_patch_debug == 0 || patch_debugs != 0) &&
-                (link->symbols.count == 0 || (sym_changed != 0 && sym_shifted != 0 && new_sym_values != 0 && new_sym_sizes != 0 && new_sym_refs != 0 && sym_obj_sec != 0)) &&
-                (cap->debug_addresses == 0 || link->symbols.count == 0 || new_dbg_addrs != 0);
-        if (valid && link->symbols.count != 0)
-        {
-            memset(sym_changed, 0, link->symbols.count);
-            memset(sym_shifted, 0, link->symbols.count);
-            memset(sym_obj_sec, 0, (uint64_t)link->symbols.count * sizeof(uint32_t));
-            memcpy(new_sym_values, link->symbols.value, (uint64_t)link->symbols.count * sizeof(uint64_t));
-            memcpy(new_sym_sizes, link->symbols.size, (uint64_t)link->symbols.count * sizeof(uint64_t));
-            memcpy(new_sym_refs, link->symbols.reference, (uint64_t)link->symbols.count * sizeof(uint32_t));
-            if (new_dbg_addrs != 0)
-            {
-                memcpy(new_dbg_addrs, cap->debug_addresses, (uint64_t)link->symbols.count * sizeof(uint64_t));
-            }
-        }
+        valid = (total_patch_atoms == 0 || patch_atoms != 0) && (total_patch_debug == 0 || patch_debugs != 0);
     }
 
-    uint32_t patch_atom_count = 0;
-    uint32_t patch_debug_count = 0;
-    uint32_t relocate_kind_mask = 0;
+    // Step 1a: Vectorized section header validation and section equality slice collection.
+    _Static_assert(sizeof(Elf64_Shdr) == 64 && offsetof(Elf64_Shdr, sh_name) == 0 && offsetof(Elf64_Shdr, sh_type) == 4 &&
+                   offsetof(Elf64_Shdr, sh_flags) == 8 && offsetof(Elf64_Shdr, sh_addr) == 16 &&
+                   offsetof(Elf64_Shdr, sh_offset) == 24 && offsetof(Elf64_Shdr, sh_size) == 32 &&
+                   offsetof(Elf64_Shdr, sh_link) == 40 && offsetof(Elf64_Shdr, sh_info) == 44 &&
+                   offsetof(Elf64_Shdr, sh_addralign) == 48 && offsetof(Elf64_Shdr, sh_entsize) == 56,
+                   "Elf64_Shdr layout must match AVX-512 validation mask");
 
-    // Validate sections, symbols, relocations, and debug sections for each changed object.
     for (uint32_t ci = 0; valid && ci < changed_count; ci += 1)
     {
         DaemonPatchObjectPlan* plan = &obj_plans[ci];
+        const DaemonCachedInput* cin = &entry->inputs[plan->input_index];
         const uint32_t obj_id = plan->object_id;
         const ForeignObject* old_obj = &foreign->objects[obj_id];
         const ImportObject* imp_obj = &entry->converted.objects[obj_id];
-        plan->atom_begin = patch_atom_count;
-        plan->debug_begin = patch_debug_count;
-
-        uint32_t* rela_for_sec = BUSTER_ARENA_PUSH_ARRAY(tmp, uint32_t, plan->new_elf.section_count);
-        if (rela_for_sec == 0)
+        const uint8_t* osh_base = plan->sparse_in_place
+                                      ? plan->old_shdrs_snap
+                                      : (cin->overlay_active ? (const uint8_t*)cin->cur_shdrs
+                                                             : (const uint8_t*)old_obj->elf.bytes.pointer + old_obj->elf.section_offset);
+        const uint8_t* nsh_base = plan->overlay_mode
+                                      ? (const uint8_t*)plan->new_shdrs
+                                      : (const uint8_t*)plan->new_elf.bytes.pointer + plan->new_elf.section_offset;
+        ImportElf old_meta = old_obj->elf;
+        if (plan->sparse_in_place)
         {
-            valid = false;
+            old_meta.section_names = plan->old_shstr_snap;
         }
-        else
+        else if (cin->overlay_active)
         {
-            memset(rela_for_sec, 0, (uint64_t)plan->new_elf.section_count * sizeof(uint32_t));
+            old_meta = (ImportElf){
+                .section_count = cin->overlay_sec_count,
+                .section_names = {
+                    .pointer = (char*)(uintptr_t)daemon_cin_persistent_sec_ptr(cin, cin->cur_shstr_sec),
+                    .length = cin->cur_shdrs[cin->cur_shstr_sec].sh_size,
+                },
+            };
         }
+        const uint32_t scnt = plan->new_elf.section_count;
 
-        // 1. Validate sections and collect relocation mappings.
-        for (uint32_t s = 1; valid && s < plan->new_elf.section_count; s += 1)
+        bool shstr_same = old_meta.section_names.length == plan->new_elf.section_names.length;
+        if (shstr_same && plan->new_elf.section_names.length != 0)
         {
-            const Elf64_Shdr ohdr = import_section_header(&old_obj->elf, s);
-            const Elf64_Shdr nhdr = import_section_header(&plan->new_elf, s);
-            String8 oname = { 0 };
-            String8 nname = { 0 };
-            valid = import_section_name(&old_obj->elf, &ohdr, &oname) &&
-                    import_section_name(&plan->new_elf, &nhdr, &nname) &&
-                    nhdr.sh_type == ohdr.sh_type && nhdr.sh_flags == ohdr.sh_flags &&
-                    nhdr.sh_addralign == ohdr.sh_addralign && nhdr.sh_entsize == ohdr.sh_entsize &&
-                    nhdr.sh_link == ohdr.sh_link && nhdr.sh_info == ohdr.sh_info &&
-                    oname.length == nname.length && (oname.length == 0 || memcmp(oname.pointer, nname.pointer, oname.length) == 0);
-            if (!valid)
+            if (plan->overlay_mode)
             {
-                break;
-            }
-            if (nhdr.sh_type == SHT_GROUP)
-            {
-                const String8 ob = import_section_bytes(&old_obj->elf, &ohdr);
-                const String8 nb = import_section_bytes(&plan->new_elf, &nhdr);
-                valid = nhdr.sh_size == ohdr.sh_size && (nhdr.sh_size == 0 || memcmp(ob.pointer, nb.pointer, nhdr.sh_size) == 0);
-            }
-            else if (nhdr.sh_type == SHT_RELA)
-            {
-                if (nhdr.sh_info != 0 && nhdr.sh_info < plan->new_elf.section_count)
+                const uint16_t old_shstr_sec = cin->overlay_active
+                                                   ? cin->cur_shstr_sec
+                                                   : ((const Elf64_Ehdr*)(const void*)old_obj->elf.bytes.pointer)->e_shstrndx;
+                if (old_shstr_sec == plan->new_shstr_sec)
                 {
-                    if (rela_for_sec[nhdr.sh_info] != 0)
+                    shstr_same = plan->sec_equal[plan->new_shstr_sec] != 0;
+                }
+                else
+                {
+                    shstr_same = daemon_avx_bytes_equal((const uint8_t*)old_meta.section_names.pointer,
+                                                        (const uint8_t*)plan->new_elf.section_names.pointer,
+                                                        plan->new_elf.section_names.length);
+                }
+            }
+            else if (cin->overlay_active)
+            {
+                shstr_same = daemon_avx_bytes_equal((const uint8_t*)old_meta.section_names.pointer,
+                                                    (const uint8_t*)plan->new_elf.section_names.pointer,
+                                                    plan->new_elf.section_names.length);
+            }
+            else
+            {
+                const uint64_t o_off = (uint64_t)(old_obj->elf.section_names.pointer - old_obj->bytes.pointer);
+                const uint64_t n_off = (uint64_t)(plan->new_elf.section_names.pointer - plan->new_elf.bytes.pointer);
+                if (plan->page_dirty != 0 && o_off == n_off && daemon_range_clean(plan->page_dirty, plan->page_word_count, n_off, plan->new_elf.section_names.length))
+                {
+                    shstr_same = true;
+                }
+                else if (plan->sparse_in_place && o_off == n_off)
+                {
+                    shstr_same = daemon_sparse_range_equal(plan, n_off, plan->new_elf.section_names.length);
+                }
+                else
+                {
+                    shstr_same = daemon_avx_bytes_equal((const uint8_t*)old_meta.section_names.pointer,
+                                                        (const uint8_t*)plan->new_elf.section_names.pointer,
+                                                        plan->new_elf.section_names.length);
+                }
+            }
+        }
+
+        const bool shdr_clean = plan->sparse_in_place && plan->shdr_clean;
+        for (uint32_t s = 1; valid && s < scnt; s += 1)
+        {
+            Elf64_Shdr nhdr;
+            memcpy(&nhdr, nsh_base + (uint64_t)s * 64ull, sizeof(nhdr));
+            Elf64_Shdr ohdr;
+            if (shdr_clean)
+            {
+                ohdr = nhdr;
+                if (!shstr_same)
+                {
+                    String8 oname = { 0 };
+                    String8 nname = { 0 };
+                    valid = import_section_name(&old_meta, &ohdr, &oname) &&
+                            import_section_name(&plan->new_elf, &nhdr, &nname) &&
+                            oname.length == nname.length && (oname.length == 0 || memcmp(oname.pointer, nname.pointer, oname.length) == 0);
+                    if (!valid)
                     {
-                        valid = false;
-                    }
-                    else
-                    {
-                        rela_for_sec[nhdr.sh_info] = s;
+                        break;
                     }
                 }
             }
+            else
+            {
+                const __m512i ov = _mm512_loadu_si512(osh_base + (uint64_t)s * 64ull);
+                const __m512i nv = _mm512_loadu_si512(nsh_base + (uint64_t)s * 64ull);
+                const uint64_t diff = _mm512_cmpneq_epi8_mask(ov, nv);
+                memcpy(&ohdr, osh_base + (uint64_t)s * 64ull, sizeof(ohdr));
+                if (!shstr_same || (diff & 0xFFFFFF000000FFFFull) != 0)
+                {
+                    String8 oname = { 0 };
+                    String8 nname = { 0 };
+                    valid = import_section_name(&old_meta, &ohdr, &oname) &&
+                            import_section_name(&plan->new_elf, &nhdr, &nname) &&
+                            nhdr.sh_type == ohdr.sh_type && nhdr.sh_flags == ohdr.sh_flags &&
+                            nhdr.sh_addralign == ohdr.sh_addralign && nhdr.sh_entsize == ohdr.sh_entsize &&
+                            nhdr.sh_link == ohdr.sh_link && nhdr.sh_info == ohdr.sh_info &&
+                            oname.length == nname.length && (oname.length == 0 || memcmp(oname.pointer, nname.pointer, oname.length) == 0);
+                    if (!valid)
+                    {
+                        break;
+                    }
+                }
+            }
+            if (nhdr.sh_type == SHT_RELA)
+            {
+                if (nhdr.sh_info != 0 && nhdr.sh_info < scnt)
+                {
+                    if (plan->rela_for_sec[nhdr.sh_info] != 0)
+                    {
+                        valid = false;
+                        break;
+                    }
+                    plan->rela_for_sec[nhdr.sh_info] = s;
+                }
+            }
+            else if (nhdr.sh_type == SHT_SYMTAB_SHNDX && nhdr.sh_link == plan->symtab_sec)
+            {
+                plan->shndx_sec = s;
+            }
+
             const AtomId atom = s < imp_obj->section_count ? imp_obj->section_atoms[s] : 0;
             const bool discarded = old_obj->discarded != 0 && old_obj->discarded[s] != 0;
             if (atom != 0)
@@ -1464,123 +4456,262 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, const 
                 if (entry->atom_object[atom] != obj_id)
                 {
                     valid = false;
+                    break;
                 }
-                else if (nhdr.sh_size != ohdr.sh_size)
+                if (nhdr.sh_size != ohdr.sh_size)
                 {
-                    if (!incremental || !daemon_atom_is_plain_slottable(link->atoms.class ? &link->atoms : 0, atom) ||
+                    if (!incremental || !daemon_atom_is_plain_slottable(link->atoms.class != 0 ? &link->atoms : 0, atom) ||
                         (nhdr.sh_size == 0) != (ohdr.sh_size == 0) || nhdr.sh_size > cap->atom_padded_sizes[atom])
                     {
                         valid = false;
+                        break;
                     }
                 }
-                if (valid && link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME && cap->section_sizes[EXECUTABLE_SECTION_EH_FRAME_HDR] != 0)
+                if (link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME && cap->section_sizes[EXECUTABLE_SECTION_EH_FRAME_HDR] != 0 && nhdr.sh_size != ohdr.sh_size)
                 {
-                    const String8 ob = import_section_bytes(&old_obj->elf, &ohdr);
-                    const String8 nb = import_section_bytes(&plan->new_elf, &nhdr);
-                    if (nhdr.sh_size != ohdr.sh_size ||
-                        (nhdr.sh_size != 0 && !daemon_eh_frame_records_match((const uint8_t*)ob.pointer, (const uint8_t*)nb.pointer, nhdr.sh_size)))
-                    {
-                        valid = false;
-                    }
+                    valid = false;
+                    break;
                 }
             }
             else if (discarded && nhdr.sh_size != ohdr.sh_size)
             {
                 valid = false;
+                break;
             }
             else if ((nhdr.sh_flags & SHF_ALLOC) != 0 && nhdr.sh_size != ohdr.sh_size)
             {
                 valid = false;
+                break;
             }
-        }
 
-        // 2. Validate symbols and compute value/size changes.
-        for (uint32_t si = 1; valid && si < plan->new_syms.count; si += 1)
-        {
-            const Elf64_Sym osym = import_symbol(&old_obj->symbols, si);
-            const Elf64_Sym nsym = import_symbol(&plan->new_syms, si);
-            uint32_t osec = 0;
-            uint32_t nsec = 0;
-            valid = import_symbol_section(&old_obj->symbols, si, &osym, &osec) &&
-                    import_symbol_section(&plan->new_syms, si, &nsym, &nsec) &&
-                    osec == nsec && osym.st_info == nsym.st_info && osym.st_other == nsym.st_other;
-            if (valid)
+            if (!plan->overlay_mode && nhdr.sh_size == ohdr.sh_size)
             {
-                String8 on = { 0 };
-                String8 nn = { 0 };
-                valid = import_string(old_obj->symbols.names, osym.st_name, &on) &&
-                        import_string(plan->new_syms.names, nsym.st_name, &nn) &&
-                        on.length == nn.length && (on.length == 0 || memcmp(on.pointer, nn.pointer, on.length) == 0);
-            }
-            if (valid && (osym.st_value != nsym.st_value || osym.st_size != nsym.st_size))
-            {
-                const SymbolId lsym = si < imp_obj->symbol_count ? imp_obj->symbols[si] : 0;
-                const AtomId satom = nsec < imp_obj->section_count ? imp_obj->section_atoms[nsec] : 0;
-                const bool owned_by_this_sec = lsym != 0 && satom != 0 && lsym < link->symbols.count && link->symbols.atom[lsym] == satom;
-                if (osec == SHN_COMMON)
+                if (nhdr.sh_type == SHT_NOBITS || nhdr.sh_size == 0)
                 {
-                    valid = false;
+                    plan->sec_equal[s] = 1u;
                 }
-                else if (lsym != 0 && owned_by_this_sec)
+                else if (!cin->overlay_active && plan->page_dirty != 0 && nhdr.sh_offset == ohdr.sh_offset &&
+                         daemon_range_clean(plan->page_dirty, plan->page_word_count, nhdr.sh_offset, nhdr.sh_size))
                 {
-                    if (osym.st_value != nsym.st_value)
+                    plan->sec_equal[s] = 1u;
+                }
+                else if (plan->sparse_in_place && nhdr.sh_offset == ohdr.sh_offset)
+                {
+                    plan->sec_equal[s] = daemon_sparse_range_equal(plan, nhdr.sh_offset, nhdr.sh_size) ? 1u : 0u;
+                }
+                else
+                {
+                    const uint8_t* ob_ptr = daemon_cur_sec_ptr(plan, cin, old_obj, s, &ohdr, tmp);
+                    const String8 nb = import_section_bytes(&plan->new_elf, &nhdr);
+                    if (ob_ptr == 0)
                     {
-                        const uint8_t cls = link->atoms.class[satom];
-                        const bool plain_slottable = incremental && daemon_atom_is_plain_slottable(&link->atoms, satom);
-                        const bool has_dyn = link->symbols.dynamic_index != 0 && link->symbols.dynamic_index[lsym] != 0;
-                        const bool has_got = cap->got_slots != 0 && cap->got_slots[lsym] != 0;
-                        const bool has_tlsgd = cap->tlsgd_slots != 0 && cap->tlsgd_slots[lsym] != 0;
-                        const bool has_far = cap->far_addresses != 0 && cap->far_addresses[lsym] != 0;
-                        if (!plain_slottable || has_dyn || has_got || has_tlsgd || has_far || ELF64_ST_TYPE(nsym.st_info) == STT_SECTION)
-                        {
-                            valid = false;
-                        }
-                        else if (cls == BUSTER_LINK_CLASS_TEXT || cls == BUSTER_LINK_CLASS_RODATA || cls == BUSTER_LINK_CLASS_DATA || cls == BUSTER_LINK_CLASS_BSS)
-                        {
-                            const uint64_t new_off = cap->atom_addresses[satom] + nsym.st_value;
-                            if (new_off > (uint64_t)INT32_MAX)
-                            {
-                                valid = false;
-                            }
-                            else
-                            {
-                                sym_shifted[lsym] = 1;
-                                sym_changed[lsym] = 1;
-                                new_sym_values[lsym] = nsym.st_value;
-                                new_sym_sizes[lsym] = nsym.st_size;
-                                new_sym_refs[lsym] = (uint32_t)new_off;
-                                sym_obj_sec[lsym] = nsec;
-                                if (new_dbg_addrs != 0)
-                                {
-                                    new_dbg_addrs[lsym] = cap->image_base + new_off;
-                                }
-                            }
-                        }
-                        else
-                        {
-                            valid = false;
-                        }
+                        valid = false;
+                    }
+                    else if (nhdr.sh_size <= 256ull)
+                    {
+                        plan->sec_equal[s] = daemon_avx_bytes_equal(ob_ptr, (const uint8_t*)nb.pointer, nhdr.sh_size) ? 1u : 0u;
                     }
                     else
                     {
-                        sym_changed[lsym] = 1;
-                        new_sym_sizes[lsym] = nsym.st_size;
+                        plan->sec_equal[s] = 1u;
+                        const uint64_t slice_step = BUSTER_LD_READ_TILE_BYTES;
+                        for (uint64_t off = 0; valid && off < nhdr.sh_size; off += slice_step)
+                        {
+                            const uint64_t slen = nhdr.sh_size - off < slice_step ? nhdr.sh_size - off : slice_step;
+                            if (cmp_slice_count == cmp_slice_cap)
+                            {
+                                const uint32_t next_cap = cmp_slice_cap == 0 ? 128u : cmp_slice_cap * 2u;
+                                DaemonCmpSlice* next = BUSTER_ARENA_PUSH_ARRAY(tmp, DaemonCmpSlice, next_cap);
+                                if (next == 0)
+                                {
+                                    valid = false;
+                                }
+                                else
+                                {
+                                    if (cmp_slice_count != 0)
+                                    {
+                                        memcpy(next, cmp_slices, (uint64_t)cmp_slice_count * sizeof(DaemonCmpSlice));
+                                    }
+                                    cmp_slices = next;
+                                    cmp_slice_cap = next_cap;
+                                }
+                            }
+                            if (valid)
+                            {
+                                cmp_slices[cmp_slice_count++] = (DaemonCmpSlice){
+                                    .a = ob_ptr + off,
+                                    .b = (const uint8_t*)nb.pointer + off,
+                                    .len = slen,
+                                    .obj_idx = ci,
+                                    .sec_idx = s,
+                                };
+                                total_cmp_bytes += slen;
+                            }
+                        }
                     }
-                }
-                else if (lsym != 0 && link->symbols.atom[lsym] != 0 && satom == 0 && osym.st_value != nsym.st_value)
-                {
-                    // Defined in another object/atom; value change here ignored unless strong dup checked earlier.
                 }
             }
         }
+    }
 
-        // Check reverse-references of shifted symbols don't hit PIE ABS64, .eh_frame, or unowned dynamic tables.
-        for (SymbolId s = 1; valid && s < link->symbols.count; s += 1)
+    // Step 1b: Batch compare any dirty-page section slices in one parallel AVX-512 round, then fold checks.
+    if (valid && cmp_slice_count != 0)
+    {
+        uint8_t* slice_eq = BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, cmp_slice_count);
+        if (slice_eq == 0)
         {
-            if (sym_shifted[s] == 0)
+            valid = false;
+        }
+        else
+        {
+            DaemonCmpRangesTask cmp_task = {
+                .slices = cmp_slices,
+                .count = cmp_slice_count,
+                .equal = slice_eq,
+            };
+            const uint32_t flow_lanes = lane_flow_lanes(&daemon->flow);
+            if (cmp_slice_count >= 2 && total_cmp_bytes >= (256ull << 10) && flow_lanes > 1 && daemon->lane_count > 1)
+            {
+                uint32_t use_lanes = flow_lanes < daemon->lane_count ? flow_lanes : daemon->lane_count;
+                if (cmp_slice_count < use_lanes)
+                {
+                    use_lanes = cmp_slice_count;
+                }
+                lane_flow_round_begin(&daemon->flow, DAEMON_FLOW_CMP_RANGES, &cmp_task, use_lanes);
+                daemon_cmp_ranges_lane(&cmp_task);
+                lane_flow_round_end(&daemon->flow);
+            }
+            else
+            {
+                daemon_cmp_ranges_lane(&cmp_task);
+            }
+            for (uint32_t i = 0; i < cmp_slice_count; i += 1)
+            {
+                if (slice_eq[i] == 0)
+                {
+                    obj_plans[cmp_slices[i].obj_idx].sec_equal[cmp_slices[i].sec_idx] = 0u;
+                }
+            }
+        }
+    }
+
+    // Verify SHT_GROUP and changed .eh_frame structure using cached sec_equal.
+    for (uint32_t ci = 0; valid && ci < changed_count; ci += 1)
+    {
+        const DaemonPatchObjectPlan* plan = &obj_plans[ci];
+        const DaemonCachedInput* cin = &entry->inputs[plan->input_index];
+        const ForeignObject* old_obj = &foreign->objects[plan->object_id];
+        const ImportObject* imp_obj = &entry->converted.objects[plan->object_id];
+        for (uint32_t s = 1; valid && s < plan->new_elf.section_count; s += 1)
+        {
+            if (plan->sec_equal[s] != 0)
             {
                 continue;
             }
+            const Elf64_Shdr nhdr = daemon_plan_new_shdr(plan, s);
+            if (nhdr.sh_type == SHT_GROUP)
+            {
+                valid = false;
+            }
+            else
+            {
+                const AtomId atom = s < imp_obj->section_count ? imp_obj->section_atoms[s] : 0;
+                if (atom != 0 && link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME && cap->section_sizes[EXECUTABLE_SECTION_EH_FRAME_HDR] != 0)
+                {
+                    const Elf64_Shdr ohdr = daemon_cur_shdr(plan, cin, old_obj, s);
+                    const String8 nb = daemon_plan_new_sec_bytes(plan, s, &nhdr);
+                    const uint8_t* ob_ptr = daemon_cur_sec_ptr(plan, cin, old_obj, s, &ohdr, tmp);
+                    valid = nhdr.sh_size == ohdr.sh_size &&
+                            (nhdr.sh_size == 0 || (ob_ptr != 0 && daemon_eh_frame_records_match(ob_ptr, (const uint8_t*)nb.pointer, nhdr.sh_size)));
+                }
+            }
+        }
+    }
+
+    // Step 2a: Vectorized symbol validation (O(0) skip when .symtab/.strtab match, AVX-512 diff-scan otherwise).
+    for (uint32_t ci = 0; valid && ci < changed_count; ci += 1)
+    {
+        const DaemonPatchObjectPlan* plan = &obj_plans[ci];
+        const ForeignObject* old_obj = &foreign->objects[plan->object_id];
+        const ImportSymbols* old_syms = plan->sparse_in_place ? &plan->old_syms : &old_obj->symbols;
+        const ImportObject* imp_obj = &entry->converted.objects[plan->object_id];
+        const bool symtab_equal = plan->sec_equal[plan->symtab_sec] != 0;
+        const bool strtab_equal = plan->sec_equal[plan->strtab_sec] != 0;
+        const bool shndx_equal = plan->shndx_sec == 0 || plan->sec_equal[plan->shndx_sec] != 0;
+        if (symtab_equal && strtab_equal && shndx_equal)
+        {
+            continue;
+        }
+        if (strtab_equal && shndx_equal && plan->new_syms.count > 1u)
+        {
+            const uint8_t* o_ptr = (const uint8_t*)old_syms->entries.pointer;
+            const uint8_t* n_ptr = (const uint8_t*)plan->new_syms.entries.pointer;
+            const uint64_t total_bytes = (uint64_t)plan->new_syms.count * sizeof(Elf64_Sym);
+            uint32_t last_si = 0;
+            uint64_t base = sizeof(Elf64_Sym);
+            while (valid && base + 64ull <= total_bytes)
+            {
+                const __m512i ov = _mm512_loadu_si512(o_ptr + base);
+                const __m512i nv = _mm512_loadu_si512(n_ptr + base);
+                uint64_t diff = _mm512_cmpneq_epi8_mask(ov, nv);
+                while (valid && diff != 0)
+                {
+                    const uint32_t bit = (uint32_t)__builtin_ctzll(diff);
+                    const uint32_t si = (uint32_t)((base + bit) / sizeof(Elf64_Sym));
+                    const uint64_t sym_end_byte = (uint64_t)(si + 1u) * sizeof(Elf64_Sym);
+                    const uint64_t rel_end = sym_end_byte > base ? sym_end_byte - base : 0ull;
+                    diff = rel_end >= 64ull ? 0ull : (diff & ~((UINT64_C(1) << rel_end) - 1ull));
+                    if (si > last_si && si < plan->new_syms.count)
+                    {
+                        last_si = si;
+                        valid = daemon_validate_one_symbol(link, cap, old_syms, imp_obj, plan, si, true, incremental,
+                                                           &deltas, &delta_count, &delta_cap, &delta_map, &shifted_set, tmp);
+                    }
+                }
+                base += 64ull;
+            }
+            if (valid && base < total_bytes)
+            {
+                const __mmask64 tail_m = _bzhi_u64(UINT64_MAX, total_bytes - base);
+                const __m512i ov = _mm512_maskz_loadu_epi8(tail_m, o_ptr + base);
+                const __m512i nv = _mm512_maskz_loadu_epi8(tail_m, n_ptr + base);
+                uint64_t diff = _mm512_mask_cmpneq_epi8_mask(tail_m, ov, nv);
+                while (valid && diff != 0)
+                {
+                    const uint32_t bit = (uint32_t)__builtin_ctzll(diff);
+                    const uint32_t si = (uint32_t)((base + bit) / sizeof(Elf64_Sym));
+                    const uint64_t sym_end_byte = (uint64_t)(si + 1u) * sizeof(Elf64_Sym);
+                    const uint64_t rel_end = sym_end_byte > base ? sym_end_byte - base : 0ull;
+                    diff = rel_end >= 64ull ? 0ull : (diff & ~((UINT64_C(1) << rel_end) - 1ull));
+                    if (si > last_si && si < plan->new_syms.count)
+                    {
+                        last_si = si;
+                        valid = daemon_validate_one_symbol(link, cap, old_syms, imp_obj, plan, si, true, incremental,
+                                                           &deltas, &delta_count, &delta_cap, &delta_map, &shifted_set, tmp);
+                    }
+                }
+            }
+        }
+        else
+        {
+            for (uint32_t si = 1; valid && si < plan->new_syms.count; si += 1)
+            {
+                valid = daemon_validate_one_symbol(link, cap, old_syms, imp_obj, plan, si, strtab_equal, incremental,
+                                                   &deltas, &delta_count, &delta_cap, &delta_map, &shifted_set, tmp);
+            }
+        }
+    }
+
+    // Step 2b: Validate reverse-references ONLY for symbols that shifted (O(0) when shifted_set is empty).
+    if (valid && shifted_set.count != 0)
+    {
+        for (uint32_t di = 0; valid && di < delta_count; di += 1)
+        {
+            if (!deltas[di].shifted)
+            {
+                continue;
+            }
+            const SymbolId s = deltas[di].sym;
             if (cap->dynamic_bits != 0 && daemon_bit_test(cap->dynamic_bits, s))
             {
                 valid = false;
@@ -1594,11 +4725,14 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, const 
                 }
                 else
                 {
-                    const FixupId fb = link->atoms.fixup_begin[ra];
-                    const FixupId fe = fb + link->atoms.fixup_count[ra];
-                    for (FixupId f = fb; valid && f < fe; f += 1)
+                    const DaemonAtomOverride* ov = daemon_find_atom_override(entry, ra);
+                    const uint32_t fb = ov != 0 ? 1u : link->atoms.fixup_begin[ra];
+                    const uint32_t fe = fb + (ov != 0 ? ov->fixups.count : link->atoms.fixup_count[ra]);
+                    const SymbolId* tgts = ov != 0 ? ov->fixups.targets : link->fixups.target;
+                    const uint8_t* knds = ov != 0 ? ov->fixups.kinds : link->fixups.kind;
+                    for (uint32_t f = fb; valid && f < fe; f += 1)
                     {
-                        if (link->fixups.target[f] == s && (link->fixups.kind[f] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_ABS64 && cap->pie)
+                        if (tgts[f] == s && (knds[f] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_ABS64 && cap->pie)
                         {
                             valid = false;
                         }
@@ -1606,8 +4740,23 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, const 
                 }
             }
         }
+    }
 
-        // 3. Decode atoms + relocations of this changed object.
+    uint32_t patch_atom_count = 0;
+    uint32_t patch_debug_count = 0;
+    uint32_t relocate_kind_mask = 0;
+
+    // Step 3 & 4: Decode/reuse changed atoms and validate DWARF sections.
+    for (uint32_t ci = 0; valid && ci < changed_count; ci += 1)
+    {
+        DaemonPatchObjectPlan* plan = &obj_plans[ci];
+        const DaemonCachedInput* cin = &entry->inputs[plan->input_index];
+        const uint32_t obj_id = plan->object_id;
+        const ForeignObject* old_obj = &foreign->objects[obj_id];
+        const ImportObject* imp_obj = &entry->converted.objects[obj_id];
+        plan->atom_begin = patch_atom_count;
+        plan->debug_begin = patch_debug_count;
+
         for (uint32_t s = 1; valid && s < plan->new_elf.section_count; s += 1)
         {
             const AtomId atom = s < imp_obj->section_count ? imp_obj->section_atoms[s] : 0;
@@ -1615,46 +4764,36 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, const 
             {
                 continue;
             }
-            const Elf64_Shdr nhdr = import_section_header(&plan->new_elf, s);
-            const Elf64_Shdr ohdr = import_section_header(&old_obj->elf, s);
-            const String8 nbytes = nhdr.sh_type == SHT_NOBITS ? (String8){ 0 } : import_section_bytes(&plan->new_elf, &nhdr);
-            const String8 obytes = ohdr.sh_type == SHT_NOBITS ? (String8){ 0 } : import_section_bytes(&old_obj->elf, &ohdr);
-            const uint32_t rela_sec = rela_for_sec[s];
-            bool atom_unchanged = nhdr.sh_size == ohdr.sh_size &&
-                                  (nhdr.sh_type == SHT_NOBITS || nhdr.sh_size == 0 || memcmp(nbytes.pointer, obytes.pointer, nhdr.sh_size) == 0);
-            if (atom_unchanged && rela_sec != 0)
+            const Elf64_Shdr nhdr = daemon_plan_new_shdr(plan, s);
+            const Elf64_Shdr ohdr = daemon_cur_shdr(plan, cin, old_obj, s);
+            const String8 nbytes = daemon_plan_new_sec_bytes(plan, s, &nhdr);
+            const uint32_t rela_sec = plan->rela_for_sec[s];
+            const bool sec_bytes_eq = plan->sec_equal[s] != 0;
+            const bool rela_unchanged = rela_sec == 0 || plan->sec_equal[rela_sec] != 0;
+
+            bool atom_unchanged = sec_bytes_eq && rela_unchanged;
+            DaemonAtomOverride* existing_ov = daemon_find_atom_override(entry, atom);
+            const uint32_t old_fb = existing_ov != 0 ? 1u : link->atoms.fixup_begin[atom];
+            const uint32_t old_rcount = existing_ov != 0 ? existing_ov->fixups.count : link->atoms.fixup_count[atom];
+            uint32_t* old_offsets = existing_ov != 0 ? existing_ov->fixups.offsets : link->fixups.offset;
+            SymbolId* old_targets = existing_ov != 0 ? existing_ov->fixups.targets : link->fixups.target;
+            int32_t* old_addends = existing_ov != 0 ? existing_ov->fixups.addends : link->fixups.addend;
+            uint8_t* old_kinds = existing_ov != 0 ? existing_ov->fixups.kinds : link->fixups.kind;
+            const int64_t* old_wide = existing_ov != 0 ? existing_ov->fixups.wide_addends : link->fixups.wide_addends;
+            if (atom_unchanged && shifted_set.count != 0)
             {
-                const Elf64_Shdr orhdr = import_section_header(&old_obj->elf, rela_sec);
-                const Elf64_Shdr nrhdr = import_section_header(&plan->new_elf, rela_sec);
-                const String8 orbytes = import_section_bytes(&old_obj->elf, &orhdr);
-                const String8 nrbytes = import_section_bytes(&plan->new_elf, &nrhdr);
-                atom_unchanged = nrhdr.sh_size == orhdr.sh_size && (nrhdr.sh_size == 0 || memcmp(orbytes.pointer, nrbytes.pointer, nrhdr.sh_size) == 0);
-            }
-            if (atom_unchanged)
-            {
-                if (entry->atom_overrides != 0 && entry->atom_overrides[atom].count != 0)
+                for (uint32_t k = 0; atom_unchanged && k < old_rcount; k += 1)
                 {
-                    const DaemonFixupOverride* ov = &entry->atom_overrides[atom];
-                    for (uint32_t k = 0; atom_unchanged && k < ov->count; k += 1)
-                    {
-                        atom_unchanged = ov->targets[k] >= link->symbols.count || sym_shifted[ov->targets[k]] == 0;
-                    }
-                }
-                else
-                {
-                    const FixupId old_fb = link->atoms.fixup_begin[atom];
-                    const FixupId old_fe = old_fb + link->atoms.fixup_count[atom];
-                    for (FixupId f = old_fb; atom_unchanged && f < old_fe; f += 1)
-                    {
-                        const SymbolId t = link->fixups.target[f];
-                        atom_unchanged = t >= link->symbols.count || sym_shifted[t] == 0;
-                    }
+                    atom_unchanged = !daemon_id_set_contains(&shifted_set, old_targets[old_fb + k]);
                 }
             }
             if (atom_unchanged)
             {
                 continue;
             }
+
+            bool reused = false;
+            uint32_t fbegin = 1u;
             uint32_t rcount = 0;
             uint32_t* offsets = 0;
             SymbolId* targets = 0;
@@ -1662,114 +4801,157 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, const 
             uint8_t* kinds = 0;
             int64_t* wide_addends = 0;
             uint32_t wide_count = 0;
-            if (rela_sec != 0)
+
+            if (rela_unchanged)
             {
-                const Elf64_Shdr rhdr = import_section_header(&plan->new_elf, rela_sec);
-                uint64_t entries = 0;
-                valid = import_table(&rhdr, sizeof(Elf64_Rela), &entries) && entries <= UINT32_MAX && rhdr.sh_link == plan->new_syms.section;
-                if (valid && entries != 0)
+                if (rela_sec != 0)
                 {
-                    const String8 rbytes = import_section_bytes(&plan->new_elf, &rhdr);
-                    const uint32_t nrel = (uint32_t)entries;
-                    offsets = BUSTER_ARENA_PUSH_ARRAY(tmp, uint32_t, nrel);
-                    targets = BUSTER_ARENA_PUSH_ARRAY(tmp, SymbolId, nrel);
-                    addends = BUSTER_ARENA_PUSH_ARRAY(tmp, int32_t, nrel);
-                    kinds = BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, nrel);
-                    wide_addends = BUSTER_ARENA_PUSH_ARRAY(tmp, int64_t, nrel + 1);
-                    uint32_t* order = BUSTER_ARENA_PUSH_ARRAY(tmp, uint32_t, nrel);
-                    uint32_t* spare = BUSTER_ARENA_PUSH_ARRAY(tmp, uint32_t, nrel);
-                    if (offsets == 0 || targets == 0 || addends == 0 || kinds == 0 || wide_addends == 0 || order == 0 || spare == 0)
+                    const Elf64_Shdr rhdr = daemon_plan_new_shdr(plan, rela_sec);
+                    uint64_t entries = 0;
+                    valid = import_table(&rhdr, sizeof(Elf64_Rela), &entries) && entries <= UINT32_MAX && rhdr.sh_link == plan->new_syms.section;
+                }
+                if (valid)
+                {
+                    bool can_reuse = false;
+                    const uint8_t* obytes_ptr = (!sec_bytes_eq && ohdr.sh_type != SHT_NOBITS && ohdr.sh_size != 0)
+                                                    ? daemon_cur_sec_ptr(plan, cin, old_obj, s, &ohdr, tmp)
+                                                    : 0;
+                    if (!sec_bytes_eq && ohdr.sh_type != SHT_NOBITS && ohdr.sh_size != 0 && obytes_ptr == 0)
                     {
                         valid = false;
                     }
-                    else
+                    if (valid)
                     {
-                        wide_addends[0] = 0;
-                        wide_count = 1;
-                        const Elf64_Rela* raw = (const Elf64_Rela*)(const void*)rbytes.pointer;
-                        const bool already_sorted = daemon_reloc_sorts_ok(raw, nrel);
-                        const uint32_t* sorted = order;
-                        if (!already_sorted)
+                        valid = daemon_atom_can_reuse_fixups(link, cap, old_rcount, old_fb,
+                                                             old_offsets, old_targets, old_kinds,
+                                                             obytes_ptr, ohdr.sh_size,
+                                                             (const uint8_t*)nbytes.pointer, nhdr.sh_size,
+                                                             sec_bytes_eq, &can_reuse);
+                    }
+                    if (valid && can_reuse)
+                    {
+                        reused = true;
+                        fbegin = old_fb;
+                        rcount = old_rcount;
+                        offsets = old_offsets;
+                        targets = old_targets;
+                        addends = old_addends;
+                        kinds = old_kinds;
+                    }
+                }
+            }
+
+            if (valid && !reused)
+            {
+                if (rela_sec != 0)
+                {
+                    const Elf64_Shdr rhdr = daemon_plan_new_shdr(plan, rela_sec);
+                    uint64_t entries = 0;
+                    valid = import_table(&rhdr, sizeof(Elf64_Rela), &entries) && entries <= UINT32_MAX && rhdr.sh_link == plan->new_syms.section;
+                    if (valid && entries != 0)
+                    {
+                        const String8 rbytes = daemon_plan_new_sec_bytes(plan, rela_sec, &rhdr);
+                        const uint32_t nrel = (uint32_t)entries;
+                        offsets = BUSTER_ARENA_PUSH_ARRAY(tmp, uint32_t, nrel + 1u);
+                        targets = BUSTER_ARENA_PUSH_ARRAY(tmp, SymbolId, nrel + 1u);
+                        addends = BUSTER_ARENA_PUSH_ARRAY(tmp, int32_t, nrel + 1u);
+                        kinds = BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, nrel + 1u);
+                        wide_addends = BUSTER_ARENA_PUSH_ARRAY(tmp, int64_t, nrel + 1u);
+                        uint32_t* order = BUSTER_ARENA_PUSH_ARRAY(tmp, uint32_t, nrel);
+                        uint32_t* spare = BUSTER_ARENA_PUSH_ARRAY(tmp, uint32_t, nrel);
+                        if (offsets == 0 || targets == 0 || addends == 0 || kinds == 0 || wide_addends == 0 || order == 0 || spare == 0)
                         {
-                            for (uint32_t i = 0; i < nrel; i += 1)
-                            {
-                                order[i] = i;
-                            }
-                            sorted = import_sort_relocations(rbytes, order, spare, nrel);
+                            valid = false;
                         }
-                        for (uint32_t i = 0; valid && i < nrel; i += 1)
+                        else
                         {
-                            const uint32_t idx = already_sorted ? i : sorted[i];
-                            Elf64_Rela rel;
-                            memcpy(&rel, rbytes.pointer + (uint64_t)idx * sizeof(Elf64_Rela), sizeof(rel));
-                            const uint32_t type = (uint32_t)ELF64_R_TYPE(rel.r_info);
-                            if (type == R_X86_64_NONE)
+                            offsets[0] = 0;
+                            targets[0] = 0;
+                            addends[0] = 0;
+                            kinds[0] = 0;
+                            wide_addends[0] = 0;
+                            wide_count = 1u;
+                            const Elf64_Rela* raw = (const Elf64_Rela*)(const void*)rbytes.pointer;
+                            const bool already_sorted = daemon_reloc_sorts_ok(raw, nrel);
+                            const uint32_t* sorted = order;
+                            if (!already_sorted)
                             {
-                                continue;
+                                for (uint32_t i = 0; i < nrel; i += 1)
+                                {
+                                    order[i] = i;
+                                }
+                                sorted = import_sort_relocations(rbytes, order, spare, nrel);
                             }
-                            const uint64_t sym_idx = ELF64_R_SYM(rel.r_info);
-                            const uint8_t raw_kind = import_fixup_kind(type);
-                            const bool within = rel.r_offset <= nbytes.length;
-                            const uint8_t kind = import_got_kind(raw_kind, within ? (const uint8_t*)nbytes.pointer : 0, rel.r_offset, rel.r_addend);
-                            const SymbolId target = sym_idx < plan->new_syms.count && sym_idx < imp_obj->symbol_count ? imp_obj->symbols[sym_idx] : 0;
-                            if (kind == BUSTER_LINK_FIXUP_NONE || sym_idx == 0 || sym_idx >= plan->new_syms.count || target == 0 || rel.r_offset > UINT32_MAX || rel.r_offset > nhdr.sh_size)
+                            for (uint32_t i = 0; valid && i < nrel; i += 1)
                             {
-                                valid = false;
-                            }
-                            else if ((kind == BUSTER_LINK_FIXUP_ABS64 || kind == BUSTER_LINK_FIXUP_ABS32 || kind == BUSTER_LINK_FIXUP_ABS32S) &&
-                                     (cap->pie || link->symbols.source[target] == BUSTER_LINK_SOURCE_FOREIGN_SHARED))
-                            {
-                                valid = false;
-                            }
-                            else if (daemon_patch_needs_got(kind))
-                            {
-                                const bool has_got = cap->got_slots != 0 && cap->got_slots[target] != 0;
-                                const bool is_relaxable = cap->relaxable_bits != 0 && daemon_bit_test(cap->relaxable_bits, target);
-                                if (!has_got && !is_relaxable && kind != BUSTER_LINK_FIXUP_TLSLD)
+                                const uint32_t idx = already_sorted ? i : sorted[i];
+                                Elf64_Rela rel;
+                                memcpy(&rel, rbytes.pointer + (uint64_t)idx * sizeof(Elf64_Rela), sizeof(rel));
+                                const uint32_t type = (uint32_t)ELF64_R_TYPE(rel.r_info);
+                                if (type == R_X86_64_NONE)
+                                {
+                                    continue;
+                                }
+                                const uint64_t sym_idx = ELF64_R_SYM(rel.r_info);
+                                const uint8_t raw_kind = import_fixup_kind(type);
+                                const bool within = rel.r_offset <= nbytes.length;
+                                const uint8_t kind = import_got_kind(raw_kind, within ? (const uint8_t*)nbytes.pointer : 0, rel.r_offset, rel.r_addend);
+                                const SymbolId target = sym_idx < plan->new_syms.count && sym_idx < imp_obj->symbol_count ? imp_obj->symbols[sym_idx] : 0;
+                                if (kind == BUSTER_LINK_FIXUP_NONE || sym_idx == 0 || sym_idx >= plan->new_syms.count || target == 0 || rel.r_offset > UINT32_MAX || rel.r_offset > nhdr.sh_size)
                                 {
                                     valid = false;
                                 }
-                                else if (kind == BUSTER_LINK_FIXUP_TLSGD && (cap->tlsgd_slots == 0 || cap->tlsgd_slots[target] == 0) && !cap->pie)
-                                {
-                                    // Local-exec relaxed TLSGD allowed in non-shared executables if matching relaxed symbol.
-                                }
-                                else if (kind == BUSTER_LINK_FIXUP_TLSGD && cap->tlsgd_slots != 0 && cap->tlsgd_slots[target] == 0)
+                                else if ((kind == BUSTER_LINK_FIXUP_ABS64 || kind == BUSTER_LINK_FIXUP_ABS32 || kind == BUSTER_LINK_FIXUP_ABS32S) &&
+                                         (cap->pie || link->symbols.source[target] == BUSTER_LINK_SOURCE_FOREIGN_SHARED))
                                 {
                                     valid = false;
                                 }
-                            }
-                            if (valid)
-                            {
-                                uint8_t stored_kind = kind;
-                                int32_t stored_addend = 0;
-                                if (rel.r_addend < INT32_MIN || rel.r_addend > INT32_MAX)
+                                else if (daemon_patch_needs_got(kind))
                                 {
-                                    stored_kind |= BUSTER_LINK_FIXUP_WIDE;
-                                    stored_addend = (int32_t)wide_count;
-                                    wide_addends[wide_count++] = rel.r_addend;
+                                    const bool has_got = cap->got_slots != 0 && cap->got_slots[target] != 0;
+                                    const bool is_relaxable = cap->relaxable_bits != 0 && daemon_bit_test(cap->relaxable_bits, target);
+                                    if (!has_got && !is_relaxable && kind != BUSTER_LINK_FIXUP_TLSLD)
+                                    {
+                                        valid = false;
+                                    }
+                                    else if (kind == BUSTER_LINK_FIXUP_TLSGD && (cap->tlsgd_slots == 0 || cap->tlsgd_slots[target] == 0) && !cap->pie)
+                                    {
+                                    }
+                                    else if (kind == BUSTER_LINK_FIXUP_TLSGD && cap->tlsgd_slots != 0 && cap->tlsgd_slots[target] == 0)
+                                    {
+                                        valid = false;
+                                    }
                                 }
-                                else
+                                if (valid)
                                 {
-                                    stored_addend = (int32_t)rel.r_addend;
+                                    uint8_t stored_kind = kind;
+                                    int32_t stored_addend = 0;
+                                    if (rel.r_addend < INT32_MIN || rel.r_addend > INT32_MAX)
+                                    {
+                                        stored_kind |= BUSTER_LINK_FIXUP_WIDE;
+                                        stored_addend = (int32_t)wide_count;
+                                        wide_addends[wide_count++] = rel.r_addend;
+                                    }
+                                    else
+                                    {
+                                        stored_addend = (int32_t)rel.r_addend;
+                                    }
+                                    const uint32_t dst_slot = 1u + rcount;
+                                    offsets[dst_slot] = (uint32_t)rel.r_offset;
+                                    targets[dst_slot] = target;
+                                    addends[dst_slot] = stored_addend;
+                                    kinds[dst_slot] = stored_kind;
+                                    rcount += 1;
                                 }
-                                offsets[rcount] = (uint32_t)rel.r_offset;
-                                targets[rcount] = target;
-                                addends[rcount] = stored_addend;
-                                kinds[rcount] = stored_kind;
-                                rcount += 1;
                             }
                         }
                     }
                 }
-            }
-            if (valid)
-            {
-                // Also verify no old ABS64 relocation disappeared from a PIE atom that emits .rela.dyn/.relr.dyn.
-                if (cap->pie)
+                if (valid && cap->pie)
                 {
-                    const FixupId old_fb = link->atoms.fixup_begin[atom];
-                    const FixupId old_fe = old_fb + link->atoms.fixup_count[atom];
-                    for (FixupId f = old_fb; valid && f < old_fe; f += 1)
+                    const FixupId orig_fb = link->atoms.fixup_begin[atom];
+                    const FixupId orig_fe = orig_fb + link->atoms.fixup_count[atom];
+                    for (FixupId f = orig_fb; valid && f < orig_fe; f += 1)
                     {
                         if ((link->fixups.kind[f] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_ABS64)
                         {
@@ -1778,6 +4960,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, const 
                     }
                 }
             }
+
             if (valid)
             {
                 patch_atoms[patch_atom_count++] = (DaemonPatchAtomData){
@@ -1787,24 +4970,28 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, const 
                     .raw_bytes = (const uint8_t*)nbytes.pointer,
                     .new_size = nhdr.sh_size,
                     .old_size = ohdr.sh_size,
+                    .fixup_begin = fbegin,
                     .fixup_count = rcount,
                     .offsets = offsets,
                     .targets = targets,
                     .addends = addends,
                     .kinds = kinds,
-                    .wide_addends = wide_addends,
+                    .wide_addends = reused ? old_wide : wide_addends,
                     .wide_count = wide_count,
+                    .reused_fixups = reused,
                 };
             }
         }
 
-        // 4. Validate DWARF debug sections when present.
         if (valid && !entry->driver.strip_all && !entry->driver.strip_debug)
         {
             for (uint32_t s = 1; valid && s < plan->new_elf.section_count; s += 1)
             {
-                const Elf64_Shdr nhdr = import_section_header(&plan->new_elf, s);
-                const Elf64_Shdr ohdr = import_section_header(&old_obj->elf, s);
+                const Elf64_Shdr nhdr = daemon_plan_new_shdr(plan, s);
+                if (nhdr.sh_type != SHT_PROGBITS || (nhdr.sh_flags & SHF_ALLOC) != 0)
+                {
+                    continue;
+                }
                 uint32_t dkind = BUSTER_EXECUTABLE_DEBUG_KINDS;
                 bool is_str_only = false;
                 if (!daemon_debug_kind_from_section(&plan->new_elf, &nhdr, &dkind, &is_str_only))
@@ -1816,11 +5003,9 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, const 
                     valid = false;
                     break;
                 }
-                const String8 nbytes = import_section_bytes(&plan->new_elf, &nhdr);
-                const String8 obytes = import_section_bytes(&old_obj->elf, &ohdr);
                 if (is_str_only)
                 {
-                    if (nhdr.sh_size != ohdr.sh_size || (nhdr.sh_size != 0 && memcmp(obytes.pointer, nbytes.pointer, nhdr.sh_size) != 0))
+                    if (plan->sec_equal[s] == 0)
                     {
                         valid = false;
                     }
@@ -1835,7 +5020,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, const 
                     }
                     continue;
                 }
-                const uint32_t p_idx = p_plus1 - 1;
+                const uint32_t p_idx = p_plus1 - 1u;
                 const ExecutableDebugPart* old_part = &entry->converted.debug.parts[p_idx];
                 bool reloc_sec = false;
                 if (nhdr.sh_size != old_part->size)
@@ -1865,30 +5050,26 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, const 
                 }
                 if (valid)
                 {
-                    const uint32_t d_rela = rela_for_sec[s];
+                    const String8 nbytes = daemon_plan_new_sec_bytes(plan, s, &nhdr);
+                    const uint32_t d_rela = plan->rela_for_sec[s];
                     const uint8_t* rptr = 0;
                     uint64_t rcnt = 0;
                     bool rela_unchanged = true;
                     if (d_rela != 0)
                     {
-                        const Elf64_Shdr rhdr = import_section_header(&plan->new_elf, d_rela);
-                        const Elf64_Shdr orhdr = import_section_header(&old_obj->elf, d_rela);
+                        const Elf64_Shdr rhdr = daemon_plan_new_shdr(plan, d_rela);
                         valid = import_table(&rhdr, sizeof(Elf64_Rela), &rcnt) && rhdr.sh_link == plan->new_syms.section;
                         if (valid && rcnt != 0)
                         {
-                            const String8 nrbytes = import_section_bytes(&plan->new_elf, &rhdr);
-                            const String8 orbytes = import_section_bytes(&old_obj->elf, &orhdr);
+                            const String8 nrbytes = daemon_plan_new_sec_bytes(plan, d_rela, &rhdr);
                             rptr = (const uint8_t*)nrbytes.pointer;
-                            rela_unchanged = rhdr.sh_size == orhdr.sh_size && memcmp(orbytes.pointer, nrbytes.pointer, rhdr.sh_size) == 0;
                         }
-                        else if (valid)
+                        if (valid)
                         {
-                            rela_unchanged = rhdr.sh_size == orhdr.sh_size;
+                            rela_unchanged = plan->sec_equal[d_rela] != 0;
                         }
                     }
-                    const bool bytes_unchanged = !reloc_sec && nhdr.sh_size == ohdr.sh_size &&
-                                                 (nhdr.sh_size == 0 || memcmp(obytes.pointer, nbytes.pointer, nhdr.sh_size) == 0) &&
-                                                 rela_unchanged;
+                    const bool bytes_unchanged = !reloc_sec && plan->sec_equal[s] != 0 && rela_unchanged;
                     if (valid)
                     {
                         patch_debugs[patch_debug_count++] = (DaemonPatchDebugData){
@@ -1911,13 +5092,6 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, const 
         plan->debug_end = patch_debug_count;
     }
 
-    // Multiple relocated debug sections in one file aren't common; keep single-file/clean layout support intact.
-    if (valid && relocate_kind_mask != 0 && !cap->has_build_id)
-    {
-        // Still OK.
-    }
-
-    // Check total file expansion for any relocated DWARF sections in incremental mode.
     uint64_t new_file_size = cap->file_size;
     uint64_t reloc_sec_new_offset[BUSTER_EXECUTABLE_DEBUG_KINDS] = { 0 };
     uint64_t reloc_sec_new_size[BUSTER_EXECUTABLE_DEBUG_KINDS] = { 0 };
@@ -1960,6 +5134,65 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, const 
         new_file_size = new_shoff + (uint64_t)cap->section_header_count * sizeof(Elf64_Shdr);
     }
 
+    for (uint32_t ci = 0; valid && ci < changed_count; ci += 1)
+    {
+        DaemonPatchObjectPlan* plan = &obj_plans[ci];
+        if (!plan->overlay_mode)
+        {
+            continue;
+        }
+        const DaemonCachedInput* cin = &entry->inputs[plan->input_index];
+        const uint32_t scnt = plan->new_shdr_count;
+        if (!cin->overlay_active)
+        {
+            plan->pending_cur_shdrs = malloc((uint64_t)scnt * sizeof(Elf64_Shdr));
+            plan->pending_cur_overridden = calloc(scnt, 1);
+            plan->pending_sec_overrides = calloc(scnt, sizeof(DaemonSecOverride));
+            if (plan->pending_cur_shdrs == 0 || plan->pending_cur_overridden == 0 || plan->pending_sec_overrides == 0)
+            {
+                valid = false;
+            }
+        }
+        plan->pending_sec_bufs = valid ? BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t*, scnt) : 0;
+        plan->pending_sec_caps = valid ? BUSTER_ARENA_PUSH_ARRAY(tmp, uint64_t, scnt) : 0;
+        if (valid && (plan->pending_sec_bufs == 0 || plan->pending_sec_caps == 0))
+        {
+            valid = false;
+        }
+        else if (valid)
+        {
+            memset(plan->pending_sec_bufs, 0, (uint64_t)scnt * sizeof(uint8_t*));
+            memset(plan->pending_sec_caps, 0, (uint64_t)scnt * sizeof(uint64_t));
+        }
+        for (uint32_t s = 1; valid && s < scnt; s += 1)
+        {
+            if (plan->sec_matches_base[s] == 0 && plan->new_shdrs[s].sh_type != SHT_NOBITS && plan->new_shdrs[s].sh_size != 0 &&
+                !(plan->owned_sec_buf != 0 && s == plan->owned_sec_idx))
+            {
+                const uint64_t existing_cap = cin->overlay_active ? cin->sec_overrides[s].cap : 0ull;
+                if (existing_cap < plan->new_shdrs[s].sh_size)
+                {
+                    uint64_t alloc = (plan->new_shdrs[s].sh_size + (plan->new_shdrs[s].sh_size >> 2) + 4095ull) & ~4095ull;
+                    uint8_t* nbuf = malloc(alloc);
+                    if (nbuf == 0)
+                    {
+                        alloc = plan->new_shdrs[s].sh_size;
+                        nbuf = malloc(alloc);
+                    }
+                    if (nbuf == 0)
+                    {
+                        valid = false;
+                    }
+                    else
+                    {
+                        plan->pending_sec_bufs[s] = nbuf;
+                        plan->pending_sec_caps[s] = alloc;
+                    }
+                }
+            }
+        }
+    }
+
     bool patched = false;
     if (valid)
     {
@@ -1977,603 +5210,978 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, const 
                 if (cap->shstrtab_size != 0)
                 {
                     shstr_copy = BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, cap->shstrtab_size);
+                    file_ok = shstr_copy != 0 && daemon_pread_exact(fd, shstr_copy, cap->shstrtab_size, cap->shstrtab_offset);
                 }
-                if (cap->section_header_count != 0)
+                if (file_ok && cap->section_header_count != 0)
                 {
-                    shdr_copy = BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, (uint64_t)cap->section_header_count * sizeof(Elf64_Shdr));
+                    const uint64_t sh_bytes = (uint64_t)cap->section_header_count * sizeof(Elf64_Shdr);
+                    shdr_copy = BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, sh_bytes);
+                    file_ok = shdr_copy != 0 && daemon_pread_exact(fd, shdr_copy, sh_bytes, cap->section_headers_offset);
                 }
-                if ((cap->shstrtab_size != 0 && shstr_copy == 0) || (cap->section_header_count != 0 && shdr_copy == 0) ||
-                    (new_file_size > cap->file_size && ftruncate(fd, (off_t)new_file_size) != 0))
+                if (file_ok && new_file_size > cap->file_size)
                 {
-                    file_ok = false;
+                    file_ok = ftruncate(fd, (off_t)new_file_size) == 0;
+                }
+                uint8_t* copy_buf = file_ok ? daemon_lane_scratch_ensure(daemon, 0, BUSTER_LD_DEBUG_TILE_BYTES, tmp) : 0;
+                for (uint32_t k = 0; file_ok && k < BUSTER_EXECUTABLE_DEBUG_KINDS; k += 1)
+                {
+                    if ((relocate_kind_mask & (1u << k)) != 0)
+                    {
+                        const uint32_t sec_enum = EXECUTABLE_SECTION_DEBUG_INFO + k;
+                        file_ok = copy_buf != 0 && daemon_copy_file_slice(fd, cap->section_offsets[sec_enum], reloc_sec_new_offset[k],
+                                                                          cap->section_sizes[sec_enum], copy_buf, BUSTER_LD_DEBUG_TILE_BYTES);
+                    }
                 }
             }
+
             if (file_ok)
             {
-                uint8_t* mapped = mmap(0, new_file_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-                if (mapped != MAP_FAILED)
+                uint8_t* dirty_chunks = cap->chunk_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, cap->chunk_count) : 0;
+                uint32_t* dirty_list = cap->chunk_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(tmp, uint32_t, cap->chunk_count) : 0;
+                uint32_t dirty_count = 0;
+                if (dirty_chunks != 0)
                 {
-                    if (relocate_kind_mask != 0)
+                    memset(dirty_chunks, 0, cap->chunk_count);
+                }
+
+                // Apply O(delta_count) symbol updates in-place with rollback on failure.
+                for (uint32_t di = 0; di < delta_count; di += 1)
+                {
+                    const DaemonSymDelta* d = &deltas[di];
+                    link->symbols.size[d->sym] = d->new_size;
+                    if (d->shifted)
                     {
-                        if (shstr_copy != 0)
+                        link->symbols.value[d->sym] = d->new_val;
+                        link->symbols.reference[d->sym] = d->new_ref;
+                        if (cap->debug_addresses != 0)
                         {
-                            memcpy(shstr_copy, mapped + cap->shstrtab_offset, cap->shstrtab_size);
-                        }
-                        if (shdr_copy != 0)
-                        {
-                            memcpy(shdr_copy, mapped + cap->section_headers_offset, (uint64_t)cap->section_header_count * sizeof(Elf64_Shdr));
-                        }
-                        for (uint32_t k = 0; k < BUSTER_EXECUTABLE_DEBUG_KINDS; k += 1)
-                        {
-                            if ((relocate_kind_mask & (1u << k)) != 0)
-                            {
-                                const uint32_t sec_enum = EXECUTABLE_SECTION_DEBUG_INFO + k;
-                                memcpy(mapped + reloc_sec_new_offset[k], mapped + cap->section_offsets[sec_enum], cap->section_sizes[sec_enum]);
-                            }
+                            cap->debug_addresses[d->sym] = d->new_dbg_addr;
                         }
                     }
+                }
 
-                    uint8_t* dirty_chunks = cap->chunk_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, cap->chunk_count) : 0;
-                    if (dirty_chunks != 0)
+                bool patch_ok = cap->chunk_count == 0 || (dirty_chunks != 0 && dirty_list != 0);
+
+                // Phase 1 & 2: Collect unique changed + reverse-ref atom jobs.
+                uint32_t max_jobs = patch_atom_count;
+                if (shifted_set.count != 0)
+                {
+                    for (uint32_t di = 0; di < delta_count; di += 1)
                     {
-                        memset(dirty_chunks, 0, cap->chunk_count);
-                    }
-
-                    // Temporarily apply updated symbol vectors into link so debug/symtab/patch helpers use updated targets.
-                    uint64_t* saved_val = link->symbols.value;
-                    uint64_t* saved_sz = link->symbols.size;
-                    uint32_t* saved_ref = link->symbols.reference;
-                    link->symbols.value = new_sym_values;
-                    link->symbols.size = new_sym_sizes;
-                    link->symbols.reference = new_sym_refs;
-
-                    // 1. Patch changed atoms directly.
-                    ExecutablePatch base_patch = {
-                        .reference = new_sym_refs,
-                        .far_addresses = cap->far_addresses,
-                        .got_slots = cap->got_slots,
-                        .tlsgd_slots = cap->tlsgd_slots,
-                        .tlsld_slot = cap->tlsld_slot,
-                        .tls_block = cap->tls_block,
-                        .sizes = new_sym_sizes,
-                        .base = cap->image_base,
-                        .got = cap->got_address,
-                        .relaxed = cap->relaxed_symbol,
-                        .imports = cap->scope_imports ? cap->dynamic_bits : 0,
-                        .relaxable = cap->relaxable_bits,
-                        .zero_abs64 = cap->scope_imports && !cap->pie ? cap->dynamic_bits : 0,
-                        .checked = cap->checked,
-                    };
-
-                    uint8_t* atom_patched = BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, link->atoms.count);
-                    if (atom_patched != 0)
-                    {
-                        memset(atom_patched, 0, link->atoms.count);
-                    }
-                    bool patch_ok = atom_patched != 0;
-
-                    for (uint32_t ai = 0; patch_ok && ai < patch_atom_count; ai += 1)
-                    {
-                        const DaemonPatchAtomData* pa = &patch_atoms[ai];
-                        const uint64_t foff = cap->atom_file_offsets[pa->atom];
-                        if (foff != UINT64_MAX)
+                        if (deltas[di].shifted)
                         {
-                            if (pa->new_size != 0)
-                            {
-                                memcpy(mapped + foff, pa->raw_bytes, pa->new_size);
-                            }
-                            if (pa->old_size > pa->new_size)
-                            {
-                                memset(mapped + foff + pa->new_size, 0, pa->old_size - pa->new_size);
-                            }
-                            if (pa->fixup_count != 0)
-                            {
-                                ExecutablePatch ap = base_patch;
-                                ap.offsets = pa->offsets;
-                                ap.targets = pa->targets;
-                                ap.addends = pa->addends;
-                                ap.kinds = pa->kinds;
-                                ap.wide_addends = pa->wide_addends;
-                                const FixupId bad = executable_patch_range(&ap, mapped + foff, (uint32_t)cap->atom_addresses[pa->atom], 0, pa->fixup_count);
-                                patch_ok = bad == 0;
-                            }
-                            const uint64_t span = pa->new_size > pa->old_size ? pa->new_size : pa->old_size;
-                            daemon_mark_chunks_dirty(cap, dirty_chunks, foff, span);
-                            if (patch_ok && link->atoms.class[pa->atom] == BUSTER_LINK_CLASS_EH_FRAME && cap->section_sizes[EXECUTABLE_SECTION_EH_FRAME_HDR] >= 12)
-                            {
-                                const uint64_t hdr_off = cap->section_offsets[EXECUTABLE_SECTION_EH_FRAME_HDR];
-                                const uint64_t hdr_addr = cap->image_base + cap->section_addresses[EXECUTABLE_SECTION_EH_FRAME_HDR];
-                                const uint64_t hdr_size = cap->section_sizes[EXECUTABLE_SECTION_EH_FRAME_HDR];
-                                uint32_t fde_count = 0;
-                                memcpy(&fde_count, mapped + hdr_off + 8, 4);
-                                if (12ull + (uint64_t)fde_count * 8ull <= hdr_size)
-                                {
-                                    const uint64_t eh_atom_addr = cap->image_base + cap->atom_addresses[pa->atom];
-                                    uint64_t rec_off = 0;
-                                    while (rec_off + 4 <= pa->new_size)
-                                    {
-                                        uint32_t rec_len = 0;
-                                        memcpy(&rec_len, mapped + foff + rec_off, 4);
-                                        if (rec_len == 0 || rec_len == 0xffffffffu || rec_off + 4 + rec_len > pa->new_size)
-                                        {
-                                            break;
-                                        }
-                                        if (rec_off + 12 <= pa->new_size)
-                                        {
-                                            uint32_t cie_id = 0;
-                                            memcpy(&cie_id, mapped + foff + rec_off + 4, 4);
-                                            if (cie_id != 0)
-                                            {
-                                                int32_t pc_rel = 0;
-                                                memcpy(&pc_rel, mapped + foff + rec_off + 8, 4);
-                                                const int64_t fde_rel_64 = (int64_t)(eh_atom_addr + rec_off) - (int64_t)hdr_addr;
-                                                const int64_t init_vaddr = (int64_t)(eh_atom_addr + rec_off + 8) + (int64_t)pc_rel;
-                                                const int64_t new_init_64 = init_vaddr - (int64_t)hdr_addr;
-                                                if (fde_rel_64 < INT32_MIN || fde_rel_64 > INT32_MAX || new_init_64 < INT32_MIN || new_init_64 > INT32_MAX)
-                                                {
-                                                    patch_ok = false;
-                                                    break;
-                                                }
-                                                const int32_t fde_rel = (int32_t)fde_rel_64;
-                                                const int32_t new_init_rel = (int32_t)new_init_64;
-                                                for (uint32_t ti = 0; ti < fde_count; ti += 1)
-                                                {
-                                                    int32_t pair[2];
-                                                    const uint64_t pair_off = hdr_off + 12 + (uint64_t)ti * 8;
-                                                    memcpy(pair, mapped + pair_off, 8);
-                                                    if (pair[1] == fde_rel)
-                                                    {
-                                                        pair[0] = new_init_rel;
-                                                        memcpy(mapped + pair_off, pair, 8);
-                                                        daemon_mark_chunks_dirty(cap, dirty_chunks, pair_off, 8);
-                                                        break;
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        rec_off += 4 + rec_len;
-                                    }
-                                    int32_t prev_init = INT32_MIN;
-                                    for (uint32_t ti = 0; patch_ok && ti < fde_count; ti += 1)
-                                    {
-                                        int32_t pair[2];
-                                        memcpy(pair, mapped + hdr_off + 12 + (uint64_t)ti * 8, 8);
-                                        if (ti > 0 && pair[0] < prev_init)
-                                        {
-                                            patch_ok = false;
-                                        }
-                                        prev_init = pair[0];
-                                    }
-                                }
-                            }
+                            const SymbolId s = deltas[di].sym;
+                            max_jobs += entry->rev_begin[s + 1] - entry->rev_begin[s];
                         }
-                        atom_patched[pa->atom] = 1;
                     }
+                    max_jobs += entry->extra_atom_count;
+                }
 
-                    // 2. Patch all reverse-referenced atoms whose target symbols shifted!
-                    for (SymbolId s = 1; patch_ok && s < link->symbols.count; s += 1)
+                DaemonAtomJob* atom_jobs = patch_ok && max_jobs != 0 ? BUSTER_ARENA_PUSH_ARRAY(tmp, DaemonAtomJob, max_jobs) : 0;
+                uint32_t job_count = 0;
+                uint32_t total_fixups = 0;
+                uint64_t total_atom_bytes = 0;
+                DaemonIdSet patched_atoms_set = { 0 };
+                DaemonAtomJob* eh_job = 0;
+                uint8_t* shared_buf = 0;
+                uint64_t shared_foff = 0;
+                uint64_t shared_span = 0;
+                patch_ok = patch_ok && (max_jobs == 0 || atom_jobs != 0);
+
+                for (uint32_t ai = 0; patch_ok && ai < patch_atom_count; ai += 1)
+                {
+                    const DaemonPatchAtomData* pa = &patch_atoms[ai];
+                    bool ins = false;
+                    patch_ok = daemon_id_set_insert(&patched_atoms_set, tmp, pa->atom, &ins);
+                    const uint64_t foff = cap->atom_file_offsets[pa->atom];
+                    if (patch_ok && ins && foff != UINT64_MAX)
                     {
-                        if (sym_shifted[s] == 0)
+                        const uint64_t span = pa->new_size > pa->old_size ? pa->new_size : pa->old_size;
+                        const bool is_eh_hdr = link->atoms.class[pa->atom] == BUSTER_LINK_CLASS_EH_FRAME && cap->section_sizes[EXECUTABLE_SECTION_EH_FRAME_HDR] >= 12;
+                        DaemonAtomJob* jb = &atom_jobs[job_count++];
+                        *jb = (DaemonAtomJob){
+                            .atom = pa->atom,
+                            .foff = foff,
+                            .new_size = pa->new_size,
+                            .span = span,
+                            .vaddr = (uint32_t)cap->atom_addresses[pa->atom],
+                            .raw_bytes = pa->raw_bytes,
+                            .fixup_begin = pa->fixup_begin,
+                            .fixup_count = pa->fixup_count,
+                            .offsets = pa->offsets,
+                            .targets = pa->targets,
+                            .addends = pa->addends,
+                            .kinds = pa->kinds,
+                            .wide_addends = pa->wide_addends,
+                            .is_eh_hdr = is_eh_hdr,
+                        };
+                        if (is_eh_hdr)
+                        {
+                            eh_job = jb;
+                        }
+                        total_fixups += pa->fixup_count;
+                        total_atom_bytes += span;
+                        daemon_mark_chunks_dirty(cap, dirty_chunks, dirty_list, &dirty_count, foff, span);
+                    }
+                }
+
+                if (patch_ok && shifted_set.count != 0)
+                {
+                    for (uint32_t di = 0; patch_ok && di < delta_count; di += 1)
+                    {
+                        if (!deltas[di].shifted)
                         {
                             continue;
                         }
+                        const SymbolId s = deltas[di].sym;
                         for (uint32_t e = entry->rev_begin[s]; patch_ok && e < entry->rev_begin[s + 1]; e += 1)
                         {
                             const AtomId ra = entry->rev_atoms[e];
-                            if (atom_patched[ra] != 0)
+                            if (cap->atom_file_offsets[ra] == UINT64_MAX || daemon_id_set_contains(&patched_atoms_set, ra))
                             {
                                 continue;
                             }
-                            const uint64_t foff = cap->atom_file_offsets[ra];
-                            if (foff != UINT64_MAX)
+                            const DaemonAtomOverride* ov = daemon_find_atom_override(entry, ra);
+                            if (ov != 0)
+                            {
+                                bool refs_s = false;
+                                for (uint32_t k = 1u; !refs_s && k <= ov->fixups.count; k += 1)
+                                {
+                                    refs_s = ov->fixups.targets[k] == s;
+                                }
+                                if (!refs_s)
+                                {
+                                    continue;
+                                }
+                            }
+                            bool ins = false;
+                            patch_ok = daemon_id_set_insert(&patched_atoms_set, tmp, ra, &ins);
+                            if (patch_ok && ins)
                             {
                                 const uint32_t ro = entry->atom_object[ra];
                                 const uint32_t rs = entry->atom_section[ra];
                                 const ForeignObject* rfo = &foreign->objects[ro];
-                                const Elf64_Shdr rhdr = import_section_header(&rfo->elf, rs);
-                                const String8 rraw = import_section_bytes(&rfo->elf, &rhdr);
-                                if (rhdr.sh_size != 0)
-                                {
-                                    memcpy(mapped + foff, rraw.pointer, rhdr.sh_size);
-                                }
-                                ExecutablePatch rp = base_patch;
-                                if (entry->atom_overrides != 0 && entry->atom_overrides[ra].count != 0)
-                                {
-                                    const DaemonFixupOverride* ov = &entry->atom_overrides[ra];
-                                    rp.offsets = ov->offsets;
-                                    rp.targets = ov->targets;
-                                    rp.addends = ov->addends;
-                                    rp.kinds = ov->kinds;
-                                    rp.wide_addends = ov->wide_addends;
-                                    patch_ok = executable_patch_range(&rp, mapped + foff, (uint32_t)cap->atom_addresses[ra], 0, ov->count) == 0;
-                                }
-                                else
-                                {
-                                    rp.offsets = link->fixups.offset;
-                                    rp.targets = link->fixups.target;
-                                    rp.addends = link->fixups.addend;
-                                    rp.kinds = link->fixups.kind;
-                                    rp.wide_addends = link->fixups.wide_addends;
-                                    const FixupId fb = link->atoms.fixup_begin[ra];
-                                    const FixupId fe = fb + link->atoms.fixup_count[ra];
-                                    patch_ok = executable_patch_range(&rp, mapped + foff, (uint32_t)cap->atom_addresses[ra], fb, fe) == 0;
-                                }
-                                daemon_mark_chunks_dirty(cap, dirty_chunks, foff, rhdr.sh_size);
+                                const DaemonCachedInput* cin_ro = rfo->input < entry->input_count ? &entry->inputs[rfo->input] : 0;
+                                const DaemonPatchObjectPlan* rplan = daemon_find_plan_for_object(obj_plans, changed_count, ro);
+                                const Elf64_Shdr rhdr = daemon_cur_shdr(rplan, cin_ro, rfo, rs);
+                                const uint8_t* rptr = daemon_cur_sec_ptr(rplan, cin_ro, rfo, rs, &rhdr, tmp);
+                                const uint32_t fb = ov != 0 ? 1u : link->atoms.fixup_begin[ra];
+                                const uint32_t fc = ov != 0 ? ov->fixups.count : link->atoms.fixup_count[ra];
+                                atom_jobs[job_count++] = (DaemonAtomJob){
+                                    .atom = ra,
+                                    .foff = cap->atom_file_offsets[ra],
+                                    .new_size = rhdr.sh_size,
+                                    .span = rhdr.sh_size,
+                                    .vaddr = (uint32_t)cap->atom_addresses[ra],
+                                    .raw_bytes = rptr,
+                                    .fixup_begin = fb,
+                                    .fixup_count = fc,
+                                    .offsets = ov != 0 ? ov->fixups.offsets : link->fixups.offset,
+                                    .targets = ov != 0 ? ov->fixups.targets : link->fixups.target,
+                                    .addends = ov != 0 ? ov->fixups.addends : link->fixups.addend,
+                                    .kinds = ov != 0 ? ov->fixups.kinds : link->fixups.kind,
+                                    .wide_addends = ov != 0 ? ov->fixups.wide_addends : link->fixups.wide_addends,
+                                };
+                                total_fixups += fc;
+                                total_atom_bytes += rhdr.sh_size;
+                                daemon_mark_chunks_dirty(cap, dirty_chunks, dirty_list, &dirty_count, cap->atom_file_offsets[ra], rhdr.sh_size);
                             }
-                            atom_patched[ra] = 1;
                         }
                         for (uint32_t ei = 0; patch_ok && ei < entry->extra_atom_count; ei += 1)
                         {
                             const AtomId ra = entry->extra_atoms[ei];
-                            if (atom_patched[ra] != 0 || cap->atom_file_offsets[ra] == UINT64_MAX)
+                            if (cap->atom_file_offsets[ra] == UINT64_MAX || daemon_id_set_contains(&patched_atoms_set, ra))
                             {
                                 continue;
                             }
-                            const DaemonFixupOverride* ov = &entry->atom_overrides[ra];
-                            bool refs_s = false;
-                            for (uint32_t k = 0; !refs_s && k < ov->count; k += 1)
+                            const DaemonAtomOverride* ov = daemon_find_atom_override(entry, ra);
+                            if (ov == 0)
                             {
-                                refs_s = ov->targets[k] == s;
+                                continue;
+                            }
+                            bool refs_s = false;
+                            for (uint32_t k = 1u; !refs_s && k <= ov->fixups.count; k += 1)
+                            {
+                                refs_s = ov->fixups.targets[k] == s;
                             }
                             if (refs_s)
                             {
-                                const uint64_t foff = cap->atom_file_offsets[ra];
-                                const uint32_t ro = entry->atom_object[ra];
-                                const uint32_t rs = entry->atom_section[ra];
-                                const ForeignObject* rfo = &foreign->objects[ro];
-                                const Elf64_Shdr rhdr = import_section_header(&rfo->elf, rs);
-                                const String8 rraw = import_section_bytes(&rfo->elf, &rhdr);
-                                if (rhdr.sh_size != 0)
+                                bool ins = false;
+                                patch_ok = daemon_id_set_insert(&patched_atoms_set, tmp, ra, &ins);
+                                if (patch_ok && ins)
                                 {
-                                    memcpy(mapped + foff, rraw.pointer, rhdr.sh_size);
+                                    const uint32_t ro = entry->atom_object[ra];
+                                    const uint32_t rs = entry->atom_section[ra];
+                                    const ForeignObject* rfo = &foreign->objects[ro];
+                                    const DaemonCachedInput* cin_ro = rfo->input < entry->input_count ? &entry->inputs[rfo->input] : 0;
+                                    const DaemonPatchObjectPlan* rplan = daemon_find_plan_for_object(obj_plans, changed_count, ro);
+                                    const Elf64_Shdr rhdr = daemon_cur_shdr(rplan, cin_ro, rfo, rs);
+                                    const uint8_t* rptr = daemon_cur_sec_ptr(rplan, cin_ro, rfo, rs, &rhdr, tmp);
+                                    atom_jobs[job_count++] = (DaemonAtomJob){
+                                        .atom = ra,
+                                        .foff = cap->atom_file_offsets[ra],
+                                        .new_size = rhdr.sh_size,
+                                        .span = rhdr.sh_size,
+                                        .vaddr = (uint32_t)cap->atom_addresses[ra],
+                                        .raw_bytes = rptr,
+                                        .fixup_begin = 1u,
+                                        .fixup_count = ov->fixups.count,
+                                        .offsets = ov->fixups.offsets,
+                                        .targets = ov->fixups.targets,
+                                        .addends = ov->fixups.addends,
+                                        .kinds = ov->fixups.kinds,
+                                        .wide_addends = ov->fixups.wide_addends,
+                                    };
+                                    total_fixups += ov->fixups.count;
+                                    total_atom_bytes += rhdr.sh_size;
+                                    daemon_mark_chunks_dirty(cap, dirty_chunks, dirty_list, &dirty_count, cap->atom_file_offsets[ra], rhdr.sh_size);
                                 }
-                                ExecutablePatch rp = base_patch;
-                                rp.offsets = ov->offsets;
-                                rp.targets = ov->targets;
-                                rp.addends = ov->addends;
-                                rp.kinds = ov->kinds;
-                                rp.wide_addends = ov->wide_addends;
-                                patch_ok = executable_patch_range(&rp, mapped + foff, (uint32_t)cap->atom_addresses[ra], 0, ov->count) == 0;
-                                daemon_mark_chunks_dirty(cap, dirty_chunks, foff, rhdr.sh_size);
-                                atom_patched[ra] = 1;
                             }
                         }
                     }
+                }
 
-                    // 3. Update .symtab, .dynsym, and e_entry if changed.
-                    if (patch_ok && entry->entry_symbol != 0 && sym_shifted[entry->entry_symbol] != 0)
+                // Expand atom jobs into slices (safely splitting any single huge atom across lanes).
+                const uint32_t flow_lanes = lane_flow_lanes(&daemon->flow);
+                const uint32_t avail_lanes = flow_lanes < daemon->lane_count ? flow_lanes : daemon->lane_count;
+                const uint32_t max_slices = job_count + (avail_lanes > 1 ? avail_lanes : 1u);
+                DaemonAtomSlice* slices = patch_ok && job_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(tmp, DaemonAtomSlice, max_slices) : 0;
+                uint32_t slice_count = 0;
+                if (patch_ok && job_count != 0)
+                {
+                    patch_ok = slices != 0;
+                    uint32_t huge_job_idx = UINT32_MAX;
+                    for (uint32_t ji = 0; ji < job_count; ji += 1)
                     {
-                        const AtomId ea = link->symbols.atom[entry->entry_symbol];
-                        const uint64_t new_entry = cap->image_base + cap->atom_addresses[ea] + new_sym_values[entry->entry_symbol];
-                        Elf64_Ehdr eh;
-                        memcpy(&eh, mapped, sizeof(eh));
-                        eh.e_entry = new_entry;
-                        memcpy(mapped, &eh, sizeof(eh));
-                        daemon_mark_chunks_dirty(cap, dirty_chunks, 0, sizeof(eh));
-                    }
-                    if (patch_ok)
-                    {
-                        const uint64_t symtab_off = cap->section_offsets[EXECUTABLE_SECTION_SYMTAB];
-                        const uint64_t dynsym_off = cap->section_offsets[EXECUTABLE_SECTION_DYNSYM];
-                        for (SymbolId s = 1; s < link->symbols.count; s += 1)
+                        if (atom_jobs[ji].fixup_count >= 1024u && avail_lanes > 1u && !atom_jobs[ji].is_eh_hdr)
                         {
-                            if (sym_changed[s] == 0)
+                            if (huge_job_idx == UINT32_MAX || atom_jobs[ji].fixup_count > atom_jobs[huge_job_idx].fixup_count)
                             {
-                                continue;
-                            }
-                            const AtomId sa = link->symbols.atom[s];
-                            if (symtab_off != 0 && cap->symbol_symtab_index != 0 && cap->symbol_symtab_index[s] != 0)
-                            {
-                                const uint64_t entry_off = symtab_off + (uint64_t)cap->symbol_symtab_index[s] * sizeof(Elf64_Sym);
-                                Elf64_Sym esym;
-                                memcpy(&esym, mapped + entry_off, sizeof(esym));
-                                esym.st_size = new_sym_sizes[s];
-                                if (sym_shifted[s] != 0 && sa != 0)
-                                {
-                                    esym.st_value = cap->image_base + cap->atom_addresses[sa] + new_sym_values[s];
-                                }
-                                memcpy(mapped + entry_off, &esym, sizeof(esym));
-                                daemon_mark_chunks_dirty(cap, dirty_chunks, entry_off, sizeof(esym));
-                            }
-                            if (dynsym_off != 0 && link->symbols.dynamic_index != 0 && link->symbols.dynamic_index[s] != 0)
-                            {
-                                const uint64_t entry_off = dynsym_off + (uint64_t)link->symbols.dynamic_index[s] * sizeof(Elf64_Sym);
-                                Elf64_Sym esym;
-                                memcpy(&esym, mapped + entry_off, sizeof(esym));
-                                esym.st_size = new_sym_sizes[s];
-                                memcpy(mapped + entry_off, &esym, sizeof(esym));
-                                daemon_mark_chunks_dirty(cap, dirty_chunks, entry_off, sizeof(esym));
+                                huge_job_idx = ji;
                             }
                         }
                     }
-
-                    // 4. Patch DWARF debug parts (exact in-place or relocated incremental sections).
-                    if (patch_ok && patch_debug_count != 0)
+                    if (huge_job_idx != UINT32_MAX)
                     {
-                        bool any_sym_shifted = false;
-                        for (SymbolId s = 1; !any_sym_shifted && s < link->symbols.count; s += 1)
+                        shared_buf = daemon_shared_atom_buf_ensure(daemon, atom_jobs[huge_job_idx].span);
+                        if (shared_buf == 0)
                         {
-                            any_sym_shifted = sym_shifted[s] != 0;
+                            huge_job_idx = UINT32_MAX;
                         }
-                        const ExecutableLayout dbg_layout = daemon_make_debug_layout(cap);
-                        const ExecutableDebugPatch dbg_patch = {
-                            .link = link,
-                            .layout = &dbg_layout,
-                            .debug = &entry->converted.debug,
-                            .addresses = new_dbg_addrs != 0 ? new_dbg_addrs : cap->debug_addresses,
-                        };
-                        for (uint32_t ci = 0; patch_ok && ci < changed_count; ci += 1)
+                    }
+                    for (uint32_t ji = 0; patch_ok && ji < job_count; ji += 1)
+                    {
+                        const DaemonAtomJob* jb = &atom_jobs[ji];
+                        if (jb->span == 0)
                         {
-                            const DaemonPatchObjectPlan* plan = &obj_plans[ci];
-                            // If any debug sections in this object relocated, build updated scratch meanings table.
-                            for (uint32_t di = plan->debug_begin; patch_ok && di < plan->debug_end; di += 1)
+                            continue;
+                        }
+                        if (ji == huge_job_idx)
+                        {
+                            const uint32_t k_parts = avail_lanes;
+                            uint32_t prev_f = jb->fixup_begin;
+                            uint64_t prev_b = 0;
+                            const uint32_t end_f = jb->fixup_begin + jb->fixup_count;
+                            for (uint32_t p = 1; p < k_parts; p += 1)
                             {
-                                const DaemonPatchDebugData* dd = &patch_debugs[di];
-                                if (dd->unchanged && !dd->relocate_section && !any_sym_shifted &&
-                                    (relocate_kind_mask == 0 || dd->kind != DAEMON_DBG_KIND(EXECUTABLE_SECTION_DEBUG_INFO)))
+                                uint32_t cand_f = jb->fixup_begin + (uint32_t)(((uint64_t)jb->fixup_count * p) / k_parts);
+                                while (cand_f < end_f)
                                 {
-                                    continue;
-                                }
-                                const ExecutableDebugPart* old_part = &entry->converted.debug.parts[dd->part_index];
-                                ExecutableDebugPart part = *old_part;
-                                part.bytes = dd->raw_bytes;
-                                part.size = dd->new_size;
-                                part.relocations = dd->relocations;
-                                part.relocation_count = dd->relocation_count;
-                                uint64_t part_off_in_sec = old_part->offset;
-                                uint64_t sec_file_off = cap->section_offsets[EXECUTABLE_SECTION_DEBUG_INFO + dd->kind];
-                                if (dd->relocate_section)
-                                {
-                                    sec_file_off = reloc_sec_new_offset[dd->kind];
-                                    part_off_in_sec = reloc_part_new_offset[dd->kind];
-                                    part.offset = part_off_in_sec;
-                                }
-                                if ((relocate_kind_mask & ~(1u << dd->kind)) != 0 && dd->kind == DAEMON_DBG_KIND(EXECUTABLE_SECTION_DEBUG_INFO) && old_part->meaning_count != 0)
-                                {
-                                    uint64_t* adj_meanings = BUSTER_ARENA_PUSH_ARRAY(tmp, uint64_t, old_part->meaning_count);
-                                    if (adj_meanings == 0)
+                                    const uint8_t prev_k = jb->kinds[cand_f - 1u] & BUSTER_LINK_FIXUP_KIND;
+                                    const uint32_t off_cur = jb->offsets[cand_f];
+                                    const uint32_t off_prev = jb->offsets[cand_f - 1u];
+                                    if (prev_k != BUSTER_LINK_FIXUP_TLSGD && prev_k != BUSTER_LINK_FIXUP_TLSLD &&
+                                        off_cur >= off_prev + 12u && off_cur >= 8u && (uint64_t)(off_cur - 4u) <= jb->span &&
+                                        (uint64_t)(off_cur - 4u) > prev_b)
                                     {
-                                        patch_ok = false;
                                         break;
                                     }
-                                    memcpy(adj_meanings, old_part->meanings, (uint64_t)old_part->meaning_count * sizeof(uint64_t));
-                                    for (uint32_t si = 1; si < plan->new_syms.count && si < old_part->meaning_count; si += 1)
-                                    {
-                                        const Elf64_Sym sym = import_symbol(&plan->new_syms, si);
-                                        uint32_t ssec = 0;
-                                        if (import_symbol_section(&plan->new_syms, si, &sym, &ssec) && ssec < plan->new_elf.section_count)
-                                        {
-                                            for (uint32_t dj = plan->debug_begin; dj < plan->debug_end; dj += 1)
-                                            {
-                                                if (patch_debugs[dj].elf_section == ssec && patch_debugs[dj].relocate_section)
-                                                {
-                                                    const uint64_t place = reloc_part_new_offset[patch_debugs[dj].kind] + sym.st_value;
-                                                    adj_meanings[si] = ((uint64_t)EXECUTABLE_DEBUG_PLACE << BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT) | place;
-                                                }
-                                            }
-                                        }
-                                    }
-                                    part.meanings = adj_meanings;
+                                    cand_f += 1u;
                                 }
-                                uint8_t* dest = mapped + sec_file_off + part_off_in_sec;
-                                if (dd->new_size != 0)
+                                if (cand_f > prev_f && cand_f < end_f)
                                 {
-                                    memcpy(dest, dd->raw_bytes, dd->new_size);
-                                }
-                                for (uint64_t r = 0; patch_ok && r < dd->relocation_count; r += 1)
-                                {
-                                    Elf64_Rela rel;
-                                    memcpy(&rel, dd->relocations + r * sizeof(Elf64_Rela), sizeof(rel));
-                                    if (ELF64_R_TYPE(rel.r_info) == R_X86_64_NONE)
-                                    {
-                                        continue;
-                                    }
-                                    SymbolId bad_sym = 0;
-                                    if (!executable_debug_exact(&dbg_patch, &part, dd->kind, rel, dest, 0, dd->new_size, &bad_sym))
-                                    {
-                                        patch_ok = false;
-                                    }
-                                }
-                                daemon_mark_chunks_dirty(cap, dirty_chunks, sec_file_off + part_off_in_sec, dd->new_size);
-                            }
-                        }
-                    }
-
-                    // 5. Write trailing relocated shstrtab + updated Shdr[] if any debug section expanded.
-                    if (patch_ok && relocate_kind_mask != 0)
-                    {
-                        if (shstr_copy != 0)
-                        {
-                            memcpy(mapped + new_shstrtab_off, shstr_copy, cap->shstrtab_size);
-                        }
-                        if (shdr_copy != 0)
-                        {
-                            for (uint32_t k = 0; k < BUSTER_EXECUTABLE_DEBUG_KINDS; k += 1)
-                            {
-                                if ((relocate_kind_mask & (1u << k)) != 0)
-                                {
-                                    const uint32_t sidx = cap->section_indices[EXECUTABLE_SECTION_DEBUG_INFO + k];
-                                    if (sidx != 0 && sidx < cap->section_header_count)
-                                    {
-                                        Elf64_Shdr* sh = (Elf64_Shdr*)(void*)(shdr_copy + (uint64_t)sidx * sizeof(Elf64_Shdr));
-                                        sh->sh_offset = reloc_sec_new_offset[k];
-                                        sh->sh_size = reloc_sec_new_size[k];
-                                    }
+                                    const uint64_t b = (uint64_t)(jb->offsets[cand_f] - 4u);
+                                    slices[slice_count++] = (DaemonAtomSlice){
+                                        .job_idx = ji,
+                                        .byte_begin = prev_b,
+                                        .byte_end = b,
+                                        .fixup_begin = prev_f,
+                                        .fixup_end = cand_f,
+                                        .shared = true,
+                                    };
+                                    prev_f = cand_f;
+                                    prev_b = b;
                                 }
                             }
-                            memcpy(mapped + new_shoff, shdr_copy, (uint64_t)cap->section_header_count * sizeof(Elf64_Shdr));
-                        }
-                        Elf64_Ehdr eh;
-                        memcpy(&eh, mapped, sizeof(eh));
-                        eh.e_shoff = new_shoff;
-                        memcpy(mapped, &eh, sizeof(eh));
-                        daemon_mark_chunks_dirty(cap, dirty_chunks, 0, sizeof(eh));
-                    }
-
-                    // 6. Recompute chunk hashes & Build-ID.
-                    if (patch_ok && cap->has_build_id)
-                    {
-                        if (relocate_kind_mask == 0)
-                        {
-                            uint8_t build_id[BUSTER_EXECUTABLE_BUILD_ID_BYTES] = { 0 };
-                            bool digest_dirty = false;
-                            for (uint32_t c = 0; !digest_dirty && c < cap->chunk_count; c += 1)
-                            {
-                                if (dirty_chunks[c] != 0 &&
-                                    cap->chunk_boundaries[c] < cap->build_id_digest_offset + BUSTER_EXECUTABLE_BUILD_ID_BYTES &&
-                                    cap->chunk_boundaries[c + 1] > cap->build_id_digest_offset)
-                                {
-                                    digest_dirty = true;
-                                }
-                            }
-                            if (digest_dirty)
-                            {
-                                memset(mapped + cap->build_id_digest_offset, 0, BUSTER_EXECUTABLE_BUILD_ID_BYTES);
-                            }
-                            for (uint32_t c = 0; c < cap->chunk_count; c += 1)
-                            {
-                                if (dirty_chunks[c] != 0)
-                                {
-                                    const uint64_t b0 = cap->chunk_boundaries[c];
-                                    const uint64_t b1 = cap->chunk_boundaries[c + 1];
-                                    ExecutableHash ch;
-                                    executable_hash_begin(&ch);
-                                    executable_hash_bytes(&ch, mapped + b0, b1 - b0);
-                                    executable_hash_end(&ch, cap->chunk_hashes + (uint64_t)BUSTER_EXECUTABLE_BUILD_ID_BYTES * c);
-                                }
-                            }
-                            ExecutableHash bh;
-                            executable_hash_begin(&bh);
-                            executable_hash_bytes(&bh, cap->chunk_hashes, (uint64_t)BUSTER_EXECUTABLE_BUILD_ID_BYTES * cap->chunk_count);
-                            executable_hash_end(&bh, build_id);
-                            memcpy(mapped + cap->build_id_digest_offset, build_id, BUSTER_EXECUTABLE_BUILD_ID_BYTES);
+                            slices[slice_count++] = (DaemonAtomSlice){
+                                .job_idx = ji,
+                                .byte_begin = prev_b,
+                                .byte_end = jb->span,
+                                .fixup_begin = prev_f,
+                                .fixup_end = end_f,
+                                .shared = true,
+                            };
                         }
                         else
                         {
-                            uint8_t build_id[BUSTER_EXECUTABLE_BUILD_ID_BYTES] = { 0 };
-                            ExecutableHash bh;
-                            executable_hash_begin(&bh);
-                            executable_hash_bytes(&bh, cap->chunk_hashes, (uint64_t)BUSTER_EXECUTABLE_BUILD_ID_BYTES * cap->chunk_count);
-                            executable_hash_bytes(&bh, (const uint8_t*)&new_file_size, sizeof(new_file_size));
-                            executable_hash_bytes(&bh, mapped + new_shoff, (uint64_t)cap->section_header_count * sizeof(Elf64_Shdr));
-                            executable_hash_end(&bh, build_id);
-                            memcpy(mapped + cap->build_id_digest_offset, build_id, BUSTER_EXECUTABLE_BUILD_ID_BYTES);
+                            slices[slice_count++] = (DaemonAtomSlice){
+                                .job_idx = ji,
+                                .byte_begin = 0ull,
+                                .byte_end = jb->span,
+                                .fixup_begin = jb->fixup_begin,
+                                .fixup_end = jb->fixup_begin + jb->fixup_count,
+                                .shared = false,
+                            };
                         }
                     }
-
-                    // Restore link arrays if failed, or commit updated state on success.
-                    if (!patch_ok)
+                    if (patch_ok && slice_count != 0)
                     {
-                        link->symbols.value = saved_val;
-                        link->symbols.size = saved_sz;
-                        link->symbols.reference = saved_ref;
+                        DaemonPatchAtomsTask atask = {
+                            .daemon = daemon,
+                            .fd = fd,
+                            .jobs = atom_jobs,
+                            .slices = slices,
+                            .slice_count = slice_count,
+                            .shared_buf = shared_buf,
+                            .base_patch = {
+                                .reference = link->symbols.reference,
+                                .far_addresses = cap->far_addresses,
+                                .got_slots = cap->got_slots,
+                                .tlsgd_slots = cap->tlsgd_slots,
+                                .tlsld_slot = cap->tlsld_slot,
+                                .tls_block = cap->tls_block,
+                                .sizes = link->symbols.size,
+                                .base = cap->image_base,
+                                .got = cap->got_address,
+                                .relaxed = cap->relaxed_symbol,
+                                .imports = cap->scope_imports ? cap->dynamic_bits : 0,
+                                .relaxable = cap->relaxable_bits,
+                                .zero_abs64 = cap->scope_imports && !cap->pie ? cap->dynamic_bits : 0,
+                                .checked = cap->checked,
+                            },
+                        };
+                        if (slice_count >= 2 && (total_atom_bytes >= 65536ull || total_fixups >= 1024u) && avail_lanes > 1u)
+                        {
+                            const uint32_t use_lanes = slice_count < avail_lanes ? slice_count : avail_lanes;
+                            lane_flow_round_begin(&daemon->flow, DAEMON_FLOW_PATCH_ATOMS, &atask, use_lanes);
+                            daemon_patch_atoms_lane(&atask);
+                            lane_flow_round_end(&daemon->flow);
+                        }
+                        else
+                        {
+                            daemon_patch_atoms_lane(&atask);
+                        }
+                        patch_ok = atask.failed == 0;
+                        if (patch_ok && huge_job_idx != UINT32_MAX)
+                        {
+                            const DaemonAtomJob* hb = &atom_jobs[huge_job_idx];
+                            shared_foff = hb->foff;
+                            shared_span = hb->span;
+                            patch_ok = daemon_pwrite_exact(fd, shared_buf, hb->span, hb->foff);
+                        }
                     }
-                    munmap(mapped, new_file_size);
+                }
 
-                    if (patch_ok)
+                // Update .eh_frame_hdr via targeted pread/pwrite when an .eh_frame atom changed.
+                if (patch_ok && eh_job != 0 && eh_job->new_size != 0)
+                {
+                    const uint64_t hdr_off = cap->section_offsets[EXECUTABLE_SECTION_EH_FRAME_HDR];
+                    const uint64_t hdr_addr = cap->image_base + cap->section_addresses[EXECUTABLE_SECTION_EH_FRAME_HDR];
+                    const uint64_t hdr_size = cap->section_sizes[EXECUTABLE_SECTION_EH_FRAME_HDR];
+                    uint8_t* eh_buf = daemon_lane_scratch_ensure(daemon, 0, eh_job->new_size, tmp);
+                    uint8_t* hdr_buf = BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, hdr_size);
+                    if (eh_buf == 0 || hdr_buf == 0 || !daemon_pread_exact(fd, eh_buf, eh_job->new_size, eh_job->foff) ||
+                        !daemon_pread_exact(fd, hdr_buf, hdr_size, hdr_off))
                     {
-                        struct stat post_st = { 0 };
-                        if (fstat(fd, &post_st) == 0)
+                        patch_ok = false;
+                    }
+                    else
+                    {
+                        uint32_t fde_count = 0;
+                        memcpy(&fde_count, hdr_buf + 8, 4);
+                        if (12ull + (uint64_t)fde_count * 8ull <= hdr_size)
                         {
-                            entry->out_dev = (uint64_t)post_st.st_dev;
-                            entry->out_ino = (uint64_t)post_st.st_ino;
-                            entry->out_size = (uint64_t)post_st.st_size;
-                            entry->out_mtime_sec = (int64_t)post_st.st_mtim.tv_sec;
-                            entry->out_mtime_nsec = (int64_t)post_st.st_mtim.tv_nsec;
-                        }
-                        // Commit in-place vectors back to link->symbols & capture.
-                        memcpy(saved_val, new_sym_values, (uint64_t)link->symbols.count * sizeof(uint64_t));
-                        memcpy(saved_sz, new_sym_sizes, (uint64_t)link->symbols.count * sizeof(uint64_t));
-                        memcpy(saved_ref, new_sym_refs, (uint64_t)link->symbols.count * sizeof(uint32_t));
-                        link->symbols.value = saved_val;
-                        link->symbols.size = saved_sz;
-                        link->symbols.reference = saved_ref;
-                        if (new_dbg_addrs != 0)
-                        {
-                            memcpy(cap->debug_addresses, new_dbg_addrs, (uint64_t)link->symbols.count * sizeof(uint64_t));
-                        }
-                        if (relocate_kind_mask != 0)
-                        {
-                            for (uint32_t k = 0; k < BUSTER_EXECUTABLE_DEBUG_KINDS; k += 1)
+                            const uint64_t eh_atom_addr = cap->image_base + cap->atom_addresses[eh_job->atom];
+                            uint64_t rec_off = 0;
+                            bool hdr_modified = false;
+                            while (rec_off + 4 <= eh_job->new_size)
                             {
-                                if ((relocate_kind_mask & (1u << k)) != 0)
+                                uint32_t rec_len = 0;
+                                memcpy(&rec_len, eh_buf + rec_off, 4);
+                                if (rec_len == 0 || rec_len == 0xffffffffu || rec_off + 4 + rec_len > eh_job->new_size)
                                 {
-                                    entry->capture.section_offsets[EXECUTABLE_SECTION_DEBUG_INFO + k] = reloc_sec_new_offset[k];
-                                    entry->capture.section_sizes[EXECUTABLE_SECTION_DEBUG_INFO + k] = reloc_sec_new_size[k];
+                                    break;
+                                }
+                                if (rec_off + 12 <= eh_job->new_size)
+                                {
+                                    uint32_t cie_id = 0;
+                                    memcpy(&cie_id, eh_buf + rec_off + 4, 4);
+                                    if (cie_id != 0)
+                                    {
+                                        int32_t pc_rel = 0;
+                                        memcpy(&pc_rel, eh_buf + rec_off + 8, 4);
+                                        const int64_t fde_rel_64 = (int64_t)(eh_atom_addr + rec_off) - (int64_t)hdr_addr;
+                                        const int64_t init_vaddr = (int64_t)(eh_atom_addr + rec_off + 8) + (int64_t)pc_rel;
+                                        const int64_t new_init_64 = init_vaddr - (int64_t)hdr_addr;
+                                        if (fde_rel_64 < INT32_MIN || fde_rel_64 > INT32_MAX || new_init_64 < INT32_MIN || new_init_64 > INT32_MAX)
+                                        {
+                                            patch_ok = false;
+                                            break;
+                                        }
+                                        const int32_t fde_rel = (int32_t)fde_rel_64;
+                                        const int32_t new_init_rel = (int32_t)new_init_64;
+                                        for (uint32_t ti = 0; ti < fde_count; ti += 1)
+                                        {
+                                            int32_t pair[2];
+                                            const uint64_t pair_rel = 12ull + (uint64_t)ti * 8ull;
+                                            memcpy(pair, hdr_buf + pair_rel, 8);
+                                            if (pair[1] == fde_rel)
+                                            {
+                                                pair[0] = new_init_rel;
+                                                memcpy(hdr_buf + pair_rel, pair, 8);
+                                                hdr_modified = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                rec_off += 4 + rec_len;
+                            }
+                            int32_t prev_init = INT32_MIN;
+                            for (uint32_t ti = 0; patch_ok && ti < fde_count; ti += 1)
+                            {
+                                int32_t pair[2];
+                                memcpy(pair, hdr_buf + 12ull + (uint64_t)ti * 8ull, 8);
+                                if (ti > 0 && pair[0] < prev_init)
+                                {
+                                    patch_ok = false;
+                                }
+                                prev_init = pair[0];
+                            }
+                            if (patch_ok && hdr_modified)
+                            {
+                                patch_ok = daemon_pwrite_exact(fd, hdr_buf, hdr_size, hdr_off);
+                                daemon_mark_chunks_dirty(cap, dirty_chunks, dirty_list, &dirty_count, hdr_off, hdr_size);
+                            }
+                        }
+                    }
+                }
+
+                // Phase 3: Update .symtab, .dynsym, and e_entry via targeted pread/pwrite over deltas only.
+                if (patch_ok && delta_count != 0)
+                {
+                    const uint64_t symtab_off = cap->section_offsets[EXECUTABLE_SECTION_SYMTAB];
+                    const uint64_t dynsym_off = cap->section_offsets[EXECUTABLE_SECTION_DYNSYM];
+                    for (uint32_t di = 0; patch_ok && di < delta_count; di += 1)
+                    {
+                        const DaemonSymDelta* d = &deltas[di];
+                        const SymbolId s = d->sym;
+                        if (entry->entry_symbol == s && d->shifted)
+                        {
+                            const AtomId ea = link->symbols.atom[s];
+                            const uint64_t new_entry = cap->image_base + cap->atom_addresses[ea] + d->new_val;
+                            Elf64_Ehdr eh;
+                            if (!daemon_pread_exact(fd, &eh, sizeof(eh), 0))
+                            {
+                                patch_ok = false;
+                                break;
+                            }
+                            eh.e_entry = new_entry;
+                            patch_ok = daemon_pwrite_exact(fd, &eh, sizeof(eh), 0);
+                            daemon_mark_chunks_dirty(cap, dirty_chunks, dirty_list, &dirty_count, 0, sizeof(eh));
+                        }
+                        const AtomId sa = link->symbols.atom[s];
+                        if (patch_ok && symtab_off != 0 && cap->symbol_symtab_index != 0 && cap->symbol_symtab_index[s] != 0)
+                        {
+                            const uint64_t entry_off = symtab_off + (uint64_t)cap->symbol_symtab_index[s] * sizeof(Elf64_Sym);
+                            Elf64_Sym esym;
+                            if (!daemon_pread_exact(fd, &esym, sizeof(esym), entry_off))
+                            {
+                                patch_ok = false;
+                                break;
+                            }
+                            esym.st_size = d->new_size;
+                            if (d->shifted && sa != 0)
+                            {
+                                esym.st_value = cap->image_base + cap->atom_addresses[sa] + d->new_val;
+                            }
+                            patch_ok = daemon_pwrite_exact(fd, &esym, sizeof(esym), entry_off);
+                            daemon_mark_chunks_dirty(cap, dirty_chunks, dirty_list, &dirty_count, entry_off, sizeof(esym));
+                        }
+                        if (patch_ok && dynsym_off != 0 && link->symbols.dynamic_index != 0 && link->symbols.dynamic_index[s] != 0)
+                        {
+                            const uint64_t entry_off = dynsym_off + (uint64_t)link->symbols.dynamic_index[s] * sizeof(Elf64_Sym);
+                            Elf64_Sym esym;
+                            if (!daemon_pread_exact(fd, &esym, sizeof(esym), entry_off))
+                            {
+                                patch_ok = false;
+                                break;
+                            }
+                            esym.st_size = d->new_size;
+                            patch_ok = daemon_pwrite_exact(fd, &esym, sizeof(esym), entry_off);
+                            daemon_mark_chunks_dirty(cap, dirty_chunks, dirty_list, &dirty_count, entry_off, sizeof(esym));
+                        }
+                    }
+                }
+
+                // Phase 4: Parallel AVX-512 DWARF patching into 256 KB L2 tiles + pwrite.
+                if (patch_ok && patch_debug_count != 0)
+                {
+                    const bool any_sym_shifted = shifted_set.count != 0;
+                    const ExecutableLayout dbg_layout = daemon_make_debug_layout(cap);
+                    DaemonDebugJob* djobs = BUSTER_ARENA_PUSH_ARRAY(tmp, DaemonDebugJob, patch_debug_count);
+                    uint32_t djob_count = 0;
+                    uint64_t total_debug_bytes = 0;
+                    uint64_t total_debug_tiles = 0;
+                    patch_ok = djobs != 0;
+
+                    for (uint32_t ci = 0; patch_ok && ci < changed_count; ci += 1)
+                    {
+                        const DaemonPatchObjectPlan* plan = &obj_plans[ci];
+                        for (uint32_t di = plan->debug_begin; patch_ok && di < plan->debug_end; di += 1)
+                        {
+                            const DaemonPatchDebugData* dd = &patch_debugs[di];
+                            if (dd->unchanged && !dd->relocate_section && !any_sym_shifted &&
+                                (relocate_kind_mask == 0 || dd->kind != DAEMON_DBG_KIND(EXECUTABLE_SECTION_DEBUG_INFO)))
+                            {
+                                continue;
+                            }
+                            const ExecutableDebugPart* old_part = &entry->converted.debug.parts[dd->part_index];
+                            ExecutableDebugPart part = *old_part;
+                            part.bytes = dd->raw_bytes;
+                            part.size = dd->new_size;
+                            part.relocations = dd->relocations;
+                            part.relocation_count = dd->relocation_count;
+                            uint64_t part_off_in_sec = old_part->offset;
+                            uint64_t sec_file_off = cap->section_offsets[EXECUTABLE_SECTION_DEBUG_INFO + dd->kind];
+                            if (dd->relocate_section)
+                            {
+                                sec_file_off = reloc_sec_new_offset[dd->kind];
+                                part_off_in_sec = reloc_part_new_offset[dd->kind];
+                                part.offset = part_off_in_sec;
+                            }
+                            if ((relocate_kind_mask & ~(1u << dd->kind)) != 0 && dd->kind == DAEMON_DBG_KIND(EXECUTABLE_SECTION_DEBUG_INFO) && old_part->meaning_count != 0)
+                            {
+                                uint64_t* adj_meanings = BUSTER_ARENA_PUSH_ARRAY(tmp, uint64_t, old_part->meaning_count);
+                                if (adj_meanings == 0)
+                                {
+                                    patch_ok = false;
+                                    break;
+                                }
+                                memcpy(adj_meanings, old_part->meanings, (uint64_t)old_part->meaning_count * sizeof(uint64_t));
+                                for (uint32_t si = 1; si < plan->new_syms.count && si < old_part->meaning_count; si += 1)
+                                {
+                                    const Elf64_Sym sym = import_symbol(&plan->new_syms, si);
+                                    uint32_t ssec = 0;
+                                    if (import_symbol_section(&plan->new_syms, si, &sym, &ssec) && ssec < plan->new_elf.section_count)
+                                    {
+                                        for (uint32_t dj = plan->debug_begin; dj < plan->debug_end; dj += 1)
+                                        {
+                                            if (patch_debugs[dj].elf_section == ssec && patch_debugs[dj].relocate_section)
+                                            {
+                                                const uint64_t place = reloc_part_new_offset[patch_debugs[dj].kind] + sym.st_value;
+                                                adj_meanings[si] = ((uint64_t)EXECUTABLE_DEBUG_PLACE << BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT) | place;
+                                            }
+                                        }
+                                    }
+                                }
+                                part.meanings = adj_meanings;
+                            }
+                            const uint64_t part_foff = sec_file_off + part_off_in_sec;
+                            daemon_mark_chunks_dirty(cap, dirty_chunks, dirty_list, &dirty_count, part_foff, dd->new_size);
+                            if (dd->new_size != 0)
+                            {
+                                const bool sorted = dd->relocation_count == 0 ||
+                                                    (dd->relocation_count <= UINT32_MAX &&
+                                                     daemon_reloc_sorts_ok((const Elf64_Rela*)(const void*)dd->relocations, (uint32_t)dd->relocation_count));
+                                djobs[djob_count++] = (DaemonDebugJob){
+                                    .part = part,
+                                    .part_file_off = part_foff,
+                                    .kind = dd->kind,
+                                    .sorted = sorted,
+                                };
+                                total_debug_bytes += dd->new_size;
+                                total_debug_tiles += sorted ? ((dd->new_size + BUSTER_LD_DEBUG_TILE_BYTES - 1ull) / BUSTER_LD_DEBUG_TILE_BYTES) : 1ull;
+                            }
+                        }
+                    }
+
+                    if (patch_ok && total_debug_tiles != 0)
+                    {
+                        DaemonDebugTile* dtiles = BUSTER_ARENA_PUSH_ARRAY(tmp, DaemonDebugTile, total_debug_tiles);
+                        patch_ok = dtiles != 0;
+                        uint32_t t_cursor = 0;
+                        for (uint32_t ji = 0; patch_ok && ji < djob_count; ji += 1)
+                        {
+                            const DaemonDebugJob* jb = &djobs[ji];
+                            const uint32_t nt = jb->sorted ? (uint32_t)((jb->part.size + BUSTER_LD_DEBUG_TILE_BYTES - 1ull) / BUSTER_LD_DEBUG_TILE_BYTES) : 1u;
+                            for (uint32_t t = 0; t < nt; t += 1)
+                            {
+                                dtiles[t_cursor++] = (DaemonDebugTile){ .job_idx = ji, .tile_idx = t };
+                            }
+                        }
+                        if (patch_ok)
+                        {
+                            DaemonPatchDebugTask dtask = {
+                                .daemon = daemon,
+                                .fd = fd,
+                                .dbg_patch = {
+                                    .link = link,
+                                    .layout = &dbg_layout,
+                                    .debug = &entry->converted.debug,
+                                    .addresses = cap->debug_addresses,
+                                },
+                                .jobs = djobs,
+                                .tiles = dtiles,
+                                .tile_count = t_cursor,
+                            };
+                            if (t_cursor >= 2 && total_debug_bytes >= (256ull << 10) && avail_lanes > 1u)
+                            {
+                                const uint32_t use_lanes = t_cursor < avail_lanes ? t_cursor : avail_lanes;
+                                lane_flow_round_begin(&daemon->flow, DAEMON_FLOW_PATCH_DEBUG, &dtask, use_lanes);
+                                daemon_patch_debug_lane(&dtask);
+                                lane_flow_round_end(&daemon->flow);
+                            }
+                            else
+                            {
+                                daemon_patch_debug_lane(&dtask);
+                            }
+                            patch_ok = dtask.failed == 0;
+                        }
+                    }
+                }
+
+                // Phase 5: Write relocated shstrtab + updated Shdr[] + e_shoff if any debug section expanded.
+                if (patch_ok && relocate_kind_mask != 0)
+                {
+                    if (shstr_copy != 0)
+                    {
+                        patch_ok = daemon_pwrite_exact(fd, shstr_copy, cap->shstrtab_size, new_shstrtab_off);
+                    }
+                    if (patch_ok && shdr_copy != 0)
+                    {
+                        for (uint32_t k = 0; k < BUSTER_EXECUTABLE_DEBUG_KINDS; k += 1)
+                        {
+                            if ((relocate_kind_mask & (1u << k)) != 0)
+                            {
+                                const uint32_t sidx = cap->section_indices[EXECUTABLE_SECTION_DEBUG_INFO + k];
+                                if (sidx != 0 && sidx < cap->section_header_count)
+                                {
+                                    Elf64_Shdr* sh = (Elf64_Shdr*)(void*)(shdr_copy + (uint64_t)sidx * sizeof(Elf64_Shdr));
+                                    sh->sh_offset = reloc_sec_new_offset[k];
+                                    sh->sh_size = reloc_sec_new_size[k];
                                 }
                             }
-                            entry->capture.shstrtab_offset = new_shstrtab_off;
-                            entry->capture.section_headers_offset = new_shoff;
-                            entry->capture.file_size = new_file_size;
                         }
+                        patch_ok = daemon_pwrite_exact(fd, shdr_copy, (uint64_t)cap->section_header_count * sizeof(Elf64_Shdr), new_shoff);
+                    }
+                    if (patch_ok)
+                    {
+                        Elf64_Ehdr eh;
+                        if (daemon_pread_exact(fd, &eh, sizeof(eh), 0))
+                        {
+                            eh.e_shoff = new_shoff;
+                            patch_ok = daemon_pwrite_exact(fd, &eh, sizeof(eh), 0);
+                            daemon_mark_chunks_dirty(cap, dirty_chunks, dirty_list, &dirty_count, 0, sizeof(eh));
+                        }
+                        else
+                        {
+                            patch_ok = false;
+                        }
+                    }
+                }
 
-                        // Persist per-atom overrides and swap pinned input files cleanly.
-                        if (entry->override_arena.base == 0)
+                // Phase 6: Parallel VAES-512 Build-ID chunk hashing + 16-byte digest pwrite.
+                uint8_t* tmp_chunk_hashes = 0;
+                uint8_t build_id[BUSTER_EXECUTABLE_BUILD_ID_BYTES] = { 0 };
+                bool write_build_id = false;
+                if (patch_ok && cap->has_build_id)
+                {
+                    if (relocate_kind_mask == 0)
+                    {
+                        if (dirty_count != 0)
                         {
-                            entry->override_arena = arena_reserve(64ull << 20);
-                        }
-                        if (entry->atom_overrides == 0 && entry->override_arena.base != 0)
-                        {
-                            entry->atom_overrides = BUSTER_ARENA_PUSH_ARRAY(&entry->override_arena, DaemonFixupOverride, link->atoms.count);
-                            entry->extra_atom_capacity = link->atoms.count;
-                            entry->extra_atoms = BUSTER_ARENA_PUSH_ARRAY(&entry->override_arena, AtomId, entry->extra_atom_capacity);
-                        }
-                        for (uint32_t ai = 0; ai < patch_atom_count; ai += 1)
-                        {
-                            const DaemonPatchAtomData* pa = &patch_atoms[ai];
-                            link->atoms.size[pa->atom] = pa->new_size;
-                            if (entry->atom_overrides != 0 && entry->override_arena.base != 0)
+                            tmp_chunk_hashes = BUSTER_ARENA_PUSH_ARRAY(tmp, uint8_t, (uint64_t)dirty_count * BUSTER_EXECUTABLE_BUILD_ID_BYTES);
+                            patch_ok = tmp_chunk_hashes != 0;
+                            if (patch_ok)
                             {
-                                DaemonFixupOverride* ov = &entry->atom_overrides[pa->atom];
-                                const bool first_override = ov->count == 0;
-                                ov->count = pa->fixup_count;
-                                ov->wide_count = pa->wide_count;
+                                DaemonHashChunksTask htask = {
+                                    .daemon = daemon,
+                                    .fd = fd,
+                                    .cap = cap,
+                                    .dirty_list = dirty_list,
+                                    .dirty_count = dirty_count,
+                                    .out_hashes = tmp_chunk_hashes,
+                                    .shared_buf = shared_buf,
+                                    .shared_foff = shared_foff,
+                                    .shared_span = shared_span,
+                                };
+                                if (dirty_count >= 2 && avail_lanes > 1u)
+                                {
+                                    const uint32_t use_lanes = dirty_count < avail_lanes ? dirty_count : avail_lanes;
+                                    lane_flow_round_begin(&daemon->flow, DAEMON_FLOW_HASH_CHUNKS, &htask, use_lanes);
+                                    daemon_hash_chunks_lane(&htask);
+                                    lane_flow_round_end(&daemon->flow);
+                                }
+                                else
+                                {
+                                    daemon_hash_chunks_lane(&htask);
+                                }
+                                patch_ok = htask.failed == 0;
+                            }
+                            if (patch_ok)
+                            {
+                                for (uint32_t i = 0; i < dirty_count; i += 1)
+                                {
+                                    memcpy(cap->chunk_hashes + (uint64_t)BUSTER_EXECUTABLE_BUILD_ID_BYTES * dirty_list[i],
+                                           tmp_chunk_hashes + (uint64_t)BUSTER_EXECUTABLE_BUILD_ID_BYTES * i,
+                                           BUSTER_EXECUTABLE_BUILD_ID_BYTES);
+                                }
+                                ExecutableHash bh;
+                                executable_hash_begin(&bh);
+                                executable_hash_bytes(&bh, cap->chunk_hashes, (uint64_t)BUSTER_EXECUTABLE_BUILD_ID_BYTES * cap->chunk_count);
+                                executable_hash_end(&bh, build_id);
+                                write_build_id = true;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        ExecutableHash bh;
+                        executable_hash_begin(&bh);
+                        executable_hash_bytes(&bh, cap->chunk_hashes, (uint64_t)BUSTER_EXECUTABLE_BUILD_ID_BYTES * cap->chunk_count);
+                        executable_hash_bytes(&bh, (const uint8_t*)&new_file_size, sizeof(new_file_size));
+                        executable_hash_bytes(&bh, shdr_copy, (uint64_t)cap->section_header_count * sizeof(Elf64_Shdr));
+                        executable_hash_end(&bh, build_id);
+                        write_build_id = true;
+                    }
+                    if (patch_ok && write_build_id)
+                    {
+                        patch_ok = daemon_pwrite_exact(fd, build_id, BUSTER_EXECUTABLE_BUILD_ID_BYTES, cap->build_id_digest_offset);
+                    }
+                }
+
+                // Rollback symbol deltas on failure; commit entry state on success.
+                if (!patch_ok)
+                {
+                    for (uint32_t di = 0; di < delta_count; di += 1)
+                    {
+                        const DaemonSymDelta* d = &deltas[di];
+                        link->symbols.size[d->sym] = d->old_size;
+                        if (d->shifted)
+                        {
+                            link->symbols.value[d->sym] = d->old_val;
+                            link->symbols.reference[d->sym] = d->old_ref;
+                            if (cap->debug_addresses != 0)
+                            {
+                                cap->debug_addresses[d->sym] = d->old_dbg_addr;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    struct stat post_st = { 0 };
+                    if (fstat(fd, &post_st) == 0)
+                    {
+                        entry->out_dev = (uint64_t)post_st.st_dev;
+                        entry->out_ino = (uint64_t)post_st.st_ino;
+                        entry->out_size = (uint64_t)post_st.st_size;
+                        entry->out_mtime_sec = (int64_t)post_st.st_mtim.tv_sec;
+                        entry->out_mtime_nsec = (int64_t)post_st.st_mtim.tv_nsec;
+                    }
+                    if (relocate_kind_mask != 0)
+                    {
+                        for (uint32_t k = 0; k < BUSTER_EXECUTABLE_DEBUG_KINDS; k += 1)
+                        {
+                            if ((relocate_kind_mask & (1u << k)) != 0)
+                            {
+                                entry->capture.section_offsets[EXECUTABLE_SECTION_DEBUG_INFO + k] = reloc_sec_new_offset[k];
+                                entry->capture.section_sizes[EXECUTABLE_SECTION_DEBUG_INFO + k] = reloc_sec_new_size[k];
+                            }
+                        }
+                        entry->capture.shstrtab_offset = new_shstrtab_off;
+                        entry->capture.section_headers_offset = new_shoff;
+                        entry->capture.file_size = new_file_size;
+                    }
+                    for (uint32_t ai = 0; ai < patch_atom_count; ai += 1)
+                    {
+                        const DaemonPatchAtomData* pa = &patch_atoms[ai];
+                        link->atoms.size[pa->atom] = pa->new_size;
+                        if (!pa->reused_fixups)
+                        {
+                            bool is_new_ov = false;
+                            DaemonAtomOverride* ov = daemon_ensure_atom_override(entry, pa->atom, &is_new_ov);
+                            if (ov != 0)
+                            {
+                                ov->fixups.count = pa->fixup_count;
+                                ov->fixups.wide_count = pa->wide_count;
                                 if (pa->fixup_count != 0)
                                 {
-                                    ov->offsets = BUSTER_ARENA_PUSH_ARRAY(&entry->override_arena, uint32_t, pa->fixup_count);
-                                    ov->targets = BUSTER_ARENA_PUSH_ARRAY(&entry->override_arena, SymbolId, pa->fixup_count);
-                                    ov->addends = BUSTER_ARENA_PUSH_ARRAY(&entry->override_arena, int32_t, pa->fixup_count);
-                                    ov->kinds = BUSTER_ARENA_PUSH_ARRAY(&entry->override_arena, uint8_t, pa->fixup_count);
-                                    ov->wide_addends = BUSTER_ARENA_PUSH_ARRAY(&entry->override_arena, int64_t, pa->wide_count);
-                                    if (ov->offsets != 0 && ov->targets != 0 && ov->addends != 0 && ov->kinds != 0 && ov->wide_addends != 0)
+                                    const uint32_t total_slots = pa->fixup_count + 1u;
+                                    ov->fixups.offsets = BUSTER_ARENA_PUSH_ARRAY(&entry->override_arena, uint32_t, total_slots);
+                                    ov->fixups.targets = BUSTER_ARENA_PUSH_ARRAY(&entry->override_arena, SymbolId, total_slots);
+                                    ov->fixups.addends = BUSTER_ARENA_PUSH_ARRAY(&entry->override_arena, int32_t, total_slots);
+                                    ov->fixups.kinds = BUSTER_ARENA_PUSH_ARRAY(&entry->override_arena, uint8_t, total_slots);
+                                    ov->fixups.wide_addends = BUSTER_ARENA_PUSH_ARRAY(&entry->override_arena, int64_t, pa->wide_count);
+                                    if (ov->fixups.offsets != 0 && ov->fixups.targets != 0 && ov->fixups.addends != 0 &&
+                                        ov->fixups.kinds != 0 && ov->fixups.wide_addends != 0)
                                     {
-                                        memcpy(ov->offsets, pa->offsets, (uint64_t)pa->fixup_count * sizeof(uint32_t));
-                                        memcpy(ov->targets, pa->targets, (uint64_t)pa->fixup_count * sizeof(SymbolId));
-                                        memcpy(ov->addends, pa->addends, (uint64_t)pa->fixup_count * sizeof(int32_t));
-                                        memcpy(ov->kinds, pa->kinds, pa->fixup_count);
-                                        memcpy(ov->wide_addends, pa->wide_addends, (uint64_t)pa->wide_count * sizeof(int64_t));
-                                        if (first_override && entry->extra_atoms != 0 && entry->extra_atom_count < entry->extra_atom_capacity)
+                                        memcpy(ov->fixups.offsets, pa->offsets, (uint64_t)total_slots * sizeof(uint32_t));
+                                        memcpy(ov->fixups.targets, pa->targets, (uint64_t)total_slots * sizeof(SymbolId));
+                                        memcpy(ov->fixups.addends, pa->addends, (uint64_t)total_slots * sizeof(int32_t));
+                                        memcpy(ov->fixups.kinds, pa->kinds, total_slots);
+                                        memcpy(ov->fixups.wide_addends, pa->wide_addends, (uint64_t)pa->wide_count * sizeof(int64_t));
+                                        if (is_new_ov)
                                         {
-                                            entry->extra_atoms[entry->extra_atom_count++] = pa->atom;
+                                            daemon_push_extra_atom(entry, pa->atom);
                                         }
                                     }
                                     else
                                     {
-                                        ov->count = 0;
+                                        ov->fixups.count = 0;
                                     }
                                 }
                             }
                         }
-                        for (uint32_t di = 0; di < patch_debug_count; di += 1)
+                    }
+                    for (uint32_t ci = 0; ci < changed_count; ci += 1)
+                    {
+                        DaemonPatchObjectPlan* plan = &obj_plans[ci];
+                        DaemonCachedInput* cin = &entry->inputs[plan->input_index];
+                        ForeignObject* fobj = &entry->foreign.objects[plan->object_id];
+                        if (plan->sparse_in_place)
                         {
-                            const DaemonPatchDebugData* dd = &patch_debugs[di];
-                            if (dd->relocate_section)
+                            daemon_file_cache_update_in_place(&daemon->file_cache, cin->pinned, plan->new_dev, plan->new_ino, plan->new_mtime_sec, plan->new_mtime_nsec);
+                            const uint32_t th_cnt = daemon_file_cache_tile_hash_count(&daemon->file_cache, cin->pinned);
+                            if (th_cnt != 0)
                             {
-                                ((ExecutableDebugPart*)entry->converted.debug.parts)[dd->part_index].offset = reloc_part_new_offset[dd->kind];
-                                ((ExecutableDebugPart*)entry->converted.debug.parts)[dd->part_index].size = dd->new_size;
+                                uint32_t prev_tile = UINT32_MAX;
+                                for (uint32_t k = 0; k < plan->dirty_page_count; k += 1)
+                                {
+                                    const uint32_t t = plan->dirty_pages[k].page_index >> 4;
+                                    if (t != prev_tile && t < th_cnt)
+                                    {
+                                        prev_tile = t;
+                                        const uint64_t t_off = (uint64_t)t * BUSTER_LD_READ_TILE_BYTES;
+                                        const uint64_t t_rem = cin->pinned->size - t_off;
+                                        const uint64_t t_len = t_rem < BUSTER_LD_READ_TILE_BYTES ? t_rem : BUSTER_LD_READ_TILE_BYTES;
+                                        uint8_t digest[BUSTER_EXECUTABLE_BUILD_ID_BYTES];
+                                        daemon_hash_slice_128(cin->pinned->bytes + t_off, t_len, digest);
+                                        daemon_file_cache_set_tile_hash(&daemon->file_cache, cin->pinned, t, digest);
+                                    }
+                                }
                             }
+                            cin->dev = plan->new_dev;
+                            cin->ino = plan->new_ino;
+                            cin->mtime_sec = plan->new_mtime_sec;
+                            cin->mtime_nsec = plan->new_mtime_nsec;
+                            fobj->elf = plan->new_elf;
+                            fobj->symbols = plan->new_syms;
                         }
-                        for (uint32_t ci = 0; ci < changed_count; ci += 1)
+                        else if (plan->overlay_mode)
                         {
-                            DaemonPatchObjectPlan* plan = &obj_plans[ci];
-                            DaemonCachedInput* cin = &entry->inputs[plan->input_index];
-                            ForeignObject* fobj = &entry->foreign.objects[plan->object_id];
+                            if (!cin->overlay_active)
+                            {
+                                cin->base_shdr_off = fobj->elf.section_offset;
+                                cin->base_shstr_sec = ((const Elf64_Ehdr*)(const void*)fobj->elf.bytes.pointer)->e_shstrndx;
+                                cin->overlay_sec_count = plan->new_shdr_count;
+                                cin->cur_shdrs = plan->pending_cur_shdrs;
+                                cin->cur_sec_overridden = plan->pending_cur_overridden;
+                                cin->sec_overrides = plan->pending_sec_overrides;
+                                plan->pending_cur_shdrs = 0;
+                                plan->pending_cur_overridden = 0;
+                                plan->pending_sec_overrides = 0;
+                                cin->overlay_active = true;
+                            }
+                            memcpy(cin->cur_shdrs, plan->new_shdrs, (uint64_t)plan->new_shdr_count * sizeof(Elf64_Shdr));
+                            cin->cur_ehdr = plan->new_ehdr;
+                            cin->cur_shstr_sec = plan->new_shstr_sec;
+                            for (uint32_t s = 1; s < plan->new_shdr_count; s += 1)
+                            {
+                                if (plan->sec_matches_base[s] == 0 && plan->new_shdrs[s].sh_type != SHT_NOBITS && plan->new_shdrs[s].sh_size != 0)
+                                {
+                                    if (plan->owned_sec_buf != 0 && s == plan->owned_sec_idx)
+                                    {
+                                        daemon_sec_override_release(&daemon->file_cache, &cin->sec_overrides[s]);
+                                        cin->sec_overrides[s] = (DaemonSecOverride){
+                                            .bytes = plan->owned_sec_buf,
+                                            .cap = plan->owned_sec_cap,
+                                            .size = plan->new_shdrs[s].sh_size,
+                                            .pooled = true,
+                                        };
+                                        cin->cur_sec_overridden[s] = 1u;
+                                        plan->owned_sec_buf = 0;
+                                        changed_inputs[ci].owned_sec_buf = 0;
+                                    }
+                                    else
+                                    {
+                                        if (plan->pending_sec_bufs != 0 && plan->pending_sec_bufs[s] != 0)
+                                        {
+                                            daemon_sec_override_release(&daemon->file_cache, &cin->sec_overrides[s]);
+                                            cin->sec_overrides[s].bytes = plan->pending_sec_bufs[s];
+                                            cin->sec_overrides[s].cap = plan->pending_sec_caps[s];
+                                            cin->sec_overrides[s].pooled = false;
+                                            plan->pending_sec_bufs[s] = 0;
+                                        }
+                                        memcpy(cin->sec_overrides[s].bytes, plan->new_sec_ptrs[s], plan->new_shdrs[s].sh_size);
+                                        cin->sec_overrides[s].size = plan->new_shdrs[s].sh_size;
+                                        cin->cur_sec_overridden[s] = 1u;
+                                    }
+                                }
+                                else
+                                {
+                                    cin->cur_sec_overridden[s] = 0u;
+                                    cin->sec_overrides[s].size = 0ull;
+                                }
+                            }
+                            cin->dev = plan->new_dev;
+                            cin->ino = plan->new_ino;
+                            cin->size = plan->new_size;
+                            cin->mtime_sec = plan->new_mtime_sec;
+                            cin->mtime_nsec = plan->new_mtime_nsec;
+                            const uint8_t* sym_ptr = daemon_cin_persistent_sec_ptr(cin, plan->symtab_sec);
+                            const uint8_t* str_ptr = daemon_cin_persistent_sec_ptr(cin, plan->strtab_sec);
+                            const uint8_t* ext_ptr = plan->shndx_sec != 0 ? daemon_cin_persistent_sec_ptr(cin, plan->shndx_sec) : 0;
+                            fobj->symbols = (ImportSymbols){
+                                .section = plan->symtab_sec,
+                                .entries = { .pointer = (char*)(uintptr_t)sym_ptr, .length = plan->new_shdrs[plan->symtab_sec].sh_size },
+                                .count = plan->new_syms.count,
+                                .names = { .pointer = (char*)(uintptr_t)str_ptr, .length = plan->new_shdrs[plan->strtab_sec].sh_size },
+                                .extended = { .pointer = (char*)(uintptr_t)ext_ptr, .length = plan->shndx_sec != 0 ? plan->new_shdrs[plan->shndx_sec].sh_size : 0ull },
+                            };
+                        }
+                        else
+                        {
+                            if (cin->overlay_active)
+                            {
+                                for (uint32_t s = 0; s < cin->overlay_sec_count; s += 1)
+                                {
+                                    daemon_sec_override_release(&daemon->file_cache, &cin->sec_overrides[s]);
+                                }
+                                free(cin->sec_overrides);
+                                free(cin->cur_shdrs);
+                                free(cin->cur_sec_overridden);
+                                cin->sec_overrides = 0;
+                                cin->cur_shdrs = 0;
+                                cin->cur_sec_overridden = 0;
+                                cin->overlay_active = false;
+                                cin->overlay_sec_count = 0;
+                                cin->base_shdr_off = 0;
+                                cin->base_shstr_sec = 0;
+                                cin->cur_shstr_sec = 0;
+                                cin->cur_ehdr = (Elf64_Ehdr){ 0 };
+                            }
                             if (cin->pinned != 0)
                             {
                                 daemon_file_cache_unpin(&daemon->file_cache, cin->pinned);
                             }
                             cin->pinned = plan->new_file;
                             plan->new_file = 0;
+                            if (plan->adopted_preload)
+                            {
+                                changed_inputs[ci].preloaded = 0;
+                            }
                             cin->dev = cin->pinned->dev;
                             cin->ino = cin->pinned->ino;
                             cin->size = cin->pinned->size;
@@ -2583,21 +6191,70 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, const 
                             fobj->elf = plan->new_elf;
                             fobj->symbols = plan->new_syms;
                         }
-                        patched = true;
                     }
+                    for (uint32_t ci = 0; ci < changed_count; ci += 1)
+                    {
+                        const DaemonPatchObjectPlan* plan = &obj_plans[ci];
+                        const DaemonCachedInput* cin = &entry->inputs[plan->input_index];
+                        for (uint32_t di = plan->debug_begin; di < plan->debug_end; di += 1)
+                        {
+                            const DaemonPatchDebugData* dd = &patch_debugs[di];
+                            ExecutableDebugPart* ep = &((ExecutableDebugPart*)entry->converted.debug.parts)[dd->part_index];
+                            if (plan->overlay_mode)
+                            {
+                                ep->bytes = daemon_cin_persistent_sec_ptr(cin, dd->elf_section);
+                                const uint32_t d_rela = plan->rela_for_sec[dd->elf_section];
+                                ep->relocations = (d_rela != 0 && dd->relocation_count != 0) ? daemon_cin_persistent_sec_ptr(cin, d_rela) : 0;
+                            }
+                            else
+                            {
+                                ep->bytes = dd->raw_bytes;
+                                ep->relocations = dd->relocations;
+                            }
+                            ep->relocation_count = dd->relocation_count;
+                            if (dd->relocate_section)
+                            {
+                                ep->offset = reloc_part_new_offset[dd->kind];
+                                ep->size = dd->new_size;
+                            }
+                        }
+                    }
+                    patched = true;
                 }
             }
             close(fd);
         }
     }
 
-    // Unpin any unused new mappings if patch did not commit.
-    for (uint32_t ci = 0; valid && ci < changed_count; ci += 1)
+    for (uint32_t ci = 0; obj_plans != 0 && ci < changed_count; ci += 1)
     {
-        if (obj_plans[ci].new_file != 0)
+        DaemonPatchObjectPlan* plan = &obj_plans[ci];
+        if (!patched && plan->sparse_applied)
         {
-            daemon_file_cache_unpin(&daemon->file_cache, obj_plans[ci].new_file);
-            obj_plans[ci].new_file = 0;
+            DaemonCachedInput* cin = &entry->inputs[plan->input_index];
+            if (cin->pinned != 0)
+            {
+                for (uint32_t k = 0; k < plan->dirty_page_count; k += 1)
+                {
+                    const DaemonDirtyPage* dp = &plan->dirty_pages[k];
+                    memcpy(cin->pinned->bytes + (uint64_t)dp->page_index * 4096ull, dp->old_bytes, dp->length);
+                }
+            }
+        }
+        free(plan->pending_cur_shdrs);
+        free(plan->pending_cur_overridden);
+        free(plan->pending_sec_overrides);
+        if (plan->pending_sec_bufs != 0)
+        {
+            for (uint32_t s = 0; s < plan->new_shdr_count; s += 1)
+            {
+                free(plan->pending_sec_bufs[s]);
+            }
+        }
+        if (plan->new_file != 0 && !plan->adopted_preload)
+        {
+            daemon_file_cache_unpin(&daemon->file_cache, plan->new_file);
+            plan->new_file = 0;
         }
     }
 
@@ -2624,7 +6281,7 @@ static bool daemon_try_fast_entry(DaemonState* daemon, DaemonLinkEntry* entry, i
                 .stats = stats,
             };
             const uint32_t flow_lanes = lane_flow_lanes(&daemon->flow);
-            if (n >= 128 && flow_lanes > 1)
+            if (n >= BUSTER_LD_STAT_PARALLEL_THRESHOLD && flow_lanes > 1)
             {
                 const uint32_t use_lanes = flow_lanes < daemon->lane_count ? flow_lanes : daemon->lane_count;
                 lane_flow_round_begin(&daemon->flow, DAEMON_FLOW_STAT, &task, use_lanes);
@@ -2637,41 +6294,66 @@ static bool daemon_try_fast_entry(DaemonState* daemon, DaemonLinkEntry* entry, i
             }
 
             uint32_t changed_count = 0;
-            uint32_t* real_changed = n != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, n) : 0;
+            uint32_t sparse_used = 0;
+            DaemonChangedInput real_changed[BUSTER_LD_MAX_PATCH_OBJECTS];
             uint32_t real_count = 0;
-            for (uint32_t i = 0; i < n; i += 1)
+            bool too_many = false;
+            for (uint32_t i = 0; !too_many && i < n; i += 1)
             {
                 if (changed[i] != 0)
                 {
                     changed_count += 1;
-                    // Check Tier 2 (touch1) inline per changed input.
                     DaemonCachedInput* cin = &entry->inputs[i];
-                    const bool same_size_file = S_ISREG(stats[i].st_mode) && (uint64_t)stats[i].st_size == cin->size &&
-                                                daemon_files_byte_equal(cin->path.pointer, cin->pinned != 0 ? cin->pinned->bytes : 0, cin->size);
-                    if (same_size_file)
+                    const ForeignObject* old_obj = cin->object_id != 0 && cin->object_id < entry->foreign.object_count
+                                                       ? &entry->foreign.objects[cin->object_id]
+                                                       : 0;
+                    DaemonChangedInput cand = { .input_index = i };
+                    const DaemonReadCmpOutcome out = daemon_read_and_compare(daemon, cin, old_obj, &cand, &sparse_used, scratch.arena);
+                    if (out != DAEMON_RCMP_EQUAL)
                     {
-                        cin->dev = (uint64_t)stats[i].st_dev;
-                        cin->ino = (uint64_t)stats[i].st_ino;
-                        cin->mtime_sec = (int64_t)stats[i].st_mtim.tv_sec;
-                        cin->mtime_nsec = (int64_t)stats[i].st_mtim.tv_nsec;
-                    }
-                    else if (real_changed != 0)
-                    {
-                        real_changed[real_count++] = i;
+                        if (real_count == BUSTER_LD_MAX_PATCH_OBJECTS)
+                        {
+                            if (cand.preloaded != 0)
+                            {
+                                daemon_file_cache_unpin(&daemon->file_cache, cand.preloaded);
+                            }
+                            if (cand.owned_sec_buf != 0)
+                            {
+                                daemon_file_cache_buf_recycle(&daemon->file_cache, cand.owned_sec_buf, cand.owned_sec_cap);
+                            }
+                            too_many = true;
+                        }
+                        else
+                        {
+                            real_changed[real_count++] = cand;
+                        }
                     }
                 }
             }
-            if (changed_count == 0 || real_count == 0)
+            if (!too_many && (changed_count == 0 || real_count == 0))
             {
                 handled = true;
                 *out_exit = 0;
             }
-            else if (real_count <= BUSTER_LD_MAX_PATCH_OBJECTS)
+            else if (!too_many && real_count > 0 && real_count <= BUSTER_LD_MAX_PATCH_OBJECTS)
             {
                 if (daemon_try_patch(daemon, entry, real_changed, real_count))
                 {
                     handled = true;
                     *out_exit = 0;
+                }
+            }
+            for (uint32_t ri = 0; ri < real_count; ri += 1)
+            {
+                if (real_changed[ri].preloaded != 0)
+                {
+                    daemon_file_cache_unpin(&daemon->file_cache, real_changed[ri].preloaded);
+                    real_changed[ri].preloaded = 0;
+                }
+                if (real_changed[ri].owned_sec_buf != 0)
+                {
+                    daemon_file_cache_buf_recycle(&daemon->file_cache, real_changed[ri].owned_sec_buf, real_changed[ri].owned_sec_cap);
+                    real_changed[ri].owned_sec_buf = 0;
                 }
             }
         }
@@ -2755,20 +6437,8 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
     }
     for (uint32_t i = 0; prep_valid && i < key_argc; i += 1)
     {
-        const size_t l = strlen(exp_argv[1 + i]);
-        char* copy = arena_push(r_arena, l + 1, 1);
-        if (copy == 0)
-        {
-            fprintf(stderr, "link-foreign: out of memory\n");
-            prep_valid = false;
-        }
-        else
-        {
-            memcpy(copy, exp_argv[1 + i], l + 1);
-            key_argv[i] = (String8){ .pointer = copy, .length = l };
-        }
+        key_argv[i] = (String8){ .pointer = exp_argv[1 + i], .length = strlen(exp_argv[1 + i]) };
     }
-    main_response_release(&main_response_arguments);
 
     const String8 cwd_str = { .pointer = (char*)req_cwd, .length = strlen(req_cwd) };
     const uint64_t key_hash = prep_valid ? daemon_compute_request_key(cwd_str, key_argc, key_argv) : 0;
@@ -2827,6 +6497,7 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
                 persisted_argv[key_argc] = 0;
             }
         }
+        main_response_release(&main_response_arguments);
 
         if (!prep_ok)
         {
@@ -2946,6 +6617,10 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
             }
         }
     }
+    else
+    {
+        main_response_release(&main_response_arguments);
+    }
 
     scratch_end(req_scratch);
     return exit_code;
@@ -2953,6 +6628,10 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
 
 static void daemon_serve_loop(DaemonState* daemon)
 {
+    if (daemon->err_fd >= 0)
+    {
+        dup2(daemon->err_fd, STDERR_FILENO);
+    }
     while (!daemon->stop_requested)
     {
         int client = -1;
@@ -2980,7 +6659,6 @@ static void daemon_serve_loop(DaemonState* daemon)
         {
             if (req.kind == DAEMON_REQ_PING)
             {
-                // Drain payload if any, then answer 0.
                 bool drained = true;
                 if (req.payload_bytes != 0)
                 {
@@ -3046,14 +6724,10 @@ static void daemon_serve_loop(DaemonState* daemon)
                     uint8_t* err_bytes = 0;
                     if (parse_ok)
                     {
-                        if (daemon->err_fd >= 0)
-                        {
-                            dup2(daemon->err_fd, STDERR_FILENO);
-                        }
                         exit_code = daemon_execute_link(daemon, req_cwd, req.argc, raw_argv);
-                        fflush(stderr);
                         if (daemon->err_fd >= 0)
                         {
+                            fflush(stderr);
                             const off_t end = lseek(daemon->err_fd, 0, SEEK_END);
                             if (end > 0)
                             {
@@ -3067,7 +6741,6 @@ static void daemon_serve_loop(DaemonState* daemon)
                                 ftruncate(daemon->err_fd, 0);
                                 lseek(daemon->err_fd, 0, SEEK_SET);
                             }
-                            dup2(daemon->orig_stderr, STDERR_FILENO);
                         }
                     }
                     const DaemonWireResponse resp = {
@@ -3084,6 +6757,11 @@ static void daemon_serve_loop(DaemonState* daemon)
             }
         }
         close(client);
+    }
+    if (daemon->orig_stderr >= 0)
+    {
+        fflush(stderr);
+        dup2(daemon->orig_stderr, STDERR_FILENO);
     }
 }
 
@@ -3110,6 +6788,11 @@ static void daemon_session_entry(void* argument)
                     case FOREIGN_FLOW_CONVERT: foreign_link_lane(operation); break;
                     case FOREIGN_FLOW_WRITE: foreign_driver_write_lane(operation); break;
                     case DAEMON_FLOW_STAT: daemon_stat_lane(operation); break;
+                    case DAEMON_FLOW_READ_CMP: daemon_read_cmp_lane(operation); break;
+                    case DAEMON_FLOW_CMP_RANGES: daemon_cmp_ranges_lane(operation); break;
+                    case DAEMON_FLOW_PATCH_ATOMS: daemon_patch_atoms_lane(operation); break;
+                    case DAEMON_FLOW_PATCH_DEBUG: daemon_patch_debug_lane(operation); break;
+                    case DAEMON_FLOW_HASH_CHUNKS: daemon_hash_chunks_lane(operation); break;
                     default: break;
                 }
             }
@@ -3160,6 +6843,16 @@ static int buster_ld_daemon_run(const char* socket_path, uint32_t requested_lane
                         {
                             daemon_entry_release(&daemon, &daemon.entries[i]);
                         }
+                        for (uint32_t i = 0; i < BUSTER_LD_MAX_LANES; i += 1)
+                        {
+                            free(daemon.lane_scratch[i].buf);
+                            daemon.lane_scratch[i] = (DaemonLaneScratch){ 0 };
+                        }
+                        free(daemon.shared_atom_buf);
+                        daemon.shared_atom_buf = 0;
+                        daemon.shared_atom_cap = 0;
+                        free(daemon.sparse_page_buf);
+                        daemon.sparse_page_buf = 0;
                         daemon_file_cache_release_all(&daemon.file_cache);
                         arena_release(&daemon.aux_arena);
                     }
