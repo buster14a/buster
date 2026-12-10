@@ -2580,6 +2580,12 @@ is one test where the code is hot, without a branch inside, and a cold function 
   CIE's `rsp + 8` throughout). The checks ride the frame's rarer parts' tests (`TapeCC.frame_rare`'s bit 4), so other
   functions pay nothing. `tests/tape/selfhost/naked.c` runs by the driver; `tape_test_naked` reads each function's size
   and FDE and runs it under the frame options.
+- **`__builtin_bitreverse8`, `16`, `32` and `64`** (#4252, part 16: `c_check_builtin_bits.c`'s wide folds, in
+  `main_unit_checker.c`, `main_unit_backend.c` and `c_checker_benchmark.c`; `tape_cc_builtin_bitreverse`): the argument
+  converted to the builtin's `unsigned char`, `short`, `int` or `long`, whose type the result has, as clang's. A
+  constant's is a constant (a `_Static_assert`'s too); a value's is its bytes reversed (`bswap`, or `rol $8` of 16
+  bits), then its nibbles, bit pairs and bits swapped by masks. A floating argument leaves (clang converts it).
+  `tests/tape/selfhost/bitreverse.c` runs by the driver.
 - **A naked function's operands of symbols** (#4252, part 16: `c_tape_debug_test.c`'s probe, `call %P0` of
   `"i"(tape_debug_probe)`): an `"i"` operand's address of a function or an object that clang addresses PC-relative (an
   internal or hidden one, or a function the unit has defined, not weak, outside `-fPIC`) is a symbol (`TAPE_ASM_SYMBOL`,

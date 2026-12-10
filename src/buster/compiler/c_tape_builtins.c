@@ -280,6 +280,10 @@ static bool tape_builtin_late_taken(uint32_t id)
         case CBUILTIN_PARITY:
         case CBUILTIN_PARITYL:
         case CBUILTIN_PARITYLL:
+        case CBUILTIN_BITREVERSE8:
+        case CBUILTIN_BITREVERSE16:
+        case CBUILTIN_BITREVERSE32:
+        case CBUILTIN_BITREVERSE64:
         case CBUILTIN_REDUCE_ADD:
         case CBUILTIN_REDUCE_MUL:
         case CBUILTIN_REDUCE_AND:
@@ -1657,6 +1661,77 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_unpredictable(T
 
 static void tape_cc_popcount(TapeCC* cc, uint32_t reg, bool wide);
 
+// __builtin_bitreverse8, 16, 32 and 64 (#4252: c_check_builtin_bits.c's wide folds, in main_unit_checker.c,
+// main_unit_backend.c and c_checker_benchmark.c), of an integer converted to the builtin's unsigned char, short, int or
+// long, whose type the result has, as clang's. A constant's is a constant, as clang folds it; a value's is its bytes
+// reversed (bswap, rol of 8 for 16 bits), then its nibbles, its bit pairs and its bits swapped within each byte: each
+// swap the value's bits under the mask (0x0f.., 0x33.., 0x55..) moved up and those above it moved down, or'd.
+static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_bitreverse(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc)
+{
+    TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
+    const uint32_t width = id == CBUILTIN_BITREVERSE8 ? 8u : id == CBUILTIN_BITREVERSE16 ? 16u : id == CBUILTIN_BITREVERSE32 ? 32u : 64u;
+    const uint32_t type = width == 8u ? BUSTER_TAPE_TYPE(TAPE_BASIC_UCHAR) : width == 16u ? BUSTER_TAPE_TYPE(TAPE_BASIC_USHORT) : width == 32u ? BUSTER_TAPE_T_UINT : BUSTER_TAPE_T_ULONG;
+    const uint32_t cls = argc == 1u ? tape_cc_decay(cc, args) : TAPE_CLASS_VOID;
+    if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER))
+    {
+        tape_cc_bail(cc, "a bit builtin of a value that isn't an integer");
+    }
+    else if (args->kind == TAPE_VALUE_IMM)
+    {
+        const uint64_t reversed = __builtin_bitreverse64((uint64_t)args->imm) >> (64u - width);
+        result = (TapeValue){ .type = type, .kind = TAPE_VALUE_IMM, .imm = (int64_t)reversed };
+        args[0].kind = TAPE_VALUE_VOID;
+    }
+    else
+    {
+        const bool wide = width == 64u;
+        const uint32_t w = wide ? BUSTER_TAPE_X_W : 0u;
+        tape_cc_convert(cc, args, cls, type);
+        tape_cc_arith_reg(cc, args, tape_cc_class(cc, type), wide ? TAPE_CLASS_U64 : TAPE_CLASS_U32);
+        const uint32_t reg = args->reg;
+        if (width == 16u)
+        {
+            // rol $8 of the low word, and its zero extension.
+            tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_66, 0, reg);
+            tape_x_imm8(cc, 8);
+            tape_x_rr(cc, 0xb7 | BUSTER_TAPE_X_0F, reg, reg);
+        }
+        else if (width != 8u)
+        {
+            // bswap reg: 0F C8+r.
+            uint8_t* p = cc->cp;
+            const uint32_t rex = 0x40u | (wide ? 8u : 0u) | (reg >> 3);
+            p[0] = (uint8_t)rex;
+            p += rex != 0x40u;
+            p[0] = 0x0f;
+            p[1] = (uint8_t)(0xc8u | (reg & 7u));
+            cc->cp = p + 2;
+        }
+        static const uint64_t masks[3] = { UINT64_C(0x0f0f0f0f0f0f0f0f), UINT64_C(0x3333333333333333), UINT64_C(0x5555555555555555) };
+        static const uint8_t shifts[3] = { 4, 2, 1 };
+        const uint32_t t = tape_cc_gp_alloc(cc);
+        for (uint32_t step = 0; step < 3u; step += 1)
+        {
+            // t = x >> k & m; x = (x & m) << k | t
+            tape_x_mov_ri(cc, TAPE_R11, wide ? (int64_t)masks[step] : (int64_t)(uint32_t)masks[step], false);
+            tape_x_rr(cc, 0x8b | w, t, reg);
+            tape_x_rr(cc, 0xc1 | w, 5, t);
+            tape_x_imm8(cc, shifts[step]);
+            tape_x_rr(cc, 0x23 | w, t, TAPE_R11);
+            tape_x_rr(cc, 0x23 | w, reg, TAPE_R11);
+            tape_x_rr(cc, 0xc1 | w, 4, reg);
+            tape_x_imm8(cc, shifts[step]);
+            tape_x_rr(cc, 0x0b | w, reg, t);
+        }
+        cc->gp_free |= (1u << t) & BUSTER_TAPE_GP_TEMPS;
+        result = args[0];
+        result.type = type;
+        result.flags = 0;
+        args[0].kind = TAPE_VALUE_VOID;
+    }
+    return result;
+}
+
 // __builtin_ffs, ffsl, ffsll, parity, parityl and parityll (#4252: c_builtin_test.c's), of an integer converted to the
 // builtin's int or long. A constant's is a constant, as clang folds it (a _Static_assert's too, ffs's of 0 included);
 // a value's is ffs's bsf, -1 where the value is 0 (cmovz, the flags bsf set), plus 1; parity's population count's low
@@ -2060,6 +2135,12 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_late_call(TapeC
         case CBUILTIN_PARITYL:
         case CBUILTIN_PARITYLL:
             result = tape_cc_builtin_bits(cc, id, args, argc);
+            break;
+        case CBUILTIN_BITREVERSE8:
+        case CBUILTIN_BITREVERSE16:
+        case CBUILTIN_BITREVERSE32:
+        case CBUILTIN_BITREVERSE64:
+            result = tape_cc_builtin_bitreverse(cc, id, args, argc);
             break;
         case CBUILTIN_NONTEMPORAL_STORE:
             result = tape_cc_builtin_nontemporal(cc, args, argc);
