@@ -4586,8 +4586,8 @@ static __attribute__((noinline, cold)) void tape_cc_aliases_end(TapeCC* cc)
 // A body no always_inline pair reaches (#4850: a plain inline one's, or a recursive always_inline one's, whose pair
 // its self-call took away) has no emitted copy, as clang's and the full pipeline's haven't: undefined here, its
 // references are dropped with its unreachable code (tape_cc_unreached_end). An always_inline pair's body keeps its
-// definition for its callers' fixups; the ELF writer omits its symbol. Under tape DWARF a body keeps its symbol
-// and definition (its DIEs name it, as they did before #4850); its calls still stay external where recursive.
+// definition for its callers' fixups; the ELF writer omits its symbol. Under tape DWARF it is omitted too: a
+// DIE's addresses are the text section symbol and an offset (tape_dwarf_code_address), never the function's.
 static __attribute__((noinline, cold)) void tape_cc_inline_definitions_end(TapeCC* cc)
 {
     TapeCompiled* const compiled = cc->compiled;
@@ -4607,21 +4607,12 @@ static __attribute__((noinline, cold)) void tape_cc_inline_definitions_end(TapeC
             uint8_t clear = (uint8_t)~BUSTER_TAPE_SYM_TENTATIVE;
             if ((flags & BUSTER_TAPE_SYM_STATIC) != 0 && (compiled->syms[i].extra_flags & BUSTER_TAPE_SYM_INLINE_BODY) != 0)
             {
-#if BUSTER_TAPE_DWARF
-                if (cc->dwarf != NULL)
+                bool paired = false;
+                for (uint32_t p = 0; p < cc->always_inline_count; p += 1)
                 {
-                    compiled->syms[i].extra_flags = (uint8_t)(compiled->syms[i].extra_flags & ~BUSTER_TAPE_SYM_INLINE_BODY);
+                    paired = paired || cc->always_inline_pairs[2u * p + 1u] == i;
                 }
-                else
-#endif
-                {
-                    bool paired = false;
-                    for (uint32_t p = 0; p < cc->always_inline_count; p += 1)
-                    {
-                        paired = paired || cc->always_inline_pairs[2u * p + 1u] == i;
-                    }
-                    clear = (uint8_t)(clear & ~(paired ? 0u : (BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_REFERENCED)));
-                }
+                clear = (uint8_t)(clear & ~(paired ? 0u : (BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_REFERENCED)));
             }
             compiled->syms[i].flags = (uint8_t)(flags & clear);
         }
@@ -13702,6 +13693,14 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     compiled->syms[sym].value = start;
     compiled->syms[sym].flags |= BUSTER_TAPE_SYM_DEFINED;
     cc->function_sym = sym;
+#if BUSTER_TAPE_DWARF
+    // An inline definition's body has no symbol (#4850), so no DIEs either, as clang writes none for it: silent
+    // for its compile, as a deferred nodebug body's is (tape_cc_deferred_body).
+    if (cc->dwarf != NULL && (compiled->syms[sym].extra_flags & BUSTER_TAPE_SYM_INLINE_BODY) != 0)
+    {
+        cc->dwarf->silent = true;
+    }
+#endif
     compiled->syms[sym].type = type;
     cc->function_noreturn = (compiled->sym_calls[sym] & BUSTER_TAPE_CALL_NORETURN) != 0;
     cc->function_popcnt = cc->request->popcnt && (compiled->syms[sym].extra_flags & BUSTER_TAPE_SYM_TARGET) == 0;
@@ -14502,6 +14501,12 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     }
     compiled->return_count = returns;
     cc->function_sym = 0;
+#if BUSTER_TAPE_DWARF
+    if (cc->dwarf != NULL && (compiled->syms[sym].extra_flags & BUSTER_TAPE_SYM_INLINE_BODY) != 0)
+    {
+        cc->dwarf->silent = false;
+    }
+#endif
     if (compiled->function_count < compiled->function_capacity)
     {
         compiled->functions[compiled->function_count] = (TapeFunctionRange){ .start = start, .length = end - start, .homes = homes, .sym = sym, .returns = cc->function_returns, .return_count = returns - cc->function_returns };
