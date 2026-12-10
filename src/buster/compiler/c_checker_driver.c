@@ -19833,7 +19833,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     CheckProgramLanes* const lanes = &check_driver_lanes;
     if (check_driver_lanes_taken)
     {
-        memset(lanes, 0, sizeof(*lanes));
+        // (The object by its name, whose size the tape path's -Wfortify-source check reads, #4252.)
+        memset(&check_driver_lanes, 0, sizeof(check_driver_lanes));
     }
     check_driver_lanes_taken = true;
     lanes->lanes = check_driver_address_lanes(check_driver_cpus());
