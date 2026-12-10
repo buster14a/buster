@@ -799,6 +799,7 @@ static void front_hrec_write(TapeFront* F, uint32_t id, uint32_t old_m, uint32_t
 static void front_hrec_read_exact(TapeFront* F, uint32_t id, uint32_t m);
 static void front_hrec_read_exist_id(TapeFront* F, uint32_t id, bool defined);
 static void front_hrec_read_exist_str(TapeFront* F, const uint8_t* name, uint32_t len, uint32_t id, bool defined);
+static void front_hrec_note_consumed(TapeFront* F, const FrontTok* tok);
 #endif
 
 // A measuring build's clock (BUSTER_FRONT_CLOCK): the time-stamp counter's ticks by what the front is doing, each
@@ -3966,6 +3967,14 @@ static uint8_t* front_scratch(TapeFront* F, uint32_t bytes)
     {
         const uint32_t size = bytes + BUSTER_FRONT_TEXT_PAD > (UINT32_C(1) << 15) ? bytes + BUSTER_FRONT_TEXT_PAD : UINT32_C(1) << 15;
         const uint32_t offset = bytes < (UINT32_C(1) << 28) ? front_text_alloc(F, size) : 0;
+#if BUSTER_TAPE_CACHE
+        if (offset != 0 && F->lane_cache != NULL)
+        {
+            // A lane's heap holds an earlier unit's bytes (#4687): a piece is lexed up to the zero after it, so
+            // __LINE__'s digits would run on into a stale number.
+            memset(F->text + offset, 0, size);
+        }
+#endif
         F->scratch = offset;
         F->scratch_left = offset != 0 ? size : 0;
     }
@@ -4254,6 +4263,14 @@ static void front_predef_bind_entry(TapeFront* F, uint32_t id, uint32_t rel_off,
         F->macro_count += 1;
         TapeIdentMeta* const meta = front_meta(F, id);
         const uint8_t saved_kind = tape_ident_kind(&F->tape->idents, id);
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+        if (F->lane_cache != NULL)
+        {
+            // A header record's "must be undefined" is tested against the active macros' bloom (#4686): a predefined
+            // name bound here, not through the macro log (`unix`, `linux`: no underscore, so no lazy flag), is one.
+            front_active_macro_bloom_set(F, tape_ident_slot_hash(&F->tape->idents, F->tape->idents.slots + F->tape->idents.slot_of[id]));
+        }
+#endif
         if (simple_int && front_body_reserve(F, (uint64_t)F->body_count + 1u))
         {
             // Store spelling bytes in F->heap (or persistent lane cache text pool) so front_spelling_same works.
@@ -5873,6 +5890,14 @@ static void front_undefine(TapeFront* F, uint32_t id)
         front_macro_log_push(F, id, m, 0);
         F->epoch += (meta->flags & BUSTER_FRONT_SLOT_CACHED) != 0 ? 1u : 0u;
     }
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+    else if (__builtin_expect(F->hrec_active, 0))
+    {
+        // An #undef of a name that is no macro changes nothing here, and writes nothing a header's record replays: the
+        // record holds only where the name is no macro either (#4686).
+        front_hrec_read_exist_id(F, id, false);
+    }
+#endif
 }
 
 // A builtin macro, defined before the unit's first byte.
@@ -6146,6 +6171,12 @@ static void front_stringify(TapeFront* F, uint32_t start, uint32_t count, uint8_
     {
         bound += (uint64_t)front_spelling_length(F, F->xbuf[start + i].spell) * 2u + 1u;
     }
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+    for (uint32_t i = 0; i < count && __builtin_expect(F->hrec_active, 0); i += 1)
+    {
+        front_hrec_note_consumed(F, F->xbuf + start + i);
+    }
+#endif
     uint8_t* const spelled = bound < (UINT64_C(1) << 27) ? front_scratch(F, (uint32_t)bound) : NULL;
     bool ok = spelled != NULL;
     uint32_t n = 0;
@@ -6392,7 +6423,16 @@ static bool front_paste(TapeFront* F, const FrontTok* left, const FrontTok* righ
     const TapeIdentMeta* const left_meta = names ? idents->slots + idents->slot_of[left->data] : NULL;
     const TapeIdentMeta* const right_meta = names ? idents->slots + idents->slot_of[right->data] : NULL;
     const bool short_names = names && left_meta->length < 64u && right_meta->length < 64u;
-    return short_names ? front_paste_names(F, left_meta, right_meta, (uint8_t)(left->flags & BUSTER_FRONT_TOK_SPACE), result) : front_paste_spellings(F, left, right, result);
+    const bool ok = short_names ? front_paste_names(F, left_meta, right_meta, (uint8_t)(left->flags & BUSTER_FRONT_TOK_SPACE), result) : front_paste_spellings(F, left, right, result);
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+    if (__builtin_expect(F->hrec_active && ok, 0))
+    {
+        front_hrec_note_consumed(F, left);
+        front_hrec_note_consumed(F, right);
+        front_hrec_note_consumed(F, result);
+    }
+#endif
+    return ok;
 }
 
 // The line `offset` is on in the file being read (the main file's line 1 is its first).
@@ -10662,8 +10702,14 @@ static void front_directive(TapeFront* F, bool inside)
         {
             uint32_t name = 0;
             bool defined = false;
-            // (`defined` is no macro's name: clang's error, #4332.)
-            if (!inside && F->poison_count == 0 && front_line_name_query(F, cursor, false, false, &name, &defined))
+            // (`defined` is no macro's name: clang's error, #4332.) A header's record interns the name, so that an
+            // #undef of no macro is a dependency of it (front_undefine, #4686).
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+            const bool intern = F->hrec_active;
+#else
+            const bool intern = false;
+#endif
+            if (!inside && F->poison_count == 0 && front_line_name_query(F, cursor, intern, false, &name, &defined))
             {
                 if (__builtin_expect(name == F->id_defined, 0))
                 {
@@ -12394,6 +12440,25 @@ static void front_hrec_read_exist_str(TapeFront* F, const uint8_t* name, uint32_
     if (!r->tainted && len != 0 && (id == 0 || !front_hrec_is_written(r, id)))
     {
         front_hrec_dep_add(F, name, len, defined ? 1u : 0u, 0u);
+    }
+}
+
+// A name that a # or ## takes (#4686): what it was looked up as on its way there (an argument's pre-expansion) never
+// reaches the tape, where an emitted identifier's test would see it, so the record holds only where it is again what
+// it is here: no macro, or this macro.
+static __attribute__((noinline, cold)) void front_hrec_note_consumed(TapeFront* F, const FrontTok* tok)
+{
+    if ((tok->kind == TAPE_IDENT || tok->kind == TAPE_FRONT_MACRO) && tok->data != 0)
+    {
+        const uint32_t m = front_macro_of(F, tok->data);
+        if (m != 0)
+        {
+            front_hrec_read_exact(F, tok->data, m);
+        }
+        else
+        {
+            front_hrec_read_exist_id(F, tok->data, false);
+        }
     }
 }
 

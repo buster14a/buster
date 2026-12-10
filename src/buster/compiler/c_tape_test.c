@@ -9367,13 +9367,15 @@ static bool tape_test_lean_outputs(TapeTestPaths* paths, const char* tape_log)
 }
 
 // A lane's units (#4252, #4599): tests/tape/lanes/'s units compiled in one lane (`-c --lanes 1`, with and without -w),
-// the wide pair in both orders and the three placed units in order, each object byte for byte the unit's compiled alone
-// by the tape path. A lane keeps one TapeCC from unit to unit and replays a header's declarations in the next unit: the
-// symbols of libgcc's helpers (128-bit division, __float128's operators) or a placed object's section that one unit
-// leaves behind must reach no later unit.
+// the wide, config and made pairs in both orders and the three placed units in order, each object byte for byte the
+// unit's compiled alone by the tape path. A lane keeps one TapeCC from unit to unit and replays a header's declarations
+// and its preprocessed record in the next unit: the symbols of libgcc's helpers (128-bit division, __float128's
+// operators) or a placed object's section that one unit leaves behind must reach no later unit, a header's record must
+// not be replayed where a name it stringified, pasted, undefined or tested is another macro (#4686), and the front's
+// made text must not run on into what an earlier unit left in its scratch (#4687).
 static bool tape_test_lanes(const TapeTestPaths* paths, const char* tape_log)
 {
-    static const char* const units[] = { "wide-a", "wide-b", "placed-1", "placed-2", "placed-3" };
+    static const char* const units[] = { "wide-a", "wide-b", "placed-1", "placed-2", "placed-3", "config-a", "config-b", "made-a", "made-b" };
     static const struct
     {
         const char* name;
@@ -9383,6 +9385,10 @@ static bool tape_test_lanes(const TapeTestPaths* paths, const char* tape_log)
         { "wide-a.c then wide-b.c", { 0, 1, 0 }, 2 },
         { "wide-b.c then wide-a.c", { 1, 0, 0 }, 2 },
         { "placed-1.c, placed-2.c and placed-3.c", { 2, 3, 4 }, 3 },
+        { "config-a.c then config-b.c", { 5, 6, 0 }, 2 },
+        { "config-b.c then config-a.c", { 6, 5, 0 }, 2 },
+        { "made-a.c then made-b.c", { 7, 8, 0 }, 2 },
+        { "made-b.c then made-a.c", { 8, 7, 0 }, 2 },
     };
     enum
     {
