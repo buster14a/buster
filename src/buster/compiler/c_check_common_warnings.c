@@ -15648,7 +15648,7 @@ static bool check_common_literal_contexts_tree(const CheckGraph* graph, const Pa
     }
     const bool valid = check_common_unselected_roots_indexed(graph, parser, emitted, emitted, 0, facts->candidates, scratch);
     check_common_mark_subtrees(graph, facts->roots, emitted, BUSTER_CHECK_EMITTED_LITERAL_CONTEXT, stack);
-    static const CheckOp queries[] = { CHECK_OP_SIZEOF, CHECK_OP_ALIGNOF, CHECK_OP_SIZEOF_VLA };
+    static const CheckOp queries[] = { CHECK_OP_SIZEOF, CHECK_OP_ALIGNOF };
     const CheckCommonOps set = check_common_ops(queries, BUSTER_ARRAY_LENGTH(queries));
     CheckCommonScan scan = { 0 };
     for (uint32_t node = check_common_next_op(graph, &set, &scan); node < graph->count; node = check_common_next_op(graph, &set, &scan))
@@ -15658,7 +15658,7 @@ static bool check_common_literal_contexts_tree(const CheckGraph* graph, const Pa
         for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(operands); i += 1)
         {
             const uint32_t child = operands[i];
-            if (child < graph->count && !(i == 0 && (graph->ops[node] == CHECK_OP_SIZEOF_VLA || graph->ops[child] == CHECK_OP_VLA_BOUND)))
+            if (child < graph->count && !(i == 0 && graph->ops[child] == CHECK_OP_VLA_BOUND))
             {
                 stack[depth++] = child;
             }
