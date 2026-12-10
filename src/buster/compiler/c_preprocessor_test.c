@@ -5154,6 +5154,38 @@ static bool pp_test_named_ucn_scaling(const char* directory)
     return result;
 }
 
+// Null characters' lexical warnings (#4854): one ignored outside a literal, one preserved in a string literal and
+// one in a character literal, on both kernels. (A generated source: the text-fixture reader holds no zero byte.)
+static bool pp_test_null_character_warnings(const char* directory)
+{
+    static const uint8_t source[] = { 'a', 0, 'b', ' ', '"', 'x', 0, 'y', '"', ' ', '\'', 'c', 0, 'd', '\'', '\n' };
+    char path[4096];
+    snprintf(path, sizeof(path), "%s/case.c", directory);
+    bool result = pp_test_write_bytes(path, (const char*)source, sizeof(source));
+    static InternTable table;
+    static Preprocessor pp;
+    for (uint32_t k = 0; result && k < 2; k += 1)
+    {
+        const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .scalar = k == 1, .quiet = true };
+        const bool ready = intern_initialize(&table) && pp_initialize(&pp, &options, &table);
+        const bool ran = ready && pp_run(&pp, path);
+        const uint32_t errors = ready ? pp.errors : 1;
+        const uint32_t warnings = ready ? pp.warnings : 0;
+        if (ready)
+        {
+            pp_release(&pp);
+            intern_release(&table);
+        }
+        result = ready && ran && errors == 0 && warnings == 3;
+        if (!result)
+        {
+            printf("null character warnings kernel %u: %u errors, %u warnings\n", k, errors, warnings);
+        }
+    }
+    unlink(path);
+    return result;
+}
+
 // A #if expression nested thousands deep (#4851): parentheses and unary operators past the old 1024 stack depth
 // evaluate (the stacks are in scratch), on both kernels.
 static bool pp_test_expression_depth(const char* directory)
@@ -8920,6 +8952,7 @@ static bool pp_test_sections(PPTestDeal* deal, const char* directory, bool with_
     passed &= PP_TEST_SECTION(deal, 1, pp_test_named_ucns(directory, with_clang));
     passed &= PP_TEST_SECTION(deal, 1, pp_test_named_ucn_scaling(directory));
     passed &= PP_TEST_SECTION(deal, 1, pp_test_expression_depth(directory));
+    passed &= PP_TEST_SECTION(deal, 1, pp_test_null_character_warnings(directory));
     passed &= PP_TEST_SECTION(deal, 2, pp_test_named_ucn_boundaries(directory));
     passed &= PP_TEST_SECTION(deal, 1, pp_test_prelude_failures());
     passed &= PP_TEST_SECTION(deal, 1, pp_test_raw_forced_include_contexts(directory));
