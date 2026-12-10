@@ -6750,6 +6750,11 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                 // (A prefix ++'s or --'s value is no object either, #4719.)
                 cc->vtop->flags |= (uint8_t)(((BUSTER_TAPE_KINDS_MEMORY >> cc->vtop->kind) & 1u) * BUSTER_TAPE_VALUE_TEMPORARY);
                 break;
+            case TAPE_KW_RESERVED:
+                // __real__ or __imag__ (#4252; op.a: which), a complex operand's part.
+                tape_cc_complex_part(cc, cc->vtop, op.a != 0);
+                cc->last = 0;
+                break;
             default:
             {
                 const uint32_t cls = tape_cc_class(cc, cc->vtop->type);
@@ -8351,6 +8356,26 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
                 cc->vtop = v;
             }
             break;
+        case TAPE_KW_RESERVED:
+        {
+            // __real__ and __imag__ (#4252: c_check_complex.c's folds), clang's unary operators: their operand's part
+            // (tape_cc_complex_part), as the operator is applied. Another keyword the path doesn't take leaves.
+            const char* const spelled = tape_ident_text(cc->tape->names, cc->data[cc->pos]);
+            const bool real = strcmp(spelled, "__real__") == 0;
+            const bool imag = strcmp(spelled, "__imag__") == 0;
+            if (real || imag)
+            {
+                tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_UNARY, .prec = BUSTER_TAPE_PREC_UNARY, .token = TAPE_KW_RESERVED, .a = (uint32_t)imag });
+                cc->pos += 1;
+                state = TAPE_EXPR_OPERAND;
+            }
+            else
+            {
+                tape_cc_bail(cc, "an expression the path doesn't read (_Generic, a statement expression, a builtin's keyword) or a syntax error");
+                state = TAPE_EXPR_END;
+            }
+            break;
+        }
         default:
             tape_cc_bail(cc, kind == TAPE_EOF ? "the unit ends inside an expression" : "an expression the path doesn't read (_Generic, a statement expression, a builtin's keyword) or a syntax error");
             state = TAPE_EXPR_END;

@@ -41,6 +41,31 @@ static inline uint32_t tape_complex_common_class(uint32_t a, uint32_t b)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Parts.
+
+// __real__ and __imag__ (#4252: c_check_complex.c's folds, in main_unit_checker.c, main_unit_backend.c and
+// c_checker_benchmark.c): of a complex value, its part, an object of the part's type at the value's place, the real
+// part first and the imaginary half past it; an lvalue where the value is one (`__real__ z = x` stores the part), and
+// no object where it isn't (a temporary's part is one too). Of a qualified complex type, or of a value that isn't
+// complex (clang's __real__ of a real value is the value, and its __imag__ a zero of its type), the path leaves.
+static __attribute__((noinline, cold)) void tape_cc_complex_part(TapeCC* cc, TapeValue* v, bool imag)
+{
+    tape_cc_ready(cc, v);
+    const uint32_t cls = tape_cc_class(cc, v->type);
+    const bool complex = cls == TAPE_CLASS_CF32 || cls == TAPE_CLASS_CF64 || cls == TAPE_CLASS_CF80;
+    if (!complex || tape_cc_unqualified(v->type) != v->type || ((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) == 0 || v->kind == TAPE_VALUE_IND_SLOT)
+    {
+        tape_cc_bail(cc, "__real__ or __imag__ of a value that isn't an unqualified complex object");
+    }
+    else
+    {
+        v->disp += imag ? (int32_t)tape_complex_half_size(cls) : 0;
+        v->type = tape_complex_real_type(cls);
+        v->flags &= (uint8_t)BUSTER_TAPE_VALUE_TEMPORARY;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Conditions.
 
 // A complex value as the condition "it isn't zero": re != 0 || im != 0, true if either part is a NaN.

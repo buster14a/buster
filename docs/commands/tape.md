@@ -2580,6 +2580,13 @@ is one test where the code is hot, without a branch inside, and a cold function 
   CIE's `rsp + 8` throughout). The checks ride the frame's rarer parts' tests (`TapeCC.frame_rare`'s bit 4), so other
   functions pay nothing. `tests/tape/selfhost/naked.c` runs by the driver; `tape_test_naked` reads each function's size
   and FDE and runs it under the frame options.
+- **`__real__` and `__imag__`** (#4252, part 16: `c_check_complex.c`'s folds, in `main_unit_checker.c`,
+  `main_unit_backend.c` and `c_checker_benchmark.c`): clang's unary operators, which the front's reserved keyword's
+  token reaches (`TAPE_KW_RESERVED`, its identifier's spelling telling them from the others, which leave): of a complex
+  value (always in memory, `c_tape_complex.c`), its part, an object of the part's type at the value's place, the
+  imaginary half past the real part (`tape_cc_complex_part`); an lvalue where the value is one, and no object where it
+  isn't. A qualified complex type's, or a real value's (clang's `__real__` of one is the value), leaves.
+  `tests/tape/selfhost/complex-parts.c` runs by the driver.
 - **`__builtin_bitreverse8`, `16`, `32` and `64`** (#4252, part 16: `c_check_builtin_bits.c`'s wide folds, in
   `main_unit_checker.c`, `main_unit_backend.c` and `c_checker_benchmark.c`; `tape_cc_builtin_bitreverse`): the argument
   converted to the builtin's `unsigned char`, `short`, `int` or `long`, whose type the result has, as clang's. A

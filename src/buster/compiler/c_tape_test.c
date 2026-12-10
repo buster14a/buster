@@ -3235,10 +3235,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "#if 0\n                                                              R\"x(INTEGER\"\n#else\n#endif\nlong run(long x)\n{\n    return x;\n}\n",
     },
     {
-        .name = "a complex type",
-        .source = "long run(long x)\n{\n    double _Complex z = x;\n    return (long)__real__ z;\n}\n",
-    },
-    {
         .name = "a typedef array of complex integers whose layout is unknown",
         .source = "typedef _Complex short C;\nstruct S { char c; C value[2]; char d; };\nlong run(long x) { return x + sizeof(struct S); }\n",
         .reason = "an array of a type that has no objects",
@@ -12420,6 +12416,10 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
           "__attribute__((naked)) void f(void) { __asm__(\"\" : : \"r\"(5)); __asm__(\"ret\"); }\n", "a naked function's asm operand that isn't an integer constant" },
         // A naked function's operands of symbols (#4252, c_tape_debug_test.c's probe): the path takes those clang addresses
         // PC-relative, by the template's PC-relative fields alone; the others leave.
+        { "__real__ of a double (clang's is the value)", "-march=x86-64-v4", true, "double f(double d) { return __real__ d; }\n",
+          "__real__ or __imag__ of a value that isn't an unqualified complex object" },
+        { "__imag__ of a const complex object", "-march=x86-64-v4", true, "double f(const double _Complex* z) { return __imag__ *z; }\n",
+          "__real__ or __imag__ of a value that isn't an unqualified complex object" },
         { "__builtin_bitreverse32 of a double (clang converts it)", "-march=x86-64-v4", true,
           "unsigned f(double d) { return __builtin_bitreverse32(d); }\n", "a bit builtin of a value that isn't an integer" },
         { "a naked function's operand of an external object (the path reaches one through the GOT)", "-march=x86-64-v4", true,
@@ -12806,6 +12806,9 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
         { "the same of another seed", "tests/tape/selfhost/asm-symbols.c", -7, INT64_C(30703509) },
         { "__builtin_bitreverse8, 16, 32 and 64 of values and constants, at their types", "tests/tape/selfhost/bitreverse.c", 1, INT64_C(-1862844544761553086) },
         { "the same of another seed", "tests/tape/selfhost/bitreverse.c", -7, INT64_C(-8709660377730413912) },
+        { "__real__ and __imag__ of complex locals, temporaries, a global, a pointer's object and a member, stored and read", "tests/tape/selfhost/complex-parts.c", 1,
+          INT64_C(448166315) },
+        { "the same of another seed", "tests/tape/selfhost/complex-parts.c", -7, INT64_C(-959506125) },
         { "a pointer object's compare-exchange: a static record's member and a local's", "tests/tape/atomic-compare-exchange/pointer-object.c", 1, INT64_C(101116) },
         { "the same of another seed", "tests/tape/atomic-compare-exchange/pointer-object.c", 2, INT64_C(102216) },
     };
