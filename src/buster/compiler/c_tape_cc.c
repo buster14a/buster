@@ -3808,7 +3808,9 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_inline_definition(TapeCC
 
 // The unit's end, before #pragma weak's aliases join them: an alias attribute whose declared type isn't its aliasee's,
 // a symbol the unit defines, is clang's -Wattribute-alias ("alias and aliasee have different types", #4717). (Types
-// that aren't compatible: wider where clang's lowered types still agree, an int's and an unsigned's.)
+// that aren't compatible in C's sense, a function without a prototype matching one with: musl's weak_alias names a
+// prototyped function after an old-style definition's __typeof. Wider where clang's lowered types still agree, an
+// int's and an unsigned's.)
 static __attribute__((noinline, cold)) void tape_cc_aliases_end(TapeCC* cc)
 {
     const TapeCompiled* const compiled = cc->compiled;
@@ -3823,7 +3825,7 @@ static __attribute__((noinline, cold)) void tape_cc_aliases_end(TapeCC* cc)
             {
                 const TapeObjSym* const target = compiled->syms + s;
                 if (s != alias->offset && (target->flags & BUSTER_TAPE_SYM_DEFINED) != 0 && strcmp(tape_object_symbol_name(compiled, target), wanted) == 0 &&
-                    !tape_cc_types_compatible(cc, declared->type, target->type))
+                    !tape_cc_types_compatible_c(cc, declared->type, target->type))
                 {
                     tape_cc_bail_warning(cc, "an alias whose type isn't its aliasee's (-Wattribute-alias)");
                 }

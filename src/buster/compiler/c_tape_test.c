@@ -9867,6 +9867,7 @@ static bool tape_test_attributes(TapeTestPaths* paths, const char* tape_log)
         { "typedef int I __attribute__((mode(DI)));\nlong run(long x) { I v = (I)x; return (long)sizeof(v) + x; }\n", 13 },
         { "static int (*p)(const char *, ...) __attribute__((format(printf, 1, 2)));\nlong run(long x) { return x + (p == 0); }\n", 6 },
         { "long h(long x) { return x + 3; }\nlong a(long) __attribute__((alias(\"h\")));\nlong run(long x) { return a(x); }\n", 8 },
+        { "long b(void);\nlong d() { return 4; }\nextern __typeof(d) b __attribute__((weak, alias(\"d\")));\nlong run(long x) { return x + b(); }\n", 9 },
         { "void *m(void) __attribute__((malloc));\nint *n(void) __attribute__((returns_nonnull));\nlong run(long x) { return x + 7; }\n", 12 },
         { "static int s __attribute__((visibility(\"hidden\"), used)) = 4;\nlong run(long x) { return x + s; }\n", 9 },
     };
