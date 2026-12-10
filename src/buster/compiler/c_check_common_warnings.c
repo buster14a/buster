@@ -1378,8 +1378,16 @@ struct CheckCommonShiftWarning
     uint32_t source;
     uint32_t publication;
     uint32_t queue;
+    // A count warning's count range in source indices (check_semantic_token_range's), BUSTER_CHECK_NONE at
+    // count_begin for a negative left operand's. Source indices, not the reading's tokens: a rejected unit's
+    // view renumbers the latter (#4740).
+    uint32_t count_begin;
+    uint32_t count_end;
     uint8_t severity;
     uint8_t phase;
+    // The common walk's graph has no node for this shift (check_common_shift_unreached): no walk presets its
+    // count range, so check_common_shift_report sets it (#4740).
+    bool nodeless;
     // In an unselected static-selection arm or controlling expression, which check_common_shift_span leaves to the
     // selection's walk (CheckCommonShiftExtras), in its order, or to the end (review on #1778).
     bool selection;
@@ -1413,14 +1421,24 @@ struct CheckCommonShiftExtras
     uint32_t count;
 };
 
-// A stashed warning's report, once.
+// A stashed warning's report, once. A nodeless count warning's range is set here, no walk having preset it
+// (check_common_shift_count presets a replayed one's, which this leaves alone).
 static void check_common_shift_report(Preprocessor* pp, CheckCommonShiftWarning* warning)
 {
     if (warning->message != NULL)
     {
         const PPDiagnosticRecord* previous = pp->diagnostic_last;
+        const bool highlight = warning->nodeless && warning->count_begin != BUSTER_CHECK_NONE && pp->diagnostic_range_count == 0;
+        if (highlight)
+        {
+            pp_diagnostic_range_tokens(pp, warning->count_begin, warning->count_end);
+        }
         pp_diagnose_output_phase(pp, (PPSeverity)warning->severity, warning->source, warning->publication, (PPDiagnosticPhase)warning->phase, "%s",
                                  warning->message);
+        if (highlight)
+        {
+            pp_diagnostic_ranges_clear(pp);
+        }
         if (warning->queue != 0)
         {
             pp_diagnostic_queued(pp, previous, warning->queue);
@@ -1704,6 +1722,7 @@ static void check_common_shift_unreached(const Parser* parser, Preprocessor* pp,
         drop |= silent;
         shifts->records[i].message = drop ? NULL : shifts->records[i].message;
         shifts->records[i].selection = !drop && unselected != NULL && node < graph->count && (unselected[node] != 0 || unselected[root] != 0);
+        shifts->records[i].nodeless = !(node < graph->count);
     }
 }
 
