@@ -450,6 +450,9 @@ typedef enum TapeValueKind
 // (tape_cc_conversion_check leaves where it narrows).
 #define BUSTER_TAPE_LOCAL_CONST_KNOWN 8u
 #define BUSTER_TAPE_LOCAL_PARAM 16u
+// ... and one whose initializer stored a constant (`const int c = 5;`), which clang folds where a logical operator's
+// operand is checked (-Wconstant-logical-operand, #4730).
+#define BUSTER_TAPE_LOCAL_CONST_FOLDED 32u
 
 typedef struct TapeValue TapeValue;
 struct TapeValue
@@ -950,6 +953,7 @@ struct TapeCC
     // an over-aligned one's, whose kind the load drops: #4668), a bit each: a comparison's or a difference's operand
     // drops its bit, and a return of a pointer refuses while one is set (tape_cc_return_value resets them).
     uint32_t slot_regs;
+    bool stack_cast; // a stack address cast to a 64-bit integer since the return began (#4730)
 
     TapeLabel* labels;
     uint16_t* label_indices;   // identifier -> candidate index in this function's labels

@@ -1607,6 +1607,17 @@ is one test where the code is hot, without a branch inside, and a cold function 
   is `-Wstring-compare`'s). Pointers of distinct types compared, relationally too (a `void *` is exempt in an equality
   alone, as the full pipeline's rule has it) leave (`-Wcompare-distinct-pointer-types`), tested where the two type handles
   differ. Regressions: `tests/tape/strictness-4331/`, refused by `test-tape`'s refusal table.
+- **More defaults (#4730)**: `(void)*p` of a void pointer (`-Wvoid-ptr-dereference`); a conditional of a void pointer
+  and a function's pointer (`-Wpointer-type-mismatch`: void joins an object's pointer alone); a compound shift of a
+  char, a short or a `_Bool` by its own width or more (`-Wshift-count-overflow`, the count against the left operand's
+  type); a stack address cast to a 64-bit integer, which marks `TapeCC.stack_arm` for the return
+  (`-Wreturn-stack-address`); a const object as a logical operator's right operand (`-Wconstant-logical-operand`: a
+  symbol's value read, a local's wider); a `returns_nonnull` declaration (wider: its calls aren't followed; glibc's
+  headers declare none); `cabs`, `cabsf` and `cabsl` in the absolute value family; and the condition fast paths take
+  pointers differing by a base `const` only at one level (`const int **` against `int **` is
+  `-Wcompare-distinct-pointer-types`). Not yet: `-Wempty-body` after a loop by its next statement's column (the path
+  keeps no columns outside `-g`), and a self-comparison through a pointer, of a global array's element or of
+  enumerators (each read is its own register, and an enumerator is a constant as a literal is).
 - **Qualifiers**: an assignment, `++` or `--` of a const object (a const record's members and a const array's
   elements are const: member access and an array's decay keep the bit), and a pointer's implicit conversion that drops
   its pointee's const or volatile (`-Wincompatible-pointer-types-discards-qualifiers`, nested pointers' too), tested

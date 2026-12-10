@@ -7182,6 +7182,7 @@ static bool tape_cc_raw_skip_attrs(const TapeCC* cc, const uint8_t* kinds, const
                         case TAPE_ATTRIBUTE_ARTIFICIAL:
                         case TAPE_ATTRIBUTE_NONSTRING:
                         case TAPE_ATTRIBUTE_TYPE:
+                        case TAPE_ATTRIBUTE_RETURNS_NONNULL:
                         case TAPE_ATTRIBUTE_BARE:
                         case TAPE_ATTRIBUTE_HOT:
                         case TAPE_ATTRIBUTE_COLD:
@@ -8468,7 +8469,8 @@ static bool tape_cc_declaration(TapeCC* cc)
                         const uint32_t aggregate = (uint32_t)(cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_RECORD) & (cc->init_runtime ^ 1u);
                         const uint32_t constant = (uint32_t)((element & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_BASE_QUALIFIERS)) == BUSTER_TAPE_TYPE_CONST);
                         cc->bindings[name].sym |= constant * (scalar | aggregate) * BUSTER_TAPE_LOCAL_CONST_ZERO |
-                                                  constant * BUSTER_TAPE_LOCAL_CONST_KNOWN;
+                                                  constant * BUSTER_TAPE_LOCAL_CONST_KNOWN |
+                                                  constant * (cc->init_runtime ^ 1u) * BUSTER_TAPE_LOCAL_CONST_FOLDED;
                     }
                 }
             }
@@ -8783,7 +8785,7 @@ static uint32_t tape_cc_condition(TapeCC* cc)
                         ((cls >= TAPE_CLASS_I32 && cls <= TAPE_CLASS_U64) || cls == TAPE_CLASS_PTR) &&
                         tape_cc_class(cc, y->type) == cls &&
                         (x->type == y->type || (cls != TAPE_CLASS_PTR && x->type < BUSTER_TAPE_ENUM_HANDLE && y->type < BUSTER_TAPE_ENUM_HANDLE) ||
-                         (cls == TAPE_CLASS_PTR && (x->type & ~BUSTER_TAPE_TYPE_CONST) == (y->type & ~BUSTER_TAPE_TYPE_CONST))))
+                         (cls == TAPE_CLASS_PTR && (x->type & BUSTER_TAPE_TYPE_DEPTH) == 1u && (x->type & ~BUSTER_TAPE_TYPE_CONST) == (y->type & ~BUSTER_TAPE_TYPE_CONST))))
                     {
                         const bool wide = tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE);
                         const bool is_signed = tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED);
@@ -8867,7 +8869,7 @@ static uint32_t tape_cc_condition(TapeCC* cc)
                              ((mcls >= TAPE_CLASS_I32 && mcls <= TAPE_CLASS_U64) || mcls == TAPE_CLASS_PTR) &&
                              tape_cc_class(cc, y->type) == mcls &&
                              (mtype == y->type || (mcls != TAPE_CLASS_PTR && mtype < BUSTER_TAPE_ENUM_HANDLE && y->type < BUSTER_TAPE_ENUM_HANDLE) ||
-                              (mcls == TAPE_CLASS_PTR && (mtype & ~BUSTER_TAPE_TYPE_CONST) == (y->type & ~BUSTER_TAPE_TYPE_CONST))))
+                              (mcls == TAPE_CLASS_PTR && (mtype & BUSTER_TAPE_TYPE_DEPTH) == 1u && (mtype & ~BUSTER_TAPE_TYPE_CONST) == (y->type & ~BUSTER_TAPE_TYPE_CONST))))
                     {
                         const bool wide = tape_class_in(mcls, BUSTER_TAPE_CLASSES_WIDE);
                         const bool is_signed = tape_class_in(mcls, BUSTER_TAPE_CLASSES_SIGNED);
@@ -10654,6 +10656,7 @@ static void tape_cc_return_value(TapeCC* cc)
     cc->pos += 1;
     cc->stack_arm = false;
     cc->slot_regs = 0;
+    cc->stack_cast = false;
     if (__builtin_expect(cc->function_noreturn, 0))
     {
         // A noreturn function's return, wherever it is (-Winvalid-noreturn, #3820).
@@ -10734,7 +10737,11 @@ static void tape_cc_return_value(TapeCC* cc)
         // The address of an object in this frame (`&x`, a parameter's, a compound literal's, a local array's decay), or a
         // conditional with one as an arm (cc->stack_arm): clang's -Wreturn-stack-address (#4331). A pointer's conversion or
         // arithmetic keeps the address, so it is the same test.
-        if (__builtin_expect(result_class == TAPE_CLASS_PTR && (cc->stack_arm || cc->slot_regs != 0 || v->kind == TAPE_VALUE_ADDR_LOCAL || (v->kind == TAPE_VALUE_LOCAL && tape_cc_class(cc, v->type) == TAPE_CLASS_ARRAY)), 0))
+        // (An integer's return of one, `return (long)&x;`, is clang's too, #4730.)
+        if (__builtin_expect((result_class == TAPE_CLASS_PTR || result_class == TAPE_CLASS_I64 || result_class == TAPE_CLASS_U64) &&
+                                 (cc->stack_arm || (cc->stack_cast && (cc->last & BUSTER_TAPE_LAST_CAST) != 0) ||
+                                  (result_class == TAPE_CLASS_PTR && cc->slot_regs != 0) || v->kind == TAPE_VALUE_ADDR_LOCAL ||
+                                  (v->kind == TAPE_VALUE_LOCAL && tape_cc_class(cc, v->type) == TAPE_CLASS_ARRAY)), 0))
         {
             tape_cc_bail_warning(cc, "the address of stack memory returned (-Wreturn-stack-address)");
         }
@@ -11085,7 +11092,7 @@ static __attribute__((noinline)) void tape_cc_for_head(TapeCC* cc)
                         ((cls >= TAPE_CLASS_I32 && cls <= TAPE_CLASS_U64) || cls == TAPE_CLASS_PTR) &&
                         tape_cc_class(cc, y->type) == cls &&
                         (x->type == y->type || (cls != TAPE_CLASS_PTR && x->type < BUSTER_TAPE_ENUM_HANDLE && y->type < BUSTER_TAPE_ENUM_HANDLE) ||
-                         (cls == TAPE_CLASS_PTR && (x->type & ~BUSTER_TAPE_TYPE_CONST) == (y->type & ~BUSTER_TAPE_TYPE_CONST))))
+                         (cls == TAPE_CLASS_PTR && (x->type & BUSTER_TAPE_TYPE_DEPTH) == 1u && (x->type & ~BUSTER_TAPE_TYPE_CONST) == (y->type & ~BUSTER_TAPE_TYPE_CONST))))
                     {
                         const bool wide = tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE);
                         const bool is_signed = tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED);
