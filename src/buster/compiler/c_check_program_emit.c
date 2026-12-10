@@ -8258,6 +8258,66 @@ static bool check_program_sections(CheckProgramCode* code, const CheckProgram* p
             code->link.symbols.flags[symbol] = (uint8_t)((code->link.symbols.flags[symbol] & ~BUSTER_LINK_SYMBOL_BINDING) | BUSTER_LINK_SYMBOL_GLOBAL);
         }
     }
+    // An undefined global the unit defines but whose external name no atom defines and no fixup refers to is a call
+    // of an always_inline C99 inline definition Tier 0 spliced (#4700): its body is the unit's, inlined at every
+    // call, and a C99 inline definition emits no external definition of its own. Its -c object omits the name, as
+    // clang's does, so the executable's link drops it too: unnamed and weak, as the asm names above and the
+    // forwarded labels are, rather than binding refusing a name nothing refers to. A name the unit only declares
+    // keeps its binding here, referred or folded away (`!!f`): the kept links need it defined somewhere in the
+    // link, as check_units_keep_required has it, and one a fixup refers to fails in binding where nothing defines
+    // it, as in an object link. A section group's signature is kept the same way, as the object writer names it
+    // without a relocation.
+    if (valid)
+    {
+        const uint64_t referred_mark = output->length;
+        uint8_t* const referred = BUSTER_ARENA_PUSH_ARRAY(output, uint8_t, link->symbols.count);
+        uint8_t* const defined = referred != NULL ? BUSTER_ARENA_PUSH_ARRAY(output, uint8_t, (uint64_t)program->object_count + 1) : NULL;
+        valid = referred != NULL && defined != NULL;
+        code->status = valid ? code->status : CHECK_PROGRAM_RESOURCE;
+        if (valid)
+        {
+            memset(referred, 0, link->symbols.count);
+            check_program_defined_objects(program, defined);
+            // The definitions selection left out (an inlined-away inline definition's body is no selected body):
+            // any defining or tentative declaration token of the object is the unit's definition of it.
+            for (uint32_t token = 0; token < program->input->token_count; token += 1)
+            {
+                const uint32_t object = program->input->objects[token];
+                const uint8_t bits = program->input->declaration_bits[token];
+                if (object != 0 && object <= program->object_count &&
+                    (bits & (BUSTER_CHECK_BITS_DEFINED | BUSTER_CHECK_BITS_TENTATIVE)) != 0)
+                {
+                    defined[object] = 1;
+                }
+            }
+            for (FixupId f = 1; f < link->fixups.count; f += 1)
+            {
+                const SymbolId target = link->fixups.target[f];
+                referred[target < link->symbols.count ? target : 0] = 1;
+            }
+            for (uint32_t g = 1; g < link->groups.count; g += 1)
+            {
+                const SymbolId signature = link->groups.data[g].signature;
+                referred[signature < link->symbols.count ? signature : 0] = 1;
+            }
+            for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
+            {
+                const uint32_t object = symbol <= program->symbol_count ? program->symbol_objects[symbol - 1] : 0;
+                const bool dropped = link->symbols.name[symbol] != 0 && link->symbols.atom[symbol] == 0 && object != 0 &&
+                                     object <= program->object_count && defined[object] != 0 &&
+                                     link->symbols.source[symbol] == BUSTER_LINK_SOURCE_NONE &&
+                                     (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_GLOBAL && referred[symbol] == 0;
+                if (dropped)
+                {
+                    link->symbols.name[symbol] = 0;
+                    link->symbols.value[symbol] = 0;
+                    link->symbols.size[symbol] = 0;
+                    link->symbols.flags[symbol] = BUSTER_LINK_SYMBOL_WEAK | BUSTER_LINK_SYMBOL_NOTYPE;
+                }
+            }
+            arena_pop_to(output, referred_mark);
+        }
+    }
     return valid;
 }
 #endif
