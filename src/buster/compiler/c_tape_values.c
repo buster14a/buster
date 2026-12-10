@@ -1448,8 +1448,6 @@ static bool tape_cc_designator_known(const TapeCC* cc, const TapeValue* v)
     return (cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_FUNCTION) && !string && !weak;
 }
 
-static __attribute__((noinline)) uint32_t tape_cc_decay_slow(TapeCC* cc, TapeValue* v, uint32_t cls);
-
 // A value about to be a truth, decayed: an array's or a function's designator there is -Wpointer-bool-conversion's.
 static inline uint32_t tape_cc_decay_truth(TapeCC* cc, TapeValue* v)
 {
