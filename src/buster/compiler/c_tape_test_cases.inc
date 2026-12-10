@@ -7968,3 +7968,9 @@
         .source_path = "tests/tape/string-plus-char/controls.c",
         .loud = true,
     },
+    {
+        .name = "an argument that is one macro call nested 200 deep, handed down by range (#4369)",
+        .argument = 5,
+        .expected = 45,
+        .source_path = "tests/tape/nested-macros/deep-id.c",
+    },
