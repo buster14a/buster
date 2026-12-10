@@ -1245,8 +1245,8 @@ static uint8_t* tape_dwarf_enum_write(TapeCC* cc, uint8_t* p, const TapeDwarfEnu
         const TapeDwarfEnumerator* const enumerator = dw->enumerators + e->first + i;
         p[0] = (uint8_t)(is_unsigned ? TAPE_DW_ENUMERATOR_UNSIGNED : TAPE_DW_ENUMERATOR);
         p = tape_dwarf_name(cc, p + 1, enumerator->ident);
-        // (A value past 55 bits is written the long way: ten bytes.)
-        const bool small = enumerator->value > -(INT64_C(1) << 54) && enumerator->value < (INT64_C(1) << 54);
+        // (A value past 55 bits is written the long way: ten bytes. An unsigned enum's past INT64_MAX, #4252, is one.)
+        const bool small = is_unsigned ? (uint64_t)enumerator->value < (UINT64_C(1) << 54) : enumerator->value > -(INT64_C(1) << 54) && enumerator->value < (INT64_C(1) << 54);
         if (small)
         {
             p = is_unsigned ? tape_dwarf_uleb(p, (uint64_t)enumerator->value) : tape_dwarf_sleb(p, enumerator->value);
