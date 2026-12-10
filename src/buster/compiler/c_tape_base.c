@@ -582,10 +582,34 @@ static const TapeKeyword tape_keywords[] = {
 
 // Pre-mapped persistent spans owned by a per-lane CTapeLaneCache (NULL on single-unit compiles): eliminates
 // per-unit mmap/munmap and page faults across multi-file compiles while preserving full virtual table capacities.
+#define BUSTER_TAPE_CACHE_FRONT_MACROS_CAP     4608u
+#define BUSTER_TAPE_CACHE_FRONT_BODY_CAP       36864u
+#define BUSTER_TAPE_CACHE_FRONT_PARAM_CAP      8192u
+#define BUSTER_TAPE_CACHE_FRONT_INFOS_CAP      320u
+#define BUSTER_TAPE_CACHE_FRONT_NAMES_CAP      73728u
+#define BUSTER_TAPE_CACHE_FRONT_NUMBERS_CAP    4096u
+#define BUSTER_TAPE_CACHE_FRONT_STRINGS_CAP    4096u
+#define BUSTER_TAPE_CACHE_FRONT_STRBYTES_CAP   131072u
+#define BUSTER_TAPE_CACHE_FRONT_INFO_PATHS_CAP 1024u
+#define BUSTER_TAPE_CACHE_FRONT_INCLUDES_CAP   128u
+
 typedef struct TapeLaneSpans TapeLaneSpans;
 struct TapeLaneSpans
 {
     uint8_t* front_span;
+    void* front_macros;
+    uint8_t* front_body_kinds;
+    uint8_t* front_body_flags;
+    uint32_t* front_body_data;
+    uint32_t* front_body_spell;
+    uint32_t* front_param_ids;
+    void* front_infos;
+    uint8_t* front_names;
+    void* front_numbers;
+    void* front_strings;
+    uint8_t* front_string_bytes;
+    uint32_t* front_info_paths;
+    void* front_includes;
     void* ident_span;
     void* ident_aside;
     uint32_t* ident_slot_of;
@@ -605,7 +629,6 @@ struct TapeLaneSpans
     uint32_t* tags;
     uint32_t* tag_marks;
     uint32_t* frame_idents;
-    uint8_t* attribute_actions;
     uint32_t* globals;
     void* types;
     uint8_t* type_classes;
@@ -621,7 +644,7 @@ struct TapeLaneSpans
     void* undo;
     void* controls;
     void* labels;
-    uint16_t* label_indices;
+    uint32_t* label_idents;
     void* label_refs;
     void* cases;
     void* f80_values;
@@ -733,8 +756,15 @@ static inline const char* tape_request_main_name(const CTapeRequest* request)
 
 static bool tape_arena_init(TapeArena* arena, uint64_t bytes)
 {
-    void* const base = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    const bool ok = base != MAP_FAILED;
+    // Reserve with PROT_NONE then mprotect RW so seccomp/RLIMIT resource contracts (tests/arena/resources.c)
+    // fail cleanly to the full pipeline on PROT_NONE or mprotect(RW) refusal when plain -c uses lean_arenas (#4637).
+    void* const base = mmap(NULL, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    bool ok = base != MAP_FAILED;
+    if (ok && mprotect(base, bytes, PROT_READ | PROT_WRITE) != 0)
+    {
+        (void)munmap(base, bytes);
+        ok = false;
+    }
     arena->base = ok ? (uint8_t*)base : NULL;
     arena->size = ok ? bytes : 0;
     arena->used = 0;
@@ -760,6 +790,9 @@ static void tape_arena_destroy(TapeArena* arena)
     arena->base = NULL;
     arena->size = 0;
     arena->used = 0;
+    arena->small_base = NULL;
+    arena->small_size = 0;
+    arena->small_used = 0;
 }
 
 // The way the compile's spans are given huge pages, read at the first span that asks (BUSTER_TAPE_HUGE_UNREAD).
@@ -1380,8 +1413,8 @@ static inline __attribute__((always_inline)) const TapeSlot* tape_ident_find_slo
         const uint32_t mask = idents->mask;
         const uint32_t at = tape_ident_name_hash(first32, text, length) & mask & ~1u;
         const TapeSlot* const pair = idents->slots + at;
-        const uint32_t d0 = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
-        const uint32_t d1 = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) | (pair[1].length ^ length);
+        const uint32_t d0 = ((uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(key, _mm_loadu_si128((const __m128i*)pair[0].name))) ^ 0xffffu) | (pair[0].length ^ length);
+        const uint32_t d1 = ((uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(key, _mm_loadu_si128((const __m128i*)pair[1].name))) ^ 0xffffu) | (pair[1].length ^ length);
         if (d0 == 0 && (length <= 16u || memcmp(idents->bytes + pair[0].text + 16u, text + 16u, length - 16u) == 0))
         {
             result = pair;
@@ -1779,5 +1812,23 @@ static void tape_pipe_refill(Tape* view, uint32_t keep);
 static bool tape_front_lex_raw_func(Tape* tape, uint32_t rf_idx, uint8_t* out_kinds, uint32_t* out_data, uint32_t max_tokens, uint32_t* out_count);
 // The same for the generator's view of a piped tape (Tape.pipe), served on the front's thread when running.
 static bool tape_pipe_lex_raw_func(Tape* view, uint32_t rf_idx, uint8_t* out_kinds, uint32_t* out_data, uint32_t max_tokens, uint32_t* out_count);
+
+// Position-independent inline assembly template cache (alignment == 1, zero fixups). Persists across units in
+// CTapeLaneCache so multi-unit builds (musl) assemble syscall/atomic templates once per lane instead of per TU (#4637).
+#define BUSTER_TAPE_ASM_CACHE 128u
+#define BUSTER_TAPE_ASM_CACHE_BYTES 32768u
+
+typedef struct TapeAsmCache TapeAsmCache;
+struct TapeAsmCache
+{
+    uint32_t text_hash[BUSTER_TAPE_ASM_CACHE] __attribute__((aligned(64)));
+    uint32_t text[BUSTER_TAPE_ASM_CACHE];
+    uint32_t text_length[BUSTER_TAPE_ASM_CACHE];
+    uint32_t code[BUSTER_TAPE_ASM_CACHE];
+    uint32_t code_size[BUSTER_TAPE_ASM_CACHE];
+    uint32_t count;
+    uint32_t used;
+    uint8_t pool[BUSTER_TAPE_ASM_CACHE_BYTES];
+};
 
 #endif

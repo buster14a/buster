@@ -480,6 +480,10 @@ struct CTapeRequest
     // Optional per-lane persistent cache (c_tape_lane_cache_create): reuses arena pages, predefines, header files,
     // and sound preamble snapshots across multi-file units on the same lane. NULL for single-unit compiles.
     CTapeLaneCache* lane_cache;
+    // Optional lazy include-search setup (#4637): when `directories == NULL`, called on first #include so units
+    // without includes skip directory probing at startup.
+    bool (*prepare_search)(void* context, const char* const** directories, const uint8_t** directory_system, uint32_t* directory_count, uint32_t* angled_first);
+    void* search_context;
     // The -Wall variant's (c_tape_w.c, #4250): the families of warnings the command turns on, the full pipeline's own
     // verdict for each (BUSTER_C_TAPE_WALL_*); the variant leaves a unit for those alone. (Last, so that the fields the
     // other units read keep their places.)
