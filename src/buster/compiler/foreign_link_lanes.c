@@ -113,12 +113,20 @@ struct ForeignLinkLanes
     uint64_t bounds_copy_bytes;
     // Parallel copy-relocation marking bitmap and fused check state.
     SymbolId global_sym_begin;
-    SymbolId lane_min_special[BUSTER_LANE_MAX_COUNT];
-    SymbolId lane_max_special[BUSTER_LANE_MAX_COUNT];
+    SymbolId lane_min_local_special[BUSTER_LANE_MAX_COUNT];
+    SymbolId lane_max_local_special[BUSTER_LANE_MAX_COUNT];
+    SymbolId lane_min_global_special[BUSTER_LANE_MAX_COUNT];
+    SymbolId lane_max_global_special[BUSTER_LANE_MAX_COUNT];
     SymbolId min_special_sym;
     SymbolId max_special_sym;
+    SymbolId min_local_special;
+    SymbolId max_local_special;
+    SymbolId min_global_special;
+    SymbolId max_global_special;
     uint32_t* special_bits;
     uint32_t* shared_func_bits;
+    ImportFixupObjSpecial* reloc_obj_special;
+    uint8_t* reloc_obj_special_state;
     bool prepare_ok;
     bool sym_check_failed[BUSTER_LANE_MAX_COUNT];
     bool reloc_checked[BUSTER_LANE_MAX_COUNT];
@@ -133,6 +141,9 @@ struct ForeignLinkLanes
     uint64_t export_marked_any[BUSTER_LANE_MAX_COUNT];
     uint32_t export_counts[BUSTER_LANE_MAX_COUNT];
     // For each undefined symbol, the ordinal of its first typed reference.
+    ForeignUntypedUndefs lane_untyped[BUSTER_LANE_MAX_COUNT];
+    ForeignUntypedUndefs untyped;
+    uint32_t first_typed_small[8];
     uint32_t* first_typed;
     // The debug sections' plan, when the output keeps them (foreign_debug.c).
     ForeignDebugPlan debug_plan;
@@ -167,11 +178,11 @@ static void foreign_link_names_lanes(ForeignLinkLanes* state)
         if (at + 16 < range.end)
         {
             const uint32_t pf = (uint32_t)names->order[at + 16];
-            __builtin_prefetch(&names->resolution[pf], 0, 0);
-            __builtin_prefetch(&names->winner[pf], 0, 0);
-            __builtin_prefetch(&names->visibility[pf], 0, 0);
-            __builtin_prefetch(&names->flags[pf], 0, 0);
-            __builtin_prefetch(&names->definitions[pf], 0, 0);
+            __builtin_prefetch(&names->resolution[pf], 0, 3);
+            __builtin_prefetch(&names->winner[pf], 0, 3);
+            __builtin_prefetch(&names->visibility[pf], 0, 3);
+            __builtin_prefetch(&names->flags[pf], 0, 3);
+            __builtin_prefetch(&names->definitions[pf], 0, 3);
         }
         const uint32_t name = (uint32_t)names->order[at];
         const ForeignLinkName decision = foreign_link_decide_name(output, foreign, build->required, &build->bounds, build->kind, build->defer_undefined, (uint32_t)name);
@@ -224,21 +235,35 @@ static void foreign_link_names_lanes(ForeignLinkLanes* state)
         view.symbols.capacity = (uint32_t)(state->symbol_base[lane] + state->kept[lane]);
         view.atoms.count = (uint32_t)state->atom_base[lane];
         view.atoms.capacity = (uint32_t)(state->atom_base[lane] + state->commons[lane]);
+        ForeignUntypedUndefs lane_untyped = { .min_sym = UINT32_MAX };
         failed_at = UINT32_MAX;
         for (uint64_t at = range.begin; at < range.end; at += 1)
         {
             if (at + 16 < range.end)
             {
                 const uint32_t pf = (uint32_t)names->order[at + 16];
-                __builtin_prefetch(&names->bytes[pf], 0, 0);
-                __builtin_prefetch(&names->length[pf], 0, 0);
-                __builtin_prefetch(&names->hash[pf], 0, 0);
+                __builtin_prefetch(&names->bytes[pf], 0, 3);
+                __builtin_prefetch(&names->length[pf], 0, 3);
+                __builtin_prefetch(&names->hash[pf], 0, 3);
+                __builtin_prefetch(&output->names[pf], 1, 3);
+                const AtomId pf_atom = state->decisions[at + 16].atom;
+                if (pf_atom != 0)
+                {
+                    __builtin_prefetch(&output->link.atoms.size[pf_atom], 0, 3);
+                    __builtin_prefetch(&output->link.atoms.class[pf_atom], 0, 3);
+                }
             }
             const uint32_t name = (uint32_t)names->order[at];
             const ForeignLinkName* decision = &state->decisions[at];
             const bool added = !decision->kept || foreign_link_add_name(&view, output, foreign, (uint32_t)name, decision) == FOREIGN_LINK_ERROR_NONE;
+            if (decision->kept && added && decision->source == BUSTER_LINK_SOURCE_NONE &&
+                (decision->flags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_NOTYPE)
+            {
+                foreign_link_record_untyped(&lane_untyped, output->names[name]);
+            }
             failed_at = !added && failed_at == UINT32_MAX ? (uint32_t)at : failed_at;
         }
+        state->lane_untyped[lane] = lane_untyped;
         const bool placed = view.names.count == view.names.capacity && view.symbols.count == view.symbols.capacity && view.atoms.count == view.atoms.capacity;
         state->failed_at[lane] = failed_at == UINT32_MAX && !placed ? (uint32_t)range.begin : failed_at;
     }
@@ -262,6 +287,46 @@ static void foreign_link_names_lanes(ForeignLinkLanes* state)
             output->link.names.count = (uint32_t)(state->name_base[lanes - 1] + state->kept[lanes - 1]);
             output->link.symbols.count = (uint32_t)(state->symbol_base[lanes - 1] + state->kept[lanes - 1]);
             output->link.atoms.count = (uint32_t)(state->atom_base[lanes - 1] + state->commons[lanes - 1]);
+            ForeignUntypedUndefs total_untyped = { .min_sym = UINT32_MAX };
+            for (uint32_t other = 0; other < lanes; other += 1)
+            {
+                const ForeignUntypedUndefs* lu = &state->lane_untyped[other];
+                if (lu->count != 0)
+                {
+                    const uint32_t copy_n = lu->count < 8 ? lu->count : 8;
+                    for (uint32_t k = 0; k < copy_n && total_untyped.count + k < 8; k += 1)
+                    {
+                        total_untyped.syms[total_untyped.count + k] = lu->syms[k];
+                    }
+                    total_untyped.count += lu->count;
+                    if (lu->min_sym < total_untyped.min_sym)
+                    {
+                        total_untyped.min_sym = lu->min_sym;
+                    }
+                    if (lu->max_sym > total_untyped.max_sym)
+                    {
+                        total_untyped.max_sym = lu->max_sym;
+                    }
+                }
+            }
+            state->untyped = total_untyped;
+            state->first_typed = 0;
+            if (total_untyped.count != 0 && total_untyped.count <= 8)
+            {
+                for (uint32_t k = 0; k < total_untyped.count; k += 1)
+                {
+                    state->first_typed_small[k] = UINT32_MAX;
+                }
+            }
+            else if (total_untyped.count > 8)
+            {
+                const uint64_t span = (uint64_t)(total_untyped.max_sym - total_untyped.min_sym) + 1;
+                state->first_typed = BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint32_t, span);
+                if (state->first_typed == 0)
+                {
+                    build->result.error = FOREIGN_LINK_ERROR_MEMORY;
+                }
+            }
         }
     }
 }
@@ -272,29 +337,66 @@ static void foreign_link_maps_lanes(ForeignLinkLanes* state)
     ForeignLinkBuild* build = state->build;
     ForeignLink* output = build->output;
     const Foreign* foreign = build->foreign;
-    uint32_t* first_typed = state->first_typed;
-    const Range64 symbols = lane_range(output->link.symbols.count);
-    for (uint64_t symbol = symbols.begin; symbol < symbols.end; symbol += 1)
+    const ForeignUntypedUndefs* untyped = &state->untyped;
+    if (untyped->count == 0)
     {
-        first_typed[symbol] = UINT32_MAX;
-    }
-    lane_sync();
-    const Range64 range = lane_range(foreign->object_count > 1 ? foreign->object_count - 1 : 0);
-    for (uint64_t at = range.begin; at < range.end; at += 1)
-    {
-        foreign_link_map_object(output, foreign, (uint32_t)at + 1, first_typed);
-    }
-    lane_sync();
-    for (uint64_t symbol = symbols.begin; symbol < symbols.end; symbol += 1)
-    {
-        const uint32_t reference = first_typed[symbol];
-        if (reference != UINT32_MAX)
+        const Range64 range = lane_range(foreign->object_count > 1 ? foreign->object_count - 1 : 0);
+        for (uint64_t at = range.begin; at < range.end; at += 1)
         {
-            const ForeignRound* round = foreign_symbol_round(foreign, reference);
-            output->link.symbols.flags[symbol] |= ELF64_ST_TYPE(round->symbols.info[reference - round->first_symbol]);
+            foreign_link_map_object(output, foreign, (uint32_t)at + 1, 0, untyped);
         }
+        lane_sync();
     }
-    lane_sync();
+    else if (untyped->count <= 8)
+    {
+        const Range64 range = lane_range(foreign->object_count > 1 ? foreign->object_count - 1 : 0);
+        for (uint64_t at = range.begin; at < range.end; at += 1)
+        {
+            foreign_link_map_object(output, foreign, (uint32_t)at + 1, state->first_typed_small, untyped);
+        }
+        lane_sync();
+        if (lane_index() == 0)
+        {
+            for (uint32_t k = 0; k < untyped->count; k += 1)
+            {
+                const uint32_t reference = state->first_typed_small[k];
+                if (reference != UINT32_MAX)
+                {
+                    const ForeignRound* round = foreign_symbol_round(foreign, reference);
+                    output->link.symbols.flags[untyped->syms[k]] |= ELF64_ST_TYPE(round->symbols.info[reference - round->first_symbol]);
+                }
+            }
+        }
+        lane_sync();
+    }
+    else
+    {
+        uint32_t* first_typed = state->first_typed;
+        const SymbolId min_sym = untyped->min_sym;
+        const uint64_t span = (uint64_t)(untyped->max_sym - min_sym) + 1;
+        const Range64 span_range = lane_range(span);
+        for (uint64_t idx = span_range.begin; idx < span_range.end; idx += 1)
+        {
+            first_typed[idx] = UINT32_MAX;
+        }
+        lane_sync();
+        const Range64 range = lane_range(foreign->object_count > 1 ? foreign->object_count - 1 : 0);
+        for (uint64_t at = range.begin; at < range.end; at += 1)
+        {
+            foreign_link_map_object(output, foreign, (uint32_t)at + 1, first_typed, untyped);
+        }
+        lane_sync();
+        for (uint64_t idx = span_range.begin; idx < span_range.end; idx += 1)
+        {
+            const uint32_t reference = first_typed[idx];
+            if (reference != UINT32_MAX)
+            {
+                const ForeignRound* round = foreign_symbol_round(foreign, reference);
+                output->link.symbols.flags[min_sym + (SymbolId)idx] |= ELF64_ST_TYPE(round->symbols.info[reference - round->first_symbol]);
+            }
+        }
+        lane_sync();
+    }
 }
 
 static bool foreign_link_reloc_splittable(const ForeignLink* output, const ForeignObject* input, uint32_t id, uint32_t target, uint64_t size, const uint8_t* duplicate, uint32_t lanes,
@@ -621,8 +723,10 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
         }
     }
     bool sym_ok = state->prepare_ok;
-    SymbolId lane_min_spec = UINT32_MAX;
-    SymbolId lane_max_spec = 0;
+    SymbolId lane_min_local = UINT32_MAX;
+    SymbolId lane_max_local = 0;
+    SymbolId lane_min_global = UINT32_MAX;
+    SymbolId lane_max_global = 0;
     if (state->prepare_ok)
     {
         if (state->copied != 0)
@@ -639,31 +743,48 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
         {
             bool globals_nonlocal = true;
             const LinkError sym_err = link_check_symbols_and_mark_special(&output->link, state->special_bits, state->shared_func_bits, qr.begin, qr.end,
-                                                                          state->global_sym_begin, &globals_nonlocal, &lane_min_spec, &lane_max_spec);
+                                                                          state->global_sym_begin, &globals_nonlocal,
+                                                                          &lane_min_local, &lane_max_local, &lane_min_global, &lane_max_global);
             sym_ok = sym_err == LINK_ERROR_NONE && globals_nonlocal;
         }
     }
     state->sym_check_failed[lane] = !sym_ok;
-    state->lane_min_special[lane] = lane_min_spec;
-    state->lane_max_special[lane] = lane_max_spec;
+    state->lane_min_local_special[lane] = lane_min_local;
+    state->lane_max_local_special[lane] = lane_max_local;
+    state->lane_min_global_special[lane] = lane_min_global;
+    state->lane_max_global_special[lane] = lane_max_global;
     lane_sync();
     if (lane == 0)
     {
-        SymbolId min_special_sym = UINT32_MAX;
-        SymbolId max_special_sym = 0;
+        SymbolId min_local = UINT32_MAX;
+        SymbolId max_local = 0;
+        SymbolId min_global = UINT32_MAX;
+        SymbolId max_global = 0;
         for (uint32_t l = 0; l < lanes; l += 1)
         {
-            if (state->lane_min_special[l] < min_special_sym)
+            if (state->lane_min_local_special[l] < min_local)
             {
-                min_special_sym = state->lane_min_special[l];
+                min_local = state->lane_min_local_special[l];
             }
-            if (state->lane_max_special[l] > max_special_sym)
+            if (state->lane_max_local_special[l] > max_local)
             {
-                max_special_sym = state->lane_max_special[l];
+                max_local = state->lane_max_local_special[l];
+            }
+            if (state->lane_min_global_special[l] < min_global)
+            {
+                min_global = state->lane_min_global_special[l];
+            }
+            if (state->lane_max_global_special[l] > max_global)
+            {
+                max_global = state->lane_max_global_special[l];
             }
         }
-        state->min_special_sym = min_special_sym;
-        state->max_special_sym = max_special_sym;
+        state->min_local_special = min_local;
+        state->max_local_special = max_local;
+        state->min_global_special = min_global;
+        state->max_global_special = max_global;
+        state->min_special_sym = min_local < min_global ? min_local : min_global;
+        state->max_special_sym = max_local > max_global ? max_local : max_global;
         if (!foreign_link_build_reloc_tasks(state, lanes))
         {
             build->result.error = FOREIGN_LINK_ERROR_MEMORY;
@@ -711,6 +832,10 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
             .copied = state->copied,
             .min_special_sym = state->min_special_sym,
             .max_special_sym = state->max_special_sym,
+            .min_local_special = state->min_local_special,
+            .max_local_special = state->max_local_special,
+            .min_global_special = state->min_global_special,
+            .max_global_special = state->max_global_special,
             .obj_special_count = 9,
             .atomic_copied = true,
         };
@@ -725,10 +850,37 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
             {
                 if (active_check != 0 && cached_obj != task->object)
                 {
-                    const ForeignObject* c_in = &foreign->objects[task->object];
-                    const ImportObject* c_obj = &output->objects[task->object];
-                    import_fixup_check_for_object(active_check, c_obj->symbols, c_in->symbols.count, &cached_check);
-                    cached_obj = task->object;
+                    const uint32_t obj = task->object;
+                    if (state->reloc_obj_special_state != 0 && __atomic_load_n(&state->reloc_obj_special_state[obj], __ATOMIC_ACQUIRE) == 2)
+                    {
+                        const ImportFixupObjSpecial* sp = &state->reloc_obj_special[obj];
+                        cached_check = check;
+                        cached_check.obj_special_count = sp->count;
+                        cached_check.obj_special_shared_func = sp->shared_func;
+                        cached_check.obj_special_scanned = 1;
+                        for (uint32_t k = 0; k < 8; k += 1)
+                        {
+                            cached_check.obj_special_sym[k] = sp->sym[k];
+                        }
+                    }
+                    else
+                    {
+                        const ForeignObject* c_in = &foreign->objects[obj];
+                        const ImportObject* c_obj = &output->objects[obj];
+                        import_fixup_check_for_object(active_check, c_obj->symbols, c_in->first_global, c_in->symbols.count, &cached_check);
+                        if (state->reloc_obj_special_state != 0 && __atomic_exchange_n(&state->reloc_obj_special_state[obj], 1, __ATOMIC_ACQ_REL) == 0)
+                        {
+                            ImportFixupObjSpecial* sp = &state->reloc_obj_special[obj];
+                            sp->count = (uint8_t)cached_check.obj_special_count;
+                            sp->shared_func = cached_check.obj_special_shared_func;
+                            for (uint32_t k = 0; k < 8; k += 1)
+                            {
+                                sp->sym[k] = cached_check.obj_special_sym[k];
+                            }
+                            __atomic_store_n(&state->reloc_obj_special_state[obj], 2, __ATOMIC_RELEASE);
+                        }
+                    }
+                    cached_obj = obj;
                 }
                 const ImportFixupCheck* task_check = active_check != 0 ? &cached_check : 0;
                 if (task->slice_total > 1)
@@ -873,7 +1025,6 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
                 }
                 else if (obj_id < first)
                 {
-                    all_checked = false;
                     ForeignLink view_output = *output;
                     Link* view = &view_output.link;
                     view->fixups.count = (uint32_t)base_task->fixup_begin;
@@ -881,8 +1032,47 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
                     view->fixups.wide_count = (uint32_t)base_task->wide_begin;
                     view->fixups.wide_capacity = (uint32_t)(base_task->wide_begin + section_wide_cap);
                     view->error = LINK_ERROR_NONE;
-                    const ImportResult imported = foreign_link_relocations_range(&view_output, foreign, obj_id, base_task->reloc_begin, base_task->reloc_begin + 1,
-                                                                                 foreign->path, scratch.arena);
+                    bool slice_checked = false;
+                    const ImportFixupCheck* active_serial_check = 0;
+                    ImportFixupCheck serial_check = { 0 };
+                    if (state->prepare_ok)
+                    {
+                        const ImportFixupCheck base_serial = {
+                            .special_bits = state->special_bits,
+                            .shared_func_bits = state->shared_func_bits,
+                            .sym_flags = output->link.symbols.flags,
+                            .sym_source = output->link.symbols.source,
+                            .copied = state->copied,
+                            .min_special_sym = state->min_special_sym,
+                            .max_special_sym = state->max_special_sym,
+                            .min_local_special = state->min_local_special,
+                            .max_local_special = state->max_local_special,
+                            .min_global_special = state->min_global_special,
+                            .max_global_special = state->max_global_special,
+                            .obj_special_count = 9,
+                            .atomic_copied = false,
+                        };
+                        if (state->reloc_obj_special_state != 0 && state->reloc_obj_special_state[obj_id] == 2)
+                        {
+                            const ImportFixupObjSpecial* sp = &state->reloc_obj_special[obj_id];
+                            serial_check = base_serial;
+                            serial_check.obj_special_count = sp->count;
+                            serial_check.obj_special_shared_func = sp->shared_func;
+                            serial_check.obj_special_scanned = 1;
+                            for (uint32_t k = 0; k < 8; k += 1)
+                            {
+                                serial_check.obj_special_sym[k] = sp->sym[k];
+                            }
+                        }
+                        else
+                        {
+                            import_fixup_check_for_object(&base_serial, output->objects[obj_id].symbols, input->first_global, input->symbols.count, &serial_check);
+                        }
+                        active_serial_check = &serial_check;
+                    }
+                    const ImportResult imported = foreign_link_relocations_range_checked(&view_output, foreign, obj_id, base_task->reloc_begin, base_task->reloc_begin + 1,
+                                                                                         foreign->path, active_serial_check, &slice_checked, scratch.arena);
+                    all_checked = all_checked && slice_checked;
                     const bool placed = imported.error == IMPORT_ERROR_NONE && view->fixups.count <= view->fixups.capacity &&
                                         view->fixups.wide_count <= view->fixups.wide_capacity;
                     if (imported.error != IMPORT_ERROR_NONE || !placed)
@@ -1423,9 +1613,9 @@ static void foreign_link_lane(void* argument)
         const Foreign* foreign = build->foreign;
         state->global_sym_begin = build->output->link.symbols.count;
         state->decisions = build->result.error == FOREIGN_LINK_ERROR_NONE ? BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, ForeignLinkName, foreign->names.count + 1) : 0;
-        state->first_typed = build->result.error == FOREIGN_LINK_ERROR_NONE ? BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint32_t, (uint64_t)build->output->link.symbols.capacity + 1) : 0;
+        state->first_typed = 0;
         state->reloc_obj_bytes = build->result.error == FOREIGN_LINK_ERROR_NONE ? BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint64_t, foreign->object_count + 1) : 0;
-        const bool allocated = state->decisions != 0 && state->first_typed != 0 && state->reloc_obj_bytes != 0;
+        const bool allocated = state->decisions != 0 && state->reloc_obj_bytes != 0;
         build->result.error = build->result.error == FOREIGN_LINK_ERROR_NONE && !allocated ? FOREIGN_LINK_ERROR_MEMORY : build->result.error;
         build->ends[FOREIGN_LINK_PHASE_SECTIONS] = foreign_now();
     }
@@ -1484,6 +1674,8 @@ static void foreign_link_lane(void* argument)
         const Foreign* foreign = build->foreign;
         state->special_bits = 0;
         state->shared_func_bits = 0;
+        state->reloc_obj_special = 0;
+        state->reloc_obj_special_state = 0;
         state->copied = 0;
         state->copied_words = 0;
         state->prepare_ok = false;
@@ -1496,15 +1688,24 @@ static void foreign_link_lane(void* argument)
             state->shared_func_bits = state->special_bits != 0 ? BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint32_t, words) : 0;
             const bool need_copied = runtime_kind_is_dynamic_executable(build->kind) && build->has_shared_names;
             state->copied = need_copied && state->shared_func_bits != 0 ? BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint32_t, words) : 0;
-            if (state->special_bits == 0 || state->shared_func_bits == 0 || (need_copied && state->copied == 0))
+            state->reloc_obj_special = foreign->object_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, ImportFixupObjSpecial, foreign->object_count) : 0;
+            state->reloc_obj_special_state = foreign->object_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint8_t, foreign->object_count) : 0;
+            const bool sp_ok = foreign->object_count == 0 || (state->reloc_obj_special != 0 && state->reloc_obj_special_state != 0);
+            if (state->special_bits == 0 || state->shared_func_bits == 0 || (need_copied && state->copied == 0) || !sp_ok)
             {
                 build->result.error = FOREIGN_LINK_ERROR_MEMORY;
                 state->special_bits = 0;
                 state->shared_func_bits = 0;
                 state->copied = 0;
+                state->reloc_obj_special = 0;
+                state->reloc_obj_special_state = 0;
             }
             else
             {
+                if (state->reloc_obj_special_state != 0)
+                {
+                    memset(state->reloc_obj_special_state, 0, foreign->object_count * sizeof(*state->reloc_obj_special_state));
+                }
                 state->copied_words = state->copied != 0 ? words : 0;
                 state->prepare_ok = true;
             }
@@ -1730,34 +1931,33 @@ static void foreign_link_lane(void* argument)
             build->result = foreign_debug_plan(&state->debug_plan, build->output, build->foreign, build->order, true, !build->options.concatenate_debug_strings, build->arena);
         }
     }
-    if (foreign_link_lanes_proceed(state) && state->debug)
+    const uint64_t debug_flags = lane_broadcast(
+        lane == 0 && state->debug && build->result.error == FOREIGN_LINK_ERROR_NONE ? (1ull | (state->debug_plan.stream_count != 0 ? 2ull : 0ull)) : 0ull, 0);
+    bool debug_ok = (debug_flags & 1ull) != 0;
+    if ((debug_flags & 2ull) != 0)
     {
         foreign_debug_inflate_lanes(&state->debug_plan, build->foreign);
+        lane_sync();
+        if (lane == 0)
+        {
+            build->result = foreign_debug_first_failure(state->debug_plan.stream_results, state->debug_plan.stream_count);
+        }
+        debug_ok = lane_broadcast(lane == 0 && build->result.error == FOREIGN_LINK_ERROR_NONE ? 1ull : 0ull, 0) != 0;
     }
-    // Every lane's items done before lane 0 reads their results.
-    lane_sync();
-    if (lane == 0 && state->debug && build->result.error == FOREIGN_LINK_ERROR_NONE)
-    {
-        build->result = foreign_debug_first_failure(state->debug_plan.stream_results, state->debug_plan.stream_count);
-    }
-    if (foreign_link_lanes_proceed(state) && state->debug)
+    if (debug_ok)
     {
         foreign_debug_resolve_lanes(&state->debug_plan, build->output, build->foreign, !build->options.concatenate_debug_strings);
-    }
-    lane_sync();
-    if (foreign_link_lanes_proceed(state) && state->debug)
-    {
+        lane_sync();
         foreign_debug_check_lanes(&state->debug_plan, build->foreign);
-    }
-    lane_sync();
-    if (lane == 0 && state->debug && build->result.error == FOREIGN_LINK_ERROR_NONE)
-    {
-        build->result = foreign_debug_check_reduce(&state->debug_plan, build->foreign);
-    }
-    // The sections of strings merged, a kind after another, each ending with a sync.
-    if (foreign_link_lanes_proceed(state) && state->debug)
-    {
-        foreign_debug_strings_lanes(&state->debug_plan);
+        lane_sync();
+        if (lane == 0)
+        {
+            build->result = foreign_debug_check_reduce(&state->debug_plan, build->foreign);
+        }
+        if (lane_broadcast(lane == 0 && build->result.error == FOREIGN_LINK_ERROR_NONE ? 1ull : 0ull, 0) != 0)
+        {
+            foreign_debug_strings_lanes(&state->debug_plan);
+        }
     }
     if (lane == 0)
     {
