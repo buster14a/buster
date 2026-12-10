@@ -5,6 +5,13 @@
         .source = "#define E\n#define A\n#if defined(A) E && defined A E\nlong a = 10;\n#else\nlong a = 20;\n#endif\nlong run(long x)\n{\n    long r = 1;\n#if 0\n    r = 3;\n#else/* after */\n    r = 1;\n#endif\n    return a + r + x;\n}\n",
     },
     {
+        .name = "__builtin_isfpclass of a float and a double of every class, with integer constant expression masks (#4253)",
+        .argument = 5,
+        .expected = INT64_C(6865915986198466417),
+        .source_path = "tests/tape/isfpclass/classify.c",
+        .loud = true,
+    },
+    {
         .name = "a valid unreferenced static nodebug function of the user's own, compiled at its definition (#4718)",
         .argument = 5,
         .expected = 46,

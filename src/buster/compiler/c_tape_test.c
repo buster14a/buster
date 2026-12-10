@@ -7201,9 +7201,39 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a name that isn't declared",
     },
     {
-        .name = "isfpclass, which the path leaves: its mask must be an integer constant expression",
-        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_isfpclass(d, 3);\n}\n",
-        .reason = "a name that isn't declared",
+        .name = "an isfpclass whose mask is a variable's value (clang's error)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    int m = 3;\n    return __builtin_isfpclass(d, m);\n}\n",
+        .reason = "an isfpclass mask that isn't an integer constant expression in [0, 1023]",
+    },
+    {
+        .name = "an isfpclass whose mask is a const local's value, which the path folds (clang's error)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    const int m = 3;\n    return __builtin_isfpclass(d, m);\n}\n",
+        .reason = "an isfpclass mask that isn't an integer constant expression in [0, 1023]",
+    },
+    {
+        .name = "an isfpclass whose mask is after a comma, which the path folds (clang's error)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_isfpclass(d, (1, 3));\n}\n",
+        .reason = "an isfpclass mask that isn't an integer constant expression in [0, 1023]",
+    },
+    {
+        .name = "an isfpclass whose mask is past 1023 (clang's error)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_isfpclass(d, 1024);\n}\n",
+        .reason = "an isfpclass mask that isn't an integer constant expression in [0, 1023]",
+    },
+    {
+        .name = "an isfpclass whose mask is an unsigned char's 200, negative sign-extended from its width (clang's error)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_isfpclass(d, (unsigned char)200);\n}\n",
+        .reason = "an isfpclass mask that isn't an integer constant expression in [0, 1023]",
+    },
+    {
+        .name = "an isfpclass whose mask is a _Bool's 1, negative sign-extended from its width (clang's error)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_isfpclass(d, (_Bool)1);\n}\n",
+        .reason = "an isfpclass mask that isn't an integer constant expression in [0, 1023]",
+    },
+    {
+        .name = "an isfpclass of a long double, whose classes the path doesn't encode",
+        .source = "long run(long x)\n{\n    long double d = (long double)x;\n    return __builtin_isfpclass(d, 3);\n}\n",
+        .reason = "a classification or absolute value builtin of something but a float or a double of its own type",
     },
     {
         .name = "sizeof of a builtin function's name, which isn't called (clang's error)",

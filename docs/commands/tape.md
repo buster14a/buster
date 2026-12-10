@@ -1264,9 +1264,13 @@ init, which would cost every unit its pages. A name with no binding already reac
 catalog number. A plain compile without one runs none of it:
 
 - **Classification**: `__builtin_isinf`, `isfinite`, `isnormal`, `issubnormal`, `iszero`, `signbit`, `signbitf`,
-  `isinf_sign`, `fabs` and `fabsf`, of a float or a double. The value's bits make one class number (zero, subnormal,
+  `isinf_sign`, `fabs` and `fabsf`, of a float or a double, and `__builtin_isfpclass` of one with a mask that is an
+  integer constant expression (`tape_cc_ice_scan`'s bit for the second argument, in [0, 1023] sign-extended from
+  the mask type's width, as clang's `BuiltinConstantArgRange`; a folded constant that isn't one -- a comma's, a
+  const object's -- leaves). The value's bits make one class number (zero, subnormal,
   normal, infinity, signalling and quiet NaN, plus 6 if negative) by a carry chain of five compares, and a
-  predicate's result is one `bt` against its table of classes (`isinf_sign` subtracts two; `fabs` clears the sign).
+  predicate's result is one `bt` against its table of classes (`isinf_sign` subtracts two; `fabs` clears the sign;
+  `isfpclass`'s table is its mask's bits on those numbers, a NaN's bit either sign).
 - **Fences**: `__atomic_thread_fence`, `__atomic_signal_fence` and the `__c11_` ones. On x86 only a thread fence
   that is sequentially consistent, or whose order isn't a constant, is code (`mfence`), as clang emits it.
 - **Alignment**: `__builtin_align_up`, `align_down` and `is_aligned`, of an integer, an object's pointer or an
@@ -1353,8 +1357,7 @@ typed stream's sink, which doesn't follow it. `[[clang::musttail]]` waits for th
 
 - `__builtin_setjmp` and `__builtin_longjmp`: every callee-saved register is the frame's, which register homes
   (#3820) change.
-- `__builtin_fpclassify`, which evaluates only the selected class's argument; `__builtin_isfpclass`, whose mask must
-  be an integer constant expression the path doesn't fold.
+- `__builtin_fpclassify`, which evaluates only the selected class's argument.
 - `__builtin_verbose_trap` (its strings must be constant), `__builtin_expect_with_probability` (clang folds a const
   global's probability), `__builtin_clzg` and `ctzg` (a bit-field's or an enum's promotion), `__builtin_clear_padding`,
   and the classification of a `long double` (the x87 encodings).

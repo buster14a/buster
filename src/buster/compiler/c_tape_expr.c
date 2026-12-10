@@ -2418,7 +2418,7 @@ static __attribute__((noinline, cold)) bool tape_cc_absolute_inline(TapeCC* cc, 
             }
             else
             {
-                result = tape_cc_builtin_classify(cc, cls == TAPE_CLASS_F64 ? CBUILTIN_FABS : CBUILTIN_FABSF, args, 1u);
+                result = tape_cc_builtin_classify(cc, cls == TAPE_CLASS_F64 ? CBUILTIN_FABS : CBUILTIN_FABSF, args, 1u, 0u);
                 result.type = function->inner;
             }
             if (args[0].kind != TAPE_VALUE_VOID)
@@ -9000,7 +9000,8 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                     if (__builtin_expect(cc->vtop->kind == TAPE_VALUE_BUILTIN && ((uint64_t)(cc->vtop->imm - TAPE_BUILTIN_PREFETCH) < 2u || (uint64_t)(cc->vtop->imm - TAPE_BUILTIN_ROW) < TAPE_BUILTIN_LIBRARY - TAPE_BUILTIN_ROW ||
                                                                          cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_FRAME_ADDRESS ||
                                                                          cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_RETURN_ADDRESS ||
-                                                                         cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_CPU_SUPPORTS), 0))
+                                                                         cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_CPU_SUPPORTS ||
+                                                                         cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_ISFPCLASS), 0))
                     {
                         // (__builtin_bit_cast is a keyword, TAPE_KW_BIT_CAST, whose call opens in tape_cc_operand_slow.)
                         tape_cc_builtin_open_scan(cc, pos + 1u);
