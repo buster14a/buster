@@ -7811,6 +7811,17 @@
         .loud = true,
     },
     {
+        // (#4866: the folder skipped a sum's operand to the parenthesis, `, 1` too; now it takes a literal or a named
+        // integer after a complete object's pointer, and leaves the rest to the engine.)
+        .name = "sizeof of a pointer's sum in array sizes: a literal, a named integer, an enumerator, a character, a comma the engine reads",
+        .argument = 5,
+        .expected = 17701,
+        .source = "enum { E = 3 };\nint b[4];\nlong run(long x)\n{\n    long* p = &x;\n    int n = 2;\n    int a[sizeof(p + 1, 1)];\n"
+                  "    int c[sizeof((b + 1 + 2)[0])];\n    char d[sizeof((p + n)[0])];\n    char e[sizeof((p - E)[1]) + sizeof(p + 'a')];\n"
+                  "    return x + 1000 * (long)sizeof a + 100 * (long)sizeof c + 10 * (long)sizeof d + (long)sizeof e;\n}\n",
+        .loud = true,
+    },
+    {
         .name = "variable length arrays: blocks in loops given back at their ends, break and continue, typedefs, parameters, gotos (#4244)",
         .argument = 5,
         .expected = 1880224820,

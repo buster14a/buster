@@ -3439,6 +3439,7 @@ struct TapeSpec
     uint8_t tag_keyword;       // struct, union or enum read, its tag not yet (tape_cc_specifiers_run)
     uint8_t own_const;         // the type is a pointer const itself: const on a pointer's typedef, or a typedef or a
                                // name of one (BUSTER_TAPE_VALUE_OWN_CONST, #3820)
+    uint8_t auto_type;         // the type is __auto_type's, deduced: a mode or vector_size attribute is clang's error
     TapeAttributes attributes;
 #if BUSTER_TAPE_DWARF
     uint32_t sugar;            // what a typedef's name or an enum gave: the type as spelled (c_tape_dwarf.c), or 0
@@ -4533,25 +4534,37 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_simple_object_cast(TapeC
 }
 
 // A pointer or an array and an integer added inside sizeof's parenthesis (`(arr + 1)[0]`), at the `+` or `-`: a
-// pointer of the same type; the integer, not evaluated, is passed over to the parenthesis.
+// pointer of the same type; the integer, not evaluated, is passed over. The folder takes an integer literal or a named
+// integer object after a complete object's pointer alone; anything else is the engine's (tape_cc_const_unread), which
+// types the operand and refuses what clang does (#4866): a pointer to an incomplete type, a pointer or a floating, a
+// record's or an undeclared operand.
 static __attribute__((noinline, cold)) uint32_t tape_cc_simple_object_sum(TapeCC* cc, uint32_t type)
 {
     const uint32_t pointer = tape_cc_is_pointer(type) ? type : tape_cc_pointer_to(cc, cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner);
-    uint32_t depth = 0;
-    bool skipping = true;
-    while (skipping && cc->bail == NULL)
+    const uint32_t pointee = tape_cc_pointee(cc, pointer);
+    const uint32_t pointee_class = tape_cc_class(cc, pointee);
+    const uint32_t operand = tape_cc_peek(cc, 1);
+    bool integer = BUSTER_TAPE_KIND_INT(operand);
+    if (operand == TAPE_IDENT)
     {
-        const uint32_t next = tape_cc_peek(cc, 0);
-        if (next == TAPE_EOF || (next == TAPE_RPAREN && depth == 0))
+        const TapeValue* const binding = cc->bindings + cc->data[cc->pos + 1u];
+        const uint32_t binding_kind = binding->kind;
+        const bool object = binding_kind == TAPE_VALUE_LOCAL || binding_kind == TAPE_VALUE_GLOBAL || binding_kind == TAPE_VALUE_GLOBAL_GOT ||
+                            binding_kind == TAPE_VALUE_TLS || binding_kind == TAPE_VALUE_IMM || binding_kind == TAPE_VALUE_IND_SLOT;
+        integer = object && tape_class_in(tape_cc_class(cc, binding->type), BUSTER_TAPE_CLASSES_INTEGER);
+    }
+    if (!integer || !tape_cc_type_complete(cc, pointee) || pointee_class == TAPE_CLASS_VOID || pointee_class == TAPE_CLASS_FUNCTION ||
+        pointee_class == TAPE_CLASS_UNSUPPORTED)
+    {
+        tape_cc_const_unread(cc, "sizeof of a sum inside a type's constant the folder doesn't read");
+    }
+    else
+    {
+        if (operand == TAPE_IDENT)
         {
-            skipping = false;
+            BUSTER_TAPE_WALL_USE(cc, cc->data[cc->pos + 1u], BUSTER_TAPE_WALL_USE_UNEVALUATED);
         }
-        else
-        {
-            depth += next == TAPE_LPAREN || next == TAPE_LBRACKET;
-            depth -= next == TAPE_RPAREN || next == TAPE_RBRACKET;
-            cc->pos += 1;
-        }
+        cc->pos += 2;
     }
     return pointer;
 }
@@ -4672,7 +4685,8 @@ static uint32_t tape_cc_simple_object_type(TapeCC* cc)
             parens -= 1;
             cc->pos += 1;
         }
-        else if (__builtin_expect((kind == TAPE_PLUS || kind == TAPE_MINUS) && parens != 0, 0) && (tape_cc_is_pointer(type) || tape_cc_class(cc, type) == TAPE_CLASS_ARRAY))
+        else if (__builtin_expect((kind == TAPE_PLUS || kind == TAPE_MINUS) && parens != 0, 0) && cc->bail == NULL &&
+                 (tape_cc_is_pointer(type) || tape_cc_class(cc, type) == TAPE_CLASS_ARRAY))
         {
             type = tape_cc_simple_object_sum(cc, type);
         }

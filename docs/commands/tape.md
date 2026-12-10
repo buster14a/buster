@@ -873,7 +873,15 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   placed), a register variable of `ah`, and an asm goto under a cleanup. Three are aliases clang has an error for: of a name the
   unit only declares, a definition that is also one, and one by the C name
   of a function whose symbol has another. Two are `typeof` of an expression
-  and of a type name that isn't a typedef's; one is `__auto_type`. Three are
+  and of a type name that isn't a typedef's; one is `__auto_type`. Six are a `mode` or `vector_size` attribute on an
+  `__auto_type` (#4866): on its declarator, among its specifiers, at file scope, in a statement expression, a mode
+  before a vector and a vector among its specifiers, clang's errors; and two more are a mode and a vector_size on a
+  statement expression's `int` declarators, whose reader dropped them (clang's 2049, the path's 4305). Six are
+  array sizes whose `sizeof` of a pointer's sum the folder passed over unread (#4866, `tape_cc_simple_object_sum`):
+  a pointer to an incomplete struct, in a block and at file scope, a pointer, a floating constant, a record and an
+  undeclared name added to one, clang's errors; the folder now takes an integer literal or a named integer after a
+  complete object's pointer and leaves the rest to the engine, and a program runs the sums it takes and a comma
+  (`sizeof(p + 1, 1)`, `int`'s size) the engine reads. Three are
   `__builtin_isnan`'s: of an integer and of two arguments (clang's errors),
   and `__builtin_isnanf`, a name clang doesn't have. One is a volatile
   record's value discarded (#4196), which clang reads by copying it, as the

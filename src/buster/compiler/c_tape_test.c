@@ -2802,6 +2802,48 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "__auto_type of a bit-field",
     },
     {
+        // (#4866: the deduced int took the mode as an ordinary int's, and the path wrote the object clang refuses.)
+        .name = "a mode attribute on an __auto_type's declarator (clang's error)",
+        .source = "long run(long x)\n{\n    __auto_type b __attribute__((mode(DI))) = 1;\n    return b + x;\n}\n",
+        .reason = "a mode or vector_size attribute on an __auto_type",
+    },
+    {
+        .name = "a mode attribute among __auto_type's specifiers (clang's error)",
+        .source = "long run(long x)\n{\n    __attribute__((mode(DI))) __auto_type b = 1;\n    return b + x;\n}\n",
+        .reason = "a mode or vector_size attribute on an __auto_type",
+    },
+    {
+        .name = "a mode attribute on a file-scope __auto_type (clang's error)",
+        .source = "__auto_type g __attribute__((mode(SI))) = 1L;\nlong run(long x)\n{\n    return g + x;\n}\n",
+        .reason = "a mode or vector_size attribute on an __auto_type",
+    },
+    {
+        .name = "a mode attribute on a statement expression's __auto_type (clang's error)",
+        .source = "long run(long x)\n{\n    return ({ __auto_type b __attribute__((mode(HI))) = x; b; });\n}\n",
+        .reason = "a mode or vector_size attribute on a statement expression's declarator",
+    },
+    {
+        // (#4866: the statement expression's declarator reader dropped the mode, and the path wrote 4305 for clang's 2049.)
+        .name = "mode attributes on a statement expression's int declarators",
+        .source = "long run(long x)\n{\n    return ({ int b __attribute__((mode(QI))) = 300 + (int)x; b; }) + 1000 * (long)({ int c __attribute__((mode(HI))); sizeof c; });\n}\n",
+        .reason = "a mode or vector_size attribute on a statement expression's declarator",
+    },
+    {
+        .name = "a vector_size attribute on a statement expression's declarator",
+        .source = "long run(long x)\n{\n    return x + ({ int v __attribute__((vector_size(16))); (long)sizeof v; });\n}\n",
+        .reason = "a mode or vector_size attribute on a statement expression's declarator",
+    },
+    {
+        .name = "a mode before a vector_size on an __auto_type (clang's error)",
+        .source = "long run(long x)\n{\n    __auto_type a __attribute__((mode(DI), vector_size(16))) = 1;\n    return x + (long)sizeof a;\n}\n",
+        .reason = "a mode or vector_size attribute on an __auto_type",
+    },
+    {
+        .name = "a vector_size among __auto_type's specifiers (clang's error)",
+        .source = "long run(long x)\n{\n    const __attribute__((vector_size(16))) volatile __auto_type a = 1;\n    return x + (long)sizeof a;\n}\n",
+        .reason = "a mode or vector_size attribute on an __auto_type",
+    },
+    {
         .name = "typeof of a type name whose pointer is const itself, assigned (clang's error)",
         .source = "long run(long x)\n{\n    __typeof__(long* const) p = &x;\n    p = 0;\n    return x;\n}\n",
         .reason = "typeof of a type name with a pointer const itself",
@@ -4360,6 +4402,37 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a difference of pointers to an incomplete struct",
         .source = "struct S;\nlong f(struct S* p, struct S* q) { return p - q; }\n",
         .reason = "arithmetic on a pointer to an incomplete type",
+    },
+    {
+        // (#4866: the folder's sizeof skipped a sum's operand unread; semantic recovery's fixture 250.)
+        .name = "a block's array sized by sizeof of a sum of a pointer to an incomplete struct (clang's error)",
+        .source = "struct T;\ntypedef struct T *OuterP;\nvoid f(void) {\n    struct T { int x; };\n    int a[sizeof((OuterP)0 + 1)];\n}\n",
+        .reason = "arithmetic on a pointer to an incomplete type",
+    },
+    {
+        .name = "a file-scope array sized by sizeof of a sum of a pointer to an incomplete struct (clang's error)",
+        .source = "struct T;\nint a[sizeof((struct T*)0 + 1)];\n",
+        .reason = "arithmetic on a pointer to an incomplete type",
+    },
+    {
+        .name = "an array sized by sizeof of a sum of two pointers (clang's error)",
+        .source = "extern int* p;\nint a[sizeof(p + p)];\n",
+        .reason = "an operator that pointer operands don't have",
+    },
+    {
+        .name = "an array sized by sizeof of a pointer plus a floating constant (clang's error)",
+        .source = "extern int* p;\nint a[sizeof(p + 1.5)];\n",
+        .reason = "an operator that pointer operands don't have",
+    },
+    {
+        .name = "an array sized by sizeof of a pointer plus a record (clang's error)",
+        .source = "extern int* p;\nstruct S { int x; } s;\nint a[sizeof(p + s)];\n",
+        .reason = "an operator that pointer operands don't have",
+    },
+    {
+        .name = "an array sized by sizeof of a pointer plus an undeclared name (clang's error)",
+        .source = "extern int* p;\nint a[sizeof(p + undeclared)];\n",
+        .reason = "a name that isn't declared",
     },
     {
         .name = "an assignment of an incomplete struct",
