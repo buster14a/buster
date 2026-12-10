@@ -1516,6 +1516,42 @@ static int64_t front_wide_character(const uint8_t** cursor, const uint8_t* end, 
     return value;
 }
 
+// Whether the bytes from `r` to `end` are UTF-8 (#4693): each sequence in its shortest form, no surrogate, nothing
+// past U+10FFFF. A narrow literal with a byte that isn't is clang's -Winvalid-source-encoding, which the full pipeline
+// refuses. Only a literal with a byte past ASCII comes here (sqlite3.c has none, and a source's text in UTF-8 rarely
+// has many), a sequence at a time: what the vector scan of the literal's body (front_lex_literal) found is a mask.
+static __attribute__((noinline, cold)) bool front_utf8_valid(const uint8_t* r, const uint8_t* end)
+{
+    bool valid = true;
+    while (valid && r < end)
+    {
+        const uint8_t c = *r;
+        const uint32_t length = c < 0x80u ? 1u : (c & 0xe0u) == 0xc0u ? 2u : (c & 0xf0u) == 0xe0u ? 3u : (c & 0xf8u) == 0xf0u ? 4u : 0u;
+        valid = length != 0 && r + length <= end;
+        uint32_t point = length == 1u ? c : c & (0x7fu >> length);
+        for (uint32_t i = 1; valid && i < length; i += 1)
+        {
+            valid = (r[i] & 0xc0u) == 0x80u;
+            point = (point << 6) | (r[i] & 0x3fu);
+        }
+        static const uint32_t least[5] = { 0, 0, 0x80u, 0x800u, 0x10000u };
+        valid = valid && point >= least[length] && point <= 0x10ffffu && !(point >= 0xd800u && point <= 0xdfffu);
+        r += length;
+    }
+    return valid;
+}
+
+// Whether the `length` letters at `w`, right before a literal's `quote`, are its encoding prefix: L always; u and U
+// from C11, and u8 before a string from C11 and before a character constant from C23, as clang reads them (#4715).
+// Anything else is a word of its own before the literal.
+static inline bool front_encoding_prefix(const TapeFront* F, const uint8_t* w, uint32_t length, uint8_t quote)
+{
+    const bool coded = !F->request->before_c11;
+    const bool one = length == 1u && (w[0] == 'L' || (coded && (w[0] == 'u' || w[0] == 'U')));
+    const bool utf8 = length == 2u && coded && w[0] == 'u' && w[1] == '8' && (quote == '"' || F->request->c23);
+    return one || utf8;
+}
+
 // The last token the sink took, taken back (a literal's prefix that was lexed as an identifier).
 static void front_sink_retract(TapeFront* F, FrontSink* sink)
 {
@@ -1551,8 +1587,9 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
             w -= 1;
         }
         const uint32_t length = (uint32_t)(q - w);
-        const bool wide = length == 1 && (w[0] == 'L' || w[0] == 'u' || w[0] == 'U');
-        const bool utf8 = length == 2 && w[0] == 'u' && w[1] == '8';
+        const bool prefixed = front_encoding_prefix(F, w, length, quote);
+        const bool wide = prefixed && length == 1;
+        const bool utf8 = prefixed && length == 2;
         const uint32_t raw = F->request->raw_strings;
         const bool raw_plain = raw != 0 && quote == '"' && ((length == 1 && w[0] == 'R') || (length == 2 && w[0] == 'L' && w[1] == 'R'));
         const bool raw_coded = raw > 1 && quote == '"' && ((length == 2 && (w[0] == 'u' || w[0] == 'U') && w[1] == 'R') || (length == 3 && w[0] == 'u' && w[1] == '8' && w[2] == 'R'));
@@ -1562,7 +1599,7 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
             front_bail(F, "a raw string literal");
             ok = false;
         }
-        else if (wide || (utf8 && (quote == '"' || F->request->c23)))
+        else if (prefixed)
         {
             // The prefix is the literal's: the identifier the block lexed is taken back.
             front_sink_retract(F, sink);
@@ -1582,10 +1619,13 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
     const uint8_t* r = q + 1;
     const uint8_t* close = NULL;
     bool escapes = false;
+    uint64_t high = 0;     // a byte past ASCII in the body (an escape's own character aside)
     while (ok && close == NULL)
     {
         const __m512i v = _mm512_loadu_si512(r);
         const uint64_t stops = _mm512_cmpeq_epi8_mask(v, quotes) | _mm512_cmpeq_epi8_mask(v, backslashes) | _mm512_cmpeq_epi8_mask(v, newlines) | _mm512_testn_epi8_mask(v, v);
+        // (The bytes before the first stop: every one where there is none.)
+        high |= _mm512_movepi8_mask(v) & (stops - 1u) & ~stops;
         if (stops == 0)
         {
             r += 64;
@@ -1620,6 +1660,12 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
     }
     uint32_t kind = TAPE_INT;
     uint32_t data = 0;
+    if (__builtin_expect(high != 0, 0) && ok && untaken == NULL && prefix == 0 && !front_utf8_valid(q + 1, close))
+    {
+        // A narrow or u8 literal's byte that isn't UTF-8: clang's -Winvalid-source-encoding, the full pipeline's error
+        // (#4693). (A wide literal's characters are read as UTF-8 below, and one that isn't leaves there.)
+        untaken = "a literal whose bytes aren't UTF-8 (-Winvalid-source-encoding)";
+    }
     if (!ok || untaken != NULL)
     {
         // Nothing to decode.
@@ -3147,6 +3193,22 @@ static __attribute__((noinline)) void front_lex_names_line(TapeFront* F, FrontSi
 #define BUSTER_FRONT_MARK_NAME BUSTER_FRONT_CODE_LETTER   // a name's token before its lookup
 #define BUSTER_FRONT_MARK_NUMBER BUSTER_FRONT_CODE_DIGIT  // a number's before its conversion
 
+// A text's `(`, `&&` and `||` have the data 0, which a macro's body's have as 1 (front_define_from, #3820): the lexer
+// writes no punctuator's data, so the slot would keep what an earlier window's token left there (#4724: a system
+// header's tokens made the unit's first `&&` a macro's, and -Wconstant-logical-operand and -Wparentheses-equality
+// were lost). One masked store of zeros for each 16 of a block's 64 kinds.
+static inline __attribute__((always_inline)) void front_text_marks_clear(uint32_t* data, __m512i kinds, uint64_t valid)
+{
+    const uint64_t marked = (_mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(TAPE_LPAREN)) |
+                             _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(TAPE_AMPAMP)) |
+                             _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(TAPE_PIPEPIPE))) & valid;
+    const __m512i zero = _mm512_setzero_si512();
+    _mm512_mask_storeu_epi32(data, (__mmask16)marked, zero);
+    _mm512_mask_storeu_epi32(data + 16, (__mmask16)(marked >> 16), zero);
+    _mm512_mask_storeu_epi32(data + 32, (__mmask16)(marked >> 32), zero);
+    _mm512_mask_storeu_epi32(data + 48, (__mmask16)(marked >> 48), zero);
+}
+
 static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront* F, FrontSink* sink, FrontCursor* cursor, const bool line_mode, const uint32_t budget)
 {
     const uint8_t* p = cursor->cur;
@@ -3625,6 +3687,7 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
             const __m512i chunk = _mm512_loadu_si512(kinds + i);
             name_tokens = front_places_append(word_tokens, name_tokens, _mm512_cmpeq_epi8_mask(chunk, code_letter) & valid, i);
             number_tokens = front_places_append(number_word_tokens, number_tokens, _mm512_cmpeq_epi8_mask(chunk, code_digit) & valid, i);
+            front_text_marks_clear(data + i, chunk, valid);
         }
     }
     else
@@ -3634,6 +3697,7 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
             const uint64_t valid = _bzhi_u64(~UINT64_C(0), count - i < 64u ? count - i : 64u);
             const __m512i chunk = _mm512_loadu_si512(kinds + i);
             name_tokens = front_places_append(word_tokens, name_tokens, _mm512_cmpeq_epi8_mask(chunk, code_letter) & valid, i);
+            front_text_marks_clear(data + i, chunk, valid);
         }
     }
     BUSTER_FRONT_COUNT(4, name_tokens);
@@ -3914,7 +3978,7 @@ static uint32_t front_spelling_length(const TapeFront* F, uint32_t spell)
         }
         // An encoding prefix and its literal are one token.
         const uint32_t word = (uint32_t)(r - q);
-        const bool prefixed = (*r == '"' || *r == '\'') && ((word == 1 && (q[0] == 'L' || q[0] == 'u' || q[0] == 'U')) || (word == 2 && q[0] == 'u' && q[1] == '8' && (*r == '"' || F->request->c23)));
+        const bool prefixed = (*r == '"' || *r == '\'') && front_encoding_prefix(F, q, word, *r);
         if (prefixed)
         {
             const uint8_t quote = *r;
@@ -6057,8 +6121,7 @@ static bool front_prefixed_literal(const TapeFront* F, uint32_t offset)
         length += 1;
     }
     const bool quoted = q[length] == '"' || q[length] == '\'';
-    const bool prefix = length == 1 ? (q[0] == 'L' || q[0] == 'u' || q[0] == 'U') : (length == 2 && q[0] == 'u' && q[1] == '8');
-    return quoted && prefix;
+    return quoted && front_encoding_prefix(F, q, length, q[length]);
 }
 
 // Raw token `index` as the lists have tokens: a macro's name as the name, its place, the white space before it.
@@ -6232,6 +6295,7 @@ static void front_stringify(TapeFront* F, uint32_t start, uint32_t count, uint8_
         const uint8_t* const close = spelled + n - 1u;
         uint32_t length = 0;
         uint8_t numeric = 0;
+        uint8_t spelled_high = 0;
         while (ok && body < close)
         {
             if (*body == '\\')
@@ -6247,11 +6311,19 @@ static void front_stringify(TapeFront* F, uint32_t start, uint32_t count, uint8_
             {
                 ok = *body != '"';
                 out[length] = *body;
+                spelled_high |= *body;
                 body += 1;
             }
             length += 1;
         }
-        if (ok)
+        if (ok && (spelled_high & 0x80u) != 0 && !front_utf8_valid(out, out + length))
+        {
+            // The string a # spells holds the argument's bytes as written: one that isn't UTF-8 is clang's
+            // -Winvalid-source-encoding there too (#4693).
+            front_bail(F, "a literal whose bytes aren't UTF-8 (-Winvalid-source-encoding)");
+            ok = false;
+        }
+        else if (ok)
         {
             out[length] = 0;
             F->tape->strings[index].length = length;
