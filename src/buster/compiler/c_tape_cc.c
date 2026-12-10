@@ -12064,24 +12064,21 @@ static const uint8_t tape_census_lanes[64] = {
 // The 16 lanes of a block's `chunk` (16 of its 64) of `mask`.
 #define BUSTER_TAPE_CENSUS_CHUNK(mask, chunk) ((__mmask16)((mask) >> (16u * (chunk))))
 
-// The `}` of a block's 64 tokens `v` that bring the braces' depth back to 0, lane by lane by their running sum, and the
-// depth after the block. Only a block with as many `}` as the depth before it can end a body (the sum's bytes wrap
-// past 127 levels).
-#define BUSTER_TAPE_CENSUS_BRACES(v, lanes, depth, ends) \
+// The `}` of a block's 64 tokens (given their `{` and `}` masks) that bring the braces' depth back to 0, lane by lane
+// by their running sum, and the depth after the block. Only a block with as many `}` as the depth before it can end a
+// body (the sum's bytes wrap past 127 levels).
+#define BUSTER_TAPE_CENSUS_BRACES_MASKS(lbrace_, rbrace_, closes_, lanes, depth, ends) \
     do \
     { \
-        const uint64_t lbrace_ = _mm512_cmpeq_epi8_mask((v), _mm512_set1_epi8(TAPE_LBRACE)); \
-        const uint64_t rbrace_ = _mm512_cmpeq_epi8_mask((v), _mm512_set1_epi8(TAPE_RBRACE)); \
-        const uint32_t closes_ = (uint32_t)__builtin_popcountll(rbrace_); \
-        __m512i sum_ = _mm512_mask_blend_epi8(rbrace_, _mm512_maskz_set1_epi8(lbrace_, 1), _mm512_set1_epi8(-1)); \
+        __m512i sum_ = _mm512_mask_blend_epi8((rbrace_), _mm512_maskz_set1_epi8((lbrace_), 1), _mm512_set1_epi8(-1)); \
         sum_ = _mm512_add_epi8(sum_, _mm512_maskz_permutexvar_epi8(~UINT64_C(0) << 1, _mm512_sub_epi8((lanes), _mm512_set1_epi8(1)), sum_)); \
         sum_ = _mm512_add_epi8(sum_, _mm512_maskz_permutexvar_epi8(~UINT64_C(0) << 2, _mm512_sub_epi8((lanes), _mm512_set1_epi8(2)), sum_)); \
         sum_ = _mm512_add_epi8(sum_, _mm512_maskz_permutexvar_epi8(~UINT64_C(0) << 4, _mm512_sub_epi8((lanes), _mm512_set1_epi8(4)), sum_)); \
         sum_ = _mm512_add_epi8(sum_, _mm512_maskz_permutexvar_epi8(~UINT64_C(0) << 8, _mm512_sub_epi8((lanes), _mm512_set1_epi8(8)), sum_)); \
         sum_ = _mm512_add_epi8(sum_, _mm512_maskz_permutexvar_epi8(~UINT64_C(0) << 16, _mm512_sub_epi8((lanes), _mm512_set1_epi8(16)), sum_)); \
         sum_ = _mm512_add_epi8(sum_, _mm512_maskz_permutexvar_epi8(~UINT64_C(0) << 32, _mm512_sub_epi8((lanes), _mm512_set1_epi8(32)), sum_)); \
-        (ends) = _mm512_cmpeq_epi8_mask(_mm512_add_epi8(sum_, _mm512_set1_epi8((char)(depth))), _mm512_setzero_si512()) & rbrace_ & (UINT64_C(0) - (uint64_t)(closes_ >= (depth))); \
-        (depth) += (uint32_t)__builtin_popcountll(lbrace_) - closes_; \
+        (ends) = _mm512_cmpeq_epi8_mask(_mm512_add_epi8(sum_, _mm512_set1_epi8((char)(depth))), _mm512_setzero_si512()) & (rbrace_) & (UINT64_C(0) - (uint64_t)((closes_) >= (depth))); \
+        (depth) += (uint32_t)__builtin_popcountll(lbrace_) - (closes_); \
     } while (0)
 
 // A census's names past 16 that can be homes: the five greatest keys (count above name) of the `keys` at `list`, in a
@@ -12136,15 +12133,6 @@ static __attribute__((noinline)) void tape_cc_scan(TapeScan* scan, const uint8_t
     const __m512i leads_high = _mm512_loadu_si512(tape_expr_leads + 64);
     const __m512i follows_low = _mm512_loadu_si512(tape_expr_follows);
     const __m512i follows_high = _mm512_loadu_si512(tape_expr_follows + 64);
-    const __m512i own_low = _mm512_loadu_si512(tape_census_own);
-    const __m512i own_high = _mm512_loadu_si512(tape_census_own + 64);
-    const __m512i before_low = _mm512_loadu_si512(tape_census_before);
-    const __m512i before_high = _mm512_loadu_si512(tape_census_before + 64);
-    const __m512i after_low = _mm512_loadu_si512(tape_census_after);
-    const __m512i after_high = _mm512_loadu_si512(tape_census_after + 64);
-    const __m512i rules = _mm512_loadu_si512(tape_census_rules);
-    const __m512i two_low = _mm512_xor_si512(_mm512_loadu_si512(tape_census_two), _mm512_set1_epi8((char)BUSTER_TAPE_CENSUS_TWO));
-    const __m512i two_high = _mm512_xor_si512(_mm512_loadu_si512(tape_census_two + 64), _mm512_set1_epi8((char)BUSTER_TAPE_CENSUS_TWO));
     const __m512i lanes = _mm512_loadu_si512(tape_census_lanes);
     TapeScanBlock* block = scan->blocks;
     // The lists (tape_cc_scan_init has their places).
@@ -12166,70 +12154,137 @@ static __attribute__((noinline)) void tape_cc_scan(TapeScan* scan, const uint8_t
     uint64_t two_behind = ~UINT64_C(3);
     // A run of parentheses after a unary & that the block before left open.
     unsigned char run = 0;
-    for (uint32_t i = 0; i < count; i += 64)
+    uint32_t i = 0;
+    // A window that opens with depth > 0 begins inside an already-open top-level `{ ... }` (static initializer,
+    // record/enum definition, deferred body, or a function whose census already ran at its `{`): no function body can
+    // start until depth returns to 0. Emit only `pairs` and track brace depth until a block closes to 0 (#4640).
+    if (depth != 0)
     {
-        const __m512i v = _mm512_loadu_si512(kinds + i);
-        const __m512i after = _mm512_loadu_si512(kinds + i + 1u);
-        const uint64_t ident = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(TAPE_IDENT));
-        // The pairs: each token's operand case, with the next token's for a name or a small constant.
-        const __m512i lead = _mm512_permutex2var_epi8(leads_low, v, leads_high);
-        const __m512i follow = _mm512_permutex2var_epi8(follows_low, after, follows_high);
-        _mm512_storeu_si512(pairs + i, _mm512_mask_add_epi8(lead, ident | _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(TAPE_INT)), lead, follow));
-        // The census's rules: each token's with its neighbours'.
-        const __m512i before = _mm512_maskz_loadu_epi8(behind, kinds + i - 1u);
-        const __m512i two_before = _mm512_maskz_loadu_epi8(two_behind, kinds + i - 2u);
-        const __m512i own = _mm512_permutex2var_epi8(own_low, v, own_high);
-        const __m512i near = _mm512_permutexvar_epi8(
-            _mm512_or_si512(_mm512_permutex2var_epi8(before_low, before, before_high), _mm512_permutex2var_epi8(after_low, after, after_high)), rules);
-        const __m512i rule = _mm512_ternarylogic_epi64(own, near, _mm512_permutex2var_epi8(two_low, two_before, two_high), 0x80);
-        const uint64_t counted = _mm512_test_epi8_mask(rule, _mm512_set1_epi8((char)BUSTER_TAPE_CENSUS_COUNTED));
-        const uint64_t paired = _mm512_test_epi8_mask(rule, _mm512_set1_epi8((char)BUSTER_TAPE_CENSUS_PAIRED));
-        const uint64_t stops = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(TAPE_KW_ASM));
-        // An & before a run of parentheses takes the address of the name after the run where a `)` follows the name
-        // (`&((x))`, not Lua's `&((base + i)->val)`: anything else after it is a pointer's or a record's, or no
-        // lvalue), but for a member or an element after that `)` (Lua's `&(ra)->val`, which `s2v` writes 127 times in
-        // luaV_execute). The run's first parenthesis added to the parentheses' mask carries through the run, to the
-        // name, and into the next block where the run goes on there. The token two after the block's last is read
-        // alone (the padding's last where the block is the window's last token's).
-        const uint64_t opens = _mm512_test_epi8_mask(rule, _mm512_set1_epi8((char)BUSTER_TAPE_CENSUS_OPENS));
-        const uint64_t lparen = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(TAPE_LPAREN));
-        unsigned long long carried;
-        run = _addcarry_u64(run, lparen, opens, &carried);
-        const uint32_t far = i + 65u - (uint32_t)(i + 1u == count);
-        const uint64_t member_far = (uint64_t)((uint32_t)(kinds[far] == TAPE_ARROW) | (uint32_t)(kinds[far] == TAPE_LBRACKET)) << 63;
-        const uint64_t member = ((_mm512_cmpeq_epi8_mask(after, _mm512_set1_epi8(TAPE_ARROW)) | _mm512_cmpeq_epi8_mask(after, _mm512_set1_epi8(TAPE_LBRACKET))) >> 1) | member_far;
-        const uint64_t named_run = ident & carried & _mm512_cmpeq_epi8_mask(after, _mm512_set1_epi8(TAPE_RPAREN)) & ~member;
-        const uint64_t marks = _mm512_test_epi8_mask(rule, _mm512_set1_epi8((char)(BUSTER_TAPE_CENSUS_MARKED | BUSTER_TAPE_CENSUS_ADDRESS | BUSTER_TAPE_CENSUS_TAGGED))) | named_run | stops;
-        block->names = counted;
-        block->marks = marks;
-        block->names_before = named;
-        block->marks_before = marked;
-        block->closers_before = closed;
-        block->depth = depth;
-        BUSTER_TAPE_SCAN_TAKE(names_list, named, counted, paired, marks_list, marked, marks, stops, data + i, 0u);
-        BUSTER_TAPE_SCAN_TAKE(names_list, named, counted, paired, marks_list, marked, marks, stops, data + i, 1u);
-        BUSTER_TAPE_SCAN_TAKE(names_list, named, counted, paired, marks_list, marked, marks, stops, data + i, 2u);
-        BUSTER_TAPE_SCAN_TAKE(names_list, named, counted, paired, marks_list, marked, marks, stops, data + i, 3u);
-        // The } that bring the braces back to the unit's level: branch-free AVX-512 prefix sum and compressed store.
-        uint64_t ends;
-        BUSTER_TAPE_CENSUS_BRACES(v, lanes, depth, ends);
-        block->closers = ends;
-        const __m512i end_lanes = _mm512_maskz_compress_epi8(ends, lanes);
-        _mm512_storeu_si512(closers_list + closed, _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_castsi512_si128(end_lanes)), _mm512_set1_epi32((int32_t)i)));
-        const uint32_t closes = (uint32_t)__builtin_popcountll(ends);
-        if (__builtin_expect(closes > 16u, 0))
+        bool open_prefix = true;
+        while (i < count && open_prefix)
         {
-            uint8_t rest[64];
-            _mm512_storeu_si512(rest, end_lanes);
-            for (uint32_t c = 16; c < closes; c += 1)
+            const __m512i v = _mm512_loadu_si512(kinds + i);
+            const uint64_t lbrace = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(TAPE_LBRACE));
+            const uint64_t rbrace = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(TAPE_RBRACE));
+            const uint32_t closes = (uint32_t)__builtin_popcountll(rbrace);
+            uint32_t next_depth = depth + (uint32_t)__builtin_popcountll(lbrace) - closes;
+            if (__builtin_expect(closes >= depth, 0))
             {
-                closers_list[closed + c] = i + rest[c];
+                uint32_t d = depth;
+                uint64_t ends;
+                BUSTER_TAPE_CENSUS_BRACES_MASKS(lbrace, rbrace, closes, lanes, d, ends);
+                if (ends != 0)
+                {
+                    open_prefix = false;
+                }
+                else
+                {
+                    next_depth = d;
+                }
+            }
+            if (open_prefix)
+            {
+                const __m512i after = _mm512_loadu_si512(kinds + i + 1u);
+                const uint64_t ident = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(TAPE_IDENT));
+                const __m512i lead = _mm512_permutex2var_epi8(leads_low, v, leads_high);
+                const __m512i follow = _mm512_permutex2var_epi8(follows_low, after, follows_high);
+                _mm512_storeu_si512(pairs + i, _mm512_mask_add_epi8(lead, ident | _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(TAPE_INT)), lead, follow));
+                *block = (TapeScanBlock){ .names_before = 0, .marks_before = 0, .closers_before = 0, .depth = depth };
+                depth = next_depth;
+                behind = ~UINT64_C(0);
+                two_behind = ~UINT64_C(0);
+                block += 1;
+                i += 64;
             }
         }
-        closed += closes;
-        behind = ~UINT64_C(0);
-        two_behind = ~UINT64_C(0);
-        block += 1;
+    }
+    if (i < count)
+    {
+        const __m512i own_low = _mm512_loadu_si512(tape_census_own);
+        const __m512i own_high = _mm512_loadu_si512(tape_census_own + 64);
+        const __m512i before_low = _mm512_loadu_si512(tape_census_before);
+        const __m512i before_high = _mm512_loadu_si512(tape_census_before + 64);
+        const __m512i after_low = _mm512_loadu_si512(tape_census_after);
+        const __m512i after_high = _mm512_loadu_si512(tape_census_after + 64);
+        const __m512i rules = _mm512_loadu_si512(tape_census_rules);
+        const __m512i two_low = _mm512_xor_si512(_mm512_loadu_si512(tape_census_two), _mm512_set1_epi8((char)BUSTER_TAPE_CENSUS_TWO));
+        const __m512i two_high = _mm512_xor_si512(_mm512_loadu_si512(tape_census_two + 64), _mm512_set1_epi8((char)BUSTER_TAPE_CENSUS_TWO));
+        for (; i < count; i += 64)
+        {
+            const __m512i v = _mm512_loadu_si512(kinds + i);
+            const __m512i after = _mm512_loadu_si512(kinds + i + 1u);
+            const uint64_t ident = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(TAPE_IDENT));
+            // The pairs: each token's operand case, with the next token's for a name or a small constant.
+            const __m512i lead = _mm512_permutex2var_epi8(leads_low, v, leads_high);
+            const __m512i follow = _mm512_permutex2var_epi8(follows_low, after, follows_high);
+            _mm512_storeu_si512(pairs + i, _mm512_mask_add_epi8(lead, ident | _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(TAPE_INT)), lead, follow));
+            const uint64_t lbrace = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(TAPE_LBRACE));
+            const uint64_t rbrace = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(TAPE_RBRACE));
+            if (depth == 0 && (lbrace | rbrace) == 0)
+            {
+                *block = (TapeScanBlock){ .names_before = named, .marks_before = marked, .closers_before = closed, .depth = 0 };
+                run = 0;
+            }
+            else
+            {
+                // The census's rules: each token's with its neighbours'.
+                const __m512i before = _mm512_maskz_loadu_epi8(behind, kinds + i - 1u);
+                const __m512i two_before = _mm512_maskz_loadu_epi8(two_behind, kinds + i - 2u);
+                const __m512i own = _mm512_permutex2var_epi8(own_low, v, own_high);
+                const __m512i near = _mm512_permutexvar_epi8(
+                    _mm512_or_si512(_mm512_permutex2var_epi8(before_low, before, before_high), _mm512_permutex2var_epi8(after_low, after, after_high)), rules);
+                const __m512i rule = _mm512_ternarylogic_epi64(own, near, _mm512_permutex2var_epi8(two_low, two_before, two_high), 0x80);
+                const uint64_t counted = _mm512_test_epi8_mask(rule, _mm512_set1_epi8((char)BUSTER_TAPE_CENSUS_COUNTED));
+                const uint64_t paired = _mm512_test_epi8_mask(rule, _mm512_set1_epi8((char)BUSTER_TAPE_CENSUS_PAIRED));
+                const uint64_t stops = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(TAPE_KW_ASM));
+                // An & before a run of parentheses takes the address of the name after the run where a `)` follows the name
+                // (`&((x))`, not Lua's `&((base + i)->val)`: anything else after it is a pointer's or a record's, or no
+                // lvalue), but for a member or an element after that `)` (Lua's `&(ra)->val`, which `s2v` writes 127 times in
+                // luaV_execute). The run's first parenthesis added to the parentheses' mask carries through the run, to the
+                // name, and into the next block where the run goes on there. The token two after the block's last is read
+                // alone (the padding's last where the block is the window's last token's).
+                const uint64_t opens = _mm512_test_epi8_mask(rule, _mm512_set1_epi8((char)BUSTER_TAPE_CENSUS_OPENS));
+                const uint64_t lparen = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(TAPE_LPAREN));
+                unsigned long long carried;
+                run = _addcarry_u64(run, lparen, opens, &carried);
+                const uint32_t far = i + 65u - (uint32_t)(i + 1u == count);
+                const uint64_t member_far = (uint64_t)((uint32_t)(kinds[far] == TAPE_ARROW) | (uint32_t)(kinds[far] == TAPE_LBRACKET)) << 63;
+                const uint64_t member = ((_mm512_cmpeq_epi8_mask(after, _mm512_set1_epi8(TAPE_ARROW)) | _mm512_cmpeq_epi8_mask(after, _mm512_set1_epi8(TAPE_LBRACKET))) >> 1) | member_far;
+                const uint64_t named_run = ident & carried & _mm512_cmpeq_epi8_mask(after, _mm512_set1_epi8(TAPE_RPAREN)) & ~member;
+                const uint64_t marks = _mm512_test_epi8_mask(rule, _mm512_set1_epi8((char)(BUSTER_TAPE_CENSUS_MARKED | BUSTER_TAPE_CENSUS_ADDRESS | BUSTER_TAPE_CENSUS_TAGGED))) | named_run | stops;
+                block->names = counted;
+                block->marks = marks;
+                block->names_before = named;
+                block->marks_before = marked;
+                block->closers_before = closed;
+                block->depth = depth;
+                BUSTER_TAPE_SCAN_TAKE(names_list, named, counted, paired, marks_list, marked, marks, stops, data + i, 0u);
+                BUSTER_TAPE_SCAN_TAKE(names_list, named, counted, paired, marks_list, marked, marks, stops, data + i, 1u);
+                BUSTER_TAPE_SCAN_TAKE(names_list, named, counted, paired, marks_list, marked, marks, stops, data + i, 2u);
+                BUSTER_TAPE_SCAN_TAKE(names_list, named, counted, paired, marks_list, marked, marks, stops, data + i, 3u);
+                // The } that bring the braces back to the unit's level: branch-free AVX-512 prefix sum and compressed store.
+                const uint32_t closes_in = (uint32_t)__builtin_popcountll(rbrace);
+                uint64_t ends;
+                BUSTER_TAPE_CENSUS_BRACES_MASKS(lbrace, rbrace, closes_in, lanes, depth, ends);
+                block->closers = ends;
+                const __m512i end_lanes = _mm512_maskz_compress_epi8(ends, lanes);
+                _mm512_storeu_si512(closers_list + closed, _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_castsi512_si128(end_lanes)), _mm512_set1_epi32((int32_t)i)));
+                const uint32_t closes = (uint32_t)__builtin_popcountll(ends);
+                if (__builtin_expect(closes > 16u, 0))
+                {
+                    uint8_t rest[64];
+                    _mm512_storeu_si512(rest, end_lanes);
+                    for (uint32_t c = 16; c < closes; c += 1)
+                    {
+                        closers_list[closed + c] = i + rest[c];
+                    }
+                }
+                closed += closes;
+            }
+            behind = ~UINT64_C(0);
+            two_behind = ~UINT64_C(0);
+            block += 1;
+        }
     }
     // The window's end is its own case, whatever follows it.
     pairs[count] = tape_expr_leads[TAPE_END];
