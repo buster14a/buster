@@ -1020,6 +1020,7 @@ struct TapeCC
     const CTapeRequest* request;
     const char* bail;
     bool pic;
+    bool library;              // CTapeRequest.library: -fPIC's thread-locals by general-dynamic (#4702)
     bool cf_branch;            // -fcf-protection=branch (#4251): endbr64 at every function's entry (CTapeRequest.cf_protection)
     bool stack_clash;          // CTapeRequest.stack_clash: a frame of a page or more is probed (tape_cc_probe_frame, #4251)
     bool gnu_inline;           // CTapeRequest.gnu_inline: an extern inline definition is the one not emitted (#4251)
@@ -1051,6 +1052,10 @@ struct TapeCC
     uint32_t static_counter;   // for the names of functions' static objects
     uint32_t inline_mark;      // the symbols' count where a declaration's `inline` was read (tape_cc_inline_definition)
     uint32_t inline_definitions; // C99 inline definitions read: their names' symbols are marked until the unit's end
+    // The always_inline ones among them (#4700): pairs of the name's symbol and its body's, whose calls reach the body,
+    // as clang inlines each call at -O0 and leaves no reference to the name. Past the room the unit leaves.
+    uint32_t always_inline_pairs[2u * 128u];
+    uint32_t always_inline_count;
     uint32_t incomplete_tentatives; // tentative definitions of arrays without their sizes (BUSTER_TAPE_SYM_INCOMPLETE)
     // Enums declared before their definitions: each one's placeholder type until its definition, and the file-scope
     // typedefs of one, given the enum's type then (tape_cc_enum_forward, tape_cc_enum_complete).

@@ -42,7 +42,11 @@ requirements. [Command index](README.md).
   sets it for a semantic consumer (`PPOptions.semantic_pragmas`, a compile's),
   carrying the first comment across its windows; `-E` keeps
   `C_TOKENIZER_NO_LINE_COMMENTS` (#288). `test-lexer`'s late line comments
-  check freezes clang's tokens through each entry point.
+  check freezes clang's tokens through each entry point. A semantic compile
+  also warns there (#4791): the first comment's place is a
+  `BUSTER_PP_LINE_COMMENT` raw error, read once a file where it is lexed
+  actively, as clang's `-Wcomment` extension warning ("// comments are not
+  allowed in this language") gives it (`docs/c-preprocessor.md`).
 - `src/buster/compiler/c_lexer_test.c` holds the lexer tests. `main.c` includes
   it, and `./build/compiler test-lexer` runs them.
 - `src/buster/compiler/c_lexer_benchmark.c` provides the `benchmark-lexer`

@@ -429,7 +429,8 @@ unused-warning fixtures also check exact scope-completion tokens.
   and placed as clang's, #1860, #1921, #1994; `--fp-contract-only` runs
   `c_check_fp_contract_driver_test.c` against Clang 23.1.4 at `-O0`, using
   `tests/driver/fp_contract.c` for float/double result bits, expression
-  boundaries, option ordering, scoped pragmas and dynamic rounding. It covers
+  boundaries, option ordering, scoped pragmas and dynamic rounding, and GNU
+  float/double vectors' contracted products per lane (#4803). It covers
   both readers, object/direct output and strict Tier 1 without fallback,
   with transition verification enabled). It also runs #2806's
   `tests/ir/vectorize/float-convert.c` and `float-convert-main.c`: packed

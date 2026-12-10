@@ -114,6 +114,9 @@ struct TapePipeWindow
     uint32_t raw_byte_buf_used;
     TapeRawFunc* raw_funcs;
     TapeRawFuncSlot* raw_func_table;
+    TapeSysTrans* sys_trans;   // the front's transitions as of this window (#4718): entries never change once written
+    uint32_t sys_trans_count;
+    uint64_t sys_base;
     const uint8_t* front_text;
     bool last;             // the unit's last window: the front's thread ends after it
     const char* bail;      // Tape.bail, as the front left it
@@ -271,7 +274,8 @@ static uint32_t tape_pipe_front_wait_limit(TapePipe* pipe, uint32_t value, uint3
 // Monotonically upgrades view's table pointers so a buffered window never regresses tables grown by raw-func lexing.
 static void tape_pipe_sync_tables(Tape* view, TapeNumber* numbers, uint32_t number_count, TapeString* strings, uint8_t* string_bytes, uint32_t string_count,
                                   TapeRawBytes* raw_bytes, uint32_t raw_bytes_count, uint8_t* raw_byte_buf, uint32_t raw_byte_buf_used,
-                                  TapeRawFunc* raw_funcs, TapeRawFuncSlot* raw_func_table, const uint8_t* front_text)
+                                  TapeRawFunc* raw_funcs, TapeRawFuncSlot* raw_func_table, const uint8_t* front_text,
+                                  TapeSysTrans* sys_trans, uint32_t sys_trans_count)
 {
     if (number_count >= view->number_count)
     {
@@ -302,6 +306,11 @@ static void tape_pipe_sync_tables(Tape* view, TapeNumber* numbers, uint32_t numb
     if (front_text != NULL)
     {
         view->front_text = front_text;
+    }
+    if (sys_trans_count >= view->sys_trans_count)
+    {
+        view->sys_trans = sys_trans;
+        view->sys_trans_count = sys_trans_count;
     }
 }
 
@@ -359,6 +368,9 @@ static void* tape_pipe_front(void* argument)
                 .raw_byte_buf_used = tape->raw_byte_buf_used,
                 .raw_funcs = tape->raw_funcs,
                 .raw_func_table = tape->raw_func_table,
+                .sys_trans = tape->sys_trans,
+                .sys_trans_count = tape->sys_trans_count,
+                .sys_base = tape->sys_base,
                 .front_text = tape->front_text,
                 .last = last,
                 .bail = tape->bail,
@@ -386,7 +398,7 @@ static __attribute__((noinline, cold)) bool tape_pipe_lex_raw_func(Tape* view, u
         ok = tape_front_lex_raw_func(tape, rf_idx, out_kinds, out_data, max_tokens, out_count);
         tape_pipe_sync_tables(view, tape->numbers, tape->number_count, tape->strings, tape->string_bytes, tape->string_count,
                               tape->raw_bytes, tape->raw_bytes_count, tape->raw_byte_buf, tape->raw_byte_buf_used,
-                              tape->raw_funcs, tape->raw_func_table, tape->front_text);
+                              tape->raw_funcs, tape->raw_func_table, tape->front_text, tape->sys_trans, tape->sys_trans_count);
     }
     else
     {
@@ -435,7 +447,7 @@ static __attribute__((noinline, cold)) bool tape_pipe_lex_raw_func(Tape* view, u
             }
             tape_pipe_sync_tables(view, tape->numbers, tape->number_count, tape->strings, tape->string_bytes, tape->string_count,
                                   tape->raw_bytes, tape->raw_bytes_count, tape->raw_byte_buf, tape->raw_byte_buf_used,
-                                  tape->raw_funcs, tape->raw_func_table, tape->front_text);
+                                  tape->raw_funcs, tape->raw_func_table, tape->front_text, tape->sys_trans, tape->sys_trans_count);
         }
         else
         {
@@ -443,7 +455,7 @@ static __attribute__((noinline, cold)) bool tape_pipe_lex_raw_func(Tape* view, u
             ok = pipe->raw_req_ok;
             tape_pipe_sync_tables(view, pipe->raw_req_numbers, pipe->raw_req_number_count, pipe->raw_req_strings, pipe->raw_req_string_bytes,
                                   pipe->raw_req_string_count, view->raw_bytes, view->raw_bytes_count, view->raw_byte_buf, view->raw_byte_buf_used,
-                                  view->raw_funcs, view->raw_func_table, view->front_text);
+                                  view->raw_funcs, view->raw_func_table, view->front_text, view->sys_trans, view->sys_trans_count);
         }
     }
     return ok;
@@ -601,6 +613,7 @@ static void tape_pipe_take(Tape* view, uint32_t keep)
     TapePipe* const pipe = view->pipe;
     const uint32_t from = keep < view->count ? keep : view->count;
     const uint32_t kept = view->count - from;
+    const uint64_t base = view->sys_base + from;
     bool taken = false;
     if (!pipe->done)
     {
@@ -668,10 +681,11 @@ static void tape_pipe_take(Tape* view, uint32_t keep)
         }
         if (taken)
         {
+            view->sys_base = kept == 0 ? window->sys_base : base;
             view->count = kept + window->count;
             tape_pipe_sync_tables(view, window->numbers, window->number_count, window->strings, window->string_bytes, window->string_count,
                                   window->raw_bytes, window->raw_bytes_count, window->raw_byte_buf, window->raw_byte_buf_used,
-                                  window->raw_funcs, window->raw_func_table, window->front_text);
+                                  window->raw_funcs, window->raw_func_table, window->front_text, window->sys_trans, window->sys_trans_count);
             if (view->bail == NULL)
             {
                 view->bail = window->bail;
@@ -686,7 +700,7 @@ static void tape_pipe_take(Tape* view, uint32_t keep)
                 Tape* const tape = pipe->tape;
                 tape_pipe_sync_tables(view, tape->numbers, tape->number_count, tape->strings, tape->string_bytes, tape->string_count,
                                       tape->raw_bytes, tape->raw_bytes_count, tape->raw_byte_buf, tape->raw_byte_buf_used,
-                                      tape->raw_funcs, tape->raw_func_table, tape->front_text);
+                                      tape->raw_funcs, tape->raw_func_table, tape->front_text, tape->sys_trans, tape->sys_trans_count);
 #if BUSTER_TAPE_DWARF
                 view->files = tape->files;
                 view->file_count = tape->file_count;
@@ -713,6 +727,7 @@ static void tape_pipe_take(Tape* view, uint32_t keep)
             memmove(view->line_files, view->line_files + from, (uint64_t)kept * 2u);
 #endif
         }
+        view->sys_base = base;
         view->count = kept;
         if (kept == 0 || view->kinds[kept - 1u] != TAPE_EOF)
         {
@@ -741,9 +756,10 @@ static void tape_pipe_alone(Tape* view, uint32_t keep)
     view->file_names_used = tape->file_names_used;
 #endif
     view->count = tape->count;
+    view->sys_base = tape->sys_base;
     tape_pipe_sync_tables(view, tape->numbers, tape->number_count, tape->strings, tape->string_bytes, tape->string_count,
                           tape->raw_bytes, tape->raw_bytes_count, tape->raw_byte_buf, tape->raw_byte_buf_used,
-                          tape->raw_funcs, tape->raw_func_table, tape->front_text);
+                          tape->raw_funcs, tape->raw_func_table, tape->front_text, tape->sys_trans, tape->sys_trans_count);
     if (view->bail == NULL)
     {
         view->bail = tape->bail;

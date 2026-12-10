@@ -1608,6 +1608,21 @@ struct TapeRawFunc
     uint32_t macro_log_pos;  // TapeFront.macro_log_count when the definition was passed
 };
 
+// Where the tokens of a unit stop being a system header's and start being the user's, or the other way (#4718):
+// at the global sequence number of the first token of the new kind (Tape.sys_base is a window's first token's;
+// a token's is its window base plus its index). The front writes one only where a file is entered or left, or
+// `#pragma GCC system_header` turns its file into a system header's: per file switch, not per token, in every
+// variant (the plain one has no origins or line files to ask). The generator defers a static nodebug body only
+// where its `{` is a system header's (tape_cc_system_token); a user's own body is compiled at its definition
+// even where nothing refers to it, as clang checks it there.
+typedef struct TapeSysTrans TapeSysTrans;
+struct TapeSysTrans
+{
+    uint64_t seq;
+    uint8_t system;
+    uint8_t pad[7];
+};
+
 typedef struct TapeRawFuncSlot TapeRawFuncSlot;
 struct TapeRawFuncSlot
 {
@@ -1701,6 +1716,12 @@ struct Tape
     uint32_t raw_funcs_count;
     uint32_t raw_funcs_capacity;
     const uint8_t* front_text; // TapeFront.text, for name comparison in raw_func_table
+
+    TapeSysTrans* sys_trans;   // the system/user transitions of the unit so far (#4718, above); a piped view's
+    uint32_t sys_trans_count;  // is a published window's snapshot of the front's, whose written entries never change
+    uint32_t sys_trans_capacity;
+    uint64_t sys_base;         // the global sequence number of kinds[0] in the window
+    uint8_t sys_initial;       // a system header's tokens before the first transition (0: the user's)
 
     const char* bail;      // why the unit left the path, or NULL
     bool bail_reportable;  // ... for a warning the reporting variant says (#4403, CTapeRequest.out_bail_reportable)

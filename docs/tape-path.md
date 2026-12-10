@@ -325,9 +325,12 @@ on a branch the units of `sqlite3.c`'s kind never reach (its object is byte for 
 compile runs 157.66 M instructions against main's 157.95 M, and the same cycles over 40 alternating rounds):
 
 - **The intrinsic headers.** RAD's base layer includes `<immintrin.h>` with every AVX-512 feature macro defined:
-  5,509 `static` functions, each `nodebug`. A static `nodebug` function's body is set aside as tokens at its
-  definition and compiled at the unit's end only where something referred to its symbol (`tape_cc_defer`); the
-  units use some seventy of them. The headers' attributes (`target`, `min_vector_width`, `vector_size` and the rest)
+  5,509 `static` functions, each `nodebug`. A system header's static `nodebug` function's body is set aside as
+  tokens at its definition and compiled at the unit's end only where something referred to its symbol
+  (`tape_cc_defer`); the units use some seventy of them. The front notes where a file switch turns the tokens
+  from a system header's into the user's or back (`TapeSysTrans`, per switch, not per token), and a body whose
+  `{` is the user's own is compiled at its definition, referred to or not (#4718): clang checks it there, so
+  the path must too. The headers' attributes (`target`, `min_vector_width`, `vector_size` and the rest)
   are read; the vector builtins' names are bound once a unit defers a body, so a unit without the headers interns
   none.
 - **Vectors** (`c_tape_vector.c`). A `vector_size` type of 16, 32 or 64 bytes is a record-class object whose members
@@ -349,7 +352,11 @@ compile runs 157.66 M instructions against main's 157.95 M, and the same cycles 
   one in a `do`'s body again each time around
   ([Lua's test suite](#luas-own-test-suite-and-a-statement-expressions-branches) found it).
 - **Thread-locals** in `.tdata` and `.tbss`, reached by the initial-exec sequence (`fs:0` and the GOT's offset); a
-  unit without one writes the sections every object has, as before.
+  unit without one writes the sections every object has, as before. Under `-fPIC` or `-fpic` (`CTapeRequest.library`;
+  not PIE's) by general-dynamic, clang's: `data16 lea x@tlsgd(%rip), %rdi` and `data16 data16 rex.W call
+  __tls_get_addr@PLT`, the expression's live registers saved around the call as for libgcc's helpers
+  (`tape_cc_tls_dynamic`, #4702). Initial-exec would mark a library's TLS static, which glibc's `dlopen` refuses once
+  it is past the static block's surplus; a linker relaxes general-dynamic in an executable.
 - **Inline assembly:** any template, its operands substituted and assembled by buster's assembler, each operand in
   its constraint's register ([Inline assembly](#inline-assembly-4247)); `cpuid.h`'s `cpuid` and `xgetbv`, whose
   outputs are any objects (`*__eax`, `info[0]`), among them.

@@ -1207,6 +1207,8 @@ static void x86_zen5_x87_unit(const X86CostShape* shape, X86CostExperiment exper
         case X86_FORM_FSTP_M32:
         case X86_FORM_FSTP_M64:
         case X86_FORM_FSTP_M80:
+        case X86_FORM_FISTP_M16:
+        case X86_FORM_FISTP_M32:
         case X86_FORM_FISTP_M64:
             x86_zen5_helper(builder, push);
             x86_zen5_push(builder, record);
