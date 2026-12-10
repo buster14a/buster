@@ -92,8 +92,9 @@ static bool tape_test_linked(const TapeTestPaths* paths)
     // objects in a section both units name with constructors and destructors of both units (#4252), beside #4252's
     // own 128-bit values passed, returned, divided and passed for parameters of other types; packed records with
     // zero-width bit-fields (#4696) and records holding packed ones whose members land off their alignment (#4697),
-    // laid out, passed and returned; and preserve_most's functions, whose optimized callers keep values in the
-    // registers the convention keeps and whose frames the unwinder walks.
+    // laid out, passed and returned; preserve_most's functions, whose optimized callers keep values in the registers
+    // the convention keeps and whose frames the unwinder walks; and conditionals whose result is an object after a
+    // narrower first arm (__float128's helpers).
     static const char* const programs[][3] = {
         { "variadic record", "tests/tape/linked/va-records-caller.c", "tests/tape/linked/va-records-callee.c" },
         { "aligned typedef record", "tests/tape/linked/aligned-typedef-caller.c", "tests/tape/linked/aligned-typedef-callee.c" },
@@ -103,6 +104,7 @@ static bool tape_test_linked(const TapeTestPaths* paths)
         { "sections and constructors", "tests/tape/linked/structors-caller.c", "tests/tape/linked/structors-callee.c" },
         { "packed records", "tests/tape/linked/packed-records-caller.c", "tests/tape/linked/packed-records-callee.c" },
         { "preserve_most", "tests/tape/linked/preserve-most-caller.c", "tests/tape/linked/preserve-most-callee.c" },
+        { "a conditional's object after a narrower first arm", "tests/tape/linked/object-arms-caller.c", "tests/tape/linked/object-arms-callee.c" },
     };
     for (uint32_t program = 0; program < sizeof(programs) / sizeof(programs[0]) && ok; program += 1)
     {
@@ -140,7 +142,7 @@ static bool tape_test_linked(const TapeTestPaths* paths)
     }
     if (ok)
     {
-        printf("test-tape: weak addresses matched absent, object and shared definitions with PIC and without; a non-PIC executable copied a library's objects with flexible array members whole; record varargs, aligned typedefs' records, 128-bit integers, __float128, 128-bit values, sections with constructors, packed records and preserve_most's registers and unwinding matched Clang -O0/-O2 across caller/callee pairs\n");
+        printf("test-tape: weak addresses matched absent, object and shared definitions with PIC and without; a non-PIC executable copied a library's objects with flexible array members whole; record varargs, aligned typedefs' records, 128-bit integers, __float128, 128-bit values, sections with constructors, packed records, preserve_most's registers and unwinding and conditionals' objects after a narrower arm matched Clang -O0/-O2 across caller/callee pairs\n");
     }
     return ok;
 }

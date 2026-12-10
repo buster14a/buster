@@ -884,7 +884,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   ABI's merge depends on the members' order, one with integers in its second
   eightbyte alone, one with a member that is memory's, a record around such
   a union) as an argument, a parameter and `va_arg`'s type; and a
-  conditional whose second arm alone is a `long double`. Five are
+  conditional whose second arm alone was a `long double` (#4252 takes it). Five are
   transparent unions whose convention the path doesn't have: the attribute
   on a union's definition, before its body and after it (said there, every
   use of the union by value passes as its first member: a struct of two
@@ -2286,6 +2286,15 @@ is one test where the code is hot, without a branch inside, and a cold function 
   nonzero or a cross product's high half or the sum's carry is, and with its sign again for a signed one. A narrower
   result and operands of the other signedness, which need more than 128 bits, leave, and so does a typed builtin of a
   128-bit operand. `tests/tape/selfhost/wide-conditional.c` and `overflow-wide.c` run them at their edges.
+- **A conditional's object result after a narrower first arm** (#4252, `tape_cc_arm_join_widened`, cold;
+  `c_check_actions.c`'s `nan ? 0 : check_quad_host(...)`): where the result is an object (a `__float128`, a `long
+  double` or a 128-bit integer) and the first arm is of a narrower arithmetic type, which waits in its own register, the
+  second arm is converted to the result and its address goes into a general register, then a jump over; the first
+  arm's jump lands past it, where the first arm is converted on its own path and its address goes into the same
+  register (the first arm's own where that is a general one; a register no spill takes where it was an XMM one, else
+  the unit leaves). `tests/tape/linked/object-arms-callee.c`, cross-linked with clang's, runs integer, float, double, constant and long double first
+  arms, nested and under register pressure. A `__float128` beside a `long double`, and a floating arm beside a 128-bit
+  integer, still leave.
 - **The bootstrap's bit builtins** (#4252, `c_tape_builtins.c`, bound late): `__builtin_clrsb`, `l` and `ll` are
   `bsr((x ^ (x >> (w - 1))) << 1 | 1) ^ (w - 1)`, of a non-constant argument. The bootstrap's other builtins of this
   kind are #4253's: `__builtin_memset` (glibc's `CPU_ZERO`), `fma`, `fmaf`, `trunc` and `truncf` library builtins,

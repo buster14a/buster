@@ -2713,8 +2713,8 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    return ((const struct { long a; }){ x }).a;\n}\n",
     },
     {
-        .name = "a conditional whose second arm alone is a long double",
-        .source = "long run(long x)\n{\n    long double v = x;\n    return (long)(x > 2 ? x : v);\n}\n",
+        .name = "a conditional of a __float128 first arm and a long double second one",
+        .source = "long run(long x)\n{\n    long double v = x;\n    __float128 q = x;\n    return (long)(x > 2 ? q : v);\n}\n",
     },
     {
         .name = "an undeclared name",
@@ -5751,9 +5751,9 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "makes an earlier inline definition external",
     },
     {
-        .name = "a conditional of a narrower first arm and a 128-bit second arm (#4252: the first isn't widened on its path)",
-        .source = "unsigned __int128 f(int c, unsigned __int128 a, long b)\n{\n    return c ? b : a;\n}\nlong run(long x)\n{\n    return x;\n}\n",
-        .reason = "a conditional of a 128-bit arm beside one that isn't an integer, or after one of another type",
+        .name = "a conditional of a floating first arm and a 128-bit second arm (clang converts the integer)",
+        .source = "unsigned __int128 f(int c, unsigned __int128 a, double b)\n{\n    return c ? b : a;\n}\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a conditional of a 128-bit arm beside one that isn't an integer",
     },
     {
         .name = "a conditional of 128-bit arms with a constant a narrowing looks at (-Wconstant-conversion, #4252)",

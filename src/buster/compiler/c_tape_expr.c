@@ -5002,24 +5002,107 @@ static __attribute__((noinline)) bool tape_cc_stack_arm(TapeCC* cc, const TapeVa
            (cls == TAPE_CLASS_ARRAY && (v->kind == TAPE_VALUE_LOCAL || v->kind == TAPE_VALUE_IND_SLOT));
 }
 
+// A conditional whose result is an object (a long double, a __float128 or a 128-bit integer: `type`) after a first arm
+// of a narrower arithmetic type, which waits in its own register (op->c, its class above it: a general register, an XMM
+// one, or a long double's address), as `nan ? 0 : quad` (#4252, c_check_actions.c). The second arm `y` of class `cy` is
+// converted to the result, to memory, and its address goes into a general register `r` (the first arm's own where that
+// is one); a jump over follows. The first arm's jump (op->b) lands past it, where the first arm is converted the same
+// way on its own path and its address goes into `r` too. Each path's registers are the join's but for that.
+static __attribute__((noinline, cold)) void tape_cc_arm_join_widened(TapeCC* cc, TapeValue* x, TapeValue* y, uint32_t cy, const TapeOp* op, uint32_t type)
+{
+    const uint32_t xr = op->c & 0xffu;
+    const uint32_t cx = (op->c >> 8) & 0xffu;
+    const uint32_t to = tape_cc_class(cc, type);
+    const bool general = tape_class_in(cx, BUSTER_TAPE_CLASSES_GP) || cx == TAPE_CLASS_F80;
+    // The second arm's path.
+    if (y->kind == TAPE_VALUE_FLAGS)
+    {
+        tape_cc_flags_to_reg(cc, y);
+    }
+    if (cy != to)
+    {
+        tape_cc_convert(cc, y, cy, type);
+    }
+    if (to == TAPE_CLASS_F80)
+    {
+        tape_cc_f80_to_memory(cc, y);
+    }
+    else
+    {
+        tape_cc_wide_to_memory(cc, y);
+    }
+    tape_cc_address(cc, y);
+    // (A register no spill frees: a spill here would be the second arm's path's alone.)
+    if (!general && (cc->gp_free & BUSTER_TAPE_GP_TEMPS) == 0)
+    {
+        tape_cc_bail(cc, "a conditional's join without a free register for its object's address");
+    }
+    const uint32_t r = general ? xr : tape_cc_gp_alloc(cc);
+    tape_cc_load_into(cc, y, TAPE_CLASS_PTR, TAPE_CLASS_PTR, r);
+    cc->gp_free &= ~(1u << r);
+    y->kind = TAPE_VALUE_VOID;
+    x->kind = TAPE_VALUE_VOID;
+    const uint32_t gp_joined = cc->gp_free;
+    const uint32_t xmm_joined = cc->xmm_free;
+    const uint32_t over = tape_cc_jump(cc, 0);
+    // The first arm's path: its value in its register (r is free there but where it is that register).
+    tape_cc_patch_chain(cc, op->b, tape_cc_here(cc));
+    TapeValue first = { .type = cx == TAPE_CLASS_F80 ? BUSTER_TAPE_T_LDOUBLE : tape_class_types[cx], .reg = (uint8_t)xr };
+    if (cx == TAPE_CLASS_F80)
+    {
+        first.kind = TAPE_VALUE_IND;
+    }
+    else if (general)
+    {
+        first.kind = TAPE_VALUE_REG;
+    }
+    else
+    {
+        first.kind = TAPE_VALUE_XMM;
+        cc->gp_free |= 1u << r;
+        cc->xmm_free &= ~(1u << xr);
+    }
+    tape_cc_convert(cc, &first, cx, type);
+    if (to == TAPE_CLASS_F80)
+    {
+        tape_cc_f80_to_memory(cc, &first);
+    }
+    else
+    {
+        tape_cc_wide_to_memory(cc, &first);
+    }
+    tape_cc_address(cc, &first);
+    tape_cc_load_into(cc, &first, TAPE_CLASS_PTR, TAPE_CLASS_PTR, r);
+    cc->gp_free = gp_joined;
+    cc->xmm_free = xmm_joined;
+    tape_cc_patch_chain(cc, over, tape_cc_here(cc));
+    // (A value that is no object, as a record's from a conditional.)
+    *x = (TapeValue){ .type = type, .kind = TAPE_VALUE_IND, .reg = (uint8_t)r, .flags = BUSTER_TAPE_VALUE_TEMPORARY };
+}
+
 // A conditional with a 128-bit arm (#4252, c_builtin.c's overflow folds), its second arm `y` of class `cy` and its
 // first `x` waiting in register `op->c` as its 16 bytes' address (the first arm's case at the colon): the result is the
 // usual arithmetic conversions' (an unsigned __int128 where either arm is one), an object whose address that register
-// holds on both paths, as a long double's. A first arm of another type waits in a register of its own kind, which this
-// join doesn't widen on its path, and an arm that isn't an integer leaves (wider: clang converts a floating one), as
-// does a constant arm that a later conversion would look at (`arms`, which a value in memory doesn't keep).
+// holds on both paths, as a long double's. A first arm of a narrower integer type is widened on its own path
+// (tape_cc_arm_join_widened); an arm that isn't an integer leaves (wider: clang converts a floating one), as does a
+// constant arm that a later conversion would look at (`arms`, which a value in memory doesn't keep).
 static __attribute__((noinline, cold)) void tape_cc_wide_arms(TapeCC* cc, TapeValue* x, TapeValue* y, uint32_t cy, const TapeOp* op, uint32_t arms)
 {
     const uint32_t xr = op->c & 0xffu;
     const uint32_t cx = (op->c >> 8) & 0xffu;
     const uint32_t type = cx == TAPE_CLASS_U128 || cy == TAPE_CLASS_U128 ? BUSTER_TAPE_T_UINT128 : BUSTER_TAPE_T_INT128;
-    if (!tape_class_in(cx, BUSTER_TAPE_CLASSES_WIDE128) || !tape_class_in(cy, BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASSES_INTEGER))
+    const bool widened = tape_class_in(cx, BUSTER_TAPE_CLASSES_INTEGER) && tape_class_in(cy, BUSTER_TAPE_CLASSES_WIDE128);
+    if (!(tape_class_in(cx, BUSTER_TAPE_CLASSES_WIDE128) || widened) || !tape_class_in(cy, BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASSES_INTEGER))
     {
-        tape_cc_bail(cc, "a conditional of a 128-bit arm beside one that isn't an integer, or after one of another type");
+        tape_cc_bail(cc, "a conditional of a 128-bit arm beside one that isn't an integer");
     }
     else if (arms != 0)
     {
         tape_cc_bail(cc, "a conditional of 128-bit arms with a constant a conversion looks at");
+    }
+    else if (widened)
+    {
+        tape_cc_arm_join_widened(cc, x, y, cy, op, type);
     }
     else
     {
@@ -5036,9 +5119,12 @@ static __attribute__((noinline, cold)) void tape_cc_wide_arms(TapeCC* cc, TapeVa
         tape_cc_load_into(cc, y, TAPE_CLASS_PTR, TAPE_CLASS_PTR, xr);
         cc->gp_free &= ~(1u << xr);
     }
-    tape_cc_patch_chain(cc, op->b, tape_cc_here(cc));
-    // (A value that is no object, as a record's from a conditional.)
-    *x = (TapeValue){ .type = type, .kind = TAPE_VALUE_IND, .reg = (uint8_t)xr, .flags = BUSTER_TAPE_VALUE_TEMPORARY };
+    if (!widened)
+    {
+        tape_cc_patch_chain(cc, op->b, tape_cc_here(cc));
+        // (A value that is no object, as a record's from a conditional.)
+        *x = (TapeValue){ .type = type, .kind = TAPE_VALUE_IND, .reg = (uint8_t)xr, .flags = BUSTER_TAPE_VALUE_TEMPORARY };
+    }
 }
 
 // A conditional whose condition is a constant: the arm that is its value, `v`, converted to the type the two arms
@@ -5910,11 +5996,16 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                 else if (cx == TAPE_CLASS_F80 || cy == TAPE_CLASS_F80)
                 {
                     // A long double result: each arm an object, the second's address into the register the first's
-                    // is in. (A first arm of another type waits in a register of its own kind, which this join
-                    // doesn't convert on its path.)
-                    if (cx != TAPE_CLASS_F80 || !tape_class_in(cy, BUSTER_TAPE_CLASSES_ARITHMETIC | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80)))
+                    // is in. (A first arm of another arithmetic type is converted on its own path,
+                    // tape_cc_arm_join_widened.)
+                    const bool widened = cx != TAPE_CLASS_F80 && cy == TAPE_CLASS_F80 && tape_class_in(cx, BUSTER_TAPE_CLASSES_ARITHMETIC);
+                    if (widened)
                     {
-                        tape_cc_bail(cc, "a conditional whose second arm alone is a long double");
+                        tape_cc_arm_join_widened(cc, x, y, cy, &op, BUSTER_TAPE_T_LDOUBLE);
+                    }
+                    else if (cx != TAPE_CLASS_F80 || !tape_class_in(cy, BUSTER_TAPE_CLASSES_ARITHMETIC | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80)))
+                    {
+                        tape_cc_bail(cc, "a conditional of a long double arm beside one that isn't an integer or a float, a double or a long double");
                     }
                     else
                     {
@@ -5931,15 +6022,24 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                         tape_cc_load_into(cc, y, TAPE_CLASS_PTR, TAPE_CLASS_PTR, xr);
                         cc->gp_free &= ~(1u << xr);
                     }
-                    tape_cc_patch_chain(cc, op.b, tape_cc_here(cc));
-                    *x = (TapeValue){ .type = BUSTER_TAPE_T_LDOUBLE, .kind = TAPE_VALUE_IND, .reg = (uint8_t)xr };
+                    if (!widened)
+                    {
+                        tape_cc_patch_chain(cc, op.b, tape_cc_here(cc));
+                        *x = (TapeValue){ .type = BUSTER_TAPE_T_LDOUBLE, .kind = TAPE_VALUE_IND, .reg = (uint8_t)xr };
+                    }
                 }
                 else if (__builtin_expect(((BUSTER_TAPE_CLASS_BIT(cx) | BUSTER_TAPE_CLASS_BIT(cy)) & (BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F128))) != 0, 0) &&
                          (cx == TAPE_CLASS_F128 || cy == TAPE_CLASS_F128))
                 {
                     // A __float128 result (#4246): each arm an object, the second converted to it and its address into
-                    // the register the first's is in. (A first arm of another type waits in a register of its own kind.)
-                    if (cx != TAPE_CLASS_F128 || !tape_class_in(cy, BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F128)))
+                    // the register the first's is in. (A first arm of an integer or a floating type is converted on its
+                    // own path, tape_cc_arm_join_widened: `nan ? 0 : quad`, #4252.)
+                    const bool widened = cx != TAPE_CLASS_F128 && cy == TAPE_CLASS_F128 && tape_class_in(cx, BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_FLOAT);
+                    if (widened)
+                    {
+                        tape_cc_arm_join_widened(cc, x, y, cy, &op, BUSTER_TAPE_T_FLOAT128);
+                    }
+                    else if (cx != TAPE_CLASS_F128 || !tape_class_in(cy, BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F128)))
                     {
                         tape_cc_bail(cc, "a conditional whose second arm alone is a __float128, or one beside an arm that isn't arithmetic");
                     }
@@ -5951,8 +6051,11 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                         tape_cc_load_into(cc, y, TAPE_CLASS_PTR, TAPE_CLASS_PTR, xr);
                         cc->gp_free &= ~(1u << xr);
                     }
-                    tape_cc_patch_chain(cc, op.b, tape_cc_here(cc));
-                    *x = (TapeValue){ .type = BUSTER_TAPE_T_FLOAT128, .kind = TAPE_VALUE_IND, .reg = (uint8_t)xr };
+                    if (!widened)
+                    {
+                        tape_cc_patch_chain(cc, op.b, tape_cc_here(cc));
+                        *x = (TapeValue){ .type = BUSTER_TAPE_T_FLOAT128, .kind = TAPE_VALUE_IND, .reg = (uint8_t)xr };
+                    }
                 }
                 else if (__builtin_expect(((BUSTER_TAPE_CLASS_BIT(cx) | BUSTER_TAPE_CLASS_BIT(cy)) & BUSTER_TAPE_CLASSES_WIDE128) != 0, 0))
                 {
