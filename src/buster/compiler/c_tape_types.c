@@ -1370,8 +1370,7 @@ static __attribute__((noinline)) bool tape_cc_member_grow(TapeCC* cc)
                             if (nb->keys[w] == 0)
                             {
                                 nb->keys[w] = key;
-                                nb->types[w] = ob->types[k];
-                                nb->offsets[w] = ob->offsets[k];
+                                nb->vals[w] = ob->vals[k];
                                 indexes[(uint64_t)at * 4u + w] = old_indexes[(uint64_t)i * 4u + k];
                                 placed = true;
                             }
@@ -1472,8 +1471,7 @@ static void tape_cc_member_insert(TapeCC* cc, uint32_t record, uint32_t name, ui
             const uint32_t under = (offset & (natural - 1u)) != 0u ? BUSTER_TAPE_MEMBER_UNDERALIGNED : 0u;
             cc->member_slot_count += 1;
             target_bucket->keys[target_way] = key;
-            target_bucket->types[target_way] = type;
-            target_bucket->offsets[target_way] = offset | under;
+            target_bucket->vals[target_way] = (uint64_t)type | ((uint64_t)(offset | under) << 32);
             cc->member_indexes[(uint64_t)target_at * 4u + target_way] = index;
         }
     }
@@ -1490,12 +1488,13 @@ static __attribute__((noinline, cold)) uint64_t tape_cc_member_find_slow(const T
     {
         at = (at + 1u) & mask;
         b = cc->member_buckets + at;
-        const uint32_t hit = (uint32_t)_mm_cmpeq_epi64_mask(kv, _mm_load_si128((const __m128i*)b->keys)) |
-                             ((uint32_t)_mm_cmpeq_epi64_mask(kv, _mm_load_si128((const __m128i*)(b->keys + 2))) << 2);
+        const __m128i eq0 = _mm_cmpeq_epi64(kv, _mm_load_si128((const __m128i*)b->keys));
+        const __m128i eq1 = _mm_cmpeq_epi64(kv, _mm_load_si128((const __m128i*)(b->keys + 2)));
+        const uint32_t hit = (uint32_t)_mm_movemask_ps(_mm_castsi128_ps(_mm_packs_epi32(eq0, eq1)));
         if (hit != 0)
         {
             const uint32_t w = (uint32_t)_tzcnt_u32(hit);
-            result = (uint64_t)b->types[w] | ((uint64_t)b->offsets[w] << 32);
+            result = b->vals[w];
             searching = false;
         }
         else if ((b->keys[0] == 0) | (b->keys[1] == 0) | (b->keys[2] == 0) | (b->keys[3] == 0))
@@ -1519,8 +1518,9 @@ static inline uint32_t tape_cc_member_index_of(const TapeCC* cc, uint32_t record
     while (probing)
     {
         const TapeMemberBucket* const b = cc->member_buckets + at;
-        const uint32_t hit = (uint32_t)_mm_cmpeq_epi64_mask(kv, _mm_load_si128((const __m128i*)b->keys)) |
-                             ((uint32_t)_mm_cmpeq_epi64_mask(kv, _mm_load_si128((const __m128i*)(b->keys + 2))) << 2);
+        const __m128i eq0 = _mm_cmpeq_epi64(kv, _mm_load_si128((const __m128i*)b->keys));
+        const __m128i eq1 = _mm_cmpeq_epi64(kv, _mm_load_si128((const __m128i*)(b->keys + 2)));
+        const uint32_t hit = (uint32_t)_mm_movemask_ps(_mm_castsi128_ps(_mm_packs_epi32(eq0, eq1)));
         if (hit != 0)
         {
             result = cc->member_indexes[(uint64_t)at * 4u + _tzcnt_u32(hit)];
@@ -1538,21 +1538,22 @@ static inline uint32_t tape_cc_member_index_of(const TapeCC* cc, uint32_t record
     return result;
 }
 
-// A record's member by name: returns packed ((uint64_t)offset << 32 | type), or 0 when absent.
-// 4-way 64-byte cache-line bucket probed with pure 128-bit AVX-512VL vpcmpeqq (6 ops, zero YMM/ZMM vzerouppers, #3743).
+// A record's member by name: returns packed ((uint64_t)(offset | underaligned) << 32 | type), or 0 when absent.
+// 4-way 64-byte cache-line bucket probed with pure 128-bit XMM vpcmpeqq+vpackssdw+vmovmskps (4 uops, zero kmovd,
+// zero YMM/ZMM vzerouppers) and single 64-bit vals[w] load (#4640).
 static inline __attribute__((always_inline)) uint64_t tape_cc_member_find(const TapeCC* cc, uint32_t record, uint32_t name)
 {
     const uint32_t at = tape_cc_member_hash(record, name) & cc->member_bucket_mask;
     const TapeMemberBucket* const b = cc->member_buckets + at;
     const uint64_t key = (uint64_t)record | ((uint64_t)name << 32);
     const __m128i kv = _mm_set1_epi64x((long long)key);
-    const uint32_t hit = (uint32_t)_mm_cmpeq_epi64_mask(kv, _mm_load_si128((const __m128i*)b->keys)) |
-                         ((uint32_t)_mm_cmpeq_epi64_mask(kv, _mm_load_si128((const __m128i*)(b->keys + 2))) << 2);
+    const __m128i eq0 = _mm_cmpeq_epi64(kv, _mm_load_si128((const __m128i*)b->keys));
+    const __m128i eq1 = _mm_cmpeq_epi64(kv, _mm_load_si128((const __m128i*)(b->keys + 2)));
+    const uint32_t hit = (uint32_t)_mm_movemask_ps(_mm_castsi128_ps(_mm_packs_epi32(eq0, eq1)));
     uint64_t result;
     if (__builtin_expect(hit != 0, 1))
     {
-        const uint32_t w = (uint32_t)_tzcnt_u32(hit);
-        result = (uint64_t)b->types[w] | ((uint64_t)b->offsets[w] << 32);
+        result = b->vals[(uint32_t)_tzcnt_u32(hit)];
     }
     else
     {
@@ -1572,14 +1573,16 @@ static __attribute__((noinline, cold)) void tape_cc_member_set_offset(TapeCC* cc
     while (probing)
     {
         TapeMemberBucket* const b = cc->member_buckets + at;
-        const uint32_t hit = (uint32_t)_mm_cmpeq_epi64_mask(kv, _mm_load_si128((const __m128i*)b->keys)) |
-                             ((uint32_t)_mm_cmpeq_epi64_mask(kv, _mm_load_si128((const __m128i*)(b->keys + 2))) << 2);
+        const __m128i eq0 = _mm_cmpeq_epi64(kv, _mm_load_si128((const __m128i*)b->keys));
+        const __m128i eq1 = _mm_cmpeq_epi64(kv, _mm_load_si128((const __m128i*)(b->keys + 2)));
+        const uint32_t hit = (uint32_t)_mm_movemask_ps(_mm_castsi128_ps(_mm_packs_epi32(eq0, eq1)));
         if (hit != 0)
         {
             const uint32_t w = (uint32_t)_tzcnt_u32(hit);
-            const uint32_t natural = tape_cc_member_natural_align(cc, b->types[w]);
+            const uint32_t mtype = (uint32_t)b->vals[w];
+            const uint32_t natural = tape_cc_member_natural_align(cc, mtype);
             const uint32_t under = (offset & (natural - 1u)) != 0u ? BUSTER_TAPE_MEMBER_UNDERALIGNED : 0u;
-            b->offsets[w] = offset | under;
+            b->vals[w] = (uint64_t)mtype | ((uint64_t)(offset | under) << 32);
             probing = false;
         }
         else if (b->keys[3] == 0)
@@ -1627,15 +1630,18 @@ static __attribute__((noinline, cold)) void tape_cc_member_mark_underaligned(Tap
                 while (probing)
                 {
                     TapeMemberBucket* const b = cc->member_buckets + at;
-                    const uint32_t hit = (uint32_t)_mm_cmpeq_epi64_mask(kv, _mm_load_si128((const __m128i*)b->keys)) |
-                                         ((uint32_t)_mm_cmpeq_epi64_mask(kv, _mm_load_si128((const __m128i*)(b->keys + 2))) << 2);
+                    const __m128i eq0 = _mm_cmpeq_epi64(kv, _mm_load_si128((const __m128i*)b->keys));
+                    const __m128i eq1 = _mm_cmpeq_epi64(kv, _mm_load_si128((const __m128i*)(b->keys + 2)));
+                    const uint32_t hit = (uint32_t)_mm_movemask_ps(_mm_castsi128_ps(_mm_packs_epi32(eq0, eq1)));
                     if (hit != 0)
                     {
                         const uint32_t w = (uint32_t)_tzcnt_u32(hit);
-                        const uint32_t off = b->offsets[w] & BUSTER_TAPE_MEMBER_OFFSET_MASK;
-                        const uint32_t natural = tape_cc_member_natural_align(cc, b->types[w]);
+                        const uint64_t val = b->vals[w];
+                        const uint32_t mtype = (uint32_t)val;
+                        const uint32_t off = (uint32_t)(val >> 32) & BUSTER_TAPE_MEMBER_OFFSET_MASK;
+                        const uint32_t natural = tape_cc_member_natural_align(cc, mtype);
                         const uint32_t under = (record_align < natural || (off & (natural - 1u)) != 0u) ? BUSTER_TAPE_MEMBER_UNDERALIGNED : 0u;
-                        b->offsets[w] = off | under;
+                        b->vals[w] = (uint64_t)mtype | ((uint64_t)(off | under) << 32);
                         probing = false;
                     }
                     else if ((b->keys[0] == 0) | (b->keys[1] == 0) | (b->keys[2] == 0) | (b->keys[3] == 0))
@@ -6749,8 +6755,8 @@ static __attribute__((noinline, cold)) bool tape_cc_member_pack_update(TapeCC* c
         {
             if (b->keys[w] == key)
             {
-                b->offsets[w] = offset;
-                b->types[w] = tape_cc_packed_view(cc, b->types[w]);
+                const uint32_t mtype = tape_cc_packed_view(cc, (uint32_t)b->vals[w]);
+                b->vals[w] = (uint64_t)mtype | ((uint64_t)offset << 32);
                 found = true;
                 searching = false;
             }

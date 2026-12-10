@@ -533,38 +533,178 @@ static __attribute__((cold, noinline)) void tape_cc_wide_reloc(TapeCC* cc, uint3
     }
 }
 
+#if !BUSTER_TAPE_STREAM && !BUSTER_TAPE_WALL
+// Flat zero-dispatch folder for integer constant bitwise-OR chains `c0 | c1 | ... | ck` terminated by a NO_COMMA
+// boundary (comma, `}`, `;`, `)`, `]`, `:`), eliminating tape_cc_expr's operator stack and indirect jumps on
+// RAD's 21.8K flag expressions and SQLite/Lua constant flags (#4640). Mutates nothing on failure.
+static __attribute__((noinline)) bool tape_cc_constant_or(TapeCC* cc, TapeValue* out)
+{
+    const uint8_t* const kinds = cc->kinds;
+    const uint32_t* const data = cc->data;
+    const TapeValue* const bindings = cc->bindings;
+    uint32_t p = cc->pos;
+    bool ok = true;
+    int64_t acc_val = 0;
+    uint32_t acc_type = BUSTER_TAPE_T_INT;
+    uint32_t acc_cls = TAPE_CLASS_I32;
+    uint32_t terms = 0;
+#if BUSTER_TAPE_DWARF
+    uint32_t enum_ids[64];
+    uint32_t n_enums = 0;
+#endif
+    for (;;)
+    {
+        const uint8_t k = kinds[p];
+        int64_t vval = 0;
+        uint32_t vtype = BUSTER_TAPE_T_INT;
+        uint32_t vcls = TAPE_CLASS_I32;
+        if (BUSTER_TAPE_KIND_INT(k))
+        {
+            vval = (int64_t)data[p];
+        }
+        else if (k == TAPE_IDENT)
+        {
+            const uint32_t word = data[p];
+            const TapeValue* const b = bindings + word;
+            vcls = tape_cc_class(cc, b->type);
+            if (b->kind == TAPE_VALUE_IMM && vcls >= TAPE_CLASS_I8 && vcls <= TAPE_CLASS_U64)
+            {
+                vval = b->imm;
+                vtype = b->type;
+#if BUSTER_TAPE_DWARF
+                if (n_enums < 64u)
+                {
+                    enum_ids[n_enums] = word;
+                    n_enums += 1u;
+                }
+                else
+                {
+                    ok = false;
+                }
+#endif
+            }
+            else
+            {
+                ok = false;
+            }
+        }
+        else if (k == TAPE_NUMBER)
+        {
+            const TapeNumber* const num = cc->tape->numbers + data[p];
+            if (num->type <= TAPE_NUMBER_ULLONG)
+            {
+                const TapeValue nv = tape_cc_number_operand(cc, num);
+                vval = nv.imm;
+                vtype = nv.type;
+                vcls = tape_cc_class(cc, vtype);
+            }
+            else
+            {
+                ok = false;
+            }
+        }
+        else
+        {
+            ok = false;
+        }
+        if (!ok)
+        {
+            break;
+        }
+        if (terms == 0)
+        {
+            acc_val = vval;
+            acc_type = vtype;
+            acc_cls = vcls;
+        }
+        else
+        {
+            const uint32_t pa = tape_class_promote(acc_cls);
+            const uint32_t pb = tape_class_promote(vcls);
+            const uint32_t next_cls = pa > pb ? pa : pb;
+            acc_type = tape_arithmetic_type(next_cls, acc_type, vtype);
+            if (next_cls == TAPE_CLASS_I32)
+            {
+                acc_val = (int64_t)(int32_t)((uint32_t)acc_val | (uint32_t)vval);
+            }
+            else if (next_cls == TAPE_CLASS_U32)
+            {
+                acc_val = (int64_t)((uint32_t)acc_val | (uint32_t)vval);
+            }
+            else
+            {
+                acc_val = (int64_t)((uint64_t)acc_val | (uint64_t)vval);
+            }
+            acc_cls = next_cls;
+        }
+        terms += 1u;
+        p += 1u;
+        if (kinds[p] != TAPE_PIPE)
+        {
+            break;
+        }
+        p += 1u;
+    }
+    const uint8_t end_k = kinds[p];
+    ok = ok && terms >= 2u && (end_k == TAPE_COMMA || end_k == TAPE_RBRACE || end_k == TAPE_SEMI || end_k == TAPE_RPAREN || end_k == TAPE_RBRACKET || end_k == TAPE_COLON);
+    if (ok)
+    {
+#if BUSTER_TAPE_DWARF
+        for (uint32_t i = 0; i < n_enums; i += 1u)
+        {
+            tape_dwarf_enumerator_used(cc, enum_ids[i]);
+        }
+#endif
+        *out = (TapeValue){ .type = acc_type, .kind = TAPE_VALUE_IMM, .imm = acc_val };
+        cc->last = BUSTER_TAPE_LAST_BITWISE;
+        cc->pos = p;
+    }
+    return ok;
+}
+#endif
+
 // An assignment-expression at the current token evaluated as a constant: an arithmetic constant (IMM) or an address
 // constant (ADDR_GLOBAL). False, with the path left, for anything else.
 static bool tape_cc_constant(TapeCC* cc, TapeValue* out)
 {
-    tape_cc_dead_enter(cc);
-    cc->constant += 1;
-#if BUSTER_TAPE_WALL
-    // (Its own dead code's depth: an operand deeper is one a short circuit or a ?: doesn't evaluate, #4648.)
-    const uint32_t wall_dead = cc->wall->constant_dead;
-    cc->wall->constant_dead = cc->dead;
-#endif
-    const uint32_t constant_p = cc->constant_p;
-    cc->constant_p = 0;
-    tape_cc_expr(cc, BUSTER_TAPE_EXPR_NO_COMMA);
-    TapeValue* const v = cc->vtop;
-    (void)tape_cc_decay(cc, v);
-    cc->constant_p = constant_p;
-    cc->constant -= 1;
-#if BUSTER_TAPE_WALL
-    cc->wall->constant_dead = wall_dead;
-#endif
-    const TapeValue value = *v;
-    tape_cc_discard(cc, v);
-    cc->vtop -= 1;
-    tape_cc_dead_leave(cc);
-    TapeValue result = value;
-    bool ok = (value.kind == TAPE_VALUE_IMM || value.kind == TAPE_VALUE_ADDR_GLOBAL) && cc->bail == NULL;
-    if (!ok)
+    bool ok = false;
+#if !BUSTER_TAPE_STREAM && !BUSTER_TAPE_WALL
+    if (__builtin_expect(cc->bail == NULL, 1) && cc->pos + 1u < cc->tape->count && cc->kinds[cc->pos + 1u] == TAPE_PIPE && tape_cc_constant_or(cc, out))
     {
-        ok = tape_cc_constant_other(cc, &result);
+        ok = true;
     }
-    *out = ok ? result : (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
+    else
+#endif
+    {
+        tape_cc_dead_enter(cc);
+        cc->constant += 1;
+#if BUSTER_TAPE_WALL
+        // (Its own dead code's depth: an operand deeper is one a short circuit or a ?: doesn't evaluate, #4648.)
+        const uint32_t wall_dead = cc->wall->constant_dead;
+        cc->wall->constant_dead = cc->dead;
+#endif
+        const uint32_t constant_p = cc->constant_p;
+        cc->constant_p = 0;
+        tape_cc_expr(cc, BUSTER_TAPE_EXPR_NO_COMMA);
+        TapeValue* const v = cc->vtop;
+        (void)tape_cc_decay(cc, v);
+        cc->constant_p = constant_p;
+        cc->constant -= 1;
+#if BUSTER_TAPE_WALL
+        cc->wall->constant_dead = wall_dead;
+#endif
+        const TapeValue value = *v;
+        tape_cc_discard(cc, v);
+        cc->vtop -= 1;
+        tape_cc_dead_leave(cc);
+        TapeValue result = value;
+        ok = (value.kind == TAPE_VALUE_IMM || value.kind == TAPE_VALUE_ADDR_GLOBAL) && cc->bail == NULL;
+        if (!ok)
+        {
+            ok = tape_cc_constant_other(cc, &result);
+        }
+        *out = ok ? result : (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
+    }
     return ok;
 }
 
@@ -14438,7 +14578,8 @@ static __attribute__((noinline, cold)) void tape_cc_decl_end(TapeCC* cc, uint32_
                             {
                                 const uint32_t mname = (uint32_t)(key >> 32);
                                 const uint32_t mlid = tape_decl_rev_lookup(rev_hash, ids, mname);
-                                const uint32_t tref = mlid != UINT32_MAX ? tape_decl_encode_type(rec, ext_type_count, cc->type_count, cc->enum_type_count, bk->types[w]) : UINT32_MAX;
+                                const uint64_t bval = bk->vals[w];
+                                const uint32_t tref = mlid != UINT32_MAX ? tape_decl_encode_type(rec, ext_type_count, cc->type_count, cc->enum_type_count, (uint32_t)bval) : UINT32_MAX;
                                 ok = mlid != UINT32_MAX && tref != UINT32_MAX && bucket_entry_count < BUSTER_TAPE_DECL_MEMBERS_MAX;
                                 if (ok)
                                 {
@@ -14446,7 +14587,7 @@ static __attribute__((noinline, cold)) void tape_cc_decl_end(TapeCC* cc, uint32_
                                         .rec_rel = rec_rel,
                                         .slot = tape_decl_need_slot(rec, mlid, &need_count),
                                         .type_ref = tref,
-                                        .offset = bk->offsets[w],
+                                        .offset = (uint32_t)(bval >> 32),
                                         .member_index = cc->member_indexes[(uint64_t)b * 4u + w],
                                     };
                                     bucket_entry_count += 1u;

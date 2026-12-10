@@ -20723,6 +20723,42 @@ static bool front_small_unit(const CTapeRequest* request, const uint8_t* text, u
     return small || tape_front_small_forced;
 }
 
+// Count `.c"` includes in a non-small main file via a single 1-load/64B AVX-512 byte scan to size unity-build
+// identifier tables proportionally upfront (eliminating 5x tape_idents_grow rehashes on RAD unity builds, #4637).
+static uint32_t front_unity_c_includes(const uint8_t* text, uint64_t size)
+{
+    uint32_t c_includes = 0;
+    const __m512i dot = _mm512_set1_epi8('.');
+    const __m512i ch_c = _mm512_set1_epi8('c');
+    const __m512i quote = _mm512_set1_epi8('"');
+    const uint64_t limit = size > 65536u ? 65536u : size;
+    uint64_t prev_dot = 0;
+    uint64_t prev_c = 0;
+    uint64_t at = 0;
+    for (; at + 64u <= limit; at += 64u)
+    {
+        const __m512i v = _mm512_loadu_si512((const __m512i*)(text + at));
+        const uint64_t md = _mm512_cmpeq_epi8_mask(v, dot);
+        const uint64_t mc = _mm512_cmpeq_epi8_mask(v, ch_c);
+        const uint64_t mq = _mm512_cmpeq_epi8_mask(v, quote);
+        const uint64_t hit = (md & (mc >> 1) & (mq >> 2)) | ((prev_dot >> 62) & (prev_c >> 63) & mq & 1u) | (((prev_dot >> 63) & mc & (mq >> 1)) & 1u);
+        c_includes += (uint32_t)__builtin_popcountll(hit);
+        prev_dot = md;
+        prev_c = mc;
+    }
+    if (at < limit)
+    {
+        const uint64_t valid = _bzhi_u64(~UINT64_C(0), (uint32_t)(limit - at));
+        const __m512i v = _mm512_maskz_loadu_epi8(valid, text + at);
+        const uint64_t md = _mm512_cmpeq_epi8_mask(v, dot) & valid;
+        const uint64_t mc = _mm512_cmpeq_epi8_mask(v, ch_c) & valid;
+        const uint64_t mq = _mm512_cmpeq_epi8_mask(v, quote) & valid;
+        const uint64_t hit = (md & (mc >> 1) & (mq >> 2)) | ((prev_dot >> 62) & (prev_c >> 63) & mq & 1u) | (((prev_dot >> 63) & mc & (mq >> 1)) & 1u);
+        c_includes += (uint32_t)__builtin_popcountll(hit);
+    }
+    return c_includes;
+}
+
 static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* request)
 {
     memset(tape, 0, sizeof(*tape));
@@ -20752,6 +20788,7 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
     // fewer: front_small_unit.)
     uint32_t slots = 8192;
     bool small = false;
+    bool unity = false;
     uint8_t* span = ok ? (uint8_t*)tape_arena_span(arena, BUSTER_FRONT_SPAN_BYTES + BUSTER_FRONT_HUGE) : NULL;
     ok = ok && span != NULL;
     TapeFront* F = NULL;
@@ -20795,6 +20832,14 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
             }
         }
         small = ok && front_small_unit(request, span + main_offset, main_size);
+        const uint32_t c_includes = ok && !small && main_size >= 128u && main_size < BUSTER_TAPE_LARGE_UNIT ? front_unity_c_includes(span + main_offset, main_size) : 0u;
+        unity = c_includes >= 4u;
+        if (unity)
+        {
+            arena->huge = !request->avoid_huge_pages;
+            const uint32_t want_slots = c_includes >= 55u ? 262144u : (c_includes >= 24u ? 131072u : 65536u);
+            slots = slots < want_slots ? want_slots : slots;
+        }
         slots = small ? BUSTER_FRONT_SMALL_SLOTS : slots;
         while ((uint64_t)slots * 160u < main_size)
         {
@@ -20829,7 +20874,7 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
     }
     // The identifier table's first slots are the heap's block after the state, in the huge page the state's first
     // write took, or the base pages after it (tape_idents_init).
-    const bool medium_compact = !small && main_size < 65536u;
+    const bool medium_compact = !small && !unity && main_size < 65536u;
     const uint32_t first_capacity = medium_compact ? 8192u : (slots < BUSTER_TAPE_IDENT_SLOTS_MAX ? slots : BUSTER_TAPE_IDENT_SLOTS_MAX);
     TapeSlot* const first_slots = ok ? (TapeSlot*)front_heap(F, (uint64_t)first_capacity * sizeof(TapeSlot), BUSTER_TAPE_PAGE) : NULL;
     ok = ok && first_slots != NULL && tape_idents_init(&tape->idents, arena, first_capacity, first_slots, !small);
@@ -20852,7 +20897,8 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
         F->info_path_capacity = medium_compact ? 256u : first->info_paths;
         F->info_paths = (uint32_t*)front_heap(F, (uint64_t)F->info_path_capacity * 4u, 64);
         F->names_used = 1;
-        const uint32_t scale = (uint32_t)(main_size >> 10) + 64u;
+        uint32_t scale = (uint32_t)(main_size >> 10) + 64u;
+        scale = unity && scale < 4096u ? 4096u : scale;
         ok = F->includes != NULL && F->info_paths != NULL &&
              front_sink_init(F, &F->raw, medium_compact ? 4096u : first->segment * 2u, true) &&
              front_sink_init(F, &F->line, medium_compact ? 256u : first->line, false) &&

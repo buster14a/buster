@@ -357,13 +357,13 @@ struct TapeMember
 };
 
 // A 64-byte cache-line 4-way bucket of record members keyed by (record | ((uint64_t)name << 32)):
-// packs all 4 keys contiguously for pure 128-bit AVX-512VL vpcmpeqq lookup with zero YMM/ZMM vzerouppers (#3743).
+// packs all 4 keys contiguously for pure 128-bit XMM vpcmpeqq+vpackssdw+vmovmskps lookup with single 64-bit
+// packed vals[w] load (low 32: type, high 32: offset | underaligned) and zero YMM/ZMM vzerouppers (#4640).
 typedef struct TapeMemberBucket TapeMemberBucket;
 struct TapeMemberBucket
 {
     uint64_t keys[4];      // record | ((uint64_t)name << 32); 0 for an empty slot
-    uint32_t types[4];
-    uint32_t offsets[4];   // from the record's start, an anonymous member's members included
+    uint64_t vals[4];      // (uint64_t)type | ((uint64_t)(offset | underaligned) << 32)
 };
 _Static_assert(sizeof(TapeMemberBucket) == 64u, "a member bucket is one cache line");
 

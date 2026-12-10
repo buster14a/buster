@@ -96,6 +96,7 @@ c_tape.c front_find_slot_prehashed_slow
 c_tape.c tape_front_snap_restore_front
 c_tape.c tape_cc_snap_restore_cc
 c_tape.c tape_front_open_cached
+c_tape.c tape_cc_constant_or
 c_tape.c front_number
 c_tape.c c_tape_compile_cached
 c_tape.c c_tape_compile
