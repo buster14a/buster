@@ -463,6 +463,13 @@ typedef enum CheckInputMessage
     CHECK_INPUT_BIT_FIELD,
     CHECK_INPUT_FUNCTION_MEMBER,
     CHECK_INPUT_INCOMPLETE_RESULT,
+    // An object's redeclaration whose _Alignas alignment differs from its earlier declarations' (#4749, clang's
+    // err_alignas_mismatch): at its last _Alignas, value the earlier alignment's bytes in its low half and its own in the
+    // high, note_token the earlier _Alignas ("previous declaration is here").
+    CHECK_INPUT_ALIGNAS_MISMATCH,
+    // A definition without _Alignas of an object an earlier declaration gives one (#4749, clang's
+    // err_alignas_missing_on_definition): at its name, note_token that _Alignas ("declared with '_Alignas' attribute here").
+    CHECK_INPUT_ALIGNAS_MISSING,
     // A cleanup variable under -fexceptions (#4701): an unwind through its frame must run the cleanup at a landing pad,
     // which code generation doesn't make yet (no LSDA or personality), so the unit is refused rather than skip it.
     CHECK_INPUT_CLEANUP_EXCEPTIONS,
@@ -675,6 +682,8 @@ static const char* const check_input_messages[] =
     [CHECK_INPUT_AUTO_TYPE_NULLABILITY] = "nullability specifier cannot be applied to non-pointer type",
     [CHECK_INPUT_BIT_FIELD] = "invalid bit-field",
     [CHECK_INPUT_FUNCTION_MEMBER] = "field declared as a function",
+    [CHECK_INPUT_ALIGNAS_MISMATCH] = "redeclaration has different alignment requirement",
+    [CHECK_INPUT_ALIGNAS_MISSING] = "'_Alignas' must be specified on definition if it is specified on any declaration",
     [CHECK_INPUT_MAIN] = "invalid declaration of 'main'",
 };
 
@@ -4746,16 +4755,64 @@ static bool check_input_object_sizes_conflict(const CheckInputReader* reader, ui
     return result;
 }
 
+// The last _Alignas keyword a declaration's attributes write, or BUSTER_CHECK_NONE.
+static uint32_t check_input_alignas_written(const CheckInputAttributes* attributes)
+{
+    uint32_t result = BUSTER_CHECK_NONE;
+    for (uint32_t i = 0; attributes != NULL && attributes->has_alignas && i < attributes->count; i += 1)
+    {
+        result = attributes->records[i].kind == CHECK_ATTRIBUTE_ALIGNAS ? attributes->records[i].first : result;
+    }
+    return result;
+}
+
 // An object's or a function's redeclaration inherits the alignment of the declaration before it, where larger than its
 // own (#4162): clang's mergeDeclAttributes copies the earlier one's aligned attributes, and getDeclAlign takes the
 // largest. Into a copy of its attributes, as check_input_naked_inherit's: another reader may borrow the first.
+// An object's _Alignas is checked there too (#4749, clang's mergeAlignedAttrs, C11 6.7.5p7): where both write one, their
+// alignments (an alignment of 0 the type's own) must be the same, and a definition, a tentative one too, must write one
+// where an earlier declaration did. A declaration that writes none inherits the earlier _Alignas for later ones.
 static void check_input_alignment_inherit(CheckInputReader* reader, uint32_t token, uint32_t previous, CBindingKind kind)
 {
     CheckInput* input = reader->output;
     const bool entity = (kind == C_BINDING_OBJECT || kind == C_BINDING_FUNCTION) && check_sparse_wide_present(input->attributes);
     const CheckInputAttributes* own = entity ? check_input_attributes_at(input, token) : NULL;
-    const uint8_t earlier = entity ? check_input_declared_alignment(check_input_attributes_at(input, previous)) : 0;
-    if (earlier > check_input_declared_alignment(own) && (own == NULL || own->error == CHECK_ATTRIBUTE_ERROR_NONE))
+    const CheckInputAttributes* before = entity ? check_input_attributes_at(input, previous) : NULL;
+    const uint8_t earlier = check_input_declared_alignment(before);
+    const uint32_t written = kind == C_BINDING_OBJECT && (own == NULL || own->error == CHECK_ATTRIBUTE_ERROR_NONE) ? check_input_alignas_written(own) : BUSTER_CHECK_NONE;
+    const uint32_t earlier_written = check_input_alignas_written(before);
+    const uint32_t earlier_alignas = kind != C_BINDING_OBJECT || (own != NULL && own->error != CHECK_ATTRIBUTE_ERROR_NONE) ? BUSTER_CHECK_NONE :
+                                     earlier_written != BUSTER_CHECK_NONE ? earlier_written :
+                                     before != NULL && before->inherited_alignas != 0 ? before->inherited_alignas - 1 : BUSTER_CHECK_NONE;
+    if (written != BUSTER_CHECK_NONE && earlier_alignas != BUSTER_CHECK_NONE)
+    {
+        const uint32_t natural = type_alignment_log2(reader->types, reader->declared_types[token]) + 1;
+        const uint32_t old_log2 = earlier != 0 ? earlier : natural;
+        const uint32_t new_log2 = own->alignment_log2 != 0 ? own->alignment_log2 : natural;
+        if (old_log2 != new_log2)
+        {
+            const uint32_t count = input->report_count;
+            check_input_report(reader, written, CHECK_INPUT_ALIGNAS_MISMATCH);
+            if (input->report_count > count)
+            {
+                input->reports[count].value = (uint64_t)1 << (old_log2 - 1) | (uint64_t)1 << (new_log2 - 1) << 32;
+                input->reports[count].note_token = earlier_alignas;
+            }
+        }
+    }
+    else if (earlier_alignas != BUSTER_CHECK_NONE &&
+             (check_input_bit(reader->declaration_bits, token, BUSTER_CHECK_BITS_DEFINED) || check_input_bit(reader->declaration_bits, token, BUSTER_CHECK_BITS_TENTATIVE)))
+    {
+        const uint32_t count = input->report_count;
+        check_input_report(reader, token, CHECK_INPUT_ALIGNAS_MISSING);
+        if (input->report_count > count)
+        {
+            input->reports[count].note_token = earlier_alignas;
+        }
+    }
+    const bool raise = earlier > check_input_declared_alignment(own);
+    const bool carry = written == BUSTER_CHECK_NONE && earlier_alignas != BUSTER_CHECK_NONE;
+    if ((raise || carry) && (own == NULL || own->error == CHECK_ATTRIBUTE_ERROR_NONE))
     {
         CheckInputAttributes* attributes = BUSTER_ARENA_PUSH_ARRAY(reader->arena, CheckInputAttributes, 1);
         bool valid = attributes != NULL;
@@ -4767,7 +4824,8 @@ static void check_input_alignment_inherit(CheckInputReader* reader, uint32_t tok
         input->resource |= !valid;
         if (valid)
         {
-            attributes->inherited_alignment_log2 = earlier;
+            attributes->inherited_alignment_log2 = raise ? earlier : attributes->inherited_alignment_log2;
+            attributes->inherited_alignas = carry ? earlier_alignas + 1 : attributes->inherited_alignas;
             check_input_set_attributes_at(input, token, attributes);
         }
     }

@@ -1064,6 +1064,62 @@ static void check_test_driver_unwritable_object(CheckTest* test, const char* dir
     unlink(source);
 }
 
+// #4700: a call of an always_inline C99 inline definition, which Tier 0 inlines so that no fixup refers to its
+// external name, links by the full pipeline (--no-tape) and runs, as clang -O0 links it. A call a fixup refers to
+// still fails naming the symbol: a plain C99 inline definition's external call, and a name nothing defines.
+static void check_test_driver_always_inline_link(CheckTest* test, const char* executable, const char* directory)
+{
+    const char* const binary = executable != NULL ? executable : "/proc/self/exe";
+    char source[256];
+    char plain_source[256];
+    char missing_source[256];
+    char output[256];
+    snprintf(source, sizeof(source), "%s/always-inline.c", directory);
+    snprintf(plain_source, sizeof(plain_source), "%s/plain-inline4700.c", directory);
+    snprintf(missing_source, sizeof(missing_source), "%s/missing4700.c", directory);
+    snprintf(output, sizeof(output), "%s/always-inline4700", directory);
+    static const char always_inline[] = "__attribute__((always_inline)) inline int a1(int x) { return x + 1; }\nint main(void) { return a1(2) - 3; }\n";
+    static const char plain_inline[] = "inline int a1(int x) { return x + 1; }\nint main(void) { return a1(2); }\n";
+    static const char missing[] = "int missing(int x);\nint main(void) { return missing(2); }\n";
+    const bool written = parse_test_write(source, always_inline, sizeof(always_inline) - 1) &&
+                         parse_test_write(plain_source, plain_inline, sizeof(plain_inline) - 1) &&
+                         parse_test_write(missing_source, missing, sizeof(missing) - 1);
+    check_test_expect(test, written, "#4700 sources written");
+    char* text = NULL;
+    char* const arguments[] = { (char*)binary, "--no-tape", "-o", output, source, NULL };
+    const int status = written ? check_test_driver_spawn(arguments, &text) : -1;
+    free(text);
+    check_test_expect(test, status == 0, "#4700: --no-tape links a call of an always_inline C99 inline definition");
+    char captured[16] = { 0 };
+    FILE* run = status == 0 ? popen(output, "r") : NULL;
+    const size_t got = run != NULL ? fread(captured, 1, sizeof(captured) - 1, run) : 0;
+    const int closed = run != NULL ? pclose(run) : -1;
+    check_test_expect(test, closed == 0 && got == 0, "#4700: the linked executable runs");
+    struct
+    {
+        const char* name;
+        char* source_path;
+        const char* message;
+    } const refused[] = {
+        { "a call of a plain C99 inline definition", plain_source, "undefined reference to 'a1'" },
+        { "a call of a name nothing defines", missing_source, "undefined reference to 'missing'" },
+    };
+    for (uint32_t i = 0; written && i < BUSTER_ARRAY_LENGTH(refused); i += 1)
+    {
+        char* const refused_arguments[] = { (char*)binary, "--no-tape", "-o", output, refused[i].source_path, NULL };
+        text = NULL;
+        const int refused_status = check_test_driver_spawn(refused_arguments, &text);
+        char description[160];
+        snprintf(description, sizeof(description), "#4700: %s still fails naming the symbol", refused[i].name);
+        check_test_expect(test, refused_status == 1 && text != NULL && strstr(text, refused[i].message) != NULL, description);
+        free(text);
+    }
+    unlink(source);
+    unlink(plain_source);
+    unlink(missing_source);
+    unlink(output);
+}
+
 // The address space a process of the executable at `path` maps for its image before it runs: its loadable segments'
 // pages. 0 if it can't be read. Unused where a sanitizer leaves check_test_driver_address_limit out.
 static __attribute__((unused)) uint64_t check_test_driver_image_bytes(const char* path)
@@ -10935,6 +10991,7 @@ static int run_checker_driver_tests(int argc, char** argv)
             check_test_driver_epoch_refusal(&test);
             check_test_driver_failed_parse_views(&test, directory);
             check_test_driver_unwritable_object(&test, directory);
+            check_test_driver_always_inline_link(&test, executable, directory);
         }
         if (!lazy && check_test_driver_takes())
         {

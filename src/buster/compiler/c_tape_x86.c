@@ -213,6 +213,9 @@ typedef enum TapeTypeKind
 // An array whose size isn't in the type (#4244): a declaration's whose size waits to be read (c_tape_constants.c), or a
 // variable length array's, its size in bytes in the frame's slot its count names (c_tape_vla.c).
 #define BUSTER_TAPE_MARK_VARIABLE 0x04u
+// A function's record that a noreturn attribute on a typedef, an object, a parameter or a member made its own (#4720,
+// tape_cc_noreturn_type): a pointer to a function without it may not be converted to a pointer to it.
+#define BUSTER_TAPE_MARK_NORETURN 0x08u
 // A typedef's aligned(N) below its type's alignment (tape_cc_aligned_view, #4329): the type's copy with the smaller
 // alignment, compatible with the type; an array of such copies carries the mark too.
 #define BUSTER_TAPE_MARK_ALIGNED_VIEW 0x02u
@@ -808,6 +811,7 @@ struct TapeTypeof
 // The returns a protected function's checks are patched at (#4251): a function with more leaves under -fstack-protector.
 #define BUSTER_TAPE_GUARD_SITES 4096u
 
+#define BUSTER_TAPE_ALIGNAS_SYMS 32u
 // What looks at each declaration with linkage (TapeCC.symbol_hooks): #pragma weak or GCC visibility, a weakref or a
 // library builtin's function, and a declaration's `inline` without a storage class before it (#4252).
 #define BUSTER_TAPE_HOOK_PRAGMAS 1u
@@ -1206,6 +1210,12 @@ struct TapeCC
     uint32_t wide_helper_count;
     TapeArena* arena;
 
+    // The objects with linkage whose declarations so far wrote _Alignas (#4749), their symbols, and their count: a later
+    // declaration of one, or one that writes _Alignas itself, leaves the path, as C11 6.7.5p7 holds an object's
+    // declarations to the same _Alignas (the full pipeline's check_input_alignment_inherit). Past the room, any
+    // object's does.
+    uint32_t alignas_syms[BUSTER_TAPE_ALIGNAS_SYMS];
+    uint32_t alignas_count;
     TapeValue values[BUSTER_TAPE_VALUE_STACK];
     TapeOp ops[BUSTER_TAPE_OP_STACK];
 
@@ -1460,6 +1470,21 @@ static __attribute__((noinline, cold)) void tape_cc_bail(TapeCC* cc, const char*
 static __attribute__((noinline, cold)) void tape_cc_bail_warning(TapeCC* cc, const char* reason)
 {
     if (!cc->request->quiet)
+    {
+        tape_cc_bail(cc, reason);
+    }
+}
+
+// A leave for a default warning of the families `families` (BUSTER_C_TAPE_QUIET_*, #4733): none where the command can
+// print none of them (-w, -Wno-everything, a -Wno-NAME of each: CTapeRequest.quiet_families).
+static inline bool tape_cc_printable(const TapeCC* cc, uint32_t families)
+{
+    return !cc->request->quiet && (cc->request->quiet_families & families) != families;
+}
+
+static __attribute__((noinline, cold)) void tape_cc_bail_quiet(TapeCC* cc, uint32_t families, const char* reason)
+{
+    if (tape_cc_printable(cc, families))
     {
         tape_cc_bail(cc, reason);
     }
