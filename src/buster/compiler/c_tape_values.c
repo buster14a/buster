@@ -524,6 +524,9 @@ static inline uint32_t tape_cc_entry_range(uint32_t cls, uint32_t type, bool lis
 // or small ones (15). Bits 6-7: the most signed bits a negative arm has, up to 8, 16, 32 or 64. Small arms have
 // neither: every target holds them. A use that reads any flag as DIRTY extends the value again, which is never wrong.
 #define BUSTER_TAPE_VALUE_ARMS 0xfcu
+// A 128-bit conditional's constant arms (#4252, tape_cc_wide_arms), which the summary's steps, at most 64 bits, can't
+// say: its value in memory keeps only that it has some, in a bit no other mark of a value in memory has.
+#define BUSTER_TAPE_VALUE_WIDE_ARMS 0x08u
 #define BUSTER_TAPE_ARMS_POSITIVE(flags) (((flags) >> 2) & 15u)
 #define BUSTER_TAPE_ARMS_NEGATIVE(flags) (((flags) >> 6) & 3u)
 #define BUSTER_TAPE_ARMS_STEP_FLOATING 11u
@@ -818,6 +821,15 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
     }
     if (reason != NULL)
     {
+    }
+    else if (tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE128) && v->kind != TAPE_VALUE_IMM && (v->flags & BUSTER_TAPE_VALUE_ARMS) != 0)
+    {
+        // A 128-bit conditional's constant arms (#4252, BUSTER_TAPE_VALUE_WIDE_ARMS): a conversion to any other class,
+        // a bit-field's declared one too, may change one, and leaves; one to a 128-bit type changes none (a same-width
+        // constant is a bit pattern to clang).
+        reason = tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE128) ? NULL : "a conditional of 128-bit arms with a constant a conversion looks at";
+        family = BUSTER_C_TAPE_QUIET_CONSTANT_CONVERSION;
+        gated = true;
     }
     else if (to == TAPE_CLASS_PTR && tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_WIDE128))
     {

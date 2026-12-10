@@ -5258,8 +5258,9 @@ static __attribute__((noinline, cold)) void tape_cc_arm_join_widened(TapeCC* cc,
 // first `x` waiting in register `op->c` as its 16 bytes' address (the first arm's case at the colon): the result is the
 // usual arithmetic conversions' (an unsigned __int128 where either arm is one), an object whose address that register
 // holds on both paths, as a long double's. A first arm of a narrower integer type is widened on its own path
-// (tape_cc_arm_join_widened); an arm that isn't an integer leaves (wider: clang converts a floating one), as does a
-// constant arm that a later conversion would look at (`arms`, which a value in memory doesn't keep).
+// (tape_cc_arm_join_widened); an arm that isn't an integer leaves (wider: clang converts a floating one). A constant
+// arm (`arms`, whose steps a value in memory can't keep) marks the value (BUSTER_TAPE_VALUE_WIDE_ARMS): a conversion
+// of it to anything but a 128-bit type leaves (tape_cc_conversion_check), as one of the arms may change.
 static __attribute__((noinline, cold)) void tape_cc_wide_arms(TapeCC* cc, TapeValue* x, TapeValue* y, uint32_t cy, const TapeOp* op, uint32_t arms)
 {
     const uint32_t xr = op->c & 0xffu;
@@ -5269,10 +5270,6 @@ static __attribute__((noinline, cold)) void tape_cc_wide_arms(TapeCC* cc, TapeVa
     if (!(tape_class_in(cx, BUSTER_TAPE_CLASSES_WIDE128) || widened) || !tape_class_in(cy, BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASSES_INTEGER))
     {
         tape_cc_bail(cc, "a conditional of a 128-bit arm beside one that isn't an integer");
-    }
-    else if (arms != 0)
-    {
-        tape_cc_bail(cc, "a conditional of 128-bit arms with a constant a conversion looks at");
     }
     else if (widened)
     {
@@ -5299,6 +5296,7 @@ static __attribute__((noinline, cold)) void tape_cc_wide_arms(TapeCC* cc, TapeVa
         // (A value that is no object, as a record's from a conditional.)
         *x = (TapeValue){ .type = type, .kind = TAPE_VALUE_IND, .reg = (uint8_t)xr, .flags = BUSTER_TAPE_VALUE_TEMPORARY };
     }
+    x->flags |= (uint8_t)(arms != 0 ? BUSTER_TAPE_VALUE_WIDE_ARMS : 0u);
 }
 
 // A conditional whose condition is a constant: the arm that is its value, `v`, converted to the type the two arms

@@ -2506,8 +2506,11 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **128-bit conditionals and overflow builtins** (#4252, the overflow builtins' folds in `c_builtin.c`): a
   conditional with an `__int128` or `unsigned __int128` arm is an object on both paths, its 16 bytes' address in one
   register, as a `long double`'s (a register's or a constant's arm is put in a temporary first); the type is the usual
-  arithmetic conversions'. An arm that isn't an integer leaves (wider: clang converts a floating one), and so does a
-  constant arm a later conversion would look at. `__builtin_add_overflow`, `_sub_` and `_mul_` with a 128-bit operand
+  arithmetic conversions'. An arm that isn't an integer leaves (wider: clang converts a floating one). A constant arm
+  (part 15) marks the value (`BUSTER_TAPE_VALUE_WIDE_ARMS`, as the arms' summary can't hold a 128-bit constant), and
+  `tape_cc_conversion_check` leaves where it is converted to anything but a 128-bit type, as an arm may change there
+  (clang's `-Wconstant-conversion`); kept 128 bits wide, as the checker's quad and wide arithmetic keeps it, it takes
+  the path. `__builtin_add_overflow`, `_sub_` and `_mul_` with a 128-bit operand
   or result convert each operand to the result's class (an integer whose values all fit it) in a slot of 16 bytes and
   run in fixed registers, every value spilled as for a call (`tape_cc_overflow_wide`, cold): adc or sbb and the
   overflow or carry; for a product, the magnitudes' unsigned product, which doesn't fit where both high halves are

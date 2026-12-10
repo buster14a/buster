@@ -6537,6 +6537,7 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a conditional of 128-bit arms with a constant a narrowing looks at (-Wconstant-conversion, #4252)",
         .source = "char f(int c, __int128 a)\n{\n    return c ? a : (__int128)1000;\n}\nlong run(long x)\n{\n    return x;\n}\n",
         .reason = "a conditional of 128-bit arms with a constant a conversion looks at",
+        .loud = true,
     },
     {
         .name = "__builtin_clrsb of a constant (#4252)",
@@ -12372,6 +12373,20 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
         { "the same with a member designated again after the list (-Winitializer-overrides)", "-march=x86-64-v4", false,
           "struct H { char a; char b; };\nstruct E { struct H h; long s; };\nstatic const struct E table[] = { { .h = { .b = 2, .a = 1 }, .h.b = 3 } };\nlong run(long x) { return x + table[0].h.b; }\n",
           "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)" },
+        // A 128-bit conditional's constant arms (#4252, the checker's quad and wide arithmetic): taken where the value
+        // stays 128 bits wide, held to a leave where a conversion may change an arm (clang's -Wconstant-conversion).
+        { "a 128-bit conditional's constant arms, its value kept 128 bits wide", "-march=x86-64-v4", false,
+          "typedef unsigned __int128 u128;\nstatic u128 mix(int c, u128 a)\n{\n    u128 r = c ? a : (u128)1 << 100;\n    r ^= c > 1 ? (u128)1 << 127 : 0;\n"
+          "    const u128 s = c ? 0 : a;\n    return r + s;\n}\nlong run(long x)\n{\n    const u128 v = mix((int)(x & 3), (u128)x << 70);\n"
+          "    return (long)(v >> 64) ^ (long)(v >> 3);\n}\n",
+          NULL, INT64_C(-9223372036854775360) },
+        { "the same returned as an unsigned long (-Wconstant-conversion)", "-march=x86-64-v4", false,
+          "unsigned long g(int c) { return c ? (unsigned __int128)1 << 100 : 0; }\n", "a conditional of 128-bit arms with a constant a conversion looks at" },
+        { "the same narrowed where no path reaches, quiet as clang is", "-march=x86-64-v4", false,
+          "long run(long x)\n{\n    if (0)\n    {\n        unsigned long u = x ? (unsigned __int128)1 << 100 : 0;\n        return (long)u;\n    }\n    return x;\n}\n", NULL, 7 },
+        { "the same stored to a bit-field (-Wconstant-conversion, at its declared type)", "-march=x86-64-v4", false,
+          "struct S { unsigned b : 16; };\nvoid f(struct S* s, int c) { s->b = c ? (unsigned __int128)1 << 100 : 0; }\n",
+          "a conditional of 128-bit arms with a constant a conversion looks at" },
         // naked (#4252): a function's, given at its first declaration, whose body is asm statements alone, each operand an
         // integer constant, and whose code is their templates' alone; anything else and the attribute elsewhere leave
         // (tape_test_naked has the frame options').
