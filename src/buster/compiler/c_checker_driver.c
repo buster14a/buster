@@ -19208,6 +19208,7 @@ static CTapeRequest check_driver_tape_request(const PPOptions* options, const PP
         .stack_clash = predefines_stack_clash(&options->predefines),
         .c23 = options->language.standard >= 2023,
         .c89 = options->language.standard < 1999,
+        .before_c11 = options->language.standard < 2011,
         .gnu_inline = predefines_gnu_inline(&options->predefines, options->language),
         .strict_iso = !options->language.gnu,
         .no_gnu_keywords = !c_language_gnu_keywords(options->language),
