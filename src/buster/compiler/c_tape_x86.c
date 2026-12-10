@@ -411,6 +411,9 @@ typedef enum TapeValueKind
 // 128-bit integer in a register or a constant alone, and no arm's, so no conversion check reads it; a load clears it.
 #define BUSTER_TAPE_VALUE_TEMPORARY 0x02u
 
+// A 128-bit integer in a register or a constant is a 64-bit value extended: by its sign with this flag, else by zeros.
+#define BUSTER_TAPE_VALUE_WIDE_SIGNED 0x02u
+
 // A vector in memory, or a record that holds one, whose value clang may know (#4252, tape_cc_vector_known): a compound
 // literal's object, a const vector constants initialized, a result made of those and of constants alone. Clang folds
 // what reads a scalar out of one (an element at a constant index, a builtin's scalar result) and may warn of the
@@ -437,7 +440,8 @@ typedef enum TapeValueKind
 
 // A LOCAL binding's sym, unused otherwise: a register object's, whose address isn't taken, and a parameter declared as
 // an array, which is a pointer: sizeof of it is -Wsizeof-array-argument's (#3820). A const object clang folds to zero:
-// a scalar its initializer gave the constant 0, an aggregate with an initializer (a divisor, tape_cc_const_zero).
+// a scalar its initializer gave the constant 0, an aggregate with an initializer (a divisor, tape_cc_const_zero). A
+// parameter, which has no initializer clang could read, const or not (tape_cc_constant_p, #4252).
 #define BUSTER_TAPE_LOCAL_REGISTER 1u
 #define BUSTER_TAPE_LOCAL_ARRAY_PARAM 2u
 #define BUSTER_TAPE_LOCAL_CONST_ZERO 4u
@@ -445,6 +449,7 @@ typedef enum TapeValueKind
 // initializer's value is one it can fold (other const objects' reads too), which the path doesn't keep
 // (tape_cc_conversion_check leaves where it narrows).
 #define BUSTER_TAPE_LOCAL_CONST_KNOWN 8u
+#define BUSTER_TAPE_LOCAL_PARAM 16u
 
 typedef struct TapeValue TapeValue;
 struct TapeValue
@@ -525,6 +530,7 @@ struct TapeRareAttributes
     uint32_t constructor;      // 0, or a constructor attribute's priority from 1 (65536: none given), and
     uint32_t destructor;       // a destructor's (#4252)
     uint32_t no_builtin;       // 1 where clang's no_builtin attribute is (#4252)
+    uint32_t unused;           // 1 where the unused attribute is: the -Wall variants' alone keep it (#4673)
 };
 typedef struct TapeRareAttributes TapeRareAttributes;
 
@@ -797,6 +803,11 @@ struct TapeTypeof
 // The returns a protected function's checks are patched at (#4251): a function with more leaves under -fstack-protector.
 #define BUSTER_TAPE_GUARD_SITES 4096u
 
+// What looks at each declaration with linkage (TapeCC.symbol_hooks): #pragma weak or GCC visibility, a weakref or a
+// library builtin's function, and a declaration's `inline` without a storage class before it (#4252).
+#define BUSTER_TAPE_HOOK_PRAGMAS 1u
+#define BUSTER_TAPE_HOOK_INLINE  2u
+
 typedef struct TapeCC TapeCC;
 struct TapeCC
 {
@@ -937,6 +948,10 @@ struct TapeCC
     // A conditional in the return expression being read had a local's address as an arm (-Wreturn-stack-address, #4331):
     // the join keeps no kind for the arm, so the return of a pointer refuses (tape_cc_return_value resets it).
     bool stack_arm;
+    // The registers that hold a decayed address of an array in this frame reached through its slot (a variable length or
+    // an over-aligned one's, whose kind the load drops: #4668), a bit each: a comparison's or a difference's operand
+    // drops its bit, and a return of a pointer refuses while one is set (tape_cc_return_value resets them).
+    uint32_t slot_regs;
 
     TapeLabel* labels;
     uint16_t* label_indices;   // identifier -> candidate index in this function's labels
@@ -1048,6 +1063,9 @@ struct TapeCC
     // need); the target strings read, by their bytes' hash, with their features; and the driver's answers of whether a
     // callee's features are its caller's, by the two strings.
     uint64_t* sym_targets;
+    uint32_t sym_inline_low;   // the lowest symbol whose inline-only mark a declaration took away since the
+                               // declaration cache's record began (tape_cc_decl_begin): one before the record's own
+                               // symbols isn't recorded, as the record holds its own symbols' alone (#4252)
     uint32_t target_unit;
     uint32_t function_features;
     uint64_t function_target;
@@ -1220,7 +1238,8 @@ struct TapeCC
     uint32_t weak_names[16];
     TapeWeakAlias weak_aliases[16];
     uint32_t weak_clones;      // the clones made so far: each alias's order among them (tape_cc_weak_clone)
-    uint32_t symbol_hooks;     // nonzero once #pragma weak or GCC visibility looks at each declaration with linkage:
+    uint32_t symbol_hooks;     // nonzero once #pragma weak, GCC visibility, a weakref or a library builtin (BUSTER_TAPE_HOOK_PRAGMAS), or an inline
+                               // declaration's (BUSTER_TAPE_HOOK_INLINE), looks at each declaration with linkage:
                                // tape_cc_declared_first's and _again's one test
     // The library builtins' symbols (`__builtin_memset`'s memset, tape_cc_builtin_library, #4253): those made before
     // the library function was declared carry its name in TapeObjSym.name.
@@ -1331,6 +1350,7 @@ struct TapeCC
     // its place among the values and the code's end at its join; and the set a call's format argument is, for the
     // call whose callee's value is `format_arms_callee - 1`.
     uint32_t builtin_made_zeros; // a builtin's call's marks, as a function's call has them (tape_cc_call)
+    uint32_t cpu_model_syms[2]; // __cpu_model and __cpu_features2, each from its first use (tape_cc_builtin_cpu_supports)
     struct TapePlaced* placed; // the symbols a section, constructor or destructor attribute placed (tape_cc_placed, #4252)
     uint32_t placed_count;
     uint32_t rare_count;       // the records of rarer attributes (TapeAttributes.rare, #4252), the unit's
@@ -1642,9 +1662,15 @@ static __attribute__((noinline)) void tape_x_rm_other(TapeCC* cc, uint32_t op, u
             cc->cp = p + 2 + (none ? 0 : (small ? 1 : 4));
         }
     }
-    else
+    else if (__builtin_expect(m->kind == TAPE_VALUE_GLOBAL, 1))
     {
         tape_x_global(cc, op, reg, m->sym, (int64_t)m->disp - 4 - (int64_t)tail, R_X86_64_PC32);
+    }
+    else
+    {
+        // No object (a constant, a register's value) or one not made ready (TAPE_VALUE_IND_SLOT): its `sym` is no
+        // symbol's index, so nothing is written and the unit leaves (#4676, #4678).
+        tape_cc_bail(cc, "an operand that isn't an object the instruction can address");
     }
 }
 
@@ -1974,8 +2000,36 @@ static void tape_cc_collapse(TapeCC* cc, TapeValue* v)
     }
 }
 
+// A 128-bit integer held as its low 64 bits in a register (a 64-bit value converted, which stand for their extension:
+// BUSTER_TAPE_VALUE_WIDE_SIGNED) leaves it for 16 bytes of the frame, its high half made, since every reader of a
+// 128-bit object in memory reads 16 bytes (#4679). The register is free after.
+static __attribute__((noinline, cold)) void tape_cc_spill_wide(TapeCC* cc, TapeValue* v)
+{
+    const int32_t slot = tape_cc_temp_slot(cc, 16, 16);
+    const uint32_t reg = v->reg;
+    tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, reg, TAPE_RBP, slot);
+    if ((v->flags & BUSTER_TAPE_VALUE_WIDE_SIGNED) != 0)
+    {
+        tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 7, reg);
+        tape_x_imm8(cc, 63);
+        tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, reg, TAPE_RBP, slot + 8);
+    }
+    else
+    {
+        const TapeValue high = { .type = v->type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot + 8 };
+        tape_x_mov_mi(cc, &high, 0, 8);
+    }
+    cc->gp_free |= 1u << reg;
+    v->kind = TAPE_VALUE_LOCAL;
+    v->reg = TAPE_RBP;
+    v->disp = slot;
+    v->sym = 0;
+    v->index = 0;
+    v->flags = 0;
+}
+
 // The value at `v` leaves its general register(s) for a frame slot: a REG becomes a LOCAL temporary, an address or
-// an indirect object its slot's.
+// an indirect object its slot's; a 128-bit integer's register 16 bytes (tape_cc_spill_wide).
 static __attribute__((noinline)) void tape_cc_spill_value(TapeCC* cc, TapeValue* v)
 {
     if (cc->dead != 0)
@@ -1983,33 +2037,41 @@ static __attribute__((noinline)) void tape_cc_spill_value(TapeCC* cc, TapeValue*
         // Code that isn't kept can't move a value the kept code made: its registers are just lent, and
         // tape_cc_dead_leave restores them.
         tape_cc_release_registers(cc, v);
-        return;
     }
-    if (v->kind == TAPE_VALUE_IND)
+    else if (__builtin_expect(v->kind == TAPE_VALUE_REG && (v->type & BUSTER_TAPE_TYPE_DEPTH) == 0 &&
+                                  tape_class_in(cc->type_classes[v->type >> BUSTER_TAPE_TYPE_SHIFT], BUSTER_TAPE_CLASSES_WIDE128),
+                              0))
     {
-        // The address in one register first.
-        tape_cc_collapse(cc, v);
-    }
-    else if (v->kind == TAPE_VALUE_REG_DISP && v->disp != 0)
-    {
-        // This temporary leaves its register here. Form its address before the store with LEA: a spill may sit
-        // between a compare and its branch or SETcc, so adding the displacement in the slot would destroy flags.
-        tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, v->reg, v->reg, v->disp);
-    }
-    const int32_t slot = tape_cc_temp_slot(cc, 8, 8);
-    tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, v->reg, TAPE_RBP, slot);
-    cc->gp_free |= 1u << v->reg;
-    if (v->kind == TAPE_VALUE_IND)
-    {
-        v->kind = TAPE_VALUE_IND_SLOT;
-        v->sym = (uint32_t)slot;
+        tape_cc_spill_wide(cc, v);
     }
     else
     {
-        v->kind = TAPE_VALUE_LOCAL;
-        v->reg = TAPE_RBP;
-        v->disp = slot;
-        v->sym = 0;
+        if (v->kind == TAPE_VALUE_IND)
+        {
+            // The address in one register first.
+            tape_cc_collapse(cc, v);
+        }
+        else if (v->kind == TAPE_VALUE_REG_DISP && v->disp != 0)
+        {
+            // This temporary leaves its register here. Form its address before the store with LEA: a spill may sit
+            // between a compare and its branch or SETcc, so adding the displacement in the slot would destroy flags.
+            tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, v->reg, v->reg, v->disp);
+        }
+        const int32_t slot = tape_cc_temp_slot(cc, 8, 8);
+        tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, v->reg, TAPE_RBP, slot);
+        cc->gp_free |= 1u << v->reg;
+        if (v->kind == TAPE_VALUE_IND)
+        {
+            v->kind = TAPE_VALUE_IND_SLOT;
+            v->sym = (uint32_t)slot;
+        }
+        else
+        {
+            v->kind = TAPE_VALUE_LOCAL;
+            v->reg = TAPE_RBP;
+            v->disp = slot;
+            v->sym = 0;
+        }
     }
 }
 
