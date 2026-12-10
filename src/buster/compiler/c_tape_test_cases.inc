@@ -7364,6 +7364,12 @@
         .source_path = "tests/tape/valid-units/braced-scalars.c",
     },
     {
+        .name = "an ordinary vector's elements and a volatile vector read whole stay on the path (#4722)",
+        .argument = 17,
+        .expected = 75,
+        .source_path = "tests/tape/volatile-vectors/kept.c",
+    },
+    {
         .name = "constants wider than their targets where no path reaches them, and bit patterns, stay on the path with warnings (#4530)",
         .argument = 17,
         .expected = 24,
@@ -7417,6 +7423,13 @@
         .argument = 5,
         .expected = -79462472586,
         .source_path = "tests/tape/int128/float-rounding.c",
+    },
+    {
+        .name = "a value converted to a 128-bit integer and spilled before its use, by a call, a conditional, a || or a later argument, keeps its high half (#4679)",
+        .argument = 5,
+        .expected = 2048,
+        .source_path = "tests/tape/int128/widened-spilled.c",
+        .loud = true,
     },
     {
         .name = "attributes where clang takes them silently stay on the path (#4344)",
@@ -7710,10 +7723,24 @@
         .loud = true,
     },
     {
+        .name = "typeof of a value that is no object is unqualified: unary + and -, a comma, postfix ++ and --, a qualified cast, a statement expression (#4683)",
+        .argument = 5,
+        .expected = 63052,
+        .source_path = "tests/tape/typeof/rvalue-qualifiers.c",
+        .loud = true,
+    },
+    {
         .name = "typeof inside a declaration's specifiers: enumerators' values, members' types, typeofs of type names inside typeof's (#4622)",
         .argument = 5,
         .expected = 1429459,
         .source_path = "tests/tape/typeof/nested.c",
+        .loud = true,
+    },
+    {
+        .name = "bit-fields' conversions: a signed field of an 8-byte unit made unsigned and widened, a floating, long double or 128-bit value stored to a wide or unsigned field (#4681, #4682)",
+        .argument = 5,
+        .expected = 920424855,
+        .source_path = "tests/tape/bitfield-conversions/conversions.c",
         .loud = true,
     },
     {
@@ -7735,6 +7762,13 @@
         .argument = 5,
         .expected = 318165,
         .source_path = "tests/tape/folded-sizes/skipped.c",
+        .loud = true,
+    },
+    {
+        .name = "a signed int or long in memory, through a register or an over-aligned local's slot, converted to floating after a spill (#4676)",
+        .argument = 5,
+        .expected = 7665,
+        .source_path = "tests/tape/not-a-place/int-memory-to-float.c",
         .loud = true,
     },
     {

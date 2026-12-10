@@ -1053,7 +1053,13 @@ static uint32_t tape_cc_init_string(TapeCC* cc, TapeInitTarget* target, uint32_t
     tape_cc_string_operand(cc, &literal, !target->is_static);
     const uint32_t length = cc->types[literal.type >> BUSTER_TAPE_TYPE_SHIFT].count;
     const uint32_t count = flexible ? length : array->count;
-    if (length - 1u > count)
+    const uint32_t element = tape_cc_class(cc, cc->types[literal.type >> BUSTER_TAPE_TYPE_SHIFT].inner);
+    if (__builtin_expect(element != TAPE_CLASS_I8 && element != TAPE_CLASS_U8, 0))
+    {
+        // A wide literal's (L, u or U): clang's "initializing char array with wide string literal" (#4715).
+        tape_cc_bail(cc, "a wide string literal initializing a char array");
+    }
+    else if (length - 1u > count)
     {
         tape_cc_bail(cc, "a string longer than the array it initializes");
     }
@@ -4522,6 +4528,30 @@ static bool tape_cc_section_same(const TapeCC* cc, uint32_t a, uint32_t b)
     return a == b || (x->length == y->length && memcmp(cc->tape->string_bytes + x->offset, cc->tape->string_bytes + y->offset, x->length) == 0);
 }
 
+// An asm label on a symbol already declared (#4712): another label than an earlier declaration's is clang's "conflicting
+// asm label", and a label on a symbol the unit has used, and named by its identifier, is "cannot apply asm label to
+// ... after its first use".
+static __attribute__((noinline, cold)) void tape_cc_label_again_slow(TapeCC* cc, const TapeObjSym* symbol, uint32_t label)
+{
+    const char* const names = (const char*)cc->compiled->names;
+    if (symbol->name != 0 && strcmp(names + symbol->name, names + label) != 0)
+    {
+        tape_cc_bail(cc, "a conflicting asm label");
+    }
+    else if (symbol->name == 0 && (symbol->flags & BUSTER_TAPE_SYM_REFERENCED) != 0)
+    {
+        tape_cc_bail(cc, "an asm label after its symbol's first use");
+    }
+}
+
+static inline void tape_cc_label_again(TapeCC* cc, const TapeObjSym* symbol, uint32_t label)
+{
+    if (__builtin_expect((symbol->name | (symbol->flags & BUSTER_TAPE_SYM_REFERENCED)) != 0, 0))
+    {
+        tape_cc_label_again_slow(cc, symbol, label);
+    }
+}
+
 // A declaration with a section, constructor or destructor attribute (BUSTER_TAPE_ATTR_PLACED, #4252), its specifiers'
 // or its declarator's. ".rodata" changes nothing the path places (tape_cc_attribute_section) beyond keeping a zero
 // object out of .bss. Any other section is an object's: the name is kept for its definition (tape_cc_define_placed),
@@ -4808,6 +4838,7 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
     }
     if (attributes->asm_name != 0)
     {
+        tape_cc_label_again(cc, symbol, attributes->asm_name);
         symbol->name = attributes->asm_name;
         tape_object_label_record(compiled, sym);
     }
@@ -5720,6 +5751,28 @@ static __attribute__((noinline, cold)) void tape_cc_empty_body(TapeCC* cc, bool 
     }
 }
 
+// A statement expression's declaration of a name its innermost block (or the statement expression's own scope) bound
+// already: a typedef again of the same type is C11's, anything else clang's redefinition (#4713). Whether it left.
+static __attribute__((noinline, cold)) bool tape_cc_stmt_expr_again(TapeCC* cc, const TapeStmtExpr* s, uint32_t name, uint32_t type)
+{
+    uint32_t mark = s->undo_mark;
+    for (uint32_t i = s->control_count; i != 0 && mark == s->undo_mark; i -= 1)
+    {
+        mark = s->controls[i - 1u].kind == TAPE_SC_BLOCK ? s->controls[i - 1u].undo_mark : mark;
+    }
+    bool found = false;
+    for (uint32_t i = mark; i < cc->undo_count && !found; i += 1)
+    {
+        found = cc->undo[i].ident == name;
+    }
+    const TapeValue* const binding = cc->bindings + name;
+    if (found && !(s->typedef_names != 0 && binding->kind == TAPE_VALUE_TYPEDEF && binding->type == type))
+    {
+        tape_cc_bail(cc, "a block's name declared again in its block (a redefinition, or as another kind of symbol)");
+    }
+    return cc->bail != NULL;
+}
+
 // A statement expression's statements from the current token: declarations, blocks, empty statements, if and do are
 // taken here (an initializer becomes an assignment to the new object, or a compound literal in it), until an
 // expression starts (an expression statement's, an initializer's, a condition's, typeof's: TAPE_EXPR_OPERAND), or
@@ -5755,7 +5808,7 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
             cc->dwarf->spec_type = s->spec_type;
             cc->dwarf->spec_dtype = s->spec_dtype;
 #endif
-            tape_cc_declarator(cc, s->spec_type, &d);
+            tape_cc_labeled_declarator(cc, s->spec_type, &d);
             const uint32_t type = d.type;
             const uint32_t cls = tape_cc_class(cc, type);
             const uint32_t wanted = d.attributes.aligned > s->spec_align ? d.attributes.aligned : s->spec_align;
@@ -5764,6 +5817,10 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
             if (d.name == 0)
             {
                 tape_cc_bail(cc, "a declaration without a name");
+            }
+            else if (__builtin_expect(cc->bindings[d.name].kind != TAPE_VALUE_NONE, 0) && tape_cc_stmt_expr_again(cc, s, d.name, type))
+            {
+                // A name its own block declared already (#4713): it left.
             }
             else if (__builtin_expect((d.attributes.flags & BUSTER_TAPE_ATTR_DEPRECATED) != 0, 0))
             {
@@ -5781,7 +5838,7 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
 #else
                 tape_cc_bind(cc, d.name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TYPEDEF });
 #endif
-                BUSTER_TAPE_WALL_LOCAL(cc, d.name, BUSTER_TAPE_WALL_DECLARE_TYPEDEF, type, false, d.attributes.flags);
+                BUSTER_TAPE_WALL_LOCAL(cc, d.name, BUSTER_TAPE_WALL_DECLARE_TYPEDEF, type, false, &d.attributes, &d.attributes);
             }
             else if (cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_FUNCTION || cls == TAPE_CLASS_VOID || !tape_cc_type_complete(cc, type) ||
                      ((tape_cc_align(cc, type) > 16u || wanted > 16u) && !tape_cc_is_vector(cc, type)))
@@ -5799,7 +5856,7 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
                 const TapeValue object = { .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = at };
                 tape_cc_bind(cc, d.name, object);
                 // (An initializer's assignment sets it at its end: its operator names it.)
-                BUSTER_TAPE_WALL_LOCAL(cc, d.name, BUSTER_TAPE_WALL_DECLARE_AUTOMATIC, type, false, d.attributes.flags);
+                BUSTER_TAPE_WALL_LOCAL(cc, d.name, BUSTER_TAPE_WALL_DECLARE_AUTOMATIC, type, false, &d.attributes, &d.attributes);
 #if BUSTER_TAPE_DWARF
                 tape_dwarf_local(cc, d.name, d.dtype, d.place, &object);
 #endif
@@ -6066,6 +6123,8 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_next(Tape
             // Its value is no literal, as a cast's isn't: a 0 is no null pointer constant (clang's -Wint-conversion
             // error, `int *p = ({ 0; })`), #3820.
             cc->last |= BUSTER_TAPE_LAST_CAST;
+            // Its value is no object, as clang's rvalue: an array decays, and typeof's type is unqualified (#4683).
+            tape_cc_not_object(cc, cc->vtop);
             state = TAPE_EXPR_OPERATOR;
         }
         else
@@ -6209,6 +6268,44 @@ static const uint8_t tape_home_registers[8] = { TAPE_RBX, 12, 13, 14, 15, 0, 0, 
             (home) = reg_ & (0u - take_); \
         } \
     } while (0)
+
+// A declaration as an if's, an else's, a loop's or a switch's body, `if (c) int x = 1;`: clang's "expected
+// expression", where the path would declare the name in the enclosing block (#4710). A statement attribute's list
+// (fallthrough, musttail) starts a statement; any other attribute list there leaves, wider.
+static __attribute__((noinline, cold)) void tape_cc_substatement_declaration(TapeCC* cc, uint32_t kind)
+{
+    bool declaration = kind != TAPE_KW_EXTENSION && kind != TAPE_KW_ATTRIBUTE && !(kind == TAPE_IDENT && tape_cc_peek(cc, 1) == TAPE_COLON);
+    if (kind == TAPE_KW_EXTENSION)
+    {
+        declaration = tape_cc_starts_type_at(cc, 1) || (tape_cc_peek(cc, 1) >= TAPE_KW_TYPEDEF && tape_cc_peek(cc, 1) <= TAPE_KW_STATIC_ASSERT);
+    }
+    else if (kind == TAPE_KW_ATTRIBUTE)
+    {
+        const bool named = tape_cc_peek(cc, 1) == TAPE_LPAREN && tape_cc_peek(cc, 2) == TAPE_LPAREN && tape_cc_peek(cc, 3) == TAPE_IDENT;
+        const uint32_t action = named ? tape_cc_attr_action(cc, cc->data[cc->pos + 3u]) : UINT32_MAX;
+        declaration = action != TAPE_ATTRIBUTE_FALLTHROUGH && action != TAPE_ATTRIBUTE_MUSTTAIL;
+    }
+    if (declaration)
+    {
+        tape_cc_bail(cc, "a declaration as an if's, an else's, a loop's or a switch's body");
+    }
+}
+
+// The first token of an if's, an else's, a loop's or a switch's body: a declaration's keyword or a typedef's name
+// (not as a label's, which the cold path tells) leaves (#4710). One test, without a branch before it, where the
+// statement is a common one: a token that isn't a name reads the binding of identifier 0, the floating-point pragmas'
+// slot (BUSTER_TAPE_FP_SLOT), whose kind is always none.
+static inline void tape_cc_substatement(TapeCC* cc)
+{
+    const uint32_t kind = tape_cc_peek(cc, 0);
+    const uint32_t name = cc->data[cc->pos] & (0u - (uint32_t)(kind == TAPE_IDENT));
+    const uint32_t declares = (uint32_t)(kind - TAPE_KW_VOID <= (uint32_t)(TAPE_KW_ALIGNAS - TAPE_KW_VOID)) | (uint32_t)(kind == TAPE_KW_STATIC_ASSERT) | (uint32_t)(kind == TAPE_KW_EXTENSION) |
+                              (uint32_t)(kind == TAPE_KW_ATTRIBUTE) | (uint32_t)(cc->bindings[name].kind == TAPE_VALUE_TYPEDEF);
+    if (__builtin_expect(declares != 0, 0))
+    {
+        tape_cc_substatement_declaration(cc, kind);
+    }
+}
 
 // An automatic object declared where its name is a local already (#3820): one of the same scope is clang's
 // redefinition. The innermost control is the scope's (a block's, a for's, the function's, whose body's outermost
@@ -6514,6 +6611,30 @@ static inline bool tape_cc_leaf_candidate(const TapeCC* cc, uint32_t name)
     return tape_ident_length(cc->tape->names, name) >= 7u && (memcmp(text, "_mm_", 4) == 0 || memcmp(text, "__rdtsc", 7) == 0);
 }
 
+// Whether a name is spelled `__builtin_...` (tape_cc_builtin_declared asks the rest): one length test and one compare
+// of its first bytes, on a first declaration's name with external linkage (tape_cc_library_declaration).
+static inline bool tape_cc_builtin_spelled(const TapeCC* cc, uint32_t name)
+{
+    return tape_ident_length(cc->tape->names, name) > 10u && memcmp(tape_ident_text(cc->tape->names, name), "__builtin_", 10) == 0;
+}
+
+// A declaration with linkage of a name spelled `__builtin_...` that clang knows as a builtin (the driver's
+// __has_builtin, as clang's): it leaves (#4721), as clang's "conflicting types", "definition of builtin function",
+// "cannot redeclare builtin function" or "redefinition as different kind of symbol" (wider: a prototype clang finds the
+// builtin's), -w or not. A builtin is no symbol of the unit, so its name's first declaration is the one asked. Whether
+// it left.
+static __attribute__((noinline, cold)) bool tape_cc_builtin_declared(TapeCC* cc, uint32_t name)
+{
+    const CTapeRequest* const request = cc->request;
+    const bool builtin = request != NULL && request->feature_query != NULL &&
+                         request->feature_query(request->feature_context, C_TAPE_QUERY_HAS_BUILTIN, (const uint8_t*)tape_ident_text(cc->tape->names, name), tape_ident_length(cc->tape->names, name)) != 0;
+    if (builtin)
+    {
+        tape_cc_bail(cc, "a declaration of a builtin function's name");
+    }
+    return builtin;
+}
+
 static __attribute__((noinline)) bool tape_cc_library_declaration(TapeCC* cc, uint32_t name, uint32_t type, uint32_t cls)
 {
     const CTapeRequest* const request = cc->request;
@@ -6525,6 +6646,10 @@ static __attribute__((noinline)) bool tape_cc_library_declaration(TapeCC* cc, ui
     // (`_mm_...` and `__rdtsc` may be one of the target's library builtins, bound and not declared: tape_cc_leaf_declared.
     // That binding and its errors stand under -w too.)
     if (__builtin_expect(tape_cc_leaf_candidate(cc, name), 0) && tape_cc_leaf_declared(cc, name, type, function))
+    {
+        return true;
+    }
+    if (__builtin_expect(tape_cc_builtin_spelled(cc, name), 0) && tape_cc_builtin_declared(cc, name))
     {
         return true;
     }
@@ -6606,6 +6731,9 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_builtin_library(TapeCC* 
     {
         candidate = strlen(refused[i]) != name_length || memcmp(refused[i], name, name_length) != 0;
     }
+    // (Clang's library builtins don't all have a `__builtin_` spelling: `__builtin_exit` and `__builtin_isalpha` are
+    // its "use of unknown builtin", #4721. The driver's __has_builtin answers as clang's does.)
+    candidate = candidate && request->feature_query != NULL && request->feature_query(request->feature_context, C_TAPE_QUERY_HAS_BUILTIN, (const uint8_t*)text, length) != 0;
     uint32_t descriptor_length = 0;
     bool unchecked = false;
     const char* const descriptor = candidate ? request->library_prototype(request->feature_context, (const uint8_t*)name, name_length, &descriptor_length, &unchecked) : NULL;
@@ -6689,6 +6817,35 @@ static inline bool tape_cc_kind_changes(TapeValueKind bound, bool is_typedef)
     return ((changing >> bound) & 1u) != 0;
 }
 
+// A block's declaration of a name bound already (#4713). It asks whether the binding is its block's for a typedef's or
+// a static object's name bound at all, and an automatic object's bound as a typedef, an enumerator, or an object with
+// linkage or a static (one bound as a local is tape_cc_local_again's); an extern's or a function's is
+// tape_cc_block_linkage's. In its block, a typedef again of the same type, but a variably modified one, is C11's
+// (tape_cc_typedef_again, as a file-scope one's); anything else is clang's redefinition. Whether it left.
+static __attribute__((noinline, cold)) bool tape_cc_block_again(TapeCC* cc, uint32_t name, uint32_t storage, uint32_t type, uint32_t cls)
+{
+    const TapeValue* const binding = cc->bindings + name;
+    const uint32_t linked = (1u << TAPE_VALUE_TYPEDEF) | (1u << TAPE_VALUE_IMM) | (1u << TAPE_VALUE_DEPRECATED) | (1u << TAPE_VALUE_GLOBAL) | (1u << TAPE_VALUE_GLOBAL_GOT) |
+                            (1u << TAPE_VALUE_TLS);
+    const bool any = storage == TAPE_STORAGE_TYPEDEF || (storage == TAPE_STORAGE_STATIC && cls != TAPE_CLASS_FUNCTION);
+    const bool automatic = !any && storage != TAPE_STORAGE_EXTERN && cls != TAPE_CLASS_FUNCTION;
+    const uint32_t asked = any ? ~(1u << TAPE_VALUE_NONE) : automatic ? linked : 0u;
+    const bool typedefs = storage == TAPE_STORAGE_TYPEDEF && binding->kind == TAPE_VALUE_TYPEDEF && !tape_cc_is_variable(cc, type) && !tape_cc_is_variable(cc, binding->type);
+    const bool again = ((asked >> binding->kind) & 1u) != 0 && tape_cc_binding_in_block(cc, name);
+    if (again && typedefs)
+    {
+        if (binding->type != type)
+        {
+            tape_cc_typedef_again(cc, binding->type, type);
+        }
+    }
+    else if (again)
+    {
+        tape_cc_bail(cc, "a block's name declared again in its block (a redefinition, or as another kind of symbol)");
+    }
+    return cc->bail != NULL;
+}
+
 // A declaration with _Thread_local (or __thread): objects with linkage at file scope or a block's extern ones, and a
 // function's static ones. Each is bound as TAPE_VALUE_TLS, whose uses compute its address from the thread pointer
 // (tape_cc_operand_ident_slow).
@@ -6698,7 +6855,7 @@ static __attribute__((noinline, cold)) void tape_cc_thread_declaration(TapeCC* c
     while (more && cc->bail == NULL)
     {
         TapeDeclarator declarator;
-        tape_cc_declarator(cc, spec->type, &declarator);
+        tape_cc_labeled_declarator(cc, spec->type, &declarator);
         const uint32_t name = declarator.name;
         const uint32_t type = declarator.type;
         const uint32_t wanted_align = declarator.attributes.aligned > spec->attributes.aligned ? declarator.attributes.aligned : spec->attributes.aligned;
@@ -6729,11 +6886,11 @@ static __attribute__((noinline, cold)) void tape_cc_thread_declaration(TapeCC* c
                 tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TLS, .sym = sym });
                 if (local_static)
                 {
-                    BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_STATIC, type, false, spec->attributes.flags | declarator.attributes.flags);
+                    BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_STATIC, type, false, &spec->attributes, &declarator.attributes);
                 }
                 else if (!local)
                 {
-                    BUSTER_TAPE_WALL_FILE(cc, name, (cc->compiled->syms[sym].flags & BUSTER_TAPE_SYM_STATIC) != 0, false, spec->attributes.flags | declarator.attributes.flags, false);
+                    BUSTER_TAPE_WALL_FILE(cc, name, (cc->compiled->syms[sym].flags & BUSTER_TAPE_SYM_STATIC) != 0, false, &spec->attributes, &declarator.attributes, false);
                 }
                 const bool initialized = tape_cc_accept(cc, TAPE_ASSIGN);
                 if (local && !local_static && initialized)
@@ -7749,6 +7906,7 @@ static bool tape_cc_declaration(TapeCC* cc)
         tape_cc_bail_warning(cc, "an attribute or _Alignas before a tag's keyword in a declaration without declarators (-Wignored-attributes)");
     }
     bool was_function = false;
+    bool later_declarator = false;     // a declarator after the declaration's first: no definition's (#4710)
     cc->register_params = 0;
     cc->array_params = 0;
     cc->const_params = 0;
@@ -7896,12 +8054,17 @@ static bool tape_cc_declaration(TapeCC* cc)
         {
             tape_cc_bail(cc, "a file-scope name declared again as another kind of symbol");
         }
+        else if (__builtin_expect((uint32_t)local & (uint32_t)(cc->bindings[name].kind != TAPE_VALUE_NONE), 0) && tape_cc_block_again(cc, name, spec.storage, type, cls))
+        {
+            // A block's name declared again in its block as another kind, or a typedef or a static again (#4713): it left.
+        }
         else if (spec.storage != TAPE_STORAGE_TYPEDEF && spec.storage != TAPE_STORAGE_STATIC && (!local || cls == TAPE_CLASS_FUNCTION || spec.storage == TAPE_STORAGE_EXTERN) &&
-                 cc->globals[name] == 0 && (cls != TAPE_CLASS_FUNCTION || cc->request == NULL || !cc->request->quiet || __builtin_expect(tape_cc_leaf_candidate(cc, name), 0)) &&
+                 cc->globals[name] == 0 &&
+                 (cls != TAPE_CLASS_FUNCTION || cc->request == NULL || !cc->request->quiet || __builtin_expect(tape_cc_leaf_candidate(cc, name) || tape_cc_builtin_spelled(cc, name), 0)) &&
                  tape_cc_library_declaration(cc, name, type, cls))
         {
-            // A first declaration with external linkage that the full pipeline checks against the library or as main (#4383):
-            // it left, with its reason.
+            // A first declaration with external linkage that the full pipeline checks against the library or as main (#4383),
+            // or of a builtin's name (#4721): it left, with its reason.
         }
         else if (spec.storage == TAPE_STORAGE_TYPEDEF)
         {
@@ -7981,7 +8144,7 @@ static bool tape_cc_declaration(TapeCC* cc)
             }
             if (local)
             {
-                BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_TYPEDEF, type, false, spec.attributes.flags | declarator.attributes.flags);
+                BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_TYPEDEF, type, false, &spec.attributes, &declarator.attributes);
             }
         }
         else if (cls == TAPE_CLASS_FUNCTION && (block_storage || (local && spec.storage == TAPE_STORAGE_STATIC)))
@@ -8002,7 +8165,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                 if (!local)
                 {
                     BUSTER_TAPE_WALL_FILE(cc, name, (cc->compiled->syms[sym].flags & BUSTER_TAPE_SYM_STATIC) != 0, (spec.flags & BUSTER_TAPE_SPEC_INLINE) != 0,
-                                          spec.attributes.flags | declarator.attributes.flags, true);
+                                          &spec.attributes, &declarator.attributes, true);
                 }
                 if (tape_cc_peek(cc, 0) == TAPE_LBRACE)
                 {
@@ -8010,7 +8173,12 @@ static bool tape_cc_declaration(TapeCC* cc)
                     {
                         tape_cc_nonnull_definition(cc, sym, type);
                     }
-                    if ((local || !declarator.function_params) && tape_cc_definition_refused(cc, local, declarator.attributes_after))
+                    if (__builtin_expect(later_declarator, 0))
+                    {
+                        // `int x, f(void) { ... }`: clang's "expected ';' after top level declarator" (#4710).
+                        tape_cc_bail(cc, "a function definition after another declarator");
+                    }
+                    else if ((local || !declarator.function_params) && tape_cc_definition_refused(cc, local, declarator.attributes_after))
                     {
                         // A block's definition, or one through a typedef.
                     }
@@ -8152,7 +8320,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                             tape_cc_bail(cc, "an over-aligned register or asm-labelled local with an initializer");
                         }
                         tape_cc_overaligned_local(cc, name, type, align);
-                        BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_AUTOMATIC, type, initialized, spec.attributes.flags | declarator.attributes.flags);
+                        BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_AUTOMATIC, type, initialized, &spec.attributes, &declarator.attributes);
                         if (cc->bail == NULL)
                         {
 #if BUSTER_TAPE_DWARF
@@ -8206,7 +8374,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                     tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .reg = (uint8_t)(home | (TAPE_RBP & ~homed)), .flags = own_const, .disp = at,
                                                         .sym = (uint32_t)(spec.storage == TAPE_STORAGE_REGISTER) * BUSTER_TAPE_LOCAL_REGISTER });
                     BUSTER_TAPE_STREAM_LOCAL(cc, &cc->bindings[name]);
-                    BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_AUTOMATIC, type, initialized, spec.attributes.flags | declarator.attributes.flags);
+                    BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_AUTOMATIC, type, initialized, &spec.attributes, &declarator.attributes);
 #if BUSTER_TAPE_DWARF
                     // (An array its initializer sized is spelled by its handle, which has the size.)
                     tape_dwarf_local(cc, name, type == declarator.type || (declarator.dtype & BUSTER_TAPE_DTYPE_SUGAR) != 0 ? declarator.dtype : type, declarator.place, &cc->bindings[name]);
@@ -8270,7 +8438,7 @@ static bool tape_cc_declaration(TapeCC* cc)
             if (sym != 0)
             {
                 tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_GLOBAL, .flags = own_const, .sym = sym });
-                BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_STATIC, type, false, spec.attributes.flags | declarator.attributes.flags);
+                BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_STATIC, type, false, &spec.attributes, &declarator.attributes);
                 const bool initialized = tape_cc_accept(cc, TAPE_ASSIGN);
                 if (((declarator.attributes.flags | spec.attributes.flags) & BUSTER_TAPE_ATTR_PLACED) != 0)
                 {
@@ -8297,7 +8465,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                 cc->bindings[name].flags = own_const;
                 if (!local)
                 {
-                    BUSTER_TAPE_WALL_FILE(cc, name, (cc->compiled->syms[sym].flags & BUSTER_TAPE_SYM_STATIC) != 0, false, spec.attributes.flags | declarator.attributes.flags, false);
+                    BUSTER_TAPE_WALL_FILE(cc, name, (cc->compiled->syms[sym].flags & BUSTER_TAPE_SYM_STATIC) != 0, false, &spec.attributes, &declarator.attributes, false);
                 }
                 const bool initialized = tape_cc_accept(cc, TAPE_ASSIGN);
                 if (initialized || spec.storage != TAPE_STORAGE_EXTERN)
@@ -8344,6 +8512,7 @@ static bool tape_cc_declaration(TapeCC* cc)
         if (more)
         {
             more = tape_cc_accept(cc, TAPE_COMMA);
+            later_declarator = true;
 #if BUSTER_TAPE_DWARF
             if (more)
             {
@@ -10234,6 +10403,7 @@ static void tape_cc_statement_end(TapeCC* cc)
                     control->flags = (uint8_t)(control->flags | (cc->unreachable != 0 ? BUSTER_TAPE_REACH_THEN : 0u));
                     cc->unreachable = entry | (uint32_t)(condition == BUSTER_TAPE_CONDITION_TRUE);
                     closing = false;
+                    tape_cc_substatement(cc);
                 }
                 else
                 {
@@ -10437,6 +10607,7 @@ static void tape_cc_return_value(TapeCC* cc)
     const uint32_t result_class = tape_cc_class(cc, result_type);
     cc->pos += 1;
     cc->stack_arm = false;
+    cc->slot_regs = 0;
     if (__builtin_expect(cc->function_noreturn, 0))
     {
         // A noreturn function's return, wherever it is (-Winvalid-noreturn, #3820).
@@ -10517,7 +10688,7 @@ static void tape_cc_return_value(TapeCC* cc)
         // The address of an object in this frame (`&x`, a parameter's, a compound literal's, a local array's decay), or a
         // conditional with one as an arm (cc->stack_arm): clang's -Wreturn-stack-address (#4331). A pointer's conversion or
         // arithmetic keeps the address, so it is the same test.
-        if (__builtin_expect(result_class == TAPE_CLASS_PTR && (cc->stack_arm || v->kind == TAPE_VALUE_ADDR_LOCAL || (v->kind == TAPE_VALUE_LOCAL && tape_cc_class(cc, v->type) == TAPE_CLASS_ARRAY)), 0))
+        if (__builtin_expect(result_class == TAPE_CLASS_PTR && (cc->stack_arm || cc->slot_regs != 0 || v->kind == TAPE_VALUE_ADDR_LOCAL || (v->kind == TAPE_VALUE_LOCAL && tape_cc_class(cc, v->type) == TAPE_CLASS_ARRAY)), 0))
         {
             tape_cc_bail_warning(cc, "the address of stack memory returned (-Wreturn-stack-address)");
         }
@@ -10703,7 +10874,11 @@ static inline __attribute__((always_inline)) bool tape_cc_declaration_local_fast
             const uint32_t name = cc->data[cc->pos + 1u + ptr];
             const TapeValue* const existing = cc->bindings + name;
             const TapeValueKind bound = existing->kind;
-            if (bound != TAPE_VALUE_LOCAL && bound != TAPE_VALUE_IND_SLOT && !tape_cc_linkage_binding(existing, cc->globals[name]))
+            // (A local's name again, a typedef's, an enumerator's, or an object's with linkage or a static's, takes the
+            // declaration's checks: tape_cc_local_again, tape_cc_block_again, #4713.)
+            const uint32_t slow = (1u << TAPE_VALUE_LOCAL) | (1u << TAPE_VALUE_IND_SLOT) | (1u << TAPE_VALUE_TYPEDEF) | (1u << TAPE_VALUE_IMM) | (1u << TAPE_VALUE_DEPRECATED) |
+                                  (1u << TAPE_VALUE_GLOBAL) | (1u << TAPE_VALUE_GLOBAL_GOT) | (1u << TAPE_VALUE_TLS);
+            if (((slow >> bound) & 1u) == 0)
             {
                 const bool initialized = k_after == TAPE_ASSIGN;
                 bool init_ok = !initialized;
@@ -12536,6 +12711,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 control->flags = (uint8_t)(cc->unreachable | (cc->condition << BUSTER_TAPE_REACH_CONDITION_SHIFT));
                 tape_cc_unreached_if(cc, control);
                 cc->unreachable |= (uint32_t)(cc->condition == BUSTER_TAPE_CONDITION_FALSE);
+                tape_cc_substatement(cc);
                 break;
             }
             case TAPE_KW_WHILE:
@@ -12550,6 +12726,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 control->flags = (uint8_t)(cc->unreachable | (cc->condition << BUSTER_TAPE_REACH_CONDITION_SHIFT));
                 tape_cc_unreached_loop(cc, control);
                 cc->unreachable |= (uint32_t)(cc->condition == BUSTER_TAPE_CONDITION_FALSE);
+                tape_cc_substatement(cc);
                 break;
             }
             case TAPE_KW_DO:
@@ -12558,10 +12735,12 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 TapeControl* const control = tape_cc_control_push(cc, TAPE_CONTROL_DO);
                 control->top = tape_cc_here(cc);
                 control->flags = (uint8_t)cc->unreachable;
+                tape_cc_substatement(cc);
                 break;
             }
             case TAPE_KW_FOR:
                 tape_cc_for_head(cc);
+                tape_cc_substatement(cc);
                 break;
             case TAPE_KW_SWITCH:
             {
@@ -12624,6 +12803,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 // The body is reached at its cases alone (#3820).
                 control->flags = (uint8_t)cc->unreachable;
                 cc->unreachable = 1;
+                tape_cc_substatement(cc);
                 break;
             }
             case TAPE_KW_CASE:

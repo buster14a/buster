@@ -799,6 +799,7 @@ static void front_hrec_write(TapeFront* F, uint32_t id, uint32_t old_m, uint32_t
 static void front_hrec_read_exact(TapeFront* F, uint32_t id, uint32_t m);
 static void front_hrec_read_exist_id(TapeFront* F, uint32_t id, bool defined);
 static void front_hrec_read_exist_str(TapeFront* F, const uint8_t* name, uint32_t len, uint32_t id, bool defined);
+static void front_hrec_note_consumed(TapeFront* F, const FrontTok* tok);
 #endif
 
 // A measuring build's clock (BUSTER_FRONT_CLOCK): the time-stamp counter's ticks by what the front is doing, each
@@ -1515,6 +1516,42 @@ static int64_t front_wide_character(const uint8_t** cursor, const uint8_t* end, 
     return value;
 }
 
+// Whether the bytes from `r` to `end` are UTF-8 (#4693): each sequence in its shortest form, no surrogate, nothing
+// past U+10FFFF. A narrow literal with a byte that isn't is clang's -Winvalid-source-encoding, which the full pipeline
+// refuses. Only a literal with a byte past ASCII comes here (sqlite3.c has none, and a source's text in UTF-8 rarely
+// has many), a sequence at a time: what the vector scan of the literal's body (front_lex_literal) found is a mask.
+static __attribute__((noinline, cold)) bool front_utf8_valid(const uint8_t* r, const uint8_t* end)
+{
+    bool valid = true;
+    while (valid && r < end)
+    {
+        const uint8_t c = *r;
+        const uint32_t length = c < 0x80u ? 1u : (c & 0xe0u) == 0xc0u ? 2u : (c & 0xf0u) == 0xe0u ? 3u : (c & 0xf8u) == 0xf0u ? 4u : 0u;
+        valid = length != 0 && r + length <= end;
+        uint32_t point = length == 1u ? c : c & (0x7fu >> length);
+        for (uint32_t i = 1; valid && i < length; i += 1)
+        {
+            valid = (r[i] & 0xc0u) == 0x80u;
+            point = (point << 6) | (r[i] & 0x3fu);
+        }
+        static const uint32_t least[5] = { 0, 0, 0x80u, 0x800u, 0x10000u };
+        valid = valid && point >= least[length] && point <= 0x10ffffu && !(point >= 0xd800u && point <= 0xdfffu);
+        r += length;
+    }
+    return valid;
+}
+
+// Whether the `length` letters at `w`, right before a literal's `quote`, are its encoding prefix: L always; u and U
+// from C11, and u8 before a string from C11 and before a character constant from C23, as clang reads them (#4715).
+// Anything else is a word of its own before the literal.
+static inline bool front_encoding_prefix(const TapeFront* F, const uint8_t* w, uint32_t length, uint8_t quote)
+{
+    const bool coded = !F->request->before_c11;
+    const bool one = length == 1u && (w[0] == 'L' || (coded && (w[0] == 'u' || w[0] == 'U')));
+    const bool utf8 = length == 2u && coded && w[0] == 'u' && w[1] == '8' && (quote == '"' || F->request->c23);
+    return one || utf8;
+}
+
 // The last token the sink took, taken back (a literal's prefix that was lexed as an identifier).
 static void front_sink_retract(TapeFront* F, FrontSink* sink)
 {
@@ -1550,8 +1587,9 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
             w -= 1;
         }
         const uint32_t length = (uint32_t)(q - w);
-        const bool wide = length == 1 && (w[0] == 'L' || w[0] == 'u' || w[0] == 'U');
-        const bool utf8 = length == 2 && w[0] == 'u' && w[1] == '8';
+        const bool prefixed = front_encoding_prefix(F, w, length, quote);
+        const bool wide = prefixed && length == 1;
+        const bool utf8 = prefixed && length == 2;
         const uint32_t raw = F->request->raw_strings;
         const bool raw_plain = raw != 0 && quote == '"' && ((length == 1 && w[0] == 'R') || (length == 2 && w[0] == 'L' && w[1] == 'R'));
         const bool raw_coded = raw > 1 && quote == '"' && ((length == 2 && (w[0] == 'u' || w[0] == 'U') && w[1] == 'R') || (length == 3 && w[0] == 'u' && w[1] == '8' && w[2] == 'R'));
@@ -1561,7 +1599,7 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
             front_bail(F, "a raw string literal");
             ok = false;
         }
-        else if (wide || (utf8 && (quote == '"' || F->request->c23)))
+        else if (prefixed)
         {
             // The prefix is the literal's: the identifier the block lexed is taken back.
             front_sink_retract(F, sink);
@@ -1581,10 +1619,13 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
     const uint8_t* r = q + 1;
     const uint8_t* close = NULL;
     bool escapes = false;
+    uint64_t high = 0;     // a byte past ASCII in the body (an escape's own character aside)
     while (ok && close == NULL)
     {
         const __m512i v = _mm512_loadu_si512(r);
         const uint64_t stops = _mm512_cmpeq_epi8_mask(v, quotes) | _mm512_cmpeq_epi8_mask(v, backslashes) | _mm512_cmpeq_epi8_mask(v, newlines) | _mm512_testn_epi8_mask(v, v);
+        // (The bytes before the first stop: every one where there is none.)
+        high |= _mm512_movepi8_mask(v) & (stops - 1u) & ~stops;
         if (stops == 0)
         {
             r += 64;
@@ -1619,6 +1660,12 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
     }
     uint32_t kind = TAPE_INT;
     uint32_t data = 0;
+    if (__builtin_expect(high != 0, 0) && ok && untaken == NULL && prefix == 0 && !front_utf8_valid(q + 1, close))
+    {
+        // A narrow or u8 literal's byte that isn't UTF-8: clang's -Winvalid-source-encoding, the full pipeline's error
+        // (#4693). (A wide literal's characters are read as UTF-8 below, and one that isn't leaves there.)
+        untaken = "a literal whose bytes aren't UTF-8 (-Winvalid-source-encoding)";
+    }
     if (!ok || untaken != NULL)
     {
         // Nothing to decode.
@@ -3913,7 +3960,7 @@ static uint32_t front_spelling_length(const TapeFront* F, uint32_t spell)
         }
         // An encoding prefix and its literal are one token.
         const uint32_t word = (uint32_t)(r - q);
-        const bool prefixed = (*r == '"' || *r == '\'') && ((word == 1 && (q[0] == 'L' || q[0] == 'u' || q[0] == 'U')) || (word == 2 && q[0] == 'u' && q[1] == '8' && (*r == '"' || F->request->c23)));
+        const bool prefixed = (*r == '"' || *r == '\'') && front_encoding_prefix(F, q, word, *r);
         if (prefixed)
         {
             const uint8_t quote = *r;
@@ -3966,6 +4013,14 @@ static uint8_t* front_scratch(TapeFront* F, uint32_t bytes)
     {
         const uint32_t size = bytes + BUSTER_FRONT_TEXT_PAD > (UINT32_C(1) << 15) ? bytes + BUSTER_FRONT_TEXT_PAD : UINT32_C(1) << 15;
         const uint32_t offset = bytes < (UINT32_C(1) << 28) ? front_text_alloc(F, size) : 0;
+#if BUSTER_TAPE_CACHE
+        if (offset != 0 && F->lane_cache != NULL)
+        {
+            // A lane's heap holds an earlier unit's bytes (#4687): a piece is lexed up to the zero after it, so
+            // __LINE__'s digits would run on into a stale number.
+            memset(F->text + offset, 0, size);
+        }
+#endif
         F->scratch = offset;
         F->scratch_left = offset != 0 ? size : 0;
     }
@@ -4254,6 +4309,14 @@ static void front_predef_bind_entry(TapeFront* F, uint32_t id, uint32_t rel_off,
         F->macro_count += 1;
         TapeIdentMeta* const meta = front_meta(F, id);
         const uint8_t saved_kind = tape_ident_kind(&F->tape->idents, id);
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+        if (F->lane_cache != NULL)
+        {
+            // A header record's "must be undefined" is tested against the active macros' bloom (#4686): a predefined
+            // name bound here, not through the macro log (`unix`, `linux`: no underscore, so no lazy flag), is one.
+            front_active_macro_bloom_set(F, tape_ident_slot_hash(&F->tape->idents, F->tape->idents.slots + F->tape->idents.slot_of[id]));
+        }
+#endif
         if (simple_int && front_body_reserve(F, (uint64_t)F->body_count + 1u))
         {
             // Store spelling bytes in F->heap (or persistent lane cache text pool) so front_spelling_same works.
@@ -5873,6 +5936,14 @@ static void front_undefine(TapeFront* F, uint32_t id)
         front_macro_log_push(F, id, m, 0);
         F->epoch += (meta->flags & BUSTER_FRONT_SLOT_CACHED) != 0 ? 1u : 0u;
     }
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+    else if (__builtin_expect(F->hrec_active, 0))
+    {
+        // An #undef of a name that is no macro changes nothing here, and writes nothing a header's record replays: the
+        // record holds only where the name is no macro either (#4686).
+        front_hrec_read_exist_id(F, id, false);
+    }
+#endif
 }
 
 // A builtin macro, defined before the unit's first byte.
@@ -6032,8 +6103,7 @@ static bool front_prefixed_literal(const TapeFront* F, uint32_t offset)
         length += 1;
     }
     const bool quoted = q[length] == '"' || q[length] == '\'';
-    const bool prefix = length == 1 ? (q[0] == 'L' || q[0] == 'u' || q[0] == 'U') : (length == 2 && q[0] == 'u' && q[1] == '8');
-    return quoted && prefix;
+    return quoted && front_encoding_prefix(F, q, length, q[length]);
 }
 
 // Raw token `index` as the lists have tokens: a macro's name as the name, its place, the white space before it.
@@ -6146,6 +6216,12 @@ static void front_stringify(TapeFront* F, uint32_t start, uint32_t count, uint8_
     {
         bound += (uint64_t)front_spelling_length(F, F->xbuf[start + i].spell) * 2u + 1u;
     }
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+    for (uint32_t i = 0; i < count && __builtin_expect(F->hrec_active, 0); i += 1)
+    {
+        front_hrec_note_consumed(F, F->xbuf + start + i);
+    }
+#endif
     uint8_t* const spelled = bound < (UINT64_C(1) << 27) ? front_scratch(F, (uint32_t)bound) : NULL;
     bool ok = spelled != NULL;
     uint32_t n = 0;
@@ -6201,6 +6277,7 @@ static void front_stringify(TapeFront* F, uint32_t start, uint32_t count, uint8_
         const uint8_t* const close = spelled + n - 1u;
         uint32_t length = 0;
         uint8_t numeric = 0;
+        uint8_t spelled_high = 0;
         while (ok && body < close)
         {
             if (*body == '\\')
@@ -6216,11 +6293,19 @@ static void front_stringify(TapeFront* F, uint32_t start, uint32_t count, uint8_
             {
                 ok = *body != '"';
                 out[length] = *body;
+                spelled_high |= *body;
                 body += 1;
             }
             length += 1;
         }
-        if (ok)
+        if (ok && (spelled_high & 0x80u) != 0 && !front_utf8_valid(out, out + length))
+        {
+            // The string a # spells holds the argument's bytes as written: one that isn't UTF-8 is clang's
+            // -Winvalid-source-encoding there too (#4693).
+            front_bail(F, "a literal whose bytes aren't UTF-8 (-Winvalid-source-encoding)");
+            ok = false;
+        }
+        else if (ok)
         {
             out[length] = 0;
             F->tape->strings[index].length = length;
@@ -6392,7 +6477,16 @@ static bool front_paste(TapeFront* F, const FrontTok* left, const FrontTok* righ
     const TapeIdentMeta* const left_meta = names ? idents->slots + idents->slot_of[left->data] : NULL;
     const TapeIdentMeta* const right_meta = names ? idents->slots + idents->slot_of[right->data] : NULL;
     const bool short_names = names && left_meta->length < 64u && right_meta->length < 64u;
-    return short_names ? front_paste_names(F, left_meta, right_meta, (uint8_t)(left->flags & BUSTER_FRONT_TOK_SPACE), result) : front_paste_spellings(F, left, right, result);
+    const bool ok = short_names ? front_paste_names(F, left_meta, right_meta, (uint8_t)(left->flags & BUSTER_FRONT_TOK_SPACE), result) : front_paste_spellings(F, left, right, result);
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+    if (__builtin_expect(F->hrec_active && ok, 0))
+    {
+        front_hrec_note_consumed(F, left);
+        front_hrec_note_consumed(F, right);
+        front_hrec_note_consumed(F, result);
+    }
+#endif
+    return ok;
 }
 
 // The line `offset` is on in the file being read (the main file's line 1 is its first).
@@ -10662,8 +10756,14 @@ static void front_directive(TapeFront* F, bool inside)
         {
             uint32_t name = 0;
             bool defined = false;
-            // (`defined` is no macro's name: clang's error, #4332.)
-            if (!inside && F->poison_count == 0 && front_line_name_query(F, cursor, false, false, &name, &defined))
+            // (`defined` is no macro's name: clang's error, #4332.) A header's record interns the name, so that an
+            // #undef of no macro is a dependency of it (front_undefine, #4686).
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+            const bool intern = F->hrec_active;
+#else
+            const bool intern = false;
+#endif
+            if (!inside && F->poison_count == 0 && front_line_name_query(F, cursor, intern, false, &name, &defined))
             {
                 if (__builtin_expect(name == F->id_defined, 0))
                 {
@@ -12394,6 +12494,25 @@ static void front_hrec_read_exist_str(TapeFront* F, const uint8_t* name, uint32_
     if (!r->tainted && len != 0 && (id == 0 || !front_hrec_is_written(r, id)))
     {
         front_hrec_dep_add(F, name, len, defined ? 1u : 0u, 0u);
+    }
+}
+
+// A name that a # or ## takes (#4686): what it was looked up as on its way there (an argument's pre-expansion) never
+// reaches the tape, where an emitted identifier's test would see it, so the record holds only where it is again what
+// it is here: no macro, or this macro.
+static __attribute__((noinline, cold)) void front_hrec_note_consumed(TapeFront* F, const FrontTok* tok)
+{
+    if ((tok->kind == TAPE_IDENT || tok->kind == TAPE_FRONT_MACRO) && tok->data != 0)
+    {
+        const uint32_t m = front_macro_of(F, tok->data);
+        if (m != 0)
+        {
+            front_hrec_read_exact(F, tok->data, m);
+        }
+        else
+        {
+            front_hrec_read_exist_id(F, tok->data, false);
+        }
     }
 }
 

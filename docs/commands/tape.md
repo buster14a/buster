@@ -198,8 +198,11 @@ A `-c` of several inputs sends each of its C source files to the path on the
 lane that takes the unit (#3817's step 2, [the driver's
 paths](driver.md#a-plain--cs-paths-3820)): a unit's object is its plain `-c`'s,
 and a unit the path leaves is the full pipeline's on that lane. The path keeps
-no state between compiles or across threads but its tests' own switches, so
-units compile at once.
+no state across threads but its tests' own switches, so units compile at once;
+on a lane its cache (`c_tape_cache.c`, #4599) keeps files' text, the preamble
+and headers' preprocessed records from unit to unit, and a record is replayed
+only where every name it read, stringified, pasted, undefined or tested is what
+it was (#4686).
 
 A command that links compiles its C source files by the path as well, and
 links the objects from memory by the foreign objects' link (#3817's step 2,
@@ -805,8 +808,14 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   from the state its lane's cache keeps (`c_tape_cache.c`): two units with
   128-bit division, `__float128`'s helpers, a constructor and a named
   section's counter, in both orders, and three whose header declares a placed variable after each
-  unit's own, so that the third may replay the header's declarations. With
-  and without `-w`, each object must be the path's and the unit's alone.
+  unit's own, so that the third may replay the header's declarations. Two more
+  pairs, each in both orders, are a lane's records (#4686, #4687): `config.h`
+  stringifies and pastes names (the kernel's `IS_ENABLED`), undefines one and
+  tests `unix`, recorded in `config-a.c`, where none is a macro and `unix` is
+  undefined, and read in `config-b.c`, where all are; and `made-b.c` pastes and
+  stringifies `__LINE__` after `made-a.c` left long numbers in the front's
+  scratch. (The larger unit of each pair is compiled first whatever the order.)
+  With and without `-w`, each object must be the path's and the unit's alone.
 - **Target features.** Twelve units by the driver, each for its `-march`
   (`tape_test_target_features`): 32- and 64-byte vectors with and without
   the features their instructions need, a function whose `target("avx2")`
@@ -1247,7 +1256,13 @@ catalog number. A plain compile without one runs none of it:
   declarations' hook). These leave as undeclared names: `alloca` (the frame's room), the returns-twice functions and
   `longjmp` (other builtins: `__builtin_setjmp`'s buffer is five words), and the comparisons (`strcmp`, `strncmp`,
   `memcmp`, `bcmp`, `wcscmp`, `wcsncmp`, `wmemcmp`), which clang folds where it reads both operands, a literal's or a
-  const array's, to -1, 0 or 1, where the library's result is any value of its sign. `test-tape`'s
+  const array's, to -1, 0 or 1, where the library's result is any value of its sign. So does a `__builtin_X` clang has
+  no spelling of, though X is a library builtin (`__builtin_exit`, `__builtin_isalpha`, `__builtin_strtol`: clang's
+  "use of unknown builtin", #4721), which the driver's `__has_builtin` (`C_TAPE_QUERY_HAS_BUILTIN`, clang's answer)
+  tells. A declaration with linkage of a name clang knows as a builtin (`int __builtin_popcount(int);`, a definition
+  of `__builtin_expect`, `int __builtin_strlen;`) leaves too (`tape_cc_builtin_declared`, its name tested for the
+  `__builtin_` spelling first): clang's "conflicting types", "definition of builtin function" or "cannot redeclare
+  builtin function" (wider: a prototype clang finds the builtin's). `test-tape`'s
   `tape_test_library_builtins` runs `tests/tape/library-builtins/` by the driver, whose request has the prototypes.
 
 - **Quiet comparisons** (#4253): `__builtin_isgreater`, `isgreaterequal`, `isless`, `islessequal`,
@@ -1395,6 +1410,18 @@ gotos; eleven refusals hold the rest.
 
 ## Strictness (#3820)
 
+Block-scope redeclarations and bodies clang refuses leave (#4710, #4713). A function definition after another
+declarator (`int x, f(void) {...}`) leaves, and so does a declaration as an `if`'s, an `else`'s, a loop's or a
+`switch`'s body (`tape_cc_substatement`, one test of the body's first token where the head ends), which the path
+would otherwise declare in the enclosing block. A block's typedef's, static's or automatic object's name that its own
+block bound already (`tape_cc_binding_in_block`) leaves but for a typedef again of the same type that isn't variably
+modified (`tape_cc_block_again`, `tape_cc_typedef_again` as at file scope); so does a block's enumerator's, a
+parameter's in a function's outermost block among them, and a statement expression's object's
+(`tape_cc_stmt_expr_again`). The fast local declaration takes no name bound as anything but nothing or an outer
+local. `struct S;` alone in a block declares a new, incomplete `struct S` there (C11 6.7.2.3p7), as a definition in
+the block does. The refusals are under `tests/tape/block-redeclarations/`, and
+`tests/tape/valid-units/block-neighbours.c` has the forms beside them.
+
 A comma operator in an evaluated constant initializer leaves the tape path
 (#4282). Keeping only its right operand could accept a discarded object read,
 such as `int z = (x, 1)`, as a constant. The full checker distinguishes those
@@ -1538,7 +1565,11 @@ is one test where the code is hot, without a branch inside, and a cold function 
   frame (`ADDR_LOCAL`: `&x`, a parameter's, a compound literal's, a cast or arithmetic of one) or a local array's decay
   leaves (`-Wreturn-stack-address`; under `-w` the unit is written, as the full pipeline prints nothing then). So does a
   pointer returned from a conditional with such an arm, either one: the join keeps no kind for the arm, so the arm sets
-  `cc->stack_arm` where it is seen and the return reads it. A conditional that is only assigned, or called with, is
+  `cc->stack_arm` where it is seen and the return reads it. A local array reached through its slot (a variable length
+  one's, an over-aligned one's), whose kind its load drops, marks the register it decays to (`TapeCC.slot_regs`,
+  #4668), so that `return a;` and `return a + 1;` of `long a[n]` leave, as does such an array as an arm; a comparison or
+  a pointer difference consumes its operand's mark (musl's `getcwd`, `return buf == tmp ? strdup(buf) : buf;`, is
+  written), and any other use keeps it, conservatively (`return p + a[0];` leaves). A conditional that is only assigned, or called with, is
   written, as the full pipeline writes it. The rule is wider than
   the checker's: a local struct's array member leaves too, where the full pipeline is silent. An empty statement right after
   a head's `)` leaves (`-Wempty-body`) where the full pipeline warns: an `if` without an `else`, a `switch`, and a
@@ -2317,7 +2348,9 @@ is one test where the code is hot, without a branch inside, and a cold function 
   already (one test of the binding's kind, which is rarely a local's) is one of the same scope where its slot came after
   the innermost control's start, or where that control is the function's, whose body's outermost block holds the
   parameters too (`tape_cc_local_again`, cold). A parameter whose name a parameter before it took leaves the same way.
-  Narrower: a prototype's parameters named twice, and a static's, an extern's or an overaligned local's name again.
+  A static's, a typedef's, an enumerator's and an automatic object's name its block bound already as another kind
+  leave too (`tape_cc_block_again`, #4713, under Strictness). Narrower: a prototype's parameters named twice, and an
+  extern's or an overaligned local's name again.
 - **Enums' own types**: each enum's type is a copy of its integer type, and its enumerators' type a copy of int's, in
   the types' table's top `BUSTER_TAPE_ENUM_TYPES` entries (`tape_cc_enum_type_new`, cold; `tape_cc_enum_definition`
   out of `tape_cc_specifiers`), so that a handle from `BUSTER_TAPE_ENUM_HANDLE` up is an enum's with one compare. The
@@ -2568,6 +2601,14 @@ unit leave; converted.c's products clang doesn't fuse written.
   (`tape_cc_string_element`), before C23 of `char`: `_Generic`, `sizeof`, a decayed element's sign, and C23's
   `-Wpointer-sign` of one converted to a pointer to `char`, which leaves. `tape_test_utf8_strings` compiles
   `tests/tape/utf8-strings/` with `-std=c17` and `-std=c23`.
+- **Literals' prefixes and bytes** (#4715, #4693): `u`, `U` and `u8` are encoding prefixes from C11 alone, and `u8`
+  before a character constant from C23 (`front_encoding_prefix`, the request's `before_c11`): before C11 `u8"a"` is
+  the identifier `u8` and a string, as clang lexes it. A wide literal (`L`, `u`, `U`) initializing a char array leaves
+  (clang's "initializing char array with wide string literal"). A narrow or `u8` literal with a byte that isn't UTF-8
+  leaves too (clang's default -Winvalid-source-encoding, the full pipeline's error): the literal's scan marks a byte
+  past ASCII (one mask a step) and only then reads its sequences (`front_utf8_valid`), and the string a `#` spells
+  from such bytes leaves as well; in a directive's line such a literal is `TAPE_FRONT_UNTAKEN`, so a macro that isn't
+  used, a comment and a skipped group stay quiet. `tape_test_literals` compiles each form with clang's result.
 - **`__PRETTY_FUNCTION__` after a prototype** (#4601): a definition with an empty parameter list after a declaration
   with a prototype spells clang's `()`, as the full pipeline does since #4554;
   `tests/tape/pretty-function/signatures.c` has two.
@@ -2575,6 +2616,14 @@ unit leave; converted.c's products clang doesn't fuse written.
   symbol (`TapeCC.library_builtins`, which a later declaration of its name reads), so that a unit restored from it
   leaves as it does alone; `tape_test_lane_library_builtins` compiles three such units on one lane, in both orders,
   against their objects alone.
+- **Asm labels** (#4712): only a declaration's declarator takes one, once, right where it ends and before its
+  attributes (`tape_cc_asm_label`, `TapeDeclarator.label`, its outermost frame alone), as clang parses it: a
+  parameter's, a member's, an enumerator's, one inside the declarator's parentheses, a second one and one after an
+  attribute are tokens no reader takes, and the unit leaves. A label other than an earlier declaration's ("conflicting
+  asm label") and one on a symbol the unit has used ("cannot apply asm label ... after its first use") leave
+  (`tape_cc_label_again`), and so does a register variable's label that names no register clang knows
+  (`x86_register_name_valid`, as an asm clobber's). `tape_test_asm_labels` compiles each, and the forms the path writes
+  with clang's results.
 
 ## -Wall (#4250)
 
@@ -2605,6 +2654,12 @@ code is instruction for instruction what it was (G2), and run its checks (`c_tap
   clang's CFG builder's tautologies, read from the tokens beside a logical operator or an equality and decided at the
   operand's own type (`-Wtautological-negation-compare`, `-overlap-compare`, `-bitwise-compare`, and a | of a nonzero
   constant as a truth); and in the front, a pragma no handler knows (`-Wunknown-pragmas`, `fenv_access` among them).
+- **The unused attribute** (#4673): a block's object or typedef, or a file-scope function or object with internal
+  linkage, that any of its declarations marks `__attribute__((unused))` is never unused nor only set, as with clang. The
+  -Wall variants keep the attribute in the declaration's rarer record (`TapeRareAttributes.unused`,
+  `tape_wall_attribute`); the other units read it as before. GNU's spelling `__attribute__((maybe_unused))` is an
+  attribute clang doesn't know (`-Wunknown-attributes`): every unit leaves for it (the plain unit wrote it before).
+  `tests/tape/wall/marked-unused.c` and `marked-one.c` hold both ways.
 - **Wider than the full pipeline**, so the unit leaves where clang is quiet: an assignment to itself a macro wrote
   (musl's `regcomp.c` and `strsignal.c`), a static object's or function's in a header, a tautology's shape the window
   doesn't hold whole.

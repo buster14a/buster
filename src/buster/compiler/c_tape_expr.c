@@ -891,7 +891,8 @@ static void tape_cc_incdec(TapeCC* cc, uint32_t token, bool postfix, bool used)
         tape_cc_store(cc, place, sum);
         tape_cc_release(cc, place);
         *place = *old;
-        place->type = tape_class_in(old_class, BUSTER_TAPE_CLASSES_NARROW) ? place->type : old->type;
+        // (The old value is no object: its type is unqualified, #4683.)
+        place->type = tape_cc_unqualified(tape_class_in(old_class, BUSTER_TAPE_CLASSES_NARROW) ? place->type : old->type);
         cc->vtop = place;
     }
     else
@@ -4872,7 +4873,8 @@ static __attribute__((noinline)) bool tape_cc_stack_arm(TapeCC* cc, const TapeVa
 {
     const uint32_t cls = tape_cc_class(cc, v->type);
 
-    return (cls == TAPE_CLASS_PTR && v->kind == TAPE_VALUE_ADDR_LOCAL) || (cls == TAPE_CLASS_ARRAY && v->kind == TAPE_VALUE_LOCAL);
+    return (cls == TAPE_CLASS_PTR && v->kind == TAPE_VALUE_ADDR_LOCAL) ||
+           (cls == TAPE_CLASS_ARRAY && (v->kind == TAPE_VALUE_LOCAL || v->kind == TAPE_VALUE_IND_SLOT));
 }
 
 // A conditional with a 128-bit arm (#4252, c_builtin.c's overflow folds), its second arm `y` of class `cy` and its
@@ -6519,6 +6521,12 @@ static inline __attribute__((always_inline)) void tape_expr_assign(TapeCC* cc, u
         tape_cc_reduce(cc);
     }
     tape_cc_const_place_check(cc, cc->vtop);
+    if (__builtin_expect(((BUSTER_TAPE_KINDS_MEMORY >> cc->vtop->kind) & 1u) == 0, 0))
+    {
+        // A constant, a register's value or an address is no place: `-1 += 1` is clang's error, and no store may take
+        // it for an object (#4678).
+        tape_cc_bail(cc, "an assignment to something that isn't an object");
+    }
     TapeOp op = { .kind = TAPE_OP_ASSIGN, .prec = 2, .token = (uint8_t)token };
     BUSTER_TAPE_WALL_ASSIGN_OP(cc, op, target);
     tape_cc_push_op(cc, op);
