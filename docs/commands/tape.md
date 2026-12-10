@@ -1399,7 +1399,8 @@ Unevaluated operands such as `sizeof` retain their existing handling. The
 refusals under `tests/tape/constant-initializers/` cover ordinary and volatile
 object reads, static locals, and nested aggregate initializers.
 
-An object declared again in a unit where an object's declaration wrote `_Alignas` leaves the path (#4749): C11
+An object declared again where one of its declarations writes `_Alignas` leaves the path (#4749, `TapeCC.alignas_syms`;
+past its 32 objects, any object declared again): C11
 6.7.5p7 holds its declarations to one alignment and its definition to the `_Alignas` an earlier declaration wrote,
 which the full pipeline checks (clang's `mergeAlignedAttrs`, `check_input_alignment_inherit`).
 
