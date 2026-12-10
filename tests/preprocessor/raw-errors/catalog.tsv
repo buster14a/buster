@@ -24,3 +24,5 @@ buster-fixtures v1 preprocessor-directives
 0022	gnu17	expected	skipped UCNs at the end of a re-lexed unterminated group
 0023	c17	expected	interleaved poisoned names and raw errors in file and alias arguments
 0024	c23	expected	argument diagnostics keep their order across token packets and presumed locations
+0025	c17	expected	empty character constants in macro definitions
+0026	c17	expected	empty character constants in skipped and diagnostic text are quiet
