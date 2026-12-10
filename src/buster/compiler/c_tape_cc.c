@@ -7024,9 +7024,10 @@ static __attribute__((noinline, cold)) void tape_cc_thread_declaration(TapeCC* c
     bool more = tape_cc_peek(cc, 0) != TAPE_SEMI;
     if (!more)
     {
-        // `int _Thread_local;`, `typedef int thread_local;`: clang's -Wmissing-declarations, or its error where
-        // typedef is there too (#4716).
-        tape_cc_bail(cc, "a declaration that declares nothing, or a tag's with a storage class or a qualifier");
+        // _Thread_local on a declaration without declarators (a tag's alone, `int _Thread_local;`,
+        // `typedef int thread_local;`) is ignored: clang's -Wmissing-declarations, or its error where typedef is
+        // there too (#4711, #4716).
+        tape_cc_bail(cc, "a thread-local declaration without declarators (-Wmissing-declarations)");
     }
     while (more && cc->bail == NULL)
     {
@@ -8124,10 +8125,11 @@ static bool tape_cc_declaration(TapeCC* cc)
     const bool function_specified = tape_cc_function_specified(&spec);
     bool more = tape_cc_peek(cc, 0) != TAPE_SEMI;
     if (__builtin_expect(!more, 0) && ((spec.flags & (BUSTER_TAPE_SPEC_TAGGED | BUSTER_TAPE_SPEC_ENUMERATORS)) == 0 || spec.storage != TAPE_STORAGE_NONE ||
-                                       (spec.flags & (BUSTER_TAPE_SPEC_CONST | BUSTER_TAPE_SPEC_VOLATILE | BUSTER_TAPE_SPEC_RESTRICT)) != 0 || function_specified))
+                                       (spec.flags & (BUSTER_TAPE_SPEC_CONST | BUSTER_TAPE_SPEC_VOLATILE | BUSTER_TAPE_SPEC_RESTRICT)) != 0 ||
+                                       (spec.bits & BUSTER_TAPE_SPEC_ATOMIC) != 0 || function_specified))
     {
         // A declaration without declarators declares a tag, an enum's constants or nothing; a storage class or a
-        // qualifier on one is ignored. Both are clang's -Wmissing-declarations (#3820).
+        // qualifier (_Atomic's too, #4711) on one is ignored. Both are clang's -Wmissing-declarations (#3820).
         tape_cc_bail(cc, "a declaration that declares nothing, or a tag's with a storage class or a qualifier");
     }
     else if (__builtin_expect(!more, 0) && (spec.attributes.flags | spec.attributes.aligned | spec.attributes.mode | spec.attributes.format | spec.attributes.nonnull) != 0)

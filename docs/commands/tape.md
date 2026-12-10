@@ -1482,6 +1482,16 @@ issue's forms); `#undef defined`; and `#pragma push_macro` or
 `pop_macro` of a prefixed string. The refusals under `tests/tape/invalid-units/` check each, and the cases under
 `tests/tape/valid-units/` the forms beside them that the path still takes.
 
+Specifier sequences clang refuses leave too (#4706, #4711). A tag's specifier or definition after another tag or a
+typedef's name (`struct S {..} struct T {..} x`, `T struct S x`, in declarations, members and type names) sets the
+specifiers' repeat mark, as a keyword again does; so do `_Atomic(T)`, `_Float16` and `__bf16` beside another type's
+keyword, and `_Complex` with `void` or `_Bool`. `_Alignas` between a record's or an enum's keyword and its tag, or
+right after a record's body; `_Atomic( )`; a storage class, `_Thread_local`, a function specifier or `_Alignas` in a
+type name (`tape_cc_type_name`: `_Generic`'s associations, `offsetof`, `va_arg`); and `_Thread_local` or `_Atomic` on
+a tag's declaration alone (-Wmissing-declarations) leave. A qualifier again on one pointer or in a parameter's
+brackets (`int *const const p`, `int a[const const]`) is -Wduplicate-decl-specifier's, which `-w` keeps
+(`tape_cc_qualifier_again`; the fast declarators' scans hand such a shape to the complex reader). The refusals are
+under `tests/tape/specifier-sequences/`, and `tests/tape/valid-units/specifier-neighbours.c` has the forms beside them.
 The values of an assignment, a compound assignment, a prefix `++` or `--`, a statement expression and `va_arg` are no
 objects (#4719): each is marked `BUSTER_TAPE_VALUE_TEMPORARY` where it stays in memory, so that its assignment, `++`,
 `--` or address leaves the unit as clang's "expression is not assignable" and "cannot take the address of an rvalue"
