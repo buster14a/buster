@@ -19065,21 +19065,79 @@ static int32_t check_driver_tape_x86_code(void* context, const CTapeX86Row* row,
 // attribute f where the unit's language and options enable it, as the full pipeline's check of a declaration of the name
 // finds it (check_input_library_first_declaration). The catalogue's filter answers most names, and its exact table the
 // rest (built here where the executable isn't baked).
-static const char* check_driver_tape_library_prototype(void* context, const uint8_t* name, uint32_t length, uint32_t* descriptor_length, bool* unchecked)
+static const char* check_driver_tape_library_prototype(void* context, const uint8_t* name, uint32_t length, uint32_t* descriptor_length, bool* unchecked,
+                                                       bool explicit_builtin)
 {
     const PPOptions* options = (const PPOptions*)context;
     bool candidate = false;
-    if (!options->no_builtin && !options->freestanding && length != 0)
+    // An explicit __builtin_X keeps its prototype under -fno-builtin and -fno-builtin-X (#4251), as clang's does;
+    // a plain name's goes with them (check_input_library_enabled below).
+    if ((explicit_builtin || (!options->no_builtin && !options->freestanding)) && length != 0)
     {
         const uint32_t hash = builtin_intrinsic_filter_hash(builtin_intrinsic_filter_key((const char*)name, length));
         candidate = ((builtin_intrinsic_filter_bits[hash / 64] >> (hash % 64)) & 1) != 0;
     }
     const bool table = candidate && (builtin_intrinsic_table_ready || builtin_intrinsic_table_initialize());
     const BuiltinIntrinsicInfo* info = table ? builtin_intrinsic_table_lookup((const char*)name, length) : NULL;
-    const bool library = info != NULL && memchr(info->attributes, 'f', info->attributes_length) != NULL && check_input_library_enabled(info, options);
+    const bool language = explicit_builtin && info != NULL &&
+                          (strcmp(info->language_token, "ALL_LANGUAGES") == 0 ||
+                           (strcmp(info->language_token, "ALL_GNU_LANGUAGES") == 0 && options->language.gnu) ||
+                           (strcmp(info->language_token, "C23_LANG") == 0 && options->language.standard >= 2023));
+    const bool explicit_enabled = language && strcmp(info->shard, "generic") == 0 && info->features_length == 0;
+    const bool library = info != NULL && memchr(info->attributes, 'f', info->attributes_length) != NULL &&
+                         (explicit_builtin ? explicit_enabled : check_input_library_enabled(info, options));
     *descriptor_length = library ? info->encoding_length : 0u;
     *unchecked = library && memchr(info->attributes, 'T', info->attributes_length) != NULL;
     return library ? info->encoding : NULL;
+}
+
+// One library function's marks for the tape path (#3820, #4251): const or pure, noreturn, a printf's or scanf's
+// format, and BUSTER_C_TAPE_LIBRARY_BUILTIN, of a name that is a library builtin of the unit (pp_library_builtin:
+// not under -fno-builtin, nor of a name -fno-builtin-NAME names). An explicit __builtin_X (`explicit_builtin`)
+// keeps them under those options, as clang's builtin does: its row's own language modes alone decide.
+static uint32_t check_driver_tape_library_marks(const PPOptions* options, const uint8_t* name, uint32_t length, bool explicit_builtin)
+{
+    uint32_t result = 0;
+    if ((explicit_builtin || (!options->no_builtin && !options->freestanding)) && length != 0)
+    {
+        const uint32_t hash = builtin_intrinsic_filter_hash(builtin_intrinsic_filter_key((const char*)name, length));
+        const bool candidate = ((builtin_intrinsic_filter_bits[hash / 64] >> (hash % 64)) & 1) != 0;
+        const bool table = candidate && (builtin_intrinsic_table_ready || builtin_intrinsic_table_initialize());
+        const BuiltinIntrinsicInfo* info = table ? builtin_intrinsic_table_lookup((const char*)name, length) : NULL;
+        // An explicit builtin's row decides by its own language modes (rint, vsprintf: no plain row), as its
+        // prototype's does; a plain name's, by the plain list (pp_library_builtin).
+        const bool modes = explicit_builtin && info != NULL && memchr(info->attributes, 'f', info->attributes_length) != NULL &&
+                           (strcmp(info->language_token, "ALL_LANGUAGES") == 0 ||
+                            (strcmp(info->language_token, "ALL_GNU_LANGUAGES") == 0 && options->language.gnu) ||
+                            (strcmp(info->language_token, "C23_LANG") == 0 && options->language.standard >= 2023));
+        const bool eligible = info != NULL && (explicit_builtin ? modes : pp_library_builtin(options, name, length));
+        if (eligible)
+        {
+            uint32_t marks = 0;
+            for (uint32_t i = 0; i < info->attributes_length; i += 1)
+            {
+                const char letter = info->attributes[i];
+                // ('g' is const but under strict floating-point exceptions, which the full pipeline reads as 'c': rint, #4728.)
+                marks |= letter == 'c' || letter == 'g' || letter == 'U' ? BUSTER_C_TAPE_LIBRARY_PURE : 0u;
+                marks |= letter == 'r' ? BUSTER_C_TAPE_LIBRARY_NORETURN : 0u;
+                if ((letter == 'p' || letter == 'P' || letter == 's' || letter == 'S') && i + 2u < info->attributes_length && info->attributes[i + 1u] == ':')
+                {
+                    uint32_t index = 0;
+                    uint32_t k = i + 2u;
+                    while (k < info->attributes_length && info->attributes[k] >= '0' && info->attributes[k] <= '9')
+                    {
+                        index = index * 10u + (uint32_t)(info->attributes[k] - '0');
+                        k += 1;
+                    }
+                    const uint32_t kind = letter == 'p' ? 1u : (letter == 'P' ? 2u : (letter == 's' ? 3u : 4u));
+                    marks |= index < 16u ? BUSTER_C_TAPE_LIBRARY_FORMAT | (kind << 4) | (index << 8) : 0u;
+                    i = k;
+                }
+            }
+            result = marks | BUSTER_C_TAPE_LIBRARY_BUILTIN;
+        }
+    }
+    return result;
 }
 
 // The tape path's builtin feature queries (#3577), answered as the full pipeline answers them (pp_builtin_value): the
@@ -19122,42 +19180,12 @@ static uint32_t check_driver_tape_feature(void* context, uint32_t query, const u
             result = info != NULL && pure && pp_library_builtin(options, name, length);
         }
     }
-    else if (query == C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS)
+    else if (query == C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS || query == C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS_EXPLICIT)
     {
         // The tape path's (#3820): const or pure, and noreturn ('r'), of a library builtin of the unit; and a printf
-        // ('p'), vprintf ('P'), scanf ('s') or vscanf ('S') with its format's index (":N:" after the letter).
-        if (!options->no_builtin && !options->freestanding && length != 0)
-        {
-            const uint32_t hash = builtin_intrinsic_filter_hash(builtin_intrinsic_filter_key((const char*)name, length));
-            const bool candidate = ((builtin_intrinsic_filter_bits[hash / 64] >> (hash % 64)) & 1) != 0;
-            const bool table = candidate && (builtin_intrinsic_table_ready || builtin_intrinsic_table_initialize());
-            const BuiltinIntrinsicInfo* info = table ? builtin_intrinsic_table_lookup((const char*)name, length) : NULL;
-            if (info != NULL && pp_library_builtin(options, name, length))
-            {
-                uint32_t marks = 0;
-                for (uint32_t i = 0; i < info->attributes_length; i += 1)
-                {
-                    const char letter = info->attributes[i];
-                    // ('g' is const but under strict floating-point exceptions, which the full pipeline reads as 'c': rint, #4728.)
-                    marks |= letter == 'c' || letter == 'g' || letter == 'U' ? BUSTER_C_TAPE_LIBRARY_PURE : 0u;
-                    marks |= letter == 'r' ? BUSTER_C_TAPE_LIBRARY_NORETURN : 0u;
-                    if ((letter == 'p' || letter == 'P' || letter == 's' || letter == 'S') && i + 2u < info->attributes_length && info->attributes[i + 1u] == ':')
-                    {
-                        uint32_t index = 0;
-                        uint32_t k = i + 2u;
-                        while (k < info->attributes_length && info->attributes[k] >= '0' && info->attributes[k] <= '9')
-                        {
-                            index = index * 10u + (uint32_t)(info->attributes[k] - '0');
-                            k += 1;
-                        }
-                        const uint32_t kind = letter == 'p' ? 1u : (letter == 'P' ? 2u : (letter == 's' ? 3u : 4u));
-                        marks |= index < 16u ? BUSTER_C_TAPE_LIBRARY_FORMAT | (kind << 4) | (index << 8) : 0u;
-                        i = k;
-                    }
-                }
-                result = marks | BUSTER_C_TAPE_LIBRARY_BUILTIN;
-            }
-        }
+        // ('p'), vprintf ('P'), scanf ('s') or vscanf ('S') with its format's index (":N:" after the letter). The
+        // explicit query's name is a __builtin_X's X, kept under -fno-builtin and -fno-builtin-X (#4251).
+        result = check_driver_tape_library_marks(options, name, length, query == C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS_EXPLICIT);
     }
     else if (query == C_TAPE_QUERY_HAS_WARNING)
     {
