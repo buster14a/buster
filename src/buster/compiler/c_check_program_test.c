@@ -4567,6 +4567,12 @@ static __attribute__((noinline)) void check_test_programs(CheckTest* test, const
     {
         check_test_program_suite(test, "checker/programs/int128-bit-fields", clang);
     }
+    // A bit-field's / and % by a 128-bit integer (#4742), _Bool += a pointer and a const array in a _Generic (#4743), a
+    // long double conversion 17 values deep (#4741).
+    if (check_test_takes())
+    {
+        check_test_program_suite(test, "checker/programs/full-pipeline-4741-4743", clang);
+    }
     // _Complex __float128 (#137): a frame object of two __float128s, whose parts are values as a __float128 is. Each part's
     // sum, difference, negation, product with and quotient by a real value is __float128's (libgcc's __addtf3 ...), a
     // product and a quotient of complex values libgcc's __multc3 and __divtc3, a real operand kept real; equality and
