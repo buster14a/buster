@@ -7245,12 +7245,15 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
             bit_int = selected != 0 && (name == C_NAME_BITINT || name == C_NAME_EXTINT);
             reader->declared_types[i] = selected;
             if (job == 0 && kind == PARSE_KIND_TYPEOF && reader->specifier_owner == first && selected != 0 &&
-                check_input_vla_modified(reader->types, selected))
+                check_input_vla_modified(reader->types, selected) && i + 2 < close && !check_constant_type_start(parser, i + 2) &&
+                !(parser->tokens.kinds[i + 2] == PARSE_KIND_L_PAREN && parser->tree.parents[i + 2] == close - 1 &&
+                  check_constant_type_start(parser, i + 3)))
             {
-                // An ordinary operand of variably modified type is evaluated when the declaration is (#4296), as a
-                // statement-expression or compound-literal operand's suspended job evaluates it: synthesize its
-                // ready job at the finish, so the operand's tokens are walked below and their first value reaches
-                // the declaration (evaluated_specifier). A fixed-type operand gets no job and stays unevaluated.
+                // An ordinary expression operand of variably modified type is evaluated when the declaration is
+                // (#4296), as a statement-expression or compound-literal operand's suspended job evaluates it:
+                // synthesize its ready job at the finish, so the operand's tokens are walked below and their first
+                // value reaches the declaration (evaluated_specifier). A fixed-type operand gets no job and stays
+                // unevaluated, as does a type-name operand (`__typeof__(int[n])`), which clang never evaluates.
                 job = arena_push(reader->scratch, sizeof(*job), _Alignof(CheckInputSpecifierJob));
                 reader->output->resource |= job == 0;
                 if (job != 0)
