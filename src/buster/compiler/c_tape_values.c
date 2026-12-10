@@ -204,6 +204,7 @@ static inline bool tape_cc_record_holds_vector(const TapeCC* cc, uint32_t type)
             holds = tape_cc_record_holds_vector_walk(cc, type);
             if ((record->flags & BUSTER_TAPE_TYPE_COMPLETE) != 0)
             {
+                tape_cc_note_type_mutated((TapeCC*)cc, type >> BUSTER_TAPE_TYPE_SHIFT);
                 record->vector_state = holds ? 2u : 1u;
             }
         }

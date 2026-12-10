@@ -517,6 +517,8 @@ c_tape.c tape_cc_vector_index
 c_tape.c tape_cc_gp_alloc
 c_tape.c tape_front_snap_eligible
 c_tape.c tape_cc_snap_eligible
+c_tape.c tape_front_snap_load_full
+c_tape.c tape_cc_snap_load_full_ids
 c_tape.c tape_cache_capture_snap
 c_tape.c tape_front_preamble_slice_end
 c_tape.c tape_front_define_step

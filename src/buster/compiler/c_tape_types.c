@@ -421,6 +421,49 @@ static inline bool tape_cc_enum_object(const TapeCC* cc, uint32_t type)
     return identity != 0 && identity != (type >> BUSTER_TAPE_TYPE_SHIFT);
 }
 
+#if BUSTER_TAPE_CACHE
+static __attribute__((noinline, cold)) void tape_cc_note_type_mutated_slow(TapeCC* cc, uint32_t index)
+{
+    CTapeLaneCache* const cache = cc->lane_cache;
+    if (cache != NULL)
+    {
+        if (index < cache->cc_snap_type_count)
+        {
+            cache->cc_snap_types_dirty = true;
+        }
+        else if (index >= BUSTER_TAPE_ENUM_FIRST && index - BUSTER_TAPE_ENUM_FIRST < cache->cc_snap_enum_type_count)
+        {
+            cache->cc_snap_enum_types_dirty = true;
+        }
+    }
+}
+#endif
+
+static inline void tape_cc_note_type_mutated(TapeCC* cc, uint32_t index)
+{
+#if BUSTER_TAPE_CACHE
+    if (__builtin_expect(cc->lane_cache != NULL, 0))
+    {
+        tape_cc_note_type_mutated_slow(cc, index);
+    }
+#else
+    (void)cc;
+    (void)index;
+#endif
+}
+
+static inline void tape_cc_note_members_mutated(TapeCC* cc)
+{
+#if BUSTER_TAPE_CACHE
+    if (__builtin_expect(cc->lane_cache != NULL, 0))
+    {
+        cc->lane_cache->cc_snap_members_dirty = true;
+    }
+#else
+    (void)cc;
+#endif
+}
+
 // A bit-field of an enum's type read (#3820): its value is promoted to int or unsigned int (`promoted`), but clang's
 // enum warnings take it as the enum's. So it is a view of the enum with the promoted type's class: the enum's identity
 // and its enumerators' count, made once a field (the field's entry's `first`).
@@ -442,6 +485,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_enum_view(TapeCC* cc, ui
             {
                 cc->types[view >> BUSTER_TAPE_TYPE_SHIFT].first = cc->types[declared >> BUSTER_TAPE_TYPE_SHIFT].first;
                 cc->types[view >> BUSTER_TAPE_TYPE_SHIFT].tag = cc->types[declared >> BUSTER_TAPE_TYPE_SHIFT].tag;
+                tape_cc_note_type_mutated(cc, field);
                 entry->first = view;
             }
         }
@@ -463,6 +507,8 @@ static __attribute__((noinline, cold)) void tape_cc_enum_name(TapeCC* cc, uint32
     const uint32_t identity = tape_cc_enum_identity(cc, type);
     if (identity != 0 && cc->types[identity].tag == 0)
     {
+        tape_cc_note_type_mutated(cc, identity);
+        tape_cc_note_type_mutated(cc, type >> BUSTER_TAPE_TYPE_SHIFT);
         cc->types[identity].tag = name;
         cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].tag = name;
     }
@@ -1013,6 +1059,103 @@ static __attribute__((noinline, cold)) void tape_cc_mark_global_dirty(TapeCC* cc
         }
     }
 }
+
+static __attribute__((noinline, cold)) void tape_cc_undo_snap_bind(TapeCC* cc, uint32_t ident)
+{
+    CTapeLaneCache* const cache = cc->lane_cache;
+    if (cache != NULL)
+    {
+        if (cache->cc_snap_bind_undo_count < 256u)
+        {
+            TapeSnapCCBind* const u = cache->cc_snap_bind_undo + cache->cc_snap_bind_undo_count;
+            u->id = ident;
+            u->pad = 0u;
+            memcpy(u->val, cc->bindings + ident, sizeof(TapeValue));
+            cache->cc_snap_bind_undo_count += 1u;
+        }
+        else
+        {
+            cache->cc_snap_binds_dirty = true;
+        }
+    }
+}
+
+static __attribute__((noinline, cold)) void tape_cc_undo_snap_tag(TapeCC* cc, uint32_t ident)
+{
+    CTapeLaneCache* const cache = cc->lane_cache;
+    if (cache != NULL)
+    {
+        if (cache->cc_snap_tag_undo_count < 64u)
+        {
+            cache->cc_snap_tag_undo[cache->cc_snap_tag_undo_count] = (TapeSnapCCTag){
+                .id = ident,
+                .tag = cc->tags[ident],
+                .mark = cc->tag_marks[ident],
+            };
+            cache->cc_snap_tag_undo_count += 1u;
+        }
+        else
+        {
+            cache->cc_snap_tags_dirty = true;
+        }
+    }
+}
+
+static __attribute__((noinline, cold)) void tape_cc_undo_snap_global(TapeCC* cc, uint32_t ident)
+{
+    CTapeLaneCache* const cache = cc->lane_cache;
+    if (cache != NULL)
+    {
+        if (cache->cc_snap_global_undo_count < 64u)
+        {
+            cache->cc_snap_global_undo[cache->cc_snap_global_undo_count] = (TapeSnapCCGlobal){
+                .id = ident,
+                .sym = cc->globals[ident],
+            };
+            cache->cc_snap_global_undo_count += 1u;
+        }
+        else
+        {
+            cache->cc_snap_globals_dirty = true;
+        }
+    }
+}
+static __attribute__((noinline, cold)) void tape_cc_bind_cache_hook(TapeCC* cc, uint32_t ident, TapeValue value)
+{
+    if (cc->bindings[ident].kind == TAPE_VALUE_NONE)
+    {
+        tape_cc_mark_bind_dirty(cc, ident);
+    }
+    else
+    {
+        tape_cc_undo_snap_bind(cc, ident);
+    }
+#if !BUSTER_TAPE_VARIANT
+    if (__builtin_expect(value.kind == TAPE_VALUE_TYPEDEF, 0))
+    {
+        const TapeIdents* const names = cc->tape->names;
+        const uint32_t th = tape_ident_slot_hash(names, names->slots + names->slot_of[ident]);
+        const uint32_t b0 = th & 4095u;
+        const uint32_t b1 = (th >> 12) & 4095u;
+        cc->typedef_bloom[b0 >> 6] |= UINT64_C(1) << (b0 & 63u);
+        cc->typedef_bloom[b1 >> 6] |= UINT64_C(1) << (b1 & 63u);
+    }
+#else
+    (void)value;
+#endif
+}
+
+static __attribute__((noinline, cold)) void tape_cc_bind_tag_cache_hook(TapeCC* cc, uint32_t ident)
+{
+    if (cc->tags[ident] == 0u)
+    {
+        tape_cc_mark_tag_dirty(cc, ident);
+    }
+    else
+    {
+        tape_cc_undo_snap_tag(cc, ident);
+    }
+}
 #endif
 
 static inline void tape_cc_bind(TapeCC* cc, uint32_t ident, TapeValue value)
@@ -1031,23 +1174,9 @@ static inline void tape_cc_bind(TapeCC* cc, uint32_t ident, TapeValue value)
         }
     }
 #if BUSTER_TAPE_CACHE
-    else
+    else if (__builtin_expect(cc->lane_cache != NULL, 0))
     {
-        if (__builtin_expect(cc->lane_cache != NULL && cc->bindings[ident].kind == TAPE_VALUE_NONE, 0))
-        {
-            tape_cc_mark_bind_dirty(cc, ident);
-        }
-#if !BUSTER_TAPE_VARIANT
-        if (__builtin_expect(value.kind == TAPE_VALUE_TYPEDEF && cc->lane_cache != NULL, 0))
-        {
-            const TapeIdents* const names = cc->tape->names;
-            const uint32_t th = tape_ident_slot_hash(names, names->slots + names->slot_of[ident]);
-            const uint32_t b0 = th & 4095u;
-            const uint32_t b1 = (th >> 12) & 4095u;
-            cc->typedef_bloom[b0 >> 6] |= UINT64_C(1) << (b0 & 63u);
-            cc->typedef_bloom[b1 >> 6] |= UINT64_C(1) << (b1 & 63u);
-        }
-#endif
+        tape_cc_bind_cache_hook(cc, ident, value);
     }
 #endif
     cc->bindings[ident] = value;
@@ -1079,9 +1208,9 @@ static void tape_cc_bind_tag(TapeCC* cc, uint32_t ident, uint32_t type)
         }
     }
 #if BUSTER_TAPE_CACHE
-    else if (__builtin_expect(cc->lane_cache != NULL && cc->tags[ident] == 0u, 0))
+    else if (__builtin_expect(cc->lane_cache != NULL, 0))
     {
-        tape_cc_mark_tag_dirty(cc, ident);
+        tape_cc_bind_tag_cache_hook(cc, ident);
     }
 #endif
     cc->tags[ident] = type;
@@ -1382,6 +1511,7 @@ static inline __attribute__((always_inline)) uint64_t tape_cc_member_find(const 
 
 static __attribute__((noinline, cold)) void tape_cc_member_set_offset(TapeCC* cc, uint32_t record, uint32_t name, uint32_t offset)
 {
+    tape_cc_note_members_mutated(cc);
     const uint32_t mask = cc->member_bucket_mask;
     uint32_t at = tape_cc_member_hash(record, name) & mask;
     const uint64_t key = (uint64_t)record | ((uint64_t)name << 32);
@@ -1415,6 +1545,7 @@ static __attribute__((noinline, cold)) void tape_cc_member_set_offset(TapeCC* cc
 // aligned-view record once its final alignment is known (zero recursion: explicit stack of depth 8).
 static __attribute__((noinline, cold)) void tape_cc_member_mark_underaligned(TapeCC* cc, uint32_t record, uint32_t record_align, const TapeMember* members, uint32_t count)
 {
+    tape_cc_note_members_mutated(cc);
     const TapeMember* stack_members[9];
     uint32_t stack_counts[9];
     uint32_t stack_next[9];
@@ -6235,6 +6366,7 @@ static __attribute__((noinline, cold)) void tape_cc_bitfield_units(TapeCC* cc, u
             }
             else
             {
+                tape_cc_note_type_mutated(cc, members[m].type >> BUSTER_TAPE_TYPE_SHIFT);
                 field->bit_offset = (uint8_t)(absolute - at * 8u);
                 field->count = (span & (span - 1u)) != 0 ? (uint32_t)span : 0u;
                 field->size = field->count != 0 ? 8u : (uint32_t)span;
@@ -6552,6 +6684,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_packed_view_of(TapeCC* c
 // Update an existing member entry in place (used by tape_cc_record_pack_after for trailing __attribute__((packed))).
 static __attribute__((noinline, cold)) bool tape_cc_member_pack_update(TapeCC* cc, uint32_t record, uint32_t name, uint32_t offset)
 {
+    tape_cc_note_members_mutated(cc);
     const uint32_t mask = cc->member_bucket_mask;
     const uint64_t key = (uint64_t)record | ((uint64_t)name << 32);
     uint32_t at = tape_cc_member_hash(record, name) & mask;
@@ -7000,6 +7133,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_packed_enum_type(const i
 // the enumerators' entry is becomes a copy of `base`, keeping the enum's identity.
 static __attribute__((noinline, cold)) void tape_cc_enum_retype(TapeCC* cc, uint32_t constant, uint32_t base)
 {
+    tape_cc_note_type_mutated(cc, constant >> BUSTER_TAPE_TYPE_SHIFT);
     TapeType* const entry = cc->types + (constant >> BUSTER_TAPE_TYPE_SHIFT);
     const uint32_t identity = entry->count;
     *entry = cc->types[base >> BUSTER_TAPE_TYPE_SHIFT];
@@ -7183,6 +7317,7 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                 TapeType* const pending = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
                 if ((pending->flags & BUSTER_TAPE_TYPE_COMPLETE) == 0)
                 {
+                    tape_cc_note_type_mutated(cc, type >> BUSTER_TAPE_TYPE_SHIFT);
                     pending->flags |= (attributes.flags & BUSTER_TAPE_ATTR_PACKED) != 0 ? BUSTER_TAPE_TYPE_PACKED : 0u;
                     if (attributes.aligned > pending->first)
                     {
@@ -7316,6 +7451,7 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                     f->align = declared_align;
                 }
                 // The record is complete: its members leave the stage for the table.
+                tape_cc_note_type_mutated(cc, f->type >> BUSTER_TAPE_TYPE_SHIFT);
                 TapeType* const record = cc->types + (f->type >> BUSTER_TAPE_TYPE_SHIFT);
                 const uint32_t count = staged - f->stage_base;
                 const uint64_t bytes = f->is_union ? f->size : (f->bits + 7u) / 8u;

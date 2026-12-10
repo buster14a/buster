@@ -23,8 +23,9 @@
 #define BUSTER_TAPE_CACHE_MAIN_MAX     ((UINT64_C(1) << 21) - BUSTER_TAPE_PAGE - 256u)
 #define BUSTER_TAPE_CACHE_TEXT_START   (UINT64_C(1) << 21) // 2 MB: start of persistent read-only header/define text pool
 #define BUSTER_TAPE_CACHE_TEXT_END     (UINT64_C(34) << 20) // 34 MB: end of persistent text pool (32 MB capacity)
-#define BUSTER_TAPE_CACHE_HEAP_START   (UINT64_C(34) << 20) // 34 MB: start of per-unit front_heap (2 MB aligned)
-#define BUSTER_TAPE_CACHE_HEAP_HUGE    (UINT64_C(2) << 20)  // 2 MB warm huge-page slab zeroed between units
+#define BUSTER_TAPE_CACHE_HEAP_START   (UINT64_C(34) << 20) // 34 MB: start of warm 2 MB huge-page slab (persistent front tables + unit heap)
+#define BUSTER_TAPE_CACHE_UNIT_HEAP    (UINT64_C(35) << 20) // 35 MB: start of per-unit front_heap inside the same 2 MB huge page
+#define BUSTER_TAPE_CACHE_HEAP_HUGE    (UINT64_C(2) << 20)  // 2 MB warm huge-page slab [34 MB .. 36 MB)
 
 #define BUSTER_TAPE_CACHE_FILES_MAX    4096u
 #define BUSTER_TAPE_CACHE_FILE_SLOTS   8192u
@@ -203,8 +204,8 @@ struct TapePreambleSnap
     uint32_t step_val_len;
     // 128-bit bloom filter of every undefined identifier queried via #ifdef/#ifndef/defined() up through this snap.
     uint64_t missing_bloom[2];
-    // 4096-bit bloom filter of every identifier referenced as token/macro/binding/tag up through this snap.
-    uint64_t seen_ident_bloom[64];
+    // 8192-bit 3-hash bloom filter of every identifier referenced as token/macro/binding/tag up through this snap.
+    uint64_t seen_ident_bloom[128];
 
     // Blob base inside cache->blob_pool.
     uint64_t blob_offset;
@@ -377,6 +378,7 @@ struct TapePreambleSnap
     // Layer 5/6 L1D monotonic bloom filters saved across preamble snapshots.
     uint64_t active_macro_bloom[256];
     uint64_t active_macro_bloom256[4];
+    uint64_t kw_macro_bits[4];
     uint64_t cc_typedef_bloom[64];
 };
 
@@ -1101,6 +1103,38 @@ struct CTapeLaneCache
     uint32_t cc_dirty_sym_count;
     uint32_t cc_dirty_member_buckets;
     uint32_t cc_dirty_sec_used[9];
+
+    // Zero-copy persistent same-snapshot watermark state (#4638).
+    uint32_t front_active_snap;
+    uint32_t front_snap_epoch;
+    uint32_t front_snap_macro_count;
+    uint32_t front_snap_info_count;
+    uint32_t front_snap_info_path_cap;
+    uint32_t front_snap_dirty_macro_count;
+    uint32_t front_snap_dirty_macros[256];
+    uint32_t front_snap_slot_undo_count;
+    TapeSnapSlot front_snap_slot_undo[64];
+    bool front_snap_macros_overflow;
+    bool front_snap_infos_mutated;
+    bool front_snap_info_paths_dirty;
+    bool front_snap_bloom_dirty;
+    bool front_snap_arrays_detached;
+    bool front_includes_dirty;
+
+    uint32_t cc_snap_type_count;
+    uint32_t cc_snap_enum_type_count;
+    bool cc_snap_types_dirty;
+    bool cc_snap_enum_types_dirty;
+    bool cc_snap_members_dirty;
+    bool cc_snap_binds_dirty;
+    bool cc_snap_tags_dirty;
+    bool cc_snap_globals_dirty;
+    uint32_t cc_snap_bind_undo_count;
+    uint32_t cc_snap_tag_undo_count;
+    uint32_t cc_snap_global_undo_count;
+    TapeSnapCCBind cc_snap_bind_undo[256];
+    TapeSnapCCTag cc_snap_tag_undo[64];
+    TapeSnapCCGlobal cc_snap_global_undo[64];
 };
 
 static inline uint32_t tape_cache_slice_bucket(uint32_t cf_idx, uint32_t start_offset, uint32_t start_cond_sig)
@@ -1155,21 +1189,38 @@ static inline bool tape_cache_bloom_has(const uint64_t bloom[2], const uint8_t* 
     return ((bloom[b0 >> 6] >> (b0 & 63u)) & 1u) != 0 && ((bloom[b1 >> 6] >> (b1 & 63u)) & 1u) != 0;
 }
 
-static inline void tape_cache_seen_bloom_set(uint64_t bloom[64], const uint8_t* s, uint32_t len)
+static inline void tape_cache_seen_bloom_set_hash(uint64_t bloom[128], uint32_t nhash)
 {
-    const uint64_t h = tape_cache_bloom_hash(s, len);
-    const uint32_t b0 = (uint32_t)h & 4095u;
-    const uint32_t b1 = (uint32_t)(h >> 16) & 4095u;
+    const uint32_t m = nhash * UINT32_C(0x9e3779b1);
+    const uint32_t b0 = nhash & 8191u;
+    const uint32_t b1 = (nhash >> 13) & 8191u;
+    const uint32_t b2 = (m >> 19) & 8191u;
     bloom[b0 >> 6] |= UINT64_C(1) << (b0 & 63u);
     bloom[b1 >> 6] |= UINT64_C(1) << (b1 & 63u);
+    bloom[b2 >> 6] |= UINT64_C(1) << (b2 & 63u);
 }
 
-static inline bool tape_cache_seen_bloom_has(const uint64_t bloom[64], const uint8_t* s, uint32_t len)
+static inline bool tape_cache_seen_bloom_has_hash(const uint64_t bloom[128], uint32_t nhash)
 {
-    const uint64_t h = tape_cache_bloom_hash(s, len);
-    const uint32_t b0 = (uint32_t)h & 4095u;
-    const uint32_t b1 = (uint32_t)(h >> 16) & 4095u;
-    return ((bloom[b0 >> 6] >> (b0 & 63u)) & 1u) != 0 && ((bloom[b1 >> 6] >> (b1 & 63u)) & 1u) != 0;
+    const uint32_t m = nhash * UINT32_C(0x9e3779b1);
+    const uint32_t b0 = nhash & 8191u;
+    const uint32_t b1 = (nhash >> 13) & 8191u;
+    const uint32_t b2 = (m >> 19) & 8191u;
+    return ((bloom[b0 >> 6] >> (b0 & 63u)) & 1u) != 0 &&
+           ((bloom[b1 >> 6] >> (b1 & 63u)) & 1u) != 0 &&
+           ((bloom[b2 >> 6] >> (b2 & 63u)) & 1u) != 0;
+}
+
+static inline void tape_cache_seen_bloom_set(uint64_t bloom[128], const uint8_t* s, uint32_t len)
+{
+    const __m256i first32 = tape_ident_first32(s, len);
+    tape_cache_seen_bloom_set_hash(bloom, tape_ident_name_hash(first32, s, len));
+}
+
+static inline bool tape_cache_seen_bloom_has(const uint64_t bloom[128], const uint8_t* s, uint32_t len)
+{
+    const __m256i first32 = tape_ident_first32(s, len);
+    return tape_cache_seen_bloom_has_hash(bloom, tape_ident_name_hash(first32, s, len));
 }
 
 static uint32_t tape_cache_name_add(CTapeLaneCache* cache, const uint8_t* s, uint32_t len)
@@ -1319,7 +1370,26 @@ static void tape_cache_snaps_reset(CTapeLaneCache* cache)
     cache->cc_builtin_ids_len = 0u;
     cache->perm_active_snap = UINT32_MAX;
     cache->perm_snap_mutated = true;
+    cache->front_active_snap = UINT32_MAX;
+    cache->front_snap_dirty_macro_count = 0u;
+    cache->front_snap_slot_undo_count = 0u;
+    cache->front_snap_macros_overflow = false;
+    cache->front_snap_infos_mutated = true;
+    cache->front_snap_info_paths_dirty = true;
+    cache->front_snap_bloom_dirty = true;
+    cache->front_snap_arrays_detached = true;
     cache->cc_active_snap = UINT32_MAX;
+    cache->cc_snap_type_count = 0u;
+    cache->cc_snap_enum_type_count = 0u;
+    cache->cc_snap_types_dirty = true;
+    cache->cc_snap_enum_types_dirty = true;
+    cache->cc_snap_members_dirty = true;
+    cache->cc_snap_binds_dirty = true;
+    cache->cc_snap_tags_dirty = true;
+    cache->cc_snap_globals_dirty = true;
+    cache->cc_snap_bind_undo_count = 0u;
+    cache->cc_snap_tag_undo_count = 0u;
+    cache->cc_snap_global_undo_count = 0u;
 }
 
 static bool tape_cache_edge_seen(CTapeLaneCache* cache, uint32_t parent, uint8_t kind, uint8_t angled, const uint8_t* name, uint32_t nlen, const uint8_t* val, uint32_t vlen)

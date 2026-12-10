@@ -4159,9 +4159,16 @@ static __attribute__((noinline, cold)) void tape_cc_weak_clone(TapeCC* cc, TapeW
             else
             {
 #if BUSTER_TAPE_CACHE
-                if (__builtin_expect(cc->lane_cache != NULL && cc->globals[alias->name] == 0u, 0))
+                if (__builtin_expect(cc->lane_cache != NULL, 0))
                 {
-                    tape_cc_mark_global_dirty(cc, alias->name);
+                    if (cc->globals[alias->name] == 0u)
+                    {
+                        tape_cc_mark_global_dirty(cc, alias->name);
+                    }
+                    else
+                    {
+                        tape_cc_undo_snap_global(cc, alias->name);
+                    }
                 }
 #endif
                 cc->globals[alias->name] = sym;
@@ -7761,9 +7768,16 @@ static __attribute__((noinline, cold)) void tape_cc_materialize_raw_func(TapeCC*
         else
         {
 #if BUSTER_TAPE_CACHE
-            if (__builtin_expect(cc->lane_cache != NULL && cc->globals[name_id] == 0u, 0))
+            if (__builtin_expect(cc->lane_cache != NULL, 0))
             {
-                tape_cc_mark_global_dirty(cc, name_id);
+                if (cc->globals[name_id] == 0u)
+                {
+                    tape_cc_mark_global_dirty(cc, name_id);
+                }
+                else
+                {
+                    tape_cc_undo_snap_global(cc, name_id);
+                }
             }
 #endif
             cc->globals[name_id] = sym;
@@ -7787,9 +7801,16 @@ static __attribute__((noinline, cold)) void tape_cc_materialize_raw_func(TapeCC*
                                                       ((attr_flags & BUSTER_TAPE_ATTR_PURE) != 0 ? BUSTER_TAPE_CALL_PURE : 0u) |
                                                       ((attr_flags & BUSTER_TAPE_ATTR_MUST_USE) != 0 ? BUSTER_TAPE_CALL_MUST_USE : 0u));
 #if BUSTER_TAPE_CACHE
-            if (__builtin_expect(cc->lane_cache != NULL && cc->bindings[name_id].kind == TAPE_VALUE_NONE, 0))
+            if (__builtin_expect(cc->lane_cache != NULL, 0))
             {
-                tape_cc_mark_bind_dirty(cc, name_id);
+                if (cc->bindings[name_id].kind == TAPE_VALUE_NONE)
+                {
+                    tape_cc_mark_bind_dirty(cc, name_id);
+                }
+                else
+                {
+                    tape_cc_undo_snap_bind(cc, name_id);
+                }
             }
 #endif
             cc->bindings[name_id] = (TapeValue){ .type = fn_type, .kind = TAPE_VALUE_GLOBAL, .sym = sym };
@@ -15198,6 +15219,7 @@ static __attribute__((noinline)) bool tape_cc_decl_try_replay(TapeCC* cc, uint32
             {
                 const TapeDeclTagComplete* const tc = tcs + i;
                 const uint32_t tb = ext_bases[tc->ext_idx];
+                tape_cc_note_type_mutated(cc, tb);
                 cc->types[tb] = (TapeType){
                     .size = tc->size,
                     .align = tc->align,
@@ -15946,7 +15968,7 @@ static bool tape_cc_snap_capture_cc(const TapeCC* cc, CTapeLaneCache* cache, Tap
                     dst->pad = 0u;
                     memcpy(dst->val, &v, sizeof(TapeValue));
                     bind_count += 1u;
-                    tape_cache_seen_bloom_set(snap->seen_ident_bloom, (const uint8_t*)tape_ident_text(tnames, id), tape_ident_length(tnames, id));
+                    tape_cache_seen_bloom_set_hash(snap->seen_ident_bloom, tape_ident_slot_hash(tnames, tnames->slots + tnames->slot_of[id]));
                 }
                 else
                 {
@@ -15971,7 +15993,7 @@ static bool tape_cc_snap_capture_cc(const TapeCC* cc, CTapeLaneCache* cache, Tap
                     bind_count += 1u;
                     if (id != 0u)
                     {
-                        tape_cache_seen_bloom_set(snap->seen_ident_bloom, (const uint8_t*)tape_ident_text(tnames, id), tape_ident_length(tnames, id));
+                        tape_cache_seen_bloom_set_hash(snap->seen_ident_bloom, tape_ident_slot_hash(tnames, tnames->slots + tnames->slot_of[id]));
                     }
                 }
                 else
@@ -16024,7 +16046,7 @@ static bool tape_cc_snap_capture_cc(const TapeCC* cc, CTapeLaneCache* cache, Tap
                     TapeSnapCCTag* const dst = (TapeSnapCCTag*)(blob + tag_start) + tag_count;
                     *dst = (TapeSnapCCTag){ .id = id, .tag = cc->tags[id], .mark = cc->tag_marks[id] };
                     tag_count += 1u;
-                    tape_cache_seen_bloom_set(snap->seen_ident_bloom, (const uint8_t*)tape_ident_text(tnames, id), tape_ident_length(tnames, id));
+                    tape_cache_seen_bloom_set_hash(snap->seen_ident_bloom, tape_ident_slot_hash(tnames, tnames->slots + tnames->slot_of[id]));
                 }
                 else
                 {
@@ -16044,7 +16066,7 @@ static bool tape_cc_snap_capture_cc(const TapeCC* cc, CTapeLaneCache* cache, Tap
                     TapeSnapCCTag* const dst = (TapeSnapCCTag*)(blob + tag_start) + tag_count;
                     *dst = (TapeSnapCCTag){ .id = id, .tag = cc->tags[id], .mark = cc->tag_marks[id] };
                     tag_count += 1u;
-                    tape_cache_seen_bloom_set(snap->seen_ident_bloom, (const uint8_t*)tape_ident_text(tnames, id), tape_ident_length(tnames, id));
+                    tape_cache_seen_bloom_set_hash(snap->seen_ident_bloom, tape_ident_slot_hash(tnames, tnames->slots + tnames->slot_of[id]));
                 }
                 else
                 {
@@ -16096,7 +16118,7 @@ static bool tape_cc_snap_capture_cc(const TapeCC* cc, CTapeLaneCache* cache, Tap
                     TapeSnapCCGlobal* const dst = (TapeSnapCCGlobal*)(blob + glob_start) + glob_count;
                     *dst = (TapeSnapCCGlobal){ .id = id, .sym = cc->globals[id] };
                     glob_count += 1u;
-                    tape_cache_seen_bloom_set(snap->seen_ident_bloom, (const uint8_t*)tape_ident_text(tnames, id), tape_ident_length(tnames, id));
+                    tape_cache_seen_bloom_set_hash(snap->seen_ident_bloom, tape_ident_slot_hash(tnames, tnames->slots + tnames->slot_of[id]));
                 }
                 else
                 {
@@ -16116,7 +16138,7 @@ static bool tape_cc_snap_capture_cc(const TapeCC* cc, CTapeLaneCache* cache, Tap
                     TapeSnapCCGlobal* const dst = (TapeSnapCCGlobal*)(blob + glob_start) + glob_count;
                     *dst = (TapeSnapCCGlobal){ .id = id, .sym = cc->globals[id] };
                     glob_count += 1u;
-                    tape_cache_seen_bloom_set(snap->seen_ident_bloom, (const uint8_t*)tape_ident_text(tnames, id), tape_ident_length(tnames, id));
+                    tape_cache_seen_bloom_set_hash(snap->seen_ident_bloom, tape_ident_slot_hash(tnames, tnames->slots + tnames->slot_of[id]));
                 }
                 else
                 {
@@ -16280,6 +16302,9 @@ static void tape_cc_clear_sparse_ids(CTapeLaneCache* cache, uint32_t next_snap_i
     uint32_t* const tag_marks = ls->tag_marks;
     uint32_t* const globals = ls->globals;
     bindings[0] = (TapeValue){ 0 };
+    cache->cc_snap_bind_undo_count = 0u;
+    cache->cc_snap_tag_undo_count = 0u;
+    cache->cc_snap_global_undo_count = 0u;
     if (__builtin_expect(cache->cc_dirty_overflow, 0))
     {
         const uint32_t n = cache->cc_dirty_id_n;
@@ -16363,6 +16388,14 @@ static void tape_cc_flush_dirty(CTapeLaneCache* cache)
 {
     TapeLaneSpans* const ls = &cache->spans;
     tape_cc_clear_sparse_ids(cache, UINT32_MAX);
+    cache->cc_snap_type_count = 0u;
+    cache->cc_snap_enum_type_count = 0u;
+    cache->cc_snap_types_dirty = true;
+    cache->cc_snap_enum_types_dirty = true;
+    cache->cc_snap_members_dirty = true;
+    cache->cc_snap_binds_dirty = true;
+    cache->cc_snap_tags_dirty = true;
+    cache->cc_snap_globals_dirty = true;
     if (cache->cc_dirty_type_count != 0u)
     {
         memset(ls->types, 0, (size_t)cache->cc_dirty_type_count * sizeof(TapeType));
@@ -16392,6 +16425,43 @@ static void tape_cc_flush_dirty(CTapeLaneCache* cache)
         {
             memset(ls->section_bytes[s], 0, cache->cc_dirty_sec_used[s]);
             cache->cc_dirty_sec_used[s] = 0u;
+        }
+    }
+}
+
+static __attribute__((noinline)) void tape_cc_snap_load_full_ids(TapeCC* cc, CTapeLaneCache* cache, const TapePreambleSnap* snap, uint32_t snap_idx, const uint8_t* blob)
+{
+    tape_cc_clear_sparse_ids(cache, snap_idx);
+    cache->cc_snap_binds_dirty = false;
+    cache->cc_snap_tags_dirty = false;
+    cache->cc_snap_globals_dirty = false;
+    if (snap->cc_bind_count != 0u)
+    {
+        const TapeSnapCCBind* const sbs = (const TapeSnapCCBind*)(blob + snap->cc_binds_off);
+        TapeValue* const dst_b = cc->bindings;
+        for (uint32_t i = 0u; i < snap->cc_bind_count; i += 1u)
+        {
+            memcpy(dst_b + sbs[i].id, sbs[i].val, sizeof(TapeValue));
+        }
+    }
+    if (snap->cc_tag_count != 0u)
+    {
+        const TapeSnapCCTag* const sts = (const TapeSnapCCTag*)(blob + snap->cc_tags_off);
+        uint32_t* const dst_t = cc->tags;
+        uint32_t* const dst_tm = cc->tag_marks;
+        for (uint32_t i = 0u; i < snap->cc_tag_count; i += 1u)
+        {
+            dst_t[sts[i].id] = sts[i].tag;
+            dst_tm[sts[i].id] = sts[i].mark;
+        }
+    }
+    if (snap->cc_global_count != 0u)
+    {
+        const TapeSnapCCGlobal* const sgs = (const TapeSnapCCGlobal*)(blob + snap->cc_globals_off);
+        uint32_t* const dst_g = cc->globals;
+        for (uint32_t i = 0u; i < snap->cc_global_count; i += 1u)
+        {
+            dst_g[sgs[i].id] = sgs[i].sym;
         }
     }
 }
@@ -16447,39 +16517,158 @@ static void tape_cc_snap_restore_cc(TapeCC* cc, CTapeLaneCache* cache, const Tap
     memcpy(cc->typedef_bloom, snap->cc_typedef_bloom, sizeof(cc->typedef_bloom));
 #endif
 
-    // Sparse O(active) cleanup + restore of bindings, tags, tag_marks, globals (#4638).
-    tape_cc_clear_sparse_ids(cache, snap_idx);
-    if (snap->cc_bind_count != 0u)
+    // Sparse O(delta) cleanup + zero-copy same-snapshot restore of persistent TapeCC/TapeCompiled tables (#4638).
+    const bool same_cc = snap_idx != UINT32_MAX && snap_idx == cache->cc_active_snap && !cache->cc_dirty_overflow;
+    if (same_cc)
     {
-        const TapeSnapCCBind* const sbs = (const TapeSnapCCBind*)(blob + snap->cc_binds_off);
+        const TapeValue zero_val = { 0 };
         TapeValue* const dst_b = cc->bindings;
-        for (uint32_t i = 0u; i < snap->cc_bind_count; i += 1u)
-        {
-            memcpy(dst_b + sbs[i].id, sbs[i].val, sizeof(TapeValue));
-        }
-    }
-    if (snap->cc_tag_count != 0u)
-    {
-        const TapeSnapCCTag* const sts = (const TapeSnapCCTag*)(blob + snap->cc_tags_off);
         uint32_t* const dst_t = cc->tags;
         uint32_t* const dst_tm = cc->tag_marks;
-        for (uint32_t i = 0u; i < snap->cc_tag_count; i += 1u)
-        {
-            dst_t[sts[i].id] = sts[i].tag;
-            dst_tm[sts[i].id] = sts[i].mark;
-        }
-    }
-    if (snap->cc_global_count != 0u)
-    {
-        const TapeSnapCCGlobal* const sgs = (const TapeSnapCCGlobal*)(blob + snap->cc_globals_off);
         uint32_t* const dst_g = cc->globals;
-        for (uint32_t i = 0u; i < snap->cc_global_count; i += 1u)
+        if (!cache->cc_snap_binds_dirty)
         {
-            dst_g[sgs[i].id] = sgs[i].sym;
+            const uint32_t uc = cache->cc_snap_bind_undo_count;
+            for (uint32_t i = uc; i > 0u; i -= 1u)
+            {
+                const TapeSnapCCBind* const u = cache->cc_snap_bind_undo + (i - 1u);
+                memcpy(dst_b + u->id, u->val, sizeof(TapeValue));
+            }
+            const uint32_t bc = cache->cc_dirty_bind_count;
+            const uint32_t* const bids = cache->cc_dirty_bind_ids;
+            for (uint32_t i = 0u; i < bc; i += 1u)
+            {
+                dst_b[bids[i]] = zero_val;
+            }
+            if (snap->cc_bind_count != 0u)
+            {
+                const TapeSnapCCBind* const sbs0 = (const TapeSnapCCBind*)(blob + snap->cc_binds_off);
+                if (sbs0->id == 0u)
+                {
+                    memcpy(dst_b, sbs0->val, sizeof(TapeValue));
+                }
+                else
+                {
+                    dst_b[0] = zero_val;
+                }
+            }
+            else
+            {
+                dst_b[0] = zero_val;
+            }
         }
+        else
+        {
+            dst_b[0] = zero_val;
+            const uint32_t bc = cache->cc_dirty_bind_count;
+            const uint32_t* const bids = cache->cc_dirty_bind_ids;
+            for (uint32_t i = 0u; i < bc; i += 1u)
+            {
+                dst_b[bids[i]] = zero_val;
+            }
+            if (snap->cc_bind_count != 0u)
+            {
+                const TapeSnapCCBind* const sbs = (const TapeSnapCCBind*)(blob + snap->cc_binds_off);
+                for (uint32_t i = 0u; i < snap->cc_bind_count; i += 1u)
+                {
+                    memcpy(dst_b + sbs[i].id, sbs[i].val, sizeof(TapeValue));
+                }
+            }
+        }
+        cache->cc_dirty_bind_count = 0u;
+        cache->cc_snap_bind_undo_count = 0u;
+        cache->cc_snap_binds_dirty = false;
+
+        if (!cache->cc_snap_tags_dirty)
+        {
+            const uint32_t uc = cache->cc_snap_tag_undo_count;
+            for (uint32_t i = uc; i > 0u; i -= 1u)
+            {
+                const TapeSnapCCTag u = cache->cc_snap_tag_undo[i - 1u];
+                dst_t[u.id] = u.tag;
+                dst_tm[u.id] = u.mark;
+            }
+            const uint32_t tc = cache->cc_dirty_tag_count;
+            const uint32_t* const tids = cache->cc_dirty_tag_ids;
+            for (uint32_t i = 0u; i < tc; i += 1u)
+            {
+                const uint32_t id = tids[i];
+                dst_t[id] = 0u;
+                dst_tm[id] = 0u;
+            }
+        }
+        else
+        {
+            const uint32_t tc = cache->cc_dirty_tag_count;
+            const uint32_t* const tids = cache->cc_dirty_tag_ids;
+            for (uint32_t i = 0u; i < tc; i += 1u)
+            {
+                const uint32_t id = tids[i];
+                dst_t[id] = 0u;
+                dst_tm[id] = 0u;
+            }
+            if (snap->cc_tag_count != 0u)
+            {
+                const TapeSnapCCTag* const sts = (const TapeSnapCCTag*)(blob + snap->cc_tags_off);
+                for (uint32_t i = 0u; i < snap->cc_tag_count; i += 1u)
+                {
+                    dst_t[sts[i].id] = sts[i].tag;
+                    dst_tm[sts[i].id] = sts[i].mark;
+                }
+            }
+        }
+        cache->cc_dirty_tag_count = 0u;
+        cache->cc_snap_tag_undo_count = 0u;
+        cache->cc_snap_tags_dirty = false;
+
+        if (!cache->cc_snap_globals_dirty)
+        {
+            const uint32_t uc = cache->cc_snap_global_undo_count;
+            for (uint32_t i = uc; i > 0u; i -= 1u)
+            {
+                const TapeSnapCCGlobal u = cache->cc_snap_global_undo[i - 1u];
+                dst_g[u.id] = u.sym;
+            }
+            const uint32_t gc = cache->cc_dirty_global_count;
+            const uint32_t* const gids = cache->cc_dirty_global_ids;
+            for (uint32_t i = 0u; i < gc; i += 1u)
+            {
+                dst_g[gids[i]] = 0u;
+            }
+        }
+        else
+        {
+            const uint32_t gc = cache->cc_dirty_global_count;
+            const uint32_t* const gids = cache->cc_dirty_global_ids;
+            for (uint32_t i = 0u; i < gc; i += 1u)
+            {
+                dst_g[gids[i]] = 0u;
+            }
+            if (snap->cc_global_count != 0u)
+            {
+                const TapeSnapCCGlobal* const sgs = (const TapeSnapCCGlobal*)(blob + snap->cc_globals_off);
+                for (uint32_t i = 0u; i < snap->cc_global_count; i += 1u)
+                {
+                    dst_g[sgs[i].id] = sgs[i].sym;
+                }
+            }
+        }
+        cache->cc_dirty_global_count = 0u;
+        cache->cc_snap_global_undo_count = 0u;
+        cache->cc_snap_globals_dirty = false;
+        cache->cc_dirty_id_n = 0u;
     }
-    memcpy(cc->types, blob + snap->cc_types_off, (size_t)snap->cc_type_count * sizeof(TapeType));
-    memcpy(cc->type_classes, blob + snap->cc_type_classes_off, snap->cc_type_count);
+    else
+    {
+        tape_cc_snap_load_full_ids(cc, cache, snap, snap_idx, blob);
+    }
+    if (!same_cc || cache->cc_snap_types_dirty)
+    {
+        memcpy(cc->types, blob + snap->cc_types_off, (size_t)snap->cc_type_count * sizeof(TapeType));
+        memcpy(cc->type_classes, blob + snap->cc_type_classes_off, snap->cc_type_count);
+    }
+    cache->cc_snap_type_count = snap->cc_type_count;
+    cache->cc_snap_types_dirty = false;
     if (cache->cc_dirty_type_count > snap->cc_type_count)
     {
         const uint32_t tail = cache->cc_dirty_type_count - snap->cc_type_count;
@@ -16487,11 +16676,13 @@ static void tape_cc_snap_restore_cc(TapeCC* cc, CTapeLaneCache* cache, const Tap
         memset(cc->type_classes + snap->cc_type_count, 0, tail);
     }
     cache->cc_dirty_type_count = 0u;
-    if (snap->cc_enum_type_count != 0)
+    if (snap->cc_enum_type_count != 0 && (!same_cc || cache->cc_snap_enum_types_dirty))
     {
         memcpy(cc->types + BUSTER_TAPE_ENUM_FIRST, blob + snap->cc_enum_types_off, (size_t)snap->cc_enum_type_count * sizeof(TapeType));
         memcpy(cc->type_classes + BUSTER_TAPE_ENUM_FIRST, blob + snap->cc_enum_type_classes_off, snap->cc_enum_type_count);
     }
+    cache->cc_snap_enum_type_count = snap->cc_enum_type_count;
+    cache->cc_snap_enum_types_dirty = false;
     if (cache->cc_dirty_enum_type_count > snap->cc_enum_type_count)
     {
         const uint32_t tail = cache->cc_dirty_enum_type_count - snap->cc_enum_type_count;
@@ -16502,27 +16693,34 @@ static void tape_cc_snap_restore_cc(TapeCC* cc, CTapeLaneCache* cache, const Tap
     if (snap->cc_enum_value_count != 0)
     {
         cc->enum_values = cache->spans.enum_values;
-        memcpy(cc->enum_values, blob + snap->cc_enum_values_off, (size_t)snap->cc_enum_value_count * 8u);
+        if (!same_cc)
+        {
+            memcpy(cc->enum_values, blob + snap->cc_enum_values_off, (size_t)snap->cc_enum_value_count * 8u);
+        }
     }
-    if (snap->cc_member_count != 0)
+    if (snap->cc_member_count != 0 && !same_cc)
     {
         memcpy(cc->members, blob + snap->cc_members_off, (size_t)snap->cc_member_count * sizeof(TapeMember));
     }
-    if (cache->cc_dirty_member_buckets != 0u)
+    if (!same_cc || cache->cc_snap_members_dirty)
     {
-        memset(cc->member_buckets, 0, (size_t)cache->cc_dirty_member_buckets * sizeof(TapeMemberBucket));
-        cache->cc_dirty_member_buckets = 0u;
-    }
-    if (snap->cc_member_bucket_count != 0)
-    {
-        const uint16_t* const bidxs = (const uint16_t*)(blob + snap->cc_member_bucket_idx_off);
-        const TapeMemberBucket* const bks = (const TapeMemberBucket*)(blob + snap->cc_member_buckets_off);
-        const uint32_t* const idxs = (const uint32_t*)(blob + snap->cc_member_indexes_off);
-        for (uint32_t i = 0; i < snap->cc_member_bucket_count; i += 1u)
+        if (cache->cc_dirty_member_buckets != 0u)
         {
-            cc->member_buckets[bidxs[i]] = bks[i];
-            memcpy(cc->member_indexes + (uint64_t)bidxs[i] * 4u, idxs + (uint64_t)i * 4u, 4u * sizeof(uint32_t));
+            memset(cc->member_buckets, 0, (size_t)cache->cc_dirty_member_buckets * sizeof(TapeMemberBucket));
+            cache->cc_dirty_member_buckets = 0u;
         }
+        if (snap->cc_member_bucket_count != 0)
+        {
+            const uint16_t* const bidxs = (const uint16_t*)(blob + snap->cc_member_bucket_idx_off);
+            const TapeMemberBucket* const bks = (const TapeMemberBucket*)(blob + snap->cc_member_buckets_off);
+            const uint32_t* const idxs = (const uint32_t*)(blob + snap->cc_member_indexes_off);
+            for (uint32_t i = 0; i < snap->cc_member_bucket_count; i += 1u)
+            {
+                cc->member_buckets[bidxs[i]] = bks[i];
+                memcpy(cc->member_indexes + (uint64_t)bidxs[i] * 4u, idxs + (uint64_t)i * 4u, 4u * sizeof(uint32_t));
+            }
+        }
+        cache->cc_snap_members_dirty = false;
     }
     if (snap->cc_deferred_count != 0)
     {
@@ -16545,17 +16743,20 @@ static void tape_cc_snap_restore_cc(TapeCC* cc, CTapeLaneCache* cache, const Tap
         cc->deferred_used = snap->cc_deferred_used;
         cc->deferred_names_used = snap->cc_deferred_names_used;
         memcpy(cc->deferred, blob + snap->cc_deferred_off, (size_t)snap->cc_deferred_count * sizeof(TapeDeferred));
-        if (snap->cc_deferred_used != 0)
+        if (!same_cc)
         {
-            memcpy(cc->deferred_kinds, blob + snap->cc_deferred_kinds_off, snap->cc_deferred_used);
-            memcpy(cc->deferred_data, blob + snap->cc_deferred_data_off, (size_t)snap->cc_deferred_used * 4u);
-        }
-        if (snap->cc_deferred_names_used != 0)
-        {
-            memcpy(cc->deferred_names, blob + snap->cc_deferred_names_off, (size_t)snap->cc_deferred_names_used * 4u);
+            if (snap->cc_deferred_used != 0)
+            {
+                memcpy(cc->deferred_kinds, blob + snap->cc_deferred_kinds_off, snap->cc_deferred_used);
+                memcpy(cc->deferred_data, blob + snap->cc_deferred_data_off, (size_t)snap->cc_deferred_used * 4u);
+            }
+            if (snap->cc_deferred_names_used != 0)
+            {
+                memcpy(cc->deferred_names, blob + snap->cc_deferred_names_off, (size_t)snap->cc_deferred_names_used * 4u);
+            }
         }
     }
-    if (snap->cc_param_count != 0)
+    if (snap->cc_param_count != 0 && !same_cc)
     {
         memcpy(cc->params, blob + snap->cc_params_off, (size_t)snap->cc_param_count * 4u);
     }
@@ -16606,7 +16807,7 @@ static void tape_cc_snap_restore_cc(TapeCC* cc, CTapeLaneCache* cache, const Tap
         memset(obj->sym_calls + snap->obj_sym_count, 0, tail);
     }
     cache->cc_dirty_sym_count = 0u;
-    if (snap->obj_names_used != 0)
+    if (snap->obj_names_used != 0 && !same_cc)
     {
         memcpy(obj->names, blob + snap->obj_names_off, snap->obj_names_used);
     }
@@ -16677,6 +16878,13 @@ static void tape_cc_reset_cached(TapeCC* cc, TapeCompiled* obj, const Tape* tape
         if (cc->member_slot_count != 0 && cc->member_bucket_mask + 1u > cache->cc_dirty_member_buckets)
         {
             cache->cc_dirty_member_buckets = cc->member_bucket_mask + 1u;
+        }
+        if (cache->cc_active_snap == UINT32_MAX || cache->cc_active_snap >= cache->snap_count ||
+            cc->member_buckets_other_used != 0u ||
+            cc->member_slot_count != cache->snaps[cache->cc_active_snap].cc_member_slot_count ||
+            cc->member_bucket_mask != cache->snaps[cache->cc_active_snap].cc_member_bucket_mask)
+        {
+            cache->cc_snap_members_dirty = true;
         }
         if (cc->member_buckets_other_used != 0)
         {

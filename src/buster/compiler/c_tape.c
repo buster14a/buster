@@ -260,6 +260,8 @@ static void tape_cache_perm_reset(CTapeLaneCache* cache)
     cache->perm_snap_macro_count = 0u;
     cache->perm_predef_count = 0u;
     cache->perm_snap_mutated = false;
+    cache->front_active_snap = UINT32_MAX;
+    cache->front_snap_arrays_detached = true;
     cache->cc_active_snap = UINT32_MAX;
 }
 
@@ -828,6 +830,7 @@ CTapeLaneCache* c_tape_lane_cache_create(void)
         const uint64_t cg_start = (ct_start + (uint64_t)BUSTER_TAPE_CACHE_CC_DIRTY_MAX * sizeof(uint32_t) + 63u) & ~UINT64_C(63);
         cache->cc_dirty_global_ids = (uint32_t*)((uint8_t*)mem + cg_start);
         cache->perm_active_snap = UINT32_MAX;
+        cache->front_active_snap = UINT32_MAX;
         cache->cc_active_snap = UINT32_MAX;
         const uint64_t blob_start = (cg_start + (uint64_t)BUSTER_TAPE_CACHE_CC_DIRTY_MAX * sizeof(uint32_t) + 4095u) & ~UINT64_C(4095);
         (void)madvise(mem, blob_start, MADV_NOHUGEPAGE);
@@ -845,6 +848,38 @@ CTapeLaneCache* c_tape_lane_cache_create(void)
             TapeLaneSpans* const ls = &cache->spans;
             uint8_t* const fraw = (uint8_t*)tape_arena_span(a, BUSTER_FRONT_SPAN_BYTES + BUSTER_FRONT_HUGE);
             ls->front_span = fraw != NULL ? (uint8_t*)(((uintptr_t)fraw + BUSTER_FRONT_HUGE - 1u) & ~(uintptr_t)(BUSTER_FRONT_HUGE - 1u)) : NULL;
+            if (ls->front_span != NULL)
+            {
+                // Pack all 13 persistent front snapshot arrays into [34 MB .. 35 MB) inside front_span's warm 2 MB huge page (#4638).
+                uint64_t fp = BUSTER_TAPE_CACHE_HEAP_START;
+                ls->front_macros = ls->front_span + fp;
+                fp = (fp + (uint64_t)BUSTER_TAPE_CACHE_FRONT_MACROS_CAP * sizeof(FrontMacro) + 63u) & ~UINT64_C(63);
+                ls->front_body_kinds = ls->front_span + fp;
+                fp = (fp + BUSTER_TAPE_CACHE_FRONT_BODY_CAP + 64u + 63u) & ~UINT64_C(63);
+                ls->front_body_flags = ls->front_span + fp;
+                fp = (fp + BUSTER_TAPE_CACHE_FRONT_BODY_CAP + 64u + 63u) & ~UINT64_C(63);
+                ls->front_body_data = (uint32_t*)(ls->front_span + fp);
+                fp = (fp + ((uint64_t)BUSTER_TAPE_CACHE_FRONT_BODY_CAP + 16u) * 4u + 63u) & ~UINT64_C(63);
+                ls->front_body_spell = (uint32_t*)(ls->front_span + fp);
+                fp = (fp + ((uint64_t)BUSTER_TAPE_CACHE_FRONT_BODY_CAP + 16u) * 4u + 63u) & ~UINT64_C(63);
+                ls->front_param_ids = (uint32_t*)(ls->front_span + fp);
+                fp = (fp + (uint64_t)BUSTER_TAPE_CACHE_FRONT_PARAM_CAP * 4u + 63u) & ~UINT64_C(63);
+                ls->front_infos = ls->front_span + fp;
+                fp = (fp + (uint64_t)BUSTER_TAPE_CACHE_FRONT_INFOS_CAP * sizeof(FrontFileInfo) + 63u) & ~UINT64_C(63);
+                ls->front_names = ls->front_span + fp;
+                fp = (fp + BUSTER_TAPE_CACHE_FRONT_NAMES_CAP + 63u) & ~UINT64_C(63);
+                ls->front_numbers = ls->front_span + fp;
+                fp = (fp + (uint64_t)BUSTER_TAPE_CACHE_FRONT_NUMBERS_CAP * sizeof(TapeNumber) + 63u) & ~UINT64_C(63);
+                ls->front_strings = ls->front_span + fp;
+                fp = (fp + (uint64_t)BUSTER_TAPE_CACHE_FRONT_STRINGS_CAP * sizeof(TapeString) + 63u) & ~UINT64_C(63);
+                ls->front_string_bytes = ls->front_span + fp;
+                fp = (fp + BUSTER_TAPE_CACHE_FRONT_STRBYTES_CAP + 64u + 63u) & ~UINT64_C(63);
+                ls->front_info_paths = (uint32_t*)(ls->front_span + fp);
+                fp = (fp + (uint64_t)BUSTER_TAPE_CACHE_FRONT_INFO_PATHS_CAP * 4u + 63u) & ~UINT64_C(63);
+                ls->front_includes = ls->front_span + fp;
+                fp = (fp + (uint64_t)BUSTER_TAPE_CACHE_FRONT_INCLUDES_CAP * sizeof(FrontIncludeEntry) + 63u) & ~UINT64_C(63);
+                ok = ok && fp <= BUSTER_TAPE_CACHE_UNIT_HEAP;
+            }
             ls->ident_span = tape_arena_span(a, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
             ls->ident_aside = tape_arena_span(a, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
             ls->ident_slot_of = (uint32_t*)tape_arena_span(a, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(uint32_t));
@@ -917,7 +952,11 @@ CTapeLaneCache* c_tape_lane_cache_create(void)
             ls->persistent_end = (a->used + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u);
             a->used = ls->persistent_end;
             a->spans = ls;
-            ok = ok && ls->front_span != NULL && ls->ident_span != NULL && ls->ident_aside != NULL && ls->ident_slot_of != NULL && ls->ident_bytes != NULL &&
+            ok = ok && ls->front_span != NULL && ls->front_macros != NULL && ls->front_body_kinds != NULL && ls->front_body_flags != NULL &&
+                 ls->front_body_data != NULL && ls->front_body_spell != NULL && ls->front_param_ids != NULL && ls->front_infos != NULL &&
+                 ls->front_names != NULL && ls->front_numbers != NULL && ls->front_strings != NULL && ls->front_string_bytes != NULL &&
+                 ls->front_info_paths != NULL && ls->front_includes != NULL &&
+                 ls->ident_span != NULL && ls->ident_aside != NULL && ls->ident_slot_of != NULL && ls->ident_bytes != NULL &&
                  ls->scratch != NULL && ls->syms != NULL && ls->sym_calls != NULL && ls->fixups != NULL && ls->functions != NULL && ls->obj_names != NULL && ls->aliases != NULL &&
                  ls->cc != NULL && ls->bindings != NULL && ls->tags != NULL && ls->tag_marks != NULL && ls->frame_idents != NULL && ls->globals != NULL &&
                  ls->types != NULL && ls->type_classes != NULL && ls->members != NULL && ls->member_buckets != NULL && ls->member_buckets_other != NULL &&

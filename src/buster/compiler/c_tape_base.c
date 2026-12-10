@@ -574,10 +574,34 @@ static const TapeKeyword tape_keywords[] = {
 
 // Pre-mapped persistent spans owned by a per-lane CTapeLaneCache (NULL on single-unit compiles): eliminates
 // per-unit mmap/munmap and page faults across multi-file compiles while preserving full virtual table capacities.
+#define BUSTER_TAPE_CACHE_FRONT_MACROS_CAP     4608u
+#define BUSTER_TAPE_CACHE_FRONT_BODY_CAP       36864u
+#define BUSTER_TAPE_CACHE_FRONT_PARAM_CAP      8192u
+#define BUSTER_TAPE_CACHE_FRONT_INFOS_CAP      320u
+#define BUSTER_TAPE_CACHE_FRONT_NAMES_CAP      73728u
+#define BUSTER_TAPE_CACHE_FRONT_NUMBERS_CAP    4096u
+#define BUSTER_TAPE_CACHE_FRONT_STRINGS_CAP    4096u
+#define BUSTER_TAPE_CACHE_FRONT_STRBYTES_CAP   131072u
+#define BUSTER_TAPE_CACHE_FRONT_INFO_PATHS_CAP 1024u
+#define BUSTER_TAPE_CACHE_FRONT_INCLUDES_CAP   128u
+
 typedef struct TapeLaneSpans TapeLaneSpans;
 struct TapeLaneSpans
 {
     uint8_t* front_span;
+    void* front_macros;
+    uint8_t* front_body_kinds;
+    uint8_t* front_body_flags;
+    uint32_t* front_body_data;
+    uint32_t* front_body_spell;
+    uint32_t* front_param_ids;
+    void* front_infos;
+    uint8_t* front_names;
+    void* front_numbers;
+    void* front_strings;
+    uint8_t* front_string_bytes;
+    uint32_t* front_info_paths;
+    void* front_includes;
     void* ident_span;
     void* ident_aside;
     uint32_t* ident_slot_of;
