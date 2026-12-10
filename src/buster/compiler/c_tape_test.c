@@ -12628,6 +12628,15 @@ static bool tape_test_no_builtin(TapeTestPaths* paths, const char* tape_log)
 #define BUSTER_TAPE_TEST_EXIT "void exit(int);\nint f(void) { exit(1); }\n"
 #define BUSTER_TAPE_TEST_HAS "long run(long x) { return x + 10 * __has_builtin(abs) + 100 * __has_builtin(strlen) + 1000 * __has_builtin(__builtin_abs); }\n"
 #define BUSTER_TAPE_TEST_NO_BUILTIN(name) "__attribute__((no_builtin(\"" name "\"))) long run(long x) { return x + 1; }\n"
+#define BUSTER_TAPE_TEST_FABS "double fabs(double);\ndouble f(double x) { return fabs(x); }\n"
+#define BUSTER_TAPE_TEST_BMEMCPY \
+    "char buf[32];\nchar src[32];\nlong run(long x) { for (long i = 0; i < 32; i += 1) src[i] = (char)(i + x); char* p = __builtin_memcpy(buf, src, 32); return p[31] * 1000 + p[0] + x; }\n"
+#define BUSTER_TAPE_TEST_BABSU "int f(unsigned u) { return __builtin_abs(u); }\n"
+#define BUSTER_TAPE_TEST_BPRINTF "int f(double d) { return __builtin_printf(\"%d\", d); }\n"
+#define BUSTER_TAPE_TEST_MEMSET0 "void* memset(void*, int, unsigned long);\nchar buf[32];\nchar* g(void) { char* p = memset(buf, 0, 0); return p; }\n"
+#define BUSTER_TAPE_TEST_MEMCPY "void* memcpy(void*, const void*, unsigned long);\nchar buf[32];\nchar src[32];\nchar* g(void) { return memcpy(buf, src, 32); }\n"
+#define BUSTER_TAPE_TEST_STRLEN "unsigned long strlen(const char*);\nunsigned long f(void) { return strlen(\"hello\"); }\n"
+#define BUSTER_TAPE_TEST_EXPECT "long run(long x) { return __builtin_expect(x, 1) + 1; }\n"
     static const struct
     {
         const char* name;
@@ -12655,6 +12664,26 @@ static bool tape_test_no_builtin(TapeTestPaths* paths, const char* tape_log)
         // clang's no_builtin attribute names the library's builtins as the driver has them (#4252).
         { "no_builtin naming memset", NULL, BUSTER_TAPE_TEST_NO_BUILTIN("memset"), NULL, 6 },
         { "no_builtin naming no builtin", NULL, BUSTER_TAPE_TEST_NO_BUILTIN("no_such_function"), "-Winvalid-no-builtin-names", 0 },
+        // A plain name under -fno-builtin or -fno-builtin-NAME is an ordinary call (#4251): fabs isn't inlined,
+        // a constant-size memcpy or strlen stays a call, and a memset of size 0 draws no warning.
+        { "fabs plain", NULL, BUSTER_TAPE_TEST_FABS, NULL, 0 },
+        { "fabs with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_FABS, NULL, 0 },
+        { "fabs with -fno-builtin-fabs", "-fno-builtin-fabs", BUSTER_TAPE_TEST_FABS, NULL, 0 },
+        { "memcpy of a constant size with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_MEMCPY, NULL, 0 },
+        { "memcpy of a constant size with -fno-builtin-memcpy", "-fno-builtin-memcpy", BUSTER_TAPE_TEST_MEMCPY, NULL, 0 },
+        { "strlen of a literal with -fno-builtin-strlen", "-fno-builtin-strlen", BUSTER_TAPE_TEST_STRLEN, NULL, 0 },
+        { "a memset of size 0 with -fno-builtin-memset", "-fno-builtin-memset", BUSTER_TAPE_TEST_MEMSET0, NULL, 0 },
+        { "a memset of size 0 with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_MEMSET0, NULL, 0 },
+        // An explicit __builtin_X stays a builtin under -fno-builtin and -fno-builtin-X (#4251), as clang's does:
+        // __builtin_memcpy of a constant size is the path's object under them (its call of memcpy), and
+        // __builtin_abs's and __builtin_printf's warnings still leave the unit.
+        { "__builtin_memcpy of a constant size", NULL, BUSTER_TAPE_TEST_BMEMCPY, NULL, 0 },
+        { "__builtin_memcpy of a constant size with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_BMEMCPY, NULL, 0 },
+        { "__builtin_memcpy of a constant size with -fno-builtin-memcpy", "-fno-builtin-memcpy", BUSTER_TAPE_TEST_BMEMCPY, NULL, 0 },
+        { "__builtin_abs of an unsigned value with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_BABSU, "-Wabsolute-value", 0 },
+        { "__builtin_abs of an unsigned value with -fno-builtin-abs", "-fno-builtin-abs", BUSTER_TAPE_TEST_BABSU, "-Wabsolute-value", 0 },
+        { "__builtin_printf's double for %d with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_BPRINTF, "-Wformat", 0 },
+        { "__builtin_expect with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_EXPECT, NULL, 6 },
     };
 #undef BUSTER_TAPE_TEST_ABS
 #undef BUSTER_TAPE_TEST_PRINTF
@@ -12662,6 +12691,14 @@ static bool tape_test_no_builtin(TapeTestPaths* paths, const char* tape_log)
 #undef BUSTER_TAPE_TEST_EXIT
 #undef BUSTER_TAPE_TEST_HAS
 #undef BUSTER_TAPE_TEST_NO_BUILTIN
+#undef BUSTER_TAPE_TEST_FABS
+#undef BUSTER_TAPE_TEST_BMEMCPY
+#undef BUSTER_TAPE_TEST_BABSU
+#undef BUSTER_TAPE_TEST_BPRINTF
+#undef BUSTER_TAPE_TEST_MEMSET0
+#undef BUSTER_TAPE_TEST_MEMCPY
+#undef BUSTER_TAPE_TEST_STRLEN
+#undef BUSTER_TAPE_TEST_EXPECT
     bool ok = true;
     for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
     {

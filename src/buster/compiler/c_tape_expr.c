@@ -1354,15 +1354,16 @@ static __attribute__((noinline, cold)) void tape_cc_absolute_check(TapeCC* cc, u
 // arguments: a type the conversion doesn't take, too few or too many arguments, a conversion clang doesn't know, a
 // '\0' in the format, a '%c' of a _Bool. A format that isn't a literal is -Wformat-security's where no data argument
 // follows it. Positional arguments (`%1$d`) and scanf's sets are wider: the unit leaves.
-static __attribute__((noinline, cold)) void tape_cc_format_check(TapeCC* cc, uint32_t sym, const TapeValue* args, uint32_t argc, const char* named)
+static __attribute__((noinline, cold)) void tape_cc_format_check(TapeCC* cc, uint32_t sym, const TapeValue* args, uint32_t argc, const char* named, uint32_t calls)
 {
     // (A deprecated or unavailable function's call rides the same mark: -Wdeprecated-declarations, #3820. So does an
-    // absolute value function's.)
+    // absolute value function's. `calls` is this call's marks: an explicit __builtin_ call's ABS (#4251) rides it
+    // where the shared symbol's cache has the plain name's answer only.)
     if ((cc->compiled->sym_calls[sym] & BUSTER_TAPE_CALL_DEPRECATED) != 0)
     {
         tape_cc_bail(cc, "a call of a deprecated or unavailable function (-Wdeprecated-declarations)");
     }
-    if ((cc->compiled->sym_calls[sym] & BUSTER_TAPE_CALL_ABS) != 0)
+    if (((cc->compiled->sym_calls[sym] | calls) & BUSTER_TAPE_CALL_ABS) != 0)
     {
         tape_cc_absolute_check(cc, sym, args, argc, named);
     }
@@ -1690,7 +1691,9 @@ static __attribute__((cold, noinline)) uint32_t tape_cc_call_ask(TapeCC* cc, uin
             }
         }
         // Fortified memory/string functions (including memset) share bit 0x20 so tape_cc_call skips them on ordinary calls.
-        for (uint32_t i = 0; i < sizeof(tape_fortify) / sizeof(tape_fortify[0]); i += 1)
+        // Only where the name is a library builtin of the unit (#4251): under -fno-builtin or -fno-builtin-NAME clang
+        // gives no fortify warning for the plain call, and the path takes it.
+        for (uint32_t i = 0; i < sizeof(tape_fortify) / sizeof(tape_fortify[0]) && library; i += 1)
         {
             calls |= tape_fortify[i].length == length && memcmp(tape_fortify[i].name, text, length) == 0 ? BUSTER_TAPE_CALL_FORTIFY : 0u;
         }
@@ -2526,7 +2529,7 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
         }
         if ((calls & (BUSTER_TAPE_CALL_FORMAT | BUSTER_TAPE_CALL_DEPRECATED | BUSTER_TAPE_CALL_ABS)) != 0)
         {
-            tape_cc_format_check(cc, callee->sym, args, argc, named);
+            tape_cc_format_check(cc, callee->sym, args, argc, named, calls);
         }
         if ((calls & BUSTER_TAPE_CALL_ABS) != 0 && cc->vtop->kind != TAPE_VALUE_FLAGS && tape_cc_absolute_inline(cc, callee, args, argc))
         {
@@ -5688,6 +5691,7 @@ static __attribute__((noinline, cold)) void tape_cc_sizeof_pointer(TapeCC* cc, c
                 same |= ((f->pointers >> (k - 1u)) & 1u) != 0 && object;
             }
         }
+        // (Clang gives this warning by the name under -fno-builtin too (#4251, measured): the name alone decides.)
         if (same)
         {
             tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_SIZEOF_POINTER_MEMACCESS, "sizeof of a memory function's pointer as its length (-Wsizeof-pointer-memaccess)");
