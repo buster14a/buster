@@ -790,11 +790,9 @@ struct TapeWeakAlias
 // (tape_cc_typeof_type_name).
 #define BUSTER_TAPE_TYPEOF_CHAIN 256u
 #define BUSTER_TAPE_AUTO_TYPE_MARK INT64_C(0x6175746f00000000)
-// An __auto_type declarator's shape (tape_cc_auto_type_declarator): its pointers outside the parentheses around its
-// name, those inside them, and what the parentheses are followed by: a function's parameters or an array's size
-// (`*(*name)(void)` is 1, 1 and a function; `(*name)[3]` 0, 1 and an array).
-#define BUSTER_TAPE_AUTO_TYPE_OUTER 0x0fu
-#define BUSTER_TAPE_AUTO_TYPE_INNER_SHIFT 4u
+// An __auto_type declarator's suffix kinds (tape_cc_auto_type_declarator, in c_tape_typeof.c, whose levels carry
+// them): a function's parameters or an array's size after a parenthesized declarator's closing parenthesis
+// (`*(*name)(void)` a function, `(*name)[3]` an array).
 #define BUSTER_TAPE_AUTO_TYPE_FUNCTION 0x100u
 #define BUSTER_TAPE_AUTO_TYPE_ARRAY 0x200u
 

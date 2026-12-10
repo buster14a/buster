@@ -2780,6 +2780,26 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "__auto_type of a variably modified type",
     },
     {
+        .name = "_Atomic __auto_type (its type waits on #4246)",
+        .source = "long run(long x)\n{\n    _Atomic __auto_type v = x + 1;\n    return v;\n}\n",
+        .reason = "where it isn't read ahead",
+    },
+    {
+        .name = "__auto_type with a nullability specifier after it (the path takes no nullability anywhere)",
+        .source = "struct obj { long v; };\nstatic struct obj o = { 7 };\nlong run(long x)\n{\n    __auto_type _Nullable p = &o;\n    return p->v + x;\n}\n",
+        .reason = "where it isn't read ahead",
+    },
+    {
+        .name = "__auto_type with a nullability after its pointer (the path takes no nullability anywhere)",
+        .source = "struct obj { long v; };\nstatic struct obj o = { 7 };\nlong run(long x)\n{\n    __auto_type *_Nullable p = &o;\n    return p->v + x;\n}\n",
+        .reason = "where it isn't read ahead",
+    },
+    {
+        .name = "__auto_type with an array declarator (clang's error)",
+        .source = "long run(long x)\n{\n    long y = x;\n    __auto_type *arr[3] = { &y, &y, &y };\n    return *arr[1];\n}\n",
+        .reason = "where it isn't read ahead",
+    },
+    {
         .name = "a long double constant past the type's largest value",
         .source = "long run(long x)\n{\n    long double v = 1e5000L;\n    return x + (v > 1);\n}\n",
     },

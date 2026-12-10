@@ -415,7 +415,8 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   typedef's, with a declarator after it), aliases of a function, of an
   object and of a static function, and a protected function.
   Two are #4622's and #4623's (`tests/tape/typeof/declarators.c` and `nested.c`): `__auto_type` with pointer,
-  function-pointer and array-pointer declarators, several declarators, `_Alignas`, attributes and a cleanup before
+  function-pointer and array-pointer declarators, a const pointer among them, parentheses around the name or its
+  pointers nested and several suffixes after them, several declarators, `_Alignas`, attributes and a cleanup before
   it, a statement expression's own object of the declared name and a member of it; and `typeof` in enumerators'
   values, members' types and chains of `typeof`s of type names, in declarations, casts, compound literals and `sizeof`.
   `tests/tape/typeof/qualified-casts.c` has a `typeof` of an expression after `const`, `volatile` or both in a cast, a
