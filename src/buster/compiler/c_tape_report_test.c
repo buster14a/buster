@@ -8,7 +8,9 @@
 // three: what it says must be clang's text (c_tape_report_test_cases.inc: clang 23.1.4's standard error for the
 // case's files, frozen, with the files' directory written $R), said once, and its object must be the plain unit's
 // under -w, byte for byte. A case with `leaves` is one the variant can't say exactly: it must leave it for that
-// reason, having said nothing and written nothing.
+// reason, having said nothing and written nothing. With -g (#4613) the -g unit must leave it reportable and the
+// reporting variant with debug information (c_tape_rg.c) must say the same text and write the -g unit's object
+// under -w, byte for byte, at every window size, or leave it the same way.
 
 #ifndef BUSTER_C_TAPE_REPORT_TEST_C
 #define BUSTER_C_TAPE_REPORT_TEST_C
@@ -164,7 +166,8 @@ static CTapeRequest tape_test_report_request(const char* source, const char* obj
 // warning the reporting variant (the -Wall variant that reports) says, written by the plain unit under -w, and then
 // said and written, or left, by the reporting one at every window size.
 static bool tape_test_report_run(const TapeTestReport* cases, uint32_t count, bool wall, const char* root, const char* source, const char* object,
-                                 const char* quiet_object, const char* const* directories, const uint8_t* systems, uint32_t* said_count, uint32_t* left_count)
+                                 const char* quiet_object, const char* const* directories, const uint8_t* systems, uint32_t* said_count, uint32_t* left_count,
+                                 uint32_t* debug_said_count, uint32_t* debug_left_count)
 {
     bool ok = true;
     const uint32_t sizes = 1u + (uint32_t)(sizeof(tape_test_windows) / sizeof(tape_test_windows[0]));
@@ -257,6 +260,93 @@ static bool tape_test_report_run(const TapeTestReport* cases, uint32_t count, bo
             free(bytes);
             free(said.text);
         }
+        // With -g (#4613, not the -Wall variant's, which has no -g): the -g unit leaves the case reportable, and
+        // the reporting variant with debug information says clang's text and writes the -g unit's object under
+        // -w, byte for byte, at every window size, or leaves the case as the reporting variant does.
+        if (passed && !wall)
+        {
+            const CTapeRequest quiet_g = tape_test_report_request(source, quiet_object, directories, systems, true);
+            uint64_t quiet_g_size = 0;
+            uint8_t* const quiet_g_bytes = c_tape_compile_g(&quiet_g, 0, 0) == 0 ? tape_test_read(quiet_object, &quiet_g_size) : NULL;
+            if (quiet_g_bytes == NULL)
+            {
+                fprintf(stderr, "test-tape: %s: the -g unit did not write it under -w\n", test->name);
+                passed = false;
+            }
+            bool g_reportable = false;
+            CTapeRequest loud_g = tape_test_report_request(source, object, directories, systems, false);
+            loud_g.out_bail_reason = &reason;
+            loud_g.out_bail_reportable = &g_reportable;
+            (void)unlink(object);
+            if (passed && (c_tape_compile_g(&loud_g, 0, 0) != 1 || !g_reportable))
+            {
+                fprintf(stderr, "test-tape: %s: the -g unit did not leave it for the reporting variant with debug information (%s)\n", test->name,
+                        reason != NULL ? reason : "it wrote the unit");
+                passed = false;
+            }
+            for (uint32_t w = 0; w < sizes && passed; w += 1)
+            {
+                const uint32_t window = w == 0 ? 0 : tape_test_windows[w - 1u][0];
+                const uint32_t segment = w == 0 ? 0 : tape_test_windows[w - 1u][1];
+                TapeTestSaid said = { 0 };
+                CTapeRequest request = tape_test_report_request(source, object, directories, systems, false);
+                request.out_bail_reason = &reason;
+                request.say = tape_test_report_say;
+                request.say_context = &said;
+                reason = NULL;
+                (void)unlink(object);
+                const int status = c_tape_compile_rg(&request, window, segment);
+                uint64_t size = 0;
+                uint8_t* const bytes = tape_test_read(object, &size);
+                if (test->leaves != NULL || test->leaves_plain != NULL)
+                {
+                    char wanted[256];
+                    if (test->leaves_plain != NULL)
+                    {
+                        (void)snprintf(wanted, sizeof(wanted), "%s", test->leaves_plain);
+                    }
+                    else
+                    {
+                        (void)snprintf(wanted, sizeof(wanted), "a warning the reporting variant can't say exactly (%s)", test->leaves);
+                    }
+                    const bool reason_same = test->leaves_plain != NULL || (reason != NULL && strcmp(reason, wanted) == 0);
+                    if (status != 1 || !reason_same || said.calls != 0 || bytes != NULL)
+                    {
+                        fprintf(stderr, "test-tape: %s: at window %u the reporting variant with debug information did not leave it for \"%s\" (status %d, %s, said %u times%s)\n",
+                                test->name, window, wanted, status, reason != NULL ? reason : "no reason", said.calls, bytes != NULL ? ", an object written" : "");
+                        passed = false;
+                    }
+                }
+                else
+                {
+                    const bool silent = expected != NULL && expected[0] == 0;
+                    const bool text_same = expected != NULL && (silent ? said.calls == 0 : said.calls == 1 && said.length == strlen(expected) && memcmp(said.text, expected, said.length) == 0);
+                    const bool object_same = bytes != NULL && size == quiet_g_size && memcmp(bytes, quiet_g_bytes, size) == 0;
+                    if (status != 0 || !text_same || !object_same)
+                    {
+                        fprintf(stderr, "test-tape: %s: at window %u the reporting variant with debug information %s (status %d%s%s)\n", test->name, window,
+                                status != 0 ? "left the unit" : !text_same ? "did not say what clang says" : "wrote another object than the -g unit's under -w", status,
+                                reason != NULL ? ", " : "", reason != NULL ? reason : "");
+                        if (status == 0 && !text_same)
+                        {
+                            fprintf(stderr, "said (%u times):\n%s\nexpected:\n%s\n", said.calls, said.text != NULL ? said.text : "", expected != NULL ? expected : "");
+                        }
+                        passed = false;
+                    }
+                }
+                free(bytes);
+                free(said.text);
+            }
+            if (passed && debug_said_count != NULL && test->leaves == NULL && test->leaves_plain == NULL)
+            {
+                *debug_said_count += 1u;
+            }
+            if (passed && debug_left_count != NULL && (test->leaves != NULL || test->leaves_plain != NULL))
+            {
+                *debug_left_count += 1u;
+            }
+            free(quiet_g_bytes);
+        }
         free(expected);
         free(quiet_bytes);
         *said_count += passed && test->leaves == NULL && test->leaves_plain == NULL;
@@ -302,15 +392,17 @@ static bool tape_test_reports(const char* directory)
     }
     uint32_t said_count = 0;
     uint32_t left_count = 0;
+    uint32_t debug_said_count = 0;
+    uint32_t debug_left_count = 0;
     uint32_t wall_said = 0;
     uint32_t wall_left = 0;
     const uint32_t sizes = 1u + (uint32_t)(sizeof(tape_test_windows) / sizeof(tape_test_windows[0]));
     if (made)
     {
         ok = tape_test_report_run(tape_test_report_cases, (uint32_t)(sizeof(tape_test_report_cases) / sizeof(tape_test_report_cases[0])), false, root, source, object,
-                                  quiet_object, directories, systems, &said_count, &left_count) && ok;
+                                  quiet_object, directories, systems, &said_count, &left_count, &debug_said_count, &debug_left_count) && ok;
         ok = tape_test_report_run(tape_test_wall_report_cases, (uint32_t)(sizeof(tape_test_wall_report_cases) / sizeof(tape_test_wall_report_cases[0])), true, root,
-                                  source, object, quiet_object, directories, systems, &wall_said, &wall_left) && ok;
+                                  source, object, quiet_object, directories, systems, &wall_said, &wall_left, NULL, NULL) && ok;
     }
     // The unit named without a directory, in a child whose working directory is the cases': the names clang gives.
     if (made)
@@ -326,8 +418,17 @@ static bool tape_test_reports(const char* directory)
             CTapeRequest request = tape_test_report_request("unit.c", "unit.o", beside_directories, systems, false);
             request.say = tape_test_report_say;
             request.say_context = &said;
-            const bool compiled = chdir(root) == 0 && c_tape_compile_r(&request, 0, 0) == 0 && said.calls == 1;
-            _exit(compiled && tape_test_write(path, said.text, said.length) ? 0 : 1);
+            // With -g (#4613) the reporting variant with debug information says the same text here.
+            TapeTestSaid said_g = { 0 };
+            CTapeRequest request_g = tape_test_report_request("unit.c", "unit.o", beside_directories, systems, false);
+            request_g.say = tape_test_report_say;
+            request_g.say_context = &said_g;
+            const bool compiled = chdir(root) == 0 && c_tape_compile_r(&request, 0, 0) == 0 && said.calls == 1 && c_tape_compile_rg(&request_g, 0, 0) == 0 &&
+                                  said_g.calls == 1 && said_g.length == said.length && memcmp(said_g.text, said.text, said.length) == 0;
+            const bool wrote = compiled && tape_test_write(path, said.text, said.length);
+            free(said.text);
+            free(said_g.text);
+            _exit(wrote ? 0 : 1);
         }
         int waited = 0;
         uint64_t size = 0;
@@ -360,6 +461,8 @@ static bool tape_test_reports(const char* directory)
     {
         printf("test-tape: the reporting variant said %u units as clang does at %u window sizes, each object the plain unit's under -w, and left %u it can't say exactly\n",
                said_count, sizes, left_count);
+        printf("test-tape: the reporting variant with -g said %u units as clang does at %u window sizes, each object the -g unit's under -w, and left %u it can't say exactly\n",
+               debug_said_count, sizes, debug_left_count);
         printf("test-tape: the -Wall variant that reports said %u units as clang does under -Wall -Wextra at %u window sizes, each object the plain unit's under -w, and left %u it "
                "can't say exactly\n",
                wall_said, sizes, wall_left);
