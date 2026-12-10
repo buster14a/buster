@@ -1740,7 +1740,7 @@ static void assembly_test_inline(AssemblyTest* test, const char* compiler)
 // reassemblers, both compiler tiers, debug information and PIC on independent executable fixtures.
 static void assembly_test_runtime_features(AssemblyTest* test, const char* compiler)
 {
-    static const char* const fixtures[] = { "tls", "multiversion", "cfi", "groups" };
+    static const char* const fixtures[] = { "tls", "multiversion", "cfi", "groups", "dollar" };
     char expected[PATH_MAX];
     snprintf(expected, sizeof(expected), "%s/runtime-expected.txt", test->directory);
     const bool ready = test->option_count + 2 <= BUSTER_ARRAY_LENGTH(test->options) && object_write_file(expected, (const uint8_t*)"", 0) == OBJECT_ERROR_NONE;
