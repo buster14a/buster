@@ -438,8 +438,9 @@ the 9700X, and 0.32 s with `--cross-check`) checks `import.c` and
   changes each at random (a field's value, a version's index below, at or
   past the 512 a register's set holds, or fewer sections), each read's index
   checked against a scan and the reads' digests folded into one, which for
-  seed 1 must be the digest the exact, entry-at-a-time reader gave before it
-  went (8,131 of the copies read; #3453);
+  seed 1 must be the frozen digest over the mixed stream every seed starts
+  (8,077 of the copies read; #4401 — over the old shared stream it was the
+  exact, entry-at-a-time reader's digest before it went, 8,131 reads; #3453);
 - linker scripts: `libc.so`'s and GCC's `_asneeded` ones, commas, comments
   and `OUTPUT_FORMAT`; quoted names, each one word with its spaces and never
   a `-l` name or a keyword, as GNU ld reads them (#4199); then each error at
