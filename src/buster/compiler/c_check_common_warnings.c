@@ -151,6 +151,11 @@ struct CheckCommonView
     // CHECK_COMMON_VIEW_INCOMPLETE at their tokens, else NULL: no warning clang gives as a full expression completes
     // (check_common_completed_id) is theirs. Synthetic recovery tokens carry CHECK_COMMON_VIEW_SYNTHETIC and give no warning.
     const uint8_t* incomplete;
+    // A rejected unit's view dropped these unit tokens (check_driver_rejected_read): the token scans that read the
+    // unit still warn at them, in the first reading's input (check_common_shift_op_parentheses, #4740).
+    const Parser* dropped_parser;
+    const CheckInput* dropped_input;
+    const uint8_t* dropped;
 };
 static _Thread_local CheckCommonView check_common_view;
 
@@ -1421,14 +1426,15 @@ struct CheckCommonShiftExtras
     uint32_t count;
 };
 
-// A stashed warning's report, once. A nodeless count warning's range is set here, no walk having preset it
-// (check_common_shift_count presets a replayed one's, which this leaves alone).
+// A stashed warning's report, once. A count warning's range is set here where no walk preset one
+// (check_common_shift_count presets a replayed one's, which this leaves alone): a nodeless one's, and one whose
+// node's walk never reached it, as in a rejected unit's reading where the view keeps the shift (#4740).
 static void check_common_shift_report(Preprocessor* pp, CheckCommonShiftWarning* warning)
 {
     if (warning->message != NULL)
     {
         const PPDiagnosticRecord* previous = pp->diagnostic_last;
-        const bool highlight = warning->nodeless && warning->count_begin != BUSTER_CHECK_NONE && pp->diagnostic_range_count == 0;
+        const bool highlight = warning->count_begin != BUSTER_CHECK_NONE && pp->diagnostic_range_count == 0;
         if (highlight)
         {
             pp_diagnostic_range_tokens(pp, warning->count_begin, warning->count_end);
@@ -7687,28 +7693,52 @@ static uint32_t check_common_operand_root_of(const Parser* parser, uint32_t op, 
 
 // -Wshift-op-parentheses (#2264, clang's DiagnoseAdditionInShift as it builds a shift): each operand of a `<<` or `>>` that
 // is a `+` or a `-`, unparenthesized, the left one first, "operator '<<' has lower precedence than '+'; '+' will be
-// evaluated first" at the `+`, with its note there; given as the shift is built, after its operands' own.
-static void check_common_shift_op_parentheses(const Parser* parser, Preprocessor* pp, const CheckInput* input, Arena* scratch)
+// evaluated first" at the `+`, with its note there; given as the shift is built, after its operands' own. `only`
+// (a rejected unit's dropped tokens, CheckCommonView.dropped) restricts it to those tokens, null for every shift.
+static void check_common_shift_op_parentheses(const Parser* parser, Preprocessor* pp, const CheckInput* input, const uint8_t* only, Arena* scratch)
 {
     const uint32_t count = parser->tokens.count;
     static const uint8_t roles[] = { PARSE_ROLE_SHIFT };
     CheckCommonScan scan = { 0 };
     const bool enabled = check_common_enabled(pp, input, CHECK_WARNING_ID_SHIFT_OP_PARENTHESES, false);
-    for (uint32_t token = enabled ? check_common_next_token(parser, count, BUSTER_CHECK_NONE, roles, BUSTER_ARRAY_LENGTH(roles), &scan) : count; token < count;
+    // A dropped shift an operand of which holds a reader report never builds in clang, so it stays silent
+    // (#4740): the reports' prefix sums over the tokens, built once for the dropped scan alone.
+    const uint64_t reports_mark = scratch->length;
+    const bool build = only != NULL && input->report_count != 0 && input->reports != NULL;
+    uint32_t* held = build ? CHECK_COMMON_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : NULL;
+    if (build && held == NULL)
+    {
+        check_common_exhausted(pp);
+    }
+    if (held != NULL)
+    {
+        memset(held, 0, ((uint64_t)count + 1) * sizeof(*held));
+        for (uint32_t r = 0; r < input->report_count; r += 1)
+        {
+            held[input->reports[r].token < count ? input->reports[r].token + 1 : count] += 1;
+        }
+        for (uint32_t token = 0; token < count; token += 1)
+        {
+            held[token + 1] += held[token];
+        }
+    }
+    for (uint32_t token = enabled && (!build || held != NULL) ? check_common_next_token(parser, count, BUSTER_CHECK_NONE, roles, BUSTER_ARRAY_LENGTH(roles), &scan) : count; token < count;
          token = check_common_next_token(parser, count, BUSTER_CHECK_NONE, roles, BUSTER_ARRAY_LENGTH(roles), &scan))
     {
         const uint8_t kind = parser->tokens.kinds[token];
-        const bool shift = (kind == PARSE_KIND_LESSLESS || kind == PARSE_KIND_GREATERGREATER) && token > 0 && token + 1 < count;
+        const bool shift = (only == NULL || only[token] != 0) && (kind == PARSE_KIND_LESSLESS || kind == PARSE_KIND_GREATERGREATER) && token > 0 && token + 1 < count;
         const uint32_t sides[2] = {
             shift ? check_common_operand_root_of(parser, token, token - 1) : BUSTER_CHECK_NONE,
             shift ? check_common_operand_root_of(parser, token, token + 1) : BUSTER_CHECK_NONE,
         };
+        const uint32_t begin = sides[0] < count ? check_common_subtree_start(parser, sides[0]) : count;
+        const bool errored = held != NULL && begin < count && held[check_common_operand_end(parser, token)] - held[begin] != 0;
         uint32_t end = BUSTER_CHECK_NONE;
         for (uint32_t i = 0; i < 2; i += 1)
         {
             const uint32_t side = sides[i];
             const uint8_t side_kind = side < count ? parser->tokens.kinds[side] : 0;
-            if (side < count && parser->tree.roles[side] == PARSE_ROLE_ADDITIVE && (side_kind == PARSE_KIND_PLUS || side_kind == PARSE_KIND_MINUS))
+            if (!errored && side < count && parser->tree.roles[side] == PARSE_ROLE_ADDITIVE && (side_kind == PARSE_KIND_PLUS || side_kind == PARSE_KIND_MINUS))
             {
                 const uint64_t mark = scratch->length;
                 const char* shifted = kind == PARSE_KIND_LESSLESS ? "<<" : ">>";
@@ -7732,6 +7762,7 @@ static void check_common_shift_op_parentheses(const Parser* parser, Preprocessor
             }
         }
     }
+    arena_pop_to(scratch, reports_mark);
 }
 
 static uint32_t check_common_enum_question(const Parser* parser, uint32_t colon, bool conditional);
@@ -17817,7 +17848,12 @@ static void check_driver_common_warnings(const Parser* parser, Preprocessor* pp,
         check_common_expression_warnings(parser, pp, input, stream, types, &facts, scratch);
         check_common_parentheses(parser, pp, input, stream, types, scratch);
         check_common_chained_comparisons(parser, pp, input, scratch);
-        check_common_shift_op_parentheses(parser, pp, input, scratch);
+        // A rejected unit's view dropped these tokens whole (CheckCommonView.dropped): their shifts warn in the unit (#4740).
+        if (check_common_view.dropped != NULL)
+        {
+            check_common_shift_op_parentheses(check_common_view.dropped_parser, pp, check_common_view.dropped_input, check_common_view.dropped, scratch);
+        }
+        check_common_shift_op_parentheses(parser, pp, input, NULL, scratch);
         check_common_conditional_precedence(parser, pp, input, stream, types, scratch);
         check_common_assign_enum(parser, pp, input, stream, types, &spell, program, scratch);
         check_common_string_plus_int(parser, pp, input, stream, types, &spell, scratch);
