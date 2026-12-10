@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // #4252: naked functions, as c_tape_test.c's probes and x86_semantics_test.c's harness are: no prologue, epilogue or
 // store of a parameter, the body's asm statements alone (two in one of them, an integer constant's operand in
 // another), called directly and through a pointer, one of them variadic. run's value is clang -O0's.

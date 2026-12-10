@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // #4252: this caller is cross-linked with the other compiler's callee (object-arms-callee.c): the conditionals' values
 // are clang 23's, at -O0 and at -O2.
 

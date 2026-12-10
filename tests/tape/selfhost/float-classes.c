@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // #4252: the classifications of every floating type, as c_builtin_float_lower_test.c's oracles call them: each x87
 // encoding (zero, denormal, pseudo-denormal, normal, unnormal, infinity, pseudo-infinity, signaling, quiet and pseudo
 // NaNs, each sign) through isnan, isinf, isfinite, signbit, signbitl, isnormal, issubnormal, iszero, issignaling,

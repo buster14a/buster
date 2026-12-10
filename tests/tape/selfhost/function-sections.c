@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // #4252: functions in sections of their own, as main.c puts the checker's code in .text.buster_checker (file-scope
 // assembly that starts the section on a page, then #pragma clang section's text around the functions) and
 // tier1_frame.c puts one function in .text.unlikely.tier1_frame_sort (a section attribute). Calls go both ways between

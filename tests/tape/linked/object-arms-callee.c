@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // #4252: conditionals whose result is an object (a __float128, a long double, a 128-bit integer) after a first arm of a
 // narrower arithmetic type, as c_check_actions.c's `nan ? 0 : check_quad_host(...)`: the first arm is converted on its
 // own path. Integer, float, double, constant and long double first arms; under register pressure; nested. Cross-linked

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // #4251: __DATE__ and __TIME__ under SOURCE_DATE_EPOCH, which clang spells in UTC (tape_test_source_date_epoch sets it).
 long run(long x)
 {
