@@ -18864,7 +18864,8 @@ static uint32_t check_driver_tape_feature(void* context, uint32_t query, const u
         for (uint32_t i = 0; info != NULL && i < info->attributes_length; i += 1)
         {
             const char letter = info->attributes[i];
-            marks |= letter == 'c' || letter == 'U' ? BUSTER_C_TAPE_LIBRARY_PURE : 0u;
+            // ('g' is const but under strict floating-point exceptions, which the full pipeline reads as 'c': rint, #4728.)
+            marks |= letter == 'c' || letter == 'g' || letter == 'U' ? BUSTER_C_TAPE_LIBRARY_PURE : 0u;
             marks |= letter == 'r' ? BUSTER_C_TAPE_LIBRARY_NORETURN : 0u;
             if ((letter == 'p' || letter == 'P' || letter == 's' || letter == 'S') && i + 2u < info->attributes_length && info->attributes[i + 1u] == ':')
             {
@@ -19209,6 +19210,7 @@ static CTapeRequest check_driver_tape_request(const PPOptions* options, const PP
         .stack_clash = predefines_stack_clash(&options->predefines),
         .c23 = options->language.standard >= 2023,
         .c89 = options->language.standard < 1999,
+        .before_c11 = options->language.standard < 2011,
         .gnu_inline = predefines_gnu_inline(&options->predefines, options->language),
         .strict_iso = !options->language.gnu,
         .no_gnu_keywords = !c_language_gnu_keywords(options->language),

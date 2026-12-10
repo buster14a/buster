@@ -359,6 +359,8 @@ struct CTapeRequest
     bool c23;
     bool c89;                        // a standard before C99 (#4251): `restrict` is an identifier, and `inline` is one
                                      // without GNU's keywords, whose line comments a unit with `//` leaves for
+    bool before_c11;                 // a standard before C11 (#4715): u, U and u8 are no encoding prefixes, as clang has
+                                     // them (`u8"a"` is the identifier u8 and a string)
     bool gnu_inline;                 // GNU's inline semantics (-std=gnu89, -fgnu89-inline: predefines_gnu_inline): an
                                      // extern inline definition is the one not emitted, a plain inline one external
     bool strict_iso;                 // -std=cNN without GNU's extensions: `, ## __VA_ARGS__` and main as clang has them there
