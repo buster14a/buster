@@ -10802,7 +10802,8 @@ static bool tape_test_no_builtin(TapeTestPaths* paths, const char* tape_log)
 // Library builtins (#4253): `__builtin_memset` and its kin called as the library function, by the driver, whose
 // library prototypes (CTapeRequest.library_prototype) the path reads them by. The program's functions are its own
 // (the loader resolves no library) and its result clang 23.1's at -O0, at -O2 -fwrapv and under UBSan; each other unit
-// leaves for the reason given: the checks of the library function's call, and the builtins that aren't its call.
+// leaves for the reason given: the checks of the library function's call, and the builtins that aren't its call; a
+// `__builtin_X` clang has no spelling of and a builtin declared again or defined (#4721) leave too.
 static bool tape_test_library_builtins(TapeTestPaths* paths, const char* tape_log)
 {
     static const struct
@@ -10824,6 +10825,11 @@ static bool tape_test_library_builtins(TapeTestPaths* paths, const char* tape_lo
         { "tests/tape/library-builtins/zero-size.c", "a memset call with a zero size", 0 },
         { "tests/tape/library-builtins/absolute.c", "-Wabsolute-value", 0 },
         { "tests/tape/library-builtins/not-called.c", "the address of something that isn't an object", 0 },
+        { "tests/tape/library-builtins/unknown-exit.c", "a name that isn't declared", 0 },
+        { "tests/tape/library-builtins/unknown-library.c", "a name that isn't declared", 0 },
+        { "tests/tape/library-builtins/redeclared.c", "a declaration of a builtin function's name", 0 },
+        { "tests/tape/library-builtins/defined.c", "a declaration of a builtin function's name", 0 },
+        { "tests/tape/library-builtins/spelled-names.c", NULL, 21 },
     };
     bool ok = true;
     for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)

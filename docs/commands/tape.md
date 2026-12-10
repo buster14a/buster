@@ -1256,7 +1256,13 @@ catalog number. A plain compile without one runs none of it:
   declarations' hook). These leave as undeclared names: `alloca` (the frame's room), the returns-twice functions and
   `longjmp` (other builtins: `__builtin_setjmp`'s buffer is five words), and the comparisons (`strcmp`, `strncmp`,
   `memcmp`, `bcmp`, `wcscmp`, `wcsncmp`, `wmemcmp`), which clang folds where it reads both operands, a literal's or a
-  const array's, to -1, 0 or 1, where the library's result is any value of its sign. `test-tape`'s
+  const array's, to -1, 0 or 1, where the library's result is any value of its sign. So does a `__builtin_X` clang has
+  no spelling of, though X is a library builtin (`__builtin_exit`, `__builtin_isalpha`, `__builtin_strtol`: clang's
+  "use of unknown builtin", #4721), which the driver's `__has_builtin` (`C_TAPE_QUERY_HAS_BUILTIN`, clang's answer)
+  tells. A declaration with linkage of a name clang knows as a builtin (`int __builtin_popcount(int);`, a definition
+  of `__builtin_expect`, `int __builtin_strlen;`) leaves too (`tape_cc_builtin_declared`, its name tested for the
+  `__builtin_` spelling first): clang's "conflicting types", "definition of builtin function" or "cannot redeclare
+  builtin function" (wider: a prototype clang finds the builtin's). `test-tape`'s
   `tape_test_library_builtins` runs `tests/tape/library-builtins/` by the driver, whose request has the prototypes.
 
 - **Quiet comparisons** (#4253): `__builtin_isgreater`, `isgreaterequal`, `isless`, `islessequal`,
