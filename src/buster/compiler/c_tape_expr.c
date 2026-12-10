@@ -4049,6 +4049,13 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
             {
                 tape_cc_bail(cc, "a bit builtin of a value that isn't an integer");
             }
+            else if (args->kind == TAPE_VALUE_IMM)
+            {
+                // A constant's count is a constant, as clang folds it (#4252: main_unit_types.c's _Static_asserts).
+                const uint64_t value = (uint64_t)args->imm & (wide ? UINT64_MAX : UINT64_C(0xffffffff));
+                result = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = (int64_t)__builtin_popcountll(value) };
+                args[0].kind = TAPE_VALUE_VOID;
+            }
             else
             {
                 tape_cc_arith_reg(cc, args, cls, wide ? TAPE_CLASS_U64 : TAPE_CLASS_U32);

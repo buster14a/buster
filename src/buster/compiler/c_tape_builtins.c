@@ -266,6 +266,12 @@ static bool tape_builtin_late_taken(uint32_t id)
         case CBUILTIN_ELEMENTWISE_ABS:
         case CBUILTIN_ELEMENTWISE_ADD_SAT:
         case CBUILTIN_ELEMENTWISE_SUB_SAT:
+        case CBUILTIN_FFS:
+        case CBUILTIN_FFSL:
+        case CBUILTIN_FFSLL:
+        case CBUILTIN_PARITY:
+        case CBUILTIN_PARITYL:
+        case CBUILTIN_PARITYLL:
         case CBUILTIN_REDUCE_ADD:
         case CBUILTIN_REDUCE_MUL:
         case CBUILTIN_REDUCE_AND:
@@ -1276,6 +1282,62 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_unpredictable(T
     return result;
 }
 
+static void tape_cc_popcount(TapeCC* cc, uint32_t reg, bool wide);
+
+// __builtin_ffs, ffsl, ffsll, parity, parityl and parityll (#4252: c_builtin_test.c's), of an integer converted to the
+// builtin's int or long. A constant's is a constant, as clang folds it (a _Static_assert's too, ffs's of 0 included);
+// a value's is ffs's bsf, -1 where the value is 0 (cmovz, the flags bsf set), plus 1; parity's population count's low
+// bit (popcnt where the function's target has it, as __builtin_popcount's).
+static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_bits(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc)
+{
+    TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
+    const bool wide = id == CBUILTIN_FFSL || id == CBUILTIN_FFSLL || id == CBUILTIN_PARITYL || id == CBUILTIN_PARITYLL;
+    const bool ffs = id == CBUILTIN_FFS || id == CBUILTIN_FFSL || id == CBUILTIN_FFSLL;
+    const uint32_t cls = argc == 1u ? tape_cc_decay(cc, args) : TAPE_CLASS_VOID;
+    if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER))
+    {
+        tape_cc_bail(cc, "a bit builtin of a value that isn't an integer");
+    }
+    else if (args->kind == TAPE_VALUE_IMM)
+    {
+        const uint64_t value = (uint64_t)args->imm & (wide ? UINT64_MAX : UINT64_C(0xffffffff));
+        const int64_t bits = ffs ? (value == 0 ? 0 : (int64_t)__builtin_ctzll(value) + 1) : (int64_t)(__builtin_popcountll(value) & 1);
+        result = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = bits };
+        args[0].kind = TAPE_VALUE_VOID;
+    }
+    else
+    {
+        tape_cc_arith_reg(cc, args, cls, wide ? TAPE_CLASS_U64 : TAPE_CLASS_U32);
+        const uint32_t reg = args->reg;
+        if (ffs)
+        {
+            const uint32_t minus_one = tape_cc_gp_alloc(cc);
+            tape_x_rr(cc, 0xbc | BUSTER_TAPE_X_0F | (wide ? BUSTER_TAPE_X_W : 0u), reg, reg);
+            tape_x_mov_ri(cc, minus_one, -1, true);
+            tape_x_rr(cc, 0x44 | BUSTER_TAPE_X_0F, reg, minus_one);
+            tape_x_alu_ri(cc, TAPE_ALU_ADD, reg, 1, false);
+            cc->gp_free |= (1u << minus_one) & BUSTER_TAPE_GP_TEMPS;
+        }
+        else
+        {
+            if (cc->function_popcnt)
+            {
+                tape_x_rr(cc, 0xb8 | BUSTER_TAPE_X_F3 | BUSTER_TAPE_X_0F | (wide ? BUSTER_TAPE_X_W : 0u), reg, reg);
+            }
+            else
+            {
+                tape_cc_popcount(cc, reg, wide);
+            }
+            tape_x_alu_ri(cc, TAPE_ALU_AND, reg, 1, false);
+        }
+        result = args[0];
+        result.type = BUSTER_TAPE_T_INT;
+        result.flags = 0;
+        args[0].kind = TAPE_VALUE_VOID;
+    }
+    return result;
+}
+
 // A call of a builtin bound here (tape_cc_builtin): `id` its catalog identity.
 // A leaf's call (#4252): its argument against its prototype as a call's is against its parameter, then its
 // instruction, as clang's code for the builtin computes it on any x86-64:
@@ -1617,6 +1679,14 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_late_call(TapeC
             break;
         case TAPE_BUILTIN_LATE_UNPREDICTABLE:
             result = tape_cc_builtin_unpredictable(cc, args, argc);
+            break;
+        case CBUILTIN_FFS:
+        case CBUILTIN_FFSL:
+        case CBUILTIN_FFSLL:
+        case CBUILTIN_PARITY:
+        case CBUILTIN_PARITYL:
+        case CBUILTIN_PARITYLL:
+            result = tape_cc_builtin_bits(cc, id, args, argc);
             break;
         case CBUILTIN_NONTEMPORAL_STORE:
             result = tape_cc_builtin_nontemporal(cc, args, argc);
