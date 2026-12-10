@@ -6697,6 +6697,13 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
             {
                 tape_cc_bail(cc, "a declaration without a name");
             }
+            else if (__builtin_expect(d.attributes.mode != 0, 0))
+            {
+                // A mode, vector_size or transparent_union on the declarator makes another type, which this reader
+                // doesn't apply (as the specifiers' leave above): `int b __attribute__((mode(QI)))` was an int here,
+                // and an __auto_type's is clang's error (#4866).
+                tape_cc_bail(cc, "a mode or vector_size attribute on a statement expression's declarator");
+            }
             else if (__builtin_expect(cc->bindings[d.name].kind != TAPE_VALUE_NONE, 0) && tape_cc_stmt_expr_again(cc, s, d.name, type))
             {
                 // A name its own block declared already (#4713): it left.
@@ -9033,7 +9040,15 @@ static bool tape_cc_declaration(TapeCC* cc)
         }
         if (__builtin_expect(mode != 0, 0))
         {
-            if ((mode & BUSTER_TAPE_MODE_VECTOR) != 0)
+            if (spec.auto_type != 0 && (mode & (BUSTER_TAPE_MODE_VECTOR | 0xffu)) != 0)
+            {
+                // A mode or a vector_size on __auto_type, among its specifiers or on its declarator: clang's error
+                // ("mode attribute only supported for integer and floating-point types", "invalid vector element
+                // type"), whatever the type it would deduce (#1844's fixtures).
+                tape_cc_bail(cc, "a mode or vector_size attribute on an __auto_type (clang's error)");
+                type = BUSTER_TAPE_T_UNSUPPORTED;
+            }
+            else if ((mode & BUSTER_TAPE_MODE_VECTOR) != 0)
             {
                 type = tape_cc_vector_typedef(cc, type, &spec, &declarator);
                 cls = tape_cc_class(cc, type);
