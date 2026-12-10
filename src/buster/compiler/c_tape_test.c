@@ -12556,7 +12556,7 @@ static bool tape_test_keywords(TapeTestPaths* paths, const char* tape_log)
 }
 
 // A standard before C99 and GNU's inline semantics (#4251): the path takes the commands. Under -std=c89 `restrict` and
-// `inline` are identifiers and a unit with `//` leaves (C89 has no line comments: `4 //* */ 2` is 2 there); under
+// `inline` are identifiers and a unit with `//*` leaves (before a file's first line comment, C89's `4 //* */ 2` is 2); under
 // -std=gnu89 `inline` is a keyword and `restrict` still an identifier. Under GNU's inline semantics (-std=gnu89,
 // -fgnu89-inline) a plain inline definition is external and an extern inline one isn't emitted, C99's the other way
 // round; a later declaration of an extern inline definition's name leaves. Each unit's symbols are read as clang
@@ -12575,8 +12575,8 @@ static bool tape_test_old_standards(TapeTestPaths* paths, const char* tape_log)
         int8_t outer_defined;
     } cases[] = {
         { "C89's identifiers", { "-std=c89", NULL }, "static long restrict = 2;\nlong run(long inline) { return inline + restrict; }\n", NULL, 7, -1, -1 },
-        { "C89's division where C99 has a comment", { "-std=c89", NULL }, "static long a = 4 //* */ 2\n;\nlong run(long x) { return x + a; }\n", "no line comments", 0, -1, -1 },
-        { "C94's too", { "-std=iso9899:199409", NULL }, "long run(long x) { return x; } // done\n", "no line comments", 0, -1, -1 },
+        { "C89's division where C99 has a comment", { "-std=c89", NULL }, "static long a = 4 //* */ 2\n;\nlong run(long x) { return x + a; }\n", "no line comment", 0, -1, -1 },
+        { "C94's line comment, as clang compiles it", { "-std=iso9899:199409", NULL }, "long run(long x) { return x; } // done\n", NULL, 5, -1, -1 },
         { "GNU89's comment", { "-std=gnu89", NULL }, "static long a = 4 //* */ 2\n;\nlong run(long x) { return x + a; }\n", NULL, 9, -1, -1 },
         { "GNU89's restrict, an identifier", { "-std=gnu89", NULL }, "static long restrict = 2;\nlong run(long x) { return x + restrict; }\n", NULL, 7, -1, -1 },
         { "GNU89's inline definitions", { "-std=gnu89", NULL }, BUSTER_TAPE_TEST_INLINE, NULL, 26, 1, 0 },
