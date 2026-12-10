@@ -10123,6 +10123,11 @@ static __attribute__((noinline, cold)) void tape_cc_musttail(TapeCC* cc)
 // are taken above; the return's checks and jump are the same (tape_cc_musttail_return).
 static __attribute__((noinline, cold)) void tape_cc_bracket_musttail(TapeCC* cc)
 {
+    if (!cc->request->c23)
+    {
+        // Before C23 the full pipeline warns on the list itself (#2409): leave where that warning may print.
+        tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_C23_EXTENSIONS, "[[]] attributes are a C23 extension (-Wc23-extensions)");
+    }
     cc->pos += 8;
     tape_cc_musttail_return(cc);
 }

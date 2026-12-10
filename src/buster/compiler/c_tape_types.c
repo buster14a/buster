@@ -2218,6 +2218,11 @@ static __attribute__((noinline, cold)) bool tape_cc_ident_is(const TapeCC* cc, u
 // function's parameters, after an array suffix, between specifiers or parameters, where the path leaves above.
 static __attribute__((noinline, cold)) void tape_cc_bracket_weakref(TapeCC* cc, TapeAttributes* attributes)
 {
+    if (!cc->request->c23)
+    {
+        // Before C23 the full pipeline warns on the list itself (#2409): leave where that warning may print.
+        tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_C23_EXTENSIONS, "[[]] attributes are a C23 extension (-Wc23-extensions)");
+    }
     bool named = false;
     if (BUSTER_TAPE_STREAM)
     {
