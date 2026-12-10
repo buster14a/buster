@@ -451,6 +451,7 @@ static int c_tape_compile_cached(const CTapeRequest* request, const char* output
                 front_opened = tape_front_open_cached(&tape, &cache->arena, request, cache, &plan, false, 0u, UINT32_MAX);
                 if (front_opened)
                 {
+                    tape_cc_flush_dirty(cache);
                     // Slice main file at byte 0 to run only <built-in> + <command line> and capture root snap[0].
                     uint8_t saved0 = 0;
                     tape_front_preamble_slice_begin(&tape, 0u, 0u, &saved0);

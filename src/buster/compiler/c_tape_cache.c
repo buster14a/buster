@@ -215,6 +215,8 @@ struct TapePreambleSnap
     uint32_t front_predef_slots_off;
     uint32_t front_predef_bloom_off;
     uint32_t front_info_to_cache_off;
+    uint32_t front_info_path_cap;
+    uint32_t front_info_paths_off;
 
     // TapeCC summary.
     uint32_t cc_type_count;
@@ -646,14 +648,16 @@ typedef struct TapeDeclExtGlobal TapeDeclExtGlobal;
 struct TapeDeclExtGlobal
 {
     uint32_t slot;          // index in decl's need_lids[]
-    uint32_t sym_flags;     // expected obj->syms[sym].flags & ~BUSTER_TAPE_SYM_REFERENCED
+    uint32_t sym_flags;     // expected (flags & ~REFERENCED) | (extra_flags << 8)
+    uint32_t post_sym_flags; // resulting (flags & ~REFERENCED) | (extra_flags << 8) after slice
+    uint32_t pad;
     uint64_t val_type_sig;  // 64-bit structural fingerprint of TapeValue.type
     uint64_t sym_type_sig;  // 64-bit structural fingerprint of TapeObjSym.type
     uint8_t val_kind;       // TAPE_VALUE_GLOBAL / GLOBAL_GOT / TLS
     uint8_t val_flags;      // expected TapeValue.flags
     uint8_t sym_calls;      // expected obj->sym_calls[sym]
     uint8_t mark_referenced; // 1 if slice referenced this external sym
-    uint32_t pad;
+    uint32_t pad2;
 };
 
 typedef struct TapeDeclTextReloc TapeDeclTextReloc;
@@ -1032,10 +1036,16 @@ struct CTapeLaneCache
     // Persistent lane-private inline assembly template cache (zero pages faulted when unused, #4637).
     TapeAsmCache* asm_cache;
 
-    // Deferred differential TapeIdents reset state for consecutive units restoring the same snapshot (#4638).
+    // Deferred differential TapeIdents & TapeCC reset state for multi-TU lane reuse (#4638).
     uint32_t dirty_ident_count;
     uint32_t dirty_ident_cap;
     uint32_t dirty_snap_idx;
+    uint32_t cc_dirty_id_n;
+    uint32_t cc_dirty_type_count;
+    uint32_t cc_dirty_enum_type_count;
+    uint32_t cc_dirty_sym_count;
+    uint32_t cc_dirty_member_buckets;
+    uint32_t cc_dirty_sec_used[9];
 };
 
 static inline uint32_t tape_cache_slice_bucket(uint32_t cf_idx, uint32_t start_offset, uint32_t start_cond_sig)

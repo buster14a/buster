@@ -20280,7 +20280,11 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         parsed = driver_read_stdin(read_arena, &options.stdin_source);
         options.stdin_ready = parsed;
     }
-    if (reserved && sources_wanted && parsed)
+    // On single-lane multi-file `-c` compiles (--lanes 1), skip the upfront per-file stat() sweep:
+    // c_tape_compile_cached opens with O_NONBLOCK + fstat() directly (regular files compile in one open;
+    // non-regular files fall back cleanly to driver_read_nonregular inside the legacy preprocessor, #4637).
+    const bool defer_streams = emit_object && !link && input_count > 1u && lanes->lanes == 1u && stdin_count == 0u;
+    if (reserved && sources_wanted && parsed && !defer_streams)
     {
         parsed = driver_cache_streams(read_arena, inputs, input_kinds, input_count, &options);
     }

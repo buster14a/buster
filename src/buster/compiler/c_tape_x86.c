@@ -1091,6 +1091,7 @@ struct TapeCC
     uint32_t function_features;
     uint64_t function_target;
     bool target_calls;         // a function has a target attribute: calls are looked at (tape_cc_target_call)
+    bool sym_targets_used;     // tape_cc_target_record wrote to sym_targets[] (avoids per-unit memset, #4638)
     // Constant expressions' addresses whose offsets pass 32 bits (TAPE_VALUE_ADDR_WIDE, #3820): each offset, and the
     // count its value names; the one tape_cc_constant hands to the static initializer that takes it; and the
     // initializers' relocations of them, {offset: the relocation's index in its section's, sym: the section, addend:
@@ -1346,6 +1347,10 @@ struct TapeCC
     uint32_t decl_rec_ridx;
     bool decl_rec_active;
     uint64_t typedef_bloom[64]; // 4096-bit monotonic L1D bloom filter of file-scope typedef name hashes
+#endif
+#if BUSTER_TAPE_CACHE
+    uint32_t census_marked_count;
+    uint32_t census_marked[12]; // exact ids marked with BUSTER_TAPE_CENSUS_SPECIAL for O(1) cached reset (#4638)
 #endif
     // The fixed tables of the fields above (asm labels, forward enums and typedefs, static locals, dotted labels, the
     // target cache, wide offsets, checked calls), here so that a unit that uses none of them writes no page of them:
