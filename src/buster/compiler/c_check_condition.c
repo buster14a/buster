@@ -1511,10 +1511,61 @@ static void check_condition_addresses(CheckInputReader* reader, const uint32_t* 
     arena_pop_to(reader->scratch, mark);
 }
 
+// A direct call at `token` of `declaration`, declared with the error or warning attribute (#4744): clang's
+// error (or -Wattribute-warning) at the callee, given only where an object is emitted. A call through a
+// dereference or in an unevaluated operand is no such call, as clang's checker has it there.
+static void check_condition_attribute_call(CheckInputReader* reader, uint32_t token, uint32_t declaration)
+{
+    if (reader->pp->options.diagnose_error_attributes && check_condition_callee(reader->parser, token) &&
+        !check_condition_unevaluated(reader->parser, token))
+    {
+        const CheckInputAttributes* attributes = check_input_attributes_at(reader->output, declaration);
+        const CheckInputAttribute* error = attributes != NULL ? check_input_attribute_of(attributes, CHECK_ATTRIBUTE_ERROR) : NULL;
+        const CheckInputAttribute* warning = error == NULL && attributes != NULL ? check_input_attribute_of(attributes, CHECK_ATTRIBUTE_WARNING) : NULL;
+        const CheckInputAttribute* attribute = error != NULL ? error : warning;
+        if (error != NULL)
+        {
+            char* text = BUSTER_ARENA_PUSH_ARRAY(reader->arena, char, attribute->text.length + 1);
+            reader->output->resource |= text == NULL;
+            if (text != NULL)
+            {
+                memcpy(text, attribute->text.pointer, attribute->text.length);
+                text[attribute->text.length] = 0;
+                const uint32_t before = reader->output->report_count;
+                check_input_report(reader, token, CHECK_INPUT_ERROR_ATTRIBUTE_CALL);
+                if (reader->output->report_count > before)
+                {
+                    CheckInputReport* report = reader->output->reports + before;
+                    report->value = (uint64_t)(uintptr_t)text;
+                    report->subject = declaration + 1;
+                }
+            }
+        }
+        else if (warning != NULL)
+        {
+            const CheckWarningEvent event =
+            {
+                .id = CHECK_WARNING_ID_ATTRIBUTE_WARNING,
+                .kind = CHECK_WARNING_EVENT_ATTRIBUTE_WARNING,
+                .token = token,
+                .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+                .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+                .completion = token + 1,
+                .payload = { .name = reader->parser->tokens.names[declaration], .token = attribute->argument_first, .data = 0 },
+            };
+            check_input_warning_event(reader, &event, NULL, 0);
+        }
+    }
+}
+
 // A use at `token` of `declaration`, whose mark (check_input_condition_uses) has bit 0 where it has conditions and bit 1
 // where a parameter of it has pass_object_size: whether its address error is check_condition_addresses' to decide.
 static bool check_condition_use_at(CheckInputReader* reader, uint32_t token, uint32_t declaration, uint8_t mark)
 {
+    if ((mark & 4u) != 0)
+    {
+        check_condition_attribute_call(reader, token, declaration);
+    }
     const bool restricted = (mark & 1u) != 0 && check_condition_use(reader, token, check_condition_declaration(reader->output, declaration));
     const bool sized = (mark & 2u) != 0 && !check_condition_callee(reader->parser, token) && !check_condition_unevaluated(reader->parser, token);
     return restricted || sized;
@@ -1551,7 +1602,8 @@ static void check_input_condition_uses(CheckInputReader* reader)
         // The function declarations with a pass_object_size parameter (CheckInputAttributes.object_sizes), not an
         // overloadable one's, whose address is resolved among its candidates (check_overload_address): bit 1.
         const CheckSparseWide all = input->attributes;
-        for (uint32_t first = reader->object_size_declarations ? check_input_attributed_next(all, 0, count) : count; first < count;
+        const bool diagnose_attributes = reader->pp->options.diagnose_error_attributes;
+        for (uint32_t first = reader->object_size_declarations || diagnose_attributes ? check_input_attributed_next(all, 0, count) : count; first < count;
              first = check_input_attributed_next(all, first + 16, count))
         {
             for (uint32_t selected = check_input_attributed_group(all, first, count); selected != 0; selected &= selected - 1)
@@ -1561,6 +1613,12 @@ static void check_input_condition_uses(CheckInputReader* reader)
                 const bool sized = attributes != NULL && attributes->object_sizes != NULL &&
                                    (check_input_overload_flags(attributes) & BUSTER_CHECK_OVERLOADABLE) == 0;
                 marked[declaration] |= sized ? 2u : 0u;
+                // A declaration with the error or warning attribute (#4744): bit 2, diagnosed at its direct calls.
+                const bool diagnosed = diagnose_attributes && attributes != NULL &&
+                                       (check_input_attribute_of(attributes, CHECK_ATTRIBUTE_ERROR) != NULL ||
+                                        check_input_attribute_of(attributes, CHECK_ATTRIBUTE_WARNING) != NULL) &&
+                                       (check_input_overload_flags(attributes) & BUSTER_CHECK_OVERLOADABLE) == 0;
+                marked[declaration] |= diagnosed ? 4u : 0u;
             }
         }
         const bool vector = BUSTER_VECTOR_PATH(!parser->options.scalar) && count <= INT32_MAX;
