@@ -3140,7 +3140,13 @@ static __attribute__((noinline, cold)) void tape_cc_init_range(TapeCC* cc, TapeI
     uint64_t sub_offset;
     tape_cc_init_cursor(cc, f, &sub_type, &sub_offset);
     const uint32_t sub_class = tape_cc_class(cc, sub_type);
-    if (!target->is_static || sub_class == TAPE_CLASS_RECORD || sub_class == TAPE_CLASS_ARRAY || tape_cc_peek(cc, 0) == TAPE_LBRACE)
+    // A GNU range designator where -Wgnu, -Wgnu-designator or -pedantic turns its warning on (#4648): the -Wall
+    // variant leaves (the plain unit writes it, as the full pipeline is silent there under -Wpedantic).
+    if ((cc->request->wall_families & BUSTER_C_TAPE_WALL_GNU_RANGE) != 0 && !cc->request->quiet)
+    {
+        tape_cc_bail(cc, "a GNU range designator (-Wgnu-designator)");
+    }
+    else if (!target->is_static || sub_class == TAPE_CLASS_RECORD || sub_class == TAPE_CLASS_ARRAY || tape_cc_peek(cc, 0) == TAPE_LBRACE)
     {
         tape_cc_bail(cc, "a range designator of something but a static object's scalars");
     }

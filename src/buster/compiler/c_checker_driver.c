@@ -18175,14 +18175,114 @@ typedef enum CheckDriverWarm
 //   -Wpedantic, -pedantic and -pedantic-errors (#4648), whose warnings the -Wall variant leaves for where the plain unit
 //       doesn't (BUSTER_C_TAPE_WALL_PEDANTIC), and -Wformat=2 and -Wformat-nonliteral, a format that isn't a literal
 //       (BUSTER_C_TAPE_WALL_FORMAT_NONLITERAL);
+//   -WNAME and -Werror=NAME of more groups neither holds (#4648, check_driver_tape_taken): ones the full pipeline
+//       implements and prints for, whose shapes the plain unit already leaves for (a default warning of its own) or
+//       its variant checks with a family bit, probe-verified against clang and the full pipeline;
+//   the driver options with a value (-Wframe-larger-than= and its kin, #4648): the full pipeline takes them and
+//       prints nothing for any of them (they have no consumer there), so the path's writing is what it would do.
 //
-// Any other (-Weverything, -WNAME of a group neither holds, an unknown one) leaves the command to the full pipeline.
+// Any other (-Weverything, which turns on families the path has no check for - the conversion family's, above all -
+// -WNAME of a group neither holds nor is taken, an unknown one) leaves the command to the full pipeline, as do the
+// unimplemented families (pp_warning_options_supported's error), which no taken name is one of.
+// -Wsystem-headers likewise stays out (#4648): it unsuppresses -Wgcc-compat in clang's own headers (mm_malloc.h's
+// attributes after a declarator), whose shapes the path has no check for yet - a differential over tests/ differs
+// on tests/peak-rss.c alone under it, by those 8 warnings. It needs that check first.
 typedef enum CheckDriverTapeWarnings
 {
     CHECK_DRIVER_TAPE_WARNINGS_NONE,
     CHECK_DRIVER_TAPE_WARNINGS_PLAIN,
     CHECK_DRIVER_TAPE_WARNINGS_ALL,
 } CheckDriverTapeWarnings;
+
+// More groups neither -Wall nor -Wextra holds that the path takes (#4648), by name without their -W: each is one the
+// full pipeline implements and prints for (probed against clang 23.1.5 and --no-tape, per name and per shape), and
+// whose shapes the plain unit already leaves for or the -Wall variant checks with a family bit (check_driver_tape_families).
+// Not here, deliberately: -Weverything (the conversion family's shapes among others have no check); -Wnon-gcc,
+// -Wimplicit-float-conversion, -Wimplicit-int-float-conversion, -Wimplicit-const-int-float-conversion, -Wdouble-promotion,
+// -Wmissing-variable-declarations and -Wassign-enum (conversions and missing declarations the path writes silently);
+// -Wshift-sign-overflow (no check); -Wformat-signedness (a consumer the path has no check for); -Wbool-conversion,
+// -Wpointer-bool-conversion, -Wconstant-logical-operand, -Wenum-float-conversion, -Wanon-enum-enum-conversion,
+// -Wunreachable-code, -Wmissing-declarations and -Wmissing-prototypes' kin (no shape the full pipeline prints for, or
+// its unsupported error); and every pp_warning_unimplemented family, whose error stays the full pipeline's.
+static bool check_driver_tape_taken(const char* name)
+{
+    static const char* const taken[] = {
+        "address",
+        "address-of-packed-member",
+        "array-bounds",
+        "bitfield-constant-conversion",
+        "braced-scalar-init",
+        "c23-extensions",
+        "c99-designator",
+        "c99-extensions",
+        "compare-distinct-pointer-types",
+        "constant-conversion",
+        "dangling-else",
+        "deprecated-attributes",
+        "deprecated-declarations",
+        "duplicate-decl-specifier",
+        "empty-body",
+        "enum-compare-conditional",
+        "enum-conversion",
+        "enum-enum-conversion",
+        "excess-initializers",
+        "extern-initializer",
+        "format-security",
+        "four-char-constants",
+        "gnu",
+        "gnu-designator",
+        "gnu-empty-struct",
+        "gnu-union-cast",
+        "ignored-attributes",
+        "implicit-enum-enum-cast",
+        "implicit-function-declaration",
+        "incompatible-function-pointer-types",
+        "incompatible-pointer-types",
+        "int-conversion",
+        "int-to-pointer-cast",
+        "integer-overflow",
+        "initializer-overrides",
+        "logical-not-parentheses",
+        "main",
+        "main-return-type",
+        "many-braces-around-scalar-init",
+        "memset-transposed-args",
+        "missing-format-attribute",
+        "most",
+        "multichar",
+        "null-dereference",
+        "override-init",
+        "parentheses",
+        "pointer-to-enum-cast",
+        "pointer-to-int-cast",
+        "return-stack-address",
+        "sequence-point",
+        "single-bit-bitfield-constant-conversion",
+        "sizeof-array-decay",
+        "sizeof-array-div",
+        "sizeof-pointer-div",
+        "sizeof-pointer-memaccess",
+        "string-compare",
+        "suspicious-memaccess",
+        "switch",
+        "tautological-compare",
+        "tautological-constant-compare",
+        "tautological-constant-out-of-range-compare",
+        "unsequenced",
+        "unused-comparison",
+        "unused-local-typedefs",
+        "unused-result",
+        "unused-value",
+        "void-pointer-to-enum-cast",
+        "void-pointer-to-int-cast",
+    };
+    bool found = false;
+    for (uint32_t i = 0; !found && i < sizeof(taken) / sizeof(taken[0]); i += 1)
+    {
+        found = strcmp(name, taken[i]) == 0;
+    }
+    return found;
+}
 
 static CheckDriverTapeWarnings check_driver_tape_warnings(const PPOptions* options)
 {
@@ -18213,9 +18313,17 @@ static CheckDriverTapeWarnings check_driver_tape_warnings(const PPOptions* optio
         // -Wformat-nonliteral with its check of a format that isn't a literal.
         const bool pedantic = strcmp(option, "-Wpedantic") == 0 || strcmp(option, "-pedantic") == 0 || strcmp(option, "-pedantic-errors") == 0 ||
                               strcmp(option, "-Wformat=2") == 0 || strcmp(option, "-Wformat-nonliteral") == 0;
-        taken = taken && (w || controls || spelled_extra || pedantic || (known && ((group && parsed.negative) || (error && parsed.negative) || held_all || held_extra)));
+        // A driver option with a value (#4648): -Wframe-larger-than= and its kin (pp_warning_driver_option's prefixes),
+        // never a transport option (-Wa, -Wp, -Wl), whose value has another consumer. The full pipeline prints nothing
+        // for any of them, whatever the value.
+        const bool driver_value = pp_warning_driver_option(option) && !pp_warning_transport(option);
+        // A taken group neither -Wall nor -Wextra holds (#4648): -WNAME or -Werror=NAME, implemented (never an
+        // unimplemented family, whose error stays the full pipeline's).
+        const bool listed = raises && pp_warning_unimplemented_index(parsed.name) == UINT32_MAX && check_driver_tape_taken(parsed.name);
+        taken = taken && (w || controls || spelled_extra || pedantic || driver_value ||
+                          (known && ((group && parsed.negative) || (error && parsed.negative) || held_all || held_extra || listed)));
         quiet = quiet || w;
-        on_all = on_all || held_all || pedantic;
+        on_all = on_all || held_all || pedantic || listed;
         on_extra = on_extra || held_extra || spelled_extra;
         named_error = named_error || (error && !parsed.negative);
     }
@@ -18256,6 +18364,7 @@ static uint32_t check_driver_tape_families(const PPOptions* options)
         { BUSTER_C_TAPE_WALL_PEDANTIC, CHECK_WARNING_ID_NONSTANDARD_ESCAPE },
         { BUSTER_C_TAPE_WALL_PEDANTIC, CHECK_WARNING_ID_ZERO_LENGTH_ARRAY },
         { BUSTER_C_TAPE_WALL_PEDANTIC, CHECK_WARNING_ID_GNU_EMPTY_STRUCT },
+        { BUSTER_C_TAPE_WALL_GNU_RANGE, CHECK_WARNING_ID_GNU_ARRAY_RANGE },
         { BUSTER_C_TAPE_WALL_FORMAT_NONLITERAL, CHECK_WARNING_ID_FORMAT_NONLITERAL },
         { BUSTER_C_TAPE_WALL_FORMAT_NONLITERAL, CHECK_WARNING_ID_MISSING_FORMAT_ATTRIBUTE },
     };
