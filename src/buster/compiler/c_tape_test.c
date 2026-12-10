@@ -3592,6 +3592,48 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x) __attribute__((stdcall));\nlong run(long x)\n{\n    return x;\n}\n",
     },
     {
+        .name = "a _Static_assert with no message before C23 (-Wc23-extensions, #4744)",
+        .source = "_Static_assert(1, \"ok\");\n_Static_assert(1);\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a _Static_assert with no message before C23 (-Wc23-extensions)",
+        .loud = true,
+    },
+    {
+        .name = "a qualifier on a function type (-Wignored-qualifiers, #4744)",
+        .source = "typedef long F(long);\ntypedef const F G;\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a qualifier on a function type (-Wignored-qualifiers)",
+        .loud = true,
+    },
+    {
+        .name = "a packed attribute on an object (-Wignored-attributes, #4744)",
+        .source = "long __attribute__((packed)) value = 3;\nlong run(long x)\n{\n    return x + value;\n}\n",
+        .reason = "a packed attribute on something that isn't a record or a member (-Wignored-attributes)",
+        .loud = true,
+    },
+    {
+        .name = "a packed attribute on a parameter (-Wignored-attributes, #4744)",
+        .source = "static long take(long __attribute__((packed)) p)\n{\n    return p;\n}\nlong run(long x)\n{\n    return take(x);\n}\n",
+        .reason = "a packed attribute on something that isn't a record or a member (-Wignored-attributes)",
+        .loud = true,
+    },
+    {
+        .name = "a declaration after a label before C23 (-Wc23-extensions, #4744)",
+        .source = "long run(long x)\n{\n    goto done;\ndone:\n    long y = x + 1;\n    return y;\n}\n",
+        .reason = "a declaration after a label (-Wc23-extensions)",
+        .loud = true,
+    },
+    {
+        .name = "a declaration after a case before C23 (-Wc23-extensions, #4744)",
+        .source = "long run(long x)\n{\n    switch (x)\n    {\n    case 1:\n        long y = x + 1;\n        return y;\n    default:\n        return x;\n    }\n}\n",
+        .reason = "a declaration after a label (-Wc23-extensions)",
+        .loud = true,
+    },
+    {
+        .name = "a label at a compound's end before C23 (-Wc23-extensions, #4744)",
+        .source = "static void finish(long x)\n{\n    if (x == 0)\n    {\n        return;\n    }\ndone:\n}\nlong run(long x)\n{\n    finish(x);\n    return x;\n}\n",
+        .reason = "a label at the end of a compound statement (-Wc23-extensions)",
+        .loud = true,
+    },
+    {
         .name = "a null pointer constant for a nonnull parameter (-Wnonnull)",
         .source = "static long first(long a, long* p) __attribute__((nonnull(2)));\nstatic long first(long a, long* p)\n{\n    return a + (p != 0);\n}\nlong run(long x)\n{\n    return first(x, 0);\n}\n",
         .loud = true,
