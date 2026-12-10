@@ -1163,7 +1163,9 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   only unnamed bit-fields or padding passes its second alone in its class's
   next register, also past the registers; and a record with a flexible array
   member (a union's, or a struct ending with such a struct) is memory's.
-  (`va_arg` of a record whose first eightbyte has no class leaves.)
+  `va_arg` of one whose first eightbyte has no class fetches the second alone from its class's save area, at its
+  offset in a temporary, as clang 23 does (#4252, part 16: `c_builtin_varargs_lower_test.c`'s `CBuiltinVaTestHigh`, in
+  `main_unit_backend.c`); a record of no class at all leaves.
   The packed-record inputs (#4696, #4697) lay out packed and `#pragma pack(1)`
   records with zero-width bit-fields, which round the next member up to
   their type's alignment there too, and pass and return records that hold
@@ -2518,9 +2520,14 @@ is one test where the code is hot, without a branch inside, and a cold function 
   or result convert each operand to the result's class (an integer whose values all fit it) in a slot of 16 bytes and
   run in fixed registers, every value spilled as for a call (`tape_cc_overflow_wide`, cold): adc or sbb and the
   overflow or carry; for a product, the magnitudes' unsigned product, which doesn't fit where both high halves are
-  nonzero or a cross product's high half or the sum's carry is, and with its sign again for a signed one. A narrower
-  result and operands of the other signedness, which need more than 128 bits, leave, and so does a typed builtin of a
-  128-bit operand. `tests/tape/selfhost/wide-conditional.c` and `overflow-wide.c` run them at their edges.
+  nonzero or a cross product's high half or the sum's carry is, and with its sign again for a signed one. Operands of
+  both signednesses beside a 128-bit one and `_BitInt` operands, which need more than 128 bits, are
+  `tape_cc_overflow_general`'s (part 16: `c_builtin_lower_test.c`'s matrix, in `main_unit_backend.c`): each operand as
+  an `__int128` or `unsigned __int128` by its own signedness, the exact result in 192 bits (a sum's or difference's of
+  the operands extended, a product's from the magnitudes' with their sign), which fits where the result's bits
+  extended by its signedness are the 192 (a signed result's) or none past them is set (an unsigned one's). A typed
+  builtin of a 128-bit operand leaves. `tests/tape/selfhost/wide-conditional.c`, `overflow-wide.c` and
+  `overflow-matrix.c` run them at their edges.
 - **A conditional's object result after a narrower first arm** (#4252, `tape_cc_arm_join_widened`, cold;
   `c_check_actions.c`'s `nan ? 0 : check_quad_host(...)`): where the result is an object (a `__float128`, a `long
   double` or a 128-bit integer) and the first arm is of a narrower arithmetic type, which waits in its own register, the

@@ -3563,7 +3563,7 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
 }
 
 // va_arg(ap, type): the next argument as an object in memory. `ap` is the top value.
-// va_arg of a record passed in registers (two eightbytes at most, each INTEGER or SSE): from the register save area
+// va_arg of a record passed in registers (two eightbytes at most, each INTEGER or SSE, or a first of no class): from the register save area
 // while the registers it needs are left there (each eightbyte from its own class's area), else from the overflow
 // area; either way into a temporary, which becomes the value.
 static __attribute__((noinline, cold)) void tape_cc_va_arg_record(TapeCC* cc, TapeValue* ap, uint32_t type)
@@ -3594,17 +3594,22 @@ static __attribute__((noinline, cold)) void tape_cc_va_arg_record(TapeCC* cc, Ta
         overflow = tape_cc_jump_if(cc, TAPE_CC_A, overflow);
     }
     tape_x_rb(cc, 0x8b | BUSTER_TAPE_X_W, reg, list, 16);
+    // (An eightbyte of no class, a first one's, #4252: clang fetches the second alone, at its offset in the record, and
+    // leaves the first's bytes, padding, as they were; from the overflow area both come, the record's extent.)
     for (uint32_t i = 0; i < eightbytes; i += 1)
     {
-        // r11 = save area + the class's offset; the eightbyte through it to the slot; the offset moves on.
-        const bool sse = classes[i] == BUSTER_TAPE_ABI_SSE;
-        const int32_t offset_at = sse ? 4 : 0;
-        tape_x_rb(cc, 0x8b, TAPE_R11, list, offset_at);
-        tape_x_rr(cc, 0x03 | BUSTER_TAPE_X_W, TAPE_R11, reg);
-        tape_x_rb(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, TAPE_R11, 0);
-        tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, slot + 8 * (int32_t)i);
-        const TapeValue counter = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IND, .reg = (uint8_t)list, .disp = offset_at };
-        tape_x_alu_mi(cc, TAPE_ALU_ADD, &counter, sse ? 16 : 8, 4);
+        if (classes[i] != 0)
+        {
+            // r11 = save area + the class's offset; the eightbyte through it to the slot; the offset moves on.
+            const bool sse = classes[i] == BUSTER_TAPE_ABI_SSE;
+            const int32_t offset_at = sse ? 4 : 0;
+            tape_x_rb(cc, 0x8b, TAPE_R11, list, offset_at);
+            tape_x_rr(cc, 0x03 | BUSTER_TAPE_X_W, TAPE_R11, reg);
+            tape_x_rb(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, TAPE_R11, 0);
+            tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, slot + 8 * (int32_t)i);
+            const TapeValue counter = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IND, .reg = (uint8_t)list, .disp = offset_at };
+            tape_x_alu_mi(cc, TAPE_ALU_ADD, &counter, sse ? 16 : 8, 4);
+        }
     }
     const uint32_t done = tape_cc_jump(cc, 0);
     tape_cc_patch_chain(cc, overflow, tape_cc_here(cc));
@@ -3658,10 +3663,11 @@ static void tape_cc_va_arg(TapeCC* cc, TapeValue* ap, uint32_t type)
         tape_cc_bail(cc, "va_arg of a type the path doesn't fetch (a vector, a record whose classes the path doesn't decide)");
     }
     else if (cls == TAPE_CLASS_RECORD && cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].abi != BUSTER_TAPE_ABI_MEMORY &&
-             tape_abi_eightbyte(cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].abi, 0) == 0)
+             tape_abi_eightbyte(cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].abi, 0) == 0 && tape_abi_eightbyte(cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].abi, 1) == 0)
     {
-        // (An eightbyte of no class first, #4694, #4698: clang fetches the second alone, or nothing. Rare.)
-        tape_cc_bail(cc, "va_arg of a record whose first eightbyte has no class");
+        // (A record of no class, #4694: clang fetches nothing. Rare. One whose first eightbyte alone has none is
+        // tape_cc_va_arg_record's, #4252.)
+        tape_cc_bail(cc, "va_arg of a record of no class");
     }
     else if ((cls == TAPE_CLASS_RECORD && cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].abi != BUSTER_TAPE_ABI_MEMORY) || tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE128))
     {
