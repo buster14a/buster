@@ -2063,7 +2063,14 @@ is one test where the code is hot, without a branch inside, and a cold function 
   or a floating type; an object-like macro's body right after its name (`-Wc99-extensions`, the front's #define);
   a `#pragma pack(push)` open at the unit's end (`-Wpragma-pack`); a `void` parameter beside others; `...` without a
   comma before it; an array of an incomplete element (an array without its size among them); a `nonnull` index past
-  a non-variadic function's parameters.
+  a non-variadic function's parameters; a message-less `_Static_assert` before C23 (`-Wc23-extensions`,
+  `tape_cc_static_assertion_end`), a const or volatile on a function type (`-Wignored-qualifiers`,
+  `tape_cc_spec_type`), a `packed` attribute on an object, a typedef, a parameter, a local or a function
+  (`-Wignored-attributes`, `tape_cc_attribute_subject`: a record's and a member's keep the path's), and a
+  declaration after a case, default or goto label or a label at a compound's end before C23 (`-Wc23-extensions`,
+  `tape_cc_label_followed`); each leaves where the command can print its family (`tape_cc_bail_quiet`'s
+  `BUSTER_C_TAPE_QUIET_*`, #4744) and stays where it turns that family off (`-w`, `-Wno-everything`, a `-Wno-` of
+  the group), the full pipeline's warnings.
 - **Statements and operators**: a switch on a value known to be 0 or 1 (`-Wswitch-bool`: the condition's truth shape
   or a `_Bool`), a pointer's compound assignment of anything but an integer added or subtracted (`p -= q`; a 128-bit
   integer is an index narrowed to 64 bits, as clang has it, #4205), and a pointer given to any object's compound
