@@ -890,7 +890,9 @@ static uint32_t check_typo_search(CheckInputReader* reader, CheckTypoScope* scop
                 best = near && distance < best ? distance : best;
             }
         }
-        const bool unique = best != UINT32_MAX && ties == 1 && length / best >= 3 && best_taken;
+        // A keyword spelled as the name (`inline` in c89, which clang offers unconditionally) is the nearest at distance 0:
+        // clang takes it as the best and then corrects nothing (#4739).
+        const bool unique = best != UINT32_MAX && best != 0 && ties == 1 && length / best >= 3 && best_taken;
         const bool keyword = unique && best_at == BUSTER_CHECK_NONE;
         const uint8_t source = unique && !keyword ? scope->sources[best_at] : CHECK_TYPO_BINDING;
         const uint32_t event = unique && !keyword && source == CHECK_TYPO_BINDING ? scope->events[best_at] : BUSTER_CHECK_NONE;

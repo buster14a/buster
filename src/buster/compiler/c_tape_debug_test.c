@@ -1899,6 +1899,9 @@ static int tape_debug_compile(const TapeTestPaths* paths, uint32_t window_tokens
     const CTapeRequest request = {
         .input_path = paths->source,
         .output_path = paths->object,
+        .directories = tape_test_directories,
+        .directory_count = tape_test_directory_count,
+        .directory_system = tape_test_directory_system,
         .predefines_text = "",
         .predefines_length = 0,
         .pic = false,

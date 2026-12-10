@@ -33,9 +33,10 @@ struct CheckCommonCandidates
 static const uint8_t check_common_candidate_classes[128] =
 {
     [CHECK_OP_NOT] = 1u << CHECK_COMMON_CANDIDATE_REACH,
-    // A pointer's step by a constant past the last possible element (#4526): + and - and their assignments.
-    [CHECK_OP_ADD] = 1u << CHECK_COMMON_CANDIDATE_REACH,
-    [CHECK_OP_SUBTRACT] = 1u << CHECK_COMMON_CANDIDATE_REACH,
+    // A pointer's step by a constant past the last possible element (#4526): + and - and their assignments. A returned
+    // step of a local array, which decays in the arithmetic itself (#4668), too.
+    [CHECK_OP_ADD] = (1u << CHECK_COMMON_CANDIDATE_REACH) | (1u << CHECK_COMMON_CANDIDATE_RETURN),
+    [CHECK_OP_SUBTRACT] = (1u << CHECK_COMMON_CANDIDATE_REACH) | (1u << CHECK_COMMON_CANDIDATE_RETURN),
     [CHECK_OP_ADD_ASSIGN] = 1u << CHECK_COMMON_CANDIDATE_REACH,
     [CHECK_OP_SUBTRACT_ASSIGN] = 1u << CHECK_COMMON_CANDIDATE_REACH,
     [CHECK_OP_DIVIDE] = 1u << CHECK_COMMON_CANDIDATE_REACH,
