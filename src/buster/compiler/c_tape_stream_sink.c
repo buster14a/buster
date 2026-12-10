@@ -107,7 +107,7 @@
 // A local's number in its binding: TapeValue.sym's bits past the generator's own (BUSTER_TAPE_LOCAL_*), plus one, so
 // that a temporary's slot (sym 0, tape_cc_spill_value) is no local.
 #define BUSTER_TAPE_STREAM_LOCAL_SHIFT 8u
-_Static_assert((BUSTER_TAPE_LOCAL_REGISTER | BUSTER_TAPE_LOCAL_ARRAY_PARAM | BUSTER_TAPE_LOCAL_CONST_ZERO | BUSTER_TAPE_LOCAL_CONST_KNOWN | BUSTER_TAPE_LOCAL_PARAM) < (1u << BUSTER_TAPE_STREAM_LOCAL_SHIFT), "a local's number is past the binding's own bits");
+_Static_assert((BUSTER_TAPE_LOCAL_REGISTER | BUSTER_TAPE_LOCAL_ARRAY_PARAM | BUSTER_TAPE_LOCAL_CONST_ZERO | BUSTER_TAPE_LOCAL_CONST_KNOWN | BUSTER_TAPE_LOCAL_PARAM | BUSTER_TAPE_LOCAL_CONST_FOLDED) < (1u << BUSTER_TAPE_STREAM_LOCAL_SHIFT), "a local's number is past the binding's own bits");
 #define BUSTER_TAPE_STREAM_FUNCTION_LOCALS ((UINT32_C(1) << (32u - BUSTER_TAPE_STREAM_LOCAL_SHIFT)) - 2u)
 
 // A function's `&&`, `||` and `?:` between their arrival and their reduction, and the operators of one truth.

@@ -1,4 +1,10 @@
     {
+        .name = "defined(NAME) and defined NAME beside a macro of nothing, and an #else after a comment: the path's (#4688, #4691)",
+        .argument = 5,
+        .expected = 16,
+        .source = "#define E\n#define A\n#if defined(A) E && defined A E\nlong a = 10;\n#else\nlong a = 20;\n#endif\nlong run(long x)\n{\n    long r = 1;\n#if 0\n    r = 3;\n#else/* after */\n    r = 1;\n#endif\n    return a + r + x;\n}\n",
+    },
+    {
         .name = "__PRETTY_FUNCTION__ of a definition without a prototype after a declaration with one: clang's `()` (#4601)",
         .argument = 5,
         .expected = 15,
@@ -7741,6 +7747,13 @@
         .argument = 5,
         .expected = 920424855,
         .source_path = "tests/tape/bitfield-conversions/conversions.c",
+        .loud = true,
+    },
+    {
+        .name = "typeof of an expression after qualifiers in a cast, a compound literal, sizeof and _Alignof (#4622)",
+        .argument = 5,
+        .expected = 402,
+        .source_path = "tests/tape/typeof/qualified-casts.c",
         .loud = true,
     },
     {
