@@ -101,7 +101,10 @@ each unit the path leaves. With `-MD` and its kin the path writes the dependency
 pipeline's byte for byte (and a unit it leaves goes to the full pipeline with
 them). `-Wall` goes to the path's -Wall variant (#4250, [-Wall](#-wall-4250)), which
 leaves a unit wherever a warning -Wall turns on could be printed, as with `-Wextra`, `-Wpedantic` and `-Wformat=2`
-(#4648); any other `-W` option but `-w` sends a unit to the full pipeline before this path is tried.
+(#4648), and the more groups #4648 takes (`check_driver_tape_taken`: `-WNAME` and `-Werror=NAME` of them, each
+probe-verified implemented and printed-for) and the driver options with a value (`-Wframe-larger-than=` and its
+kin, which the full pipeline prints nothing for); any other `-W` option but `-w` sends a unit to the full pipeline
+before this path is tried.
 
 ```sh
 ./build/compiler -Wall -c file.c -o file.o   # the -Wall variant: the plain unit's object, or the full pipeline's
@@ -415,7 +418,8 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   typedef's, with a declarator after it), aliases of a function, of an
   object and of a static function, and a protected function.
   Two are #4622's and #4623's (`tests/tape/typeof/declarators.c` and `nested.c`): `__auto_type` with pointer,
-  function-pointer and array-pointer declarators, several declarators, `_Alignas`, attributes and a cleanup before
+  function-pointer and array-pointer declarators, a const pointer among them, parentheses around the name or its
+  pointers nested and several suffixes after them, several declarators, `_Alignas`, attributes and a cleanup before
   it, a statement expression's own object of the declared name and a member of it; and `typeof` in enumerators'
   values, members' types and chains of `typeof`s of type names, in declarations, casts, compound literals and `sizeof`.
   `tests/tape/typeof/qualified-casts.c` has a `typeof` of an expression after `const`, `volatile` or both in a cast, a
@@ -2992,11 +2996,23 @@ takes, besides `-w` and the severity options:
   pipeline compiles quietly;
 - `-Wfatal-errors`, `-Wno-fatal-errors` and `-Wno-system-headers`.
 
-- `-Wpedantic`, `-pedantic`, `-pedantic-errors`, `-Wformat=2` and `-Wformat-nonliteral` (#4648, below).
+- `-Wpedantic`, `-pedantic`, `-pedantic-errors`, `-Wformat=2` and `-Wformat-nonliteral` (#4648, below);
+- `-WNAME` and `-Werror=NAME` of the more groups #4648 takes (`check_driver_tape_taken` in `c_checker_driver.c`:
+  each one the full pipeline implements and prints for, probed against clang and `--no-tape` per name and shape,
+  whose shapes the plain unit already leaves for or the variant checks with a bit - `-Waddress`, `-Wmost`,
+  `-Wgnu`, `-Wmissing-format-attribute`, `-Wenum-conversion`, `-Wformat-security` and the rest), and the driver
+  options with a value (`-Wframe-larger-than=`, `-Wlarger-than=`, `-Wlarge-by-value-copy=`, `-Wundef-prefix=`,
+  `-Wsystem-headers-in-module=`), for which the full pipeline prints nothing whatever the value;
+- a GNU range designator leaves under `BUSTER_C_TAPE_WALL_GNU_RANGE` (`-Wgnu`, `-Wgnu-designator`, `-pedantic`;
+  the plain unit writes it, as the full pipeline is silent there under `-Wpedantic`).
 
-Any other `-W` option (`-Weverything`, `-Wshadow`, `-Wconversion`, `-Wimplicit-fallthrough`, `-Wsystem-headers`, an
-unknown one) still sends the unit to the full pipeline first; of those, `-Wshadow`, `-Wconversion`,
-`-Wimplicit-fallthrough` and the others `pp_warning_unimplemented` names are the full pipeline's error. With
+Any other `-W` option (`-Weverything`, `-Wshadow`, `-Wconversion`, `-Wimplicit-fallthrough`, `-Wsystem-headers`,
+`-Wmissing-variable-declarations`, `-Wnon-gcc`, `-Wdouble-promotion`, the conversion family's, an unknown one) still
+sends the unit to the full pipeline first; of those, `-Wshadow`, `-Wconversion`, `-Wimplicit-fallthrough` and the
+others `pp_warning_unimplemented` names are the full pipeline's error. `-Weverything` turns on families the path has
+no check for (missing declarations and the conversions, above all); `-Wsystem-headers` unsuppresses `-Wgcc-compat`
+in clang's own headers (a differential over `tests/` differs on `tests/peak-rss.c` alone under it), whose shapes -
+an attribute after a declarator - the path has no check for yet. With
 `-Wall -Wextra -Wno-unused-parameter -Wno-sign-compare`, musl's `src/` is written at -Wall's 1,190 and `tests/` at 809;
 the correctness row runs both. `tape_test_warning_errors` holds each kind of option to what it writes or leaves.
 

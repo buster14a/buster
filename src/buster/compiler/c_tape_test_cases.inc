@@ -7762,9 +7762,9 @@
         .source_path = "tests/tape/typeof/long-operands.c",
     },
     {
-        .name = "__auto_type's pointer, function and array declarators, several declarators, attributes and _Alignas before it, names of its spelling that aren't its object (#4622, #4623)",
+        .name = "__auto_type's pointer (a const one among them), function and array declarators, parentheses around the name and its pointers nested, several suffixes, several declarators, attributes and _Alignas before it, names of its spelling that aren't its object (#4622, #4623)",
         .argument = 5,
-        .expected = 1244815908,
+        .expected = 3644827508,
         .source_path = "tests/tape/typeof/declarators.c",
         .loud = true,
     },
