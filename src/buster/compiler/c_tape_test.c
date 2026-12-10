@@ -11342,6 +11342,19 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
         { "a function in a section of its own with a label's address", "-march=x86-64", true,
           "__attribute__((section(\".t.l\"))) long f(long x) { static void* t[] = { &&a, &&b }; goto *t[x & 1]; a: return 1; b: return 2; }\n",
           "a function in a section of its own with a label's address" },
+        // __builtin_elementwise_abs, _add_sat and _sub_sat of integer vectors by the full pipeline's rows (#4252's headers'
+        // _mm512_abs_epi32, _mm512_adds_epi16, _mm512_subs_epu8), and the bit counts of nonzero constants folded.
+        { "__builtin_elementwise_abs, _add_sat and _sub_sat of integer vectors; clz and ctz of constants", "-march=znver5", true,
+          "#include <immintrin.h>\n_Static_assert(__builtin_clzll(1) == 63 && __builtin_ctz(8) == 3 && __builtin_clz(1u << 20) == 11 && __builtin_ctzll(1ull << 40) == 40, \"\");\n"
+          "long run(long x) {\n    __m512i a = _mm512_set1_epi32((int)x * 1000);\n    __m512i s = _mm512_subs_epu8(_mm512_set1_epi8((char)(x * 37)), _mm512_set1_epi8((char)200));\n"
+          "    __m512i t = _mm512_adds_epi16(_mm512_set1_epi16((short)(x * 9000)), _mm512_set1_epi16(30000));\n"
+          "    long r = _mm512_reduce_add_epi32(_mm512_abs_epi32(a)) + _mm512_reduce_add_epi64(_mm512_abs_epi64(_mm512_set1_epi64(x * -5)));\n"
+          "    unsigned char out[64]; _mm512_storeu_si512(out, s); short out16[32]; _mm512_storeu_si512(out16, t);\n"
+          "    return r + out[3] * 7 + out16[5] * 11 + __builtin_clz(1u << (x & 15)) * 13;\n}\n", NULL, 414696 },
+        { "__builtin_elementwise_abs of a floating vector (clang's fabs)", "-march=znver5", true,
+          "typedef float f4 __attribute__((vector_size(16)));\nf4 f(f4 a) { return __builtin_elementwise_abs(a); }\n", "an elementwise builtin of something but vectors of integers" },
+        { "__builtin_clz of 0, which clang doesn't evaluate, in a _Static_assert", "-march=x86-64", true, "_Static_assert(__builtin_clz(0) == 32, \"\");\n",
+          "an expression that isn't a constant where one is needed" },
         // -Wformat's `*` width and precision: an unsigned int's, a short's and a _Bool's are quiet, as clang is; a
         // long's is -Wformat's.
         { "a format's `*` width and precision of an unsigned int, an unsigned short and a _Bool", "-march=x86-64", false,

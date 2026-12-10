@@ -15,7 +15,7 @@
 //   overflow         __builtin_add_overflow, sub and mul, and the typed ones, __builtin_sadd_overflow to umulll
 //   library          __builtin_X of a library function X (memset, strlen, sqrt, printf): a call of X, checked as X's
 //                    (tape_cc_builtin_library, in c_tape_cc.c beside the library declarations' checks, #4253)
-//   the bootstrap's  clrsb, clrsbl, clrsbll, cpu_supports, elementwise_max, _min, _clzg, _popcount, _fshl and _fshr of integer
+//   the bootstrap's  clrsb, clrsbl, clrsbll, cpu_supports, elementwise_max, _min, _clzg, _popcount, _fshl, _fshr, _abs, _add_sat and _sub_sat of integer
 //                    vectors, and reduce_add, _mul, _and, _or, _xor, _min and _max of them; unpredictable, and the
 //                    nontemporal store of a 64-byte vector (#4252)
 //
@@ -263,6 +263,9 @@ static bool tape_builtin_late_taken(uint32_t id)
         case CBUILTIN_ELEMENTWISE_POPCOUNT:
         case CBUILTIN_ELEMENTWISE_FSHL:
         case CBUILTIN_ELEMENTWISE_FSHR:
+        case CBUILTIN_ELEMENTWISE_ABS:
+        case CBUILTIN_ELEMENTWISE_ADD_SAT:
+        case CBUILTIN_ELEMENTWISE_SUB_SAT:
         case CBUILTIN_REDUCE_ADD:
         case CBUILTIN_REDUCE_MUL:
         case CBUILTIN_REDUCE_AND:
@@ -1624,6 +1627,9 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_late_call(TapeC
         case CBUILTIN_ELEMENTWISE_POPCOUNT:
         case CBUILTIN_ELEMENTWISE_FSHL:
         case CBUILTIN_ELEMENTWISE_FSHR:
+        case CBUILTIN_ELEMENTWISE_ABS:
+        case CBUILTIN_ELEMENTWISE_ADD_SAT:
+        case CBUILTIN_ELEMENTWISE_SUB_SAT:
             result = tape_cc_builtin_elementwise(cc, id, args, argc);
             break;
         case CBUILTIN_REDUCE_ADD:

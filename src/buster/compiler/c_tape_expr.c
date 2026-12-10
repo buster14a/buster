@@ -4753,6 +4753,16 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
                 {
                     tape_cc_bail(cc, "a bit builtin of a value that isn't an integer");
                 }
+                else if (args->kind == TAPE_VALUE_IMM && builtin >= TAPE_BUILTIN_CLZ && builtin <= TAPE_BUILTIN_CTZLL &&
+                         ((uint64_t)args->imm & (wide ? UINT64_MAX : UINT64_C(0xffffffff))) != 0)
+                {
+                    // A count of a nonzero constant is a constant (#4252: main_unit_types.c's _Static_asserts), as clang
+                    // folds it; a zero's is no constant to clang, and stays code.
+                    const uint64_t value = (uint64_t)args->imm & (wide ? UINT64_MAX : UINT64_C(0xffffffff));
+                    const int64_t count = builtin == TAPE_BUILTIN_CLZ || builtin == TAPE_BUILTIN_CLZLL ? (int64_t)__builtin_clzll(value) - (wide ? 0 : 32) : (int64_t)__builtin_ctzll(value);
+                    result = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = count };
+                    args[0].kind = TAPE_VALUE_VOID;
+                }
                 else if (args->kind == TAPE_VALUE_IMM && builtin >= TAPE_BUILTIN_BSWAP16 && builtin <= TAPE_BUILTIN_BSWAP64)
                 {
                     // A constant's swap is a constant (#4252), as clang folds it, an integer constant expression's too

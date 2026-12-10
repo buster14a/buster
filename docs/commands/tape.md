@@ -2310,7 +2310,11 @@ is one test where the code is hot, without a branch inside, and a cold function 
   16- or 32-byte vector's, an unaligned or qualified pointee's and clang's errors leave. An x86 builtin's immediate
   cast to an enum tag, to a typedef of an enumerated type or of an integer is an integer constant expression
   (`tape_cc_ice_scan`); a cast through a pointer isn't. `-Wformat`'s `*` width or precision may be an `unsigned int`,
-  as clang's check takes it. `tape_test_target_features` runs each, and each refusal.
+  as clang's check takes it. `tape_test_target_features` runs each, and each refusal. Part 7: `__builtin_clz`, `clzll`,
+  `ctz` and `ctzll` of a nonzero constant are constants too (a zero's isn't to clang, and stays code), and
+  `__builtin_elementwise_abs` (one operand), `_add_sat` and `_sub_sat` (two) of integer vectors take the full pipeline's
+  rows as `_max` does (`tape_cc_builtin_elementwise`: the headers' `_mm512_abs_epi32`, `_mm512_adds_epi16`,
+  `_mm512_subs_epu8`); floating elements leave.
 - **`__builtin_cpu_supports`** (#4252, `tape_cc_builtin_cpu_supports`; `c_tape_test.c`'s check of the host's popcnt):
   string literals without a prefix, adjacent or in parentheses, naming a feature of `c_builtin_cpu.inc` are a bool:
   the model's word
