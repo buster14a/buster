@@ -37,6 +37,15 @@
         .source_path = "tests/tape/musttail/deep.c",
     },
     {
+        .name = "[[clang::musttail]] returns made jumps, after a label and as an if's body (#4245)",
+        .argument = 10,
+        .expected = 1200070,
+        .source = "static long down(long n, long acc) { if (n == 0) return acc; [[clang::musttail]] return down(n - 1, acc + 1); }\n"
+                  "static long via_label(long n, long acc) { if (n == 0) return acc; step: [[clang::musttail]] return via_label(n - 1, acc + 2); }\n"
+                  "static long via_if(long n, long acc) { if (n == 0) return acc; if (n > 0) [[clang::musttail]] return via_if(n - 1, acc + 3); return acc; }\n"
+                  "long run(long x) { return down(200000, x) + via_label(100000, x) * 2 + via_if(50000, x) * 4; }\n",
+    },
+    {
         .name = "attributes whose arguments and subjects clang takes, warnings enabled (#4351)",
         .argument = 5,
         .expected = 46,

@@ -1333,7 +1333,14 @@ external linkage is clang's error and leaves. These leave too, as clang's errors
 weakref in a block, without a name, of a name with external linkage, on a definition, beside `weak`, `visibility`,
 `used`, a section (any since #4252, and a constructor or a destructor) or an asm label, of a name already used, defined, tentative or thread-local, of an incomplete
 object, a declaration of its name after it, a function's weakref of an object or the other way, and any under `-g`.
-`[[gnu::weakref]]`'s units (two in `tests/`) wait for the standard attribute syntax at file scope.
+The C23 spelling `[[gnu::weakref("g")]]` (#4245, `tape_cc_bracket_weakref`) is read where clang applies it as the
+GNU spelling is: before a declaration's specifiers, and after its declarator's name before any suffix, one or more
+lists of `gnu::weakref` alone whose first named entry is the one (two units in `tests/`: `duplicate-weakref-functions`
+and `duplicate-weakref-objects`). It leaves everywhere else clang ignores or refuses it or the path has no place for
+it: after a function's parameters or an array suffix (ignored there), between specifiers or before the name, on a
+parameter, in a type name, bare without a name in its own lists (a later list's name is clang's error), beside another
+scoped name (`gnu::alias`, `maybe_unused`), unscoped or under another scope, with a trailing comma, empty lists, on
+a definition (the checks above leave it), and under the typed stream. Every other `[[...]]` leaves.
 
 **musttail** (#4245, `tape_cc_musttail`, `tape_cc_tail_call`). `__attribute__((musttail)) return f(x);` is a jump: the
 call's arguments are placed as for the common call (at most six general values), then the homes' registers are
@@ -1344,7 +1351,12 @@ postfix operators, the call. The callee's signature must be the caller's up to q
 `hasSimilarType`). These leave: another signature, a variadic or unprototyped one, a call in an argument or anything
 around the call, a callee the common call doesn't place (an indexed table's, records, floats, more than six arguments),
 a cleanup in scope, a statement expression, the attribute on a declaration or on a statement but a return, and the
-typed stream's sink, which doesn't follow it. `[[clang::musttail]]` waits for the standard attribute syntax.
+typed stream's sink, which doesn't follow it. The C23 spelling `[[clang::musttail]]` (#4245,
+`tape_cc_bracket_musttail`) is taken alone, without arguments, before a return in statement position (after a label
+or a case, as a selection's or a loop's body, in a nested block: the two units in `tests/`), with the same checks
+and jump. Every other bracket form leaves: repeated in one list or in two, with empty or other arguments, beside a
+sibling (`clang::nomerge`), in the `_Clang::__musttail__` and unscoped spellings, on a declaration or on any
+statement but a return, and every other `[[...]]`.
 
 **Left listed**, with why:
 
@@ -1408,7 +1420,8 @@ type names, which read specifiers and declarators, so **types never call the eng
 - **Still left:** constants read inside specifiers (an enumerator's value, a bit-field's width, an attribute's argument,
   a member's array: a type ahead of enum bodies would be the way), type names' arrays, `__builtin_choose_expr` and
   `__builtin_types_compatible_p` (the engine doesn't read them: #4243's `_Generic` row), C23's `[[...]]` attributes
-  after a declarator (#4245), compound literals in constants, reads of const objects' initializers
+  other than the `[[gnu::weakref]]` after a declarator's name above (#4245), compound literals in constants, reads of
+  const objects' initializers
   (`const int a[2] = {2, 5}; enum { E = a[1] }`), and what variable length arrays still leave (below).
 
 `test-tape`'s case "declarations' array sizes the folder leaves to the expression's engine" (`tests/tape/type-constants/engine.c`,
