@@ -1691,12 +1691,13 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
         }
         else if (prefix == 'L' && (uint32_t)value <= 0x7fffffffu)
         {
+            kind = TAPE_CHAR;
             data = (uint32_t)value;
         }
         else
         {
             kind = TAPE_NUMBER;
-            data = front_number_add(F, prefix == 'L' ? (uint64_t)(int64_t)(int32_t)(uint32_t)value : (uint64_t)value, prefix == 'L' ? TAPE_NUMBER_INT : TAPE_NUMBER_UINT, (uint32_t)(q - F->text));
+            data = front_number_add(F, prefix == 'L' ? (uint64_t)(int64_t)(int32_t)(uint32_t)value : (uint64_t)value, prefix == 'L' ? TAPE_NUMBER_INT : TAPE_NUMBER_UINT, BUSTER_TAPE_NUMBER_CHAR);
             ok = !F->bailed;
         }
     }
@@ -1789,12 +1790,13 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
             }
             else if (as_char > 0)
             {
+                kind = TAPE_CHAR;
                 data = (uint32_t)as_char;
             }
             else
             {
                 kind = TAPE_NUMBER;
-                data = front_number_add(F, (uint64_t)(int64_t)as_char, TAPE_NUMBER_INT, (uint32_t)(q - F->text));
+                data = front_number_add(F, (uint64_t)(int64_t)as_char, TAPE_NUMBER_INT, BUSTER_TAPE_NUMBER_CHAR);
                 ok = !F->bailed;
             }
         }
@@ -7873,7 +7875,7 @@ static bool front_evaluate_unsigned(const TapeFront* F, TapeNumber number)
     const bool unsigned_type = number.type == TAPE_NUMBER_UINT || number.type == TAPE_NUMBER_ULONG || number.type == TAPE_NUMBER_ULLONG;
     bool result = unsigned_type;
     if (__builtin_expect(number.type == TAPE_NUMBER_UINT && number.bits > UINT64_C(0x7fffffff) && number.text != BUSTER_TAPE_NUMBER_NULL_CHAR &&
-                             number.text != BUSTER_TAPE_NUMBER_BIT_PATTERN,
+                             number.text != BUSTER_TAPE_NUMBER_BIT_PATTERN && number.text != BUSTER_TAPE_NUMBER_CHAR,
                          0))
     {
         const uint8_t* const q = F->text + number.text;
@@ -13394,7 +13396,7 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
                             if (!ok) { fail_why = "num_ldbl_map"; }
                             nout[i].text = ms;
                         }
-                        else if (nt != 0 && nt != BUSTER_TAPE_NUMBER_NULL_CHAR && nt != BUSTER_TAPE_NUMBER_BIT_PATTERN &&
+                        else if (nt != 0 && nt != BUSTER_TAPE_NUMBER_NULL_CHAR && nt != BUSTER_TAPE_NUMBER_BIT_PATTERN && nt != BUSTER_TAPE_NUMBER_CHAR &&
                                  !(nt >= BUSTER_TAPE_CACHE_TEXT_START && nt < cache->text_pool_used))
                         {
                             if (nout[i].type == TAPE_NUMBER_UINT && nout[i].bits > UINT64_C(0x7fffffff))
@@ -13477,7 +13479,7 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
                             if (!ok) { fail_why = "tok_str"; }
                             td[i] = ms;
                         }
-                        else if (k > TAPE_KW_LAST && k != TAPE_INT_PATTERN)
+                        else if (k > TAPE_KW_LAST && k != TAPE_INT_PATTERN && k != TAPE_CHAR)
                         {
                             ok = false;
                             fail_why = "tok_special";
@@ -13628,7 +13630,7 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
                             else if (k == TAPE_RPAREN) { pd -= 1; bal_ok = pd >= 0; }
                             else if (k == TAPE_LBRACKET) { sq += 1; }
                             else if (k == TAPE_RBRACKET) { sq -= 1; bal_ok = sq >= 0; }
-                            else if (k == TAPE_KW_ASM || (k > TAPE_KW_LAST && k != TAPE_INT_PATTERN))
+                            else if (k == TAPE_KW_ASM || (k > TAPE_KW_LAST && k != TAPE_INT_PATTERN && k != TAPE_CHAR))
                             {
                                 bal_ok = false;
                             }

@@ -4993,16 +4993,19 @@ static TapeValue tape_cc_global_binding(const TapeCC* cc, uint32_t sym)
     return (TapeValue){ .type = symbol->type, .kind = (uint8_t)(through_got ? TAPE_VALUE_GLOBAL_GOT : TAPE_VALUE_GLOBAL), .sym = sym };
 }
 
-// Whether an object of the type is constant: its elements' type, under any arrays, is const-qualified itself (a
-// pointer to a constant isn't).
+// Whether an object of the type is constant: its elements' type, under any arrays, is const-qualified itself at its own
+// level (a pointer to a constant isn't; a constant pointer, `T *const`, is, #4738: with an address it is .data.rel.ro's,
+// as clang places it). A pointer past the levels a handle qualifies counts as not constant.
 static bool tape_cc_object_const(const TapeCC* cc, uint32_t type)
 {
     uint32_t element = type;
+    uint32_t qualifiers = BUSTER_TAPE_OWN_QUALIFIERS(element);
     while (tape_cc_class(cc, element) == TAPE_CLASS_ARRAY)
     {
         element = cc->types[element >> BUSTER_TAPE_TYPE_SHIFT].inner;
+        qualifiers |= BUSTER_TAPE_OWN_QUALIFIERS(element);
     }
-    return (element & BUSTER_TAPE_TYPE_DEPTH) == 0 && (element & BUSTER_TAPE_TYPE_CONST) != 0;
+    return (qualifiers & BUSTER_TAPE_QUALIFIER_CONST) != 0;
 }
 
 // The x86-64 ABI gives a standalone large array 16-byte alignment by default (#978). An object of an aligned view's
@@ -6311,6 +6314,11 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_next(Tape
             // Its value is no object, as clang's rvalue: an array decays, and typeof's type is unqualified (#4683); an
             // assignment, ++, -- or & of it is clang's error (#4719).
             tape_cc_not_object(cc, cc->vtop);
+            // (Nor is it a literal, for -Wstring-plus-char: #4729.)
+            if (__builtin_expect(cc->vtop->kind == TAPE_VALUE_IMM && (cc->vtop->flags & BUSTER_TAPE_VALUE_CHAR) != 0, 0))
+            {
+                cc->vtop->flags &= (uint8_t)~BUSTER_TAPE_VALUE_CHAR;
+            }
             state = TAPE_EXPR_OPERATOR;
         }
         else
@@ -7044,9 +7052,10 @@ static __attribute__((noinline, cold)) void tape_cc_thread_declaration(TapeCC* c
     bool more = tape_cc_peek(cc, 0) != TAPE_SEMI;
     if (!more)
     {
-        // `int _Thread_local;`, `typedef int thread_local;`: clang's -Wmissing-declarations, or its error where
-        // typedef is there too (#4716).
-        tape_cc_bail(cc, "a declaration that declares nothing, or a tag's with a storage class or a qualifier");
+        // _Thread_local on a declaration without declarators (a tag's alone, `int _Thread_local;`,
+        // `typedef int thread_local;`) is ignored: clang's -Wmissing-declarations, or its error where typedef is
+        // there too (#4711, #4716).
+        tape_cc_bail(cc, "a thread-local declaration without declarators (-Wmissing-declarations)");
     }
     while (more && cc->bail == NULL)
     {
@@ -8263,10 +8272,11 @@ static bool tape_cc_declaration(TapeCC* cc)
     const bool function_specified = tape_cc_function_specified(&spec);
     bool more = tape_cc_peek(cc, 0) != TAPE_SEMI;
     if (__builtin_expect(!more, 0) && ((spec.flags & (BUSTER_TAPE_SPEC_TAGGED | BUSTER_TAPE_SPEC_ENUMERATORS)) == 0 || spec.storage != TAPE_STORAGE_NONE ||
-                                       (spec.flags & (BUSTER_TAPE_SPEC_CONST | BUSTER_TAPE_SPEC_VOLATILE | BUSTER_TAPE_SPEC_RESTRICT)) != 0 || function_specified))
+                                       (spec.flags & (BUSTER_TAPE_SPEC_CONST | BUSTER_TAPE_SPEC_VOLATILE | BUSTER_TAPE_SPEC_RESTRICT)) != 0 ||
+                                       (spec.bits & BUSTER_TAPE_SPEC_ATOMIC) != 0 || function_specified))
     {
         // A declaration without declarators declares a tag, an enum's constants or nothing; a storage class or a
-        // qualifier on one is ignored. Both are clang's -Wmissing-declarations (#3820).
+        // qualifier (_Atomic's too, #4711) on one is ignored. Both are clang's -Wmissing-declarations (#3820).
         tape_cc_bail(cc, "a declaration that declares nothing, or a tag's with a storage class or a qualifier");
     }
     else if (__builtin_expect(!more, 0) && (spec.attributes.flags | spec.attributes.aligned | spec.attributes.mode | spec.attributes.format | spec.attributes.nonnull) != 0)
@@ -11982,6 +11992,7 @@ static const uint8_t tape_census_two[128] = {
     [TAPE_IDENT] = BUSTER_TAPE_CENSUS_OPERAND,
     [TAPE_INT] = BUSTER_TAPE_CENSUS_OPERAND,
     [TAPE_INT_PATTERN] = BUSTER_TAPE_CENSUS_OPERAND,
+    [TAPE_CHAR] = BUSTER_TAPE_CENSUS_OPERAND,
     [TAPE_NUMBER] = BUSTER_TAPE_CENSUS_OPERAND,
     [TAPE_STRING] = BUSTER_TAPE_CENSUS_OPERAND,
     [TAPE_RBRACKET] = BUSTER_TAPE_CENSUS_OPERAND,
@@ -12617,6 +12628,49 @@ static __attribute__((noinline, cold)) void tape_cc_guard_finish(TapeCC* cc)
     }
 }
 
+// An epilogue's place for .eh_frame (#4734): its restores at `at` in .text, and `span` bytes after its `leave` that run
+// on the caller's frame. Code rewritten from an earlier place takes the places past it out first (the code is written in
+// order), and code that isn't kept (cc->dead, elsewhere) has none.
+static __attribute__((noinline, cold)) void tape_cc_return_site_rare(TapeCC* cc, uint32_t at, uint32_t span)
+{
+    TapeCompiled* const compiled = cc->compiled;
+    if (cc->dead == 0)
+    {
+        uint32_t count = compiled->return_count;
+        while (count > cc->function_returns && (uint32_t)compiled->returns[count - 1u] >= at)
+        {
+            count -= 1u;
+        }
+        if (count < compiled->return_capacity)
+        {
+            compiled->returns[count] = (uint64_t)at | ((uint64_t)span << 32);
+            compiled->return_count = count + 1u;
+        }
+        else
+        {
+            tape_cc_bail(cc, "the table of returns is full");
+        }
+    }
+}
+
+static inline void tape_cc_return_site(TapeCC* cc, uint32_t at, uint32_t span)
+{
+    TapeCompiled* const compiled = cc->compiled;
+    const uint32_t count = compiled->return_count;
+    // (The usual one: kept code, room, and after the function's last epilogue, or its first. The table's memory is
+    // the arena's, zero or an earlier unit's, wherever the read finds no entry of this function's.)
+    const bool after = count == cc->function_returns || (uint32_t)compiled->returns[count - (uint32_t)(count != 0)] < at;
+    if (__builtin_expect((uint32_t)(cc->dead == 0) & (uint32_t)(count < compiled->return_capacity) & (uint32_t)after, 1))
+    {
+        compiled->returns[count] = (uint64_t)at | ((uint64_t)span << 32);
+        compiled->return_count = count + 1u;
+    }
+    else
+    {
+        tape_cc_return_site_rare(cc, at, span);
+    }
+}
+
 // preserve_most (#4252): the registers its convention keeps past System V's callee-saved ones, every general register
 // but r11 and the result's (rax where the function returns in it), in BUSTER_TAPE_PRESERVE_*'s order.
 static const uint8_t tape_preserve_registers[8] = { TAPE_RAX, TAPE_RCX, TAPE_RDX, TAPE_RSI, TAPE_RDI, TAPE_R8, TAPE_R9, TAPE_R10 };
@@ -12816,6 +12870,7 @@ static inline void tape_cc_epilogue(TapeCC* cc)
     const uint32_t restores = 4u * cc->home_count;
     cc->home_returns[cc->home_return_count % BUSTER_TAPE_HOME_RETURNS] = (uint32_t)(p - cc->text);
     cc->home_return_count += (uint32_t)(cc->dead == 0);
+    tape_cc_return_site(cc, (uint32_t)(p - cc->text), 1u);
     memcpy(p, tape_home_restores, 24);
     p[restores] = 0xc9;
     p[restores + 1u] = 0xc3;
@@ -12824,8 +12879,8 @@ static inline void tape_cc_epilogue(TapeCC* cc)
 
 // A musttail return's epilogue (#4245, tape_cc_tail_call): the homes' registers restored and `leave`, the jump after it
 // the caller's. Its restores are every chosen home's, so the function's homes aren't trimmed (tape_cc_homes_trim keeps
-// them all past BUSTER_TAPE_HOME_RETURNS returns).
-static void tape_cc_tail_epilogue(TapeCC* cc)
+// them all past BUSTER_TAPE_HOME_RETURNS returns). `jump` is the length of the jump that follows it.
+static void tape_cc_tail_epilogue(TapeCC* cc, uint32_t jump)
 {
     // (With a stack protector, #4251, the canary's check goes before it, as before a return: clang checks before a
     // musttail call too. r11 is no argument's. A preserve_most function's musttail call leaves, tape_cc_tail_call.)
@@ -12836,6 +12891,7 @@ static void tape_cc_tail_epilogue(TapeCC* cc)
     uint8_t* const p = cc->cp;
     const uint32_t restores = 4u * cc->home_count;
     cc->home_return_count = BUSTER_TAPE_HOME_RETURNS + 1u;
+    tape_cc_return_site(cc, (uint32_t)(p - cc->text), jump);
     memcpy(p, tape_home_restores, 24);
     p[restores] = 0xc9;
     cc->cp = p + restores + 1u;
@@ -13264,6 +13320,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     cc->function_features = (cc->function_target & BUSTER_TAPE_TARGET_ATTRIBUTE) != 0 ? (uint32_t)(cc->function_target & BUSTER_TAPE_TARGET_FEATURES) : cc->target_unit;
     cc->function_type = type;
     cc->function_start = start;
+    cc->function_returns = compiled->return_count;
     cc->locals = 0;
     cc->const_local_count = 0;
     cc->frame_count = 0;
@@ -14023,9 +14080,22 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     tape_dwarf_function_end(cc);
 #endif
     BUSTER_TAPE_STREAM_FUNCTION_END(cc, sym, type, name);
+    // Its epilogues (#4734): those still in its code where they were written, `leave` after the homes' restores kept.
+    uint32_t returns = cc->function_returns;
+    for (uint32_t r = cc->function_returns; r < compiled->return_count; r += 1u)
+    {
+        const uint64_t site = compiled->returns[r];
+        const uint32_t leave = (uint32_t)site + 4u * homes;
+        const uint32_t span = (uint32_t)(site >> 32);
+        const uint32_t inside = (uint32_t)(leave >= start) & (uint32_t)(leave + 1u + span <= end);
+        const uint32_t kept = inside && ((uint32_t)(cc->text[leave] == 0xc9) & (uint32_t)(span != 1u || cc->text[leave + 1u] == 0xc3));
+        compiled->returns[returns] = site;
+        returns += kept;
+    }
+    compiled->return_count = returns;
     if (compiled->function_count < compiled->function_capacity)
     {
-        compiled->functions[compiled->function_count] = (TapeFunctionRange){ .start = start, .length = end - start, .homes = homes, .sym = sym };
+        compiled->functions[compiled->function_count] = (TapeFunctionRange){ .start = start, .length = end - start, .homes = homes, .sym = sym, .returns = cc->function_returns, .return_count = returns - cc->function_returns };
         compiled->function_count += 1;
     }
     else
@@ -15781,6 +15851,11 @@ static bool tape_cc_finish_unit(TapeCC* cc, Tape* tape, const CTapeRequest* requ
     {
         tape_cc_labels(cc);
     }
+    if (request != NULL && (request->input_text != NULL || request->input_path != NULL))
+    {
+        const char* const slash = request->input_text != NULL ? NULL : strrchr(request->input_path, '/');
+        compiled->file_name = request->input_text != NULL ? "-" : slash != NULL ? slash + 1 : request->input_path;
+    }
     if (cc->bail == NULL && !tape_object_finish(compiled))
     {
         cc->bail = compiled->bail != NULL ? compiled->bail : "the object can't be laid out";
@@ -16056,6 +16131,7 @@ static bool tape_cc_snap_capture_cc(const TapeCC* cc, CTapeLaneCache* cache, Tap
     snap->obj_names_used = obj->names_used;
     snap->obj_fixup_count = obj->fixup_count;
     snap->obj_function_count = obj->function_count;
+    snap->obj_return_count = obj->return_count;
     snap->obj_alias_count = obj->alias_count;
     snap->obj_labels = obj->labels;
     _Static_assert(sizeof(snap->obj_labeled) == sizeof(obj->labeled), "a snapshot holds the unit's list of labels");
@@ -16071,6 +16147,7 @@ static bool tape_cc_snap_capture_cc(const TapeCC* cc, CTapeLaneCache* cache, Tap
     snap->obj_names_off = obj->names_used != 0 ? tape_cc_snap_push(blob, off_io, blob_cap, obj->names, obj->names_used, 8u) : 0u;
     snap->obj_fixups_off = obj->fixup_count != 0 ? tape_cc_snap_push(blob, off_io, blob_cap, obj->fixups, obj->fixup_count * (uint32_t)sizeof(TapeReloc), 8u) : 0u;
     snap->obj_functions_off = obj->function_count != 0 ? tape_cc_snap_push(blob, off_io, blob_cap, obj->functions, obj->function_count * (uint32_t)sizeof(TapeFunctionRange), 8u) : 0u;
+    snap->obj_returns_off = obj->return_count != 0 ? tape_cc_snap_push(blob, off_io, blob_cap, obj->returns, obj->return_count * (uint32_t)sizeof(uint64_t), 8u) : 0u;
     snap->obj_aliases_off = obj->alias_count != 0 ? tape_cc_snap_push(blob, off_io, blob_cap, obj->aliases, obj->alias_count * (uint32_t)sizeof(TapeReloc), 8u) : 0u;
     bool ok = snap->cc_bindings_off != UINT32_MAX && snap->cc_tags_off != UINT32_MAX && snap->cc_tag_marks_off != UINT32_MAX &&
               snap->cc_attr_actions_off != UINT32_MAX && snap->cc_globals_off != UINT32_MAX && snap->cc_types_off != UINT32_MAX &&
@@ -16083,7 +16160,7 @@ static bool tape_cc_snap_capture_cc(const TapeCC* cc, CTapeLaneCache* cache, Tap
               snap->cc_forward_enums_off != UINT32_MAX && snap->cc_forward_typedefs_off != UINT32_MAX && snap->cc_format_off != UINT32_MAX &&
               snap->cc_literal_sets_off != UINT32_MAX && snap->cc_census_off != UINT32_MAX &&
               snap->obj_syms_off != UINT32_MAX && snap->obj_sym_calls_off != UINT32_MAX && snap->obj_names_off != UINT32_MAX &&
-              snap->obj_fixups_off != UINT32_MAX && snap->obj_functions_off != UINT32_MAX && snap->obj_aliases_off != UINT32_MAX;
+              snap->obj_fixups_off != UINT32_MAX && snap->obj_functions_off != UINT32_MAX && snap->obj_returns_off != UINT32_MAX && snap->obj_aliases_off != UINT32_MAX;
     for (uint32_t s = 0; ok && s < TAPE_SECTION_COUNT; s += 1u)
     {
         const uint32_t used = s == TAPE_SECTION_TEXT ? (uint32_t)(cc->cp - cc->text) : (uint32_t)obj->sections[s].used;
@@ -16260,6 +16337,7 @@ static void tape_cc_snap_restore_cc(TapeCC* cc, const CTapeLaneCache* cache, con
     obj->names_used = snap->obj_names_used;
     obj->fixup_count = snap->obj_fixup_count;
     obj->function_count = snap->obj_function_count;
+    obj->return_count = snap->obj_return_count;
     obj->alias_count = snap->obj_alias_count;
     obj->labels = snap->obj_labels;
     memcpy(obj->labeled, snap->obj_labeled, sizeof(obj->labeled));
@@ -16279,6 +16357,10 @@ static void tape_cc_snap_restore_cc(TapeCC* cc, const CTapeLaneCache* cache, con
     if (snap->obj_function_count != 0)
     {
         memcpy(obj->functions, blob + snap->obj_functions_off, (size_t)snap->obj_function_count * sizeof(TapeFunctionRange));
+    }
+    if (snap->obj_return_count != 0)
+    {
+        memcpy(obj->returns, blob + snap->obj_returns_off, (size_t)snap->obj_return_count * sizeof(uint64_t));
     }
     if (snap->obj_alias_count != 0)
     {

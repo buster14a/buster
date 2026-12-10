@@ -7762,9 +7762,9 @@
         .source_path = "tests/tape/typeof/long-operands.c",
     },
     {
-        .name = "__auto_type's pointer, function and array declarators, several declarators, attributes and _Alignas before it, names of its spelling that aren't its object (#4622, #4623)",
+        .name = "__auto_type's pointer (a const one among them), function and array declarators, parentheses around the name and its pointers nested, several suffixes, several declarators, attributes and _Alignas before it, names of its spelling that aren't its object (#4622, #4623)",
         .argument = 5,
-        .expected = 1244815908,
+        .expected = 3644827508,
         .source_path = "tests/tape/typeof/declarators.c",
         .loud = true,
     },
@@ -7855,5 +7855,12 @@
             "    ok = ok && ((int)(double)sp == 25) && ((int)IM(double, sp) == 30);\n"
             "    return ok ? 1000 + (long)sizeof(struct S) : -1;\n"
             "}\n",
+        .loud = true,
+    },
+    {
+        .name = "character pointers and integers added to, with the literals clang keeps quiet for (-Wstring-plus-char controls, #4729)",
+        .argument = 5,
+        .expected = 855,
+        .source_path = "tests/tape/string-plus-char/controls.c",
         .loud = true,
     },

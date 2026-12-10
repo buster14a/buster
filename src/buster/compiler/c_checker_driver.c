@@ -6434,11 +6434,21 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             if (owned != NULL)
                             {
                                 memcpy(owned, text, length + 1u);
+                                // A count warning's count range in source indices, kept for a nodeless report
+                                // (check_common_shift_report): a rejected unit's view renumbers this reading's tokens (#4740).
+                                const bool count_warning = (warning_flag & (CHECK_WARNING_SHIFT_COUNT_NEGATIVE |
+                                                                            CHECK_WARNING_SHIFT_COUNT_OVERFLOW)) != 0;
+                                const PPDiagnosticRange count_range = count_warning && node < input->graph.count &&
+                                                                        input->graph.operand1[node] < input->graph.count ?
+                                                                        check_semantic_token_range(parser, input->graph.tokens[input->graph.operand1[node]], true) :
+                                                                        (PPDiagnosticRange){ 0 };
                                 shifts->records[shifts->count++] = (CheckCommonShiftWarning){
                                     .token = token,
                                     .source = parse_source_index(&parser->tokens, located),
                                     .publication = publication,
                                     .queue = queue,
+                                    .count_begin = count_range.pending == PP_RANGE_TOKENS ? count_range.begin : BUSTER_CHECK_NONE,
+                                    .count_end = count_range.end,
                                     .severity = (uint8_t)pp_severity,
                                     .phase = (uint8_t)phase,
                                     .message = owned,
@@ -6453,11 +6463,16 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                         {
                             const PPDiagnosticRecord* previous = pp->diagnostic_last;
                             const bool count_shift = (warning_flag & (CHECK_WARNING_SHIFT_COUNT_NEGATIVE | CHECK_WARNING_SHIFT_COUNT_OVERFLOW)) != 0;
-                            const bool highlight_count = phase == PP_DIAGNOSTIC_RUNTIME && count_shift && node < input->graph.count &&
-                                                         input->graph.operand1[node] < input->graph.count;
+                            // A shift with no graph node has no operand to read: its count's root comes from the parse tree (#4740).
+                            const uint32_t count_root = node < input->graph.count && input->graph.operand1[node] < input->graph.count ?
+                                                        input->graph.tokens[input->graph.operand1[node]] :
+                                                        token + 1 < parser->tokens.count ? check_common_operand_root_of(parser, token, token + 1) :
+                                                        BUSTER_CHECK_NONE;
+                            const bool highlight_count = count_shift && count_root != BUSTER_CHECK_NONE &&
+                                                         (phase == PP_DIAGNOSTIC_RUNTIME || !(node < input->graph.count));
                             if (highlight_count)
                             {
-                                check_semantic_range(parser, pp, input->graph.tokens[input->graph.operand1[node]], true);
+                                check_semantic_range(parser, pp, count_root, true);
                             }
                             pp_diagnose_output_phase(pp, pp_severity, parse_source_index(&parser->tokens, located), publication, phase, "%s%s", message, suffix);
                             if (highlight_count)
@@ -20597,7 +20612,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             !lanes->tier1 && !lazy_system_headers && !deferred_bodies && !node_bodies &&
             !node_window && !node_window_constants && !node_window_assignments && !default_path_checked &&
             attested_memo == NULL && command_attested != CHECK_ATTESTED_MODE_VERIFY &&
-            !options.no_external_files &&
+            !options.no_external_files && !options.verbose &&
             !(link && runtime_kind == RUNTIME_KIND_SHARED && options.predefines.pic != BUSTER_PREDEFINES_PIC_BIG && options.predefines.pic != BUSTER_PREDEFINES_PIC_SMALL) &&
             !options.system_header_warnings && tape_warnings != CHECK_DRIVER_TAPE_WARNINGS_NONE &&
             !(tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL && (source_rows || check_driver_tape_streams != NULL)) &&
@@ -20615,6 +20630,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         // -fpack-struct and -fshort-wchar: none of them is a term here. -fno-omit-frame-pointer isn't either: the path's
         // every function keeps rbp as its frame's pointer (tape_cc_function's prologue), whatever the option says. Nor
         // is an assembly unit: a single input goes to the path only as C, and each of several by its own kind.)
+        // (-v's lines are the full pipeline's preprocessing's, pp_driver_verbose: a command with it is the full
+        // pipeline's, #4738.)
         // (-shared without -fPIC or -fpic is the full pipeline's, whose link refuses the objects' absolute and PC-relative
         // references, as GNU ld refuses clang's: the path's objects reach every external name through the GOT and the
         // PLT whatever -fPIC says, so their link would pass where the command's fails, #4723.)

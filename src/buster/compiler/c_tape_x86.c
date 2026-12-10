@@ -813,11 +813,9 @@ struct TapeWeakAlias
 // (tape_cc_typeof_type_name).
 #define BUSTER_TAPE_TYPEOF_CHAIN 256u
 #define BUSTER_TAPE_AUTO_TYPE_MARK INT64_C(0x6175746f00000000)
-// An __auto_type declarator's shape (tape_cc_auto_type_declarator): its pointers outside the parentheses around its
-// name, those inside them, and what the parentheses are followed by: a function's parameters or an array's size
-// (`*(*name)(void)` is 1, 1 and a function; `(*name)[3]` 0, 1 and an array).
-#define BUSTER_TAPE_AUTO_TYPE_OUTER 0x0fu
-#define BUSTER_TAPE_AUTO_TYPE_INNER_SHIFT 4u
+// An __auto_type declarator's suffix kinds (tape_cc_auto_type_declarator, in c_tape_typeof.c, whose levels carry
+// them): a function's parameters or an array's size after a parenthesized declarator's closing parenthesis
+// (`*(*name)(void)` a function, `(*name)[3]` an array).
 #define BUSTER_TAPE_AUTO_TYPE_FUNCTION 0x100u
 #define BUSTER_TAPE_AUTO_TYPE_ARRAY 0x200u
 
@@ -851,6 +849,8 @@ struct TapeCC
     TapeScan window_scan;      // the tape's window's
     TapeScan deferred_scan;    // a set-aside body's
     uint32_t pos;
+    uint32_t extension_at;     // 0, or the token after an __extension__ last read: its operand isn't a literal
+                               // for -Wstring-plus-char, as clang's extension expression isn't (#4729)
     uint32_t hold;             // UINT32_MAX, or the oldest token a reader still needs across refills
     uint32_t seq_start;        // UINT32_MAX, or the first token of the full expression being compiled, kept across
                                // refills for -Wunsequenced's second look (c_tape_sequence.c)
@@ -961,6 +961,7 @@ struct TapeCC
     uint8_t home_regs[8];      // by census slot: its register, 0 until a declaration takes one
     uint32_t home_held;        // by register: the homes a declaration in scope holds (tape_cc_scope_close gives them back)
     uint32_t home_push_at;     // the prologue's pushes
+    uint32_t function_returns;  // the function's first epilogue in TapeCompiled.returns (#4734)
     uint32_t home_return_count; // the returns' restores (each where the code is), BUSTER_TAPE_HOME_RETURNS of them kept
     uint32_t home_returns[BUSTER_TAPE_HOME_RETURNS];
     uint32_t census_ready;     // a census ran: setjmp's family is marked

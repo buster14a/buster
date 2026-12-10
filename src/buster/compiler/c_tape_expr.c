@@ -2254,7 +2254,7 @@ static __attribute__((noinline, cold)) void tape_cc_packed_builtin(TapeCC* cc, c
         }
     }
 }
-static void tape_cc_tail_epilogue(TapeCC* cc);
+static void tape_cc_tail_epilogue(TapeCC* cc, uint32_t jump);
 
 // Whether two types are similar, as clang's musttail check asks of a caller's and a callee's parameters and results
 // (hasSimilarType): the same but for their qualifiers at any level, through pointers and arrays.
@@ -2328,7 +2328,7 @@ static __attribute__((noinline, cold)) bool tape_cc_tail_call(TapeCC* cc, TapeVa
         {
             tape_x_rm(cc, BUSTER_TAPE_X_W | 0x8b, TAPE_R11, callee, 0);
         }
-        tape_cc_tail_epilogue(cc);
+        tape_cc_tail_epilogue(cc, through_pointer ? 3u : 5u);
         if (through_pointer)
         {
             tape_x_rr(cc, 0xff, 4, TAPE_R11);
@@ -3816,6 +3816,7 @@ static __attribute__((noinline, cold)) bool tape_cc_prefetch_token(uint32_t kind
     {
         case TAPE_INT:
         case TAPE_INT_PATTERN:
+        case TAPE_CHAR:
         case TAPE_LPAREN:
         case TAPE_RPAREN:
         case TAPE_TILDE:
@@ -5950,6 +5951,11 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                     cc->underaligned_members += (uint32_t)(from == TAPE_CLASS_PTR && to == TAPE_CLASS_PTR && tape_cc_widens_pointee(cc, v->type, op.a) &&
                                                            tape_cc_builtin_object_argument(cc, v));
                     tape_cc_convert(cc, v, from, op.a);
+                    // (A cast's value isn't its operand's literal, for -Wstring-plus-char: #4729.)
+                    if (__builtin_expect(v->kind == TAPE_VALUE_IMM && (v->flags & BUSTER_TAPE_VALUE_CHAR) != 0, 0))
+                    {
+                        v->flags &= (uint8_t)~BUSTER_TAPE_VALUE_CHAR;
+                    }
                     // A cast to the type a value has already leaves it in memory, but no object (`&(int)i`,
                     // `(int)i = 1`, #3820): marked without a branch.
                     v->flags |= (uint8_t)(((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) * BUSTER_TAPE_VALUE_TEMPORARY);
@@ -6088,6 +6094,10 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                     tape_cc_dead_leave(cc);
                 }
                 tape_cc_conditional_constant(cc, cc->vtop, other_type, other_class, other_null);
+                if (__builtin_expect(cc->vtop->kind == TAPE_VALUE_IMM && (cc->vtop->flags & BUSTER_TAPE_VALUE_CHAR) != 0, 0))
+                {
+                    cc->vtop->flags &= (uint8_t)~BUSTER_TAPE_VALUE_CHAR;
+                }
             }
             else
             {
@@ -6710,6 +6720,10 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                     tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_POINTER_BOOL_CONVERSION, "an array or a function as a truth (-Wpointer-bool-conversion)");
                 }
                 tape_cc_unary(cc, op.token, cc->vtop);
+                if (__builtin_expect(cc->vtop->kind == TAPE_VALUE_IMM && (cc->vtop->flags & BUSTER_TAPE_VALUE_CHAR) != 0, 0))
+                {
+                    cc->vtop->flags &= (uint8_t)~BUSTER_TAPE_VALUE_CHAR;
+                }
                 cc->vtop->flags |= (uint8_t)(((BUSTER_TAPE_KINDS_MEMORY >> cc->vtop->kind) & 1u) * BUSTER_TAPE_VALUE_TEMPORARY);
                 cc->last = (uint32_t)((op.token == TAPE_MINUS) | (op.token == TAPE_TILDE)) * BUSTER_TAPE_LAST_SIGN_BITS |
                            bang * (BUSTER_TAPE_LAST_TRUTH | (truth ^ 1u) * BUSTER_TAPE_LAST_NOT) | (op.token == TAPE_PLUS) * (truth * BUSTER_TAPE_LAST_TRUTH | BUSTER_TAPE_LAST_UNARY_PLUS);
@@ -6749,6 +6763,10 @@ typedef enum TapeExprState
 // is -Wsizeof-array-decay's (wider: any operand that isn't evaluated).
 static __attribute__((noinline, cold)) void tape_cc_comma_value(TapeCC* cc, TapeValue* v)
 {
+    if (__builtin_expect(v->kind == TAPE_VALUE_IMM && (v->flags & BUSTER_TAPE_VALUE_CHAR) != 0, 0))
+    {
+        v->flags &= (uint8_t)~BUSTER_TAPE_VALUE_CHAR;
+    }
     if (cc->unevaluated != 0 && tape_cc_class(cc, v->type) == TAPE_CLASS_ARRAY)
     {
         tape_cc_bail_warning(cc, "an array a comma made a pointer, in an operand that isn't evaluated (-Wsizeof-array-decay)");
@@ -6784,6 +6802,11 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_close_paren
                 const uint32_t flags = cc->otop->flags;
                 const uint32_t equality = ((last >> 10) | (last >> 11)) & 1u & ~(flags >> 1);
                 cc->last = (last & BUSTER_TAPE_LAST_THROUGH_PARENS & ~((flags & BUSTER_TAPE_OP_COMMA) * BUSTER_TAPE_LAST_SIGN_BITS)) | (equality * BUSTER_TAPE_LAST_PAREN_EQ);
+            }
+            // (A parenthesis's value isn't the literal it holds, for -Wstring-plus-char: #4729.)
+            if (__builtin_expect(cc->vtop->kind == TAPE_VALUE_IMM && (cc->vtop->flags & BUSTER_TAPE_VALUE_CHAR) != 0, 0))
+            {
+                cc->vtop->flags &= (uint8_t)~BUSTER_TAPE_VALUE_CHAR;
             }
             // A comma at their level makes the value no object (#3820), and marks it a comma's (#4514).
             if (__builtin_expect((cc->otop->flags & BUSTER_TAPE_OP_COMMA) != 0, 0))
@@ -7534,6 +7557,14 @@ static uint32_t tape_cc_type_name(TapeCC* cc)
             tape_cc_type_name_attributes(cc);
         }
     }
+    // A storage class (the single reader takes `static T` and `extern T`), _Thread_local, a function specifier or
+    // _Alignas in a type name (a _Generic association's, offsetof's, va_arg's): clang's error, _Alignas's a warning
+    // (#4711).
+    if (__builtin_expect(((uint32_t)spec.storage | (spec.flags & (BUSTER_TAPE_SPEC_THREAD | BUSTER_TAPE_SPEC_INLINE)) |
+                          (spec.attributes.flags & (BUSTER_TAPE_ATTR_NORETURN_SPEC | BUSTER_TAPE_ATTR_ALIGNAS))) != 0, 0))
+    {
+        tape_cc_bail(cc, "a storage class, a function specifier or _Alignas in a type name");
+    }
     TapeDeclarator declarator;
     tape_cc_declarator(cc, spec.type, &declarator);
     if (declarator.name != 0)
@@ -7890,11 +7921,30 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
         {
             const TapeNumber* number = cc->tape->numbers + cc->data[cc->pos];
             *v = tape_cc_number_operand(cc, number);
+            // (A character constant a number holds: its mark, for -Wstring-plus-char, unless an __extension__
+            // stands before it, whose operand clang doesn't take for the literal: #4729.)
+            if (__builtin_expect(number->text == BUSTER_TAPE_NUMBER_NULL_CHAR || number->text == BUSTER_TAPE_NUMBER_CHAR, 0) &&
+                (cc->extension_at == 0 || cc->pos != cc->extension_at))
+            {
+                v->flags |= BUSTER_TAPE_VALUE_CHAR;
+            }
+            cc->extension_at = 0;
             cc->last = tape_cc_number_shape(number);
             cc->vtop = v;
             cc->pos += 1;
             break;
         }
+        case TAPE_CHAR:
+            // A character constant as an int's, marked on its value for -Wstring-plus-char (#4729).
+            *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = (int64_t)cc->data[cc->pos] };
+            if (__builtin_expect(cc->extension_at == 0 || cc->pos != cc->extension_at, 1))
+            {
+                v->flags = BUSTER_TAPE_VALUE_CHAR;
+            }
+            cc->extension_at = 0;
+            cc->vtop = v;
+            cc->pos += 1;
+            break;
         case TAPE_INT_PATTERN:
             // An int as TAPE_INT's, whose spelling is a bit pattern's (BUSTER_TAPE_NUMBER_BIT_PATTERN).
             *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = (int64_t)cc->data[cc->pos] };
@@ -7908,6 +7958,7 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
             break;
         case TAPE_KW_EXTENSION:
             cc->pos += 1;
+            cc->extension_at = cc->pos;
             state = TAPE_EXPR_OPERAND;
             break;
         case TAPE_KW_FUNC_NAME:
@@ -8424,6 +8475,12 @@ static __attribute__((noinline)) TapeExprState tape_cc_special(TapeCC* cc, bool 
         }
         else
         {
+            // (The chosen arm's value isn't a literal for -Wstring-plus-char: #4729. At the frame's pop the
+            // value on top is it, or below it where the unit already left.)
+            if (__builtin_expect(cc->vtop->kind == TAPE_VALUE_IMM && (cc->vtop->flags & BUSTER_TAPE_VALUE_CHAR) != 0, 0))
+            {
+                cc->vtop->flags &= (uint8_t)~BUSTER_TAPE_VALUE_CHAR;
+            }
             cc->otop -= 1;
         }
     }
@@ -8521,6 +8578,7 @@ static const uint8_t tape_expr_leads[256] = {
     [TAPE_EOF] = BUSTER_TAPE_LEAD_SINGLE + 4,
     [TAPE_NUMBER] = BUSTER_TAPE_LEAD_SINGLE + 4,
     [TAPE_INT_PATTERN] = BUSTER_TAPE_LEAD_SINGLE + 5,
+    [TAPE_CHAR] = BUSTER_TAPE_LEAD_SINGLE + 6,
     [TAPE_STRING] = BUSTER_TAPE_LEAD_SINGLE + 4,
     [TAPE_LBRACKET] = BUSTER_TAPE_LEAD_SINGLE + 4,
     [TAPE_RBRACKET] = BUSTER_TAPE_LEAD_SINGLE + 4,
@@ -8692,6 +8750,7 @@ static inline __attribute__((always_inline)) void tape_expr_push_int(TapeCC* cc,
 // is the first that isn't the expression's.
 static void tape_cc_expr(TapeCC* cc, uint32_t mode)
 {
+    cc->extension_at = 0;
     if (__builtin_expect(cc->fma_marked != 0, 0))
     {
         tape_cc_fma_above(cc);
@@ -8707,7 +8766,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
     TapeExprState state = TAPE_EXPR_OPERAND;
     // Direct 1-level dispatch tables for hot transitions (one load from pairs[]/kinds[] instead of two); cold
     // transitions route to operand_dispatch/operator_dispatch to keep the BTB indirect-branch footprint compact (#4594).
-    _Static_assert(TAPE_KIND_COUNT == 127u, "update operator_table when adding TapeKind values");
+    _Static_assert(TAPE_KIND_COUNT == 128u, "update operator_table when adding TapeKind values");
     static const void* const operand_table[64] = {
         [0] = &&operand_dispatch, [1] = &&operand_dispatch, [2] = &&operand_dispatch, [3] = &&operand_dispatch,
         [4] = &&operand_dispatch, [5] = &&operand_dispatch, [6] = &&operand_dispatch, [7] = &&operand_dispatch,
@@ -8877,11 +8936,11 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
         [TAPE_RAW_BYTES] = &&operator_dispatch,
         [TAPE_RAW_FUNC] = &&operator_dispatch,
         [TAPE_INT_PATTERN] = &&operator_dispatch,
+        [TAPE_CHAR] = &&operator_dispatch,
         [TAPE_CACHE_DECL_BEGIN] = &&operator_dispatch,
         [TAPE_CACHE_DECL_END] = &&operator_dispatch,
         [TAPE_CACHE_DECL_REPLAY] = &&operator_dispatch,
         [TAPE_PRAGMA_SECTION] = &&operator_dispatch,
-        [127] = &&operator_dispatch,
     };
     while (state != TAPE_EXPR_END)
     {
