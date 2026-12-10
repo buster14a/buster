@@ -528,6 +528,11 @@ static inline void tape_object_reloc(TapeCompiled* compiled, uint32_t section, u
                 compiled->syms[literal].section = (uint8_t)TAPE_SECTION_STRINGS;
                 compiled->syms[literal].value = start;
                 compiled->syms[literal].size = (uint32_t)(end + 1u - start);
+                // Named, uniquely and in the open: the -S writer prints no unnamed or `.L` local, and the assembler
+                // keeps an ordinary local's name in its symbol table, where merging reads its value (#4849).
+                char literal_name[32];
+                const int length = snprintf(literal_name, sizeof(literal_name), "buster_literal_%u", literal);
+                compiled->syms[literal].name = tape_object_name(compiled, literal_name, length > 0 ? (uint32_t)length : 0u);
             }
             sym = literal;
             addend = target - bias - (int64_t)start;
