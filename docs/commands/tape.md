@@ -1447,6 +1447,18 @@ that the path has no type for still gives an unsupported type); an asm clobber t
 `pop_macro` of a prefixed string. The refusals under `tests/tape/invalid-units/` check each, and the cases under
 `tests/tape/valid-units/` the forms beside them that the path still takes.
 
+Clang's other keywords in C leave the path too (#4716): the keyword table (`tape_keywords`, `c_tape_base.c`) has
+every spelling of LLVM 23.1's TokenKinds.def that is a keyword in C, C23's `true`, `false`, `nullptr`, `constexpr`
+and `typeof_unqual` from C23 and the rest (`_BitInt`, `_Decimal32`, `_Imaginary`, `_Nonnull`, `__real__`,
+`__builtin_FILE`, `__cdecl`, `__fp16`, ...) in every mode, as `TAPE_KW_RESERVED`, which no construct of the generator
+starts with: a unit that spells one, as a name or as the keyword, leaves, where it would have left at the undeclared
+name before. `__complex` is `_Complex`'s spelling, and `__builtin_bit_cast` a keyword of its own
+(`TAPE_KW_BIT_CAST`) whose call opens as the builtin's did. A type keyword taken for a parameter's name
+(`int f(int _Float16)`: `_Float16` or `__bf16` with another type specifier), `__extension__` after a specifier, and a
+thread-local declaration that declares nothing (`int _Thread_local;`, `typedef int thread_local;`) leave too.
+`tape_test_keywords` compiles each reserved spelling as an object's name under `-std=c23`, C23's in the other places
+a name goes, and the forms the path still writes.
+
 #3817's step 1 makes the path leave every unit the full pipeline would print something for, so that a unit it writes
 is one the full pipeline would write silently. A check is the full pipeline's rule where the path holds what the rule
 reads, and wider where it doesn't (the unit leaves; the floor above says how many silent units that costs). Each check

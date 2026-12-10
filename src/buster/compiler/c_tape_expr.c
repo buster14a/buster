@@ -78,7 +78,7 @@ typedef enum TapeBuiltin
     TAPE_BUILTIN_ROTR64,
     TAPE_BUILTIN_ASSUME,
     TAPE_BUILTIN_PREFETCH,
-    TAPE_BUILTIN_BIT_CAST,     // right after PREFETCH: the two whose calls open their own way (the operand loop's one test)
+    TAPE_BUILTIN_BIT_CAST,     // __builtin_bit_cast's call, whose keyword (TAPE_KW_BIT_CAST) opens it its own way
     TAPE_BUILTIN_ATOMIC_ADD_FETCH,
     TAPE_BUILTIN_ATOMIC_SUB_FETCH,
     TAPE_BUILTIN_ATOMIC_FETCH_ADD,
@@ -152,7 +152,6 @@ static const TapeBuiltinName tape_builtin_names[] = {
     { "__builtin_rotateright64", TAPE_BUILTIN_ROTR64 },
     { "__builtin_assume", TAPE_BUILTIN_ASSUME },
     { "__builtin_prefetch", TAPE_BUILTIN_PREFETCH },
-    { "__builtin_bit_cast", TAPE_BUILTIN_BIT_CAST },
     { "__atomic_add_fetch", TAPE_BUILTIN_ATOMIC_ADD_FETCH },
     { "__atomic_sub_fetch", TAPE_BUILTIN_ATOMIC_SUB_FETCH },
     { "__atomic_fetch_add", TAPE_BUILTIN_ATOMIC_FETCH_ADD },
@@ -7567,6 +7566,21 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
             cc->unevaluated += 1;
             state = TAPE_EXPR_OPERAND;
             break;
+        case TAPE_KW_BIT_CAST:
+            // clang's keyword (#4716): its call opens as a builtin's name's does (operand_ident_lparen).
+            *v = (TapeValue){ .type = BUSTER_TAPE_T_UNSUPPORTED, .kind = TAPE_VALUE_BUILTIN, .imm = TAPE_BUILTIN_BIT_CAST };
+            cc->vtop = v;
+            if (tape_cc_peek(cc, 1) != TAPE_LPAREN)
+            {
+                tape_cc_bail(cc, "expected ( after __builtin_bit_cast");
+                state = TAPE_EXPR_END;
+            }
+            else
+            {
+                tape_cc_bit_cast_open(cc, v, cc->pos);
+                state = TAPE_EXPR_OPERAND;
+            }
+            break;
         case TAPE_KW_VA_ARG:
         case TAPE_KW_CONVERTVECTOR:
             // `(`, the list (the vector), `,`, the type, `)`: the operand is one of a frame the comma closes.
@@ -8104,6 +8118,8 @@ static const uint8_t tape_expr_leads[256] = {
     [TAPE_KW_CONSTANT_P] = BUSTER_TAPE_LEAD_SINGLE + 4,
     [TAPE_KW_CONVERTVECTOR] = BUSTER_TAPE_LEAD_SINGLE + 4,
     [TAPE_KW_FUNC_NAME] = BUSTER_TAPE_LEAD_SINGLE + 4,
+    [TAPE_KW_BIT_CAST] = BUSTER_TAPE_LEAD_SINGLE + 4,
+    [TAPE_KW_RESERVED] = BUSTER_TAPE_LEAD_SINGLE + 4,
 };
 
 // Every token's operand case at once: pairs[i] is tape_expr_leads[kinds[i]], plus tape_expr_follows[kinds[i + 1]] where
@@ -8192,7 +8208,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
     TapeExprState state = TAPE_EXPR_OPERAND;
     // Direct 1-level dispatch tables for hot transitions (one load from pairs[]/kinds[] instead of two); cold
     // transitions route to operand_dispatch/operator_dispatch to keep the BTB indirect-branch footprint compact (#4594).
-    _Static_assert(TAPE_KIND_COUNT == 124u, "update operator_table when adding TapeKind values");
+    _Static_assert(TAPE_KIND_COUNT == 126u, "update operator_table when adding TapeKind values");
     static const void* const operand_table[64] = {
         [0] = &&operand_dispatch, [1] = &&operand_dispatch, [2] = &&operand_dispatch, [3] = &&operand_dispatch,
         [4] = &&operand_dispatch, [5] = &&operand_dispatch, [6] = &&operand_dispatch, [7] = &&operand_dispatch,
@@ -8350,6 +8366,8 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
         [TAPE_KW_CONSTANT_P] = &&operator_dispatch,
         [TAPE_KW_CONVERTVECTOR] = &&operator_dispatch,
         [TAPE_KW_FUNC_NAME] = &&operator_dispatch,
+        [TAPE_KW_BIT_CAST] = &&operator_dispatch,
+        [TAPE_KW_RESERVED] = &&operator_dispatch,
         [TAPE_PRAGMA_PACK] = &&operator_dispatch,
         [TAPE_PRAGMA_LOOP] = &&operator_dispatch,
         [TAPE_PRAGMA_WEAK] = &&operator_dispatch,
@@ -8363,7 +8381,6 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
         [TAPE_CACHE_DECL_BEGIN] = &&operator_dispatch,
         [TAPE_CACHE_DECL_END] = &&operator_dispatch,
         [TAPE_CACHE_DECL_REPLAY] = &&operator_dispatch,
-        [124] = &&operator_dispatch, [125] = &&operator_dispatch,
         [126] = &&operator_dispatch, [127] = &&operator_dispatch,
     };
     while (state != TAPE_EXPR_END)
@@ -8485,23 +8502,8 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                                                                          cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_RETURN_ADDRESS ||
                                                                          cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_CPU_SUPPORTS), 0))
                     {
-                        if (cc->vtop->imm != TAPE_BUILTIN_BIT_CAST)
-                        {
-                            tape_cc_builtin_open_scan(cc, pos + 1u);
-                        }
-                        else
-                        {
-                            // __builtin_bit_cast: its type isn't an operand, and its call's frame is its own. Its operand's
-                            // case is the jump's (a jump back to operand_dispatch cost sqlite3.c's plain -c 0.17 M
-                            // instructions on the 9700X, #4252).
-                            tape_cc_bit_cast_open(cc, cc->vtop, pos);
-                            kinds = cc->kinds;
-                            pairs = cc->pairs;
-                            data = cc->data;
-                            pos = cc->pos;
-                            next = operand_table[pairs[pos]];
-                            goto *next;
-                        }
+                        // (__builtin_bit_cast is a keyword, TAPE_KW_BIT_CAST, whose call opens in tape_cc_operand_slow.)
+                        tape_cc_builtin_open_scan(cc, pos + 1u);
                     }
 #if BUSTER_TAPE_DWARF
                     // (A call's frame keeps where its callee was named: the call's row, tape_cc_call.)

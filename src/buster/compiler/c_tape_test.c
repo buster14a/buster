@@ -12418,6 +12418,97 @@ static bool tape_test_stack_clash(TapeTestPaths* paths, const char* tape_log)
     return ok;
 }
 
+// Keywords (#4716): each of clang's C keywords the path doesn't take (TAPE_KW_RESERVED) and __builtin_bit_cast
+// (TAPE_KW_BIT_CAST), as an object's name under -std=c23, where every one of them is a keyword, leaves the path; so do
+// C23's in the other places a name goes, a type keyword taken for a parameter's name, `__extension__` after a specifier
+// and a thread-local declaration that declares nothing. C23's names are identifiers before C23, `__complex` is
+// `_Complex` and __builtin_bit_cast's call runs, each written by the path with clang's result.
+static bool tape_test_keywords(TapeTestPaths* paths, const char* tape_log)
+{
+    static const struct
+    {
+        const char* option;
+        const char* source;
+        int64_t result;         // run(5), where the path writes the unit; -1: the unit leaves
+    } cases[] = {
+        { "-std=c23", "int true;\n", -1 },
+        { "-std=c23", "int false = 0;\n", -1 },
+        { "-std=c23", "int f(int nullptr);\n", -1 },
+        { "-std=c23", "int f(int nullptr) { return 0; }\n", -1 },
+        { "-std=c23", "struct S { int nullptr; };\n", -1 },
+        { "-std=c23", "enum E { constexpr };\n", -1 },
+        { "-std=c23", "struct true { int a; };\n", -1 },
+        { "-std=c23", "int nullptr(void);\n", -1 },
+        { "-std=c23", "typedef int true;\n", -1 },
+        { "-std=c23", "void g(void) { int true = 0; (void)true; }\n", -1 },
+        { "-std=c23", "void g(void) { nullptr: ; }\n", -1 },
+        { "-std=c23", "int typeof_unqual;\n", -1 },
+        { "-std=c23", "typedef int thread_local;\n", -1 },
+        { "-std=c23", "int thread_local;\n", -1 },
+        { "-std=gnu23", "int constexpr = 1;\n", -1 },
+        { "-std=gnu17", "int f(int _Float16);\n", -1 },
+        { "-std=gnu17", "int f(int __bf16);\n", -1 },
+        { "-std=gnu17", "_Float16 long x;\n", -1 },
+        { "-std=gnu17", "int g(int __extension__);\n", -1 },
+        { "-std=gnu17", "const __extension__ int x;\n", -1 },
+        { "-std=gnu17", "int _Thread_local;\n", -1 },
+        { "-std=gnu17", "int __thread;\n", -1 },
+        { "-std=gnu17", "struct S { int __builtin_bit_cast; };\n", -1 },
+        { "-std=gnu17", "void g(void) { __real__: ; }\n", -1 },
+        { "-std=gnu17", "static long true = 2;\nlong run(long nullptr) { return nullptr + true; }\n", 7 },
+        { "-std=gnu17", "long run(long x) { return x + (long)sizeof(__complex double); }\n", 21 },
+        { "-std=gnu17", "long run(long x) { double d = (double)x; return __builtin_bit_cast(long, d) == 0x4014000000000000 ? x + 1 : 0; }\n", 6 },
+        { "-std=gnu17", "__extension__ long run(long x) { __extension__ long y = x; return y + 1; }\n", 6 },
+    };
+    const uint32_t listed = (uint32_t)(sizeof(cases) / sizeof(cases[0]));
+    bool ok = true;
+    uint32_t spellings = 0;
+    for (uint32_t i = 0; ok && i < listed + BUSTER_TAPE_KEYWORD_SPELLINGS; i += 1)
+    {
+        // Past the list, each spelling of the table's that the path doesn't take as clang does, as an object's name.
+        const TapeKeyword* const keyword = i >= listed ? tape_keywords + (i - listed) : NULL;
+        const bool spelled = keyword != NULL && (keyword->kind == TAPE_KW_RESERVED || keyword->kind == TAPE_KW_BIT_CAST);
+        char text[96];
+        const char* const option = keyword != NULL ? "-std=c23" : cases[i].option;
+        const char* source = keyword != NULL ? text : cases[i].source;
+        const int64_t result = keyword != NULL ? -1 : cases[i].result;
+        if (keyword != NULL)
+        {
+            (void)snprintf(text, sizeof(text), "int %s;\n", keyword->text);
+        }
+        if (keyword == NULL || spelled)
+        {
+            spellings += (uint32_t)spelled;
+            char* arguments[8] = { (char*)"buster", (char*)"-c", (char*)option, paths->source, (char*)"-o", paths->object, NULL };
+            (void)unlink(paths->object);
+            const int status = tape_test_write(paths->source, source, strlen(source)) ? tape_test_driver_quiet(arguments, 6, tape_log) : -1;
+            uint64_t size = 0;
+            uint8_t* const object = tape_test_read(paths->object, &size);
+            const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+            bool has_reason = false;
+            const uint32_t lines = tape_test_log_lines(tape_log, NULL, &has_reason);
+            bool passed = result < 0 ? !by_tape && lines == 1u : status == 0 && by_tape && lines == 0;
+            if (!passed)
+            {
+                fprintf(stderr, "test-tape: keywords, %s %s: status %d, the object %s, %u lines of the tape path's reasons\n", option, source, status,
+                        object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines);
+            }
+            if (passed && result >= 0)
+            {
+                passed = tape_test_call(object, size, source, 5, result);
+            }
+            free(object);
+            ok = ok && passed;
+        }
+    }
+    if (ok && spellings < 50u)
+    {
+        fprintf(stderr, "test-tape: keywords: the table has %u spellings the path doesn't take\n", spellings);
+        ok = false;
+    }
+    return ok;
+}
+
 // A standard before C99 and GNU's inline semantics (#4251): the path takes the commands. Under -std=c89 `restrict` and
 // `inline` are identifiers and a unit with `//` leaves (C89 has no line comments: `4 //* */ 2` is 2 there); under
 // -std=gnu89 `inline` is a keyword and `restrict` still an identifier. Under GNU's inline semantics (-std=gnu89,
@@ -15131,6 +15222,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_stack_protector(&paths, tape_log, cross_check);
         driver = driver && tape_test_stack_clash(&paths, tape_log);
         driver = driver && tape_test_old_standards(&paths, tape_log);
+        driver = driver && tape_test_keywords(&paths, tape_log);
         driver = driver && tape_test_show_includes(tape_log);
         driver = driver && tape_test_lane_library_builtins(tape_log);
         driver = driver && tape_test_dependency_rules(&paths, tape_log);

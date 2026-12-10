@@ -6892,6 +6892,12 @@ static __attribute__((noinline, cold)) bool tape_cc_block_again(TapeCC* cc, uint
 static __attribute__((noinline, cold)) void tape_cc_thread_declaration(TapeCC* cc, const TapeSpec* spec, bool local)
 {
     bool more = tape_cc_peek(cc, 0) != TAPE_SEMI;
+    if (!more)
+    {
+        // `int _Thread_local;`, `typedef int thread_local;`: clang's -Wmissing-declarations, or its error where
+        // typedef is there too (#4716).
+        tape_cc_bail(cc, "a declaration that declares nothing, or a tag's with a storage class or a qualifier");
+    }
     while (more && cc->bail == NULL)
     {
         TapeDeclarator declarator;
