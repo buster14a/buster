@@ -31,6 +31,7 @@
 #include "buster/compiler/c_tape_report.c"
 #endif
 #include "buster/compiler/c_tape_vector.c"
+#include "buster/compiler/c_tape_atomic_float.c"
 #include "buster/compiler/c_tape_asm.c"
 
 #define BUSTER_TAPE_MEMBERS_MAX (UINT32_C(1) << 21)
@@ -423,6 +424,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
         cc->id_c11_alignof = tape_intern(names, "_Alignof", 8);
         cc->id_pretty_function = tape_intern(names, "__PRETTY_FUNCTION__", 19);
         cc->id_bitint = tape_intern(names, "_BitInt", 7);
+        cc->id_bf16 = tape_intern(names, "__bf16", 6);
         cc->id_file = tape_intern(names, "FILE", 4);
         cc->id_jmp_buf = tape_intern(names, "jmp_buf", 7);
         cc->id_sigjmp_buf = tape_intern(names, "sigjmp_buf", 10);
@@ -434,7 +436,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
         cc->guard_addressed = false;
         // (Interned here, before a pipe's thread starts, and only where a stack protector is asked for, #4251.)
         cc->id_stack_chk_fail = cc->stack_protector != 0 ? (cc->guard_sites != NULL ? tape_intern(names, "__stack_chk_fail", 16) : 0u) : 1u;
-        ok = cc->id_stack_chk_fail != 0 && cc->id_va_list != 0 && cc->id_main != 0 && cc->id_memset != 0 && cc->id_c11_alignof != 0 && cc->id_pretty_function != 0 && cc->id_bitint != 0 &&
+        ok = cc->id_stack_chk_fail != 0 && cc->id_va_list != 0 && cc->id_main != 0 && cc->id_memset != 0 && cc->id_c11_alignof != 0 && cc->id_pretty_function != 0 && cc->id_bitint != 0 && cc->id_bf16 != 0 &&
              cc->id_file != 0 && cc->id_jmp_buf != 0 && cc->id_sigjmp_buf != 0 && cc->id_ucontext_t != 0;
         const uint32_t id_int128 = tape_intern(names, "__int128_t", 10);
         const uint32_t id_uint128 = tape_intern(names, "__uint128_t", 11);
@@ -7960,8 +7962,10 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_vector_typedef(TapeCC* c
     const uint32_t applied = (declared != 0) + (specified != 0);
     cc->vector_pending -= applied < cc->vector_pending ? applied : cc->vector_pending;
     uint32_t result = BUSTER_TAPE_T_UNSUPPORTED;
-    // (A vector of an aligned typedef's scalars is a vector of the scalars, #4329.)
+    // (A vector of an aligned typedef's scalars is a vector of the scalars, #4329. One of _Float16s or __bf16s, as the
+    // intrinsic headers declare, is the unknown layout's, as it was before they were types of the path's, #4252.)
     type = tape_cc_unview(cc, type);
+    type = tape_cc_class(cc, type) == TAPE_CLASS_HALF ? BUSTER_TAPE_T_UNKNOWN_LAYOUT : type;
     const uint32_t cls = tape_cc_class(cc, type);
     const uint32_t element_size = tape_cc_size(cc, type);
     if (spec->storage != TAPE_STORAGE_TYPEDEF)

@@ -139,6 +139,8 @@ typedef enum TapeClass
     TAPE_CLASS_BITINT,         // _BitInt(N) of N to 128 bits: its type's size, an integer's of 1 to 16 bytes, its value
                                // the low N bits extended by its signedness (c_tape_bitint.c, #4252); no class table
                                // holds it, and an operation that doesn't name it leaves
+    TAPE_CLASS_HALF,           // _Float16 or __bf16 (#4252): 2 bytes moved as their bits alone (a general register's 16),
+                               // as BITINT in no class set; c_tape_atomic.c's builtins are its only operations
     TAPE_CLASS_COUNT
 } TapeClass;
 
@@ -184,6 +186,7 @@ static const uint8_t tape_class_sizes[TAPE_CLASS_COUNT] = {
     [TAPE_CLASS_CF32] = 8,
     [TAPE_CLASS_CF64] = 16,
     [TAPE_CLASS_CF80] = 32,
+    [TAPE_CLASS_HALF] = 2,
 };
 
 typedef enum TapeTypeKind
@@ -195,9 +198,12 @@ typedef enum TapeTypeKind
     TAPE_TYPE_FUNCTION,
     TAPE_TYPE_BITFIELD,
     TAPE_TYPE_VECTOR,      // a vector_size typedef's: `inner` its element, `count` its elements
-    TAPE_TYPE_BITINT       // _BitInt(N): bit_width N, BUSTER_TAPE_TYPE_SIGNED, `inner` the standard integer type of its
+    TAPE_TYPE_BITINT,      // _BitInt(N): bit_width N, BUSTER_TAPE_TYPE_SIGNED, `inner` the standard integer type of its
                            // size and signedness (c_tape_bitint.c)
+    TAPE_TYPE_HALF         // _Float16 (bit_width 0) or __bf16 (BUSTER_TAPE_HALF_BF16), TAPE_CLASS_HALF (#4252)
 } TapeTypeKind;
+
+#define BUSTER_TAPE_HALF_BF16 1u
 
 #define BUSTER_TAPE_TYPE_COMPLETE  0x01u
 #define BUSTER_TAPE_TYPE_VARIADIC  0x02u // a function's
@@ -1254,6 +1260,7 @@ struct TapeCC
     uint32_t id_c11_alignof;   // _Alignof's spelling, which a keyword's token data is
     uint32_t id_pretty_function;   // __PRETTY_FUNCTION__'s spelling, the same way (#4345)
     uint32_t id_bitint;            // _BitInt's spelling: it shares __int128's keyword kind, the kinds' byte being full (#4252)
+    uint32_t id_bf16;              // __bf16's spelling: it shares _Float16's keyword kind (#4252)
     uint32_t id_memcpy;
     uint32_t id_memset;
     // The typedefs a library prototype names (#4383), interned before a piped front starts: the generator reads their
@@ -1369,6 +1376,7 @@ struct TapeCC
     uint32_t raw_funcs_visible; // lexical visibility watermark in Tape.raw_funcs
     uint32_t vector_types[TAPE_BASIC_COUNT][3]; // the operators' vector types by element and size (c_tape_vector.c)
     uint32_t bitint_types[2][129]; // _BitInt(N)'s types by signedness (0 signed) and N, made once (c_tape_bitint.c)
+    uint32_t half_types[2];        // _Float16's and __bf16's types, made once (TAPE_CLASS_HALF, #4252)
     uint32_t vectors_made;     // vector types made (tape_cc_vector_make): none, and no record holds a vector
     // The x86 builtins bound by their rows (#4252, c_tape_vector.c's tape_cc_x86_bind): made at the first one. And the
     // last function with a compound literal that holds a vector, as its function_start + 1: clang folds an operation of
@@ -1959,6 +1967,7 @@ static const uint16_t tape_x_load_ops[TAPE_CLASS_COUNT] = {
     [TAPE_CLASS_PTR] = 0x8b | BUSTER_TAPE_X_W,
     [TAPE_CLASS_F32] = 0x10 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F3,
     [TAPE_CLASS_F64] = 0x10 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F2,
+    [TAPE_CLASS_HALF] = 0xb7 | BUSTER_TAPE_X_0F,
 };
 
 static const uint16_t tape_x_store_ops[TAPE_CLASS_COUNT] = {
@@ -1974,6 +1983,7 @@ static const uint16_t tape_x_store_ops[TAPE_CLASS_COUNT] = {
     [TAPE_CLASS_PTR] = 0x89 | BUSTER_TAPE_X_W,
     [TAPE_CLASS_F32] = 0x11 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F3,
     [TAPE_CLASS_F64] = 0x11 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F2,
+    [TAPE_CLASS_HALF] = 0x89 | BUSTER_TAPE_X_66,
 };
 
 // ---------------------------------------------------------------------------------------------------------------------

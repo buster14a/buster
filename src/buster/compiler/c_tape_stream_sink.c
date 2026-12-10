@@ -354,6 +354,8 @@ static const uint8_t tape_stream_classes[TAPE_CLASS_COUNT] = {
     [TAPE_CLASS_CF32] = BUSTER_TAPE_STREAM_NO_CLASS,
     [TAPE_CLASS_CF64] = BUSTER_TAPE_STREAM_NO_CLASS,
     [TAPE_CLASS_CF80] = BUSTER_TAPE_STREAM_NO_CLASS,
+    [TAPE_CLASS_BITINT] = BUSTER_TAPE_STREAM_NO_CLASS,
+    [TAPE_CLASS_HALF] = BUSTER_TAPE_STREAM_NO_CLASS,
 };
 // The integer classes' numbers are the generator's own, so its promotions and usual conversions give the stream's.
 _Static_assert(TAPE_CLASS_I8 == BUSTER_C_TAPE_TYPED_CLASS_I8 && TAPE_CLASS_U64 == BUSTER_C_TAPE_TYPED_CLASS_U64 && TAPE_CLASS_I32 == BUSTER_C_TAPE_TYPED_CLASS_I32, "the integer classes share their numbers");

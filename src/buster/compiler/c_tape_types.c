@@ -3600,6 +3600,7 @@ struct TapeSpec
     uint32_t named;            // the typedef's name the general reader read as the type (0: none): a member's and a
                                // typedef's spelling, for __builtin_dump_struct (c_tape_dump.c, #4252)
     uint8_t bitint;            // _BitInt(N)'s N (BUSTER_TAPE_SPEC_BITINT)
+    uint8_t half;              // BUSTER_TAPE_SPEC_SMALL's spelling: 1 _Float16, 2 __bf16 (#4252)
     TapeAttributes attributes;
 #if BUSTER_TAPE_DWARF
     uint32_t sugar;            // what a typedef's name or an enum gave: the type as spelled (c_tape_dwarf.c), or 0
@@ -3677,12 +3678,40 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_bitint_type(TapeCC* cc, 
     return type;
 }
 
+// _Float16's or __bf16's type (#4252), made at its first use (TapeCC.half_types): 2 bytes aligned to 2, of
+// TAPE_CLASS_HALF, which only moves its bits (c_tape_atomic.c's builtins take its objects). A record's merge takes its
+// ABI class, SSE (tape_cc_abi_merge); one alone isn't passed (its type is memory's to the path).
+static __attribute__((noinline, cold)) uint32_t tape_cc_half_type(TapeCC* cc, bool bf16)
+{
+    uint32_t type = cc->half_types[bf16 ? 1 : 0];
+    if (type == 0)
+    {
+        const TapeType record = {
+            .kind = TAPE_TYPE_HALF,
+            .flags = BUSTER_TAPE_TYPE_COMPLETE,
+            .abi = BUSTER_TAPE_ABI_MEMORY,
+            .bit_width = (uint8_t)(bf16 ? BUSTER_TAPE_HALF_BF16 : 0u),
+            .size = 2,
+            .align = 2,
+        };
+        type = tape_cc_type_new(cc, record, TAPE_CLASS_HALF);
+        cc->half_types[bf16 ? 1 : 0] = type;
+    }
+    return type;
+}
+
 // The specifiers' type once they end.
 static uint32_t tape_cc_spec_type(TapeCC* cc, const TapeSpec* spec)
 {
     const uint32_t bits = spec->bits;
     uint32_t type = BUSTER_TAPE_T_INT;
-    if ((bits & BUSTER_TAPE_SPEC_REFUSED) != 0)
+    if (__builtin_expect(bits == (BUSTER_TAPE_SPEC_SMALL | BUSTER_TAPE_SPEC_REFUSED | BUSTER_TAPE_SPEC_REFUSED_NAMED), 0))
+    {
+        // _Float16 or __bf16 alone (#4252): a type the path moves as its bits (TAPE_CLASS_HALF); _Complex or _Atomic of
+        // one still leaves.
+        type = tape_cc_half_type(cc, spec->half == 2u);
+    }
+    else if ((bits & BUSTER_TAPE_SPEC_REFUSED) != 0)
     {
         if (__builtin_expect((bits & BUSTER_TAPE_SPEC_SMALL) != 0 && (bits & ~(BUSTER_TAPE_SPEC_SMALL | BUSTER_TAPE_SPEC_REFUSED_NAMED | BUSTER_TAPE_SPEC_REFUSED | BUSTER_TAPE_SPEC_ATOMIC | BUSTER_TAPE_SPEC_COMPLEX)) != 0, 0))
         {
@@ -3867,6 +3896,7 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
             BUSTER_TAPE_SPEC_REPEAT(spec, (uint32_t)(kind == TAPE_KW_SMALL_FLOAT) & (uint32_t)((spec->bits & BUSTER_TAPE_SPEC_SMALL) != 0));
             spec->bits |= BUSTER_TAPE_SPEC_REFUSED | (kind == TAPE_KW_SMALL_FLOAT ? BUSTER_TAPE_SPEC_SMALL : 0u) |
                           (kind == TAPE_KW_SMALL_FLOAT || tape_cc_peek(cc, 1) == TAPE_LPAREN ? BUSTER_TAPE_SPEC_REFUSED_NAMED : 0u);
+            spec->half = kind == TAPE_KW_SMALL_FLOAT ? (cc->data[cc->pos] == cc->id_bf16 ? 2u : 1u) : spec->half;
             cc->pos += 1;
             if (kind == TAPE_KW_ATOMIC && tape_cc_peek(cc, 0) == TAPE_IDENT && cc->bindings[cc->data[cc->pos]].kind == TAPE_VALUE_TYPEDEF)
             {
@@ -7503,7 +7533,9 @@ static bool tape_cc_abi_merge(const TapeCC* cc, uint8_t* abi, uint32_t type, uin
         }
         else
         {
-            const uint32_t part = tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_CF32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_CF64)) ? BUSTER_TAPE_ABI_SSE : BUSTER_TAPE_ABI_INTEGER;
+            // (A 16-bit floating type's is SSE, a _BitInt's INTEGER: #4252.)
+            const uint32_t part = tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_CF32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_CF64) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_HALF)) ?
+                                      BUSTER_TAPE_ABI_SSE : BUSTER_TAPE_ABI_INTEGER;
             for (uint64_t b = at; b < at + size; b += 4u - (b & 3u))
             {
                 const uint32_t shift = (uint32_t)(b / 4u) * 2u;
@@ -7550,7 +7582,9 @@ static __attribute__((noinline)) uint8_t tape_cc_record_x87(const TapeCC* cc, co
         {
             uint8_t alone = 0;
             mixed = true;
-            other = other || cls == TAPE_CLASS_UNSUPPORTED || tape_cc_type_f128(cc, type) || (cls == TAPE_CLASS_RECORD && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_UNCLASSED) != 0);
+            // (A _BitInt's and a 16-bit floating type's classes, INTEGER and SSE, are none the merge reads, #4252.)
+            other = other || cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_BITINT || cls == TAPE_CLASS_HALF || tape_cc_type_f128(cc, type) ||
+                    (cls == TAPE_CLASS_RECORD && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_UNCLASSED) != 0);
             if (cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_F128 || (packed && (offset & (tape_cc_align(cc, type) - 1u)) != 0) || !tape_cc_abi_merge(cc, &others, type, offset))
             {
                 memory = true;

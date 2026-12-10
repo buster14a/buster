@@ -2758,6 +2758,7 @@ static void tape_cc_wide_convert_float(TapeCC* cc, TapeValue* v, uint32_t from, 
 // _BitInt's conversions and stores (c_tape_bitint.c, included at this file's end).
 static void tape_cc_convert_bitint(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to, uint32_t to_type);
 static void tape_cc_bitint_store(TapeCC* cc, TapeValue* target, TapeValue* value, uint32_t from);
+static void tape_cc_half_store(TapeCC* cc, TapeValue* target, TapeValue* value, uint32_t from);
 
 // __float128's conversions and operators (c_tape_f128.c, included by c_tape_expr.c after c_tape_i128.c).
 static void tape_cc_convert_f128(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to, uint32_t to_type);
@@ -2774,7 +2775,7 @@ static bool tape_cc_convert_narrow(TapeCC* cc, TapeValue* v, uint32_t from, uint
     bool done = true;
     const uint32_t to = tape_cc_class(cc, to_type);
     // (Two _BitInt types are one class: of two widths or signednesses, tape_cc_convert_bitint's conversion.)
-    if (from == to && (to != TAPE_CLASS_BITINT || tape_cc_unqualified(v->type) == tape_cc_unqualified(to_type)))
+    if (from == to && (to < TAPE_CLASS_BITINT || tape_cc_unqualified(v->type) == tape_cc_unqualified(to_type)))
     {
         v->type = to_type;
     }
@@ -3061,9 +3062,17 @@ static void tape_cc_store_classes(TapeCC* cc, TapeValue* target, TapeValue* valu
         {
             tape_cc_bail(cc, "an assignment to something that isn't an object");
         }
-        else if (__builtin_expect(to == TAPE_CLASS_BITINT, 0))
+        else if (__builtin_expect(to >= TAPE_CLASS_BITINT, 0))
         {
-            tape_cc_bitint_store(cc, target, value, from);
+            // A _BitInt's (c_tape_bitint.c) or a 16-bit floating type's (#4252).
+            if (to == TAPE_CLASS_BITINT)
+            {
+                tape_cc_bitint_store(cc, target, value, from);
+            }
+            else
+            {
+                tape_cc_half_store(cc, target, value, from);
+            }
         }
         else if (tape_class_in(to, BUSTER_TAPE_CLASSES_GP))
         {
@@ -5807,5 +5816,6 @@ static void tape_cc_index(TapeCC* cc, TapeValue* a, TapeValue* i, uint32_t follo
 #include "buster/compiler/c_tape_f80.c"
 #include "buster/compiler/c_tape_complex.c"
 #include "buster/compiler/c_tape_bitint.c"
+#include "buster/compiler/c_tape_half.c"
 
 #endif

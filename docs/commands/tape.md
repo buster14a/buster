@@ -2305,6 +2305,30 @@ is one test where the code is hot, without a branch inside, and a cold function 
   clang warns of `__sync`'s nand (`-Wsync-fetch-and-nand-semantics-changed`) and the full pipeline doesn't; the path
   follows the full pipeline. A pointer object and a const one leave. `tests/tape/selfhost/atomics.c` runs them all at
   every width and signedness.
+- **`_Float16` and `__bf16`** (#4252, part 16: `c_builtin_atomic_rmw_helpers_test.c`'s unions of their bits, in
+  `main_unit_backend.c`; `c_check_builtin_float_test.c`'s constants, in `main_unit_check_builtins.c`; `c_tape_half.c`):
+  a type of its own (`TAPE_TYPE_HALF`, `__bf16`'s `bit_width` `BUSTER_TAPE_HALF_BF16`; the two share a keyword kind and
+  `TapeCC.id_bf16` tells them apart), 2 bytes aligned to 2, of `TAPE_CLASS_HALF`, which moves the bits alone (movzx and a
+  16-bit mov, `tape_cc_half_store`) and is in no class set: arithmetic, comparisons, truths, conversions to or from any
+  other type, parameters, arguments and returns leave. A record's merge takes its class as SSE (with a short, INTEGER),
+  as clang does (`tests/tape/linked/small-types-*.c` passes them each way); a vector of them, which the intrinsic
+  headers declare, is the unknown layout's, as before. `__builtin_nanf16`, `_nansf16`, `_inff16`, `_huge_valf16` and
+  `__float128`'s `_nanf128`, `_nansf128`, `_inff128`, `_huge_valf128` are constants (`tape_cc_builtin_nan_wide`: APFloat's
+  `makeNaN` of the payload, which `tape_nan_payload` now reads to 128 bits). `tests/tape/selfhost/halves.c` runs them.
+- **Atomics of floating objects** (#4252, part 16: the same oracle; `c_tape_atomic_float.c`, after `c_tape_vector.c`):
+  `__atomic_exchange_n` of a float or a double, and `__atomic_fetch_fmaximum`, `_fmaximum_num`, `_fminimum` and
+  `_fminimum_num` of a float, a double, a `_Float16` and a `__bf16`, each a `lock cmpxchg` loop of the bits whose new
+  value is clang 23's lowering's bit for bit: `maxss`/`minss` of the old value and the operand, the sign fixed by the
+  old value's, the old value where it is a NaN (the operand for a `_num`, then the old where the operand is one). A
+  `_Float16`'s with AVX512-FP16 is that in half precision (the pick by `ucomiss`, the 16-bit masks); without it F16C's
+  conversions each way; a `__bf16`'s AVX512-BF16's `vcvtneps2bf16` rounding of each side and back (the loop compares
+  the bits it loaded: clang's, comparing the old value converted, loops forever on a signaling NaN or a subnormal,
+  which the oracle avoids). The target features that pick the code are `BUSTER_C_TAPE_FEATURE_F16C`, `_AVX512BF16`,
+  `_AVX512FP16` and `_AVXNECONVERT` (the driver's query); a `__bf16` without AVX512-BF16 and VL leaves.
+  `tests/tape/selfhost/float-atomics.c` runs every pair of the oracle's values; `bf16-atomics.c`, compiled for Cooper
+  Lake (the driver programs' cases may name their own `-march`), checks clang's hash where the processor has AVX512-BF16.
+- **`__builtin_flt_rounds`** (#4252, part 16: `c_builtin_rounds_helper_test.c`'s, in `main_unit_backend.c`): `fnstcw`'s
+  rounding field as clang's `llvm.get.rounding` maps it. `tests/tape/selfhost/flt-rounds.c` runs each mode.
 - **128-bit integers for parameters of other types** (#4252: `assembler.c`'s `link_add_fixup(..., addend)` passes an
   `__int128` for an `int64_t`): an `__int128` or `unsigned __int128` argument for a parameter of another integer,
   floating or long double type is converted first, as an assignment's value is (the floating ones by libgcc's

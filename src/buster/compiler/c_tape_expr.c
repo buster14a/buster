@@ -1069,8 +1069,9 @@ static bool tape_cc_string_literal(const TapeCC* cc, const TapeValue* v)
 // A NaN's payload string as clang's getAsInteger reads it (TryEvaluateBuiltinNaN; c_check_builtin_float.c's
 // check_builtin_float_payload for the full pipeline): empty for 0, or decimal, or hexadecimal (0x, 0X), binary (0b, 0B)
 // or octal (0o, or a 0 before a digit) after its prefix, every byte a digit of its base. The payload is reduced modulo
-// 2^64, which keeps every format's bits below its quiet bit whole. (A few bytes once a constant: scalar.)
-static bool tape_nan_payload(const uint8_t* text, uint32_t length, uint64_t* payload)
+// 2^128, which keeps every format's bits below its quiet bit whole (a __float128's 111, #4252). (A few bytes once a
+// constant: scalar.)
+static bool tape_nan_payload(const uint8_t* text, uint32_t length, unsigned __int128* payload)
 {
     uint32_t base = 10;
     uint32_t first = 0;
@@ -4426,6 +4427,13 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
         {
             // lock xadd (or xchg, locked by itself) of the value's register with the object: the old value is
             // then in the register; the operation's result is the old one combined with a copy of the value.
+            // (A float's or a double's exchange is c_tape_atomic_float.c's, #4252.)
+            const uint32_t pointee_class = argc == 3u && tape_cc_decay(cc, args) == TAPE_CLASS_PTR ? tape_cc_class(cc, tape_cc_pointee(cc, args->type)) : TAPE_CLASS_VOID;
+            if (__builtin_expect(builtin == TAPE_BUILTIN_ATOMIC_EXCHANGE && (pointee_class == TAPE_CLASS_F32 || pointee_class == TAPE_CLASS_F64), 0))
+            {
+                result = tape_cc_atomic_float(cc, TAPE_ATOMIC_FLOAT_EXCHANGE, args, argc);
+                break;
+            }
             const uint32_t cls = argc == 3u && tape_cc_atomic_orders(cc, args + 2, 1u, BUSTER_TAPE_ORDER_RMW) ? tape_cc_atomic_object(cc, args, false, false) : TAPE_CLASS_VOID;
             const uint32_t value_class = cls != TAPE_CLASS_VOID ? tape_cc_decay(cc, args + 1) : TAPE_CLASS_VOID;
             if (cls == TAPE_CLASS_VOID || !tape_class_in(value_class, BUSTER_TAPE_CLASSES_INTEGER))
@@ -5001,8 +5009,9 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
             const bool literal = argc == 1u && tape_cc_string_literal(cc, args);
             const uint8_t* const text = literal ? cc->compiled->sections[TAPE_SECTION_STRINGS].bytes + args[0].disp : NULL;
             const uint32_t length = literal ? cc->types[args[0].type >> BUSTER_TAPE_TYPE_SHIFT].count - 1u : 0u;
-            uint64_t payload = 0;
-            const bool parsed = literal && tape_nan_payload(text, length, &payload);
+            unsigned __int128 wide_payload = 0;
+            const bool parsed = literal && tape_nan_payload(text, length, &wide_payload);
+            const uint64_t payload = (uint64_t)wide_payload;
             const uint32_t cls = argc == 1u ? tape_cc_decay(cc, args) : TAPE_CLASS_VOID;
             if (cls != TAPE_CLASS_PTR)
             {

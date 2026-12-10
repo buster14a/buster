@@ -29,6 +29,19 @@ typedef enum TapeAtomicOp
     TAPE_ATOMIC_UDEC,          // the old value minus 1, or the operand where the old one is 0 or above it (unsigned)
 } TapeAtomicOp;
 
+// The floating operations of tape_cc_atomic_float.
+typedef enum TapeAtomicFloat
+{
+    TAPE_ATOMIC_FLOAT_EXCHANGE,
+    TAPE_ATOMIC_FLOAT_MAXIMUM,
+    TAPE_ATOMIC_FLOAT_MAXIMUM_NUM,
+    TAPE_ATOMIC_FLOAT_MINIMUM,
+    TAPE_ATOMIC_FLOAT_MINIMUM_NUM,
+} TapeAtomicFloat;
+
+// A floating object's atomic builtin (c_tape_atomic_float.c, included after c_tape_vector.c, whose encoder it takes).
+static TapeValue tape_cc_atomic_float(TapeCC* cc, TapeAtomicFloat op, TapeValue* args, uint32_t argc);
+
 // A read-modify-write of the integer object `object` (a memory operand of class `cls`, made ready) with the operand
 // `value`: rax the old value, r11 the new one made from it, exchanged where the object still holds the old (rax takes
 // what it holds where it doesn't, and the loop goes again). An object narrower than 4 bytes is read at its width and
@@ -292,6 +305,11 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_atomic(TapeCC* 
             const TapeAtomicOp op = unsigned_op ? (id == CBUILTIN_ATOMIC_FETCH_UINC ? TAPE_ATOMIC_UINC : TAPE_ATOMIC_UDEC) : TAPE_ATOMIC_NAND;
             result = tape_cc_atomic_loop(cc, op, cls, args, args + 1, id == CBUILTIN_ATOMIC_NAND_FETCH);
         }
+    }
+    else if (id >= CBUILTIN_ATOMIC_FETCH_FMAXIMUM && id <= CBUILTIN_ATOMIC_FETCH_FMINIMUM_NUM)
+    {
+        // (The catalog's order: fmaximum, fmaximum_num, fminimum, fminimum_num.)
+        result = tape_cc_atomic_float(cc, (TapeAtomicFloat)(TAPE_ATOMIC_FLOAT_MAXIMUM + (id - CBUILTIN_ATOMIC_FETCH_FMAXIMUM)), args, argc);
     }
     else if (id == CBUILTIN_ATOMIC_TEST_AND_SET || id == CBUILTIN_ATOMIC_CLEAR)
     {

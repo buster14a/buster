@@ -72,8 +72,14 @@ typedef enum CTapeQuery
 // clang's `on` (-ffp-contract, the floating point model), which a pragma may change in a scope: where both hold, clang
 // fuses a product and a sum.
 #define BUSTER_C_TAPE_FEATURE_FMA 0x8000u
-#define BUSTER_C_TAPE_FEATURES (0x0fffu | BUSTER_C_TAPE_FEATURE_FMA)
 #define BUSTER_C_TAPE_FEATURE_CONTRACT 0x10000u
+// The 16-bit floating formats' (#4252, c_tape_atomic.c): F16C's conversions of a _Float16 without AVX512-FP16's own
+// arithmetic, and AVX512-BF16's (or AVX-NE-CONVERT's) conversion to a __bf16, each of which picks clang's code for them.
+#define BUSTER_C_TAPE_FEATURE_F16C 0x20000u
+#define BUSTER_C_TAPE_FEATURE_AVX512BF16 0x40000u
+#define BUSTER_C_TAPE_FEATURE_AVX512FP16 0x80000u
+#define BUSTER_C_TAPE_FEATURE_AVXNECONVERT 0x100000u
+#define BUSTER_C_TAPE_FEATURES (0x0fffu | BUSTER_C_TAPE_FEATURE_FMA | BUSTER_C_TAPE_FEATURE_F16C | BUSTER_C_TAPE_FEATURE_AVX512BF16)
 
 // The counts CTapeRequest.out_pipe_windows receives (c_tape_pipe.c's ways).
 #define BUSTER_C_TAPE_PIPE_COUNTS 5u

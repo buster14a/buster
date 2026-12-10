@@ -265,6 +265,19 @@ static bool tape_builtin_late_taken(uint32_t id)
         case CBUILTIN_SYNC_LOCK_TEST_AND_SET:
         case CBUILTIN_SYNC_LOCK_RELEASE:
         case CBUILTIN_SYNC_SWAP:
+        case CBUILTIN_ATOMIC_FETCH_FMAXIMUM:
+        case CBUILTIN_ATOMIC_FETCH_FMAXIMUM_NUM:
+        case CBUILTIN_ATOMIC_FETCH_FMINIMUM:
+        case CBUILTIN_ATOMIC_FETCH_FMINIMUM_NUM:
+        case CBUILTIN_FLT_ROUNDS:
+        case CBUILTIN_NANF16:
+        case CBUILTIN_NANSF16:
+        case CBUILTIN_INFF16:
+        case CBUILTIN_HUGE_VALF16:
+        case CBUILTIN_NANF128:
+        case CBUILTIN_NANSF128:
+        case CBUILTIN_INFF128:
+        case CBUILTIN_HUGE_VALF128:
         case CBUILTIN_ALIGN_UP:
         case CBUILTIN_ALIGN_DOWN:
         case CBUILTIN_IS_ALIGNED:
@@ -474,7 +487,8 @@ static inline uint32_t tape_builtin_calls(uint32_t builtin)
                            id == CBUILTIN_C11_ATOMIC_SIGNAL_FENCE;
         // (c_tape_atomic.c's builtins change memory.)
         const bool atomic = (id >= CBUILTIN_SYNC_FETCH_AND_ADD && id <= CBUILTIN_SYNC_SWAP) || id == CBUILTIN_ATOMIC_FETCH_NAND || id == CBUILTIN_ATOMIC_NAND_FETCH ||
-                            id == CBUILTIN_ATOMIC_FETCH_UINC || id == CBUILTIN_ATOMIC_FETCH_UDEC || id == CBUILTIN_ATOMIC_TEST_AND_SET || id == CBUILTIN_ATOMIC_CLEAR;
+                            id == CBUILTIN_ATOMIC_FETCH_UINC || id == CBUILTIN_ATOMIC_FETCH_UDEC || id == CBUILTIN_ATOMIC_TEST_AND_SET || id == CBUILTIN_ATOMIC_CLEAR ||
+                            (id >= CBUILTIN_ATOMIC_FETCH_FMAXIMUM && id <= CBUILTIN_ATOMIC_FETCH_FMINIMUM_NUM) || id == CBUILTIN_FLT_ROUNDS;
         const bool overflow = id == CBUILTIN_ADD_OVERFLOW || id == CBUILTIN_SUB_OVERFLOW || id == CBUILTIN_MUL_OVERFLOW || id == CBUILTIN_UMULL_OVERFLOW ||
                               (id >= CBUILTIN_SADD_OVERFLOW && id <= CBUILTIN_UMULLL_OVERFLOW);
         // (The frame's addresses, the debug trap and the nontemporal store are neither const nor pure to clang; the
@@ -2548,6 +2562,93 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_cpu_supports(Ta
 static TapeValue tape_cc_builtin_dump_struct(TapeCC* cc, TapeValue* args, uint32_t argc, uint32_t scan);
 static TapeValue tape_cc_builtin_atomic(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc);
 
+// __builtin_flt_rounds (#4252: c_builtin_rounds_helper_test.c's, in main_unit_backend.c): the x87 control word's
+// rounding field, rc, as FLT_ROUNDS numbers it (0 toward zero, 1 nearest, 2 up, 3 down), as clang's llvm.get.rounding
+// reads it on x86 (fnstcw; its (45 >> 2rc) & 3): here x = (rc + 1) & 3, then x ^ (x >> 1), which maps 0, 1, 2 and 3 to
+// 1, 3, 2 and 0 as that does, with no shift by cl.
+static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_flt_rounds(TapeCC* cc, uint32_t argc)
+{
+    TapeValue result = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
+    if (argc != 0)
+    {
+        tape_cc_bail(cc, "__builtin_flt_rounds with an argument");
+    }
+    else
+    {
+        const int32_t slot = tape_cc_temp_slot(cc, 2, 2);
+        const uint32_t reg = tape_cc_gp_alloc(cc);
+        // fnstcw [rbp + slot]; movzx reg, word [rbp + slot]; shr reg, 10; inc reg; and reg, 3; mov r11, reg; shr r11, 1;
+        // xor reg, r11.
+        tape_x_rb(cc, 0xd9, 7, TAPE_RBP, slot);
+        tape_x_rb(cc, 0xb7 | BUSTER_TAPE_X_0F, reg, TAPE_RBP, slot);
+        tape_x_rr(cc, 0xc1, 5u, reg);
+        tape_x_imm8(cc, 10);
+        tape_x_alu_ri(cc, TAPE_ALU_ADD, reg, 1, false);
+        tape_x_alu_ri(cc, TAPE_ALU_AND, reg, 3, false);
+        tape_x_rr(cc, 0x8b, TAPE_R11, reg);
+        tape_x_rr(cc, 0xd1, 5u, TAPE_R11);
+        tape_x_rr(cc, 0x33, reg, TAPE_R11);
+        result = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_REG, .reg = (uint8_t)reg };
+    }
+    return result;
+}
+static bool tape_cc_string_literal(const TapeCC* cc, const TapeValue* v);
+static bool tape_nan_payload(const uint8_t* text, uint32_t length, unsigned __int128* payload);
+static void tape_cc_f128_constant(TapeCC* cc, TapeValue* v, __float128 value);
+
+// The NaNs and infinities of _Float16 and __float128 (#4252: c_check_builtin_float_test.c's, in
+// main_unit_check_builtins.c): constants, a NaN's payload its string literal's (tape_nan_payload), as clang folds them;
+// its bits APFloat's makeNaN's: the payload below the significand's top, then the quiet bit set, or cleared with the
+// bit below it set where nothing else is (a signaling one's). A _Float16's is its type's constant (TAPE_CLASS_HALF,
+// its bits); a __float128's a pool entry.
+static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_nan_wide(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc)
+{
+    const bool half = id == CBUILTIN_NANF16 || id == CBUILTIN_NANSF16 || id == CBUILTIN_INFF16 || id == CBUILTIN_HUGE_VALF16;
+    const bool infinity = id == CBUILTIN_INFF16 || id == CBUILTIN_HUGE_VALF16 || id == CBUILTIN_INFF128 || id == CBUILTIN_HUGE_VALF128;
+    const bool signaling = id == CBUILTIN_NANSF16 || id == CBUILTIN_NANSF128;
+    TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
+    unsigned __int128 payload = 0;
+    if (infinity && argc != 0)
+    {
+        tape_cc_bail(cc, "an infinity's builtin with an argument");
+    }
+    else if (!infinity && (argc != 1u || !tape_cc_string_literal(cc, args)))
+    {
+        tape_cc_bail(cc, "a NaN builtin whose payload isn't a string literal: a call at run time");
+    }
+    else if (!infinity &&
+             !tape_nan_payload(cc->compiled->sections[TAPE_SECTION_STRINGS].bytes + args[0].disp, cc->types[args[0].type >> BUSTER_TAPE_TYPE_SHIFT].count - 1u, &payload))
+    {
+        tape_cc_bail(cc, "a NaN builtin whose payload string clang doesn't read: a call at run time");
+    }
+    else if (half)
+    {
+        // 5 exponent bits, 10 of significand: the quiet bit 9.
+        uint32_t significand = (uint32_t)payload & 0x3ffu;
+        significand = signaling ? (significand & 0x1ffu) : (significand | 0x200u);
+        significand = signaling && significand == 0 ? 0x100u : significand;
+        result = (TapeValue){ .type = tape_cc_half_type(cc, false), .kind = TAPE_VALUE_IMM, .imm = (int64_t)(0x7c00u | (infinity ? 0u : significand)) };
+    }
+    else
+    {
+        // 15 exponent bits, 112 of significand: the quiet bit 111.
+        const unsigned __int128 field = ((unsigned __int128)1 << 112) - 1u;
+        const unsigned __int128 quiet = (unsigned __int128)1 << 111;
+        unsigned __int128 significand = payload & field;
+        significand = signaling ? (significand & ~quiet) : (significand | quiet);
+        significand = signaling && significand == 0 ? (unsigned __int128)1 << 110 : significand;
+        const unsigned __int128 bits = ((unsigned __int128)0x7fff << 112) | (infinity ? 0u : significand);
+        __float128 value = 0;
+        memcpy(&value, &bits, sizeof(value));
+        tape_cc_f128_constant(cc, &result, value);
+    }
+    if (!infinity && argc == 1u)
+    {
+        args[0].kind = TAPE_VALUE_VOID;
+    }
+    return result;
+}
+
 static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_late_call(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc, uint32_t ice)
 {
     // The typed stream's sink (#4191) writes none of these: the function is the lowering's.
@@ -2588,8 +2689,25 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_late_call(TapeC
         case CBUILTIN_SYNC_LOCK_TEST_AND_SET:
         case CBUILTIN_SYNC_LOCK_RELEASE:
         case CBUILTIN_SYNC_SWAP:
+        case CBUILTIN_ATOMIC_FETCH_FMAXIMUM:
+        case CBUILTIN_ATOMIC_FETCH_FMAXIMUM_NUM:
+        case CBUILTIN_ATOMIC_FETCH_FMINIMUM:
+        case CBUILTIN_ATOMIC_FETCH_FMINIMUM_NUM:
             // (c_tape_atomic.c, #4252.)
             result = tape_cc_builtin_atomic(cc, id, args, argc);
+            break;
+        case CBUILTIN_FLT_ROUNDS:
+            result = tape_cc_builtin_flt_rounds(cc, argc);
+            break;
+        case CBUILTIN_NANF16:
+        case CBUILTIN_NANSF16:
+        case CBUILTIN_INFF16:
+        case CBUILTIN_HUGE_VALF16:
+        case CBUILTIN_NANF128:
+        case CBUILTIN_NANSF128:
+        case CBUILTIN_INFF128:
+        case CBUILTIN_HUGE_VALF128:
+            result = tape_cc_builtin_nan_wide(cc, id, args, argc);
             break;
         case CBUILTIN_ALIGN_UP:
         case CBUILTIN_ALIGN_DOWN:

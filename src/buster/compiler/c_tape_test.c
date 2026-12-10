@@ -3232,16 +3232,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a member of a type that has no objects",
     },
     {
-        .name = "a _Float16 member of unknown layout",
-        .source = "union U { char c; _Float16 value; };\nlong run(long x) { return x + sizeof(union U); }\n",
-        .reason = "a member of a type that has no objects",
-    },
-    {
-        .name = "a packed __bf16 member of unknown layout",
-        .source = "struct __attribute__((packed)) S { char c; __bf16 value; char d; };\nlong run(long x) { return x + sizeof(struct S); }\n",
-        .reason = "a member of a type that has no objects",
-    },
-    {
         .name = "a vector_size attribute on a member (only a typedef's makes a vector)",
         .source = "struct S { int v __attribute__((vector_size(16))); };\nlong run(long x)\n{\n    struct S s;\n    (void)s;\n    return x;\n}\n",
     },
@@ -12901,7 +12891,8 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
 
 // Programs whose code is the driver's rows (CTapeRequest.x86_vector, x86_row), which the cases above compile without a
 // driver and can't run (#4252): each unit compiled by the driver for x86-64-v4 (AVX-512F, BW, DQ and VL, which every
-// host of the compiler has), loud, is the path's, its reasons' log empty, and its run gives clang -O0's value.
+// host of the compiler has; or the case's own -march, #4252), loud, is the path's, its reasons' log empty, and its run
+// gives clang -O0's value.
 static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log)
 {
     static const struct
@@ -12910,6 +12901,7 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
         const char* source_path;
         int64_t argument;
         int64_t expected;
+        const char* march;
     } cases[] = {
         { "__builtin_elementwise_max and _min of integer vectors", "tests/tape/selfhost/elementwise-extremes.c", 1, INT64_C(1400772135520433967) },
         { "the same of another seed", "tests/tape/selfhost/elementwise-extremes.c", -7, INT64_C(2897409527222632104) },
@@ -12979,6 +12971,16 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
         { "atomic builtins of runtime orders, nand, uinc, udec, narrow min and max, the __sync family, test-and-set and clear",
           "tests/tape/selfhost/atomics.c", 1, INT64_C(4932171761667432016) },
         { "the same of another seed", "tests/tape/selfhost/atomics.c", -7, INT64_C(2186023546799983064) },
+        { "floating objects' atomic IEEE maximum and minimum and exchanges, at every pair of the oracle's values",
+          "tests/tape/selfhost/float-atomics.c", 1, INT64_C(5062543981043731803) },
+        { "the same of another seed", "tests/tape/selfhost/float-atomics.c", -7, INT64_C(-854035053218107181) },
+        { "__bf16 objects' atomic IEEE maximum and minimum, checked against clang's hash where the processor has AVX512-BF16",
+          "tests/tape/selfhost/bf16-atomics.c", 1, 1, "-march=cooperlake" },
+        { "the same of another seed", "tests/tape/selfhost/bf16-atomics.c", -7, 1, "-march=cooperlake" },
+        { "_Float16 and __bf16 objects' bits moved and laid out, and the NaNs and infinities of _Float16 and __float128",
+          "tests/tape/selfhost/halves.c", 1, INT64_C(-6613181902645033634) },
+        { "the same of another seed", "tests/tape/selfhost/halves.c", -7, INT64_C(960632528599693662) },
+        { "__builtin_flt_rounds under each rounding mode", "tests/tape/selfhost/flt-rounds.c", 1, INT64_C(1080) },
         { "the intrinsic headers' narrowing conversions, a conversion to fewer than 16 bytes widened by a shuffle with its zero",
           "tests/tape/selfhost/narrowing.c", 1, INT64_C(-336049520587696292) },
         { "the same of another seed", "tests/tape/selfhost/narrowing.c", -7, INT64_C(5008844954086590894) },
@@ -12994,7 +12996,7 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
     bool ok = true;
     for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
     {
-        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-march=x86-64-v4", (char*)cases[i].source_path, (char*)"-o", paths->object, NULL };
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)(cases[i].march != NULL ? cases[i].march : "-march=x86-64-v4"), (char*)cases[i].source_path, (char*)"-o", paths->object, NULL };
         (void)unlink(paths->object);
         const int status = tape_test_driver(arguments, 6, tape_log);
         uint64_t size = 0;
