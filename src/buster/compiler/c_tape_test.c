@@ -5224,6 +5224,21 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "expected object is qualified",
     },
     {
+        .name = "a pointer object's compare-exchange of a pointer of another type (#4252: the full pipeline's conversion)",
+        .source = "long run(long x)\n{\n    char c[2];\n    char* p = c;\n    char* e = c;\n    int ok = __atomic_compare_exchange_n(&p, &e, (void*)c, 0, 5, 5);\n    return x + ok;\n}\n",
+        .reason = "pointer object whose expected or new value isn't of its type",
+    },
+    {
+        .name = "a pointer object's compare-exchange of a null constant (#4252)",
+        .source = "long run(long x)\n{\n    char c[2];\n    char* p = c;\n    char* e = c;\n    int ok = __atomic_compare_exchange_n(&p, &e, 0, 0, 5, 5);\n    return x + ok;\n}\n",
+        .reason = "pointer object whose expected or new value isn't of its type",
+    },
+    {
+        .name = "a pointer object's compare-exchange whose expected object points to const (#4252: clang's discarded qualifiers)",
+        .source = "long run(long x)\n{\n    char c[2];\n    char* p = c;\n    const char* e = c;\n    int ok = __atomic_compare_exchange_n(&p, &e, c + 1, 0, 5, 5);\n    return x + ok;\n}\n",
+        .reason = "pointer object whose expected or new value isn't of its type",
+    },
+    {
         .name = "__builtin_offsetof without a member designator (clang's error, #4215)",
         .source = "struct S { int a; };\nlong run(long x)\n{\n    return x + __builtin_offsetof(struct S,);\n}\n",
         .reason = "without a member designator",
@@ -12736,6 +12751,8 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
         { "the same of another seed", "tests/tape/selfhost/float-classes.c", -7, INT64_C(-7071516685582481072) },
         { "naked functions: asm statements alone, called directly and through a pointer", "tests/tape/selfhost/naked.c", 1, INT64_C(42301040) },
         { "the same of another seed", "tests/tape/selfhost/naked.c", -7, INT64_C(-296099024) },
+        { "a pointer object's compare-exchange: a static record's member and a local's", "tests/tape/atomic-compare-exchange/pointer-object.c", 1, INT64_C(101116) },
+        { "the same of another seed", "tests/tape/atomic-compare-exchange/pointer-object.c", 2, INT64_C(102216) },
     };
     bool ok = true;
     for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)

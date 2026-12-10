@@ -2574,6 +2574,13 @@ is one test where the code is hot, without a branch inside, and a cold function 
   CIE's `rsp + 8` throughout). The checks ride the frame's rarer parts' tests (`TapeCC.frame_rare`'s bit 4), so other
   functions pay nothing. `tests/tape/selfhost/naked.c` runs by the driver; `tape_test_naked` reads each function's size
   and FDE and runs it under the frame options.
+- **A pointer object's compare-exchange** (#4252, part 15: `c_check_wide.c`'s region, in `main_unit_checker.c`,
+  `main_unit_backend.c` and `c_checker_benchmark.c`): `__atomic_compare_exchange_n` takes a pointer object as an
+  8-byte integer's (`tape_cc_atomic_object`'s `wide_ok`), its expected object and its new value of the object's very
+  type; any other (a null constant, another pointer, a pointer to a more qualified type) leaves for the full pipeline's
+  conversions, which judge them as clang does. The other atomic builtins' pointer objects are as before (loads and
+  stores take them; arithmetic, bitwise and exchange builtins leave). `tests/tape/atomic-compare-exchange/pointer-object.c`
+  runs by the driver.
 - **The bootstrap's swaps, hints and streams** (#4252, part 5): `__builtin_bswap16`, `32` and `64` of an integer
   constant are a constant (an integer constant expression's too: `main_unit_types.c`'s `_Static_assert`s), its argument
   first converted to the swap's unsigned width. `__builtin_unpredictable` (bound late, `tape_cc_builtin_unpredictable`)

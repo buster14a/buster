@@ -3772,9 +3772,10 @@ static __attribute__((noinline)) void tape_cc_atomic_operand(TapeCC* cc, const T
     tape_cc_atomic_alignment(cc, 0, size);
 }
 
-// An atomic builtin's object: `p` a pointer to an integer (or, where `wide_ok`, a 16-byte integer), dereferenced to a
-// memory operand; its callee is the value below its arguments. Its class, or TAPE_CLASS_VOID with the path left. A
-// bitwise builtin (`bitwise`) on a pointer object leaves for clang's error, which its reason names (#4332).
+// An atomic builtin's object: `p` a pointer to an integer (or, where `wide_ok`, a 16-byte integer or a pointer: a
+// compare-exchange's, #4252), dereferenced to a memory operand; its callee is the value below its arguments. Its class,
+// or TAPE_CLASS_VOID with the path left. A bitwise builtin (`bitwise`) on a pointer object leaves for clang's error,
+// which its reason names (#4332).
 static uint32_t tape_cc_atomic_object(TapeCC* cc, TapeValue* p, bool wide_ok, bool bitwise)
 {
     uint32_t cls = TAPE_CLASS_VOID;
@@ -3798,7 +3799,7 @@ static uint32_t tape_cc_atomic_object(TapeCC* cc, TapeValue* p, bool wide_ok, bo
         {
             cls = object;
         }
-        else if (wide_ok && tape_class_in(object, BUSTER_TAPE_CLASSES_WIDE128) && ((BUSTER_TAPE_KINDS_MEMORY >> p->kind) & 1u) != 0)
+        else if (wide_ok && (tape_class_in(object, BUSTER_TAPE_CLASSES_WIDE128) || object == TAPE_CLASS_PTR) && ((BUSTER_TAPE_KINDS_MEMORY >> p->kind) & 1u) != 0)
         {
             cls = object;
         }
@@ -4502,7 +4503,14 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
                     desired->kind = TAPE_VALUE_VOID;
                 }
             }
-            else if (!tape_class_in(desired_class, BUSTER_TAPE_CLASSES_INTEGER))
+            else if (cls == TAPE_CLASS_PTR && (desired_class != TAPE_CLASS_PTR || tape_cc_unqualified(desired->type) != tape_cc_unqualified(args->type) ||
+                                               tape_cc_unqualified(expected->type) != tape_cc_unqualified(args->type)))
+            {
+                // A pointer object's (#4252, c_check_wide.c's region): its expected object and its new value of its very
+                // type, as the full pipeline's conversions judge any other (a null constant's, another pointer's).
+                tape_cc_bail(cc, "an atomic compare-exchange of a pointer object whose expected or new value isn't of its type");
+            }
+            else if (cls != TAPE_CLASS_PTR && !tape_class_in(desired_class, BUSTER_TAPE_CLASSES_INTEGER))
             {
                 tape_cc_bail(cc, "an atomic compare-exchange whose new value isn't an integer");
             }
