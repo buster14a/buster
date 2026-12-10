@@ -38,6 +38,9 @@ typedef enum CTapeQuery
     // BUSTER_C_TAPE_LIBRARY_NORETURN where it doesn't return (abort, exit), whose call ends what follows it; 0 for a
     // name that isn't a library builtin of the unit, BUSTER_C_TAPE_LIBRARY_BUILTIN in the answer for one that is.
     C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS,
+    // The same marks of a name spelled `__builtin_X`, as clang keeps an explicit builtin under -fno-builtin and
+    // -fno-builtin-X (#4251): the plain name's marks with its language modes, without the no-builtin options.
+    C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS_EXPLICIT,
     // The features (#3820) of a function whose target attribute's string is `name` (NULL: of one
     // without, the unit's), as code generation's check of target features reads them (check_target_feature_text_map):
     // BUSTER_C_TAPE_FEATURE_*.
@@ -276,6 +279,9 @@ struct CTapePiece
 #define BUSTER_C_TAPE_WALL_EMPTY_UNIT 0x200000u
 // -Wcomment's #4791 extension warning in c89 and C94: a file with a `//` comment, which the full pipeline warns of.
 #define BUSTER_C_TAPE_WALL_LINE_COMMENT 0x400000u
+// A GNU range designator (#4648): -Wgnu, -Wgnu-designator and -pedantic turn it on (not -Wpedantic, under which
+// the full pipeline is silent there).
+#define BUSTER_C_TAPE_WALL_GNU_RANGE 0x800000u
 
 // The warnings, on by default, the plain unit leaves a unit for which the command can't print (#4733,
 // CTapeRequest.quiet_families), a bit each: -w, -Wno-everything or a -Wno-NAME turns them off, and the unit stays where
@@ -286,6 +292,7 @@ struct CTapePiece
 #define BUSTER_C_TAPE_QUIET_BITFIELD_CONSTANT_CONVERSION 0x4u
 #define BUSTER_C_TAPE_QUIET_IMPLICIT_CONST_INT_FLOAT_CONVERSION 0x8u
 #define BUSTER_C_TAPE_QUIET_POINTER_BOOL_CONVERSION 0x10u
+#define BUSTER_C_TAPE_QUIET_C23_EXTENSIONS 0x20u
 #define BUSTER_C_TAPE_QUIET_FORMAT 0x40u
 #define BUSTER_C_TAPE_QUIET_TAUTOLOGICAL_OUT_OF_RANGE_COMPARE 0x80u
 #define BUSTER_C_TAPE_QUIET_NONNULL 0x100u
@@ -298,6 +305,10 @@ struct CTapePiece
 #define BUSTER_C_TAPE_QUIET_INT_IN_BOOL_CONTEXT 0x8000u
 #define BUSTER_C_TAPE_QUIET_TAUTOLOGICAL_CONSTANT_COMPARE 0x10000u
 #define BUSTER_C_TAPE_QUIET_DEPRECATED_DECLARATIONS 0x20000u
+#define BUSTER_C_TAPE_QUIET_EXPANSION_TO_DEFINED 0x40000u
+#define BUSTER_C_TAPE_QUIET_UNDEF_TRUE 0x80000u
+#define BUSTER_C_TAPE_QUIET_INVALID_PP_TOKEN 0x100000u
+#define BUSTER_C_TAPE_QUIET_VARIADIC_MACROS 0x200000u
 
 // An asm statement's template assembled (#4247, CTapeRequest.assemble): its code's bytes, written to `bytes` (room for
 // `capacity`), and its references to the statement's asm goto labels, a 32-bit PC-relative field each at `offset` in
@@ -365,6 +376,10 @@ struct CTapeRequest
     bool unsigned_char;
     bool common;                     // -fcommon (#4251): a tentative definition of external linkage nothing initializes,
                                      // not weak, thread-local or in a named section, is a common symbol (SHN_COMMON)
+    bool function_sections;          // -ffunction-sections (#4251): each function's code in its own .text.<name> section
+    bool data_sections;              // -fdata-sections (#4251): each named object's bytes in its own
+                                     // .data.<name>/.bss.<name>/.rodata.<name> section (a named section's object
+                                     // keeps the section it names, as clang's does)
     uint8_t default_visibility;      // -fvisibility= (#4251): 0 default, 1 hidden (internal's too), 2 protected, as
                                      // predefines_default_visibility; a definition of external linkage without a
                                      // visibility of its own (an attribute's or a pragma's) takes it
@@ -420,7 +435,10 @@ struct CTapeRequest
     // and options enable), that row's type descriptor (`*length` letters, none for a row without a type), with
     // `*unchecked` where the row has attribute T (a declaration whose prototype names a type the unit hasn't declared
     // goes unchecked); NULL for any other name. NULL: no name is one, and the path checks no declaration against one.
-    const char* (*library_prototype)(void* context, const uint8_t* name, uint32_t length, uint32_t* descriptor_length, bool* unchecked);
+    // `explicit_builtin` (#4251): the name is a `__builtin_X`'s X, whose prototype clang keeps under -fno-builtin
+    // and -fno-builtin-X, where a plain name's goes; the caller for a declaration passes false.
+    const char* (*library_prototype)(void* context, const uint8_t* name, uint32_t length, uint32_t* descriptor_length, bool* unchecked,
+                                     bool explicit_builtin);
     // The check of target features (#3820), of feature_context: whether a function whose target
     // attribute's string is `callee` (NULL: one without) holds only features one whose string is `caller` (NULL:
     // likewise) holds, as code generation's check reads them (check_target_feature_text_map). NULL: never.

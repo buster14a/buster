@@ -476,8 +476,9 @@ static bool check_const_subobject(const TypeTable* types, const CheckConstValues
             {
                 finished = true;
             }
-            else if (kind == BUSTER_TYPE_KIND_ARRAY)
+            else if (kind == BUSTER_TYPE_KIND_ARRAY || kind == BUSTER_TYPE_KIND_VECTOR || kind == BUSTER_TYPE_KIND_EXT_VECTOR)
             {
+                // (A vector's element at its lane's offset, as an array's (#4584).)
                 const TypeId element = types->types.base != NULL ? type_element(types, current) : 0;
                 const TypeId declared = check_const_declared(types, element);
                 const uint64_t size = declared != 0 ? type_storage_stride(types, element) : 0;

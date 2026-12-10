@@ -2499,8 +2499,11 @@ static __attribute__((noinline)) Tier0Check tier0_validate_scalar_entries(const 
             case BUSTER_TYPED_FRAME_ADDRESS:
             {
                 // A byte count in, an address out; a position out; a position in; the frame's address out.
+                // A frame address of value 1 (#4701) is a landing pad's exception object (rax on entry to the
+                // pad), only in a function with pads.
                 const bool leaf = kind == BUSTER_TYPED_STACK_SAVE || kind == BUSTER_TYPED_FRAME_ADDRESS;
-                if ((!leaf && tier0_pop(&validator, i) != BUSTER_TYPED_CLASS_U64) || class != BUSTER_TYPED_CLASS_U64 || value != 0)
+                const bool exception = kind == BUSTER_TYPED_FRAME_ADDRESS && value == 1 && function->eh_pads;
+                if ((!leaf && tier0_pop(&validator, i) != BUSTER_TYPED_CLASS_U64) || class != BUSTER_TYPED_CLASS_U64 || (value != 0 && !exception))
                 {
                     tier0_reject(&validator, i, "an allocation, a stack position saved or restored, or a frame's address, that isn't U64 or has a value");
                 }
@@ -3812,8 +3815,9 @@ static __attribute__((noinline)) bool tier0_validate_accepts(const Tier0Function
     const uint32_t count = function->count;
     const uint32_t local_count = function->local_count;
     const uint32_t call_count = function->call_count;
-    // A function with vectors, masks or tail calls is the scalar validator's (its TAIL_CALL entries are refused below too).
-    bool valid = !function->vectors && !function->masks && function->call_tails == 0 && count <= BUSTER_TIER0_MAX_ENTRIES && (function->label_count == 0 || function->label_entries != 0) &&
+    // A function with vectors, masks or tail calls is the scalar validator's (its TAIL_CALL entries are refused below too),
+    // as is one with cleanup landing pads (#4701), whose exception-object entries the scan's tables don't classify.
+    bool valid = !function->vectors && !function->masks && !function->eh_pads && function->call_tails == 0 && count <= BUSTER_TIER0_MAX_ENTRIES && (function->label_count == 0 || function->label_entries != 0) &&
                  tier0_jump_tables_valid(function);
     Scratch scratch = scratch_begin(0);
     const bool few_locals = local_count <= 128;

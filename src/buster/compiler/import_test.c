@@ -80,9 +80,9 @@
 // A shared library has one reader (#3453): each read's index must find what a linear scan finds
 // (import_test_library_reads), and seed 1's libraries changed at random must read to a frozen digest. An archive has
 // one too: what each read holds must account for its file (import_test_archive_reads), and seed 1's archives drawn
-// and changed at random must read to a frozen digest. The library mutations' streams other than seed 1's, and the page
-// edges' streams, are mixed from their seeds, and import_test_streams checks that seeds 1 to 64 share no draw of either
-// (#4401).
+// and changed at random must read to a frozen digest. The library mutations' and page edges' streams are mixed from
+// their seeds for every seed, seed 1 included, and import_test_streams checks that seeds 1 to 64 share no draw of
+// either (#4401).
 // The exit status is 1 if the arguments are invalid or a check fails.
 //
 // Layout, in this order: the tally, the paths' comparisons, the round trips, files made by hand, objects, archives,
@@ -3413,9 +3413,10 @@ typedef enum ImportTestLibrarySection
 #define BUSTER_IMPORT_TEST_DYNAMIC 12
 // The copies of the hand-made library read with changes drawn at random.
 #define BUSTER_IMPORT_TEST_LIBRARY_MUTATIONS 20000
-// The digest of seed 1's reads, 8,131 of them libraries and the rest refusals with their places: what the exact reader,
-// an entry at a time, gave for each before it went (#3453).
-#define BUSTER_IMPORT_TEST_LIBRARY_MUTATIONS_DIGEST 0x1a14d22f44eada7dull
+// The digest of seed 1's reads over the mixed stream (import_test_library_start), 8,077 of them libraries and the rest
+// refusals with their places: this reader's digest, frozen when seed 1 left the old shared stream (#4401). Over that
+// stream the digest was 0x1a14d22f44eada7d over 8,131 reads, what the exact reader, an entry at a time, had given (#3453).
+#define BUSTER_IMPORT_TEST_LIBRARY_MUTATIONS_DIGEST 0x0e552df63fe9c206ull
 #define BUSTER_IMPORT_TEST_VERDEF_BYTES (sizeof(Elf64_Verdef) + sizeof(Elf64_Verdaux))
 #define BUSTER_IMPORT_TEST_HIDDEN_VERSION 0x8000
 
@@ -3828,22 +3829,24 @@ static uint64_t import_test_library_value(const ImportTestLibrary* test, uint64_
     return result;
 }
 
-// The library mutations' stream. Seeds other than 1 start it mixed with a constant of their own: from seed * G + 1,
+// The library mutations' stream, started mixed with a constant of their own, for every seed: from seed * G + 1,
 // link_test_random's draws would be the next seed's a draw later, so that seeds share libraries from one place on (#4401).
-// Seed 1 keeps seed * G + 1, the stream its frozen digest (BUSTER_IMPORT_TEST_LIBRARY_MUTATIONS_DIGEST) was made from: the
-// mixed stream's seed-1 reads don't yet agree with llvm-readelf (#4401), so that digest isn't re-frozen. import_test_streams
-// checks that the first draws of seeds 1 to 64 are all different.
+// Seed 1 started there until #4502 mixed the other seeds; its reads over the mixed stream differ from llvm-readelf's in
+// the same classes and at the same rate as over the old stream (corrupt verdef, string and section layouts the generator
+// draws, plus the fixture's VER_NDX_LOCAL entry, which this reader does not export), so seed 1 now starts mixed too and
+// BUSTER_IMPORT_TEST_LIBRARY_MUTATIONS_DIGEST is frozen from that stream. import_test_streams checks that seed 1 starts
+// mixed and that the first draws of seeds 1 to 64 are all different.
 static uint64_t import_test_library_start(uint64_t seed)
 {
-    return seed == 1 ? seed * 0x9e3779b97f4a7c15ull + 1 : import_test_mix(seed, 0xe7037ed1a0b428dbull);
+    return import_test_mix(seed, 0xe7037ed1a0b428dbull);
 }
 
 // Reads `count` copies of the hand-made library, each with one to three changes drawn from `seed`: a field given a
 // value (import_test_library_field, import_test_library_value); a version definition's index and a symbol's version
 // set to one number, below or past the 512 a register's set holds, or to neighbours; or fewer sections, with the
 // section names' table among them. Every read's index finds what a linear scan finds, and the reads' digests are
-// folded into one, which is returned: import_test_libraries holds seed 1's to the digest of the reads the exact,
-// entry-at-a-time reader gave before it went (#3453).
+// folded into one, which is returned: import_test_libraries holds seed 1's to the digest this reader gives over the
+// mixed stream (BUSTER_IMPORT_TEST_LIBRARY_MUTATIONS_DIGEST; #4401).
 static uint64_t import_test_library_mutations(ImportTestTally* tally, const ImportTestLibrary* test, uint64_t seed, uint32_t count, Arena* arena)
 {
     static const uint16_t indices[] = {
@@ -4641,7 +4644,9 @@ static bool import_test_page_edges(const ImportTestInput* inputs, uint32_t count
 #define BUSTER_IMPORT_TEST_STREAM_DRAWS 64
 
 // The first draws of seeds 1 to BUSTER_IMPORT_TEST_STREAM_SEEDS, for each generator (0: the library mutations, 1: the page
-// edges), are all different. The starts are the ones the generators use.
+// edges), are all different. The starts are the ones the generators use. Seed 1's starts are also checked to be the mixed
+// ones directly: its old affine stream would share no draw with the mixed seeds within these draws, so distinctness alone
+// would not catch its return (#4401).
 static bool import_test_streams(Arena* arena)
 {
     ImportTestTally tally = {
@@ -4651,6 +4656,8 @@ static bool import_test_streams(Arena* arena)
     const uint64_t count = BUSTER_IMPORT_TEST_STREAM_SEEDS * BUSTER_IMPORT_TEST_STREAM_DRAWS;
     uint64_t* draws = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, count);
     import_test_expect(&tally, draws != 0, "room for the draws", 0);
+    import_test_expect(&tally, import_test_library_start(1) == import_test_mix(1, 0xe7037ed1a0b428dbull), "seed 1's library mutations start mixed, like every seed", 1);
+    import_test_expect(&tally, import_test_edge_start(1) == (import_test_mix(1, 0x8ebc6af09c88c6e3ull) | 1), "seed 1's page edges start mixed, like every seed", 1);
     for (uint32_t generator = 0; draws != 0 && generator < 2; generator += 1)
     {
         for (uint64_t seed = 1; seed <= BUSTER_IMPORT_TEST_STREAM_SEEDS; seed += 1)

@@ -1338,11 +1338,17 @@ semantic/bounds coverage and need not reproduce the large-reader threshold.
 
 The C driver refuses an effective `-ffunction-sections` or
 `-fdata-sections` when writing an object (`-c`, including `check -c`)
-or linking an executable. The diagnostic names the option:
+or linking an executable, except on the tape path's single-file `-c`
+(#4251), which writes each function's and each named object's own
+section (docs/commands/tape.md, `-ffunction-sections`). The diagnostic names the option:
 `error: unsupported code generation option '…'`. This is an explicit
-unsupported boundary, not implementation of these features. The refusal
+unsupported boundary outside that path, not implementation in the full
+pipeline. The refusal
 precedes input processing and output creation, including multi-file commands,
-and preserves an existing destination in both Tier 0 and Tier 1.
+and preserves an existing destination in both Tier 0 and Tier 1; on the
+tape path's `-c` it is said where the path leaves the unit (under `-g`,
+a thread-local object under `-fdata-sections`, a weakref, a wide
+relocation), and no object is written.
 
 `-fvisibility=hidden|protected|internal` and `-fvisibility-ms-compat` are
 implemented (#3576). As clang's do, they give the unit's definitions of
@@ -1496,12 +1502,14 @@ The `compatible` table is an exact-spelling list, not a family-prefix escape:
   `-fcolor-diagnostics` and `-fno-color-diagnostics`. Diagnostics remain
   uncolored; the driver emits objects rather than alternative assembly CFI
   spellings. C `-fexceptions` is handled separately: it requests implemented
-  unwind tables, not merely a no-op. Neither path makes landing pads (an LSDA
-  and `__gcc_personality_v0`), so a `cleanup` variable under it is refused
-  (`CHECK_INPUT_CLEANUP_EXCEPTIONS`; the tape path leaves the unit first): an
-  unwind through its frame (a C++ throw, `pthread_exit`, cancellation, and
-  glibc's `pthread_cleanup_push`, which `__EXCEPTIONS` turns into one) would
-  skip what clang runs (#4701, `tests/tape/cleanup-exceptions/thread-exit.c`).
+  unwind tables, not merely a no-op. Under it the full pipeline makes landing
+  pads for `cleanup` variables (an LSDA in `.gcc_except_table` and
+  `__gcc_personality_v0` in the FDE, pads that run the cleanups then
+  `_Unwind_Resume`), so an unwind through the frame (a C++ throw,
+  `pthread_exit`, cancellation, and glibc's `pthread_cleanup_push`, which
+  `__EXCEPTIONS` turns into one) runs what clang runs (#4701,
+  `tests/tape/cleanup-exceptions/thread-exit.c`); the tape path leaves such
+  a unit, and the full pipeline writes it.
 
 Unknown extensions to these names or values are not accepted. The one open
 name suffix is `-fno-builtin-NAME`: the frontend records the nonempty function

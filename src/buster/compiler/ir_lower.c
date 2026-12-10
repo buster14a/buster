@@ -3350,10 +3350,11 @@ static IrCheck ir_lower_typed_target_path(const Tier0Function* input, IrType res
             check.error = IR_ERROR_UNSUPPORTED;
             check.instruction = i;
         }
-        else if (kind == BUSTER_TYPED_TAIL_CALL)
+        else if (kind == BUSTER_TYPED_TAIL_CALL || (kind == BUSTER_TYPED_FRAME_ADDRESS && value != 0))
         {
-            // A valid typed operation, but this adapter does not lower it. Refuse before planning so it doesn't reach
-            // the default binary-operation case; ordinary Tier 1 may fall back to Tier 0.
+            // A valid typed operation, but this adapter does not lower it (a tail call, or a cleanup landing pad's
+            // exception object, #4701). Refuse before planning so it doesn't reach the default binary-operation
+            // case; ordinary Tier 1 may fall back to Tier 0.
             check.error = IR_ERROR_UNSUPPORTED;
             check.instruction = i;
         }

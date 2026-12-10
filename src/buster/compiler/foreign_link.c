@@ -540,8 +540,8 @@ struct ForeignLinkName
 
 // The decision for name `name`, which reads the conversion so far and changes nothing (foreign_link_add_name acts on
 // it): the same on any lane.
-static ForeignLinkName foreign_link_decide_name(const ForeignLink* output, const Foreign* foreign, const uint8_t* required, const ForeignLinkBounds* bounds,
-                                                RuntimeKind kind, bool defer_undefined, uint32_t name)
+static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide_name(const ForeignLink* output, const Foreign* foreign, const uint8_t* required,
+                                                                                  const ForeignLinkBounds* bounds, RuntimeKind kind, bool defer_undefined, uint32_t name)
 {
     ForeignLinkName result = { 0 };
     const ForeignNames* names = &foreign->names;
@@ -698,9 +698,29 @@ static ForeignLinkName foreign_link_decide_name(const ForeignLink* output, const
     return result;
 }
 
+static __attribute__((noinline, cold)) SymbolId foreign_link_add_name_slow(Link* link, ForeignLink* output, const Foreign* foreign, uint32_t name, const ForeignLinkName* decision)
+{
+    const ForeignNames* names = &foreign->names;
+    const uint8_t* bytes = names->bytes[name];
+    const uint32_t length = names->length[name];
+    const AtomId atom = decision->atom;
+    const AtomId target_atom = decision->common_class != 0 ? link_add_atom(link, decision->common_class, decision->common_alignment, decision->size, 0, decision->object) :
+                                                             atom;
+    const NameId named = decision->common_class == 0 || target_atom != 0 ?
+                             link_add_name_borrowed_hashed(link, bytes, length, names->hash[name]) :
+                             0;
+    const SymbolId symbol = named != 0 ? link_add_symbol(link, named, target_atom, decision->value, decision->size, decision->flags, decision->source) : 0;
+    output->names[name] = symbol;
+    if (symbol != 0)
+    {
+        link->symbols.version[symbol] = decision->version;
+    }
+    return symbol;
+}
+
 // Name `name`'s symbol, as foreign_link_decide_name decided it: a common symbol's atom first, then its borrowed name
 // and its symbol, into output->names. Returns FOREIGN_LINK_ERROR_LINK if the link refuses one.
-static ForeignLinkError foreign_link_add_name(Link* link, ForeignLink* output, const Foreign* foreign, uint32_t name, const ForeignLinkName* decision)
+static inline __attribute__((always_inline)) ForeignLinkError foreign_link_add_name(Link* link, ForeignLink* output, const Foreign* foreign, uint32_t name, const ForeignLinkName* decision)
 {
     const ForeignNames* names = &foreign->names;
     const uint8_t* bytes = names->bytes[name];
@@ -734,39 +754,57 @@ static ForeignLinkError foreign_link_add_name(Link* link, ForeignLink* output, c
     }
     else
     {
-        const AtomId target_atom = decision->common_class != 0 ? link_add_atom(link, decision->common_class, decision->common_alignment, decision->size, 0, decision->object) :
-                                                                 atom;
-        const NameId named = decision->common_class == 0 || target_atom != 0 ?
-                                 link_add_name_borrowed_hashed(link, bytes, length, names->hash[name]) :
-                                 0;
-        symbol = named != 0 ? link_add_symbol(link, named, target_atom, decision->value, decision->size, decision->flags, decision->source) : 0;
-        output->names[name] = symbol;
-        if (symbol != 0)
-        {
-            link->symbols.version[symbol] = decision->version;
-        }
+        symbol = foreign_link_add_name_slow(link, output, foreign, name, decision);
     }
     return symbol == 0 ? FOREIGN_LINK_ERROR_LINK : FOREIGN_LINK_ERROR_NONE;
 }
 
+typedef struct ForeignUntypedUndefs ForeignUntypedUndefs;
+struct ForeignUntypedUndefs
+{
+    uint32_t count;
+    SymbolId min_sym;
+    SymbolId max_sym;
+    SymbolId syms[8];
+};
+
+static inline __attribute__((always_inline)) void foreign_link_record_untyped(ForeignUntypedUndefs* untyped, SymbolId symbol)
+{
+    if (untyped->count < 8)
+    {
+        untyped->syms[untyped->count] = symbol;
+    }
+    untyped->count += 1;
+    if (symbol < untyped->min_sym)
+    {
+        untyped->min_sym = symbol;
+    }
+    if (symbol > untyped->max_sym)
+    {
+        untyped->max_sym = symbol;
+    }
+}
+
 static ForeignLinkResult foreign_link_names(ForeignLink* output, const Foreign* foreign, const uint8_t* required, const ForeignLinkBounds* bounds, RuntimeKind kind,
-                                            bool defer_undefined)
+                                            bool defer_undefined, ForeignUntypedUndefs* untyped)
 {
     ForeignLinkResult result = { 0 };
+    ForeignUntypedUndefs found_untyped = { .min_sym = UINT32_MAX };
     const ForeignNames* names = &foreign->names;
     for (uint32_t at = 0; result.error == FOREIGN_LINK_ERROR_NONE && at < names->count; at += 1)
     {
         if (at + 16 < names->count)
         {
             const uint32_t pf = (uint32_t)names->order[at + 16];
-            __builtin_prefetch(&names->resolution[pf], 0, 0);
-            __builtin_prefetch(&names->winner[pf], 0, 0);
-            __builtin_prefetch(&names->visibility[pf], 0, 0);
-            __builtin_prefetch(&names->flags[pf], 0, 0);
-            __builtin_prefetch(&names->definitions[pf], 0, 0);
-            __builtin_prefetch(&names->bytes[pf], 0, 0);
-            __builtin_prefetch(&names->length[pf], 0, 0);
-            __builtin_prefetch(&names->hash[pf], 0, 0);
+            __builtin_prefetch(&names->resolution[pf], 0, 3);
+            __builtin_prefetch(&names->winner[pf], 0, 3);
+            __builtin_prefetch(&names->visibility[pf], 0, 3);
+            __builtin_prefetch(&names->flags[pf], 0, 3);
+            __builtin_prefetch(&names->definitions[pf], 0, 3);
+            __builtin_prefetch(&names->bytes[pf], 0, 3);
+            __builtin_prefetch(&names->length[pf], 0, 3);
+            __builtin_prefetch(&names->hash[pf], 0, 3);
+            __builtin_prefetch(&output->names[pf], 1, 3);
         }
         const uint32_t name = (uint32_t)names->order[at];
         const ForeignLinkName decision = foreign_link_decide_name(output, foreign, required, bounds, kind, defer_undefined, name);
@@ -774,12 +812,21 @@ static ForeignLinkResult foreign_link_names(ForeignLink* output, const Foreign* 
         if (result.error == FOREIGN_LINK_ERROR_NONE && decision.kept)
         {
             result.error = foreign_link_add_name(&output->link, output, foreign, name, &decision);
+            if (result.error == FOREIGN_LINK_ERROR_NONE && decision.source == BUSTER_LINK_SOURCE_NONE &&
+                (decision.flags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_NOTYPE)
+            {
+                foreign_link_record_untyped(&found_untyped, output->names[name]);
+            }
         }
         if (result.error != FOREIGN_LINK_ERROR_NONE)
         {
             result.name = name + 1;
             result.object = decision.object;
         }
+    }
+    if (untyped != 0)
+    {
+        *untyped = found_untyped;
     }
     return result;
 }
@@ -812,6 +859,13 @@ static __attribute__((unused)) void foreign_link_count_rela_bytes(String8 bytes,
     *entries = count;
 }
 
+static __attribute__((noinline)) bool foreign_link_relocations_unwind_entries(ImportFixupPass* pass, Link* link, const ImportSymbols* symbols,
+                                                                               const ImportObject* object, AtomId atom, String8 entries,
+                                                                               __m512i kinds, Arena* scratch, ImportResult* refusal)
+{
+    return import_fixup_pass_entries(pass, link, symbols, object, atom, entries, kinds, scratch, refusal);
+}
+
 static ImportResult foreign_link_relocations_range_checked(ForeignLink* output, const Foreign* foreign, uint32_t id, uint32_t reloc_begin, uint32_t reloc_end, ForeignPath path,
                                                             const ImportFixupCheck* check, bool* out_all_checked, Arena* arena)
 {
@@ -825,7 +879,7 @@ static ImportResult foreign_link_relocations_range_checked(ForeignLink* output, 
     ImportFixupCheck obj_check = { 0 };
     if (check != 0 && !check->obj_special_scanned)
     {
-        import_fixup_check_for_object(check, object->symbols, input->symbols.count, &obj_check);
+        import_fixup_check_for_object(check, object->symbols, input->first_global, input->symbols.count, &obj_check);
     }
     const ImportFixupCheck* active_check = check != 0 ? (check->obj_special_scanned ? check : &obj_check) : 0;
     // The vector pass's state, from one section to the next.
@@ -833,6 +887,9 @@ static ImportResult foreign_link_relocations_range_checked(ForeignLink* output, 
     pass.unit = id;
     pass.check = active_check;
     pass.all_checked = active_check != 0 && path != FOREIGN_PATH_EXACT;
+    const bool has_unwind = output->unwind != 0;
+    const bool need_unwind_refs = has_unwind && output->unwind_has_changed;
+    Scratch scratch = scratch_begin(arena);
     for (uint32_t i = reloc_begin; result.error == IMPORT_ERROR_NONE && i < reloc_end; i += 1)
     {
         const uint32_t section = input->relocations[i];
@@ -843,8 +900,6 @@ static ImportResult foreign_link_relocations_range_checked(ForeignLink* output, 
         {
             continue;
         }
-        const bool has_unwind = output->unwind != 0;
-        const bool need_unwind_refs = has_unwind && output->unwind_has_changed;
         // An unwind section's entries are the copy the unwind pass rewrote; any other section's are the file's.
         const bool unwind = has_unwind && foreign_link_unwind(output, id, target) != 0;
         String8 entries = { 0 };
@@ -857,33 +912,39 @@ static ImportResult foreign_link_relocations_range_checked(ForeignLink* output, 
                 result = foreign_link_unwind_references(output, foreign, id, section, entries);
             }
         }
-        Scratch scratch = scratch_begin(arena);
         const bool plain = result.error == IMPORT_ERROR_NONE && !unwind;
-        bool taken = false;
-        if (unwind && path != FOREIGN_PATH_EXACT)
+        if (result.error == IMPORT_ERROR_NONE)
         {
-            taken = import_fixup_pass_entries(&pass, link, &input->symbols, object, atom, entries, kinds, scratch.arena, &refusal);
+            bool taken = false;
+            if (unwind && path != FOREIGN_PATH_EXACT)
+            {
+                taken = foreign_link_relocations_unwind_entries(&pass, link, &input->symbols, object, atom, entries, kinds, scratch.arena, &refusal);
+            }
+            else if (plain && path != FOREIGN_PATH_EXACT)
+            {
+                taken = import_fixup_pass_relocations(&pass, link, &input->elf, &input->symbols, section, object, kinds, scratch.arena, &refusal);
+            }
+            if (!taken)
+            {
+                // The link's table has the pass's counts before the exact path adds to them, and the pass has the table's after.
+                import_fixup_pass_end(&pass);
+                pass.all_checked = false;
+                if (unwind)
+                {
+                    result = import_relocation_entries(link, &input->symbols, object, atom, entries, 0, scratch.arena);
+                    result.section = result.error != IMPORT_ERROR_NONE ? section : 0;
+                }
+                else
+                {
+                    result = import_relocations(link, &input->elf, &input->symbols, section, object, scratch.arena);
+                }
+                import_fixup_pass_resume(&pass);
+                arena_pop_to(scratch.arena, scratch.length);
+            }
         }
-        else if (plain && path != FOREIGN_PATH_EXACT)
-        {
-            taken = import_fixup_pass_relocations(&pass, link, &input->elf, &input->symbols, section, object, kinds, scratch.arena, &refusal);
-        }
-        // The link's table has the pass's counts before the exact path adds to them, and the pass has the table's after.
-        import_fixup_pass_end(&pass);
-        if (unwind && !taken)
-        {
-            pass.all_checked = false;
-            result = import_relocation_entries(link, &input->symbols, object, atom, entries, 0, scratch.arena);
-            result.section = result.error != IMPORT_ERROR_NONE ? section : 0;
-        }
-        else if (plain && !taken)
-        {
-            pass.all_checked = false;
-            result = import_relocations(link, &input->elf, &input->symbols, section, object, scratch.arena);
-        }
-        import_fixup_pass_resume(&pass);
-        scratch_end(scratch);
     }
+    import_fixup_pass_end(&pass);
+    scratch_end(scratch);
     if (out_all_checked != 0)
     {
         *out_all_checked = result.error == IMPORT_ERROR_NONE && pass.all_checked;
@@ -891,7 +952,7 @@ static ImportResult foreign_link_relocations_range_checked(ForeignLink* output, 
     return result;
 }
 
-static ImportResult foreign_link_relocations_range(ForeignLink* output, const Foreign* foreign, uint32_t id, uint32_t reloc_begin, uint32_t reloc_end, ForeignPath path, Arena* arena)
+static __attribute__((unused)) ImportResult foreign_link_relocations_range(ForeignLink* output, const Foreign* foreign, uint32_t id, uint32_t reloc_begin, uint32_t reloc_end, ForeignPath path, Arena* arena)
 {
     return foreign_link_relocations_range_checked(output, foreign, id, reloc_begin, reloc_end, path, 0, 0, arena);
 }
@@ -2519,32 +2580,172 @@ static void foreign_link_build_begin(ForeignLinkBuild* build)
 
 // Global symbol ordinals follow object id and then input symbol order. Keeping the least typed reference lets the
 // lanes recover the same type the serial walk assigns when it first sees one.
-static void foreign_link_map_object(ForeignLink* output, const Foreign* foreign, uint32_t id, uint32_t* first_typed)
+static void foreign_link_map_object(ForeignLink* output, const Foreign* foreign, uint32_t id, uint32_t* first_typed, const ForeignUntypedUndefs* untyped)
 {
     const ForeignObject* input = &foreign->objects[id];
-    if (input->library == 0)
+    if (input->library == 0 && input->global_count != 0)
     {
-        const ForeignRound* round = input->global_count != 0 ? foreign_symbol_round(foreign, input->global_begin) : 0;
-        for (uint32_t i = 0; i < input->global_count; i += 1)
+        const ForeignRound* round = foreign_symbol_round(foreign, input->global_begin);
+        const uint32_t count = input->global_count;
+        const uint32_t base_at = input->global_begin - round->first_symbol;
+        const uint32_t* name_ids = round->symbols.name_id + base_at;
+        const SymbolId* out_names = output->names;
+        SymbolId* dst = output->objects[id].symbols + input->first_global;
+        if (untyped == 0 || untyped->count == 0)
         {
-            const uint32_t symbol = input->global_begin + i;
-            const uint32_t at = symbol - round->first_symbol;
-            const uint32_t name = round->symbols.name_id[at];
-            const SymbolId target = output->names[name];
-            output->objects[id].symbols[input->first_global + i] = target;
-            // An undefined weak reference keeps its declared type, notably STT_TLS. The resolver has no winner
-            // for it; unlike a definition, its type must come from a referring object's symbol record.
-            const uint8_t type = ELF64_ST_TYPE(round->symbols.info[at]);
-            if (target != 0 && type != 0 && output->link.symbols.source[target] == BUSTER_LINK_SOURCE_NONE &&
-                (output->link.symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_NOTYPE)
+            uint32_t i = 0;
+            for (; i + 4 <= count; i += 4)
             {
-                if (first_typed != 0)
+                if (i + 19 < count)
                 {
-                    __atomic_fetch_min(&first_typed[target], symbol, __ATOMIC_RELAXED);
+                    __builtin_prefetch(&out_names[name_ids[i + 16]], 0, 3);
+                    __builtin_prefetch(&out_names[name_ids[i + 17]], 0, 3);
+                    __builtin_prefetch(&out_names[name_ids[i + 18]], 0, 3);
+                    __builtin_prefetch(&out_names[name_ids[i + 19]], 0, 3);
                 }
-                else
+                dst[i + 0] = out_names[name_ids[i + 0]];
+                dst[i + 1] = out_names[name_ids[i + 1]];
+                dst[i + 2] = out_names[name_ids[i + 2]];
+                dst[i + 3] = out_names[name_ids[i + 3]];
+            }
+            for (; i < count; i += 1)
+            {
+                dst[i] = out_names[name_ids[i]];
+            }
+        }
+        else if (untyped->count <= 8)
+        {
+            const uint8_t* infos = round->symbols.info + base_at;
+            const uint32_t ucount = untyped->count;
+            __m256i uv[8] = { 0 };
+            for (uint32_t k = 0; k < ucount; k += 1)
+            {
+                uv[k] = _mm256_set1_epi32((int)untyped->syms[k]);
+            }
+            uint32_t i = 0;
+            for (; i + 8 <= count; i += 8)
+            {
+                if (i + 23 < count)
                 {
-                    output->link.symbols.flags[target] |= type;
+                    __builtin_prefetch(&out_names[name_ids[i + 16]], 0, 3);
+                    __builtin_prefetch(&out_names[name_ids[i + 17]], 0, 3);
+                    __builtin_prefetch(&out_names[name_ids[i + 18]], 0, 3);
+                    __builtin_prefetch(&out_names[name_ids[i + 19]], 0, 3);
+                    __builtin_prefetch(&out_names[name_ids[i + 20]], 0, 3);
+                    __builtin_prefetch(&out_names[name_ids[i + 21]], 0, 3);
+                    __builtin_prefetch(&out_names[name_ids[i + 22]], 0, 3);
+                    __builtin_prefetch(&out_names[name_ids[i + 23]], 0, 3);
+                }
+                const SymbolId t0 = out_names[name_ids[i + 0]];
+                const SymbolId t1 = out_names[name_ids[i + 1]];
+                const SymbolId t2 = out_names[name_ids[i + 2]];
+                const SymbolId t3 = out_names[name_ids[i + 3]];
+                const SymbolId t4 = out_names[name_ids[i + 4]];
+                const SymbolId t5 = out_names[name_ids[i + 5]];
+                const SymbolId t6 = out_names[name_ids[i + 6]];
+                const SymbolId t7 = out_names[name_ids[i + 7]];
+                dst[i + 0] = t0;
+                dst[i + 1] = t1;
+                dst[i + 2] = t2;
+                dst[i + 3] = t3;
+                dst[i + 4] = t4;
+                dst[i + 5] = t5;
+                dst[i + 6] = t6;
+                dst[i + 7] = t7;
+                const uint64_t p01 = (uint64_t)t0 | ((uint64_t)t1 << 32);
+                const uint64_t p23 = (uint64_t)t2 | ((uint64_t)t3 << 32);
+                const uint64_t p45 = (uint64_t)t4 | ((uint64_t)t5 << 32);
+                const uint64_t p67 = (uint64_t)t6 | ((uint64_t)t7 << 32);
+                const __m256i tv = _mm256_set_epi64x((long long)p67, (long long)p45, (long long)p23, (long long)p01);
+                __mmask8 hit = 0;
+                for (uint32_t k = 0; k < ucount; k += 1)
+                {
+                    hit |= _mm256_cmpeq_epi32_mask(tv, uv[k]);
+                }
+                if (__builtin_expect(hit != 0, 0))
+                {
+                    for (uint32_t m = (uint32_t)hit; m != 0; m &= m - 1)
+                    {
+                        const uint32_t lane = (uint32_t)__builtin_ctz(m);
+                        const SymbolId target = dst[i + lane];
+                        const uint8_t type = ELF64_ST_TYPE(infos[i + lane]);
+                        if (type != 0 && output->link.symbols.source[target] == BUSTER_LINK_SOURCE_NONE &&
+                            (output->link.symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_NOTYPE)
+                        {
+                            if (first_typed != 0)
+                            {
+                                for (uint32_t k = 0; k < ucount; k += 1)
+                                {
+                                    if (untyped->syms[k] == target)
+                                    {
+                                        __atomic_fetch_min(&first_typed[k], input->global_begin + i + lane, __ATOMIC_RELAXED);
+                                    }
+                                }
+                            }
+                            else
+                            {
+                                output->link.symbols.flags[target] |= type;
+                            }
+                        }
+                    }
+                }
+            }
+            for (; i < count; i += 1)
+            {
+                const SymbolId target = out_names[name_ids[i]];
+                dst[i] = target;
+                if (__builtin_expect(target >= untyped->min_sym && target <= untyped->max_sym, 0))
+                {
+                    const uint8_t type = ELF64_ST_TYPE(infos[i]);
+                    if (type != 0 && output->link.symbols.source[target] == BUSTER_LINK_SOURCE_NONE &&
+                        (output->link.symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_NOTYPE)
+                    {
+                        if (first_typed != 0)
+                        {
+                            for (uint32_t k = 0; k < ucount; k += 1)
+                            {
+                                if (untyped->syms[k] == target)
+                                {
+                                    __atomic_fetch_min(&first_typed[k], input->global_begin + i, __ATOMIC_RELAXED);
+                                }
+                            }
+                        }
+                        else
+                        {
+                            output->link.symbols.flags[target] |= type;
+                        }
+                    }
+                }
+            }
+        }
+        else
+        {
+            const uint8_t* infos = round->symbols.info + base_at;
+            const SymbolId min_sym = untyped->min_sym;
+            const SymbolId max_sym = untyped->max_sym;
+            for (uint32_t i = 0; i < count; i += 1)
+            {
+                if (i + 16 < count)
+                {
+                    __builtin_prefetch(&out_names[name_ids[i + 16]], 0, 3);
+                }
+                const SymbolId target = out_names[name_ids[i]];
+                dst[i] = target;
+                if (__builtin_expect(target >= min_sym && target <= max_sym, 0))
+                {
+                    const uint8_t type = ELF64_ST_TYPE(infos[i]);
+                    if (type != 0 && output->link.symbols.source[target] == BUSTER_LINK_SOURCE_NONE &&
+                        (output->link.symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_NOTYPE)
+                    {
+                        if (first_typed != 0)
+                        {
+                            __atomic_fetch_min(&first_typed[target - min_sym], input->global_begin + i, __ATOMIC_RELAXED);
+                        }
+                        else
+                        {
+                            output->link.symbols.flags[target] |= type;
+                        }
+                    }
                 }
             }
         }
@@ -2813,14 +3014,15 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
         foreign_link_build_begin(&build);
         build.ends[FOREIGN_LINK_PHASE_SECTIONS] = foreign_now();
         const SymbolId global_sym_begin = output->link.symbols.count;
+        ForeignUntypedUndefs untyped = { .min_sym = UINT32_MAX };
         if (build.result.error == FOREIGN_LINK_ERROR_NONE)
         {
-            build.result = foreign_link_names(output, foreign, build.required, &build.bounds, kind, defer_undefined);
+            build.result = foreign_link_names(output, foreign, build.required, &build.bounds, kind, defer_undefined, &untyped);
         }
         build.ends[FOREIGN_LINK_PHASE_NAMES] = foreign_now();
         for (uint32_t id = 1; build.result.error == FOREIGN_LINK_ERROR_NONE && id < foreign->object_count; id += 1)
         {
-            foreign_link_map_object(output, foreign, id, 0);
+            foreign_link_map_object(output, foreign, id, 0, &untyped);
         }
         build.ends[FOREIGN_LINK_PHASE_MAPS] = foreign_now();
         foreign_link_build_middle(&build);
@@ -2828,8 +3030,10 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
         uint32_t* special_bits = 0;
         uint32_t* shared_func_bits = 0;
         uint32_t* copied = 0;
-        SymbolId min_special_sym = UINT32_MAX;
-        SymbolId max_special_sym = 0;
+        SymbolId min_local_special = UINT32_MAX;
+        SymbolId max_local_special = 0;
+        SymbolId min_global_special = UINT32_MAX;
+        SymbolId max_global_special = 0;
         bool all_checked = false;
         if (build.result.error == FOREIGN_LINK_ERROR_NONE)
         {
@@ -2887,12 +3091,15 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
                     }
                     bool globals_nonlocal = true;
                     const LinkError sym_err = link_check_symbols_and_mark_special(&output->link, special_bits, shared_func_bits, 0, qwords, global_sym_begin,
-                                                                                  &globals_nonlocal, &min_special_sym, &max_special_sym);
+                                                                                  &globals_nonlocal, &min_local_special, &max_local_special,
+                                                                                  &min_global_special, &max_global_special);
                     all_checked = sym_err == LINK_ERROR_NONE && globals_nonlocal && link_groups_valid(&output->link) &&
                                   link_check_priorities(&output->link) == LINK_ERROR_NONE;
                 }
             }
         }
+        const SymbolId min_special_sym = min_local_special < min_global_special ? min_local_special : min_global_special;
+        const SymbolId max_special_sym = max_local_special > max_global_special ? max_local_special : max_global_special;
         const ImportFixupCheck check = {
             .special_bits = special_bits,
             .shared_func_bits = shared_func_bits,
@@ -2901,6 +3108,10 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
             .copied = copied,
             .min_special_sym = min_special_sym,
             .max_special_sym = max_special_sym,
+            .min_local_special = min_local_special,
+            .max_local_special = max_local_special,
+            .min_global_special = min_global_special,
+            .max_global_special = max_global_special,
             .obj_special_count = 9,
             .atomic_copied = false,
         };
@@ -2913,7 +3124,8 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
                 const ImportFixupCheck* obj_check = active_check;
                 if (active_check != 0)
                 {
-                    import_fixup_check_for_object(active_check, output->objects[id].symbols, foreign->objects[id].symbols.count, &cached_check);
+                    import_fixup_check_for_object(active_check, output->objects[id].symbols, foreign->objects[id].first_global,
+                                                  foreign->objects[id].symbols.count, &cached_check);
                     obj_check = &cached_check;
                 }
                 bool obj_checked = false;

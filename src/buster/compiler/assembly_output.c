@@ -130,6 +130,10 @@ struct AssemblyCode
     uint32_t frame_offset;
     uint32_t frame_size;
     bool frame_enabled;
+    // A landing pad function's LSDA and personality symbols (#4701), 0 for any other: printed as CFI directives
+    // where the generated table's are.
+    SymbolId lsda;
+    SymbolId personality;
 };
 
 // A unit of a link to print: its atoms (those of `unit`), each TEXT atom's code (indexed by AtomId, `code_count` entries),
@@ -1862,7 +1866,8 @@ static void assembly_frame_leb(AssemblyText* text, uint64_t bits, bool sign)
 // CFI has the same symbolic instruction boundaries as the generated code. The object writer's CIE explicitly keeps
 // the six callee-saved registers in themselves; spell that baseline in each FDE and restore its rules explicitly,
 // because GNU as's standard CIE supplies only the CFA and return-address rules.
-static bool assembly_frame_at(AssemblyText* text, const AssemblyCode* code, uint64_t at, uint32_t* cursor, const char** reason)
+static bool assembly_frame_at(AssemblyText* text, const Link* link, const AssemblyNames* names, const AssemblyCode* code, uint64_t at, uint32_t* cursor,
+                              const char** reason)
 {
     bool valid = !code->frame_enabled || code->frame_count == 0 || code->frame_rows != NULL;
     if (code->frame_enabled)
@@ -1872,6 +1877,15 @@ static bool assembly_frame_at(AssemblyText* text, const AssemblyCode* code, uint
         if (valid && at == start)
         {
             BUSTER_ASSEMBLY_LITERAL(text, "\t.cfi_startproc\n\t.cfi_same_value 3\n\t.cfi_same_value 6\n\t.cfi_same_value 12\n\t.cfi_same_value 13\n\t.cfi_same_value 14\n\t.cfi_same_value 15\n");
+            if (code->lsda != 0)
+            {
+                // A landing pad function's personality and LSDA (#4701), as the generated FDE carries them.
+                BUSTER_ASSEMBLY_LITERAL(text, "\t.cfi_personality 155, ");
+                assembly_name(text, link, names, code->personality);
+                BUSTER_ASSEMBLY_LITERAL(text, "\n\t.cfi_lsda 27, ");
+                assembly_name(text, link, names, code->lsda);
+                BUSTER_ASSEMBLY_LITERAL(text, "\n");
+            }
         }
         while (valid && *cursor < code->frame_count && (uint64_t)code->frame_rows[*cursor].offset + start <= at)
         {
@@ -1983,6 +1997,7 @@ static bool assembly_frame_table_valid(const AssemblyView* view, const uint32_t*
     memset(covered, 0, (uint64_t)link->atoms.count * sizeof(*covered));
     const FixupId begin = valid ? link->atoms.fixup_begin[atom] : 0;
     const uint32_t count = valid ? link->atoms.fixup_count[atom] : 0;
+    bool personality_seen = false;
     for (uint32_t f = 0; valid && f < count; f += 1)
     {
         const FixupId fixup = begin + f;
@@ -1990,16 +2005,26 @@ static bool assembly_frame_table_valid(const AssemblyView* view, const uint32_t*
         const SymbolId symbol = link->fixups.target[fixup];
         const AtomId target = symbol != 0 && symbol < link->symbols.count ? link->symbols.atom[symbol] : 0;
         const AssemblyCode* code = view->code != NULL && target < view->code_count ? &view->code[target] : NULL;
-        valid = (link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_PC32 && link_fixup_addend(link, fixup) == 0 &&
-                offset <= link->atoms.size[atom] && 8 <= link->atoms.size[atom] - offset && target != 0 && target < link->atoms.count &&
-                link->atoms.unit[target] == view->unit && link->atoms.class[target] == BUSTER_LINK_CLASS_TEXT && code != NULL && code->frame_enabled &&
-                code->frame_offset == link->symbols.value[symbol] && covered[target] == 0;
-        if (valid)
+        const bool shape = (link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_PC32 && link_fixup_addend(link, fixup) == 0 &&
+                           offset <= link->atoms.size[atom] && 8 <= link->atoms.size[atom] - offset && target != 0 && target < link->atoms.count &&
+                           link->atoms.unit[target] == view->unit && covered[target] == 0;
+        // A landing pad function's LSDA (#4701) and the batch's one personality slot are extra fixups here:
+        // each LSDA atom once, the personality (a DATA_RELRO slot) once.
+        const bool lsda = shape && link->atoms.class[target] == BUSTER_LINK_CLASS_EXCEPT_TABLE;
+        const bool personality = shape && !lsda && link->atoms.class[target] == BUSTER_LINK_CLASS_DATA_RELRO && !personality_seen;
+        valid = lsda || personality ||
+                (shape && link->atoms.class[target] == BUSTER_LINK_CLASS_TEXT && code != NULL && code->frame_enabled &&
+                 code->frame_offset == link->symbols.value[symbol]);
+        if (valid && !lsda && !personality)
         {
             uint32_t range = 0;
             memcpy(&range, link->atoms.bytes[atom] + offset + 4, sizeof(range));
             valid = range == code->frame_size;
+        }
+        if (valid)
+        {
             covered[target] = 1;
+            personality_seen |= personality;
         }
     }
     for (AtomId a = 1; valid && a < link->atoms.count; a += 1)
@@ -2028,25 +2053,25 @@ static AssemblyError assembly_inline_helper(AssemblyText* text, const Link* link
         uint32_t frame = 0;
         for (uint64_t at = 0; valid && at < piece->offset;)
         {
-            valid = assembly_frame_at(text, code, at, &frame, reason);
+            valid = assembly_frame_at(text, link, names, code, at, &frame, reason);
             const uint64_t next = assembly_frame_next(code, at, piece->offset, frame);
             assembly_plain_bytes(text, bytes + at, next - at);
             at = next;
         }
-        valid = valid && assembly_frame_at(text, code, piece->offset, &frame, reason);
+        valid = valid && assembly_frame_at(text, link, names, code, piece->offset, &frame, reason);
         if (valid)
         {
             assembly_inline_text(text, piece);
         }
         for (uint64_t at = tail; valid && at < size;)
         {
-            valid = (at == piece->offset && piece->size == 0) || assembly_frame_at(text, code, at, &frame, reason);
+            valid = (at == piece->offset && piece->size == 0) || assembly_frame_at(text, link, names, code, at, &frame, reason);
             const uint64_t next = assembly_frame_next(code, at, size, frame);
             assembly_plain_bytes(text, bytes + at, next - at);
             at = next;
         }
         assembly_labels(text, link, names, defined, end, &cursor, size);
-        valid = valid && (size == piece->offset ? true : assembly_frame_at(text, code, size, &frame, reason));
+        valid = valid && (size == piece->offset ? true : assembly_frame_at(text, link, names, code, size, &frame, reason));
     }
     else
     {
@@ -2231,7 +2256,7 @@ static AssemblyError assembly_mixed_code(AssemblyText* text, const Link* link, c
                 next_target += 1;
             }
         }
-        if (!assembly_frame_at(text, code, at, &frame_cursor, reason))
+        if (!assembly_frame_at(text, link, names, code, at, &frame_cursor, reason))
         {
             error = ASSEMBLY_INVALID;
             break;
@@ -2471,7 +2496,7 @@ static AssemblyError assembly_code(AssemblyText* text, const Link* link, const A
     for (uint32_t at = 0; error == ASSEMBLY_OK && !text->full && at < sled;)
     {
         assembly_labels(text, link, names, defined, end, &cursor, at);
-        error = assembly_frame_at(text, code, at, &frame, reason) ? error : ASSEMBLY_INVALID;
+        error = assembly_frame_at(text, link, names, code, at, &frame, reason) ? error : ASSEMBLY_INVALID;
         const uint64_t next_label = cursor < end ? link->symbols.value[defined[cursor]] : sled;
         const uint32_t marked = code->endbr != 0 ? code->endbr - 1 : UINT32_MAX;
         const uint32_t until = next_label < sled ? (uint32_t)next_label : sled;
@@ -2509,7 +2534,7 @@ static AssemblyError assembly_code(AssemblyText* text, const Link* link, const A
             *reason = "a symbol inside an instruction";
         }
         assembly_labels(text, link, names, defined, end, &cursor, at);
-        error = assembly_frame_at(text, code, at, &frame, reason) ? error : ASSEMBLY_INVALID;
+        error = assembly_frame_at(text, link, names, code, at, &frame, reason) ? error : ASSEMBLY_INVALID;
         if (error == ASSEMBLY_OK && assembly_frame_next(code, at, record_end, frame) != record_end)
         {
             error = ASSEMBLY_INVALID;
@@ -2616,7 +2641,7 @@ static AssemblyError assembly_code(AssemblyText* text, const Link* link, const A
     if (error == ASSEMBLY_OK)
     {
         assembly_labels(text, link, names, defined, end, &cursor, size);
-        error = assembly_frame_at(text, code, size, &frame, reason) ? error : ASSEMBLY_INVALID;
+        error = assembly_frame_at(text, link, names, code, size, &frame, reason) ? error : ASSEMBLY_INVALID;
         while (piece < code->template_count && code->templates[piece].offset == size)
         {
             assembly_inline_text(text, &code->templates[piece++]);
@@ -3030,7 +3055,7 @@ static AssemblyResult assembly_print(const AssemblyView* view, Arena* output, Ar
                 if (result.error == ASSEMBLY_OK && class == BUSTER_LINK_CLASS_TEXT && view->code != NULL && a < view->code_count && view->code[a].frame_enabled)
                 {
                     uint32_t frame = 0;
-                    result.error = assembly_frame_at(&text, &view->code[a], 0, &frame, &reason) ? ASSEMBLY_OK : ASSEMBLY_INVALID;
+                    result.error = assembly_frame_at(&text, link, &names, &view->code[a], 0, &frame, &reason) ? ASSEMBLY_OK : ASSEMBLY_INVALID;
                 }
             }
             if (result.error == ASSEMBLY_OK)

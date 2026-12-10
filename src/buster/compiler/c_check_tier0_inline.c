@@ -309,7 +309,8 @@ static bool check_tier0_inline_body(CheckEmitRun* run, CheckEmitLane* lane, uint
     const CheckTier1Inline* table = run->tier0_inline;
     CheckTier0InlineLane* cache = lane->tier0_inline;
     const Tier0Function* function = &run->lowered->functions[b];
-    bool valid = table != NULL && cache != NULL && function->call_count != 0 && check_tier0_inline_cache(cache, table);
+    // A body with landing pads (#4701) is never spliced into: the splice would shift its pads' entry ranges.
+    bool valid = table != NULL && cache != NULL && function->call_count != 0 && !function->eh_pads && check_tier0_inline_cache(cache, table);
     // Only a body with a row of a callee prepares anything.
     bool any = false;
     for (uint32_t c = 0; valid && !any && c < function->call_count; c += 1)
