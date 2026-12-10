@@ -113,6 +113,9 @@ static uint32_t check_input_offsetof_runtime(CheckInputReader* reader, uint32_t 
     return result;
 }
 
+static inline uint32_t check_input_specifier_definition(const CheckInputReader* reader, uint32_t first, uint32_t end, uint32_t* first_attribute);
+static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token, uint32_t end, uint32_t owner);
+
 static bool check_input_selection_prepare(CheckInputReader* reader, uint32_t keyword)
 {
     const Parser* parser = reader->parser;
@@ -191,6 +194,12 @@ static bool check_input_selection_type(CheckInputReader* reader, uint32_t first)
 {
     const uint32_t end = reader->selection_type_ends[first];
     const uint32_t reports = reader->output->report_count;
+    // A type name that defines its tag (`struct { int a; }: 1`) declares it first, as a cast's does (#4743).
+    const uint32_t definition = end > first ? check_input_specifier_definition(reader, first, end, NULL) : BUSTER_CHECK_NONE;
+    if (definition != BUSTER_CHECK_NONE)
+    {
+        check_input_tag_definition(reader, definition, end, BUSTER_CHECK_NONE);
+    }
     const TypeId type = end > first ? check_input_selection_type_name(reader, first, end) : 0;
     const uint8_t kind = type_kind(reader->types, type_strip_aligned(reader->types, type));
     // An incomplete type, void's too, is a C2y extension clang takes (-Wc2y-extensions): it matches no control.

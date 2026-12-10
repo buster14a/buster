@@ -29,22 +29,6 @@ struct BldWireResponse
     uint32_t stderr_bytes;
 };
 
-static size_t bld_strlen(const char* s)
-{
-    size_t n = 0;
-    while (1)
-    {
-        const char* p = s;
-        __asm__ volatile("" : "+r"(p));
-        if (p[n] == 0)
-        {
-            break;
-        }
-        n += 1;
-    }
-    return n;
-}
-
 static bool bld_streq(const char* a, const char* b)
 {
     size_t i = 0;
@@ -74,6 +58,11 @@ static bool bld_starts_with(const char* s, const char* prefix)
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+
+static size_t bld_strlen(const char* s)
+{
+    return strlen(s);
+}
 
 static void bld_copy(void* dst, const void* src, size_t len)
 {
@@ -249,31 +238,56 @@ static inline long bld_sys6(long n, long a1, long a2, long a3, long a4, long a5,
     return ret;
 }
 
+#include <emmintrin.h>
+
+static size_t bld_strlen(const char* s)
+{
+    const uintptr_t addr = (uintptr_t)s;
+    const uintptr_t aligned = addr & ~(uintptr_t)15;
+    const unsigned lead = (unsigned)(addr & 15u);
+    const __m128i zero = _mm_setzero_si128();
+    const unsigned m0 = ((unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_load_si128((const __m128i*)(const void*)aligned), zero))) >> lead;
+    size_t len = 0;
+    if (m0 != 0)
+    {
+        len = (size_t)__builtin_ctz(m0);
+    }
+    else
+    {
+        const char* cur = (const char*)(aligned + 16);
+        for (;;)
+        {
+            const __m128i v = _mm_load_si128((const __m128i*)(const void*)cur);
+            const unsigned m = (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(v, zero));
+            if (m != 0)
+            {
+                len = (size_t)(cur - s) + (size_t)__builtin_ctz(m);
+                break;
+            }
+            cur += 16;
+        }
+    }
+    return len;
+}
+
 void* memcpy(void* dst, const void* src, size_t n);
 void* memset(void* dst, int c, size_t n);
 void _start(void);
 
 void* memcpy(void* dst, const void* src, size_t n)
 {
-    uint8_t* d = dst;
-    const uint8_t* s = src;
-    for (size_t i = 0; i < n; i += 1)
-    {
-        __asm__ volatile("" : "+r"(d), "+r"(s) : : "memory");
-        d[i] = s[i];
-    }
+    void* d = dst;
+    const void* s = src;
+    size_t cnt = n;
+    __asm__ volatile("rep movsb" : "+D"(d), "+S"(s), "+c"(cnt) : : "memory");
     return dst;
 }
 
 void* memset(void* dst, int c, size_t n)
 {
-    uint8_t* d = dst;
-    const uint8_t v = (uint8_t)c;
-    for (size_t i = 0; i < n; i += 1)
-    {
-        __asm__ volatile("" : "+r"(d) : : "memory");
-        d[i] = v;
-    }
+    void* d = dst;
+    size_t cnt = n;
+    __asm__ volatile("rep stosb" : "+D"(d), "+c"(cnt) : "a"((unsigned char)c) : "memory");
     return dst;
 }
 
