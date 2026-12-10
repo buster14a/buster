@@ -32,11 +32,12 @@
 // - Diagnostics: three units, one with a warning, one with an error and one clean, by --lanes 1, 2, 3 and 8, with -c,
 //   -fsyntax-only and into an executable: standard error is each unit's own alone, in the command line's order, the
 //   exit status 1; -c writes the objects of the units without errors, and the link no executable.
-// - Fatal diagnostics (#153): a slow earlier warning, two fatal units and a trailing warning, with the later fatal
-//   scheduled before the first by source size. By both paths and --lanes 1/2/3/8, with changed IDs and poisoned arenas,
-//   -fsyntax-only, -c and linking publish the first two units' standalone diagnostics alone, including notes and the
-//   summary. Cover a missing nested include, -Wfatal-errors and an injected driver type-table failure; a later fatal
-//   never cancels an earlier unit. The injected case calls the reusable driver in a child, as the reservation probes do.
+// - Fatal diagnostics (#153, #4744): a slow earlier warning, two fatal units and a trailing warning, with the later
+//   fatal scheduled before the first by source size. By both paths and --lanes 1/2/3/8, with changed IDs and poisoned
+//   arenas, -fsyntax-only, -c and linking publish every unit's standalone diagnostics in input order, including notes
+//   and summaries: a fatal ends its own unit only, never cancelling an earlier unit nor suppressing a later one.
+//   Cover a missing nested include, -Wfatal-errors and an injected driver type-table failure. The injected case calls
+//   the reusable driver in a child, as the reservation probes do.
 // - Multi-input -E, whose driver is sequential: the before/last units' stdout and diagnostics, with and without
 //   markers, by both kernels, are each standalone invocation's concatenated bytes; macro state stays unit-local.
 // - Root images (#3070, PPRoot): units that read the predefined macros, change them and leave macros of their own, by
@@ -1412,8 +1413,9 @@ static void check_units_test_tape(CheckUnitsTestTally* tally, const char* execut
            BUSTER_CHECK_UNITS_TEST_TAPE_UNITS - 1 - taken_count, runs);
 }
 
-// #153: every job finishes, but publication stops at input order's first fatal. Source sizes make the one-lane work
-// order before/later/last/fatal, unlike input order; several lanes may report a fatal before the earlier warning.
+// #153/#4744: every job finishes and every unit's diagnostics publish in input order; a fatal suppresses nothing after
+// it. Source sizes make the one-lane work order before/later/last/fatal, unlike input order; several lanes may report
+// a fatal before the earlier warning.
 static void check_units_test_fatals(CheckUnitsTestTally* tally, const char* executable, const char* directory)
 {
     static const char* const names[] = { "before.c", "fatal.c", "later.c", "last.c" };
@@ -1460,19 +1462,20 @@ static void check_units_test_fatals(CheckUnitsTestTally* tally, const char* exec
                 written = fclose(file) == 0 && written;
             }
         }
-        check_units_test_expect(tally, written, "write the fatal-prefix units", root);
+        check_units_test_expect(tally, written, "write the fatal units", root);
         char* expected = NULL;
         uint64_t expected_length = 0;
         bool reference = written;
-        for (uint32_t u = 0; reference && u < 2; u += 1)
+        for (uint32_t u = 0; reference && u < BUSTER_ARRAY_LENGTH(names); u += 1)
         {
             char* arguments[] = { (char*)executable, "-fsyntax-only", (char*)names[u], scenario == 1 ? "-Wfatal-errors" : NULL, NULL };
             const int status = check_units_test_run_mode(root, arguments, "/dev/null", errors, false, scenario == 2);
             uint64_t length = 0;
             char* text = check_units_test_read(errors, &length);
-            const char* required = u == 0 ? "earlier_warning153" : scenario == 2 ? "fatal error: can't reserve type table" : "fatal error:";
-            reference = text != NULL && length != 0 && status == (u == 0 ? 0 : 1) &&
-                        strstr(text, required) != NULL;
+            const char* required = u == 0 ? "earlier_warning153" : u == 3 ? "later_warning153" : u == 1 && scenario == 2 ? "fatal error: can't reserve type table" : "fatal error:";
+            const int wanted = u == 0 || u == 3 ? 0 : 1;
+            reference = text != NULL && length != 0 && status == wanted && strstr(text, required) != NULL &&
+                        (u != 3 || strstr(text, "macro_leaked153") == NULL);
             char* grown = reference ? realloc(expected, expected_length + length + 1) : NULL;
             reference = grown != NULL;
             if (grown != NULL)
@@ -1484,7 +1487,7 @@ static void check_units_test_fatals(CheckUnitsTestTally* tally, const char* exec
             }
             free(text);
         }
-        check_units_test_expect(tally, reference, "standalone warning and fatal groups form the expected prefix", root);
+        check_units_test_expect(tally, reference, "every unit's standalone groups form the expected diagnostics, in input order", root);
         for (uint32_t scalar = 0; reference && scalar < 2; scalar += 1)
         {
             for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(lane_counts); c += 1)
@@ -1524,7 +1527,7 @@ static void check_units_test_fatals(CheckUnitsTestTally* tally, const char* exec
                     char detail[128];
                     snprintf(detail, sizeof(detail), "fatal scenario %u, scalar %u, --lanes %s, %s", scenario, scalar, lane_counts[c], modes[m]);
                     check_units_test_expect(tally, status == 1 && text != NULL && length == expected_length && memcmp(text, expected, length) == 0,
-                                            "only input order's warning and first fatal, with all notes and the summary", detail);
+                                            "every unit's standalone diagnostics in input order, fatal or not, with all notes and summaries", detail);
                     check_units_test_expect(tally, !check_units_test_exists(output), "a fatal leaves no executable", detail);
                     free(text);
                 }
@@ -3355,12 +3358,12 @@ static void check_units_test_corpus(CheckUnitsTestTally* tally, const char* exec
     check_units_test_expect(tally, made, "make the corpus's working directory", directory);
     char errors_path[PATH_MAX];
     snprintf(errors_path, sizeof(errors_path), "%s/corpus_errors.txt", directory);
-    // Each file alone: its status and diagnostic groups, through the first fatal file's groups in input order.
+    // Each file alone: its status and its diagnostics, every file's groups concatenated in input order (#4744: a
+    // fatal file suppresses no later file's diagnostics in the batch either).
     uint32_t compiled = 0;
     char* diagnostics = NULL;
     uint64_t diagnostic_length = 0;
     bool any_failed = false;
-    bool diagnostic_stopped = false;
     int* statuses = count != 0 ? calloc(count, sizeof(int)) : NULL;
     char** arguments = calloc((uint64_t)count + option_count + 8, sizeof(char*));
     for (uint32_t f = 0; made && arguments != NULL && statuses != NULL && f < count; f += 1)
@@ -3379,7 +3382,7 @@ static void check_units_test_corpus(CheckUnitsTestTally* tally, const char* exec
         compiled += statuses[f] == 0;
         uint64_t length = 0;
         char* text = check_units_test_read(errors_path, &length);
-        char* grown = text != NULL && !diagnostic_stopped ? realloc(diagnostics, diagnostic_length + length + 1) : NULL;
+        char* grown = text != NULL ? realloc(diagnostics, diagnostic_length + length + 1) : NULL;
         if (grown != NULL)
         {
             diagnostics = grown;
@@ -3387,9 +3390,6 @@ static void check_units_test_corpus(CheckUnitsTestTally* tally, const char* exec
             diagnostic_length += length;
             diagnostics[diagnostic_length] = 0;
         }
-        // These are the external compiler's rendered records, not the production driver's fatal-state interface.
-        diagnostic_stopped |= text != NULL && statuses[f] != 0 && (strncmp(text, "fatal error:", 12) == 0 ||
-                              strstr(text, "\nfatal error:") != NULL || strstr(text, ": fatal error:") != NULL);
         free(text);
     }
     // Matching failures alone do not check object equivalence: a broken setup must never pass the corpus run.
