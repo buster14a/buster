@@ -105,6 +105,16 @@ static const TapeTestOrder tape_test_orders[] = {
 
 static const TapeTestRefusal tape_test_refusals[] = {
     {
+        // Clang declares nothing there without -fms-extensions, and warns (-Wmissing-declarations): sizeof(struct S) is 1,
+        // and S has no member `a`. The path took the typedef's untagged record for an anonymous member.
+        .name = "a member declaration that is only a typedef's name for an untagged record, qualified, a typedef of it, typeof of it (#4685)",
+        .source = "typedef struct\n{\n    long a;\n} T;\ntypedef union\n{\n    int u;\n    long v;\n} U;\ntypedef T TT;\n"
+                  "struct S\n{\n    T;\n    char c;\n};\nstruct Q\n{\n    const TT;\n    union\n    {\n        U;\n    };\n    __typeof__(T);\n};\n"
+                  "long run(long x)\n{\n    return x + (long)sizeof(struct S) + (long)sizeof(struct Q);\n}\n",
+        .reason = "a member declaration that declares nothing",
+        .loud_too = true,
+    },
+    {
         // Two definitions of one name, the second's by its asm label: clang's error.
         .name = "an asm label that defines a name the unit defines (#4620)",
         .source = "int target(int x) { return x + 1; }\n"
