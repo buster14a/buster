@@ -127,6 +127,19 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud_too = true,
     },
     {
+        // The frame's size is a sign-extended 32-bit immediate and its objects' places 32-bit displacements below rbp: a
+        // frame of 2 GiB or more wrapped (`sub $0xffffffff80000000, %rsp`, a positive rbp displacement), however its
+        // objects, each under 2 GiB, add up to it.
+        .name = "a frame of 2 GiB or more: one array, two arrays, a block's array after the function's (#4684)",
+        .source = "static char use(char* a, char* b)\n{\n    return (char)(a[0] + b[0]);\n}\n"
+                  "static long one(void)\n{\n    char a[2147483632UL];\n    a[0] = 1;\n    return use(a, a);\n}\n"
+                  "static long two(void)\n{\n    char a[1200000000UL];\n    char b[1200000000UL];\n    a[0] = 1;\n    b[0] = 2;\n    return use(a, b);\n}\n"
+                  "static long block(long x)\n{\n    char a[1500000000UL];\n    a[0] = (char)x;\n    {\n        char b[1500000000UL];\n        b[0] = 2;\n        return use(a, b);\n    }\n}\n"
+                  "long run(long x)\n{\n    return x + (x > 100 ? one() + two() + block(x) : 0);\n}\n",
+        .reason = "a frame of 2 GiB or more",
+        .loud_too = true,
+    },
+    {
         // Two definitions of one name, the second's by its asm label: clang's error.
         .name = "an asm label that defines a name the unit defines (#4620)",
         .source = "int target(int x) { return x + 1; }\n"

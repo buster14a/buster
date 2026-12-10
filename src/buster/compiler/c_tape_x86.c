@@ -1963,7 +1963,7 @@ static inline int32_t tape_cc_temp_slot(TapeCC* cc, uint32_t size, uint32_t alig
 {
     const int32_t at = (int32_t)(((uint32_t)cc->temps + size + align - 1u) & ~(align - 1u));
     cc->temps = at;
-    if (at > cc->frame_max)
+    if ((uint32_t)at > (uint32_t)cc->frame_max)
     {
         cc->frame_max = at;
     }

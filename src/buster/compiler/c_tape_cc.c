@@ -5286,7 +5286,7 @@ static __attribute__((noinline, cold)) void tape_cc_overaligned_local(TapeCC* cc
         const int32_t address_slot = -(int32_t)slot;
         cc->locals = (int32_t)frame;
         const int32_t room = -cc->locals;
-        cc->frame_max = cc->locals > cc->frame_max ? cc->locals : cc->frame_max;
+        cc->frame_max = (uint32_t)cc->locals > (uint32_t)cc->frame_max ? cc->locals : cc->frame_max;
         cc->temps = cc->temps < cc->locals ? cc->locals : cc->temps;
         tape_cc_aligned_address(cc, address_slot, room, align);
         tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_IND_SLOT, .sym = (uint32_t)address_slot });
@@ -5310,7 +5310,7 @@ static int32_t tape_cc_block_slot(TapeCC* cc, uint32_t size, uint32_t align)
     const uint32_t at = ((uint32_t)cc->temps + size + a - 1u) & ~(a - 1u);
     cc->locals = (int32_t)at;
     cc->temps = (int32_t)at;
-    if (cc->temps > cc->frame_max)
+    if ((uint32_t)cc->temps > (uint32_t)cc->frame_max)
     {
         cc->frame_max = cc->temps;
     }
@@ -8410,7 +8410,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                     const uint32_t room = (size & ~homed) | (1u & homed);
                     const uint32_t room_align = (align & ~homed) | (1u & homed);
                     cc->locals = (int32_t)(((uint32_t)cc->locals + room + room_align - 1u) & ~(room_align - 1u));
-                    if (cc->locals > cc->frame_max)
+                    if ((uint32_t)cc->locals > (uint32_t)cc->frame_max)
                     {
                         cc->frame_max = cc->locals;
                     }
@@ -10970,7 +10970,7 @@ static inline __attribute__((always_inline)) bool tape_cc_declaration_local_fast
                     const uint32_t room = (size & ~homed) | (1u & homed);
                     const uint32_t room_align = (align & ~homed) | (1u & homed);
                     cc->locals = (int32_t)(((uint32_t)cc->locals + room + room_align - 1u) & ~(room_align - 1u));
-                    if (cc->locals > cc->frame_max)
+                    if ((uint32_t)cc->locals > (uint32_t)cc->frame_max)
                     {
                         cc->frame_max = cc->locals;
                     }
@@ -11492,7 +11492,7 @@ static __attribute__((noinline)) void tape_cc_parameters(TapeCC* cc, const TapeT
         cc->va_fp = xmm;
         cc->va_stack = stack;
     }
-    if (cc->locals > cc->frame_max)
+    if ((uint32_t)cc->locals > (uint32_t)cc->frame_max)
     {
         cc->frame_max = cc->locals;
     }
@@ -12732,7 +12732,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                         tape_cc_flags_to_reg(cc, v);
                     }
                     cc->locals = (int32_t)(((uint32_t)cc->locals + 8u + 7u) & ~7u);
-                    if (cc->locals > cc->frame_max)
+                    if ((uint32_t)cc->locals > (uint32_t)cc->frame_max)
                     {
                         cc->frame_max = cc->locals;
                     }
@@ -13177,6 +13177,13 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     if (__builtin_expect(cc->home_used < cc->home_count, 0))
     {
         homes = tape_cc_homes_trim(cc);
+    }
+    // A frame of 2 GiB or more leaves (#4684): its size is a sign-extended 32-bit immediate and its objects' places
+    // 32-bit displacements below rbp. (Every growth of the frame raises frame_max, compared unsigned: each object is
+    // below 2 GiB, so the sum can't pass 4 GiB unseen.)
+    if (__builtin_expect((uint64_t)(uint32_t)cc->frame_max + cc->out_args_max + 15u > (uint64_t)INT32_MAX, 0))
+    {
+        tape_cc_bail(cc, "a frame of 2 GiB or more, which 32-bit displacements can't address");
     }
     // (The saves took the frame's first 8 bytes a home.)
     const uint32_t frame = (((uint32_t)cc->frame_max + cc->out_args_max + 15u) & ~15u) - 8u * homes;
