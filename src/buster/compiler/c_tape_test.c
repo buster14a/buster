@@ -1005,7 +1005,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source_path = "tests/tape/attributes/address-truth.c",
         .reason = "a truth clang knows: an address",
         .loud = true,
-        .quiet_reason = "a truth clang knows: an address",
     },
     {
         .name = "access, which clang doesn't know (-Wunknown-attributes, #4351)",
@@ -1986,18 +1985,22 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "an int constant an unsigned bit-field doesn't hold, a table's entry of one token (-Wbitfield-constant-conversion)",
         .source = "struct S { unsigned a : 3; unsigned b : 5; };\nstatic const struct S s = { 7, 32 };\nlong run(long x)\n{\n    return x + s.a + s.b;\n}\n",
+        .loud = true,
     },
     {
         .name = "a suffixed constant a bit-field doesn't hold, a table's entry of one token (-Wbitfield-constant-conversion)",
         .source = "struct S { unsigned a : 3; };\nstatic const struct S s[] = { { 7u }, { 8u } };\nlong run(long x)\n{\n    return x + s[1].a;\n}\n",
+        .loud = true,
     },
     {
         .name = "an enumerator a bit-field doesn't hold, a table's entry of one token (-Wbitfield-constant-conversion)",
         .source = "enum Kind { KIND_A = 7, KIND_B = 9 };\nstruct S { unsigned a : 3; };\nstatic const struct S s[] = { { KIND_A }, { KIND_B } };\nlong run(long x)\n{\n    return x + s[1].a;\n}\n",
+        .loud = true,
     },
     {
         .name = "a constant that takes a signed bit-field's sign bit, a table's entry of one token (-Wbitfield-constant-conversion)",
         .source = "struct S { int a : 4; };\nstatic const struct S s[] = { { 7 }, { 8 } };\nlong run(long x)\n{\n    return x + s[1].a;\n}\n",
+        .loud = true,
     },
     {
         // (Never used: a # that stringifies no parameter is clang's error where the macro is defined. A system header's
@@ -2020,16 +2023,19 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "an unsigned constant a bit-field doesn't hold, a table's entry of one token after a negated one (-Wbitfield-constant-conversion)",
         .source = "struct S { int a : 5; unsigned b : 4; };\nstatic const struct S s[] = { { -1, 0xffffffffu } };\nlong run(long x)\n{\n    return x + s[0].a + s[0].b;\n}\n",
         .reason = "-Wbitfield-constant-conversion",
+        .loud = true,
     },
     {
         // (The constant is one a bit-field's width holds: what made it is asked for all the same.)
         .name = "an address's truth that a constant skips, in a _Bool bit-field (-Wpointer-bool-conversion)",
         .source = "static int x;\nstatic struct { _Bool b : 1; unsigned c : 3; } s = { 0 && &x, 1 };\nlong run(long v)\n{\n    return v + s.b + s.c + x;\n}\n",
         .reason = "-Wpointer-bool-conversion",
+        .loud = true,
     },
     {
         .name = "a one in a signed bit-field of one bit, a table's entry of one token (-Wsingle-bit-bitfield-constant-conversion)",
         .source = "struct S { int a : 1; };\nstatic const struct S s[] = { { 0 }, { 1 } };\nlong run(long x)\n{\n    return x + s[1].a;\n}\n",
+        .loud = true,
     },
     {
         .name = "a statement's value without an effect, without -w (-Wunused-value)",
@@ -2132,6 +2138,7 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a static const object as a logical operator's operand (-Wconstant-logical-operand, #4730)",
         .source = "static const int c = 5;\nlong run(long x)\n{\n    return x && c;\n}\n",
         .reason = "-Wconstant-logical-operand",
+        .loud = true,
     },
     {
         .name = "a returns_nonnull function (-Wtautological-pointer-compare, #4730)",
@@ -2642,6 +2649,7 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a 128-bit constant passed for a long parameter that the conversion changes (#4252)",
         .source = "static long take(long v)\n{\n    return v;\n}\nlong run(long x)\n{\n    return take((__int128)1 << 70) + x;\n}\n",
         .reason = "an integer constant an implicit conversion changes (-Wconstant-conversion)",
+        .loud = true,
     },
     {
         .name = "a 128-bit integer passed for a pointer parameter (#4252)",
@@ -2843,20 +2851,24 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a char compared with a constant it can't hold (-Wtautological-constant-out-of-range-compare)",
         .source = "long run(long x)\n{\n    signed char c = (signed char)x;\n    return c == 300;\n}\n",
+        .loud = true,
     },
     {
         .name = "an int constant made a short (-Wconstant-conversion)",
         .source = "long run(long x)\n{\n    short s = 70000;\n    return x + s;\n}\n",
+        .loud = true,
     },
     {
         .name = "a decimal constant made a signed char of its width, which clang takes for no bit pattern (-Wconstant-conversion)",
         .source = "long run(long x)\n{\n    signed char c = 226;\n    return x + c;\n}\n",
         .reason = "-Wconstant-conversion",
+        .loud = true,
     },
     {
         .name = "a hexadecimal constant an operation made, made a signed char of its width (-Wconstant-conversion)",
         .source = "long run(long x)\n{\n    signed char c = 0xe2 + 0;\n    return x + c;\n}\n",
         .reason = "-Wconstant-conversion",
+        .loud = true,
     },
     {
         .name = "a character's 0 made a pointer, a static table's entry of one token (-Wnon-literal-null-conversion)",
@@ -2867,66 +2879,79 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a hexadecimal constant wider than the signed char it is made (-Wconstant-conversion)",
         .source = "long run(long x)\n{\n    signed char c = 0x1e2;\n    return x + c;\n}\n",
         .reason = "-Wconstant-conversion",
+        .loud = true,
     },
     {
         .name = "a decimal constant as wide as a signed char in a list whose braces are elided, which clang's context reads at the list's first element (#4514, -Wconstant-conversion)",
         .source = "struct S { signed char a, b; };\nstatic struct S s[] = { 1, 226 };\nlong run(long x)\n{\n    return x + s[0].b;\n}\n",
         .reason = "-Wconstant-conversion",
+        .loud = true,
     },
     {
         .name = "a decimal constant as wide as a signed char in an inner array whose braces are elided (#4514, -Wconstant-conversion)",
         .source = "static signed char t[2][2] = { 1, 226, 3, 4 };\nlong run(long x)\n{\n    return x + t[0][1];\n}\n",
         .reason = "-Wconstant-conversion",
+        .loud = true,
     },
     {
         .name = "a decimal constant as wide as a signed char member of a member record whose braces are elided (#4514, -Wconstant-conversion)",
         .source = "struct O { struct I { signed char a; } i; };\nstatic struct O o = { 226 };\nlong run(long x)\n{\n    return x + o.i.a;\n}\n",
         .reason = "-Wconstant-conversion",
+        .loud = true,
     },
     {
         .name = "a decimal constant as wide as a signed char an anonymous record's member takes without braces (#4514, -Wconstant-conversion)",
         .source = "struct S { struct { signed char x; }; };\nstatic struct S s = { 200 };\nlong run(long x)\n{\n    return x + s.x;\n}\n",
         .reason = "-Wconstant-conversion",
+        .loud = true,
     },
     {
         .name = "a decimal constant as wide as a signed char that a designator of two steps puts in its sub-object (#4514, -Wconstant-conversion)",
         .source = "struct S { signed char a, b; };\nstatic struct S s[2] = { [1].b = 226 };\nlong run(long x)\n{\n    return x + s[1].b;\n}\n",
         .reason = "-Wconstant-conversion",
+        .loud = true,
     },
     {
         .name = "a decimal constant as wide as a signed char that a member designator gives a record without braces (#4514, -Wconstant-conversion)",
         .source = "struct O { struct I { signed char c; } in; };\nstatic struct O o = { .in = 226 };\nlong run(long x)\n{\n    return x + o.in.c;\n}\n",
         .reason = "-Wconstant-conversion",
+        .loud = true,
     },
     {
         .name = "a decimal constant as wide as a signed char, a local's element whose record's braces are elided (#4514, -Wconstant-conversion)",
         .source = "long run(long x)\n{\n    struct S { signed char a, b; } s[] = { x, 226 };\n    return x + s[0].b;\n}\n",
         .reason = "-Wconstant-conversion",
+        .loud = true,
     },
     {
         .name = "a decimal constant as wide as a signed char, a compound literal's element whose record's braces are elided (#4514, -Wconstant-conversion)",
         .source = "struct S { signed char a, b; };\nlong run(long x)\n{\n    struct S* p = (struct S[]){ 1, 226 };\n    return x + p->b;\n}\n",
         .reason = "-Wconstant-conversion",
+        .loud = true,
     },
     {
         .name = "a decimal constant as wide as a signed char that a comma makes a brace's element, which clang checks at the comma (#4514, -Wconstant-conversion)",
         .source = "static long g(void)\n{\n    return 1;\n}\nlong run(long x)\n{\n    signed char t[] = { ((g(), 226)) };\n    return x + t[0];\n}\n",
         .reason = "-Wconstant-conversion",
+        .loud = true,
     },
     {
         .name = "a decimal constant as wide as a short, a brace's own element: only a character type is quiet there (#4514, -Wconstant-conversion)",
         .source = "static short t[] = { 1, 40000 };\nlong run(long x)\n{\n    return x + t[1];\n}\n",
         .reason = "-Wconstant-conversion",
+        .loud = true,
     },
     {
         .name = "a decimal constant wider than a brace's own signed char element (#4514, -Wconstant-conversion)",
         .source = "long run(long x)\n{\n    signed char t[] = { 1, 256 };\n    return x + t[1];\n}\n",
         .reason = "-Wconstant-conversion",
+        .loud = true,
     },
     {
         .name = "a negative constant wider than a brace's own signed char element (#4514, -Wconstant-conversion)",
         .source = "static signed char t[] = { 1, -129 };\nlong run(long x)\n{\n    return x + t[1];\n}\n",
         .reason = "-Wconstant-conversion",
+        .loud = true,
     },
     {
         .name = "a decimal constant as wide as a signed char in a scalar's braces inside a list: clang's conversion is quiet there, but it warns of the braces (-Wbraced-scalar-init), which the path doesn't say; under -w it is written, as a listed value (#4514, #4531)",
@@ -2937,33 +2962,39 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a narrowing value inside a group of signed char initializers (256: a brace's own element takes 255 quietly, #4514)",
         .source = "signed char bytes[] = { 0,1,2,3,4,5,6,7,256,9,10,11,12,13,14,15, };\n",
+        .loud = true,
     },
     {
         .name = "a value as wide as a signed char inside a group of sixteen whose list's braces are elided (-Wconstant-conversion, #4514)",
         .source = "signed char rows[2][16] = { 0,1,2,3,4,5,6,7,128,9,10,11,12,13,14,15, };\n",
         .reason = "-Wconstant-conversion",
+        .loud = true,
     },
     {
         .name = "a decimal constant made a signed char of its width as the eighth argument, the first on the stack (-Wconstant-conversion)",
         .source = "static long f(int a, int b, int c, int d, int e, int g, int h, signed char x)\n{\n    return a + b + c + d + e + g + h + x;\n}\n"
                   "long run(long x)\n{\n    return x + f(1, 2, 3, 4, 5, 6, 7, 226);\n}\n",
         .reason = "-Wconstant-conversion",
+        .loud = true,
     },
     {
         .name = "a decimal constant made a signed char of its width as the ninth argument, after a bit pattern on the stack (-Wconstant-conversion)",
         .source = "static long f(int a, int b, int c, int d, int e, int g, int h, signed char x, signed char y)\n{\n    return a + b + c + d + e + g + h + x + y;\n}\n"
                   "long run(long x)\n{\n    return x + f(1, 2, 3, 4, 5, 6, 7, 0xe2, 226);\n}\n",
         .reason = "-Wconstant-conversion",
+        .loud = true,
     },
     {
         .name = "a decimal constant made a short of its width as the sixteenth argument, past the arguments' own marks, after bit patterns (-Wconstant-conversion)",
         .source = "static long f(int a, int b, int c, int d, int e, int g, int h, int i, int j, int k, int l, int m, int n, int o, short p, short q)\n{\n    return a + b + c + d + e + g + h + i + j + k + l + m + n + o + p + q;\n}\n"
                   "long run(long x)\n{\n    return x + f(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0x8000, 40000);\n}\n",
         .reason = "-Wconstant-conversion",
+        .loud = true,
     },
     {
         .name = "a narrowing value inside a group of unsigned short initializers",
         .source = "unsigned short words[] = { 0,1,2,3,4,5,6,7,65536,9,10,11,12,13,14,15, };\n",
+        .loud = true,
     },
     {
         .name = "a byte after a full array of sixteen elements",
@@ -3040,10 +3071,12 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a pointer to const passed where a pointer to non-const is (-Wincompatible-pointer-types-discards-qualifiers)",
         .source = "static long first(long* p)\n{\n    return *p;\n}\nlong run(long x)\n{\n    const long y = x;\n    return first(&y);\n}\n",
+        .loud = true,
     },
     {
         .name = "a const array made a pointer to non-const (-Wincompatible-pointer-types-discards-qualifiers)",
         .source = "static const long table[2] = { 1, 2 };\nlong run(long x)\n{\n    long* p = table;\n    return x + p[1];\n}\n",
+        .loud = true,
     },
     {
         .name = "a nested pointer's const dropped (-Wincompatible-pointer-types-discards-qualifiers)",
@@ -3053,31 +3086,37 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a pointer conversion dropping its volatile target qualifier",
         .source = "int* f(volatile int* p) { return p; }\n",
         .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+        .loud = true,
     },
     {
         .name = "a volatile record's member's address returned as a pointer to non-volatile (-Wincompatible-pointer-types-discards-qualifiers)",
         .source = "struct S\n{\n    unsigned value;\n};\nstatic unsigned* address(volatile struct S* p)\n{\n    return &p->value;\n}\nlong run(long x)\n{\n    struct S s = { 1 };\n    return x + *address(&s);\n}\n",
         .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+        .loud = true,
     },
     {
         .name = "a volatile array passed for a void * (-Wincompatible-pointer-types-discards-qualifiers)",
         .source = "void* memset(void* p, int c, unsigned long n);\nstatic volatile char buffer[8];\nlong run(long x)\n{\n    memset(buffer, 0, 8);\n    return x;\n}\n",
         .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+        .loud = true,
     },
     {
         .name = "a conditional of a pointer to volatile and one to non-volatile made the latter (-Wincompatible-pointer-types-discards-qualifiers)",
         .source = "long run(long x)\n{\n    volatile long v = x;\n    long* p = x > 0 ? &v : &x;\n    return *p;\n}\n",
         .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+        .loud = true,
     },
     {
         .name = "a conditional whose second arm points to volatile, made a pointer to non-volatile (-Wincompatible-pointer-types-discards-qualifiers)",
         .source = "long run(long x)\n{\n    volatile long v = x;\n    long* p = x > 0 ? &x : &v;\n    return *p;\n}\n",
         .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+        .loud = true,
     },
     {
         .name = "a constant conditional whose other arm points to volatile, made a pointer to non-volatile (-Wincompatible-pointer-types-discards-qualifiers)",
         .source = "long run(long x)\n{\n    volatile long v = x;\n    long* p = 1 ? &x : &v;\n    return *p;\n}\n",
         .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+        .loud = true,
     },
     {
         .name = "a nested pointer's volatile dropped (-Wincompatible-pointer-types-discards-qualifiers)",
@@ -3088,16 +3127,19 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a const volatile object's address made a pointer to const alone (-Wincompatible-pointer-types-discards-qualifiers)",
         .source = "static const volatile long table[2] = { 1, 2 };\nlong run(long x)\n{\n    const long* p = table;\n    return x + p[1];\n}\n",
         .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+        .loud = true,
     },
     {
         .name = "a volatile record's array member returned as a pointer to non-volatile (-Wincompatible-pointer-types-discards-qualifiers)",
         .source = "struct S\n{\n    long a[2];\n};\nstatic long* first(volatile struct S* s)\n{\n    return s->a;\n}\nlong run(long x)\n{\n    struct S s = { { 1, 2 } };\n    return x + *first(&s);\n}\n",
         .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+        .loud = true,
     },
     {
         .name = "an indirect pointer's own const discarded by a conversion",
         .source = "int** f(int* const* p) { return p; }\n",
         .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+        .loud = true,
     },
     {
         .name = "two function pointers whose parameter types differ in a volatile target qualifier",
@@ -3117,69 +3159,83 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a format attribute's function: %d given a string (-Wformat)",
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say(\"%d\\n\", \"x\");\n    return x;\n}\n",
+        .loud = true,
     },
     {
         .name = "a format attribute's function given a long for %d (-Wformat)",
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say(\"%d\", x);\n    return x;\n}\n",
+        .loud = true,
     },
     {
         .name = "a format attribute's function given a long long expression for %lx (-Wformat)",
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say(\"%lx\", (unsigned)x + 0ULL);\n    return x;\n}\n",
         .reason = "-Wformat",
+        .loud = true,
     },
     {
         .name = "a format attribute's function: a format that isn't a literal, without data arguments (-Wformat-security)",
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    const char* f = \"hi\";\n    say(f);\n    return x;\n}\n",
+        .loud = true,
     },
     {
         .name = "a format attribute's function: %hhd given a short (-Wformat, #4725)",
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say(\"%hhd\", (short)x);\n    return x;\n}\n",
         .reason = "a format's conversion of a data argument of another type (-Wformat)",
+        .loud = true,
     },
     {
         .name = "a format attribute's function: %lc given a _Bool (-Wformat, #4725)",
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say(\"%lc\", (_Bool)x);\n    return x;\n}\n",
         .reason = "a format's conversion of a data argument of another type (-Wformat)",
+        .loud = true,
     },
     {
         .name = "a format attribute's function: %c given a _Bool bit-field (-Wformat, #4725)",
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    struct { _Bool b : 1; } s = { 1 };\n    say(\"%c\", s.b);\n    return x;\n}\n",
         .reason = "a format's conversion of a data argument of another type (-Wformat)",
+        .loud = true,
     },
     {
         .name = "a format attribute's function: %d given a bit-field declared long (-Wformat, #4725)",
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    struct { long a : 33; } s = { 1 };\n    say(\"%d\", s.a);\n    return x;\n}\n",
         .reason = "a format's conversion of a data argument of another type (-Wformat)",
+        .loud = true,
     },
     {
         .name = "a format attribute's function: %n given a pointer to a const int (-Wformat, #4725)",
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    const int c = 0;\n    say(\"%n\", &c);\n    return x;\n}\n",
         .reason = "a format's conversion of a data argument of another type (-Wformat)",
+        .loud = true,
     },
     {
         .name = "a format attribute's function: a cast string literal as the format (-Wformat, #4725)",
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say((const char*)\"%d\", x);\n    return x;\n}\n",
         .reason = "a format made from a string literal",
+        .loud = true,
     },
     {
         .name = "a format attribute's function: a constant conditional's literal arm as the format (-Wformat, #4725)",
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say(1 ? \"%d\" : \"%ld\", x);\n    return x;\n}\n",
         .reason = "a format made from a string literal",
+        .loud = true,
     },
     {
         .name = "a format attribute's function: a conditional of a literal and a null pointer as the format (-Wformat, #4725)",
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say(x ? \"%d\" : 0, x);\n    return x;\n}\n",
         .reason = "a format made from a string literal",
+        .loud = true,
     },
     {
         .name = "a format attribute's function: a conditional of a pointer and a literal as the format (-Wformat, #4725)",
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    const char* f = \"%ld\";\n    say(x ? f : \"%d\", x);\n    return x;\n}\n",
         .reason = "a format made from a string literal",
+        .loud = true,
     },
     {
         .name = "a format attribute on a pointer to a function, called with a long for %d (-Wformat, #4725)",
         .source = "void (*say)(const char* format, ...) __attribute__((format(printf, 1, 2)));\nlong run(long x)\n{\n    say(\"%d\", x);\n    return x;\n}\n",
         .reason = "a format's conversion of a data argument of another type (-Wformat)",
+        .loud = true,
     },
     {
         .name = "a format attribute on a block's pointer to a function (-Wformat, #4725)",
@@ -3220,6 +3276,7 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a null pointer constant for a nonnull parameter (-Wnonnull)",
         .source = "static long first(long a, long* p) __attribute__((nonnull(2)));\nstatic long first(long a, long* p)\n{\n    return a + (p != 0);\n}\nlong run(long x)\n{\n    return first(x, 0);\n}\n",
+        .loud = true,
     },
     {
         .name = "arguments passed to a function without a prototype (-Wdeprecated-non-prototype)",
@@ -3232,6 +3289,7 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a shift of constants as a constant conditional's truth (-Wtautological-constant-compare)",
         .source = "long run(long x)\n{\n    return x + ((1 << 2) ? 3 : 4);\n}\n",
+        .loud = true,
     },
     {
         .name = "a const automatic object without an initializer (-Wdefault-const-init-var-unsafe)",
@@ -3615,36 +3673,43 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "an integer constant a float doesn't hold, a sum's operand (-Wimplicit-const-int-float-conversion, #4726)",
         .source = "long run(long x)\n{\n    float f = (float)x;\n    return (long)(f + 16777217);\n}\n",
         .reason = "-Wimplicit-const-int-float-conversion",
+        .loud = true,
     },
     {
         .name = "an integer constant a double doesn't hold, compared (-Wimplicit-const-int-float-conversion, #4726)",
         .source = "long run(long x)\n{\n    double d = (double)x;\n    return d < 9007199254740993;\n}\n",
         .reason = "-Wimplicit-const-int-float-conversion",
+        .loud = true,
     },
     {
         .name = "an integer constant a float doesn't hold, a compound assignment's operand (-Wimplicit-const-int-float-conversion, #4726)",
         .source = "long run(long x)\n{\n    float f = (float)x;\n    f *= 16777217;\n    return (long)f;\n}\n",
         .reason = "-Wimplicit-const-int-float-conversion",
+        .loud = true,
     },
     {
         .name = "an integer constant a float doesn't hold, a conditional's second arm (-Wimplicit-const-int-float-conversion, #4726)",
         .source = "long run(long x)\n{\n    float f = (float)x;\n    float g = x ? f : 16777217;\n    return (long)g;\n}\n",
         .reason = "-Wimplicit-const-int-float-conversion",
+        .loud = true,
     },
     {
         .name = "an integer constant a float doesn't hold, a conditional's first arm (-Wimplicit-const-int-float-conversion, #4726)",
         .source = "long run(long x)\n{\n    float f = (float)x;\n    float g = x ? 16777217 : f;\n    return (long)g;\n}\n",
         .reason = "-Wimplicit-const-int-float-conversion",
+        .loud = true,
     },
     {
         .name = "a constant conditional's skipped floating arm, made an int (-Wliteral-conversion, #4727)",
         .source = "static int k = 1 ? 0 : 1.5;\nlong run(long x)\n{\n    return x + k;\n}\n",
         .reason = "-Wliteral-conversion",
+        .loud = true,
     },
     {
         .name = "a constant conditional's skipped first floating arm, returned as a char (-Wliteral-conversion, #4727)",
         .source = "static char c(void)\n{\n    return 0 ? 2.5 : 1;\n}\nlong run(long x)\n{\n    return x + c();\n}\n",
         .reason = "-Wliteral-conversion",
+        .loud = true,
     },
     {
         .name = "a floating constant as a logical operator's operand (-Wliteral-conversion, #4727)",
@@ -3719,11 +3784,13 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a conditional's arm, a shift of constants, made a _Bool (-Wtautological-constant-compare, #4730)",
         .source = "long run(long x)\n{\n    _Bool b = x ? 1 << 3 : 0;\n    return b;\n}\n",
         .reason = "a truth clang knows",
+        .loud = true,
     },
     {
         .name = "a logical operator's constant operand other than 0 or 1 (-Wconstant-logical-operand)",
         .source = "long run(long x)\n{\n    return x && 4;\n}\n",
         .reason = "-Wconstant-logical-operand",
+        .loud = true,
     },
     {
         // #4724: the lexer writes no punctuator's data, and a text's && kept what a macro's tokens (bits/types.h's,
@@ -3731,11 +3798,13 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a text's && after a header's macros (-Wconstant-logical-operand, #4724)",
         .source = BUSTER_TAPE_TEST_TYPES_PREAMBLE BUSTER_TAPE_TEST_FILLERS_38 "long run(long x) { return x && 5; }\n",
         .reason = "-Wconstant-logical-operand",
+        .loud = true,
     },
     {
         .name = "a text's || after a header's macros (-Wconstant-logical-operand, #4724)",
         .source = BUSTER_TAPE_TEST_TYPES_PREAMBLE BUSTER_TAPE_TEST_FILLERS_38 "long run(long x) { return x || 5; }\n",
         .reason = "-Wconstant-logical-operand",
+        .loud = true,
     },
     {
         .name = "a text's parenthesis after a header's macros (-Wparentheses-equality, #4724)",
@@ -3747,6 +3816,7 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a constant logical operator's operand other than 0 or 1, in an enumerator's value",
         .source = "enum { BOTH = 1 && 4 };\nlong run(long x)\n{\n    return x + BOTH;\n}\n",
         .reason = "-Wconstant-logical-operand",
+        .loud = true,
     },
     {
         .name = "a _Generic association of a qualified type (-Wunreachable-code-generic-assoc)",
@@ -3836,11 +3906,13 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "an int compared with a 128-bit constant it can't hold (-Wtautological-constant-out-of-range-compare)",
         .source = "long run(long x)\n{\n    int i = (int)x;\n    return i == ((unsigned __int128)1 << 64);\n}\n",
         .reason = "a comparison with a constant the operand's type doesn't hold (-Wtautological-constant-out-of-range-compare)",
+        .loud = true,
     },
     {
         .name = "an unsigned char compared with a negative 128-bit constant it can't hold (-Wtautological-constant-out-of-range-compare)",
         .source = "long run(long x)\n{\n    unsigned char c = (unsigned char)x;\n    return c < ((__int128)0 - ((__int128)1 << 64));\n}\n",
         .reason = "a comparison with a constant the operand's type doesn't hold (-Wtautological-constant-out-of-range-compare)",
+        .loud = true,
     },
     {
         .name = "an __int128 made a pointer without a cast (clang's error, -Wint-conversion)",
@@ -3856,6 +3928,7 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a 128-bit constant past 64 bits stored in a long (-Wconstant-conversion)",
         .source = "long run(long x)\n{\n    long l = ((unsigned __int128)1 << 70) + 5;\n    return x + l;\n}\n",
         .reason = "an integer constant an implicit conversion changes (-Wconstant-conversion)",
+        .loud = true,
     },
     {
         .name = "a comparison's truth compared with 2 (-Wtautological-constant-out-of-range-compare)",
@@ -4478,11 +4551,13 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "sizeof of a parameter declared as an array (-Wsizeof-array-argument)",
         .source = "long run(long x, long values[4])\n{\n    return x + (long)sizeof(values);\n}\n",
         .reason = "-Wsizeof-array-argument",
+        .loud = true,
     },
     {
         .name = "sizeof of memset's pointer as its length (-Wsizeof-pointer-memaccess)",
         .source = "typedef unsigned long size_t;\nvoid* memset(void*, int, size_t);\nlong run(long x)\n{\n    long* p = &x;\n    memset(p, 0, sizeof(p));\n    return x;\n}\n",
         .reason = "-Wsizeof-pointer-memaccess",
+        .loud = true,
     },
     {
         .name = "an enumerator named twice",
@@ -4698,11 +4773,13 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "sizeof of an address as memset's length (-Wsizeof-pointer-memaccess, #4729)",
         .source = "void* memset(void* s, int c, unsigned long n);\nstruct S { long a, b; };\nlong run(long x)\n{\n    struct S s;\n    memset(&s, 0, sizeof(&s));\n    return x + s.a;\n}\n",
         .reason = "-Wsizeof-pointer-memaccess",
+        .loud = true,
     },
     {
         .name = "sizeof of an external pointer as memset's length (-Wsizeof-pointer-memaccess, #4729)",
         .source = "void* memset(void* s, int c, unsigned long n);\nextern int* gp;\nlong run(long x)\n{\n    if (x < 0)\n        memset(gp, 0, sizeof(gp));\n    return x;\n}\n",
         .reason = "-Wsizeof-pointer-memaccess",
+        .loud = true,
         .pic = true,
     },
     {
@@ -6323,6 +6400,7 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a constant one past its member's range as an entry of one token in a static row (-Wconstant-conversion)",
         .source = "struct S { int x; unsigned char c; };\nstatic const struct S s = { 1, 256 };\nlong run(long x)\n{\n    return x + s.c;\n}\n",
         .reason = "-Wconstant-conversion",
+        .loud = true,
     },
     {
         .name = "a conditional of two named enums' enumerators, without -w",
@@ -7350,6 +7428,7 @@ static const TapeTestRefusal tape_test_refusals[] = {
                   "}\n",
         .reason = "a division or a remainder by a constant zero",
         .loud_too = true,
+        .loud = true,
     },
     {
         .name = "a function aligned past a page (#4252)",
@@ -11416,6 +11495,9 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
 #define BUSTER_TAPE_TEST_UNUSED "int twice(int x) { int unused; return x + x; }\n"
 #define BUSTER_TAPE_TEST_PARAMETER "int first(int x, int y) { return x; }\n"
 #define BUSTER_TAPE_TEST_ZERO "struct zero { int n; int items[0]; };\nint count(struct zero* z) { return z->n; }\n"
+#define BUSTER_TAPE_TEST_NARROWED "char narrowed(void) { return 300; }\n"
+#define BUSTER_TAPE_TEST_REARMED "#pragma clang diagnostic warning \"-Wconstant-conversion\"\nchar narrowed(void) { return 300; }\n"
+#define BUSTER_TAPE_TEST_INTEGER "int* made(void) { return 1; }\n"
     static const struct
     {
         const char* options[4];
@@ -11468,11 +11550,25 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
         { { "-Wconversion" }, BUSTER_TAPE_TEST_CLEAN, 2 },
         { { "-Wno-nonesuch" }, BUSTER_TAPE_TEST_CLEAN, 2 },
         { { "-Wsystem-headers" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        // A default warning the command can't print leaves no unit (#4733, CTapeRequest.quiet_families): -w,
+        // -Wno-everything, -Wno- of its group or a parent's; another's -Wno- doesn't, nor a pragma that turns it back on;
+        // and an error by default (-Wint-conversion's) leaves under -w too.
+        { { NULL }, BUSTER_TAPE_TEST_NARROWED, 1 },
+        { { "-w" }, BUSTER_TAPE_TEST_NARROWED, 0 },
+        { { "-Wno-everything" }, BUSTER_TAPE_TEST_NARROWED, 0 },
+        { { "-Wno-constant-conversion" }, BUSTER_TAPE_TEST_NARROWED, 0 },
+        { { "-Wall", "-Wno-constant-conversion" }, BUSTER_TAPE_TEST_NARROWED, 0 },
+        { { "-Wno-literal-conversion" }, BUSTER_TAPE_TEST_NARROWED, 1 },
+        { { "-Wno-constant-conversion" }, BUSTER_TAPE_TEST_REARMED, 1 },
+        { { "-w" }, BUSTER_TAPE_TEST_INTEGER, 1 },
     };
 #undef BUSTER_TAPE_TEST_CLEAN
 #undef BUSTER_TAPE_TEST_UNUSED
 #undef BUSTER_TAPE_TEST_PARAMETER
 #undef BUSTER_TAPE_TEST_ZERO
+#undef BUSTER_TAPE_TEST_NARROWED
+#undef BUSTER_TAPE_TEST_REARMED
+#undef BUSTER_TAPE_TEST_INTEGER
     bool ok = true;
     for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
     {

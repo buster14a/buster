@@ -1907,6 +1907,30 @@ is one test where the code is hot, without a branch inside, and a cold function 
   (`-Wunknown-warning-option`: the driver's `C_TAPE_QUERY_HAS_WARNING`, `-Weverything` beside it; without the query
   every group leaves). `tests/tape/warnings/` has the units, `test-tape`'s refusals and a run case of quiet controls;
   the differential compiles them too, the unknown group's among them, which `test-tape` (no query) can't tell.
+- **Default warnings the command can't print** (#4733): the plain unit's leaves for a default warning say its family
+  (`tape_cc_bail_quiet`, `BUSTER_C_TAPE_QUIET_*`), and the unit stays where the command turns that family off: `-w`,
+  `-Wno-everything`, or `-Wno-` of the group or a parent of it (the driver's `check_driver_tape_quiet` asks the full
+  pipeline's `check_diagnostic_may_report` of each, `CTapeRequest.quiet_families`; a command without warning options
+  asks nothing). The families: `-Wconstant-conversion`, `-Wliteral-conversion`, `-Wbitfield-constant-conversion`,
+  `-Wimplicit-const-int-float-conversion`, `-Wpointer-bool-conversion`, `-Wformat`
+  (with its children), `-Wtautological-constant-out-of-range-compare`, `-Wnonnull`, `-Wsizeof-pointer-memaccess`,
+  `-Wsizeof-array-argument`, `-Wconstant-logical-operand`, `-Wincompatible-pointer-types-discards-qualifiers` (a
+  qualifier dropped; a nested one's still leaves), `-Wdivision-by-zero`, `-Wdeprecated-declarations` (not an unavailable
+  function's), and a truth clang knows (`-Wpointer-bool-conversion`, `-Wtautological-constant-compare` and
+  `-Wint-in-bool-context` all off). An error by default (`-Wint-conversion`, `-Wincompatible-pointer-types`) and a leave
+  for what the path doesn't read still leave; a `#pragma clang diagnostic warning` that turns one back on is the front's
+  leave. The lane cache's options hash holds the mask. `test-tape`'s `tape_test_warning_errors` has the cases; the
+  differential holds `-w` and the families' `-Wno-` options at 0 differ, and the correctness row pins `-w` over
+  `tests/` (1,511, 1,343 before) and c-testsuite's programs (207, 202 before) and `-Wno-everything` over `tests/` (1,163,
+  993 before); musl's `src/` writes 1,472 under `-w` either way. With the constant-conversion leave gone under
+  `-Wno-constant-conversion`, a missed warning showed: a value whose truth clang knows (a shift of constants or of 0, a
+  conditional of nonzero constants) made a `_Bool` by an initializer, an assignment, a return or an argument
+  (`-Wtautological-constant-compare`): an int's or a long's conversion to `_Bool` is now a target the check reads
+  (`tape_conversion_targets`), suspect where its shape has `BUSTER_TAPE_LAST_CONSTANT_TRUTH`, and the unit leaves
+  (`tests/tape/warnings/constant-truth-bool.c`). And with the division by zero's leave gone under `-Wno-division-by-zero`,
+  a condition whose constant comes after a tested operand, `n && 1` or `n || 0`, was taken for that constant, which left
+  an if's other side unreached and missed `-Wreturn-type`: `tape_cc_condition` drops a constant whose value has jumps
+  to the other side (`tests/tape/warnings/tested-constant-condition.c`).
 - **Unselected `_Generic` associations** (`cc->detached`): the run-time diagnostics (a shift's count, a division by
   zero) speak there even under a constant condition that skips them, as clang's queue does for code its CFG doesn't
   hold (`tape_cc_diagnosed`), but not in sizeof's operand or a constant expression.

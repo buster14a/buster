@@ -18275,6 +18275,46 @@ static uint32_t check_driver_tape_families(const PPOptions* options)
     return bits;
 }
 
+// The default warnings the plain unit leaves a unit for that the command can't print (CTapeRequest.quiet_families,
+// BUSTER_C_TAPE_QUIET_*, #4733), each the full pipeline's own verdict (check_diagnostic_may_report, before a source's
+// pragmas, of which the path's front leaves for one that turns a warning on). A command without warning options prints
+// them all: none, without asking.
+static uint32_t check_driver_tape_quiet(const PPOptions* options)
+{
+    static const struct
+    {
+        uint32_t bit;
+        uint32_t id;
+    } families[] = {
+        { BUSTER_C_TAPE_QUIET_CONSTANT_CONVERSION, CHECK_WARNING_ID_CONSTANT_CONVERSION },
+        { BUSTER_C_TAPE_QUIET_LITERAL_CONVERSION, CHECK_WARNING_ID_LITERAL_CONVERSION },
+        { BUSTER_C_TAPE_QUIET_BITFIELD_CONSTANT_CONVERSION, CHECK_WARNING_ID_BITFIELD_CONSTANT_CONVERSION },
+        { BUSTER_C_TAPE_QUIET_IMPLICIT_CONST_INT_FLOAT_CONVERSION, CHECK_WARNING_ID_IMPLICIT_CONST_INT_FLOAT_CONVERSION },
+        { BUSTER_C_TAPE_QUIET_POINTER_BOOL_CONVERSION, CHECK_WARNING_ID_POINTER_BOOL_CONVERSION },
+        { BUSTER_C_TAPE_QUIET_FORMAT, CHECK_WARNING_ID_FORMAT },
+        { BUSTER_C_TAPE_QUIET_TAUTOLOGICAL_OUT_OF_RANGE_COMPARE, CHECK_WARNING_ID_TAUTOLOGICAL_OUT_OF_RANGE_COMPARE },
+        { BUSTER_C_TAPE_QUIET_NONNULL, CHECK_WARNING_ID_NONNULL },
+        { BUSTER_C_TAPE_QUIET_SIZEOF_POINTER_MEMACCESS, CHECK_WARNING_ID_SIZEOF_POINTER_MEMACCESS },
+        { BUSTER_C_TAPE_QUIET_SIZEOF_ARRAY_ARGUMENT, CHECK_WARNING_ID_SIZEOF_ARRAY_ARGUMENT },
+        { BUSTER_C_TAPE_QUIET_CONSTANT_LOGICAL_OPERAND, CHECK_WARNING_ID_CONSTANT_LOGICAL_OPERAND },
+        { BUSTER_C_TAPE_QUIET_DISCARDED_QUALIFIERS, CHECK_WARNING_ID_DISCARDED_QUALIFIERS },
+        { BUSTER_C_TAPE_QUIET_DIVISION_BY_ZERO, CHECK_WARNING_ID_DIVISION_BY_ZERO },
+        { BUSTER_C_TAPE_QUIET_TAUTOLOGICAL_POINTER_COMPARE, CHECK_WARNING_ID_TAUTOLOGICAL_POINTER_COMPARE },
+        { BUSTER_C_TAPE_QUIET_INT_IN_BOOL_CONTEXT, CHECK_WARNING_ID_INT_IN_BOOL_CONTEXT },
+        { BUSTER_C_TAPE_QUIET_TAUTOLOGICAL_CONSTANT_COMPARE, CHECK_WARNING_ID_TAUTOLOGICAL_CONSTANT_COMPARE },
+        { BUSTER_C_TAPE_QUIET_DEPRECATED_DECLARATIONS, CHECK_WARNING_ID_DEPRECATED_DECLARATIONS },
+    };
+    uint32_t bits = 0;
+    if (options->semantic_warning_option_count != 0 || options->suppress_warnings)
+    {
+        for (uint32_t i = 0; i < sizeof(families) / sizeof(families[0]); i += 1)
+        {
+            bits |= check_diagnostic_may_report(options, NULL, families[i].id, false, false) ? 0u : families[i].bit;
+        }
+    }
+    return bits;
+}
+
 static void check_driver_tape_mark_stage(void* context, uint32_t stage_id)
 {
     check_clock_mark((CheckClock*)context, (CheckStage)stage_id);
@@ -19256,6 +19296,7 @@ static CTapeRequest check_driver_tape_request(const PPOptions* options, const PP
         .raw_strings = (uint8_t)(((raw_strings & C_TOKENIZER_RAW_STRINGS) != 0 ? 1u : 0u) + ((raw_strings & C_TOKENIZER_UTF_RAW_STRINGS) != 0 ? 1u : 0u)),
         .quiet = quiet || options->suppress_warnings,
         .wall_families = check_driver_tape_families(options),
+        .quiet_families = check_driver_tape_quiet(options),
         .freestanding = options->freestanding,
         .avoid_huge_pages = arena_pages_busy,
         .feature_query = check_driver_tape_feature,
