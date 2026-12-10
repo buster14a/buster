@@ -139,8 +139,11 @@ _Static_assert(BUSTER_TAPE_LAST_MODIFIED == 1u << BUSTER_TAPE_LAST_MODIFIED_SHIF
 // Whether a value an expression statement or a comma's left operand discards is the full pipeline's -Wunused-value (an
 // operation without an effect) or -Wunused-result (a warn_unused_result call's) where it is evaluated, which leaves
 // the unit to the full pipeline: one test at each, without a branch inside. (A volatile object's read, which is quiet,
-// and an expression a macro's body wrote, which is too, leave the unit as well: the path keeps neither.)
-#define BUSTER_TAPE_DISCARDED(cc) ((((cc)->last & (BUSTER_TAPE_LAST_EFFECT | BUSTER_TAPE_LAST_MUST_USE)) != BUSTER_TAPE_LAST_EFFECT) && BUSTER_TAPE_EVALUATED(cc))
+// and an expression a macro's body wrote, which is too, leave the unit as well: the path keeps neither.) Code no path
+// reaches and an arm a constant skips are asked too, but in sizeof's or typeof's operand: clang's -Wunused-result,
+// a pure or const callee's -Wunused-value and -Wunused-comparison don't depend on reachability (#4728; wider: its
+// plain -Wunused-value, `c + 1;`, does).
+#define BUSTER_TAPE_DISCARDED(cc) ((((cc)->last & (BUSTER_TAPE_LAST_EFFECT | BUSTER_TAPE_LAST_MUST_USE)) != BUSTER_TAPE_LAST_EFFECT) && (BUSTER_TAPE_EVALUATED(cc) || (cc)->unevaluated == 0))
 
 // The vectors' (c_tape_vector.c, later in the unit): each is reached from a branch that refused a vector before.
 static bool tape_cc_vector_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b);

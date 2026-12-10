@@ -1502,6 +1502,54 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "a warn_unused_result call as a conditional's arm, discarded (-Wunused-result, #4728)",
+        .source = "int g(void) __attribute__((warn_unused_result));\nint p(int) __attribute__((pure));\nlong run(long x)\n{\n    x ? 0 : g();\n    return x;\n}\n",
+        .reason = "a statement's value without an effect",
+        .loud = true,
+    },
+    {
+        .name = "a warn_unused_result call as a logical operator's operand, discarded (-Wunused-value, #4728)",
+        .source = "int g(void) __attribute__((warn_unused_result));\nint p(int) __attribute__((pure));\nlong run(long x)\n{\n    x && g();\n    return x;\n}\n",
+        .reason = "a statement's value without an effect",
+        .loud = true,
+    },
+    {
+        .name = "a warn_unused_result call no path reaches, discarded (-Wunused-result, #4728)",
+        .source = "int g(void) __attribute__((warn_unused_result));\nint p(int) __attribute__((pure));\nlong run(long x)\n{\n    return x;\n    g();\n}\n",
+        .reason = "a statement's value without an effect",
+        .loud = true,
+    },
+    {
+        .name = "a pure call in a for statement's step its body always leaves (-Wunused-value, #4728)",
+        .source = "int g(void) __attribute__((warn_unused_result));\nint p(int) __attribute__((pure));\nlong run(long x)\n{\n    for (;; p(1))\n        break;\n    return x;\n}\n",
+        .reason = "a statement's value without an effect",
+        .loud = true,
+    },
+    {
+        .name = "a comparison under if (0), discarded (-Wunused-comparison, #4728)",
+        .source = "long run(long x)\n{\n    if (0)\n        x == 1;\n    return x;\n}\n",
+        .reason = "a statement's value without an effect",
+        .loud = true,
+    },
+    {
+        .name = "a warn_unused_result function called through its address, discarded (-Wunused-result, #4728)",
+        .source = "int g(void) __attribute__((warn_unused_result));\nint p(int) __attribute__((pure));\nlong run(long x)\n{\n    (&g)();\n    return x;\n}\n",
+        .reason = "a statement's value without an effect",
+        .loud = true,
+    },
+    {
+        .name = "a warn_unused_result attribute on a struct's tag (-Wunused-value, #4728)",
+        .source = "struct __attribute__((warn_unused_result)) N { int a; };\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a warn_unused_result attribute on a tag",
+        .loud = true,
+    },
+    {
+        .name = "a warn_unused_result attribute after an enum's body (-Wunused-value, #4728)",
+        .source = "enum M { M0 } __attribute__((warn_unused_result));\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a warn_unused_result attribute on a tag",
+        .loud = true,
+    },
+    {
         .name = "a comma's left operand without an effect, without -w (-Wunused-value)",
         .source = "long run(long x)\n{\n    return (x, x + 1);\n}\n",
         .loud = true,
@@ -9771,6 +9819,7 @@ static bool tape_test_library_builtins(TapeTestPaths* paths, const char* tape_lo
         { "tests/tape/library-builtins/sizeof-pointer.c", "-Wsizeof-pointer-memaccess", 0 },
         { "tests/tape/library-builtins/zero-size.c", "a memset call with a zero size", 0 },
         { "tests/tape/library-builtins/absolute.c", "-Wabsolute-value", 0 },
+        { "tests/tape/library-builtins/rint.c", "-Wunused-value", 0 },
         { "tests/tape/library-builtins/not-called.c", "the address of something that isn't an object", 0 },
     };
     bool ok = true;
