@@ -5123,10 +5123,10 @@ static __attribute__((noinline, cold)) void tape_cc_sizeof_pointer(TapeCC* cc, c
         const char* const spelled = library && symbol->name != 0 ? (const char*)cc->compiled->names + symbol->name : ident != 0 ? tape_ident_text(cc->tape->names, ident) : "";
         // (`__builtin_memcpy` is memcpy's, #4729.)
         const char* const name = strncmp(spelled, "__builtin_", 10) == 0 ? spelled + 10 : spelled;
-        // The same pointer: the same object, a global's read through the GOT by its symbol (`IND` keeps it), or, where
-        // the sizeof's operand is no object's name (a member, `&s`, `*a`), any argument of its type (#4729: clang compares
-        // the expressions; wider: another expression of the same pointer type).
-        const bool named = v->kind == TAPE_VALUE_LOCAL || v->kind == TAPE_VALUE_GLOBAL || (v->kind == TAPE_VALUE_IND && v->sym != 0 && v->index == 0);
+        // The same pointer: the same object or address (`&s`), or a global's read through the GOT by its symbol (`IND`
+        // keeps it, #4729). A member or a dereference read through a register (`s->p`, `*a`) is no object the path can
+        // tell from another of its type (RAD Debugger copies `x->p` by `sizeof(y->p)`, which clang compares as
+        // expressions and keeps quiet): a gap.
         bool same = false;
         for (uint32_t i = 0; i < sizeof(tape_memaccess) / sizeof(tape_memaccess[0]); i += 1)
         {
@@ -5136,8 +5136,7 @@ static __attribute__((noinline, cold)) void tape_cc_sizeof_pointer(TapeCC* cc, c
                 const TapeValue* const arg = callee + k;
                 const bool object = arg->kind == v->kind && (arg->reg == v->reg || (v->kind == TAPE_VALUE_IND && v->sym != 0)) && arg->disp == v->disp && arg->sym == v->sym &&
                                     arg->index == v->index;
-                const bool typed = !named && tape_cc_unqualified(arg->type) == tape_cc_unqualified(v->type);
-                same |= ((f->pointers >> (k - 1u)) & 1u) != 0 && (object || typed);
+                same |= ((f->pointers >> (k - 1u)) & 1u) != 0 && object;
             }
         }
         if (same)

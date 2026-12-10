@@ -3825,11 +3825,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .pic = true,
     },
     {
-        .name = "sizeof of a member pointer as memset's length (-Wsizeof-pointer-memaccess, #4729)",
-        .source = "void* memset(void* s, int c, unsigned long n);\nstruct S { char* p; };\nlong run(long x)\n{\n    char b[16];\n    struct S s = { b };\n    memset(s.p, 0, sizeof(s.p));\n    return x;\n}\n",
-        .reason = "-Wsizeof-pointer-memaccess",
-    },
-    {
         .name = "sizeof of an address as memset's length (-Wsizeof-pointer-memaccess, #4729)",
         .source = "void* memset(void* s, int c, unsigned long n);\nstruct S { long a, b; };\nlong run(long x)\n{\n    struct S s;\n    memset(&s, 0, sizeof(&s));\n    return x + s.a;\n}\n",
         .reason = "-Wsizeof-pointer-memaccess",

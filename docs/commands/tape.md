@@ -1504,9 +1504,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **sizeof's objects** (#4729): a sizeof's operand is a named object for `-Wsizeof-array-div` and
   `-Wsizeof-pointer-div` where it is a local, a global, a TLS object, an external one read through the GOT (its `IND`
   keeps the symbol) or a variable length array (its slot). As a memory function's whole length (`__builtin_` spellings
-  too), sizeof of a pointer is `-Wsizeof-pointer-memaccess`'s where a pointer argument is the same object, or, where
-  the operand is no object's name (a member, `&s`, `*a`), any argument of its type (wider than clang, which compares
-  the expressions).
+  too), sizeof of a pointer is `-Wsizeof-pointer-memaccess`'s where a pointer argument is the same object or address
+  (`&s`), a GOT read's by its symbol. A member or a dereference read through a register (`s->p`, `*a`) is a gap: the
+  path can't tell it from another of its type, and a match by type alone took RAD Debugger's `radbin_main.c` and
+  `lnk.c`, which copy one object's pointer member by another's size and which clang keeps quiet.
 - **Fortified memory and string calls** (#4293, `tape_cc_fortify_call`): a call of `memcpy`, `memmove`, `mempcpy`,
   `memset`, `strcpy`, `stpcpy`, `strcat`, `strncpy`, `stpncpy` or `strncat` leaves where clang's `-Wfortify-source`
   could print. The destination must name an object whose extent the path knows, as the full pipeline sizes it
