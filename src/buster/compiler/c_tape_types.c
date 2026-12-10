@@ -2414,6 +2414,7 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
             tape_cc_expect(cc, TAPE_LPAREN, "expected (( after __attribute__");
             tape_cc_expect(cc, TAPE_LPAREN, "expected (( after __attribute__");
             bool listing = true;
+            bool named = false;        // an attribute was read since the list's start or its last comma
             while (listing)
             {
                 const uint32_t name_kind = tape_cc_peek(cc, 0);
@@ -2423,6 +2424,7 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                 }
                 else if (name_kind == TAPE_COMMA)
                 {
+                    named = false;
                     cc->pos += 1;
                 }
                 else if (name_kind == TAPE_EOF)
@@ -2430,8 +2432,15 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                     tape_cc_bail(cc, "the unit ends inside an attribute");
                     listing = false;
                 }
+                else if (__builtin_expect(named, 0))
+                {
+                    // Two attributes without a comma between them, `((unused used))`: clang's "expected ')'" (#4709).
+                    tape_cc_bail(cc, "attributes without a comma between them");
+                    listing = false;
+                }
                 else
                 {
+                    named = true;
                     // An attribute's name is an identifier or a keyword (const).
                     // (`const` is the keyword's spelling of `__const__`, a function's alone, #4344.)
                     uint32_t action = name_kind == TAPE_KW_CONST ? (uint32_t)TAPE_ATTRIBUTE_PURE : UINT32_MAX;
@@ -4678,6 +4687,7 @@ struct TapeDeclaratorFrame
     uint8_t in_params;         // a parameter list of this frame is open
     uint8_t names_wanted;      // the open list is the function's own: its parameters' names are the definition's
     uint8_t variadic;
+    uint8_t separator;         // in an open list: 1 after a parameter, 2 after its `...`: a `,` or `)` must come (#4707)
     TapeAttributes attributes;
     uint32_t qualifiers[BUSTER_TAPE_DECLARATOR_LEVELS]; // a level's stars' qualifiers, three bits a star
 #if BUSTER_TAPE_DWARF
@@ -4714,6 +4724,11 @@ static void tape_cc_static_assertion_end(TapeCC* cc, bool holds)
     }
     if (tape_cc_accept(cc, TAPE_COMMA))
     {
+        // (A comma needs its message after it, `_Static_assert(1,)`: clang's error, #4709.)
+        if (tape_cc_peek(cc, 0) != TAPE_STRING)
+        {
+            tape_cc_bail(cc, "a static assertion's comma without a message");
+        }
         while (tape_cc_peek(cc, 0) == TAPE_STRING)
         {
             tape_cc_unevaluated_string(cc);
@@ -4987,6 +5002,7 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                 staged = f->param_base;
                 f->in_params = 0;
                 f->variadic = 0;
+                f->separator = 0;
                 cc->param_lists -= 1;
             }
             else if (kind == TAPE_COMMA)
@@ -4997,6 +5013,12 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                 {
                     tape_cc_bail(cc, "a parameter list's comma without a parameter before it");
                 }
+                // (After the list's `...`, `f(int, ..., int)`: clang's "expected ')'", #4707.)
+                if (__builtin_expect(f->separator == 2u, 0))
+                {
+                    tape_cc_bail(cc, "a parameter list's ... that isn't its last, or parameters without a comma between them");
+                }
+                f->separator = 0;
                 cc->pos += 1;
             }
             else if (kind == TAPE_ELLIPSIS)
@@ -5004,12 +5026,13 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                 // (Without a named parameter before it, C23's `f(...)`: the full pipeline refuses it, #3820.)
                 // (Nor without a comma before it, `f(int ...)`: clang's error. A window that starts at it doesn't
                 // say.)
-                if (staged == f->param_base || (cc->pos != 0 && cc->kinds[cc->pos - 1u] != TAPE_COMMA))
+                if (staged == f->param_base || f->separator != 0 || (cc->pos != 0 && cc->kinds[cc->pos - 1u] != TAPE_COMMA))
                 {
                     tape_cc_bail(cc, "a variadic parameter list without a named parameter, or without a comma before its ...");
                 }
                 cc->pos += 1;
                 f->variadic = 1;
+                f->separator = 2;
             }
             else
             {
@@ -5032,6 +5055,12 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                 if (!typed)
                 {
                     tape_cc_bail(cc, "a parameter without a type (an identifier list or a syntax error)");
+                }
+                else if (__builtin_expect(f->separator != 0, 0))
+                {
+                    // A parameter right after another, `f(int a int b)`, or after the list's `...`: clang's "expected
+                    // ')'" (#4707).
+                    tape_cc_bail(cc, "a parameter list's ... that isn't its last, or parameters without a comma between them");
                 }
                 else if (__builtin_expect((uint32_t)spec.storage | (spec.flags & (BUSTER_TAPE_SPEC_THREAD | BUSTER_TAPE_SPEC_INLINE)) | (spec.attributes.flags & BUSTER_TAPE_ATTR_ALIGNAS), 0) &&
                          !tape_cc_register_param(cc, &spec, f->names_wanted != 0 && depth == 0, staged - f->param_base))
@@ -5076,6 +5105,7 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                     staged_places[staged] = dw->declarator_place;
 #endif
                     staged += 1;
+                    f->separator = 1;
                 }
                 else if (depth + 1u >= BUSTER_TAPE_DECLARATOR_FRAMES)
                 {
@@ -5162,11 +5192,13 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
             cc->pos += 1;
             bool skipping = true;
             bool qualified = false;
+            uint32_t statics = 0;
             while (skipping)
             {
                 const uint32_t qualifier = tape_cc_peek(cc, 0);
                 skipping = qualifier == TAPE_KW_STATIC || qualifier == TAPE_KW_CONST || qualifier == TAPE_KW_RESTRICT || qualifier == TAPE_KW_VOLATILE;
                 qualified |= skipping;
+                statics += (uint32_t)(qualifier == TAPE_KW_STATIC);
                 f->bracket_const |= (uint8_t)(qualifier == TAPE_KW_CONST);
                 BUSTER_TAPE_STREAM_BRACKET(cc, qualifier);
                 cc->pos += skipping;
@@ -5176,6 +5208,11 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
             if (__builtin_expect(qualified, 0) && !(depth != 0 && frames[depth - 1u].in_params != 0 && f->suffix_counts[f->level] == 0 && f->level + 1u == f->level_count))
             {
                 tape_cc_bail(cc, "a qualifier in an array's brackets that isn't a parameter's outermost");
+            }
+            // `[static static 3]`, and static without a size, `[static]` and `[static *]`: clang's errors (#4707).
+            if (__builtin_expect(statics != 0, 0) && (statics > 1u || tape_cc_peek(cc, 0) == TAPE_RBRACKET || (tape_cc_peek(cc, 0) == TAPE_STAR && tape_cc_peek(cc, 1) == TAPE_RBRACKET)))
+            {
+                tape_cc_bail(cc, "static in an array's brackets twice, or without a size");
             }
             TapeSuffix suffix = { .is_function = 0 };
             if (tape_cc_peek(cc, 0) == TAPE_STAR && tape_cc_peek(cc, 1) == TAPE_RBRACKET)
@@ -5427,6 +5464,7 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
 #endif
                     staged += 1;
                 }
+                frames[depth - 1u].separator = 1;
                 depth -= 1;
             }
         }
@@ -7143,6 +7181,9 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                 // The member declaration's declarators. A const member's handle is const, as a declaration's is
                 // (tape_cc_specifiers_end): an assignment of it, and a pointer's conversion dropping its pointee's
                 // const, are checked by it (#3820).
+                // (Qualifiers without a type's specifier, `const a;`, are implicit int, an error from C99: the
+                // specifiers' end says so where a specifier was read, #4708.)
+                spec.any = 1;
                 const uint32_t unqualified = tape_cc_spec_type(cc, &spec);
                 const uint32_t member_base = tape_cc_qualify(cc, unqualified, BUSTER_TAPE_SPEC_QUALIFIERS(spec.flags));
                 // (const on a pointer's typedef, or a typedef of a pointer const itself: the member is a pointer const itself.)
@@ -7152,6 +7193,7 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                 spec.dtype = tape_dwarf_spec(cc, unqualified, spec.sugar, BUSTER_TAPE_SPEC_QUALIFIERS(spec.flags));
 #endif
                 bool declaring = true;
+                bool anonymous_member = false;
                 if (tape_cc_peek(cc, 0) == TAPE_SEMI)
                 {
                     // No declarator: an anonymous record's members are this record's, and an untagged enum declares
@@ -7169,6 +7211,7 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                         }
                         declaring = false;
                     }
+                    anonymous_member = anonymous;
                 }
                 while (declaring && cc->bail == NULL)
                 {
@@ -7189,6 +7232,12 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                     if (tape_cc_peek(cc, 0) != TAPE_COLON && tape_cc_peek(cc, 0) != TAPE_SEMI)
                     {
                         tape_cc_declarator(cc, member_base, &declarator);
+                    }
+                    // A declarator without a name is a bit-field's, or an anonymous record's alone: `int a, ;`,
+                    // `int , b;`, `int *;` are clang's "expected member name" (#4708).
+                    if (__builtin_expect(declarator.name == 0 && !anonymous_member && tape_cc_peek(cc, 0) != TAPE_COLON, 0))
+                    {
+                        tape_cc_bail(cc, "a member declarator without a name");
                     }
                     uint32_t type = declarator.type;
                     const uint32_t cls = tape_cc_class(cc, type);

@@ -3159,6 +3159,21 @@ static __attribute__((noinline, cold)) void tape_cc_init_range(TapeCC* cc, TapeI
     }
 }
 
+// Whether the token before an initializer list's element separates it, 1 or 0: the list's `{`, a comma, or a run of
+// bytes (TAPE_RAW_BYTES ends with its comma). A comma after one of them has no element before it (#4709). At a
+// window's first token the window doesn't say: 2, which neither test takes. One test without a branch before it.
+static inline uint32_t tape_cc_init_separated(const TapeCC* cc)
+{
+    const uint32_t previous = cc->kinds[cc->pos - (uint32_t)(cc->pos != 0)];
+    return ((uint32_t)(previous == TAPE_COMMA) | (uint32_t)(previous == TAPE_LBRACE) | (uint32_t)(previous == TAPE_RAW_BYTES)) | ((uint32_t)(cc->pos == 0) << 1);
+}
+
+// An initializer list's element without a comma before it, or a comma without an element (#4709).
+static __attribute__((noinline, cold)) void tape_cc_init_separator(TapeCC* cc)
+{
+    tape_cc_bail(cc, "an initializer list's elements without a comma between them, or an empty element");
+}
+
 static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t type, uint32_t* count)
 {
     const uint32_t cls = tape_cc_class(cc, type);
@@ -3262,6 +3277,12 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
             }
             else if (kind == TAPE_COMMA)
             {
+                // (One after the list's `{` or after another comma, `{ , 1 }` or `{ 1,, 2 }`: clang's "expected
+                // expression", #4709. A window that starts at it doesn't say.)
+                if (__builtin_expect(tape_cc_init_separated(cc) == 1u, 0))
+                {
+                    tape_cc_init_separator(cc);
+                }
                 cc->pos += 1;
             }
             else if (kind == TAPE_EOF)
@@ -3270,6 +3291,12 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
             }
             else
             {
+                // (An element starts after the list's `{` or a comma: after another, `{ 1 2 }` or `{ {1} {2} }`, it is
+                // clang's "expected '}'", #4709. A window that starts at it doesn't say.)
+                if (__builtin_expect(tape_cc_init_separated(cc) == 0u, 0))
+                {
+                    tape_cc_init_separator(cc);
+                }
                 bool designated = false;
                 if (kind == TAPE_DOT || kind == TAPE_LBRACKET)
                 {
@@ -5371,6 +5398,11 @@ static TapeExprState tape_cc_compound_elements(TapeCC* cc)
         }
         else if (kind == TAPE_COMMA)
         {
+            // (As an initializer's: a comma after the list's `{` or another comma, #4709.)
+            if (__builtin_expect(tape_cc_init_separated(cc) == 1u, 0))
+            {
+                tape_cc_init_separator(cc);
+            }
             cc->pos += 1;
         }
         else if (kind == TAPE_EOF)
@@ -5379,6 +5411,11 @@ static TapeExprState tape_cc_compound_elements(TapeCC* cc)
         }
         else
         {
+            // (And an element after another without a comma, #4709.)
+            if (__builtin_expect(tape_cc_init_separated(cc) == 0u, 0))
+            {
+                tape_cc_init_separator(cc);
+            }
             if ((kind == TAPE_DOT || kind == TAPE_LBRACKET) && frames[0].is_array && tape_cc_class(cc, c->type) != TAPE_CLASS_ARRAY)
             {
                 tape_cc_bail(cc, "a designator in a scalar's compound literal");

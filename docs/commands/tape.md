@@ -1442,6 +1442,18 @@ Unevaluated operands such as `sizeof` retain their existing handling. The
 refusals under `tests/tape/constant-initializers/` cover ordinary and volatile
 object reads, static locals, and nested aggregate initializers.
 
+Lists clang refuses for their separators leave (#4707, #4708, #4709). A declarator's parameter list keeps, in its
+frame, whether a `,` or the `)` must come next (`TapeDeclaratorFrame.separator`): a parameter right after another
+(`f(int a int b)`) or anything but `)` after its `...` leaves. A parameter's brackets with `static` twice, or with
+`static` and no size (`[static]`, `[static *]`), leave. A member's declarator without a name is a bit-field's or an
+anonymous record's alone (`int a, ;`, `int *;` leave), and a member's qualifiers without a type's specifier
+(`const a;`) are implicit int, which the specifiers' end refuses as a declaration's. An initializer list's or a
+compound literal's element after another without a comma, or a comma after the list's `{` or another comma, leaves
+(`tape_cc_init_separated`: the token before, where the window has it; a run of bytes, `TAPE_RAW_BYTES`, ends with its
+comma). Two attributes in one list without a comma, a type name with no specifier (`_Generic(1, :0)`) and a static
+assertion's comma without a message leave too. The refusals are under `tests/tape/list-separators/`, and
+`tests/tape/valid-units/list-neighbours.c` has the forms beside them.
+
 Fifteen more units the full pipeline refuses leave the path (#4332): `_Alignas` on a bit-field, a parameter
 or a register object; a `_Bool` bit-field wider than a bit; an enum without an enumerator; a file-scope name declared
 again as another kind of symbol (an enumerator's, a typedef's as an object's or a function's, or theirs as a
