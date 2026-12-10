@@ -2243,6 +2243,34 @@ is one test where the code is hot, without a branch inside, and a cold function 
   calls of their function (`tests/tape/library-builtins/floating.c` runs the four by the driver), and
   `__builtin_frame_address(0)` the machine's, of a level that is an integer constant expression and outside a constant
   one. `tests/tape/selfhost/builtin-bits.c` runs the counts and the frame's address.
+- **`preserve_most`** (#4252, part 4: `c_tape_base.c`'s and `c_tape_front.c`'s two functions): clang's convention,
+  which keeps every general register but r11 and the result's. The attribute is a function's alone, given at its first
+  declaration (a later one's alone is clang's error), and goes through the placed records (`tape_cc_placed`). A
+  definition's prologue stores rax (but where the result is there), rcx, rdx, rsi, rdi and r8 to r10 to slots below
+  the homes' saves (and the canary's), each return loads them before the homes' restores (`tape_cc_preserve_begin`,
+  `_exit`), and its FDE says each is saved from the stores' end (`tape_elf_fde_preserved`: an advance and a
+  `DW_CFA_offset` a register, up to 56 bytes). The frame's rarer parts, the protector's and these, are one test of a
+  byte at a function's start, each return and its end (`TapeCC.frame_rare`). A direct call is System V's and needs
+  nothing. Any other use of its designator leaves (the address's, a pointer's, `(*f)()`, `typeof`: clang keeps the
+  convention in the function's type, the path doesn't), as do a variadic function, a result rdx, x87 or a 32- or
+  64-byte vector holds, a musttail call in one, the attribute anywhere but a function's declaration, and a function in
+  `.rodata` (clang puts its code there). `tests/tape/selfhost/preserve-most.c` runs by the driver; `tape_test_preserve_most`
+  calls each of its functions from a probe that sets every general register, under the frame options (the protector,
+  `-fcf-protection`, patchable entries), and reads each FDE's rules against the prologue's stores and each return's
+  loads; `tests/tape/linked/preserve-most-*.c` cross clang's `-O2` callers, which keep values in the convention's
+  registers, with the unwinder's walk through the frames.
+- **The bootstrap's swaps, hints and streams** (#4252, part 5): `__builtin_bswap16`, `32` and `64` of an integer
+  constant are a constant (an integer constant expression's too: `main_unit_types.c`'s `_Static_assert`s), its argument
+  first converted to the swap's unsigned width. `__builtin_unpredictable` (bound late, `tape_cc_builtin_unpredictable`)
+  is clang's const `long` function of one arithmetic value, its value in a register: clang never evaluates it, so a
+  constant expression of it (`_Static_assert`, a static initializer) leaves, as do a pointer's (`-Wint-conversion`'s
+  error) and another count of arguments; its unused value is `-Wunused-value`'s. `__builtin_nontemporal_store`
+  (`tape_cc_builtin_nontemporal`, the headers' `_mm512_stream_si512`, `_pd` and `_ps`) of a 64-byte vector through a
+  pointer to its type aligned to 64 is `vmovntdq`, `vmovntpd` or `vmovntps` by the element, with AVX-512F; a scalar's, a
+  16- or 32-byte vector's, an unaligned or qualified pointee's and clang's errors leave. An x86 builtin's immediate
+  cast to an enum tag, to a typedef of an enumerated type or of an integer is an integer constant expression
+  (`tape_cc_ice_scan`); a cast through a pointer isn't. `-Wformat`'s `*` width or precision may be an `unsigned int`,
+  as clang's check takes it. `tape_test_target_features` runs each, and each refusal.
 - **`__builtin_cpu_supports`** (#4252, `tape_cc_builtin_cpu_supports`; `c_tape_test.c`'s check of the host's popcnt):
   string literals without a prefix, adjacent or in parentheses, naming a feature of `c_builtin_cpu.inc` are a bool:
   the model's word
