@@ -15296,13 +15296,17 @@ static uint32_t check_common_operand_mask(const CheckGraph* graph, const CheckSt
 {
     const CheckOp op = graph->ops[node];
     uint32_t mask = UINT32_MAX;
-    if (op == CHECK_OP_SIZEOF || op == CHECK_OP_ALIGNOF)
+    if (op == CHECK_OP_SIZEOF || op == CHECK_OP_ALIGNOF || op == CHECK_OP_SIZEOF_VLA)
     {
         mask = 0;
         const uint32_t operand = graph->operand0[node];
-        if (operand < graph->count && (graph->ops[operand] == CHECK_OP_VLA_BOUND || graph->ops[operand] == CHECK_OP_VLA_EXTENT))
+        if (operand < graph->count && (op == CHECK_OP_SIZEOF_VLA || graph->ops[operand] == CHECK_OP_VLA_BOUND))
         {
-            // A variably modified type's bound is evaluated even in sizeof.
+            // A variably modified type's bound is evaluated even in sizeof. An extent's operand (a dereference of
+            // a pointer to a variable length array, the array itself) is not: its bound was captured where the
+            // declarator declared it, and sizeof reads no value of it. A SIZEOF_VLA's operand is the size
+            // computation itself -- the bound expression and the extent captures, which read nothing -- so its
+            // bound is evaluated here as the declarator's is.
             mask = 1;
         }
     }
@@ -15654,7 +15658,7 @@ static bool check_common_literal_contexts_tree(const CheckGraph* graph, const Pa
         for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(operands); i += 1)
         {
             const uint32_t child = operands[i];
-            if (child < graph->count && !(i == 0 && (graph->ops[child] == CHECK_OP_VLA_BOUND || graph->ops[child] == CHECK_OP_VLA_EXTENT)))
+            if (child < graph->count && !(i == 0 && graph->ops[child] == CHECK_OP_VLA_BOUND))
             {
                 stack[depth++] = child;
             }
@@ -15750,11 +15754,11 @@ static void check_common_flush(const CheckGraph* graph, const uint32_t* parents,
             const CheckOp op = graph->ops[node];
             evaluated[node] = parents[node] == BUSTER_CHECK_NONE ? 1 : evaluated[node];
             uint32_t mask = UINT32_MAX;
-            if (op == CHECK_OP_SIZEOF || op == CHECK_OP_ALIGNOF)
+            if (op == CHECK_OP_SIZEOF || op == CHECK_OP_ALIGNOF || op == CHECK_OP_SIZEOF_VLA)
             {
                 // A variably modified type's bound is evaluated even in sizeof, as check_common_operand_mask has it.
                 const uint32_t operand = graph->operand0[node];
-                mask = operand < graph->count && (graph->ops[operand] == CHECK_OP_VLA_BOUND || graph->ops[operand] == CHECK_OP_VLA_EXTENT) ? 1u : 0u;
+                mask = operand < graph->count && (op == CHECK_OP_SIZEOF_VLA || graph->ops[operand] == CHECK_OP_VLA_BOUND) ? 1u : 0u;
             }
             const uint32_t operands[] = { graph->operand0[node], graph->operand1[node], graph->operand2[node] };
             for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(operands); i += 1)

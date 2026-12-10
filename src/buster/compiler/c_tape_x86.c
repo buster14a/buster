@@ -873,6 +873,9 @@ struct TapeCC
     // A pointer cast that size evaluated (#4714): no integer constant expression, though its value may fold to one.
     uint8_t const_pointer_cast;
     uint8_t sizeof_vla_active;
+    // Reads of still-unset locals in unevaluated operands (tape_wall_used): an indirect variable array's sizeof
+    // evaluates its operand after all where the full pipeline warns, so its close reads the count's change.
+    uint32_t unevaluated_unset_reads;
     uint32_t const_pending_start;
     uint32_t const_pending_outer;
     uint32_t const_pending_held;

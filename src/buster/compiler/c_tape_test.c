@@ -6292,9 +6292,29 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    long (*p)[x + 1][x + 2] = 0;\n    return (long)sizeof(*p);\n}\n",
     },
     {
-        .name = "sizeof of a dereferenced pointer to a variable length array (#4641)",
-        .source = "long run(long x)\n{\n    long (*p)[x + 1];\n    return (long)sizeof(*p);\n}\n",
-        .reason = "sizeof of a value whose type has no size",
+        .name = "a parameter that is a pointer to a variable length array (#4244)",
+        .source = "static long f(long n, long (*p)[n])\n{\n    return p[0][0];\n}\nlong run(long x)\n{\n    long a[2] = { 1, 2 };\n    return f(x + 1, (void *)a);\n}\n",
+        .reason = "a name that isn't a constant inside a type's constant",
+    },
+    {
+        .name = "sizeof of a dereferenced pointer to a variable length array with an effect in its operand (#4244)",
+        .source = "long run(long x)\n{\n    long (*p)[x + 1] = (void *)0;\n    return (long)sizeof(*p++);\n}\n",
+        .reason = "an effect in an operand that isn't evaluated (-Wunevaluated-expression)",
+    },
+    {
+        .name = "sizeof of a dereferenced cast to a pointer to a variable length array (#4244)",
+        .source = "long run(long x)\n{\n    long a[4];\n    return (long)sizeof(*(long (*)[x + 1])a);\n}\n",
+        .reason = "a variable length array type name the path doesn't place",
+    },
+    {
+        .name = "a compound literal of a variable length array type (#4244)",
+        .source = "long run(long x)\n{\n    long n = x + 1;\n    return ((int[n]){ 1, 2 })[0];\n}\n",
+        .reason = "a compound literal of a type the path doesn't make (a function's, an incomplete type)",
+    },
+    {
+        .name = "_Alignof of a variable length array type name whose length calls a function (#4244)",
+        .source = "static int m(void);\nint f(void)\n{\n    return _Alignof(int[m()]);\n}\n",
+        .reason = "a variable length array type name the path doesn't place",
     },
     {
         .name = "sizeof of a 2D variable length array's type name (#4244)",
