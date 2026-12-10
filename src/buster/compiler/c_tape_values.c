@@ -139,8 +139,14 @@ _Static_assert(BUSTER_TAPE_LAST_MODIFIED == 1u << BUSTER_TAPE_LAST_MODIFIED_SHIF
 // Whether a value an expression statement or a comma's left operand discards is the full pipeline's -Wunused-value (an
 // operation without an effect) or -Wunused-result (a warn_unused_result call's) where it is evaluated, which leaves
 // the unit to the full pipeline: one test at each, without a branch inside. (A volatile object's read, which is quiet,
-// and an expression a macro's body wrote, which is too, leave the unit as well: the path keeps neither.)
-#define BUSTER_TAPE_DISCARDED(cc) ((((cc)->last & (BUSTER_TAPE_LAST_EFFECT | BUSTER_TAPE_LAST_MUST_USE)) != BUSTER_TAPE_LAST_EFFECT) && BUSTER_TAPE_EVALUATED(cc))
+// and an expression a macro's body wrote, which is too, leave the unit as well: the path keeps neither.) Code no path
+// reaches and an arm a constant skips are asked too, but in sizeof's or typeof's operand, for what clang says there:
+// -Wunused-result (a warn_unused_result call's mark) and -Wunused-comparison (a truth: wider, a `!` or a logical
+// operator's too), which don't depend on reachability (#4728). Its plain -Wunused-value, `c + 1;`, does; a pure or const
+// callee's doesn't, but its shape is an operation's, so that one stays a gap there.
+#define BUSTER_TAPE_DISCARDED(cc)                                                                                          \
+    ((((cc)->last & (BUSTER_TAPE_LAST_EFFECT | BUSTER_TAPE_LAST_MUST_USE)) != BUSTER_TAPE_LAST_EFFECT) &&                 \
+     (BUSTER_TAPE_EVALUATED(cc) || ((cc)->unevaluated == 0 && ((cc)->last & (BUSTER_TAPE_LAST_MUST_USE | BUSTER_TAPE_LAST_TRUTH)) != 0)))
 
 // The vectors' (c_tape_vector.c, later in the unit): each is reached from a branch that refused a vector before.
 static bool tape_cc_vector_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b);
@@ -453,9 +459,10 @@ static inline bool tape_double_truncates(uint32_t cls, double value)
 // one too, and a weak symbol's isn't (#3820).
 #define BUSTER_TAPE_KINDS_ADDRESS (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_ADDR_LOCAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_ADDR_GLOBAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_REG_DISP))
 
+// (A wide literal's, L"...", is in .rodata, by that section's symbol: no named object's, #4729.)
 static inline bool tape_cc_string_address(const TapeCC* cc, const TapeValue* v)
 {
-    return v->kind == TAPE_VALUE_ADDR_GLOBAL && v->sym == cc->compiled->section_syms[TAPE_SECTION_STRINGS];
+    return v->kind == TAPE_VALUE_ADDR_GLOBAL && (v->sym == cc->compiled->section_syms[TAPE_SECTION_STRINGS] || v->sym == cc->compiled->section_syms[TAPE_SECTION_RODATA]);
 }
 
 // Whether an address clang knows isn't null (BUSTER_TAPE_KINDS_ADDRESS) is one it warns of as a truth or against a

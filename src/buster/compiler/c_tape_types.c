@@ -2371,7 +2371,6 @@ static __attribute__((noinline, cold)) void tape_cc_static_label_check(TapeCC* c
     }
 }
 
-// Zero or more `__attribute__((...))` lists and asm labels at the current token.
 // Whether the string at `at` names a processor, as a target attribute's `arch=` does (#3820).
 static __attribute__((noinline, cold)) bool tape_cc_target_arch(const TapeCC* cc, uint32_t at)
 {
@@ -2401,6 +2400,7 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_last(TapeCC* cc, T
     }
 }
 
+// Zero or more `__attribute__((...))` lists and `_Alignas` at the current token.
 static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttributes* attributes)
 {
     bool more = true;
@@ -2692,44 +2692,47 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
         {
             tape_cc_alignas(cc, attributes);
         }
-        else if (kind == TAPE_KW_ASM)
-        {
-            // An asm label: the symbol's name, adjacent strings joined.
-            cc->pos += 1;
-            tape_cc_expect(cc, TAPE_LPAREN, "expected ( after asm");
-            char name[512];
-            uint32_t length = 0;
-            while (tape_cc_peek(cc, 0) == TAPE_STRING)
-            {
-                const TapeString* const string = cc->tape->strings + cc->data[cc->pos];
-                if (string->prefix != 0 || length + string->length >= sizeof(name))
-                {
-                    tape_cc_bail(cc, "an asm label the path doesn't read");
-                }
-                else
-                {
-                    memcpy(name + length, cc->tape->string_bytes + string->offset, string->length);
-                    length += string->length;
-                }
-                cc->pos += 1;
-            }
-            tape_cc_expect(cc, TAPE_RPAREN, "expected ) after an asm label");
-            if (length == 0)
-            {
-                tape_cc_bail(cc, "an empty asm label");
-            }
-            else
-            {
-                attributes->asm_name = tape_object_name(cc->compiled, name, length);
-                if (memchr(name, '.', length) != NULL && attributes->asm_name != 0)
-                {
-                    tape_cc_static_label_check(cc, attributes->asm_name, 0, 0);
-                }
-            }
-        }
         else
         {
             more = false;
+        }
+    }
+}
+
+// An asm label at the current `asm`: the symbol's name, adjacent strings joined. Only a declaration's declarator takes
+// one, right where it ends and before its attributes (tape_cc_declarator_complex, TapeDeclarator.label): anywhere else
+// the `asm` is a token no reader takes, as clang refuses it there (a parameter's, a member's, a second one, #4712).
+static __attribute__((noinline)) void tape_cc_asm_label(TapeCC* cc, TapeAttributes* attributes)
+{
+    cc->pos += 1;
+    tape_cc_expect(cc, TAPE_LPAREN, "expected ( after asm");
+    char name[512];
+    uint32_t length = 0;
+    while (tape_cc_peek(cc, 0) == TAPE_STRING)
+    {
+        const TapeString* const string = cc->tape->strings + cc->data[cc->pos];
+        if (string->prefix != 0 || length + string->length >= sizeof(name))
+        {
+            tape_cc_bail(cc, "an asm label the path doesn't read");
+        }
+        else
+        {
+            memcpy(name + length, cc->tape->string_bytes + string->offset, string->length);
+            length += string->length;
+        }
+        cc->pos += 1;
+    }
+    tape_cc_expect(cc, TAPE_RPAREN, "expected ) after an asm label");
+    if (length == 0)
+    {
+        tape_cc_bail(cc, "an empty asm label");
+    }
+    else
+    {
+        attributes->asm_name = tape_object_name(cc->compiled, name, length);
+        if (memchr(name, '.', length) != NULL && attributes->asm_name != 0)
+        {
+            tape_cc_static_label_check(cc, attributes->asm_name, 0, 0);
         }
     }
 }
@@ -2850,6 +2853,12 @@ static __attribute__((noinline, cold)) void tape_cc_record_attributes(TapeCC* cc
     if ((flags & BUSTER_TAPE_ATTR_DEPRECATED) != 0)
     {
         tape_cc_bail_warning(cc, "a deprecated tag (-Wdeprecated-declarations)");
+    }
+    // warn_unused_result on a tag: a discarded call that returns its type is clang's -Wunused-value, at a call the path
+    // doesn't follow to the type (#4728; wider: a tag never returned).
+    if ((flags & BUSTER_TAPE_ATTR_MUST_USE) != 0)
+    {
+        tape_cc_bail_warning(cc, "a warn_unused_result attribute on a tag (-Wunused-value)");
     }
 }
 
@@ -4668,6 +4677,7 @@ struct TapeDeclarator
     uint8_t own_const;         // the declared object is a pointer const itself, `int *const p` (#3820)
     uint8_t attributes_after;  // 1 where a declarator ended in attributes after the own suffix: a definition's are
                                // -Wgcc-compat's (tape_cc_definition_refused, #4252)
+    uint8_t label;             // a declaration's declarator, set before it is read: its end may take an asm label
     TapeAttributes attributes;
 #if BUSTER_TAPE_DWARF
     uint32_t dtype;            // the type as spelled
@@ -4996,6 +5006,10 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                 {
                     tape_cc_attribute_subject(cc, spec.attributes.flags, spec.type, TAPE_SUBJECT_AUTOMATIC, false);
                 }
+                if (__builtin_expect(typed && spec.attributes.format != 0, 0))
+                {
+                    tape_cc_bail_warning(cc, "a format attribute on a parameter, whose calls the path doesn't check (-Wformat)");
+                }
                 if (!typed)
                 {
                     tape_cc_bail(cc, "a parameter without a type (an identifier list or a syntax error)");
@@ -5278,6 +5292,11 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
             // The declarator's end: its type from the outermost level in.
             if (kind == TAPE_KW_ATTRIBUTE || kind == TAPE_KW_ASM)
             {
+                // (A parameter's declarator is a frame past the first: it takes no label.)
+                if (kind == TAPE_KW_ASM && out->label != 0 && depth == 0)
+                {
+                    tape_cc_asm_label(cc, &f->attributes);
+                }
                 tape_cc_attributes(cc, &f->attributes);
                 // (After the own suffix, a parameter's or the declarator's: a definition's are read where its body
                 // begins, tape_cc_definition_refused.)
@@ -5349,6 +5368,12 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                 if (__builtin_expect((f->attributes.flags & BUSTER_TAPE_ATTR_SUBJECT) != 0, 0))
                 {
                     tape_cc_attribute_subject(cc, f->attributes.flags, type, TAPE_SUBJECT_AUTOMATIC, false);
+                }
+                // A format on a parameter, a pointer to a function: the calls through it name no symbol the path
+                // keeps a mark for (#4725).
+                if (__builtin_expect(f->attributes.format != 0, 0))
+                {
+                    tape_cc_bail_warning(cc, "a format attribute on a parameter, whose calls the path doesn't check (-Wformat)");
                 }
                 const uint32_t cls = tape_cc_class(cc, type);
 #if BUSTER_TAPE_DWARF
@@ -5709,11 +5734,9 @@ static bool tape_cc_fast_fn_declarator(TapeCC* cc, uint32_t base, TapeDeclarator
     return handled;
 }
 
-// A declarator from `base`, abstract or not, with its parameter lists: its type and name.
-static inline void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
+// A declarator from `base` read into `out`, which its caller cleared: its type and name.
+static inline void tape_cc_declarator_read(TapeCC* cc, uint32_t base, TapeDeclarator* out)
 {
-    memset(out, 0, sizeof(*out));
-    out->type = base;
 #if BUSTER_TAPE_DWARF
     TapeDwarf* const dw = cc->dwarf;
     dw->declarator_base = dw->spec_type == base ? dw->spec_dtype : base;
@@ -5729,6 +5752,24 @@ static inline void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator*
     {
         tape_cc_declarator_complex(cc, base, out);
     }
+}
+
+// A declarator from `base`, abstract or not, with its parameter lists: its type and name.
+static inline void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
+{
+    memset(out, 0, sizeof(*out));
+    out->type = base;
+    tape_cc_declarator_read(cc, base, out);
+}
+
+// A declaration's declarator read where its declaration isn't tape_cc_declaration's (a thread-local one's, a statement
+// expression's): its end may take an asm label (#4712).
+static inline void tape_cc_labeled_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
+{
+    memset(out, 0, sizeof(*out));
+    out->type = base;
+    out->label = 1;
+    tape_cc_declarator_read(cc, base, out);
 }
 
 static __attribute__((noinline, cold)) uint32_t tape_cc_const_resolve(TapeCC* cc, uint32_t placeholder, bool variable);
@@ -5756,6 +5797,7 @@ static inline void tape_cc_declaration_declarator(TapeCC* cc, uint32_t base, Tap
 {
     memset(out, 0, sizeof(*out));
     out->type = base;
+    out->label = 1;
 #if BUSTER_TAPE_DWARF
     TapeDwarf* const dw = cc->dwarf;
     dw->declarator_base = dw->spec_type == base ? dw->spec_dtype : base;
@@ -6695,6 +6737,10 @@ static __attribute__((noinline)) uint32_t tape_cc_enum_definition(TapeCC* cc, ui
     {
         tape_cc_bail(cc, "an enum with a mode attribute");
     }
+    if (__builtin_expect((attributes->flags & BUSTER_TAPE_ATTR_MUST_USE) != 0, 0))
+    {
+        tape_cc_record_attributes(cc, attributes);
+    }
     const uint32_t count = cc->enum_value_count - first;
     // (An enum that is unsigned long already, as one past INT64_MAX is, whose values read as signed here, stays so.)
     if ((attributes->flags & BUSTER_TAPE_ATTR_PACKED) != 0 && count != 0 && cc->bail == NULL && *underlying != BUSTER_TAPE_T_ULONG)
@@ -6761,6 +6807,10 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
             any = true;
             TapeAttributes attributes = { 0 };
             tape_cc_attributes(cc, &attributes);
+            if (__builtin_expect((attributes.flags & BUSTER_TAPE_ATTR_MUST_USE) != 0, 0))
+            {
+                tape_cc_record_attributes(cc, &attributes);
+            }
             uint32_t tag = 0;
             if (tape_cc_peek(cc, 0) == TAPE_IDENT)
             {
@@ -6872,7 +6922,7 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
             any = true;
             TapeAttributes attributes = { 0 };
             tape_cc_attributes(cc, &attributes);
-            if (__builtin_expect(((attributes.flags & (BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_REFUSED | BUSTER_TAPE_ATTR_FLATTEN | BUSTER_TAPE_ATTR_PLACED)) | (attributes.mode & 0xffu)) != 0, 0))
+            if (__builtin_expect(((attributes.flags & (BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_REFUSED | BUSTER_TAPE_ATTR_FLATTEN | BUSTER_TAPE_ATTR_PLACED | BUSTER_TAPE_ATTR_MUST_USE)) | (attributes.mode & 0xffu)) != 0, 0))
             {
                 tape_cc_record_attributes(cc, &attributes);
             }
@@ -6958,7 +7008,7 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                 cc->pos += 1;
                 TapeAttributes attributes = { 0 };
                 tape_cc_attributes(cc, &attributes);
-                if (__builtin_expect(((attributes.flags & (BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_REFUSED | BUSTER_TAPE_ATTR_FLATTEN | BUSTER_TAPE_ATTR_PLACED)) | (attributes.mode & 0xffu)) != 0, 0))
+                if (__builtin_expect(((attributes.flags & (BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_REFUSED | BUSTER_TAPE_ATTR_FLATTEN | BUSTER_TAPE_ATTR_PLACED | BUSTER_TAPE_ATTR_MUST_USE)) | (attributes.mode & 0xffu)) != 0, 0))
                 {
                     tape_cc_record_attributes(cc, &attributes);
                 }
