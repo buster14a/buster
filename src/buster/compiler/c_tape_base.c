@@ -254,7 +254,7 @@ _Static_assert(TAPE_STAR_ASSIGN - TAPE_STAR == TAPE_PIPE_ASSIGN - TAPE_PIPE, "th
 // strictness (clang fp exceptions, float_control except) each with a bit that says it is set and one with its value;
 // the evaluation method (clang fp eval_method: double or extended, neither for source) with a bit that says it is set;
 // float_control's push and pop. A pragma of none of these (the complex range) is a token for its place alone;
-// contraction's and precise's set BUSTER_TAPE_FP_CONTRACT alone. The generator's state (tape_cc_fp_runtime, tape_cc_fp_eval) keeps the values' bits, in a byte.
+// contraction's and precise's set BUSTER_TAPE_FP_CONTRACT with its value (below). The generator's state (tape_cc_fp_runtime, tape_cc_fp_eval) keeps the values' bits, in a byte.
 // A TAPE_PRAGMA_VISIBILITY token's data (#4248): the visibility pushed (internal is hidden's in the object, as clang
 // writes it), 0 for a pop.
 #define BUSTER_TAPE_VISIBILITY_DEFAULT 1u
@@ -271,9 +271,18 @@ _Static_assert(TAPE_STAR_ASSIGN - TAPE_STAR == TAPE_PIPE_ASSIGN - TAPE_PIPE, "th
 #define BUSTER_TAPE_FP_EVAL_EXTENDED 0x80u
 #define BUSTER_TAPE_FP_EVAL (BUSTER_TAPE_FP_EVAL_DOUBLE | BUSTER_TAPE_FP_EVAL_EXTENDED)
 #define BUSTER_TAPE_FP_SET_EVAL 0x100u
-// A pragma that may set contraction (#4451): STDC FP_CONTRACT, clang fp contract, float_control precise. The generator
-// takes contraction as possible from it on (tape_cc_fma_contracts), wider than the pragma's scope.
+// A pragma that sets contraction (#4451): STDC FP_CONTRACT, clang fp contract, float_control precise; its value (#4252)
+// on, fast, or the unit's default (STDC's DEFAULT), and neither off. The generator's state keeps it in a block's scope
+// (BUSTER_TAPE_FP_STATE_CONTRACT: 0 the unit's), as the others' values: at -O0 clang fuses where it is on alone
+// (tape_cc_fma_contracts).
 #define BUSTER_TAPE_FP_CONTRACT 0x200u
+#define BUSTER_TAPE_FP_CONTRACT_ON 0x400u
+#define BUSTER_TAPE_FP_CONTRACT_FAST 0x800u
+#define BUSTER_TAPE_FP_CONTRACT_DEFAULT 0x1000u
+#define BUSTER_TAPE_FP_STATE_CONTRACT 0x30u
+#define BUSTER_TAPE_FP_STATE_OFF 0x10u
+#define BUSTER_TAPE_FP_STATE_ON 0x20u
+#define BUSTER_TAPE_FP_STATE_FAST 0x30u
 
 // A kind's spelling, for dumps and tests (a keyword's first spelling; a class's name in angle brackets).
 static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {

@@ -10592,6 +10592,10 @@ static __attribute__((noinline, cold)) void tape_cc_pragma_fp(TapeCC* cc, bool f
         state = (data & BUSTER_TAPE_FP_SET_ENV) != 0 ? (state & ~BUSTER_TAPE_FP_ENV) | (data & BUSTER_TAPE_FP_ENV) : state;
         state = (data & BUSTER_TAPE_FP_SET_STRICT) != 0 ? (state & ~BUSTER_TAPE_FP_STRICT) | (data & BUSTER_TAPE_FP_STRICT) : state;
         state = (data & BUSTER_TAPE_FP_SET_EVAL) != 0 ? (state & ~BUSTER_TAPE_FP_EVAL) | (data & BUSTER_TAPE_FP_EVAL) : state;
+        // (Contraction's value, #4252: the unit's for DEFAULT.)
+        const uint32_t contraction = (data & BUSTER_TAPE_FP_CONTRACT_DEFAULT) != 0 ? 0u : (data & BUSTER_TAPE_FP_CONTRACT_ON) != 0 ? BUSTER_TAPE_FP_STATE_ON :
+                                     (data & BUSTER_TAPE_FP_CONTRACT_FAST) != 0 ? BUSTER_TAPE_FP_STATE_FAST : BUSTER_TAPE_FP_STATE_OFF;
+        state = (data & BUSTER_TAPE_FP_CONTRACT) != 0 ? (state & ~BUSTER_TAPE_FP_STATE_CONTRACT) | contraction : state;
         if (state != old)
         {
             tape_cc_bind(cc, BUSTER_TAPE_FP_SLOT, (TapeValue){ .kind = TAPE_VALUE_NONE, .imm = state });

@@ -1988,9 +1988,11 @@ is one test where the code is hot, without a branch inside, and a cold function 
   at run time, as clang's constrained operations at -O0 and the full pipeline's `BUSTER_CHECK_FP_ENVIRONMENT` do, and it
   compares `<`, `<=`, `>` and `>=` with the signaling `comisd` and `fcomip` (`==` and `!=` stay quiet). A static
   function deferred to the unit's end is compiled in its definition's state (`TapeDeferred.fp`). The complex range
-  and precise on change nothing the path writes (its complex arithmetic keeps the full range); the path never contracts,
-  so a contraction pragma (`BUSTER_TAPE_FP_CONTRACT`) makes contraction possible from there on where the target has
-  FMA, and a product's sum leaves ([Contraction](#contraction-4451)). `clang fp eval_method` (source, double or extended; an object-like macro whose body is one of
+  and precise on change nothing else the path writes (its complex arithmetic keeps the full range). A contraction
+  pragma (`BUSTER_TAPE_FP_CONTRACT`) sets the state's contraction for its block (`BUSTER_TAPE_FP_STATE_CONTRACT`,
+  #4252: `tier0_x87_test.c`'s block-scope `FP_CONTRACT OFF` in `main_unit_backend.c`): STDC's `ON`, `clang fp
+  contract(on)` and precise on fuse where the target has FMA, `OFF` and `fast` (unfused at -O0) don't, and STDC's
+  `DEFAULT` returns to the unit's ([Contraction](#contraction-4451)). `clang fp eval_method` (source, double or extended; an object-like macro whose body is one of
   those names gives it, as clang expands the word) sets the state's evaluation method (`tape_cc_fp_eval`), as clang's
   `UsualUnaryConversions` applies it: a float operand of an arithmetic operator, a comparison, a unary `+` or `-` or a
   conditional's arm is promoted to a double, or a float or a double to a long double, and the result has that type
@@ -3187,15 +3189,16 @@ a jump reaches runs) and `kept.c` (eight that clang keeps, each its own undefine
 Clang's default `-ffp-contract=on` fuses a floating product and the sum or difference it is an operand of (`a * b + c`,
 `c - a * b`, `-(a * b) + c`, `x += a * b`, of scalars and floating vectors) into one FMA where the target has it, which
 rounds once. The driver's answer for the unit's target features has `BUSTER_C_TAPE_FEATURE_FMA` and
-`BUSTER_C_TAPE_FEATURE_CONTRACT` (clang's `on`); where both hold, or the function has a target attribute, or a
-contraction pragma was read, each floating product the reducer makes marks its place on the value stack with its type
-(`tape_cc_fma_product`); a unary operator, a cast to the same type, a conditional's arms and a comma's right operand
+`BUSTER_C_TAPE_FEATURE_CONTRACT` (clang's `on`); where both hold (or the function has a target attribute), and no
+contraction pragma in force says otherwise, or one says on (`tape_cc_fma_contracts`), each floating product the reducer makes marks its place on the value stack with its type
+(`tape_cc_fma_product`), with the result's type (#4252: a qualified or a typedef's left operand's type, kept until
+after the mark, read as a conversion, and such a sum was written unfused without leaving); a unary operator, a cast to the same type, a conditional's arms and a comma's right operand
 carry the mark, and an expression, a compound literal's element and a comma's right operand start above the marks. A
 conversion between (to a wider or an integer type) ends it, as it does clang's. At a `+` or `-` of a marked operand
 (`tape_cc_fma_operands`):
 
-- **Fused** (`tape_cc_fma_fuse`), for scalars where the unit's target has FMA, no pragma or evaluation method or
-  floating environment is in play, and clang's operand is the one the path can take (the left product where both are):
+- **Fused** (`tape_cc_fma_fuse`), for scalars where the unit's target has FMA, no evaluation method or floating
+  environment is in play, and clang's operand is the one the path can take (the left product where both are):
   where the product's `mulsd` is the last instruction made, it is taken back (its relocations too) and one
   `vfmadd213`, `vfmsub213` or `vfnmadd213` makes the sum in the product's register; where the other operand's code
   followed it, a left product whose operands are constants, static objects or named locals, none volatile, with no
@@ -3216,8 +3219,11 @@ clang's nine FMAs (`setRawDateNumber`'s and the date functions'), and its run ag
 `timeDiff` (a computed operand) leaves. `test-tape`'s `tape_test_contraction` holds `tests/tape/contraction/`: fused.c's
 six shapes fused on znver5 and unfused without FMA or contraction, each run clang's; compound.c's compound
 assignments (doubles, floats, a float object of a double product, an integer object, through a pointer, a volatile
-object, an array element) fused likewise, beside the compound shapes clang doesn't fuse; leaves.c's shapes and a
-pragma's unit leave; converted.c's products clang doesn't fuse written.
+object, an array element) fused likewise, beside the compound shapes clang doesn't fuse; leaves.c's shapes leave;
+pragma.c's file-scope `FP_CONTRACT ON` fuses under `-ffp-contract=off`; qualified.c's products of const, volatile and
+typedef's operands fuse; converted.c's products clang doesn't fuse written. `tape_test_driver_programs`'
+`tests/tape/selfhost/contraction-pragmas.c` has each pragma in its function and an `OFF` block, a `DEFAULT` block and
+the unit's products after them, fused or not as clang's.
 
 ## Smaller semantic gaps (#4591, #4601, #4642)
 

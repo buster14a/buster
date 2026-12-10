@@ -3566,6 +3566,9 @@ static __attribute__((noinline)) void tape_cc_binary_float(TapeCC* cc, uint32_t 
         {
             tape_x_rr(cc, op, a->reg, b->reg);
         }
+        // (The result's type before the product's mark, which keeps it: a qualified operand's, a const local's, would
+        // read as a conversion that ends the contraction, and the sum would neither fuse nor leave, #4252.)
+        a->type = type;
         if (token == TAPE_STAR)
         {
             cc->fma_at = at;
@@ -3582,7 +3585,6 @@ static __attribute__((noinline)) void tape_cc_binary_float(TapeCC* cc, uint32_t 
         }
         tape_cc_release(cc, b);
         cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
-        a->type = type;
     }
 }
 

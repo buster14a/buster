@@ -12997,6 +12997,9 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
         { "__builtin_flt_rounds under each rounding mode", "tests/tape/selfhost/flt-rounds.c", 1, INT64_C(1080) },
         { "ext_vector_type vectors initialized, written by subscript and combined", "tests/tape/selfhost/ext-vectors.c", 1, INT64_C(-8162332974805556565) },
         { "the same of another seed", "tests/tape/selfhost/ext-vectors.c", -7, INT64_C(-572432114575654221) },
+        { "contraction pragmas held to their block, products after an FP_CONTRACT OFF block fused again",
+          "tests/tape/selfhost/contraction-pragmas.c", 1, INT64_C(2032319700595113984) },
+        { "the same of another seed", "tests/tape/selfhost/contraction-pragmas.c", -7, INT64_C(-5435880059696119808) },
         { "the intrinsic headers' narrowing conversions, a conversion to fewer than 16 bytes widened by a shuffle with its zero",
           "tests/tape/selfhost/narrowing.c", 1, INT64_C(-336049520587696292) },
         { "the same of another seed", "tests/tape/selfhost/narrowing.c", -7, INT64_C(5008844954086590894) },
@@ -14041,9 +14044,9 @@ static bool tape_test_unreached(TapeTestPaths* paths, const char* tape_log)
 }
 
 // Contraction (#4451): on a target with FMA and contraction on, clang fuses a floating product and its sum. The path
-// fuses fused.c's and compound.c's shapes; leaves.c's it leaves (to the full pipeline, which fuses as clang does), as it does a unit
-// with a contraction pragma there; without FMA or contraction it writes each unfused, and converted.c's products clang
-// doesn't fuse. Each written run's result is clang 23.1's for the same options at -O0 (and under UBSan; at -O2 -fwrapv
+// fuses fused.c's and compound.c's shapes, pragma.c's in its pragma's scope and qualified.c's of a qualified or a typedef's
+// operand (#4252); leaves.c's it leaves (to the full pipeline, which fuses as clang does); without FMA or contraction
+// it writes each unfused, and converted.c's products clang doesn't fuse. Each written run's result is clang 23.1's for the same options at -O0 (and under UBSan; at -O2 -fwrapv
 // too with -ffp-contract=off). (The loader runs the FMA instructions: a host of the compiler has them.)
 static bool tape_test_contraction(TapeTestPaths* paths, const char* tape_log)
 {
@@ -14063,8 +14066,10 @@ static bool tape_test_contraction(TapeTestPaths* paths, const char* tape_log)
         { "tests/tape/contraction/compound.c", { "-march=znver5", "-ffp-contract=off" }, false, INT64_C(-4179340454199820145) },
         { "tests/tape/contraction/leaves.c", { "-O0", NULL }, false, 5 },
         { "tests/tape/contraction/leaves.c", { "-march=znver5", NULL }, true, 0 },
-        { "tests/tape/contraction/pragma.c", { "-O0", NULL }, false, 26 },
-        { "tests/tape/contraction/pragma.c", { "-march=znver5", "-ffp-contract=off" }, true, 0 },
+        { "tests/tape/contraction/pragma.c", { "-O0", NULL }, false, INT64_C(4481081629233643520) },
+        { "tests/tape/contraction/pragma.c", { "-march=znver5", "-ffp-contract=off" }, false, INT64_C(4481081629223157760) },
+        { "tests/tape/contraction/qualified.c", { "-O0", NULL }, false, INT64_C(-8358680908399640576) },
+        { "tests/tape/contraction/qualified.c", { "-march=znver5", NULL }, false, INT64_C(-8358681231193276416) },
         { "tests/tape/contraction/converted.c", { "-march=znver5", NULL }, false, 571 },
     };
     bool ok = true;

@@ -6662,13 +6662,15 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
 // operand's code follows). The marks last a statement; none is made where the target has no FMA, contraction is off
 // and no pragma may set it, or in code that isn't kept.
 
-// Whether clang may contract here: the unit's target has FMA, or the function's target attribute may give it; and the
-// unit's contraction is on, or a pragma may make it so.
+// Whether clang may contract here: the unit's target has FMA, or the function's target attribute may give it; and
+// contraction is on: the scope's pragma's (BUSTER_TAPE_FP_STATE_CONTRACT, #4252), or the unit's where none set it. (Off
+// and fast don't fuse at -O0.)
 static __attribute__((noinline, cold)) bool tape_cc_fma_contracts(TapeCC* cc)
 {
     const uint32_t unit = tape_cc_target_unit(cc);
+    const uint32_t contraction = (uint32_t)cc->bindings[BUSTER_TAPE_FP_SLOT].imm & BUSTER_TAPE_FP_STATE_CONTRACT;
     const bool fma = (unit & BUSTER_C_TAPE_FEATURE_FMA) != 0 || (cc->function_target & BUSTER_TAPE_TARGET_ATTRIBUTE) != 0;
-    const bool on = (unit & BUSTER_C_TAPE_FEATURE_CONTRACT) != 0 || cc->fma_pragma != 0;
+    const bool on = contraction == 0 ? (unit & BUSTER_C_TAPE_FEATURE_CONTRACT) != 0 : contraction == BUSTER_TAPE_FP_STATE_ON;
     return fma && on && cc->dead == 0;
 }
 
@@ -6721,8 +6723,8 @@ static bool tape_cc_fma_kept(const TapeCC* cc, uint32_t product, uint32_t other)
 }
 
 // Whether the product at `slot` is the last instruction made, its value where it made it, and the path can fuse there:
-// a scalar's, the unit's target with FMA (no target attribute's), no contraction pragma (whose scope the path doesn't
-// keep: one may turn contraction off), no evaluation method or runtime environment, and not the stream's variant,
+// a scalar's, the unit's target with FMA (no target attribute's), no evaluation method or runtime environment (a
+// contraction pragma's scope is the state's, #4252: tape_cc_fma_contracts), and not the stream's variant,
 // whose sink has the product already.
 static bool tape_cc_fma_last(TapeCC* cc, uint32_t slot)
 {
@@ -6735,7 +6737,7 @@ static bool tape_cc_fma_last(TapeCC* cc, uint32_t slot)
     return slot == cc->fma_slot && v->kind == TAPE_VALUE_XMM && v->reg == cc->fma_reg &&
            (uint32_t)(cc->cp - cc->text) == cc->fma_end && cc->compiled->reloc_counts[TAPE_SECTION_TEXT] == cc->fma_relocs_end &&
            tape_class_in(tape_cc_class(cc, v->type), BUSTER_TAPE_CLASSES_FLOAT) && (tape_cc_target_unit(cc) & BUSTER_C_TAPE_FEATURE_FMA) != 0 &&
-           (cc->function_target & BUSTER_TAPE_TARGET_ATTRIBUTE) == 0 && cc->fma_pragma == 0 && tape_cc_fp_eval(cc) == 0 && !tape_cc_fp_runtime(cc);
+           (cc->function_target & BUSTER_TAPE_TARGET_ATTRIBUTE) == 0 && tape_cc_fp_eval(cc) == 0 && !tape_cc_fp_runtime(cc);
 #endif
 }
 
@@ -6761,7 +6763,7 @@ static bool tape_cc_fma_again(TapeCC* cc, uint32_t slot)
     return sources && slot == cc->fma_slot && v->kind == TAPE_VALUE_XMM && v->reg == cc->fma_reg &&
            cc->seq_mods + cc->calls == cc->fma_effects && tape_class_in(tape_cc_class(cc, v->type), BUSTER_TAPE_CLASSES_FLOAT) &&
            (tape_cc_target_unit(cc) & BUSTER_C_TAPE_FEATURE_FMA) != 0 && (cc->function_target & BUSTER_TAPE_TARGET_ATTRIBUTE) == 0 &&
-           cc->fma_pragma == 0 && tape_cc_fp_eval(cc) == 0 && !tape_cc_fp_runtime(cc);
+           tape_cc_fp_eval(cc) == 0 && !tape_cc_fp_runtime(cc);
 #endif
 }
 

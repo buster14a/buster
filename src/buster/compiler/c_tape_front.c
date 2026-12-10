@@ -11541,7 +11541,9 @@ static __attribute__((noinline, cold)) void front_pragma_fp(TapeFront* F, const 
         ok = n <= 3;
         dropped = !on && !off;
         data = strcmp(second, "FENV_ACCESS") == 0 ? BUSTER_TAPE_FP_SET_ENV | (on ? BUSTER_TAPE_FP_ENV : 0u) : 0u;
-        data |= strcmp(second, "FP_CONTRACT") == 0 ? BUSTER_TAPE_FP_CONTRACT : 0u;
+        data |= strcmp(second, "FP_CONTRACT") == 0 ? BUSTER_TAPE_FP_CONTRACT | (on ? BUSTER_TAPE_FP_CONTRACT_ON : 0u) |
+                                                         (strcmp(word, "DEFAULT") == 0 ? BUSTER_TAPE_FP_CONTRACT_DEFAULT : 0u)
+                                                   : 0u;
     }
     else if (strcmp(first, "clang") == 0)
     {
@@ -11570,7 +11572,9 @@ static __attribute__((noinline, cold)) void front_pragma_fp(TapeFront* F, const 
             ok = ok && (seen & bit) == 0;
             seen |= bit;
             data |= exceptions ? BUSTER_TAPE_FP_SET_STRICT | (strict ? BUSTER_TAPE_FP_STRICT : 0u) : 0u;
-            data |= contract ? BUSTER_TAPE_FP_CONTRACT : 0u;
+            data |= contract ? BUSTER_TAPE_FP_CONTRACT | (strcmp(value, "on") == 0 ? BUSTER_TAPE_FP_CONTRACT_ON : 0u) |
+                                   (strcmp(value, "fast") == 0 ? BUSTER_TAPE_FP_CONTRACT_FAST : 0u)
+                             : 0u;
             data |= evaluation ? BUSTER_TAPE_FP_SET_EVAL | (wide ? BUSTER_TAPE_FP_EVAL_DOUBLE : 0u) | (extended ? BUSTER_TAPE_FP_EVAL_EXTENDED : 0u) : 0u;
         }
     }
@@ -11594,7 +11598,7 @@ static __attribute__((noinline, cold)) void front_pragma_fp(TapeFront* F, const 
         const bool pushing = (n == 6 && strcmp(words[1], "push") == 0) || (n == 8 && strcmp(words[2], "push") == 0);
         ok = shaped && (((push || pop) && n == 4) || ((except || (precise && !off)) && (on || off) && (n != 8 || pushing)));
         data = (except ? BUSTER_TAPE_FP_SET_STRICT | (on ? BUSTER_TAPE_FP_STRICT : 0u) : 0u) | (push || pushing ? BUSTER_TAPE_FP_PUSH : 0u) | (pop ? BUSTER_TAPE_FP_POP : 0u) |
-               (precise ? BUSTER_TAPE_FP_CONTRACT : 0u);
+               (precise ? BUSTER_TAPE_FP_CONTRACT | BUSTER_TAPE_FP_CONTRACT_ON : 0u);
     }
     if (!ok)
     {
