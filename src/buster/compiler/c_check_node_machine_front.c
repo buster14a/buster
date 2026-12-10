@@ -1427,7 +1427,7 @@ static bool node_front_literal(CheckInputReader* reader, uint32_t token, CheckLi
             {
                 escaped = escaped || bytes[i] == '\\';
             }
-            *result = check_literal_character(bytes, length, reader->pp->options.language.standard >= 2023, reader->types->char_unsigned);
+            *result = check_literal_character(bytes, length, reader->pp->options.language.standard >= 2023, reader->types->char_unsigned, reader->pp->options.predefines.short_wchar);
             plain = result->valid && !escaped && result->characters <= 1;
         }
         else

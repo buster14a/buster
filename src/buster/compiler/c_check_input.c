@@ -684,16 +684,16 @@ static const char* const check_input_messages[] =
     [CHECK_INPUT_MAIN] = "invalid declaration of 'main'",
 };
 
-// The type/action tables currently describe one C LP64 model: 32-bit wchar_t, x87 long double stored in 16 bytes, and
-// arithmetic evaluated in its source format, with plain char signed or unsigned as the options say
-// (TypeTable.char_unsigned). Refuse preprocessing options that advertise a different model before applying those fixed
-// tables to the source.
+// The type/action tables currently describe one C LP64 model: x87 long double stored in 16 bytes, and arithmetic
+// evaluated in its source format, with plain char signed or unsigned and wchar_t 16 or 32 bits as the options say
+// (TypeTable.char_unsigned, the predefines' short wchar_t). Refuse preprocessing options that advertise a different
+// model before applying those fixed tables to the source.
 static bool check_input_target_supported(const PPOptions* options)
 {
     const PredefinesOptions* target = &options->predefines;
     const bool source_evaluation = target->fp_eval_method == BUSTER_PREDEFINES_EVAL_SOURCE ||
                                    (target->fp_eval_method == BUSTER_PREDEFINES_EVAL_DEFAULT && predefines_eval_method(target) == 0);
-    return !options->assembly && !target->short_wchar && target->long_double == BUSTER_PREDEFINES_LONG_DOUBLE_80 && source_evaluation;
+    return !options->assembly && target->long_double == BUSTER_PREDEFINES_LONG_DOUBLE_80 && source_evaluation;
 }
 
 // CheckInputReader.enum_fixed: an enum without a fixed underlying type (or another tag), one with it whose enumerators
@@ -7969,8 +7969,8 @@ static __attribute__((noinline, cold)) CheckStringLiteral check_input_strings_ex
 {
     uint32_t open = 0;
     const bool pedantic = !check_input_assertion_message(reader, token, token + count, &open);
-    const CheckStringLiteral literal = pedantic ? check_literal_strings_extended(parts, count, reader->parser->language.standard >= 2023, reader->arena) :
-                                                 check_literal_strings_unevaluated(parts, count, reader->parser->language.standard >= 2023,
+    const CheckStringLiteral literal = pedantic ? check_literal_strings_extended(parts, count, reader->parser->language.standard >= 2023, reader->pp->options.predefines.short_wchar, reader->arena) :
+                                                 check_literal_strings_unevaluated(parts, count, reader->parser->language.standard >= 2023, reader->pp->options.predefines.short_wchar,
                                                                                   reader->scratch, reader->arena, NULL);
     reader->output->resource |= literal.resource;
     for (uint32_t i = 0; literal.valid && i < count; i += 1)
@@ -8059,7 +8059,7 @@ static const CheckInitString* check_input_string(CheckInputReader* reader, uint3
             CheckStringLiteral literal = { 0 };
             if (valid)
             {
-                literal = check_literal_strings_by(parts, count, parser->language.standard >= 2023, BUSTER_SCALAR_PATH(parser->options.scalar), reader->arena);
+                literal = check_literal_strings_by(parts, count, parser->language.standard >= 2023, BUSTER_SCALAR_PATH(parser->options.scalar), reader->pp->options.predefines.short_wchar, reader->arena);
                 reader->output->resource |= literal.resource;
                 valid = literal.valid;
                 // (Not a static assertion's message, an unevaluated string literal, whose escapes are the driver's:
@@ -8161,11 +8161,11 @@ static inline __attribute__((always_inline)) void check_input_literal(CheckInput
     {
         if (reader->parser->tokens.kinds[token] == PARSE_KIND_CHARACTER)
         {
-            *result = check_literal_character(bytes, length, reader->pp->options.language.standard >= 2023, reader->types->char_unsigned);
+            *result = check_literal_character(bytes, length, reader->pp->options.language.standard >= 2023, reader->types->char_unsigned, reader->pp->options.predefines.short_wchar);
             if (!result->valid)
             {
                 // clang's escapes the fast decoding refuses (#1447, check_input_unknown_escapes).
-                *result = check_literal_character_by(bytes, length, reader->pp->options.language.standard >= 2023, reader->types->char_unsigned, true);
+                *result = check_literal_character_by(bytes, length, reader->pp->options.language.standard >= 2023, reader->types->char_unsigned, true, reader->pp->options.predefines.short_wchar);
                 if (result->valid)
                 {
                     check_input_unknown_escapes(reader, token, bytes, length, true, true);
@@ -21767,7 +21767,9 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
         // The parser uses SEPARATOR for commas inside any parentheses. The enclosing delimiter distinguishes
         // expression commas from call/declaration separators; only separators inherit that fact from a parent.
         check_input_expression_commas(&reader);
-        if (parser->tokens.pragma_count != 0)
+        // With no pragma at all the pack pass still runs where -fpack-struct asks (#4251): it lays the initial
+        // packing's column every record samples.
+        if (parser->tokens.pragma_count != 0 || predefines_pack_struct(&reader.pp->options.predefines) != 0)
         {
             uint8_t* handled = arena_push_array(scratch, parser->tokens.pragma_count, sizeof(uint8_t), 1);
             // Argument errors stop at the pragma. Placement/conflict errors stop after the annotated statement.

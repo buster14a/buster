@@ -113,7 +113,7 @@ before this path is tried.
 The driver's gate (`tape_eligible` in `check_driver_command`) names the options that send a command to the full
 pipeline before this path is tried; #4251 takes them out a row at a time. It doesn't name the options
 `check_request_refusal` refuses wherever code is emitted, by either path: the sanitizers, coverage, OpenMP,
-`-fblocks`, `-ffunction-sections`, `-fdata-sections`, `-fshort-enums`, `-fpack-struct` and `-fshort-wchar`. Nor
+`-fblocks`, `-ffunction-sections`, `-fdata-sections` and an invalid `-fpack-struct=` value. Nor
 `-fno-omit-frame-pointer` and `-mno-omit-leaf-frame-pointer`: the path's every function begins with `push rbp;
 mov rbp, rsp` (`tape_cc_function`), which is what they ask. `test-tape`'s `tape_test_gate_options` holds both: the
 refused options' commands write nothing and log no reason, and a frame pointer's command is the path's, each
@@ -155,6 +155,18 @@ is made direct at the definition, off the common path); a use before the definit
 stays a GOT load, which the link relaxes. `-S` prints a common symbol as `.comm` (`c_tape_assembly.c`). `test-tape`'s
 `tape_test_layout_options` reads each symbol's section and visibility under six combinations and runs each program;
 its loader places common symbols and relaxes `REX_GOTPCRELX` loads, as a link does.
+
+`-fshort-enums`, `-fpack-struct[=N]` and `-fshort-wchar` are the path's and the full pipeline's (#4251).
+Under `-fshort-enums` an enum's underlying type is the smallest integer type over its enumerators, as a packed
+enum's is. `-fpack-struct` (1 bare, else N) caps every record's field alignment: it is `#pragma pack`'s initial
+value on both paths, so a pop and a bare `#pragma pack()` reset return to it, as clang's do; the last
+`-fpack-struct=N` decides over any bare spellings around it, as clang's driver takes it. A value that isn't a
+power of two is refused by name (both pipelines lay out by log2 alignments; clang caps at any N). Under
+`-fshort-wchar` `wchar_t` is an unsigned short (the predefines' `__WCHAR_TYPE__` says it to headers' typedefs)
+and so are `L'x'`'s type and `L"..."`'s units; a wide character past 16 bits leaves the path for the full
+pipeline's error. The tape front starts at the packing and the generator's enum, string and character typing
+read the options (`CTapeRequest.short_enums`, `pack_struct`, `short_wchar`). `test-tape`'s `tape_test_abi_layout`
+runs a program that weighs each layout the three move, under nine combinations, against clang's values.
 
 `-fcf-protection` is the path's (#4251). With branch's protection every function begins with `endbr64` (clang leaves
 it out of a static function whose address isn't taken, which a one-pass compile doesn't know before the unit's end),

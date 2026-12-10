@@ -364,7 +364,7 @@ static String8 check_warning_string_value(const Parser* parser, Preprocessor* pp
 {
     const String8 spelling = check_warning_string_spelling(parser, pp, token, scratch);
     const CheckStringPart part = { .bytes = (const uint8_t*)spelling.pointer, .length = spelling.length };
-    const CheckStringLiteral decoded = spelling.length != 0 ? check_literal_strings(&part, 1, pp->options.language.standard >= 2023, scratch) :
+    const CheckStringLiteral decoded = spelling.length != 0 ? check_literal_strings(&part, 1, pp->options.language.standard >= 2023, pp->options.predefines.short_wchar, scratch) :
                                                              (CheckStringLiteral){ 0 };
     return decoded.valid && decoded.byte_count != 0 ? (String8){ (char*)decoded.bytes, decoded.byte_count - 1 } : (String8){ 0 };
 }
@@ -387,11 +387,11 @@ static String8 check_warning_strings_value_by(const Parser* parser, Preprocessor
         parts[i - token] = (CheckStringPart){ .bytes = (const uint8_t*)spelling.pointer, .length = spelling.length };
         valid = spelling.length != 0;
     }
-    CheckStringLiteral decoded = valid ? check_literal_strings(parts, end - token, pp->options.language.standard >= 2023, scratch) : (CheckStringLiteral){ 0 };
+    CheckStringLiteral decoded = valid ? check_literal_strings(parts, end - token, pp->options.language.standard >= 2023, pp->options.predefines.short_wchar, scratch) : (CheckStringLiteral){ 0 };
     bool repaired = false;
     if (valid && !decoded.valid && !decoded.resource)
     {
-        decoded = check_literal_strings_unevaluated(parts, end - token, pp->options.language.standard >= 2023, scratch, scratch, &repaired);
+        decoded = check_literal_strings_unevaluated(parts, end - token, pp->options.language.standard >= 2023, pp->options.predefines.short_wchar, scratch, scratch, &repaired);
     }
     if (recovered != NULL)
     {
