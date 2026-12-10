@@ -1,0 +1,3 @@
+%d/structure.c:1:2: warning: null character ignored [-Wnull-character]
+%d/structure.c:1:7: warning: null character(s) preserved in string literal [-Wnull-character]
+%d/structure.c:1:13: warning: null character(s) preserved in char literal [-Wnull-character]
