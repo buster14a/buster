@@ -1589,6 +1589,20 @@ is one test where the code is hot, without a branch inside, and a cold function 
   finds in the body (`-Wtautological-pointer-compare`, `-Wpointer-bool-conversion`), both wider than clang, which
   speaks at a use the path doesn't follow. Wider too: nonnull on a pointer to a function, and noreturn on a deeper
   pointer to one. glibc's extern inline definitions of its nonnull functions leave already, for `gnu_inline`.
+- **Attributes' arguments and more subjects** (#4717): weak, const, pure, noreturn, used, always_inline, nodebug,
+  may_alias and cdecl take no arguments; mode one identifier; error, warning and target one string (adjacent
+  literals joined), deprecated up to two, unavailable and warn_unused_result up to one (`tape_cc_attribute_strings`);
+  malloc with a deallocator leaves (wider under `-w`, where clang ignores `malloc(free)` but refuses one that is no
+  function); and two aliases on one declaration. An alias on a typedef, a block's object, a member or a parameter
+  leaves (`tape_cc_declaration_aliased`, and the parameter's and member's one test), as does one whose type isn't its
+  aliasee's at the unit's end (`tape_cc_aliases_end`, -Wattribute-alias; wider where clang's lowered types agree). A
+  format attribute on a pointer to a function or a typedef of a function's type is checked against that function's
+  parameters, and a vector of an enum leaves. The subjects grow by `TAPE_SUBJECT_MEMBER` and `_PARAMETER`: weak on a
+  member, a typedef or a tag, visibility on a typedef, and warn_unused_result on anything but a function, a
+  function's pointer or a typedef are -Wignored-attributes'. noescape leaves where warnings are on (wider: the path
+  doesn't tell a pointer parameter's from another's), as returns_nonnull does anywhere (#4730's), and GNU's spelling
+  of nodiscard and maybe_unused, which clang doesn't know, is -Wunknown-attributes'.
+  `tape_test_attributes` compiles each of the issue's lines alone and the forms the path writes with clang's results.
 - **Vector builtins** (#4298): `__builtin_shufflevector`'s two operands of one element type (their sizes already
   checked), and each selector an integer constant of a type that holds it, from -1 (a don't-care lane) to 2n - 1, or
   unsigned from 0 to 2n - 1; the check runs before both the four-lane route and the generic one. The path takes the

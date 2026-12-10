@@ -12114,6 +12114,88 @@ static bool tape_test_library_builtins(TapeTestPaths* paths, const char* tape_lo
     return ok;
 }
 
+// Attributes (#4717): arguments to an attribute that takes none, a mode that isn't one identifier, an alias on what
+// isn't a function or a global variable, two aliases, a format attribute's indices past a function pointer's or a
+// typedef's parameters, a vector of an enum, string attributes given other arguments, malloc's deallocator, and the
+// attributes clang ignores with -Wignored-attributes or -Wattribute-alias or doesn't know as GNU's (each line of the
+// issue's alone) leave the path. The forms beside them are the path's, with clang's result.
+static bool tape_test_attributes(TapeTestPaths* paths, const char* tape_log)
+{
+    static const struct
+    {
+        const char* source;
+        int64_t result;         // run(5), where the path writes the unit; -1: the unit leaves
+    } cases[] = {
+        { "int x __attribute__((weak(1)));\n", -1 },
+        { "int f(void) __attribute__((const(1)));\n", -1 },
+        { "int g(void) __attribute__((pure(1)));\n", -1 },
+        { "void h(void) __attribute__((noreturn(1)));\n", -1 },
+        { "static int u __attribute__((used(1)));\n", -1 },
+        { "int f(void) __attribute__((always_inline(1)));\n", -1 },
+        { "int f(void) __attribute__((nodebug(1)));\n", -1 },
+        { "typedef int A __attribute__((mode));\n", -1 },
+        { "typedef int B __attribute__((mode(8)));\n", -1 },
+        { "typedef int C __attribute__((mode(\"DI\")));\n", -1 },
+        { "typedef int D __attribute__((mode(DI, SI)));\n", -1 },
+        { "int y; void f(void) { int x __attribute__((alias(\"y\"))); }\n", -1 },
+        { "int y; void g(int x __attribute__((alias(\"y\"))));\n", -1 },
+        { "int y; typedef int T __attribute__((alias(\"y\")));\n", -1 },
+        { "int y; struct S { int a __attribute__((alias(\"y\"))); };\n", -1 },
+        { "int g(void) { return 0; } int h(void) { return 0; } int f(void) __attribute__((alias(\"g\"), alias(\"h\")));\n", -1 },
+        { "int g(void) { return 0; } long f(int) __attribute__((alias(\"g\")));\n", -1 },
+        { "int (*p)(const char *, ...) __attribute__((format(printf, 3, 4)));\n", -1 },
+        { "typedef int F(const char *, ...) __attribute__((format(printf, 3, 4)));\n", -1 },
+        { "enum E { A }; typedef enum E V __attribute__((vector_size(16)));\n", -1 },
+        { "void f(void) __attribute__((error(5)));\n", -1 },
+        { "void f(void) __attribute__((error));\n", -1 },
+        { "int f(void) __attribute__((deprecated(1)));\n", -1 },
+        { "int f(void) __attribute__((target(\"avx2\", \"sse4.2\")));\n", -1 },
+        { "void *g(void) __attribute__((malloc(5)));\n", -1 },
+        { "struct S { int a __attribute__((weak)); };\n", -1 },
+        { "struct S { int a; } __attribute__((weak));\n", -1 },
+        { "enum E { A } __attribute__((weak));\n", -1 },
+        { "int *x __attribute__((returns_nonnull));\n", -1 },
+        { "int f(void) __attribute__((returns_nonnull));\n", -1 },
+        { "int *y __attribute__((noescape));\n", -1 },
+        { "void f(int a __attribute__((noescape)));\n", -1 },
+        { "typedef int T __attribute__((visibility(\"hidden\")));\n", -1 },
+        { "int z __attribute__((warn_unused_result));\n", -1 },
+        { "int f(void) __attribute__((nodiscard));\n", -1 },
+        { "int f(void) __attribute__((deprecated(\"use run\")));\nlong run(long x) { return x + 1; }\n", 6 },
+        { "typedef int I __attribute__((mode(DI)));\nlong run(long x) { I v = (I)x; return (long)sizeof(v) + x; }\n", 13 },
+        { "static int (*p)(const char *, ...) __attribute__((format(printf, 1, 2)));\nlong run(long x) { return x + (p == 0); }\n", 6 },
+        { "long h(long x) { return x + 3; }\nlong a(long) __attribute__((alias(\"h\")));\nlong run(long x) { return a(x); }\n", 8 },
+        { "long b(void);\nlong d() { return 4; }\nextern __typeof(d) b __attribute__((weak, alias(\"d\")));\nlong run(long x) { return x + b(); }\n", 9 },
+        { "void *m(void) __attribute__((malloc));\nlong run(long x) { return x + 7; }\n", 12 },
+        { "static int s __attribute__((visibility(\"hidden\"), used)) = 4;\nlong run(long x) { return x + s; }\n", 9 },
+    };
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[8] = { (char*)"buster", (char*)"-c", paths->source, (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        const int status = tape_test_write(paths->source, cases[i].source, strlen(cases[i].source)) ? tape_test_driver_quiet(arguments, 5, tape_log) : -1;
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool has_reason = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &has_reason);
+        bool passed = cases[i].result < 0 ? !by_tape && lines == 1u : status == 0 && by_tape && lines == 0;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: attributes, %s: status %d, the object %s, %u lines of the tape path's reasons\n", cases[i].source, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines);
+        }
+        if (passed && cases[i].result >= 0)
+        {
+            passed = tape_test_call(object, size, cases[i].source, 5, cases[i].result);
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    return ok;
+}
+
 // A u8 string literal's type (#4591): char's array before C23 and unsigned char's in C23, clang's. Each unit is
 // compiled with -std=c17 and -std=c23 and is written by the path, its result clang 23.1's at -O0, at -O2 -fwrapv and
 // under UBSan, or leaves for the reason given (C23's -Wpointer-sign of a u8 literal for a pointer to char).
@@ -16158,6 +16240,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_cpu_supports(&paths, tape_log);
         driver = driver && tape_test_no_builtin(&paths, tape_log);
         driver = driver && tape_test_library_builtins(&paths, tape_log);
+        driver = driver && tape_test_attributes(&paths, tape_log);
         driver = driver && tape_test_utf8_strings(&paths, tape_log);
         driver = driver && tape_test_literals(&paths, tape_log);
         driver = driver && tape_test_unreached(&paths, tape_log);
