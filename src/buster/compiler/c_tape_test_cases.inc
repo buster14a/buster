@@ -5,6 +5,18 @@
         .source = "#define E\n#define A\n#if defined(A) E && defined A E\nlong a = 10;\n#else\nlong a = 20;\n#endif\nlong run(long x)\n{\n    long r = 1;\n#if 0\n    r = 3;\n#else/* after */\n    r = 1;\n#endif\n    return a + r + x;\n}\n",
     },
     {
+        .name = "a wide literal whose prefix ends a front segment: the literal is the stopped call's (#4677)",
+        .argument = 5,
+        .expected = 103,
+        .source_path = "tests/tape/literal-prefix/segment-end.c",
+    },
+    {
+        .name = "CR LF line ends with a line comment, a directive and __LINE__: no lone carriage return, the path's (#4689)",
+        .argument = 5,
+        .expected = 610,
+        .source = "long run(long x)\r\n{\r\n    long r = x; // a comment\r\n#define TWO 2\r\n    r = r * TWO;\r\n    return r + __LINE__ * 100;\r\n}\r\n",
+    },
+    {
         .name = "__PRETTY_FUNCTION__ of a definition without a prototype after a declaration with one: clang's `()` (#4601)",
         .argument = 5,
         .expected = 15,
