@@ -189,7 +189,7 @@ or `test-preprocessor --tables path...`:
   expectations outside the checkout. A later in-process run reloads its data;
   it cannot reuse the previous root's catalog or digest cache.
 
-- without files, the 437 built-in cases (`pp_test_cases`), runtime data
+- without files, the 438 built-in cases (`pp_test_cases`), runtime data
   (#2053): `tests/preprocessor/cases/catalog.tsv` (`buster-fixtures v1
   preprocessor-cases`: ID, STANDARD, FLAGS, OPTIONS and NAME a line; FLAGS
   `fails`, `warnings=N`, `errors=N`, `other`, `markers` and `files=TREE`)
