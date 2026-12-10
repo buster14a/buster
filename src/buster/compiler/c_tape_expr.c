@@ -7278,6 +7278,12 @@ static bool tape_cc_same_literal(const TapeSectionBytes* section, TapeLiteralSlo
 // borrows the end of the section as scratch and releases it again, so its bytes never enter this table.
 static uint32_t tape_cc_store_literal(TapeCC* cc, const uint8_t* bytes, uint32_t length, bool persistent)
 {
+    // An embedded NUL would be split by a merging linker (#4849): such a literal is the full pipeline's, which
+    // places it outside the mergeable strings section.
+    if (memchr(bytes, 0, length) != NULL)
+    {
+        tape_cc_bail(cc, "a string literal with an embedded NUL");
+    }
     TapeSectionBytes* const section = cc->compiled->sections + TAPE_SECTION_STRINGS;
     const uint32_t size = length + 1u;
     uint32_t offset = (uint32_t)section->used;

@@ -13065,8 +13065,16 @@ static bool tape_test_object_details(const TapeTestPaths* paths, const char* tap
         }
     }
     protected = protected && tape_test_named_symbols(object, size, "mutable_pointer", &symbol) == 1u && symbol.st_shndx != relro;
+    uint32_t strings_index = 0;
+    Elf64_Shdr strings_section;
+    const bool merged = ok && tape_test_named_sections(object, size, ".rodata.str1.1", &strings_index, &strings_section) == 1u &&
+                        strings_section.sh_flags == (SHF_ALLOC | SHF_MERGE | SHF_STRINGS) && strings_section.sh_entsize == 1;
+    if (ok && !merged)
+    {
+        fprintf(stderr, "test-tape: object details: .rodata.str1.1 isn't SHF_MERGE|SHF_STRINGS with entsize 1\n");
+    }
     free(object);
-    ok = ok && file && visible && protected;
+    ok = ok && file && visible && protected && merged;
     // -g: the compile unit's abbreviation names DW_AT_addr_base (0x73) before DW_AT_low_pc (0x11).
     arguments[5] = (char*)"-g";
     (void)unlink(paths->object);

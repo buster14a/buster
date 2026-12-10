@@ -606,9 +606,10 @@ static const TapeElfSection tape_elf_sections[TAPE_ELF_SECTIONS_PATCH] = {
     [TAPE_ELF_RELA_TEXT] = { ".rela.text", SHT_RELA, SHF_INFO_LINK, 8, 24 },
     [TAPE_ELF_RODATA] = { ".rodata", SHT_PROGBITS, SHF_ALLOC, 16, 0 },
     [TAPE_ELF_RELA_RODATA] = { ".rela.rodata", SHT_RELA, SHF_INFO_LINK, 8, 24 },
-    // Not SHF_MERGE: code names a literal by this section's symbol and an offset, which a linker that merges the
-    // section's strings would read as a place inside one of them.
-    [TAPE_ELF_STRINGS] = { ".rodata.str1.1", SHT_PROGBITS, SHF_ALLOC, 1, 0 },
+    // SHF_MERGE|SHF_STRINGS (#4849), as full pipeline and clang write it: identical literals (and suffixes) merge
+    // across objects at link time. A literal with an embedded NUL leaves the path instead (tape_cc_store_literal),
+    // as a merging linker would split it there.
+    [TAPE_ELF_STRINGS] = { ".rodata.str1.1", SHT_PROGBITS, SHF_ALLOC | SHF_MERGE | SHF_STRINGS, 1, 1 },
     [TAPE_ELF_DATA] = { ".data", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, 16, 0 },
     [TAPE_ELF_RELA_DATA] = { ".rela.data", SHT_RELA, SHF_INFO_LINK, 8, 24 },
     [TAPE_ELF_RELRO] = { ".data.rel.ro", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, 16, 0 },
