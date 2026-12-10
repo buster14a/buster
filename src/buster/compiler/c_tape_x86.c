@@ -1114,6 +1114,7 @@ struct TapeCC
     uint32_t row_cache_mcount;
     uint32_t row_cache_stride;
     bool row_cache_ok;
+    bool row_cache_all_scalar;
     TapeRowField row_cache_fields[64];
     // Hints' operands open (#4207): __builtin_assume's, and __builtin_expect's second argument. Their code isn't kept
     // (cc->dead counts them), but the diagnostics take them as evaluated, as clang's do; an effect there leaves

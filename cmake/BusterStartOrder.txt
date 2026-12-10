@@ -307,6 +307,7 @@ c_tape.c tape_cc_arith_reg
 c_tape.c tape_x_rb_slow
 c_tape.c tape_cc_copy_record
 c_tape.c tape_cc_init_row_decode_scalar
+c_tape.c tape_cc_init_struct_rows_2d
 c_tape.c tape_cc_census_greatest
 c_tape.c tape_cc_binary_designators
 c_tape.c tape_cc_float_negate

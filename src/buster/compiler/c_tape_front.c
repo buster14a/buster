@@ -2998,7 +2998,7 @@ struct FrontRun
 // Plain blocks from `run->at`, as many as follow each other until the sink has `budget` tokens: handles line comments
 // and regular `/* ... */` block comments (both single-block and multi-line 128B warp) inline without exiting to
 // front_lex_core (#3743); stops on events outside comments, digraphs, extended numbers, or overlapping punctuators.
-static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontSink* sink, FrontRun* run, uint32_t budget)
+static __attribute__((noinline, aligned(64))) void front_lex_plain(const TapeFront* F, FrontSink* sink, FrontRun* run, uint32_t budget)
 {
     const uint8_t* const text = F->text;
     uint8_t* const kinds = sink->kinds;
@@ -3427,7 +3427,7 @@ static inline __attribute__((always_inline)) uint8_t front_lex_names_text_impl(T
     return kinds_or;
 }
 
-static __attribute__((noinline)) uint8_t front_lex_names_text_hits(TapeFront* F, FrontSink* sink, uint32_t name_tokens)
+static __attribute__((noinline, aligned(64))) uint8_t front_lex_names_text_hits(TapeFront* F, FrontSink* sink, uint32_t name_tokens)
 {
     return front_lex_names_text_impl(F, sink, name_tokens, true);
 }
@@ -19683,7 +19683,7 @@ static inline __attribute__((always_inline)) void front_resolve(TapeFront* F)
 // The window's new tokens after its first `kept` (tape->count), to the refill's target or the unit's end, and the
 // padding after them: tape_refill's, and each window of a front on a thread of its own (c_tape_pipe.c), whose windows
 // keep nothing.
-static __attribute__((noinline)) void front_window_fill(TapeFront* F, uint32_t kept)
+static __attribute__((noinline, aligned(64))) void front_window_fill(TapeFront* F, uint32_t kept)
 {
     Tape* const tape = F->tape;
     F->fill_tokens = tape->tokens;
