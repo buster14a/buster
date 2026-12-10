@@ -101,12 +101,12 @@ static bool tape_test_linked(const TapeTestPaths* paths)
         { "aligned typedef record", "tests/tape/linked/aligned-typedef-caller.c", "tests/tape/linked/aligned-typedef-callee.c" },
         { "128-bit integer", "tests/tape/linked/int128-caller.c", "tests/tape/linked/int128-callee.c" },
         { "__float128", "tests/tape/linked/float128-caller.c", "tests/tape/linked/float128-callee.c" },
+        { "a conditional's object after a narrower first arm", "tests/tape/linked/object-arms-caller.c", "tests/tape/linked/object-arms-callee.c" },
         { "128-bit values", "tests/tape/linked/wide-caller.c", "tests/tape/linked/wide-callee.c" },
         { "sections and constructors", "tests/tape/linked/structors-caller.c", "tests/tape/linked/structors-callee.c" },
         { "record classes", "tests/tape/linked/record-classes-caller.c", "tests/tape/linked/record-classes-callee.c" },
         { "packed records", "tests/tape/linked/packed-records-caller.c", "tests/tape/linked/packed-records-callee.c" },
         { "preserve_most", "tests/tape/linked/preserve-most-caller.c", "tests/tape/linked/preserve-most-callee.c" },
-        { "a conditional's object after a narrower first arm", "tests/tape/linked/object-arms-caller.c", "tests/tape/linked/object-arms-callee.c" },
     };
     for (uint32_t program = 0; program < sizeof(programs) / sizeof(programs[0]) && ok; program += 1)
     {
