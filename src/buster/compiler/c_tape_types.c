@@ -109,7 +109,7 @@ static __attribute__((noinline)) void tape_cc_refill(TapeCC* cc)
     {
         cc->seq_start -= keep;
     }
-    if (__builtin_expect(cc->arena->spans == NULL && cc->arena->huge, 0))
+    if (__builtin_expect(cc->arena->spans == NULL && cc->arena->huge && tape->pipe == NULL, 0))
     {
         if ((cc->sec_huge_mask & (1u << 8)) == 0 && tape->names != NULL && tape->names->count >= 98304u)
         {
