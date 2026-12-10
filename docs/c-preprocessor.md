@@ -398,7 +398,17 @@ makes its own; with one, the units and lanes that share it read each file once
     first-character channels (the same instructions), and without `//` comments
     its line-comment marks are empty (`docs/c-lexer.md`). clang compiles c89
     otherwise: there `//` starts a comment, with a warning, but for a `//*`
-    before a file's first line comment, which is `/` and a block comment.
+    before a file's first line comment, which is `/` and a block comment. That
+    warning (#4791, clang's `ext_line_comment` in `-Wcomment`, which `-Wall`,
+    `-Wmost`, `-pedantic` and `-Wcomment` give and `-Wextra` alone does not)
+    is carried as a `BUSTER_PP_LINE_COMMENT` raw error at the token after the
+    file's first `//` (`PPFileData.line_comment`), read once an inclusion
+    where that token, or a range spanning the comment on its token's line, is
+    read actively (`pp_read_raw_errors`); a skipped range that spans it takes
+    it silently, as clang's raw lexer does, and the file's end gives it where
+    no token follows (`#endif // GUARD`). The tape front leaves a c89 or C94
+    file with a `//` to the full pipeline where the warning is given
+    (`BUSTER_PP_TAPE_LINE_COMMENT`).
   - Digit separators are C23's. Before it, a `'` ends a pp-number and starts a
     character constant: clang lexes `1'000` as `1` and the unterminated
     `'000`. The lexer does that itself with `C_TOKENIZER_NO_DIGIT_SEPARATORS`,
@@ -3590,10 +3600,10 @@ spellings alone would miss this change (#272).
   `-fno-gnu-inline-asm` and the other options that change clang's answers
   (#281's item 5) don't change ours.
 - c89 and C94's `//` comments, which a compile lexes as clang's compiler does
-  (`C_TOKENIZER_LATE_LINE_COMMENTS`, #4751), have no `-pedantic` warning yet
-  (clang's `-Wcomment` extension "// comments are not allowed in this
-  language", once a file at its first one, none where that one is in a skipped
-  group).
+  (`C_TOKENIZER_LATE_LINE_COMMENTS`, #4751), warn as clang's `-Wcomment`
+  extension does (#4791), but for a first `//` on an `#error` or
+  `#warning` line, whose text clang gathers without lexing the comment: ours
+  warns there, clang at a file's next `//` there is none before.
 - `#embed`'s line is expanded whole before its parameters are read, where clang
   expands it as it reads each one. The difference shows in one corner:
   `__has_include` and `__has_embed` inside `limit(...)` or `clang::offset(...)`

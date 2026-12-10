@@ -2356,11 +2356,85 @@ static __attribute__((noinline, cold)) bool tape_cc_tail_call(TapeCC* cc, TapeVa
     return jumped;
 }
 
+
+// A call of the library's fabs, fabsf or fabsl where it is the builtin (#4732): clang emits no call at -O0 either (its
+// llvm.fabs), so a unit that names them needs no libm. The function is the library's: an external declaration of no
+// asm label the unit doesn't define, prototyped as the library's; its argument converted to the parameter's type as
+// a call's is, then its sign cleared (__builtin_fabs's code, x87's fabs for a long double). False, and nothing made,
+// where the call stays one.
+static __attribute__((noinline, cold)) bool tape_cc_absolute_inline(TapeCC* cc, TapeValue* callee, TapeValue* args, uint32_t argc)
+{
+    bool inlined = false;
+    const TapeObjSym* const symbol = cc->compiled->syms + callee->sym;
+    const uint32_t function_type = symbol->type;
+    if (argc == 1u && callee->kind == TAPE_VALUE_GLOBAL && (symbol->flags & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_DEFINED)) == 0 && symbol->ident != 0 && symbol->name == 0 &&
+        tape_cc_class(cc, function_type) == TAPE_CLASS_FUNCTION)
+    {
+        const TapeType* const function = cc->types + (function_type >> BUSTER_TAPE_TYPE_SHIFT);
+        const char* const text = tape_ident_text(cc->tape->names, symbol->ident);
+        const uint32_t length = tape_ident_length(cc->tape->names, symbol->ident);
+        const uint32_t cls = length == 4u && memcmp(text, "fabs", 4) == 0    ? TAPE_CLASS_F64
+                             : length == 5u && memcmp(text, "fabsf", 5) == 0 ? TAPE_CLASS_F32
+                             : length == 5u && memcmp(text, "fabsl", 5) == 0 ? TAPE_CLASS_F80
+                                                                             : TAPE_CLASS_VOID;
+        const bool prototyped = cls != TAPE_CLASS_VOID && function->count == 1u && (function->flags & (BUSTER_TAPE_TYPE_OLD_STYLE | BUSTER_TAPE_TYPE_VARIADIC)) == 0 &&
+                                tape_cc_class(cc, function->inner) == cls && tape_cc_class(cc, cc->params[function->first]) == cls;
+        const uint32_t from = prototyped ? tape_cc_decay(cc, args) : TAPE_CLASS_VOID;
+        if (prototyped && tape_class_in(from, BUSTER_TAPE_CLASSES_ARITHMETIC | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80)) && !tape_class_in(from, BUSTER_TAPE_CLASSES_COMPLEX))
+        {
+            const uint32_t type = cc->params[function->first];
+            if (from != cls)
+            {
+                tape_cc_convert(cc, args, from, type);
+            }
+            args->type = type;
+            TapeValue result;
+            if (cls == TAPE_CLASS_F80)
+            {
+                tape_cc_f80_push(cc, args, TAPE_CLASS_F80);
+                tape_x_x87(cc, 0xd9, 0xe1);
+                tape_cc_f80_pop_temp(cc, args);
+                result = args[0];
+                result.type = function->inner;
+                args[0].kind = TAPE_VALUE_VOID;
+            }
+            else
+            {
+                result = tape_cc_builtin_classify(cc, cls == TAPE_CLASS_F64 ? CBUILTIN_FABS : CBUILTIN_FABSF, args, 1u);
+                result.type = function->inner;
+            }
+            if (args[0].kind != TAPE_VALUE_VOID)
+            {
+                tape_cc_discard(cc, args);
+            }
+            cc->vtop = callee;
+            *callee = result;
+            inlined = cc->bail == NULL;
+        }
+    }
+    return inlined;
+}
+
+// A call of an always_inline C99 inline definition's name (#4700): its body's, the unit's own local function. clang
+// inlines every such call, at -O0 too, so its object has no reference to the name, which no other unit need define;
+// the name's address stays the external one's, as clang's.
+static __attribute__((noinline, cold)) void tape_cc_always_inline_callee(TapeCC* cc, TapeValue* callee)
+{
+    for (uint32_t i = 0; i < cc->always_inline_count; i += 1)
+    {
+        callee->sym = cc->always_inline_pairs[2u * i] == callee->sym ? cc->always_inline_pairs[2u * i + 1u] : callee->sym;
+    }
+}
+
 static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
 {
     TapeOp* const op = cc->otop;
     cc->otop = op - 1;
     TapeValue* const callee = cc->values + op->a;
+    if (__builtin_expect(cc->always_inline_count != 0, 0) && callee->kind == TAPE_VALUE_GLOBAL)
+    {
+        tape_cc_always_inline_callee(cc, callee);
+    }
     // A library builtin's function's name (#4253), which its call's checks read.
     const char* named = NULL;
     cc->calls += 1;
@@ -2417,6 +2491,10 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
         if ((calls & (BUSTER_TAPE_CALL_FORMAT | BUSTER_TAPE_CALL_DEPRECATED | BUSTER_TAPE_CALL_ABS)) != 0)
         {
             tape_cc_format_check(cc, callee->sym, args, argc, named);
+        }
+        if ((calls & BUSTER_TAPE_CALL_ABS) != 0 && cc->vtop->kind != TAPE_VALUE_FLAGS && tape_cc_absolute_inline(cc, callee, args, argc))
+        {
+            return;
         }
     }
     if (__builtin_expect(cc->dead != 0, 0))
@@ -7320,13 +7398,59 @@ static __attribute__((noinline, cold)) void tape_cc_name_operand(TapeCC* cc, con
 // __PRETTY_FUNCTION__'s signature, spelled from the definition's tokens (#4345).
 #include "buster/compiler/c_tape_pretty.c"
 
-// A thread-local object's binding made its address: its offset from the thread pointer, from the GOT (initial-exec,
-// which a linker relaxes to the offset itself in an executable), plus the thread pointer.
+// A thread-local object's binding made its address. Without -fPIC: its offset from the thread pointer, from the GOT
+// (initial-exec, which a linker relaxes to the offset itself in an executable), plus the thread pointer. With -fPIC or
+// -fpic (#4702): general-dynamic, clang's and the full pipeline's, the sequence a linker relaxes in an executable:
+// `data16 lea x@tlsgd(%rip), %rdi` and `data16 data16 rex.W call __tls_get_addr@PLT`, the expression's live registers
+// saved around the call as for libgcc's helpers. Initial-exec would mark a library's TLS static (DF_STATIC_TLS), which
+// glibc's dlopen refuses once it doesn't fit the static block's surplus.
+static __attribute__((noinline, cold)) void tape_cc_tls_dynamic(TapeCC* cc, TapeValue* v)
+{
+    if (BUSTER_TAPE_STREAM)
+    {
+        tape_cc_bail(cc, "a thread-local object under -fPIC, whose call the typed stream doesn't carry");
+    }
+    else
+    {
+        int32_t saves[32];
+        const uint32_t live = tape_cc_wide_save(cc, saves);
+        uint8_t* const p = cc->cp;
+        static const uint8_t lea[4] = { 0x66, 0x48, 0x8d, 0x3d };
+        memcpy(p, lea, 4);
+        memset(p + 4, 0, 4);
+        p[8] = 0x66;
+        p[9] = 0x66;
+        p[10] = 0x48;
+        cc->cp = p + 11;
+        if (cc->dead == 0)
+        {
+            tape_object_reloc(cc->compiled, TAPE_SECTION_TEXT, (uint64_t)(p + 4 - cc->text), v->sym, -4, R_X86_64_TLSGD);
+        }
+        tape_cc_wide_call(cc, TAPE_TLS_GET_ADDR);
+        // (The address in rax, kept in a register no saved value had.)
+        const uint32_t reg = tape_cc_gp_alloc(cc);
+        if (reg != TAPE_RAX)
+        {
+            tape_x_rr(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_RAX, reg);
+        }
+        tape_cc_wide_call_end(cc, live, saves);
+        v->kind = TAPE_VALUE_IND;
+        v->reg = (uint8_t)reg;
+        v->index = 0;
+        v->disp = 0;
+        v->sym = 0;
+    }
+}
+
 static __attribute__((noinline, cold)) void tape_cc_tls_address(TapeCC* cc, TapeValue* v)
 {
     if (cc->constant != 0)
     {
         tape_cc_bail(cc, "a thread-local object's address where a constant is needed");
+    }
+    else if (cc->library)
+    {
+        tape_cc_tls_dynamic(cc, v);
     }
     else
     {

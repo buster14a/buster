@@ -71,6 +71,157 @@ DEFINE_SHAPES(double, d)
 
 #undef DEFINE_SHAPES
 
+// GNU vector shapes (#4803): the same fused/unfused boundaries as the scalars above, per lane. The 64-byte
+// vectors exist only where the target has AVX512F (their one-register FMA form); at VEX-only targets clang
+// splits them into two halves and these shapes stay out of the fixture there.
+typedef double v2d __attribute__((vector_size(16)));
+typedef float v4f __attribute__((vector_size(16)));
+#if defined(__AVX__) || defined(__AVX512F__)
+// An 8-byte vector's arithmetic has no Tier 1 row at a baseline target (its 16-byte forms alone decode
+// there), so its shapes stay out where neither is defined.
+typedef float v2f __attribute__((vector_size(8)));
+#endif
+typedef double v4d __attribute__((vector_size(32)));
+typedef float v8f __attribute__((vector_size(32)));
+#ifdef __AVX512F__
+typedef double v8d __attribute__((vector_size(64)));
+typedef float v16f __attribute__((vector_size(64)));
+#endif
+
+static const unsigned vinputs_f[][3] = {
+    { 0x3f800001u, 0x3f7ffffeu, 0xbf800000u },
+    { 0x3f800001u, 0x3f7ffffeu, 0x3f800000u },
+    { 0x7f7fffffu, 0x3f800001u, 0xff7fffffu },
+    { 0x00800000u, 0x3effffffu, 0x00000001u },
+    { 0x00000000u, 0x80000000u, 0x80000000u },
+    { 0x80000000u, 0x3f800000u, 0x00000000u },
+    { 0x7f800000u, 0x00000000u, 0x3f800000u },
+    { 0x3f800000u, 0x40000000u, 0xff800000u },
+    { 0x7fc01234u, 0x40000000u, 0x3f800000u },
+    { 0x3f800000u, 0xffc05678u, 0x3f000000u },
+    { 0x3f800000u, 0x40000000u, 0x7fc09abcu },
+    { 0x7f801234u, 0x40000000u, 0x3f800000u },
+    { 0x3f800000u, 0xff805678u, 0x3f000000u },
+    { 0x3f800000u, 0x40000000u, 0x7f809abcu },
+};
+static const unsigned long vinputs_d[][3] = {
+    { 0x3ff0000000000001ul, 0x3feffffffffffffeul, 0xbff0000000000000ul },
+    { 0x3ff0000000000001ul, 0x3feffffffffffffeul, 0x3ff0000000000000ul },
+    { 0x7feffffffffffffful, 0x3ff0000000000001ul, 0xffeffffffffffffful },
+    { 0x0010000000000000ul, 0x3fdffffffffffffful, 0x0000000000000001ul },
+    { 0x0000000000000000ul, 0x8000000000000000ul, 0x8000000000000000ul },
+    { 0x8000000000000000ul, 0x3ff0000000000000ul, 0x0000000000000000ul },
+    { 0x7ff0000000000000ul, 0x0000000000000000ul, 0x3ff0000000000000ul },
+    { 0x3ff0000000000000ul, 0x4000000000000000ul, 0xfff0000000000000ul },
+    { 0x7ff8000000001234ul, 0x4000000000000000ul, 0x3ff0000000000000ul },
+    { 0x3ff0000000000000ul, 0xfff8000000005678ul, 0x3fe0000000000000ul },
+    { 0x3ff0000000000000ul, 0x4000000000000000ul, 0x7ff8000000009abcul },
+    { 0x7ff0000000001234ul, 0x4000000000000000ul, 0x3ff0000000000000ul },
+    { 0x3ff0000000000000ul, 0x4000000000000000ul, 0x7ff0000000009abcul },
+    { 0x3ff0000000000000ul, 0x7ff0000000009abcul, 0x3ff0000000000000ul },
+};
+
+// The negated shapes: at a target without FMA neither compiler contracts them, and their unfused NaN
+// signs differ there for reasons of their own, so they stay out below __FMA__. A vector of 4 or 8 bytes
+// (v2f) keeps every negated shape out at every target: clang scalarizes it with a subtraction FMA per
+// lane, which buster's packed rows do not reproduce (its subtraction FMA forms have no semantics rows).
+#ifdef __FMA__
+#define VECTOR_NEGATED_CASES \
+        case 3: result = c - a * b; break; \
+        case 4: result = -(a * b) + c; break; \
+        case 5: result = -a * b + c; break; \
+        case 6: result = -(a * b) - c; break; \
+        case 7: result = a * b + -c; break;
+#else
+#define VECTOR_NEGATED_CASES
+#endif
+#define VECTOR_SUB_CASE case 2: result = a * b - c; break;
+#define VECTOR_NO_NEGATED
+#define VECTOR_NO_SUB
+
+#define DEFINE_VECTOR_SHAPES(T, S, NEGATED, SUB) \
+static __attribute__((noinline)) T mark_##S(T value, unsigned index) \
+{ \
+    visits[index] += 1; \
+    return value; \
+} \
+static __attribute__((noinline)) T vshapes_##S(unsigned shape, T a, T b, T c, T d) \
+{ \
+    T result; \
+    switch (shape) \
+    { \
+        case 0: result = a * b + c; break; \
+        case 1: result = c + a * b; break; \
+        SUB \
+        NEGATED \
+        case 8: result = ((a * b)) + c; break; \
+        case 9: result = (T)(a * b) + c; break; \
+        case 11: { T product = a * b; result = product + c; } break; \
+        case 16: result = a * b + c * d; break; \
+        case 21: c += a * b; result = c; break; \
+        case 23: result = mark_##S(a, 0) * mark_##S(b, 1) + mark_##S(c, 2); break; \
+        case 25: result = (1 ? a * b : (T){ 0 }) + c; break; \
+        default: result = (T){ 0 }; break; \
+    } \
+    return result; \
+}
+
+DEFINE_VECTOR_SHAPES(v2d, v2d, VECTOR_NEGATED_CASES, VECTOR_SUB_CASE)
+DEFINE_VECTOR_SHAPES(v4f, v4f, VECTOR_NEGATED_CASES, VECTOR_SUB_CASE)
+#if defined(__AVX__) || defined(__AVX512F__)
+DEFINE_VECTOR_SHAPES(v2f, v2f, VECTOR_NO_NEGATED, VECTOR_NO_SUB)
+#endif
+DEFINE_VECTOR_SHAPES(v4d, v4d, VECTOR_NEGATED_CASES, VECTOR_SUB_CASE)
+DEFINE_VECTOR_SHAPES(v8f, v8f, VECTOR_NEGATED_CASES, VECTOR_SUB_CASE)
+#ifdef __AVX512F__
+DEFINE_VECTOR_SHAPES(v8d, v8d, VECTOR_NEGATED_CASES, VECTOR_SUB_CASE)
+DEFINE_VECTOR_SHAPES(v16f, v16f, VECTOR_NEGATED_CASES, VECTOR_SUB_CASE)
+#endif
+
+#undef DEFINE_VECTOR_SHAPES
+
+#define DEFINE_VECTOR_RUN(T, S, LANES, ELEM, BITS, TABLE, FMT) \
+static void vrun_##S(unsigned input) \
+{ \
+    union { T v; ELEM values[LANES]; } a, b, c; \
+    for (unsigned lane = 0; lane < LANES; lane += 1) \
+    { \
+        const unsigned row = (input + lane) % 14; \
+        union { BITS bits; ELEM value; } av = { .bits = TABLE[row][0] }; \
+        union { BITS bits; ELEM value; } bv = { .bits = TABLE[row][1] }; \
+        union { BITS bits; ELEM value; } cv = { .bits = TABLE[row][2] }; \
+        a.values[lane] = av.value; \
+        b.values[lane] = bv.value; \
+        c.values[lane] = cv.value; \
+    } \
+    static const unsigned shapes[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 16, 21, 23, 25 }; \
+    for (unsigned s = 0; s < sizeof(shapes) / sizeof(shapes[0]); s += 1) \
+    { \
+        visits[0] = visits[1] = visits[2] = 0; \
+        union { T v; BITS bits[LANES]; } r = { .v = vshapes_##S(shapes[s], a.v, b.v, c.v, a.v) }; \
+        printf("vector %s %u %u", #S, input, shapes[s]); \
+        for (unsigned lane = 0; lane < LANES; lane += 1) \
+        { \
+            printf(" " FMT, r.bits[lane]); \
+        } \
+        printf(" %u %u %u\n", visits[0], visits[1], visits[2]); \
+    } \
+}
+
+DEFINE_VECTOR_RUN(v2d, v2d, 2, double, unsigned long, vinputs_d, "%016lx")
+DEFINE_VECTOR_RUN(v4f, v4f, 4, float, unsigned, vinputs_f, "%08x")
+#if defined(__AVX__) || defined(__AVX512F__)
+DEFINE_VECTOR_RUN(v2f, v2f, 2, float, unsigned, vinputs_f, "%08x")
+#endif
+DEFINE_VECTOR_RUN(v4d, v4d, 4, double, unsigned long, vinputs_d, "%016lx")
+DEFINE_VECTOR_RUN(v8f, v8f, 8, float, unsigned, vinputs_f, "%08x")
+#ifdef __AVX512F__
+DEFINE_VECTOR_RUN(v8d, v8d, 8, double, unsigned long, vinputs_d, "%016lx")
+DEFINE_VECTOR_RUN(v16f, v16f, 16, float, unsigned, vinputs_f, "%08x")
+#endif
+
+#undef DEFINE_VECTOR_RUN
+
 static __attribute__((noinline)) float narrowed(double a, double b, float c)
 {
     return (float)(a * b) + c;
@@ -269,6 +420,17 @@ int main(void)
             printf("scope %u %u %08x %016lx\n", input, nested, bits_f(scoped_f(af.value, bf.value, cf.value, nested)),
                    bits_d(scoped_d(ad.value, bd.value, cd.value, nested)));
         }
+        vrun_v2d(input);
+        vrun_v4f(input);
+#if defined(__AVX__) || defined(__AVX512F__)
+        vrun_v2f(input);
+#endif
+        vrun_v4d(input);
+        vrun_v8f(input);
+#ifdef __AVX512F__
+        vrun_v8d(input);
+        vrun_v16f(input);
+#endif
     }
     printf("statement-all-literal %08x %016lx\n", bits_f(statement_all_literal_f()), bits_d(statement_all_literal_d()));
     printf("statement-ancestors %d %d %08x %016lx %d %d\n", statement_compare_f(), statement_compare_d(),

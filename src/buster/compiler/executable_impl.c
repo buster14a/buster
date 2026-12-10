@@ -217,7 +217,10 @@ BUSTER_INLINE bool executable_patch_other(ExecutablePatch patch, uint8_t* bytes,
     const int64_t slot = (int64_t)(patch.base + patch.got) + 8 * (int64_t)patch.got_slots[target];
     const bool relaxes = executable_relaxes(&patch, patch.kinds[fixup], addend_column, target);
     const bool jump = relaxes && executable_got_jump(bytes, offset, kind);
-    int64_t value = 0;
+    // The value modulo 2^64 (#4819): a wide addend is a crafted ELF's r_addend in full int64 range and a size is a
+    // symbol's st_size, so symbol + addend can pass int64's end; every linker computes these additions modulo 2^64,
+    // and the width 4 range tests below ask the same of the wrapped value, never of a signed sum.
+    uint64_t value = 0;
     // The value's width and range: 8 bytes, 4 that must sign-extend to it, or 4 that must zero-extend to it.
     uint32_t width = 4;
     bool zero_extended = false;
@@ -225,59 +228,59 @@ BUSTER_INLINE bool executable_patch_other(ExecutablePatch patch, uint8_t* bytes,
     {
         case BUSTER_LINK_FIXUP_CALL:
         case BUSTER_LINK_FIXUP_PC32:
-            value = symbol + addend - place;
+            value = (uint64_t)symbol + (uint64_t)addend - (uint64_t)place;
             break;
         case BUSTER_LINK_FIXUP_CALL_GOT:
         case BUSTER_LINK_FIXUP_LOAD_GOT:
             // A relaxing one's S + A - P, a jmp's from its end a byte nearer.
-            value = relaxes ? symbol + addend - place + (jump ? 1 : 0) : slot + addend - place;
+            value = relaxes ? (uint64_t)symbol + (uint64_t)addend - (uint64_t)place + (jump ? 1 : 0) : (uint64_t)slot + (uint64_t)addend - (uint64_t)place;
             break;
         case BUSTER_LINK_FIXUP_GOTPCREL:
         case BUSTER_LINK_FIXUP_GOTTPOFF:
-            value = slot + addend - place;
+            value = (uint64_t)slot + (uint64_t)addend - (uint64_t)place;
             break;
         case BUSTER_LINK_FIXUP_TPOFF32:
             // A TLS symbol's reference is its offset from the thread pointer.
-            value = (int32_t)patch.reference[target] + addend;
+            value = (uint64_t)(int64_t)(int32_t)patch.reference[target] + (uint64_t)addend;
             break;
         case BUSTER_LINK_FIXUP_ABS64:
-            value = (patch.zero_abs64 != 0 && (patch.zero_abs64[target / 64] >> (target % 64) & 1) != 0 ? 0 : symbol) + addend;
+            value = (uint64_t)(patch.zero_abs64 != 0 && (patch.zero_abs64[target / 64] >> (target % 64) & 1) != 0 ? 0 : symbol) + (uint64_t)addend;
             width = 8;
             break;
         case BUSTER_LINK_FIXUP_PC64:
-            value = symbol + addend - place;
+            value = (uint64_t)symbol + (uint64_t)addend - (uint64_t)place;
             width = 8;
             break;
         case BUSTER_LINK_FIXUP_ABS32:
-            value = symbol + addend;
+            value = (uint64_t)symbol + (uint64_t)addend;
             zero_extended = true;
             break;
         case BUSTER_LINK_FIXUP_ABS32S:
-            value = symbol + addend;
+            value = (uint64_t)symbol + (uint64_t)addend;
             break;
         case BUSTER_LINK_FIXUP_SIZE32:
-            value = (int64_t)patch.sizes[target] + addend;
+            value = patch.sizes[target] + (uint64_t)addend;
             zero_extended = true;
             break;
         case BUSTER_LINK_FIXUP_SIZE64:
-            value = (int64_t)patch.sizes[target] + addend;
+            value = patch.sizes[target] + (uint64_t)addend;
             width = 8;
             break;
         case BUSTER_LINK_FIXUP_DTPOFF32:
             // A shared library keeps the module base; a relaxed executable uses the thread pointer.
-            value = (int32_t)patch.reference[target] + addend + (int64_t)patch.tls_block;
+            value = (uint64_t)(int64_t)(int32_t)patch.reference[target] + (uint64_t)addend + (uint64_t)patch.tls_block;
             break;
         case BUSTER_LINK_FIXUP_TPOFF64:
-            value = (int32_t)patch.reference[target] + addend;
+            value = (uint64_t)(int64_t)(int32_t)patch.reference[target] + (uint64_t)addend;
             width = 8;
             break;
         case BUSTER_LINK_FIXUP_DTPOFF64:
-            value = (int32_t)patch.reference[target] + addend + (int64_t)patch.tls_block;
+            value = (uint64_t)(int64_t)(int32_t)patch.reference[target] + (uint64_t)addend + (uint64_t)patch.tls_block;
             width = 8;
             break;
         case BUSTER_LINK_FIXUP_TLSGD:
         case BUSTER_LINK_FIXUP_TLSLD:
-            value = patch.tlsgd_slots != 0 ? (int64_t)(patch.base + patch.got + 8 * (kind == BUSTER_LINK_FIXUP_TLSGD ? patch.tlsgd_slots[target] : patch.tlsld_slot)) + addend - place : 0;
+            value = patch.tlsgd_slots != 0 ? patch.base + patch.got + 8 * (kind == BUSTER_LINK_FIXUP_TLSGD ? patch.tlsgd_slots[target] : patch.tlsld_slot) + (uint64_t)addend - (uint64_t)place : 0;
             break;
         default:
             // No other kind fits a field: link_check refuses kinds that don't exist, and TLSGD and TLSLD, relaxed with
@@ -290,7 +293,9 @@ BUSTER_INLINE bool executable_patch_other(ExecutablePatch patch, uint8_t* bytes,
     const bool relaxed_call = !tls_access && patch.relaxed != 0 && target == patch.relaxed && executable_relaxed_call(&patch, begin, fixup);
     width = tls_access || relaxed_call ? 0 : width;
     const bool sequence = tls_access ? executable_relax_tls(&patch, bytes, address, begin, end, fixup) : relaxed_call;
-    const bool fits = sequence || width == 8 || (width == 4 && (zero_extended ? (uint64_t)value <= UINT32_MAX : value == (int32_t)value));
+    // Width 4 sign-extended fits exactly when the wrapped value passes int32's ends: +2^31 wraps the negative half
+    // onto [0, 2^31), so one unsigned test covers both (#4819).
+    const bool fits = sequence || width == 8 || (width == 4 && (zero_extended ? value <= (uint64_t)UINT32_MAX : value + (uint64_t)0x80000000 <= (uint64_t)UINT32_MAX));
     // A value that doesn't fit fails the link, and its field is zeroed over what executable_patch_pc32 wrote, so that
     // either path leaves the same bytes.
     value = fits ? value : 0;
@@ -6385,7 +6390,8 @@ static void executable_dynamic_relocations(const Link* link, ExecutableShared* s
                     rela[abs64_relative] = (Elf64_Rela){
                         .r_offset = place,
                         .r_info = ELF64_R_INFO(0, R_X86_64_RELATIVE),
-                        .r_addend = (far != 0 ? (int64_t)far : (int64_t)layout->base + (int32_t)symbols->reference[target]) + addend,
+                        // The loader adds B + A modulo 2^64 (#4819): a wide addend is computed unsigned, never signed.
+                        .r_addend = (int64_t)((far != 0 ? far : layout->base + (uint64_t)(int64_t)(int32_t)symbols->reference[target]) + (uint64_t)addend),
                     };
                     abs64_relative += 1;
                 }

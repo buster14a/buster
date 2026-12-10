@@ -129,6 +129,24 @@ static bool tape_test_linked(const TapeTestPaths* paths)
             }
         }
     }
+    // #4702: a library of the path's -fPIC object whose thread-locals don't fit the static TLS block's surplus (1 MB),
+    // loaded by dlopen, which refuses a library marked DF_STATIC_TLS: general-dynamic accesses, as clang's -fPIC has
+    // them; and the same object linked into an executable, whose link relaxes them, read by four threads.
+    tape_test_pic = true;
+    tape_test_library = true;
+    ok = ok && tape_test_linked_object("tests/tape/linked/tls-library.c", tape[0]);
+    tape_test_library = false;
+    tape_test_pic = false;
+    {
+        char* shared[] = { (char*)"clang", (char*)"-shared", tape[0], (char*)"-o", library, NULL };
+        char* loader[] = { (char*)"clang", (char*)"tests/tape/linked/tls-loader.c", (char*)"-ldl", (char*)"-lpthread", (char*)"-o", executable, NULL };
+        char* load[] = { executable, library, NULL };
+        ok = ok && tape_test_linked_command("thread-locals in a library", shared) && tape_test_linked_command("thread-locals in a library", loader) &&
+             tape_test_linked_command("thread-locals in a library", load);
+        char* linked[] = { (char*)"clang", (char*)"-DTLS_LINKED", (char*)"tests/tape/linked/tls-loader.c", tape[0], (char*)"-lpthread", (char*)"-o", executable, NULL };
+        char* run[] = { executable, NULL };
+        ok = ok && tape_test_linked_command("thread-locals linked", linked) && tape_test_linked_command("thread-locals linked", run);
+    }
     tape_test_quiet = true;
     tape_test_pic = false;
     (void)unlink(executable);
@@ -142,7 +160,7 @@ static bool tape_test_linked(const TapeTestPaths* paths)
     }
     if (ok)
     {
-        printf("test-tape: weak addresses matched absent, object and shared definitions with PIC and without; a non-PIC executable copied a library's objects with flexible array members whole; record varargs, aligned typedefs' records, 128-bit integers, __float128, 128-bit values, sections with constructors, records' classes, packed records and preserve_most's registers and unwinding matched Clang -O0/-O2 across caller/callee pairs\n");
+        printf("test-tape: weak addresses matched absent, object and shared definitions with PIC and without; a non-PIC executable copied a library's objects with flexible array members whole; record varargs, aligned typedefs' records, 128-bit integers, __float128, 128-bit values, sections with constructors, records' classes, packed records and preserve_most's registers and unwinding matched Clang -O0/-O2 across caller/callee pairs; -fPIC's thread-locals loaded by dlopen\n");
     }
     return ok;
 }

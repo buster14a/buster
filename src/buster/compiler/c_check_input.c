@@ -7263,6 +7263,27 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
             base = selected;
             bit_int = selected != 0 && (name == C_NAME_BITINT || name == C_NAME_EXTINT);
             reader->declared_types[i] = selected;
+            if (job == 0 && kind == PARSE_KIND_TYPEOF && reader->specifier_owner == first && selected != 0 &&
+                check_input_vla_modified(reader->types, selected) && i + 2 < close && !check_constant_type_start(parser, i + 2) &&
+                !(parser->tokens.kinds[i + 2] == PARSE_KIND_L_PAREN && parser->tree.parents[i + 2] == close - 1 &&
+                  check_constant_type_start(parser, i + 3)))
+            {
+                // An ordinary expression operand of variably modified type is evaluated when the declaration is
+                // (#4296), as a statement-expression or compound-literal operand's suspended job evaluates it:
+                // synthesize its ready job at the finish, so the operand's tokens are walked below and their first
+                // value reaches the declaration (evaluated_specifier). A fixed-type operand gets no job and stays
+                // unevaluated, as does a type-name operand (`__typeof__(int[n])`), which clang never evaluates.
+                job = arena_push(reader->scratch, sizeof(*job), _Alignof(CheckInputSpecifierJob));
+                reader->output->resource |= job == 0;
+                if (job != 0)
+                {
+                    *job = (CheckInputSpecifierJob){ .first = first, .keyword = i, .closing = close, .result = selected,
+                                                     .vla_begin = reader->output->vla_count, .noderef_result = noderef,
+                                                     .result_abi_origin = abi_origin, .ready = true, .variably_modified = true };
+                    check_input_rare_claim(reader, &reader->specifier_finishes[close]);
+                    reader->specifier_finishes[close] = job;
+                }
+            }
             for (uint32_t token = i; selected != 0 && token <= close; token += 1)
             {
                 reader->ignored[token] |= job == 0 || job->keyword != i || token <= i + 1 || token == close;
@@ -19403,10 +19424,12 @@ static __attribute__((noinline)) void check_input_expression_act(CheckInputReade
             op = CHECK_OP_CONVERT;
         }
         else if (check_action_kind(reader->types, result) != BUSTER_TYPE_KIND_VOID &&
-                 !check_graph_relaxed_token(graph, token))
+                 !check_graph_relaxed_token(graph, token) &&
+                 (token + 1 >= parser->tokens.count || parser->tokens.kinds[token + 1] == PARSE_KIND_SEMI))
         {
             // No value for a non-void function: -Wreturn-mismatch, which clang suppresses in a system header (and a
-            // relaxed token's the driver words, #1963).
+            // relaxed token's the driver words, #1963). An operand that produced no value (an invalid literal, #4805)
+            // has its own error; clang gives no second one at the return.
             check_input_report(reader, token, CHECK_INPUT_RETURN);
         }
     }
