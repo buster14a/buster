@@ -4876,6 +4876,44 @@ static inline uint32_t tape_cc_object_align(const TapeCC* cc, uint32_t type, uin
 }
 
 // The initialized prefix is all that can contain nonzero bytes. A relocation can give zero bytes an address at link time.
+// The size of a static object of `type` whose initializer wrote up to `written` bytes from its start: a struct's whose
+// flexible array member it gave elements is, as clang's, the end of the member's last element where that is past the
+// type's size (#4699), so that the symbol's size covers them (a copy relocation copies that many bytes). Any other
+// object's is its type's.
+static __attribute__((noinline, cold)) uint32_t tape_cc_flexible_object_size(const TapeCC* cc, uint32_t type, uint64_t written)
+{
+    const uint32_t size = tape_cc_size(cc, type);
+    uint64_t end = size;
+    uint64_t offset = 0;
+    bool walking = tape_cc_class(cc, type) == TAPE_CLASS_RECORD && written > size;
+    while (walking)
+    {
+        // The struct's last member: the flexible array, or a struct that ends with one (an anonymous one's).
+        const TapeType* const record = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+        walking = (record->flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0 && record->kind == TAPE_TYPE_STRUCT && record->count != 0;
+        if (walking)
+        {
+            const TapeMember* const last = cc->members + record->first + record->count - 1u;
+            const uint32_t cls = tape_cc_class(cc, last->type);
+            offset += last->offset;
+            type = last->type;
+            if (cls == TAPE_CLASS_ARRAY)
+            {
+                // Whole elements from the member's start to the last byte written.
+                const uint64_t element = tape_cc_size(cc, cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner);
+                const uint64_t elements = element != 0 && written > offset ? (written - offset + element - 1u) / element : 0u;
+                end = offset + elements * element > end ? offset + elements * element : end;
+                walking = false;
+            }
+            else
+            {
+                walking = cls == TAPE_CLASS_RECORD;
+            }
+        }
+    }
+    return end <= UINT32_MAX ? (uint32_t)end : size;
+}
+
 static void tape_cc_place_zero_static(TapeCompiled* compiled, TapeObjSym* symbol, uint64_t written, uint32_t align,
                                       uint64_t previous_size, uint32_t previous_align)
 {
@@ -4955,6 +4993,7 @@ static __attribute__((noinline, cold)) bool tape_cc_define_placed(TapeCC* cc, ui
             if (at != UINT64_MAX)
             {
                 uint32_t final_type = type;
+                uint32_t object_size = 0;
                 if (initialized)
                 {
                     TapeInitTarget target = { .is_static = true, .movable = false, .section = section, .array_align = cls == TAPE_CLASS_ARRAY ? align : 0u, .offset = at };
@@ -4989,6 +5028,12 @@ static __attribute__((noinline, cold)) bool tape_cc_define_placed(TapeCC* cc, ui
                         }
                         at = moved;
                     }
+                    else if (cls == TAPE_CLASS_RECORD)
+                    {
+                        // (A struct whose flexible array member the initializer gave elements is as long as they are, #4699.)
+                        object_size = tape_cc_flexible_object_size(cc, type, target.size);
+                        (void)tape_cc_static_bytes(cc, &target, object_size);
+                    }
                     if (!writable && compiled->reloc_counts[section] != previous_relocs)
                     {
                         tape_cc_bail(cc, "a const object with an address in a named section");
@@ -4997,7 +5042,7 @@ static __attribute__((noinline, cold)) bool tape_cc_define_placed(TapeCC* cc, ui
                 TapeObjSym* const symbol = compiled->syms + sym;
                 symbol->section = (uint8_t)section;
                 symbol->value = at;
-                symbol->size = tape_cc_size(cc, final_type);
+                symbol->size = object_size > tape_cc_size(cc, final_type) ? object_size : tape_cc_size(cc, final_type);
                 symbol->type = final_type;
                 symbol->flags = (uint8_t)((symbol->flags | BUSTER_TAPE_SYM_DEFINED) & ~BUSTER_TAPE_SYM_TENTATIVE);
             }
@@ -5078,7 +5123,12 @@ static void tape_cc_define_static(TapeCC* cc, uint32_t sym, uint32_t type, bool 
 #endif
                     (void)tape_cc_static_bytes(cc, &target, tape_cc_size(cc, final_type));
                 }
-                const uint32_t final_size = tape_cc_size(cc, final_type);
+                // (A struct whose flexible array member the initializer gave elements is as long as they are, #4699.)
+                const uint32_t final_size = cls == TAPE_CLASS_RECORD ? tape_cc_flexible_object_size(cc, type, target.size) : tape_cc_size(cc, final_type);
+                if (final_size > size)
+                {
+                    (void)tape_cc_static_bytes(cc, &target, final_size);
+                }
                 if (may_realign && final_size < 16u && cc->bail == NULL && compiled->bail == NULL)
                 {
                     // A small array completed by its initializer needs no provisional alignment padding.
@@ -6386,16 +6436,20 @@ static void tape_cc_define_thread(TapeCC* cc, uint32_t sym, uint32_t type, bool 
         const uint64_t at = tape_object_reserve(compiled, section, initialized ? 0u : size, align);
         if (at != UINT64_MAX)
         {
+            uint32_t final_size = size;
             if (initialized)
             {
                 TapeInitTarget target = { .is_static = true, .movable = false, .section = section, .offset = at, .size = 0 };
                 (void)tape_cc_static_bytes(cc, &target, size);
                 tape_cc_initializer(cc, &target, type, NULL);
+                // (A struct whose flexible array member the initializer gave elements is as long as they are, #4699.)
+                final_size = cls == TAPE_CLASS_RECORD ? tape_cc_flexible_object_size(cc, type, target.size) : size;
+                (void)tape_cc_static_bytes(cc, &target, final_size);
             }
             TapeObjSym* const symbol = compiled->syms + sym;
             symbol->section = (uint8_t)section;
             symbol->value = at;
-            symbol->size = (uint32_t)size;
+            symbol->size = final_size;
             symbol->type = type;
             symbol->flags |= BUSTER_TAPE_SYM_DEFINED;
         }
