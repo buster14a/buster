@@ -3166,8 +3166,27 @@ typedef enum TapeSubject
 //   use is asked at its call and its decay (BUSTER_TAPE_CALL_DEPRECATED), and a typedef's name is bound as no type's
 //   (TAPE_VALUE_DEPRECATED, tape_cc_declaration), so that a use of it leaves (#4252: clang's avx512bf16intrin.h has
 //   one, __bfloat16, which every unit that includes immintrin.h declares and none of the compiler's uses).
-static __attribute__((noinline, cold)) void tape_cc_attribute_subject(TapeCC* cc, uint32_t flags, uint32_t type, TapeSubject subject, bool inline_function)
+// A noreturn attribute's function type, or pointer to one (#4720): its own copy of the function's record, marked
+// BUSTER_TAPE_MARK_NORETURN, under the same decorations. Clang's type keeps the attribute, and converting a pointer to a
+// function without it to a pointer to one with it is clang's error (tape_cc_qualifier_check). A deeper pointer keeps
+// its type (wider).
+static __attribute__((noinline, cold)) uint32_t tape_cc_noreturn_type(TapeCC* cc, uint32_t type)
 {
+    TapeType record = cc->types[type >> BUSTER_TAPE_TYPE_SHIFT];
+    uint32_t result = type;
+    if ((type & BUSTER_TAPE_TYPE_DEPTH) <= 1u && record.kind == TAPE_TYPE_FUNCTION && (record.marks & BUSTER_TAPE_MARK_NORETURN) == 0)
+    {
+        record.marks |= BUSTER_TAPE_MARK_NORETURN;
+        const uint32_t copy = tape_cc_type_new(cc, record, TAPE_CLASS_FUNCTION);
+        result = copy == BUSTER_TAPE_T_UNSUPPORTED ? type : (copy & ~BUSTER_TAPE_TYPE_DECORATION) | (type & BUSTER_TAPE_TYPE_DECORATION);
+    }
+    return result;
+}
+
+// The declaration's type, a noreturn attribute's own where it is a function's or a pointer to one's, but a function's.
+static __attribute__((noinline, cold)) uint32_t tape_cc_attribute_subject(TapeCC* cc, uint32_t flags, uint32_t type, TapeSubject subject, bool inline_function)
+{
+    uint32_t result = type;
     const uint32_t cls = tape_cc_class(cc, type);
     const bool function = subject == TAPE_SUBJECT_FUNCTION;
     const bool function_pointer = cls == TAPE_CLASS_FUNCTION || (cls == TAPE_CLASS_PTR && tape_cc_class(cc, tape_cc_pointee(cc, type)) == TAPE_CLASS_FUNCTION);
@@ -3208,6 +3227,10 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_subject(TapeCC* cc
         {
             tape_cc_bail_warning(cc, "a function's or a function pointer's attribute on something else (-Wignored-attributes)");
         }
+        else if ((flags & BUSTER_TAPE_ATTR_NORETURN) != 0)
+        {
+            result = tape_cc_noreturn_type(cc, type);
+        }
         if ((flags & BUSTER_TAPE_ATTR_NONSTRING) != 0 && !string)
         {
             tape_cc_bail_warning(cc, "a nonstring attribute on something that isn't a character array (-Wignored-attributes)");
@@ -3224,7 +3247,7 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_subject(TapeCC* cc
         }
         if ((flags & BUSTER_TAPE_ATTR_DEPRECATED) != 0 && subject != TAPE_SUBJECT_TYPEDEF)
         {
-            tape_cc_bail_warning(cc, "a deprecated declaration that isn't a function's or a typedef's (-Wdeprecated-declarations)");
+            tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_DEPRECATED_DECLARATIONS, "a deprecated declaration that isn't a function's or a typedef's (-Wdeprecated-declarations)");
         }
         // (#4717: weak on a member or a typedef, visibility on a typedef, warn_unused_result on anything but a function,
         // a function's pointer or a typedef: clang ignores each with -Wignored-attributes. A block's weak object is
@@ -3242,6 +3265,7 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_subject(TapeCC* cc
             tape_cc_bail_warning(cc, "a warn_unused_result attribute on an object (-Wignored-attributes)");
         }
     }
+    return result;
 }
 
 // A record's own attributes, after its keyword or its body, that the path doesn't take. transparent_union said of
@@ -3262,7 +3286,7 @@ static __attribute__((noinline, cold)) void tape_cc_record_attributes(TapeCC* cc
     }
     if ((flags & BUSTER_TAPE_ATTR_DEPRECATED) != 0)
     {
-        tape_cc_bail_warning(cc, "a deprecated tag (-Wdeprecated-declarations)");
+        tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_DEPRECATED_DECLARATIONS, "a deprecated tag (-Wdeprecated-declarations)");
     }
     // warn_unused_result on a tag: a discarded call that returns its type is clang's -Wunused-value, at a call the path
     // doesn't follow to the type (#4728; wider: a tag never returned).
@@ -3292,6 +3316,7 @@ static __attribute__((noinline, cold)) void tape_cc_atomic_type_name(TapeCC* cc)
     bool unfit = false;        // void, an incomplete type, an array, a function or a qualified typedef, as the base
     bool unread = false;
     bool tagged = false;       // the token before was struct, union or enum
+    bool empty = true;         // `_Atomic( )`: no type name, clang's error (#4711)
     while (depth != 0)
     {
         const uint32_t kind = tape_cc_peek(cc, 0);
@@ -3339,6 +3364,7 @@ static __attribute__((noinline, cold)) void tape_cc_atomic_type_name(TapeCC* cc)
             tagged = kind == TAPE_KW_STRUCT || kind == TAPE_KW_UNION || kind == TAPE_KW_ENUM;
             depth += kind == TAPE_LPAREN;
             depth -= kind == TAPE_RPAREN;
+            empty = false;
             if (kind == TAPE_STRING)
             {
                 tape_cc_unevaluated_string(cc);
@@ -3346,7 +3372,7 @@ static __attribute__((noinline, cold)) void tape_cc_atomic_type_name(TapeCC* cc)
             cc->pos += 1;
         }
     }
-    if (unread || qualified || (stars == 0 && unfit))
+    if (unread || qualified || empty || (stars == 0 && unfit))
     {
         tape_cc_bail(cc, "an _Atomic of a type it doesn't apply to, or one the path doesn't read");
     }
@@ -3369,6 +3395,7 @@ static __attribute__((noinline, cold)) void tape_cc_atomic_type_name(TapeCC* cc)
 #define BUSTER_TAPE_SPEC_ATOMIC    0x4000u // _Atomic as a qualifier, with BUSTER_TAPE_SPEC_REFUSED (#4343)
 #define BUSTER_TAPE_SPEC_COMPLEX   0x8000u // _Complex: floating complex types lower on Tape (#4596)
 #define BUSTER_TAPE_SPEC_SMALL     0x10000u // _Float16 or __bf16, with BUSTER_TAPE_SPEC_REFUSED: a type of its own (#4716)
+#define BUSTER_TAPE_SPEC_REFUSED_NAMED 0x20000u // _Atomic(type name), _Float16 or __bf16: a type specifier of its own (#4711)
 
 #define BUSTER_TAPE_SPEC_CONST     0x01u
 #define BUSTER_TAPE_SPEC_INLINE    0x02u
@@ -3418,6 +3445,20 @@ static inline bool tape_cc_function_specified(const TapeSpec* spec)
 // The const and volatile qualifiers in a specifier list.
 #define BUSTER_TAPE_SPEC_QUALIFIERS(flags) ((((flags) & BUSTER_TAPE_SPEC_CONST) != 0 ? BUSTER_TAPE_QUALIFIER_CONST : 0u) | (((flags) & BUSTER_TAPE_SPEC_VOLATILE) != 0 ? BUSTER_TAPE_QUALIFIER_VOLATILE : 0u))
 
+// A qualifier keyword's bit for the star it follows (three bits a star: ten stars fit a word).
+static inline uint32_t tape_cc_star_qualifier(uint32_t kind, uint32_t stars)
+{
+    const uint32_t bit = kind == TAPE_KW_CONST ? BUSTER_TAPE_QUALIFIER_CONST : kind == TAPE_KW_VOLATILE ? BUSTER_TAPE_QUALIFIER_VOLATILE : kind == TAPE_KW_RESTRICT ? BUSTER_TAPE_QUALIFIER_RESTRICT : 0u;
+    return stars != 0 && stars <= 10u ? bit << (3u * (stars - 1u)) : 0u;
+}
+
+// A qualifier again on one pointer (`int *const const p`), or in a parameter's brackets: clang's
+// -Wduplicate-decl-specifier, which -w turns off (#4711).
+static __attribute__((noinline, cold)) void tape_cc_qualifier_again(TapeCC* cc)
+{
+    tape_cc_bail_warning(cc, "a qualifier repeated in a declarator (-Wduplicate-decl-specifier)");
+}
+
 // A restrict after `stars` pointers over `base`: the pointer it qualifies must point to an object, not a function, and
 // be one (clang refuses `int restrict x`, #3820).
 static __attribute__((noinline, cold)) void tape_cc_restrict_check(TapeCC* cc, uint32_t base, uint32_t stars)
@@ -3436,7 +3477,7 @@ static uint32_t tape_cc_spec_type(TapeCC* cc, const TapeSpec* spec)
     uint32_t type = BUSTER_TAPE_T_INT;
     if ((bits & BUSTER_TAPE_SPEC_REFUSED) != 0)
     {
-        if (__builtin_expect((bits & BUSTER_TAPE_SPEC_SMALL) != 0 && (bits & ~(BUSTER_TAPE_SPEC_SMALL | BUSTER_TAPE_SPEC_REFUSED | BUSTER_TAPE_SPEC_ATOMIC | BUSTER_TAPE_SPEC_COMPLEX)) != 0, 0))
+        if (__builtin_expect((bits & BUSTER_TAPE_SPEC_SMALL) != 0 && (bits & ~(BUSTER_TAPE_SPEC_SMALL | BUSTER_TAPE_SPEC_REFUSED_NAMED | BUSTER_TAPE_SPEC_REFUSED | BUSTER_TAPE_SPEC_ATOMIC | BUSTER_TAPE_SPEC_COMPLEX)) != 0, 0))
         {
             // `int _Float16`, `_Float16 long`: clang's "cannot combine with previous ... declaration specifier" (#4716).
             tape_cc_bail(cc, "type specifiers that don't combine");
@@ -3451,6 +3492,11 @@ static uint32_t tape_cc_spec_type(TapeCC* cc, const TapeSpec* spec)
             }
         }
         type = BUSTER_TAPE_T_UNKNOWN_LAYOUT;
+        // _Atomic(int), _Float16 or __bf16 with another type's specifier (`_Atomic(int) void`): clang's error (#4711).
+        if (__builtin_expect((bits & BUSTER_TAPE_SPEC_REFUSED_NAMED) != 0 && (bits & ~(BUSTER_TAPE_SPEC_REFUSED | BUSTER_TAPE_SPEC_REFUSED_NAMED | BUSTER_TAPE_SPEC_SMALL | BUSTER_TAPE_SPEC_ATOMIC | BUSTER_TAPE_SPEC_COMPLEX)) != 0, 0))
+        {
+            tape_cc_bail(cc, "type specifiers that don't combine");
+        }
         // _Atomic as a qualifier of void or of an incomplete record is clang's error (#4343).
         if (__builtin_expect((bits & BUSTER_TAPE_SPEC_ATOMIC) != 0 && ((bits & BUSTER_TAPE_SPEC_VOID) != 0 || ((bits & BUSTER_TAPE_SPEC_OTHER) != 0 && !tape_cc_type_complete(cc, spec->type))), 0))
         {
@@ -3502,9 +3548,10 @@ static uint32_t tape_cc_spec_type(TapeCC* cc, const TapeSpec* spec)
             case BUSTER_TAPE_SPEC_COMPLEX | BUSTER_TAPE_SPEC_DOUBLE: type = BUSTER_TAPE_T_CDOUBLE; signless = is_signed_or_unsigned; break;
             case BUSTER_TAPE_SPEC_COMPLEX | BUSTER_TAPE_SPEC_LONG | BUSTER_TAPE_SPEC_DOUBLE: type = BUSTER_TAPE_T_CLDOUBLE; signless = is_signed_or_unsigned; break;
             default:
-                if ((bits & BUSTER_TAPE_SPEC_COMPLEX) != 0)
+                if ((bits & BUSTER_TAPE_SPEC_COMPLEX) != 0 && (bits & (BUSTER_TAPE_SPEC_VOID | BUSTER_TAPE_SPEC_BOOL)) == 0)
                 {
                     // Integer _Complex (e.g. _Complex short) or bare _Complex: layout stays with the full pipeline.
+                    // (`_Complex void` and `_Complex _Bool` are clang's errors, #4711: they don't combine, below.)
                     type = BUSTER_TAPE_T_UNKNOWN_LAYOUT;
                 }
                 else
@@ -3578,7 +3625,8 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
         case TAPE_KW_SMALL_FLOAT:
         case TAPE_KW_ATOMIC:
             BUSTER_TAPE_SPEC_REPEAT(spec, (uint32_t)(kind == TAPE_KW_SMALL_FLOAT) & (uint32_t)((spec->bits & BUSTER_TAPE_SPEC_SMALL) != 0));
-            spec->bits |= BUSTER_TAPE_SPEC_REFUSED | (kind == TAPE_KW_SMALL_FLOAT ? BUSTER_TAPE_SPEC_SMALL : 0u);
+            spec->bits |= BUSTER_TAPE_SPEC_REFUSED | (kind == TAPE_KW_SMALL_FLOAT ? BUSTER_TAPE_SPEC_SMALL : 0u) |
+                          (kind == TAPE_KW_SMALL_FLOAT || tape_cc_peek(cc, 1) == TAPE_LPAREN ? BUSTER_TAPE_SPEC_REFUSED_NAMED : 0u);
             cc->pos += 1;
             if (kind == TAPE_KW_ATOMIC && tape_cc_peek(cc, 0) == TAPE_IDENT && cc->bindings[cc->data[cc->pos]].kind == TAPE_VALUE_TYPEDEF)
             {
@@ -3956,6 +4004,8 @@ static bool tape_cc_specifiers_run(TapeCC* cc, TapeSpec* spec)
                     spec->sugar = cc->tags[tag] != 0 ? tape_dwarf_tag_enum(cc->dwarf, tag) : 0u;
 #endif
                 }
+                // A tag after another type's specifier (`struct S struct T`): clang's error (#4706).
+                BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & BUSTER_TAPE_SPEC_OTHER) != 0);
                 spec->bits |= BUSTER_TAPE_SPEC_OTHER;
                 spec->any = 1;
                 spec->tag_keyword = 0;
@@ -4278,9 +4328,16 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_simple_function_pointer(
                 TapeSpec spec;
                 (void)tape_cc_specifiers_constant(cc, &spec);
                 uint32_t param = spec.type;
+                uint32_t seen = 0;     // this pointer's qualifiers (#4711)
                 while (tape_cc_peek(cc, 0) == TAPE_STAR || tape_cc_peek(cc, 0) == TAPE_KW_CONST || tape_cc_peek(cc, 0) == TAPE_KW_VOLATILE || tape_cc_peek(cc, 0) == TAPE_KW_RESTRICT)
                 {
                     const uint32_t kind = tape_cc_peek(cc, 0);
+                    const uint32_t bit = kind == TAPE_STAR ? 0u : tape_cc_star_qualifier(kind, 1);
+                    if ((seen & bit) != 0)
+                    {
+                        tape_cc_qualifier_again(cc);
+                    }
+                    seen = (seen | bit) & (0u - (uint32_t)(kind != TAPE_STAR));
                     if (kind == TAPE_STAR)
                     {
                         param = tape_cc_pointer_to(cc, param);
@@ -4353,16 +4410,24 @@ static uint32_t tape_cc_simple_type_name(TapeCC* cc)
     (void)tape_cc_specifiers_constant(cc, &spec);
     uint32_t type = spec.type;
     bool more = true;
+    uint32_t seen = 0;             // this pointer's qualifiers (#4711)
     while (more)
     {
         const uint32_t kind = tape_cc_peek(cc, 0);
         if (kind == TAPE_STAR)
         {
             type = tape_cc_pointer_to(cc, type);
+            seen = 0;
             cc->pos += 1;
         }
         else if (kind == TAPE_KW_CONST || kind == TAPE_KW_VOLATILE || kind == TAPE_KW_RESTRICT)
         {
+            const uint32_t bit = tape_cc_star_qualifier(kind, 1);
+            if ((seen & bit) != 0)
+            {
+                tape_cc_qualifier_again(cc);
+            }
+            seen |= bit;
             if (kind != TAPE_KW_RESTRICT)
             {
                 type = tape_cc_qualify(cc, type, kind == TAPE_KW_CONST ? BUSTER_TAPE_QUALIFIER_CONST : BUSTER_TAPE_QUALIFIER_VOLATILE);
@@ -4924,7 +4989,7 @@ static bool tape_cc_const_fold(TapeCC* cc, TapeConst* result)
                         // tape_cc_logical_constant_check, -Wconstant-logical-operand's.
                         if (__builtin_expect((top.token == TAPE_AMPAMP || top.token == TAPE_PIPEPIPE) && top.cast_unsigned == 0 && (uint64_t)values[vcount - 1u].value > 1u, 0))
                         {
-                            tape_cc_bail(cc, "a logical operator's constant operand other than 0 or 1 (-Wconstant-logical-operand)");
+                            tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_CONSTANT_LOGICAL_OPERAND, "a logical operator's constant operand other than 0 or 1 (-Wconstant-logical-operand)");
                         }
                         if (__builtin_expect(tape_const_precedence(top.token, values[vcount - 2u].made, values[vcount - 1u].made), 0))
                         {
@@ -5160,13 +5225,6 @@ static __attribute__((noinline)) void tape_cc_member_assertion(TapeCC* cc)
     tape_cc_static_assertion_end(cc, read && value.value != 0);
 }
 
-// A qualifier keyword's bit for the star it follows (three bits a star: ten stars fit a word).
-static inline uint32_t tape_cc_star_qualifier(uint32_t kind, uint32_t stars)
-{
-    const uint32_t bit = kind == TAPE_KW_CONST ? BUSTER_TAPE_QUALIFIER_CONST : kind == TAPE_KW_VOLATILE ? BUSTER_TAPE_QUALIFIER_VOLATILE : kind == TAPE_KW_RESTRICT ? BUSTER_TAPE_QUALIFIER_RESTRICT : 0u;
-    return stars != 0 && stars <= 10u ? bit << (3u * (stars - 1u)) : 0u;
-}
-
 // Add pointers and their qualifiers from the base outwards.
 static inline uint32_t tape_cc_starred_type(TapeCC* cc, uint32_t type, uint32_t stars, uint32_t qualifiers)
 {
@@ -5232,7 +5290,12 @@ static inline bool tape_cc_plain_declarator(TapeCC* cc, uint32_t base, uint32_t*
         }
         else
         {
-            qualifiers |= tape_cc_star_qualifier(kind, stars);
+            const uint32_t qualifier = tape_cc_star_qualifier(kind, stars);
+            if (__builtin_expect((qualifiers & qualifier) != 0, 0))
+            {
+                tape_cc_qualifier_again(cc);
+            }
+            qualifiers |= qualifier;
             if (kind == TAPE_KW_RESTRICT)
             {
                 tape_cc_restrict_check(cc, base, stars);
@@ -5540,7 +5603,12 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
             }
             else if (kind == TAPE_KW_CONST || kind == TAPE_KW_VOLATILE || kind == TAPE_KW_RESTRICT)
             {
-                f->qualifiers[f->level] |= tape_cc_star_qualifier(kind, f->stars[f->level]);
+                const uint32_t qualifier = tape_cc_star_qualifier(kind, f->stars[f->level]);
+                if (__builtin_expect((f->qualifiers[f->level] & qualifier) != 0, 0))
+                {
+                    tape_cc_qualifier_again(cc);
+                }
+                f->qualifiers[f->level] |= qualifier;
                 f->star_const[f->level] |= (uint8_t)((uint32_t)(kind == TAPE_KW_CONST) & (uint32_t)(f->stars[f->level] != 0));
                 if (kind == TAPE_KW_RESTRICT)
                 {
@@ -5597,12 +5665,19 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
             cc->pos += 1;
             bool skipping = true;
             bool qualified = false;
+            uint32_t seen = 0;         // the brackets' qualifiers so far: const 1, volatile 2, restrict 4
             uint32_t statics = 0;
             while (skipping)
             {
                 const uint32_t qualifier = tape_cc_peek(cc, 0);
                 skipping = qualifier == TAPE_KW_STATIC || qualifier == TAPE_KW_CONST || qualifier == TAPE_KW_RESTRICT || qualifier == TAPE_KW_VOLATILE;
                 qualified |= skipping;
+                const uint32_t bit = (uint32_t)(qualifier == TAPE_KW_CONST) | ((uint32_t)(qualifier == TAPE_KW_VOLATILE) << 1) | ((uint32_t)(qualifier == TAPE_KW_RESTRICT) << 2);
+                if (__builtin_expect((seen & bit) != 0, 0))
+                {
+                    tape_cc_qualifier_again(cc);
+                }
+                seen |= bit;
                 statics += (uint32_t)(qualifier == TAPE_KW_STATIC);
                 f->bracket_const |= (uint8_t)(qualifier == TAPE_KW_CONST);
                 BUSTER_TAPE_STREAM_BRACKET(cc, qualifier);
@@ -5840,7 +5915,7 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                     {
                         tape_cc_bail(cc, "an alias attribute on something that isn't a function or a global variable");
                     }
-                    tape_cc_attribute_subject(cc, f->attributes.flags, type, TAPE_SUBJECT_PARAMETER, false);
+                    type = tape_cc_attribute_subject(cc, f->attributes.flags, type, TAPE_SUBJECT_PARAMETER, false);
                 }
                 // A format on a parameter, a pointer to a function: the calls through it name no symbol the path
                 // keeps a mark for (#4725).
@@ -5906,11 +5981,13 @@ static bool tape_cc_fast_fn_declarator(TapeCC* cc, uint32_t base, TapeDeclarator
     uint32_t ret_quals = 0;
 #endif
     bool ok = true;
+    uint32_t previous = TAPE_STAR;
     while (ok && (kinds[scan] == TAPE_STAR || kinds[scan] == TAPE_KW_CONST || kinds[scan] == TAPE_KW_VOLATILE || kinds[scan] == TAPE_KW_RESTRICT))
     {
         const uint8_t k = kinds[scan];
-        if (k == TAPE_KW_VOLATILE)
+        if (((uint32_t)(k == TAPE_KW_VOLATILE) | ((uint32_t)(k != TAPE_STAR) & (uint32_t)(previous == k))) != 0)
         {
+            // (A qualifier again on its pointer, #4711, is the complex reader's to say.)
             ok = false;
         }
         else if (k == TAPE_KW_RESTRICT)
@@ -5921,6 +5998,7 @@ static bool tape_cc_fast_fn_declarator(TapeCC* cc, uint32_t base, TapeDeclarator
         ret_quals |= tape_cc_star_qualifier(k, ret_stars);
 #endif
         ret_stars += k == TAPE_STAR;
+        previous = k;
         scan += 1u;
     }
     const uint32_t ret_depth = base & BUSTER_TAPE_TYPE_DEPTH;
@@ -6087,14 +6165,16 @@ static bool tape_cc_fast_fn_declarator(TapeCC* cc, uint32_t base, TapeDeclarator
                             }
                         }
                         uint32_t pstars = 0;
+                        uint32_t pprevious = TAPE_STAR;
 #if BUSTER_TAPE_DWARF
                         uint32_t pquals = 0;
 #endif
                         while (ok && (kinds[scan] == TAPE_STAR || kinds[scan] == TAPE_KW_CONST || kinds[scan] == TAPE_KW_VOLATILE || kinds[scan] == TAPE_KW_RESTRICT))
                         {
                             const uint8_t pk = kinds[scan];
-                            if (pk == TAPE_KW_VOLATILE || (pk == TAPE_KW_CONST && pstars != 0))
+                            if (((uint32_t)(pk == TAPE_KW_VOLATILE) | ((uint32_t)(pk == TAPE_KW_CONST) & (uint32_t)(pstars != 0)) | ((uint32_t)(pk == TAPE_KW_RESTRICT) & (uint32_t)(pprevious == pk))) != 0)
                             {
+                                // (A restrict again on its pointer, #4711, is the complex reader's to say.)
                                 ok = false;
                             }
                             else if (pk == TAPE_KW_RESTRICT)
@@ -6106,6 +6186,7 @@ static bool tape_cc_fast_fn_declarator(TapeCC* cc, uint32_t base, TapeDeclarator
                             pquals |= tape_cc_star_qualifier(pk, pstars);
 #endif
                             pstars += pk == TAPE_STAR;
+                            pprevious = pk;
                             scan += 1u;
                         }
                         uint32_t pname = 0;
@@ -6309,6 +6390,7 @@ struct TapeRecordFrame
     uint8_t max_align;         // #pragma pack's cap on its members' alignment past 1 (2 to 16), or 0 (#4248)
     uint8_t abi;
     uint8_t memory;            // it can't be passed in registers whatever its size
+    uint8_t flexible;          // a flexible array member of its own (a union's too): memory's as clang classes it (#4695)
     uint8_t qualified;         // its const fields so far (BUSTER_TAPE_RECORD_CONST_*)
     uint8_t has_bitfield;      // a trailing packed attribute needs a different bit-field layout
     uint8_t bitfield_active;   // a run ends at an ordinary member, a zero-width field or the record's end
@@ -7289,6 +7371,11 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
             any = true;
             TapeAttributes attributes = { 0 };
             tape_cc_attributes(cc, &attributes);
+            if (__builtin_expect((attributes.flags & BUSTER_TAPE_ATTR_ALIGNAS) != 0, 0))
+            {
+                // `enum _Alignas(8) E`, as a record's (#4711).
+                tape_cc_bail(cc, "_Alignas between a record's keyword and its tag");
+            }
             if (__builtin_expect((attributes.flags & BUSTER_TAPE_ATTR_MUST_USE) != 0, 0))
             {
                 tape_cc_record_attributes(cc, &attributes);
@@ -7388,6 +7475,8 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                 }
             }
             spec.flags |= (uint8_t)(tag != 0 ? BUSTER_TAPE_SPEC_TAGGED : BUSTER_TAPE_SPEC_ENUMERATORS);
+            // An enum after another tag or a typedef's name (`struct S {..} enum E {..}`): clang's error (#4706).
+            BUSTER_TAPE_SPEC_REPEAT(&spec, (spec.bits & BUSTER_TAPE_SPEC_OTHER) != 0);
             spec.bits |= BUSTER_TAPE_SPEC_OTHER;
             spec.type = type;
             if (__builtin_expect((attributes.flags & (BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_PLACED)) != 0, 0))
@@ -7405,9 +7494,14 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
             any = true;
             TapeAttributes attributes = { 0 };
             tape_cc_attributes(cc, &attributes);
-            if (__builtin_expect(((attributes.flags & (BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_REFUSED | BUSTER_TAPE_ATTR_FLATTEN | BUSTER_TAPE_ATTR_PLACED | BUSTER_TAPE_ATTR_MUST_USE | BUSTER_TAPE_ATTR_WEAK)) | (attributes.mode & 0xffu)) != 0, 0))
+            if (__builtin_expect(((attributes.flags & (BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_REFUSED | BUSTER_TAPE_ATTR_FLATTEN | BUSTER_TAPE_ATTR_PLACED | BUSTER_TAPE_ATTR_ALIGNAS | BUSTER_TAPE_ATTR_MUST_USE | BUSTER_TAPE_ATTR_WEAK)) | (attributes.mode & 0xffu)) != 0, 0))
             {
                 tape_cc_record_attributes(cc, &attributes);
+                if ((attributes.flags & BUSTER_TAPE_ATTR_ALIGNAS) != 0)
+                {
+                    // `struct _Alignas(8) S`: _Alignas isn't an attribute, and clang reads an anonymous struct (#4711).
+                    tape_cc_bail(cc, "_Alignas between a record's keyword and its tag");
+                }
             }
             uint32_t tag = 0;
             if (tape_cc_peek(cc, 0) == TAPE_IDENT)
@@ -7472,6 +7566,8 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
             {
                 // `struct x;` alone declares the tag in this scope: a new, incomplete type in a block where an outer
                 // scope has the tag (whether it declares is read before the tag's own bit is set, #4713).
+                // (A tag after another type's specifier is clang's error, #4706.)
+                BUSTER_TAPE_SPEC_REPEAT(&spec, (spec.bits & BUSTER_TAPE_SPEC_OTHER) != 0);
                 const bool declares = depth == 0 && spec.bits == 0 && spec.storage == 0 && tape_cc_peek(cc, 0) == TAPE_SEMI;
                 spec.flags |= BUSTER_TAPE_SPEC_TAGGED;
                 spec.bits |= BUSTER_TAPE_SPEC_OTHER;
@@ -7491,9 +7587,14 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                 cc->pos += 1;
                 TapeAttributes attributes = { 0 };
                 tape_cc_attributes(cc, &attributes);
-                if (__builtin_expect(((attributes.flags & (BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_REFUSED | BUSTER_TAPE_ATTR_FLATTEN | BUSTER_TAPE_ATTR_PLACED | BUSTER_TAPE_ATTR_MUST_USE | BUSTER_TAPE_ATTR_WEAK)) | (attributes.mode & 0xffu)) != 0, 0))
+                if (__builtin_expect(((attributes.flags & (BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_REFUSED | BUSTER_TAPE_ATTR_FLATTEN | BUSTER_TAPE_ATTR_PLACED | BUSTER_TAPE_ATTR_ALIGNAS | BUSTER_TAPE_ATTR_MUST_USE | BUSTER_TAPE_ATTR_WEAK)) | (attributes.mode & 0xffu)) != 0, 0))
                 {
                     tape_cc_record_attributes(cc, &attributes);
+                    if ((attributes.flags & BUSTER_TAPE_ATTR_ALIGNAS) != 0)
+                    {
+                        // `struct S {..} _Alignas(8) s`: clang's error, "expected ';' after struct" (#4711).
+                        tape_cc_bail(cc, "_Alignas right after a record's body");
+                    }
                 }
                 if ((attributes.flags & BUSTER_TAPE_ATTR_PACKED) != 0 && !f->packed)
                 {
@@ -7566,8 +7667,11 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                 }
                 cc->packed_records += (uint32_t)(f->packed && !cc->request->quiet);
                 record->qualified = f->qualified;
-                record->abi = f->memory || size > 16u || size == 0 ? BUSTER_TAPE_ABI_MEMORY : f->abi;
-                if (size == 16u && f->memory && cc->bail == NULL)
+                // A record with a flexible array member (a union's too), or a struct that ends with such a struct, is
+                // memory's as clang classes it (hasFlexibleArrayMember, #4695), whatever its other members. A record of no bytes has no
+                // class (#4694): no register, no stack, no result's address, as clang's empty record has none.
+                record->abi = f->memory || size > 16u || flexible || f->flexible ? BUSTER_TAPE_ABI_MEMORY : f->abi;
+                if (size == 16u && f->memory && !flexible && !f->flexible && cc->bail == NULL)
                 {
                     // Memory's by a member: by a long double, perhaps, which the ABI doesn't class so, or a __float128.
                     uint8_t x87_flags = 0;
@@ -7576,6 +7680,8 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                 }
                 staged = f->stage_base;
                 spec = f->outer;
+                // A definition after another tag or a typedef's name (`struct S {..} struct T {..}`): clang's error (#4706).
+                BUSTER_TAPE_SPEC_REPEAT(&spec, (spec.bits & BUSTER_TAPE_SPEC_OTHER) != 0);
                 spec.bits |= BUSTER_TAPE_SPEC_OTHER;
                 spec.type = f->type;
                 defined = f->type;
@@ -7706,7 +7812,7 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                         // #4344: one test with packed's.)
                         if ((member_flags & BUSTER_TAPE_ATTR_SUBJECT) != 0)
                         {
-                            tape_cc_attribute_subject(cc, member_flags, type, TAPE_SUBJECT_MEMBER, false);
+                            type = tape_cc_attribute_subject(cc, member_flags, type, TAPE_SUBJECT_MEMBER, false);
                         }
                         if ((member_flags & BUSTER_TAPE_ATTR_PACKED) != 0)
                         {
@@ -7820,6 +7926,7 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                             tape_cc_bail(cc, "a member of a type that has no objects");
                         }
                         const uint32_t size = tape_cc_size(cc, type);
+                        f->flexible |= (uint8_t)flexible;
                         if (f->is_union)
                         {
                             if (size > f->size)

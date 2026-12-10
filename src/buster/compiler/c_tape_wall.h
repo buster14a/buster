@@ -61,6 +61,8 @@ static void tape_wall_function_begin(TapeCC* cc, uint32_t name);
 static void tape_wall_function_end(TapeCC* cc);
 static void tape_wall_unit_end(TapeCC* cc);
 static void tape_wall_label_used(TapeCC* cc, TapeLabel* label);
+static void tape_wall_control(TapeCC* cc);
+static void tape_wall_label(TapeCC* cc);
 static void tape_wall_jump(TapeCC* cc);
 static void tape_wall_continue(TapeCC* cc, const TapeControl* control);
 static void tape_wall_for_condition(TapeCC* cc, const TapeControl* control);
@@ -76,6 +78,8 @@ static void tape_wall_discarded(TapeCC* cc, uint32_t shape);
 static void tape_wall_parameter(TapeCC* cc, uint32_t ident);
 static void tape_wall_compare(TapeCC* cc, uint32_t token, const TapeValue* a, const TapeValue* b, uint32_t ca, uint32_t cb);
 static inline void tape_wall_truths(TapeCC* cc, uint32_t truths);
+static void tape_wall_bool(TapeCC* cc, uint32_t shape);
+static void tape_wall_argument(TapeCC* cc, const TapeValue* callee, uint32_t argument, uint32_t shape);
 static void tape_wall_pedantic(TapeCC* cc, const char* reason);
 
 #define BUSTER_TAPE_WALL_NAME(cc, at, data) tape_wall_name((cc), (at), (data))
@@ -94,6 +98,8 @@ static void tape_wall_pedantic(TapeCC* cc, const char* reason);
 #define BUSTER_TAPE_WALL_FUNCTION_END(cc) tape_wall_function_end((cc))
 #define BUSTER_TAPE_WALL_UNIT_END(cc) tape_wall_unit_end((cc))
 #define BUSTER_TAPE_WALL_LABEL_USED(cc, label) tape_wall_label_used((cc), (label))
+#define BUSTER_TAPE_WALL_CONTROL(cc) tape_wall_control((cc))
+#define BUSTER_TAPE_WALL_LABEL(cc) tape_wall_label((cc))
 #define BUSTER_TAPE_WALL_JUMP(cc) tape_wall_jump((cc))
 #define BUSTER_TAPE_WALL_CONTINUE(cc, control) tape_wall_continue((cc), (control))
 #define BUSTER_TAPE_WALL_FOR_CONDITION(cc, control) tape_wall_for_condition((cc), (control))
@@ -105,6 +111,8 @@ static void tape_wall_pedantic(TapeCC* cc, const char* reason);
 #define BUSTER_TAPE_WALL_INDEX(cc, base, index) tape_wall_index((cc), (base), (index))
 #define BUSTER_TAPE_WALL_TRUTH(cc, shape) tape_wall_truth((cc), (shape))
 #define BUSTER_TAPE_WALL_TYPEDEF_NAMED(cc, ident) tape_wall_typedef_named((cc), (ident))
+#define BUSTER_TAPE_WALL_BOOL(cc, shape) tape_wall_bool((cc), (shape))
+#define BUSTER_TAPE_WALL_ARGUMENT(cc, callee, argument, shape) tape_wall_argument((cc), (callee), (argument), (shape))
 #define BUSTER_TAPE_WALL_DISCARDED(cc, shape) tape_wall_discarded((cc), (shape))
 #define BUSTER_TAPE_WALL_BASE(op, mode) ((op).c = (mode))
 #define BUSTER_TAPE_WALL_PEDANTIC(cc, reason) tape_wall_pedantic((cc), (reason))
@@ -128,6 +136,8 @@ static void tape_wall_pedantic(TapeCC* cc, const char* reason);
 #define BUSTER_TAPE_WALL_FUNCTION_END(cc) ((void)0)
 #define BUSTER_TAPE_WALL_UNIT_END(cc) ((void)0)
 #define BUSTER_TAPE_WALL_LABEL_USED(cc, label) ((void)0)
+#define BUSTER_TAPE_WALL_CONTROL(cc) ((void)0)
+#define BUSTER_TAPE_WALL_LABEL(cc) ((void)0)
 #define BUSTER_TAPE_WALL_JUMP(cc) ((void)0)
 #define BUSTER_TAPE_WALL_CONTINUE(cc, control) ((void)0)
 #define BUSTER_TAPE_WALL_FOR_CONDITION(cc, control) ((void)0)
@@ -139,6 +149,8 @@ static void tape_wall_pedantic(TapeCC* cc, const char* reason);
 #define BUSTER_TAPE_WALL_INDEX(cc, base, index) ((void)0)
 #define BUSTER_TAPE_WALL_TRUTH(cc, shape) ((void)0)
 #define BUSTER_TAPE_WALL_TYPEDEF_NAMED(cc, ident) ((void)0)
+#define BUSTER_TAPE_WALL_BOOL(cc, shape) ((void)0)
+#define BUSTER_TAPE_WALL_ARGUMENT(cc, callee, argument, shape) ((void)0)
 #define BUSTER_TAPE_WALL_DISCARDED(cc, shape) ((void)0)
 #define BUSTER_TAPE_WALL_BASE(op, mode) ((void)0)
 #define BUSTER_TAPE_WALL_PEDANTIC(cc, reason) ((void)0)
