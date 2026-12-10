@@ -1481,6 +1481,17 @@ thread-local declaration that declares nothing (`int _Thread_local;`, `typedef i
 `tape_test_keywords` compiles each reserved spelling as an object's name under `-std=c23`, C23's in the other places
 a name goes, and the forms the path still writes.
 
+An integer constant expression holds no pointer and no assignment (#4714). The folder (`tape_cc_const_fold`) takes a
+cast to an integer type alone, so a pointer cast in an enumerator's value, a bit-field's width, an attribute's argument
+or a member's, a parameter's or a type name's array leaves; the engine's integer constants (`tape_cc_constant_int`'s
+case values and static assertions, `tape_cc_const_resolve`'s deferred array sizes) must have an integer type, and a
+size whose integer a pointer cast made (`TapeCC.const_pointer_cast`) is no integer constant expression, as one whose
+constant condition skips an operand that isn't a constant isn't (`tape_cc_const_skipped`, #4671: a block's array is
+variable, another leaves as clang's -Wgnu-folding-constant, which `-w` folds). An assignment, `++` or `--` in a constant expression (a static initializer's, an
+array's size, a case's, a static assertion's) leaves where its value would have folded to a constant
+(`tape_cc_effect_found`; `__builtin_constant_p`'s argument may hold one). `tests/tape/invalid-units/` has each refusal
+and `tests/tape/valid-units/constant-expressions.c` the forms beside them.
+
 #3817's step 1 makes the path leave every unit the full pipeline would print something for, so that a unit it writes
 is one the full pipeline would write silently. A check is the full pipeline's rule where the path holds what the rule
 reads, and wider where it doesn't (the unit leaves; the floor above says how many silent units that costs). Each check

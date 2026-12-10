@@ -4409,8 +4409,9 @@ static bool tape_cc_const_fold(TapeCC* cc, TapeConst* result)
                         const uint32_t type = tape_cc_simple_type_name(cc);
                         tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a cast's type");
                         const uint32_t cls = tape_cc_class(cc, type);
-                        if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_GP))
+                        if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER))
                         {
+                            // (A pointer's too: no integer constant expression holds one, #4714.)
                             tape_cc_const_unread(cc, "a cast to a type that isn't an integer's inside a type's constant");
                             ok = false;
                         }

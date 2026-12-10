@@ -147,18 +147,27 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_const_resolve(TapeCC* cc
     cc->pos = cc->hold + cc->const_pending_start;
     TapeValue value;
     cc->const_ice = (uint8_t)(variable ? 2u : 1u);
+    cc->const_pointer_cast = 0;
     const bool constant = tape_cc_constant(cc, &value);
-    cc->const_ice = 0;
     const uint32_t start = cc->hold + cc->const_pending_start;
     const uint32_t cls = tape_cc_class(cc, value.type);
-    if (constant && (value.kind != TAPE_VALUE_IMM || !tape_class_in(cls, BUSTER_TAPE_CLASSES_GP)))
+    if (constant && (value.kind != TAPE_VALUE_IMM || !tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER)))
     {
+        // (A pointer is none: clang's error, #4714.)
         tape_cc_bail(cc, "an expression that isn't an integer constant where one is needed");
+    }
+    else if (constant && cc->const_pointer_cast != 0)
+    {
+        // An integer a pointer cast made (`(long)(char*)8`) is none either (#4714): clang folds it with
+        // -Wgnu-folding-constant, or makes a block's array variable, as an operand a constant condition skips does.
+        const TapeValue pointer = { .type = value.type, .kind = TAPE_VALUE_VOID };
+        tape_cc_const_skipped(cc, &pointer);
     }
     else if (constant && tape_cc_peek(cc, 0) != TAPE_RBRACKET)
     {
         tape_cc_bail(cc, "expected ] after an array's size");
     }
+    cc->const_ice = 0;
     for (uint32_t i = start; i < cc->pos && cc->bail == NULL; i += 1)
     {
         if (cc->kinds[i] == TAPE_NUMBER && cc->tape->numbers[cc->data[i]].type > TAPE_NUMBER_ULLONG && !tape_cc_const_floating_allowed(cc, start, i))
