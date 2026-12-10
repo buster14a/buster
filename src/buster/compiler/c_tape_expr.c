@@ -7372,6 +7372,20 @@ static inline uint32_t tape_cc_number_shape(const TapeNumber* number)
 
 // typeof's operands and __auto_type's initializers read ahead of their specifiers: frames too (c_tape_typeof.c).
 static __attribute__((noinline, cold)) bool tape_cc_typeof_open(TapeCC* cc, uint32_t restart, uint32_t at, uint32_t flags);
+static __attribute__((noinline, cold)) bool tape_cc_typeof_qualified(TapeCC* cc, uint32_t restart, uint32_t first);
+
+// Whether the type name at `first` tokens after the current one may be a typeof after qualifiers, `const typeof(`:
+// a qualifier followed by typeof or by another qualifier (tape_cc_typeof_qualified reads the rest). One test where a
+// type name starts with a qualifier, `(const char *)`, without a branch before it; at a window's end the token after
+// is the padding's, which says no (#4622).
+static inline uint32_t tape_cc_typeof_lead_qualified(const TapeCC* cc, uint32_t first)
+{
+    const uint32_t k0 = cc->kinds[cc->pos + first];
+    const uint32_t k1 = cc->kinds[cc->pos + first + 1u];
+    const uint32_t qualifier0 = (uint32_t)(k0 == TAPE_KW_CONST) | (uint32_t)(k0 == TAPE_KW_VOLATILE) | (uint32_t)(k0 == TAPE_KW_RESTRICT);
+    const uint32_t qualifier1 = (uint32_t)(k1 == TAPE_KW_CONST) | (uint32_t)(k1 == TAPE_KW_VOLATILE) | (uint32_t)(k1 == TAPE_KW_RESTRICT);
+    return qualifier0 & (qualifier1 | (uint32_t)(k1 == TAPE_KW_TYPEOF));
+}
 static __attribute__((noinline, cold)) TapeExprState tape_cc_typeof_close(TapeCC* cc, uint32_t token);
 
 // The operand at the current token, which is none of the loop's own: its value pushed, or its operator. The state after it.
@@ -7441,7 +7455,7 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
             cc->pos += 1;
             if (tape_cc_peek(cc, 0) == TAPE_LPAREN && tape_cc_peek(cc, 1) != TAPE_KW_EXTENSION && tape_cc_starts_type_at(cc, 1))
             {
-                if (__builtin_expect(tape_cc_peek(cc, 1) == TAPE_KW_TYPEOF, 0) && tape_cc_typeof_open(cc, cc->pos - 1u, cc->pos + 1u, 0))
+                if (__builtin_expect(((uint32_t)(tape_cc_peek(cc, 1) == TAPE_KW_TYPEOF) | tape_cc_typeof_lead_qualified(cc, 1)) != 0, 0) && tape_cc_typeof_qualified(cc, cc->pos - 1u, cc->pos + 1u))
                 {
                     // Its operand first, then sizeof again (c_tape_typeof.c).
                     state = TAPE_EXPR_OPERAND;
@@ -7632,7 +7646,7 @@ static __attribute__((noinline)) void tape_cc_open_paren(TapeCC* cc, bool macro)
     // (`__extension__` after a parenthesis starts an expression: a type name has none.)
     if (next != TAPE_KW_EXTENSION && tape_cc_starts_type(cc, next, cc->data[cc->pos]))
     {
-        if (__builtin_expect(next == TAPE_KW_TYPEOF, 0) && tape_cc_typeof_open(cc, cc->pos - 1u, cc->pos, 0))
+        if (__builtin_expect(((uint32_t)(next == TAPE_KW_TYPEOF) | tape_cc_typeof_lead_qualified(cc, 0)) != 0, 0) && tape_cc_typeof_qualified(cc, cc->pos - 1u, cc->pos))
         {
             // (Its operand first, then the parenthesis again: c_tape_typeof.c.)
         }

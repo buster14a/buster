@@ -7750,6 +7750,13 @@
         .loud = true,
     },
     {
+        .name = "typeof of an expression after qualifiers in a cast, a compound literal, sizeof and _Alignof (#4622)",
+        .argument = 5,
+        .expected = 402,
+        .source_path = "tests/tape/typeof/qualified-casts.c",
+        .loud = true,
+    },
+    {
         .name = "declarations' array sizes the folder leaves to the expression's engine: _Generic, declarators, strings, functions (#4244)",
         .argument = 5,
         .expected = 1009483,
