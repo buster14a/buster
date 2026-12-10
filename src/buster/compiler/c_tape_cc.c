@@ -227,8 +227,9 @@ static bool tape_cc_init_tables(TapeCC* cc, Tape* tape, TapeArena* arena, const 
     cc->type_capacity = type_cap;
     cc->members = ls != NULL ? (TapeMember*)ls->members
                 : (compact ? (TapeMember*)tape_arena_bump(arena, (uint64_t)member_cap * sizeof(TapeMember), 64u)
-                           : (TapeMember*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBERS_MAX * sizeof(TapeMember)));
+                           : (TapeMember*)tape_arena_span_aligned(arena, (uint64_t)BUSTER_TAPE_MEMBERS_MAX * sizeof(TapeMember)));
     cc->member_capacity = member_cap;
+    const bool large_pack = large_huge && arena->small_base != NULL && arena->small_size - arena->small_used >= 200000u;
     if (ls != NULL)
     {
         cc->member_buckets = (TapeMemberBucket*)ls->member_buckets;
@@ -238,14 +239,19 @@ static bool tape_cc_init_tables(TapeCC* cc, Tape* tape, TapeArena* arena, const 
         cc->member_indexes_other = ls->member_indexes_other;
         cc->member_indexes_spare = NULL;
     }
-    else if (compact)
+    else if (compact || large_pack)
     {
-        cc->member_buckets = (TapeMemberBucket*)tape_arena_bump(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_FIRST * sizeof(TapeMemberBucket), 64u);
-        cc->member_buckets_other = (TapeMemberBucket*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * sizeof(TapeMemberBucket));
-        cc->member_buckets_spare = (TapeMemberBucket*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * sizeof(TapeMemberBucket));
-        cc->member_indexes = (uint32_t*)tape_arena_bump(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_FIRST * 4u * 4u, 64u);
-        cc->member_indexes_other = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * 4u * 4u);
-        cc->member_indexes_spare = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * 4u * 4u);
+        const uint32_t first_buckets = large_pack ? (UINT32_C(1) << 11) : BUSTER_TAPE_MEMBER_BUCKETS_FIRST;
+        cc->member_buckets = (TapeMemberBucket*)tape_arena_bump(arena, (uint64_t)first_buckets * sizeof(TapeMemberBucket), 64u);
+        cc->member_buckets_other = (TapeMemberBucket*)(large_pack ? tape_arena_span_aligned(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * sizeof(TapeMemberBucket))
+                                                                  : tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * sizeof(TapeMemberBucket)));
+        cc->member_buckets_spare = (TapeMemberBucket*)(large_pack ? tape_arena_span_aligned(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * sizeof(TapeMemberBucket))
+                                                                  : tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * sizeof(TapeMemberBucket)));
+        cc->member_indexes = (uint32_t*)tape_arena_bump(arena, (uint64_t)first_buckets * 4u * 4u, 64u);
+        cc->member_indexes_other = (uint32_t*)(large_pack ? tape_arena_span_aligned(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * 4u * 4u)
+                                                          : tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * 4u * 4u));
+        cc->member_indexes_spare = (uint32_t*)(large_pack ? tape_arena_span_aligned(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * 4u * 4u)
+                                                          : tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * 4u * 4u));
     }
     else
     {
@@ -315,7 +321,7 @@ static bool tape_cc_init_tables(TapeCC* cc, Tape* tape, TapeArena* arena, const 
     cc->census_params = ls != NULL ? ls->census_params : (uint32_t*)tape_arena_bump(arena, ((uint64_t)BUSTER_TAPE_PARAM_NAMES + 16u) * 4u, 64u);
     const bool scanned = tape_cc_scan_init(&cc->window_scan, arena, BUSTER_TAPE_WINDOW_PAIRS_MAX);
     cc->scan = &cc->window_scan;
-    bool ok = cc->replay_pairs != NULL && cc->window_pairs != NULL && cc->bindings != NULL && cc->tags != NULL && cc->tag_marks != NULL && cc->frame_idents != NULL && cc->globals != NULL && cc->types != NULL && cc->type_classes != NULL && cc->members != NULL && cc->member_buckets != NULL && cc->member_buckets_other != NULL && (!compact || cc->member_buckets_spare != NULL) && cc->member_indexes != NULL && cc->member_indexes_other != NULL && (!compact || cc->member_indexes_spare != NULL) &&
+    bool ok = cc->replay_pairs != NULL && cc->window_pairs != NULL && cc->bindings != NULL && cc->tags != NULL && cc->tag_marks != NULL && cc->frame_idents != NULL && cc->globals != NULL && cc->types != NULL && cc->type_classes != NULL && cc->members != NULL && cc->member_buckets != NULL && cc->member_buckets_other != NULL && (!(compact || large_pack) || cc->member_buckets_spare != NULL) && cc->member_indexes != NULL && cc->member_indexes_other != NULL && (!(compact || large_pack) || cc->member_indexes_spare != NULL) &&
               cc->params != NULL && cc->param_names != NULL && cc->header_kinds != NULL && cc->header_data != NULL && cc->undo != NULL && cc->controls != NULL && cc->labels != NULL && cc->label_idents != NULL && cc->label_refs != NULL && cc->cases != NULL && cc->replay_kinds != NULL && cc->replay_data != NULL &&
               cc->f80_values != NULL && cc->sym_targets != NULL && cc->census != NULL && cc->census_params != NULL && scanned;
 #if BUSTER_TAPE_DWARF
@@ -15739,7 +15745,7 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CTapeRequest* re
     {
         tape_front_lend_tail(tape, arena);
     }
-    const uint32_t compact_tokens = (tape->pipe == NULL && arena->spans == NULL && arena->small_base != NULL && tape->count <= 16384u && tape->names->count <= 6144u && tape->raw_funcs_count == 0)
+    const uint32_t compact_tokens = (tape->pipe == NULL && arena->spans == NULL && !arena->huge && arena->small_base != NULL && tape->count <= 16384u && tape->names->count <= 6144u && tape->raw_funcs_count == 0)
                                         ? (tape->count + 64u)
                                         : 0u;
     TapeCC* const cc = arena->spans != NULL ? (TapeCC*)arena->spans->cc : (TapeCC*)tape_arena_bump(arena, sizeof(TapeCC), 64u);

@@ -109,6 +109,24 @@ static __attribute__((noinline)) void tape_cc_refill(TapeCC* cc)
     {
         cc->seq_start -= keep;
     }
+    if (__builtin_expect(cc->arena->spans == NULL && cc->arena->huge, 0))
+    {
+        if ((cc->sec_huge_mask & (1u << 8)) == 0 && tape->names != NULL && tape->names->count >= 98304u)
+        {
+            cc->sec_huge_mask |= (uint16_t)(1u << 8);
+            tape_arena_promote_huge_tail(cc->arena, cc->bindings, (uint64_t)cc->ident_capacity * sizeof(TapeValue), (uint64_t)tape->names->count * sizeof(TapeValue));
+        }
+        if ((cc->sec_huge_mask & (1u << 9)) == 0 && cc->type_count >= 49152u)
+        {
+            cc->sec_huge_mask |= (uint16_t)(1u << 9);
+            tape_arena_promote_huge_tail(cc->arena, cc->types, (uint64_t)cc->type_capacity * sizeof(TapeType), (uint64_t)cc->type_count * sizeof(TapeType));
+        }
+        if ((cc->sec_huge_mask & (1u << 10)) == 0 && cc->member_count >= 98304u)
+        {
+            cc->sec_huge_mask |= (uint16_t)(1u << 10);
+            tape_arena_promote_huge_tail(cc->arena, cc->members, (uint64_t)cc->member_capacity * sizeof(TapeMember), (uint64_t)cc->member_count * sizeof(TapeMember));
+        }
+    }
     if (tape->bail != NULL)
     {
         tape_cc_bail(cc, tape->bail);
@@ -1275,42 +1293,64 @@ static __attribute__((noinline)) bool tape_cc_member_grow(TapeCC* cc)
     const bool ok = old_capacity < BUSTER_TAPE_MEMBER_BUCKETS_MAX;
     if (ok)
     {
-        const uint32_t mask = old_capacity * 2u - 1u;
+        const uint32_t step = (cc->arena->spans == NULL && cc->arena->huge && old_capacity >= 4096u && old_capacity * 4u <= BUSTER_TAPE_MEMBER_BUCKETS_MAX) ? 4u : 2u;
+        const uint32_t new_capacity = old_capacity * step;
+        const uint32_t mask = new_capacity - 1u;
         const TapeMemberBucket* const old_buckets = cc->member_buckets;
         const uint32_t* const old_indexes = cc->member_indexes;
-        TapeMemberBucket* const buckets = cc->member_buckets_other;
-        uint32_t* const indexes = cc->member_indexes_other;
-        if (old_capacity >= 8192u && cc->arena->spans == NULL && cc->arena->huge_way != BUSTER_TAPE_HUGE_NONE &&
-            (((uintptr_t)buckets) & (BUSTER_TAPE_HUGE_PAGE - 1u)) == 0)
+        TapeMemberBucket* buckets = NULL;
+        uint32_t* indexes = NULL;
+        bool fresh_buckets = false;
+        bool fresh_indexes = false;
+        if (cc->arena->spans == NULL && cc->arena->huge && cc->arena->huge_way != BUSTER_TAPE_HUGE_NONE && new_capacity >= 16384u)
         {
-            const uint64_t used_bytes = (uint64_t)cc->member_buckets_other_used * sizeof(TapeMemberBucket);
-            const uint64_t grow_bytes = ((uint64_t)(old_capacity * 2u) * sizeof(TapeMemberBucket) + BUSTER_TAPE_HUGE_PAGE - 1u) & ~(BUSTER_TAPE_HUGE_PAGE - 1u);
-            if (used_bytes == 0)
+            buckets = (TapeMemberBucket*)tape_arena_span_huge(cc->arena, (uint64_t)new_capacity * sizeof(TapeMemberBucket));
+            fresh_buckets = buckets != NULL;
+        }
+        if (cc->arena->spans == NULL && cc->arena->huge && cc->arena->huge_way != BUSTER_TAPE_HUGE_NONE && new_capacity >= 65536u)
+        {
+            indexes = (uint32_t*)tape_arena_span_huge(cc->arena, (uint64_t)new_capacity * 16u);
+            fresh_indexes = indexes != NULL;
+        }
+        if (!fresh_buckets)
+        {
+            buckets = cc->member_buckets_other;
+            if (old_capacity >= 8192u && cc->arena->spans == NULL && cc->arena->huge_way != BUSTER_TAPE_HUGE_NONE &&
+                (((uintptr_t)buckets) & (BUSTER_TAPE_HUGE_PAGE - 1u)) == 0)
             {
-                (void)tape_huge_span(buckets, grow_bytes, tape_arena_huge_way(cc->arena));
+                const uint64_t used_bytes = (uint64_t)cc->member_buckets_other_used * sizeof(TapeMemberBucket);
+                const uint64_t grow_bytes = ((uint64_t)new_capacity * sizeof(TapeMemberBucket) + BUSTER_TAPE_HUGE_PAGE - 1u) & ~(BUSTER_TAPE_HUGE_PAGE - 1u);
+                if (used_bytes == 0)
+                {
+                    (void)tape_huge_span(buckets, grow_bytes, tape_arena_huge_way(cc->arena));
+                }
+                else
+                {
+                    tape_arena_promote_huge_tail(cc->arena, buckets, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * sizeof(TapeMemberBucket), used_bytes);
+                }
             }
-            else
+            if (cc->member_buckets_other_used != 0)
             {
-                tape_arena_promote_huge_tail(cc->arena, buckets, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * sizeof(TapeMemberBucket), used_bytes);
+                memset(buckets, 0, (uint64_t)cc->member_buckets_other_used * sizeof(TapeMemberBucket));
             }
         }
-        if (old_capacity >= 32768u && cc->arena->spans == NULL && cc->arena->huge_way != BUSTER_TAPE_HUGE_NONE &&
-            (((uintptr_t)indexes) & (BUSTER_TAPE_HUGE_PAGE - 1u)) == 0)
+        if (!fresh_indexes)
         {
-            const uint64_t used_idx = (uint64_t)cc->member_buckets_other_used * 16u;
-            const uint64_t grow_idx = ((uint64_t)(old_capacity * 2u) * 16u + BUSTER_TAPE_HUGE_PAGE - 1u) & ~(BUSTER_TAPE_HUGE_PAGE - 1u);
-            if (used_idx == 0)
+            indexes = cc->member_indexes_other;
+            if (old_capacity >= 32768u && cc->arena->spans == NULL && cc->arena->huge_way != BUSTER_TAPE_HUGE_NONE &&
+                (((uintptr_t)indexes) & (BUSTER_TAPE_HUGE_PAGE - 1u)) == 0)
             {
-                (void)tape_huge_span(indexes, grow_idx, tape_arena_huge_way(cc->arena));
+                const uint64_t used_idx = (uint64_t)cc->member_buckets_other_used * 16u;
+                const uint64_t grow_idx = ((uint64_t)new_capacity * 16u + BUSTER_TAPE_HUGE_PAGE - 1u) & ~(BUSTER_TAPE_HUGE_PAGE - 1u);
+                if (used_idx == 0)
+                {
+                    (void)tape_huge_span(indexes, grow_idx, tape_arena_huge_way(cc->arena));
+                }
+                else
+                {
+                    tape_arena_promote_huge_tail(cc->arena, indexes, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * 16u, used_idx);
+                }
             }
-            else
-            {
-                tape_arena_promote_huge_tail(cc->arena, indexes, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * 16u, used_idx);
-            }
-        }
-        if (cc->member_buckets_other_used != 0)
-        {
-            memset(buckets, 0, (uint64_t)cc->member_buckets_other_used * sizeof(TapeMemberBucket));
         }
         for (uint32_t i = 0; i < old_capacity; i += 1)
         {
@@ -1341,19 +1381,31 @@ static __attribute__((noinline)) bool tape_cc_member_grow(TapeCC* cc)
                 }
             }
         }
-        if (cc->member_buckets_spare != NULL)
+        if (!fresh_buckets)
         {
-            cc->member_buckets_other = cc->member_buckets_spare;
-            cc->member_indexes_other = cc->member_indexes_spare;
-            cc->member_buckets_other_used = 0;
-            cc->member_buckets_spare = NULL;
-            cc->member_indexes_spare = NULL;
+            if (cc->member_buckets_spare != NULL)
+            {
+                cc->member_buckets_other = cc->member_buckets_spare;
+                cc->member_buckets_other_used = 0;
+                cc->member_buckets_spare = NULL;
+            }
+            else
+            {
+                cc->member_buckets_other = cc->member_buckets;
+                cc->member_buckets_other_used = old_capacity;
+            }
         }
-        else
+        if (!fresh_indexes)
         {
-            cc->member_buckets_other = cc->member_buckets;
-            cc->member_indexes_other = cc->member_indexes;
-            cc->member_buckets_other_used = old_capacity;
+            if (cc->member_indexes_spare != NULL)
+            {
+                cc->member_indexes_other = cc->member_indexes_spare;
+                cc->member_indexes_spare = NULL;
+            }
+            else
+            {
+                cc->member_indexes_other = cc->member_indexes;
+            }
         }
         cc->member_buckets = buckets;
         cc->member_indexes = indexes;

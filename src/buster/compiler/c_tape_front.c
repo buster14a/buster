@@ -1072,15 +1072,15 @@ static void* front_heap_zero(TapeFront* F, uint64_t bytes, uint64_t align)
 static void tape_front_lend_tail(Tape* tape, TapeArena* arena)
 {
     TapeFront* const F = tape_front_of(tape);
-    if (F != NULL && !arena->huge && !F->unit_done && F->bytes_included >= 1572864u && arena->huge_way != BUSTER_TAPE_HUGE_NONE)
+    if (F != NULL && !arena->huge && !F->unit_done && F->bytes_included >= 524288u && arena->huge_way != BUSTER_TAPE_HUGE_NONE)
     {
         arena->huge = true;
     }
-    else if (F != NULL && !F->small_base_pages && arena->small_base == NULL && !arena->huge && F->unit_done
+    if (F != NULL && !F->small_base_pages && arena->small_base == NULL
 #if BUSTER_TAPE_CACHE
-             && F->lane_cache == NULL
+        && F->lane_cache == NULL
 #endif
-             )
+        && (F->unit_done || arena->huge))
     {
         const uint64_t used_in_huge = F->heap_used & (BUSTER_FRONT_HUGE - 1u);
         const uint64_t avail = used_in_huge != 0 && BUSTER_FRONT_HUGE - used_in_huge > 65536u ? ((BUSTER_FRONT_HUGE - used_in_huge) & ~UINT64_C(63)) : 0u;
