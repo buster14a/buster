@@ -1550,7 +1550,8 @@ is one test where the code is hot, without a branch inside, and a cold function 
   an object "redefinition as different kind of symbol"; a prototype naming a `FILE` the unit hasn't declared at file
   scope is `-Wbuiltin-requires-header`, and one the path doesn't read, a `_Complex` or a typedef'd type in a block,
   leaves too; a header's compatible prototypes go on), an attribute on a
-  declaration after its symbol's definition (wider: even one the definition had), `weak` on a typedef, `stdcall`
+  declaration after its symbol's definition (wider: even one the definition had; an object's `extern` declaration's
+  `weak` after its tentative definition is dropped silently, as clang drops it, #4703), `weak` on a typedef, `stdcall`
   (x86-64 ignores it), a function declared without a prototype and with parameters, arguments passed to one
   without a prototype (`-Wdeprecated-non-prototype`: the call's old-style branch, the redeclaration's), a const
   automatic object without an initializer (`-Wdefault-const-init-var-unsafe`), a specifier
@@ -2356,6 +2357,8 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **C99 inline definitions** (`inline` without static or extern, its name declared nowhere else at file scope without
   `inline`): the body is compiled and checked under a local symbol of the function's name that nothing calls, and the
   name stays undefined, its references another unit's definition, as clang's are (`tape_cc_inline_definition`, cold).
+  An `always_inline` one's calls reach the body (`tape_cc_always_inline_callee`, #4700): clang inlines them at `-O0`
+  too, so its object refers to no other unit's definition; the name's address stays the external one's, as clang's.
   The name's symbol is marked until the unit's end. Leaving: a name declared before its inline definition (but where
   each of those declarations was a file-scope function's with `inline` and no storage class, #4252: the compiler's
   own units declare their modules' entry points so, `BUSTER_ELSEWHERE`), a later
@@ -2490,6 +2493,9 @@ is one test where the code is hot, without a branch inside, and a cold function 
   Only a name that is a library builtin of the unit is marked (the driver's `BUSTER_C_TAPE_LIBRARY_BUILTIN`, from
   `pp_library_builtin`): under `-fno-builtin` or `-fno-builtin-abs` clang doesn't warn, and the path takes such
   commands (#4251), whose library marks (const, pure, noreturn, a `printf`'s format) the same answer drops.
+  A marked call of fabs, fabsf or fabsl, prototyped as the library's, is no call (#4732,
+  `tape_cc_absolute_inline`): its argument converted to the parameter's type, its sign cleared (`__builtin_fabs`'s
+  code; x87's `fabs` for fabsl), as clang -O0 has it, so the object needs no libm. `-fno-builtin` keeps the call.
 - **A statement expression's value** is no literal (`TapeCC.last` takes the cast's mark at its end): its 0 made a
   pointer leaves, as clang's `-Wint-conversion` error.
 - **Not placed:** a comma's value as an object (`&(f(), x)`, `(f(), x) = 1`). Each placement measured on the

@@ -7769,6 +7769,8 @@ static bool tape_test_quiet = true;
 
 // Whether the compiles make position-independent code, as a refusal may ask (TapeTestRefusal.pic).
 static bool tape_test_pic;
+// -fPIC's own (CTapeRequest.library, #4702): with tape_test_pic, a library's code (thread-locals by general-dynamic).
+static bool tape_test_library;
 
 // Whether the compiles take no huge pages, as a busy host's do (CTapeRequest.avoid_huge_pages).
 static bool tape_test_avoid_huge_pages;
@@ -7817,6 +7819,7 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
         .predefines_text = "",
         .predefines_length = 0,
         .pic = tape_test_pic,
+        .library = tape_test_pic && tape_test_library,
         .unwind_tables = true,
         .quiet = tape_test_quiet,
         .release = true,
@@ -12537,6 +12540,110 @@ static bool tape_test_cleanup_exceptions(const TapeTestPaths* paths, const char*
     return ok;
 }
 
+// #4703: a weak attribute on an object's extern declaration after its tentative definition leaves it GLOBAL, as
+// clang's (tests/tape/symbols/weak-after-tentative.c, whose bindings are clang's); #4723: `-shared` without -fPIC or
+// -fpic is the full pipeline's, whose link fails as GNU ld's does with clang's objects, and with -fPIC the path's;
+// #4700 and #4732 below.
+static bool tape_test_symbol_rules(const TapeTestPaths* paths, const char* tape_log)
+{
+    char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"tests/tape/symbols/weak-after-tentative.c", (char*)"-o", (char*)paths->object, NULL };
+    (void)unlink(paths->object);
+    (void)unlink(tape_log);
+    bool ok = tape_test_driver(arguments, 5, tape_log) == 0 && access(tape_log, F_OK) != 0;
+    uint64_t size = 0;
+    uint8_t* const object = ok ? tape_test_read(paths->object, &size) : NULL;
+    ok = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+    static const struct
+    {
+        const char* name;
+        uint8_t binding;
+        uint8_t visibility;
+    } expected[] = {
+        { "after", STB_GLOBAL, STV_DEFAULT },
+        { "declared_first", STB_GLOBAL, STV_DEFAULT },
+        { "hidden_after", STB_GLOBAL, STV_HIDDEN },
+        { "second", STB_WEAK, STV_DEFAULT },
+        { "before", STB_WEAK, STV_DEFAULT },
+    };
+    for (uint32_t i = 0; ok && i < sizeof(expected) / sizeof(expected[0]); i += 1)
+    {
+        Elf64_Sym symbol;
+        ok = tape_test_typed_symbol(object, size, expected[i].name, STT_OBJECT, &symbol) && ELF64_ST_BIND(symbol.st_info) == expected[i].binding &&
+             ELF64_ST_VISIBILITY(symbol.st_other) == expected[i].visibility;
+        if (!ok)
+        {
+            fprintf(stderr, "test-tape: weak after a tentative definition: %s's binding or visibility isn't clang's\n", expected[i].name);
+        }
+    }
+    free(object);
+    // A library's link: without -fPIC it fails, with -fPIC or -fpic it is written.
+    char library[sizeof(paths->object) + 8];
+    snprintf(library, sizeof(library), "%s.so", paths->object);
+    static const char* const pics[] = { NULL, "-fPIE", "-fno-pic", "-fPIC", "-fpic" };
+    for (uint32_t i = 0; ok && i < sizeof(pics) / sizeof(pics[0]); i += 1)
+    {
+        char* link[8] = { (char*)"buster", (char*)"-shared", (char*)"tests/tape/symbols/weak-after-tentative.c", (char*)"-o", library };
+        int count = 5;
+        if (pics[i] != NULL)
+        {
+            link[count++] = (char*)pics[i];
+        }
+        link[count] = NULL;
+        (void)unlink(library);
+        const bool pic = i >= 3u;
+        const int status = tape_test_driver_quiet(link, count, tape_log);
+        ok = pic ? status == 0 && access(library, F_OK) == 0 : status != 0;
+        if (!ok)
+        {
+            fprintf(stderr, "test-tape: -shared %s: status %d, expected %s\n", pics[i] != NULL ? pics[i] : "(no PIC option)", status, pic ? "a library" : "the link's failure");
+        }
+    }
+    (void)unlink(library);
+    // #4700 and #4732: programs the path links itself in one step, which refer to no always_inline C99 inline
+    // definition's name and to no libm function (fabs, fabsf, fabsl): nothing logged (a failed link of the path's
+    // object would be), and each runs as clang's build of it does.
+    static const struct
+    {
+        const char* source;
+        const char* printed;
+    } programs[] = {
+        { "tests/tape/symbols/always-inline.c", "" },
+        { "tests/tape/symbols/absolute-values.c", "2.5 1.25 3.75 0 0 2.5 2.5 2.5\n" },
+    };
+    char printed[sizeof(paths->object) + 8];
+    snprintf(printed, sizeof(printed), "%s.out", paths->object);
+    for (uint32_t i = 0; ok && i < sizeof(programs) / sizeof(programs[0]); i += 1)
+    {
+        char* link[] = { (char*)"buster", (char*)programs[i].source, (char*)"-o", library, NULL };
+        (void)unlink(library);
+        (void)unlink(tape_log);
+        const int status = tape_test_driver(link, 4, tape_log);
+        ok = status == 0 && access(tape_log, F_OK) != 0;
+        pid_t child = 0;
+        int waited = -1;
+        posix_spawn_file_actions_t actions;
+        posix_spawn_file_actions_init(&actions);
+        posix_spawn_file_actions_addopen(&actions, 1, printed, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        char* run[] = { library, NULL };
+        fflush(NULL);
+        ok = ok && posix_spawn(&child, library, &actions, NULL, run, environ) == 0 && waitpid(child, &waited, 0) == child && WIFEXITED(waited) && WEXITSTATUS(waited) == 0;
+        posix_spawn_file_actions_destroy(&actions);
+        uint64_t size = 0;
+        uint8_t* const text = ok ? tape_test_read(printed, &size) : NULL;
+        ok = ok && (size == 0 || text != NULL) && size == strlen(programs[i].printed) && memcmp(text != NULL ? text : (const uint8_t*)"", programs[i].printed, (size_t)size) == 0;
+        free(text);
+        if (!ok)
+        {
+            fprintf(stderr, "test-tape: %s: status %d, the path %s, or the program's run isn't clang's build's\n", programs[i].source, status,
+                    access(tape_log, F_OK) == 0 ? "logged a reason" : "logged nothing");
+        }
+    }
+    (void)unlink(printed);
+    (void)unlink(library);
+    (void)unlink(paths->object);
+    return ok;
+}
+
 static bool tape_test_standard_streams(const char* tape_log)
 {
     char directory[] = "/tmp/buster-tape-streams-XXXXXX";
@@ -16058,6 +16165,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_gate_options(&paths, tape_log);
         driver = driver && tape_test_standard_streams(tape_log);
         driver = driver && tape_test_cleanup_exceptions(&paths, tape_log);
+        driver = driver && tape_test_symbol_rules(&paths, tape_log);
         driver = driver && tape_test_layout_options(&paths, tape_log);
         driver = driver && tape_test_cf_protection(&paths, tape_log);
         driver = driver && tape_test_patchable(&paths, tape_log);
