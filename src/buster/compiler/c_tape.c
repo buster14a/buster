@@ -1018,9 +1018,10 @@ static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, u
 #if BUSTER_TAPE_CACHE
     // (Standard input's text, #4251, is the uncached path's: the cached one reads the main file by its path. So is a
     // unit with a stack protector: a snapshot's restore runs tape_cc_init_tables alone, not tape_cc_init, which takes
-    // the returns' checks' places and interns __stack_chk_fail.)
+    // the returns' checks' places and interns __stack_chk_fail. So is already-preprocessed input (#4251): a lane's
+    // snapshot carries an earlier unit's macro table, builtins included, which a preprocessed unit must not expand.)
     if (ready && request->lane_cache != NULL && !request->tape_pipe && window_tokens == 0 && segment_tokens == 0 && request->include_count == 0 &&
-        request->input_text == NULL && request->stack_protector == 0)
+        request->input_text == NULL && request->stack_protector == 0 && !request->preprocessed)
     {
         const int cstatus = c_tape_compile_cached(request, output, request->lane_cache);
         if (cstatus != 2)
