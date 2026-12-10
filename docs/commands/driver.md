@@ -925,8 +925,7 @@ assembler names it by its section's symbol, and a PC-relative one of the
 path's to its own section applied to the bytes first, as an assembler
 resolves it), and each named symbol with its binding, type, visibility,
 section, value and size. `--assembler PATH` names another assembler. GNU as
-takes the text too: run without `SOURCE_DATE_EPOCH` (which the tape path's gate
-refuses, and CI sets), `test-assembly-output --c-testsuite` hands its
+takes the text too: `test-assembly-output --c-testsuite` hands its
 programs' Tier 0 `-S` and `-c` to the tape path where it takes them, and all
 440 compiles' GNU as objects are their `-c` objects.
 

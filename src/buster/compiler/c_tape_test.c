@@ -9811,6 +9811,9 @@ int main_source_command_pooled(int argc, char** argv) __attribute__((weak));
 
 // One command line by the driver, in a child of the test's whose environment names the path's log of what it left
 // (BUSTER_TEST_TAPE_BAILS): its exit status, or -1.
+// SOURCE_DATE_EPOCH's value for tape_test_driver's command (#4251, tape_test_source_date_epoch), else NULL: unset.
+static const char* tape_test_driver_epoch;
+
 static int tape_test_driver(char* const* arguments, int count, const char* tape_log)
 {
     int status = -1;
@@ -9818,7 +9821,8 @@ static int tape_test_driver(char* const* arguments, int count, const char* tape_
     const pid_t child = fork();
     if (child == 0)
     {
-        const bool ready = setenv("BUSTER_TEST_TAPE_BAILS", tape_log, 1) == 0 && unsetenv("BUSTER_NO_TAPE") == 0 && unsetenv("SOURCE_DATE_EPOCH") == 0;
+        const bool epoch = tape_test_driver_epoch != NULL ? setenv("SOURCE_DATE_EPOCH", tape_test_driver_epoch, 1) == 0 : unsetenv("SOURCE_DATE_EPOCH") == 0;
+        const bool ready = setenv("BUSTER_TEST_TAPE_BAILS", tape_log, 1) == 0 && unsetenv("BUSTER_NO_TAPE") == 0 && epoch;
         const int code = ready ? main_source_command_pooled(count, (char**)arguments) : 127;
         fflush(NULL);
         _exit(code & 0xff);
@@ -11615,6 +11619,53 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
         }
         free(object);
         ok = ok && passed;
+    }
+    return ok;
+}
+
+// SOURCE_DATE_EPOCH (#4251): a unit that spells __DATE__ and __TIME__ is the path's under a valid one, and its run is
+// clang's value under it (both in UTC, at 2023's, at the last second clang takes and at 0); an invalid one, a suffix or
+// a time past the year 9999, leaves the command to the full pipeline, whose fatal error is clang's, so no object.
+static bool tape_test_source_date_epoch(TapeTestPaths* paths, const char* tape_log)
+{
+    static const struct
+    {
+        const char* epoch;
+        int64_t expected;      // run(1)'s, or 0: the command fails without an object
+    } cases[] = {
+        { "1700000000", INT64_C(4421495747305133228) },
+        { "253402300799", INT64_C(-4377774179906158684) },
+        { "0", INT64_C(-7690608277444109402) },
+        { "17x", 0 },
+        { "253402300800", 0 },
+        { "-1", 0 },
+    };
+    bool ok = true;
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"tests/tape/selfhost/source-date-epoch.c", (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        tape_test_driver_epoch = cases[i].epoch;
+        const int status = tape_test_driver(arguments, 5, tape_log);
+        tape_test_driver_epoch = NULL;
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool has_reason = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &has_reason);
+        const bool passed = cases[i].expected != 0 ? status == 0 && by_tape && lines == 0 && tape_test_call(object, size, "SOURCE_DATE_EPOCH's date and time", 1, cases[i].expected)
+                                                   : status != 0 && object == NULL && lines == 0;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: SOURCE_DATE_EPOCH=%s: status %d, the object %s, %u lines of the tape path's reasons\n", cases[i].epoch, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines);
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    if (ok)
+    {
+        printf("test-tape: SOURCE_DATE_EPOCH's __DATE__ and __TIME__ were clang's by the tape path at three times, and three invalid ones left the command to the full pipeline's error\n");
     }
     return ok;
 }
@@ -16100,6 +16151,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_target_features(&paths, tape_log);
         driver = driver && tape_test_warning_errors(&paths, tape_log);
         driver = driver && tape_test_driver_programs(&paths, tape_log);
+        driver = driver && tape_test_source_date_epoch(&paths, tape_log);
         driver = driver && tape_test_preserve_most(&paths, tape_log);
         driver = driver && tape_test_cpu_supports(&paths, tape_log);
         driver = driver && tape_test_no_builtin(&paths, tape_log);

@@ -456,6 +456,10 @@ struct CTapeRequest
     // verdict for each (BUSTER_C_TAPE_WALL_*); the variant leaves a unit for those alone. (Last, so that the fields the
     // other units read keep their places.)
     uint32_t wall_families;
+    // SOURCE_DATE_EPOCH (#4251): set (nonzero), its seconds, which __DATE__ and __TIME__ spell in UTC as clang's do; the
+    // driver checked it as the preprocessor does (check_driver_tape_epoch). Unset, they spell the time of day, local.
+    uint8_t source_date_epoch_set;
+    int64_t source_date_epoch;
 };
 
 // CTapeRequest.assemble's function: the template assembled by assembler.c's asm_assemble, on a scratch arena of the

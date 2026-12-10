@@ -185,6 +185,14 @@ a plain inline definition is external and an extern inline one is the one not em
 any later file-scope declaration of such a name leaves. `test-tape`'s `tape_test_old_standards` covers each and runs
 the units it writes.
 
+`SOURCE_DATE_EPOCH` is the path's (#4251), which the self-host bootstrap sets. The driver reads it as the preprocessor
+does and clang does (`check_driver_tape_epoch`: a complete nonnegative decimal integer whose time in UTC is in the years
+0000 to 9999, at most 253402300799) and hands it to the path (`CTapeRequest.source_date_epoch`); the front spells
+`__DATE__` and `__TIME__` of it in UTC, as clang does, and of the time of day in local time where it isn't set. An
+invalid value leaves the command to the full pipeline, whose fatal error is clang's. `__TIMESTAMP__` still leaves.
+`test-tape`'s `tape_test_source_date_epoch` holds a unit's date and time to clang's at three times, and three invalid
+values to the full pipeline's error.
+
 `-H` is the path's (#4251): the front records each file an `#include` entered below the main file, at its depth
 (`front_shown_entered`; not one under `-include`, nor one a guard or `#pragma once` kept out), and the driver prints the
 lines once the unit is the path's, a dot a level, a space and the path as opened, as the full pipeline's

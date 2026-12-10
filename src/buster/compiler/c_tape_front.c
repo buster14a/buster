@@ -6739,13 +6739,15 @@ static void front_builtin_object(TapeFront* F, const FrontMacro* macro, const Fr
         case FRONT_BUILTIN_DATE:
         case FRONT_BUILTIN_TIME:
         {
-            // As clang spells them: "Mmm dd yyyy" with the day padded by a space, and "hh:mm:ss".
+            // As clang spells them: "Mmm dd yyyy" with the day padded by a space, and "hh:mm:ss"; of SOURCE_DATE_EPOCH's
+            // time in UTC where it is set (#4251, the driver checked it), else of the time of day in local time.
             static const char months[12][4] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
-            const time_t now = time(NULL);
+            const bool epoch = F->request->source_date_epoch_set != 0;
+            const time_t now = epoch ? (time_t)F->request->source_date_epoch : time(NULL);
             struct tm parts;
             char text[32];
             int length = 0;
-            if (localtime_r(&now, &parts) == NULL)
+            if ((epoch ? gmtime_r(&now, &parts) : localtime_r(&now, &parts)) == NULL)
             {
                 front_bail(F, "the time of day");
             }
