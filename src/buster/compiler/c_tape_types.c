@@ -2350,7 +2350,7 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_no_builtin(TapeCC*
             uint32_t length = 0;
             bool unchecked = false;
             if (request != NULL && request->library_prototype != NULL &&
-                request->library_prototype(request->feature_context, cc->tape->string_bytes + string->offset, string->length, &length, &unchecked) == NULL)
+                request->library_prototype(request->feature_context, cc->tape->string_bytes + string->offset, string->length, &length, &unchecked, false) == NULL)
             {
                 tape_cc_bail(cc, "a no_builtin attribute's name that isn't one of the unit's library builtins (-Winvalid-no-builtin-names, or every one's)");
             }

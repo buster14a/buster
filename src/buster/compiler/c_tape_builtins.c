@@ -353,9 +353,14 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_library_builtin_marks(Ta
     static const char* const absolutes[] = { "abs", "labs", "llabs", "fabs", "fabsf", "fabsl" };
     const CTapeRequest* const request = cc->request;
     uint32_t calls = 0;
-    const uint32_t marks = request != NULL && request->feature_query != NULL
-                               ? request->feature_query(request->feature_context, C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS, (const uint8_t*)name, length)
-                               : 0u;
+    // (`__builtin_X`'s marks (#4251): kept under -fno-builtin and -fno-builtin-X, as clang's explicit builtin is;
+    // a query that doesn't know the explicit one falls back to the plain name's.)
+    uint32_t marks = request != NULL && request->feature_query != NULL
+                         ? request->feature_query(request->feature_context, C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS_EXPLICIT, (const uint8_t*)name, length)
+                         : 0u;
+    marks = marks != 0 || request == NULL || request->feature_query == NULL
+                ? marks
+                : request->feature_query(request->feature_context, C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS, (const uint8_t*)name, length);
     calls |= ((marks & BUSTER_C_TAPE_LIBRARY_PURE) != 0 ? BUSTER_TAPE_CALL_PURE : 0u) | ((marks & BUSTER_C_TAPE_LIBRARY_NORETURN) != 0 ? BUSTER_TAPE_CALL_NORETURN : 0u);
     if ((marks & BUSTER_C_TAPE_LIBRARY_FORMAT) != 0 && tape_cc_format_mark_of(cc, sym) == 0)
     {
@@ -387,9 +392,12 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_builtin_library_callee(T
     *callee = tape_cc_global_binding(cc, sym);
     uint32_t calls = cc->compiled->sym_calls[sym];
     calls = (calls & BUSTER_TAPE_CALL_ASKED) != 0 ? calls : tape_cc_call_ask(cc, sym);
+    // (A made symbol is this builtin's alone, so its explicit marks cache on it (#4251). A declared function's
+    // symbol is shared with the plain name's calls: its explicit marks ride this call's answer only, never the
+    // cache a plain call reads.)
+    calls |= tape_cc_library_builtin_marks(cc, sym, name, length);
     if (symbol->name != 0)
     {
-        calls |= tape_cc_library_builtin_marks(cc, sym, name, length);
         cc->compiled->sym_calls[sym] = (uint8_t)calls;
     }
     const TapeValue* const args = callee + 1;
