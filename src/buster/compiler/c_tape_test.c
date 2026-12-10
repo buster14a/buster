@@ -1582,6 +1582,18 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "a variable length array's decay returned (-Wreturn-stack-address, #4668)",
+        .source_path = "tests/tape/strictness-4668/return-vla-decay.c",
+        .reason = "-Wreturn-stack-address",
+        .loud = true,
+    },
+    {
+        .name = "a variable length array's step returned (-Wreturn-stack-address, #4668)",
+        .source_path = "tests/tape/strictness-4668/return-vla-step.c",
+        .reason = "-Wreturn-stack-address",
+        .loud = true,
+    },
+    {
         .name = "an if's empty body (-Wempty-body)",
         .source_path = "tests/tape/strictness-4331/empty-if-body.c",
         .reason = "-Wempty-body",

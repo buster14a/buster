@@ -946,6 +946,10 @@ struct TapeCC
     // A conditional in the return expression being read had a local's address as an arm (-Wreturn-stack-address, #4331):
     // the join keeps no kind for the arm, so the return of a pointer refuses (tape_cc_return_value resets it).
     bool stack_arm;
+    // The registers that hold a decayed address of an array in this frame reached through its slot (a variable length or
+    // an over-aligned one's, whose kind the load drops: #4668), a bit each: a comparison's or a difference's operand
+    // drops its bit, and a return of a pointer refuses while one is set (tape_cc_return_value resets them).
+    uint32_t slot_regs;
 
     TapeLabel* labels;
     uint16_t* label_indices;   // identifier -> candidate index in this function's labels
