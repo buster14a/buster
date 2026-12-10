@@ -3765,7 +3765,13 @@ static __attribute__((noinline, cold)) void tape_cc_init_range(TapeCC* cc, TapeI
     uint64_t sub_offset;
     tape_cc_init_cursor(cc, f, &sub_type, &sub_offset);
     const uint32_t sub_class = tape_cc_class(cc, sub_type);
-    if (!target->is_static || sub_class == TAPE_CLASS_RECORD || sub_class == TAPE_CLASS_ARRAY || tape_cc_peek(cc, 0) == TAPE_LBRACE)
+    // A GNU range designator where -Wgnu, -Wgnu-designator or -pedantic turns its warning on (#4648): the -Wall
+    // variant leaves (the plain unit writes it, as the full pipeline is silent there under -Wpedantic).
+    if ((cc->request->wall_families & BUSTER_C_TAPE_WALL_GNU_RANGE) != 0 && !cc->request->quiet)
+    {
+        tape_cc_bail(cc, "a GNU range designator (-Wgnu-designator)");
+    }
+    else if (!target->is_static || sub_class == TAPE_CLASS_RECORD || sub_class == TAPE_CLASS_ARRAY || tape_cc_peek(cc, 0) == TAPE_LBRACE)
     {
         tape_cc_bail(cc, "a range designator of something but a static object's scalars");
     }
@@ -6696,6 +6702,13 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
             {
                 tape_cc_bail(cc, "a declaration without a name");
             }
+            else if (__builtin_expect(d.attributes.mode != 0, 0))
+            {
+                // A mode, vector_size or transparent_union on the declarator makes another type, which this reader
+                // doesn't apply (as the specifiers' leave above): `int b __attribute__((mode(QI)))` was an int here,
+                // and an __auto_type's is clang's error (#4866).
+                tape_cc_bail(cc, "a mode or vector_size attribute on a statement expression's declarator");
+            }
             else if (__builtin_expect(cc->bindings[d.name].kind != TAPE_VALUE_NONE, 0) && tape_cc_stmt_expr_again(cc, s, d.name, type))
             {
                 // A name its own block declared already (#4713): it left.
@@ -7543,7 +7556,7 @@ static __attribute__((noinline)) bool tape_cc_library_declaration(TapeCC* cc, ui
     }
     const bool quiet_fn = request != NULL && request->quiet && function;
     const char* const descriptor = quiet_fn || name == cc->id_main || request == NULL || request->library_prototype == NULL ? NULL :
-                                   request->library_prototype(request->feature_context, (const uint8_t*)text, text_length, &length, &unchecked);
+                                   request->library_prototype(request->feature_context, (const uint8_t*)text, text_length, &length, &unchecked, false);
     const bool hosted = request == NULL || !request->freestanding;
     const char* reason = name == cc->id_main && !function && hosted ? "a variable named main with external linkage (-Wmain)" : NULL;
     // An object of a library function's name is clang's error, which -w keeps (and one whose row the path doesn't read
@@ -7596,7 +7609,8 @@ static __attribute__((noinline)) bool tape_cc_library_declaration(TapeCC* cc, ui
 // reach, X's, or 0 where the path doesn't take it. Clang's builtin has X's prototype and its call is X's, checked as X's
 // (the format, -Wfortify-source, -Wabsolute-value, a memset's zero size) and made as a call of X where it isn't folded.
 // The name's row must be one the path reads (a FILE the unit hasn't declared leaves, as -Wbuiltin-requires-header's
-// does), and X a library builtin of the unit (none under -fno-builtin). An earlier declaration of X gives its symbol, which
+// does), and X a library builtin's name (kept under -fno-builtin and -fno-builtin-X, #4251: an explicit builtin
+// stays one). An earlier declaration of X gives its symbol, which
 // must be an external function compatible with the prototype; else the symbol is made with the prototype's type, under
 // the builtin's identifier and X's name (TapeObjSym.name), and a later declaration of X leaves
 // (tape_cc_library_builtin_declared). Those whose builtin isn't a plain call of X leave: alloca's is the frame's, and
@@ -7624,7 +7638,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_builtin_library(TapeCC* 
     candidate = candidate && request->feature_query != NULL && request->feature_query(request->feature_context, C_TAPE_QUERY_HAS_BUILTIN, (const uint8_t*)text, length) != 0;
     uint32_t descriptor_length = 0;
     bool unchecked = false;
-    const char* const descriptor = candidate ? request->library_prototype(request->feature_context, (const uint8_t*)name, name_length, &descriptor_length, &unchecked) : NULL;
+    const char* const descriptor = candidate ? request->library_prototype(request->feature_context, (const uint8_t*)name, name_length, &descriptor_length, &unchecked, true) : NULL;
     uint32_t sym = 0;
     uint32_t types[BUSTER_TAPE_LIBRARY_TYPES];
     uint32_t count = 0;
@@ -7756,7 +7770,7 @@ static __attribute__((noinline, cold)) void tape_cc_thread_declaration(TapeCC* c
         const uint32_t wanted_align = declarator.attributes.aligned > spec->attributes.aligned ? declarator.attributes.aligned : spec->attributes.aligned;
         if (name == 0 || tape_cc_class(cc, type) == TAPE_CLASS_FUNCTION || spec->storage == TAPE_STORAGE_TYPEDEF || (local && spec->storage == TAPE_STORAGE_NONE) ||
             spec->storage == TAPE_STORAGE_AUTO || spec->storage == TAPE_STORAGE_REGISTER ||
-            tape_cc_function_specified(spec) ||
+            tape_cc_function_specified(spec) || ((spec->attributes.alias | declarator.attributes.alias) & BUSTER_TAPE_ALIAS_WEAKREF) != 0 ||
             ((declarator.attributes.mode | spec->attributes.mode) != 0) || ((declarator.attributes.flags | spec->attributes.flags) & BUSTER_TAPE_ATTR_PLACED) != 0)
         {
             tape_cc_bail(cc, "a thread-local declaration the path doesn't make");
@@ -8833,6 +8847,14 @@ static bool tape_cc_declaration(TapeCC* cc)
         tape_cc_static_assertion(cc);
         return true;
     }
+    // A [[gnu::weakref(...)]](s) before the specifiers (#4245, tape_cc_bracket_weakref): the specifiers' attributes,
+    // written first, so their name is the first given as __attribute__'s there are (tape_cc_weakref).
+    TapeAttributes bracket = { 0 };
+    const bool bracketed = tape_cc_peek(cc, 0) == TAPE_LBRACKET && tape_cc_peek(cc, 1) == TAPE_LBRACKET;
+    if (bracketed)
+    {
+        tape_cc_bracket_weakref(cc, &bracket);
+    }
     bool specified = tape_cc_specifiers_single(cc, &spec);
     if (!specified)
     {
@@ -8850,6 +8872,15 @@ static bool tape_cc_declaration(TapeCC* cc)
             specified = tape_cc_typeof_retry(cc, &spec, start, types);
         }
         cc->hold = (cc->hold + outer) | (0u - (uint32_t)(outer == UINT32_MAX));
+    }
+    if (bracketed && !specified && cc->bail == NULL)
+    {
+        tape_cc_bail(cc, "a [[gnu::weakref]] without declaration specifiers");
+    }
+    if (bracketed && specified && cc->bail == NULL)
+    {
+        spec.attributes.alias = bracket.alias | (spec.attributes.alias & BUSTER_TAPE_ALIAS_WEAKREF);
+        spec.attributes.flags |= bracket.flags;
     }
     if (!specified)
     {
@@ -8913,7 +8944,15 @@ static bool tape_cc_declaration(TapeCC* cc)
         }
         if (__builtin_expect(mode != 0, 0))
         {
-            if ((mode & BUSTER_TAPE_MODE_VECTOR) != 0)
+            if (spec.auto_type != 0 && (mode & (BUSTER_TAPE_MODE_VECTOR | 0xffu)) != 0)
+            {
+                // A mode or a vector_size on __auto_type, among its specifiers or on its declarator: clang's error
+                // ("mode attribute only supported for integer and floating-point types", "invalid vector element
+                // type"), whatever the type it would deduce (#1844's fixtures).
+                tape_cc_bail(cc, "a mode or vector_size attribute on an __auto_type (clang's error)");
+                type = BUSTER_TAPE_T_UNSUPPORTED;
+            }
+            else if ((mode & BUSTER_TAPE_MODE_VECTOR) != 0)
             {
                 type = tape_cc_vector_typedef(cc, type, &spec, &declarator);
                 cls = tape_cc_class(cc, type);
@@ -10065,28 +10104,10 @@ static __attribute__((noinline, cold)) bool tape_cc_musttail_shape(TapeCC* cc)
     return ok && calls == 1 && top_call != 0 && tape_cc_peek(cc, high) == TAPE_RPAREN;
 }
 
-// A musttail return (#4245): `__attribute__((musttail)) return f(x);`, the attribute named once or more and alone in
-// its lists. The return's call is a jump (tape_cc_tail_call), and a return whose call isn't one the path jumps to (an
-// argument's place, a record's result, another signature) leaves. The typed stream's sink doesn't follow it: its
-// compile leaves. (-g's frame entries need nothing more: a jump's `leave` is a return's.) Clang's errors leave with it: the attribute on anything but a return of a call.
-static __attribute__((noinline, cold)) void tape_cc_musttail(TapeCC* cc)
+// A musttail return's own part (#4245), its attribute taken: the checks and the jump (tape_cc_tail_call) of
+// tape_cc_musttail and tape_cc_bracket_musttail alike.
+static __attribute__((noinline, cold)) void tape_cc_musttail_return(TapeCC* cc)
 {
-    bool more = true;
-    while (more && cc->bail == NULL)
-    {
-        cc->pos += 3;
-        while (tape_cc_peek(cc, 0) == TAPE_IDENT && tape_cc_attr_action(cc, cc->data[cc->pos]) == TAPE_ATTRIBUTE_MUSTTAIL && tape_cc_peek(cc, 1) == TAPE_COMMA)
-        {
-            cc->pos += 2;
-        }
-        if (!(tape_cc_peek(cc, 0) == TAPE_IDENT && tape_cc_attr_action(cc, cc->data[cc->pos]) == TAPE_ATTRIBUTE_MUSTTAIL && tape_cc_peek(cc, 1) == TAPE_RPAREN &&
-              tape_cc_peek(cc, 2) == TAPE_RPAREN))
-        {
-            tape_cc_bail(cc, "a musttail attribute beside another, or with arguments");
-        }
-        cc->pos += 3;
-        more = tape_cc_peek(cc, 0) == TAPE_KW_ATTRIBUTE && tape_cc_peek(cc, 1) == TAPE_LPAREN && tape_cc_peek(cc, 2) == TAPE_LPAREN;
-    }
     if (cc->bail != NULL)
     {
     }
@@ -10117,6 +10138,45 @@ static __attribute__((noinline, cold)) void tape_cc_musttail(TapeCC* cc)
         cc->musttail = 0;
         cc->unreachable = 1;
     }
+}
+
+// A musttail return (#4245): `__attribute__((musttail)) return f(x);`, the attribute named once or more and alone in
+// its lists. The return's call is a jump (tape_cc_tail_call), and a return whose call isn't one the path jumps to (an
+// argument's place, a record's result, another signature) leaves. The typed stream's sink doesn't follow it: its
+// compile leaves. (-g's frame entries need nothing more: a jump's `leave` is a return's.) Clang's errors leave with it: the attribute on anything but a return of a call.
+static __attribute__((noinline, cold)) void tape_cc_musttail(TapeCC* cc)
+{
+    bool more = true;
+    while (more && cc->bail == NULL)
+    {
+        cc->pos += 3;
+        while (tape_cc_peek(cc, 0) == TAPE_IDENT && tape_cc_attr_action(cc, cc->data[cc->pos]) == TAPE_ATTRIBUTE_MUSTTAIL && tape_cc_peek(cc, 1) == TAPE_COMMA)
+        {
+            cc->pos += 2;
+        }
+        if (!(tape_cc_peek(cc, 0) == TAPE_IDENT && tape_cc_attr_action(cc, cc->data[cc->pos]) == TAPE_ATTRIBUTE_MUSTTAIL && tape_cc_peek(cc, 1) == TAPE_RPAREN &&
+              tape_cc_peek(cc, 2) == TAPE_RPAREN))
+        {
+            tape_cc_bail(cc, "a musttail attribute beside another, or with arguments");
+        }
+        cc->pos += 3;
+        more = tape_cc_peek(cc, 0) == TAPE_KW_ATTRIBUTE && tape_cc_peek(cc, 1) == TAPE_LPAREN && tape_cc_peek(cc, 2) == TAPE_LPAREN;
+    }
+    tape_cc_musttail_return(cc);
+}
+
+// A [[clang::musttail]] return (#4245), its eight tokens (tape_cc_statement's) taken: the one spelling, alone and
+// without arguments. A repeated, empty-argument or sibling form leaves there, where the GNU spelling's repetitions
+// are taken above; the return's checks and jump are the same (tape_cc_musttail_return).
+static __attribute__((noinline, cold)) void tape_cc_bracket_musttail(TapeCC* cc)
+{
+    if (!cc->request->c23)
+    {
+        // Before C23 the full pipeline warns on the list itself (#2409): leave where that warning may print.
+        tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_C23_EXTENSIONS, "[[]] attributes are a C23 extension (-Wc23-extensions)");
+    }
+    cc->pos += 8;
+    tape_cc_musttail_return(cc);
 }
 
 // A fallthrough statement attribute, its semicolon taken (#3820): clang refuses one outside a switch, and one whose next
@@ -14216,6 +14276,27 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 }
                 ended = true;
                 break;
+            case TAPE_LBRACKET:
+            {
+                // A [[clang::musttail]] return alone (#4245, tape_cc_bracket_musttail): every other [[...]] leaves.
+                if (tape_cc_peek(cc, 1) == TAPE_LBRACKET && tape_cc_peek(cc, 2) == TAPE_IDENT && tape_cc_ident_is(cc, cc->data[cc->pos + 2u], "clang") &&
+                    tape_cc_peek(cc, 3) == TAPE_COLON && tape_cc_peek(cc, 4) == TAPE_COLON && tape_cc_peek(cc, 5) == TAPE_IDENT &&
+                    tape_cc_ident_is(cc, cc->data[cc->pos + 5u], "musttail") && tape_cc_peek(cc, 6) == TAPE_RBRACKET && tape_cc_peek(cc, 7) == TAPE_RBRACKET)
+                {
+                    tape_cc_bracket_musttail(cc);
+                }
+                else if (tape_cc_peek(cc, 1) == TAPE_LBRACKET)
+                {
+                    tape_cc_bail(cc, "a [[...]] attribute the path doesn't take");
+                }
+                else
+                {
+                    tape_cc_expression_statement(cc);
+                    tape_cc_expect(cc, TAPE_SEMI, "expected ; after an expression");
+                }
+                ended = true;
+                break;
+            }
             case TAPE_KW_ATTRIBUTE:
             {
                 // A statement attribute (fallthrough alone) with its semicolon, or a declaration's, where fallthrough

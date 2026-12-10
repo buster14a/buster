@@ -5,6 +5,13 @@
         .source = "#define E\n#define A\n#if defined(A) E && defined A E\nlong a = 10;\n#else\nlong a = 20;\n#endif\nlong run(long x)\n{\n    long r = 1;\n#if 0\n    r = 3;\n#else/* after */\n    r = 1;\n#endif\n    return a + r + x;\n}\n",
     },
     {
+        .name = "__builtin_isfpclass of a float and a double of every class, with integer constant expression masks (#4253)",
+        .argument = 5,
+        .expected = INT64_C(6865915986198466417),
+        .source_path = "tests/tape/isfpclass/classify.c",
+        .loud = true,
+    },
+    {
         .name = "a valid unreferenced static nodebug function of the user's own, compiled at its definition (#4718)",
         .argument = 5,
         .expected = 46,
@@ -35,6 +42,15 @@
         .argument = 10,
         .expected = 262398252933,
         .source_path = "tests/tape/musttail/deep.c",
+    },
+    {
+        .name = "[[clang::musttail]] returns made jumps, after a label and as an if's body (#4245)",
+        .argument = 10,
+        .expected = 1200070,
+        .source = "static long down(long n, long acc) { if (n == 0) return acc; [[clang::musttail]] return down(n - 1, acc + 1); }\n"
+                  "static long via_label(long n, long acc) { if (n == 0) return acc; step: [[clang::musttail]] return via_label(n - 1, acc + 2); }\n"
+                  "static long via_if(long n, long acc) { if (n == 0) return acc; if (n > 0) [[clang::musttail]] return via_if(n - 1, acc + 3); return acc; }\n"
+                  "long run(long x) { return down(200000, x) + via_label(100000, x) * 2 + via_if(50000, x) * 4; }\n",
     },
     {
         .name = "attributes whose arguments and subjects clang takes, warnings enabled (#4351)",
@@ -7823,6 +7839,17 @@
         .loud = true,
     },
     {
+        // (#4866: the folder skipped a sum's operand to the parenthesis, `, 1` too; now it takes a literal or a named
+        // integer after a complete object's pointer, and leaves the rest to the engine.)
+        .name = "sizeof of a pointer's sum in array sizes: a literal, a named integer, an enumerator, a character, a comma the engine reads",
+        .argument = 5,
+        .expected = 17701,
+        .source = "enum { E = 3 };\nint b[4];\nlong run(long x)\n{\n    long* p = &x;\n    int n = 2;\n    int a[sizeof(p + 1, 1)];\n"
+                  "    int c[sizeof((b + 1 + 2)[0])];\n    char d[sizeof((p + n)[0])];\n    char e[sizeof((p - E)[1]) + sizeof(p + 'a')];\n"
+                  "    return x + 1000 * (long)sizeof a + 100 * (long)sizeof c + 10 * (long)sizeof d + (long)sizeof e;\n}\n",
+        .loud = true,
+    },
+    {
         .name = "variable length arrays: blocks in loops given back at their ends, break and continue, typedefs, parameters, gotos (#4244)",
         .argument = 5,
         .expected = 1880224820,
@@ -7986,4 +8013,10 @@
         .expected = 855,
         .source_path = "tests/tape/string-plus-char/controls.c",
         .loud = true,
+    },
+    {
+        .name = "an argument that is one macro call nested 200 deep, handed down by range (#4369)",
+        .argument = 5,
+        .expected = 45,
+        .source_path = "tests/tape/nested-macros/deep-id.c",
     },

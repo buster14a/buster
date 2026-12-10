@@ -263,8 +263,9 @@ static uint8_t tier0_mask_register(uint32_t depth)
 }
 
 // Whether an entry of this kind is one of the stack's, which give its function a frame pointer: those that move rsp in
-// the body or read it (ALLOCA, STACK_SAVE and STACK_RESTORE), and FRAME_ADDRESS, which reads the frame pointer itself.
-// A function with any of them has the frame of one whose rsp moves.
+// the body or read it (ALLOCA, STACK_SAVE and STACK_RESTORE), and FRAME_ADDRESS, which reads the frame pointer itself
+// (or, of value 1 in a landing pad, #4701, the exception object in rax: it moves nothing, and its function's pads
+// already imply a frame). A function with any of them has the frame of one whose rsp moves.
 static bool tier0_moves_stack(uint32_t kind)
 {
     _Static_assert(BUSTER_TYPED_FRAME_ADDRESS == BUSTER_TYPED_STACK_RESTORE + 1 && BUSTER_TYPED_STACK_RESTORE == BUSTER_TYPED_ALLOCA + 2,
@@ -6151,7 +6152,7 @@ static __attribute__((cold, noinline)) void tier0_emit_probed_allocation(uint8_t
 // above the outgoing area (add, and, sub and lea, or mov with no area), in a probed frame (#177) taken by
 // tier0_emit_probed_allocation instead of the sub; STACK_SAVE's rsp into the register at its depth, STACK_RESTORE's back
 // from the one at depth − 1, and FRAME_ADDRESS's rbp into the register at its depth.
-static void tier0_emit_stack(const Tier0Entries* entries, const Tier0Frame* frame, uint32_t i, Tier0Writer* writer)
+static void tier0_emit_stack(const Tier0Function* function, const Tier0Entries* entries, const Tier0Frame* frame, uint32_t i, Tier0Writer* writer)
 {
     const uint32_t kind = entries->key_kinds[i];
     const uint32_t depth = entries->depths[i];
@@ -6183,7 +6184,11 @@ static void tier0_emit_stack(const Tier0Entries* entries, const Tier0Frame* fram
     }
     else if (kind == BUSTER_TYPED_STACK_SAVE || kind == BUSTER_TYPED_FRAME_ADDRESS)
     {
-        const uint8_t source = kind == BUSTER_TYPED_STACK_SAVE ? X86_REGISTER_RSP : X86_REGISTER_RBP;
+        // A frame address of value 1 (#4701) is a landing pad's exception object: rax on entry to the pad, where
+        // value 0 is the frame pointer.
+        const uint8_t source = kind == BUSTER_TYPED_STACK_SAVE ? X86_REGISTER_RSP :
+                               function->values[i] == 1             ? X86_REGISTER_RAX :
+                                                                      X86_REGISTER_RBP;
         tier0_put(writer, tier0_instruction(X86_FORM_MOV_R64_RM64, tier0_integer_depths[depth], source, BUSTER_X86_REGISTER_DIRECT, 0, 0));
     }
     else
@@ -8190,7 +8195,7 @@ static void tier0_emit_deep_deferred(const Tier0Function* function, const Tier0E
     }
     else if (tier0_moves_stack(kind))
     {
-        tier0_emit_stack(entries, frame, i, writer);
+        tier0_emit_stack(function, entries, frame, i, writer);
     }
     else if (kind == BUSTER_TYPED_CONVERT)
     {
@@ -8339,7 +8344,7 @@ static inline __attribute__((always_inline)) void tier0_emit_deferred_entry(cons
     }
     else if (tier0_moves_stack(kind))
     {
-        tier0_emit_stack(entries, frame, i, writer);
+        tier0_emit_stack(function, entries, frame, i, writer);
     }
     else if (kind == BUSTER_TYPED_CONVERT)
     {

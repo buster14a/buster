@@ -181,6 +181,11 @@ typedef enum CheckLowerRuntime
     // The C library's report of a smashed stack, which a guarded function calls where its guard has changed (#3558,
     // Tier0Function.stack_check_fail).
     CHECK_LOWER_RUNTIME_STACK_CHK_FAIL,
+    // The unwinder's resume of an exception a landing pad handled (#4701): a pad's last call, with the exception
+    // object the personality gave it.
+    CHECK_LOWER_RUNTIME_UNWIND_RESUME,
+    // The C library's abort, which a landing pad calls where an exception reached it a second time (#4701).
+    CHECK_LOWER_RUNTIME_ABORT,
     CHECK_LOWER_RUNTIME_LIBRARY,
     CHECK_LOWER_RUNTIMES = CHECK_LOWER_RUNTIME_LIBRARY + CBUILTIN_LIBRARY_COUNT,
 } CheckLowerRuntime;
@@ -235,7 +240,7 @@ static const char* const check_lower_runtime_names[CHECK_LOWER_RUNTIMES] = {
     BUSTER_CHECK_LOWER_LIBM(BUSTER_CHECK_LOWER_LIBM_NAME)
 #undef BUSTER_CHECK_LOWER_LIBM_NAME
     "fmaxl", "fminl", "ldexpl", "__powidf2", "__powisf2", "__powixf2", "__cpu_indicator_init", "__cpu_model", "__cpu_features2",
-    "__tls_get_addr", "__stack_chk_fail",
+    "__tls_get_addr", "__stack_chk_fail", "_Unwind_Resume", "abort",
 #define BUSTER_CBUILTIN_LIBRARY_CALL(id, name) name,
 #include "c_builtin_library_calls.inc"
 #undef BUSTER_CBUILTIN_LIBRARY_CALL
@@ -346,6 +351,32 @@ struct CheckLowerTable
 
 #include "c_check_program_initializers.c"
 
+// One cleanup landing pad's place in a function's entries (#4701): its first entry, entered only from the LSDA
+// (its action is its index plus one in CheckProgramLowered.eh_pads[b]); the abort pad is the last of them.
+typedef struct CheckLowerEhPad CheckLowerEhPad;
+struct CheckLowerEhPad
+{
+    uint32_t entry;
+};
+
+// One LSDA call-site range in entry terms (#4701): entries [first,last) of a body reach pad `pad` of that body's
+// pads (its action pad + 1), the cleanups live at those entries being exactly the pad's.
+typedef struct CheckLowerEhSite CheckLowerEhSite;
+struct CheckLowerEhSite
+{
+    uint32_t first;
+    uint32_t last;
+    uint32_t pad;
+};
+
+// A cleanup call entry the lowering emitted inside a landing pad (#4701), whose range reaches the abort pad.
+typedef struct CheckLowerCleanupCall CheckLowerCleanupCall;
+struct CheckLowerCleanupCall
+{
+    uint32_t entry;
+    uint32_t record;
+};
+
 // Source declaration attached to a local home, retained only by the source-aware lowering.
 typedef struct CheckDebugBinding CheckDebugBinding;
 struct CheckDebugBinding
@@ -369,6 +400,14 @@ struct CheckProgramLowered
     // declaration's, its last its closing brace's), for source rows (#395). Null otherwise.
     uint32_t** entry_tokens;
     CheckDebugBinding** debug_bindings;
+    // Cleanup landing pads (#4701), per body: its pads (the abort pad last), its LSDA call-site ranges in entries,
+    // and its pads' cleanup call entries (which reach the abort pad). Null where a body has none.
+    CheckLowerEhPad** eh_pads;
+    uint32_t* eh_pad_counts;
+    CheckLowerEhSite** eh_sites;
+    uint32_t* eh_site_counts;
+    uint32_t** eh_pad_calls;
+    uint32_t* eh_pad_call_counts;
     uint32_t runtime_symbol_count;
     uint32_t count;
     CheckProgramStatus status;
@@ -789,6 +828,11 @@ struct CheckLowerWriter
     // label, by its CheckProgram.chain_stops index, BUSTER_CHECK_NONE until an emitted exit reaches it; the body's
     // destination slot, an I32 temporary, BUSTER_CHECK_NONE until an exit or a fall stores it.
     uint32_t* chain_labels;
+    // The cleanup calls emitted in this body (#4701): each one's CALL entry and CheckInput.cleanups record, for the
+    // landing pads' live ranges; room in check_lower_writer_begin, only under -fexceptions in a unit with cleanups.
+    CheckLowerCleanupCall* cleanup_calls;
+    uint32_t cleanup_call_count;
+    uint32_t cleanup_call_capacity;
     uint32_t* chain_destinations;
     uint32_t chain_slot;
     // How many controls an exit's shared tail or a completed sparse-switch dispatch has consumed, with no incoming
@@ -21569,6 +21613,18 @@ static void check_lower_cleanup(CheckLowerWriter* writer, CheckControl control)
                 check_lower_emit(writer, BUSTER_TYPED_CONVERT, check_lower_class(writer, parameter_types[0]), 0);
             }
             check_lower_emit(writer, BUSTER_TYPED_CALL, object_result ? BUSTER_TYPED_CLASS_VOID : class, call);
+            if (writer->cleanup_calls != NULL)
+            {
+                // This call's entry and record, for the landing pads' live ranges (#4701).
+                if (writer->cleanup_call_count < writer->cleanup_call_capacity)
+                {
+                    writer->cleanup_calls[writer->cleanup_call_count++] = (CheckLowerCleanupCall){ .entry = writer->count - 1, .record = control.target };
+                }
+                else
+                {
+                    check_lower_fail(writer, CHECK_PROGRAM_RESOURCE);
+                }
+            }
             if (!object_result && class != BUSTER_TYPED_CLASS_VOID)
             {
                 check_lower_emit(writer, BUSTER_TYPED_DISCARD, class, 0);
@@ -22718,6 +22774,15 @@ static CheckLowerNodeCounts check_lower_node_counts(const CheckProgram* program)
     return counts;
 }
 
+// The landing pads' call room (#4701), under -fexceptions: a body's distinct live sets are at most twice its
+// cleanups' (each declaration and each scope end changes one), each pad calls at most its cleanups, and each pad
+// calls _Unwind_Resume once, with one abort call more. 0 without exceptions or cleanups.
+static uint64_t check_lower_eh_room(const CheckProgram* program)
+{
+    const uint64_t cleanups = program->exceptions && program->input != NULL ? program->input->cleanup_count : 0;
+    return cleanups * (2 * cleanups + 2) + (cleanups != 0 ? 2 : 0);
+}
+
 // The cleanups' calls of controls `first` to `end`: a CLEANUP control's (#147), one per variable at its scope's end, its
 // chain's (#1370); and an EXIT's that keeps its run because a scope end is missing, one per record it leaves. None in a
 // unit without cleanups, which takes no pass over its controls.
@@ -22963,8 +23028,8 @@ static bool check_lower_prepare(CheckLowerShared* shared, CheckProgramLowered* l
     // publishes it.
     // The room __builtin_dump_struct's calls and __builtin_os_log_format's data take past the per-node bounds
     // (CheckLowerInitializers.extra_entries, check_lower_dump_prepare's).
-    const uint64_t entry_room64 = capacity64 + lowered->initializers.extra_entries;
-    const uint64_t local_room64 = local_capacity64 + lowered->initializers.extra_locals;
+    const uint64_t entry_room64 = capacity64 + lowered->initializers.extra_entries + check_lower_eh_room(program) * 6;
+    const uint64_t local_room64 = local_capacity64 + lowered->initializers.extra_locals + check_lower_eh_room(program);
     const uint64_t atomic_room64 = (uint64_t)atomic_capacity + lowered->initializers.extra_atomics;
     if (valid && (entry_room64 > UINT32_MAX || local_room64 > UINT32_MAX || atomic_room64 >= UINT32_MAX))
     {
@@ -22984,7 +23049,7 @@ static bool check_lower_prepare(CheckLowerShared* shared, CheckProgramLowered* l
     // the helpers'.
     // The cleanups' calls (check_lower_cleanup_calls): a deferred lowering's writer takes its part's
     // (check_lower_deferred_part).
-    const uint64_t cleanup_calls = deferred ? 0 : check_lower_cleanup_calls(program, 0, program->control_count);
+    const uint64_t cleanup_calls = deferred ? 0 : check_lower_cleanup_calls(program, 0, program->control_count) + check_lower_eh_room(program);
     const uint64_t abi_capacity64 = taken_calls + (uint64_t)nodes * 3 + program->body_count + errno_calls + asm_statements + lowered->initializers.count + limb_room.calls +
                                     lane_calls + lowered->initializers.extra_calls + cleanup_calls + tls_room + 1;
     const uint64_t argument_capacity64 = input != 0 ? taken_arguments + (uint64_t)input->graph.argument_count + count + (uint64_t)nodes * 4 + errno_calls + asm_statements +
@@ -23080,8 +23145,21 @@ static bool check_lower_prepare(CheckLowerShared* shared, CheckProgramLowered* l
     lowered->functions = valid && program->body_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, Tier0Function, program->body_count) : 0;
     lowered->entry_tokens = valid && sources && program->body_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t*, program->body_count) : 0;
     lowered->debug_bindings = valid && sources && program->body_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, CheckDebugBinding*, program->body_count) : 0;
+    lowered->eh_pads = valid && program->body_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, CheckLowerEhPad*, program->body_count) : 0;
+    lowered->eh_pad_counts = valid && program->body_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, program->body_count) : 0;
+    lowered->eh_sites = valid && program->body_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, CheckLowerEhSite*, program->body_count) : 0;
+    lowered->eh_site_counts = valid && program->body_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, program->body_count) : 0;
+    lowered->eh_pad_calls = valid && program->body_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t*, program->body_count) : 0;
+    lowered->eh_pad_call_counts = valid && program->body_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, program->body_count) : 0;
+    if (lowered->eh_pad_counts != NULL)
+    {
+        memset(lowered->eh_pad_counts, 0, (uint64_t)program->body_count * sizeof(uint32_t));
+        memset(lowered->eh_site_counts, 0, (uint64_t)program->body_count * sizeof(uint32_t));
+        memset(lowered->eh_pad_call_counts, 0, (uint64_t)program->body_count * sizeof(uint32_t));
+    }
     valid = valid && shared->signatures != 0 && shared->incoming != 0 && local_bodies != NULL && shared->local_start != 0 && declaring != 0 &&
-            (program->body_count == 0 || lowered->functions != 0) && (!sources || program->body_count == 0 || (lowered->entry_tokens != 0 && lowered->debug_bindings != 0));
+            (program->body_count == 0 || lowered->functions != 0) && (!sources || program->body_count == 0 || (lowered->entry_tokens != 0 && lowered->debug_bindings != 0)) &&
+            (program->body_count == 0 || (lowered->eh_pads != 0 && lowered->eh_pad_counts != 0 && lowered->eh_sites != 0 && lowered->eh_site_counts != 0 && lowered->eh_pad_calls != 0 && lowered->eh_pad_call_counts != 0));
     if (!valid && lowered->status == CHECK_PROGRAM_OK)
     {
         lowered->status = CHECK_PROGRAM_RESOURCE;
@@ -23230,6 +23308,9 @@ static bool check_lower_writer_begin(CheckLowerWriter* writer, CheckLowerAbi* ab
 {
     const CheckProgram* program = shared->program;
     const CheckInput* input = program->input;
+    // Landing pads read the entries' tokens (#4701): sources with one, under -fexceptions in a unit with cleanups,
+    // as -g's rows do otherwise.
+    sources = sources || (program->exceptions && input->cleanup_count != 0);
     const uint32_t capacity = shared->capacity;
     const uint32_t local_capacity = shared->local_capacity;
     const uint32_t first_room = shared->deferred ? shared->deferred_call_room : 0;
@@ -23372,6 +23453,11 @@ static bool check_lower_writer_begin(CheckLowerWriter* writer, CheckLowerAbi* ab
     BUSTER_CHECK_LOWER_COLUMN(lifetime_entries, uint32_t, (uint64_t)lifetime_room + 1);
     BUSTER_CHECK_LOWER_COLUMN(lifetime_locals, uint32_t, (uint64_t)lifetime_room + 1);
     BUSTER_CHECK_LOWER_COLUMN(runtimes, uint16_t, CHECK_LOWER_RUNTIMES);
+    // The cleanup calls' entries (#4701): room for every record's exits' tails and the pads' calls, only where the
+    // pads read them (sources below are forced with them, for the live ranges' tokens).
+    writer->cleanup_call_capacity = program->exceptions && input->cleanup_count != 0 ? (uint32_t)((uint64_t)input->cleanup_count * 16 + 64) : 0;
+    BUSTER_CHECK_LOWER_COLUMN(cleanup_calls, CheckLowerCleanupCall, writer->cleanup_call_capacity != 0 ? writer->cleanup_call_capacity : 1);
+    writer->cleanup_calls = writer->cleanup_call_capacity != 0 ? writer->cleanup_calls : NULL;
     // #1048's node templates (c_check_program_templates.c): columns for a body's range of nodes, at most
     // BUSTER_CHECK_LOWER_TEMPLATE_NODES of them, and its scratch entries. Address space alone until a body touches it.
     writer->templates = valid && shared->templates;
@@ -23508,7 +23594,7 @@ static __attribute__((noinline)) bool check_lower_deferred_part(CheckLowerWriter
     {
         cleanup_calls += check_lower_cleanup_calls(program, program->bodies[b].first, program->bodies[b].first + program->bodies[b].count);
     }
-    return valid && check_lower_fit_calls(writer, (uint64_t)shared->abi_capacity + cleanup_calls, (uint64_t)shared->argument_capacity + cleanup_calls);
+    return valid && check_lower_fit_calls(writer, (uint64_t)shared->abi_capacity + cleanup_calls + check_lower_eh_room(program), (uint64_t)shared->argument_capacity + cleanup_calls + check_lower_eh_room(program));
 }
 
 // A deferred lowering's tables, none decided, for a run of the bodies again from the arenas as they were before their
@@ -23838,6 +23924,294 @@ static uint8_t check_lower_guard(const CheckLowerWriter* writer, uint8_t ssp, bo
     return unguarded ? BUSTER_TIER0_GUARD_EXEMPT : needs ? BUSTER_TIER0_GUARD_ON : BUSTER_TIER0_GUARD_NONE;
 }
 
+// The token past a cleanup record's declarator (#4701): the comma or semicolon ending it, at no nesting, from its
+// name's token. Its initializer's entries carry tokens up to it, and its live range starts after it: an exception
+// in the initializer doesn't run the cleanup, as clang's doesn't.
+static uint32_t check_lower_eh_declarator_end(const Parser* parser, uint32_t declaration)
+{
+    const uint32_t count = parser->tokens.count;
+    uint32_t depth = 0;
+    uint32_t end = count;
+    for (uint32_t t = declaration + 1; t < count; t += 1)
+    {
+        const uint8_t kind = parser->tokens.kinds[t];
+        if (kind == PARSE_KIND_L_PAREN || kind == PARSE_KIND_L_SQUARE || kind == PARSE_KIND_L_BRACE)
+        {
+            depth += 1;
+        }
+        else if (kind == PARSE_KIND_R_PAREN || kind == PARSE_KIND_R_SQUARE || kind == PARSE_KIND_R_BRACE)
+        {
+            depth = depth != 0 ? depth - 1 : 0;
+        }
+        else if (depth == 0 && (kind == PARSE_KIND_COMMA || kind == PARSE_KIND_SEMI))
+        {
+            end = t;
+            t = count;
+        }
+    }
+    return end;
+}
+
+// A body's cleanup landing pads (#4701), under -fexceptions: after its entries (its last a return, which the pads
+// follow unreachable), one pad per set of cleanups live at its calls, each running its set innermost-first and
+// resuming the exception with _Unwind_Resume, then an abort pad for an exception raised in a pad's own cleanup
+// call. A pad's set at an entry is its records whose declarator ended before the entry's token and whose scope
+// hasn't ended there, its own cleanup call and those of inner records already run at that exit excepted. The
+// ranges and pads go to CheckProgramLowered's eh columns; the emission resolves them to bytes for the LSDA.
+// Nothing where no call has a cleanup live, or without entries' tokens (node templates: refused, as no compile
+// takes them with these).
+static void check_lower_eh_pads(CheckLowerWriter* writer, const CheckLowerShared* shared, uint32_t b, CheckProgramBody body, Arena* output, Arena* scratch)
+{
+    const CheckProgram* program = writer->program;
+    CheckProgramLowered* lowered = shared->lowered;
+    const CheckInput* input = program->input;
+    const uint32_t count = body.cleanup_count;
+    bool valid = writer->output->status == CHECK_PROGRAM_OK && program->exceptions && count != 0 && writer->sources && writer->cleanup_calls != NULL &&
+                 lowered->eh_pads != NULL && lowered->eh_sites != NULL && lowered->eh_pad_calls != NULL;
+    if (valid && writer->templates)
+    {
+        check_lower_unsupported(writer, "cleanup landing pads with node templates");
+        valid = false;
+    }
+    if (valid)
+    {
+        check_lower_settle(writer);
+        const uint32_t body_entries = writer->count;
+        const uint32_t words = (count + 63) / 64;
+        const uint32_t max_pads = 4 * count + 4;
+        uint32_t* ends = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, count);
+        uint32_t* call_entry = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, count);
+        uint32_t* call_record = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, body_entries != 0 ? body_entries : 1);
+        uint64_t* pad_masks = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, (uint64_t)max_pads * words);
+        CheckLowerEhSite* sites = BUSTER_ARENA_PUSH_ARRAY(scratch, CheckLowerEhSite, max_pads);
+        valid = ends != NULL && call_entry != NULL && call_record != NULL && pad_masks != NULL && sites != NULL;
+        uint32_t pads = 0;
+        uint32_t site_count = 0;
+        if (valid)
+        {
+            for (uint32_t r = 0; r < count; r += 1)
+            {
+                ends[r] = check_lower_eh_declarator_end(program->parser, input->cleanups[body.cleanup_first + r].declaration);
+                call_entry[r] = BUSTER_CHECK_NONE;
+            }
+            for (uint32_t e = 0; e < body_entries; e += 1)
+            {
+                call_record[e] = BUSTER_CHECK_NONE;
+            }
+            for (uint32_t c = 0; c < writer->cleanup_call_count; c += 1)
+            {
+                const CheckLowerCleanupCall call = writer->cleanup_calls[c];
+                if (call.record >= body.cleanup_first && call.record < body.cleanup_first + count && call.entry < body_entries)
+                {
+                    call_record[call.entry] = call.record - body.cleanup_first;
+                    call_entry[call.record - body.cleanup_first] = call_entry[call.record - body.cleanup_first] < call.entry ? call_entry[call.record - body.cleanup_first] : call.entry;
+                }
+            }
+            uint64_t* run_set = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, words);
+            uint64_t* next_set = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, words);
+            valid = run_set != NULL && next_set != NULL;
+            uint32_t run_first = 0;
+            bool run_call = false;
+            for (uint32_t e = 0; valid && e < body_entries; e += 1)
+            {
+                const uint32_t token = writer->tokens[e];
+                uint64_t* set = next_set;
+                memset(set, 0, (uint64_t)words * sizeof(uint64_t));
+                const uint32_t own = call_record[e];
+                for (uint32_t r = 0; r < count; r += 1)
+                {
+                    const CheckInputCleanup* record = input->cleanups + body.cleanup_first + r;
+                    const bool live = token > ends[r] && token < record->end;
+                    const bool excluded = own == r || (own != BUSTER_CHECK_NONE && r > own && call_entry[r] != BUSTER_CHECK_NONE && call_entry[r] < e);
+                    if (live && !excluded)
+                    {
+                        set[r >> 6] |= UINT64_C(1) << (r & 63);
+                    }
+                }
+                const bool call = writer->kinds[e] == BUSTER_TYPED_CALL || writer->kinds[e] == BUSTER_TYPED_TAIL_CALL;
+                const bool same = e != 0 && memcmp(set, run_set, (uint64_t)words * sizeof(uint64_t)) == 0;
+                if (e != 0 && !same)
+                {
+                    bool any = false;
+                    for (uint32_t w = 0; w < words; w += 1)
+                    {
+                        any |= run_set[w] != 0;
+                    }
+                    if (any && run_call)
+                    {
+                        uint32_t pad = 0;
+                        while (pad < pads && memcmp(pad_masks + (uint64_t)pad * words, run_set, (uint64_t)words * sizeof(uint64_t)) != 0)
+                        {
+                            pad += 1;
+                        }
+                        if (pad == pads)
+                        {
+                            memcpy(pad_masks + (uint64_t)pads * words, run_set, (uint64_t)words * sizeof(uint64_t));
+                            pads += 1;
+                        }
+                        if (site_count != 0 && sites[site_count - 1].last == run_first && sites[site_count - 1].pad == pad)
+                        {
+                            sites[site_count - 1].last = e;
+                        }
+                        else if (site_count < max_pads)
+                        {
+                            sites[site_count++] = (CheckLowerEhSite){ .first = run_first, .last = e, .pad = pad };
+                        }
+                        else
+                        {
+                            valid = false;
+                        }
+                    }
+                    run_first = e;
+                    run_call = call;
+                    memcpy(run_set, set, (uint64_t)words * sizeof(uint64_t));
+                }
+                else
+                {
+                    if (e == 0)
+                    {
+                        memcpy(run_set, set, (uint64_t)words * sizeof(uint64_t));
+                    }
+                    run_call |= call;
+                }
+            }
+            // The last run, [run_first, body_entries).
+            bool any = false;
+            for (uint32_t w = 0; valid && w < words; w += 1)
+            {
+                any |= run_set[w] != 0;
+            }
+            if (valid && any && run_call && body_entries != 0)
+            {
+                uint32_t pad = 0;
+                while (pad < pads && memcmp(pad_masks + (uint64_t)pad * words, run_set, (uint64_t)words * sizeof(uint64_t)) != 0)
+                {
+                    pad += 1;
+                }
+                if (pad == pads)
+                {
+                    memcpy(pad_masks + (uint64_t)pads * words, run_set, (uint64_t)words * sizeof(uint64_t));
+                    pads += 1;
+                }
+                if (site_count != 0 && sites[site_count - 1].last == run_first && sites[site_count - 1].pad == pad)
+                {
+                    sites[site_count - 1].last = body_entries;
+                }
+                else if (site_count < max_pads)
+                {
+                    sites[site_count++] = (CheckLowerEhSite){ .first = run_first, .last = body_entries, .pad = pad };
+                }
+                else
+                {
+                    valid = false;
+                }
+            }
+            if (valid && pads != 0 && site_count != 0)
+            {
+                const uint32_t pad_start = writer->count;
+                const uint32_t exc = check_lower_object(writer, 8, 3);
+                const uint32_t abort_label = check_lower_label(writer);
+                // _Unwind_Resume's argument type: an unsigned long's GP register is the pointer's, and no type
+                // is interned in the shared table here.
+                const TypeId pointer = BUSTER_TYPE_ULONG;
+                const SymbolId resume_symbol = check_lower_runtime(writer, CHECK_LOWER_RUNTIME_UNWIND_RESUME);
+                const SymbolId abort_symbol = check_lower_runtime(writer, CHECK_LOWER_RUNTIME_ABORT);
+                const uint32_t resume_call = resume_symbol != 0 && pointer != 0 ? check_lower_native_call(writer, resume_symbol, BUSTER_TYPE_VOID, &pointer, 1) :
+                                                                                   BUSTER_CHECK_NONE;
+                const uint32_t abort_call = abort_symbol != 0 ? check_lower_native_call(writer, abort_symbol, BUSTER_TYPE_VOID, NULL, 0) : BUSTER_CHECK_NONE;
+                uint32_t* pad_entries = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)pads + 1);
+                valid = exc != BUSTER_CHECK_NONE && resume_call != BUSTER_CHECK_NONE && abort_call != BUSTER_CHECK_NONE && pad_entries != NULL &&
+                        writer->output->status == CHECK_PROGRAM_OK;
+                for (uint32_t p = 0; valid && p < pads; p += 1)
+                {
+                    pad_entries[p] = writer->count;
+                    // The exception object (rax on entry, a FRAME_ADDRESS of value 1) into its slot.
+                    check_lower_emit(writer, BUSTER_TYPED_FRAME_ADDRESS, BUSTER_TYPED_CLASS_U64, 1);
+                    check_lower_emit(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, exc);
+                    check_lower_emit(writer, BUSTER_TYPED_FRAME_ADDRESS, BUSTER_TYPED_CLASS_U64, 1);
+                    check_lower_emit(writer, BUSTER_TYPED_SET, BUSTER_TYPED_CLASS_U64, 0);
+                    for (uint32_t r = count; valid && r-- > 0;)
+                    {
+                        if ((pad_masks[(uint64_t)p * words + (r >> 6)] & (UINT64_C(1) << (r & 63))) != 0)
+                        {
+                            check_lower_cleanup(writer, (CheckControl){ .kind = CHECK_CONTROL_CLEANUP, .node = BUSTER_CHECK_NONE,
+                                                                         .token = input->cleanups[body.cleanup_first + r].declaration, .target = body.cleanup_first + r });
+                        }
+                        valid = writer->output->status == CHECK_PROGRAM_OK;
+                    }
+                    if (valid)
+                    {
+                        check_lower_emit(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, exc);
+                        check_lower_emit(writer, BUSTER_TYPED_LOAD, BUSTER_TYPED_CLASS_U64, 0);
+                        check_lower_emit(writer, BUSTER_TYPED_CALL, BUSTER_TYPED_CLASS_VOID, resume_call);
+                        check_lower_emit(writer, BUSTER_TYPED_JUMP, BUSTER_TYPED_CLASS_VOID, abort_label);
+                        valid = writer->output->status == CHECK_PROGRAM_OK;
+                    }
+                }
+                if (valid)
+                {
+                    check_lower_place(writer, abort_label);
+                    pad_entries[pads] = writer->count;
+                    check_lower_emit(writer, BUSTER_TYPED_CALL, BUSTER_TYPED_CLASS_VOID, abort_call);
+                    // Back to the abort call: abort doesn't return, and a return of the function's own class
+                    // here would need a value of it.
+                    check_lower_emit(writer, BUSTER_TYPED_JUMP, BUSTER_TYPED_CLASS_VOID, abort_label);
+                    valid = writer->output->status == CHECK_PROGRAM_OK &&
+                            check_lower_resolve_labels(writer->kinds + pad_start, writer->values + pad_start, writer->count - pad_start, writer->labels, writer->label_count);
+                    if (!valid && writer->output->status == CHECK_PROGRAM_OK)
+                    {
+                        check_lower_fail(writer, CHECK_PROGRAM_INVALID);
+                    }
+                }
+                if (valid)
+                {
+                    CheckLowerEhPad* pad_columns = BUSTER_ARENA_PUSH_ARRAY(output, CheckLowerEhPad, (uint64_t)pads + 1);
+                    CheckLowerEhSite* site_columns = BUSTER_ARENA_PUSH_ARRAY(output, CheckLowerEhSite, site_count);
+                    uint32_t pad_calls = 0;
+                    for (uint32_t c = 0; c < writer->cleanup_call_count; c += 1)
+                    {
+                        pad_calls += writer->cleanup_calls[c].entry >= pad_start && writer->cleanup_calls[c].entry < pad_entries[pads];
+                    }
+                    uint32_t* call_columns = pad_calls != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, pad_calls) : NULL;
+                    valid = pad_columns != NULL && site_columns != NULL && (pad_calls == 0 || call_columns != NULL);
+                    if (valid)
+                    {
+                        for (uint32_t p = 0; p <= pads; p += 1)
+                        {
+                            pad_columns[p] = (CheckLowerEhPad){ .entry = pad_entries[p] };
+                        }
+                        memcpy(site_columns, sites, (uint64_t)site_count * sizeof(CheckLowerEhSite));
+                        uint32_t kept_calls = 0;
+                        for (uint32_t c = 0; c < writer->cleanup_call_count; c += 1)
+                        {
+                            const uint32_t entry = writer->cleanup_calls[c].entry;
+                            if (entry >= pad_start && entry < pad_entries[pads])
+                            {
+                                call_columns[kept_calls++] = entry;
+                            }
+                        }
+                        lowered->eh_pads[b] = pad_columns;
+                        lowered->eh_pad_counts[b] = pads + 1;
+                        lowered->eh_sites[b] = site_columns;
+                        lowered->eh_site_counts[b] = site_count;
+                        lowered->eh_pad_calls[b] = call_columns;
+                        lowered->eh_pad_call_counts[b] = pad_calls;
+                        lowered->functions[b].eh_pads = true;
+                    }
+                    else
+                    {
+                        check_lower_fail(writer, CHECK_PROGRAM_RESOURCE);
+                    }
+                }
+            }
+        }
+        else if (writer->output->status == CHECK_PROGRAM_OK)
+        {
+            check_lower_fail(writer, CHECK_PROGRAM_RESOURCE);
+        }
+    }
+}
+
 static inline __attribute__((always_inline)) void check_lower_part_body(CheckLowerWriter* writer, const CheckLowerShared* shared, CheckLowerPart* part,
                                                                        bool sources, Arena* output, Arena* scratch)
 {
@@ -23903,7 +24277,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         writer->table_current = BUSTER_CHECK_NONE;
         writer->table_pending = false;
         writer->depth = 0;
-        if (sources)
+        if (writer->sources)
         {
             writer->filled = 0;
             writer->settled = 0;
@@ -24549,6 +24923,11 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             {
                 writer->label_entries[k] = writer->labels[label];
             }
+        }
+        // Its cleanup landing pads (#4701), after its entries: the copies below take them with the body's.
+        if (!bare)
+        {
+            check_lower_eh_pads(writer, shared, b, body, output, scratch);
         }
         // The function has long double values (Tier0Function.x87) where its result is one or an entry is of class F80,
         // 128-bit integer ones (Tier0Function.int128) where an entry is of class I128 or U128, and vectors

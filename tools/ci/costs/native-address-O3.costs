@@ -83,6 +83,7 @@
 #: unmeasured Compile the lexer's benchmark unit by Tier 1 on one lane and on four [2 CPUs]
 #: unmeasured Link Tier 1's literal pools with clang's and merge their equal entries
 #: unmeasured Test volatile accesses and compiler barriers through the IR and Tier 1's opt-in passes
+#: unmeasured Test cleanup landing pads under -fexceptions [1 CPU]
 #: unmeasured Test Tier 1 floating comparisons' exception flags against Clang under FENV_ACCESS
 #: unmeasured Test unsigned floating truncations' results and exception flags in both tiers
 #: unmeasured Test Tier 1's loop store motion against Clang's output, its report and the unit's distinct objects
@@ -406,6 +407,7 @@
 0.8 Test deferred-body source-position environments
 1.6 Test experimental Tier 1 scheduling, model coverage and native execution
 3.3 Test verified Tier 1 optimization passes
+21.0 Test cleanup landing pads under -fexceptions [1 CPU]
 0.9 Test dataflow bitsets
 0.3 Test the emission metadata protocol
 3.3 Test the tier-neutral emitted function and its frame verifier

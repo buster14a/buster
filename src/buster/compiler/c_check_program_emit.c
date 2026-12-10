@@ -2343,6 +2343,11 @@ static bool check_program_emit_code(CheckEmitRun* run, CheckEmitLane* lane, uint
     body->row_tokens = run->sources ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, rows) : 0;
     // Its frame's rows (#1056, emitted_unwind), which the tables read once the lanes are done.
     EmissionFrameRow* frame_rows = run->unwind && code->frame_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, EmissionFrameRow, code->frame_count) : 0;
+    // Its landing pads' resolved ranges (#4701), resolved below and read by the tables once the lanes are done:
+    // room here, before the work mark, as the frame rows' is.
+    EmittedEhSite* eh_resolved = run->lowered->eh_pad_counts != NULL && run->lowered->eh_pad_counts[b] != 0 ?
+                                     BUSTER_ARENA_PUSH_ARRAY(scratch, EmittedEhSite, (uint64_t)run->lowered->eh_site_counts[b] + run->lowered->eh_pad_call_counts[b]) :
+                                     NULL;
     body->debug_spans = run->sources ? BUSTER_ARENA_PUSH_ARRAY(scratch, CheckDebugValueSpan, (uint64_t)code->source_count + 1) : NULL;
     // Its own locals, then its expanded callees' parameters' (#2541), past them.
     uint32_t locals = run->lowered->functions[b].local_count;
@@ -2465,6 +2470,52 @@ static bool check_program_emit_code(CheckEmitRun* run, CheckEmitLane* lane, uint
             failure = valid ? CHECK_PROGRAM_BACKEND : failure;
             body->reason = valid ? body->reason : reason;
             check_clock_lap(run->stage_clock, CHECK_STAGE_UNWIND);
+        }
+        if (valid && run->lowered->eh_pad_counts != NULL && run->lowered->eh_pad_counts[b] != 0 && !run->unwind)
+        {
+            // Landing pads without unwind tables (#4701): their LSDA would never be written.
+            body->reason = "internal compiler error: a function's landing pads without its unwind tables";
+            failure = CHECK_PROGRAM_BACKEND;
+            valid = false;
+        }
+        if (valid && run->lowered->eh_pad_counts != NULL && run->lowered->eh_pad_counts[b] != 0)
+        {
+            // Its landing pads' ranges resolved to bytes (#4701), as its frame's rows are: through the entries'
+            // first records and the final offsets, past the entry sled as the frame rows move there.
+            const CheckLowerEhPad* pads = run->lowered->eh_pads[b];
+            const CheckLowerEhSite* sites = run->lowered->eh_sites[b];
+            const uint32_t pad_count = run->lowered->eh_pad_counts[b];
+            const uint32_t site_count = run->lowered->eh_site_counts[b];
+            const uint32_t call_count = run->lowered->eh_pad_call_counts[b];
+            EmittedEhSite* resolved = code->entry_records != NULL ? eh_resolved : NULL;
+            valid = resolved != NULL && pads != NULL && sites != NULL && (call_count == 0 || run->lowered->eh_pad_calls[b] != NULL);
+            if (valid)
+            {
+                const uint32_t abort_pad = offsets[code->entry_records[pads[pad_count - 1].entry]] + sled;
+                for (uint32_t s = 0; s < site_count; s += 1)
+                {
+                    resolved[s] = (EmittedEhSite){ .start = offsets[code->entry_records[sites[s].first]] + sled,
+                                                    .end = offsets[code->entry_records[sites[s].last]] + sled,
+                                                    .pad = offsets[code->entry_records[pads[sites[s].pad].entry]] + sled,
+                                                    .action = sites[s].pad + 1 };
+                }
+                for (uint32_t c = 0; c < call_count; c += 1)
+                {
+                    const uint32_t entry = run->lowered->eh_pad_calls[b][c];
+                    resolved[site_count + c] = (EmittedEhSite){ .start = offsets[code->entry_records[entry]] + sled,
+                                                                  .end = offsets[code->entry_records[entry + 1]] + sled,
+                                                                  .pad = abort_pad,
+                                                                  .action = pad_count };
+                }
+                run->codes[b].eh_sites = resolved;
+                run->codes[b].eh_site_count = site_count + call_count;
+            }
+            else
+            {
+                body->reason = "internal compiler error: a function's landing pad ranges weren't resolved";
+                failure = CHECK_PROGRAM_BACKEND;
+                valid = false;
+            }
         }
         if (valid)
         {
@@ -2779,7 +2830,7 @@ static void check_program_emit_lower_half(CheckEmitRun* run, CheckEmitLane* lane
         Tier0Function* function = &run->lowered->functions[b];
         function->symbol_access = run->access;
         function->symbol_count = run->access_count;
-        function->entry_records = run->sources;
+        function->entry_records = run->sources || function->eh_pads;
         // The frame pointer the options ask for (#177), which Tier 0's frame and Tier 1's take.
         _Static_assert(BUSTER_PREDEFINES_FRAME_POINTER_ALL == BUSTER_TIER0_FRAME_POINTER_ALL && BUSTER_PREDEFINES_FRAME_POINTER_NON_LEAF == BUSTER_TIER0_FRAME_POINTER_NON_LEAF &&
                            BUSTER_PREDEFINES_FRAME_POINTER_NONE == BUSTER_TIER0_FRAME_POINTER_NONE, "the options' frame pointer is Tier 0's");
@@ -5315,6 +5366,135 @@ static bool check_program_emit_return(WorkerBudgetLease* leases, uint32_t count)
     return result;
 }
 
+// An unsigned LEB128's byte count and its store (#4701's LSDA): the count first, so the table's size is known
+// before any byte is written.
+static uint32_t check_program_emit_uleb_len(uint64_t value)
+{
+    uint32_t length = 1;
+    for (uint64_t v = value >> 7; v != 0; v >>= 7)
+    {
+        length += 1;
+    }
+    return length;
+}
+
+static uint32_t check_program_emit_sleb_len(int64_t value)
+{
+    uint32_t length = 1;
+    int64_t v = value;
+    for (;;)
+    {
+        const int64_t rest = v >> 7;
+        const uint8_t byte = (uint8_t)v & 0x7f;
+        v = rest;
+        if ((rest == 0 && (byte & 0x40) == 0) || (rest == -1 && (byte & 0x40) != 0))
+        {
+            break;
+        }
+        length += 1;
+    }
+    return length;
+}
+
+// One LSDA (#4701) for a function's resolved sites: an omitted LPStart (the function start), the type table's
+// encoding with no catch types read from it, call sites in DW_EH_PE_uleb128, one cleanup action record a pad
+// (`actions` of them: 0, 0 each), and a zero type entry. False where `capacity` is short, with *length its need.
+static bool check_program_emit_lsda(const EmittedEhSite* sites, uint32_t count, uint32_t actions, uint8_t* bytes, uint32_t capacity, uint32_t* length)
+{
+    uint32_t call_bytes = 0;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        call_bytes += check_program_emit_uleb_len(sites[i].start) + check_program_emit_uleb_len(sites[i].end - sites[i].start) +
+                      check_program_emit_uleb_len(sites[i].pad) + check_program_emit_sleb_len(sites[i].action);
+    }
+    const uint32_t action_bytes = 2 * actions;
+    const uint32_t type_base = 1 + check_program_emit_uleb_len(call_bytes) + call_bytes + action_bytes;
+    const uint32_t total = 2 + check_program_emit_uleb_len(type_base) + 1 + check_program_emit_uleb_len(call_bytes) + call_bytes + action_bytes + 4;
+    bool valid = capacity >= total;
+    *length = total;
+    if (valid)
+    {
+        uint8_t* at = bytes;
+        const uint64_t values[] = { type_base, call_bytes };
+        *at++ = 0xff;
+        *at++ = 0x9b;
+        for (uint32_t f = 0; f < 2; f += 1)
+        {
+            uint64_t value = values[f];
+            if (f == 1)
+            {
+                *at++ = 1;
+            }
+            while (value >= 0x80)
+            {
+                *at++ = (uint8_t)value | 0x80;
+                value >>= 7;
+            }
+            *at++ = (uint8_t)value;
+        }
+        for (uint32_t i = 0; i < count; i += 1)
+        {
+            const uint64_t fields[] = { sites[i].start, sites[i].end - sites[i].start, sites[i].pad };
+            for (uint32_t f = 0; f < 3; f += 1)
+            {
+                uint64_t value = fields[f];
+                while (value >= 0x80)
+                {
+                    *at++ = (uint8_t)value | 0x80;
+                    value >>= 7;
+                }
+                *at++ = (uint8_t)value;
+            }
+            int64_t action = sites[i].action;
+            for (;;)
+            {
+                const int64_t rest = action >> 7;
+                uint8_t byte = (uint8_t)action & 0x7f;
+                action = rest;
+                if ((rest == 0 && (byte & 0x40) == 0) || (rest == -1 && (byte & 0x40) != 0))
+                {
+                    *at++ = byte;
+                    break;
+                }
+                *at++ = byte | 0x80;
+            }
+        }
+        memset(at, 0, (uint64_t)action_bytes + 4);
+    }
+    return valid;
+}
+
+// One function's frame rows for the assembly output (#4701's EH block takes it for both its batches): its
+// descriptor's rows at its symbol's code.
+static bool check_program_emit_frame_code(CheckProgramCode* result, Arena* output, SymbolId symbol, const UnwindFunction* function, SymbolId lsda, SymbolId personality)
+{
+    const AtomId body_atom = result->link.symbols.atom[symbol];
+    const bool program_rows = function->open == BUSTER_UNWIND_ROWS;
+    const uint32_t row_count = program_rows ? function->row_count : unwind_function_rows(function, NULL, 0);
+    EmissionFrameRow* rows = row_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, EmissionFrameRow, row_count) : NULL;
+    bool valid = body_atom != 0 && body_atom < result->assembly_code_count && (row_count == 0 || rows != NULL);
+    if (valid)
+    {
+        if (program_rows && row_count != 0)
+        {
+            memcpy(rows, function->rows, (uint64_t)row_count * sizeof(*rows));
+        }
+        else if (!program_rows)
+        {
+            valid = unwind_function_rows(function, rows, row_count) == row_count;
+        }
+        AssemblyCode* code = &result->assembly_code[body_atom];
+        code->frame_rows = rows;
+        code->frame_count = row_count;
+        code->frame_offset = (uint32_t)result->link.symbols.value[symbol];
+        code->frame_size = function->size;
+        code->frame_enabled = true;
+        code->lsda = lsda;
+        code->personality = personality;
+    }
+    return valid;
+}
+
 // The emission (check_program_emit_lanes'), each step's time charged to `stage_clock`. With `binding`, an executable's
 // link bound to the C runtime; with `kept`, a link kept for a link of several units (c_checker_units.c), which binds its
 // every program symbol as an executable's does: neither leaves a function without code (#2541 step 2's dead functions).
@@ -5464,7 +5644,11 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     run.vectorize_volatile = guarded ? check_program_vectorize_volatile(program, scratch) : NULL;
     // The windows (#2536), where the bodies are compiled alone: the plain emission's, since --tier1's inlining and
     // --helper-report read the bodies' streams after every body's code.
-    run.window_tokens = lanes != NULL && !tier1 && !lanes->helper_reporting && !lanes->assembly ? lanes->window_tokens : 0;
+    // A unit with landing pads (#4701) compiles as one part: a window would renumber its entries under the pads.
+    run.window_tokens = lanes != NULL && !tier1 && !lanes->helper_reporting && !lanes->assembly &&
+                                !(program->exceptions && program->input != NULL && program->input->cleanup_count != 0)
+                            ? lanes->window_tokens
+                            : 0;
     run.poison_windows = lanes != NULL && lanes->poison_windows;
     run.squeeze_window = lanes != NULL ? lanes->squeeze_window : 0;
     if (run.tier1_outcomes != 0)
@@ -6439,16 +6623,25 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     const uint64_t tls_room = valid ? shared.tls_count : 0;
     // And -fcf-protection's note (#3570, check_program_emit_property), an atom.
     const uint64_t property_room = program->cf_protection != 0 ? 1 : 0;
+    // And landing pads' LSDAs (#4701, the EH block below): an atom, a symbol and its name each, plus the
+    // DW.ref slot's atom and its two symbols and names; fixups: the slot's ABS64 and the CIE's PC32, and one
+    // PC32 an LSDA (its FDE's initial locations are in `frames` above).
+    uint64_t eh_bodies = 0;
+    for (uint32_t b = 0; valid && b < count; b += 1)
+    {
+        eh_bodies += result->lowered.eh_pad_counts != NULL && result->lowered.eh_pad_counts[b] != 0;
+    }
+    const uint64_t eh_room = eh_bodies != 0 ? 1 : 0;
     const uint64_t atom_count = (uint64_t)data_capacity.atoms + count + helpers->count + pools->count + runtime.atoms + (frames != 0 ? 1 : 0) +
                                 (valid ? result->lowered.table_count : 0) + file_atoms + structor_count + unit_atoms + patched + cpu_atoms + literal_room + tls_room +
-                                property_room;
+                                property_room + eh_room + eh_bodies;
     const uint64_t fixup_count = (uint64_t)data_capacity.fixups + references + runtime.fixups + frames + table_entries + structor_count + unit_fixups + patched +
-                                 cpu_fixups + 3 * tls_room;
+                                 cpu_fixups + 3 * tls_room + 2 * eh_room + eh_bodies;
     const uint64_t wide_count = (uint64_t)data_capacity.wide_addends + references + runtime.wide_addends + unit_wide;
     const uint64_t symbol_count = (uint64_t)program->symbol_count + helpers->count + pools->count + result->lowered.runtime_symbol_count + switch_symbols + asm_own + runtime.symbols +
-                                  unit_symbols + patched + cpu_symbols + literal_room + tls_room;
+                                  unit_symbols + patched + cpu_symbols + literal_room + tls_room + eh_bodies + 2 * eh_room;
     const uint64_t name_count = (uint64_t)program->symbol_count + helpers->count + pools->count + result->lowered.runtime_symbol_count + switch_symbols + asm_own + runtime.names +
-                                unit_names + patched + cpu_symbols + literal_room + tls_room;
+                                unit_names + patched + cpu_symbols + literal_room + tls_room + eh_bodies + 2 * eh_room;
     // A unit with literals keeps every symbol below their provisional targets (BUSTER_EMITTED_LITERAL), so that a target
     // past it is a literal's however the runtime functions' and jump tables' references were renamed.
     valid = valid && (literal_room == 0 || symbol_count < BUSTER_EMITTED_LITERAL);
@@ -7379,7 +7572,8 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     {
         // Each frame's function's symbol, and a dead function's frame left out (#2541 step 2): the others move down.
         SymbolId* frame_symbols = BUSTER_ARENA_PUSH_ARRAY(scratch, SymbolId, frames);
-        valid = frame_symbols != 0;
+        uint32_t* kept_bodies = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, frames);
+        valid = frame_symbols != 0 && kept_bodies != NULL;
         uint32_t kept = 0;
         for (uint32_t f = 0; valid && f < frames; f += 1)
         {
@@ -7389,52 +7583,141 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
                 frame_symbols[kept] = f < count ? check_program_body_symbol(program, f) : f < target_first ? helpers->items[f - count].symbol :
                                       f < tls_first ? target_frame_symbols[f - target_first] : tls_frame_symbols[f - tls_first];
                 run.frames[kept] = run.frames[f];
+                kept_bodies[kept] = f < count ? f : BUSTER_CHECK_NONE;
                 kept += 1;
             }
         }
         // (No frame is kept where the only ones are the room of accessors no body reached, #2101: no table then.)
-        UnwindOutput tables = { .location_capacity = kept, .shared = true };
-        valid = valid && (kept == 0 || unwind_write(run.frames, kept, &tables) == UNWIND_ERROR_CAPACITY);
-        uint32_t* locations = valid && kept != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, kept) : 0;
-        uint8_t* table_bytes = valid && kept != 0 ? arena_push(bytes, tables.size, 8) : 0;
-        tables.bytes = table_bytes;
-        tables.capacity = tables.size;
-        tables.locations = locations;
-        valid = valid && (kept == 0 || (locations != 0 && table_bytes != 0 && unwind_write(run.frames, kept, &tables) == UNWIND_OK));
-        const AtomId atom = valid && kept != 0 ? link_add_atom(&result->link, BUSTER_LINK_CLASS_EH_FRAME, 3, tables.size, table_bytes, 0) : 0;
-        valid = valid && (kept == 0 || atom != 0);
+        // A body with landing pads (#4701) goes to the augmented batch as a row program with an LSDA; the rest
+        // keep the plain batch's bytes exactly.
+        uint32_t padded = 0;
+        for (uint32_t f = 0; f < kept; f += 1)
+        {
+            padded += kept_bodies[f] != BUSTER_CHECK_NONE && result->lowered.eh_pad_counts != NULL && result->lowered.eh_pad_counts[kept_bodies[f]] != 0;
+        }
+        const uint32_t plain = kept - padded;
+        UnwindFunction* plain_frames = valid && plain != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, UnwindFunction, plain) : NULL;
+        SymbolId* plain_symbols = valid && plain != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, SymbolId, plain) : NULL;
+        UnwindFunction* pad_frames = valid && padded != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, UnwindFunction, padded) : NULL;
+        SymbolId* pad_symbols = valid && padded != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, SymbolId, padded) : NULL;
+        uint32_t* pad_bodies = valid && padded != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, padded) : NULL;
+        valid = valid && (plain == 0 || (plain_frames != NULL && plain_symbols != NULL)) && (padded == 0 || (pad_frames != NULL && pad_symbols != NULL && pad_bodies != NULL));
+        uint32_t plain_at = 0;
+        uint32_t pad_at = 0;
         for (uint32_t f = 0; valid && f < kept; f += 1)
         {
-            valid = link_add_fixup(&result->link, atom, locations[f], BUSTER_LINK_FIXUP_PC32, frame_symbols[f], 0) != 0;
-            if (valid && keep_records)
+            const uint32_t body = kept_bodies[f];
+            if (body == BUSTER_CHECK_NONE || result->lowered.eh_pad_counts == NULL || result->lowered.eh_pad_counts[body] == 0)
             {
-                const SymbolId symbol = frame_symbols[f];
-                const AtomId body_atom = result->link.symbols.atom[symbol];
-                const UnwindFunction* function = &run.frames[f];
-                const bool program_rows = function->open == BUSTER_UNWIND_ROWS;
-                const uint32_t row_count = program_rows ? function->row_count : unwind_function_rows(function, NULL, 0);
-                EmissionFrameRow* rows = row_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, EmissionFrameRow, row_count) : NULL;
-                valid = body_atom != 0 && body_atom < result->assembly_code_count && (row_count == 0 || rows != NULL);
-                if (valid)
+                plain_frames[plain_at] = run.frames[f];
+                plain_symbols[plain_at] = frame_symbols[f];
+                plain_at += 1;
+            }
+            else
+            {
+                pad_bodies[pad_at] = body;
+                pad_symbols[pad_at] = frame_symbols[f];
+                UnwindFunction frame = run.frames[f];
+                if (frame.open == BUSTER_UNWIND_ROWS)
                 {
-                    if (program_rows && row_count != 0)
-                    {
-                        memcpy(rows, function->rows, (uint64_t)row_count * sizeof(*rows));
-                    }
-                    else if (!program_rows)
-                    {
-                        valid = unwind_function_rows(function, rows, row_count) == row_count;
-                    }
-                    AssemblyCode* code = &result->assembly_code[body_atom];
-                    code->frame_rows = rows;
-                    code->frame_count = row_count;
-                    code->frame_offset = (uint32_t)result->link.symbols.value[symbol];
-                    code->frame_size = function->size;
-                    code->frame_enabled = true;
+                    frame.lsda = 1;
+                    pad_frames[pad_at] = frame;
                 }
+                else
+                {
+                    const uint32_t row_count = unwind_function_rows(&frame, NULL, 0);
+                    EmissionFrameRow* rows = row_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, EmissionFrameRow, row_count) : NULL;
+                    valid = (row_count == 0 || rows != NULL) && unwind_function_rows(&frame, rows, row_count) == row_count;
+                    pad_frames[pad_at] = (UnwindFunction){ .size = frame.size, .open = BUSTER_UNWIND_ROWS, .rows = rows, .row_count = row_count, .lsda = 1 };
+                }
+                pad_at += 1;
             }
         }
-        result->assembly_cfi_atom = valid && keep_records ? atom : 0;
+        UnwindOutput tables = { .location_capacity = plain, .shared = true };
+        valid = valid && (plain == 0 || unwind_write(plain_frames, plain, &tables) == UNWIND_ERROR_CAPACITY);
+        uint32_t* locations = valid && plain != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, plain) : 0;
+        uint32_t* lsda_locations = valid && padded != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, padded) : 0;
+        uint32_t* aug_locations = valid && padded != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, padded) : 0;
+        UnwindOutput aug_tables = { .location_capacity = padded, .shared = true, .augmented = true, .lsda_locations = lsda_locations, .lsda_capacity = padded };
+        valid = valid && (padded == 0 || (lsda_locations != NULL && aug_locations != NULL && unwind_write(pad_frames, padded, &aug_tables) == UNWIND_ERROR_CAPACITY));
+        const uint64_t total = tables.size + aug_tables.size;
+        uint8_t* table_bytes = valid && kept != 0 ? arena_push(bytes, total, 8) : 0;
+        valid = valid && (kept == 0 || table_bytes != NULL);
+        if (valid && kept != 0)
+        {
+            tables.bytes = table_bytes;
+            tables.capacity = tables.size;
+            tables.locations = locations;
+            aug_tables.bytes = table_bytes + tables.size;
+            aug_tables.capacity = aug_tables.size;
+            aug_tables.locations = aug_locations;
+            valid = (plain == 0 || unwind_write(plain_frames, plain, &tables) == UNWIND_OK) &&
+                    (padded == 0 || unwind_write(pad_frames, padded, &aug_tables) == UNWIND_OK);
+        }
+        const AtomId atom = valid && kept != 0 ? link_add_atom(&result->link, BUSTER_LINK_CLASS_EH_FRAME, 3, total, table_bytes, 0) : 0;
+        valid = valid && (kept == 0 || atom != 0);
+        // The personality's indirect slot (#4701), made and fixed first: DW.ref's eight bytes holding
+        // __gcc_personality_v0's address. Its fixup precedes the EH atom's, whose fixups follow in offset order.
+        SymbolId reference_symbol = 0;
+        if (valid && padded != 0)
+        {
+            uint8_t* reference = arena_push(bytes, 8, 8);
+            const AtomId reference_atom = reference != NULL ? link_add_atom(&result->link, BUSTER_LINK_CLASS_DATA_RELRO, 3, 8, memset(reference, 0, 8), 0) : 0;
+            const NameId reference_name = reference_atom != 0 ? link_add_name(&result->link, (const uint8_t*)"DW.ref.__gcc_personality_v0",
+                                                                                (uint32_t)sizeof("DW.ref.__gcc_personality_v0") - 1) :
+                                                                0;
+            reference_symbol = reference_name != 0 ? link_add_symbol(&result->link, reference_name, reference_atom, 0, 8,
+                                                                       BUSTER_LINK_SYMBOL_LOCAL | BUSTER_LINK_SYMBOL_NOTYPE, BUSTER_LINK_SOURCE_PROGRAM) :
+                                                     0;
+            const NameId personality_name = reference_symbol != 0 ? link_add_name(&result->link, (const uint8_t*)"__gcc_personality_v0",
+                                                                                  (uint32_t)sizeof("__gcc_personality_v0") - 1) :
+                                                                    0;
+            const SymbolId personality_symbol = personality_name != 0 ? link_add_symbol(&result->link, personality_name, 0, 0, 0,
+                                                                                          BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION, BUSTER_LINK_SOURCE_NONE) :
+                                                                        0;
+            valid = reference_atom != 0 && reference_symbol != 0 && personality_symbol != 0 &&
+                    link_add_fixup(&result->link, reference_atom, 0, BUSTER_LINK_FIXUP_ABS64, personality_symbol, 0) != 0;
+        }
+        for (uint32_t f = 0; valid && f < plain; f += 1)
+        {
+            valid = link_add_fixup(&result->link, atom, locations[f], BUSTER_LINK_FIXUP_PC32, plain_symbols[f], 0) != 0 &&
+                    (!keep_records || padded != 0 || check_program_emit_frame_code(result, output, plain_symbols[f], &plain_frames[f], 0, 0));
+        }
+        if (valid && padded != 0)
+        {
+            // The CIE's personality field: the augmented batch's first fixup in the EH atom.
+            valid = link_add_fixup(&result->link, atom, (uint32_t)tables.size + aug_tables.personality_location, BUSTER_LINK_FIXUP_PC32, reference_symbol, 0) != 0;
+        }
+        for (uint32_t f = 0; valid && f < padded; f += 1)
+        {
+            // Each function's LSDA made first (its atom and symbol), then its FDE's initial location and LSDA
+            // pointer fixups in offset order, and its frame rows for the assembly output with both symbols.
+            const uint32_t body = pad_bodies[f];
+            const EmittedCode* code = run.codes + body;
+            valid = valid && code->eh_sites != NULL;
+            uint32_t length = 0;
+            uint8_t* lsda_bytes = NULL;
+            AtomId lsda_atom = 0;
+            if (valid)
+            {
+                (void)check_program_emit_lsda(code->eh_sites, code->eh_site_count, result->lowered.eh_pad_counts[body], NULL, 0, &length);
+                lsda_bytes = arena_push(bytes, length, 4);
+                valid = lsda_bytes != NULL && check_program_emit_lsda(code->eh_sites, code->eh_site_count, result->lowered.eh_pad_counts[body], lsda_bytes, length, &length);
+                lsda_atom = valid ? link_add_atom(&result->link, BUSTER_LINK_CLASS_EXCEPT_TABLE, 2, length, lsda_bytes, 0) : 0;
+            }
+            char spelling[48];
+            const uint32_t spelling_length = BUSTER_CHECK_EMIT_NUMBERED(spelling, ".Lbuster_lsda_", body);
+            const NameId lsda_name = lsda_atom != 0 ? link_add_name(&result->link, (const uint8_t*)spelling, spelling_length) : 0;
+            const SymbolId lsda_symbol = lsda_name != 0 ? link_add_symbol(&result->link, lsda_name, lsda_atom, 0, length,
+                                                                          BUSTER_LINK_SYMBOL_LOCAL | BUSTER_LINK_SYMBOL_NOTYPE, BUSTER_LINK_SOURCE_PROGRAM) :
+                                                        0;
+            valid = valid && lsda_atom != 0 && lsda_symbol != 0 &&
+                    link_add_fixup(&result->link, atom, (uint32_t)tables.size + aug_locations[f], BUSTER_LINK_FIXUP_PC32, pad_symbols[f], 0) != 0 &&
+                    link_add_fixup(&result->link, atom, (uint32_t)tables.size + lsda_locations[f], BUSTER_LINK_FIXUP_PC32, lsda_symbol, 0) != 0;
+        }
+        // With pads (#4701) the table stays data: the assembler takes no .cfi_personality/.cfi_lsda yet, so
+        // -S prints the atom's bytes and relocations instead of replacing it with directives.
+        result->assembly_cfi_atom = valid && keep_records && padded == 0 ? atom : 0;
     }
     check_clock_mark(stage_clock, CHECK_STAGE_UNWIND);
     // -fcf-protection's note (#3570), in an object's link alone: an executable's linker (bind.c, import.c) writes none.

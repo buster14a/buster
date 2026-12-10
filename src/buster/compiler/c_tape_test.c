@@ -2676,6 +2676,46 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a musttail attribute on anything but a return of a call (clang's error)",
     },
     {
+        .name = "a [[gnu::weakref]] on a definition (clang's error, #4245)",
+        .source = "static long there(long v) { return v; }\n[[gnu::weakref(\"there\")]] static long here(long v) { return v; }\nlong run(long x)\n{\n    return here(x);\n}\n",
+        .reason = "a weakref's definition (clang's error)",
+    },
+    {
+        .name = "a [[gnu::weakref]] without its name, its name in a later list (clang's error, #4245)",
+        .source = "static long there(long v) { return v; }\n[[gnu::weakref]] static long here(long) __attribute__((weakref(\"there\")));\nlong run(long x)\n{\n    return here(x);\n}\n",
+        .reason = "a [[gnu::weakref]] without the name it stands for (clang's error)",
+    },
+    {
+        .name = "a [[gnu::weakref]] after a function's parameters, where clang ignores it (#4245)",
+        .source = "static long there(long v) { return v; }\nstatic long here(long) [[gnu::weakref(\"there\")]];\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "an operand the path doesn't read inside a type's constant",
+    },
+    {
+        .name = "a [[gnu::weakref]] between specifiers, where clang refuses it (#4245)",
+        .source = "static long there;\nstatic [[gnu::weakref(\"there\")]] long here;\nlong run(long x)\n{\n    return x + here;\n}\n",
+        .reason = "declaration specifiers repeated, that don't combine, or without a type",
+    },
+    {
+        .name = "another [[...]] attribute before specifiers (#4245)",
+        .source = "[[maybe_unused]] static long here;\nlong run(long x)\n{\n    return x + here;\n}\n",
+        .reason = "a [[...]] attribute the path doesn't take",
+    },
+    {
+        .name = "a [[clang::musttail]] with an argument (clang's error, #4245)",
+        .source = "long f(long);\nlong run(long x)\n{\n    [[clang::musttail(1)]] return f(x);\n}\n",
+        .reason = "a [[...]] attribute the path doesn't take",
+    },
+    {
+        .name = "a [[clang::musttail]] repeated in one list (#4245)",
+        .source = "long f(long);\nlong run(long x)\n{\n    [[clang::musttail, clang::musttail]] return f(x);\n}\n",
+        .reason = "a [[...]] attribute the path doesn't take",
+    },
+    {
+        .name = "a [[clang::musttail]] on a statement but a return (clang's error, #4245)",
+        .source = "long f(long);\nlong run(long x)\n{\n    [[clang::musttail]] f(x);\n    return x;\n}\n",
+        .reason = "a musttail attribute on anything but a return of a call (clang's error)",
+    },
+    {
         .name = "a computed goto in a function that takes no label's address",
         .source = "long run(long x)\n{\n    void* place = (void*)x;\n    goto *place;\n}\n",
     },
@@ -2756,6 +2796,48 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "__auto_type of a bit-field (clang's error)",
         .source = "struct S { int b : 3; };\nlong run(long x)\n{\n    struct S s = { 1 };\n    __auto_type y = s.b;\n    return y + x;\n}\n",
         .reason = "__auto_type of a bit-field",
+    },
+    {
+        // (#4866: the deduced int took the mode as an ordinary int's, and the path wrote the object clang refuses.)
+        .name = "a mode attribute on an __auto_type's declarator (clang's error)",
+        .source = "long run(long x)\n{\n    __auto_type b __attribute__((mode(DI))) = 1;\n    return b + x;\n}\n",
+        .reason = "a mode or vector_size attribute on an __auto_type",
+    },
+    {
+        .name = "a mode attribute among __auto_type's specifiers (clang's error)",
+        .source = "long run(long x)\n{\n    __attribute__((mode(DI))) __auto_type b = 1;\n    return b + x;\n}\n",
+        .reason = "a mode or vector_size attribute on an __auto_type",
+    },
+    {
+        .name = "a mode attribute on a file-scope __auto_type (clang's error)",
+        .source = "__auto_type g __attribute__((mode(SI))) = 1L;\nlong run(long x)\n{\n    return g + x;\n}\n",
+        .reason = "a mode or vector_size attribute on an __auto_type",
+    },
+    {
+        .name = "a mode attribute on a statement expression's __auto_type (clang's error)",
+        .source = "long run(long x)\n{\n    return ({ __auto_type b __attribute__((mode(HI))) = x; b; });\n}\n",
+        .reason = "a mode or vector_size attribute on a statement expression's declarator",
+    },
+    {
+        // (#4866: the statement expression's declarator reader dropped the mode, and the path wrote 4305 for clang's 2049.)
+        .name = "mode attributes on a statement expression's int declarators",
+        .source = "long run(long x)\n{\n    return ({ int b __attribute__((mode(QI))) = 300 + (int)x; b; }) + 1000 * (long)({ int c __attribute__((mode(HI))); sizeof c; });\n}\n",
+        .reason = "a mode or vector_size attribute on a statement expression's declarator",
+    },
+    {
+        .name = "a vector_size attribute on a statement expression's declarator",
+        .source = "long run(long x)\n{\n    return x + ({ int v __attribute__((vector_size(16))); (long)sizeof v; });\n}\n",
+        .reason = "a mode or vector_size attribute on a statement expression's declarator",
+    },
+    {
+        .name = "a mode before a vector_size on an __auto_type (clang's error)",
+        .source = "long run(long x)\n{\n    __auto_type a __attribute__((mode(DI), vector_size(16))) = 1;\n    return x + (long)sizeof a;\n}\n",
+        .reason = "a mode or vector_size attribute on an __auto_type",
+    },
+    {
+        .name = "a vector_size among __auto_type's specifiers (clang's error)",
+        .source = "long run(long x)\n{\n    const __attribute__((vector_size(16))) volatile __auto_type a = 1;\n    return x + (long)sizeof a;\n}\n",
+        .reason = "a mode or vector_size attribute on an __auto_type",
     },
     {
         .name = "typeof of a type name whose pointer is const itself, assigned (clang's error)",
@@ -4316,6 +4398,37 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a difference of pointers to an incomplete struct",
         .source = "struct S;\nlong f(struct S* p, struct S* q) { return p - q; }\n",
         .reason = "arithmetic on a pointer to an incomplete type",
+    },
+    {
+        // (#4866: the folder's sizeof skipped a sum's operand unread; semantic recovery's fixture 250.)
+        .name = "a block's array sized by sizeof of a sum of a pointer to an incomplete struct (clang's error)",
+        .source = "struct T;\ntypedef struct T *OuterP;\nvoid f(void) {\n    struct T { int x; };\n    int a[sizeof((OuterP)0 + 1)];\n}\n",
+        .reason = "arithmetic on a pointer to an incomplete type",
+    },
+    {
+        .name = "a file-scope array sized by sizeof of a sum of a pointer to an incomplete struct (clang's error)",
+        .source = "struct T;\nint a[sizeof((struct T*)0 + 1)];\n",
+        .reason = "arithmetic on a pointer to an incomplete type",
+    },
+    {
+        .name = "an array sized by sizeof of a sum of two pointers (clang's error)",
+        .source = "extern int* p;\nint a[sizeof(p + p)];\n",
+        .reason = "an operator that pointer operands don't have",
+    },
+    {
+        .name = "an array sized by sizeof of a pointer plus a floating constant (clang's error)",
+        .source = "extern int* p;\nint a[sizeof(p + 1.5)];\n",
+        .reason = "an operator that pointer operands don't have",
+    },
+    {
+        .name = "an array sized by sizeof of a pointer plus a record (clang's error)",
+        .source = "extern int* p;\nstruct S { int x; } s;\nint a[sizeof(p + s)];\n",
+        .reason = "an operator that pointer operands don't have",
+    },
+    {
+        .name = "an array sized by sizeof of a pointer plus an undeclared name (clang's error)",
+        .source = "extern int* p;\nint a[sizeof(p + undeclared)];\n",
+        .reason = "a name that isn't declared",
     },
     {
         .name = "an assignment of an incomplete struct",
@@ -7157,9 +7270,39 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a name that isn't declared",
     },
     {
-        .name = "isfpclass, which the path leaves: its mask must be an integer constant expression",
-        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_isfpclass(d, 3);\n}\n",
-        .reason = "a name that isn't declared",
+        .name = "an isfpclass whose mask is a variable's value (clang's error)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    int m = 3;\n    return __builtin_isfpclass(d, m);\n}\n",
+        .reason = "an isfpclass mask that isn't an integer constant expression in [0, 1023]",
+    },
+    {
+        .name = "an isfpclass whose mask is a const local's value, which the path folds (clang's error)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    const int m = 3;\n    return __builtin_isfpclass(d, m);\n}\n",
+        .reason = "an isfpclass mask that isn't an integer constant expression in [0, 1023]",
+    },
+    {
+        .name = "an isfpclass whose mask is after a comma, which the path folds (clang's error)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_isfpclass(d, (1, 3));\n}\n",
+        .reason = "an isfpclass mask that isn't an integer constant expression in [0, 1023]",
+    },
+    {
+        .name = "an isfpclass whose mask is past 1023 (clang's error)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_isfpclass(d, 1024);\n}\n",
+        .reason = "an isfpclass mask that isn't an integer constant expression in [0, 1023]",
+    },
+    {
+        .name = "an isfpclass whose mask is an unsigned char's 200, negative sign-extended from its width (clang's error)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_isfpclass(d, (unsigned char)200);\n}\n",
+        .reason = "an isfpclass mask that isn't an integer constant expression in [0, 1023]",
+    },
+    {
+        .name = "an isfpclass whose mask is a _Bool's 1, negative sign-extended from its width (clang's error)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_isfpclass(d, (_Bool)1);\n}\n",
+        .reason = "an isfpclass mask that isn't an integer constant expression in [0, 1023]",
+    },
+    {
+        .name = "an isfpclass of a long double, whose classes the path doesn't encode",
+        .source = "long run(long x)\n{\n    long double d = (long double)x;\n    return __builtin_isfpclass(d, 3);\n}\n",
+        .reason = "a classification or absolute value builtin of something but a float or a double of its own type",
     },
     {
         .name = "sizeof of a builtin function's name, which isn't called (clang's error)",
@@ -11800,9 +11943,13 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
 // The warning options the path takes (#4250, check_driver_tape_classify): the ones that only change a printed
 // diagnostic's severity (-Werror, -Wno-error, -Wno-error= of a known group, -Werror= of one -Wall or -Wextra holds, not
 // beside -w), -Wall, -Wextra and -W, -WNAME of a group either holds, -Wno-NAME of a known group, and -Wpedantic,
-// -pedantic, -pedantic-errors, -Wformat=2 and -Wformat-nonliteral (#4648) leave the path its units; -Werror= of a group
-// neither holds or of a family the full pipeline doesn't implement, beside -w, -Wno-error= or -Wno- of an unknown name,
-// -Weverything, -Wsystem-headers and a group neither holds leave a unit to the full pipeline before the path reads it. A
+// -pedantic, -pedantic-errors, -Wformat=2 and -Wformat-nonliteral (#4648) leave the path its units, as do the more
+// groups of #4648 they now take (check_driver_tape_taken: -WNAME and -Werror= of them, probe-verified), the driver
+// options with a value (-Wframe-larger-than= and its kin, which the full pipeline prints nothing for). -Werror= of a
+// group neither holds nor is taken or of a family the full pipeline doesn't implement, beside -w, -Wno-error= or
+// -Wno- of an unknown name,
+// -Weverything, -Wmissing-variable-declarations and a group neither holds leave a unit to the full pipeline before
+// the path reads it. A
 // unit with a warning one of them turns on is the full pipeline's either way, but one the -Wall variant that reports
 // says as a warning (#4647, an unused parameter: not beside -Werror or -Werror=unused-parameter, nor where a family of
 // the reporting variant is off).
@@ -11813,6 +11960,11 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
 #define BUSTER_TAPE_TEST_UNUSED "int twice(int x) { int unused; return x + x; }\n"
 #define BUSTER_TAPE_TEST_PARAMETER "int first(int x, int y) { return x; }\n"
 #define BUSTER_TAPE_TEST_ZERO "struct zero { int n; int items[0]; };\nint count(struct zero* z) { return z->n; }\n"
+#define BUSTER_TAPE_TEST_ADDRESS "int value; int check(void) { return &value == 0; }\n"
+#define BUSTER_TAPE_TEST_RANGE "int items[3] = { [0 ... 2] = 1 };\n"
+#define BUSTER_TAPE_TEST_BIGFRAME "int frame(void) { char buffer[64]; buffer[0] = 1; return buffer[0]; }\n"
+#define BUSTER_TAPE_TEST_EMPTY "struct empty { };\n"
+#define BUSTER_TAPE_TEST_TYPEDEF "int twice(int x) { typedef int number; return x + x; }\n"
 #define BUSTER_TAPE_TEST_NARROWED "char narrowed(void) { return 300; }\n"
 #define BUSTER_TAPE_TEST_REARMED "#pragma clang diagnostic warning \"-Wconstant-conversion\"\nchar narrowed(void) { return 300; }\n"
 #define BUSTER_TAPE_TEST_INTEGER "int* made(void) { return 1; }\n"
@@ -11867,7 +12019,27 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
         { { "-Wall" }, BUSTER_TAPE_TEST_ZERO, 0 },
         { { "-Wconversion" }, BUSTER_TAPE_TEST_CLEAN, 2 },
         { { "-Wno-nonesuch" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        // -Wsystem-headers stays the full pipeline's (#4648): under it clang's headers' -Wgcc-compat prints there
+        // (tests/peak-rss.c's differential), and the path has no check for an attribute in that position yet.
         { { "-Wsystem-headers" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        // More groups neither -Wall nor -Wextra holds (#4648): -WNAME and -Werror=NAME of them leave the path its
+        // clean units and leave a unit the full pipeline prints for; groups with no check stay the full pipeline's.
+        { { "-Waddress" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Waddress" }, BUSTER_TAPE_TEST_ADDRESS, 1 },
+        { { "-Werror=address" }, BUSTER_TAPE_TEST_ADDRESS, 1 },
+        { { "-Werror=gnu-empty-struct" }, BUSTER_TAPE_TEST_EMPTY, 1 },
+        { { "-Wmost" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wunused-local-typedefs" }, BUSTER_TAPE_TEST_TYPEDEF, 1 },
+        { { "-Wmissing-variable-declarations" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        { { "-Werror=missing-variable-declarations" }, BUSTER_TAPE_TEST_CLEAN, 2 },
+        { { "-Wgnu" }, BUSTER_TAPE_TEST_RANGE, 1 },
+        { { "-Wgnu-designator" }, BUSTER_TAPE_TEST_RANGE, 1 },
+        { { "-Wpedantic" }, BUSTER_TAPE_TEST_RANGE, 0 },
+        // The driver options with a value (#4648): the full pipeline prints nothing for them, a big frame included.
+        { { "-Wframe-larger-than=16" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wframe-larger-than=16" }, BUSTER_TAPE_TEST_BIGFRAME, 0 },
+        { { "-Wlarger-than=16" }, BUSTER_TAPE_TEST_CLEAN, 0 },
+        { { "-Wundef-prefix=FOO_" }, BUSTER_TAPE_TEST_CLEAN, 0 },
         // A default warning the command can't print leaves no unit (#4733, CTapeRequest.quiet_families): -w,
         // -Wno-everything, -Wno- of its group or a parent's; another's -Wno- doesn't, nor a pragma that turns it back on;
         // and an error by default (-Wint-conversion's) leaves under -w too.
@@ -11884,6 +12056,11 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
 #undef BUSTER_TAPE_TEST_UNUSED
 #undef BUSTER_TAPE_TEST_PARAMETER
 #undef BUSTER_TAPE_TEST_ZERO
+#undef BUSTER_TAPE_TEST_ADDRESS
+#undef BUSTER_TAPE_TEST_RANGE
+#undef BUSTER_TAPE_TEST_BIGFRAME
+#undef BUSTER_TAPE_TEST_EMPTY
+#undef BUSTER_TAPE_TEST_TYPEDEF
 #undef BUSTER_TAPE_TEST_NARROWED
 #undef BUSTER_TAPE_TEST_REARMED
 #undef BUSTER_TAPE_TEST_INTEGER
@@ -12403,6 +12580,15 @@ static bool tape_test_no_builtin(TapeTestPaths* paths, const char* tape_log)
 #define BUSTER_TAPE_TEST_EXIT "void exit(int);\nint f(void) { exit(1); }\n"
 #define BUSTER_TAPE_TEST_HAS "long run(long x) { return x + 10 * __has_builtin(abs) + 100 * __has_builtin(strlen) + 1000 * __has_builtin(__builtin_abs); }\n"
 #define BUSTER_TAPE_TEST_NO_BUILTIN(name) "__attribute__((no_builtin(\"" name "\"))) long run(long x) { return x + 1; }\n"
+#define BUSTER_TAPE_TEST_FABS "double fabs(double);\ndouble f(double x) { return fabs(x); }\n"
+#define BUSTER_TAPE_TEST_BMEMCPY \
+    "char buf[32];\nchar src[32];\nlong run(long x) { for (long i = 0; i < 32; i += 1) src[i] = (char)(i + x); char* p = __builtin_memcpy(buf, src, 32); return p[31] * 1000 + p[0] + x; }\n"
+#define BUSTER_TAPE_TEST_BABSU "int f(unsigned u) { return __builtin_abs(u); }\n"
+#define BUSTER_TAPE_TEST_BPRINTF "int f(double d) { return __builtin_printf(\"%d\", d); }\n"
+#define BUSTER_TAPE_TEST_MEMSET0 "void* memset(void*, int, unsigned long);\nchar buf[32];\nchar* g(void) { char* p = memset(buf, 0, 0); return p; }\n"
+#define BUSTER_TAPE_TEST_MEMCPY "void* memcpy(void*, const void*, unsigned long);\nchar buf[32];\nchar src[32];\nchar* g(void) { return memcpy(buf, src, 32); }\n"
+#define BUSTER_TAPE_TEST_STRLEN "unsigned long strlen(const char*);\nunsigned long f(void) { return strlen(\"hello\"); }\n"
+#define BUSTER_TAPE_TEST_EXPECT "long run(long x) { return __builtin_expect(x, 1) + 1; }\n"
     static const struct
     {
         const char* name;
@@ -12430,6 +12616,26 @@ static bool tape_test_no_builtin(TapeTestPaths* paths, const char* tape_log)
         // clang's no_builtin attribute names the library's builtins as the driver has them (#4252).
         { "no_builtin naming memset", NULL, BUSTER_TAPE_TEST_NO_BUILTIN("memset"), NULL, 6 },
         { "no_builtin naming no builtin", NULL, BUSTER_TAPE_TEST_NO_BUILTIN("no_such_function"), "-Winvalid-no-builtin-names", 0 },
+        // A plain name under -fno-builtin or -fno-builtin-NAME is an ordinary call (#4251): fabs isn't inlined,
+        // a constant-size memcpy or strlen stays a call, and a memset of size 0 draws no warning.
+        { "fabs plain", NULL, BUSTER_TAPE_TEST_FABS, NULL, 0 },
+        { "fabs with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_FABS, NULL, 0 },
+        { "fabs with -fno-builtin-fabs", "-fno-builtin-fabs", BUSTER_TAPE_TEST_FABS, NULL, 0 },
+        { "memcpy of a constant size with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_MEMCPY, NULL, 0 },
+        { "memcpy of a constant size with -fno-builtin-memcpy", "-fno-builtin-memcpy", BUSTER_TAPE_TEST_MEMCPY, NULL, 0 },
+        { "strlen of a literal with -fno-builtin-strlen", "-fno-builtin-strlen", BUSTER_TAPE_TEST_STRLEN, NULL, 0 },
+        { "a memset of size 0 with -fno-builtin-memset", "-fno-builtin-memset", BUSTER_TAPE_TEST_MEMSET0, NULL, 0 },
+        { "a memset of size 0 with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_MEMSET0, NULL, 0 },
+        // An explicit __builtin_X stays a builtin under -fno-builtin and -fno-builtin-X (#4251), as clang's does:
+        // __builtin_memcpy of a constant size is the path's object under them (its call of memcpy), and
+        // __builtin_abs's and __builtin_printf's warnings still leave the unit.
+        { "__builtin_memcpy of a constant size", NULL, BUSTER_TAPE_TEST_BMEMCPY, NULL, 0 },
+        { "__builtin_memcpy of a constant size with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_BMEMCPY, NULL, 0 },
+        { "__builtin_memcpy of a constant size with -fno-builtin-memcpy", "-fno-builtin-memcpy", BUSTER_TAPE_TEST_BMEMCPY, NULL, 0 },
+        { "__builtin_abs of an unsigned value with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_BABSU, "-Wabsolute-value", 0 },
+        { "__builtin_abs of an unsigned value with -fno-builtin-abs", "-fno-builtin-abs", BUSTER_TAPE_TEST_BABSU, "-Wabsolute-value", 0 },
+        { "__builtin_printf's double for %d with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_BPRINTF, "-Wformat", 0 },
+        { "__builtin_expect with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_EXPECT, NULL, 6 },
     };
 #undef BUSTER_TAPE_TEST_ABS
 #undef BUSTER_TAPE_TEST_PRINTF
@@ -12437,6 +12643,14 @@ static bool tape_test_no_builtin(TapeTestPaths* paths, const char* tape_log)
 #undef BUSTER_TAPE_TEST_EXIT
 #undef BUSTER_TAPE_TEST_HAS
 #undef BUSTER_TAPE_TEST_NO_BUILTIN
+#undef BUSTER_TAPE_TEST_FABS
+#undef BUSTER_TAPE_TEST_BMEMCPY
+#undef BUSTER_TAPE_TEST_BABSU
+#undef BUSTER_TAPE_TEST_BPRINTF
+#undef BUSTER_TAPE_TEST_MEMSET0
+#undef BUSTER_TAPE_TEST_MEMCPY
+#undef BUSTER_TAPE_TEST_STRLEN
+#undef BUSTER_TAPE_TEST_EXPECT
     bool ok = true;
     for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
     {
@@ -13206,9 +13420,9 @@ static bool tape_test_output_links(const char* tape_log)
     return ok;
 }
 
-// #4701: a cleanup variable under -fexceptions, which neither path gives a landing pad: the tape path leaves the unit,
-// logging why, and the full pipeline refuses it (status 1, no object), where without -fexceptions, or with
-// -fno-exceptions after it, the path writes the object.
+// #4701: a cleanup variable under -fexceptions: the tape path leaves the unit, logging why, and the full
+// pipeline writes it with landing pads (its LSDA running the cleanup on an unwind), where without
+// -fexceptions, or with -fno-exceptions after it, the tape path writes the object itself.
 static bool tape_test_cleanup_exceptions(const TapeTestPaths* paths, const char* tape_log)
 {
     static const struct
@@ -13239,7 +13453,7 @@ static bool tape_test_cleanup_exceptions(const TapeTestPaths* paths, const char*
         uint8_t* const object = tape_test_read(paths->object, &size);
         const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
         free(object);
-        ok = runs[r].refused ? status == 1 && object == NULL && lines == 1u && word : status == 0 && by_tape && lines == 0u;
+        ok = runs[r].refused ? status == 0 && object != NULL && !by_tape && lines == 1u && word : status == 0 && by_tape && lines == 0u;
         if (!ok)
         {
             fprintf(stderr, "test-tape: a cleanup variable with %s %s: status %d, %u lines of the path's reasons, the object %s\n", runs[r].options[0] != NULL ? runs[r].options[0] : "no option",
@@ -15839,6 +16053,37 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         if (object != NULL && !passed)
         {
             fprintf(stderr, "test-tape: weakref's symbols: a symbol's binding, place or count is not clang's\n");
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    // [[gnu::weakref]] (#4245): the C23 spelling before specifiers and after a declarator's name, its first named
+    // entry of a repeated list the one, as the GNU spelling's above. The run's 26431713 is clang's at -O0 and -O2.
+    if (started)
+    {
+        static const char source[] =
+            "static long local_target(long v) { return v + 3; }\n"
+            "long global_target(long v) { return v * 2; }\n"
+            "static long storage = 5;\n"
+            "[[gnu::weakref(\"local_target\")]] static long call_local(long);\n"
+            "[[gnu::weakref(\"global_target\")]] static long call_global(long);\n"
+            "static long view [[gnu::weakref(\"storage\")]];\n"
+            "[[gnu::weakref(\"local_target\"), gnu::weakref(\"global_target\")]] static long twice(long);\n"
+            "static long after_name [[gnu::weakref(\"local_target\")]] (long);\n"
+            "static long below [[gnu::weakref(\"storage\")]];\n"
+            "long run(long x)\n"
+            "{\n"
+            "    long (*p)(long) = call_global;\n"
+            "    long *w = &view;\n"
+            "    *w += x;\n"
+            "    return call_local(x) + p(x) * 10 + storage * 100 + twice(x) * 10000 + after_name(x) * 100000 + below * 1000000 + (call_local != 0) * 10000000;\n"
+            "}\n";
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, source, sizeof(source) - 1u) ? tape_test_objects(&paths, "[[gnu::weakref]]", &size) : NULL;
+        const bool passed = object != NULL && tape_test_call(object, size, "[[gnu::weakref]]", 10, 26431713);
+        if (object != NULL && !passed)
+        {
+            fprintf(stderr, "test-tape: [[gnu::weakref]]: the run's result\n");
         }
         free(object);
         ok = ok && passed;

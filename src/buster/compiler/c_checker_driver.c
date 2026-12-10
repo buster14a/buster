@@ -196,7 +196,6 @@ static const char* check_driver_input_message(CheckInputMessage message)
         case CHECK_INPUT_CLEANUP_PARAMETERS: result = "'cleanup' function must take 1 parameter"; break;
         case CHECK_INPUT_CLEANUP_TYPE: result = "'cleanup' function parameter has incompatible type"; break;
         case CHECK_INPUT_CLEANUP_ARGUMENTS: result = "'cleanup' attribute takes one argument"; break;
-        case CHECK_INPUT_CLEANUP_EXCEPTIONS: result = "unsupported: a 'cleanup' variable with -fexceptions (its landing pad, which runs it when the frame is unwound, isn't implemented)"; break;
         case CHECK_INPUT_WEAK_LINKAGE: result = "weak declaration cannot have internal linkage"; break;
         case CHECK_INPUT_ALIAS_DEFINITION: result = "definition cannot also be an alias"; break;
         case CHECK_INPUT_IFUNC_DEFINITION: result = "definition cannot also be an ifunc"; break;
@@ -5975,11 +5974,14 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
     const uint32_t constant_warnings = input->constant_warnings_prepared ? input->constant_warning_count : scanned;
     const uint32_t node_warnings = stream != NULL && stream->warnings_prepared ? stream->warning_count : nodes;
     const bool show_warnings = !quiet;
+    // A rejected first reading queues its runtime shift counts in unmatched arms with the folded ones below (#4740).
+    const bool unmatched_shifts = show_warnings && shifts != NULL && pp->options.collect_diagnostics && stream != NULL && input->report_count != 0 && from == 0;
     // Room for every report or warning a token may have, and a key past them, which no token's reaches: the walk's end.
     const uint64_t kr_offset64 = (uint64_t)input->report_count + stream_reports + extra_count + input->implicit_function_count;
     const uint64_t call_offset64 = kr_offset64 + input->kr_diagnostic_count;
     const uint64_t report_room = call_offset64 + (show_warnings ? node_warnings : 0) + 1;
-    const uint64_t warning_room = show_warnings ? (uint64_t)constant_warnings + (uint64_t)node_warnings * 2 + excess_count + 1 : 0;
+    const uint64_t warning_room =
+        show_warnings ? (uint64_t)constant_warnings + (uint64_t)node_warnings * 2 + excess_count + (unmatched_shifts ? input->graph.count : 0) + 1 : 0;
     const uint32_t completion_count = show_warnings ? input->warning_events.count : 0;
     const bool reports = report_room > 1;
     const bool fits = count < UINT32_MAX && call_offset64 + nodes <= UINT32_MAX && report_room <= UINT32_MAX && warning_room <= UINT32_MAX;
@@ -6222,6 +6224,35 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
             if (excess_tokens[i] < count)
             {
                 warning_keys[warning_total++] = check_driver_warning_key(excess_tokens[i], CHECK_WARNING_EXCESS_INITIALIZERS, CHECK_WARNING_EXCESS_INITIALIZERS);
+            }
+        }
+        // A runtime shift count in an arm no association selected: the common walk generates these for a matched
+        // selection's detached arms, and no walk reaches an unmatched one's, so queue them here as the folded
+        // ones are, under the same gates the walk's generation asks (#4740).
+        if (unmatched_shifts)
+        {
+            const CheckGraph* graph = &input->graph;
+            const uint32_t counts = CHECK_WARNING_SHIFT_COUNT_NEGATIVE | CHECK_WARNING_SHIFT_COUNT_OVERFLOW;
+            for (uint32_t node = 0; node < graph->count; node += 1)
+            {
+                const uint32_t token = graph->tokens[node];
+                const uint32_t flag =
+                    check_common_shift_op(graph->ops[node]) && token < count && token < input->token_count ? check_common_shift_warning(graph, stream, types, node) : 0;
+                const uint32_t retained = flag != 0 ? ((stream->warnings != NULL ? stream->warnings[node] : 0) |
+                                                       (input->constant_warnings != NULL ? input->constant_warnings[token] : 0)) :
+                                                    0;
+                const uint32_t suppressed = flag != 0 && graph->warning_suppressed != NULL ? graph->warning_suppressed[node] : 0;
+                const uint32_t contexts = flag != 0 && graph->contexts != NULL ? graph->contexts[node] : 0;
+                const bool runtime = flag != 0 && (retained & counts) == 0 && (suppressed & counts) == 0 &&
+                                     (contexts & (BUSTER_CHECK_CONTEXT_ICE | BUSTER_CHECK_CONTEXT_ASSERT)) == 0 &&
+                                     !check_common_integer_constant(stream, graph->operand0[node]) && !check_common_unevaluated(parser, pp, input, token, scratch) &&
+                                     !check_common_bound(parser, pp, input, token, scratch) && check_common_shift_unmatched_arm(parser, input, token);
+                if (runtime)
+                {
+                    const uint32_t ignored = (stream->warning_ignored != NULL ? stream->warning_ignored[node] : 0) |
+                                             (input->constant_warning_ignored != NULL ? input->constant_warning_ignored[token] : 0);
+                    warning_keys[warning_total++] = check_driver_warning_key(token, flag, flag & ~ignored);
+                }
             }
         }
         uint32_t warning_kept = 0;
@@ -17304,6 +17335,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                         // -fPIC's code where it may go into a shared library (#2101): -c's and -S's objects, and a
                         // -shared link's; a link's executable takes -fPIE's.
                         .pic = emit_object || (link && command->runtime_kind == RUNTIME_KIND_SHARED),
+                        .exceptions = pp->options.predefines.exceptions,
                         // A units lane with a unit left to take gives its scratch's pages back in whole huge pages
                         // (#777).
                         .discard_huge = lanes != NULL && lanes->units_lane != NULL && check_units_discard_huge(lanes->units_lane),
@@ -18220,14 +18252,114 @@ typedef enum CheckDriverWarm
 //   -Wpedantic, -pedantic and -pedantic-errors (#4648), whose warnings the -Wall variant leaves for where the plain unit
 //       doesn't (BUSTER_C_TAPE_WALL_PEDANTIC), and -Wformat=2 and -Wformat-nonliteral, a format that isn't a literal
 //       (BUSTER_C_TAPE_WALL_FORMAT_NONLITERAL);
+//   -WNAME and -Werror=NAME of more groups neither holds (#4648, check_driver_tape_taken): ones the full pipeline
+//       implements and prints for, whose shapes the plain unit already leaves for (a default warning of its own) or
+//       its variant checks with a family bit, probe-verified against clang and the full pipeline;
+//   the driver options with a value (-Wframe-larger-than= and its kin, #4648): the full pipeline takes them and
+//       prints nothing for any of them (they have no consumer there), so the path's writing is what it would do.
 //
-// Any other (-Weverything, -WNAME of a group neither holds, an unknown one) leaves the command to the full pipeline.
+// Any other (-Weverything, which turns on families the path has no check for - the conversion family's, above all -
+// -WNAME of a group neither holds nor is taken, an unknown one) leaves the command to the full pipeline, as do the
+// unimplemented families (pp_warning_options_supported's error), which no taken name is one of.
+// -Wsystem-headers likewise stays out (#4648): it unsuppresses -Wgcc-compat in clang's own headers (mm_malloc.h's
+// attributes after a declarator), whose shapes the path has no check for yet - a differential over tests/ differs
+// on tests/peak-rss.c alone under it, by those 8 warnings. It needs that check first.
 typedef enum CheckDriverTapeWarnings
 {
     CHECK_DRIVER_TAPE_WARNINGS_NONE,
     CHECK_DRIVER_TAPE_WARNINGS_PLAIN,
     CHECK_DRIVER_TAPE_WARNINGS_ALL,
 } CheckDriverTapeWarnings;
+
+// More groups neither -Wall nor -Wextra holds that the path takes (#4648), by name without their -W: each is one the
+// full pipeline implements and prints for (probed against clang 23.1.5 and --no-tape, per name and per shape), and
+// whose shapes the plain unit already leaves for or the -Wall variant checks with a family bit (check_driver_tape_families).
+// Not here, deliberately: -Weverything (the conversion family's shapes among others have no check); -Wnon-gcc,
+// -Wimplicit-float-conversion, -Wimplicit-int-float-conversion, -Wimplicit-const-int-float-conversion, -Wdouble-promotion,
+// -Wmissing-variable-declarations and -Wassign-enum (conversions and missing declarations the path writes silently);
+// -Wshift-sign-overflow (no check); -Wformat-signedness (a consumer the path has no check for); -Wbool-conversion,
+// -Wpointer-bool-conversion, -Wconstant-logical-operand, -Wenum-float-conversion, -Wanon-enum-enum-conversion,
+// -Wunreachable-code, -Wmissing-declarations and -Wmissing-prototypes' kin (no shape the full pipeline prints for, or
+// its unsupported error); and every pp_warning_unimplemented family, whose error stays the full pipeline's.
+static bool check_driver_tape_taken(const char* name)
+{
+    static const char* const taken[] = {
+        "address",
+        "address-of-packed-member",
+        "array-bounds",
+        "bitfield-constant-conversion",
+        "braced-scalar-init",
+        "c23-extensions",
+        "c99-designator",
+        "c99-extensions",
+        "compare-distinct-pointer-types",
+        "constant-conversion",
+        "dangling-else",
+        "deprecated-attributes",
+        "deprecated-declarations",
+        "duplicate-decl-specifier",
+        "empty-body",
+        "enum-compare-conditional",
+        "enum-conversion",
+        "enum-enum-conversion",
+        "excess-initializers",
+        "extern-initializer",
+        "format-security",
+        "four-char-constants",
+        "gnu",
+        "gnu-designator",
+        "gnu-empty-struct",
+        "gnu-union-cast",
+        "ignored-attributes",
+        "implicit-enum-enum-cast",
+        "implicit-function-declaration",
+        "incompatible-function-pointer-types",
+        "incompatible-pointer-types",
+        "int-conversion",
+        "int-to-pointer-cast",
+        "integer-overflow",
+        "initializer-overrides",
+        "logical-not-parentheses",
+        "main",
+        "main-return-type",
+        "many-braces-around-scalar-init",
+        "memset-transposed-args",
+        "missing-format-attribute",
+        "most",
+        "multichar",
+        "null-dereference",
+        "override-init",
+        "parentheses",
+        "pointer-to-enum-cast",
+        "pointer-to-int-cast",
+        "return-stack-address",
+        "sequence-point",
+        "single-bit-bitfield-constant-conversion",
+        "sizeof-array-decay",
+        "sizeof-array-div",
+        "sizeof-pointer-div",
+        "sizeof-pointer-memaccess",
+        "string-compare",
+        "suspicious-memaccess",
+        "switch",
+        "tautological-compare",
+        "tautological-constant-compare",
+        "tautological-constant-out-of-range-compare",
+        "unsequenced",
+        "unused-comparison",
+        "unused-local-typedefs",
+        "unused-result",
+        "unused-value",
+        "void-pointer-to-enum-cast",
+        "void-pointer-to-int-cast",
+    };
+    bool found = false;
+    for (uint32_t i = 0; !found && i < sizeof(taken) / sizeof(taken[0]); i += 1)
+    {
+        found = strcmp(name, taken[i]) == 0;
+    }
+    return found;
+}
 
 static CheckDriverTapeWarnings check_driver_tape_warnings(const PPOptions* options)
 {
@@ -18258,9 +18390,17 @@ static CheckDriverTapeWarnings check_driver_tape_warnings(const PPOptions* optio
         // -Wformat-nonliteral with its check of a format that isn't a literal.
         const bool pedantic = strcmp(option, "-Wpedantic") == 0 || strcmp(option, "-pedantic") == 0 || strcmp(option, "-pedantic-errors") == 0 ||
                               strcmp(option, "-Wformat=2") == 0 || strcmp(option, "-Wformat-nonliteral") == 0;
-        taken = taken && (w || controls || spelled_extra || pedantic || (known && ((group && parsed.negative) || (error && parsed.negative) || held_all || held_extra)));
+        // A driver option with a value (#4648): -Wframe-larger-than= and its kin (pp_warning_driver_option's prefixes),
+        // never a transport option (-Wa, -Wp, -Wl), whose value has another consumer. The full pipeline prints nothing
+        // for any of them, whatever the value.
+        const bool driver_value = pp_warning_driver_option(option) && !pp_warning_transport(option);
+        // A taken group neither -Wall nor -Wextra holds (#4648): -WNAME or -Werror=NAME, implemented (never an
+        // unimplemented family, whose error stays the full pipeline's).
+        const bool listed = raises && pp_warning_unimplemented_index(parsed.name) == UINT32_MAX && check_driver_tape_taken(parsed.name);
+        taken = taken && (w || controls || spelled_extra || pedantic || driver_value ||
+                          (known && ((group && parsed.negative) || (error && parsed.negative) || held_all || held_extra || listed)));
         quiet = quiet || w;
-        on_all = on_all || held_all || pedantic;
+        on_all = on_all || held_all || pedantic || listed;
         on_extra = on_extra || held_extra || spelled_extra;
         named_error = named_error || (error && !parsed.negative);
     }
@@ -18301,6 +18441,7 @@ static uint32_t check_driver_tape_families(const PPOptions* options)
         { BUSTER_C_TAPE_WALL_PEDANTIC, CHECK_WARNING_ID_NONSTANDARD_ESCAPE },
         { BUSTER_C_TAPE_WALL_PEDANTIC, CHECK_WARNING_ID_ZERO_LENGTH_ARRAY },
         { BUSTER_C_TAPE_WALL_PEDANTIC, CHECK_WARNING_ID_GNU_EMPTY_STRUCT },
+        { BUSTER_C_TAPE_WALL_GNU_RANGE, CHECK_WARNING_ID_GNU_ARRAY_RANGE },
         { BUSTER_C_TAPE_WALL_FORMAT_NONLITERAL, CHECK_WARNING_ID_FORMAT_NONLITERAL },
         { BUSTER_C_TAPE_WALL_FORMAT_NONLITERAL, CHECK_WARNING_ID_MISSING_FORMAT_ATTRIBUTE },
     };
@@ -18348,6 +18489,7 @@ static uint32_t check_driver_tape_quiet(const PPOptions* options)
         { BUSTER_C_TAPE_QUIET_INT_IN_BOOL_CONTEXT, CHECK_WARNING_ID_INT_IN_BOOL_CONTEXT },
         { BUSTER_C_TAPE_QUIET_TAUTOLOGICAL_CONSTANT_COMPARE, CHECK_WARNING_ID_TAUTOLOGICAL_CONSTANT_COMPARE },
         { BUSTER_C_TAPE_QUIET_DEPRECATED_DECLARATIONS, CHECK_WARNING_ID_DEPRECATED_DECLARATIONS },
+        { BUSTER_C_TAPE_QUIET_C23_EXTENSIONS, CHECK_WARNING_ID_C23_ATTRIBUTES },
     };
     uint32_t bits = 0;
     if (options->semantic_warning_option_count != 0 || options->suppress_warnings)
@@ -18926,21 +19068,79 @@ static int32_t check_driver_tape_x86_code(void* context, const CTapeX86Row* row,
 // attribute f where the unit's language and options enable it, as the full pipeline's check of a declaration of the name
 // finds it (check_input_library_first_declaration). The catalogue's filter answers most names, and its exact table the
 // rest (built here where the executable isn't baked).
-static const char* check_driver_tape_library_prototype(void* context, const uint8_t* name, uint32_t length, uint32_t* descriptor_length, bool* unchecked)
+static const char* check_driver_tape_library_prototype(void* context, const uint8_t* name, uint32_t length, uint32_t* descriptor_length, bool* unchecked,
+                                                       bool explicit_builtin)
 {
     const PPOptions* options = (const PPOptions*)context;
     bool candidate = false;
-    if (!options->no_builtin && !options->freestanding && length != 0)
+    // An explicit __builtin_X keeps its prototype under -fno-builtin and -fno-builtin-X (#4251), as clang's does;
+    // a plain name's goes with them (check_input_library_enabled below).
+    if ((explicit_builtin || (!options->no_builtin && !options->freestanding)) && length != 0)
     {
         const uint32_t hash = builtin_intrinsic_filter_hash(builtin_intrinsic_filter_key((const char*)name, length));
         candidate = ((builtin_intrinsic_filter_bits[hash / 64] >> (hash % 64)) & 1) != 0;
     }
     const bool table = candidate && (builtin_intrinsic_table_ready || builtin_intrinsic_table_initialize());
     const BuiltinIntrinsicInfo* info = table ? builtin_intrinsic_table_lookup((const char*)name, length) : NULL;
-    const bool library = info != NULL && memchr(info->attributes, 'f', info->attributes_length) != NULL && check_input_library_enabled(info, options);
+    const bool language = explicit_builtin && info != NULL &&
+                          (strcmp(info->language_token, "ALL_LANGUAGES") == 0 ||
+                           (strcmp(info->language_token, "ALL_GNU_LANGUAGES") == 0 && options->language.gnu) ||
+                           (strcmp(info->language_token, "C23_LANG") == 0 && options->language.standard >= 2023));
+    const bool explicit_enabled = language && strcmp(info->shard, "generic") == 0 && info->features_length == 0;
+    const bool library = info != NULL && memchr(info->attributes, 'f', info->attributes_length) != NULL &&
+                         (explicit_builtin ? explicit_enabled : check_input_library_enabled(info, options));
     *descriptor_length = library ? info->encoding_length : 0u;
     *unchecked = library && memchr(info->attributes, 'T', info->attributes_length) != NULL;
     return library ? info->encoding : NULL;
+}
+
+// One library function's marks for the tape path (#3820, #4251): const or pure, noreturn, a printf's or scanf's
+// format, and BUSTER_C_TAPE_LIBRARY_BUILTIN, of a name that is a library builtin of the unit (pp_library_builtin:
+// not under -fno-builtin, nor of a name -fno-builtin-NAME names). An explicit __builtin_X (`explicit_builtin`)
+// keeps them under those options, as clang's builtin does: its row's own language modes alone decide.
+static uint32_t check_driver_tape_library_marks(const PPOptions* options, const uint8_t* name, uint32_t length, bool explicit_builtin)
+{
+    uint32_t result = 0;
+    if ((explicit_builtin || (!options->no_builtin && !options->freestanding)) && length != 0)
+    {
+        const uint32_t hash = builtin_intrinsic_filter_hash(builtin_intrinsic_filter_key((const char*)name, length));
+        const bool candidate = ((builtin_intrinsic_filter_bits[hash / 64] >> (hash % 64)) & 1) != 0;
+        const bool table = candidate && (builtin_intrinsic_table_ready || builtin_intrinsic_table_initialize());
+        const BuiltinIntrinsicInfo* info = table ? builtin_intrinsic_table_lookup((const char*)name, length) : NULL;
+        // An explicit builtin's row decides by its own language modes (rint, vsprintf: no plain row), as its
+        // prototype's does; a plain name's, by the plain list (pp_library_builtin).
+        const bool modes = explicit_builtin && info != NULL && memchr(info->attributes, 'f', info->attributes_length) != NULL &&
+                           (strcmp(info->language_token, "ALL_LANGUAGES") == 0 ||
+                            (strcmp(info->language_token, "ALL_GNU_LANGUAGES") == 0 && options->language.gnu) ||
+                            (strcmp(info->language_token, "C23_LANG") == 0 && options->language.standard >= 2023));
+        const bool eligible = info != NULL && (explicit_builtin ? modes : pp_library_builtin(options, name, length));
+        if (eligible)
+        {
+            uint32_t marks = 0;
+            for (uint32_t i = 0; i < info->attributes_length; i += 1)
+            {
+                const char letter = info->attributes[i];
+                // ('g' is const but under strict floating-point exceptions, which the full pipeline reads as 'c': rint, #4728.)
+                marks |= letter == 'c' || letter == 'g' || letter == 'U' ? BUSTER_C_TAPE_LIBRARY_PURE : 0u;
+                marks |= letter == 'r' ? BUSTER_C_TAPE_LIBRARY_NORETURN : 0u;
+                if ((letter == 'p' || letter == 'P' || letter == 's' || letter == 'S') && i + 2u < info->attributes_length && info->attributes[i + 1u] == ':')
+                {
+                    uint32_t index = 0;
+                    uint32_t k = i + 2u;
+                    while (k < info->attributes_length && info->attributes[k] >= '0' && info->attributes[k] <= '9')
+                    {
+                        index = index * 10u + (uint32_t)(info->attributes[k] - '0');
+                        k += 1;
+                    }
+                    const uint32_t kind = letter == 'p' ? 1u : (letter == 'P' ? 2u : (letter == 's' ? 3u : 4u));
+                    marks |= index < 16u ? BUSTER_C_TAPE_LIBRARY_FORMAT | (kind << 4) | (index << 8) : 0u;
+                    i = k;
+                }
+            }
+            result = marks | BUSTER_C_TAPE_LIBRARY_BUILTIN;
+        }
+    }
+    return result;
 }
 
 // The tape path's builtin feature queries (#3577), answered as the full pipeline answers them (pp_builtin_value): the
@@ -18983,42 +19183,12 @@ static uint32_t check_driver_tape_feature(void* context, uint32_t query, const u
             result = info != NULL && pure && pp_library_builtin(options, name, length);
         }
     }
-    else if (query == C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS)
+    else if (query == C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS || query == C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS_EXPLICIT)
     {
         // The tape path's (#3820): const or pure, and noreturn ('r'), of a library builtin of the unit; and a printf
-        // ('p'), vprintf ('P'), scanf ('s') or vscanf ('S') with its format's index (":N:" after the letter).
-        if (!options->no_builtin && !options->freestanding && length != 0)
-        {
-            const uint32_t hash = builtin_intrinsic_filter_hash(builtin_intrinsic_filter_key((const char*)name, length));
-            const bool candidate = ((builtin_intrinsic_filter_bits[hash / 64] >> (hash % 64)) & 1) != 0;
-            const bool table = candidate && (builtin_intrinsic_table_ready || builtin_intrinsic_table_initialize());
-            const BuiltinIntrinsicInfo* info = table ? builtin_intrinsic_table_lookup((const char*)name, length) : NULL;
-            if (info != NULL && pp_library_builtin(options, name, length))
-            {
-                uint32_t marks = 0;
-                for (uint32_t i = 0; i < info->attributes_length; i += 1)
-                {
-                    const char letter = info->attributes[i];
-                    // ('g' is const but under strict floating-point exceptions, which the full pipeline reads as 'c': rint, #4728.)
-                    marks |= letter == 'c' || letter == 'g' || letter == 'U' ? BUSTER_C_TAPE_LIBRARY_PURE : 0u;
-                    marks |= letter == 'r' ? BUSTER_C_TAPE_LIBRARY_NORETURN : 0u;
-                    if ((letter == 'p' || letter == 'P' || letter == 's' || letter == 'S') && i + 2u < info->attributes_length && info->attributes[i + 1u] == ':')
-                    {
-                        uint32_t index = 0;
-                        uint32_t k = i + 2u;
-                        while (k < info->attributes_length && info->attributes[k] >= '0' && info->attributes[k] <= '9')
-                        {
-                            index = index * 10u + (uint32_t)(info->attributes[k] - '0');
-                            k += 1;
-                        }
-                        const uint32_t kind = letter == 'p' ? 1u : (letter == 'P' ? 2u : (letter == 's' ? 3u : 4u));
-                        marks |= index < 16u ? BUSTER_C_TAPE_LIBRARY_FORMAT | (kind << 4) | (index << 8) : 0u;
-                        i = k;
-                    }
-                }
-                result = marks | BUSTER_C_TAPE_LIBRARY_BUILTIN;
-            }
-        }
+        // ('p'), vprintf ('P'), scanf ('s') or vscanf ('S') with its format's index (":N:" after the letter). The
+        // explicit query's name is a __builtin_X's X, kept under -fno-builtin and -fno-builtin-X (#4251).
+        result = check_driver_tape_library_marks(options, name, length, query == C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS_EXPLICIT);
     }
     else if (query == C_TAPE_QUERY_HAS_WARNING)
     {

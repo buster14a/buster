@@ -42,6 +42,7 @@
 #: derived Test native fixed-frame CFI and generated GDB/perf consumers
 #: derived Check narrow-unsigned sign comparisons and admitted deferred diagnostics
 #: derived Compile the lexer's benchmark unit by Tier 1 on one lane and on four [2 CPUs]
+#: unmeasured Test cleanup landing pads under -fexceptions [1 CPU]
 #: peak 51 Test the early driver feedback corpus
 #: peak 262 Test deterministic work and growth contracts [1 CPU]
 #: peak 82 Test runtime fixture roots and catalog contracts [1 CPU]
@@ -383,6 +384,7 @@
 0.5 Test deferred-body source-position environments
 1.0 Test experimental Tier 1 scheduling, model coverage and native execution
 60.5 Test verified Tier 1 optimization passes
+23.3 Test cleanup landing pads under -fexceptions [1 CPU]
 2.3 Test dataflow bitsets
 0.1 Test the emission metadata protocol
 2.3 Test the tier-neutral emitted function and its frame verifier
