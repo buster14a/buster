@@ -5087,6 +5087,9 @@ static void tape_cc_unary(TapeCC* cc, uint32_t token, TapeValue* v)
         v->type = type;
         v->flags = 0;
     }
+    // A unary operator's value is no object, its type unqualified as clang's rvalue: a register's or a temporary's
+    // (#4683; a unary + leaves an object in memory, which tape_cc_not_object marks).
+    v->type = ((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) != 0 && token == TAPE_PLUS ? v->type : tape_cc_unqualified(v->type);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

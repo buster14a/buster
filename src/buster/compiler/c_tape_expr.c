@@ -891,7 +891,8 @@ static void tape_cc_incdec(TapeCC* cc, uint32_t token, bool postfix, bool used)
         tape_cc_store(cc, place, sum);
         tape_cc_release(cc, place);
         *place = *old;
-        place->type = tape_class_in(old_class, BUSTER_TAPE_CLASSES_NARROW) ? place->type : old->type;
+        // (The old value is no object: its type is unqualified, #4683.)
+        place->type = tape_cc_unqualified(tape_class_in(old_class, BUSTER_TAPE_CLASSES_NARROW) ? place->type : old->type);
         cc->vtop = place;
     }
     else
