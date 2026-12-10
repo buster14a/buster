@@ -681,7 +681,9 @@ static bool check_common_conversion_changes(const TypeTable* types, TypeId sourc
         }
         else
         {
-            changes = target_width < 128 && source_width < 128 ? original != target_value : (unsigned __int128)original != bits;
+            // The converted value, sign-extended where the target is signed: a 128-bit source's 2^63 changes in a 64-bit
+            // signed target though its low bits are its own (#4750).
+            changes = original != target_value;
         }
     }
     return changes;
@@ -9371,7 +9373,15 @@ static void check_common_conversion_leaf(const Parser* parser, Preprocessor* pp,
             bool target_signed = false;
             check_common_integer(types, value->type, &source_width, &source_signed);
             check_common_integer(types, target, &target_width, &target_signed);
-            check_common_number(original, sizeof(original), check_common_integer_value(value, source_width, source_signed));
+            // (An unsigned 128-bit value past __int128's range is printed whole, #4750, not as its signed bits.)
+            if (source_signed)
+            {
+                check_common_number(original, sizeof(original), check_common_integer_value(value, source_width, source_signed));
+            }
+            else
+            {
+                check_common_integer_text(original, sizeof(original), value->integer & check_action_mask(source_width), false);
+            }
             check_common_number(changed, sizeof(changed), converted);
             const char* original_text = original;
             const char* changed_text = changed;

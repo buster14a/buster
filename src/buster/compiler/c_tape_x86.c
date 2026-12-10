@@ -1167,6 +1167,10 @@ struct TapeCC
     uint32_t wide_helper_count;
     TapeArena* arena;
 
+    // The file-scope and block extern object declarations so far that wrote _Alignas (#4749): with one, a redeclared object
+    // leaves the path, whose declarations C11 6.7.5p7 holds to the same _Alignas (the full pipeline's
+    // check_input_alignment_inherit).
+    uint32_t alignas_objects;
     TapeValue values[BUSTER_TAPE_VALUE_STACK];
     TapeOp ops[BUSTER_TAPE_OP_STACK];
 

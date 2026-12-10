@@ -1399,6 +1399,10 @@ Unevaluated operands such as `sizeof` retain their existing handling. The
 refusals under `tests/tape/constant-initializers/` cover ordinary and volatile
 object reads, static locals, and nested aggregate initializers.
 
+An object declared again in a unit where an object's declaration wrote `_Alignas` leaves the path (#4749): C11
+6.7.5p7 holds its declarations to one alignment and its definition to the `_Alignas` an earlier declaration wrote,
+which the full pipeline checks (clang's `mergeAlignedAttrs`, `check_input_alignment_inherit`).
+
 Fifteen more units the full pipeline refuses leave the path (#4332): `_Alignas` on a bit-field, a parameter
 or a register object; a `_Bool` bit-field wider than a bit; an enum without an enumerator; a file-scope name declared
 again as another kind of symbol (an enumerator's, a typedef's as an object's or a function's, or theirs as a
