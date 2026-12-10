@@ -7244,6 +7244,24 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
             base = selected;
             bit_int = selected != 0 && (name == C_NAME_BITINT || name == C_NAME_EXTINT);
             reader->declared_types[i] = selected;
+            if (job == 0 && kind == PARSE_KIND_TYPEOF && reader->specifier_owner == first && selected != 0 &&
+                check_input_vla_modified(reader->types, selected))
+            {
+                // An ordinary operand of variably modified type is evaluated when the declaration is (#4296), as a
+                // statement-expression or compound-literal operand's suspended job evaluates it: synthesize its
+                // ready job at the finish, so the operand's tokens are walked below and their first value reaches
+                // the declaration (evaluated_specifier). A fixed-type operand gets no job and stays unevaluated.
+                job = arena_push(reader->scratch, sizeof(*job), _Alignof(CheckInputSpecifierJob));
+                reader->output->resource |= job == 0;
+                if (job != 0)
+                {
+                    *job = (CheckInputSpecifierJob){ .first = first, .keyword = i, .closing = close, .result = selected,
+                                                     .vla_begin = reader->output->vla_count, .noderef_result = noderef,
+                                                     .result_abi_origin = abi_origin, .ready = true, .variably_modified = true };
+                    check_input_rare_claim(reader, &reader->specifier_finishes[close]);
+                    reader->specifier_finishes[close] = job;
+                }
+            }
             for (uint32_t token = i; selected != 0 && token <= close; token += 1)
             {
                 reader->ignored[token] |= job == 0 || job->keyword != i || token <= i + 1 || token == close;
