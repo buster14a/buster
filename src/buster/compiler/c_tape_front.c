@@ -3076,17 +3076,24 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
             const uint64_t blanks = _mm512_testn_epi8_mask(code, code);
             const uint64_t ident_all = _mm512_test_epi8_mask(code, _mm512_set1_epi8(BUSTER_FRONT_CODE_LETTER)) & ~commented;
             const uint64_t punct_all = ~(ident_all | blanks | commented);
+            const uint64_t line_ends = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n')) & ~block_comment;
+            const uint32_t block_open = (uint32_t)(block_comment >> 63);
+            const uint32_t next_line_bit = (uint32_t)(line_comment >> 63) << 4;
             if (__builtin_expect((ident_all | punct_all | (uint64_t)(carry & 0x303u)) == 0, 0))
             {
-                const uint64_t line_ends = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n')) & ~block_comment;
                 BUSTER_FRONT_COUNT(0, 1);
-                carry = (carry & 8u) | ((uint32_t)(line_ends != 0) << 3) | ((uint32_t)(line_comment >> 63) << 4);
+                carry = (carry & 8u) | ((uint32_t)(line_ends != 0) << 3) | next_line_bit;
                 at += 64;
                 v = v_next;
                 bases_v = _mm512_add_epi32(bases_v, v_step64);
             }
             else
             {
+                // Resolve fresh/line/block carry bits early so blanks, commented, line_comment, block_comment, and
+                // line_ends all die before punctuator/place register pressure peaks (#4638).
+                unsigned long long fresh_sum = 0;
+                const uint64_t fresh_out = _addcarry_u64((unsigned char)((carry >> 3) & 1u), (blanks | commented) & ~line_ends, line_ends << 1, &fresh_sum);
+                const uint32_t carry_hi = ((uint32_t)(fresh_out | (line_ends >> 63)) << 3) | next_line_bit;
                 const uint64_t digit = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(BUSTER_FRONT_CODE_DIGIT));
                 const uint64_t before_ident = (ident_all << 1) | (uint64_t)(carry & 1u);
                 const uint64_t word_starts = ident_all & ~before_ident;
@@ -3098,59 +3105,64 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
                 const uint64_t number_ends = ((uint64_t)number_sum & ~ident_all) | (number_in & ~ident_all);
                 const uint32_t names_new = front_places_append32(name_out, (word_starts & ~digit) | (word_ends & ~number_ends), bases_v, v_iota);
                 const uint32_t numbers_new = front_places_append32(number_out, number_starts | number_ends, bases_v, v_iota);
-                const __m512i v2 = _mm512_alignr_epi8(v_s16, v, 2);
                 const __m512i kind_assign = _mm512_permutexvar_epi8(code, table_assign);
                 const __m512i kind_doubled = _mm512_permutexvar_epi8(code, table_doubled);
                 const uint64_t same = _mm512_cmpeq_epi8_mask(v, v1);
                 const uint64_t pair_doubled = punct_all & same & _mm512_test_epi8_mask(kind_doubled, kind_doubled);
                 const uint64_t less = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_LT));
                 const uint64_t greater = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_GT));
-                const uint64_t shift_assign = pair_doubled & _mm512_cmpeq_epi8_mask(v2, _mm512_set1_epi8('=')) & (less | greater);
-                const uint64_t pair_assign = punct_all & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('=')) & _mm512_test_epi8_mask(kind_assign, kind_assign) & ~(shift_assign << 1);
+                uint64_t pair_assign = punct_all & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('=')) & _mm512_test_epi8_mask(kind_assign, kind_assign);
                 const uint64_t minus = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_MINUS));
                 const uint64_t next_greater = _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('>'));
                 const uint64_t arrow = punct_all & minus & next_greater;
                 const uint64_t dot = punct_all & _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_DOT));
-                const uint64_t ellipsis = dot & same & _mm512_cmpeq_epi8_mask(v2, _mm512_set1_epi8('.'));
-                const uint64_t pairs = pair_assign | pair_doubled | arrow | ellipsis;
-                const uint64_t triples = shift_assign | ellipsis;
-                const uint64_t covered = (pairs << 1) | (triples << 2) | ((UINT64_C(1) << (carry >> 8)) - 1u);
-                __m512i kind = code;
-                kind = _mm512_mask_mov_epi8(kind, pair_assign, kind_assign);
+                __m512i kind = _mm512_mask_mov_epi8(code, pair_assign, kind_assign);
                 kind = _mm512_mask_mov_epi8(kind, pair_doubled, kind_doubled);
                 kind = _mm512_mask_mov_epi8(kind, arrow, _mm512_set1_epi8(TAPE_ARROW));
-                kind = _mm512_mask_add_epi8(kind, shift_assign, kind, _mm512_set1_epi8(TAPE_SHL_ASSIGN - TAPE_SHL));
-                kind = _mm512_mask_mov_epi8(kind, ellipsis, _mm512_set1_epi8(TAPE_ELLIPSIS));
+                uint64_t triples = 0;
+                uint64_t ellipsis = 0;
+                const uint64_t shift_pair = pair_doubled & (less | greater);
+                const uint64_t dot_pair = dot & same;
+                if (__builtin_expect((shift_pair | dot_pair) != 0, 0))
+                {
+                    const __m512i v2 = _mm512_alignr_epi8(v_s16, v, 2);
+                    const uint64_t shift_assign = shift_pair & _mm512_cmpeq_epi8_mask(v2, _mm512_set1_epi8('='));
+                    ellipsis = dot_pair & _mm512_cmpeq_epi8_mask(v2, _mm512_set1_epi8('.'));
+                    pair_assign &= ~(shift_assign << 1);
+                    kind = _mm512_mask_add_epi8(kind, shift_assign, kind, _mm512_set1_epi8(TAPE_SHL_ASSIGN - TAPE_SHL));
+                    kind = _mm512_mask_mov_epi8(kind, ellipsis, _mm512_set1_epi8(TAPE_ELLIPSIS));
+                    triples = shift_assign | ellipsis;
+                }
+                const uint64_t pairs = pair_assign | pair_doubled | arrow | ellipsis;
+                const uint64_t covered = (pairs << 1) | (triples << 2) | ((UINT64_C(1) << (carry >> 8)) - 1u);
                 const uint64_t starts = word_starts | (punct_all & ~covered);
                 _mm512_storeu_si512(kinds + count, _mm512_maskz_compress_epi8((__mmask64)starts, kind));
                 const uint64_t letter = ident_all & ~digit;
                 const uint64_t sign = punct_all & (minus | _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_PLUS)));
-                const uint64_t next_digit = _mm512_cmple_epu8_mask(_mm512_sub_epi8(v1, _mm512_set1_epi8('0')), _mm512_set1_epi8(9));
+                const uint64_t next_digit = (digit >> 1) | ((uint64_t)((uint32_t)(p[64] - '0') < 10u) << 63);
                 const uint64_t number_more = (number_ends & (dot | (sign & ((letter << 1) | (uint64_t)((carry >> 2) & 1u))))) | (dot & next_digit);
                 const uint64_t colon = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_COLON));
                 const uint64_t percent = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_PERCENT));
                 const uint64_t candidates = punct_all & (colon | percent);
                 const uint64_t before_less = (less << 1) | (uint64_t)((carry >> 5) & 1u);
-                const uint64_t digraphs = candidates & (before_less | next_greater | (percent & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8(':'))));
+                const uint64_t next_colon = (colon >> 1) | ((uint64_t)(p[64] == ':') << 63);
+                const uint64_t digraphs = candidates & (before_less | next_greater | (percent & next_colon));
                 plain = (number_more | (pairs & covered) | digraphs) == 0;
                 if (plain)
                 {
                     *record_out = (FrontRecord){ .starts = starts, .text = at, .first = count };
                     record_out += starts != 0;
-                    count += (uint32_t)_mm_popcnt_u64(starts);
+                    const uint32_t tok_n = (uint32_t)_mm_popcnt_u64(starts);
+                    count += tok_n;
                     name_out += names_new;
                     number_out += numbers_new;
                     BUSTER_FRONT_COUNT(0, 1);
-                    BUSTER_FRONT_COUNT(2, (uint64_t)_mm_popcnt_u64(starts));
-                    const uint64_t line_ends = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n')) & ~block_comment;
-                    unsigned long long fresh_sum = 0;
-                    const uint64_t fresh_out = _addcarry_u64((unsigned char)((carry >> 3) & 1u), (blanks | commented) & ~line_ends, line_ends << 1, &fresh_sum);
+                    BUSTER_FRONT_COUNT(2, tok_n);
                     const uint32_t next_cover = (uint32_t)((pairs >> 63) | ((triples >> 62) & 1u)) + (uint32_t)(triples >> 63);
                     carry = (uint32_t)(ident_all >> 63) |
                             ((uint32_t)number_carry << 1) |
                             ((uint32_t)(letter >> 63) << 2) |
-                            ((uint32_t)(fresh_out | (line_ends >> 63)) << 3) |
-                            ((uint32_t)(line_comment >> 63) << 4) |
+                            carry_hi |
                             ((uint32_t)(less >> 63) << 5) |
                             (next_cover << 8);
                     at += 64;
@@ -3158,7 +3170,7 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
                     bases_v = _mm512_add_epi32(bases_v, v_step64);
                 }
             }
-            if (plain && __builtin_expect((block_comment >> 63) != 0, 0))
+            if (plain && __builtin_expect(block_open != 0u, 0))
             {
                 // Multi-line `/* ... */` comment warp inline (128B/iter): scan for '/' or '\' in cp+1 (rare inside
                 // comments, unlike '*' which SQLite/RAD put on every banner line, #4638).
