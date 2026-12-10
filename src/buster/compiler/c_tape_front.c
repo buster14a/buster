@@ -1956,6 +1956,12 @@ static __attribute__((noinline)) uint32_t front_number_floating(TapeFront* F, co
         type = TAPE_NUMBER_LDOUBLE;
         digits -= 1;
     }
+    else if (last == 'q' || last == 'Q')
+    {
+        // GNU's __float128 (#4801): c_check_control_input.c's limits, 0x1p-16494Q and 0x1.ff...p16383Q.
+        type = TAPE_NUMBER_FLOAT128;
+        digits -= 1;
+    }
     memcpy(copy, q, digits);
     copy[digits] = 0;
     char* parsed = copy;
@@ -1977,8 +1983,8 @@ static __attribute__((noinline)) uint32_t front_number_floating(TapeFront* F, co
     // subnormal value is quiet).
     const bool ranged = errno == 0 || (bits << 1) != 0;
     const bool infinite = type == TAPE_NUMBER_FLOAT ? (bits & 0x7fffffffu) == 0x7f800000u : (bits & UINT64_C(0x7fffffffffffffff)) == UINT64_C(0x7ff0000000000000);
-    // (A long double's range isn't a double's: its consumer judges it.)
-    bool ok = digits != 0 && parsed == copy + digits && ((ranged && !infinite) || type == TAPE_NUMBER_LDOUBLE);
+    // (A long double's range and a __float128's aren't a double's: their consumer judges them.)
+    bool ok = digits != 0 && parsed == copy + digits && ((ranged && !infinite) || BUSTER_TAPE_NUMBER_SPELLED(type));
     if (ok && hex)
     {
         bool exponent = false;
@@ -1989,7 +1995,7 @@ static __attribute__((noinline)) uint32_t front_number_floating(TapeFront* F, co
         ok = exponent;
     }
     uint32_t data = UINT32_MAX;
-    if (ok && type == TAPE_NUMBER_LDOUBLE)
+    if (ok && BUSTER_TAPE_NUMBER_SPELLED(type))
     {
         data = front_number_add(F, bits, type, front_string_add(F, (const uint8_t*)copy, digits));
     }
@@ -13048,7 +13054,7 @@ static uint32_t front_hrec_map_num(const Tape* tape, uint32_t start_num, uint32_
         {
             const TapeNumber orig = tape->numbers[n_idx];
             bool str_ok = true;
-            if (orig.type == TAPE_NUMBER_LDOUBLE)
+            if (BUSTER_TAPE_NUMBER_SPELLED(orig.type))
             {
                 str_ok = front_hrec_map_str(tape, start_str, orig.text, ext_str_ids, ext_str_count, ext_str_bytes, true) != UINT32_MAX;
             }
@@ -13104,7 +13110,7 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
         for (uint32_t i = 0; ok && i < num_count; i += 1u)
         {
             const TapeNumber num = tape->numbers[r->start_num + i];
-            if (num.type == TAPE_NUMBER_LDOUBLE)
+            if (BUSTER_TAPE_NUMBER_SPELLED(num.type))
             {
                 ok = front_hrec_map_str(tape, r->start_str, num.text, ext_str_ids, &ext_str_count, &ext_str_bytes, true) != UINT32_MAX;
                 if (!ok) { fail_why = "num_ldbl"; }

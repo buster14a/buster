@@ -11370,6 +11370,16 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
           "typedef float f4 __attribute__((vector_size(16)));\nf4 f(f4 a) { return __builtin_elementwise_abs(a); }\n", "an elementwise builtin of something but vectors of integers" },
         { "__builtin_clz of 0, which clang doesn't evaluate, in a _Static_assert", "-march=x86-64", true, "_Static_assert(__builtin_clz(0) == 32, \"\");\n",
           "an expression that isn't a constant where one is needed" },
+        // A _Float16 constant leaves (#4801: its double's bits were added as an integer); GNU's q constants, hex and
+        // decimal, at __float128's limits (c_check_control_input.c's), are glibc's strtof128's bits, as clang's.
+        { "a _Float16 constant (#4801)", "-march=x86-64", true, "long run(long x)\n{\n    return x + (long)1.5f16;\n}\n", "a _Float16 constant, a type the path doesn't have" },
+        { "a __float128 constant past the type's range (-Wliteral-range)", "-march=x86-64", true, "__float128 d = 1e5000q;\n",
+          "a __float128 constant out of the type's range, or one the host doesn't read" },
+        { "__float128 constants of GNU's q and Q, hex and decimal, at the type's limits", "-march=x86-64", true,
+          "typedef union\n{\n    __float128 f;\n    unsigned long long w[2];\n} Quad;\n"
+          "long run(long x)\n{\n    static const Quad limits[4] = { { 0x1p-16494Q }, { 0x1.ffffffffffffffffffffffffffffp16383Q }, { 0.1q }, { 1.5Q } };\n    long h = x;\n"
+          "    for (int i = 0; i < 4; i += 1)\n    {\n        h = h * 31 + (long)limits[i].w[0];\n        h = h * 31 + (long)limits[i].w[1];\n    }\n    return h;\n}\n",
+          NULL, INT64_C(8184087978066355525) },
         // -Wformat's `*` width and precision: an unsigned int's, a short's and a _Bool's are quiet, as clang is; a
         // long's is -Wformat's.
         { "a format's `*` width and precision of an unsigned int, an unsigned short and a _Bool", "-march=x86-64", false,

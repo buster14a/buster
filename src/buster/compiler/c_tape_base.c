@@ -1544,8 +1544,12 @@ typedef enum TapeNumberType
     TAPE_NUMBER_LDOUBLE,   // bits: the value as a double's (an infinity or a zero where a double doesn't hold it);
                            // text: its spelling without the suffix, a string of the tape's, for the consumer that
                            // compiles it to convert (the front doesn't: front_number_floating says why)
-    TAPE_NUMBER_FLOAT16    // a _Float16 constant (f16): bits the value as a double's, which holds every _Float16 value
+    TAPE_NUMBER_FLOAT16,   // a _Float16 constant (f16): bits the value as a double's, which holds every _Float16 value
+    TAPE_NUMBER_FLOAT128   // a __float128 constant (GNU's q or Q, #4801): bits and text as a long double's
 } TapeNumberType;
+
+// A number whose consumer reads its spelling (TapeNumber.text a string of the tape's): a long double's and a __float128's.
+#define BUSTER_TAPE_NUMBER_SPELLED(type) ((type) == TAPE_NUMBER_LDOUBLE || (type) == TAPE_NUMBER_FLOAT128)
 
 // An integer zero from a character literal keeps its spelling kind for pointer comparisons.
 #define BUSTER_TAPE_NUMBER_NULL_CHAR UINT32_MAX

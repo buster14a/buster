@@ -7483,28 +7483,55 @@ static __attribute__((noinline)) void tape_cc_operand_ident_slow(TapeCC* cc, Tap
 
 static TapeLabel* tape_cc_label(TapeCC* cc, uint32_t ident);
 
-// A number's value as an operand: a constant of the number's type.
+// A number of a type from long double on (tape_cc_number_operand's rare branch, #4801): a long double's constant, a
+// __float128's (GNU's q suffix), or a _Float16's, a type the path doesn't have, which leaves.
+static __attribute__((noinline, cold)) TapeValue tape_cc_number_rare(TapeCC* cc, const TapeNumber* number)
+{
+    TapeValue value = { .type = BUSTER_TAPE_T_LDOUBLE, .kind = TAPE_VALUE_IMM };
+    if (number->type == TAPE_NUMBER_LDOUBLE)
+    {
+        value.imm = tape_cc_f80_literal(cc, number);
+    }
+    else if (number->type == TAPE_NUMBER_FLOAT128)
+    {
+        tape_cc_f128_literal(cc, number, &value);
+    }
+    else
+    {
+        tape_cc_bail(cc, "a _Float16 constant, a type the path doesn't have");
+        value.type = BUSTER_TAPE_T_INT;
+    }
+    return value;
+}
+
+// A number's value as an operand: a constant of the number's type. (The table holds the types to double's; the rest are
+// tape_cc_number_rare's.)
 static inline TapeValue tape_cc_number_operand(TapeCC* cc, const TapeNumber* number)
 {
-    static const uint32_t types[9] = { BUSTER_TAPE_T_INT, BUSTER_TAPE_T_UINT, BUSTER_TAPE_T_LONG, BUSTER_TAPE_T_ULONG, BUSTER_TAPE_T_LLONG, BUSTER_TAPE_T_ULLONG,
-                                       BUSTER_TAPE_T_FLOAT, BUSTER_TAPE_T_DOUBLE, BUSTER_TAPE_T_LDOUBLE };
-    int64_t imm = (int64_t)number->bits;
-    if (number->type == TAPE_NUMBER_FLOAT)
+    static const uint32_t types[TAPE_NUMBER_LDOUBLE] = { BUSTER_TAPE_T_INT, BUSTER_TAPE_T_UINT, BUSTER_TAPE_T_LONG, BUSTER_TAPE_T_ULONG, BUSTER_TAPE_T_LLONG,
+                                                         BUSTER_TAPE_T_ULLONG, BUSTER_TAPE_T_FLOAT, BUSTER_TAPE_T_DOUBLE };
+    TapeValue value;
+    if (__builtin_expect(number->type >= TAPE_NUMBER_LDOUBLE, 0))
     {
-        float narrow;
-        const uint32_t bits = (uint32_t)number->bits;
-        memcpy(&narrow, &bits, 4);
-        imm = tape_double_imm((double)narrow);
+        value = tape_cc_number_rare(cc, number);
     }
-    else if (number->type == TAPE_NUMBER_LDOUBLE)
+    else
     {
-        imm = tape_cc_f80_literal(cc, number);
+        int64_t imm = (int64_t)number->bits;
+        if (number->type == TAPE_NUMBER_FLOAT)
+        {
+            float narrow;
+            const uint32_t bits = (uint32_t)number->bits;
+            memcpy(&narrow, &bits, 4);
+            imm = tape_double_imm((double)narrow);
+        }
+        else if (number->type == TAPE_NUMBER_INT)
+        {
+            imm = (int32_t)imm;
+        }
+        value = (TapeValue){ .type = types[number->type], .kind = TAPE_VALUE_IMM, .imm = imm };
     }
-    else if (number->type == TAPE_NUMBER_INT)
-    {
-        imm = (int32_t)imm;
-    }
-    return (TapeValue){ .type = types[number->type], .kind = TAPE_VALUE_IMM, .imm = imm };
+    return value;
 }
 
 // A number's shape as an operand: what its spelling says (a character's 0, a bit pattern), else none.

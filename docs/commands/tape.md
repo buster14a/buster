@@ -2185,7 +2185,12 @@ is one test where the code is hot, without a branch inside, and a cold function 
   `++`, `--`, compound assignments, conditionals' arms and volatile reads are its objects' copies, as a 128-bit
   integer's. A record that holds one (SSE and SSEUP, which a record's merge doesn't have) still leaves as an argument,
   a parameter, a result and `va_arg`'s type (#4096's nine refusals), as do `%`, `~`, a `switch` on one and the typed
-  stream's operations.
+  stream's operations. GNU's `q` and `Q` constants (#4801, `TAPE_NUMBER_FLOAT128`; `c_check_control_input.c`'s
+  limits) keep their spelling, as a long double's do, and are read by glibc's `strtof128` (`tape_cc_f128_literal`),
+  correctly rounded as clang's APFloat reads them, as the full pipeline reads them; a magnitude that rounds to zero
+  or to infinity is `-Wliteral-range`'s and leaves. A number of a type from long double on is
+  `tape_cc_number_rare`'s: a `_Float16` constant (`f16`), a type the path doesn't have, leaves there (it used to be
+  added as its double's bits, #4801).
 - **Sections, constructors and destructors** (#4252, `tape_cc_placed`, `tape_cc_define_placed`,
   `tape_cc_placed_end`): `section("name")` places an object in a section of the object file
   (`tape_object_extra_section`, up to 15 a unit) as clang does: a name without a leading dot is `PROGBITS` (`A`
