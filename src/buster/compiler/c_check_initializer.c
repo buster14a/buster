@@ -3799,7 +3799,12 @@ static bool check_init_walk(CheckInitWalker* walker, TypeId type, uint32_t begin
                     {
                         check_init_flexible_reset(walker, token);
                     }
-                    if (!frame->wrapper)
+                    // The wrapper's own clear a nested frame's opening braces take is skipped so an aggregate root
+                    // isn't cleared whole; an empty braced scalar at the root (#4898) has no value after it to
+                    // clear for, so it takes the clear here or nothing zero-initializes it.
+                    const bool root_scalar_empty = frame->wrapper && walker->parser->tokens.kinds[token + 1] == PARSE_KIND_R_BRACE &&
+                                                   !check_init_aggregate(walker->types, selected.type);
+                    if (!frame->wrapper || root_scalar_empty)
                     {
                         if (selected.width != 0)
                         {
