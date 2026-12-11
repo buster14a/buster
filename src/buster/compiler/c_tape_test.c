@@ -12551,6 +12551,10 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
         { "a const structure's member after a sub-record's elided braces, read narrowed (its place unknown to the path)", "-march=x86-64-v4", false,
           "typedef struct { struct { long a, b; } in; long c; } N;\nlong f(void)\n{\n    const N n = { 1, 2, 300 };\n    unsigned char o = n.c;\n    return o;\n}\n",
           "a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)" },
+        { "a const local of a call's result with an address argument, read narrowed (clang can't fold a call)", "-march=x86-64-v4", false,
+          "typedef struct { unsigned long long low, high; } S;\ntypedef struct { int status; unsigned long long low; } R;\nR run_it(const S* s);\n"
+          "long f(void)\n{\n    S source = { 1, 2 };\n    const R r = run_it(&source);\n    unsigned char o = r.low;\n    return o;\n}\n",
+          NULL },
         { "the same with AVX-512F, a ZMM register", "-march=x86-64-v4", false,
           "typedef long long V __attribute__((vector_size(64)));\nlong f(V v) { __asm__(\"vpaddq %0, %0, %0\" : \"+v\"(v)); return v[7]; }\n", NULL },
         { "a case range whose high bound isn't a constant", "-march=x86-64-v4", true,

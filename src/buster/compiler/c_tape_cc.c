@@ -8998,15 +8998,20 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_refusals(TapeCC* c
 // declared that isn't a library function clang knows, or reads an object that isn't const, a parameter, or a const
 // local clang can't fold either (an array's element's index too); outside sizeof, _Alignof, typeof and _Generic's
 // operands and a unary &'s, which read nothing. A builtin's call, an address taken, or any of those operators without a
-// parenthesized operand, make it unknown, as does anything this doesn't recognize, so that the read keeps leaving.
+// parenthesized operand, make it unknown, as does anything this doesn't recognize, so that the read keeps leaving;
+// but not where the tokens before it showed it unfoldable already.
 static bool tape_cc_initializer_unfoldable(const TapeCC* cc, uint32_t start, uint32_t end)
 {
     const uint8_t* const kinds = cc->kinds;
     bool unfoldable = false;
     bool unknown = false;
     bool ordered = true;
+    // (What the tokens before the one that made it unknown showed: a call's argument's address, `f(&x)`, can't make
+    // the call foldable, #4252.)
+    bool settled = false;
     for (uint32_t at = start; at < end && !unknown && ordered; at += 1)
     {
+        settled = unfoldable;
         const uint32_t kind = kinds[at];
         const uint32_t previous = at > start ? kinds[at - 1u] : TAPE_LPAREN;
         if (kind == TAPE_KW_SIZEOF || kind == TAPE_KW_ALIGNOF || kind == TAPE_KW_TYPEOF || kind == TAPE_KW_GENERIC)
@@ -9082,7 +9087,7 @@ static bool tape_cc_initializer_unfoldable(const TapeCC* cc, uint32_t start, uin
             }
         }
     }
-    return unfoldable && !unknown;
+    return unfoldable && (!unknown || settled);
 }
 
 // A const aggregate local's initializer of constants, its tokens [start, end) (#4252: main_unit_backend.c's
