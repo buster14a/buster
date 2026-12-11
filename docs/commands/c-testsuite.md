@@ -82,7 +82,8 @@ through `testfixture` (below).
   `shell.c`, nor a link of the path's objects that failed (a unit that path
   leaves is the full pipeline's, which Tier 0's build already is; `shell.c`
   was left until the path kept clang's quiet same-width bit patterns,
-  `zCtrlPik[0] = 0xe2`). Each unit is then compiled alone
+  `zCtrlPik[0] = 0xe2`, and again, for `-Wconstant-conversion`, until #4252
+  held const reads' folds to clang's). Each unit is then compiled alone
   by `-c --tape` and by `-c --tape-pipe` (#3743, the front on a thread of its
   own), which must write the same bytes; its line says so and whether it
   piped (`--tape-pipe's sqlite3.c: --tape's object, piped (49 windows)`), and

@@ -1327,7 +1327,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   and 198 (with `-g --tape` too; 198 until #4383's `00025.c` left, as above, 197 until #4244's `00207.c`), musl's
   `src/` at 0 and 1,398 with its build's options (1,378 until #4572's inline assembly; 1,372 until #4244's variable length arrays took six; 1,153 silent
   units and the 219 whose `-S` says what their `-c` says, #4403), and SQLite's
-  two files at 0 and 1 (`shell.c` leaves the path) with the differential's. Lua 5.4.8's 34 files hold too (with `-g --tape` as well), out of the inventory: the
+  two files at 0 and 1 (`shell.c` left the path until #4252 held const reads' folds to clang's) with the differential's. Lua 5.4.8's 34 files hold too (with `-g --tape` as well), out of the inventory: the
   frozen corpus doesn't have them.
 
   ```sh
