@@ -358,6 +358,57 @@ static uint32_t check_common_ignored_pointee(const Parser* parser, const CheckIn
     return result;
 }
 
+// The token a member declarator's attributes are keyed at (#4744): its own token ordinarily, else the first
+// attributed token of its member declaration's segment (the record body's `;`-delimited span holding it).
+static uint32_t check_common_member_attributes_token(const Parser* parser, const CheckInput* input, uint32_t declarator)
+{
+    uint32_t result = declarator;
+    if (declarator < parser->tokens.count && check_input_attributes_at(input, declarator) == NULL)
+    {
+        uint32_t begin = declarator;
+        uint32_t depth = 0;
+        while (begin > 0)
+        {
+            const uint8_t kind = parser->tokens.kinds[begin - 1];
+            if (depth == 0 && (kind == PARSE_KIND_SEMI || kind == PARSE_KIND_L_BRACE))
+            {
+                break;
+            }
+            depth += kind == PARSE_KIND_R_PAREN || kind == PARSE_KIND_R_SQUARE || kind == PARSE_KIND_R_BRACE ? 1u : 0u;
+            depth -= depth != 0 && (kind == PARSE_KIND_L_PAREN || kind == PARSE_KIND_L_SQUARE || kind == PARSE_KIND_L_BRACE) ? 1u : 0u;
+            begin -= 1;
+        }
+        uint32_t end = declarator;
+        depth = 0;
+        while (end < parser->tokens.count)
+        {
+            const uint8_t kind = parser->tokens.kinds[end];
+            if (depth == 0 && kind == PARSE_KIND_SEMI)
+            {
+                end += 1;
+                break;
+            }
+            depth += kind == PARSE_KIND_L_PAREN || kind == PARSE_KIND_L_SQUARE || kind == PARSE_KIND_L_BRACE ? 1u : 0u;
+            depth -= depth != 0 && (kind == PARSE_KIND_R_PAREN || kind == PARSE_KIND_R_SQUARE || kind == PARSE_KIND_R_BRACE) ? 1u : 0u;
+            end += 1;
+        }
+        for (uint32_t t = check_input_attributed_next(input->attributes, begin, end); result == declarator && t < end;
+             t = check_input_attributed_next(input->attributes, t + 1, end))
+        {
+            const CheckInputAttributes* attributes = check_input_attributes_at(input, t);
+            for (uint32_t a = 0; result == declarator && attributes != NULL && a < attributes->count; a += 1)
+            {
+                const uint8_t kind = attributes->records[a].kind;
+                if (kind == CHECK_ATTRIBUTE_FORMAT || kind == CHECK_ATTRIBUTE_FORMAT_ARG || kind == CHECK_ATTRIBUTE_WARN_UNUSED_RESULT)
+                {
+                    result = t;
+                }
+            }
+        }
+    }
+    return result;
+}
+
 // The declaration whose declarator spells a callee of no function's name (#1447): a member's declarator, an element's or
 // a pointer's object, a call's callee's return typedef (`get()()` of an `FP get(void)`), a comma's or a conditional's
 // value (its true arm), through dereferences and addresses; check_common_ignored_pointee then reads the typedef past its
@@ -502,7 +553,14 @@ static __attribute__((noinline)) bool check_common_ignored_of(CheckCommonEmissio
     const uint32_t key = object != 0 && object - 1 < count ? object - 1 : declaration;
     const bool marked = function && ignored != NULL && ignored->keys != NULL && (ignored->keys[key / 64] & (UINT64_C(1) << (key % 64))) != 0;
     const uint8_t table = function ? asked.table : 0u;
+    // A member's or pointer object's own declarator marks (#4744): `s->p()` of a member whose declarator
+    // is warn_unused_result, which no name, tag or typedef stands for.
+    const uint32_t member_declaration = call && !function ? check_common_member_attributes_token(parser, input,
+                                                                                                 check_common_ignored_callee(emission, written)) : BUSTER_CHECK_NONE;
+    const CheckInputAttribute* member_result = NULL;
+    const uint8_t member_kinds = member_declaration < count ? check_common_ignored_kinds(check_input_attributes_at(input, member_declaration), &member_result) : 0u;
     const bool candidate = ignored != NULL && (builtin || marked || (table & (BUSTER_CHECK_IGNORED_CONST | BUSTER_CHECK_IGNORED_PURE)) != 0 ||
+                                               (member_kinds & (BUSTER_CHECK_IGNORED_RESULT | BUSTER_CHECK_IGNORED_CONST | BUSTER_CHECK_IGNORED_PURE)) != 0 ||
                                                (call && (ignored->tag_count != 0 || ignored->typedefs)));
     const TypeId type = candidate ? check_stream_type(emission->stream, node) : 0;
     const bool valued = type != 0 && type_kind(types, type_unqualified(type_strip_aligned(types, type))) != BUSTER_TYPE_KIND_VOID;
@@ -518,6 +576,11 @@ static __attribute__((noinline)) bool check_common_ignored_of(CheckCommonEmissio
                                  (check_input_linkage(input->declaration_bits, declaration) == 2 &&
                                   pp_library_builtin(&emission->pp->options, emission->pp->table->records + span.offset, span.length));
             out->kinds |= library ? table & (BUSTER_CHECK_IGNORED_CONST | BUSTER_CHECK_IGNORED_PURE) : 0u;
+        }
+        else
+        {
+            out->kinds |= member_kinds & (BUSTER_CHECK_IGNORED_CONST | BUSTER_CHECK_IGNORED_PURE);
+            out->result = out->result == NULL ? member_result : out->result;
         }
         // The report is at the callee's first token (a dereference's `*`, an address's `&`), and at the parentheses that
         // wrap the callee alone, which close before the call's own `(`, but not at a group around the call (clang's callee's

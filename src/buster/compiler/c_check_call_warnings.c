@@ -136,7 +136,10 @@ static void check_common_call_nonnull(const Parser* parser, Preprocessor* pp, co
 {
     const CheckGraph* graph = &input->graph;
     const CheckInputAttributes* attributes = call->declaration < input->token_count ? check_input_attributes_at(input, call->declaration) : NULL;
-    for (uint32_t argument = 0; attributes != NULL && argument < call->count; argument += 1)
+    // A builtin printf family's format argument is nonnull (#4744), as clang's builtin carries it.
+    bool list_arguments = false;
+    const uint32_t format_index = call->builtin ? check_common_format_index(call->plain, &pp->options, &list_arguments) : UINT32_MAX;
+    for (uint32_t argument = 0; argument < call->count && (attributes != NULL || format_index != UINT32_MAX); argument += 1)
     {
         const uint32_t node = graph->argument_nodes[call->offset + argument];
         if (node >= graph->count)
@@ -145,7 +148,7 @@ static void check_common_call_nonnull(const Parser* parser, Preprocessor* pp, co
         }
         bool required = false;
         bool all = false;
-        for (uint32_t a = 0; a < attributes->count; a += 1)
+        for (uint32_t a = 0; attributes != NULL && a < attributes->count; a += 1)
         {
             const CheckInputAttribute* attribute = attributes->records + a;
             if (attribute->kind == CHECK_ATTRIBUTE_NONNULL && !attribute->ignored && !attribute->subject_ignored &&
@@ -161,7 +164,7 @@ static void check_common_call_nonnull(const Parser* parser, Preprocessor* pp, co
         const CheckValue value = check_stream_value(stream, node);
         const CheckConversion conversion = stream->argument_conversions != NULL ? stream->argument_conversions[call->offset + argument] : (CheckConversion){ 0 };
         const TypeId type = conversion.type != 0 ? conversion.type : value.type;
-        required = (required || all) && type != 0 && check_input_nonnull_pointer(types, type);
+        required = (required || all || argument == format_index) && type != 0 && check_input_nonnull_pointer(types, type);
         bool truth = true;
         const bool null = required && value.fault == CHECK_FAULT_NONE && (value.flags & (BUSTER_CHECK_SIDE_EFFECT | BUSTER_CHECK_MODIFICATION)) == 0 &&
                           (check_action_null(types, &value, 0) || (value.constant_kind != CHECK_CONSTANT_NONE && check_action_truth(types, &value, &truth) && !truth));
@@ -495,6 +498,36 @@ static void check_common_call_memaccess(const Parser* parser, Preprocessor* pp, 
                 reported = true;
             }
         }
+        // `sizeof` of a pointer type itself (#4744): the queried type is the size node's, with no operand node.
+        const TypeId queried = !reported && operand >= graph->count && size < graph->count ?
+                               type_unqualified(type_strip_aligned(types, graph->types[size])) : 0;
+        if (queried != 0 && type_kind(types, queried) == BUSTER_TYPE_KIND_POINTER)
+        {
+            for (uint32_t argument = 0; !reported && argument < memory->pointers && argument < call->count; argument += 1)
+            {
+                const uint32_t target = check_common_call_unconverted(graph, graph->argument_nodes[call->offset + argument]);
+                const TypeId type = target < graph->count ? type_unqualified(type_strip_aligned(types, check_stream_type(stream, target))) : 0;
+                if (type == queried)
+                {
+                    const TypeId pointee = type_element(types, queried);
+                    const String8 pointer_name = check_driver_warning_type(parser, pp, input, types, spell, scratch, queried, 0);
+                    const String8 pointee_name = check_driver_warning_type(parser, pp, input, types, spell, scratch, pointee, 0);
+                    const char* message = check_warning_text(scratch, "argument to 'sizeof' in '%.*s' call is the same pointer type %.*s as the %s; expected %.*s or an explicit length",
+                                                             (int)call->plain.length, call->plain.pointer, (int)pointer_name.length, pointer_name.pointer,
+                                                             argument == 0 ? "destination" : "source", (int)pointee_name.length, pointee_name.pointer);
+                    if (message != NULL && pointer_name.length != 0 && pointee_name.length != 0 &&
+                        !check_common_unevaluated(parser, pp, input, call->closing, scratch) &&
+                        !check_common_bound(parser, pp, input, call->closing, scratch))
+                    {
+                        const uint32_t boundary = check_common_function_boundary(parser, call->closing);
+                        const uint32_t publication = check_common_publication_source(parser, pp, boundary);
+                        check_common_report_published_phase(parser, pp, input, graph->tokens[size], publication, PP_DIAGNOSTIC_DEFERRED,
+                                                              CHECK_WARNING_ID_SIZEOF_POINTER_MEMACCESS, false, message, NULL, 0, scratch);
+                    }
+                    reported = true;
+                }
+            }
+        }
     }
 }
 
@@ -511,6 +544,31 @@ static bool check_common_memset_bare_zero(const Parser* parser, const CheckGraph
     return result;
 }
 
+// The sizeof node a fill expression is, or a product or sum of such through more of the same (#4744): clang's
+// transposed memset warns of `sizeof` itself and of `sizeof` under `+` or `*` only.
+static uint32_t check_common_memset_sizeof_fill(const CheckGraph* graph, uint32_t node)
+{
+    uint32_t stack[128];
+    uint32_t depth = 0;
+    uint32_t result = BUSTER_CHECK_NONE;
+    stack[depth++] = node;
+    while (result == BUSTER_CHECK_NONE && depth != 0)
+    {
+        const uint32_t at = stack[--depth];
+        if (at < graph->count && (graph->ops[at] == CHECK_OP_SIZEOF || graph->ops[at] == CHECK_OP_SIZEOF_VLA))
+        {
+            result = at;
+        }
+        else if (at < graph->count && (graph->ops[at] == CHECK_OP_ADD || graph->ops[at] == CHECK_OP_MULTIPLY) && depth + 2 <= BUSTER_ARRAY_LENGTH(stack))
+        {
+            // Right first, so the leftmost sizeof is the one found.
+            stack[depth++] = graph->operand1[at];
+            stack[depth++] = graph->operand0[at];
+        }
+    }
+    return result;
+}
+
 static void check_common_memset_transposed(const Parser* parser, Preprocessor* pp, const CheckInput* input, const CheckStream* stream,
                                           const CheckCommonCall* call, Arena* scratch)
 {
@@ -524,6 +582,17 @@ static void check_common_memset_transposed(const Parser* parser, Preprocessor* p
         check_common_note_parentheses_range(&note, check_semantic_token_range(parser, token, false));
         check_common_report_at(parser, pp, input, token, call->closing + 1, CHECK_WARNING_ID_MEMSET_TRANSPOSED_ARGS, false,
                                check_warning_descriptions[CHECK_WARNING_ID_MEMSET_TRANSPOSED_ARGS].message, &note, 1, scratch);
+    }
+    else if (!check_common_memset_bare_zero(parser, graph, stream, fill))
+    {
+        const uint32_t sizeof_node = check_common_memset_sizeof_fill(graph, fill);
+        if (sizeof_node != BUSTER_CHECK_NONE)
+        {
+            const uint32_t token = graph->tokens[sizeof_node];
+            const CheckCommonNote note = { .token = token, .message = "cast the second argument to 'int' to silence" };
+            check_common_report_at(parser, pp, input, token, call->closing + 1, CHECK_WARNING_ID_MEMSET_TRANSPOSED_ARGS, false,
+                                   "setting buffer to a 'sizeof' expression; did you mean to transpose the last two arguments?", &note, 1, scratch);
+        }
     }
 }
 

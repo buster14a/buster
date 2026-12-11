@@ -5357,6 +5357,36 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .pic = true,
     },
     {
+        .name = "a memset whose fill is a sizeof expression (-Wmemset-transposed-args, #4744)",
+        .source = "void* memset(void* s, int c, unsigned long n);\nstruct S { long a, b; };\nlong run(long x)\n{\n    char buf[32];\n    memset(buf, sizeof(struct S), 1);\n    return x + buf[0];\n}\n",
+        .reason = "-Wmemset-transposed-args",
+        .loud = true,
+    },
+    {
+        .name = "sizeof of a pointer type as memset's length (-Wsizeof-pointer-memaccess, #4744)",
+        .source = "void* memset(void* s, int c, unsigned long n);\nstruct S { long a, b; };\nlong run(long x)\n{\n    struct S s;\n    memset(&s, 0, sizeof(struct S *));\n    return x + s.a;\n}\n",
+        .reason = "-Wsizeof-pointer-memaccess",
+        .loud = true,
+    },
+    {
+        .name = "a format flag clang forbids with its conversion (-Wformat, #4744)",
+        .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say(\"%#d\", (int)x);\n    return x;\n}\n",
+        .reason = "-Wformat",
+        .loud = true,
+    },
+    {
+        .name = "a popcount constant outside unsigned int (-Wconstant-conversion, #4744)",
+        .source = "long run(long x)\n{\n    return x + __builtin_popcount(0x100000000);\n}\n",
+        .reason = "-Wconstant-conversion",
+        .loud = true,
+    },
+    {
+        .name = "a floating constant passed to __builtin_expect (-Wliteral-conversion, #4744)",
+        .source = "long run(long x)\n{\n    return __builtin_expect(x, 1.5);\n}\n",
+        .reason = "-Wliteral-conversion",
+        .loud = true,
+    },
+    {
         .name = "a pointer compared with a wide string literal (-Wstring-compare, #4729)",
         .source = "long run(long x)\n{\n    const int* s = 0;\n    return x + (s == L\"abc\");\n}\n",
         .reason = "-Wstring-compare",
