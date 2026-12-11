@@ -7508,6 +7508,12 @@
         .loud = true,
     },
     {
+        .name = "a narrower integer shifted by a 128-bit count known at run time, << and >> arithmetic and logical of every width and sign (#4246)",
+        .argument = 5,
+        .expected = 382978146,
+        .source_path = "tests/tape/int128/shift-count.c",
+    },
+    {
         .name = "attributes where clang takes them silently stay on the path (#4344)",
         .argument = 5,
         .expected = 10,

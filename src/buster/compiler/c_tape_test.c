@@ -6279,6 +6279,16 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a conditional of 128-bit arms with a constant a conversion looks at",
     },
     {
+        .name = "a narrower integer shifted by a constant 128-bit count (#4246)",
+        .source = "long run(long x)\n{\n    int v = (int)x;\n    return v << (unsigned __int128)3;\n}\n",
+        .reason = "a shift of a narrower integer by a constant 128-bit count",
+    },
+    {
+        .name = "a narrower integer shifted by a 128-bit constant past 64 bits (#4246)",
+        .source = "long run(long x)\n{\n    int v = (int)x;\n    return v << (((unsigned __int128)1 << 64) | 1);\n}\n",
+        .reason = "a shift of a narrower integer by a constant 128-bit count",
+    },
+    {
         .name = "__builtin_clrsb of a constant (#4252)",
         .source = "long run(long x)\n{\n    return x + __builtin_clrsb(5);\n}\n",
         .reason = "a count of sign bits of a constant",

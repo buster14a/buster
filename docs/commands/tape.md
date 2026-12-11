@@ -334,7 +334,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 224 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 225 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -570,7 +570,14 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   spells through a second macro
   ([why](../tape-path.md#a-bodys-tokens-copied-as-runs-3743)): empty
   arguments at either end and in the middle, parameters with and without
-  white space around them, and `##` operands.
+  white space around them, and `##` operands. One is a narrower integer
+  shifted by a 128-bit count known at run time (#4246,
+  `tests/tape/int128/shift-count.c`): `<<` and arithmetic and logical `>>`
+  of signed and unsigned char, short, int and long by unsigned and signed
+  128-bit counts of 0, 31, 32, 63, 64, 127, 128, 2^64+1 and 2^64+65 from a
+  table, a parameter and a global, and by compound assignment, whose
+  results are clang -O0's and -O2's masked shifts (a count past the width
+  is undefined in ISO C; the hardware masks it to 31 or 63).
 - **Volatile accesses** (#4196, #4279, #4280, `tape_test_volatiles`). Programs are each
   given a volatile object's address, and each access the C program makes must
   be one instruction's at the object's own width: a value discarded (`(void)*p`,
@@ -2286,11 +2293,14 @@ is one test where the code is hot, without a branch inside, and a cold function 
   hold are saved to it around the call and loaded back after the result is stored, so no value moves. Constants fold
   (a division by a constant 0 and the least value by -1 leave as clang's questions; a conversion rounds once, as the
   helpers do, and a floating constant past the integer's range leaves). A shift by a count known at run time is
-  `shld`/`shrd` and a shift by cl, then a test of the count's bit 6 and two `cmov`s; `++` and `--` of an object
+  `shld`/`shrd` and a shift by cl, then a test of the count's bit 6 and two `cmov`s; a narrower integer shifted by a
+  128-bit count known at run time (`tape_cc_wide_shift_count`, before `tape_cc_binary_wide`) shifts by the count's low
+  half in cl, the result the promoted left operand's type, as the full pipeline does: the count is made 64 bits in
+  place, as a pointer's 128-bit index is. `++` and `--` of an object
   reached through registers, and its old value, are copies in the frame; a conditional's 128-bit arms are objects
   whose addresses join, the second converted to the type both make (a 128-bit second arm beside a narrower first one
   leaves). Leaves: a `switch` on a 128-bit value, a bit-field of a 128-bit type, the overflow builtins, a shift of a
-  narrower integer by a 128-bit count, and the typed stream (#4191) of a division or conversion.
+  narrower integer by a constant 128-bit count, and the typed stream (#4191) of a division or conversion.
   `tests/tape/selfhost/wide-values.c` runs (#4252), and `tests/tape/linked/wide-*.c` crosses each side with clang's
   at -O0 and -O2.
 - **`__float128`** (#4246, `c_tape_f128.c`): the class `TAPE_CLASS_F128`, 16 bytes aligned to 16. A value is an object or
