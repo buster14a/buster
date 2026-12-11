@@ -139,6 +139,14 @@ static void check_warning_note_edits(const Parser* parser, const CheckWarningEve
         fixit.range.end = parse_source_index(&parser->tokens, note->payload.data - 1);
         fixit.text = "int";
     }
+    else if (note->kind == CHECK_WARNING_NOTE_MAIN_NORETURN)
+    {
+        // Deleting the _Noreturn keyword (#4744), ranged on the keyword alone as clang ranges it: the fix-it's
+        // range is at the keyword's token, which the collector expands to the token.
+        check_warning_note_range(parser, note->token, note->token + 1, output);
+        fixit.range.end = source;
+        fixit.text = "";
+    }
     else if (note->kind == CHECK_WARNING_NOTE_COMPARISON_ASSIGNMENT)
     {
         fixit.text = note->payload.data == BUSTER_CHECK_UNUSED_EQUALITY ? "=" : "|=";
@@ -300,6 +308,11 @@ static void check_warning_event_fixits(const Parser* parser, Preprocessor* pp, c
         {
             pp_diagnostic_fixit_tokens(pp, source, source, "");
         }
+    }
+    else if (event->kind == CHECK_WARNING_EVENT_STATIC_ASSERT_NO_MESSAGE)
+    {
+        // A message inserted before the `)` (#4744).
+        pp_diagnostic_fixit_insert(pp, source, false, ", \"\"");
     }
     else if (event->kind == CHECK_WARNING_EVENT_GNU_DESIGNATOR && event->payload.data == BUSTER_CHECK_GNU_DESIGNATOR_MISSING_EQUAL)
     {
@@ -2992,6 +3005,17 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
         case CHECK_WARNING_EVENT_C23_ATTRIBUTES:
             result = "[[]] attributes are a C23 extension";
             break;
+        case CHECK_WARNING_EVENT_QUALIFIED_FUNCTION_TYPE:
+        {
+            // A qualifier beside a typedef'd function type (#4744): the qualifier as written and the type as clang
+            // spells it ('F' (aka 'int (void)')).
+            const String8 qualifier = check_driver_warning_name(pp, parser->tokens.names[event->token]);
+            const String8 type = check_driver_warning_type_at(parser, pp, input, types, spell, scratch, payload->first_type, payload->data,
+                                                                            payload->token, payload->second_type);
+            result = type.length != 0 ? check_warning_text(scratch, "'%.*s' qualifier on function type %.*s has no effect and is a Clang extension",
+                                                          (int)qualifier.length, qualifier.pointer, (int)type.length, type.pointer) : NULL;
+            break;
+        }
         case CHECK_WARNING_EVENT_GNU_EMPTY_STRUCT:
             result = check_warning_text(scratch, (payload->data & 2u) != 0 ? "%s without named members is a GNU extension" : "empty %s is a GNU extension",
                                         (payload->data & 1u) != 0 ? "union" : "struct");
@@ -3046,6 +3070,8 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
         case CHECK_WARNING_EVENT_CONVENTION_UNSUPPORTED:
         case CHECK_WARNING_EVENT_ATTRIBUTE_IGNORED:
         case CHECK_WARNING_EVENT_RETURN_POINTERS:
+        case CHECK_WARNING_EVENT_SENTINEL_VARIADIC:
+        case CHECK_WARNING_EVENT_UNUSED_RESULT_NO_RETURN:
         case CHECK_WARNING_EVENT_ATTRIBUTE_SIGNATURE_IGNORED:
         case CHECK_WARNING_EVENT_RETURN_POINTERS_REFERENCES:
         case CHECK_WARNING_EVENT_ARGUMENT_UNSUPPORTED:
@@ -3226,6 +3252,10 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
                                         event->kind == CHECK_WARNING_EVENT_LIKELIHOOD_CONFLICT ? "conflicting attributes '%.*s%s%.*s' are ignored" :
                                         event->kind == CHECK_WARNING_EVENT_NO_CALLS ?
                                             "'%.*s%s%.*s' attribute is ignored because there exists no call expression inside the statement" :
+                                        event->kind == CHECK_WARNING_EVENT_SENTINEL_VARIADIC ?
+                                            "'%.*s%s%.*s' attribute only supported for variadic functions" :
+                                        event->kind == CHECK_WARNING_EVENT_UNUSED_RESULT_NO_RETURN ?
+                                            "attribute '%.*s%s%.*s' cannot be applied to functions without return value" :
                                         "'%.*s%s%.*s' attribute ignored",
                                         (int)scope.length, scope.pointer, scope.length != 0 ? "::" : "", (int)attribute.length, attribute.pointer);
             break;
@@ -3431,6 +3461,7 @@ static const char* check_driver_warning_note(const Parser* parser, Preprocessor*
             result = check_warning_text(scratch, "use 'static' to give inline function '%.*s' internal linkage", (int)name.length, name.pointer);
             break;
         case CHECK_WARNING_NOTE_MAIN_RETURN_TYPE: result = "change return type to 'int'"; break;
+        case CHECK_WARNING_NOTE_MAIN_NORETURN: result = "remove '_Noreturn'"; break;
         case CHECK_WARNING_NOTE_LIBRARY_BUILTIN:
         {
             // The library row's prototype as clang spells the builtin's type (#4383), with the function's own name: size_t's
