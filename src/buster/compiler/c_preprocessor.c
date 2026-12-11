@@ -3442,6 +3442,7 @@ static uint32_t pp_count_raw_candidates(const uint8_t* kinds, uint64_t count)
     return unknowns;
 }
 
+
 // Keep only exceptional raw errors, never a per-token diagnostic column. Ordinary files allocate nothing. A scalar
 // delimiter check reads the UNKNOWN candidates, of which the file has `unknowns` (pp_count_raw_candidates).
 static bool pp_record_raw_errors(const PPPrepare* prepare, Arena* arena, PPFileData* data, uint32_t unknowns)
