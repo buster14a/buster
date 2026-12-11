@@ -3226,7 +3226,12 @@ conversion between (to a wider or an integer type) ends it, as it does clang's. 
   `vfmadd213`, `vfmsub213` or `vfnmadd213` makes the sum in the product's register; where the other operand's code
   followed it, a left product whose operands are constants, static objects or named locals, none volatile, with no
   assignment, `++`, `--` or call since (`tape_cc_fma_again`), is made again into the FMA from them and the first product
-  is left unused. The sum's other operand is converted first where it is an integer (`ms * 10.0 + *z - '0'`). A
+  is left unused; a left product of a computed first operand whose factor is such a source (#4252:
+  `tier1_pipeline_benchmark.c`'s `(double)time.tv_sec * 1e9 + (double)time.tv_nsec`) is unmade where it is
+  (`tape_cc_fma_unmade`, `TapeCC.fma_fuse` 5): its instruction becomes a nop of its length (one of 8 or 9 bytes whose
+  displacement takes a static factor's relocation), its register holds its first operand still, and the factor is
+  loaded again into the FMA. A cast or a unary operator of the sum's other operand leaves the product the one to fuse
+  (only a conditional's arm after it makes another value). The sum's other operand is converted first where it is an integer (`ms * 10.0 + *z - '0'`). A
   product a unary operator, a cast or a conditional took since is another value, which no fusion takes
   (`TapeCC.fma_slot` forgets it): such a sum leaves. A compound assignment's product (`x += a * b`, `x -= a * b`;
   #4252: `tier1_sweep.c`'s `c->reads += (double)lr * s->frequency[b]`), clang's right operand, is taken back before the
@@ -3239,12 +3244,12 @@ conversion between (to a wider or an integer type) ends it, as it does clang's. 
 Without FMA (`-march` unset), with `-ffp-contract=off` or `fast` (whose -O0 code clang leaves unfused) nothing is
 marked and the path writes the unit as before. Under the differential's `-march=znver5`, sqlite3.c keeps the path with
 clang's nine FMAs (`setRawDateNumber`'s and the date functions'), and its run agrees with clang's build; shell.c's
-`timeDiff` (a computed operand) leaves. `test-tape`'s `tape_test_contraction` holds `tests/tape/contraction/`: fused.c's
+`timeDiff` (a computed operand) left until #4252's unmade products, and is the path's now. `test-tape`'s `tape_test_contraction` holds `tests/tape/contraction/`: fused.c's
 six shapes fused on znver5 and unfused without FMA or contraction, each run clang's; compound.c's compound
 assignments (doubles, floats, a float object of a double product, an integer object, through a pointer, a volatile
 object, an array element) fused likewise, beside the compound shapes clang doesn't fuse; leaves.c's shapes leave;
 pragma.c's file-scope `FP_CONTRACT ON` fuses under `-ffp-contract=off`; qualified.c's products of const, volatile and
-typedef's operands fuse; converted.c's products clang doesn't fuse written. `tape_test_driver_programs`'
+typedef's operands fuse; unmade.c's computed left products fuse on znver5 and not without FMA or contraction; converted.c's products clang doesn't fuse written. `tape_test_driver_programs`'
 `tests/tape/selfhost/contraction-pragmas.c` has each pragma in its function and an `OFF` block, a `DEFAULT` block and
 the unit's products after them, fused or not as clang's.
 

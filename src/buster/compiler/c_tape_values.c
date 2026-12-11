@@ -3359,15 +3359,19 @@ static void tape_cc_binary_float(TapeCC* cc, uint32_t token, TapeValue* a, TapeV
 // (p - c) or vfnmadd213 (c - p), each `product's register = other operand * it +- c`. A left product that other code
 // followed is made again from its operands' sources (tape_cc_fma_again). Code made since the choice (a packed operand's
 // load) leaves the unit, and the sum is made unfused.
+static void tape_cc_nops(TapeCC* cc, uint32_t count);
+
 static __attribute__((noinline, cold)) void tape_cc_fma_fuse(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t ca, uint32_t cb)
 {
-    // (4: a compound assignment's product, taken back already, tape_cc_fma_take.)
+    // (4: a compound assignment's product, taken back already, tape_cc_fma_take; 5: a left product unmade where it is,
+    // tape_cc_fma_unmade.)
     const bool taken = cc->fma_fuse == 4u;
     const bool right = cc->fma_fuse == 2u || taken;
     const bool again = cc->fma_fuse == 3u;
+    const bool unmade = cc->fma_fuse == 5u;
     cc->fma_fuse = 0;
     const bool moved = (uint32_t)(cc->cp - cc->text) != cc->fma_end || cc->compiled->reloc_counts[TAPE_SECTION_TEXT] != cc->fma_relocs_end;
-    if (!again && !taken && moved)
+    if (!again && !taken && !unmade && moved)
     {
         tape_cc_bail(cc, "a floating product's sum or difference, which clang fuses where the target has FMA (#4451)");
         tape_cc_binary_float(cc, token, a, b, ca, cb);
@@ -3386,6 +3390,17 @@ static __attribute__((noinline, cold)) void tape_cc_fma_fuse(TapeCC* cc, uint32_
             cc->xmm_free |= 1u << product->reg;
             *product = cc->fma_a_source;
             tape_cc_to_xmm(cc, product, cls);
+            factor = cc->fma_b_source;
+            tape_cc_to_xmm(cc, &factor, cls);
+        }
+        else if (unmade)
+        {
+            // The product's instruction a nop of its length, where it is: its register holds the first operand still,
+            // and the factor is loaded again.
+            uint8_t* const at = cc->cp;
+            cc->cp = cc->text + cc->fma_at;
+            tape_cc_nops(cc, cc->fma_end - cc->fma_at);
+            cc->cp = at;
             factor = cc->fma_b_source;
             tape_cc_to_xmm(cc, &factor, cls);
         }

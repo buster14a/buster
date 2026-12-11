@@ -14108,8 +14108,8 @@ static bool tape_test_unreached(TapeTestPaths* paths, const char* tape_log)
 }
 
 // Contraction (#4451): on a target with FMA and contraction on, clang fuses a floating product and its sum. The path
-// fuses fused.c's and compound.c's shapes, pragma.c's in its pragma's scope and qualified.c's of a qualified or a typedef's
-// operand (#4252); leaves.c's it leaves (to the full pipeline, which fuses as clang does); without FMA or contraction
+// fuses fused.c's and compound.c's shapes, pragma.c's in its pragma's scope, qualified.c's of a qualified or a typedef's
+// operand and unmade.c's computed left products that other code followed (#4252); leaves.c's it leaves (to the full pipeline, which fuses as clang does); without FMA or contraction
 // it writes each unfused, and converted.c's products clang doesn't fuse. Each written run's result is clang 23.1's for the same options at -O0 (and under UBSan; at -O2 -fwrapv
 // too with -ffp-contract=off). (The loader runs the FMA instructions: a host of the compiler has them.)
 static bool tape_test_contraction(TapeTestPaths* paths, const char* tape_log)
@@ -14134,6 +14134,9 @@ static bool tape_test_contraction(TapeTestPaths* paths, const char* tape_log)
         { "tests/tape/contraction/pragma.c", { "-march=znver5", "-ffp-contract=off" }, false, INT64_C(4481081629223157760) },
         { "tests/tape/contraction/qualified.c", { "-O0", NULL }, false, INT64_C(-8358680908399640576) },
         { "tests/tape/contraction/qualified.c", { "-march=znver5", NULL }, false, INT64_C(-8358681231193276416) },
+        { "tests/tape/contraction/unmade.c", { "-O0", NULL }, false, INT64_C(-3211206467436876408) },
+        { "tests/tape/contraction/unmade.c", { "-march=znver5", NULL }, false, INT64_C(-3211020350672540280) },
+        { "tests/tape/contraction/unmade.c", { "-march=znver5", "-ffp-contract=off" }, false, INT64_C(-3211206467436876408) },
         { "tests/tape/contraction/converted.c", { "-march=znver5", NULL }, false, 571 },
     };
     bool ok = true;

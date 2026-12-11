@@ -6764,6 +6764,32 @@ static bool tape_cc_fma_again(TapeCC* cc, uint32_t slot)
 #endif
 }
 
+// Whether the left product at `slot`, which other code followed, can be unmade where it is (#4252: tier1_pipeline_benchmark.c's
+// `(double)time.tv_sec * 1e9 + (double)time.tv_nsec`, whose first operand is computed): its instruction becomes a nop
+// of its length (one of 8 or 9 bytes where its relocation patches its last four, which the nop's displacement
+// takes), its register holds its first operand still, and its factor is loaded again from where it came from (a
+// constant, a static object or a named local, not volatile), with no assignment, ++, -- or call since.
+static bool tape_cc_fma_unmade(TapeCC* cc, uint32_t slot)
+{
+#if BUSTER_TAPE_STREAM
+    (void)cc;
+    (void)slot;
+    return false;
+#else
+    const TapeValue* const v = cc->values + slot;
+    const TapeValue* const source = &cc->fma_b_source;
+    const bool named = source->kind == TAPE_VALUE_LOCAL && source->reg == TAPE_RBP && source->disp >= -cc->locals;
+    const bool reloadable = (source->kind == TAPE_VALUE_IMM || source->kind == TAPE_VALUE_GLOBAL || named) && (source->type & BUSTER_TAPE_TYPE_VOLATILES) == 0;
+    const uint32_t length = cc->fma_end - cc->fma_at;
+    const uint32_t relocs = cc->fma_relocs_end - cc->fma_relocs_at;
+    const bool patched = relocs == 1u && (length == 8u || length == 9u) && cc->compiled->relocs[TAPE_SECTION_TEXT][cc->fma_relocs_at].offset == cc->fma_end - 4u;
+    return reloadable && (relocs == 0 || patched) && slot == cc->fma_slot && v->kind == TAPE_VALUE_XMM && v->reg == cc->fma_reg &&
+           cc->seq_mods + cc->calls == cc->fma_effects && tape_class_in(tape_cc_class(cc, v->type), BUSTER_TAPE_CLASSES_FLOAT) &&
+           (tape_cc_target_unit(cc) & BUSTER_C_TAPE_FEATURE_FMA) != 0 && (cc->function_target & BUSTER_TAPE_TARGET_ATTRIBUTE) == 0 &&
+           tape_cc_fp_eval(cc) == 0 && !tape_cc_fp_runtime(cc);
+#endif
+}
+
 static __attribute__((noinline, cold)) void tape_cc_fma_operands(TapeCC* cc, uint32_t token, uint32_t slot)
 {
     const bool left = tape_cc_fma_mark(cc, slot) != 0 && tape_cc_fma_kept(cc, slot, slot + 1u);
@@ -6773,7 +6799,7 @@ static __attribute__((noinline, cold)) void tape_cc_fma_operands(TapeCC* cc, uin
     // Clang fuses the left operand's product where both are; the path fuses the one its last instruction made. A
     // compound assignment's is its right operand's (its left is the object).
     const uint32_t fuse = (!sum && !compound) || cc->dead != 0 ? 0u
-                          : left && sum ? (tape_cc_fma_last(cc, slot) ? 1u : (tape_cc_fma_again(cc, slot) ? 3u : 0u))
+                          : left && sum ? (tape_cc_fma_last(cc, slot) ? 1u : (tape_cc_fma_again(cc, slot) ? 3u : (tape_cc_fma_unmade(cc, slot) ? 5u : 0u)))
                                         : (right && tape_cc_fma_last(cc, slot + 1u) ? 2u : 0u);
     cc->fma_fuse = fuse;
     if (fuse == 0 && ((sum && (left || right)) || (compound && right)) && cc->dead == 0)
@@ -6939,9 +6965,10 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
     else
     {
         // (A conditional's arms' marks are its value's, #4451; a cast of the last product, or a conditional of it, makes
-        // another value, which no fusion takes.)
+        // another value, which no fusion takes. A cast or a unary operator of the value after it, a sum's right
+        // operand's, leaves it the product, #4252.)
         const uint32_t top = (uint32_t)(cc->vtop - cc->values);
-        cc->fma_slot |= 0u - ((uint32_t)(top == cc->fma_slot) | (uint32_t)(top == cc->fma_slot + 1u));
+        cc->fma_slot |= 0u - ((uint32_t)(top == cc->fma_slot) | ((uint32_t)(top == cc->fma_slot + 1u) & (uint32_t)(op.kind == TAPE_OP_TERNARY)));
         uint32_t arms = 0;
         if (__builtin_expect((cc->fma_marked & (uint32_t)(op.kind == TAPE_OP_TERNARY) & (uint32_t)(top != 0)) != 0, 0))
         {
