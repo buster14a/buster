@@ -200,7 +200,7 @@ buster-fixtures v1 preprocessor-cases
 0111	gnu17	-	-x assembler-with-cpp	'$' before prefixed literals in assembly
 0112	c17	-	-fno-dollars-in-identifiers	'$' before a prefixed literal across a line splice
 0113	gnu17	-	-x assembler-with-cpp	'$' before a prefixed literal across a line splice in assembly
-0114	c23	-	-fno-dollars-in-identifiers	a quote after '$' that a digit separator frees
+0114	c23	warnings=1	-fno-dollars-in-identifiers	a quote after '$' that a digit separator frees
 # Character constants in #if are unsigned with -funsigned-char (or -fno-signed-char), and a multi-character one's
 # first byte isn't sign-extended (#281).
 0115	c17	warnings=1	-fsigned-char -fno-signed-char	-funsigned-char in #if
@@ -385,7 +385,7 @@ buster-fixtures v1 preprocessor-cases
 0250	c17	fails	-	a skipped warning is still lexed raw
 0251	c17	fails	-	a skipped error is still lexed raw
 0252	c17	fails	-	a comma in #if
-0253	c17	-	-	digit separators before C23
+0253	c17	warnings=1	-	digit separators before C23
 0254	c23	-	-	digit separators in C23
 0255	c17	-	--target=x86_64-pc-linux-gnu	target queries
 0256	c17	-	--target=x86_64-unknown-linux-gnu	unknown target vendor
@@ -496,8 +496,8 @@ buster-fixtures v1 preprocessor-cases
 # An unknown token that such a prefix starts (an empty character constant, or an unterminated literal) is the prefix
 # and an unknown token from the quote too, as clang lexes it (pp_splits_unknown), alone in a file or after a literal
 # the mode splits.
-0341	c99	warnings=1	-	unknown tokens that a prefix C99 doesn't have starts
-0342	c17	warnings=1	-	unknown tokens that u8 starts before C23
+0341	c99	warnings=5	-	unknown tokens that a prefix C99 doesn't have starts
+0342	c17	warnings=2	-	unknown tokens that u8 starts before C23
 # -E's space between a pp-number and a + or - after it (pp_separation_table): without it, an exponent's sign joins
 # the number (1e+1 is one pp-number), where the two tokens came from different places.
 0343	c17	-	-	a pp-number before a + or - that an exponent would take

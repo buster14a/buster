@@ -3413,6 +3413,12 @@ static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor
                 case BUSTER_PP_EMPTY_CHARACTER:
                     pp_diagnose_group(pp, PP_WARNING_INVALID_PP_TOKEN, location, "empty character constant");
                     break;
+                case BUSTER_PP_UNTERMINATED_STRING:
+                    pp_diagnose_group(pp, PP_WARNING_INVALID_PP_TOKEN, location, "missing terminating '\"' character");
+                    break;
+                case BUSTER_PP_UNTERMINATED_CHARACTER:
+                    pp_diagnose_group(pp, PP_WARNING_INVALID_PP_TOKEN, location, "missing terminating ' character");
+                    break;
                 case C_RAW_STRING_OK:
                     break;
             }

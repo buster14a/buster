@@ -1656,6 +1656,64 @@ static BUSTER_LEX_UNUSED bool c_empty_character_constant(const uint8_t* source, 
     return result;
 }
 
+// Whether the token at the start of `source` is a string or character literal that no closing quote ends before
+// its line's end or the file's (which the lexer turns into an UNKNOWN token): clang's -Winvalid-pp-token
+// "missing terminating '"' character" resp. '\'' (#4895). Returns the opening quote, or 0 for a terminated literal
+// or none, with *offset the quote's byte offset. Read as the lexer reads it, through line splices and trigraphs,
+// so an escaped quote never ends it and a spliced line continues it.
+static BUSTER_LEX_UNUSED int32_t c_unterminated_literal(const uint8_t* source, uint64_t length, uint32_t flags, uint64_t* offset)
+{
+    const ScalarLexer lexer = { .source = source, .length = length, .trigraphs = (flags & C_TOKENIZER_TRIGRAPHS) != 0 };
+    uint64_t position = 0;
+    uint64_t size = 0;
+    int32_t c = peek_char(&lexer, position, &size);
+    // A one-letter prefix's literal clang carets at the prefix; u8's at the quote (it lexes as an identifier
+    // and a character constant there).
+    bool single_prefix = false;
+    if (c == 'L' || c == 'U')
+    {
+        single_prefix = true;
+        position += size;
+        c = peek_char(&lexer, position, &size);
+    }
+    else if (c == 'u')
+    {
+        uint64_t after = position + size;
+        uint64_t next_size = 0;
+        const int32_t next = peek_char(&lexer, after, &next_size);
+        single_prefix = next != '8';
+        position = next == '8' ? after + next_size : after;
+        c = peek_char(&lexer, position, &size);
+    }
+    if (c != '"' && c != '\'')
+    {
+        return 0;
+    }
+    const int32_t quote = c;
+    *offset = single_prefix ? 0 : position;
+    position += size;
+    c = peek_char(&lexer, position, &size);
+    while (c != quote)
+    {
+        if (c == '\n' || c == '\r' || c == BUSTER_LEX_END_OF_FILE)
+        {
+            return quote;
+        }
+        if (c == '\\')
+        {
+            position += size;
+            c = peek_char(&lexer, position, &size);
+            if (c == BUSTER_LEX_END_OF_FILE)
+            {
+                return quote;
+            }
+        }
+        position += size;
+        c = peek_char(&lexer, position, &size);
+    }
+    return 0;
+}
+
 // clang's LexCharConstant and LexStringLiteral: returns the end of the literal whose opening quote ends at
 // `position`, and turns `kind` into `C_TOKEN_UNKNOWN` if the literal is unterminated (or an empty character constant).
 // In C++, a user-defined suffix is part of the literal.
