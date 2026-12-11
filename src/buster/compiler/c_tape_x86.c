@@ -556,7 +556,9 @@ typedef enum TapeOpKind
     TAPE_OP_OROR,              // a: the true jumps so far
     TAPE_OP_TERNARY,           // flags: the arm; a: the jumps to the else arm; b: the jump over it; c: the result's register
     TAPE_OP_SIZEOF,            // sizeof or _Alignof of an expression: token says which
-    TAPE_OP_DEAD               // code made above it is not kept: a: what ends it (TapeDeadEnd)
+    TAPE_OP_DEAD,              // code made above it is not kept: a: what ends it (TapeDeadEnd)
+    TAPE_OP_PART               // __real__ or __imag__, a unary operator reduced off the hot unary switch: a: 1 for
+                               // __imag__ (#4252, tape_cc_reduce_slow)
 } TapeOpKind;
 
 #define BUSTER_TAPE_LOCAL_STATICS 256u
@@ -593,6 +595,8 @@ typedef struct TapePlaced TapePlaced;
 struct TapeRareAttributes
 {
     uint32_t string_params;    // the parameters format_arg names, a bit each from 0: pointers to a character (#4351)
+    uint32_t integer_params;   // the parameters alloc_size and alloc_align name, a bit each from 0: integers (#4351;
+                               // here since #4252 kept TapeSpec 64 bytes beside its typedef's name)
     uint32_t section;          // 0, or a section attribute's string's index (Tape.strings) from 1 (#4252)
     uint32_t constructor;      // 0, or a constructor attribute's priority from 1 (65536: none given), and
     uint32_t destructor;       // a destructor's (#4252)

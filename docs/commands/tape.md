@@ -2502,10 +2502,11 @@ is one test where the code is hot, without a branch inside, and a cold function 
   the function's address to `.init_array[.N]` or `.fini_array[.N]` at the unit's end, in the functions' order in
   `.text`; one on an object is `-Wignored-attributes`'. Every check is behind the attribute's own flag
   (`BUSTER_TAPE_ATTR_PLACED`) and `TapeCC.placed_count`, so a unit without one pays a test per declaration and
-  per function. A section, the priorities, `no_builtin` and `format_arg`'s string parameters live in a unit's
-  `TapeRareAttributes` record, made on first use, which a `TapeAttributes` names by its `rare` index, so
-  `TapeAttributes` stays 48 bytes and `TapeSpec` 64 (as fields of their own they cost sqlite3.c's plain `-c` about
-  50,000 instructions); `constructor`, `destructor`, `no_builtin` and `weakref` are the attribute chain's last four
+  per function. A section, the priorities, `no_builtin`, `format_arg`'s string parameters and `alloc_size`'s and
+  `alloc_align`'s integer ones live in a unit's `TapeRareAttributes` record, made on first use, which a
+  `TapeAttributes` names by its `rare` index, so `TapeAttributes` stays 44 bytes and `TapeSpec` 64 (as fields of their
+  own they cost sqlite3.c's plain `-c` about 50,000 instructions; `TapeSpec` at 72 bytes, with the typedef's name
+  `__builtin_dump_struct` reads, about 160,000, and the plain units assert its size); `constructor`, `destructor`, `no_builtin` and `weakref` are the attribute chain's last four
   actions, which one test takes (`tape_cc_attribute_last`). A unit past the table's 4,096 records leaves, and
   `tests/tape/selfhost/rare-records.c` fills all but six of them: `tape_test_rare_lane`'s lane of it and `placed.c`,
   in both orders, checks that each unit starts its own table. `tests/tape/selfhost/placed.c` runs, and

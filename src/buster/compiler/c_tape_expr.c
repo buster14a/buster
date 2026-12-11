@@ -6074,6 +6074,17 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
 {
     switch (op.kind)
     {
+        case TAPE_OP_PART:
+            // __real__ or __imag__ (#4252; op.a: which), a complex operand's part: a unary operator of its own kind, so
+            // that the unary switch of every other one keeps its cases (a case of its keyword's token there cost
+            // sqlite3.c's plain -c about 40,000 instructions).
+            if (__builtin_expect((before & BUSTER_TAPE_LAST_PACKED) != 0, 0))
+            {
+                tape_cc_packed_operand(cc, 0);
+            }
+            tape_cc_complex_part(cc, cc->vtop, op.a != 0);
+            cc->last = 0;
+            break;
         case TAPE_OP_CAST:
         {
             TapeValue* const v = cc->vtop;
@@ -6248,6 +6259,9 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
         }
         case TAPE_OP_TERNARY:
         {
+            // (A conditional whose second arm is the value after the last product, a sum's right operand, takes that
+            // product too: no fusion takes it, tape_cc_reduce.)
+            cc->fma_slot |= 0u - (uint32_t)((uint32_t)(cc->vtop - cc->values) == cc->fma_slot + 1u);
             if (__builtin_expect((before & BUSTER_TAPE_LAST_PACKED) != 0, 0))
             {
                 tape_cc_packed_operand(cc, 0);
@@ -6948,11 +6962,6 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                 // (A prefix ++'s or --'s value is no object either, #4719.)
                 cc->vtop->flags |= (uint8_t)(((BUSTER_TAPE_KINDS_MEMORY >> cc->vtop->kind) & 1u) * BUSTER_TAPE_VALUE_TEMPORARY);
                 break;
-            case TAPE_KW_RESERVED:
-                // __real__ or __imag__ (#4252; op.a: which), a complex operand's part.
-                tape_cc_complex_part(cc, cc->vtop, op.a != 0);
-                cc->last = 0;
-                break;
             default:
             {
                 const uint32_t cls = tape_cc_class(cc, cc->vtop->type);
@@ -6988,9 +6997,10 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
     {
         // (A conditional's arms' marks are its value's, #4451; a cast of the last product, or a conditional of it, makes
         // another value, which no fusion takes. A cast or a unary operator of the value after it, a sum's right
-        // operand's, leaves it the product, #4252.)
+        // operand's, leaves it the product, #4252: a conditional whose second arm is that value takes it, which
+        // tape_cc_reduce_slow's case makes so that no other kind tests it.)
         const uint32_t top = (uint32_t)(cc->vtop - cc->values);
-        cc->fma_slot |= 0u - ((uint32_t)(top == cc->fma_slot) | ((uint32_t)(top == cc->fma_slot + 1u) & (uint32_t)(op.kind == TAPE_OP_TERNARY)));
+        cc->fma_slot |= 0u - (uint32_t)(top == cc->fma_slot);
         uint32_t arms = 0;
         if (__builtin_expect((cc->fma_marked & (uint32_t)(op.kind == TAPE_OP_TERNARY) & (uint32_t)(top != 0)) != 0, 0))
         {
@@ -8570,7 +8580,7 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
             const bool imag = strcmp(spelled, "__imag__") == 0;
             if (real || imag)
             {
-                tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_UNARY, .prec = BUSTER_TAPE_PREC_UNARY, .token = TAPE_KW_RESERVED, .a = (uint32_t)imag });
+                tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_PART, .prec = BUSTER_TAPE_PREC_UNARY, .token = TAPE_KW_RESERVED, .a = (uint32_t)imag });
                 cc->pos += 1;
                 state = TAPE_EXPR_OPERAND;
             }

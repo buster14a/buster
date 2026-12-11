@@ -1719,7 +1719,7 @@ static __attribute__((noinline, cold)) void tape_cc_member_mark_underaligned(Tap
 // What a declaration's attributes ask of the declaration itself that clang refuses otherwise (tape_cc_attribute_refusals,
 // #4351): hot beside cold; error, warning, alloc_size, alloc_align and format_arg on anything but a function;
 // unavailable there too, whose use is clang's error where the path asks only a function's call; and the parameters
-// alloc_size, alloc_align and format_arg name (TapeAttributes.integer_params and TapeRareAttributes.string_params).
+// alloc_size, alloc_align and format_arg name (TapeRareAttributes.integer_params and string_params).
 #define BUSTER_TAPE_ATTR_HOT        0x8000000u
 #define BUSTER_TAPE_ATTR_COLD       0x10000000u
 #define BUSTER_TAPE_ATTR_FUNCTION_ALONE 0x20000000u
@@ -1774,11 +1774,11 @@ struct TapeAttributes
                                // any archetype's: the declared function's parameters must have them (#4343)
     uint32_t target;           // 0, or a target attribute's features as the driver read its string (BUSTER_TAPE_TARGET_FEATURES)
     uint32_t target_string;    // and that string's index (Tape.strings) from 1
-    uint32_t integer_params;   // the parameters alloc_size and alloc_align name, a bit each from 0: integers (#4351)
     uint32_t rare;             // 0, or the index from 1 of the attributes' rarer record (TapeRareAttributes, #4252):
-                               // format_arg's parameters, a section, a constructor's or a destructor's priority, no_builtin
+                               // format_arg's, alloc_size's and alloc_align's parameters, a section, a constructor's or
+                               // a destructor's priority, no_builtin
 };
-_Static_assert(sizeof(TapeAttributes) == 48u, "TapeAttributes stays 48 bytes, and TapeSpec 64 (#4252)");
+_Static_assert(sizeof(TapeAttributes) == 44u, "TapeAttributes stays 44 bytes, and TapeSpec 64 (#4252)");
 
 typedef enum TapeAttributeAction
 {
@@ -2602,11 +2602,11 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_indices(TapeCC* cc
         tape_cc_bail(cc, "an alloc_size, alloc_align or format_arg attribute's parameters clang refuses");
     }
     attributes->flags |= BUSTER_TAPE_ATTR_FUNCTION_ALONE | BUSTER_TAPE_ATTR_PARAMETERS;
-    attributes->integer_params |= action == TAPE_ATTRIBUTE_FORMAT_ARG ? 0u : bits;
-    TapeRareAttributes* const rare = action == TAPE_ATTRIBUTE_FORMAT_ARG ? tape_cc_rare_make(cc, attributes) : NULL;
+    TapeRareAttributes* const rare = tape_cc_rare_make(cc, attributes);
     if (rare != NULL)
     {
-        rare->string_params |= bits;
+        rare->integer_params |= action == TAPE_ATTRIBUTE_FORMAT_ARG ? 0u : bits;
+        rare->string_params |= action == TAPE_ATTRIBUTE_FORMAT_ARG ? bits : 0u;
     }
 }
 
@@ -3621,16 +3621,21 @@ struct TapeSpec
     uint8_t own_const;         // the type is a pointer const itself: const on a pointer's typedef, or a typedef or a
                                // name of one (BUSTER_TAPE_VALUE_OWN_CONST, #3820)
     uint8_t auto_type;         // the type is __auto_type's, deduced: a mode or vector_size attribute is clang's error
-    uint32_t named;            // the typedef's name the general reader read as the type (0: none): a member's and a
-                               // typedef's spelling, for __builtin_dump_struct (c_tape_dump.c, #4252)
     uint8_t bitint;            // _BitInt(N)'s N (BUSTER_TAPE_SPEC_BITINT)
     uint8_t half;              // BUSTER_TAPE_SPEC_SMALL's spelling: 1 _Float16, 2 __bf16 (#4252)
+    uint32_t named;            // the typedef's name the general reader read as the type (0: none): a member's and a
+                               // typedef's spelling, for __builtin_dump_struct (c_tape_dump.c, #4252)
     TapeAttributes attributes;
 #if BUSTER_TAPE_DWARF
     uint32_t sugar;            // what a typedef's name or an enum gave: the type as spelled (c_tape_dwarf.c), or 0
     uint32_t dtype;            // the specifiers' type as spelled, once they end
 #endif
 };
+// Every specifier list makes and copies one (#4252): at 72 bytes, with `named` past the header's padding, a plain
+// compile of sqlite3.c ran 0.16 M instructions more.
+#if !BUSTER_TAPE_DWARF
+_Static_assert(sizeof(TapeSpec) == 64u, "TapeSpec stays 64 bytes in the plain units");
+#endif
 
 static inline bool tape_cc_function_specified(const TapeSpec* spec)
 {

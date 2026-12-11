@@ -3873,9 +3873,13 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
     const uint32_t cls = tape_cc_class(cc, type);
     const bool aggregate = cls == TAPE_CLASS_RECORD || cls == TAPE_CLASS_ARRAY;
     const bool chars = tape_cc_is_char_array(cc, type);
-    // A compound literal of the object's type: its list is the object's (#4252, tape_cc_init_compound).
-    uint32_t literal = 0;
-    const bool compound = __builtin_expect(tape_cc_peek(cc, 0) == TAPE_LPAREN, 0) && cls == TAPE_CLASS_RECORD && target->is_static && tape_cc_init_compound(cc, type, &literal);
+    // A compound literal of the object's type: its list is the object's, whose frame closes its parentheses too
+    // (#4252, tape_cc_init_compound; only `( name ) {` is one, so the walk below takes it).
+    uint32_t whole_literal = 0;
+    if (__builtin_expect(tape_cc_peek(cc, 0) == TAPE_LPAREN, 0) && cls == TAPE_CLASS_RECORD && target->is_static)
+    {
+        (void)tape_cc_init_compound(cc, type, &whole_literal);
+    }
     const uint32_t first = tape_cc_peek(cc, 0);
     if (count != NULL)
     {
@@ -3933,6 +3937,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
         TapeInitTrack track = tape_cc_init_track(cc);
         cc->pos += 1;
         tape_cc_init_frame(cc, &frames[0], type, 0, true, !target->is_static);
+        frames[0].literal = (uint8_t)whole_literal;
         // A volatile local's elements are each written once (#4283): those the list leaves out are zeroed at its end.
         const uint32_t volatile_local = (uint32_t)!target->is_static & tape_cc_init_volatile(cc, type);
         if (__builtin_expect(volatile_local != 0, 0))
@@ -4364,10 +4369,6 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
             tape_cc_init_resolve(cc, &track, target, type);
         }
         cc->init_span_count = track.base;
-    }
-    if (__builtin_expect(compound, 0))
-    {
-        tape_cc_init_compound_close(cc, literal);
     }
 }
 
@@ -8974,7 +8975,7 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_refusals(TapeCC* c
     const bool function = (type & BUSTER_TAPE_TYPE_DEPTH) == 0 && tape_cc_class(cc, type) == TAPE_CLASS_FUNCTION && spec->storage != TAPE_STORAGE_TYPEDEF;
     const TapeType* const shape = function ? cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT) : NULL;
     const bool fixed = function && (shape->flags & (BUSTER_TAPE_TYPE_VARIADIC | BUSTER_TAPE_TYPE_OLD_STYLE)) == 0;
-    const uint32_t integers = spec->attributes.integer_params | attributes->integer_params;
+    const uint32_t integers = tape_cc_rare(cc, &spec->attributes)->integer_params | tape_cc_rare(cc, attributes)->integer_params;
     const uint32_t strings = tape_cc_rare(cc, &spec->attributes)->string_params | tape_cc_rare(cc, attributes)->string_params;
     bool valid = (flags & (BUSTER_TAPE_ATTR_HOT | BUSTER_TAPE_ATTR_COLD)) != (BUSTER_TAPE_ATTR_HOT | BUSTER_TAPE_ATTR_COLD) &&
                  (function || (flags & (BUSTER_TAPE_ATTR_FUNCTION_ALONE | BUSTER_TAPE_ATTR_UNAVAILABLE)) == 0);
