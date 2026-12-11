@@ -4932,7 +4932,7 @@ static __attribute__((noinline)) void check_test_programs(CheckTest* test, const
                                                "odd-vector-union-result-47", true, true, 1, 1, NULL, &v4);
         }
         check_test_program_boundary(test, "struct W{unsigned __int128 x:100;};int tested(int n){struct W w;w.x=n;return w.x>1;}", "int128-bit-field-past-8-bytes", true,
-                                    false, 0, 0);
+                                    true, 0, 0);
         // A packed field in 9 bytes lowers, as its first 8 and its ninth (#2999).
         check_test_program_boundary(test,
                                     "struct __attribute__((packed)) P{unsigned char c:4;unsigned long long x:64;};"
