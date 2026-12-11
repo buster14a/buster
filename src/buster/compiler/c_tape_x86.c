@@ -289,7 +289,12 @@ typedef enum TapeStmtControlKind
     TAPE_SC_BLOCK,
     TAPE_SC_IF_THEN,           // chain: the jumps where the condition is false
     TAPE_SC_IF_ELSE,           // chain: the jump over the else arm
-    TAPE_SC_DO_BODY            // top: the body's start
+    TAPE_SC_DO_BODY,           // top: the body's start; chain: its breaks; undo_mark: its continues (c_tape_stmt_loops.c)
+    TAPE_SC_WHILE_HEAD,        // top: the condition's start
+    TAPE_SC_WHILE_BODY,        // top: the condition's start; chain: the false jumps and the breaks
+    TAPE_SC_FOR_INIT,          // undo_mark: the for's scope
+    TAPE_SC_FOR_COND,          // top: the condition's start; undo_mark: the for's scope
+    TAPE_SC_FOR_BODY           // top: the step's start (the condition's without one); chain: the exits; undo_mark: the scope
 } TapeStmtControlKind;
 
 typedef struct TapeStmtControl TapeStmtControl;
@@ -305,7 +310,8 @@ struct TapeStmtControl
 #define BUSTER_TAPE_STMT_EXPR_CONTROLS 16u
 
 // An open statement expression (TAPE_OP_PAREN with token TAPE_SEMI): its scope, the declaration being read, and its
-// open statements (whose conditions are frames of the engine too: TAPE_OP_PAREN with token TAPE_KW_IF or TAPE_KW_DO).
+// open statements (whose conditions are frames of the engine too: TAPE_OP_PAREN with token TAPE_KW_IF, TAPE_KW_DO or
+// TAPE_KW_WHILE, and a for's step TAPE_KW_FOR's).
 typedef struct TapeStmtExpr TapeStmtExpr;
 struct TapeStmtExpr
 {

@@ -8802,10 +8802,10 @@ static __attribute__((noinline)) TapeExprState tape_cc_special(TapeCC* cc, bool 
     BUSTER_TAPE_STREAM_REFUSE(cc, "a compound literal, a statement expression, _Generic, va_arg or their kin");
     TapeOp* const op = cc->otop;
     TapeExprState state = TAPE_EXPR_OPERATOR;
-    if (op->token == TAPE_KW_IF || op->token == TAPE_KW_DO || op->token == TAPE_KW_TYPEOF)
+    if (op->token == TAPE_KW_IF || op->token == TAPE_KW_DO || op->token == TAPE_KW_WHILE || op->token == TAPE_KW_FOR || op->token == TAPE_KW_TYPEOF)
     {
-        // A statement expression's if or do condition, or typeof's operand: its `)` closes it (c_tape_cc.c); a
-        // comma inside it is the comma operator's.
+        // A statement expression's if, do or while condition, a for's step, or typeof's operand: its `)` closes it
+        // (c_tape_cc.c); a comma inside it is the comma operator's.
         if (closing)
         {
             state = tape_cc_stmt_expr_close(cc, op->token);

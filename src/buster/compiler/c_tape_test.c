@@ -3066,6 +3066,50 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "declaration without its body",
     },
     {
+        .name = "a break out of a statement expression to the function's loop",
+        .source = "long run(long x)\n{\n    long s = 0;\n    for (long i = 0; i < x; i++)\n    {\n        s += ({ if (i == 3) break; i; });\n    }\n    return s;\n}\n",
+        .reason = "a break or continue out of a statement expression",
+    },
+    {
+        .name = "a continue out of a statement expression past its own loop",
+        .source = "long run(long x)\n{\n    long s = 0;\n    while (x-- > 0)\n    {\n        s += ({ long t = 0; for (int k = 0; k < 2; k++) t += k; if (t) continue; t; });\n    }\n    return s;\n}\n",
+        .reason = "a break or continue out of a statement expression",
+    },
+    {
+        .name = "an unsequenced modification in a statement expression's for condition (-Wunsequenced)",
+        .source = "long run(long x)\n{\n    return ({ long t = 0; for (long i = 0; i + i++ < x;) t++; t; });\n}\n",
+        .reason = "-Wunsequenced",
+        .loud = true,
+    },
+    {
+        .name = "an unsequenced modification in a statement expression's for step (-Wunsequenced)",
+        .source = "long run(long x)\n{\n    return ({ long t = 0; for (long i = 0; i < x; i = i++ + 1) t++; t; });\n}\n",
+        .reason = "-Wunsequenced",
+        .loud = true,
+    },
+    {
+        .name = "an unsequenced modification in a statement expression's for first clause (-Wunsequenced)",
+        .source = "long run(long x)\n{\n    return ({ long t = 0; for (long i = i++ + i; i < x; i++) t++; t; });\n}\n",
+        .reason = "-Wunsequenced",
+        .loud = true,
+    },
+    {
+        .name = "an unsequenced modification in a statement expression's while condition (-Wunsequenced)",
+        .source = "long run(long x)\n{\n    return ({ long t = 0; while (t + t++ < x) t++; t; });\n}\n",
+        .reason = "-Wunsequenced",
+        .loud = true,
+    },
+    {
+        .name = "a loop in a statement expression whose condition is the constant false",
+        .source = "long run(long x)\n{\n    return ({ long t = x; while (0) t++; t; });\n}\n",
+        .reason = "condition is the constant false",
+    },
+    {
+        .name = "a goto inside a statement expression",
+        .source = "long run(long x)\n{\n    return ({ long t = x; if (t) goto done; t++; done: t; });\n}\n",
+        .reason = "(switch, return, goto, a label, asm)",
+    },
+    {
         .name = "a transparent_union attribute on a struct",
         .source = "struct __attribute__((transparent_union)) s { long* p; };\nlong run(long x)\n{\n    struct s v = { &x };\n    return *v.p;\n}\n",
         .reason = "a transparent_union attribute",
@@ -3256,8 +3300,8 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "static int* p = (int[]){ 1, 2 };\nlong run(long x)\n{\n    return x + p[0];\n}\n",
     },
     {
-        .name = "a for statement inside a statement expression",
-        .source = "long run(long x)\n{\n    return ({ long s = 0; for (long i = 0; i < x; i++) s += i; s; });\n}\n",
+        .name = "a switch statement inside a statement expression (its loops are the path's: tests/tape/stmt-expr-loops/)",
+        .source = "long run(long x)\n{\n    return ({ long s = 0; switch (x) { case 1: s = 2; break; default: s = 3; } s; });\n}\n",
     },
     {
         .name = "an assignment in sizeof's operand (-Wunevaluated-expression)",

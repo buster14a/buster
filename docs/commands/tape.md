@@ -3368,6 +3368,46 @@ call against the first members' plain convention, which is clang's already. A pl
 pointer to one of the unions' parameters, and a function of the unions' parameters through a pointer of the plain
 types. These calls go in registers and on the stack, and through `va_arg` both ways.
 
+## Loops inside statement expressions (#4243)
+
+A statement expression's `while`, `do` and `for` (`c_tape_stmt_loops.c`), with `break` and `continue` that stay
+inside it. The engine that reads a statement expression's statements inside the expression machine keeps a control
+record for each open statement (`TapeStmtControl`); a loop is one more. Its condition and a `for`'s step are frames of
+the engine, as an `if`'s condition is.
+
+- **Before a loop,** the values of the expression around it leave their registers, as before an `if` or a `do`. A call
+  in the loop's body would otherwise spill them on its path, again each time around.
+- **`while (C) S`:** `C`'s start is the loop's top. Its false jumps and the breaks are the exits, and `S` ends with a
+  jump back to the top, where a `continue` jumps too.
+- **`do S while (C);`:** a `break` jumps past `C`, a `continue` to `C`'s start.
+- **`for (I; C; E) S`:** `I` is read as a statement, in the `for`'s own scope.
+  - `C`'s start is the condition's place; its false jumps and the breaks are the exits.
+  - `E` is placed after `C`, behind a jump around it into `S`, and ends with a jump back to `C`.
+  - `S` ends with a jump back to `E` (to `C` where `E` is empty), where a `continue` jumps too.
+
+  No token is read twice. Each turn of such a loop takes one jump more than the statement machine's, which replays
+  `E` after `S`.
+- **`-Wunsequenced`:** the sequence check (`c_tape_sequence.c`) reads each of the loops' clauses as a full expression
+  of its own.
+
+These leave the unit:
+
+- a `break` or `continue` that would leave the statement expression;
+- a loop whose condition is the constant false, whose body clang's code keeps;
+- `goto`, labels, `switch`, `return` and `asm` inside a statement expression.
+
+A statement expression holds no cleanup or variable length array (both leave), so a jump crosses nothing it must undo.
+An empty body after a loop's `)` is warned (`-Wempty-body`) more widely than clang warns it, so that unit leaves too.
+
+`tests/tape/stmt-expr-loops/loops.c`, one of test-tape's programs, runs these loops against clang's value. Its counters
+and sums are the function's own locals, read after the statement expression. It also covers:
+
+- values of the expression around a loop;
+- calls in a loop's body;
+- a `do`'s and a `while`'s `continue`;
+- nested loops and statement expressions;
+- conditions with the comma operator.
+
 ## Contraction (#4451)
 
 Clang's default `-ffp-contract=on` fuses a floating product and the sum or difference it is an operand of (`a * b + c`,

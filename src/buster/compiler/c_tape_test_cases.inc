@@ -8062,3 +8062,9 @@
         .expected = INT64_C(1735568019735171120),
         .source_path = "tests/tape/vector-fills/windows.c",
     },
+    {
+        .name = "while, do and for inside statement expressions, with break and continue, beside the values around them (#4243)",
+        .argument = 5,
+        .expected = INT64_C(1939188954329581090),
+        .source_path = "tests/tape/stmt-expr-loops/loops.c",
+    },
