@@ -3083,9 +3083,15 @@ static uint8_t check_lower_type_facts(const TypeTable* types, TypeId type)
     const bool aggregate = kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION || complex || base == BUSTER_TYPE_FLOAT128 ||
                            check_lower_limb_type(types, type).count != 0 || check_lower_transport_type(types, type);
     const bool address = kind == BUSTER_TYPE_KIND_FUNCTION || type_kind_is_array(kind) || aggregate;
+    // An enum on a _Bool underlying type (#4911) is a 1-bit integer in its class, as a _BitInt(1) is: it takes
+    // the BIT_INT fact, so its conversions extend from one bit (check_lower_bit_int_shift) instead of folding
+    // or converting at the class's byte width.
+    uint32_t underlying_bits = 0;
+    bool underlying_sign = false;
+    const bool one_bit_enum = kind == BUSTER_TYPE_KIND_ENUM && check_action_integer_type(types, base, &underlying_bits, &underlying_sign) && underlying_bits == 1;
     return (aggregate ? BUSTER_CHECK_LOWER_TYPE_AGGREGATE : 0) | (complex ? BUSTER_CHECK_LOWER_TYPE_COMPLEX : 0) | (address ? BUSTER_CHECK_LOWER_TYPE_ADDRESS : 0) |
            (kind == BUSTER_TYPE_KIND_POINTER ? BUSTER_CHECK_LOWER_TYPE_POINTER : 0) | (base == BUSTER_TYPE_BOOL ? BUSTER_CHECK_LOWER_TYPE_BOOL : 0) |
-           (atomic ? BUSTER_CHECK_LOWER_TYPE_ATOMIC : 0) | (kind == BUSTER_TYPE_KIND_BIT_INT ? BUSTER_CHECK_LOWER_TYPE_BIT_INT : 0);
+           (atomic ? BUSTER_CHECK_LOWER_TYPE_ATOMIC : 0) | ((kind == BUSTER_TYPE_KIND_BIT_INT || one_bit_enum) ? BUSTER_CHECK_LOWER_TYPE_BIT_INT : 0);
 }
 
 // The kinds whose types, but the builtins, take their class and facts from the kind alone, as the rules give them: each
@@ -3342,10 +3348,14 @@ static bool check_lower_wide(const CheckLowerWriter* writer, TypeId type)
 static uint32_t check_lower_bit_int_shift(const TypeTable* types, TypeId type)
 {
     const TypeId base = type_unqualified(type_strip_aligned(types, type));
+    const uint32_t kind = type_kind(types, base);
     uint32_t bits = 0;
     bool sign = false;
     uint32_t shift = 0;
-    if (type_kind(types, base) == BUSTER_TYPE_KIND_BIT_INT && check_action_integer_type(types, base, &bits, &sign))
+    // An enum on a _Bool underlying type (#4911) is a 1-bit integer in its class too: its conversions truncate
+    // to that bit (clang's), where the class alone would keep the low byte.
+    if ((kind == BUSTER_TYPE_KIND_BIT_INT || kind == BUSTER_TYPE_KIND_ENUM) && check_action_integer_type(types, base, &bits, &sign) &&
+        (kind == BUSTER_TYPE_KIND_BIT_INT || bits == 1))
     {
         const uint32_t width = bits <= 8 ? 8 : bits <= 16 ? 16 : bits <= 32 ? 32 : bits <= 64 ? 64 : 128;
         shift = width - bits;
@@ -23000,6 +23010,17 @@ static bool check_lower_prepare(CheckLowerShared* shared, CheckProgramLowered* l
         check_lower_classify_types(types, shared->type_count, shared->type_classes, shared->type_facts);
         valid = check_lower_copy_type_facts(types, shared->type_count, shared->type_facts, scratch);
         shared->bit_ints = memchr(types->types.kind, BUSTER_TYPE_KIND_BIT_INT, types->types.count) != NULL;
+        if (!shared->bit_ints)
+        {
+            // A _Bool-underlying enum (#4911) takes the same narrowing (check_lower_bit_int_shift).
+            for (uint32_t i = 0; i < types->types.count && !shared->bit_ints; i += 1)
+            {
+                uint32_t bits = 0;
+                bool sign = false;
+                shared->bit_ints = types->types.kind[i] == BUSTER_TYPE_KIND_ENUM &&
+                                   check_action_integer_type(types, types->types.base[i], &bits, &sign) && bits == 1;
+            }
+        }
         shared->segments = memchr(types->types.kind, BUSTER_TYPE_KIND_QUALIFIED, types->types.count) != NULL && check_lower_segment_types(types);
         shared->twice = check_lower_twice_names(program, shared->twice_names, &shared->twice_tag);
         shared->overloads = input == 0 || program->stream == NULL || input->overload_heads != NULL || program->stream->overload_address_count != 0 ||
