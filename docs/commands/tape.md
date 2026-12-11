@@ -3276,6 +3276,30 @@ an undefined function only there links, as clang's does:
 `test-tape`'s `tape_test_unreached` compiles `tests/tape/unreached/dropped.c` (the shapes clang drops, after which code
 a jump reaches runs) and `kept.c` (eight that clang keeps, each its own undefined name).
 
+## Vector literals filled whole (#3817)
+
+The intrinsic headers write `_mm512_setzero_si512` as `(__m512i)(__v8di){0, 0, 0, 0, 0, 0, 0, 0}` and
+`_mm512_set1_epi32` as a list of sixteen `__s`; the compiler's own sources call those sets about 5,650 times. A compound
+literal's object was zeroed and then given each element, a store each (`_mm512_set1_epi32` 41 instructions).
+`tape_cc_vector_fill` looks at a vector's list at its `{` first:
+
+- **Zeros**: every listed element a zero constant (`0`, `0LL`, `'\0'`, `0.0f`, `0.0`; fewer than the vector's elements
+  too). At 32 bytes with AVX, and at 64 with AVX-512F, VEX's `vpxor` of a register and one store fill it; otherwise
+  the zero stores as before. Either way no element is stored.
+- **One name**: the same name listed once for each element, an automatic object (in its slot, or a home's register,
+  #3820) of the element's own type, const or not; not volatile, static, global, another type's (whose elements
+  convert) or parenthesized. Its object is broadcast and stored: `vpbroadcastb`, `w`, `d` or `q` from memory with VEX at
+  16 and 32 bytes (AVX2) and EVEX at 64 (AVX-512F, and AVX-512BW for bytes and words); a home's register by EVEX's
+  form of a general register (with AVX-512VL below 64 bytes), or where only AVX2 is there by `vmovd` or `vmovq` and
+  VEX's broadcast of the vector register. Where the function's features have neither, its elements are stored.
+
+The list's names are read as its elements would be (`BUSTER_TAPE_WALL_NAME`: -Wall's uses, `-Wuninitialized`), and its
+`}` is then the operand state's next token: `tape_cc_operand_slow` hands it to `tape_cc_compound_filled`, which ends the
+literal as its elements' end does (its value, a vector clang may know). Any other list (a lane short, two names, a zero
+among names) is the elements' as before. `tests/tape/selfhost/vector-fills.c` runs by the driver at x86-64-v4, -v3 and
+-v2; `tests/tape/vector-fills/windows.c`, one of `test-tape`'s programs, has lists of 64 zeros and of 64 names read
+ahead across the windows' edges (without AVX: zero stores, and the names' elements stored).
+
 ## Contraction (#4451)
 
 Clang's default `-ffp-contract=on` fuses a floating product and the sum or difference it is an operand of (`a * b + c`,

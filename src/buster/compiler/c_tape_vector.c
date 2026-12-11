@@ -509,6 +509,135 @@ static void tape_v_ones(TapeCC* cc, uint32_t reg, uint32_t bytes)
     }
 }
 
+// The function's features hold `needs` (BUSTER_C_TAPE_FEATURE_*): a choice between two forms of code, where
+// tape_cc_target_lacks would leave.
+static bool tape_cc_target_holds(TapeCC* cc, uint32_t needs)
+{
+    if ((cc->function_features & BUSTER_C_TAPE_FEATURE_READ) == 0)
+    {
+        cc->function_features = tape_cc_target_unit(cc);
+    }
+    return (needs & ~cc->function_features) == 0;
+}
+
+// Whether a token is a zero constant: an int's `0`, or a number's whose bits are a zero of its own type (0LL, 0.0f;
+// a long double's spelling is its consumer's).
+static bool tape_cc_token_zero(const TapeCC* cc, uint32_t kind, uint32_t data)
+{
+    const bool number = kind == TAPE_NUMBER && cc->tape->numbers[data].bits == 0 && cc->tape->numbers[data].type <= TAPE_NUMBER_DOUBLE;
+    return (BUSTER_TAPE_KIND_INT(kind) && data == 0) || number;
+}
+
+// A vector's compound literal at its `{` (#3817), as the intrinsic headers write _mm512_setzero_si512 and
+// _mm512_set1_epi32: every element listed `0` (and those not listed zeros), or one name, an automatic object of the
+// element's own type that isn't volatile, listed once for each element. Its object `place` is filled whole: a zeroed
+// register stored (VEX's vpxor, at 32 bytes with AVX, at 64 with AVX-512F; plain zero stores otherwise), or the
+// name's object broadcast from memory and stored (vpbroadcastb/w/d/q, VEX's at 16 and 32 bytes with AVX2, EVEX's at 64
+// with AVX-512F, and AVX-512BW for bytes and words). The offset of its `}` from the `{`, the list read; 0 where the
+// literal is none of these, or the broadcast's features are missing (its elements are stored one by one).
+static __attribute__((noinline, cold)) uint32_t tape_cc_vector_fill(TapeCC* cc, uint32_t type, const TapeValue* place)
+{
+    const uint32_t element = tape_cc_vector_element(cc, type);
+    const uint32_t element_bytes = tape_cc_size(cc, element);
+    const uint32_t bytes = tape_cc_size(cc, type);
+    const uint32_t lanes = element_bytes != 0 ? bytes / element_bytes : 0u;
+    const uint32_t first = tape_cc_peek(cc, 1);
+    const uint32_t name = first == TAPE_IDENT ? cc->data[cc->pos + 1u] : 0u;
+    const bool zeros = tape_cc_token_zero(cc, first, cc->data[cc->pos + 1u]);
+    uint32_t outer;
+    uint32_t start;
+    uint32_t count = 0;
+    uint32_t ahead = 1;
+    uint32_t close = 0;
+    bool reading = (zeros || first == TAPE_IDENT) && lanes != 0 && (bytes == 16u || bytes == 32u || bytes == 64u);
+    BUSTER_TAPE_HOLD_BEGIN(cc, start, outer);
+    while (reading)
+    {
+        // An element, then `,` or `}` (`, }` too).
+        const uint32_t kind = tape_cc_peek(cc, ahead);
+        const uint32_t data = cc->data[cc->pos + ahead];
+        const bool same = zeros ? tape_cc_token_zero(cc, kind, data) : kind == TAPE_IDENT && data == name;
+        const uint32_t after = same ? tape_cc_peek(cc, ahead + 1u) : TAPE_EOF;
+        const uint32_t ending = after == TAPE_COMMA ? tape_cc_peek(cc, ahead + 2u) : after;
+        count += 1;
+        close = ending == TAPE_RBRACE ? ahead + 1u + (uint32_t)(after == TAPE_COMMA) : 0u;
+        reading = same && count < lanes && after == TAPE_COMMA && ending != TAPE_RBRACE;
+        ahead += 2;
+    }
+    BUSTER_TAPE_HOLD_END(cc, start, outer);
+    const TapeValue* const binding = cc->bindings + name;
+    const bool splat = !zeros && close != 0 && count == lanes && binding->kind == TAPE_VALUE_LOCAL && (binding->type & ~BUSTER_TAPE_TYPE_CONST) == element;
+    // (A home's object is its register, #3820: EVEX broadcasts a general register; VEX's take a vector register's.)
+    const bool home = binding->reg != TAPE_RBP;
+    const uint32_t narrow = element_bytes <= 2u ? BUSTER_C_TAPE_FEATURE_AVX512BW : 0u;
+    const bool evex = splat && tape_cc_target_holds(cc, BUSTER_C_TAPE_FEATURE_AVX512F | narrow | (bytes != 64u ? BUSTER_C_TAPE_FEATURE_AVX512VL : 0u)) && (bytes == 64u || home);
+    const bool vex = splat && !evex && bytes != 64u && tape_cc_target_holds(cc, BUSTER_C_TAPE_FEATURE_AVX2);
+    if (zeros && close != 0)
+    {
+        if (bytes != 16u && tape_cc_target_holds(cc, bytes == 64u ? BUSTER_C_TAPE_FEATURE_AVX512F : BUSTER_C_TAPE_FEATURE_AVX))
+        {
+            const uint32_t reg = tape_cc_xmm_alloc(cc);
+            TapeValue to = *place;
+            tape_v_emit(cc, TAPE_V_OP(1, 1, 0, 0xef), TAPE_V_VEX, 16, reg, reg, reg, 0, false, TAPE_V_NO_IMM);
+            tape_v_move(cc, reg, bytes, true, &to);
+            cc->xmm_free |= 1u << reg;
+        }
+        else
+        {
+            tape_cc_zero(cc, place, bytes);
+        }
+    }
+    else if (evex || vex)
+    {
+        // vpbroadcastb, w, d and q (map 0F38, 66): of memory or a vector register 78, 79, 58 and 59 (EVEX's q W1), of
+        // a general register 7A, 7B and 7C (q W1), EVEX's alone. VEX's of a home take the register's bits by vmovd or
+        // vmovq first.
+        static const uint8_t vector_opcodes[9] = { [1] = 0x78, [2] = 0x79, [4] = 0x58, [8] = 0x59 };
+        static const uint8_t general_opcodes[9] = { [1] = 0x7a, [2] = 0x7b, [4] = 0x7c, [8] = 0x7c };
+        const uint32_t quad = (uint32_t)(element_bytes == 8u);
+        const uint32_t reg = tape_cc_xmm_alloc(cc);
+        TapeValue to = *place;
+        if (!home)
+        {
+            const uint32_t encoding = evex ? (uint32_t)TAPE_V_EVEX : (uint32_t)TAPE_V_VEX;
+            tape_v_emit(cc, TAPE_V_OP(2, 1, quad & (uint32_t)evex, vector_opcodes[element_bytes & 15u]), encoding, bytes, reg, 0, TAPE_V_MEMORY | 0x80u | TAPE_RBP, 0, false, TAPE_V_NO_IMM);
+            tape_x_imm32(cc, binding->disp);
+        }
+        else if (evex)
+        {
+            tape_v_emit(cc, TAPE_V_OP(2, 1, quad, general_opcodes[element_bytes & 15u]), TAPE_V_EVEX, bytes, reg, 0, binding->reg, 0, false, TAPE_V_NO_IMM);
+        }
+        else
+        {
+            tape_v_emit(cc, TAPE_V_OP(1, 1, quad, 0x6e), TAPE_V_VEX, 16, reg, 0, binding->reg, 0, false, TAPE_V_NO_IMM);
+            tape_v_emit(cc, TAPE_V_OP(2, 1, 0, vector_opcodes[element_bytes & 15u]), TAPE_V_VEX, bytes, reg, 0, reg, 0, false, TAPE_V_NO_IMM);
+        }
+        tape_v_move(cc, reg, bytes, true, &to);
+        cc->xmm_free |= 1u << reg;
+    }
+    else
+    {
+        close = 0;
+    }
+    return close;
+}
+
+// A literal tape_cc_vector_fill filled: its list's names are read, as its elements' would be (-Wall's counts of
+// uses), its `}` the current token, and its value is made there (tape_cc_compound_filled).
+static __attribute__((noinline, cold)) void tape_cc_vector_fill_names(TapeCC* cc, uint32_t close)
+{
+    const uint32_t brace = cc->pos - 1u;
+    for (uint32_t ahead = 1; ahead < close; ahead += 2)
+    {
+        if (cc->kinds[brace + ahead] == TAPE_IDENT)
+        {
+            BUSTER_TAPE_WALL_NAME(cc, cc->kinds + brace + ahead, cc->data + brace + ahead);
+        }
+    }
+    cc->last = 0;
+    cc->pos = brace + close;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Operators.
 

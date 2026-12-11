@@ -8056,3 +8056,9 @@
         .expected = 45,
         .source_path = "tests/tape/nested-macros/deep-id.c",
     },
+    {
+        .name = "vector literals' lists of 64 zeros or names read ahead across the windows' edges, filled or stored by element (#3817)",
+        .argument = 5,
+        .expected = INT64_C(1735568019735171120),
+        .source_path = "tests/tape/vector-fills/windows.c",
+    },
