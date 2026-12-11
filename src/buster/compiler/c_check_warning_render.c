@@ -3080,6 +3080,8 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
         case CHECK_WARNING_EVENT_RETURN_POINTERS:
         case CHECK_WARNING_EVENT_SENTINEL_VARIADIC:
         case CHECK_WARNING_EVENT_UNUSED_RESULT_NO_RETURN:
+        case CHECK_WARNING_EVENT_NODISCARD_TYPEDEF:
+        case CHECK_WARNING_EVENT_NODISCARD_SUBJECT_FUNCTION:
         case CHECK_WARNING_EVENT_ATTRIBUTE_SIGNATURE_IGNORED:
         case CHECK_WARNING_EVENT_RETURN_POINTERS_REFERENCES:
         case CHECK_WARNING_EVENT_ARGUMENT_UNSUPPORTED:
@@ -3264,6 +3266,11 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
                                             "'%.*s%s%.*s' attribute only supported for variadic functions" :
                                         event->kind == CHECK_WARNING_EVENT_UNUSED_RESULT_NO_RETURN ?
                                             "attribute '%.*s%s%.*s' cannot be applied to functions without return value" :
+                                        event->kind == CHECK_WARNING_EVENT_NODISCARD_TYPEDEF ?
+                                            "'[[%.*s%s%.*s]]' attribute ignored when applied to a typedef; consider using '__attribute__((warn_unused_result))' or "
+                                            "'[[clang::warn_unused_result]]' instead" :
+                                        event->kind == CHECK_WARNING_EVENT_NODISCARD_SUBJECT_FUNCTION ?
+                                            "'%.*s%s%.*s' attribute only applies to functions, classes, or enumerations" :
                                         "'%.*s%s%.*s' attribute ignored",
                                         (int)scope.length, scope.pointer, scope.length != 0 ? "::" : "", (int)attribute.length, attribute.pointer);
             break;

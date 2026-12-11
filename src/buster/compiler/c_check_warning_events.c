@@ -785,6 +785,12 @@ typedef enum CheckWarningEventKind
     // A warn_unused_result attribute on a function without a return value (#4744, check_input_attribute_subjects):
     // "attribute 'warn_unused_result' cannot be applied to functions without return value", at the attribute.
     CHECK_WARNING_EVENT_UNUSED_RESULT_NO_RETURN,
+    // A bracketed nodiscard/warn_unused_result on a typedef (#4903, check_input_attribute_subjects): "'[[nodiscard]]'
+    // attribute ignored when applied to a typedef; consider using ... instead", at the attribute as written.
+    CHECK_WARNING_EVENT_NODISCARD_TYPEDEF,
+    // Either spelling on a function-pointer variable, parameter or field (#4903): "'nodiscard' attribute only
+    // applies to functions, classes, or enumerations", at the attribute.
+    CHECK_WARNING_EVENT_NODISCARD_SUBJECT_FUNCTION,
     // A const or volatile qualifier on a function type (#4744, -Wignored-qualifiers): at the qualifier, completing at
     // its specifiers' end, with payload as CHECK_WARNING_ID_IGNORED_QUALIFIERS's.
     CHECK_WARNING_EVENT_IGNORED_FUNCTION_QUALIFIER,

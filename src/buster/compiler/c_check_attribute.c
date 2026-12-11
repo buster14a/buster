@@ -11791,10 +11791,34 @@ static bool check_input_attribute_subjects_ordered(CheckInputReader* reader, Che
                 attribute->subject_ignored = true;
             }
         }
-        // warn_unused_result on a function without a return value (#4744): its handler's warning, which ignores it.
-        // GNU's spelling alone: clang's unknown-attribute and type-position warnings word the others.
-        if (valid && attribute->kind == CHECK_ATTRIBUTE_WARN_UNUSED_RESULT && !attribute->standard && !attribute->ignored && !attribute->subject_ignored &&
-            type != 0 && check_input_attribute_equal(check_input_attribute_name(reader, attribute->name), "warn_unused_result"))
+        // nodiscard/warn_unused_result where clang ignores it on the subject (#4903): the bracketed spellings on a
+        // typedef (GNU's applies there), and either spelling on a function-pointer variable, parameter or field.
+        if (valid && attribute->kind == CHECK_ATTRIBUTE_WARN_UNUSED_RESULT && !attribute->ignored && !attribute->subject_ignored && type != 0)
+        {
+            if (attribute->standard && (subjects & BUSTER_CHECK_SUBJECT_TYPEDEF) != 0)
+            {
+                check_input_attribute_named_event(reader, attribute, CHECK_WARNING_ID_IGNORED_ATTRIBUTES, CHECK_WARNING_EVENT_NODISCARD_TYPEDEF);
+                attribute->ignored = true;
+                attribute->subject_ignored = true;
+            }
+            else if ((subjects & (BUSTER_CHECK_SUBJECT_VARIABLE | BUSTER_CHECK_SUBJECT_PARAMETER | BUSTER_CHECK_SUBJECT_FIELD)) != 0)
+            {
+                TypeId pointed = type_strip_aligned(reader->types, type);
+                while (pointed != 0 && type_kind(reader->types, pointed) == BUSTER_TYPE_KIND_POINTER)
+                {
+                    pointed = type_strip_aligned(reader->types, reader->types->types.base[type_index(pointed)]);
+                }
+                if (pointed != 0 && type_kind(reader->types, pointed) == BUSTER_TYPE_KIND_FUNCTION)
+                {
+                    check_input_attribute_named_event(reader, attribute, CHECK_WARNING_ID_IGNORED_ATTRIBUTES, CHECK_WARNING_EVENT_NODISCARD_SUBJECT_FUNCTION);
+                    attribute->ignored = true;
+                    attribute->subject_ignored = true;
+                }
+            }
+        }
+        // warn_unused_result on a function without a return value (#4744): its handler's warning, which ignores it,
+        // in any spelling (the bracketed ones word it with their own name, #4903).
+        if (valid && attribute->kind == CHECK_ATTRIBUTE_WARN_UNUSED_RESULT && !attribute->ignored && !attribute->subject_ignored && type != 0)
         {
             TypeId function = type_strip_aligned(reader->types, type);
             while (function != 0 && type_kind(reader->types, function) == BUSTER_TYPE_KIND_POINTER)
