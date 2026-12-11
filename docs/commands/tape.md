@@ -2771,7 +2771,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
   plain units' `TapeMember.pad`) over its declarator's pointers and arrays; a typedef's link to the typedef its
   specifiers named (a plain unit's typedef binding's `sym`) gives `size_t`'s `%zu` through `typedef size_t usize`. A
   floating member, an unnamed record, a member spelled by its enum's tag or of a function pointer's type, another
-  argument, and the `-g` and stream variants leave. `tests/tape/selfhost/dump-struct.c` runs by the driver.
+  argument, a printer that doesn't take clang's calls (`tape_dump_printer_takes`: a prototyped variadic function whose
+  fixed parameters are the rest's types, a pointer to void's an object pointer or a null constant, then the format's
+  pointer to char or void; `tests/checker/generic-builtins/0186.c` to `0189.c` are clang's errors), and the `-g` and
+  stream variants leave. `tests/tape/selfhost/dump-struct.c` runs by the driver.
 - **`_BitInt(N)`** (#4252, part 16: `c_builtin_test.c`'s overflow oracle, `T destination;` of each width from 1 to
   128 into which `__builtin_*_overflow` writes, in `main_unit_types.c`; `c_tape_bitint.c`): `_BitInt ( N )` with N an
   integer's constant from 1 to 128 (2 for a signed one), a type of its own (`TAPE_TYPE_BITINT`, `TapeType.bit_width`

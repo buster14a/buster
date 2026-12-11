@@ -562,6 +562,36 @@ static int32_t tape_dump_keep(TapeCC* cc, TapeValue* v)
     return slot;
 }
 
+// Whether the printer (`printer`, a function's designator or a pointer to one) takes the calls clang makes of it,
+// printer(rest..., format, operands...) (#4252: tests/checker/generic-builtins/0186.c to 0189.c, clang's errors): a
+// prototyped variadic function whose fixed parameters are the rest's, each of its argument's very type (an object
+// pointer for a pointer to void, a null pointer constant for any pointer), and then the format's, a pointer to char or
+// to void. Any other leaves for the full pipeline, which says what clang says.
+static bool tape_dump_printer_takes(TapeCC* cc, const TapeValue* printer, const TapeValue* rest, uint32_t rest_count)
+{
+    const uint32_t cls = tape_cc_class(cc, printer->type);
+    const uint32_t function_type = cls == TAPE_CLASS_FUNCTION ? printer->type : (cls == TAPE_CLASS_PTR ? tape_cc_pointee(cc, printer->type) : BUSTER_TAPE_T_VOID);
+    const TapeType* const function = cc->types + (tape_cc_unqualified(function_type) >> BUSTER_TAPE_TYPE_SHIFT);
+    bool takes = (function_type & BUSTER_TAPE_TYPE_DEPTH) == 0 && function->kind == TAPE_TYPE_FUNCTION && (function->flags & BUSTER_TAPE_TYPE_VARIADIC) != 0 &&
+                 (function->flags & BUSTER_TAPE_TYPE_OLD_STYLE) == 0 && function->count == rest_count + 1u;
+    for (uint32_t r = 0; takes && r < rest_count; r += 1)
+    {
+        const uint32_t parameter = tape_cc_unqualified(cc->params[function->first + r]);
+        const uint32_t argument = tape_cc_unqualified(rest[r].type);
+        const bool void_pointer = tape_cc_is_pointer(parameter) && tape_cc_unqualified(tape_cc_pointee(cc, parameter)) == BUSTER_TAPE_T_VOID;
+        const bool object_pointer = tape_cc_is_pointer(argument) && tape_cc_class(cc, tape_cc_pointee(cc, argument)) != TAPE_CLASS_FUNCTION;
+        const bool null = rest[r].kind == TAPE_VALUE_IMM && rest[r].imm == 0 && tape_class_in(tape_cc_class(cc, argument), BUSTER_TAPE_CLASSES_INTEGER);
+        takes = parameter == argument || (void_pointer && object_pointer) || (tape_cc_is_pointer(parameter) && null);
+    }
+    if (takes)
+    {
+        const uint32_t format = tape_cc_unqualified(cc->params[function->first + rest_count]);
+        const uint32_t pointee = tape_cc_is_pointer(format) ? tape_cc_unqualified(tape_cc_pointee(cc, format)) : BUSTER_TAPE_T_INT;
+        takes = pointee == BUSTER_TAPE_T_VOID || pointee == BUSTER_TAPE_TYPE(TAPE_BASIC_CHAR);
+    }
+    return takes;
+}
+
 // __builtin_dump_struct(p, printer, rest...) (c_tape_builtins.c's late call; `scan` tape_cc_dump_scan's answer): the
 // record's lines, a call each, by an explicit stack of the records being dumped.
 static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_dump_struct(TapeCC* cc, TapeValue* args, uint32_t argc, uint32_t scan)
@@ -597,6 +627,10 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_dump_struct(Tap
     if (cc->bail == NULL && !tape_dump_record_name(cc, tape_cc_unqualified(record_type), header, &header_length))
     {
         tape_cc_bail(cc, "a __builtin_dump_struct of an unnamed record, whose name the path doesn't spell");
+    }
+    if (cc->bail == NULL && !tape_dump_printer_takes(cc, args + 1, args + 2, argc - 2u))
+    {
+        tape_cc_bail(cc, "a __builtin_dump_struct whose printer doesn't take its calls as clang makes them (clang's error)");
     }
     if (cc->bail == NULL)
     {
