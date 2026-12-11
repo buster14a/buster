@@ -1449,11 +1449,34 @@ static bool tape_asm_blank(TapeCC* cc, const TapeAsm* statement)
     return blank;
 }
 
+// A naked function's first asm statement (#4252, tape_cc_naked_begin), at its `asm`: the prologue's code and the
+// parameters' stores taken back, and the body's identifiers to its closing brace (asm statements alone, which hold no
+// brace) read, now that the parameters are bound: one bound to a local is a parameter's, clang's error wherever it is
+// (an operand, sizeof, __builtin_constant_p).
+static __attribute__((noinline, cold)) void tape_cc_asm_naked_first(TapeCC* cc)
+{
+    cc->cp = cc->text + cc->naked_start;
+    cc->naked_rewind = 0;
+    bool named = false;
+    for (uint32_t ahead = 0; tape_cc_peek(cc, ahead) != TAPE_RBRACE && tape_cc_peek(cc, ahead) != TAPE_EOF; ahead += 1u)
+    {
+        named = named || (cc->kinds[cc->pos + ahead] == TAPE_IDENT && cc->bindings[cc->data[cc->pos + ahead]].kind == TAPE_VALUE_LOCAL);
+    }
+    if (named)
+    {
+        tape_cc_bail(cc, "a naked function's parameter named in its body (clang's error)");
+    }
+}
+
 // The asm statement at the current token (`asm`), to the token after its `)`.
 static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
 {
     TapeAsm statement;
     memset(&statement, 0, sizeof(statement));
+    if (cc->naked_rewind != 0)
+    {
+        tape_cc_asm_naked_first(cc);
+    }
     cc->pos += 1;
     bool is_goto = false;
     while (tape_cc_peek(cc, 0) == TAPE_KW_VOLATILE || tape_cc_peek(cc, 0) == TAPE_KW_INLINE || tape_cc_peek(cc, 0) == TAPE_KW_GOTO)
@@ -1527,6 +1550,20 @@ static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
         ok = false;
     }
     cc->pos += ok;
+    if (ok && (cc->frame_rare & 4u) != 0)
+    {
+        // A naked function's (#4252): each operand an integer constant. A register's is loaded or stored around the
+        // template (and a blank template's isn't, where clang's is, for the next statement to read), a global's memory
+        // through a register, and a local's memory, a parameter's, is the frame's, which a naked function hasn't.
+        for (uint32_t i = 0; i < statement.count; i += 1)
+        {
+            ok = ok && statement.operands[i].kind == TAPE_ASM_CONSTANT;
+        }
+        if (!ok)
+        {
+            tape_cc_bail(cc, "a naked function's asm operand that isn't an integer constant");
+        }
+    }
     // An output stored where it is (a local) keeps the outputs' order only where every output before it is one too:
     // two outputs may name one object, and the later one's value is the object's after the statement.
     bool leading = true;
@@ -1605,6 +1642,7 @@ static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
             uint8_t* const start = cc->cp;
             memcpy(cc->cp, bytes, code.size);
             cc->cp += code.size;
+            cc->naked_bytes += code.size;
             tape_asm_finish(cc, &statement);
             if (statement.label_count != 0)
             {

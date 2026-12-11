@@ -343,6 +343,15 @@ enum
     // A switch on a constant integer condition that no case matches and that has no default (#4744): on by
     // default, in no group (clang's -Wno-switch does not turn it off, -w and -Wno-everything do).
     CHECK_WARNING_ID_NO_CASE_MATCHING_SWITCH,
+    // A call of a function declared with the warning attribute (#4744, clang's DiagnoseAttribute): -Wattribute-warning,
+    // on by default, given only where an object is emitted.
+    CHECK_WARNING_ID_ATTRIBUTE_WARNING,
+    // A const or volatile qualifier on a function type, which clang drops (#4744): each qualifier, at its token, with
+    // payload.first_type the function type, payload.name the qualifier's canonical name and payload.data the typedef
+    // declaration that spells it.
+    CHECK_WARNING_ID_IGNORED_QUALIFIERS,
+    // A hosted main declared _Noreturn (#4744): -Wmain, on by default.
+    CHECK_WARNING_ID_MAIN_NORETURN,
     CHECK_WARNING_ID_COUNT,
 };
 
@@ -649,6 +658,19 @@ typedef enum CheckWarningEventKind
     // A C23 attribute list before C23 (#2409, CHECK_WARNING_ID_C23_ATTRIBUTES): -Wc23-extensions' "[[]] attributes are a
     // C23 extension", at its first `[`, as clang's parser gives it (ext_c_attributes).
     CHECK_WARNING_EVENT_C23_ATTRIBUTES,
+    // A _Static_assert with no message before C23 (#4744, CHECK_WARNING_ID_C23_PARAMETER's option): -Wc23-extensions'
+    // "'_Static_assert' with no message is a C23 extension", at its `)`, with a fix-it inserting `, ""`.
+    CHECK_WARNING_EVENT_STATIC_ASSERT_NO_MESSAGE,
+    // A declaration after a label, a case or a default before C23 (#4744): -Wc23-extensions' "label followed by a
+    // declaration is a C23 extension", at the declaration's first token.
+    CHECK_WARNING_EVENT_LABEL_DECLARATION,
+    // A label, case or default at a compound statement's end before C23 (#4744): -Wc23-extensions' "label at end of
+    // compound statement is a C23 extension", at its `}`.
+    CHECK_WARNING_EVENT_LABEL_AT_END,
+    // A const or volatile qualifier beside a typedef name of function type (#4744): "'const' qualifier on function
+    // type 'F' (aka 'int (void)') has no effect and is a Clang extension", at the qualifier; payload.first_type the
+    // function type, payload.data the typedef's declaration token, payload.token the name's use token.
+    CHECK_WARNING_EVENT_QUALIFIED_FUNCTION_TYPE,
     // A struct's or union's definition without named members (#2409), at its keyword: payload.data's bit 0 a union's, bit 1
     // one with members (unnamed bit-fields), "struct without named members is a GNU extension", else "empty struct is a GNU
     // extension".
@@ -745,6 +767,8 @@ typedef enum CheckWarningEventKind
     CHECK_WARNING_EVENT_MAIN_RETURN_TYPE,
     CHECK_WARNING_EVENT_MAIN_STATIC,
     CHECK_WARNING_EVENT_MAIN_VARIADIC,
+    // A hosted main declared _Noreturn (#4744), at the keyword, with a CHECK_WARNING_NOTE_MAIN_NORETURN at it.
+    CHECK_WARNING_EVENT_MAIN_NORETURN,
     CHECK_WARNING_EVENT_MAIN_ONE_PARAMETER,
     CHECK_WARNING_EVENT_MAIN_VARIABLE,
     // A K&R definition's parameter, at its declaration list's declarator, which merges with a library builtin's prototype
@@ -755,6 +779,18 @@ typedef enum CheckWarningEventKind
     // A scalar sub-object's one value in braces of its own (#4531, clang's warn_braces_around_init), at its `{`, the
     // braces its range.
     CHECK_WARNING_EVENT_BRACED_SCALAR_INIT,
+    // A call of a function declared with the warning attribute (#4744), at the callee: payload.name the callee's
+    // name, payload.token its message's string token.
+    CHECK_WARNING_EVENT_ATTRIBUTE_WARNING,
+    // A sentinel attribute on a function that is not variadic (#4744, check_input_attribute_subjects): "'sentinel'
+    // attribute only supported for variadic functions", at the attribute, named as CHECK_WARNING_EVENT_RETURN_POINTERS's.
+    CHECK_WARNING_EVENT_SENTINEL_VARIADIC,
+    // A warn_unused_result attribute on a function without a return value (#4744, check_input_attribute_subjects):
+    // "attribute 'warn_unused_result' cannot be applied to functions without return value", at the attribute.
+    CHECK_WARNING_EVENT_UNUSED_RESULT_NO_RETURN,
+    // A const or volatile qualifier on a function type (#4744, -Wignored-qualifiers): at the qualifier, completing at
+    // its specifiers' end, with payload as CHECK_WARNING_ID_IGNORED_QUALIFIERS's.
+    CHECK_WARNING_EVENT_IGNORED_FUNCTION_QUALIFIER,
     CHECK_WARNING_EVENT_KIND_COUNT,
 } CheckWarningEventKind;
 
@@ -869,6 +905,8 @@ typedef enum CheckWarningNoteKind
     CHECK_WARNING_NOTE_ABSOLUTE_HEADER,
     CHECK_WARNING_NOTE_LOGICAL_OP_PARENTHESES,
     CHECK_WARNING_NOTE_MAIN_RETURN_TYPE,
+    // A hosted main declared _Noreturn's keyword (#4744): "remove '_Noreturn'", its fix-it deleting the keyword.
+    CHECK_WARNING_NOTE_MAIN_NORETURN,
     // A library function's builtin declaration, spelled with its prototype (payload.first_type), for an incompatible
     // redeclaration (#4383): "'X' is a builtin with type T".
     CHECK_WARNING_NOTE_LIBRARY_BUILTIN,

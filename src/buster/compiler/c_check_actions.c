@@ -457,9 +457,11 @@ static bool check_vector_assignable(const TypeTable* table, TypeId destination, 
 static void check_vector_convert(CheckValue* value, TypeId destination);
 static bool check_vector_action(TypeTable* table, const CheckAction* action, CheckActionResult* result);
 
+// (Without a conditional of a 128-bit constant arm, which the tape path leaves to the full pipeline: #4252's bootstrap.
+// A width of 128 shifts by 0 and takes every bit from its own term.)
 static unsigned __int128 check_action_mask(uint32_t width)
 {
-    return width == 128 ? ~(unsigned __int128)0 : ((unsigned __int128)1 << width) - 1;
+    return (((unsigned __int128)1 << (width & 127u)) - 1) | -(unsigned __int128)(width >= 128);
 }
 
 static uint8_t check_action_kind(const TypeTable* table, TypeId type)
