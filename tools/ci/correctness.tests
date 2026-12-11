@@ -127,11 +127,12 @@ grep -q "^test-sqlite: 9 of SQLite's CLI tests and 5 scripts: every build agrees
 grep -q "^test-sqlite: --tape's sqlite3.c: the tape path's object$" "$directory/good.txt"
 grep -q "^test-sqlite: --tape's shell.c: the tape path left it (its object is another path's)$" "$directory/good.txt"
 grep -q "^test-sqlite: --tape-pipe's sqlite3.c: --tape's object, piped (" "$directory/good.txt"
-# The tape path's build must have that path's sqlite3.c: one it leaves (a case range here, which the other builds
-# compile) fails the command there, where a build that fell to the full pipeline would be Tier 0's a second time.
+# The tape path's build must have that path's sqlite3.c: one it leaves (a case range of more than 64 values here, which
+# the other builds compile) fails the command there, where a build that fell to the full pipeline would be Tier 0's a
+# second time.
 mkdir "$directory/left sqlite"
 printf 'int main(void) { return 0; }\n' > "$directory/left sqlite/shell.c"
-printf 'int left(int x) { switch (x) { case 1 ... 3: return 1; default: return 0; } }\n' > "$directory/left sqlite/sqlite3.c"
+printf 'int left(int x) { switch (x) { case 1 ... 99: return 1; default: return 0; } }\n' > "$directory/left sqlite/sqlite3.c"
 if timeout 60 "$BUSTER_COMPILER" test-sqlite --clang clang --sqlite "$directory/left sqlite" --tests "$directory/sqlite tests" --scripts "$directory/sqlite scripts" \
     --directory "$directory" > "$directory/left.txt" 2>&1; then exit 1; fi
 grep -q "^test-sqlite: --tape's sqlite3.c: the tape path left it (FAILED" "$directory/left.txt"
@@ -139,7 +140,7 @@ grep -q "^test-sqlite: --tape's shell: FAILED$" "$directory/left.txt"
 grep -q "^test-sqlite: --tier1's shell: built$" "$directory/left.txt"
 # And a shell.c it leaves, the same way.
 mkdir "$directory/left shell"
-printf 'int left(int x) { switch (x) { case 1 ... 3: return 1; default: return 0; } }\nint main(void) { return left(0); }\n' > "$directory/left shell/shell.c"
+printf 'int left(int x) { switch (x) { case 1 ... 99: return 1; default: return 0; } }\nint main(void) { return left(0); }\n' > "$directory/left shell/shell.c"
 printf 'int value(int x) { return x + 1; }\n' > "$directory/left shell/sqlite3.c"
 if timeout 60 "$BUSTER_COMPILER" test-sqlite --clang clang --sqlite "$directory/left shell" --tests "$directory/sqlite tests" --scripts "$directory/sqlite scripts" \
     --directory "$directory" > "$directory/left-shell.txt" 2>&1; then exit 1; fi
@@ -168,18 +169,19 @@ grep -q "^test-sqlite: --tape's shell: FAILED$" "$directory/fault.txt"
 # The harness's own cases for the tape path's build run first, on a stand-in tree that needs no Tcl
 # (tests/sqlite/testfixture-stand-in: its configure writes a Makefile that compiles one file to an object and then
 # compiles and links the others with it in one command, as SQLite's does testfixture). The tape path's CC must split
-# that command: 2 units' objects, both that path's, and a program that runs (the command fails after it: the stand-in
-# is no test runner, and a run of no script passes nothing). With a sqlite3.c that path leaves (a case range, which the
-# other builds compile) the command must fail at the tape path's build, before any run: one that fell to the full
-# pipeline is Tier 0's a second time. With a macro the piped compiles alone define (BUSTER_TEST_PIPE_FAULT), which adds
-# a variable to sqlite3.c, it must fail there too: a --tape-pipe object that isn't the --tape one.
+# that command: 2 units' objects, both that path's, and a program that runs (the command fails after it: the stand-in is
+# no test runner, and a run of no script passes nothing). With a sqlite3.c that path leaves (a case range of more than
+# 64 values, which the other builds compile) the command must fail at the tape path's build, before any run: one that
+# fell to the full pipeline is Tier 0's a second time. With a macro the piped compiles alone define
+# (BUSTER_TEST_PIPE_FAULT), which adds a variable to sqlite3.c, it must fail there too: a --tape-pipe object that isn't
+# the --tape one.
 unset CPATH C_INCLUDE_PATH
 directory=$(mktemp -d build/test-testfixture.XXXXXX)
 trap 'rm -rf "$directory"' EXIT
 cp -r tests/sqlite/testfixture-stand-in "$directory/taken"
 cp -r tests/sqlite/testfixture-stand-in "$directory/left"
 cp -r tests/sqlite/testfixture-stand-in "$directory/fault"
-printf 'int f(int value) { switch (value) { case 1 ... 3: return 1; default: return 0; } }\n' > "$directory/left/sqlite3.c"
+printf 'int f(int value) { switch (value) { case 1 ... 99: return 1; default: return 0; } }\n' > "$directory/left/sqlite3.c"
 printf '#ifdef BUSTER_PIPE_FAULT\nint pipe_fault;\n#endif\n' >> "$directory/fault/sqlite3.c"
 for tree in taken left fault; do
     fault=
@@ -211,8 +213,8 @@ tcl=$(bash tools/ci/tcl-config.sh) || exit $?
 # where their clocks differed), and compare eight runs with clang's build (docs/commands/c-testsuite.md). Hosted
 # runners require the pinned Ubuntu development packages (tools/ci/raddebugger-packages.sh); other hosts skip if the
 # packages are missing. Run the tape-only negative cases first, on stand-in trees: the left tree's lnk.c's case range
-# must fail on that unit's own line before any program runs, and so must the fault tree's lnk.c, to which a macro the
-# piped compiles alone define (BUSTER_TEST_PIPE_FAULT) adds a variable.
+# of 99 values (the path's are 64 at most) must fail on that unit's own line before any program runs, and so must the
+# fault tree's lnk.c, to which a macro the piped compiles alone define (BUSTER_TEST_PIPE_FAULT) adds a variable.
 unset CPATH C_INCLUDE_PATH
 bash tools/ci/raddebugger-packages.sh || exit $?
 test -f build/raddebugger/src/raddbg/raddbg_main.c
@@ -226,14 +228,14 @@ for tree in left fault; do
     mkdir -p "$directory/$tree/src/linker" "$directory/$tree/src/third_party/blake3"
     for assembly in sse2 sse41 avx2 avx512; do : > "$directory/$tree/src/third_party/blake3/blake3_${assembly}_x86-64_unix.S"; done
 done
-printf 'static int left(int x) { switch (x) { case 1 ... 3: return 1; default: return 0; } }\nint main(int c, char** v) { (void)v; return left(c); }\n' \
+printf 'static int left(int x) { switch (x) { case 1 ... 99: return 1; default: return 0; } }\nint main(int c, char** v) { (void)v; return left(c); }\n' \
     > "$directory/left/src/linker/lnk.c"
 printf 'int main(int c, char** v) { (void)v; return c; }\n#ifdef BUSTER_PIPE_FAULT\nint pipe_fault;\n#endif\n' > "$directory/fault/src/linker/lnk.c"
 if timeout 120 "$BUSTER_COMPILER" test-raddebugger --clang clang --builds tape \
     --tree "$directory/left" --directory "$directory" > "$directory/left.txt" 2>&1; then exit 1; fi
 grep -q "^test-raddebugger: clang -O0's programs: built$" "$directory/left.txt"
 test "$(grep -c "^test-raddebugger: --tape's [a-z_]*\.c: the tape path's object$" "$directory/left.txt")" -eq 4
-grep -q "^test-raddebugger: --tape's lnk\.c: the tape path left it (FAILED: a case range; the compile exited 0)$" "$directory/left.txt"
+grep -q "^test-raddebugger: --tape's lnk\.c: the tape path left it (FAILED: a case range of more than 64 values; the compile exited 0)$" "$directory/left.txt"
 grep -q "^test-raddebugger: --tape's programs: FAILED$" "$directory/left.txt"
 if grep -q "^test-raddebugger: run \|Windows program" "$directory/left.txt"; then exit 1; fi
 if BUSTER_TEST_PIPE_FAULT=BUSTER_PIPE_FAULT timeout 120 "$BUSTER_COMPILER" test-raddebugger --clang clang --builds tape \
