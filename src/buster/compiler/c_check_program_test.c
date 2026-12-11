@@ -4562,7 +4562,8 @@ static __attribute__((noinline)) void check_test_programs(CheckTest* test, const
     {
         check_test_program_suite(test, "checker/programs/statement-region-void-and-typeof", clang);
     }
-    // Bit-fields of the 128-bit types, whose bits stay within 8 bytes: read, stored, updated and initialized as others are.
+    // Bit-fields of the 128-bit types, within 8 bytes and (int128-bit-fields-wide) past 64 bits (#4246): read,
+    // stored, updated and initialized as others are.
     if (check_test_takes())
     {
         check_test_program_suite(test, "checker/programs/int128-bit-fields", clang);
@@ -4889,7 +4890,8 @@ static __attribute__((noinline)) void check_test_programs(CheckTest* test, const
         check_test_program_boundary(test, "int tested(int n){_Complex _Float16 z=n;return __real__ z>1;}", "complex-float16", true, true, 0, 1);
     }
     // The 128-bit integers, _BitInt(65) to _BitInt(128) and those past 128 bits (in memory, #137): lowered, the overflow
-    // builtins of a _BitInt of 65 to 127 bits too (#1447), but a bit-field of them wider than 64 bits, or past 128 bits.
+    // builtins of a _BitInt of 65 to 127 bits too (#1447), a __int128 bit-field's too (#4246), but a _BitInt bit-field
+    // wider than 64 bits stays refused.
     if (check_test_takes())
     {
         check_test_program_boundary(test, "__int128 g;int tested(int n){__int128 x=n;g=x*x;return g>1;}", "int128-lowering", true, true, 1, 1);
@@ -4898,6 +4900,12 @@ static __attribute__((noinline)) void check_test_programs(CheckTest* test, const
         check_test_program_boundary(test, "_BitInt(200) g;int tested(int n){_BitInt(200) x=n;g=x*x;return g>1;}", "bit-int-200-global", true, true, 1, 1);
         check_test_program_boundary_reason(test, "struct W{unsigned _BitInt(200) x:150;};int tested(int n){struct W w;w.x=n;return w.x>1;}", "bit-int-200-bit-field", true,
                                            false, 0, 0, "bit-fields of this type or wider than 64 bits");
+        check_test_program_boundary(test, "struct S{unsigned __int128 a:100;unsigned __int128 b:28;};int tested(int n){struct S s;s.a=n;s.b=n+1;return s.a+s.b>0;}",
+                                    "int128-bit-field-adjacent", true, true, 0, 0);
+        check_test_program_boundary(test, "struct S{__int128 a:100;__int128 b:40;};int tested(int n){struct S s;s.a=-n;s.b+=2;++s.a;return s.b>0;}",
+                                    "int128-bit-field-crossing-signed", true, true, 0, 0);
+        check_test_program_boundary(test, "struct S{unsigned __int128 a:100;unsigned __int128 b:40;};struct S g={3,4};int tested(int n){struct S s={n,n+1};g.a=s.a;return g.b>0;}",
+                                    "int128-bit-field-initialized", true, true, 1, 1);
         check_test_program_boundary(test, "int tested(int n){_BitInt(100) r;return __builtin_add_overflow(n,n,&r);}", "bit-int-100-overflow", true, true, 0, 0);
         // A result SSE, SSEUP of 22 bytes where the target's vectors are 32 bytes, which clang returns as <2 x double> in
         // xmm0 (#2113). At x86-64's 16 bytes it is MEMORY, through a hidden pointer.
