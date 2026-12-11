@@ -99,7 +99,7 @@ static bool object_test_debug_make(ObjectTestDebug* debug, const Link* link, con
         functions[i - 1] = functions[j];
         functions[j] = swapped;
     }
-    static const String8 files[] = { BUSTER_S8("object_debug.c"), BUSTER_S8("object_debug.h") };
+    static const String8 files[] = { BUSTER_S8_INIT("object_debug.c"), BUSTER_S8_INIT("object_debug.h") };
     const uint32_t half = unit_count == 2 ? count / 2 : count;
     const uint32_t first[2] = { 0, half };
     const uint32_t end[2] = { half, count };

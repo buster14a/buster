@@ -67,6 +67,7 @@ struct TapeExtraSection
 #define BUSTER_TAPE_EXTRA_CONST   1u
 #define BUSTER_TAPE_EXTRA_MUTABLE 2u
 #define BUSTER_TAPE_EXTRA_UNKNOWN 3u
+#define BUSTER_TAPE_EXTRA_CODE    4u   // functions' (tape_cc_function_move, #4252)
 
 // A common symbol's (-fcommon, #4251): no section of the object's, SHN_COMMON, its alignment as its value. Past every
 // section's index, the named ones' too (#4252), it names no section's bytes, relocations or symbol (DWARF's addresses
@@ -159,7 +160,7 @@ struct TapeReloc
 
 // A function of clang's preserve_most convention (#4252): the registers its prologue saves past System V's callee-saved
 // ones (BUSTER_TAPE_PRESERVE_*), their slots' rbp-relative start (each register's in the mask's order, 8 bytes each),
-// and where the stores end, from the function's start: its FDE says each is saved from there (tape_elf_fde_preserved).
+// and where the stores end, from the function's start: its FDE says each is saved from there (tape_elf_fde_rare).
 #define BUSTER_TAPE_PRESERVE_RAX 0x01u
 #define BUSTER_TAPE_PRESERVE_RCX 0x02u
 #define BUSTER_TAPE_PRESERVE_RDX 0x04u
@@ -176,6 +177,18 @@ struct TapePreserved
     uint32_t mask;
     int32_t slot;
     uint32_t end;
+    uint32_t naked;            // 1: a naked function's (#4252), whose FDE has no rule
+};
+
+// A function whose code went to a named section (tape_cc_function_move, #4252): its index in TapeCompiled.functions
+// (whose range there is empty), the section and its place there, which its FDE names (tape_elf_fde_rare).
+#define BUSTER_TAPE_MOVED_MAX 65536u
+typedef struct TapeMoved TapeMoved;
+struct TapeMoved
+{
+    uint32_t function;
+    uint32_t section;
+    uint32_t at;
 };
 
 typedef struct TapeFunctionRange TapeFunctionRange;
@@ -257,6 +270,8 @@ struct TapeCompiled
     uint32_t return_capacity;
     TapePreserved* preserved;  // preserve_most's functions, in their functions' order (#4252): from the arena at the
     uint32_t preserved_count;  // first, BUSTER_TAPE_PRESERVED_MAX of them
+    TapeMoved* moved;          // the functions in named sections, in their order (#4252), as preserved's
+    uint32_t moved_count;
 
     TapeReloc* aliases;        // alias attributes: {offset: the alias's symbol, addend: the name it gives (in names),
                                // type: 0, or BUSTER_TAPE_ALIAS_TYPE_WEAKREF for a weakref's (tape_object_weakrefs)}
@@ -758,14 +773,18 @@ static uint8_t* tape_elf_fde_returns(uint8_t* p, const uint64_t* returns, uint32
 #define BUSTER_TAPE_FDE_PRESERVED_BYTES 56u
 static const uint8_t tape_elf_preserve_dwarf[8] = { 0, 2, 1, 4, 5, 8, 9, 10 }; // rax, rcx, rdx, rsi, rdi, r8, r9, r10
 
-// Every FDE of a unit with preserve_most's functions, from `eh_frame`'s first after the CIE, each at its function's
-// size, with each function's first advance past what is before its push rbp (TapeCompiled.entry_bytes) as the plain
-// loop's pass makes it. Cold: no other unit runs it. The end, from the section's start.
-static __attribute__((noinline, cold)) uint32_t tape_elf_fde_preserved(const TapeCompiled* compiled, uint8_t* eh_frame, Elf64_Rela* eh_relas, uint64_t text_rel_info, uint32_t function_count, const uint32_t* number, bool text_split)
+// Every FDE of a unit with preserve_most's functions or functions in named sections (#4252), from `eh_frame`'s first
+// after the CIE, each at its function's size, with each function's first advance past what is before its push rbp
+// (TapeCompiled.entry_bytes) as the plain loop's pass makes it, and a moved function's start its section's symbol
+// (`number` the symbols' places in the file) and its place there; a section-split function's its own section and
+// symbol (`text_split`, #4251). Cold: no other unit runs it. The end, from the section's start.
+static __attribute__((noinline, cold)) uint32_t tape_elf_fde_rare(const TapeCompiled* compiled, uint8_t* eh_frame, Elf64_Rela* eh_relas, uint64_t text_rel_info, uint32_t function_count,
+                                                                  const uint32_t* number, bool text_split)
 {
     const TapeFunctionRange* const funcs = compiled->functions;
     uint32_t at = (uint32_t)sizeof(tape_elf_cie);
     uint32_t next = 0;
+    uint32_t moved = 0;
     for (uint32_t i = 0; i < function_count; i += 1u)
     {
         uint8_t* const fde = eh_frame + at;
@@ -782,7 +801,16 @@ static __attribute__((noinline, cold)) uint32_t tape_elf_fde_preserved(const Tap
         }
         uint32_t end = 17u + tape_elf_fde_prologue_bytes[homes];
         uint32_t location = compiled->entry_bytes + 4u + tape_elf_fde_push_bytes[homes];
-        if (next < compiled->preserved_count && compiled->preserved[next].function == i)
+        bool naked = false;
+        if (next < compiled->preserved_count && compiled->preserved[next].function == i && compiled->preserved[next].naked != 0)
+        {
+            // A naked function's (#4252): clang's has no rule, its CFA the CIE's rsp + 8 throughout: no prologue's rules
+            // and no epilogue's rows (DW_CFA_nop's to the FDE's end).
+            end = 17u;
+            naked = true;
+            next += 1u;
+        }
+        else if (next < compiled->preserved_count && compiled->preserved[next].function == i)
         {
             const TapePreserved* const preserved = compiled->preserved + next;
             // Where the template's rules end, and the place they speak of: past push rbp, mov rbp, rsp and the homes'
@@ -807,7 +835,7 @@ static __attribute__((noinline, cold)) uint32_t tape_elf_fde_preserved(const Tap
             location = preserved->end;
             next += 1u;
         }
-        if (funcs[i].return_count != 0)
+        if (funcs[i].return_count != 0 && !naked)
         {
             // Its epilogues' rows after the prologue's (and the preserved registers'), as the plain loop's are (#4734).
             uint8_t* p = tape_elf_fde_returns(fde + end, compiled->returns + funcs[i].returns, funcs[i].return_count, funcs[i].start, flen, homes, location);
@@ -818,9 +846,23 @@ static __attribute__((noinline, cold)) uint32_t tape_elf_fde_preserved(const Tap
         const uint32_t length = bytes - 4u;
         memcpy(fde, &length, 4u);
         eh_relas[i].r_offset = at + 8u;
-        // -ffunction-sections (#4251): the FDE names its function's own section and symbol, at its start.
-        eh_relas[i].r_info = text_split ? ELF64_R_INFO((uint64_t)number[funcs[i].sym], R_X86_64_PC32) : text_rel_info;
-        eh_relas[i].r_addend = text_split ? 0 : funcs[i].start;
+        eh_relas[i].r_info = text_rel_info;
+        eh_relas[i].r_addend = funcs[i].start;
+        if (moved < compiled->moved_count && compiled->moved[moved].function == i)
+        {
+            const TapeMoved* const record = compiled->moved + moved;
+            eh_relas[i].r_info = ELF64_R_INFO((uint64_t)number[compiled->section_syms[record->section]], R_X86_64_PC32);
+            eh_relas[i].r_addend = record->at;
+            const uint32_t length = compiled->syms[funcs[i].sym].size;
+            memcpy(fde + 12u, &length, 4u);
+            moved += 1u;
+        }
+        else if (text_split)
+        {
+            // -ffunction-sections (#4251): the FDE names its function's own section and symbol, at its start.
+            eh_relas[i].r_info = ELF64_R_INFO((uint64_t)number[funcs[i].sym], R_X86_64_PC32);
+            eh_relas[i].r_addend = 0;
+        }
         at += bytes;
     }
     return at;
@@ -1030,6 +1072,57 @@ static uint32_t tape_object_label_keeper(const TapeCompiled* compiled, uint32_t 
                        ((other->flags & BUSTER_TAPE_SYM_STATIC) != 0 && (keep->flags & BUSTER_TAPE_SYM_STATIC) == 0) ||
                        ((keep->flags & BUSTER_TAPE_SYM_STATIC) != 0 && !(defined_a || defined_b)) || aliased;
     return apart ? 0u : kept;
+}
+
+// A call from .text of a static function that isn't .text's: one in a named section (#4252, tape_cc_function_move) is a
+// relocation against its symbol; one never defined is the unit's error.
+static __attribute__((noinline, cold)) void tape_object_fixup_elsewhere(TapeCompiled* compiled, const TapeReloc* fixup)
+{
+    const TapeObjSym* const sym = compiled->syms + fixup->sym;
+    if ((sym->flags & BUSTER_TAPE_SYM_DEFINED) != 0 && sym->section >= TAPE_SECTION_COUNT && sym->section < TAPE_SECTION_COUNT + compiled->extra_count &&
+        compiled->extras[sym->section - TAPE_SECTION_COUNT].objects == BUSTER_TAPE_EXTRA_CODE)
+    {
+        tape_object_reloc(compiled, TAPE_SECTION_TEXT, fixup->offset, fixup->sym, -4, R_X86_64_PLT32);
+        // (The field holds nothing then, as an assembler's.)
+        memset(compiled->sections[TAPE_SECTION_TEXT].bytes + fixup->offset, 0, 4);
+    }
+    else
+    {
+        compiled->bail = "a static function is used but never defined";
+    }
+}
+
+// The unit's end where functions went to named sections (#4252, tape_cc_function_move): a PC-relative reference in a
+// code section to a static function of that section is resolved in place and its relocation dropped, as an
+// assembler resolves a local symbol's in its own section (the -S text the path prints assembles to these bytes).
+static __attribute__((noinline, cold)) void tape_object_resolve_moved(TapeCompiled* compiled)
+{
+    for (uint32_t section = TAPE_SECTION_COUNT; section < TAPE_SECTION_COUNT + compiled->extra_count; section += 1)
+    {
+        if (compiled->extras[section - TAPE_SECTION_COUNT].objects == BUSTER_TAPE_EXTRA_CODE)
+        {
+            TapeReloc* const relocs = compiled->relocs[section];
+            uint32_t kept = 0;
+            for (uint32_t i = 0; i < compiled->reloc_counts[section]; i += 1)
+            {
+                const TapeReloc reloc = relocs[i];
+                const TapeObjSym* const sym = compiled->syms + reloc.sym;
+                const bool local = (sym->flags & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_SECTION)) == (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_DEFINED) &&
+                                   sym->section == section && (reloc.type == R_X86_64_PC32 || reloc.type == R_X86_64_PLT32);
+                if (local)
+                {
+                    const int32_t field = (int32_t)((int64_t)sym->value + reloc.addend - (int64_t)reloc.offset);
+                    memcpy(compiled->sections[section].bytes + reloc.offset, &field, 4);
+                }
+                else
+                {
+                    relocs[kept] = reloc;
+                    kept += 1;
+                }
+            }
+            compiled->reloc_counts[section] = kept;
+        }
+    }
 }
 
 // -ffunction-sections and -fdata-sections (#4251), split at the unit's end: the generator wrote one .text and one
@@ -1542,6 +1635,10 @@ static bool tape_object_finish(TapeCompiled* compiled)
     TapeArena* const arena = compiled->arena;
     const uint32_t sym_count = compiled->sym_count;
     TapeObjSym* const syms = compiled->syms;
+    if (__builtin_expect(compiled->moved_count != 0, 0))
+    {
+        tape_object_resolve_moved(compiled);
+    }
     // Each generator section's place in the file, and its relocations': the fixed ones', then the named ones' after
     // every section a unit without them has (the thread-local ones, -fcf-protection's note and
     // -fpatchable-function-entry's table where the unit has them, #4251).
@@ -1576,7 +1673,7 @@ static bool tape_object_finish(TapeCompiled* compiled)
         memcpy(text + fixup->offset, &rel, 4);
         if (__builtin_expect((uint32_t)(fixup->type == 0) & (uint32_t)!defined, 0))
         {
-            compiled->bail = "a static function is used but never defined";
+            tape_object_fixup_elsewhere(compiled, fixup);
         }
     }
     if (compiled->reloc_counts[TAPE_SECTION_TDATA] != 0 && compiled->bail == NULL)
@@ -1997,10 +2094,10 @@ static bool tape_object_finish(TapeCompiled* compiled)
         const uint32_t entry = compiled->entry_bytes;
         uint32_t at = (uint32_t)sizeof(tape_elf_cie);
         // (A unit with preserve_most's functions, #4252: every FDE, theirs longer. Its loop's function count is 0 here.)
-        const uint32_t plain_count = __builtin_expect(compiled->preserved_count != 0, 0) ? 0u : function_count;
+        const uint32_t plain_count = __builtin_expect((compiled->preserved_count | compiled->moved_count) != 0, 0) ? 0u : function_count;
         if (plain_count != function_count)
         {
-            at = tape_elf_fde_preserved(compiled, eh_frame, eh_relas, text_rel_info, function_count, number, text_split);
+            at = tape_elf_fde_rare(compiled, eh_frame, eh_relas, text_rel_info, function_count, number, text_split);
         }
         for (uint32_t i = 0; i < plain_count; i += 1u)
         {
