@@ -2563,7 +2563,19 @@ is one test where the code is hot, without a branch inside, and a cold function 
   made a call of an undefined `_mm_pause` (a link's failure) and took a declaration of another type, which is
   clang's "conflicting types" and now leaves, as an object of such a name does; `_mm_prefetch`'s function, which
   its header's macro stands before, leaves where it is called. A discarded count is `-Wunused-value`, as clang's
-  const builtins are. `tests/tape/selfhost/x86-leaves.c` runs them.
+  const builtins are. `tests/tape/selfhost/x86-leaves.c` runs them. `__builtin_ia32_monitorx` and
+  `__builtin_ia32_mwaitx` (`tape_cc_builtin_mwaitx`: `mwaitxintrin.h`'s `_mm_monitorx` and `_mm_mwaitx`, which
+  `lane.c`'s wait calls where the target has MWAITX, as `-march=native` has on the 9700X: 34 of the bootstrap's units
+  there) take three arguments each, in a function whose features hold MWAITX (clang's error otherwise): `monitorx`
+  the address in `rax`, the extensions in `ecx` and the hints in `edx`; `mwaitx` the extensions in `ecx`, the hints
+  in `eax` and the timer in `ebx`, through `r11` and an exchange with `rbx` either side, since `rbx` may be a home.
+  `tests/tape/selfhost/mwaitx.c` runs them where the machine has them.
+- **A target's features past 16 bits** (#4252): a function's entry (`TapeCC.sym_targets`) keeps a target
+  attribute's first 16 bits (`BUSTER_TAPE_TARGET_FEATURES`), below its always_inline and flatten marks; a builtin of
+  a feature past them (MWAITX) and a redeclaration's comparison ask the driver again by the attribute's string
+  (`tape_cc_target_answer`). Until then the whole answer went in the entry: F16C's bit, which `avx512f`'s target has,
+  read as always_inline (a call of such a function leaves as one past its caller's), AVX512-BF16's as flatten, and two
+  declarations of one target past the 16 bits compared unequal.
 - **Over-aligned locals and labels** (#4252): a label or a case in the scope of a local aligned past 16 computes
   that local's address into its slot again (`tape_cc_aligned_labels`, 16 such locals in scope at once), since a
   jump to it may have passed the declaration. Before, a label after an initialized one left, and one after a local

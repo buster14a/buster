@@ -12077,6 +12077,23 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
         // machine's), so the path writes it where XSAVE is on.
         { "xgetbv of a constant, which clang doesn't evaluate", "-march=znver5", true, "#include <immintrin.h>\nunsigned long long f(void) { return _xgetbv(0); }\n", NULL },
         { "the same without XSAVE", "-march=x86-64", true, "#include <immintrin.h>\nunsigned long long f(void) { return __builtin_ia32_xgetbv(0); }\n", "target features don't allow" },
+        // #4252: monitorx and mwaitx, lane.c's wait where the target has MWAITX (the 9700X's -march=native), and its
+        // feature past a function entry's 16 bits, which a target attribute's builtin asks of the driver again.
+        { "monitorx and mwaitx where the target has MWAITX", "-march=znver5", true,
+          "#include <x86intrin.h>\nvoid f(void* p, unsigned t) { _mm_monitorx(p, 0, 0); _mm_mwaitx(2, 0, t); }\n", NULL },
+        { "mwaitx without MWAITX", "-march=x86-64-v4", true, "void f(unsigned t) { __builtin_ia32_mwaitx(2, 0, t); }\n", "target features don't allow" },
+        { "mwaitx in a function whose target attribute has MWAITX", "-march=x86-64-v4", true,
+          "__attribute__((target(\"mwaitx\"))) void f(unsigned t) { __builtin_ia32_mwaitx(2, 0, t); }\n", NULL },
+        { "monitorx of a pointer to volatile", "-march=znver5", false, "void f(volatile int* p) { __builtin_ia32_monitorx(p, 0, 0); }\n", "drops its pointee's qualifiers" },
+        // A function entry keeps a target's first 16 bits, below its always_inline and flatten marks (#4252): F16C's bit,
+        // which avx512f's target and x86-64-v3's have, read as always_inline, and two declarations of one target past the
+        // 16 bits compared unequal.
+        { "a callee whose target is past its caller's, not always_inline", "-march=x86-64", true,
+          "__attribute__((target(\"avx512f\"))) int one(void) { return 1; }\nint call(void) { return one(); }\n", NULL },
+        { "two declarations of one target past 16 bits", "-march=x86-64-v4", true,
+          "__attribute__((target(\"mwaitx\"))) void f(unsigned t);\n__attribute__((target(\"mwaitx\"))) void f(unsigned t) { __builtin_ia32_mwaitx(2, 0, t); }\n", NULL },
+        { "two declarations whose targets differ past 16 bits", "-march=x86-64-v4", true,
+          "__attribute__((target(\"mwaitx\"))) void f(unsigned t);\n__attribute__((target(\"clzero\"))) void f(unsigned t) { (void)t; }\n", "differ" },
         // An x86 builtin's constant operand must be an integer constant expression, which a comma expression of a constant
         // isn't, though its value is known (#4252).
         { "an x86 builtin's immediate that isn't an integer constant expression", "-march=znver5", true,
@@ -13097,6 +13114,8 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
         { "the same of another seed", "tests/tape/selfhost/stdbit-folds.c", -7, INT64_C(6139149261899466485) },
         { "_BitInt parameters, arguments and results in registers and on the stack", "tests/tape/selfhost/bitint-calls.c", 1, INT64_C(-5390094955413759013) },
         { "the same of another seed", "tests/tape/selfhost/bitint-calls.c", -7, INT64_C(-291720592438200845) },
+        { "monitorx and mwaitx in a function whose target has MWAITX, run where the machine has it", "tests/tape/selfhost/mwaitx.c", 1, INT64_C(1386) },
+        { "the same of another seed", "tests/tape/selfhost/mwaitx.c", -7, INT64_C(42) },
         { "the intrinsic headers' narrowing conversions, a conversion to fewer than 16 bytes widened by a shuffle with its zero",
           "tests/tape/selfhost/narrowing.c", 1, INT64_C(-336049520587696292) },
         { "the same of another seed", "tests/tape/selfhost/narrowing.c", -7, INT64_C(5008844954086590894) },

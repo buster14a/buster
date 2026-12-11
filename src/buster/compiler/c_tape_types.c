@@ -314,6 +314,21 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_target_unit(TapeCC* cc)
     return cc->target_unit;
 }
 
+// A target attribute's whole answer (#4252), by its string's index from 1 in Tape.strings (0: the unit's features). A
+// function's entry keeps only the first 16 bits (BUSTER_TAPE_TARGET_FEATURES): a redeclaration's comparison and a
+// builtin of a feature past them (MWAITX's) ask the driver again. The string is one the driver read (tape_cc_target_record
+// takes no other).
+static __attribute__((noinline, cold)) uint32_t tape_cc_target_answer(TapeCC* cc, uint32_t string)
+{
+    uint32_t answer = tape_cc_target_unit(cc);
+    if (string != 0 && cc->request->feature_query != NULL)
+    {
+        const TapeString* const s = cc->tape->strings + (string - 1u);
+        answer = cc->request->feature_query(cc->request->feature_context, C_TAPE_QUERY_TARGET_FEATURES, (const uint8_t*)cc->tape->string_bytes + s->offset, s->length);
+    }
+    return answer;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Types.
 

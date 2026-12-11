@@ -81,6 +81,8 @@ typedef enum TapeLeaf
     TAPE_LEAF_TZCNT32,
     TAPE_LEAF_TZCNT64,
     TAPE_LEAF_PREFETCH,        // _mm_prefetch's function, which its header's macro stands before: declared, and no call's
+    TAPE_LEAF_MONITORX,        // of three arguments each (tape_cc_builtin_mwaitx)
+    TAPE_LEAF_MWAITX,
     TAPE_LEAF_COUNT
 } TapeLeaf;
 
@@ -119,6 +121,8 @@ static const TapeLeafName tape_leaf_names[] = {
     { "__builtin_ia32_lzcnt_u64", TAPE_LEAF_LZCNT64, 0 },
     { "__builtin_ia32_tzcnt_u32", TAPE_LEAF_TZCNT32, 0 },
     { "__builtin_ia32_tzcnt_u64", TAPE_LEAF_TZCNT64, 0 },
+    { "__builtin_ia32_monitorx", TAPE_LEAF_MONITORX, 0 },
+    { "__builtin_ia32_mwaitx", TAPE_LEAF_MWAITX, 0 },
 };
 
 // A leaf's prototype: its result, and its one parameter where it has one (0: none). The pointer is clflush's, a
@@ -147,6 +151,8 @@ static const TapeLeafInfo tape_leaf_infos[TAPE_LEAF_COUNT] = {
     [TAPE_LEAF_TZCNT32] = { BUSTER_TAPE_T_UINT, BUSTER_TAPE_T_UINT, false, true },
     [TAPE_LEAF_TZCNT64] = { BUSTER_TAPE_T_ULLONG, BUSTER_TAPE_T_ULLONG, false, true },
     [TAPE_LEAF_PREFETCH] = { BUSTER_TAPE_T_VOID, BUSTER_TAPE_T_INT, true, false },
+    [TAPE_LEAF_MONITORX] = { BUSTER_TAPE_T_VOID, BUSTER_TAPE_T_UINT, true, false },
+    [TAPE_LEAF_MWAITX] = { BUSTER_TAPE_T_VOID, BUSTER_TAPE_T_UINT, false, false },
 };
 
 // The leaf a name is, a declared function's or not; TAPE_LEAF_COUNT for none.
@@ -2297,6 +2303,104 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_bits(TapeCC* cc
     return result;
 }
 
+// __builtin_ia32_monitorx(const void*, unsigned, unsigned) and __builtin_ia32_mwaitx(unsigned, unsigned, unsigned)
+// (#4252): mwaitxintrin.h's _mm_monitorx and _mm_mwaitx, which lane.c's wait calls where the target has MWAITX (AMD's,
+// __MWAITX__). A function whose features lack it is clang's error (err_builtin_needs_feature); its own target attribute's
+// features past the entry's 16 bits are asked again (tape_cc_target_answer). Each argument is against its parameter as a
+// call's is. monitorx takes the address in rax, the extensions in ecx and the hints in edx; mwaitx the extensions in ecx,
+// the hints in eax and the timer in ebx, which may be a home: the timer goes to r11 and an exchange either side puts it
+// in ebx and the home back, where clang saves and restores rbx.
+static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_mwaitx(TapeCC* cc, uint32_t leaf, TapeValue* args, uint32_t argc)
+{
+    static const uint8_t registers[2][3] = {
+        { TAPE_RAX, TAPE_RCX, TAPE_RDX },
+        { TAPE_RCX, TAPE_RAX, TAPE_R11 },
+    };
+    TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
+    const bool monitor = leaf == TAPE_LEAF_MONITORX;
+    const uint8_t* const regs = registers[monitor ? 0 : 1];
+    const uint32_t string = (cc->function_target & BUSTER_TAPE_TARGET_ATTRIBUTE) != 0 ? (uint32_t)(cc->function_target >> 32) : 0u;
+    uint32_t from[3] = { TAPE_CLASS_VOID, TAPE_CLASS_VOID, TAPE_CLASS_VOID };
+    if (argc != 3u)
+    {
+        tape_cc_bail(cc, "an x86 builtin's argument count");
+    }
+    else if ((tape_cc_target_answer(cc, string) & BUSTER_C_TAPE_FEATURE_MWAITX) == 0)
+    {
+        tape_cc_bail(cc, "code the function's target features don't allow (a vector's instructions or convention, an x86 builtin)");
+    }
+    for (uint32_t i = 0; i < argc && cc->bail == NULL; i += 1)
+    {
+        TapeValue* const arg = args + i;
+        from[i] = tape_cc_decay(cc, arg);
+        if (arg->kind == TAPE_VALUE_FLAGS)
+        {
+            tape_cc_flags_to_reg(cc, arg);
+        }
+        if (monitor && i == 0u)
+        {
+            const uint32_t to_type = tape_cc_pointer_to(cc, BUSTER_TAPE_T_VOID | BUSTER_TAPE_TYPE_CONST);
+            if (from[i] != TAPE_CLASS_PTR)
+            {
+                tape_cc_bail(cc, "an x86 builtin's argument that isn't a pointer, for a pointer's parameter");
+            }
+            else if (BUSTER_TAPE_POINTERS_DIFFER(arg->type, to_type, from[i]))
+            {
+                tape_cc_qualifier_check(cc, arg, to_type);
+            }
+        }
+        else if (!tape_class_in(from[i], BUSTER_TAPE_CLASSES_INTEGER))
+        {
+            tape_cc_bail(cc, "an x86 builtin's argument that isn't an integer, for an integer's parameter");
+        }
+        else if (BUSTER_TAPE_TYPES_DIFFER(arg->type, BUSTER_TAPE_T_UINT))
+        {
+            if (BUSTER_TAPE_CONVERSION_TARGET(from[i], TAPE_CLASS_U32) && BUSTER_TAPE_CONVERSION_SUSPECT(arg, from[i], TAPE_CLASS_U32, 0u))
+            {
+                tape_cc_conversion_check(cc, arg, BUSTER_TAPE_T_UINT, 0u, BUSTER_TAPE_GATE_EVALUATED);
+            }
+            if (BUSTER_TAPE_ENUMS_DIFFER(arg->type, BUSTER_TAPE_T_UINT))
+            {
+                tape_cc_enum_conversion(cc, arg->type, BUSTER_TAPE_T_UINT);
+            }
+        }
+    }
+    if (cc->bail == NULL)
+    {
+        // Every register the instruction reads is taken first, so that no argument is left in one another's load
+        // writes; r11 is no value's, and is loaded last.
+        for (uint32_t i = 0; i < 3u; i += 1)
+        {
+            if (regs[i] != TAPE_R11)
+            {
+                tape_cc_gp_evict(cc, regs[i]);
+                tape_cc_gp_take(cc, regs[i]);
+            }
+        }
+        for (uint32_t i = 0; i < 3u; i += 1)
+        {
+            tape_cc_load_into(cc, args + i, from[i], monitor && i == 0u ? TAPE_CLASS_U64 : TAPE_CLASS_U32, regs[i]);
+            args[i].kind = TAPE_VALUE_VOID;
+        }
+        if (!monitor)
+        {
+            tape_x_rr(cc, 0x87 | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBX);
+        }
+        tape_x_byte(cc, 0x0f);
+        tape_x_byte(cc, 0x01);
+        tape_x_byte(cc, monitor ? 0xfau : 0xfbu);
+        if (!monitor)
+        {
+            tape_x_rr(cc, 0x87 | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBX);
+        }
+        for (uint32_t i = 0; i < 3u; i += 1)
+        {
+            cc->gp_free |= regs[i] != TAPE_R11 ? 1u << regs[i] : 0u;
+        }
+    }
+    return result;
+}
+
 // A call of a builtin bound here (tape_cc_builtin): `id` its catalog identity.
 // A leaf's call (#4252): its argument against its prototype as a call's is against its parameter, then its
 // instruction, as clang's code for the builtin computes it on any x86-64:
@@ -2324,6 +2428,10 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_leaf(TapeCC* cc
     else if (leaf == TAPE_LEAF_PREFETCH)
     {
         tape_cc_bail(cc, "a call of _mm_prefetch's function, and not of its header's macro");
+    }
+    else if (leaf == TAPE_LEAF_MONITORX || leaf == TAPE_LEAF_MWAITX)
+    {
+        result = tape_cc_builtin_mwaitx(cc, leaf, args, argc);
     }
     else if (info->pure && argc == 1u && (args->kind == TAPE_VALUE_IMM || (args->flags & BUSTER_TAPE_VALUE_KNOWN) != 0))
     {
@@ -2371,7 +2479,7 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_leaf(TapeCC* cc
             }
         }
     }
-    if (cc->bail == NULL)
+    if (cc->bail == NULL && leaf != TAPE_LEAF_MONITORX && leaf != TAPE_LEAF_MWAITX)
     {
         switch (leaf)
         {

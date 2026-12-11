@@ -79,7 +79,11 @@ typedef enum CTapeQuery
 #define BUSTER_C_TAPE_FEATURE_AVX512BF16 0x40000u
 #define BUSTER_C_TAPE_FEATURE_AVX512FP16 0x80000u
 #define BUSTER_C_TAPE_FEATURE_AVXNECONVERT 0x100000u
-#define BUSTER_C_TAPE_FEATURES (0x0fffu | BUSTER_C_TAPE_FEATURE_FMA | BUSTER_C_TAPE_FEATURE_F16C | BUSTER_C_TAPE_FEATURE_AVX512BF16)
+// MWAITX (#4252): __builtin_ia32_monitorx's and __builtin_ia32_mwaitx's, which lane.c's wait calls where the target has
+// it (__MWAITX__, AMD's). A function with a target attribute keeps only the first 16 bits (BUSTER_TAPE_TARGET_FEATURES):
+// its builtin asks the driver again by the attribute's string (tape_cc_function_has).
+#define BUSTER_C_TAPE_FEATURE_MWAITX 0x200000u
+#define BUSTER_C_TAPE_FEATURES (0x0fffu | BUSTER_C_TAPE_FEATURE_FMA | BUSTER_C_TAPE_FEATURE_F16C | BUSTER_C_TAPE_FEATURE_AVX512BF16 | BUSTER_C_TAPE_FEATURE_MWAITX)
 
 // The counts CTapeRequest.out_pipe_windows receives (c_tape_pipe.c's ways).
 #define BUSTER_C_TAPE_PIPE_COUNTS 5u

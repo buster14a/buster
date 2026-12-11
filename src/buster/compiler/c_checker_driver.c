@@ -19294,9 +19294,10 @@ static uint32_t check_driver_tape_feature(void* context, uint32_t query, const u
             { PREDEFINES_FEATURE_AVX512BF16, 18 },
             { PREDEFINES_FEATURE_AVX512FP16, 19 },
             { PREDEFINES_FEATURE_AVXNECONVERT, 20 },
+            { PREDEFINES_FEATURE_MWAITX, 21 },
         };
         _Static_assert(BUSTER_C_TAPE_FEATURE_XSAVE == 1u << 11 && BUSTER_C_TAPE_FEATURE_FMA == 1u << 15 && BUSTER_C_TAPE_FEATURE_F16C == 1u << 17 &&
-                           BUSTER_C_TAPE_FEATURE_AVXNECONVERT == 1u << 20,
+                           BUSTER_C_TAPE_FEATURE_AVXNECONVERT == 1u << 20 && BUSTER_C_TAPE_FEATURE_MWAITX == 1u << 21,
                        "a feature's bit is its row's");
         bool unit_read = false;
         bool read = false;

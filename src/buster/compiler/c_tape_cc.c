@@ -4376,7 +4376,9 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
 
 // A function's always_inline, flatten and target attributes (#3820, TapeCC.sym_targets), from each of its declarations
 // so far, as clang's check of target features takes a callee's. A target attribute the driver didn't read leaves, and
-// so does one whose features aren't an earlier declaration's (clang's multiversioned function, or its error).
+// so does one whose features aren't an earlier declaration's (clang's multiversioned function, or its error). The entry
+// keeps the features' first 16 bits, below its own marks (#4252: F16C's bit was always_inline's, AVX512-BF16's
+// flatten's); an earlier declaration's whole answer is asked again by its string.
 static __attribute__((noinline, cold)) void tape_cc_target_record(TapeCC* cc, uint32_t sym, uint32_t flags, uint32_t features, uint32_t string)
 {
     uint64_t entry = cc->sym_targets[sym];
@@ -4388,11 +4390,13 @@ static __attribute__((noinline, cold)) void tape_cc_target_record(TapeCC* cc, ui
         {
             tape_cc_bail(cc, "a target attribute the path doesn't read");
         }
-        else if ((entry & BUSTER_TAPE_TARGET_ATTRIBUTE) != 0 && (entry & BUSTER_TAPE_TARGET_FEATURES) != features)
+        else if ((entry & BUSTER_TAPE_TARGET_ATTRIBUTE) != 0 && ((entry & BUSTER_TAPE_TARGET_FEATURES) != (features & BUSTER_TAPE_TARGET_FEATURES) ||
+                                                                tape_cc_target_answer(cc, (uint32_t)(entry >> 32)) != features))
         {
             tape_cc_bail(cc, "declarations of a function whose target attributes differ");
         }
-        entry = (entry & ~(UINT64_C(0xffffffff00000000) | BUSTER_TAPE_TARGET_FEATURES)) | BUSTER_TAPE_TARGET_ATTRIBUTE | features | ((uint64_t)string << 32);
+        entry = (entry & ~(UINT64_C(0xffffffff00000000) | BUSTER_TAPE_TARGET_FEATURES)) | BUSTER_TAPE_TARGET_ATTRIBUTE | (features & BUSTER_TAPE_TARGET_FEATURES) |
+                ((uint64_t)string << 32);
         cc->target_calls = true;
     }
     cc->sym_targets[sym] = entry;
