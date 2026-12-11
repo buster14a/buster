@@ -2666,11 +2666,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a musttail return whose expression isn't one call the path makes a jump",
     },
     {
-        .name = "a musttail return through an indexed table, the general call's (#4245)",
-        .source = "typedef long fn(long);\nextern fn* table[2];\nlong run(long x)\n{\n    __attribute__((musttail)) return table[x & 1](x);\n}\n",
-        .reason = "a musttail return whose call the path doesn't make a jump",
-    },
-    {
         .name = "a musttail attribute on a statement but a return (clang's error, #4245)",
         .source = "long f(long);\nlong run(long x)\n{\n    __attribute__((musttail)) f(x);\n    return x;\n}\n",
         .reason = "a musttail attribute on anything but a return of a call (clang's error)",

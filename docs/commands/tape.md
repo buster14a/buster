@@ -1370,11 +1370,13 @@ a definition (the checks above leave it), and under the typed stream. Every othe
 **musttail** (#4245, `tape_cc_musttail`, `tape_cc_tail_call`). `__attribute__((musttail)) return f(x);` is a jump: the
 call's arguments are placed as for the common call (at most six general values), then the homes' registers are
 restored, `leave`, and `jmp` to the callee (a pointer's callee first in `r11`), so a recursion of any depth keeps one
-frame, as clang's does. A function with one keeps every home the census chose (its restores aren't trimmed). The return's
-expression must be one call, after any `__extension__` and parentheses around it: a name or a parenthesized callee,
-postfix operators, the call. The callee's signature must be the caller's up to qualifiers at any level (clang's
-`hasSimilarType`). These leave: another signature, a variadic or unprototyped one, a call in an argument or anything
-around the call, a callee the common call doesn't place (an indexed table's, records, floats, more than six arguments),
+frame, as clang's does. An indexed table's callee (`table[i](x)`, #4245) is loaded to `r11` from its base and index
+registers before the arguments are loaded, the index having been evaluated before them as the tokens were read; a
+statement-expression callee is not loaded so. A function with one keeps every home the census chose (its restores
+aren't trimmed). The return's expression must be one call, after any `__extension__` and parentheses around it: a name or a
+parenthesized callee, postfix operators, the call. The callee's signature must be the caller's up to qualifiers at any
+level (clang's `hasSimilarType`). These leave: another signature, a variadic or unprototyped one, a call in an argument
+or anything around the call, a callee the common call doesn't place (records, floats, more than six arguments),
 a cleanup in scope, a statement expression, the attribute on a declaration or on a statement but a return, and the
 typed stream's sink, which doesn't follow it. The C23 spelling `[[clang::musttail]]` (#4245,
 `tape_cc_bracket_musttail`) is taken alone, without arguments, before a return in statement position (after a label
