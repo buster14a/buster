@@ -562,7 +562,7 @@ static const char* check_semantic_input(const Parser* parser, Preprocessor* pp, 
         static const char* const categories[] = { "incomplete", "array", "function", "atomic", "integer", "qualified" };
         const String8 type = check_driver_warning_type(parser, pp, input, types, spell, scratch, report->type, report->type_spelling);
         result = type.length == 0 ? NULL :
-                 check_warning_text(scratch, "_Atomic cannot be applied to %s type %.*s",
+                 check_warning_text(scratch, "_Atomic cannot be applied to %s type %.*s ",
                                     categories[report->value < BUSTER_ARRAY_LENGTH(categories) ? (uint32_t)report->value : 0u],
                                     (int)type.length, type.pointer);
     }
