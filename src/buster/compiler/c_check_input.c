@@ -12808,6 +12808,20 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
                         {
                             check_input_constant_failure_report(reader, &failure, begin, begin);
                         }
+                        else if (!read && !width_error && width_value.type != 0 && !check_action_is_integer(reader->types, width_value.type) &&
+                                 reader->output->report_count == width_reports)
+                        {
+                            // A width of floating (or other non-integer) type (#4902): clang's integer-type
+                            // error at the width, as an enumerator value's.
+                            check_input_report_typed(reader, begin, CHECK_INPUT_ENUM_VALUE_TYPE, type_unqualified(width_value.type),
+                                                     BUSTER_CHECK_NONE, 0);
+                            if (reader->output->report_count > width_reports)
+                            {
+                                reader->output->reports[width_reports].member_operand = true;
+                                reader->output->reports[width_reports].completion = i;
+                            }
+                            width_error = check_input_recover_reports(reader, width_reports);
+                        }
                         else if (repaired_width && !read && !width_error && width_value.type != 0 && check_action_is_integer(reader->types, width_value.type) &&
                                  reader->output->report_count == width_reports)
                         {
