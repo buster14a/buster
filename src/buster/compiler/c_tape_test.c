@@ -18113,7 +18113,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     bool driver = false;
     if (ok && main_source_command_pooled != NULL)
     {
-        static const char source[] = "long run(long x)\n{\n    __asm__ volatile(\"call tape_test_elsewhere; nop; xchg %r11, %r11; nop\" : : : \"rcx\", \"r11\", \"memory\");\n    return x + 1;\n}\n";
+        static const char source[] = "long tape_test_elsewhere(long);\nlong run(long x)\n{\n    __asm__ volatile(\"call tape_test_elsewhere\" : : : \"rcx\", \"r11\", \"memory\");\n    return x + 1;\n}\n";
         static const struct
         {
             const char* name;
