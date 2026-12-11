@@ -3085,9 +3085,14 @@ under `tests/tape/warnings/`, `tests/tape/invalid-units/` and `tests/tape/fortif
     the initializer's first conditional, logical operator or comma, a call of a function the unit declared that isn't a
     library function clang knows, or a read of an object that isn't const, of a parameter, or of a const local noted
     so, outside sizeof, `_Alignof`, typeof and `_Generic`'s operands (`tape_cc_initializer_unfoldable`; a builtin's
-    call folds where its arguments do, but `__builtin_constant_p` and the others clang folds whatever their operands);
-  - every other initializer (a chain through another const local's, a constant record's) still leaves where the
-    conversion narrows, and so does a function's 65th const local and those after it.
+    call folds where its arguments do, but `__builtin_constant_p` and the others clang folds whatever their operands;
+    an array's element goes on to its index: `main_unit_backend.c`'s `op = operations[kind]`);
+  - a structure's or an array's initializer of constants alone gives its members' values (`tape_cc_const_local_members`,
+    `TapeCC.const_members`, 128 a function: a flat list, in order or designated, of literals, negated ones and
+    enumerators; an unnamed member is zero), which a narrowing read of one checks as a constant's
+    (`main_unit_backend.c`'s `const IrSizes sizes = { .instruction_count = 6, ... }` read into a `uint32_t`);
+  - every other initializer (a chain through another const local's, a union's, a nested list, an operator's value)
+    still leaves where the conversion narrows, and so does a function's 65th const local and those after it.
   The bootstrap's units read 17 such locals (an assembler's layout and source, a preprocessor's error kind, the class
   sets of the -Wall variant); without `-w`, 11 more of its 49 units are the path's.
 - A pointer's constant step past its last possible element, clang's -Warray-bounds of pointer arithmetic (#4526,

@@ -908,6 +908,30 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
             {
                 reason = NULL;
             }
+            else if (state == BUSTER_TAPE_CONST_LOCAL_MEMBERS)
+            {
+                // An aggregate's member: the one at the read's place and of its bytes, or zero where none covers it;
+                // a read across another's bytes keeps leaving.
+                const int64_t at = (int64_t)v->disp - (int64_t)note->disp;
+                const int64_t size = (int64_t)tape_class_sizes[from];
+                bool across = false;
+                int64_t member = 0;
+                for (uint32_t m = note->first; m < (uint32_t)note->first + note->count; m += 1)
+                {
+                    const TapeConstMember* const c = cc->const_members + m;
+                    const bool touches = (int64_t)c->offset < at + size && at < (int64_t)c->offset + (int64_t)c->size;
+                    const bool same = (int64_t)c->offset == at && (int64_t)c->size == size;
+                    member = same ? c->value : member;
+                    across = across || (touches && !same);
+                }
+                known = (TapeValue){ .type = v->type, .kind = TAPE_VALUE_IMM, .imm = member };
+                bool negative = false;
+                const uint32_t bits = tape_imm_bits(cc, from, &known, &negative);
+                const uint32_t width = tape_class_sizes[to] * 8u;
+                const bool same = bits == width && (!tape_class_in(to, BUSTER_TAPE_CLASSES_SIGNED) || !tape_class_in(from, BUSTER_TAPE_CLASSES_SIGNED));
+                const bool quiet = negative ? bits <= width : (bits < width || same);
+                reason = across ? reason : (quiet ? NULL : "a const object's value an implicit conversion changes (-Wconstant-conversion)");
+            }
             else if (state == BUSTER_TAPE_CONST_LOCAL_VALUE && note->disp == v->disp)
             {
                 known = (TapeValue){ .type = v->type, .kind = TAPE_VALUE_IMM, .imm = note->value };

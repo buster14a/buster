@@ -8996,9 +8996,9 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_refusals(TapeCC* c
 // Whether clang certainly can't fold a const local's initializer, its tokens [start, end) (#4252): before its first
 // conditional, logical operator or comma at any depth (where all that is evaluated), it calls a function the unit
 // declared that isn't a library function clang knows, or reads an object that isn't const, a parameter, or a const
-// local clang can't fold either; outside sizeof, _Alignof, typeof and _Generic's operands and a unary &'s, which read
-// nothing. A builtin's call, an address taken, or any of those operators without a parenthesized operand, make it
-// unknown, as does anything this doesn't recognize, so that the read keeps leaving.
+// local clang can't fold either (an array's element's index too); outside sizeof, _Alignof, typeof and _Generic's
+// operands and a unary &'s, which read nothing. A builtin's call, an address taken, or any of those operators without a
+// parenthesized operand, make it unknown, as does anything this doesn't recognize, so that the read keeps leaving.
 static bool tape_cc_initializer_unfoldable(const TapeCC* cc, uint32_t start, uint32_t end)
 {
     const uint8_t* const kinds = cc->kinds;
@@ -9048,7 +9048,10 @@ static bool tape_cc_initializer_unfoldable(const TapeCC* cc, uint32_t start, uin
             }
             else if (cls == TAPE_CLASS_ARRAY)
             {
-                unknown = true;
+                // An element's read goes on to its index, which clang can't fold where it reads what clang can't
+                // (main_unit_backend.c's `op = operations[kind]` of a `kind` from a loop's counter); the array's name
+                // otherwise is an address.
+                unknown = kinds[at + 1u] != TAPE_LBRACKET;
             }
             else if (binding->kind == TAPE_VALUE_LOCAL && (binding->sym & BUSTER_TAPE_LOCAL_PARAM) != 0)
             {
@@ -9082,15 +9085,94 @@ static bool tape_cc_initializer_unfoldable(const TapeCC* cc, uint32_t start, uin
     return unfoldable && !unknown;
 }
 
+// A const aggregate local's initializer of constants, its tokens [start, end) (#4252: main_unit_backend.c's
+// `const IrSizes sizes = { .instruction_count = 6, ... }`, whose member a narrowing reads): a brace list of a
+// structure's integer members, each in its order or designated by its name, or of an integer array's elements, in
+// order or designated by a literal index; each value a literal, a negated one or an enumerator (or those or'd,
+// tape_cc_init_row_parse_val). Kept in TapeCC.const_members from `*first`; false, and nothing kept, for any other
+// initializer (a union's, a nested list, a bit-field, an operator), whose narrowing reads still leave.
+static __attribute__((noinline, cold)) bool tape_cc_const_local_members(TapeCC* cc, uint32_t type, uint32_t start, uint32_t end, uint32_t* first)
+{
+    const uint8_t* const kinds = cc->kinds;
+    const uint32_t* const data = cc->data;
+    const TapeType* const entry = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+    const bool plain = (type & BUSTER_TAPE_TYPE_DEPTH) == 0;
+    const bool array = plain && entry->kind == TAPE_TYPE_ARRAY;
+    const bool record = plain && entry->kind == TAPE_TYPE_STRUCT;
+    uint32_t count = cc->const_member_count;
+    uint32_t pos = start;
+    uint32_t index = 0;
+    bool ok = (array || record) && kinds[pos] == TAPE_LBRACE;
+    bool open = ok;
+    pos += 1;
+    *first = count;
+    while (ok && open)
+    {
+        if (kinds[pos] == TAPE_RBRACE)
+        {
+            open = false;
+            pos += 1;
+        }
+        else
+        {
+            if (record && kinds[pos] == TAPE_DOT && kinds[pos + 1u] == TAPE_IDENT && kinds[pos + 2u] == TAPE_ASSIGN)
+            {
+                uint32_t found = UINT32_MAX;
+                for (uint32_t m = 0; m < entry->count; m += 1)
+                {
+                    found = found == UINT32_MAX && cc->members[entry->first + m].name == data[pos + 1u] ? m : found;
+                }
+                index = found;
+                pos += 3u;
+            }
+            else if (array && kinds[pos] == TAPE_LBRACKET && (kinds[pos + 1u] == TAPE_INT || kinds[pos + 1u] == TAPE_INT_PATTERN) && kinds[pos + 2u] == TAPE_RBRACKET &&
+                     kinds[pos + 3u] == TAPE_ASSIGN)
+            {
+                index = data[pos + 1u];
+                pos += 4u;
+            }
+            int64_t value = 0;
+            uint32_t value_type = 0;
+#if BUSTER_TAPE_DWARF
+            // (The enumerators' uses the initializer's own walk recorded.)
+            uint32_t used_enums[128];
+            uint32_t used_enum_count = 0;
+            ok = index < entry->count && tape_cc_init_row_parse_val(cc, kinds, data, cc->bindings, &pos, &value, &value_type, used_enums, &used_enum_count);
+#else
+            ok = index < entry->count && tape_cc_init_row_parse_val(cc, kinds, data, cc->bindings, &pos, &value, &value_type);
+#endif
+            const uint32_t member_type = !ok ? 0u : (record ? cc->members[entry->first + index].type : entry->inner);
+            const uint32_t member_class = tape_cc_class(cc, member_type);
+            ok = ok && tape_class_in(member_class, BUSTER_TAPE_CLASSES_INTEGER) && count < BUSTER_TAPE_CONST_MEMBERS && (kinds[pos] == TAPE_COMMA || kinds[pos] == TAPE_RBRACE);
+            if (ok)
+            {
+                const uint32_t size = tape_class_sizes[member_class];
+                const uint32_t offset = record ? cc->members[entry->first + index].offset : index * size;
+                cc->const_members[count] = (TapeConstMember){ .value = tape_imm_normalize(member_class, value), .offset = offset, .size = size };
+                count += 1;
+                index += 1;
+                pos += (uint32_t)(kinds[pos] == TAPE_COMMA);
+            }
+        }
+    }
+    ok = ok && pos == end;
+    cc->const_member_count = ok ? count : cc->const_member_count;
+    return ok;
+}
+
 // A const local's note (#4252, TapeConstLocal), at its declaration's end: a scalar integer's constant initializer gives
-// its value (in the local's class), one clang can't fold says so (tape_cc_initializer_unfoldable over its tokens,
-// [start, end)), and every other const local is noted unknown, so that its slot's older note isn't found for it.
+// its value (in the local's class), an aggregate's of constants its members' (tape_cc_const_local_members), one clang
+// can't fold says so (tape_cc_initializer_unfoldable over its tokens, [start, end)), and every other const local is
+// noted unknown, so that its slot's older note isn't found for it.
 static __attribute__((noinline, cold)) void tape_cc_const_local_note(TapeCC* cc, uint32_t name, uint32_t type, uint32_t start, uint32_t end)
 {
     const TapeValue* const local = cc->bindings + name;
     const uint32_t cls = tape_cc_class(cc, type);
     uint32_t state = BUSTER_TAPE_CONST_LOCAL_UNKNOWN;
     int64_t value = 0;
+    uint32_t first = 0;
+    // (The function's first note restarts its members, as the function's start restarted the notes.)
+    cc->const_member_count = cc->const_local_count == 0 ? 0u : cc->const_member_count;
     // (A record's or an array's, all of whose members and elements clang folds or none: its initializer is one constant to
     // clang, which a value that isn't makes none.)
     if (tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) && cc->init_runtime == 0 && tape_class_in(tape_cc_class(cc, cc->init_type), BUSTER_TAPE_CLASSES_INTEGER))
@@ -9103,9 +9185,15 @@ static __attribute__((noinline, cold)) void tape_cc_const_local_note(TapeCC* cc,
     {
         state = BUSTER_TAPE_CONST_LOCAL_RUNTIME;
     }
+    else if ((cls == TAPE_CLASS_RECORD || cls == TAPE_CLASS_ARRAY) && cc->init_runtime == 0 && cc->const_local_count < BUSTER_TAPE_CONST_LOCALS &&
+             tape_cc_const_local_members(cc, type, start, end, &first))
+    {
+        state = BUSTER_TAPE_CONST_LOCAL_MEMBERS;
+    }
     if (cc->const_local_count < BUSTER_TAPE_CONST_LOCALS)
     {
-        cc->const_locals[cc->const_local_count] = (TapeConstLocal){ .value = value, .disp = local->disp, .size = tape_cc_size(cc, type), .reg = local->reg, .state = (uint8_t)state };
+        cc->const_locals[cc->const_local_count] = (TapeConstLocal){ .value = value, .disp = local->disp, .size = tape_cc_size(cc, type), .reg = local->reg, .state = (uint8_t)state,
+                                                                    .first = (uint16_t)first, .count = (uint16_t)(cc->const_member_count - first) };
         cc->const_local_count += 1;
     }
     else

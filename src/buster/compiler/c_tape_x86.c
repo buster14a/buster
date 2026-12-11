@@ -492,12 +492,27 @@ struct TapeConstLocal
     uint32_t size;             // its bytes: a member's or an element's read, inside them, is the local's
     uint8_t reg;
     uint8_t state;             // BUSTER_TAPE_CONST_LOCAL_*
+    uint16_t first;            // BUSTER_TAPE_CONST_LOCAL_MEMBERS': its first in TapeCC.const_members, and how many
+    uint16_t count;
 };
 
 #define BUSTER_TAPE_CONST_LOCALS 64u
 #define BUSTER_TAPE_CONST_LOCAL_UNKNOWN 0u   // clang may fold it, to a value the path doesn't know: a narrowing read leaves
 #define BUSTER_TAPE_CONST_LOCAL_VALUE 1u     // its initializer was a constant, `value`
 #define BUSTER_TAPE_CONST_LOCAL_RUNTIME 2u   // clang can't fold its initializer: a read is never a constant to clang
+#define BUSTER_TAPE_CONST_LOCAL_MEMBERS 3u   // a structure's or an array's of constants alone: its members' values (first, count)
+
+// A const aggregate local's initialized member (#4252, tape_cc_const_local_members): its place in the local, its bytes
+// and its value in its own class. A place no member of its note covers is zero, as the initializer leaves it.
+typedef struct TapeConstMember TapeConstMember;
+struct TapeConstMember
+{
+    int64_t value;
+    uint32_t offset;
+    uint32_t size;
+};
+
+#define BUSTER_TAPE_CONST_MEMBERS 128u
 
 typedef struct TapeValue TapeValue;
 struct TapeValue
@@ -1493,6 +1508,9 @@ struct TapeCC
     uint32_t naked_bytes;
     uint32_t naked_rewind;
     TapeConstLocal const_locals[BUSTER_TAPE_CONST_LOCALS];
+    // The function's const aggregates' members (#4252), from its first note on (tape_cc_const_local_note restarts them).
+    TapeConstMember const_members[BUSTER_TAPE_CONST_MEMBERS];
+    uint32_t const_member_count;
     struct TapeCleanups* cleanups; // the cleanup attribute's state, from a unit's first one (c_tape_cleanup.c)
     struct TapePretty* pretty;     // __PRETTY_FUNCTION__'s printer, from a unit's first one (c_tape_pretty.c)
 #if BUSTER_TAPE_DWARF
