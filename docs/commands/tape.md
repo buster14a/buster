@@ -2451,6 +2451,11 @@ is one test where the code is hot, without a branch inside, and a cold function 
   thread-local object and without: each named section has clang's type and flags and its relocations their own
   section, no two sections' bytes overlap, the options' sections and symbols are as asked and the program runs; a
   lane (`--lanes 1`) of it and `placed.c`, in both orders, gives each unit its object alone.
+  `tests/tape/sections/writable.c` (#4245) is the writable non-dot cut's own fixture: tentative objects are
+  zero-filled `PROGBITS` beside initialized and static ones, a pointer at another object of the same section has
+  its relocations in a section of its own, and `tape_test_writable_sections` reads the object for each named
+  section's type, flags, alignment and size, its relocations' aim, the tentative bytes' zeros and the symbols'
+  sections, with four fewer sections in a unit that names none.
 - **Functions aligned past 16 and no_builtin** (#4252): `aligned(N)` on a function places its code at a multiple
   of N up to a page (the gap is int3s, `.text`'s alignment the largest), but on an inline function that is neither
   static nor extern, whose body has a symbol of its own (it leaves). clang's `no_builtin` on a function's

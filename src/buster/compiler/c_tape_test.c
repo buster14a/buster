@@ -11676,6 +11676,132 @@ static bool tape_test_placed_options(TapeTestPaths* paths, const char* tape_log)
     return ok;
 }
 
+// #4245's first cut: tests/tape/sections/writable.c's writable non-TLS objects in sections whose names don't
+// start with '.': each named section is PROGBITS and writable with clang's alignment (16 where its aligned
+// member asks), each has its own relocations section aimed at it, the tentative objects' bytes are zeros in
+// the file, the symbols are in the sections the fixture names, and a unit without named sections keeps the
+// section count it had before them (four fewer: the two sections and their relocations). The program runs.
+static bool tape_test_writable_sections(TapeTestPaths* paths, const char* tape_log)
+{
+    char here[512];
+    char source[sizeof(here) + 64];
+    const int source_length = getcwd(here, sizeof(here)) != NULL ? snprintf(source, sizeof(source), "%s/tests/tape/sections/writable.c", here) : -1;
+    bool ok = source_length > 0 && (size_t)source_length < sizeof(source);
+    if (!ok)
+    {
+        fprintf(stderr, "test-tape: writable sections: the fixture's path is too long\n");
+    }
+    uint64_t size = 0;
+    uint8_t* object = NULL;
+    uint32_t plain_count = 0;
+    if (ok)
+    {
+        static const char plain_source[] = "long run(long x)\n{\n    return x;\n}\n";
+        char* arguments[] = { (char*)"buster", (char*)"-c", paths->source, (char*)"-o", paths->object, NULL };
+        const bool written = tape_test_write(paths->source, plain_source, sizeof(plain_source) - 1);
+        (void)unlink(paths->object);
+        const int status = written ? tape_test_driver_quiet(arguments, 5, tape_log) : -1;
+        uint64_t plain_size = 0;
+        uint8_t* const plain = status == 0 ? tape_test_read(paths->object, &plain_size) : NULL;
+        Elf64_Ehdr plain_header;
+        memset(&plain_header, 0, sizeof(plain_header));
+        if (plain != NULL && plain_size >= sizeof(plain_header))
+        {
+            memcpy(&plain_header, plain, sizeof(plain_header));
+            plain_count = plain_header.e_shnum;
+        }
+        free(plain);
+        ok = plain_count != 0;
+        if (!ok)
+        {
+            fprintf(stderr, "test-tape: writable sections: a unit without named sections: status %d\n", status);
+        }
+    }
+    uint32_t named_count = 0;
+    if (ok)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", source, (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        const int status = tape_test_driver_quiet(arguments, 5, tape_log);
+        object = status == 0 ? tape_test_read(paths->object, &size) : NULL;
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        ok = by_tape && lines == 0;
+        if (!ok)
+        {
+            fprintf(stderr, "test-tape: writable.c: status %d, the object %s, %u lines of the tape path's reasons (expected 0)\n", status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines);
+        }
+        Elf64_Ehdr header;
+        memset(&header, 0, sizeof(header));
+        if (ok && size >= sizeof(header))
+        {
+            memcpy(&header, object, sizeof(header));
+            named_count = header.e_shnum;
+        }
+        ok = ok && named_count == plain_count + 4u;
+        if (named_count != plain_count + 4u)
+        {
+            fprintf(stderr, "test-tape: writable.c: %u sections, a unit without named sections has %u (expected 4 more)\n", named_count, plain_count);
+        }
+    }
+    static const struct
+    {
+        const char* name;
+        const char* relocations;
+        uint64_t flags;
+        uint64_t align;
+        uint64_t size;
+    } named[] = {
+        { "tape_wsec", ".relatape_wsec", SHF_ALLOC | SHF_WRITE, 16, 40 },
+        { "tape_wptr", ".relatape_wptr", SHF_ALLOC | SHF_WRITE, 8, 8 },
+    };
+    uint32_t symbols_index = 0;
+    Elf64_Shdr symbols;
+    const bool symbol_table = ok && tape_test_named_sections(object, size, ".symtab", &symbols_index, &symbols) == 1u;
+    bool sections = symbol_table;
+    uint32_t wsec_index = 0;
+    Elf64_Shdr wsec;
+    memset(&wsec, 0, sizeof(wsec));
+    for (uint32_t n = 0; sections && n < sizeof(named) / sizeof(named[0]); n += 1)
+    {
+        uint32_t index = 0;
+        Elf64_Shdr section;
+        sections = tape_test_named_sections(object, size, named[n].name, &index, &section) == 1u && section.sh_type == SHT_PROGBITS && section.sh_flags == named[n].flags &&
+                   section.sh_addralign == named[n].align && section.sh_size == named[n].size;
+        uint32_t relocations_index = 0;
+        Elf64_Shdr relocations;
+        sections = sections && tape_test_named_sections(object, size, named[n].relocations, &relocations_index, &relocations) == 1u && relocations.sh_type == SHT_RELA &&
+                   relocations.sh_info == index && relocations.sh_link == symbols_index && relocations.sh_size != 0;
+        if (n == 0)
+        {
+            wsec_index = index;
+            wsec = section;
+        }
+        if (!sections)
+        {
+            fprintf(stderr, "test-tape: writable.c: %s or its relocations aren't clang's\n", named[n].name);
+        }
+    }
+    Elf64_Sym tentative;
+    Elf64_Sym aligned_member;
+    const bool placed = sections && tape_test_named_symbols(object, size, "tentative", &tentative) == 1u && tentative.st_shndx == wsec_index && tentative.st_size == 8 &&
+                        tape_test_named_symbols(object, size, "aligned_member", &aligned_member) == 1u && aligned_member.st_shndx == wsec_index && aligned_member.st_value % 16 == 0;
+    bool zeros = placed && wsec.sh_offset + tentative.st_value + 8 <= size;
+    for (uint64_t i = 0; zeros && i < 8; i += 1)
+    {
+        zeros = object[wsec.sh_offset + tentative.st_value + i] == 0;
+    }
+    if (sections && !zeros)
+    {
+        fprintf(stderr, "test-tape: writable.c: the tentative object's bytes in its named section aren't zeros, or it isn't where the fixture puts it\n");
+    }
+    ok = ok && sections && zeros && tape_test_call(object, size, "writable sections", 3, 9630);
+    free(object);
+    return ok;
+}
+
 // #4252's records of rarer attributes in a lane: tests/tape/selfhost/rare-records.c declares 4,090 functions with
 // format_arg, six short of a unit's table (BUSTER_TAPE_RARE_MAX), and placed.c has more than six records of its own. Each
 // unit alone is the tape path's, and a lane (--lanes 1) of the two, in both orders, gives each the object it has alone:
@@ -18426,6 +18552,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_command_line_macros(&paths, tape_log);
         driver = driver && tape_test_skipped_nul(&paths, tape_log);
         driver = driver && tape_test_placed_options(&paths, tape_log);
+        driver = driver && tape_test_writable_sections(&paths, tape_log);
         driver = driver && tape_test_rare_lane(&paths, tape_log);
         driver = driver && tape_test_debug_options(&paths, tape_log);
         ok = ok && driver;

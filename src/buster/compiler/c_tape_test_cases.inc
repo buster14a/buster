@@ -7571,6 +7571,35 @@
         .source_path = "tests/tape/selfhost/placed-labels.c",
     },
     {
+        // (tests/tape/sections/writable.c: tentative objects are zero-filled PROGBITS in the section they name,
+        // writable ones beside initialized and static ones, a pointer at another object of the same section in
+        // a section of its own, and one aligned past its section's other members; 9630 is clang's at -O0, at
+        // -O2 with -fwrapv and under its undefined-behaviour sanitizer, argument 3.)
+        .name = "writable objects in a named section, tentative ones as zeros (#4245)",
+        .argument = 3,
+        .expected = 9630,
+        .loud = true,
+        .source_path = "tests/tape/sections/writable.c",
+    },
+    {
+        // (A weak array's or function's address may be null, defined here or not: clang is silent on comparing
+        // it with null and on taking it as a truth. The undefined weak array's compare is the driver programs'
+        // section-bounds fixture's, linked there; the loader takes no relocation against an undefined symbol,
+        // so this case defines its weaks. 1050 is clang's at -O0 and at -O2 with -fwrapv, argument 3.)
+        .name = "a weak array compared with null and taken as a truth (#4245)",
+        .argument = 3,
+        .expected = 1050,
+        .loud = true,
+        .source = "__attribute__((weak)) long present[] = { 9 };\n"
+                  "__attribute__((weak)) long present_fn(long v) { return v + 1; }\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    long total = x + (present == 0) * 10 + (present ? 100 : 2) + (present_fn == 0) * 1000;\n"
+                  "    total = total * 10 + (present_fn ? 7 : 0) + present[0] + present_fn(x);\n"
+                  "    return total;\n"
+                  "}\n",
+    },
+    {
         // (pick's own parameters come first: its result's, one ending in an attribute, and the attribute after
         // pick_own's declarator, clang's own, are no definition's -Wgcc-compat, tape_cc_definition_refused.)
         .name = "definitions returning pointers to functions, with attributes after their own parameters (#4252)",
