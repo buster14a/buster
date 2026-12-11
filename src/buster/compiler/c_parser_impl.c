@@ -4615,9 +4615,11 @@ static void parse_scalar_paren(ParseScalar* parser, uint32_t i, ParseFrame* fram
     }
     else if (mode == PARSE_MODE_SPECIFIER_PAREN)
     {
-        // An enum base's group continues in the base (#4857); ordinary specifiers continue in specifiers.
+        // An enum base's group continues in the base (#4857); ordinary specifiers continue in specifiers. (The
+        // continuation is set only by the base, at 3039: a frame's other values are its initial ITEM or an
+        // attribute's, never a specifier group's.)
         parse_scalar_open(parser, i, PARSE_ROLE_OPEN_SPECIFIER, PARSE_MODE_ITEM,
-                          frame->attribute_continuation != 0 ? frame->attribute_continuation : PARSE_MODE_SPECIFIERS, false, step);
+                          frame->attribute_continuation == PARSE_MODE_ENUM_BASE ? PARSE_MODE_ENUM_BASE : PARSE_MODE_SPECIFIERS, false, step);
     }
     else if (mode == PARSE_MODE_ASM_PAREN)
     {
