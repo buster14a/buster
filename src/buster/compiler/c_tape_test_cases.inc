@@ -7508,6 +7508,12 @@
         .loud = true,
     },
     {
+        .name = "a narrower integer shifted by a 128-bit count known at run time, << and >> arithmetic and logical of every width and sign (#4246)",
+        .argument = 5,
+        .expected = 382978146,
+        .source_path = "tests/tape/int128/shift-count.c",
+    },
+    {
         .name = "a switch on __int128 and on unsigned __int128: wider-than-64-bit cases, fallthrough, default, break and continue in a loop (#4246)",
         .argument = 5,
         .expected = 229499111,

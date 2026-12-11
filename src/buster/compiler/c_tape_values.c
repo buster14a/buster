@@ -4921,7 +4921,7 @@ static __attribute__((noinline)) void tape_cc_binary_wide(TapeCC* cc, uint32_t t
         if (!tape_class_in(ca, BUSTER_TAPE_CLASSES_WIDE128) || !tape_class_in(cb, BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_WIDE128) ||
             (constant && (b->imm < 0 || b->imm > 127 || (b->flags & BUSTER_TAPE_VALUE_WIDE_POOL & -(uint32_t)tape_class_in(cb, BUSTER_TAPE_CLASSES_WIDE128)) != 0)))
         {
-            tape_cc_bail(cc, "a shift of a narrower integer by a 128-bit one, or of a 128-bit one by a constant past its width");
+            tape_cc_bail(cc, "a shift of a narrower integer by a constant 128-bit count, or of a 128-bit one by a constant past its width");
         }
         else if (!constant)
         {
@@ -5196,6 +5196,22 @@ static __attribute__((noinline, cold)) void tape_cc_hint_operands(TapeCC* cc, co
     }
 }
 
+// A narrower integer shifted by a 128-bit count (#4246): clang and the full pipeline shift by the count's low
+// 64 bits, and the result is the left operand promoted, not a 128-bit integer. A count known at run time is
+// therefore made I64 or U64 in place (its low half: the load tape_cc_wide_shift_variable makes into cl), and
+// the narrower operand's own variable shift takes it, its hardware masking (31 or 63) included. A constant
+// 128-bit count is not made here: tape_cc_binary_wide leaves those, as it leaves a 128-bit left operand.
+static __attribute__((noinline, cold)) void tape_cc_wide_shift_count(TapeCC* cc, uint32_t token, TapeValue* b, uint32_t ca, uint32_t* cb)
+{
+    if ((token == TAPE_SHL || token == TAPE_SHR) && tape_class_in(ca, BUSTER_TAPE_CLASSES_INTEGER) &&
+        tape_class_in(*cb, BUSTER_TAPE_CLASSES_WIDE128) && b->kind != TAPE_VALUE_IMM)
+    {
+        const uint32_t to = *cb == TAPE_CLASS_U128 ? TAPE_CLASS_U64 : TAPE_CLASS_I64;
+        tape_cc_convert_wide(cc, b, *cb, to, tape_class_types[to]);
+        *cb = to;
+    }
+}
+
 // A pointer and a 128-bit integer (#4205): added or subtracted, the integer is an index, which clang narrows to the
 // pointer's 64 bits before it scales it, so the result is the pointer's arithmetic. The index's class is made I64 or
 // U64 in place; any other operator is the pointer path's to refuse. Wider: an index past 64 bits (a pool constant).
@@ -5251,6 +5267,13 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
         tape_cc_binary_designators(cc, token, a, b, ca, cb);
         ca = ca >= TAPE_CLASS_F80 ? tape_cc_decay_slow(cc, a, ca) : ca;
         cb = cb >= TAPE_CLASS_F80 ? tape_cc_decay_slow(cc, b, cb) : cb;
+    }
+    // A narrower integer shifted by a 128-bit count known at run time (#4246) is the narrower shift, not a
+    // 128-bit one: the count's low half is made 64 bits here, before tape_cc_binary_wide could give the result
+    // a 128-bit type.
+    if (__builtin_expect((token == TAPE_SHL || token == TAPE_SHR) && tape_class_in(cb, BUSTER_TAPE_CLASSES_WIDE128), 0))
+    {
+        tape_cc_wide_shift_count(cc, token, b, ca, &cb);
     }
 #if BUSTER_TAPE_WALL
     if (token >= TAPE_LT && token <= TAPE_NE)
