@@ -671,6 +671,8 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_reduce(TapeCC* 
     return result;
 }
 
+static bool tape_cc_vector_narrowing(TapeCC* cc, const CTapeX86Vector* request, TapeValue* v, uint32_t source, uint32_t result_type);
+
 // __builtin_convertvector(v, type) (c_tape_expr.c's keyword, #4252; the intrinsic headers' _mm256_cvtepu8_epi16,
 // _mm512_cvtepi32_ps and the like): each of the vector's elements converted to `type`'s element, as C converts them (an
 // integer to a narrower one truncated, a floating element to an integer toward zero), into the value `v` becomes. Where
@@ -729,7 +731,11 @@ static __attribute__((noinline, cold)) void tape_cc_vector_convert(TapeCC* cc, T
         };
         TapeValue* operands[1] = { v };
         const uint32_t types[1] = { source };
-        *v = tape_cc_vector_request(cc, &request, operands, types, 1, result_type);
+        // (A vector of fewer than 16 bytes the path doesn't make: a narrowing conversion's that a shuffle widens.)
+        if (request.result_bytes >= 16u || !tape_cc_vector_narrowing(cc, &request, v, source, result_type))
+        {
+            *v = tape_cc_vector_request(cc, &request, operands, types, 1, result_type);
+        }
     }
 }
 
@@ -1499,6 +1505,75 @@ static bool tape_cc_shuffle4x32(TapeCC* cc, TapeValue* args, uint32_t type, Tape
     return defined;
 }
 
+// The intrinsic headers' narrowing conversions (#4252: c_check_program_batch.c's _mm_cvtepi32_epi8, in
+// main_unit_checker.c): `__builtin_shufflevector(__builtin_convertvector(v, N), (N){0, ...}, 0, 1, ..., n - 1, ...)`,
+// a conversion to a vector N of n elements and fewer than 16 bytes, a type the path doesn't make, widened by a shuffle
+// with N's zero into a vector of 16 bytes whose first n elements are the conversion's and the rest zeros (_mm_cvtepi32_epi8,
+// _mm256_cvtepi64_epi16, _mm_cvtepi64_epi32 and the rest). At the conversion's `)`, where the shuffle's tokens follow
+// (a zero of N written as the headers write it, then the selectors: the first n in order, every other one an element of
+// the zero), they are read here, and the row of the conversion (`request`, N's) makes the shuffle's vector of 16 bytes:
+// its instruction's destination is a register, whose bytes past the conversion's it zeroes (the EVEX and VEX forms;
+// the baseline's sequences, without AVX-512F and VL, may not, and the path leaves). The shuffle takes the value as
+// its own (TapeCC.vector_narrowed). Any other shape leaves, as a conversion to N does. False where the tokens aren't
+// the shuffle's.
+static __attribute__((noinline, cold)) bool tape_cc_vector_narrowing(TapeCC* cc, const CTapeX86Vector* request, TapeValue* v, uint32_t source, uint32_t result_type)
+{
+    const uint32_t element = tape_cc_unqualified(tape_cc_vector_element(cc, result_type));
+    const uint32_t element_bytes = tape_cc_size(cc, element);
+    const uint32_t lanes = request->result_bytes / element_bytes;
+    const uint32_t count = 16u / element_bytes;
+    const uint32_t evex = BUSTER_C_TAPE_FEATURE_AVX512F | BUSTER_C_TAPE_FEATURE_AVX512VL;
+    // The conversion the first argument of a call of __builtin_shufflevector (the frame under the conversion's).
+    const TapeOp* const call = cc->otop;
+    const TapeValue* const callee = cc->values + call->a;
+    const bool first = call->kind == TAPE_OP_CALL && callee->kind == TAPE_VALUE_BUILTIN && callee->imm == TAPE_BUILTIN_VECTOR + TAPE_VB_SHUFFLEVECTOR && v == callee + 1;
+    // `, ( N ) {` and the zero's n elements, `0 ,` each but the last's comma; then `}` and each selector's `, i`; `)`.
+    bool shape = first && lanes != 0 && lanes < count && (tape_cc_target_unit(cc) & evex) == evex && tape_cc_peek(cc, 0) == TAPE_COMMA && tape_cc_peek(cc, 1) == TAPE_LPAREN &&
+                 tape_cc_peek(cc, 2) == TAPE_IDENT && tape_cc_peek(cc, 3) == TAPE_RPAREN && tape_cc_peek(cc, 4) == TAPE_LBRACE;
+    shape = shape && cc->bindings[cc->data[cc->pos + 2u]].kind == TAPE_VALUE_TYPEDEF && tape_cc_unqualified(cc->bindings[cc->data[cc->pos + 2u]].type) == result_type;
+    uint32_t at = 5;
+    for (uint32_t i = 0; i < lanes && shape; i += 1)
+    {
+        shape = BUSTER_TAPE_KIND_INT(tape_cc_peek(cc, at)) && cc->data[cc->pos + at] == 0u && tape_cc_peek(cc, at + 1u) == (i + 1u < lanes ? TAPE_COMMA : TAPE_RBRACE);
+        at += 2u;
+    }
+    for (uint32_t k = 0; k < count && shape; k += 1)
+    {
+        const uint32_t selector = BUSTER_TAPE_KIND_INT(tape_cc_peek(cc, at + 1u)) ? cc->data[cc->pos + at + 1u] : UINT32_MAX;
+        shape = tape_cc_peek(cc, at) == TAPE_COMMA && (k < lanes ? selector == k : selector >= lanes && selector < 2u * lanes);
+        at += 2u;
+    }
+    shape = shape && tape_cc_peek(cc, at) == TAPE_RPAREN;
+    if (shape)
+    {
+        CTapeX86Row row;
+        uint32_t target_length = 0;
+        const uint8_t* const target = tape_cc_row_target(cc, &target_length);
+        const char* const reason = cc->request->x86_vector == NULL ? "a vector operator the path doesn't make" :
+                                   cc->request->x86_vector(cc->request->feature_context, request, target, target_length, &row);
+        if (reason != NULL)
+        {
+            tape_cc_bail(cc, reason);
+        }
+        else if (row.result != C_TAPE_X86_RESULT_VECTOR || row.result_bytes != request->result_bytes)
+        {
+            tape_cc_bail(cc, "an x86 row whose operands and result aren't its operation's");
+        }
+        else
+        {
+            const uint32_t wide = tape_cc_vector_type(cc, element, count);
+            row.result_bytes = 16u;
+            TapeValue* operands[1] = { v };
+            const uint32_t types[1] = { source };
+            *v = tape_cc_row_run(cc, &row, operands, types, 1, wide);
+            cc->vector_narrowed = (uint32_t)(v - cc->values) + 1u;
+            // (The shuffle's `)` next: its other operand and selectors are read.)
+            cc->pos += at;
+        }
+    }
+    return shape;
+}
+
 // A __builtin_shufflevector selector, as clang takes it: an integer constant of a signed type from -1 (a don't-care
 // lane) to 2n - 1, or of an unsigned type from 0 to 2n - 1 (a negative bit pattern there is a huge value). A float,
 // a bool and any other value leave the path, so the full pipeline diagnoses them.
@@ -1514,6 +1589,15 @@ static bool tape_cc_shuffle_selector(const TapeCC* cc, const TapeValue* index, u
 static TapeValue tape_cc_vector_shuffle(TapeCC* cc, TapeValue* args, uint32_t argc)
 {
     TapeValue result = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
+    if (__builtin_expect(cc->vector_narrowed != 0, 0) && argc == 1u && cc->vector_narrowed == (uint32_t)(args - cc->values) + 1u)
+    {
+        // A narrowing conversion's, which read the shuffle's other operand and selectors (tape_cc_vector_narrowing).
+        cc->vector_narrowed = 0;
+        result = args[0];
+        args[0].kind = TAPE_VALUE_VOID;
+        return result;
+    }
+    cc->vector_narrowed = 0;
     const uint32_t bytes = argc >= 3u ? tape_cc_vector_arg(cc, args, 0) : 0u;
     if (bytes == 0u || tape_cc_vector_arg(cc, args + 1, bytes) == 0u)
     {

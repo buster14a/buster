@@ -1076,7 +1076,10 @@ static bool assembly_instruction(AssemblyText* text, const Link* link, const Ass
         BUSTER_ASSEMBLY_LITERAL_IF(text, direction == ASSEMBLY_DIRECTION_STORE, "{store} ");
         BUSTER_ASSEMBLY_LITERAL_IF(text, assembly_evex_needed(record, form), "{evex} ");
         BUSTER_ASSEMBLY_LITERAL_IF(text, (facts->flags & BUSTER_ASSEMBLY_FORM_VEX) != 0, "{vex} ");
-        const bool near = form->syntax == X86_SYNTAX_REL && form->relative_bytes >= 2 && assembly_opcode(form) != 0xe8 && target != UINT32_MAX;
+        // (A branch to a symbol by a plain PC-relative relocation, which an assembler may resolve and shorten, keeps its
+        // rel32 too: the tape path's jump to a label an earlier template defined, #4252.)
+        const bool symbol_pc = (displacement->present && displacement->kind == BUSTER_LINK_FIXUP_PC32) || (immediate->present && immediate->kind == BUSTER_LINK_FIXUP_PC32);
+        const bool near = form->syntax == X86_SYNTAX_REL && form->relative_bytes >= 2 && assembly_opcode(form) != 0xe8 && (target != UINT32_MAX || symbol_pc);
         BUSTER_ASSEMBLY_LITERAL_IF(text, near || (record->mode & BUSTER_X86_MODE_DISP32), "{disp32} ");
         // The mnemonic (the x87's reversal by rm), and its letters where they follow on this record.
         const uint32_t variant = record->rm != 0;
