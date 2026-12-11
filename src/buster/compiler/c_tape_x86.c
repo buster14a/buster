@@ -275,6 +275,7 @@ struct TapeCompound
     uint32_t frame_base;       // its first frame
     uint32_t depth;            // its frames
     uint8_t declaration;       // a statement expression's declaration's object: its end leaves no value
+    uint8_t filled;            // a vector's filled whole at its `{` (tape_cc_vector_fill): its list read, its `}` next
     uint32_t entry_effects;    // tape_cc_init_effects where the current element's expression started (TapeCC.init_kept)
     TapeInitTrack track;
 };

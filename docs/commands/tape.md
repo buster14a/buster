@@ -3276,6 +3276,51 @@ an undefined function only there links, as clang's does:
 `test-tape`'s `tape_test_unreached` compiles `tests/tape/unreached/dropped.c` (the shapes clang drops, after which code
 a jump reaches runs) and `kept.c` (eight that clang keeps, each its own undefined name).
 
+## Vector literals filled whole (#3817)
+
+The intrinsic headers write `_mm512_setzero_si512` as `(__m512i)(__v8di){0, 0, 0, 0, 0, 0, 0, 0}` and
+`_mm512_set1_epi32` as a list of sixteen `__s`; the compiler's own sources call those sets about 5,650 times. A compound
+literal's object was zeroed and then given each element, a store each (`_mm512_set1_epi32` 41 instructions).
+`tape_cc_vector_fill` looks at a vector's list at its `{` first:
+
+- **Zeros**: every listed element a zero constant (`0`, `0LL`, `'\0'`, `0.0f`, `0.0`; fewer than the vector's elements
+  too). At 32 bytes with AVX, and at 64 with AVX-512F, VEX's `vpxor` of a register and one store fill it; otherwise
+  the zero stores as before. Either way no element is stored.
+- **One name**: the same name listed once for each element, an automatic object (in its slot, or a home's register,
+  #3820) of the element's own type, const or not; not volatile, static, global, another type's (whose elements
+  convert) or parenthesized. Its object is broadcast and stored: `vpbroadcastb`, `w`, `d` or `q` from memory with VEX at
+  16 and 32 bytes (AVX2) and EVEX at 64 (AVX-512F, and AVX-512BW for bytes and words); a home's register by EVEX's
+  form of a general register (with AVX-512VL below 64 bytes), or where only AVX2 is there by `vmovd` or `vmovq` and
+  VEX's broadcast of the vector register. Where the function's features have neither, its elements are stored.
+
+The list's names are read as its elements would be (`BUSTER_TAPE_WALL_NAME`: -Wall's uses, `-Wuninitialized`), and its
+`}` is then the operand state's next token: `tape_cc_operand_slow` hands it to `tape_cc_compound_filled`, which ends the
+literal as its elements' end does (its value, a vector clang may know). Any other list (a lane short, two names, a zero
+among names) is the elements' as before. `tests/tape/selfhost/vector-fills.c` runs by the driver at x86-64-v4, -v3 and
+-v2; `tests/tape/vector-fills/windows.c`, one of `test-tape`'s programs, has lists of 64 zeros and of 64 names read
+ahead across the windows' edges (without AVX: zero stores, and the names' elements stored).
+
+## Shuffles by unpacks and runs (#3817)
+
+`__builtin_shufflevector` with constant selectors (the headers' `_mm512_unpacklo_epi32`, `_mm512_broadcast_i32x4`,
+`_mm512_castsi512_si128` and the other casts) was built element by element, a load and a store each after the
+result's slot was zeroed (`_mm512_broadcast_i32x4` 47 instructions), but for four 32-bit lanes of 16 bytes (#4042's
+SSE2 shuffles, kept). `tape_cc_vector_shuffle` now takes, in turn:
+
+- **An unpack** (`tape_cc_shuffle_unpack`): operands and result of one size, and in each 128-bit lane the low (or
+  high) halves of a's lane and b's interleaved, a's first: `punpckl`/`punpckh` of bytes, words, dwords or quadwords,
+  SSE2's at 16 bytes, VEX's at 32 with AVX2, EVEX's at 64 with AVX-512F (BW for bytes and words; quadwords W1).
+- **Runs** (`tape_cc_shuffle_runs`): each maximal run of consecutive elements of one operand is copied by the widest
+  moves that fit, 16 bytes through an XMM register (SSE2's `movdqu`, every function's; a run that reads the 16 bytes
+  the register holds doesn't load them again) and less through r11. A run of one element is a load and a store, as
+  before; the `-1` selectors' lanes are zeroed run by run, or the whole result first where that takes fewer stores
+  (`tape_cc_zero_stores`: every other selector `-1`), as it was, so no shuffle's code grew.
+
+`_mm512_broadcast_i32x4` is 12 instructions. The vector builtins are bound only in a unit that includes the intrinsic
+headers (`tape_cc_vector_builtins_bind`), so `tests/tape/selfhost/shuffles.c` includes them at every `-march`; it runs
+by the driver at x86-64-v4, -v3 and -v2 against clang -O0's values (every unpack shape, runs of several shapes, fixed
+random selectors, `-1` selectors and the headers' own shuffles).
+
 ## Contraction (#4451)
 
 Clang's default `-ffp-contract=on` fuses a floating product and the sum or difference it is an operand of (`a * b + c`,

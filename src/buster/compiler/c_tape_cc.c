@@ -6595,17 +6595,44 @@ static __attribute__((noinline, cold)) void tape_cc_compound_open(TapeCC* cc, ui
         }
         const int32_t at = base != 0 ? base : tape_cc_block_slot(cc, size, tape_cc_align(cc, object));
         const TapeValue place = { .type = object, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = at };
-        tape_cc_zero(cc, &place, size);
-        cc->compounds[cc->compound_count] = (TapeCompound){ .type = object, .base = at, .frame_base = frame_base, .depth = 1, .declaration = (uint8_t)declaration, .track = tape_cc_init_track(cc) };
+        // (A vector's list of zeros, or of one name, fills it whole: tape_cc_vector_fill, #3817.)
+        const uint32_t filled = base == 0 && !declaration && tape_cc_is_vector(cc, object) ? tape_cc_vector_fill(cc, object, &place) : 0u;
+        if (filled == 0)
+        {
+            tape_cc_zero(cc, &place, size);
+        }
+        cc->compounds[cc->compound_count] = (TapeCompound){ .type = object, .base = at, .frame_base = frame_base, .depth = 1, .declaration = (uint8_t)declaration, .filled = (uint8_t)(filled != 0), .track = tape_cc_init_track(cc) };
         cc->compound_count += 1;
         tape_cc_init_frame(cc, &cc->compound_frames[frame_base], listed, 0, true, true);
         cc->pos += 1;
         tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_PAREN, .prec = 0, .token = TAPE_LBRACE, .a = cc->compound_count - 1u });
-        if (tape_cc_compound_elements(cc) != TAPE_EXPR_OPERAND && cc->bail == NULL)
+        if (filled != 0)
+        {
+            tape_cc_vector_fill_names(cc, filled);
+        }
+        else if (tape_cc_compound_elements(cc) != TAPE_EXPR_OPERAND && cc->bail == NULL)
         {
             tape_cc_bail(cc, "a compound literal without an expression in it");
         }
     }
+}
+
+// `}` where an operand should be: a vector's compound literal tape_cc_vector_fill filled ends there, its value made
+// as its elements' end makes it (tape_cc_compound_elements). Anything else is a syntax error.
+static __attribute__((noinline, cold)) TapeExprState tape_cc_compound_filled(TapeCC* cc)
+{
+    TapeExprState state = TAPE_EXPR_END;
+    const bool filled = cc->compound_count != 0 && cc->otop->kind == TAPE_OP_PAREN && cc->otop->token == TAPE_LBRACE && cc->otop->a == cc->compound_count - 1u &&
+                        cc->compounds[cc->compound_count - 1u].filled != 0;
+    if (filled)
+    {
+        state = tape_cc_compound_elements(cc);
+    }
+    else
+    {
+        tape_cc_bail(cc, "an expression the path doesn't read (_Generic, a statement expression, a builtin's keyword) or a syntax error");
+    }
+    return state;
 }
 
 // An element's expression ended at its `,` (taken) or `}` (the current token): its value is stored where the cursor is,

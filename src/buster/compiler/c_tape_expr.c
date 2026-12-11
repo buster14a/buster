@@ -8295,6 +8295,8 @@ static inline uint32_t tape_cc_typeof_lead_qualified(const TapeCC* cc, uint32_t 
 }
 static __attribute__((noinline, cold)) TapeExprState tape_cc_typeof_close(TapeCC* cc, uint32_t token);
 
+static TapeExprState tape_cc_compound_filled(TapeCC* cc);
+
 // The operand at the current token, which is none of the loop's own: its value pushed, or its operator. The state after it.
 static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, uint32_t kind)
 {
@@ -8592,6 +8594,9 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
             }
             break;
         }
+        case TAPE_RBRACE:
+            state = tape_cc_compound_filled(cc);
+            break;
         default:
             tape_cc_bail(cc, kind == TAPE_EOF ? "the unit ends inside an expression" : "an expression the path doesn't read (_Generic, a statement expression, a builtin's keyword) or a syntax error");
             state = TAPE_EXPR_END;
