@@ -3672,7 +3672,7 @@ typedef enum TapeSpecStep
 
 static __attribute__((noinline, cold)) TapeSpecStep tape_cc_typeof_specifier(TapeCC* cc, TapeSpec* spec, uint32_t kind);
 // The reason it leaves with where the type isn't known: tape_cc_declaration reads it ahead and goes on (c_tape_typeof.c).
-static const char tape_cc_typeof_wanted[] = "typeof of an expression, or __auto_type, where it isn't read ahead (a parameter's or a member's type, a cast's after other specifiers, no initializer)";
+static const char tape_cc_typeof_wanted[] = "typeof of an expression, or __auto_type, where it isn't read ahead (a cast's after other specifiers, no initializer)";
 
 // One specifier token, taken into `spec`. An attribute list is left to the caller: a type name inside a constant
 // has none, which keeps the constants an attribute reads from coming back here.
@@ -5632,6 +5632,9 @@ static inline bool tape_cc_is_variable(const TapeCC* cc, uint32_t type);
 static __attribute__((noinline, cold)) void tape_cc_vla_sizeof(TapeCC* cc, TapeValue* v, uint32_t type);
 static __attribute__((noinline, cold)) void tape_cc_vla_index(TapeCC* cc, TapeValue* a, TapeValue* i, uint32_t ci, uint32_t element);
 static __attribute__((noinline, cold)) void tape_cc_vla_pointer_add(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t cb, uint32_t element);
+static __attribute__((noinline, cold)) bool tape_cc_vla_diff_pointee(const TapeCC* cc, uint32_t pointer);
+static __attribute__((noinline, cold)) void tape_cc_vla_pointer_diff(TapeCC* cc, TapeValue* a, TapeValue* b);
+static __attribute__((noinline, cold)) bool tape_cc_vla_sizeof_indirect(const TapeCC* cc, const TapeOp* op, const TapeValue* v);
 
 // An array of `element` whose size isn't in its type (c_tape_constants.c): not complete, marked variable.
 static __attribute__((noinline, cold)) uint32_t tape_cc_variable_array_of(TapeCC* cc, uint32_t element)
@@ -5990,6 +5993,17 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
     memset(&frames[0], 0, sizeof(frames[0]));
     frames[0].base = base;
     frames[0].level_count = 1;
+    // What this read stages, put back where it leaves at a typeof in a parameter's type (tape_cc_typeof_wanted):
+    // the declarator is read again once its type is known (c_tape_typeof.c, #4622). The parameters' marks
+    // (cc->const_params and its kin) only gain bits, which the second read sets again.
+    const uint32_t saved_params = cc->param_count;
+    const uint32_t saved_lists = cc->param_lists;
+    const uint32_t saved_pending = cc->const_pending;
+    const uint32_t saved_pending_start = cc->const_pending_start;
+    const uint32_t saved_pending_outer = cc->const_pending_outer;
+    const uint32_t saved_pending_held = cc->const_pending_held;
+    const uint32_t* const saved_vla_names = cc->vla_names;
+    const uint32_t saved_vla_count = cc->vla_name_count;
 #if BUSTER_TAPE_DWARF
     frames[0].dbase = dbase;
 #endif
@@ -6324,15 +6338,19 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                 // outermost may have a size that is no constant, which its pointer doesn't keep (2, c_tape_vla.c).
                 const uint32_t outermost = (uint32_t)(f->suffix_counts[f->level] == 0) & (uint32_t)(f->level + 1u == f->level_count);
                 // Pointer to a 1D VLA `T (*p)[n]` (level 1 has `*`, level 0 has `[n]`) and `sizeof(T[n])` (array_declaration == 2).
-                const uint32_t ptr_vla = (cc->array_declaration & 1u) & (uint32_t)(depth == 0) & (uint32_t)(f->name != 0) &
+                const uint32_t ptr_vla = (cc->array_declaration != 0) & (uint32_t)(depth == 0) & (uint32_t)(f->name != 0) &
                                          (uint32_t)(f->level == 0) & (uint32_t)(f->level_count == 2) &
                                          (uint32_t)(f->stars[0] == 0) & (uint32_t)(f->stars[1] == 1) &
                                          (uint32_t)(f->suffix_counts[0] == 0) & (uint32_t)(f->suffix_counts[1] == 0);
                 const uint32_t sizeof_vla = (cc->array_declaration >> 1) & (uint32_t)(depth == 0) & outermost &
                                             (uint32_t)(f->level == 0) & (uint32_t)(f->stars[0] == 0);
+                // The same pointer shape as an abstract declarator in a type name (`sizeof(int (*)[n])`, a cast): no name.
+                const uint32_t ptr_vla_name = (cc->array_declaration >> 1) & (uint32_t)(depth == 0) & (uint32_t)(f->level == 0) &
+                                              (uint32_t)(f->level_count == 2) & (uint32_t)(f->stars[0] == 0) & (uint32_t)(f->stars[1] == 1) &
+                                              (uint32_t)(f->suffix_counts[0] == 0) & (uint32_t)(f->suffix_counts[1] == 0);
                 // (Without a branch: a frame at depth 0 reads its own in_params, which the test's depth clears.)
                 const uint32_t parameter = outermost & (uint32_t)(depth != 0) & (uint32_t)(frames[depth - (uint32_t)(depth != 0)].in_params != 0);
-                cc->array_suffix = (uint8_t)(((cc->array_declaration & 1u) & (uint32_t)(depth == 0) & (uint32_t)(f->name != 0) & outermost) | ptr_vla | sizeof_vla | (parameter << 1));
+                cc->array_suffix = (uint8_t)(((cc->array_declaration & 1u) & (uint32_t)(depth == 0) & (uint32_t)(f->name != 0) & outermost) | ptr_vla | ptr_vla_name | sizeof_vla | (parameter << 1));
                 if (__builtin_expect(parameter != 0, 0))
                 {
                     cc->vla_names = staged_names + frames[depth - 1u].param_base;
@@ -6570,6 +6588,17 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                 depth -= 1;
             }
         }
+    }
+    if (__builtin_expect(cc->bail == tape_cc_typeof_wanted, 0))
+    {
+        cc->param_count = saved_params;
+        cc->param_lists = saved_lists;
+        cc->const_pending = (uint8_t)saved_pending;
+        cc->const_pending_start = saved_pending_start;
+        cc->const_pending_outer = saved_pending_outer;
+        cc->const_pending_held = saved_pending_held;
+        cc->vla_names = saved_vla_names;
+        cc->vla_name_count = saved_vla_count;
     }
 #if BUSTER_TAPE_DWARF
     dw->spec_type = spec_type;
