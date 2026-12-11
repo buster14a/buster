@@ -599,7 +599,9 @@ static bool tape_wall_parameter_spot(TapeCC* cc, uint32_t ident, TapeReportSpot*
 static void tape_wall_parameter(TapeCC* cc, uint32_t ident)
 {
     TapeWall* const wall = cc->wall;
-    const bool asked = tape_wall_on(cc, BUSTER_C_TAPE_WALL_UNUSED_PARAMETER | BUSTER_C_TAPE_WALL_UNUSED_BUT_SET_PARAMETER);
+    // (A naked function's, #4252, never: clang's -Wunused-parameter skips them, as its body may not name them.
+    // tape_cc_naked_begin has set TapeCC.frame_rare's bit by the parameters.)
+    const bool asked = (cc->frame_rare & 4u) == 0 && tape_wall_on(cc, BUSTER_C_TAPE_WALL_UNUSED_PARAMETER | BUSTER_C_TAPE_WALL_UNUSED_BUT_SET_PARAMETER);
     wall->words[ident] = asked ? (BUSTER_TAPE_WALL_TRACKED | BUSTER_TAPE_WALL_PARAM) : 0u;
 #if BUSTER_TAPE_REPORT
     if (asked)

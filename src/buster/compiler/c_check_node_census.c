@@ -416,9 +416,13 @@ static const uint8_t node_census_warning_classes[CHECK_WARNING_ID_COUNT] = {
     [CHECK_WARNING_ID_BITWISE_CONDITIONAL_PARENTHESES] = NODE_CENSUS_WARNING_TESTED,
     [CHECK_WARNING_ID_KNR_PROMOTED_PARAMETER] = NODE_CENSUS_WARNING_OUTSIDE,
     [CHECK_WARNING_ID_BRACED_SCALAR_INIT] = NODE_CENSUS_WARNING_OUTSIDE,
+    // A call of a function declared with the warning attribute (#4744): the event stands in the reader's records at
+    // the callee, and the census's scans read it there; no expression test models the call.
+    [CHECK_WARNING_ID_ATTRIBUTE_WARNING] = NODE_CENSUS_WARNING_EVENTS,
     // A declaration specifiers' qualifier (#4744, the reader's).
     [CHECK_WARNING_ID_IGNORED_QUALIFIERS] = NODE_CENSUS_WARNING_OUTSIDE,
     [CHECK_WARNING_ID_DEPRECATED_TYPE] = NODE_CENSUS_WARNING_OUTSIDE,
+    [CHECK_WARNING_ID_MAIN_NORETURN] = NODE_CENSUS_WARNING_EVENTS,
 };
 
 // Which of the warnings the silence tests stand for the unit enables anywhere (check_common_enabled): the actions' warning

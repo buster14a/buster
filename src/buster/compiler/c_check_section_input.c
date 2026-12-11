@@ -152,7 +152,7 @@ static bool check_input_section_string(CheckInputReader* reader, uint32_t source
     }
     if (valid)
     {
-        const CheckStringLiteral decoded = check_literal_strings(parts, count, reader->pp->options.language.standard >= 2023, reader->arena);
+        const CheckStringLiteral decoded = check_literal_strings(parts, count, reader->pp->options.language.standard >= 2023, reader->pp->options.predefines.short_wchar, reader->arena);
         reader->output->resource |= decoded.resource;
         valid = decoded.valid && decoded.byte_count != 0;
         if (valid)

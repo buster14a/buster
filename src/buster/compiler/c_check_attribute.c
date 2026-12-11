@@ -2772,7 +2772,7 @@ static bool check_input_attribute_string(CheckInputReader* reader, uint32_t firs
     }
     if (valid)
     {
-        CheckStringLiteral decoded = check_literal_strings(parts, end - first, reader->pp->options.language.standard >= 2023, reader->arena);
+        CheckStringLiteral decoded = check_literal_strings(parts, end - first, reader->pp->options.language.standard >= 2023, reader->pp->options.predefines.short_wchar, reader->arena);
         reader->output->resource |= decoded.resource;
         if (evaluated && !decoded.valid && !decoded.resource)
         {
@@ -2780,7 +2780,7 @@ static bool check_input_attribute_string(CheckInputReader* reader, uint32_t firs
         }
         else if (!evaluated && !decoded.valid && !decoded.resource)
         {
-            decoded = check_literal_strings_unevaluated(parts, end - first, reader->pp->options.language.standard >= 2023,
+            decoded = check_literal_strings_unevaluated(parts, end - first, reader->pp->options.language.standard >= 2023, reader->pp->options.predefines.short_wchar,
                                                         reader->scratch, reader->arena, NULL);
             reader->output->resource |= decoded.resource;
         }
@@ -11455,6 +11455,8 @@ struct CheckAttributeOrder
 static void check_input_alignment_result_warning(CheckInputReader* reader, const CheckInputAttribute* attribute,
                                                  CheckInputTokenRange specifiers, uint32_t name, CheckInputTokenRange* range);
 
+static CheckInputTokenRange check_input_result_spelling(CheckInputReader* reader, CheckInputTokenRange specifiers, uint32_t name);
+
 static bool check_input_attribute_subjects_ordered(CheckInputReader* reader, CheckInputAttributes* attributes, uint32_t declaration, TypeId type,
                                                    uint32_t begin, uint32_t name, CheckAttributeOrder* ordering)
 {
@@ -11740,6 +11742,72 @@ static bool check_input_attribute_subjects_ordered(CheckInputReader* reader, Che
             check_input_warning_event(reader, &event, NULL, 0);
             attribute->ignored = true;
             attribute->subject_ignored = true;
+        }
+        // packed where clang ignores it (#4744): a record's or enum's own declaration and a member's alone take it;
+        // on an object, a typedef, a parameter or a function its warning, which ignores it. A declaration of no
+        // declarator (declaration 0) is a tag's, whose place its own checks word.
+        if (valid && attribute->kind == CHECK_ATTRIBUTE_PACKED && !attribute->ignored && !attribute->subject_ignored && declaration != 0 &&
+            (declaration & (BUSTER_CHECK_SUBJECT_FIELD | BUSTER_CHECK_SUBJECT_STRUCT | BUSTER_CHECK_SUBJECT_UNION | BUSTER_CHECK_SUBJECT_ENUM)) == 0)
+        {
+            check_input_attribute_named_event(reader, attribute, CHECK_WARNING_ID_IGNORED_ATTRIBUTES, CHECK_WARNING_EVENT_ATTRIBUTE_IGNORED);
+            attribute->ignored = true;
+            attribute->subject_ignored = true;
+        }
+        // returns_nonnull on a function returning no pointer (#4744): its handler's warning, the result's spelling
+        // ranged as clang ranges it, which ignores it.
+        if (valid && attribute->kind == CHECK_ATTRIBUTE_RETURNS_NONNULL && !attribute->ignored && !attribute->subject_ignored && type != 0 &&
+            type_kind(reader->types, type_strip_aligned(reader->types, type)) == BUSTER_TYPE_KIND_FUNCTION &&
+            type_kind(reader->types, type_strip_aligned(reader->types, type_return(reader->types, type_strip_aligned(reader->types, type)))) !=
+                BUSTER_TYPE_KIND_POINTER)
+        {
+            const uint32_t warned = reader->warning_events.count;
+            check_input_attribute_named_event(reader, attribute, CHECK_WARNING_ID_IGNORED_ATTRIBUTES, CHECK_WARNING_EVENT_RETURN_POINTERS);
+            if (warned < reader->warning_events.count && ordering != NULL)
+            {
+                const CheckInputTokenRange range = check_input_result_spelling(reader, ordering->result_specifiers, name);
+                if (range.first != BUSTER_CHECK_NONE)
+                {
+                    CheckWarningEvent* event = reader->warning_events.events + warned;
+                    event->range_begin = range.first;
+                    event->range_end = range.end;
+                }
+            }
+            attribute->ignored = true;
+            attribute->subject_ignored = true;
+        }
+        // sentinel on a function that is not variadic (#4744): its handler's warning, which ignores it.
+        if (valid && attribute->kind == CHECK_ATTRIBUTE_SENTINEL && !attribute->ignored && !attribute->subject_ignored && type != 0)
+        {
+            TypeId function = type_strip_aligned(reader->types, type);
+            while (function != 0 && type_kind(reader->types, function) == BUSTER_TYPE_KIND_POINTER)
+            {
+                function = type_strip_aligned(reader->types, reader->types->types.base[type_index(function)]);
+            }
+            if (function != 0 && type_kind(reader->types, function) == BUSTER_TYPE_KIND_FUNCTION &&
+                (reader->types->types.flags[type_index(function)] & BUSTER_TYPE_FLAG_VARIADIC) == 0)
+            {
+                check_input_attribute_named_event(reader, attribute, CHECK_WARNING_ID_IGNORED_ATTRIBUTES, CHECK_WARNING_EVENT_SENTINEL_VARIADIC);
+                attribute->ignored = true;
+                attribute->subject_ignored = true;
+            }
+        }
+        // warn_unused_result on a function without a return value (#4744): its handler's warning, which ignores it.
+        // GNU's spelling alone: clang's unknown-attribute and type-position warnings word the others.
+        if (valid && attribute->kind == CHECK_ATTRIBUTE_WARN_UNUSED_RESULT && !attribute->standard && !attribute->ignored && !attribute->subject_ignored &&
+            type != 0 && check_input_attribute_equal(check_input_attribute_name(reader, attribute->name), "warn_unused_result"))
+        {
+            TypeId function = type_strip_aligned(reader->types, type);
+            while (function != 0 && type_kind(reader->types, function) == BUSTER_TYPE_KIND_POINTER)
+            {
+                function = type_strip_aligned(reader->types, reader->types->types.base[type_index(function)]);
+            }
+            if (function != 0 && type_kind(reader->types, function) == BUSTER_TYPE_KIND_FUNCTION &&
+                type_kind(reader->types, type_strip_aligned(reader->types, type_return(reader->types, function))) == BUSTER_TYPE_KIND_VOID)
+            {
+                check_input_attribute_named_event(reader, attribute, CHECK_WARNING_ID_IGNORED_ATTRIBUTES, CHECK_WARNING_EVENT_UNUSED_RESULT_NO_RETURN);
+                attribute->ignored = true;
+                attribute->subject_ignored = true;
+            }
         }
         // noescape on a parameter of no pointer type: its handler's warning, which ignores it (#147).
         const bool generic = attribute->kind == CHECK_ATTRIBUTE_UNKNOWN && !attribute->keyword;

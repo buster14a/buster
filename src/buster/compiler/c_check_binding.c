@@ -204,7 +204,10 @@ static bool check_input_parameter_marks(const CheckInput* input, const Parser* p
             {
                 marks[declaration] = 0;
             }
-            mark = rejected || (input->invalid_declarations != NULL && input->invalid_declarations[declaration] != 0) ? 2 : 1;
+            // (A naked function's are never unused either, #4252: clang's DiagnoseUnusedParameters skips them, as the body
+            // may not name them, its assembly reading them.)
+            const bool naked = input->function_flags != NULL && (input->function_flags[declaration] & CHECK_INPUT_FUNCTION_NAKED) != 0;
+            mark = rejected || naked || (input->invalid_declarations != NULL && input->invalid_declarations[declaration] != 0) ? 2 : 1;
         }
         for (uint32_t parameter = declaration != BUSTER_CHECK_NONE ? check_sparse_get(input->parameters, opening) : BUSTER_CHECK_NONE, steps = 0;
              valid && parameter != BUSTER_CHECK_NONE && steps < parser->tokens.count; steps += 1)

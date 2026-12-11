@@ -305,8 +305,12 @@ struct CTapePiece
 #define BUSTER_C_TAPE_QUIET_INT_IN_BOOL_CONTEXT 0x8000u
 #define BUSTER_C_TAPE_QUIET_TAUTOLOGICAL_CONSTANT_COMPARE 0x10000u
 #define BUSTER_C_TAPE_QUIET_DEPRECATED_DECLARATIONS 0x20000u
+#define BUSTER_C_TAPE_QUIET_EXPANSION_TO_DEFINED 0x40000u
 #define BUSTER_C_TAPE_QUIET_IGNORED_QUALIFIERS 0x80000u
 #define BUSTER_C_TAPE_QUIET_IGNORED_ATTRIBUTES 0x100000u
+#define BUSTER_C_TAPE_QUIET_VARIADIC_MACROS 0x200000u
+#define BUSTER_C_TAPE_QUIET_UNDEF_TRUE 0x400000u
+#define BUSTER_C_TAPE_QUIET_INVALID_PP_TOKEN 0x800000u
 
 // An asm statement's template assembled (#4247, CTapeRequest.assemble): its code's bytes, written to `bytes` (room for
 // `capacity`), and its references to the statement's asm goto labels, a 32-bit PC-relative field each at `offset` in
@@ -394,6 +398,13 @@ struct CTapeRequest
                                      // return, calling __stack_chk_fail where it changed
     bool stack_clash;                // -fstack-clash-protection (#4251): a frame of a page or more is grown a page at a
                                      // time, each page written
+    bool short_enums;                // -fshort-enums (#4251): an enum's underlying type is the smallest integer type
+                                     // over its enumerators, as a packed enum's is
+    bool short_wchar;                // -fshort-wchar (#4251): wchar_t is unsigned short (the predefines' __WCHAR_TYPE__
+                                     // says it to headers' typedefs), its literals' type and width with it
+    uint32_t pack_struct;            // -fpack-struct[=N] (#4251): a cap on every record's field alignment (1 for the
+                                     // bare option, 0 for none), #pragma pack's initial value: pop and reset
+                                     // return to it, as clang's do
     bool c23;
     bool c89;                        // a standard before C99 (#4251): `restrict` is an identifier, and `inline` is one
                                      // without GNU's keywords, whose line comments a unit with `//` leaves for
@@ -504,6 +515,10 @@ struct CTapeRequest
     // The plain unit's (#4733): the default warnings the command can't print, the full pipeline's own verdict for each
     // (BUSTER_C_TAPE_QUIET_*); a leave for those alone is no leave.
     uint32_t quiet_families;
+    // SOURCE_DATE_EPOCH (#4251): set (nonzero), its seconds, which __DATE__ and __TIME__ spell in UTC as clang's do; the
+    // driver checked it as the preprocessor does (check_driver_tape_epoch). Unset, they spell the time of day, local.
+    uint8_t source_date_epoch_set;
+    int64_t source_date_epoch;
     // Already-preprocessed input (#4251, a `.i` by suffix, never `-x c`'s): no predefines, command-line macros or
     // forced includes reach the front, no builtin macro is registered and no directive but a line marker, `#line`
     // and `#pragma` is taken, as the full pipeline keeps a preprocessed unit's macro names as identifiers. The
