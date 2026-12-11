@@ -1,0 +1,1 @@
+%d/structure.c:5:8: warning: macro expansion producing 'defined' has undefined behavior [-Wexpansion-to-defined]

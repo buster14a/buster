@@ -3941,6 +3941,42 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a builtin macro the front doesn't expand",
     },
     {
+        .name = "a macro expansion producing 'defined' (-Wexpansion-to-defined, #4744)",
+        .source = "#define D defined(X)\n#if D\nlong yes = 1;\n#endif\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a macro expansion producing 'defined' (-Wexpansion-to-defined)",
+        .loud = true,
+    },
+    {
+        .name = "an undefined 'true' in a condition (-Wundef-true, #4744)",
+        .source = "#if true\nlong yes = 1;\n#endif\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "an undefined 'true' in a directive's condition (-Wundef-true)",
+        .loud = true,
+    },
+    {
+        .name = "an undefined 'true' through a macro in a condition (-Wundef-true, #4744)",
+        .source = "#define T true\n#if T\nlong yes = 1;\n#endif\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "an undefined 'true' in a directive's condition (-Wundef-true)",
+        .loud = true,
+    },
+    {
+        .name = "an empty character constant in a macro body (-Winvalid-pp-token, #4744)",
+        .source = "#define X ''\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "an empty character constant (-Winvalid-pp-token)",
+        .loud = true,
+    },
+    {
+        .name = "__VA_OPT__ as a macro name (-Wvariadic-macros, #4744)",
+        .source = "#define __VA_OPT__ 1\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a __VA_OPT__ macro name (-Wvariadic-macros)",
+        .loud = true,
+    },
+    {
+        .name = "__VA_OPT__ undefined (-Wvariadic-macros, #4744)",
+        .source = "#undef __VA_OPT__\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a __VA_OPT__ macro name (-Wvariadic-macros)",
+        .loud = true,
+    },
+    {
         .name = "an evaluation method after the unit undefined __FLT_EVAL_METHOD__",
         .source = "#undef __FLT_EVAL_METHOD__\n#pragma clang fp eval_method(double)\nlong run(long x)\n{\n    return x;\n}\n",
         .reason = "__FLT_EVAL_METHOD__",
@@ -11150,6 +11186,8 @@ static bool tape_test_command_line_macros(TapeTestPaths* paths, const char* tape
         { { "-Dlinux=2", NULL, NULL }, "a macro redefined" },
         { { "-U__STDC__", NULL, NULL }, "a macro the language defines, undefined" },
         { { "-D__STDC_HOSTED__=1", NULL, NULL }, "a macro the language defines, redefined" },
+        { { "-D__VA_OPT__=1", NULL, NULL }, "a __VA_OPT__ macro name (-Wvariadic-macros)" },
+        { { "-U__VA_OPT__", NULL, NULL }, "a __VA_OPT__ macro name (-Wvariadic-macros)" },
         { { "-DCMDX=1", "-DCMDX=1", NULL }, NULL },
         { { "-DCMDX=1", "-UCMDX", "-DCMDX=2" }, NULL },
     };
