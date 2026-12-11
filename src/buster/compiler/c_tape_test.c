@@ -12571,6 +12571,12 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
         { "a _BitInt's comparison with == and != of one type and of a constant it holds", "-march=x86-64-v4", false,
           "int f(long a, long b) { unsigned _BitInt(37) x = (unsigned _BitInt(37))a; unsigned _BitInt(37) y = (unsigned _BitInt(37))b; _BitInt(100) z = (_BitInt(100))b;\n"
           "    return (x != 0) + (x == y) * 2 + (z == -5) * 4; }\n", NULL },
+        { "a const _BitInt object's value converted to a type that holds its every value (quiet: no value clang folds changes)", "-march=x86-64-v4", false,
+          "static unsigned long g(unsigned _BitInt(37) v) { return (unsigned long)v; }\nlong f(long a)\n{\n    const unsigned _BitInt(37) x = (unsigned _BitInt(37))a;\n"
+          "    const int y = (int)a;\n    _BitInt(48) z = y;\n    long w = x;\n    return (long)g(x) + (long)z + w;\n}\n",
+          NULL },
+        { "a const _BitInt object's value converted to a narrower type", "-march=x86-64-v4", false,
+          "long f(long a)\n{\n    const unsigned _BitInt(37) x = 300;\n    unsigned char c = x;\n    return c + a;\n}\n", "a _BitInt's conversion of a const object's value or of a conditional's constant arms, which clang may fold (-Wconstant-conversion)" },
         { "the same with AVX-512F, a ZMM register", "-march=x86-64-v4", false,
           "typedef long long V __attribute__((vector_size(64)));\nlong f(V v) { __asm__(\"vpaddq %0, %0, %0\" : \"+v\"(v)); return v[7]; }\n", NULL },
         { "a case range whose high bound isn't a constant", "-march=x86-64-v4", true,

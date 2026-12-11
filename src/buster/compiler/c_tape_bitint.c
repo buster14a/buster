@@ -406,8 +406,49 @@ static __attribute__((noinline, cold)) void tape_cc_bitint_store(TapeCC* cc, Tap
 // object's read and a conditional's constant arms, which clang may fold, leave as -Wconstant-conversion; a constant
 // leaves where the target's width doesn't hold its value, as an integer's does but for a bit pattern's same width, and
 // where a floating type, either way, is the other end (wider than clang).
+// The width and the signedness of an integer type of class `cls` (a _BitInt's N, a _Bool's 1); false for another.
+static bool tape_bitint_range(const TapeCC* cc, uint32_t type, uint32_t cls, uint32_t* width, bool* is_signed)
+{
+    bool integer = true;
+    *width = 0;
+    *is_signed = false;
+    if (cls == TAPE_CLASS_BITINT)
+    {
+        *width = tape_bitint_width(cc, type);
+        *is_signed = tape_bitint_signed(cc, type);
+    }
+    else if (cls == TAPE_CLASS_BOOL)
+    {
+        *width = 1;
+    }
+    else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER))
+    {
+        *width = tape_class_sizes[cls] * 8u;
+        *is_signed = tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED);
+    }
+    else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE128))
+    {
+        *width = 128;
+        *is_signed = cls == TAPE_CLASS_I128;
+    }
+    else
+    {
+        integer = false;
+    }
+    return integer;
+}
+
 static __attribute__((noinline, cold)) const char* tape_cc_bitint_conversion_reason(const TapeCC* cc, const TapeValue* v, uint32_t from, uint32_t to, uint32_t to_type, uint32_t* family, bool* same_width)
 {
+    // (A conversion whose target holds every value of its source, a const object's of one _BitInt type to the same
+    // with another qualifier among them (#4252: c_check_builtin_bits_test.c's `const T x` passed as a T), changes no
+    // value clang could fold: it is quiet.)
+    uint32_t from_width = 0;
+    uint32_t to_width = 0;
+    bool from_signed = false;
+    bool to_signed = false;
+    const bool ranges = tape_bitint_range(cc, v->type, from, &from_width, &from_signed) && tape_bitint_range(cc, to_type, to, &to_width, &to_signed);
+    const bool holds = ranges && ((from_signed == to_signed && to_width >= from_width) || (!from_signed && to_signed && to_width > from_width));
     const char* reason = NULL;
     *family = 0;
     if (to == TAPE_CLASS_PTR)
@@ -417,6 +458,10 @@ static __attribute__((noinline, cold)) const char* tape_cc_bitint_conversion_rea
     else if (from == TAPE_CLASS_PTR || from == TAPE_CLASS_ARRAY || from == TAPE_CLASS_FUNCTION)
     {
         reason = "a pointer made an integer without a cast (-Wint-conversion)";
+    }
+    else if (v->kind != TAPE_VALUE_IMM && holds)
+    {
+        reason = NULL;
     }
     else if (BUSTER_TAPE_CONST_READ(v) || (v->kind != TAPE_VALUE_IMM && (v->flags & BUSTER_TAPE_VALUE_ARMS) != 0))
     {

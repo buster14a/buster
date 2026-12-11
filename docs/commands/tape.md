@@ -2793,7 +2793,8 @@ is one test where the code is hot, without a branch inside, and a cold function 
   `tests/tape/linked/bitints-*.c` against clang -O0 and -O2 both ways). Other operators, conditions, conditionals,
   bit-fields and a static initializer leave, as does an operation of unsigned `__int128` operands into a signed one. Implicit conversions are checked as an integer's
   (`tape_cc_bitint_conversion_reason`: a constant against N, a const object's read and a conditional's constant arms
-  leave as -Wconstant-conversion, a pointer's as -Wint-conversion), and a value of another type stored to a `_BitInt` of
+  leave as -Wconstant-conversion, but where the target holds every value of the source's type, a const `_BitInt`
+  passed as its own type among them; a pointer's as -Wint-conversion), and a value of another type stored to a `_BitInt` of
   fewer than 8 bits leaves, but under -w, since a conditional's small arms carry no summary.
   `tests/tape/selfhost/bitint.c` and `bitint-calls.c` run by the driver.
 - **The generic bit builtins** (#4252: `c_check_builtin_bits_test.c`'s host oracle in `main_unit_check_builtins.c`;
