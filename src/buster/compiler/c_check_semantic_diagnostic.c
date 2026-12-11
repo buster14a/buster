@@ -623,6 +623,12 @@ static const char* check_semantic_input(const Parser* parser, Preprocessor* pp, 
         result = type.length == 0 ? NULL : check_warning_text(scratch, "nullability specifier '%.*s' cannot be applied to non-pointer type %.*s",
                                                               (int)name.length, name.pointer, (int)type.length, type.pointer);
     }
+    else if (report->message == CHECK_INPUT_ERROR_ATTRIBUTE_CALL && name.length != 0 && report->value != 0)
+    {
+        // A call of a function declared with the error attribute (#4744): text its copied message.
+        result = check_warning_text(scratch, "call to '%.*s' declared with 'error' attribute: %s", (int)name.length, name.pointer,
+                                    (const char*)(uintptr_t)report->value);
+    }
     else if (report->message == CHECK_INPUT_AUTO_INCOMPATIBLE_INITIALIZER && report->type != 0 && name.length != 0)
     {
         // (A C23 auto's, detail 1, spells its placeholder `auto`.)
