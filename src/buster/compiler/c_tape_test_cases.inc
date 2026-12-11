@@ -7792,9 +7792,9 @@
         .source_path = "tests/tape/typeof/long-operands.c",
     },
     {
-        .name = "__auto_type's pointer (a const one among them), function and array declarators, parentheses around the name and its pointers nested, several suffixes, several declarators, attributes and _Alignas before it, names of its spelling that aren't its object (#4622, #4623)",
+        .name = "__auto_type's pointer (a const one among them), function and array declarators, parentheses around the name and its pointers nested, several suffixes, several declarators (a later declarator naming an earlier one's object among them), attributes and _Alignas before it, names of its spelling that aren't its object (#4622, #4623)",
         .argument = 5,
-        .expected = 3644827508,
+        .expected = 3644838008,
         .source_path = "tests/tape/typeof/declarators.c",
         .loud = true,
     },
@@ -7820,9 +7820,9 @@
         .loud = true,
     },
     {
-        .name = "typeof of an expression after qualifiers in a cast, a compound literal, sizeof and _Alignof (#4622)",
+        .name = "typeof of an expression after qualifiers in a cast, a compound literal, sizeof and _Alignof, two qualifiers in sizeof and _Alignof among them (#4622)",
         .argument = 5,
-        .expected = 402,
+        .expected = 860,
         .source_path = "tests/tape/typeof/qualified-casts.c",
         .loud = true,
     },

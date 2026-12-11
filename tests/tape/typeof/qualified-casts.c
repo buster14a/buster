@@ -8,8 +8,11 @@ long run(long x)
     total += (const volatile typeof((short)x))x * 23;
     total += (long)sizeof(const typeof(x + 1)) * 3 + (long)sizeof(volatile typeof((short)x)) * 5;
     total += (long)_Alignof(const typeof((char)x)) * 7;
+    total += (long)sizeof(const volatile __typeof__(x + 1)) * 19;
+    total += (long)_Alignof(const volatile __typeof__((short)x)) * 29;
     total += (const typeof((int)x)){ 11 } * 13;
     const long* p = &x;
     total += *(const typeof(x)*)p * 17 + (long)(const volatile __typeof__(x + 2))x;
+    total += (long)sizeof(const volatile restrict __typeof__(p)) * 31;
     return total;
 }

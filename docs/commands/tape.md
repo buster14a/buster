@@ -490,12 +490,14 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   object and of a static function, and a protected function.
   Two are #4622's and #4623's (`tests/tape/typeof/declarators.c` and `nested.c`): `__auto_type` with pointer,
   function-pointer and array-pointer declarators, a const pointer among them, parentheses around the name or its
-  pointers nested and several suffixes after them, several declarators, `_Alignas`, attributes and a cleanup before
+  pointers nested and several suffixes after them, several declarators (a later declarator naming an earlier one's
+  object among them), `_Alignas`, attributes and a cleanup before
   it, a statement expression's own object of the declared name and a member of it; and `typeof` in enumerators'
   values, members' types and chains of `typeof`s of type names, in declarations, casts, compound literals and `sizeof`.
   `tests/tape/typeof/qualified-casts.c` has a `typeof` of an expression after `const`, `volatile` or both in a cast, a
-  compound literal, `sizeof` and `_Alignof` (#4622, `tape_cc_typeof_qualified`: as many qualifiers as the frame's
-  offset holds, two in a cast and one in `sizeof`; a longer run leaves as before).
+  compound literal, `sizeof` and `_Alignof`, and after two qualifiers in `sizeof` and `_Alignof` (#4622,
+  `tape_cc_typeof_qualified`: as many qualifiers as the frame's four-bit offset holds; a longer run leaves as
+  before).
   `tests/tape/typeof/parameters.c` and `generic.c` have a `typeof` of an expression in a parameter's type (in
   definitions and declarations, a pointer's, a qualified one's, several in one list, a nested function pointer's,
   a typedef's function type, chains, an unnamed parameter) and in `_Generic` associations' types (#4622,

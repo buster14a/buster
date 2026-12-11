@@ -849,10 +849,10 @@ struct TapeWeakAlias
 // with the window), the token after it as the specifier reader goes on, and the type.
 #define BUSTER_TAPE_TYPEOFS 16u
 // The flags of a frame that reads one ahead in an expression: the typeof's token after the construct's first token
-// (0 to 3), and what the operand is.
-#define BUSTER_TAPE_TYPEOF_OFFSET 0x03u
-#define BUSTER_TAPE_TYPEOF_AUTO 0x04u        // an __auto_type's initializer, which ends at `;`
-#define BUSTER_TAPE_TYPEOF_STATEMENT 0x08u   // ... in a statement expression, whose statements read on after it
+// (0 to 15), and what the operand is.
+#define BUSTER_TAPE_TYPEOF_OFFSET 0x0fu
+#define BUSTER_TAPE_TYPEOF_AUTO 0x10u        // an __auto_type's initializer, which ends at `;`
+#define BUSTER_TAPE_TYPEOF_STATEMENT 0x20u   // ... in a statement expression, whose statements read on after it
 // The names of one __auto_type declaration's declarators, or of nested ones, marked at once (tape_cc_auto_type_mark);
 // a name's mark is an unbound name's binding (TAPE_VALUE_NONE) whose imm is BUSTER_TAPE_AUTO_TYPE_MARK plus its place.
 #define BUSTER_TAPE_AUTO_TYPE_MARKS 8u
