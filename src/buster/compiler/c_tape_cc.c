@@ -174,6 +174,13 @@ static bool tape_cc_init_tables(TapeCC* cc, Tape* tape, TapeArena* arena, const 
     // (The frame's rarer parts of every function, until a placed record makes them each function's: #4252.)
     cc->frame_rare = (uint8_t)(cc->stack_protector != 0);
     cc->stack_clash = request != NULL && request->stack_clash;
+    // -fpack-struct (#4251): #pragma pack's initial value, which its pop and reset return to (the front starts
+    // at it too). Past 255 the record frame's packed alignment, a uint8_t, can't hold the cap.
+    cc->pack = request != NULL ? request->pack_struct : 0u;
+    if (cc->pack > 255u)
+    {
+        tape_cc_bail(cc, "a -fpack-struct past 255 the path doesn't lay out");
+    }
     cc->gnu_inline = request != NULL && request->gnu_inline;
     // -fpatchable-function-entry (#4251): what goes before a function's push rbp, its FDE's first advance's.
     compiled->patchable_count = request != NULL ? request->patchable_count : 0u;

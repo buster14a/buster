@@ -2772,7 +2772,7 @@ static bool check_input_attribute_string(CheckInputReader* reader, uint32_t firs
     }
     if (valid)
     {
-        CheckStringLiteral decoded = check_literal_strings(parts, end - first, reader->pp->options.language.standard >= 2023, reader->arena);
+        CheckStringLiteral decoded = check_literal_strings(parts, end - first, reader->pp->options.language.standard >= 2023, reader->pp->options.predefines.short_wchar, reader->arena);
         reader->output->resource |= decoded.resource;
         if (evaluated && !decoded.valid && !decoded.resource)
         {
@@ -2780,7 +2780,7 @@ static bool check_input_attribute_string(CheckInputReader* reader, uint32_t firs
         }
         else if (!evaluated && !decoded.valid && !decoded.resource)
         {
-            decoded = check_literal_strings_unevaluated(parts, end - first, reader->pp->options.language.standard >= 2023,
+            decoded = check_literal_strings_unevaluated(parts, end - first, reader->pp->options.language.standard >= 2023, reader->pp->options.predefines.short_wchar,
                                                         reader->scratch, reader->arena, NULL);
             reader->output->resource |= decoded.resource;
         }

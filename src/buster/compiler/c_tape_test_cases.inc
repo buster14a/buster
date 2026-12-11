@@ -7848,6 +7848,13 @@
         .loud = true,
     },
     {
+        .name = "constants inside specifiers the folder folds: enumerators, bit-fields, attributes, members' arrays (#4244)",
+        .argument = 5,
+        .expected = 42552560070,
+        .source_path = "tests/tape/type-constants/specifiers.c",
+        .loud = true,
+    },
+    {
         // (#4866: the folder skipped a sum's operand to the parenthesis, `, 1` too; now it takes a literal or a named
         // integer after a complete object's pointer, and leaves the rest to the engine.)
         .name = "sizeof of a pointer's sum in array sizes: a literal, a named integer, an enumerator, a character, a comma the engine reads",

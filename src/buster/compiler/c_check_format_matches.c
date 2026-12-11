@@ -115,7 +115,7 @@ static uint32_t check_common_format_matches_location(const Parser* parser, Prepr
         while (valid && position < span.end && location == 0)
         {
             const uint32_t begin = position;
-            valid = check_literal_string_step(&part, &span, span.encoding, parser->language.standard >= 2023, &position, NULL, &decoded, true);
+            valid = check_literal_string_step(&part, &span, span.encoding, parser->language.standard >= 2023, pp->options.predefines.short_wchar, &position, NULL, &decoded, true);
             if (valid && decoded > offset)
             {
                 location = pp->output.locations[source] + begin;

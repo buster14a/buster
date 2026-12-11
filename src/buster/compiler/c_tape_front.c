@@ -704,6 +704,7 @@ struct TapeFront
     uint64_t segments;         // counts for reports
     uint64_t expansions;
     uint32_t pack;             // #pragma pack's alignment (0: none) and its push stack (front_pragma_pack)
+    uint32_t pack_initial;     // -fpack-struct's (#4251): what a bare #pragma pack() resets to, as clang's does
     uint32_t pack_depth;
     uint8_t pack_stack[16];
     uint32_t raw_nodebug_ids[4]; // DEFAULT_FN_ATTRS* macros found to name nodebug, for front_try_raw_static_fns (#3743):
@@ -1907,6 +1908,20 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
         {
             untaken = "a character constant the front doesn't take";
         }
+        else if (prefix == 'L' && F->request->short_wchar)
+        {
+            // L'x' under -fshort-wchar is a wchar_t, an unsigned short (#4251): TAPE_CHAR with the top bit set
+            // (a plain or long wchar_t's value never reaches it), which the generator types as that short.
+            if ((uint32_t)value > 0xffffu)
+            {
+                untaken = "a wide character constant too large for -fshort-wchar's wchar_t";
+            }
+            else
+            {
+                kind = TAPE_CHAR;
+                data = (uint32_t)value | 0x80000000u;
+            }
+        }
         else if (value == 0)
         {
             kind = TAPE_NUMBER;
@@ -1927,8 +1942,9 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
     }
     else if (prefix != 0)
     {
-        // A wide string: its code units, 4 bytes each (2 for u"...", UTF-16), in the target's order.
-        const uint32_t width = prefix == 'u' ? 2u : 4u;
+        // A wide string: its code units, 4 bytes each (2 for u"...", UTF-16, and for L"..." under
+        // -fshort-wchar, #4251), in the target's order.
+        const uint32_t width = prefix == 'u' || (prefix == 'L' && F->request->short_wchar) ? 2u : 4u;
         const uint32_t span = (uint32_t)(close - (q + 1));
         kind = TAPE_STRING;
         data = front_string_add(F, NULL, (span + 1u) * 4u);
@@ -1950,8 +1966,8 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
                     bool unit = false;
                     string_flags |= (uint8_t)(*body == '\\' && front_escape_unevaluated_refused(body[1]));
                     const int64_t value = front_wide_character(&body, close, &unit);
-                    decoded = value >= 0 && (width == 4u || value <= 0xffff || (!unit && value <= 0x10ffff));
-                    if (decoded && width == 2u && value > 0xffff)
+                    decoded = value >= 0 && (width == 4u || value <= 0xffff || (prefix == 'u' && !unit && value <= 0x10ffff));
+                    if (decoded && prefix == 'u' && value > 0xffff)
                     {
                         const uint16_t high = (uint16_t)(0xd800u + (((uint32_t)value - 0x10000u) >> 10));
                         const uint16_t low = (uint16_t)(0xdc00u + (((uint32_t)value - 0x10000u) & 0x3ffu));
@@ -1973,11 +1989,11 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
             }
             else
             {
-                memset(out + length, 0, 4);
+                memset(out + length, 0, width);
                 F->tape->strings[data].length = length;
                 F->tape->strings[data].prefix = prefix;
                 F->tape->strings[data].flags = string_flags;
-                F->tape->string_bytes_used = F->tape->strings[data].offset + length + 4u;
+                F->tape->string_bytes_used = F->tape->strings[data].offset + length + width;
             }
         }
     }
@@ -11085,7 +11101,8 @@ static __attribute__((noinline, cold)) void front_pragma_pack(TapeFront* F, cons
         }
         else if (value != UINT32_MAX || n == 3)
         {
-            F->pack = value != UINT32_MAX ? value : 0u;
+            // A bare #pragma pack() resets to the default packing: -fpack-struct's where it asks (#4251).
+            F->pack = value != UINT32_MAX ? value : F->pack_initial;
         }
         const FrontTok tok = { .kind = TAPE_PRAGMA_PACK, .data = F->pack };
         front_emit(F, &tok);
@@ -21332,6 +21349,8 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
             F->tape = tape;
             F->arena = arena;
             F->request = request;
+            F->pack = request->pack_struct;
+            F->pack_initial = request->pack_struct;
             F->preprocessed = request->preprocessed;
             F->text = span;
             F->dependency_table = NULL;
@@ -21740,6 +21759,8 @@ static bool tape_front_open_cached(Tape* tape, TapeArena* arena, const CTapeRequ
         F->tape = tape;
         F->arena = arena;
         F->request = request;
+        F->pack = request->pack_struct;
+        F->pack_initial = request->pack_struct;
         F->preprocessed = request->preprocessed;
         F->text = span;
         tape->front_text = span;

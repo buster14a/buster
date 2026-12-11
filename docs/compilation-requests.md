@@ -20,12 +20,12 @@ extends the existing contracts (`PPOptions`, `CheckProgramOptions`,
 
 - `check_request_scan` reads the command-line options that no `PPOptions`
   field decides: code generation the driver doesn't implement (`-pg`,
-  `--coverage`, `-fstack-protector-explicit`, ...) and the
-  ABI layouts the checker doesn't implement (`-fshort-enums`,
-  `-fpack-struct`). Each family's option decides as clang's driver takes it:
+  `--coverage`, `-fstack-protector-explicit`, ...) and an invalid
+  `-fpack-struct=` value. Each family's option decides as clang's driver takes it:
   the first code generation option, and the last `-f[no-]short-enums` and
-  packing option. The stack protector's options and `-fcf-protection`'s,
-  which the code has (#3558, #3570), go on to `pp_parse_options`, the last of
+  packing option. The stack protector's options, `-fcf-protection`'s and the
+  layout options' (`-fshort-enums`, `-fpack-struct`, `-fshort-wchar`),
+  which the code has (#3558, #3570, #4251), go on to `pp_parse_options`, the last of
   each deciding. Its answer says
   whether the argument goes on to `pp_parse_options`. The driver's argument
   loop calls it, and so does every other client.
@@ -38,7 +38,7 @@ extends the existing contracts (`PPOptions`, `CheckProgramOptions`,
   `-c`, `check_request_refusal_without_sections` telling the driver the
   request nothing else refuses; `-fcommon` is implemented, #147), then, when the request emits code, instrumentation (#1112: a sanitizer, coverage or
   OpenMP, from the resolved predefines, which a later `-fno-` option may
-  have cancelled), a layout, then a
+  have cancelled), an invalid `-fpack-struct=` layout, then a
   language or target the checker doesn't take
   (`check_input_target_supported`). What the request makes of its code is
   its `CheckRequestCode`: none (`-E`, `-fsyntax-only`), an object another
