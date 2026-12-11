@@ -403,3 +403,5 @@ main-signature-everything	main-signature-errors.c	-	-std=c17 -fsyntax-only -DEVE
 main-signature-everything-gnu	main-signature-errors.c	-	-std=gnu17 -fsyntax-only -DEVERYTHING	the same in GNU's modes, whose return type note ranges the three tokens (#4752)
 main-signature-variadic	main-signature-errors.c	-	-std=c17 -fsyntax-only -DVARIADIC	the variadic warning precedes the first parameter's error (#4752)
 main-signature-pointer	main-signature-errors.c	-	-std=c17 -fsyntax-only	a pointer return type's range takes its * and the third parameter's error follows (#4752)
+switch-nocase	switch-nocase.c	-	-fsyntax-only	no case matching a constant switch condition: literal, folded, parenthesized, cast, negative, character, const, enumerator, macro, sizeof and wide ranges (#4744)
+switch-nocase-object	switch-nocase.c	-	-c -o /dev/null	the same no-case ranges in object mode, through the tape path leaving (#4744)

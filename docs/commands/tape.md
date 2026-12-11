@@ -2033,7 +2033,9 @@ is one test where the code is hot, without a branch inside, and a cold function 
   comma before it; an array of an incomplete element (an array without its size among them); a `nonnull` index past
   a non-variadic function's parameters.
 - **Statements and operators**: a switch on a value known to be 0 or 1 (`-Wswitch-bool`: the condition's truth shape
-  or a `_Bool`), a pointer's compound assignment of anything but an integer added or subtracted (`p -= q`; a 128-bit
+  or a `_Bool`), a switch on a constant no case matches and no default catches (clang's no-case warning, in no group:
+  the folded value the switch kept, or a const object's read in its condition, whose value the path doesn't keep, #4744),
+  a pointer's compound assignment of anything but an integer added or subtracted (`p -= q`; a 128-bit
   integer is an index narrowed to 64 bits, as clang has it, #4205), and a pointer given to any object's compound
   assignment but a `_Bool`'s (`x += p`).
 - **Redeclarations a block takes part in** (`tape_cc_block_redeclaration`, cold): a function or an extern object

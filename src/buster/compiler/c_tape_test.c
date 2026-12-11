@@ -4321,6 +4321,18 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "-Wswitch-bool",
     },
     {
+        .name = "a switch on a constant no case matches (#4744)",
+        .source = "long run(long x)\n{\n    switch (1)\n    {\n        case 2:\n            return x;\n    }\n    return 0;\n}\n",
+        .reason = "no case matching constant switch condition",
+        .loud = true,
+    },
+    {
+        .name = "a switch on a const local no case matches (#4744)",
+        .source = "long run(long x)\n{\n    const long v = 1;\n    switch (v)\n    {\n        case 2:\n            return x;\n    }\n    return 0;\n}\n",
+        .reason = "const object clang folds",
+        .loud = true,
+    },
+    {
         .name = "two case labels with the same folded value and destination",
         .source = "long run(long x) { switch (x) { case 'a': case 96 + 1: return 1; default: return 0; } }\n",
         .reason = "duplicate case value",

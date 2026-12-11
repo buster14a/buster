@@ -340,6 +340,9 @@ enum
     CHECK_WARNING_ID_KNR_PROMOTED_PARAMETER,
     // A scalar member or element of an aggregate initialized by one value in braces of its own (#4531).
     CHECK_WARNING_ID_BRACED_SCALAR_INIT,
+    // A switch on a constant integer condition that no case matches and that has no default (#4744): on by
+    // default, in no group (clang's -Wno-switch does not turn it off, -w and -Wno-everything do).
+    CHECK_WARNING_ID_NO_CASE_MATCHING_SWITCH,
     CHECK_WARNING_ID_COUNT,
 };
 

@@ -629,6 +629,7 @@ struct TapeControl
     uint32_t undo_mark;        // the scope's first undo record
     uint32_t locals_mark;      // the frame's depth at the scope's start
     uint32_t enumerated;       // a switch's: its value's enum's type (0: none), for -Wswitch (#3820)
+    int64_t constant;          // a switch's (BUSTER_TAPE_CONTROL_SWITCH_CONSTANT): its constant condition's value, promoted (#4744)
 #if BUSTER_TAPE_DWARF
     uint64_t place;            // -g's: a switch's keyword's place, the row of the dispatch made at its end
 #endif
