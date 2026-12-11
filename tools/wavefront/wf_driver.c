@@ -961,14 +961,142 @@ int main(int argc, char** argv)
         _exit(0);
     }
 
-    // Cold single-invocation GCC/Clang-compatible CLI: `buster-wf [-I...] [-D...] [-U...] [-include ...] -c input.c -o output.o`
+    // Multi-TU warm batch benchmark: `--bench-batch <reps> [flags...] -- file1.c file2.c ...`
+    if (argc >= 4 && strcmp(argv[1], "--bench-batch") == 0)
+    {
+        const uint32_t reps = (uint32_t)strtoul(argv[2], NULL, 10);
+        WfEngine eng;
+        if (!wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES)) return 1;
+        const char* files[2048];
+        uint32_t file_count = 0u;
+        const char* out_dir = NULL;
+        bool after_sep = false;
+        for (int i = 3; i < argc; i += 1)
+        {
+            const char* const a = argv[i];
+            if (!after_sep && strcmp(a, "--") == 0) { after_sep = true; continue; }
+            if (!after_sep)
+            {
+                if (strcmp(a, "--out-dir") == 0 && i + 1 < argc) { out_dir = argv[++i]; continue; }
+                if (strcmp(a, "-nostdinc") == 0) { eng.pp_nostdinc = true; continue; }
+                if (strncmp(a, "-I", 2u) == 0)
+                {
+                    const char* dir = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
+                    if (dir != NULL && eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng.inc_dirs[eng.inc_dir_count++] = dir;
+                    continue;
+                }
+                if ((strcmp(a, "-isystem") == 0 || strcmp(a, "-iquote") == 0) && i + 1 < argc)
+                {
+                    if (eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng.inc_dirs[eng.inc_dir_count++] = argv[++i];
+                    continue;
+                }
+                if (strncmp(a, "-D", 2u) == 0)
+                {
+                    const char* def = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
+                    if (def != NULL && eng.cli_define_count < BUSTER_WF_MAX_CLI_DEFS) eng.cli_defines[eng.cli_define_count++] = def;
+                    continue;
+                }
+                if (strncmp(a, "-U", 2u) == 0)
+                {
+                    const char* ud = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
+                    if (ud != NULL && eng.cli_undef_count < 64u) eng.cli_undefs[eng.cli_undef_count++] = ud;
+                    continue;
+                }
+                if (strcmp(a, "-include") == 0 && i + 1 < argc)
+                {
+                    if (eng.cli_include_count < 16u) eng.cli_includes[eng.cli_include_count++] = argv[++i];
+                    continue;
+                }
+                if (strncmp(a, "-std=c", 6u) == 0) { eng.pp_strict_ansi = true; continue; }
+                if (a[0] == '-') continue;
+            }
+            if (file_count < 2048u) files[file_count++] = a;
+        }
+        if (file_count == 0u) return 1;
+        // 1 warmup pass across all files to pre-fault slab + include dir FDs.
+        uint64_t total_src_bytes = 0u;
+        char obuf[1024];
+        for (uint32_t fi = 0u; fi < file_count; fi += 1u)
+        {
+            if (fi != 0u) wf_engine_reset_warm(&eng);
+            if (!wf_read_source_into_slab(&eng, files[fi]) || !wf_compile_memory(&eng, false))
+            {
+                fprintf(stderr, "batch warmup failed on %s: %s\n", files[fi], eng.fail_reason != NULL ? eng.fail_reason : "io");
+                return 1;
+            }
+            total_src_bytes += eng.src_len;
+            if (out_dir != NULL)
+            {
+                const char* slash = strrchr(files[fi], '/');
+                const char* base = slash != NULL ? slash + 1 : files[fi];
+                size_t blen = strlen(base);
+                if (blen >= 2u && base[blen - 2u] == '.' && base[blen - 1u] == 'c') blen -= 2u;
+                snprintf(obuf, sizeof(obuf), "%s/%.*s.o", out_dir, (int)blen, base);
+                if (!wf_write_elf_file(&eng, obuf)) return 1;
+            }
+        }
+        WfTimings sum = { 0 };
+        const uint64_t t0 = wf_now_ns();
+        for (uint32_t r = 0u; r < reps; r += 1u)
+        {
+            for (uint32_t fi = 0u; fi < file_count; fi += 1u)
+            {
+                wf_engine_reset_warm(&eng);
+                const uint64_t tr0 = wf_now_ns();
+                const bool rd = wf_read_source_into_slab(&eng, files[fi]);
+                const uint64_t tr1 = wf_now_ns();
+                const bool ok = rd && wf_compile_memory(&eng, true);
+                const uint64_t tw0 = wf_now_ns();
+                bool wr = ok;
+                if (wr && out_dir != NULL)
+                {
+                    const char* slash = strrchr(files[fi], '/');
+                    const char* base = slash != NULL ? slash + 1 : files[fi];
+                    size_t blen = strlen(base);
+                    if (blen >= 2u && base[blen - 2u] == '.' && base[blen - 1u] == 'c') blen -= 2u;
+                    snprintf(obuf, sizeof(obuf), "%s/%.*s.o", out_dir, (int)blen, base);
+                    wr = wf_write_elf_file(&eng, obuf);
+                }
+                const uint64_t tw1 = wf_now_ns();
+                if (!wr)
+                {
+                    fprintf(stderr, "batch failed on %s: %s\n", files[fi], eng.fail_reason != NULL ? eng.fail_reason : "io");
+                    return 1;
+                }
+                sum.io_read_ns += tr1 - tr0;
+                sum.lex_ns += eng.stats.lex_ns;
+                sum.intern_ns += eng.stats.intern_ns;
+                sum.pp_ns += eng.stats.pp_ns;
+                sum.struct_ns += eng.stats.struct_ns;
+                sum.lower_ns += eng.stats.lower_ns;
+                sum.elf_write_ns += eng.stats.elf_write_ns + (tw1 - tw0);
+                sum.total_tokens += eng.stats.total_tokens;
+                sum.total_idents += eng.stats.total_idents;
+                sum.t0_hits += eng.stats.t0_hits;
+                sum.l1_hits += eng.stats.l1_hits;
+                sum.total_mops += eng.stats.total_mops;
+                sum.total_text_bytes += eng.stats.total_text_bytes;
+                sum.total_funcs += eng.stats.total_funcs;
+            }
+        }
+        const uint64_t t1 = wf_now_ns();
+        char lbl[96];
+        snprintf(lbl, sizeof(lbl), "bench-batch (%u units, %u reps)", file_count, reps);
+        wf_print_stage_report(lbl, total_src_bytes, &sum, t1 - t0, reps);
+        fflush(stdout);
+        _exit(0);
+    }
+
+    // GCC/Clang-compatible CLI: `buster-wf [-nostdinc] [-I...] [-D...] [-U...] [-include ...] -c input.c [-o output.o]`
+    // Also supports multi-file single-process batch: `buster-wf [flags...] -c file1.c file2.c ...` (writes <basename>.o in CWD).
     WfEngine eng;
     if (!wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES))
     {
         fprintf(stderr, "fatal error: wavefront engine init failed\n");
         return 1;
     }
-    const char* in_path = NULL;
+    const char* in_files[2048];
+    uint32_t in_count = 0u;
     const char* out_path = NULL;
     for (int i = 1; i < argc; i += 1)
     {
@@ -978,11 +1106,17 @@ int main(int argc, char** argv)
         {
             continue;
         }
+        else if (strcmp(a, "-nostdinc") == 0)
+        {
+            eng.pp_nostdinc = true;
+        }
         else if (strcmp(a, "-o") == 0 && i + 1 < argc)
         {
             out_path = argv[++i];
         }
-        else if ((strcmp(a, "-MF") == 0 || strcmp(a, "-MT") == 0 || strcmp(a, "-MQ") == 0 || strcmp(a, "-x") == 0) && i + 1 < argc)
+        else if ((strcmp(a, "-MF") == 0 || strcmp(a, "-MT") == 0 || strcmp(a, "-MQ") == 0 ||
+                  strcmp(a, "-x") == 0 || strcmp(a, "--lanes") == 0 || strcmp(a, "--lane-cpus") == 0) &&
+                 i + 1 < argc)
         {
             i += 1;
         }
@@ -1018,23 +1152,39 @@ int main(int argc, char** argv)
             // Ignore optimization/debug/warning/target flags (-O*, -g*, -W*, -f*, -m*, -std=gnu*).
             continue;
         }
-        else
+        else if (in_count < 2048u)
         {
-            in_path = a;
+            in_files[in_count++] = a;
         }
     }
-    if (in_path == NULL || out_path == NULL)
+    if (in_count == 0u || (in_count > 1u && out_path != NULL))
     {
-        fprintf(stderr, "usage: buster-wf [-I dir] [-D NAME[=VAL]] [-U NAME] -c input.c -o output.o\n");
+        fprintf(stderr, "usage: buster-wf [-nostdinc] [-I dir] [-D NAME[=VAL]] [-U NAME] -c input.c [-o output.o]\n");
         return 1;
     }
 
-    if (!wf_read_source_into_slab(&eng, in_path) ||
-        !wf_compile_memory(&eng, false) ||
-        !wf_write_elf_file(&eng, out_path))
+    char obuf[1024];
+    for (uint32_t fi = 0u; fi < in_count; fi += 1u)
     {
-        fprintf(stderr, "fatal error: wavefront compile failed: %s\n", eng.fail_reason != NULL ? eng.fail_reason : "memory/io");
-        return 1;
+        if (fi != 0u) wf_engine_reset_warm(&eng);
+        const char* dst_o = out_path;
+        if (dst_o == NULL)
+        {
+            const char* slash = strrchr(in_files[fi], '/');
+            const char* base = slash != NULL ? slash + 1 : in_files[fi];
+            size_t blen = strlen(base);
+            if (blen >= 2u && base[blen - 2u] == '.' && base[blen - 1u] == 'c') blen -= 2u;
+            snprintf(obuf, sizeof(obuf), "%.*s.o", (int)blen, base);
+            dst_o = obuf;
+        }
+        if (!wf_read_source_into_slab(&eng, in_files[fi]) ||
+            !wf_compile_memory(&eng, false) ||
+            !wf_write_elf_file(&eng, dst_o))
+        {
+            fprintf(stderr, "fatal error: wavefront compile failed (%s): %s\n", in_files[fi],
+                    eng.fail_reason != NULL ? eng.fail_reason : "memory/io");
+            return 1;
+        }
     }
     _exit(0);
 }

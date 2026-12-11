@@ -25,10 +25,10 @@
 #include <unistd.h>
 
 #define BUSTER_WF_HUGE_PAGE (UINT64_C(1) << 21)
-#define BUSTER_WF_SLAB_BYTES (UINT64_C(128) << 20)
+#define BUSTER_WF_SLAB_BYTES (UINT64_C(256) << 20)
 #define BUSTER_WF_SRC_PAD 256u
 #ifndef BUSTER_WF_TILE_MAX
-#define BUSTER_WF_TILE_MAX 65536u
+#define BUSTER_WF_TILE_MAX 262144u
 #endif
 #define BUSTER_WF_TILE_PAD 64u
 
@@ -69,9 +69,9 @@
 #define BUSTER_WF_T1_SIZE (1u << BUSTER_WF_T1_SHIFT)
 #define BUSTER_WF_T1_MASK (BUSTER_WF_T1_SIZE - 1u)
 
-// L2 512 KB 8-way AVX2 identifier slot table (default 8192 sets * 64 B = 524,288 B, 65,536 slots).
+// L2 1 MB 8-way AVX2 identifier slot table (default 16384 sets * 64 B = 1,048,576 B, 131,072 slots).
 #ifndef BUSTER_WF_L2_SETS
-#define BUSTER_WF_L2_SETS 8192u
+#define BUSTER_WF_L2_SETS 16384u
 #endif
 #define BUSTER_WF_L2_MASK (BUSTER_WF_L2_SETS - 1u)
 
@@ -79,10 +79,10 @@
 #define BUSTER_WF_BLOOM_WORDS 2048u
 #define BUSTER_WF_BLOOM_MASK ((BUSTER_WF_BLOOM_WORDS * 64u) - 1u)
 
-// 16 KB L1D direct-mapped struct-member cache (1024 * 16 B) + 64 KB 4-way L2 backing store.
+// 16 KB L1D direct-mapped struct-member cache (1024 * 16 B) + 512 KB 4-way L2 backing store (32,768 slots).
 #define BUSTER_WF_MEMB_L1_SHIFT 10u
 #define BUSTER_WF_MEMB_L1_SIZE (1u << BUSTER_WF_MEMB_L1_SHIFT)
-#define BUSTER_WF_MEMB_SHIFT 11u
+#define BUSTER_WF_MEMB_SHIFT 13u
 #define BUSTER_WF_MEMB_SETS (1u << BUSTER_WF_MEMB_SHIFT)
 #define BUSTER_WF_MEMB_MASK (BUSTER_WF_MEMB_SETS - 1u)
 
@@ -91,17 +91,17 @@
 #define BUSTER_WF_MOP_FLUSH_AT 1024u
 #define BUSTER_WF_MAX_FN_FIXUPS 512u
 
-#define BUSTER_WF_MAX_IDENTS 65536u
-#define BUSTER_WF_MAX_MACROS 16384u
-#define BUSTER_WF_MAX_STRUCTS 2048u
+#define BUSTER_WF_MAX_IDENTS 131072u
+#define BUSTER_WF_MAX_MACROS 32768u
+#define BUSTER_WF_MAX_STRUCTS 8192u
 #define BUSTER_WF_MAX_ARRAYS 2048u
-#define BUSTER_WF_MAX_SYMS 32768u
-#define BUSTER_WF_MAX_RELOCS 262144u
-#define BUSTER_WF_MAX_DATA_RELOCS 65536u
-#define BUSTER_WF_MAX_I64_POOL 32768u
-#define BUSTER_WF_MAX_F64_POOL 16384u
-#define BUSTER_WF_MAX_LABELS 8192u
-#define BUSTER_WF_MAX_PATCHES 32768u
+#define BUSTER_WF_MAX_SYMS 65536u
+#define BUSTER_WF_MAX_RELOCS 524288u
+#define BUSTER_WF_MAX_DATA_RELOCS 131072u
+#define BUSTER_WF_MAX_I64_POOL 131072u
+#define BUSTER_WF_MAX_F64_POOL 32768u
+#define BUSTER_WF_MAX_LABELS 32768u
+#define BUSTER_WF_MAX_PATCHES 131072u
 #define BUSTER_WF_MAX_LOCALS 512u
 #define BUSTER_WF_MAX_UNDO 2048u
 #define BUSTER_WF_MAX_CONTROL 512u
@@ -216,39 +216,51 @@ enum WfTokKind
     WF_TOK_KW_NORETURN = 108,
     WF_TOK_KW_THREAD_LOCAL = 109,
     WF_TOK_KW_ALIGNAS = 110,
-    WF_TOK_KW_BUILTIN_VA_START = 111,
-    WF_TOK_KW_BUILTIN_VA_ARG = 112,
-    WF_TOK_KW_BUILTIN_VA_END = 113,
-    WF_TOK_KW_BUILTIN_VA_COPY = 114,
-    WF_TOK_KW_BUILTIN_OFFSETOF = 115,
-    WF_TOK_KW_BUILTIN_CLZLL = 116,
-    WF_TOK_KW_BUILTIN_CLZ = 117,
-    WF_TOK_KW_BUILTIN_CTZ = 118,
-    WF_TOK_KW_BUILTIN_CTZLL = 119,
-    WF_TOK_KW_BUILTIN_INFF = 120,
-    WF_TOK_KW_BUILTIN_INF = 121,
-    WF_TOK_KW_BUILTIN_NANF = 122,
-    WF_TOK_KW_BUILTIN_EXPECT = 123,
-    WF_TOK_KW_BUILTIN_BSWAP16 = 124,
-    WF_TOK_KW_BUILTIN_BSWAP32 = 125,
-    WF_TOK_KW_BUILTIN_BSWAP64 = 126,
-    WF_TOK_KW_ATOMIC_LOAD_N = 127,
-    WF_TOK_KW_ATOMIC_STORE_N = 128,
-    WF_TOK_KW_SYNC_SYNCHRONIZE = 129,
-    WF_TOK_KW_BUILTIN_FLOOR = 130,
-    WF_TOK_KW_BUILTIN_CEIL = 131,
-    WF_TOK_KW_LAST = 131,
-    WF_TOK_MACRO_IDENT = 132,
-    WF_TOK_PP_PARAM = 133,
-    WF_TOK_PP_PASTE = 134,
-    WF_TOK_PP_STR = 135,
-    WF_TOK_PP_PLACEMARKER = 136,
-    WF_TOK_PP_EMPTY = 137,
+    WF_TOK_KW_TYPEOF = 111,
+    WF_TOK_KW_BUILTIN_VA_START = 112,
+    WF_TOK_KW_BUILTIN_VA_ARG = 113,
+    WF_TOK_KW_BUILTIN_VA_END = 114,
+    WF_TOK_KW_BUILTIN_VA_COPY = 115,
+    WF_TOK_KW_BUILTIN_OFFSETOF = 116,
+    WF_TOK_KW_BUILTIN_CLZLL = 117,
+    WF_TOK_KW_BUILTIN_CLZ = 118,
+    WF_TOK_KW_BUILTIN_CTZ = 119,
+    WF_TOK_KW_BUILTIN_CTZLL = 120,
+    WF_TOK_KW_BUILTIN_INFF = 121,
+    WF_TOK_KW_BUILTIN_INF = 122,
+    WF_TOK_KW_BUILTIN_NANF = 123,
+    WF_TOK_KW_BUILTIN_EXPECT = 124,
+    WF_TOK_KW_BUILTIN_BSWAP16 = 125,
+    WF_TOK_KW_BUILTIN_BSWAP32 = 126,
+    WF_TOK_KW_BUILTIN_BSWAP64 = 127,
+    WF_TOK_KW_ATOMIC_LOAD_N = 128,
+    WF_TOK_KW_ATOMIC_STORE_N = 129,
+    WF_TOK_KW_SYNC_SYNCHRONIZE = 130,
+    WF_TOK_KW_BUILTIN_FLOOR = 131,
+    WF_TOK_KW_BUILTIN_CEIL = 132,
+    WF_TOK_KW_ATOMIC_EXCHANGE_N = 133,
+    WF_TOK_KW_ATOMIC_CMPXCHG_N = 134,
+    WF_TOK_KW_ATOMIC_ADD_FETCH = 135,
+    WF_TOK_KW_ATOMIC_SUB_FETCH = 136,
+    WF_TOK_KW_ATOMIC_FETCH_ADD = 137,
+    WF_TOK_KW_ATOMIC_FETCH_SUB = 138,
+    WF_TOK_KW_ATOMIC_FETCH_OR = 139,
+    WF_TOK_KW_ATOMIC_FETCH_AND = 140,
+    WF_TOK_KW_ATOMIC_FETCH_XOR = 141,
+    WF_TOK_KW_LAST = 141,
+    WF_TOK_MACRO_IDENT = 142,
+    WF_TOK_PP_PARAM = 143,
+    WF_TOK_PP_PASTE = 144,
+    WF_TOK_PP_STR = 145,
+    WF_TOK_PP_PLACEMARKER = 146,
+    WF_TOK_PP_EMPTY = 147,
+    WF_TOK_PP_NUMBER = 148,
+    WF_TOK_PRAGMA_PACK = 149,
     WF_TOK_HASH = 254,
     WF_TOK_OTHER = 255,
 };
 
-#define BUSTER_WF_KW_COUNT 81u
+#define BUSTER_WF_KW_COUNT 93u
 
 // Packed 24-bit WfType (fits inside a single 64-bit WfVal register alongside reg/flags/disp32!):
 //   bits [0:1]   size_log2 (0=1B, 1=2B, 2=4B, 3=8B)
@@ -256,8 +268,9 @@ enum WfTokKind
 //   bit  [3]     is_float (also preserved on scalar pointers to remember float*/double* pointee!)
 //   bits [4:6]   ptr_depth (0..7)
 //   bit  [7]     is_struct
-//   bits [8:18]  struct_id (if is_struct=1) OR arr_id (if is_struct=0, 1..2047 -> eng->arr_info[])
-//   bits [19:20] pointee_log2 (0..3 for scalar pointers)
+//   bits [8:20]  struct_id (if is_struct=1, 13 bits = 1..8191 -> eng->structs[])
+//   bits [8:18]  arr_id (if is_struct=0, 11 bits = 1..2047 -> eng->arr_info[])
+//   bits [19:20] pointee_log2 (0..3 for scalar pointers when is_struct=0)
 //   bit  [21]    is_void
 //   bit  [22]    is_array
 //   bit  [23]    pointee_unsigned
@@ -269,6 +282,7 @@ enum WfTokKind
 #define BUSTER_WF_TY_STRUCT 0x80u
 #define BUSTER_WF_TY_ID_SHIFT 8u
 #define BUSTER_WF_TY_ID_MASK 0x0007ff00u
+#define BUSTER_WF_TY_SID_MASK 0x001fff00u
 #define BUSTER_WF_TY_PELEM_SHIFT 19u
 #define BUSTER_WF_TY_VOID (UINT32_C(1) << 21)
 #define BUSTER_WF_TY_ARRAY (UINT32_C(1) << 22)
@@ -404,10 +418,11 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_ptr(uint32_t base, u
     const uint32_t punsigned = (base & BUSTER_WF_TY_PTR_MASK) != 0u
                                    ? (base & BUSTER_WF_TY_PUNSIGNED)
                                    : ((base & BUSTER_WF_TY_UNSIGNED) != 0u ? BUSTER_WF_TY_PUNSIGNED : 0u);
-    const uint32_t sid_bits = (base & BUSTER_WF_TY_STRUCT) != 0u ? (base & BUSTER_WF_TY_ID_MASK) : 0u;
+    const uint32_t sid_bits = (base & BUSTER_WF_TY_STRUCT) != 0u ? (base & BUSTER_WF_TY_SID_MASK) : 0u;
+    const uint32_t pelem_bits = (base & BUSTER_WF_TY_STRUCT) != 0u ? 0u : (plog << BUSTER_WF_TY_PELEM_SHIFT);
     const uint32_t pfloat = base_i128 ? BUSTER_WF_TY_FLOAT : ((base & BUSTER_WF_TY_STRUCT) == 0u ? (base & BUSTER_WF_TY_FLOAT) : 0u);
     return 3u | BUSTER_WF_TY_UNSIGNED | pfloat | (capped << BUSTER_WF_TY_PTR_SHIFT) | (base & BUSTER_WF_TY_STRUCT) |
-           sid_bits | (plog << BUSTER_WF_TY_PELEM_SHIFT) | punsigned;
+           sid_bits | pelem_bits | punsigned;
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_fnptr(uint32_t ret_ty)
@@ -436,7 +451,7 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_deref(uint32_t t)
     {
         if ((t & BUSTER_WF_TY_STRUCT) != 0u)
         {
-            out = (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ID_MASK));
+            out = (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_SID_MASK));
         }
         else
         {
@@ -520,7 +535,7 @@ static inline __attribute__((always_inline)) bool wf_val_is_stack(WfVal v) { ret
 static inline uint32_t wf_val_type(WfVal v) { return (uint32_t)((v >> 8) & BUSTER_WF_TY_MASK); }
 static inline __attribute__((always_inline)) uint32_t wf_val_struct_id(WfVal v)
 {
-    return (uint32_t)(v >> (8u + BUSTER_WF_TY_ID_SHIFT)) & 0x7ffu;
+    return (uint32_t)(v >> (8u + BUSTER_WF_TY_ID_SHIFT)) & 0x1fffu;
 }
 static inline int32_t wf_val_disp(WfVal v) { return (int32_t)(v >> 32); }
 
@@ -732,16 +747,15 @@ struct WfT1Set
 } __attribute__((aligned(64)));
 _Static_assert(sizeof(WfT1Set) == 64u, "WfT1Set must be 64 bytes");
 
-// L2 256 KB 8-way AVX2 identifier slot cache line (exactly 64 bytes — 32,768 slots in half the L2 footprint!).
+// L2 1 MB 8-way AVX2 identifier slot cache line (exactly 64 bytes: 20-bit id + 12-bit len in id_len[8]!).
 typedef struct WfL2Set WfL2Set;
 struct WfL2Set
 {
     uint32_t hash[8];
-    uint16_t id[8];
-    uint16_t len[8];
+    uint32_t id_len[8];
 } __attribute__((aligned(64)));
 _Static_assert(sizeof(WfL2Set) == 64u, "WfL2Set must be one 64B cache line");
-_Static_assert(BUSTER_WF_MAX_IDENTS <= 65536u, "ident_id must fit in uint16_t");
+_Static_assert(BUSTER_WF_MAX_IDENTS <= 524288u, "ident_id must fit in 19 bits for WfMemberCache full_key");
 
 // 16 KB L1D direct-mapped struct-member cache entry (16 bytes; pre-baked WfVal -> 1 load + 1 OR!).
 typedef struct WfMemberCache WfMemberCache;
@@ -778,6 +792,7 @@ enum WfSymKind
     WF_SYM_FUNC = 6,
     WF_SYM_TYPEDEF = 7,
     WF_SYM_ENUM_CONST = 8,
+    WF_SYM_TLS = 9,
 };
 
 typedef uint64_t WfBind;
@@ -874,7 +889,9 @@ struct WfStructInfo
     uint32_t align;
     uint32_t first_field;
     uint32_t last_field;
+    uint32_t vec_elem_ty;
     bool complete;
+    bool is_vector;
 };
 
 enum WfMacroKind
@@ -900,11 +917,33 @@ enum WfMacroKind
 #define BUSTER_WF_PP_PARAM_RAW 0x08u
 
 #define BUSTER_WF_MAX_INC_DEPTH 64u
-#define BUSTER_WF_MAX_HDR_CACHE 512u
+#define BUSTER_WF_MAX_HDR_CACHE 1024u
+#define BUSTER_WF_MAX_VFS_HDRS 8192u
+#define BUSTER_WF_VFS_HT_SIZE 16384u
 #define BUSTER_WF_MAX_PUSH_MACROS 128u
 #define BUSTER_WF_MAX_INC_DIRS 64u
 #define BUSTER_WF_MAX_CLI_DEFS 256u
-#define BUSTER_WF_SRC_ARENA_BYTES (UINT64_C(128) << 20)
+#define BUSTER_WF_VFS_ARENA_BASE (UINT32_C(96) << 20)
+#define BUSTER_WF_SRC_ARENA_BYTES (UINT64_C(192) << 20)
+
+typedef struct WfVfsEntry WfVfsEntry;
+struct WfVfsEntry
+{
+    uint64_t dev;
+    uint64_t ino;
+    uint32_t src_start;
+    uint32_t src_end;
+    uint32_t path_off;
+    uint32_t path_len;
+    uint32_t req_off;
+    uint32_t req_hash;
+    uint32_t cur_dir_off;
+    uint32_t cur_dir_hash;
+    uint32_t dir_idx;
+    uint16_t req_len;
+    uint16_t cur_dir_len;
+    bool req_angled;
+};
 
 typedef struct WfMacro WfMacro;
 struct WfMacro
@@ -1027,7 +1066,7 @@ struct WfTile
     uint8_t intern_l2_j[BUSTER_WF_T1_BATCH + 1u] __attribute__((aligned(64)));
     bool has_amp;
     uint32_t dyn_line_count;
-    uint16_t dyn_line_idx[512];
+    uint32_t dyn_line_idx[512];
     uint32_t dyn_line_off[512];
 };
 
@@ -1055,21 +1094,41 @@ struct WfTimings
 typedef struct WfCtrlFrame WfCtrlFrame;
 struct WfCtrlFrame
 {
-    uint32_t lbl_head;
-    uint32_t lbl_end;
-    uint16_t step_start;
-    uint16_t step_end;
+    uint32_t step_start;
+    uint32_t step_end;
+    uint16_t lbl_head;
+    uint16_t lbl_end;
     uint16_t undo_mark;
     uint8_t kind;
     uint8_t target_bdepth;
 };
 _Static_assert(sizeof(WfCtrlFrame) == 16u, "WfCtrlFrame must stay 16 bytes for 128-bit store");
+_Static_assert(BUSTER_WF_MAX_LABELS <= 65535u, "label_id must fit in uint16_t");
+
+#define BUSTER_WF_MAX_GOTO_LABELS 512u
+#define BUSTER_WF_MAX_LABEL_DATA_FIXUPS 1024u
 
 typedef struct WfGotoLabel WfGotoLabel;
 struct WfGotoLabel
 {
     uint32_t ident_id;
     uint32_t label_id;
+};
+
+typedef struct WfLabelDataFixup WfLabelDataFixup;
+struct WfLabelDataFixup
+{
+    uint32_t data_reloc_idx;
+    uint32_t label_id;
+};
+
+#define BUSTER_WF_MAX_SYM_ALIASES 256u
+typedef struct WfSymAlias WfSymAlias;
+struct WfSymAlias
+{
+    uint32_t alias_id;
+    uint32_t target_id;
+    uint8_t bind;
 };
 
 typedef struct WfSwitchCase WfSwitchCase;
@@ -1109,13 +1168,46 @@ struct WfArrayInfo
     uint32_t elem_count;
 };
 
-#define BUSTER_WF_MAX_FN_SIGS 8192u
+#define BUSTER_WF_MAX_FN_SIGS 16384u
 typedef struct WfFnSig WfFnSig;
 struct WfFnSig
 {
     uint32_t param_types[BUSTER_WF_MAX_PARAMS];
     uint8_t nparams;
     bool is_variadic;
+};
+
+typedef struct WfInitFrame WfInitFrame;
+struct WfInitFrame
+{
+    uint32_t ty;
+    int32_t base_off;
+    uint32_t cur_fi;
+    uint32_t idx;
+    uint32_t count;
+    uint32_t stride;
+    uint32_t elem_ty;
+    uint8_t trailing_rparen;
+    bool is_struct;
+    bool is_array;
+    bool has_brace;
+};
+
+typedef struct WfStreamInit WfStreamInit;
+struct WfStreamInit
+{
+    bool active;
+    bool root_unbounded;
+    bool unsized_brace;
+    uint8_t sbind;
+    uint32_t cur_name;
+    uint32_t gty;
+    uint32_t elem_ty;
+    uint32_t data_off;
+    uint32_t written;
+    uint32_t min_sz;
+    uint32_t sp;
+    WfInitFrame st[16];
 };
 
 typedef struct WfExprFrame WfExprFrame;
@@ -1171,8 +1263,19 @@ struct WfEngine
 
     // Cold per-function ctrl/goto/switch/variadic/sret state (after undo[] so hot offsets stay unchanged!)
     uint32_t ctrl_cont_lbl[BUSTER_WF_MAX_CONTROL];
-    WfGotoLabel goto_labels[256];
+    WfGotoLabel goto_labels[BUSTER_WF_MAX_GOTO_LABELS];
     uint32_t goto_label_count;
+    WfLabelDataFixup label_data_fixups[BUSTER_WF_MAX_LABEL_DATA_FIXUPS];
+    uint32_t label_data_fixup_count;
+    WfSymAlias sym_aliases[BUSTER_WF_MAX_SYM_ALIASES];
+    uint32_t sym_alias_count;
+    uint32_t decl_alias_target_id;
+    uint32_t decl_vec_size;
+    uint32_t decl_attr_align;
+    bool decl_is_weak;
+    bool decl_is_inline;
+    bool decl_is_gnu_inline;
+    bool emitting_deferred;
     WfSwitchCase switch_cases[2048];
     uint32_t switch_case_count;
     WfSwitchFrame switch_stack[16];
@@ -1243,6 +1346,12 @@ struct WfEngine
     uint32_t data_used;
     uint32_t data_cap;
     uint32_t bss_used;
+    uint8_t* tdata;
+    uint32_t tdata_used;
+    uint32_t tdata_cap;
+    uint32_t tbss_used;
+    bool decl_is_tls;
+    bool decl_is_packed;
     uint8_t* elf_out;
     uint32_t elf_out_cap;
     uint32_t elf_out_size;
@@ -1296,6 +1405,7 @@ struct WfEngine
     uint32_t has_include_id;
     uint32_t has_include_next_id;
     bool pp_strict_ansi;
+    bool pp_nostdinc;
     bool pp_sys_dirs_inited;
     bool pp_predefs_seeded;
     uint32_t pp_tok_cap;
@@ -1338,6 +1448,53 @@ struct WfEngine
     const char* cli_includes[16];
     uint32_t cli_include_count;
     char sys_inc_buf[8][128];
+
+    // Deferred static inline function pool (allocated lazily on first static inline; eliminates lowering unused header inlines!)
+    void* inl_defs;
+    uint32_t inl_def_count;
+    uint32_t inl_def_cap;
+    uint32_t* inl_param_ids;
+    uint32_t* inl_param_types;
+    uint32_t inl_param_used;
+    uint32_t inl_param_cap;
+    uint8_t* inl_kind;
+    uint8_t* inl_len;
+    uint32_t* inl_data;
+    uint32_t inl_tok_used;
+    uint32_t inl_tok_cap;
+    uint32_t vec_type_cache[128];
+    uint32_t vec_type_count;
+    uint8_t pragma_pack;
+    uint8_t pragma_pack_sp;
+    uint8_t pragma_pack_stk[16];
+    WfStreamInit stream_init;
+
+    // Sparse dirty-set trackers for O(touched) warm reset across multi-TU batches!
+    uint16_t l2_dirty_sets[4096];
+    uint32_t l2_dirty_count;
+    uint16_t memb_dirty_sets[2048];
+    uint32_t memb_dirty_count;
+
+    // Persistent zero-copy cross-TU header VFS cache (survives wf_engine_reset_warm!).
+    WfVfsEntry* vfs_entries;
+    uint16_t* vfs_ht;
+    uint32_t vfs_count;
+    uint32_t vfs_used;
+    uint64_t vfs_inc_hash;
+};
+
+typedef struct WfDeferredInline WfDeferredInline;
+struct WfDeferredInline
+{
+    uint32_t name_id;
+    uint32_t ret_ty;
+    uint32_t fn_flags;
+    uint32_t nparams;
+    uint32_t param_off;
+    uint32_t tok_off;
+    uint32_t tok_count;
+    bool is_variadic;
+    bool emitted;
 };
 
 #endif

@@ -222,7 +222,12 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
     }
 
     // Scientific float literal without decimal point (e.g. 1e10, 1e-5, 1e5f, 0x1p3, 0x1p-3):
-    if (i < len && ((!is_hex && (p[i] == 'e' || p[i] == 'E')) || (is_hex && (p[i] == 'p' || p[i] == 'P'))))
+    const bool is_exp_ch = (i < len) && ((!is_hex && (p[i] == 'e' || p[i] == 'E')) || (is_hex && (p[i] == 'p' || p[i] == 'P')));
+    const bool exp_has_digit = is_exp_ch && ((i + 1u < len && p[i + 1u] >= '0' && p[i + 1u] <= '9') ||
+                                             (i + 1u == len && (p[len] == '+' || p[len] == '-') && idx + 2u < tile->count &&
+                                              (tile->kind[idx + 1u] == WF_TOK_PLUS || tile->kind[idx + 1u] == WF_TOK_MINUS) &&
+                                              tile->kind[idx + 2u] == WF_TOK_INT));
+    if (exp_has_digit)
     {
         uint32_t flen = len;
         if (i + 1u == len && (p[len] == '+' || p[len] == '-') && idx + 2u < tile->count &&
@@ -267,11 +272,19 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
 
     bool has_u = false;
     uint32_t l_cnt = 0u;
+    bool has_non_suffix = false;
     for (; i < len; i += 1u)
     {
         const uint8_t c = p[i];
         if (c == 'u' || c == 'U') has_u = true;
         else if (c == 'l' || c == 'L') l_cnt += 1u;
+        else has_non_suffix = true;
+    }
+    if (has_non_suffix)
+    {
+        tile->kind[idx] = WF_TOK_PP_NUMBER;
+        tile->data[idx] = (uint32_t)(p - eng->src);
+        return;
     }
     const bool has_l = (l_cnt != 0u);
 
@@ -1936,6 +1949,7 @@ static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_to
                         {
                             tile->count = count;
                             pos = wf_handle_directive(eng, endp + 1u);
+                            count = tile->count;
                             len = (uint64_t)eng->cur_src_end;
                             if (__builtin_expect(eng->lex_stopped_at_dir || eng->failed, 0)) break;
                             continue;
@@ -1963,6 +1977,7 @@ static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_to
                 {
                     tile->count = count;
                     pos = wf_handle_directive(eng, pos + sp);
+                    count = tile->count;
                     len = (uint64_t)eng->cur_src_end;
                     if (__builtin_expect(eng->lex_stopped_at_dir || eng->failed, 0)) break;
                     continue;
@@ -2171,6 +2186,7 @@ static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_to
                             {
                                 tile->count = count;
                                 pos = wf_handle_directive(eng, endp + 1u);
+                                count = tile->count;
                                 len = (uint64_t)eng->cur_src_end;
                                 if (__builtin_expect(eng->lex_stopped_at_dir || eng->failed, 0)) goto wf_lex_done;
                                 goto wf_lex_continue;

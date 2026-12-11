@@ -19,6 +19,8 @@
 #define BUSTER_WF_SH_COMMENT 9u
 #define BUSTER_WF_SH_GNUSTACK 10u
 #define BUSTER_WF_SH_COUNT 11u
+#define BUSTER_WF_SH_TDATA 12u
+#define BUSTER_WF_SH_TBSS 13u
 
 enum WfEncFmt
 {
@@ -410,7 +412,7 @@ static void wf_encode_flush(WfEngine* eng)
                     {
                         if (pc < BUSTER_WF_MAX_PATCHES)
                         {
-                            const uint32_t disp_off = insn_off + 1u + (uint32_t)(op == WF_MOP_JCC_REL32);
+                            const uint32_t disp_off = insn_off + ilen - 4u;
                             patches[pc++] = (WfBranchPatch){ .text_off = disp_off, .label_id = imm };
                         }
                     }
@@ -470,10 +472,10 @@ static void wf_encode_flush(WfEngine* eng)
             for (uint32_t li = 2u; li < n_lbl; li += 1u) eng->label_off[lids[li]] = loffs[li];
         }
 
-        // 2. Branch patches: branch-free 0..16 patches via VPERMT2D + register VPCOMPRESSQ + 2x ZMM unaligned stores!
+        // 2. Branch patches: branch-free 0..16 patches via inclusive-end - 4 (covers JMP_REL32, JCC_REL32, LEA_RIP)!
         const __mmask16 km_br = _mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_BRANCH << 20));
-        const __mmask16 km_jcc = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_JCC_REL32));
-        const __m512i v_br_off = _mm512_mask_add_epi32(_mm512_add_epi32(v_off, _mm512_set1_epi32(1)), km_jcc, v_off, _mm512_set1_epi32(2));
+        const __m128i inc_b16 = _mm_add_epi8(exc_b16, len_b16);
+        const __m512i v_br_off = _mm512_add_epi32(_mm512_set1_epi32((int)text_pos - 4), _mm512_cvtepu8_epi32(inc_b16));
         const __m512i bp0 = _mm512_permutex2var_epi32(v_br_off, v_ilo, v_imm_raw);
         const __m512i bp1 = _mm512_permutex2var_epi32(v_br_off, v_ihi, v_imm_raw);
         const uint32_t n_br0 = (uint32_t)__builtin_popcount((uint32_t)km_br & 0xffu);
@@ -648,9 +650,19 @@ static void wf_flush_and_patch_tile(WfEngine* eng)
         eng->syms[f.sym_idx].value = st;
         eng->syms[f.sym_idx].size = en - st;
     }
+    const uint32_t nld = eng->label_data_fixup_count;
+    for (uint32_t i = 0u; i < nld; i += 1u)
+    {
+        const WfLabelDataFixup lf = eng->label_data_fixups[i];
+        if (lf.data_reloc_idx < eng->data_reloc_count)
+        {
+            eng->data_relocs[lf.data_reloc_idx].addend = (int32_t)labels[lf.label_id];
+        }
+    }
     eng->patch_count = 0u;
     eng->label_count = 0u;
     eng->fn_fixup_count = 0u;
+    eng->label_data_fixup_count = 0u;
 }
 
 // Zero-copy symbol registration: references eng->str_pool directly as ELF .strtab (zero memcpy@plt, zero prologue!).
@@ -676,7 +688,7 @@ static inline __attribute__((always_inline)) uint32_t wf_add_sym_id(WfEngine* en
 }
 
 BUSTER_WF_PRESERVE_WARM
-static void wf_add_data_reloc_cold(WfEngine* eng, uint32_t data_off, uint32_t sym_idx, int32_t addend, uint32_t rtype)
+static uint32_t wf_add_data_reloc_cold(WfEngine* eng, uint32_t data_off, uint32_t sym_idx, int32_t addend, uint32_t rtype)
 {
     if (__builtin_expect(eng->data_reloc_count > 0u && data_off <= eng->data_reloc_max_off, 0))
     {
@@ -687,25 +699,25 @@ static void wf_add_data_reloc_cold(WfEngine* eng, uint32_t data_off, uint32_t sy
                 eng->data_relocs[i - 1u].sym_idx = sym_idx;
                 eng->data_relocs[i - 1u].addend = addend;
                 eng->data_relocs[i - 1u].type = rtype;
-                return;
+                return i - 1u;
             }
         }
     }
     if (__builtin_expect(eng->data_reloc_count < BUSTER_WF_MAX_DATA_RELOCS, 1))
     {
         if (data_off > eng->data_reloc_max_off) eng->data_reloc_max_off = data_off;
-        eng->data_relocs[eng->data_reloc_count++] = (WfObjReloc){
+        const uint32_t idx = eng->data_reloc_count++;
+        eng->data_relocs[idx] = (WfObjReloc){
             .offset = data_off,
             .sym_idx = sym_idx,
             .addend = addend,
             .type = rtype,
         };
+        return idx;
     }
-    else
-    {
-        eng->failed = true;
-        eng->fail_reason = "data reloc overflow";
-    }
+    eng->failed = true;
+    eng->fail_reason = "data reloc overflow";
+    return UINT32_MAX;
 }
 
 BUSTER_WF_PRESERVE_WARM
@@ -730,8 +742,38 @@ static bool wf_build_elf(WfEngine* eng)
     eng->stats.total_text_bytes = eng->text_used;
 
     static const char shstrtab[] =
-        "\0.text\0.rodata\0.data\0.bss\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.comment\0.note.GNU-stack\0.rela.data\0";
+        "\0.text\0.rodata\0.data\0.bss\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.comment\0.note.GNU-stack\0.rela.data\0.tdata\0.tbss\0";
     static const char comment[] = "buster wavefront";
+
+    // Materialize ELF symbol aliases (`__attribute__((weak, alias("target")))`) against final target symbol values/sizes.
+    for (uint32_t ai = 0u; ai < eng->sym_alias_count; ai += 1u)
+    {
+        const WfSymAlias al = eng->sym_aliases[ai];
+        const uint32_t tsym = eng->ident_sym_idx[al.target_id];
+        if (tsym == 0u || tsym >= eng->sym_count || eng->syms[tsym].shndx == SHN_UNDEF) continue;
+        const WfObjSym ts = eng->syms[tsym];
+        uint32_t asym = eng->ident_sym_idx[al.alias_id];
+        if (asym != 0u && asym < eng->sym_count)
+        {
+            const bool was_local = (eng->syms[asym].bind == STB_LOCAL);
+            const bool is_local = (al.bind == STB_LOCAL);
+            if (was_local != is_local)
+            {
+                if (is_local) eng->local_sym_count += 1u;
+                else eng->local_sym_count -= 1u;
+            }
+            eng->syms[asym].shndx = ts.shndx;
+            eng->syms[asym].value = ts.value;
+            eng->syms[asym].size = ts.size;
+            eng->syms[asym].bind = al.bind;
+            eng->syms[asym].type = ts.type;
+        }
+        else
+        {
+            asym = wf_add_sym_id(eng, al.alias_id, ts.shndx, ts.value, ts.size, al.bind, ts.type);
+            eng->ident_sym_idx[al.alias_id] = asym;
+        }
+    }
 
     // Sym 0 = NULL; Sym 1..4 = section symbols (.text, .rodata, .data, .bss).
     // eng->syms[0] is reserved so valid sym_idx is always >= 1 (never colliding with ident_sym_idx == 0!).
@@ -740,12 +782,18 @@ static bool wf_build_elf(WfEngine* eng)
     const uint32_t local_count = 5u + eng->local_sym_count;
     const uint32_t total_syms = 5u + nuser;
     const bool has_drel = eng->data_reloc_count != 0u;
-    const uint32_t sh_count = has_drel ? (BUSTER_WF_SH_COUNT + 1u) : BUSTER_WF_SH_COUNT;
+    const bool has_tdata = eng->tdata_used != 0u;
+    const bool has_tbss = eng->tbss_used != 0u;
+    uint32_t sh_count = BUSTER_WF_SH_COUNT;
+    const uint32_t sh_drel = has_drel ? sh_count++ : 0u;
+    const uint32_t sh_tdata = has_tdata ? sh_count++ : 0u;
+    const uint32_t sh_tbss = has_tbss ? sh_count++ : 0u;
 
     const uint32_t text_off = 64u;
     const uint32_t rodata_off = (text_off + eng->text_used + 15u) & ~15u;
     const uint32_t data_off = (rodata_off + eng->rodata_used + 15u) & ~15u;
-    const uint32_t rela_off = (data_off + eng->data_used + 7u) & ~7u;
+    const uint32_t tdata_off = (data_off + eng->data_used + 15u) & ~15u;
+    const uint32_t rela_off = (tdata_off + eng->tdata_used + 7u) & ~7u;
     const uint32_t rela_size = eng->reloc_count * (uint32_t)sizeof(Elf64_Rela);
     const uint32_t data_rela_off = (rela_off + rela_size + 7u) & ~7u;
     const uint32_t data_rela_size = eng->data_reloc_count * (uint32_t)sizeof(Elf64_Rela);
@@ -754,7 +802,7 @@ static bool wf_build_elf(WfEngine* eng)
     const uint32_t strtab_off = symtab_off + symtab_size;
     const uint32_t strtab_size = eng->str_pool_used;
     const uint32_t shstrtab_off = strtab_off + strtab_size;
-    const uint32_t shstrtab_size = has_drel ? ((uint32_t)sizeof(shstrtab) - 1u) : 88u;
+    const uint32_t shstrtab_size = (has_tdata || has_tbss) ? ((uint32_t)sizeof(shstrtab) - 1u) : (has_drel ? 99u : 88u);
     const uint32_t comment_off = shstrtab_off + shstrtab_size;
     const uint32_t comment_size = (uint32_t)sizeof(comment);
     const uint32_t shdr_off = (comment_off + comment_size + 7u) & ~7u;
@@ -795,9 +843,25 @@ static bool wf_build_elf(WfEngine* eng)
         {
             memcpy(out + rodata_off, eng->rodata, eng->rodata_used);
         }
+        if (data_off > rodata_off + eng->rodata_used)
+        {
+            memset(out + rodata_off + eng->rodata_used, 0, data_off - (rodata_off + eng->rodata_used));
+        }
         if (eng->data_used != 0u)
         {
             memcpy(out + data_off, eng->data_sec, eng->data_used);
+        }
+        if (tdata_off > data_off + eng->data_used)
+        {
+            memset(out + data_off + eng->data_used, 0, tdata_off - (data_off + eng->data_used));
+        }
+        if (eng->tdata_used != 0u)
+        {
+            memcpy(out + tdata_off, eng->tdata, eng->tdata_used);
+        }
+        if (rela_off > tdata_off + eng->tdata_used)
+        {
+            memset(out + tdata_off + eng->tdata_used, 0, rela_off - (tdata_off + eng->tdata_used));
         }
 
         // Single-pass .symtab scatter + remap population (all STB_LOCAL precede STB_GLOBAL!).
@@ -820,11 +884,16 @@ static bool wf_build_elf(WfEngine* eng)
             const WfObjSym* const s = eng->syms + i;
             const uint32_t dst_idx = (s->bind == STB_LOCAL) ? lpos++ : gpos++;
             remap[i] = dst_idx;
+            uint16_t esh = s->shndx;
+            if (__builtin_expect(esh >= BUSTER_WF_SH_TDATA, 0))
+            {
+                esh = (esh == BUSTER_WF_SH_TDATA) ? (uint16_t)sh_tdata : (uint16_t)sh_tbss;
+            }
             esyms[dst_idx] = (Elf64_Sym){
                 .st_name = s->name_off,
                 .st_info = ELF64_ST_INFO(s->bind, s->type),
                 .st_other = STV_DEFAULT,
-                .st_shndx = s->shndx,
+                .st_shndx = esh,
                 .st_value = s->value,
                 .st_size = s->size,
             };
@@ -867,6 +936,10 @@ static bool wf_build_elf(WfEngine* eng)
         memcpy(out + strtab_off, eng->str_pool, strtab_size);
         memcpy(out + shstrtab_off, shstrtab, shstrtab_size);
         memcpy(out + comment_off, comment, comment_size);
+        if (shdr_off > comment_off + comment_size)
+        {
+            memset(out + comment_off + comment_size, 0, shdr_off - (comment_off + comment_size));
+        }
 
         Elf64_Shdr* const sh = (Elf64_Shdr*)(out + shdr_off);
         memset(sh, 0, sh_count * sizeof(Elf64_Shdr));
@@ -883,10 +956,23 @@ static bool wf_build_elf(WfEngine* eng)
         sh[BUSTER_WF_SH_GNUSTACK] = (Elf64_Shdr){ .sh_name = 72, .sh_type = SHT_PROGBITS, .sh_offset = shdr_off, .sh_size = 0, .sh_addralign = 1 };
         if (has_drel)
         {
-            sh[BUSTER_WF_SH_COUNT] = (Elf64_Shdr){ .sh_name = 88, .sh_type = SHT_RELA, .sh_flags = SHF_INFO_LINK, .sh_offset = data_rela_off, .sh_size = data_rela_size, .sh_link = BUSTER_WF_SH_SYMTAB, .sh_info = BUSTER_WF_SH_DATA, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Rela) };
+            sh[sh_drel] = (Elf64_Shdr){ .sh_name = 88, .sh_type = SHT_RELA, .sh_flags = SHF_INFO_LINK, .sh_offset = data_rela_off, .sh_size = data_rela_size, .sh_link = BUSTER_WF_SH_SYMTAB, .sh_info = BUSTER_WF_SH_DATA, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Rela) };
+        }
+        if (has_tdata)
+        {
+            sh[sh_tdata] = (Elf64_Shdr){ .sh_name = 99, .sh_type = SHT_PROGBITS, .sh_flags = SHF_WRITE | SHF_ALLOC | SHF_TLS, .sh_offset = tdata_off, .sh_size = eng->tdata_used, .sh_addralign = 16 };
+        }
+        if (has_tbss)
+        {
+            sh[sh_tbss] = (Elf64_Shdr){ .sh_name = 106, .sh_type = SHT_NOBITS, .sh_flags = SHF_WRITE | SHF_ALLOC | SHF_TLS, .sh_offset = tdata_off + eng->tdata_used, .sh_size = eng->tbss_used, .sh_addralign = 16 };
         }
 
         eng->elf_out_size = total_size;
+    }
+    else
+    {
+        eng->failed = true;
+        eng->fail_reason = "elf output buffer overflow";
     }
     return ok;
 }
