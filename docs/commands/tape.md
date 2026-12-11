@@ -3092,11 +3092,14 @@ under `tests/tape/warnings/`, `tests/tape/invalid-units/` and `tests/tape/fortif
     call folds where its arguments do, but `__builtin_constant_p` and the others clang folds whatever their operands;
     an array's element goes on to its index: `main_unit_backend.c`'s `op = operations[kind]`);
   - a structure's or an array's initializer of constants alone gives its members' values (`tape_cc_const_local_members`,
-    `TapeCC.const_members`, 128 a function: a flat list, in order or designated, of literals, negated ones and
-    enumerators; an unnamed member is zero), which a narrowing read of one checks as a constant's
-    (`main_unit_backend.c`'s `const IrSizes sizes = { .instruction_count = 6, ... }` read into a `uint32_t`);
-  - every other initializer (a chain through another const local's, a union's, a nested list, an operator's value)
-    still leaves where the conversion narrows, and so does a function's 65th const local and those after it.
+    `TapeCC.const_members`, 128 a function: a list in order or designated, where an integer member's literal, negated
+    literal or enumerator is known, any other value, an operator's, a braced sub-list's or a string's, is passed over
+    and its member unknown; an unnamed member is zero), which a narrowing read of a known one checks as a constant's
+    (`main_unit_backend.c`'s `const IrSizes sizes = { .instruction_count = 6, ..., .extra_count = sizeof ... }` read
+    into a `uint32_t`);
+  - every other initializer (a chain through another const local's, a union's, an aggregate member's elided braces, a
+    designator of more than one step), and an unknown member, still leave where the conversion narrows, and so does a
+    function's 65th const local and those after it.
   The bootstrap's units read 17 such locals (an assembler's layout and source, a preprocessor's error kind, the class
   sets of the -Wall variant); without `-w`, 11 more of its 49 units are the path's.
 - A pointer's constant step past its last possible element, clang's -Warray-bounds of pointer arithmetic (#4526,

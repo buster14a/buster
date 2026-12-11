@@ -932,7 +932,7 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
             else if (state == BUSTER_TAPE_CONST_LOCAL_MEMBERS)
             {
                 // An aggregate's member: the one at the read's place and of its bytes, or zero where none covers it;
-                // a read across another's bytes keeps leaving.
+                // a read across another's bytes, or of one whose value the path didn't read, keeps leaving.
                 const int64_t at = (int64_t)v->disp - (int64_t)note->disp;
                 const int64_t size = (int64_t)tape_class_sizes[from];
                 bool across = false;
@@ -943,7 +943,7 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
                     const bool touches = (int64_t)c->offset < at + size && at < (int64_t)c->offset + (int64_t)c->size;
                     const bool same = (int64_t)c->offset == at && (int64_t)c->size == size;
                     member = same ? c->value : member;
-                    across = across || (touches && !same);
+                    across = across || (touches && (!same || !c->known));
                 }
                 known = (TapeValue){ .type = v->type, .kind = TAPE_VALUE_IMM, .imm = member };
                 bool negative = false;

@@ -12544,6 +12544,13 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
         { "a const structure's member of an operator's value read narrowed (its value unknown to the path)", "-march=x86-64-v4", false,
           "typedef struct { unsigned long long a; long long b; unsigned long long c, d; } S;\nlong f(void)\n{\n    const S s = { .a = 1 + 2 };\n    unsigned char p = s.a;\n    return p;\n}\n",
           "a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)" },
+        { "a const structure's member beside one of an operator's value and a braced sub-record's, read narrowed and fitting", "-march=x86-64-v4", false,
+          "typedef struct { unsigned long long a; long long b; unsigned long long c, d; } S;\ntypedef struct { struct { long a, b; } in; long c; } N;\nlong f(void)\n{\n    const unsigned p[3] = { 1, 2, 3 };\n    const S s = { .a = sizeof(p) / sizeof(p[0]), .b = 6 };\n    const N n = { { 1, 2 }, 30 };\n"
+          "    unsigned char o = s.b;\n    unsigned char q = n.c;\n    return o + q;\n}\n",
+          NULL },
+        { "a const structure's member after a sub-record's elided braces, read narrowed (its place unknown to the path)", "-march=x86-64-v4", false,
+          "typedef struct { struct { long a, b; } in; long c; } N;\nlong f(void)\n{\n    const N n = { 1, 2, 300 };\n    unsigned char o = n.c;\n    return o;\n}\n",
+          "a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)" },
         { "the same with AVX-512F, a ZMM register", "-march=x86-64-v4", false,
           "typedef long long V __attribute__((vector_size(64)));\nlong f(V v) { __asm__(\"vpaddq %0, %0, %0\" : \"+v\"(v)); return v[7]; }\n", NULL },
         { "a case range whose high bound isn't a constant", "-march=x86-64-v4", true,

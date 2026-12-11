@@ -9087,10 +9087,12 @@ static bool tape_cc_initializer_unfoldable(const TapeCC* cc, uint32_t start, uin
 
 // A const aggregate local's initializer of constants, its tokens [start, end) (#4252: main_unit_backend.c's
 // `const IrSizes sizes = { .instruction_count = 6, ... }`, whose member a narrowing reads): a brace list of a
-// structure's integer members, each in its order or designated by its name, or of an integer array's elements, in
-// order or designated by a literal index; each value a literal, a negated one or an enumerator (or those or'd,
-// tape_cc_init_row_parse_val). Kept in TapeCC.const_members from `*first`; false, and nothing kept, for any other
-// initializer (a union's, a nested list, a bit-field, an operator), whose narrowing reads still leave.
+// structure's members, each in its order or designated by its name, or of an array's elements, in order or designated
+// by a literal index. An integer member's value that is a literal, a negated one or an enumerator (or those or'd,
+// tape_cc_init_row_parse_val) is known; another value (an operator's, a float's, a braced list's or a string's) is
+// passed over to its comma, its member kept as one the path doesn't know. Kept in TapeCC.const_members from `*first`;
+// false, and nothing kept, where it reads otherwise: a union's, a designator of more than one step, an aggregate member
+// without its braces (whose elided braces would move the members after it).
 static __attribute__((noinline, cold)) bool tape_cc_const_local_members(TapeCC* cc, uint32_t type, uint32_t start, uint32_t end, uint32_t* first)
 {
     const uint8_t* const kinds = cc->kinds;
@@ -9106,7 +9108,7 @@ static __attribute__((noinline, cold)) bool tape_cc_const_local_members(TapeCC* 
     bool open = ok;
     pos += 1;
     *first = count;
-    while (ok && open)
+    while (ok && open && pos < end)
     {
         if (kinds[pos] == TAPE_RBRACE)
         {
@@ -9131,31 +9133,55 @@ static __attribute__((noinline, cold)) bool tape_cc_const_local_members(TapeCC* 
                 index = data[pos + 1u];
                 pos += 4u;
             }
+            else if (kinds[pos] == TAPE_DOT || kinds[pos] == TAPE_LBRACKET)
+            {
+                ok = false;
+            }
+            const uint32_t member_type = !ok || index >= entry->count ? 0u : (record ? cc->members[entry->first + index].type : entry->inner);
+            const uint32_t member_class = tape_cc_class(cc, member_type);
+            const bool aggregate = member_class == TAPE_CLASS_RECORD || member_class == TAPE_CLASS_ARRAY;
+            ok = ok && index < entry->count && count < BUSTER_TAPE_CONST_MEMBERS && (!aggregate || kinds[pos] == TAPE_LBRACE || kinds[pos] == TAPE_STRING);
+            const uint32_t value_start = pos;
             int64_t value = 0;
             uint32_t value_type = 0;
+            bool known = false;
+            if (ok && tape_class_in(member_class, BUSTER_TAPE_CLASSES_INTEGER))
+            {
 #if BUSTER_TAPE_DWARF
-            // (The enumerators' uses the initializer's own walk recorded.)
-            uint32_t used_enums[128];
-            uint32_t used_enum_count = 0;
-            ok = index < entry->count && tape_cc_init_row_parse_val(cc, kinds, data, cc->bindings, &pos, &value, &value_type, used_enums, &used_enum_count);
+                // (The enumerators' uses the initializer's own walk recorded.)
+                uint32_t used_enums[128];
+                uint32_t used_enum_count = 0;
+                known = tape_cc_init_row_parse_val(cc, kinds, data, cc->bindings, &pos, &value, &value_type, used_enums, &used_enum_count);
 #else
-            ok = index < entry->count && tape_cc_init_row_parse_val(cc, kinds, data, cc->bindings, &pos, &value, &value_type);
+                known = tape_cc_init_row_parse_val(cc, kinds, data, cc->bindings, &pos, &value, &value_type);
 #endif
-            const uint32_t member_type = !ok ? 0u : (record ? cc->members[entry->first + index].type : entry->inner);
-            const uint32_t member_class = tape_cc_class(cc, member_type);
-            ok = ok && tape_class_in(member_class, BUSTER_TAPE_CLASSES_INTEGER) && count < BUSTER_TAPE_CONST_MEMBERS && (kinds[pos] == TAPE_COMMA || kinds[pos] == TAPE_RBRACE);
+                known = known && (kinds[pos] == TAPE_COMMA || kinds[pos] == TAPE_RBRACE);
+            }
+            if (ok && !known)
+            {
+                // Passed over to its comma or the list's end, at its own depth.
+                uint32_t depth = 0;
+                pos = value_start;
+                while (pos < end && !(depth == 0 && (kinds[pos] == TAPE_COMMA || kinds[pos] == TAPE_RBRACE)))
+                {
+                    depth += (uint32_t)(kinds[pos] == TAPE_LBRACE || kinds[pos] == TAPE_LPAREN || kinds[pos] == TAPE_LBRACKET);
+                    depth -= (uint32_t)(depth != 0 && (kinds[pos] == TAPE_RBRACE || kinds[pos] == TAPE_RPAREN || kinds[pos] == TAPE_RBRACKET));
+                    pos += 1;
+                }
+                ok = pos < end && pos != value_start;
+            }
             if (ok)
             {
-                const uint32_t size = tape_class_sizes[member_class];
+                const uint32_t size = tape_cc_size(cc, member_type);
                 const uint32_t offset = record ? cc->members[entry->first + index].offset : index * size;
-                cc->const_members[count] = (TapeConstMember){ .value = tape_imm_normalize(member_class, value), .offset = offset, .size = size };
+                cc->const_members[count] = (TapeConstMember){ .value = known ? tape_imm_normalize(member_class, value) : 0, .offset = offset, .size = size, .known = known };
                 count += 1;
                 index += 1;
                 pos += (uint32_t)(kinds[pos] == TAPE_COMMA);
             }
         }
     }
-    ok = ok && pos == end;
+    ok = ok && !open && pos == end;
     cc->const_member_count = ok ? count : cc->const_member_count;
     return ok;
 }

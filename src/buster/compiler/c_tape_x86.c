@@ -503,13 +503,15 @@ struct TapeConstLocal
 #define BUSTER_TAPE_CONST_LOCAL_MEMBERS 3u   // a structure's or an array's of constants alone: its members' values (first, count)
 
 // A const aggregate local's initialized member (#4252, tape_cc_const_local_members): its place in the local, its bytes
-// and its value in its own class. A place no member of its note covers is zero, as the initializer leaves it.
+// and its value in its own class, where the path read it (`known`; a read of one it didn't keeps leaving). A place no
+// member of its note covers is zero, as the initializer leaves it.
 typedef struct TapeConstMember TapeConstMember;
 struct TapeConstMember
 {
     int64_t value;
     uint32_t offset;
     uint32_t size;
+    bool known;
 };
 
 #define BUSTER_TAPE_CONST_MEMBERS 128u
