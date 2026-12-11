@@ -2098,8 +2098,16 @@ static __attribute__((unused)) PredefinesParse predefines_option_match(Predefine
         const bool disables = match.exact == C_OPTION_G0 || match.exact == C_OPTION_GGDB0;
         options->debug = enables || (options->debug && !disables);
         options->debug_modules = match.exact == C_OPTION_GMODULES || (options->debug_modules && match.exact != C_OPTION_GNO_MODULES);
-        // The refused ones are prefixes (-gstabs+ is one too), and -gtoggle.
-        bool unsupported = match.exact == C_OPTION_GTOGGLE;
+        // The refused ones are prefixes (-gstabs+ is one too), and -gtoggle. Also refused (#4909): the debug
+        // levels, DWARF versions and formats, split DWARF and pubnames buster does not write (it writes plain
+        // DWARF 5 at level 2 only), rather than silently writing that instead.
+        bool unsupported = match.exact == C_OPTION_GTOGGLE || match.exact == C_OPTION_G1 || match.exact == C_OPTION_G3 ||
+                           match.exact == C_OPTION_GGDB1 || match.exact == C_OPTION_GGDB3 || match.exact == C_OPTION_GLINE_TABLES_ONLY ||
+                           match.exact == C_OPTION_GMLT || match.exact == C_OPTION_GLINE_DIRECTIVES_ONLY || match.exact == C_OPTION_GCODEVIEW ||
+                           match.exact == C_OPTION_GDWARF_2 || match.exact == C_OPTION_GDWARF_3 || match.exact == C_OPTION_GDWARF_4 ||
+                           match.exact == C_OPTION_GDWARF_6 || match.exact == C_OPTION_GDWARF32 || match.exact == C_OPTION_GDWARF64 ||
+                           c_option_starts(argument, "-gsplit-dwarf") || c_option_starts(argument, "-gpubnames") ||
+                           c_option_starts(argument, "-ggnu-pubnames");
         for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(refused); i += 1)
         {
             unsupported |= c_option_starts(argument, refused[i]);

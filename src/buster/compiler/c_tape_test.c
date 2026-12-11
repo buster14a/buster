@@ -11763,7 +11763,8 @@ static bool tape_test_rare_lane(TapeTestPaths* paths, const char* tape_log)
 // debug information. The full pipeline writes the same DWARF 5 for each of them (the level, the version, -gsplit-dwarf,
 // -gz and the rest change none of its bytes; the options that would remap paths or directories are refused before
 // either path), so each spelling's object is plain -g's, byte for byte, the path's, with .debug_info, and runs; -g0
-// after it is no -g. -S -g prints the same object's text with its debug sections, and a -c of two files with -g gives
+// after it is no -g. The levels, versions, split DWARF and pubnames spellings buster does not write are refused
+// instead (#4909). -S -g prints the same object's text with its debug sections, and a -c of two files with -g gives
 // each unit the path's object with its debug information (check_units_tape). The path logs no reason for any of them.
 // A warned unit with -g is the reporting unit with debug information's (#4613): its object is plain -g's under -w,
 // at -c, at -S -g and as one of two files with -g.
@@ -11784,17 +11785,9 @@ static bool tape_test_debug_options(TapeTestPaths* paths, const char* tape_log)
     } runs[] = {
         { { "-g", NULL }, true },
         { { NULL, NULL }, false },
-        { { "-g1", NULL }, true },
-        { { "-g3", NULL }, true },
         { { "-ggdb", NULL }, true },
-        { { "-gline-tables-only", NULL }, true },
-        { { "-gmlt", NULL }, true },
-        { { "-gline-directives-only", NULL }, true },
-        { { "-gdwarf-4", NULL }, true },
         { { "-gdwarf-5", NULL }, true },
-        { { "-gdwarf64", NULL }, true },
         { { "-gmodules", NULL }, true },
-        { { "-g", "-gsplit-dwarf" }, true },
         { { "-g", "-gz" }, true },
         { { "-g", "-gz=zstd" }, true },
         { { "-g", "-gno-column-info" }, true },
@@ -11862,6 +11855,21 @@ static bool tape_test_debug_options(TapeTestPaths* paths, const char* tape_log)
             free(object);
         }
         ok = passed;
+    }
+    // The debug spellings buster does not write (#4909) are refused before either path, naming the option.
+    static const char* const refused[] = { "-g1", "-g3", "-ggdb1", "-ggdb3", "-gline-tables-only", "-gmlt", "-gline-directives-only", "-gdwarf-2",
+                                           "-gdwarf-3", "-gdwarf-4", "-gdwarf-6", "-gdwarf32", "-gdwarf64", "-gcodeview", "-gsplit-dwarf", "-gpubnames",
+                                           "-ggnu-pubnames" };
+    for (uint32_t r = 0; ok && r < sizeof(refused) / sizeof(refused[0]); r += 1)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-w", (char*)refused[r], paths->source, (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        const int status = tape_test_driver(arguments, 7, tape_log);
+        ok = status != 0;
+        if (!ok)
+        {
+            fprintf(stderr, "test-tape: -g by default, %s: status %d (expected refusal)\n", refused[r], status);
+        }
     }
     // -S -g: the text of plain -g's object, with its debug sections.
     if (ok)
@@ -18332,7 +18340,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             { "-g", NULL, false, true, 1, "inline assembly" },
             { "--tape -g", "--tape", false, true, 1, "inline assembly" },
             { "--no-tape -g", "--no-tape", false, true, 0, NULL },
-            { "-gline-tables-only", "-gline-tables-only", false, false, 1, "inline assembly" },
+            { "-ggdb", "-ggdb", false, false, 1, "inline assembly" },
         };
         char tape_log[sizeof(paths.source) + 16];
         char rule[sizeof(paths.source) + 16];
