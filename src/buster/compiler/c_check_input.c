@@ -7250,6 +7250,8 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
     int64_t bit_int_width = 0;
     uint32_t bit_int_token = BUSTER_CHECK_NONE;
     uint32_t bit_int_width_end = BUSTER_CHECK_NONE;
+    // The width's own constant failure (#4855), kept for the signedness-final report below.
+    CheckConstantFailure bit_int_failure = { .token = BUSTER_CHECK_NONE, .callee = BUSTER_CHECK_NONE };
     // The keyword form's _Atomic token (#4856).
     uint32_t atomic_token = BUSTER_CHECK_NONE;
     // Whether specifiers that don't combine were dropped, as clang's DeclSpec drops them (#1447, #1820 (c)), and which:
@@ -7483,6 +7485,7 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
                 bit_int_width = width;
                 bit_int_token = i;
                 bit_int_width_end = close;
+                bit_int_failure = failure;
                 reader->constant_names = CHECK_CONSTANT_NAMES_NONE;
                 reader->constant_failure = NULL;
                 selected = sized ? check_input_type_result(reader, type_bit_int(reader->types, (uint32_t)width, true)) : 0;
@@ -7880,8 +7883,16 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
     else if (bit_int_token != BUSTER_CHECK_NONE && !bit_int_read && !dropped_bit_int && bit_int_width_end > bit_int_token + 2 &&
              reader->output->report_count == reports)
     {
-        // A width that is no integer constant expression (#4855), at the width.
-        check_input_report_argument(reader, bit_int_token + 2, CHECK_INPUT_CONSTANT_EXPRESSION, CHECK_ARGUMENT_NOT_ICE);
+        // A width that is no integer constant expression (#4855), at the width: its own failure's diagnostic
+        // where the width's evaluation recorded one (a missing member's), else the generic one.
+        if (bit_int_failure.diagnostic != CHECK_DIAG_NONE)
+        {
+            check_input_constant_failure_report(reader, &bit_int_failure, bit_int_token + 2, bit_int_token);
+        }
+        else
+        {
+            check_input_report_argument(reader, bit_int_token + 2, CHECK_INPUT_CONSTANT_EXPRESSION, CHECK_ARGUMENT_NOT_ICE);
+        }
         valid = false;
     }
     if (auto_type != BUSTER_CHECK_NONE && valid)
