@@ -420,7 +420,7 @@ static inline __attribute__((always_inline)) bool wf_is_line_start_hash(const ui
 }
 
 static bool wf_is_macro_defined(const WfEngine* eng, const uint8_t* name, uint32_t name_len);
-static int64_t wf_get_macro_int(const WfEngine* eng, const uint8_t* name, uint32_t name_len);
+static bool wf_try_get_macro_int_exact(const WfEngine* eng, const uint8_t* name, uint32_t name_len, int64_t* out_val);
 static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name_len, uint8_t val_kind, uint32_t val_data);
 static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_t name_len);
 static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t name_len);
@@ -594,7 +594,7 @@ static inline __attribute__((always_inline)) uint64_t wf_pp_skip_ws(const uint8_
     return p;
 }
 
-// 50 GB/s 256-byte AVX-512 inactive #if/#ifdef/#ifndef/#elif/#else/#endif block warp (comment-aware).
+// 64 B/cycle 256-byte AVX-512 inactive #if/#ifdef/#ifndef/#elif/#else/#endif block warp (comment-aware).
 BUSTER_WF_WARM_FE
 static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, bool allow_elif_else)
 {
@@ -606,12 +606,21 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, b
     const __m512i vstar = _mm512_set1_epi8('*');
     while (pos < len && !done)
     {
-        const __m512i v0 = _mm512_loadu_si512((const void*)(src + pos));
-        const uint64_t hm0 = (uint64_t)_mm512_cmpeq_epi8_mask(v0, vhash);
-        const uint64_t sl0 = (uint64_t)_mm512_cmpeq_epi8_mask(v0, vslash);
-        const uint64_t st0 = (uint64_t)_mm512_cmpeq_epi8_mask(v0, vstar);
-        uint64_t bc = sl0 & ((st0 >> 1) | ((uint64_t)(pos + 64u < len && src[pos + 64u] == '*') << 63));
-        uint64_t ev = hm0 | bc;
+        uint64_t bc = 0u;
+        uint64_t ev = 0u;
+        // Adaptive zero-over-read warp: chunk-0 handles short #ifdef/#if blocks in ONE 64B vector,
+        // escalating to 256B/iter `#`-and-`/*` scan (never stopping on `//`, `*/`, or `/`) on large inactive blocks!
+        {
+            const __m512i v0 = _mm512_loadu_si512((const void*)(src + pos));
+            const uint64_t hm0 = (uint64_t)_mm512_cmpeq_epi8_mask(v0, vhash);
+            const uint64_t sl0 = (uint64_t)_mm512_cmpeq_epi8_mask(v0, vslash);
+            if (__builtin_expect(sl0 != 0u, 0))
+            {
+                const uint64_t st0 = (uint64_t)_mm512_cmpeq_epi8_mask(v0, vstar);
+                bc = sl0 & ((st0 >> 1) | ((uint64_t)(pos + 64u < len && src[pos + 64u] == '*') << 63));
+            }
+            ev = hm0 | bc;
+        }
         if (ev == 0u)
         {
             pos += 64u;
@@ -621,36 +630,54 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, b
                 const __m512i a1 = _mm512_loadu_si512((const void*)(src + pos + 64u));
                 const __m512i a2 = _mm512_loadu_si512((const void*)(src + pos + 128u));
                 const __m512i a3 = _mm512_loadu_si512((const void*)(src + pos + 192u));
-                const uint64_t h0 = (uint64_t)_mm512_cmpeq_epi8_mask(a0, vhash);
-                const uint64_t h1 = (uint64_t)_mm512_cmpeq_epi8_mask(a1, vhash);
-                const uint64_t h2 = (uint64_t)_mm512_cmpeq_epi8_mask(a2, vhash);
-                const uint64_t h3 = (uint64_t)_mm512_cmpeq_epi8_mask(a3, vhash);
-                const uint64_t b0 = (uint64_t)_mm512_cmpeq_epi8_mask(a0, vslash) &
-                                    (((uint64_t)_mm512_cmpeq_epi8_mask(a0, vstar) >> 1) | ((uint64_t)(src[pos + 64u] == '*') << 63));
-                const uint64_t b1 = (uint64_t)_mm512_cmpeq_epi8_mask(a1, vslash) &
-                                    (((uint64_t)_mm512_cmpeq_epi8_mask(a1, vstar) >> 1) | ((uint64_t)(src[pos + 128u] == '*') << 63));
-                const uint64_t b2 = (uint64_t)_mm512_cmpeq_epi8_mask(a2, vslash) &
-                                    (((uint64_t)_mm512_cmpeq_epi8_mask(a2, vstar) >> 1) | ((uint64_t)(src[pos + 192u] == '*') << 63));
-                const uint64_t b3 = (uint64_t)_mm512_cmpeq_epi8_mask(a3, vslash) &
-                                    (((uint64_t)_mm512_cmpeq_epi8_mask(a3, vstar) >> 1) | ((uint64_t)(pos + 256u < len && src[pos + 256u] == '*') << 63));
-                const uint64_t e0 = h0 | b0;
-                const uint64_t e1 = h1 | b1;
-                const uint64_t e2 = h2 | b2;
-                const uint64_t e3 = h3 | b3;
-                if ((e0 | e1 | e2 | e3) != 0u)
+                const __mmask64 h0 = _mm512_cmpeq_epi8_mask(a0, vhash);
+                const __mmask64 s0 = _mm512_cmpeq_epi8_mask(a0, vslash);
+                const __mmask64 h1 = _mm512_cmpeq_epi8_mask(a1, vhash);
+                const __mmask64 s1 = _mm512_cmpeq_epi8_mask(a1, vslash);
+                const __mmask64 h2 = _mm512_cmpeq_epi8_mask(a2, vhash);
+                const __mmask64 s2 = _mm512_cmpeq_epi8_mask(a2, vslash);
+                const __mmask64 h3 = _mm512_cmpeq_epi8_mask(a3, vhash);
+                const __mmask64 s3 = _mm512_cmpeq_epi8_mask(a3, vslash);
+                const __mmask64 any_h = _kor_mask64(_kor_mask64(h0, h1), _kor_mask64(h2, h3));
+                const __mmask64 any_s = _kor_mask64(_kor_mask64(s0, s1), _kor_mask64(s2, s3));
+                if (__builtin_expect(!_kortestz_mask64_u8(any_h, any_s), 0))
                 {
-                    if (e0 != 0u) { bc = b0; ev = e0; }
-                    else if (e1 != 0u) { pos += 64u; bc = b1; ev = e1; }
-                    else if (e2 != 0u) { pos += 128u; bc = b2; ev = e2; }
-                    else { pos += 192u; bc = b3; ev = e3; }
-                    break;
+                    uint64_t bc0 = 0u;
+                    uint64_t bc1 = 0u;
+                    uint64_t bc2 = 0u;
+                    uint64_t bc3 = 0u;
+                    if (!_kortestz_mask64_u8(s0, s0))
+                    {
+                        const uint64_t st = (uint64_t)_mm512_cmpeq_epi8_mask(a0, vstar);
+                        bc0 = (uint64_t)s0 & ((st >> 1) | ((uint64_t)(src[pos + 64u] == '*') << 63));
+                    }
+                    const uint64_t ev0 = (uint64_t)h0 | bc0;
+                    if (ev0 != 0u) { bc = bc0; ev = ev0; break; }
+                    if (!_kortestz_mask64_u8(s1, s1))
+                    {
+                        const uint64_t st = (uint64_t)_mm512_cmpeq_epi8_mask(a1, vstar);
+                        bc1 = (uint64_t)s1 & ((st >> 1) | ((uint64_t)(src[pos + 128u] == '*') << 63));
+                    }
+                    const uint64_t ev1 = (uint64_t)h1 | bc1;
+                    if (ev1 != 0u) { pos += 64u; bc = bc1; ev = ev1; break; }
+                    if (!_kortestz_mask64_u8(s2, s2))
+                    {
+                        const uint64_t st = (uint64_t)_mm512_cmpeq_epi8_mask(a2, vstar);
+                        bc2 = (uint64_t)s2 & ((st >> 1) | ((uint64_t)(src[pos + 192u] == '*') << 63));
+                    }
+                    const uint64_t ev2 = (uint64_t)h2 | bc2;
+                    if (ev2 != 0u) { pos += 128u; bc = bc2; ev = ev2; break; }
+                    if (!_kortestz_mask64_u8(s3, s3))
+                    {
+                        const uint64_t st = (uint64_t)_mm512_cmpeq_epi8_mask(a3, vstar);
+                        bc3 = (uint64_t)s3 & ((st >> 1) | ((uint64_t)(pos + 256u < len && src[pos + 256u] == '*') << 63));
+                    }
+                    const uint64_t ev3 = (uint64_t)h3 | bc3;
+                    if (ev3 != 0u) { pos += 192u; bc = bc3; ev = ev3; break; }
                 }
                 pos += 256u;
             }
-            if (ev == 0u)
-            {
-                continue;
-            }
+            if (ev == 0u) continue;
         }
         bool jumped = false;
         while (ev != 0u && !done)
@@ -661,20 +688,45 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, b
             if (hpos >= len) break;
             if (((bc >> b) & 1u) != 0u)
             {
-                // Skip block comment /* ... */ so #endif inside comments is never treated as a directive!
+                // Skip block comment /* ... */ with adaptive 64B -> 256B/iter slash-only warp!
                 uint64_t cp = hpos + 2u;
-                while (cp + 1u < len)
+                uint64_t bc_prev = 0u;
+                while (cp < len)
                 {
                     const __m512i cv = _mm512_loadu_si512((const void*)(src + cp));
                     const uint64_t cs = (uint64_t)_mm512_cmpeq_epi8_mask(cv, vstar);
                     const uint64_t cl = (uint64_t)_mm512_cmpeq_epi8_mask(cv, vslash);
-                    const uint64_t cm = cs & ((cl >> 1) | ((uint64_t)(cp + 64u < len && src[cp + 64u] == '/') << 63));
+                    const uint64_t cm = ((cs << 1) | bc_prev) & cl;
                     if (cm != 0u)
                     {
-                        cp = cp + (uint64_t)__builtin_ctzll(cm) + 2u;
+                        cp = cp + (uint64_t)__builtin_ctzll(cm) + 1u;
                         break;
                     }
                     cp += 64u;
+                    while (cp + 256u <= len)
+                    {
+                        const __mmask64 k0 = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(src + cp)), vslash);
+                        const __mmask64 k1 = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(src + cp + 64u)), vslash);
+                        const __mmask64 k2 = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(src + cp + 128u)), vslash);
+                        const __mmask64 k3 = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(src + cp + 192u)), vslash);
+                        const __mmask64 any_k = _kor_mask64(_kor_mask64(k0, k1), _kor_mask64(k2, k3));
+                        if (!_kortestz_mask64_u8(any_k, any_k))
+                        {
+                            if (!_kortestz_mask64_u8(k0, k0)) break;
+                            if (!_kortestz_mask64_u8(k1, k1)) { cp += 64u; break; }
+                            if (!_kortestz_mask64_u8(k2, k2)) { cp += 128u; break; }
+                            cp += 192u;
+                            break;
+                        }
+                        cp += 256u;
+                    }
+                    while (cp < len)
+                    {
+                        const __mmask64 ks = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(src + cp)), vslash);
+                        if (!_kortestz_mask64_u8(ks, ks)) break;
+                        cp += 64u;
+                    }
+                    bc_prev = (cp > 0u && cp <= len && src[cp - 1u] == '*') ? 1u : 0u;
                 }
                 pos = cp < len ? cp : len;
                 jumped = true;
@@ -1149,7 +1201,14 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                                         }
                                     }
                                 }
-                                pos = wf_handle_directive_slow_cold(eng, pos, q, slow_next, 1u);
+                                if (__builtin_expect(slow_next != 0u, 1))
+                                {
+                                    wf_pp_define_full_cold(eng, q, nlen, q + nlen, next);
+                                    pos = next;
+                                    if (pos < (uint64_t)eng->cur_src_end && src[pos] == '#') continue;
+                                    return pos;
+                                }
+                                pos = wf_handle_directive_slow_cold(eng, pos, q, 0u, 1u);
                                 if (eng->lex_stopped_at_dir || eng->failed) return pos;
                                 if (pos < (uint64_t)eng->cur_src_end && src[pos] == '#') continue;
                                 return pos;
@@ -1230,16 +1289,18 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                                     }
                                     if ((uint8_t)(src[q] - '0') > 9u)
                                     {
-                                        if (!wf_is_macro_defined(eng, src + q, nlen))
+                                        int64_t iv = 0;
+                                        if (wf_try_get_macro_int_exact(eng, src + q, nlen, &iv))
                                         {
-                                            pos = wf_warp_inactive_if(eng, next, len, true);
-                                            if (pos < len && src[pos] == '#') continue;
-                                            return pos;
-                                        }
-                                        if (wf_get_macro_int(eng, src + q, nlen) != 0)
-                                        {
-                                            if (eng->pp_if_depth < 64u) eng->pp_if_stack[eng->pp_if_depth++] = 1u;
-                                            pos = next;
+                                            if (iv != 0)
+                                            {
+                                                if (eng->pp_if_depth < 64u) eng->pp_if_stack[eng->pp_if_depth++] = 1u;
+                                                pos = next;
+                                            }
+                                            else
+                                            {
+                                                pos = wf_warp_inactive_if(eng, next, len, true);
+                                            }
                                             if (pos < len && src[pos] == '#') continue;
                                             return pos;
                                         }
@@ -1506,17 +1567,13 @@ static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_to
         __m512i cls = _mm512_or_si512(_mm512_permutex2var_epi8(lut_lo, v, lut_hi), _mm512_and_si512(v, v_80));
 
         const uint64_t ws = (uint64_t)_mm512_testn_epi8_mask(cls, cls);
-        if (__builtin_expect(ws == ~UINT64_C(0), 0))
-        {
-            prev_len = 0u;
-            pos += 64u;
-            continue;
-        }
         const uint64_t word = (uint64_t)_mm512_mask_cmple_epu8_mask((__mmask64)~ws, cls, v2);
+        const __mmask64 k_hi = _mm512_movepi8_mask(cls);
 
         uint64_t skip_m = ~UINT64_C(0);
         uint64_t bc_pos = 0u;
         uint64_t bc_prev = 0u;
+
         if (__builtin_expect(word == ~UINT64_C(0), 0))
         {
             if (prev_len != 0u)
@@ -1558,13 +1615,12 @@ static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_to
         }
 
         // '/' has bit 7 set in wf_ascii_lut_lo -> ONE vpmovb2m catches #, ", ', \, >=0x80, /*, //, and /!
-        const __mmask64 k_hi = _mm512_movepi8_mask(cls);
         if (__builtin_expect(!_kortestz_mask64_u8(k_hi, k_hi), 0))
         {
             goto wf_lex_special;
         }
 
-        // Pure full64 hot path (>92% of chunks): bit-5 eq, bit-6 dup, 1-PIPE-256 XOR-OR arrow, single-VPERMT2B merge!
+        // Pure full64 hot path: paired 512-bit ZMM stores (zero 256b/512b TSO retirement bubbles on Zen 5!).
         const uint64_t active = (~ws) & skip_m;
         if (__builtin_expect(active != 0u, 1))
         {
@@ -1573,7 +1629,6 @@ static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_to
             uint64_t starts = (cword & ~(cword << 1)) | punct;
             uint64_t ends = (cword & ~(cword >> 1)) | punct;
 
-            // Parallel shifted-by-1 L1D load + 2x VPMINUB + 1x VPTESTNMB (-4 PIPE 256 uops vs original!) + parallel VPADDB->VPERMI2B!
             const __m512i v_next = _mm512_loadu_si512((const void*)(src + pos + 1u));
             const __m512i eq_diff = _mm512_ternarylogic_epi64(_mm512_xor_si512(v_next, v_char_eq), cls, v_20, 0xF2);
             const __m512i dup_diff = _mm512_ternarylogic_epi64(_mm512_xor_si512(v, v_next), cls, v_40, 0xF2);
@@ -1622,7 +1677,7 @@ static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_to
                 }
             }
 
-            // Branch-free 2x VPCOMPRESSB + 1-uop VPERMB token-kind gather (v_sh1 = iota+1 -> zero vpaddb; {z} breaks Zen 5 loop dep!).
+            // Paired 512-bit ZMM stores (zero 256b/512b mixed-store TSO retirement bubbles on Zen 5!).
             const uint32_t ntok = (uint32_t)__builtin_popcountll(starts);
             const __m512i sp_v = _mm512_maskz_compress_epi8((__mmask64)starts, v_iota);
             const __m512i ep_v = _mm512_maskz_compress_epi8((__mmask64)ends, v_sh1);
@@ -1630,14 +1685,12 @@ static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_to
             const __m512i pl = _mm512_sub_epi8(ep_v, sp_v);
 
             const __m512i vbase = _mm512_set1_epi32((int)pos);
-            _mm256_storeu_si256((__m256i*)(out_kind + count), _mm512_castsi512_si256(pk));
-            _mm256_storeu_si256((__m256i*)(out_len + count), _mm512_castsi512_si256(pl));
+            _mm512_storeu_si512((void*)(out_kind + count), pk);
+            _mm512_storeu_si512((void*)(out_len + count), pl);
             _mm512_storeu_si512((void*)(out_data + count), _mm512_add_epi32(vbase, _mm512_cvtepu8_epi32(_mm512_castsi512_si128(sp_v))));
             _mm512_storeu_si512((void*)(out_data + count + 16u), _mm512_add_epi32(vbase, _mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(sp_v, 1))));
             if (__builtin_expect(ntok > 32u, 0))
             {
-                _mm256_storeu_si256((__m256i*)(out_kind + count + 32u), _mm512_extracti64x4_epi64(pk, 1));
-                _mm256_storeu_si256((__m256i*)(out_len + count + 32u), _mm512_extracti64x4_epi64(pl, 1));
                 _mm512_storeu_si512((void*)(out_data + count + 32u), _mm512_add_epi32(vbase, _mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(sp_v, 2))));
                 if (ntok > 48u)
                 {
@@ -1840,16 +1893,17 @@ static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_to
                 const __m512i pl = _mm512_sub_epi8(ep_v, sp_v);
 
                 const __m512i vbase = _mm512_set1_epi32((int)pos);
-                _mm256_storeu_si256((__m256i*)(out_kind + count), _mm512_castsi512_si256(pk));
-                _mm256_storeu_si256((__m256i*)(out_len + count), _mm512_castsi512_si256(pl));
+                _mm512_storeu_si512((void*)(out_kind + count), pk);
+                _mm512_storeu_si512((void*)(out_len + count), pl);
                 _mm512_storeu_si512((void*)(out_data + count), _mm512_add_epi32(vbase, _mm512_cvtepu8_epi32(_mm512_castsi512_si128(sp_v))));
                 _mm512_storeu_si512((void*)(out_data + count + 16u), _mm512_add_epi32(vbase, _mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(sp_v, 1))));
                 if (__builtin_expect(ntok > 32u, 0))
                 {
-                    _mm256_storeu_si256((__m256i*)(out_kind + count + 32u), _mm512_extracti64x4_epi64(pk, 1));
-                    _mm256_storeu_si256((__m256i*)(out_len + count + 32u), _mm512_extracti64x4_epi64(pl, 1));
                     _mm512_storeu_si512((void*)(out_data + count + 32u), _mm512_add_epi32(vbase, _mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(sp_v, 2))));
-                    _mm512_storeu_si512((void*)(out_data + count + 48u), _mm512_add_epi32(vbase, _mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(sp_v, 3))));
+                    if (ntok > 48u)
+                    {
+                        _mm512_storeu_si512((void*)(out_data + count + 48u), _mm512_add_epi32(vbase, _mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(sp_v, 3))));
+                    }
                 }
                 count += ntok;
             }

@@ -911,6 +911,7 @@ enum WfMacroKind
     WF_MAC_OBJECT = 3,
     WF_MAC_FUNC = 4,
     WF_MAC_DYNAMIC = 5,
+    WF_MAC_LAZY = 6,
 };
 
 #define BUSTER_WF_MAC_VARIADIC 0x01u
@@ -952,6 +953,9 @@ struct WfVfsEntry
     uint16_t req_len;
     uint16_t cur_dir_len;
     bool req_angled;
+    bool guard_checked;
+    uint16_t guard_len;
+    uint32_t guard_off;
 };
 
 typedef struct WfMacro WfMacro;
@@ -1001,6 +1005,10 @@ struct WfIncFrame
     uint32_t file_path_len;
     uint32_t virt_file_off;
     uint32_t virt_file_len;
+    uint32_t quoted_file_off;
+    uint32_t quoted_file_len;
+    uint32_t quoted_file_virt_off;
+    uint32_t quoted_file_virt_len;
     uint32_t if_depth_base;
     int32_t hdr_idx;
 };
@@ -1020,6 +1028,7 @@ struct WfHdrCacheEntry
     bool req_angled;
     bool pragma_once;
     bool guard_checked;
+    int16_t vfs_idx;
     uint32_t dir_idx;
     uint32_t guard_id;
 };

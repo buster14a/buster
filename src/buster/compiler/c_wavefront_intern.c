@@ -250,9 +250,7 @@ static inline uint32_t wf_h64_to_l2(uint64_t h)
 
 static inline uint32_t wf_hash_24_u32(const uint8_t* p, uint32_t len)
 {
-    const uint32_t off = 24u - len;
-    const __m256i vk = _mm256_and_si256(_mm256_loadu_si256((const __m256i*)p),
-                                        _mm256_loadu_si256((const __m256i*)(wf_mask24 + off)));
+    const __m256i vk = _mm256_maskz_loadu_epi8((__mmask32)((UINT32_C(1) << len) - 1u), p);
     return wf_h64_to_l2(wf_t1_hash24_ymm(vk));
 }
 
@@ -315,13 +313,12 @@ static void wf_copy_bytes_long_cold(uint8_t* dst, const uint8_t* src, uint32_t l
 
 static inline bool wf_eq_bytes(const uint8_t* a, const uint8_t* b, uint32_t len)
 {
-    if (__builtin_expect(len <= 24u, 1))
+    if (__builtin_expect(len <= 32u, 1))
     {
-        const uint32_t off = 24u - len;
-        const __m256i va = _mm256_loadu_si256((const __m256i*)a);
-        const __m256i vb = _mm256_loadu_si256((const __m256i*)b);
-        const __m256i vm = _mm256_loadu_si256((const __m256i*)(wf_mask24 + off));
-        return _mm256_testz_si256(_mm256_xor_si256(va, vb), vm) != 0;
+        const __mmask32 km = len == 32u ? ~(__mmask32)0 : (__mmask32)((UINT32_C(1) << len) - 1u);
+        const __m256i va = _mm256_maskz_loadu_epi8(km, a);
+        const __m256i vb = _mm256_maskz_loadu_epi8(km, b);
+        return _mm256_cmpneq_epi8_mask(va, vb) == 0u;
     }
     return wf_eq_bytes_long_cold(a, b, len);
 }
@@ -345,9 +342,7 @@ static void wf_caches_install_baked(WfEngine* eng, const uint8_t* p, uint32_t le
 {
     if (len >= 1u && len <= 24u)
     {
-        const uint32_t off = 24u - len;
-        const __m256i vk = _mm256_and_si256(_mm256_loadu_si256((const __m256i*)p),
-                                            _mm256_loadu_si256((const __m256i*)(wf_mask24 + off)));
+        const __m256i vk = _mm256_maskz_loadu_epi8((__mmask32)((UINT32_C(1) << len) - 1u), p);
         if (eng->line_ident_id != 0u && data == eng->line_ident_id && kind == WF_TOK_MACRO_IDENT)
         {
             if (len <= 8u)
@@ -418,7 +413,8 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
                     const uint32_t soff = eng->str_pool_used;
                     if (__builtin_expect(len <= 32u, 1))
                     {
-                        _mm256_storeu_si256((__m256i*)(pool + soff), _mm256_loadu_si256((const __m256i*)p));
+                        const __mmask32 km = len == 32u ? ~(__mmask32)0 : (__mmask32)((UINT32_C(1) << len) - 1u);
+                        _mm256_storeu_si256((__m256i*)(pool + soff), _mm256_maskz_loadu_epi8(km, p));
                     }
                     else
                     {
@@ -536,27 +532,40 @@ static bool wf_is_macro_defined(const WfEngine* eng, const uint8_t* name, uint32
 }
 
 BUSTER_WF_WARM_FE
-static int64_t wf_get_macro_int(const WfEngine* eng, const uint8_t* name, uint32_t name_len)
+static bool wf_try_get_macro_int_exact(const WfEngine* eng, const uint8_t* name, uint32_t name_len, int64_t* out_val)
 {
-    int64_t val = 0;
-    if (eng->has_macros && name_len > 0u)
+    if (name_len == 0u) return false;
+    if (!eng->has_defines)
     {
-        const uint32_t hash = name_len <= 24u ? wf_hash_24_u32(name, name_len) : wf_hash_long(name, name_len);
-        const uint64_t bm = wf_bloom_mask(hash);
-        if (__builtin_expect((eng->defined_bloom[wf_bloom_word(hash)] & bm) == bm, 0))
-        {
-            const uint32_t id = wf_lookup_ident_ro_hash(eng, name, name_len, hash);
-            if (id != 0u && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u))
-            {
-                const uint32_t mid = eng->macro_of_ident[id];
-                if ((eng->macros[mid].flags & BUSTER_WF_MAC_HAS_INT) != 0u)
-                {
-                    val = eng->macros[mid].const_int_val;
-                }
-            }
-        }
+        *out_val = 0;
+        return true;
     }
-    return val;
+    const uint32_t hash = name_len <= 24u ? wf_hash_24_u32(name, name_len) : wf_hash_long(name, name_len);
+    const uint64_t bm = wf_bloom_mask(hash);
+    if (__builtin_expect((eng->defined_bloom[wf_bloom_word(hash)] & bm) != bm, 1))
+    {
+        *out_val = 0;
+        return true;
+    }
+    const uint32_t id = wf_lookup_ident_ro_hash(eng, name, name_len, hash);
+    if (id == 0u || (((eng->is_defined_bits[id >> 6] >> (id & 63u)) & 1u) == 0u))
+    {
+        *out_val = 0;
+        return true;
+    }
+    if (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) == 0u)
+    {
+        return false;
+    }
+    const uint32_t mid = eng->macro_of_ident[id];
+    if (mid == 0u) return false;
+    const WfMacro* const m = &eng->macros[mid];
+    if (m->mac_kind == WF_MAC_SINGLE && m->single_kind == WF_TOK_INT && (m->flags & BUSTER_WF_MAC_HAS_INT) != 0u)
+    {
+        *out_val = m->const_int_val;
+        return true;
+    }
+    return false;
 }
 
 BUSTER_WF_WARM_FE
@@ -568,8 +577,7 @@ static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name
     const bool short24 = (name_len >= 1u && name_len <= 24u);
     if (__builtin_expect(short24, 1))
     {
-        vk = _mm256_and_si256(_mm256_loadu_si256((const __m256i*)name),
-                              _mm256_loadu_si256((const __m256i*)(wf_mask24 + (24u - name_len))));
+        vk = _mm256_maskz_loadu_epi8((__mmask32)((UINT32_C(1) << name_len) - 1u), name);
         h64 = wf_t1_hash24_ymm(vk);
         hash = wf_h64_to_l2(h64);
     }
@@ -630,8 +638,7 @@ static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_
     const bool short24 = (name_len >= 1u && name_len <= 24u);
     if (__builtin_expect(short24, 1))
     {
-        vk = _mm256_and_si256(_mm256_loadu_si256((const __m256i*)name),
-                              _mm256_loadu_si256((const __m256i*)(wf_mask24 + (24u - name_len))));
+        vk = _mm256_maskz_loadu_epi8((__mmask32)((UINT32_C(1) << name_len) - 1u), name);
         h64 = wf_t1_hash24_ymm(vk);
         hash = wf_h64_to_l2(h64);
     }

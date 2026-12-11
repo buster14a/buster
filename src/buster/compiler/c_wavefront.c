@@ -323,6 +323,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->inc_stack[0].line_num = 1;
     eng->inc_stack[0].virt_file_off = eng->inc_stack[0].file_path_off;
     eng->inc_stack[0].virt_file_len = eng->inc_stack[0].file_path_len;
+    eng->inc_stack[0].quoted_file_len = 0u;
     {
         const uint32_t base_keep = eng->src_mapped_len != 0u ? (uint32_t)(eng->src_mapped_len + 4096u) : 4096u;
         const uint32_t path_keep = eng->inc_stack[0].file_path_off + eng->inc_stack[0].file_path_len + 16u;
