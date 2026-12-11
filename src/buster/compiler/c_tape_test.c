@@ -13455,7 +13455,9 @@ static bool tape_test_no_builtin(TapeTestPaths* paths, const char* tape_log)
 // library prototypes (CTapeRequest.library_prototype) the path reads them by. The program's functions are its own
 // (the loader resolves no library) and its result clang 23.1's at -O0, at -O2 -fwrapv and under UBSan; each other unit
 // leaves for the reason given: the checks of the library function's call, and the builtins that aren't its call; a
-// `__builtin_X` clang has no spelling of and a builtin declared again or defined (#4721) leave too.
+// `__builtin_X` clang has no spelling of and a builtin declared again or defined (#4721) leave too. `__builtin_alloca`
+// is the frame's, not a call of alloca's: its program runs, and the shapes the frame doesn't take (in a variable
+// length array's scope, of an alignment clang rejects) leave.
 static bool tape_test_library_builtins(TapeTestPaths* paths, const char* tape_log)
 {
     static const struct
@@ -13470,7 +13472,11 @@ static bool tape_test_library_builtins(TapeTestPaths* paths, const char* tape_lo
         { "tests/tape/library-builtins/file-format.c", "-Wformat", 0 },
         { "tests/tape/library-builtins/declared-after.c", "a library function declared after its builtin's call", 0 },
         { "tests/tape/library-builtins/comparison.c", "a name that isn't declared", 0 },
-        { "tests/tape/library-builtins/alloca.c", "a name that isn't declared", 0 },
+        { "tests/tape/library-builtins/alloca.c", NULL, INT64_C(2113605899899481138) },
+        { "tests/tape/library-builtins/alloca-align.c", NULL, INT64_C(5441603760479553385) },
+        { "tests/tape/library-builtins/alloca-vla.c", "an __builtin_alloca in a variable length array's scope", 0 },
+        { "tests/tape/library-builtins/alloca-align-variable.c", "an __builtin_alloca whose size or alignment", 0 },
+        { "tests/tape/library-builtins/alloca-align-odd.c", "an __builtin_alloca whose size or alignment", 0 },
         { "tests/tape/library-builtins/fortify.c", "-Wfortify-source", 0 },
         { "tests/tape/library-builtins/format.c", "-Wformat", 0 },
         { "tests/tape/library-builtins/sizeof-pointer.c", "-Wsizeof-pointer-memaccess", 0 },

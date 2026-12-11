@@ -4060,8 +4060,8 @@ static __attribute__((noinline, cold)) void tape_cc_builtin_open_scan(TapeCC* cc
     else
     {
         // (A row's integer constant expressions, for its immediate operands: tape_cc_builtin_row; __builtin_frame_address's
-        // and __builtin_return_address's level, tape_cc_builtin_machine; and fpclassify's selectors and isfpclass's mask,
-        // tape_cc_builtin_classify.)
+        // and __builtin_return_address's level, tape_cc_builtin_machine; fpclassify's selectors and isfpclass's mask,
+        // tape_cc_builtin_classify; and __builtin_alloca_with_align's alignment, tape_cc_builtin_alloca.)
         callee->sym = tape_cc_ice_scan(cc, open);
     }
 }
@@ -9198,7 +9198,9 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                                                                          cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_RETURN_ADDRESS ||
                                                                          cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_CPU_SUPPORTS ||
                                                                          cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_FPCLASSIFY ||
-                                                                         cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_ISFPCLASS), 0))
+                                                                         cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_ISFPCLASS ||
+                                                                         cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_ALLOCA_WITH_ALIGN ||
+                                                                         cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_ALLOCA_WITH_ALIGN_UNINITIALIZED), 0))
                     {
                         // (__builtin_bit_cast is a keyword, TAPE_KW_BIT_CAST, whose call opens in tape_cc_operand_slow.)
                         tape_cc_builtin_open_scan(cc, pos + 1u);
