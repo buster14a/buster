@@ -8,8 +8,9 @@
 // eleven names, written by PC32 and read through the program's GOT by its ten aliases, each of which the library reads
 // back through its own; a C program
 // that reads libc's stdio streams and environ through the C runtime; a program that needs the loader, which libc.so's
-// script names as needed, by a reference of its own; and refusals of a function and of an object of no size reached
-// that way. Each resolution, on both paths and 1/2/3/8 lanes, writes a PIE that the loader runs, byte for byte alike;
+// script names as needed, by a reference of its own; and refusals of a function, of an object of no size reached
+// that way, and of a copy relocation against a protected object (#4905). Each resolution, on both paths and 1/2/3/8
+// lanes, writes a PIE that the loader runs, byte for byte alike;
 // the test reads its dynamic symbols, versions and COPY relocations. With --cross-check, lld links the same inputs:
 // its copied names (each one's version and size) and the names its COPY relocations copy must be ours.
 
@@ -132,6 +133,22 @@ static const ForeignCopyTestSource foreign_copy_test_sources[] = {
                 "mov $42,%edi\njmp .Lexit\n.Lfail:\nmov $101,%edi\n.Lexit:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
+    {
+        // A protected object: a copy relocation against it is refused as GNU ld refuses one (#4905).
+        .file = "fc_protected_library.c",
+        .text = "__attribute__((visibility(\"protected\"))) int fc_protected = 7;\n"
+                "int fc_protected_read(void) { return fc_protected; }\n",
+        .pic = true,
+        .library = "libfc-protected.so",
+        .version = "FC_PROTECTED_1 { global: fc_*; local: *; };\n",
+    },
+    {
+        .file = "fc_protected_main.s",
+        .text = ".text\n.globl _start\n.type _start,@function\n_start:\n"
+                "mov fc_protected(%rip),%eax\ncmp $7,%eax\njne .Lfail\n"
+                "mov $42,%edi\njmp .Lexit\n.Lfail:\nmov $101,%edi\n.Lexit:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
 };
 
 // The cases: the fixture objects each links (after the C runtime's for those with main), and what it must do.
@@ -143,6 +160,7 @@ typedef enum ForeignCopyTestCase
     FOREIGN_COPY_TEST_FUNCTION,
     FOREIGN_COPY_TEST_EMPTY,
     FOREIGN_COPY_TEST_MANY,
+    FOREIGN_COPY_TEST_PROTECTED,
     FOREIGN_COPY_TEST_CASES,
 } ForeignCopyTestCase;
 
@@ -153,6 +171,7 @@ static const char* const foreign_copy_test_objects[FOREIGN_COPY_TEST_CASES] = {
     [FOREIGN_COPY_TEST_FUNCTION] = "fc_function.o",
     [FOREIGN_COPY_TEST_EMPTY] = "fc_empty.o",
     [FOREIGN_COPY_TEST_MANY] = "fc_many_main.o",
+    [FOREIGN_COPY_TEST_PROTECTED] = "fc_protected_main.o",
 };
 
 static bool foreign_copy_test_compile(const char* directory, ForeignTestTally* tally)
@@ -452,7 +471,11 @@ static void foreign_copy_test_case(ForeignTestTally* tally, const char* director
         foreign_test_add(line, foreign_test_path(directory, foreign_copy_test_objects[test], arena), true, true);
         if (!c_runtime)
         {
-            foreign_test_add(line, foreign_test_path(directory, test == FOREIGN_COPY_TEST_MANY ? "libfc-many.so" : "libfc-data.so", arena), true, true);
+            foreign_test_add(line, foreign_test_path(directory,
+                                                     test == FOREIGN_COPY_TEST_MANY ? "libfc-many.so" :
+                                                     test == FOREIGN_COPY_TEST_PROTECTED ? "libfc-protected.so" : "libfc-data.so",
+                                                     arena),
+                             true, true);
         }
         else
         {
@@ -465,7 +488,7 @@ static void foreign_copy_test_case(ForeignTestTally* tally, const char* director
         ForeignCommand command = { 0 };
         ready = ready && foreign_test_command(&command, line->ours, line->our_count, arena);
         foreign_test_expect(tally, ready, "prepare copy fixture command", 0);
-        const bool refused = test == FOREIGN_COPY_TEST_FUNCTION || test == FOREIGN_COPY_TEST_EMPTY;
+        const bool refused = test == FOREIGN_COPY_TEST_FUNCTION || test == FOREIGN_COPY_TEST_EMPTY || test == FOREIGN_COPY_TEST_PROTECTED;
         String8 reference = { 0 };
         for (uint32_t path = 0; ready && path < 2; path += 1)
         {
@@ -482,9 +505,13 @@ static void foreign_copy_test_case(ForeignTestTally* tally, const char* director
                          foreign_test_lanes[l], (unsigned)foreign.failure.error, (unsigned)built.error, built.name);
                 if (refused)
                 {
-                    const char* name = test == FOREIGN_COPY_TEST_FUNCTION ? "fc_function" : "fc_empty";
+                    const char* name = test == FOREIGN_COPY_TEST_FUNCTION          ? "fc_function" :
+                                       test == FOREIGN_COPY_TEST_PROTECTED ? "fc_protected" :
+                                                                           "fc_empty";
+                    const ForeignLinkError wanted_error = test == FOREIGN_COPY_TEST_PROTECTED ? FOREIGN_LINK_ERROR_COPY_PROTECTED :
+                                                                                                FOREIGN_LINK_ERROR_UNSUPPORTED;
                     const uint32_t wanted = foreign.failure.error == FOREIGN_ERROR_NONE ? foreign_test_name(&foreign, name) : 0;
-                    foreign_test_expect(tally, wanted != 0 && built.error == FOREIGN_LINK_ERROR_UNSUPPORTED && built.name == wanted,
+                    foreign_test_expect(tally, wanted != 0 && built.error == wanted_error && built.name == wanted,
                                         "a reference that a copy can't serve is refused, naming its symbol", detail);
                 }
                 else

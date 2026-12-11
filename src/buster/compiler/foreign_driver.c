@@ -469,6 +469,16 @@ static void foreign_driver_version_error(const Foreign* foreign)
 
 static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkResult result, RuntimeKind kind)
 {
+    // GNU ld's refusal of a copy relocation against a protected definition (#4905), naming its library.
+    if (result.error == FOREIGN_LINK_ERROR_COPY_PROTECTED && result.name != 0 && result.name <= foreign->names.count)
+    {
+        const uint32_t name = result.name - 1;
+        const uint32_t library = foreign->names.library[name];
+        const String8 path = library < foreign->library_count ? foreign->inputs[foreign->libraries[library].input].path : (String8){ 0 };
+        fprintf(stderr, "link-foreign: copy relocation against non-copyable protected symbol `%.*s' in `%.*s'\n",
+                (int)foreign->names.length[name], foreign->names.bytes[name], (int)path.length, path.pointer);
+        return;
+    }
     String8 shared_library = { 0 };
     if (runtime_kind_is_static(kind) && result.error == FOREIGN_LINK_ERROR_UNSUPPORTED)
     {
@@ -502,6 +512,7 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
             "a compressed debug section whose zlib stream doesn't decompress to its size",
             "an SHF_LINK_ORDER section that can't be ordered: its sh_link section isn't in the output, or sections without the flag share its "
             "__start_/__stop_ name",
+            "a copy relocation against a protected symbol (which GNU ld refuses as non-copyable)",
         };
         // An IFUNC's refusal says why for the kind (foreign_link_refuse_ifuncs).
         const char* ifunc = runtime_kind_is_static(kind) ? "an IFUNC whose IRELATIVE relocation nothing applies: the entry isn't glibc's startup (the system's "

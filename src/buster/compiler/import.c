@@ -6154,7 +6154,10 @@ static ImportResult import_library(ImportLibrary* library, String8 bytes, Arena*
                                                             (__mmask8)import_lanes_equal(type, STT_COMMON), _mm512_set1_epi64(STT_OBJECT));
         const uint32_t weak = import_lanes_equal(binding, STB_WEAK);
         const __m512i exported_binding = _mm512_mask_mov_epi64(_mm512_set1_epi64(STB_GLOBAL), (__mmask8)weak, _mm512_set1_epi64(STB_WEAK));
-        const __m512i flags = _mm512_or_si512(exported_type, _mm512_slli_epi64(exported_binding, 4));
+        // As import_symbol_flags packs an object's symbols: type, binding and visibility, which the copy-relocation
+        // refusal of a protected definition reads (foreign_link_copies_marked, #4905).
+        const __m512i flags = _mm512_or_si512(_mm512_or_si512(exported_type, _mm512_slli_epi64(exported_binding, 4)),
+                                             _mm512_slli_epi64(visibility, BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT));
         const uint32_t export_count = (uint32_t)__builtin_popcount(exported);
         const uint32_t reference_count = (uint32_t)__builtin_popcount(referenced);
         const uint32_t hidden_count = (uint32_t)__builtin_popcount(hidden_export);

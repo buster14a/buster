@@ -37,6 +37,9 @@ typedef enum ForeignLinkError
     // An SHF_LINK_ORDER section that can't be ordered: its sh_link section has no atom in the output, or sections
     // without the flag share its name with a __start_ or __stop_ reference (foreign_link_orders, foreign_link_bounds_plan).
     FOREIGN_LINK_ERROR_LINK_ORDER,
+    // A copy relocation against a protected definition: GNU ld refuses it ("copy relocation against non-copyable
+    // protected symbol"), since the copy would diverge from the library's own (foreign_link_copies_marked, #4905).
+    FOREIGN_LINK_ERROR_COPY_PROTECTED,
 } ForeignLinkError;
 
 typedef struct ForeignLinkResult ForeignLinkResult;
@@ -1318,11 +1321,14 @@ static ForeignLinkResult foreign_link_copies_marked(ForeignLink* output, const F
             const uint32_t library = names->library[name];
             const ImportExports* exports = &foreign->libraries[library].library.exports;
             const uint32_t e = names->symbol[name];
+            const bool protected_copy = names->resolution[name] == FOREIGN_RESOLUTION_SHARED && exports->value != 0 && exports->size[e] != 0 &&
+                                        (exports->flags[e] & BUSTER_LINK_SYMBOL_TYPE) != BUSTER_LINK_SYMBOL_FUNCTION &&
+                                        (exports->flags[e] & BUSTER_LINK_SYMBOL_VISIBILITY) == BUSTER_LINK_SYMBOL_PROTECTED;
             const bool copyable = names->resolution[name] == FOREIGN_RESOLUTION_SHARED && exports->value != 0 && exports->size[e] != 0 &&
-                                  (exports->flags[e] & BUSTER_LINK_SYMBOL_TYPE) != BUSTER_LINK_SYMBOL_FUNCTION;
+                                  (exports->flags[e] & BUSTER_LINK_SYMBOL_TYPE) != BUSTER_LINK_SYMBOL_FUNCTION && !protected_copy;
             if (!copyable)
             {
-                result.error = FOREIGN_LINK_ERROR_UNSUPPORTED;
+                result.error = protected_copy ? FOREIGN_LINK_ERROR_COPY_PROTECTED : FOREIGN_LINK_ERROR_UNSUPPORTED;
                 result.name = name + 1;
                 continue;
             }
