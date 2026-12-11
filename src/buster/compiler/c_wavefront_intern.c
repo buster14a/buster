@@ -349,7 +349,7 @@ static void wf_caches_install_baked(WfEngine* eng, const uint8_t* p, uint32_t le
 }
 
 // Lean 8-way AVX2 L2 probe & insert (preserve_most cold long-ident helpers -> zero hot spills!); mode: 0=raw id, 1=baked.
-BUSTER_WF_WARM
+BUSTER_WF_WARM_FE
 static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, uint32_t len, uint32_t hash, uint32_t mode)
 {
     const __m256i vhash = _mm256_set1_epi32((int)hash);
@@ -447,7 +447,7 @@ static inline uint32_t wf_intern_one(WfEngine* eng, const uint8_t* p, uint32_t l
 }
 
 // Lean read-only L2 8-way AVX2 lookup for preprocessor #ifdef/#if defined(X).
-BUSTER_WF_WARM
+BUSTER_WF_WARM_FE
 static uint32_t wf_lookup_ident_ro_hash(const WfEngine* restrict eng, const uint8_t* restrict p, uint32_t len, uint32_t hash)
 {
     const __m256i vhash = _mm256_set1_epi32((int)hash);
@@ -502,7 +502,7 @@ static bool wf_is_macro_defined(const WfEngine* eng, const uint8_t* name, uint32
     return res;
 }
 
-BUSTER_WF_WARM
+BUSTER_WF_WARM_FE
 static int64_t wf_get_macro_int(const WfEngine* eng, const uint8_t* name, uint32_t name_len)
 {
     int64_t val = 0;
@@ -526,7 +526,7 @@ static int64_t wf_get_macro_int(const WfEngine* eng, const uint8_t* name, uint32
     return val;
 }
 
-BUSTER_WF_WARM
+BUSTER_WF_WARM_FE
 static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name_len, uint8_t val_kind, uint32_t val_data)
 {
     uint32_t hash = 0u;
@@ -555,15 +555,20 @@ static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name
             eng->macro_count = mid;
             eng->macro_of_ident[id] = mid;
         }
+        const bool always_plain = (val_kind != WF_TOK_IDENT && !(val_kind >= WF_TOK_KW_FIRST && val_kind <= WF_TOK_KW_LAST) &&
+                                   val_kind != WF_TOK_MACRO_IDENT && val_kind != WF_TOK_OTHER &&
+                                   val_kind != WF_TOK_PP_EMPTY && val_kind != WF_TOK_PP_PLACEMARKER);
         eng->macros[mid] = (WfMacro){
             .ident_id = id,
             .mac_kind = WF_MAC_SINGLE,
             .single_kind = val_kind,
-            .flags = val_kind == WF_TOK_INT ? BUSTER_WF_MAC_HAS_INT : 0u,
+            .flags = (uint8_t)((val_kind == WF_TOK_INT ? BUSTER_WF_MAC_HAS_INT : 0u) |
+                               (always_plain ? BUSTER_WF_MAC_ALWAYS_PLAIN : 0u)),
             .single_data = val_data,
             .single_len = 4u,
             .const_int_val = val_kind == WF_TOK_INT ? (int64_t)(int32_t)val_data : 0,
         };
+        eng->pp_macro_gen += 1u;
         eng->is_macro_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
         eng->is_defined_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
         eng->defined_bloom[wf_bloom_word(hash)] |= wf_bloom_mask(hash);
@@ -583,7 +588,7 @@ static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name
     }
 }
 
-BUSTER_WF_WARM
+BUSTER_WF_WARM_FE
 static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_t name_len)
 {
     uint32_t hash = 0u;
@@ -615,7 +620,9 @@ static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_
         eng->macros[mid] = (WfMacro){
             .ident_id = id,
             .mac_kind = WF_MAC_EMPTY,
+            .flags = BUSTER_WF_MAC_ALWAYS_PLAIN,
         };
+        eng->pp_macro_gen += 1u;
         eng->is_macro_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
         eng->is_defined_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
         eng->defined_bloom[wf_bloom_word(hash)] |= wf_bloom_mask(hash);
@@ -635,7 +642,7 @@ static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_
     }
 }
 
-BUSTER_WF_WARM
+BUSTER_WF_WARM_FE
 static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t name_len)
 {
     if (!eng->has_defines || name_len == 0u) return;
@@ -650,6 +657,7 @@ static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t na
         {
             eng->is_macro_bits[id >> 6] &= ~(UINT64_C(1) << (id & 63u));
             eng->macro_of_ident[id] = 0u;
+            eng->pp_macro_gen += 1u;
             const uint8_t base_k = id <= BUSTER_WF_KW_COUNT ? wf_kw_tok_kind[id] : WF_TOK_IDENT;
             wf_caches_install_baked(eng, name, name_len, id, base_k);
         }

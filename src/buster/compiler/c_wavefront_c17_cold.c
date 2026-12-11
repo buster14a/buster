@@ -5,7 +5,7 @@
 //   - Bitfield load/store, C17 integer/FP/bool casts, SysV x86-64 variadic prologue & va_start/va_arg/va_copy
 //   - Attributes/asm symbol renaming, WfArrayInfo & WfFnSig tables, __builtin_offsetof, _Generic
 //   - Full C17 call lowering (indirect calls, >6 stack args, FP xmm0..7 + al=n_xmm, struct pass/return)
-// Every function lives in .text.wf_cold (BUSTER_WF_PRESERVE_COLD) -> ZERO hot OpCache/L1I impact!
+// Every function lives in .text.wf_cold (BUSTER_WF_PRESERVE_WARM) -> ZERO hot OpCache/L1I impact!
 #ifndef BUSTER_C_WAVEFRONT_C17_COLD_C
 #define BUSTER_C_WAVEFRONT_C17_COLD_C
 
@@ -19,9 +19,9 @@ static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
 static inline uint32_t wf_type_byte_size(const WfEngine* eng, uint32_t t);
 static inline uint32_t wf_type_align(const WfEngine* eng, uint32_t t);
 static inline __attribute__((always_inline)) WfVal wf_member_lookup(WfEngine* eng, uint32_t struct_id, uint32_t field_id);
-BUSTER_WF_PRESERVE_COLD static uint32_t wf_intern_undef_sym_cold(WfEngine* eng, uint32_t ident_id);
-BUSTER_WF_PRESERVE_COLD static void wf_call_save_regs_cold(WfEngine* eng, uint32_t save_mask);
-BUSTER_WF_PRESERVE_COLD static void wf_call_restore_regs_cold(WfEngine* eng, uint32_t save_mask);
+BUSTER_WF_PRESERVE_WARM static uint32_t wf_intern_undef_sym_cold(WfEngine* eng, uint32_t ident_id);
+BUSTER_WF_PRESERVE_WARM static void wf_call_save_regs_cold(WfEngine* eng, uint32_t save_mask);
+BUSTER_WF_PRESERVE_WARM static void wf_call_restore_regs_cold(WfEngine* eng, uint32_t save_mask);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_str_cold(const uint8_t* sp, uint32_t slen, uint8_t* dp);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_parse_type_name_cold(WfEngine* eng, uint32_t cp, uint32_t end, uint32_t* out_ty);
 
@@ -546,7 +546,7 @@ static void wf_emit_bitfield_store_cold(WfEngine* eng, WfVal lhs, uint8_t val_re
 // 2b. Native 128-bit Integer (__int128 / unsigned __int128) Cold Codegen
 // ---------------------------------------------------------------------------
 
-BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
+BUSTER_WF_PRESERVE_WARM static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
 
 BUSTER_WF_PRESERVE_COLD
 static int32_t wf_i128_alloc_temp_cold(WfEngine* eng)
@@ -1119,7 +1119,7 @@ static WfVal wf_emit_ldouble_binop_cold(WfEngine* eng, uint8_t tok_op, WfVal lhs
 }
 
 // General C17 value conversion (loads value into dst_reg if needed and applies exact cast semantics).
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_PRESERVE_WARM
 static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg)
 {
     const uint32_t src_ty = wf_ty_strip_bitfield(wf_val_type(src));
@@ -1404,8 +1404,7 @@ static uint32_t wf_register_fn_sig_cold(WfEngine* eng, const uint32_t* param_typ
         {
             const uint32_t pt = param_types[i];
             if (wf_ty_is_float(pt) || wf_ty_is_bool(pt) || wf_ty_is_i128(pt) || wf_ty_is_ldouble(pt) ||
-                ((pt & BUSTER_WF_TY_STRUCT) != 0u && (pt & BUSTER_WF_TY_PTR_MASK) == 0u) ||
-                ((pt & BUSTER_WF_TY_PTR_MASK) == 0u && wf_ty_size_log2(pt) == 3u))
+                ((pt & BUSTER_WF_TY_STRUCT) != 0u && (pt & BUSTER_WF_TY_PTR_MASK) == 0u))
             {
                 full = true;
                 break;
@@ -1843,37 +1842,57 @@ static WfVal wf_emit_va_arg_cold(WfEngine* eng, WfVal ap_val, uint32_t arg_ty, u
 // 5. Full C17 SysV x86-64 Call Emitter (Direct, Indirect, >6 Args, FP, Struct, Variadic)
 // ---------------------------------------------------------------------------
 
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_PRESERVE_WARM
 static WfVal wf_emit_call_full_cold(
     WfEngine* eng, uint32_t fn_id, uint32_t lparen_pos, uint32_t rparen_pos,
     uint8_t dst_reg, uint32_t outer_live, WfVal indirect_callee, bool is_indirect)
 {
     const WfTile* const tile = eng->tile;
-    const uint8_t* const kinds = tile->kind;
     const uint8_t* const pdepths = tile->paren_depth;
 
     uint32_t arg_s[BUSTER_WF_MAX_PARAMS];
     uint32_t arg_e[BUSTER_WF_MAX_PARAMS];
     uint32_t nargs = 0u;
     const uint8_t arg_pd = pdepths[lparen_pos];
-    uint32_t q = lparen_pos + 1u;
-    uint32_t astart = q;
-    while (q < rparen_pos && nargs < BUSTER_WF_MAX_PARAMS)
+    uint32_t astart = lparen_pos + 1u;
+    if (astart < rparen_pos)
     {
-        if (kinds[q] == WF_TOK_COMMA && pdepths[q] == arg_pd)
+        const uint32_t end_w = (rparen_pos + 63u) >> 6;
+        uint32_t w = astart >> 6;
+        uint64_t bits = tile->comma_mask[w] & (~UINT64_C(0) << (astart & 63u));
+        bool scan_done = false;
+        while (!scan_done)
+        {
+            while (bits != 0u)
+            {
+                const uint32_t cm = (w << 6) + (uint32_t)__builtin_ctzll(bits);
+                if (cm >= rparen_pos || nargs >= BUSTER_WF_MAX_PARAMS)
+                {
+                    scan_done = true;
+                    break;
+                }
+                if (pdepths[cm] == arg_pd)
+                {
+                    arg_s[nargs] = astart;
+                    arg_e[nargs] = cm;
+                    nargs += 1u;
+                    astart = cm + 1u;
+                }
+                bits &= bits - 1u;
+            }
+            if (!scan_done)
+            {
+                w += 1u;
+                if (w >= end_w) scan_done = true;
+                else bits = tile->comma_mask[w];
+            }
+        }
+        if (astart < rparen_pos && nargs < BUSTER_WF_MAX_PARAMS)
         {
             arg_s[nargs] = astart;
-            arg_e[nargs] = q;
+            arg_e[nargs] = rparen_pos;
             nargs += 1u;
-            astart = q + 1u;
         }
-        q += 1u;
-    }
-    if (astart < rparen_pos && nargs < BUSTER_WF_MAX_PARAMS)
-    {
-        arg_s[nargs] = astart;
-        arg_e[nargs] = rparen_pos;
-        nargs += 1u;
     }
 
     const WfBind fb = !is_indirect ? eng->binds[fn_id] : 0u;
@@ -1920,9 +1939,7 @@ static WfVal wf_emit_call_full_cold(
     uint32_t arg_szs[BUSTER_WF_MAX_PARAMS];
     for (uint32_t a = 0u; a < nargs; a += 1u)
     {
-        eng->expr_depth += 1u;
         WfVal av = wf_lower_expr_slice(eng, arg_s[a], arg_e[a], WF_REG_RAX);
-        eng->expr_depth -= 1u;
         uint32_t aty = wf_ty_strip_bitfield(wf_val_type(av));
         // Convert to declared parameter type if known, or apply C17 default variadic promotion (float -> double)!
         if (sig != NULL && a < sig->nparams)

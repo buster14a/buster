@@ -21,6 +21,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #define BUSTER_WF_HUGE_PAGE (UINT64_C(1) << 21)
@@ -33,18 +34,21 @@
 
 #if defined(__clang__) && defined(__x86_64__)
 #define BUSTER_WF_PRESERVE_MOST __attribute__((noinline, preserve_most))
-#define BUSTER_WF_PRESERVE_WARM __attribute__((noinline, preserve_most, section(".text.wf_warm")))
+#define BUSTER_WF_PRESERVE_WARM __attribute__((noinline, preserve_most, section(".text.wf_warm_be")))
+#define BUSTER_WF_PRESERVE_WARM_FE __attribute__((noinline, preserve_most, section(".text.wf_warm_fe")))
 #define BUSTER_WF_PRESERVE_COLD __attribute__((noinline, cold, preserve_most))
 #define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold")))
 #define BUSTER_WF_HOT_BE_PM __attribute__((noinline, aligned(64), section(".text.wf_hot_be")))
 #else
 #define BUSTER_WF_PRESERVE_MOST __attribute__((noinline))
-#define BUSTER_WF_PRESERVE_WARM __attribute__((noinline, section(".text.wf_warm")))
+#define BUSTER_WF_PRESERVE_WARM __attribute__((noinline, section(".text.wf_warm_be")))
+#define BUSTER_WF_PRESERVE_WARM_FE __attribute__((noinline, section(".text.wf_warm_fe")))
 #define BUSTER_WF_PRESERVE_COLD __attribute__((noinline, cold))
 #define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, section(".text.wf_cold")))
 #define BUSTER_WF_HOT_BE_PM __attribute__((noinline, aligned(64), section(".text.wf_hot_be")))
 #endif
-#define BUSTER_WF_WARM __attribute__((noinline, section(".text.wf_warm")))
+#define BUSTER_WF_WARM __attribute__((noinline, section(".text.wf_warm_be")))
+#define BUSTER_WF_WARM_FE __attribute__((noinline, section(".text.wf_warm_fe")))
 #define BUSTER_WF_COLD __attribute__((noinline, cold))
 #define BUSTER_WF_HOT_FE __attribute__((noinline, aligned(64), section(".text.wf_hot_fe")))
 #define BUSTER_WF_HOT_BE __attribute__((noinline, aligned(64), section(".text.wf_hot_be")))
@@ -60,7 +64,7 @@
 #define BUSTER_WF_T0_MASK (BUSTER_WF_T0_SIZE - 1u)
 
 #ifndef BUSTER_WF_T1_SHIFT
-#define BUSTER_WF_T1_SHIFT 11u
+#define BUSTER_WF_T1_SHIFT 12u
 #endif
 #define BUSTER_WF_T1_SIZE (1u << BUSTER_WF_T1_SHIFT)
 #define BUSTER_WF_T1_MASK (BUSTER_WF_T1_SIZE - 1u)
@@ -630,6 +634,7 @@ enum WfMopOp
 #define BUSTER_WF_MOP_FLAG_RELOC 1u
 #define BUSTER_WF_MOP_FLAG_BRANCH 2u
 #define BUSTER_WF_MOP_FLAG_LABEL 4u
+#define BUSTER_WF_MOP_FLAG_RAW 8u
 
 static inline uint64_t wf_mop_pack(uint32_t op, uint32_t size_log2, uint32_t dst, uint32_t src, uint32_t aux, uint32_t flags, int32_t imm32)
 {
@@ -792,15 +797,21 @@ static inline WfBind wf_bind_sym(uint8_t kind, uint32_t type)
     return ((uint64_t)(kind & 0xfu)) | ((uint64_t)(type & BUSTER_WF_TY_MASK) << 8);
 }
 
-static inline WfBind wf_bind_func(uint32_t ret_type, uint32_t sig_idx, bool needs_full)
+static inline WfBind wf_bind_func(uint32_t ret_type, uint32_t sig_idx, bool needs_full, uint32_t p64_mask)
 {
     return ((uint64_t)WF_SYM_FUNC) | ((uint64_t)(ret_type & BUSTER_WF_TY_MASK) << 8) |
-           ((uint64_t)(needs_full ? 1u : 0u) << 32) | ((uint64_t)(sig_idx & 0xffffu) << 33);
+           ((uint64_t)(needs_full ? 1u : 0u) << 32) | ((uint64_t)(sig_idx & 0xffffu) << 33) |
+           ((uint64_t)(p64_mask & 0x3fu) << 49);
 }
 
 static inline uint32_t wf_bind_fn_sig(WfBind b)
 {
     return (uint32_t)((b >> 33) & 0xffffu);
+}
+
+static inline uint32_t wf_bind_fn_p64_mask(WfBind b)
+{
+    return (uint32_t)((b >> 49) & 0x3fu);
 }
 
 static inline bool wf_bind_is_fast(WfBind b) { return (b & BUSTER_WF_VAL_FAST_LOCAL) != 0u; }
@@ -880,6 +891,8 @@ enum WfMacroKind
 #define BUSTER_WF_MAC_GNU_VA 0x02u
 #define BUSTER_WF_MAC_HAS_PASTE 0x04u
 #define BUSTER_WF_MAC_HAS_INT 0x08u
+#define BUSTER_WF_MAC_USES_PARAMS 0x10u
+#define BUSTER_WF_MAC_ALWAYS_PLAIN 0x20u
 
 #define BUSTER_WF_PP_SPACE 0x01u
 #define BUSTER_WF_PP_NO_EXPAND 0x02u
@@ -903,12 +916,16 @@ struct WfMacro
     uint8_t dyn_kind;
     uint32_t single_data;
     uint8_t single_len;
-    uint8_t pad0;
+    uint8_t cached_mode;
     uint16_t param_count;
     uint32_t param_start;
     uint32_t tok_start;
     uint32_t tok_count;
     int64_t const_int_val;
+    uint32_t cached_gen;
+    uint16_t cached_need;
+    uint8_t cached_has_flt;
+    uint8_t cached_pad;
 };
 
 typedef struct WfPpTok WfPpTok;
@@ -949,9 +966,14 @@ struct WfHdrCacheEntry
     uint32_t src_end;
     uint32_t path_off;
     uint32_t path_len;
+    uint32_t req_off;
+    uint32_t req_hash;
+    uint16_t req_len;
+    bool req_angled;
+    bool pragma_once;
+    bool guard_checked;
     uint32_t dir_idx;
     uint32_t guard_id;
-    bool pragma_once;
 };
 
 typedef struct WfMacroSaved WfMacroSaved;
@@ -1101,8 +1123,7 @@ struct WfExprFrame
 {
     WfVal vstack[32];
     uint32_t ostack[32];
-    uint32_t call_arg_s[6];
-    uint32_t call_arg_e[6];
+    uint32_t cast_tys[16];
 } __attribute__((aligned(64)));
 
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
@@ -1141,8 +1162,8 @@ struct WfEngine
     WfCtrlFrame ctrl[BUSTER_WF_MAX_CONTROL];
 
     // Per-tile branch/label/function-symbol tables (flushed once per tile instead of per function!)
-    uint32_t label_off[BUSTER_WF_MAX_LABELS];
-    WfBranchPatch patches[BUSTER_WF_MAX_PATCHES];
+    uint32_t label_off[BUSTER_WF_MAX_LABELS + 1u];
+    WfBranchPatch patches[BUSTER_WF_MAX_PATCHES + 16u];
     uint32_t patch_count;
     WfFnSymFixup fn_fixups[BUSTER_WF_MAX_FN_FIXUPS];
     uint32_t fn_fixup_count;
@@ -1234,6 +1255,7 @@ struct WfEngine
     uint32_t reloc_count;
     WfObjReloc* data_relocs;
     uint32_t data_reloc_count;
+    uint32_t data_reloc_max_off;
 
     // Lexer cross-tile brace/paren carry & status
     uint8_t carry_brace;
@@ -1258,6 +1280,7 @@ struct WfEngine
     bool pp_deferred_macro;
     uint32_t pp_deferred_pos;
     uint32_t pp_counter;
+    uint32_t pp_macro_gen;
     uint32_t line_ident_id;
     uint32_t file_ident_id;
     uint32_t counter_ident_id;
@@ -1302,6 +1325,10 @@ struct WfEngine
     WfMacroSaved pp_macro_stack[BUSTER_WF_MAX_PUSH_MACROS];
     uint32_t pp_macro_sp;
     const char* inc_dirs[BUSTER_WF_MAX_INC_DIRS];
+    int inc_dir_fds[BUSTER_WF_MAX_INC_DIRS];
+    uint64_t inc_dir_bloom[BUSTER_WF_MAX_INC_DIRS][4];
+    bool inc_dir_has_bloom[BUSTER_WF_MAX_INC_DIRS];
+    bool inc_dir_empty[BUSTER_WF_MAX_INC_DIRS];
     uint32_t inc_dir_count;
     uint32_t inc_sys_start;
     const char* cli_defines[BUSTER_WF_MAX_CLI_DEFS];

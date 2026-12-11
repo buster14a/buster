@@ -81,7 +81,7 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
         eng->data_sec = (uint8_t*)wf_slab_alloc(s, eng->data_cap, 64u);
         eng->syms = (WfObjSym*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_SYMS * sizeof(WfObjSym), 64u);
         eng->sym_remap = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_SYMS * sizeof(uint32_t), 64u);
-        eng->relocs = (WfObjReloc*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_RELOCS * sizeof(WfObjReloc), 64u);
+        eng->relocs = (WfObjReloc*)wf_slab_alloc(s, (uint64_t)(BUSTER_WF_MAX_RELOCS + 16u) * sizeof(WfObjReloc), 64u);
         eng->data_relocs = (WfObjReloc*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_DATA_RELOCS * sizeof(WfObjReloc), 64u);
         eng->slab.persistent_end = eng->slab.used;
 
@@ -108,6 +108,7 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
             eng->str_pool[0] = 0;
             eng->str_pool_used = 1u;
             eng->sym_count = 1u;
+            eng->pp_macro_gen = 1u;
             wf_seed_keywords(eng);
         }
         else if (eng->src_arena != NULL)
@@ -123,6 +124,18 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
 BUSTER_WF_COLD
 static void wf_engine_destroy(WfEngine* eng)
 {
+    if (eng->pp_sys_dirs_inited)
+    {
+        for (uint32_t d = 0u; d < eng->inc_dir_count; d += 1u)
+        {
+            if (eng->inc_dir_fds[d] >= 0)
+            {
+                (void)close(eng->inc_dir_fds[d]);
+                eng->inc_dir_fds[d] = -1;
+            }
+        }
+        eng->pp_sys_dirs_inited = false;
+    }
     if (eng->src_arena != NULL)
     {
         (void)munmap(eng->src_arena, eng->src_arena_cap);
@@ -187,6 +200,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->local_sym_count = 0u;
     eng->reloc_count = 0u;
     eng->data_reloc_count = 0u;
+    eng->data_reloc_max_off = 0u;
     eng->elf_out_size = 0u;
     eng->lex_pos = 0u;
     eng->carry_brace = 0u;
@@ -201,6 +215,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->pp_hs_used = 0u;
     eng->pp_macro_sp = 0u;
     eng->pp_counter = 0u;
+    eng->pp_macro_gen = 1u;
     eng->inc_depth = 0u;
     eng->hdr_cache_count = 0u;
     eng->pp_predefs_seeded = false;
