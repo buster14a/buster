@@ -3037,24 +3037,82 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "union mixed { long double f; float g; };\nstatic long take(int n, ...)\n{\n    __builtin_va_list ap;\n    __builtin_va_start(ap, n);\n    union mixed u = __builtin_va_arg(ap, union mixed);\n    __builtin_va_end(ap);\n    return (long)u.g + n;\n}\nlong run(long x)\n{\n    return take((int)x);\n}\n",
     },
     {
-        .name = "a transparent_union attribute on a union's definition, before its body",
-        .source = "typedef union __attribute__((transparent_union)) { struct { float x, y; } p; struct { int a, b; } q; } Pair;\nextern long take(Pair p);\nlong run(long x)\n{\n    Pair p = { .q = { (int)x, 2 } };\n    return take(p);\n}\n",
+        // Transparent unions (c_tape_transparent.c, #4243): the attribute said after a function's type took the union,
+        // which the path doesn't follow back.
+        .name = "a transparent_union attribute on a union a function's type took before it",
+        .source = "union u { int i; unsigned v; };\nextern long take(union u x);\ntypedef union u T __attribute__((transparent_union));\nlong run(long x)\n{\n    return take((int)x);\n}\n",
+        .reason = "a function's type took before it",
     },
     {
-        .name = "a transparent_union attribute on a union's definition, after its body",
-        .source = "typedef union { struct { float x, y; } p; struct { int a, b; } q; } __attribute__((transparent_union)) Pair;\nextern long take(Pair p);\nlong run(long x)\n{\n    Pair p = { .q = { (int)x, 2 } };\n    return take(p);\n}\n",
+        .name = "a transparent union aligned past its first member, which clang passes as itself on the stack",
+        .source = "typedef union __attribute__((transparent_union, aligned(16))) { long* p; long* q; } A;\nextern long take(A a);\nlong run(long x)\n{\n    return take(&x);\n}\n",
+        .reason = "aligned past its first member",
     },
     {
-        .name = "a transparent union's typedef with a member that isn't a pointer",
-        .source = "typedef union { long l; double* d; } Either __attribute__((transparent_union));\nextern long take(Either e);\nlong run(long x)\n{\n    double d = x;\n    return take(&d);\n}\n",
+        .name = "a transparent union whose first member is floating, which clang ignores",
+        .source = "typedef union __attribute__((transparent_union)) { double d; long l; } U;\nextern long take(U u);\nlong run(long x)\n{\n    U u = { .l = x };\n    return take(u);\n}\n",
+        .reason = "-Wignored-attributes",
+        .loud = true,
     },
     {
-        .name = "a transparent union's typedef whose second member isn't a pointer",
-        .source = "typedef union { void* p; double d; } Either __attribute__((transparent_union));\nextern long take(Either e);\nlong run(long x)\n{\n    return take((double)x);\n}\n",
+        .name = "a transparent union whose members are of other sizes, which clang ignores",
+        .source = "typedef union __attribute__((transparent_union)) { long* p; int i; } U;\nextern long take(U u);\nlong run(long x)\n{\n    U u = { .p = &x };\n    return take(u);\n}\n",
+        .reason = "-Wignored-attributes",
+        .loud = true,
     },
     {
-        .name = "a transparent union's typedef of a union with a tag, whose first member is a struct of floats",
-        .source = "union pair { struct { float x, y; } p; struct { int a, b; } q; };\ntypedef union pair Pair __attribute__((transparent_union));\nextern long take(union pair p);\nlong run(long x)\n{\n    union pair p = { .q = { (int)x, 2 } };\n    return take(p);\n}\n",
+        .name = "a transparent_union attribute on a union's declaration without its body",
+        .source = "union u { long* p; long* q; };\nunion __attribute__((transparent_union)) u* pointer;\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "declaration without its body",
+    },
+    {
+        .name = "a break out of a statement expression to the function's loop",
+        .source = "long run(long x)\n{\n    long s = 0;\n    for (long i = 0; i < x; i++)\n    {\n        s += ({ if (i == 3) break; i; });\n    }\n    return s;\n}\n",
+        .reason = "a break or continue out of a statement expression",
+    },
+    {
+        .name = "a continue out of a statement expression past its own loop",
+        .source = "long run(long x)\n{\n    long s = 0;\n    while (x-- > 0)\n    {\n        s += ({ long t = 0; for (int k = 0; k < 2; k++) t += k; if (t) continue; t; });\n    }\n    return s;\n}\n",
+        .reason = "a break or continue out of a statement expression",
+    },
+    {
+        .name = "an unsequenced modification in a statement expression's for condition (-Wunsequenced)",
+        .source = "long run(long x)\n{\n    return ({ long t = 0; for (long i = 0; i + i++ < x;) t++; t; });\n}\n",
+        .reason = "-Wunsequenced",
+        .loud = true,
+    },
+    {
+        .name = "an unsequenced modification in a statement expression's for step (-Wunsequenced)",
+        .source = "long run(long x)\n{\n    return ({ long t = 0; for (long i = 0; i < x; i = i++ + 1) t++; t; });\n}\n",
+        .reason = "-Wunsequenced",
+        .loud = true,
+    },
+    {
+        .name = "an unsequenced modification in a statement expression's for first clause (-Wunsequenced)",
+        .source = "long run(long x)\n{\n    return ({ long t = 0; for (long i = i++ + i; i < x; i++) t++; t; });\n}\n",
+        .reason = "-Wunsequenced",
+        .loud = true,
+    },
+    {
+        .name = "an unsequenced modification in a statement expression's while condition (-Wunsequenced)",
+        .source = "long run(long x)\n{\n    return ({ long t = 0; while (t + t++ < x) t++; t; });\n}\n",
+        .reason = "-Wunsequenced",
+        .loud = true,
+    },
+    {
+        .name = "a loop in a statement expression whose condition is the constant false",
+        .source = "long run(long x)\n{\n    return ({ long t = x; while (0) t++; t; });\n}\n",
+        .reason = "condition is the constant false",
+    },
+    {
+        .name = "a goto inside a statement expression",
+        .source = "long run(long x)\n{\n    return ({ long t = x; if (t) goto done; t++; done: t; });\n}\n",
+        .reason = "(switch, return, goto, a label, asm)",
+    },
+    {
+        .name = "a transparent_union attribute on a struct",
+        .source = "struct __attribute__((transparent_union)) s { long* p; };\nlong run(long x)\n{\n    struct s v = { &x };\n    return *v.p;\n}\n",
+        .reason = "a transparent_union attribute",
     },
     {
         .name = "an argument that is a record aligned past 16 bytes",
@@ -3242,8 +3300,8 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "static int* p = (int[]){ 1, 2 };\nlong run(long x)\n{\n    return x + p[0];\n}\n",
     },
     {
-        .name = "a for statement inside a statement expression",
-        .source = "long run(long x)\n{\n    return ({ long s = 0; for (long i = 0; i < x; i++) s += i; s; });\n}\n",
+        .name = "a switch statement inside a statement expression (its loops are the path's: tests/tape/stmt-expr-loops/)",
+        .source = "long run(long x)\n{\n    return ({ long s = 0; switch (x) { case 1: s = 2; break; default: s = 3; } s; });\n}\n",
     },
     {
         .name = "an assignment in sizeof's operand (-Wunevaluated-expression)",
@@ -11211,14 +11269,34 @@ static bool tape_test_command_line_macros(TapeTestPaths* paths, const char* tape
 // and its preprocessed record in the next unit: the symbols of libgcc's helpers (128-bit division, __float128's
 // operators) or a placed object's section that one unit leaves behind must reach no later unit, a header's record must
 // not be replayed where a name it stringified, pasted, undefined or tested is another macro (#4686), and the front's
-// made text must not run on into what an earlier unit left in its scratch (#4687).
+// made text must not run on into what an earlier unit left in its scratch (#4687). A transparent union's mark
+// (#4243) set in a shared header must reach the units the header is replayed into, and one a unit's typedef sets
+// after the header must not: the fourth of the late units replays the snapshot its third left (the cache's same_cc),
+// whose types come back only where the mark noted them mutated.
 static bool tape_test_lanes(const TapeTestPaths* paths, const char* tape_log)
 {
-    static const char* const units[] = { "wide-a", "wide-b", "placed-1", "placed-2", "placed-3", "config-a", "config-b", "made-a", "made-b" };
+    static const char* const units[] = {
+        "wide-a",
+        "wide-b",
+        "placed-1",
+        "placed-2",
+        "placed-3",
+        "config-a",
+        "config-b",
+        "made-a",
+        "made-b",
+        "transparent-a",
+        "transparent-b",
+        "transparent-c",
+        "transparent-late-1",
+        "transparent-late-2",
+        "transparent-late-3",
+        "transparent-late-4",
+    };
     static const struct
     {
         const char* name;
-        uint32_t order[3];
+        uint32_t order[4];
         uint32_t count;
     } lanes[] = {
         { "wide-a.c then wide-b.c", { 0, 1, 0 }, 2 },
@@ -11228,6 +11306,9 @@ static bool tape_test_lanes(const TapeTestPaths* paths, const char* tape_log)
         { "config-b.c then config-a.c", { 6, 5, 0 }, 2 },
         { "made-a.c then made-b.c", { 7, 8, 0 }, 2 },
         { "made-b.c then made-a.c", { 8, 7, 0 }, 2 },
+        { "transparent-a.c, transparent-b.c and transparent-c.c", { 9, 10, 11 }, 3 },
+        { "transparent-c.c, transparent-b.c and transparent-a.c", { 11, 10, 9 }, 3 },
+        { "transparent-late-1.c, -3.c, -2.c and -4.c", { 12, 14, 13, 15 }, 4 },
     };
     enum
     {
@@ -13147,6 +13228,10 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
         { "the same where AVX2 is the widest: VEX's unpacks at 32 bytes, runs at 64", "tests/tape/selfhost/shuffles.c", 1, INT64_C(-5667802452027036109),
           "-march=x86-64-v3" },
         { "the same without AVX: SSE2's unpacks, runs past 16 bytes", "tests/tape/selfhost/shuffles.c", 1, INT64_C(-5667802452027036109), "-march=x86-64-v2" },
+        { "transparent unions' arguments, parameters and va_arg in their first members' conventions, against the plain ones (#4243)",
+          "tests/tape/selfhost/transparent-unions.c", 1, INT64_C(7329788265203433328) },
+        { "the same of another seed", "tests/tape/selfhost/transparent-unions.c", -7, INT64_C(-8690259240993072863) },
+        { "the same without AVX", "tests/tape/selfhost/transparent-unions.c", 1, INT64_C(7329788265203433328), "-march=x86-64-v2" },
         { "the intrinsic headers' narrowing conversions, a conversion to fewer than 16 bytes widened by a shuffle with its zero",
           "tests/tape/selfhost/narrowing.c", 1, INT64_C(-336049520587696292) },
         { "the same of another seed", "tests/tape/selfhost/narrowing.c", -7, INT64_C(5008844954086590894) },
