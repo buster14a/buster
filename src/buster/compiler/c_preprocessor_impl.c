@@ -13463,12 +13463,14 @@ static bool pp_reduce(Preprocessor* pp, PPValue* values, uint32_t* value_count, 
 static bool pp_evaluate_value(Preprocessor* pp, const PPTokens* tokens, uint32_t begin, uint32_t end, uint32_t location, PPValue* value)
 {
     const uint32_t saved_origin = pp->diagnostic_origin;
-    // The operator and value stacks in scratch (#4851): 8192 deep is past clang's recursive evaluator's crash
-    // point, and far too much automatic stack; the arena pages fault only as deep as the expression nests.
-    Scratch stacks = scratch_begin(0);
-    PPValue* values = BUSTER_ARENA_PUSH_ARRAY(stacks.arena, PPValue, BUSTER_PP_EXPRESSION_DEPTH);
-    uint8_t* operators = BUSTER_ARENA_PUSH_ARRAY(stacks.arena, uint8_t, BUSTER_PP_EXPRESSION_DEPTH);
-    PPExpressionContext* contexts = BUSTER_ARENA_PUSH_ARRAY(stacks.arena, PPExpressionContext, BUSTER_PP_EXPRESSION_DEPTH);
+    // The operator and value stacks in the unit arena (#4851): 8192 deep is past clang's recursive evaluator's
+    // crash point, and far too much automatic stack; the arena pages fault only as deep as the expression nests.
+    // The unit arena, not a thread scratch: a reusable command releases it whole at its end, so its mappings
+    // return before the next compile however the lanes ran.
+    const uint64_t stacks_mark = pp->arena.length;
+    PPValue* values = BUSTER_ARENA_PUSH_ARRAY(&pp->arena, PPValue, BUSTER_PP_EXPRESSION_DEPTH);
+    uint8_t* operators = BUSTER_ARENA_PUSH_ARRAY(&pp->arena, uint8_t, BUSTER_PP_EXPRESSION_DEPTH);
+    PPExpressionContext* contexts = BUSTER_ARENA_PUSH_ARRAY(&pp->arena, PPExpressionContext, BUSTER_PP_EXPRESSION_DEPTH);
     uint32_t value_count = 0;
     uint32_t operator_count = 0;
     bool valid = values != NULL && operators != NULL && contexts != NULL;
@@ -13476,7 +13478,7 @@ static bool pp_evaluate_value(Preprocessor* pp, const PPTokens* tokens, uint32_t
     {
         pp_diagnose(pp, PP_SEVERITY_ERROR, location, "preprocessor expression nests too deeply");
         pp->diagnostic_origin = saved_origin;
-        scratch_end(stacks);
+        arena_pop_to(&pp->arena, stacks_mark);
         return valid;
     }
     bool expect_operand = true;
@@ -13695,7 +13697,7 @@ static bool pp_evaluate_value(Preprocessor* pp, const PPTokens* tokens, uint32_t
         valid = false;
     }
     *value = valid ? values[0] : (PPValue){ 0 };
-    scratch_end(stacks);
+    arena_pop_to(&pp->arena, stacks_mark);
     return valid;
 }
 
