@@ -518,25 +518,25 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a const object folded in an addition a conversion narrows: clang folds its initializer (#4584)",
         .source_path = "tests/tape/warnings/const-fold-add.c",
-        .reason = "a value made from a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)",
+        .reason = "a value made from a const object's read an implicit conversion changes (-Wconstant-conversion)",
         .loud = true,
     },
     {
         .name = "a const object folded in a multiplication a conversion narrows: clang folds its initializer (#4584)",
         .source_path = "tests/tape/warnings/const-fold-mul.c",
-        .reason = "a value made from a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)",
+        .reason = "a value made from a const object's read an implicit conversion changes (-Wconstant-conversion)",
         .loud = true,
     },
     {
         .name = "a const object negated a conversion narrows: clang folds its initializer (#4584)",
         .source_path = "tests/tape/warnings/const-fold-neg.c",
-        .reason = "a value made from a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)",
+        .reason = "a value made from a const object's read an implicit conversion changes (-Wconstant-conversion)",
         .loud = true,
     },
     {
         .name = "a const object added to a cast 0 a conversion narrows: clang folds its initializer (#4584)",
         .source_path = "tests/tape/warnings/const-fold-cast-add.c",
-        .reason = "a value made from a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)",
+        .reason = "a value made from a const object's read an implicit conversion changes (-Wconstant-conversion)",
         .loud = true,
     },
     {
@@ -12085,6 +12085,27 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
         { "mwaitx in a function whose target attribute has MWAITX", "-march=x86-64-v4", true,
           "__attribute__((target(\"mwaitx\"))) void f(unsigned t) { __builtin_ia32_mwaitx(2, 0, t); }\n", NULL },
         { "monitorx of a pointer to volatile", "-march=znver5", false, "void f(volatile int* p) { __builtin_ia32_monitorx(p, 0, 0); }\n", "drops its pointee's qualifiers" },
+        // Values clang folds from const objects' reads (#4584), held to what it folds (#4252, the compiler's own units):
+        // nothing with a run-time operand, a read through a const pointer only where its initializer may be a constant,
+        // and a value the path folds checked at that value, an arm's at its type's bits at most.
+        { "a const local OR'd with a run-time const, which clang can't fold", "-march=x86-64", false,
+          "#include <stdint.h>\nvoid take(uint8_t);\nvoid f(_Bool s) { const uint32_t g = 0x101u; const uint8_t h = s ? 2 : 0; take(g | h); }\n", NULL },
+        { "a const local OR'd with a constant, folded to a value that fits", "-march=x86-64", false,
+          "#include <stdint.h>\nvoid take(uint8_t);\nvoid f(void) { const uint8_t g = 0x11; take(g | 0x40); }\n", NULL },
+        { "the same folded past the parameter's width", "-march=x86-64", false,
+          "#include <stdint.h>\nvoid take(uint8_t);\nvoid f(void) { const uint32_t g = 0x100; take(g | 1); }\n",
+          "a value made from a const object's read an implicit conversion changes (-Wconstant-conversion)" },
+        { "a read through a const pointer a call gave", "-march=x86-64", false,
+          "typedef struct { unsigned char kind; } T;\nconst T* intern(void);\nvoid g(unsigned char* k, int c, unsigned char o) { const T* const s = intern(); *k = c ? o : s->kind; }\n", NULL },
+        { "an asm statement after a case label", "-march=x86-64", false,
+          "int f(int op, int x) { switch (op) { case 3: __asm__ volatile(\"\" : \"+r\"(x)); break; } return x; }\n", NULL },
+        { "a conditional's arm of a cast to its result's type", "-march=x86-64", false,
+          "#include <stdint.h>\nuint16_t f(_Bool e, _Bool w) { const uint16_t g = 0x7c7; const uint16_t o = w ? 64 : 0; return e ? (uint16_t)(g | 1u << 11) : o; }\n", NULL },
+        { "a conditional's arm of a const local whose value fits", "-march=x86-64", false,
+          "#include <stdint.h>\nuint8_t f(_Bool c) { const uint8_t local_object = 0x12; return c ? local_object : 0; }\n", NULL },
+        { "a const local negated to a value that fits", "-march=x86-64", false, "char f(void) { const int n = 5; char c = -n; return c; }\n", NULL },
+        { "the same past the target's width", "-march=x86-64", false, "char f(void) { const int n = 1000; char c = -n; return c; }\n",
+          "a value made from a const object's read an implicit conversion changes (-Wconstant-conversion)" },
         // A function entry keeps a target's first 16 bits, below its always_inline and flatten marks (#4252): F16C's bit,
         // which avx512f's target and x86-64-v3's have, read as always_inline, and two declarations of one target past the
         // 16 bits compared unequal.

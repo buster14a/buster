@@ -2155,7 +2155,8 @@ is one test where the code is hot, without a branch inside, and a cold function 
   `tape_cc_spec_type`), a `packed` attribute on an object, a typedef, a parameter, a local or a function
   (`-Wignored-attributes`, `tape_cc_attribute_subject`: a record's and a member's keep the path's), and a
   declaration after a case, default or goto label or a label at a compound's end before C23 (`-Wc23-extensions`,
-  `tape_cc_label_followed`); each leaves where the command can print its family (`tape_cc_bail_quiet`'s
+  `tape_cc_label_followed`; an `__asm__` statement there is none, #4252, though its keyword is in the declarations'
+  range); each leaves where the command can print its family (`tape_cc_bail_quiet`'s
   `BUSTER_C_TAPE_QUIET_*`, #4744) and stays where it turns that family off (`-w`, `-Wno-everything`, a `-Wno-` of
   the group), the full pipeline's warnings.
 - **Statements and operators**: a switch on a value known to be 0 or 1 (`-Wswitch-bool`: the condition's truth shape
@@ -3143,6 +3144,21 @@ under `tests/tape/warnings/`, `tests/tape/invalid-units/` and `tests/tape/fortif
     function's 65th const local and those after it.
   The bootstrap's units read 17 such locals (an assembler's layout and source, a preprocessor's error kind, the class
   sets of the -Wall variant); without `-w`, 11 more of its 49 units are the path's.
+- Values made from such reads (#4584's operators, `BUSTER_TAPE_VALUE_CONST_DERIVED`) are held to what clang folds
+  (#4252: 30 of the bootstrap's 50 units left for them without `-w`, and all 50 are the path's again):
+  - a binary operator's result is one only where both operands fold, a constant or such a read or value
+    (`global_object | hidden`, a run-time const, folds nothing);
+  - a read through a const pointer is one where the pointer is a static object's, or a local one's
+    whose initializer may be a constant (`BUSTER_TAPE_LOCAL_CONST_POINTER`, `tape_cc_const_pointer_note`: not a call's
+    value, nor one made from a local's or a parameter's name);
+  - where the path knows both operands' values (a constant's, a const local's note, a const symbol's bytes, a value it
+    folded), a binary or unary operator's result is noted at its place on the value stack (`TapeCC.fold_values`, the
+    first 64 places, by register and type: `tape_cc_fold_note`, for the bitwise operators, `+`, `-`, `*` and the
+    shifts inside their width), and a conversion checks that value as a constant's (`take(g | 0x40)` of a `uint8_t`
+    is quiet, `take(g | 1)` with `g` 256 leaves);
+  - a conditional's arm of such a value counts no more bits than its type holds (`(uint16_t)(general | 1u << 11)`
+    fits a `uint16_t`), and a const local's arm its note's value.
+  `tests/`'s `-w`-free rows in the march table hold each against clang.
 - A pointer's constant step past its last possible element, clang's -Warray-bounds of pointer arithmetic (#4526,
   `tape_cc_bounds_step`, from `tape_cc_binary_pointer` and the compound assignments' in-place path), but from a bounded
   array's start (`tape_cc_bounded_array`).

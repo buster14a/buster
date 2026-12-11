@@ -478,6 +478,10 @@ typedef enum TapeValueKind
 // carries below: one fact, one bit).
 #define BUSTER_TAPE_LOCAL_CONST_FOLDED 32u
 #define BUSTER_TAPE_LOCAL_CONST_VALUE BUSTER_TAPE_LOCAL_CONST_FOLDED
+// A pointer const itself whose initializer may be an address constant (#4252, tape_cc_const_pointer_note): clang folds
+// a read through it of a const object (#4584), as it can't through one a call or a local's value gave (the compiler's
+// own `const TapeSlot* const slot = front_intern_slot(...)`).
+#define BUSTER_TAPE_LOCAL_CONST_POINTER 64u
 
 // A const local with an initializer, as clang's -Wconstant-conversion folds a read of it (#4252, TapeCC.const_locals):
 // its place (`reg`, `disp`: a home or rbp, and its slot), what clang makes of its initializer, and a constant's value
@@ -665,6 +669,7 @@ enum
 // The generator's state.
 
 #define BUSTER_TAPE_VALUE_STACK 512u
+#define BUSTER_TAPE_FOLD_PLACES 64u
 #define BUSTER_TAPE_OP_STACK 512u
 // The discarded addresses of symbols a link's unit keeps for its end (TapeCC.discarded): one vector of them. A unit
 // with more that its object neither defines nor refers to, all at once, leaves.
@@ -1329,6 +1334,16 @@ struct TapeCC
     uint32_t fma_pragma;       // a pragma that may set contraction was read (BUSTER_TAPE_FP_CONTRACT)
     uint64_t fma_marks[BUSTER_TAPE_VALUE_STACK / 64u];
     uint32_t fma_types[BUSTER_TAPE_VALUE_STACK]; // a marked place's product's type: a conversion since ends the mark
+    // A value made from const objects' reads and constants whose value the path knows (#4252, tape_cc_fold_note): at
+    // the value stack's first BUSTER_TAPE_FOLD_PLACES places, its value, register and type, which the value there must
+    // still have; a conversion's check reads it as clang folds it (#4584).
+    uint64_t fold_marks;
+    int64_t fold_x;            // a binary operator's operands' values, where fold_both says the path knew both
+    int64_t fold_y;
+    bool fold_both;
+    int64_t fold_values[BUSTER_TAPE_FOLD_PLACES];
+    uint32_t fold_types[BUSTER_TAPE_FOLD_PLACES];
+    uint8_t fold_regs[BUSTER_TAPE_FOLD_PLACES];
     // The last floating product made (tape_cc_binary_float): its instruction's place in .text and its relocations'
     // (before and after it), the value stack's place and register of its result, its other operand (as the
     // instruction read it); and, for the operator about to apply, which operand to fuse with it (1 left, 2 right; 3 the

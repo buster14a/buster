@@ -9200,6 +9200,23 @@ static __attribute__((noinline, cold)) bool tape_cc_const_local_members(TapeCC* 
 // its value (in the local's class), an aggregate's of constants its members' (tape_cc_const_local_members), one clang
 // can't fold says so (tape_cc_initializer_unfoldable over its tokens, [start, end)), and every other const local is
 // noted unknown, so that its slot's older note isn't found for it.
+// A local pointer const itself, its initializer's tokens [start, end) (#4252): its binding marked
+// BUSTER_TAPE_LOCAL_CONST_POINTER unless the initializer is surely a run-time value, a call's or one made from a
+// local's or a parameter's name (a member's name, after `.` or `->`, is none), which clang can't fold a read through.
+// Any other initializer keeps the read a folded one, which a narrowing conversion of it leaves for (#4584).
+static __attribute__((noinline, cold)) void tape_cc_const_pointer_note(TapeCC* cc, uint32_t name, uint32_t start, uint32_t end)
+{
+    bool runtime = false;
+    for (uint32_t k = start; k < end && !runtime; k += 1)
+    {
+        if (cc->kinds[k] == TAPE_IDENT && (k == start || (cc->kinds[k - 1u] != TAPE_DOT && cc->kinds[k - 1u] != TAPE_ARROW)))
+        {
+            runtime = cc->kinds[k + 1u] == TAPE_LPAREN || cc->bindings[cc->data[k]].kind == TAPE_VALUE_LOCAL;
+        }
+    }
+    cc->bindings[name].sym |= runtime ? 0u : BUSTER_TAPE_LOCAL_CONST_POINTER;
+}
+
 static __attribute__((noinline, cold)) void tape_cc_const_local_note(TapeCC* cc, uint32_t name, uint32_t type, uint32_t start, uint32_t end)
 {
     const TapeValue* const local = cc->bindings + name;
@@ -9932,9 +9949,17 @@ static bool tape_cc_declaration(TapeCC* cc)
                         cc->bindings[name].sym |= constant * (scalar | aggregate) * BUSTER_TAPE_LOCAL_CONST_ZERO |
                                                   constant * BUSTER_TAPE_LOCAL_CONST_KNOWN |
                                                   constant * (cc->init_runtime ^ 1u) * BUSTER_TAPE_LOCAL_CONST_FOLDED;
-                        if (__builtin_expect(constant != 0, 0))
+                        // (A pointer const itself shares the test: a read through it may be folded, #4252.)
+                        if (__builtin_expect((constant | own_const) != 0, 0))
                         {
-                            tape_cc_const_local_note(cc, name, type, initializer_start, cc->pos);
+                            if (constant != 0)
+                            {
+                                tape_cc_const_local_note(cc, name, type, initializer_start, cc->pos);
+                            }
+                            else if (cls == TAPE_CLASS_PTR)
+                            {
+                                tape_cc_const_pointer_note(cc, name, initializer_start, cc->pos);
+                            }
                         }
                     }
                 }
@@ -14647,7 +14672,8 @@ static __attribute__((noinline, cold)) bool tape_cc_cf_returns_twice(const TapeC
 // A declaration or a compound's end right after a label (#4744), just past its colon: clang's -Wc23-extensions
 // before C23 ("label followed by a declaration", "label at end of compound statement"), which the full pipeline
 // says. An attribute list or __extension__ there is taken as a declaration's start (wider: a fallthrough attribute
-// statement leaves too, and the full pipeline reads it).
+// statement leaves too, and the full pipeline reads it). __asm__ there is a statement (#4252: the compiler's own
+// `case 3: __asm__ volatile(...)` barriers), whose keyword sits in the declarations' range.
 static __attribute__((noinline, cold)) void tape_cc_label_followed(TapeCC* cc)
 {
     if (!cc->request->c23)
@@ -14658,7 +14684,7 @@ static __attribute__((noinline, cold)) void tape_cc_label_followed(TapeCC* cc)
             tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_C23_EXTENSIONS, "a label at the end of a compound statement (-Wc23-extensions)");
         }
         else if (kind == TAPE_KW_ATTRIBUTE || kind == TAPE_KW_EXTENSION || tape_cc_starts_type_at(cc, 0) ||
-                 (kind >= TAPE_KW_TYPEDEF && kind <= TAPE_KW_STATIC_ASSERT) ||
+                 (kind >= TAPE_KW_TYPEDEF && kind <= TAPE_KW_STATIC_ASSERT && kind != TAPE_KW_ASM) ||
                  (kind == TAPE_IDENT && tape_cc_peek(cc, 1) != TAPE_COLON && cc->bindings[cc->data[cc->pos]].kind == TAPE_VALUE_TYPEDEF))
         {
             tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_C23_EXTENSIONS, "a declaration after a label (-Wc23-extensions)");
@@ -14720,6 +14746,8 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     // (Whether a local's address was taken: the function's own, which the protector and __builtin_dump_struct's
     // arguments read, c_tape_dump.c.)
     cc->guard_addressed = false;
+    // (The values folded at the value stack's places are the function's own, #4252: tape_cc_fold_note.)
+    cc->fold_marks = 0;
     cc->const_local_count = 0;
     cc->frame_count = 0;
     cc->frame_overflow = false;
