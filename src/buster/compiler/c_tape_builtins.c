@@ -1290,51 +1290,148 @@ static void tape_cc_overflow_code(TapeCC* cc, uint32_t operation, uint32_t ca, u
     tape_x_rb(cc, store, TAPE_RAX, TAPE_RSI, 0);
 }
 
-// The code of a generic overflow builtin of 128-bit integers (tape_cc_overflow_wide): the operands' 16 bytes at
-// [rbp + a] and [rbp + b], of the class `is_signed` says, rsi = where the result goes; whether the exact result doesn't
-// fit into r10 (0 or 1), and its low 128 bits stored whether it fits or not.
-//   add, subtract   the low halves' add or sub, the high halves' adc or sbb, and the latter's overflow (signed) or carry
-//   multiply        the magnitudes' product as unsigned 128-bit numbers (a signed operand's magnitude written over its
-//                   slot, the product's sign a mask in rdi): it doesn't fit where both high halves are nonzero, where
-//                   either cross product's high half is (mul's carry), or where the cross products' low halves carry
-//                   out of the low product's high half. The product of a signed one is the magnitude with its sign,
-//                   which also doesn't fit where it is nonzero and its sign isn't the product's (2^127 and up).
-static void tape_cc_overflow_wide_code(TapeCC* cc, uint32_t operation, bool is_signed, int32_t a, int32_t b)
+// The narrower result's fit (tape_cc_overflow_wide_code's tail): the 128-bit result in rdx:rax truncated to the
+// class `result_class`, extended back to 128 bits in r9:r8, or'd into r10 where the extension is not the result.
+// The exact result fits the narrower class where this doesn't fire and the 128-bit operation didn't overflow.
+static void tape_cc_overflow_extend_code(TapeCC* cc, uint32_t result_class)
 {
     const uint32_t W = BUSTER_TAPE_X_W;
-    const uint32_t seto = 0;
+    static const uint32_t extend[TAPE_CLASS_COUNT] = {
+        [TAPE_CLASS_I8] = 0xbe | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_W | BUSTER_TAPE_X_BYTE_RM,
+        [TAPE_CLASS_U8] = 0xb6 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_BYTE_RM,
+        [TAPE_CLASS_I16] = 0xbf | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_W,
+        [TAPE_CLASS_U16] = 0xb7 | BUSTER_TAPE_X_0F,
+        [TAPE_CLASS_I32] = 0x63 | BUSTER_TAPE_X_W,
+        [TAPE_CLASS_U32] = 0x8b,
+        [TAPE_CLASS_I64] = 0x8b | BUSTER_TAPE_X_W,
+        [TAPE_CLASS_U64] = 0x8b | BUSTER_TAPE_X_W,
+    };
+    tape_x_rr(cc, extend[result_class], TAPE_R8, TAPE_RAX);
+    if (tape_class_in(result_class, BUSTER_TAPE_CLASSES_SIGNED))
+    {
+        tape_x_rr(cc, 0x8b | W, TAPE_R9, TAPE_R8);
+        tape_x_rr(cc, 0xc1 | W, 7u, TAPE_R9);
+        tape_x_imm8(cc, 63);
+    }
+    else
+    {
+        tape_x_rr(cc, 0x31, TAPE_R9, TAPE_R9);
+    }
+    // r11 = (r8 != rax) | (r9 != rdx); r10 |= r11.
+    tape_x_rr(cc, 0x31, TAPE_R11, TAPE_R11);
+    tape_x_rr(cc, 0x8b | W, TAPE_RCX, TAPE_R8);
+    tape_x_rr(cc, 0x31 | W, TAPE_RAX, TAPE_RCX);
+    tape_x_rr(cc, 0x85 | W, TAPE_RCX, TAPE_RCX);
+    tape_x_setcc(cc, TAPE_CC_NE, TAPE_R11);
+    tape_x_rr(cc, 0x8b | W, TAPE_RCX, TAPE_R9);
+    tape_x_rr(cc, 0x31 | W, TAPE_RDX, TAPE_RCX);
+    tape_x_rr(cc, 0x85 | W, TAPE_RCX, TAPE_RCX);
+    tape_x_setcc(cc, TAPE_CC_NE, TAPE_RCX);
+    tape_x_rr(cc, 0x08 | BUSTER_TAPE_X_BYTE | BUSTER_TAPE_X_BYTE_RM, TAPE_RCX, TAPE_R11);
+    tape_x_rr(cc, 0x08 | BUSTER_TAPE_X_BYTE | BUSTER_TAPE_X_BYTE_RM, TAPE_R11, TAPE_R10);
+}
+
+// The code of a generic overflow builtin with a 128-bit operand or result (tape_cc_overflow_wide): the operands'
+// 16 bytes at [rbp + a] and [rbp + b], each the bit pattern of its mathematical value extended to 128 bits by its
+// own signedness (`signed_a`, `signed_b`), rsi = where the result goes; whether the exact result doesn't fit the
+// result's class (`signed_result`, `result_class`) into r10 (0 or 1), and its low 128 bits stored whether it fits
+// or not.
+//   add, subtract   the sum or difference of the operands sign- or zero-extended to 129 bits: its 129th bit (r8)
+//                   is the carry or borrow plus the extensions' limbs, and the exact result fits an unsigned
+//                   __int128 where that bit is 0, a signed one where it is the result's sign bit (r9), for operands
+//                   of either signedness alike.
+//   multiply        the magnitudes' product as unsigned 128-bit numbers (a signed operand's magnitude written over
+//                   its slot, the product's sign a mask in rdi): it doesn't fit where both high halves are nonzero,
+//                   where either cross product's high half is (mul's carry), or where the cross products' low
+//                   halves carry out of the low product's high half. The signed product is the magnitude with its
+//                   sign, which also doesn't fit where it is nonzero and its sign isn't the product's (2^127 and
+//                   up); an unsigned result's doesn't fit where the product is negative and nonzero.
+//   narrower result the 128-bit fit above, and the truncated result extended back (tape_cc_overflow_extend_code).
+static void tape_cc_overflow_wide_code(TapeCC* cc, uint32_t operation, bool signed_a, bool signed_b, bool signed_result, uint32_t result_class, int32_t a, int32_t b)
+{
+    const uint32_t W = BUSTER_TAPE_X_W;
     const uint32_t or_byte = 0x08 | BUSTER_TAPE_X_BYTE | BUSTER_TAPE_X_BYTE_RM;
+    const bool any_signed = signed_a || signed_b;
+    const bool narrow = !tape_class_in(result_class, BUSTER_TAPE_CLASSES_WIDE128);
     if (operation != 2u)
     {
-        // xor r10d, r10d; rdx:rax = a; add rax, b; adc rdx, b + 8 (sub; sbb); seto r10b (setc).
-        tape_x_rr(cc, 0x31, TAPE_R10, TAPE_R10);
+        // r8 and r9 = the operands' 129th bits (their sign masks where signed, 0 where unsigned).
+        if (signed_a)
+        {
+            tape_x_rb(cc, 0x8b | W, TAPE_R8, TAPE_RBP, a + 8);
+            tape_x_rr(cc, 0xc1 | W, 7u, TAPE_R8);
+            tape_x_imm8(cc, 63);
+        }
+        else
+        {
+            tape_x_rr(cc, 0x31, TAPE_R8, TAPE_R8);
+        }
+        if (signed_b)
+        {
+            tape_x_rb(cc, 0x8b | W, TAPE_R9, TAPE_RBP, b + 8);
+            tape_x_rr(cc, 0xc1 | W, 7u, TAPE_R9);
+            tape_x_imm8(cc, 63);
+        }
+        else
+        {
+            tape_x_rr(cc, 0x31, TAPE_R9, TAPE_R9);
+        }
+        // rdx:rax = a; add rax, b; adc rdx, b + 8 (sub; sbb); rcx = the carry or borrow out of the high halves.
+        tape_x_rr(cc, 0x31, TAPE_RCX, TAPE_RCX);
         tape_x_rb(cc, 0x8b | W, TAPE_RAX, TAPE_RBP, a);
         tape_x_rb(cc, 0x8b | W, TAPE_RDX, TAPE_RBP, a + 8);
         tape_x_rb(cc, (operation == 0 ? 0x03u : 0x2bu) | W, TAPE_RAX, TAPE_RBP, b);
         tape_x_rb(cc, (operation == 0 ? 0x13u : 0x1bu) | W, TAPE_RDX, TAPE_RBP, b + 8);
-        tape_x_setcc(cc, is_signed ? seto : (uint32_t)TAPE_CC_B, TAPE_R10);
+        tape_x_setcc(cc, TAPE_CC_B, TAPE_RCX);
+        // r8 = the exact result's 129th bit's limb: r8 + r9 + rcx (add), r8 - r9 - rcx (sub).
+        tape_x_rr(cc, (operation == 0 ? 0x01u : 0x29u) | W, TAPE_R9, TAPE_R8);
+        tape_x_rr(cc, (operation == 0 ? 0x01u : 0x29u) | W, TAPE_RCX, TAPE_R8);
+        // r10 = r8 isn't the result's sign (the signed fit), r11 = r8 isn't 0 (the unsigned fit).
+        tape_x_rr(cc, 0x31, TAPE_R10, TAPE_R10);
+        tape_x_rr(cc, 0x8b | W, TAPE_R9, TAPE_RDX);
+        tape_x_rr(cc, 0xc1 | W, 7u, TAPE_R9);
+        tape_x_imm8(cc, 63);
+        tape_x_rr(cc, 0x31 | W, TAPE_R8, TAPE_R9);
+        tape_x_rr(cc, 0x85 | W, TAPE_R9, TAPE_R9);
+        tape_x_setcc(cc, TAPE_CC_NE, TAPE_R10);
+        tape_x_rr(cc, 0x31, TAPE_R11, TAPE_R11);
+        tape_x_rr(cc, 0x85 | W, TAPE_R8, TAPE_R8);
+        tape_x_setcc(cc, TAPE_CC_NE, TAPE_R11);
+        if (!signed_result)
+        {
+            tape_x_rr(cc, 0x8b | W, TAPE_R10, TAPE_R11);
+        }
+        if (narrow)
+        {
+            tape_cc_overflow_extend_code(cc, result_class);
+        }
     }
     else
     {
-        if (is_signed)
+        const bool signed_operands[2] = { signed_a, signed_b };
+        tape_x_rr(cc, 0x31, TAPE_RDI, TAPE_RDI);
+        if (any_signed)
         {
-            // Each operand's magnitude over its slot: r8 = its sign as a mask, rdx:rax = (x ^ r8) - r8. rdi = the
-            // product's sign.
+            // Each signed operand's magnitude over its slot: r8 = its sign as a mask, rdx:rax = (x ^ r8) - r8.
+            // rdi = the product's sign.
             for (uint32_t i = 0; i < 2u; i += 1)
             {
-                const int32_t slot = i == 0 ? a : b;
-                tape_x_rb(cc, 0x8b | W, TAPE_RAX, TAPE_RBP, slot);
-                tape_x_rb(cc, 0x8b | W, TAPE_RDX, TAPE_RBP, slot + 8);
-                tape_x_rr(cc, 0x8b | W, TAPE_R8, TAPE_RDX);
-                tape_x_rr(cc, 0xc1 | W, 7u, TAPE_R8);
-                tape_x_imm8(cc, 63);
-                tape_x_rr(cc, 0x31 | W, TAPE_R8, TAPE_RAX);
-                tape_x_rr(cc, 0x31 | W, TAPE_R8, TAPE_RDX);
-                tape_x_rr(cc, 0x29 | W, TAPE_R8, TAPE_RAX);
-                tape_x_rr(cc, 0x19 | W, TAPE_R8, TAPE_RDX);
-                tape_x_rb(cc, 0x89 | W, TAPE_RAX, TAPE_RBP, slot);
-                tape_x_rb(cc, 0x89 | W, TAPE_RDX, TAPE_RBP, slot + 8);
-                tape_x_rr(cc, (i == 0 ? 0x8bu : 0x33u) | W, TAPE_RDI, TAPE_R8);
+                if (signed_operands[i])
+                {
+                    const int32_t slot = i == 0 ? a : b;
+                    tape_x_rb(cc, 0x8b | W, TAPE_RAX, TAPE_RBP, slot);
+                    tape_x_rb(cc, 0x8b | W, TAPE_RDX, TAPE_RBP, slot + 8);
+                    tape_x_rr(cc, 0x8b | W, TAPE_R8, TAPE_RDX);
+                    tape_x_rr(cc, 0xc1 | W, 7u, TAPE_R8);
+                    tape_x_imm8(cc, 63);
+                    tape_x_rr(cc, 0x31 | W, TAPE_R8, TAPE_RAX);
+                    tape_x_rr(cc, 0x31 | W, TAPE_R8, TAPE_RDX);
+                    tape_x_rr(cc, 0x29 | W, TAPE_R8, TAPE_RAX);
+                    tape_x_rr(cc, 0x19 | W, TAPE_R8, TAPE_RDX);
+                    tape_x_rb(cc, 0x89 | W, TAPE_RAX, TAPE_RBP, slot);
+                    tape_x_rb(cc, 0x89 | W, TAPE_RDX, TAPE_RBP, slot + 8);
+                    tape_x_rr(cc, (i == 0 ? 0x8bu : 0x33u) | W, TAPE_RDI, TAPE_R8);
+                }
             }
         }
         // r10 = a's high half and b's both nonzero (rcx and r9 hold them).
@@ -1363,13 +1460,19 @@ static void tape_cc_overflow_wide_code(TapeCC* cc, uint32_t operation, bool is_s
         tape_x_rr(cc, 0x01 | W, TAPE_R8, TAPE_RDX);
         tape_x_setcc(cc, TAPE_CC_B, TAPE_R11);
         tape_x_rr(cc, or_byte, TAPE_R11, TAPE_R10);
-        if (is_signed)
+        if (any_signed)
         {
-            // rdx:rax = the product with its sign, (m ^ rdi) - rdi; r10 |= its sign isn't rdi's and it isn't zero.
+            // rdx:rax = the product with its sign, (m ^ rdi) - rdi.
             tape_x_rr(cc, 0x31 | W, TAPE_RDI, TAPE_RAX);
             tape_x_rr(cc, 0x31 | W, TAPE_RDI, TAPE_RDX);
             tape_x_rr(cc, 0x29 | W, TAPE_RDI, TAPE_RAX);
             tape_x_rr(cc, 0x19 | W, TAPE_RDI, TAPE_RDX);
+        }
+        // rcx = the magnitude past 128 bits, kept over the signed check below (which writes r11).
+        tape_x_rr(cc, 0x8b | W, TAPE_RCX, TAPE_R10);
+        if (signed_result || any_signed)
+        {
+            // r10 |= the signed product's sign isn't rdi's and it isn't zero.
             tape_x_rr(cc, 0x8b | W, TAPE_R8, TAPE_RDX);
             tape_x_rr(cc, 0xc1 | W, 7u, TAPE_R8);
             tape_x_imm8(cc, 63);
@@ -1380,36 +1483,56 @@ static void tape_cc_overflow_wide_code(TapeCC* cc, uint32_t operation, bool is_s
             tape_x_setcc(cc, TAPE_CC_NE, TAPE_R11);
             tape_x_rr(cc, or_byte, TAPE_R11, TAPE_R10);
         }
+        if (!signed_result && any_signed)
+        {
+            // r10 = rcx (the magnitude past 128 bits) | the product's sign (r9) is negative and it isn't zero.
+            tape_x_rr(cc, 0x31, TAPE_R9, TAPE_R9);
+            tape_x_rr(cc, 0x85 | W, TAPE_RDI, TAPE_RDI);
+            tape_x_setcc(cc, TAPE_CC_NE, TAPE_R9);
+            tape_x_rr(cc, 0x8b | W, TAPE_R11, TAPE_RAX);
+            tape_x_rr(cc, 0x09 | W, TAPE_RDX, TAPE_R11);
+            tape_x_rr(cc, 0x85 | W, TAPE_R11, TAPE_R11);
+            tape_x_setcc(cc, TAPE_CC_NE, TAPE_R11);
+            tape_x_rr(cc, 0x20 | BUSTER_TAPE_X_BYTE | BUSTER_TAPE_X_BYTE_RM, TAPE_R11, TAPE_R9);
+            tape_x_rr(cc, 0x8b | W, TAPE_R10, TAPE_RCX);
+            tape_x_rr(cc, or_byte, TAPE_R9, TAPE_R10);
+        }
+        if (narrow)
+        {
+            tape_cc_overflow_extend_code(cc, result_class);
+        }
     }
     tape_x_rb(cc, 0x89 | W, TAPE_RAX, TAPE_RSI, 0);
     tape_x_rb(cc, 0x89 | W, TAPE_RDX, TAPE_RSI, 8);
 }
 
-// A generic overflow builtin with a 128-bit operand or result (#4252, c_tape_values.c's folds of 128-bit constants):
-// the result's class __int128 or unsigned __int128 and each operand of it, or of a narrower integer whose values all
-// fit it (an unsigned one for an unsigned __int128), converted to it first: the exact result fits the result's type
-// where the operation of that class doesn't overflow. Others, which need more than 128 bits, leave: a narrower result
-// (its class is the only one `fits` has, so a 128-bit operand isn't among them) and operands of the other signedness. The operands go to 16 bytes of the frame each, as a division's do
-// (tape_cc_wide_divide), every value leaves the registers, as for a call, and the code runs in fixed ones
-// (tape_cc_overflow_wide_code).
+// A generic overflow builtin with a 128-bit operand or result (#4252, c_tape_values.c's folds of 128-bit constants,
+// #4246): each operand converted to the 128-bit class of its own signedness first (a narrower one's values extended
+// by it), the exact result's fit in the result's class decided in 129 bits for add and subtract and by the
+// magnitudes' product past 128 bits for multiply, with a narrower result's truncation extended back
+// (tape_cc_overflow_wide_code). The operands go to 16 bytes of the frame each, as a division's do
+// (tape_cc_wide_divide), every value leaves the registers, as for a call, and the code runs in fixed ones.
 static __attribute__((noinline, cold)) TapeValue tape_cc_overflow_wide(TapeCC* cc, uint32_t id, TapeValue* args, const uint32_t* classes, uint32_t result_class)
 {
     TapeValue result = { .type = BUSTER_TAPE_T_BOOL, .kind = TAPE_VALUE_IMM };
-    const bool is_signed = result_class == TAPE_CLASS_I128;
-    const uint32_t narrower = BUSTER_TAPE_CLASSES_INTEGER & ~BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL) & (is_signed ? ~0u : ~BUSTER_TAPE_CLASSES_SIGNED);
-    const uint32_t fits = narrower | BUSTER_TAPE_CLASS_BIT(result_class);
-    if (!tape_class_in(classes[0], fits) || !tape_class_in(classes[1], fits))
+    const uint32_t operands = BUSTER_TAPE_CLASSES_INTEGER & ~BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL);
+    const bool signed_operands[2] = {
+        classes[0] == TAPE_CLASS_I128 || tape_class_in(classes[0], BUSTER_TAPE_CLASSES_SIGNED),
+        classes[1] == TAPE_CLASS_I128 || tape_class_in(classes[1], BUSTER_TAPE_CLASSES_SIGNED),
+    };
+    if (!tape_class_in(classes[0], operands | BUSTER_TAPE_CLASSES_WIDE128) || !tape_class_in(classes[1], operands | BUSTER_TAPE_CLASSES_WIDE128))
     {
-        tape_cc_bail(cc, "an overflow builtin of a 128-bit integer beside a narrower result or an operand of the other signedness");
+        tape_cc_bail(cc, "an overflow builtin's operand that isn't an integer the path takes");
     }
     else
     {
-        const uint32_t type = is_signed ? BUSTER_TAPE_T_INT128 : BUSTER_TAPE_T_UINT128;
         const int32_t slot_a = tape_cc_temp_slot(cc, 16, 16);
         const int32_t slot_b = tape_cc_temp_slot(cc, 16, 16);
         for (uint32_t i = 0; i < 2u; i += 1)
         {
-            if (classes[i] != result_class)
+            const uint32_t type = signed_operands[i] ? BUSTER_TAPE_T_INT128 : BUSTER_TAPE_T_UINT128;
+            const uint32_t wide_class = signed_operands[i] ? TAPE_CLASS_I128 : TAPE_CLASS_U128;
+            if (classes[i] != wide_class)
             {
                 tape_cc_convert(cc, args + i, classes[i], type);
             }
@@ -1426,7 +1549,8 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_overflow_wide(TapeCC* c
         {
             cc->gp_free &= ~BUSTER_TAPE_GP_TEMPS;
             tape_cc_load_into(cc, args + 2, TAPE_CLASS_PTR, TAPE_CLASS_PTR, TAPE_RSI);
-            tape_cc_overflow_wide_code(cc, tape_builtin_overflow_operation(id), is_signed, slot_a, slot_b);
+            tape_cc_overflow_wide_code(cc, tape_builtin_overflow_operation(id), signed_operands[0], signed_operands[1],
+                                       result_class == TAPE_CLASS_I128 || tape_class_in(result_class, BUSTER_TAPE_CLASSES_SIGNED), result_class, slot_a, slot_b);
             cc->gp_free = (cc->gp_free & ~BUSTER_TAPE_GP_TEMPS) | (BUSTER_TAPE_GP_TEMPS & ~(1u << TAPE_R10));
             result = (TapeValue){ .type = BUSTER_TAPE_T_BOOL, .kind = TAPE_VALUE_REG, .reg = TAPE_R10 };
         }
@@ -1472,7 +1596,10 @@ static TapeValue tape_cc_builtin_overflow(TapeCC* cc, uint32_t id, TapeValue* ar
             TapeValue* const v = args + i;
             const uint32_t from = classes[i];
             const uint32_t to = tape_cc_class(cc, typed);
-            if (!tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER))
+            // A constant 128-bit operand truncates to the prototype's type, as the full pipeline folds it; a
+            // runtime one's conversion there is unsupported, so it leaves here too (#4246).
+            const bool wide_constant = tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE128) && v->kind == TAPE_VALUE_IMM;
+            if (!tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER) && !wide_constant)
             {
                 tape_cc_bail(cc, "a typed overflow builtin's operand that isn't an integer");
             }

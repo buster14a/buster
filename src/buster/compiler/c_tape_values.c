@@ -4647,10 +4647,48 @@ static __attribute__((noinline)) void tape_cc_binary_wide(TapeCC* cc, uint32_t t
     if (shift)
     {
         const bool constant = b->kind == TAPE_VALUE_IMM;
-        if (!tape_class_in(ca, BUSTER_TAPE_CLASSES_WIDE128) || !tape_class_in(cb, BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_WIDE128) ||
-            (constant && (b->imm < 0 || b->imm > 127 || (b->flags & BUSTER_TAPE_VALUE_WIDE_POOL & -(uint32_t)tape_class_in(cb, BUSTER_TAPE_CLASSES_WIDE128)) != 0)))
+        const bool wide_left = tape_class_in(ca, BUSTER_TAPE_CLASSES_WIDE128);
+        const bool wide_right = tape_class_in(cb, BUSTER_TAPE_CLASSES_WIDE128);
+        uint64_t count_low = 0;
+        uint64_t count_high = 0;
+        if (constant && wide_right)
+        {
+            tape_cc_wide_halves(cc, b, &count_low, &count_high);
+        }
+        const bool count_in_range = !wide_right || (count_high == 0 && count_low <= 127u);
+        if (!tape_class_in(cb, BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_WIDE128) ||
+            (!wide_left && !tape_class_in(ca, BUSTER_TAPE_CLASSES_INTEGER)) ||
+            (wide_left && constant && (!count_in_range || b->imm < 0 || b->imm > 127)) ||
+            (!wide_left && constant && !count_in_range && tape_cc_diagnosed(cc)))
         {
             tape_cc_bail(cc, "a shift of a narrower integer by a 128-bit one, or of a 128-bit one by a constant past its width");
+        }
+        else if (!wide_left)
+        {
+            // A narrower integer by a 128-bit count (#4246): the promoted left operand's shift, the count's low
+            // half in rcx as tape_cc_binary_special's variable shift takes it, a constant count's low bits as its
+            // immediate (a constant past its width or negative the full pipeline questions leaves above).
+            const uint32_t promoted = tape_class_promote(ca);
+            if (constant)
+            {
+                TapeValue count = *b;
+                count.flags = 0;
+                count.imm = wide_right ? (int64_t)(count_in_range ? count_low : count_low & (promoted == TAPE_CLASS_I64 || promoted == TAPE_CLASS_U64 ? 63u : 31u)) : b->imm;
+                tape_cc_binary_special(cc, token, a, &count, ca, promoted, promoted);
+            }
+            else
+            {
+                tape_cc_gp_evict(cc, TAPE_RCX);
+                tape_cc_gp_take(cc, TAPE_RCX);
+                tape_cc_wide_to_memory(cc, b);
+                tape_cc_ready(cc, b);
+                tape_cc_wide_half_load(cc, TAPE_RCX, b, false);
+                tape_cc_release(cc, b);
+                TapeValue count = { .type = BUSTER_TAPE_T_UINT, .kind = TAPE_VALUE_REG, .reg = TAPE_RCX };
+                tape_cc_binary_special(cc, token, a, &count, ca, TAPE_CLASS_U32, promoted);
+            }
+            a->type = tape_arithmetic_type(promoted, a->type, BUSTER_TAPE_T_VOID);
+            b->kind = TAPE_VALUE_VOID;
         }
         else if (!constant)
         {
@@ -4658,10 +4696,20 @@ static __attribute__((noinline)) void tape_cc_binary_wide(TapeCC* cc, uint32_t t
         }
         else if (a->kind == TAPE_VALUE_IMM)
         {
+            if (wide_right)
+            {
+                b->imm = (int64_t)count_low;
+                b->flags = (uint8_t)(b->flags & ~(BUSTER_TAPE_VALUE_WIDE_POOL | BUSTER_TAPE_VALUE_WIDE_SIGNED));
+            }
             tape_cc_wide_fold(cc, token, a, b, ca, type);
         }
         else
         {
+            if (wide_right)
+            {
+                b->imm = (int64_t)count_low;
+                b->flags = (uint8_t)(b->flags & ~(BUSTER_TAPE_VALUE_WIDE_POOL | BUSTER_TAPE_VALUE_WIDE_SIGNED));
+            }
             const uint32_t n = (uint32_t)b->imm;
             const bool arithmetic = token == TAPE_SHR && ca == TAPE_CLASS_I128;
             tape_cc_wide_to_memory(cc, a);

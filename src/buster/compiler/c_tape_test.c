@@ -7490,22 +7490,7 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "an overflow builtin whose result isn't a plain integer's pointer of its type",
     },
     {
-        .name = "an overflow builtin of signed operands into an unsigned __int128, whose exact result needs 129 bits",
-        .source = "long run(long x)\n{\n    unsigned __int128 r;\n    return __builtin_add_overflow(x, 1, &r) + (long)r;\n}\n",
-        .reason = "an overflow builtin of a 128-bit integer beside a narrower result or an operand of the other signedness",
-    },
-    {
-        .name = "an overflow builtin of an __int128 into a long",
-        .source = "long run(long x)\n{\n    long r;\n    return __builtin_mul_overflow((__int128)x, 3, &r) + r;\n}\n",
-        .reason = "an overflow builtin of a 128-bit integer beside a narrower result or an operand of the other signedness",
-    },
-    {
-        .name = "an overflow builtin of an unsigned __int128 into an __int128",
-        .source = "long run(long x)\n{\n    __int128 r;\n    return __builtin_sub_overflow((unsigned __int128)x, 1, &r) + (long)r;\n}\n",
-        .reason = "an overflow builtin of a 128-bit integer beside a narrower result or an operand of the other signedness",
-    },
-    {
-        .name = "a typed overflow builtin of an __int128, which its prototype converts",
+        .name = "a typed overflow builtin of a runtime __int128, which its prototype converts (the full pipeline's conversion is unsupported there, #4246)",
         .source = "long run(long x)\n{\n    int r;\n    return __builtin_sadd_overflow((__int128)x, 1, &r) + r;\n}\n",
         .reason = "a typed overflow builtin's operand that isn't an integer",
     },

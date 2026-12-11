@@ -400,7 +400,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 332 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 334 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -430,6 +430,10 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   constants and in a static initializer; and hints' operands read without
   their code, so that `__builtin_assume(++i)` under `-w` leaves `i` as it
   was and `__builtin_expect`'s second argument runs nothing.
+  Two are #4246's (`tests/tape/int128/overflow.c` and `shift128.c`): the generic overflow builtins with a
+  128-bit operand or result beside narrower results and operands of the other signedness, and a typed builtin's
+  constant 128-bit operand; and shifts by a 128-bit count, of 128-bit operands by runtime and constant counts, of
+  narrower integers by runtime and constant 128-bit counts, and the compound forms.
   Six are #4294's: three compare-exchanges whose expected object is the compared object (a success leaves
   the desired value, and the failed-only store must not restore the old one), of one byte, of 8 bytes and of
   16 bytes through `cmpxchg16b`, which give 51 for 81 without the fix; and three that pin the failure's
@@ -2402,8 +2406,8 @@ is one test where the code is hot, without a branch inside, and a cold function 
   `shld`/`shrd` and a shift by cl, then a test of the count's bit 6 and two `cmov`s; `++` and `--` of an object
   reached through registers, and its old value, are copies in the frame; a conditional's 128-bit arms are objects
   whose addresses join, the second converted to the type both make (a 128-bit second arm beside a narrower first one
-  leaves). Leaves: a `switch` on a 128-bit value, a bit-field of a 128-bit type, the overflow builtins, a shift of a
-  narrower integer by a 128-bit count, and the typed stream (#4191) of a division or conversion.
+  leaves). Leaves: a `switch` on a 128-bit value, a bit-field of a 128-bit type, a typed overflow builtin's runtime
+  128-bit operand, and the typed stream (#4191) of a division or conversion.
   `tests/tape/selfhost/wide-values.c` runs (#4252), and `tests/tape/linked/wide-*.c` crosses each side with clang's
   at -O0 and -O2.
 - **`__float128`** (#4246, `c_tape_f128.c`): the class `TAPE_CLASS_F128`, 16 bytes aligned to 16. A value is an object or
@@ -2505,21 +2509,16 @@ is one test where the code is hot, without a branch inside, and a cold function 
   register, as a `long double`'s (a register's or a constant's arm is put in a temporary first); the type is the usual
   arithmetic conversions'. An arm that isn't an integer leaves (wider: clang converts a floating one), and so does a
   constant arm a later conversion would look at. `__builtin_add_overflow`, `_sub_` and `_mul_` with a 128-bit operand
-  or result convert each operand to the result's class (an integer whose values all fit it) in a slot of 16 bytes and
-  run in fixed registers, every value spilled as for a call (`tape_cc_overflow_wide`, cold): adc or sbb and the
-  overflow or carry; for a product, the magnitudes' unsigned product, which doesn't fit where both high halves are
-  nonzero or a cross product's high half or the sum's carry is, and with its sign again for a signed one. A narrower
-  result and operands of the other signedness, which need more than 128 bits, leave, and so does a typed builtin of a
-  128-bit operand. `tests/tape/selfhost/wide-conditional.c` and `overflow-wide.c` run them at their edges.
-- **A conditional's object result after a narrower first arm** (#4252, `tape_cc_arm_join_widened`, cold;
-  `c_check_actions.c`'s `nan ? 0 : check_quad_host(...)`): where the result is an object (a `__float128`, a `long
-  double` or a 128-bit integer) and the first arm is of a narrower arithmetic type, which waits in its own register, the
-  second arm is converted to the result and its address goes into a general register, then a jump over; the first
-  arm's jump lands past it, where the first arm is converted on its own path and its address goes into the same
-  register (the first arm's own where that is a general one; a register no spill takes where it was an XMM one, else
-  the unit leaves). `tests/tape/linked/object-arms-callee.c`, cross-linked with clang's, runs integer, float, double, constant and long double first
-  arms, nested and under register pressure. A `__float128` beside a `long double`, and a floating arm beside a 128-bit
-  integer, still leave.
+  or result convert each operand to the 128-bit class of its own signedness in a slot of 16 bytes and run in fixed
+  registers, every value spilled as for a call (`tape_cc_overflow_wide`, cold; #4246): add and subtract sum
+  sign- or zero-extended to 129 bits, whose 129th bit decides an unsigned result's fit and, against the result's
+  sign bit, a signed one's, for operands of either signedness; a product is the magnitudes' unsigned product, which
+  doesn't fit where both high halves are nonzero or a cross product's high half or the sum's carry is, and with its
+  sign again for a signed one (an unsigned result's doesn't fit where the product is negative and nonzero). A
+  narrower result's fit is the 128-bit result truncated and extended back. A typed builtin's constant 128-bit
+  operand truncates to its type, as the full pipeline folds it; a runtime one's leaves (the full pipeline's
+  conversion there is unsupported). `tests/tape/selfhost/wide-conditional.c` and `overflow-wide.c` run them at
+  their edges, and `tests/tape/int128/overflow.c` the narrower results and mixed signednesses.
 - **The bootstrap's bit builtins** (#4252, `c_tape_builtins.c`, bound late): `__builtin_clrsb`, `l` and `ll` are
   `bsr((x ^ (x >> (w - 1))) << 1 | 1) ^ (w - 1)`, of a non-constant argument. The bootstrap's other builtins of this
   kind are #4253's: `__builtin_memset` (glibc's `CPU_ZERO`), `fma`, `fmaf`, `trunc` and `truncf` library builtins,

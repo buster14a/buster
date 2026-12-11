@@ -7515,6 +7515,21 @@
         .loud = true,
     },
     {
+
+        .name = "generic overflow builtins with a 128-bit operand or result beside narrower results and operands of the other signedness, and a typed builtin's constant 128-bit operand (#4246)",
+        .argument = 5,
+        .expected = 2234,
+        .source_path = "tests/tape/int128/overflow.c",
+        .loud = true,
+    },
+    {
+        .name = "shifts by a 128-bit count: 128-bit operands by runtime and constant counts, narrower integers by runtime and constant 128-bit counts, and the compound forms (#4246)",
+        .argument = 5,
+        .expected = 25612417,
+        .source_path = "tests/tape/int128/shift128.c",
+        .loud = true,
+    },
+    {
         .name = "attributes where clang takes them silently stay on the path (#4344)",
         .argument = 5,
         .expected = 10,
