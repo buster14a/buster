@@ -6528,10 +6528,11 @@ static void tape_cc_fma_product(TapeCC* cc, uint32_t slot)
 }
 
 // Whether the place at `slot` is marked and its value still the product's type (a conversion ends a contraction).
+// Qualifiers are not the type for this (#4919): a volatile operand's product keeps its place.
 static inline uint32_t tape_cc_fma_mark(const TapeCC* cc, uint32_t slot)
 {
     const uint32_t marked = slot < BUSTER_TAPE_VALUE_STACK ? (uint32_t)(cc->fma_marks[slot >> 6] >> (slot & 63u)) & 1u : 0u;
-    return marked & (uint32_t)(marked != 0 && cc->values[slot].type == cc->fma_types[slot]);
+    return marked & (uint32_t)(marked != 0 && tape_cc_unqualified(cc->values[slot].type) == tape_cc_unqualified(cc->fma_types[slot]));
 }
 
 // An expression starts above the value stack's top: the places it takes hold no product yet (an initializer's earlier
@@ -6557,11 +6558,19 @@ static inline void tape_cc_fma_above(TapeCC* cc)
 static bool tape_cc_fma_kept(const TapeCC* cc, uint32_t product, uint32_t other)
 {
     const uint32_t type = cc->values[product].type;
-    const uint32_t other_type = cc->values[other].type;
+    const uint32_t other_type = tape_cc_unqualified(cc->values[other].type);
     const uint32_t cls = tape_cc_class(cc, type);
     const uint32_t other_class = tape_cc_class(cc, other_type);
     const bool vector = !tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT);
-    return vector ? other_type == type : tape_class_in(other_class, BUSTER_TAPE_CLASSES_INTEGER) || other_class == TAPE_CLASS_F32 || other_class == cls;
+    if (!vector)
+    {
+        return tape_class_in(other_class, BUSTER_TAPE_CLASSES_INTEGER) || other_class == TAPE_CLASS_F32 || other_class == cls;
+    }
+    // A vector product with a scalar other operand (#4919): the operation stays the vector's, as a scalar
+    // product's does with an integer or a float no wider than its element.
+    const uint32_t element_class = tape_cc_class(cc, cc->types[tape_cc_unqualified(type) >> BUSTER_TAPE_TYPE_SHIFT].inner);
+    return other_type == tape_cc_unqualified(type) || tape_class_in(other_class, BUSTER_TAPE_CLASSES_INTEGER) || other_class == TAPE_CLASS_F32 ||
+           other_class == element_class;
 }
 
 // Whether the product at `slot` is the last instruction made, its value where it made it, and the path can fuse there:

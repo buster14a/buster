@@ -3508,11 +3508,17 @@ static __attribute__((noinline)) void tape_cc_binary_float(TapeCC* cc, uint32_t 
             cc->fma_a_source = a_source;
             cc->fma_b_source = b_source;
             cc->fma_effects = cc->seq_mods + cc->calls;
-            tape_cc_fma_product(cc, cc->fma_slot);
         }
         tape_cc_release(cc, b);
         cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
         a->type = type;
+        // Marked after `a` takes the product's type (#4919): before, the mark held the left operand's type
+        // (volatile-qualified, or narrower than the product), which no later comparison against the product's
+        // type could match, so the sum neither fused nor left.
+        if (token == TAPE_STAR)
+        {
+            tape_cc_fma_product(cc, cc->fma_slot);
+        }
     }
 }
 
