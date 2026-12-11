@@ -231,8 +231,6 @@ case/a pp-number before a + or - that an exponent would take #5c46c9472ba74da5	8
 case/a pp-number without exponent digits #386fc382a277b07e	ebd55539b12f6018
 case/a pp-number without exponent digits in a skipped group #33225d62e2b71552	6555b7bdb055c238
 case/a pragma line among a macro's arguments while a _Pragma waits #cdb249b0b6761128	ca3c0a3a6002103f
-case/a prefix pasted onto an empty character constant before C23 #d8e9365ee6ea079e	963b16af5690e683
-case/a prefix pasted onto an empty character constant in C23 #ba03c42ab5179a92	159d55f1413931b2
 case/a quote after '$' that a digit separator frees #648e77562fbd0663	a02ddf0cb80c9cd2
 case/a raw header query with a splice #18314c53e56facee	52a53b2eeca6a4f5
 case/a raw string literal isn't a header name #31408d7b8381fc05	2249a1d6455d423f
@@ -297,7 +295,6 @@ case/computed header names with line splices #61252a5385bee036	40bebf6e98fe8288
 case/conditionals nested 40 deep #74b0765823433137	8e1ec9be583b913b
 case/default wchar after short wchar in #if #15cb9368ef21ac03	5973895711f36bb4
 case/defined from an argument that expands #ae28c2e260560b07	9e59ddcfa6cc578f
-case/defined from macros in #if #0a03449f1058cef8	389ed10065b6fff3
 case/defined function-like and bare names in conditions #49b2950dff72d01f	321f6ed3c5371577
 case/diagnostic pragmas #89c732f08132cdc6	55a3b7adee4f6c30
 case/digit separators before C23 #24157b0b0c1565cc	dea95450b94be928
@@ -478,16 +475,12 @@ case/the space before a stringized __VA_OPT__ #aad4d814524ac35a	ec1a505527f35a49
 case/the token after a _Pragma that prints nothing #33d5f1bbd814cc4d	ea7db086d2256a3d
 case/trigraphs ignored in the GNU modes #75bba0845177ed3f	22b1834d594e9ae9
 case/trigraphs in the ISO modes before C23 #43c57fedff147e84	9749dad5972a878b
-case/true in C17 #24a5ed82b0449829	dab9145f8d28c426
 case/true in C23 #d6cb263dbfaf9ea8	468ec0d5b73969f1
-case/true in C99 #157af05336e3c95f	dab9145f8d28c426
 case/two ## and an empty argument #0d8087d2dee26956	293349a4e53a9dc8
 case/two ## in a row #a89ff6731b4f8850	ddb491e6efee8906
 case/u8 character constants before C23 #c6f012ffe04a05af	2e1ce7f0ad6c9701
 case/undefined calls in skipped conditional groups remain skipped #4ad78d1c72c11f30	b2b7c339a6a8ff67
 case/unknown target vendor #8bc4ba3add08c1a3	0d0fc9a440bed4d4
-case/unknown tokens that a prefix C99 doesn't have starts #e6f2d94c0574c3cf	e46cffa09b791f60
-case/unknown tokens that u8 starts before C23 #bb492c4d0fac90a9	60dc65d14dd09563
 case/unlimited opaque recovery #0f1ceb506870ed03	85c2cf78c95286f9
 case/unlimited opaque recovery #465f655cc90a498b	0f05fc95dade939c
 case/unlimited opaque recovery #4677d0928bedfd02	97aa654235487051
@@ -718,8 +711,6 @@ compile/a pp-number before a + or - that an exponent would take #5c46c9472ba74da
 compile/a pp-number without exponent digits #386fc382a277b07e	ebd55539b12f6018
 compile/a pp-number without exponent digits in a skipped group #33225d62e2b71552	6555b7bdb055c238
 compile/a pragma line among a macro's arguments while a _Pragma waits #cdb249b0b6761128	ca3c0a3a6002103f
-compile/a prefix pasted onto an empty character constant before C23 #d8e9365ee6ea079e	b11a0317999b5bc3
-compile/a prefix pasted onto an empty character constant in C23 #ba03c42ab5179a92	1ad4044a3e65a572
 compile/a quote after '$' that a digit separator frees #648e77562fbd0663	a02ddf0cb80c9cd2
 compile/a raw header query with a splice #18314c53e56facee	52a53b2eeca6a4f5
 compile/a raw string literal isn't a header name #31408d7b8381fc05	2249a1d6455d423f
@@ -784,7 +775,6 @@ compile/computed header names with line splices #61252a5385bee036	40bebf6e98fe82
 compile/conditionals nested 40 deep #74b0765823433137	8e1ec9be583b913b
 compile/default wchar after short wchar in #if #15cb9368ef21ac03	5973895711f36bb4
 compile/defined from an argument that expands #ae28c2e260560b07	9e59ddcfa6cc578f
-compile/defined from macros in #if #0a03449f1058cef8	389ed10065b6fff3
 compile/defined function-like and bare names in conditions #49b2950dff72d01f	321f6ed3c5371577
 compile/diagnostic pragmas #89c732f08132cdc6	55a3b7adee4f6c30
 compile/digit separators before C23 #24157b0b0c1565cc	dea95450b94be928
@@ -965,16 +955,12 @@ compile/the space before a stringized __VA_OPT__ #aad4d814524ac35a	591160704da9f
 compile/the token after a _Pragma that prints nothing #33d5f1bbd814cc4d	ea7db086d2256a3d
 compile/trigraphs ignored in the GNU modes #75bba0845177ed3f	2a2410f9aa287d29
 compile/trigraphs in the ISO modes before C23 #43c57fedff147e84	aa40b37b7810408b
-compile/true in C17 #24a5ed82b0449829	dab9145f8d28c426
 compile/true in C23 #d6cb263dbfaf9ea8	468ec0d5b73969f1
-compile/true in C99 #157af05336e3c95f	dab9145f8d28c426
 compile/two ## and an empty argument #0d8087d2dee26956	0059d402f4c9d488
 compile/two ## in a row #a89ff6731b4f8850	9eba9900a8ec8f46
 compile/u8 character constants before C23 #c6f012ffe04a05af	2e1ce7f0ad6c9701
 compile/undefined calls in skipped conditional groups remain skipped #4ad78d1c72c11f30	b2b7c339a6a8ff67
 compile/unknown target vendor #8bc4ba3add08c1a3	112ef510dccacc14
-compile/unknown tokens that a prefix C99 doesn't have starts #e6f2d94c0574c3cf	d2be0747f4484d20
-compile/unknown tokens that u8 starts before C23 #bb492c4d0fac90a9	885991ccc7f477a3
 compile/unlimited opaque recovery #0f1ceb506870ed03	f8c11cbd3fe9f039
 compile/unlimited opaque recovery #465f655cc90a498b	0175bb117eef335c
 compile/unlimited opaque recovery #4677d0928bedfd02	53327deffdd8b191
@@ -1003,8 +989,8 @@ eval-method/case 4	91c8edf2a849cbf4
 final-copy/source 0	bdd415564fb81872
 final-copy/source 1	54488a280de27466
 # Expression overflow warnings (#4307): both modes still match Clang on all 1500 cases; two TMPDIR lengths.
-fuzz/c17	5cb2bfaea6fe7d60
-fuzz/c23	f48e8dc2e4afa8a0
+fuzz/c17	3043cd2340c3a8e0
+fuzz/c23	5a0a48d14d6107e0
 guards/!defined G || 0	cbbd5abae754f2f8
 guards/#if !defined G	27b3024125da04dc
 guards/#if !defined(G)	af5a4340aaafdfa8
@@ -1273,7 +1259,6 @@ print/a pp-number before a + or - that an exponent would take #5c46c9472ba74da5	
 print/a pp-number without exponent digits #386fc382a277b07e	c181d2cae49cbf4d
 print/a pp-number without exponent digits in a skipped group #33225d62e2b71552	ef3f35e8cf117c27
 print/a pragma line among a macro's arguments while a _Pragma waits #cdb249b0b6761128	38d7a1b4d5090b24
-print/a prefix pasted onto an empty character constant in C23 #ba03c42ab5179a92	5925d7af78c8c7fc
 print/a quote after '$' that a digit separator frees #648e77562fbd0663	f5ec458a10115b34
 print/a raw header query with a splice #18314c53e56facee	c24680d11375c4eb
 print/a raw string literal isn't a header name #31408d7b8381fc05	3bf90cbad15899c0
@@ -1325,7 +1310,6 @@ print/computed header names with line splices #61252a5385bee036	2c8b0c6562a9a775
 print/conditionals nested 40 deep #74b0765823433137	c4dcb7cad755b0da
 print/default wchar after short wchar in #if #15cb9368ef21ac03	7c941349776afaae
 print/defined from an argument that expands #ae28c2e260560b07	cbf29ce484222325
-print/defined from macros in #if #0a03449f1058cef8	080b1e7a52c71304
 print/defined function-like and bare names in conditions #49b2950dff72d01f	bfc3c2f2c2b98989
 print/diagnostic pragmas #89c732f08132cdc6	c6904e1ba44b4914
 print/digit separators before C23 #24157b0b0c1565cc	b8d453ad1a008b3b
@@ -1761,16 +1745,12 @@ print/the space before a stringized __VA_OPT__ #aad4d814524ac35a	6cc25dc438b9cce
 print/the token after a _Pragma that prints nothing #33d5f1bbd814cc4d	e054f25a89040700
 print/trigraphs ignored in the GNU modes #75bba0845177ed3f	4f4182a7cd1d62e0
 print/trigraphs in the ISO modes before C23 #43c57fedff147e84	702cae5444870dc2
-print/true in C17 #24a5ed82b0449829	215b3819258f45d0
 print/true in C23 #d6cb263dbfaf9ea8	7c941349776afaae
-print/true in C99 #157af05336e3c95f	215b3819258f45d0
 print/two ## and an empty argument #0d8087d2dee26956	c17995738e7ae7f3
 print/two ## in a row #a89ff6731b4f8850	cd955315c2fc4972
 print/u8 character constants before C23 #c6f012ffe04a05af	e3249828e711d66f
 print/undefined calls in skipped conditional groups remain skipped #4ad78d1c72c11f30	bfc3c2f2c2b98989
 print/unknown target vendor #8bc4ba3add08c1a3	988703f1476ae152
-print/unknown tokens that a prefix C99 doesn't have starts #e6f2d94c0574c3cf	676080e9d0aaf4aa
-print/unknown tokens that u8 starts before C23 #bb492c4d0fac90a9	689262897a1f8be0
 print/unlimited opaque recovery #0f1ceb506870ed03	0dd4dd43f085d0cb
 print/unlimited opaque recovery #465f655cc90a498b	79f7f4d656c681e0
 print/unlimited opaque recovery #4677d0928bedfd02	b12359bc7c5edaae
@@ -1978,3 +1958,53 @@ print/#if overflow warnings become errors #78c4b5140e4aed1d	76a6ff4a080b3649
 print/#if overflow warnings stay suppressed by -w #ae82dab6d824f8bc	76a6ff4a080b3649
 print/#if representable boundaries and unevaluated overflow and commas #683d4d066fd830f4	daa9b6f1d49b93be
 print/right shifts in #if #ab36dcca5ae8332a	1a19f91921d9561f
+compile/true in C17 #05ab2679a5554e08	483ca5cf35bb64d7
+case/true in C17 #05ab2679a5554e08	483ca5cf35bb64d7
+print/true in C17 #05ab2679a5554e08	215b3819258f45d0
+compile/true in C99 #f680294a2bf47f3e	483ca5cf35bb64d7
+case/true in C99 #f680294a2bf47f3e	483ca5cf35bb64d7
+print/true in C99 #f680294a2bf47f3e	215b3819258f45d0
+compile/defined from macros in #if #66f399ba3126ad5b	c8c7a2aee107512c
+case/defined from macros in #if #66f399ba3126ad5b	c8c7a2aee107512c
+print/defined from macros in #if #66f399ba3126ad5b	080b1e7a52c71304
+compile/a prefix pasted onto an empty character constant before C23 #f9e3c7668866369f	c7c5eed22708a433
+case/a prefix pasted onto an empty character constant before C23 #f9e3c7668866369f	3c8c20cb590c27f3
+compile/a prefix pasted onto an empty character constant in C23 #d8fe8b33c006e4b3	1d8308ac176870e8
+case/a prefix pasted onto an empty character constant in C23 #d8fe8b33c006e4b3	ae82d8c333473228
+print/a prefix pasted onto an empty character constant in C23 #d8fe8b33c006e4b3	5925d7af78c8c7fc
+compile/unknown tokens that a prefix C99 doesn't have starts #c7f81242fa8579ae	c72f6a8b40b54924
+case/unknown tokens that a prefix C99 doesn't have starts #c7f81242fa8579ae	5f9afc900e357264
+print/unknown tokens that a prefix C99 doesn't have starts #c7f81242fa8579ae	676080e9d0aaf4aa
+compile/unknown tokens that u8 starts before C23 #9c4e654404bd4688	59b9e6c1f8c3714d
+case/unknown tokens that u8 starts before C23 #9c4e654404bd4688	8af61aa49ce59d0d
+print/unknown tokens that u8 starts before C23 #9c4e654404bd4688	689262897a1f8be0
+compile/expansion to defined with a bare operand #f0ca3250f8e7c0f9	2250bd36322c1112
+case/expansion to defined with a bare operand #f0ca3250f8e7c0f9	2250bd36322c1112
+print/expansion to defined with a bare operand #f0ca3250f8e7c0f9	215b3819258f45d0
+compile/expansion to defined through another macro #270123b7395ef3b6	b9f9b7ad8a5563c0
+case/expansion to defined through another macro #270123b7395ef3b6	b9f9b7ad8a5563c0
+print/expansion to defined through another macro #270123b7395ef3b6	215b3819258f45d0
+compile/defined in a function-like macro's own body is no expansion to defined #6239444641e1cd6d	7d59bbb5757341ac
+case/defined in a function-like macro's own body is no expansion to defined #6239444641e1cd6d	7d59bbb5757341ac
+print/defined in a function-like macro's own body is no expansion to defined #6239444641e1cd6d	0adebbe72565a50f
+compile/true from a macro in C17 #40fe952a126d34e4	799409582aea2d89
+case/true from a macro in C17 #40fe952a126d34e4	799409582aea2d89
+print/true from a macro in C17 #40fe952a126d34e4	215b3819258f45d0
+compile/true in a dead #if operand is no undef-true warning #996ec0467cd450fb	723bb10e2754f61f
+case/true in a dead #if operand is no undef-true warning #996ec0467cd450fb	723bb10e2754f61f
+print/true in a dead #if operand is no undef-true warning #996ec0467cd450fb	916f2826c296700e
+compile/empty character constants in unused macro bodies #1259581ad1e0c715	4e9f8ca12b9e0c37
+case/empty character constants in unused macro bodies #1259581ad1e0c715	4e9f8ca12b9e0c37
+print/empty character constants in unused macro bodies #1259581ad1e0c715	3e18138e9763dba7
+compile/__VA_OPT__ as a macro name #3c4a729b00b815bf	f4121c008c6156a1
+case/__VA_OPT__ as a macro name #3c4a729b00b815bf	f4121c008c6156a1
+print/__VA_OPT__ as a macro name #3c4a729b00b815bf	3e18138e9763dba7
+compile/__VA_OPT__ undefined #15a2c6e48dcb9107	09f7df1b4c09cc77
+case/__VA_OPT__ undefined #15a2c6e48dcb9107	09f7df1b4c09cc77
+print/__VA_OPT__ undefined #15a2c6e48dcb9107	3e18138e9763dba7
+compile/expansion to defined can be disabled #78da7107d6f6658c	5b912a98618a148c
+case/expansion to defined can be disabled #78da7107d6f6658c	5b912a98618a148c
+print/expansion to defined can be disabled #78da7107d6f6658c	215b3819258f45d0
+compile/undef-true becomes an error under -Werror #c557053ff6a07617	889faa51cc0bd5e7
+case/undef-true becomes an error under -Werror #c557053ff6a07617	889faa51cc0bd5e7
+print/undef-true becomes an error under -Werror #c557053ff6a07617	3e18138e9763dba7

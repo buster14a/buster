@@ -18513,6 +18513,12 @@ static uint32_t check_driver_tape_quiet(const PPOptions* options)
         {
             bits |= check_diagnostic_may_report(options, NULL, families[i].id, false, false) ? 0u : families[i].bit;
         }
+        // The preprocessor's four default warnings (#4744), by the same command-line reading (pp_tape_quiet_warnings).
+        const uint32_t pp_quiet = pp_tape_quiet_warnings(options);
+        bits |= (pp_quiet & BUSTER_PP_TAPE_QUIET_EXPANSION_TO_DEFINED) != 0 ? BUSTER_C_TAPE_QUIET_EXPANSION_TO_DEFINED : 0u;
+        bits |= (pp_quiet & BUSTER_PP_TAPE_QUIET_UNDEF_TRUE) != 0 ? BUSTER_C_TAPE_QUIET_UNDEF_TRUE : 0u;
+        bits |= (pp_quiet & BUSTER_PP_TAPE_QUIET_INVALID_PP_TOKEN) != 0 ? BUSTER_C_TAPE_QUIET_INVALID_PP_TOKEN : 0u;
+        bits |= (pp_quiet & BUSTER_PP_TAPE_QUIET_VARIADIC_MACROS) != 0 ? BUSTER_C_TAPE_QUIET_VARIADIC_MACROS : 0u;
     }
     return bits;
 }
