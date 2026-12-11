@@ -3878,6 +3878,12 @@
           "}\n",
     },
     {
+        .name = "an asm goto within a cleanup's scope (#4247): both edges, and returns, break and continue past it",
+        .argument = 5,
+        .expected = INT64_C(2233444556),
+        .source_path = "tests/tape/inline-assembly/cleanup-goto.c",
+    },
+    {
         .name = "inline assembly: system calls, atomics and the thread pointer",
         .argument = 5,
         .expected = 607175292,

@@ -2663,6 +2663,21 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "an asm goto under a cleanup",
     },
     {
+        .name = "an asm goto into a cleanup's scope (#4247)",
+        .source = "static void done(long* p) { (void)p; }\nlong run(long x)\n{\n    __asm__ goto(\"jmp %l0\" : : : : in);\n    {\n        long k __attribute__((cleanup(done))) = x;\n    in:\n        return k;\n    }\n}\n",
+        .reason = "a goto or a label in a cleanup variable's scope",
+    },
+    {
+        .name = "an asm goto past a cleanup begun after it (#4247)",
+        .source = "static void done(long* p) { (void)p; }\nlong run(long x)\n{\n    {\n        long k __attribute__((cleanup(done))) = x;\n        __asm__ goto(\"jmp %l0\" : : : : in);\n        long m __attribute__((cleanup(done))) = x;\n    in:\n        return k + m;\n    }\n}\n",
+        .reason = "an asm goto under a cleanup",
+    },
+    {
+        .name = "an asm goto back to a label in a cleanup's scope (#4247)",
+        .source = "static void done(long* p) { (void)p; }\nlong run(long x)\n{\n    {\n        long k __attribute__((cleanup(done))) = x;\n    in:\n        __asm__ goto(\"jmp %l[in]\" : : : : in);\n        return k;\n    }\n}\n",
+        .reason = "a goto or a label in a cleanup variable's scope",
+    },
+    {
         .name = "an alias of a name the unit only declares",
         .source = "extern long elsewhere(long);\nextern __typeof(elsewhere) here __attribute__((alias(\"elsewhere\")));\nlong run(long x)\n{\n    return x;\n}\n",
     },

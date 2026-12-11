@@ -39,7 +39,8 @@
 // operand whose type its place doesn't hold (a general register's 1, 2, 4 or 8 bytes; an XMM register's float or double;
 // an MMX register's 4 or 8 bytes; the x87's float, double or long double); a constant out of its letter's range or a
 // symbol's address as one; two operands of one fixed register; a clobber of rsp or rbp; a register variable of a
-// register the path doesn't name; an asm goto under a cleanup; and every template the assembler refuses
+// register the path doesn't name; an asm goto whose label leaves or enters a cleanup's scope (c_tape_cleanup.c
+// validates the edge at the label, #4247); and every template the assembler refuses
 // or whose code isn't the function's own bytes (c_tape_assemble's reasons: sections, data relocations, named
 // labels, other symbols).
 
@@ -1449,6 +1450,9 @@ static bool tape_asm_blank(TapeCC* cc, const TapeAsm* statement)
     return blank;
 }
 
+// An asm goto's edge under a cleanup (c_tape_cleanup.c, included after this file).
+static void tape_cc_asm_cleanup_edge(TapeCC* cc, TapeLabel* label);
+
 // The asm statement at the current token (`asm`), to the token after its `)`.
 static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
 {
@@ -1545,12 +1549,8 @@ static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
         }
         leading = leading && (operand->in_place || !stored) && operand->kind != TAPE_ASM_FLAG;
     }
-    if (ok && is_goto && cc->cleanups != NULL)
-    {
-        // A way out would leave a cleanup's scope.
-        tape_cc_bail(cc, "an asm goto under a cleanup");
-        ok = false;
-    }
+    // An asm goto under a cleanup records each label's edge in the stub loop below, validated at the label
+    // (c_tape_cleanup.c, #4247): within the scope it stays, out of it or into it the unit leaves there.
     if (ok)
     {
         ok = tape_asm_place(cc, &statement);
@@ -1625,7 +1625,12 @@ static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
                         }
                     }
                     TapeLabel* const label = tape_cc_label(cc, statement.labels[l]);
-                    if (label->offset != 0)
+                    tape_cc_asm_cleanup_edge(cc, label);
+                    if (cc->bail != NULL)
+                    {
+                        break;
+                    }
+                    else if (label->offset != 0)
                     {
                         tape_cc_jump_back(cc, label->offset);
                     }

@@ -161,6 +161,26 @@ small:
     return r * 2;
 }
 
+// asm goto under a cleanup (#4247): either way the label stays in the variable's scope, and the cleanup runs
+// where the scope is left, on the fallthrough and on the label edge alike.
+static unsigned long cleanup_count;
+static void cleanup_hit(long *p) { cleanup_count = cleanup_count * 10 + (unsigned long)*p; }
+
+static long cleanup_goto(long x)
+{
+    const unsigned long before = cleanup_count;
+    long total = 0;
+    for (long i = 0; i < 2; i++) {
+        long parity = (x + i) & 1;
+        { long k __attribute__((cleanup(cleanup_hit))) = 2;
+          __asm__ goto("testq %0, %0; je %l[in]" : : "r"(parity) : "cc" : in);
+          total += 10;
+          break;
+in:       total += 20; }
+    }
+    return total * 1000 + (long)(cleanup_count - before);
+}
+
 // Compiler barriers: no code, and their operands as they were.
 static long barriers(long x)
 {
@@ -209,8 +229,8 @@ int main(void)
     for (long x = -4; x < 12; x += 3)
     {
         long through = x * 7;
-        printf("%ld: %ld %ld %ld %ld %ld %ld %ld %ld %ld %d %d %ld %ld %ld %ld\n", x, modifiers(x), fixed(x), variable(x), memory(x, &through), constants(x),
-               flags(x), labels(x), vectors(x), x87(x), sign((int)x), bumped((int)x), barriers(x), aliases(x), aligned(x), dialect(x));
+        printf("%ld: %ld %ld %ld %ld %ld %ld %ld %ld %ld %d %d %ld %ld %ld %ld %ld\n", x, modifiers(x), fixed(x), variable(x), memory(x, &through), constants(x),
+               flags(x), labels(x), vectors(x), x87(x), sign((int)x), bumped((int)x), barriers(x), aliases(x), aligned(x), dialect(x), cleanup_goto(x));
     }
     return 0;
 }

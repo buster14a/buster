@@ -10071,6 +10071,7 @@ static TapeControl* tape_cc_control_push(TapeCC* cc, uint32_t kind)
     control->undo_mark = cc->undo_count;
     control->locals_mark = (uint32_t)cc->locals;
     control->enumerated = 0;
+    control->serial = ++cc->control_serial;
 #if BUSTER_TAPE_DWARF
     control->place = 0;
 #endif
@@ -14364,6 +14365,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                     }
                     else
                     {
+                        label->jumps += 1;
                         label->fixups = tape_cc_jump(cc, label->fixups);
                     }
                 }
@@ -14390,6 +14392,9 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                     {
                         tape_cc_bail(cc, "a label defined twice");
                     }
+                    label->depth = cc->control_count;
+                    label->serial = cc->control_count != 0 ? cc->controls[cc->control_count - 1u].serial : 0u;
+                    tape_cc_cleanup_edges(cc, label);
                     label->offset = tape_cc_here(cc);
                     tape_cc_patch_chain(cc, label->fixups, label->offset);
                     label->fixups = 0;
