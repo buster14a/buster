@@ -548,6 +548,7 @@ static void wf_emit_bitfield_store_cold(WfEngine* eng, WfVal lhs, uint8_t val_re
 // 2b. Native 128-bit Integer (__int128 / unsigned __int128) Cold Codegen
 // ---------------------------------------------------------------------------
 
+BUSTER_WF_PRESERVE_WARM static WfVal wf_emit_scalar_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
 BUSTER_WF_PRESERVE_WARM static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
 
 BUSTER_WF_PRESERVE_COLD
@@ -622,7 +623,7 @@ static WfVal wf_emit_i128_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, u
         const bool suns = (src_ty & BUSTER_WF_TY_UNSIGNED) != 0u || (src_ty & BUSTER_WF_TY_PTR_MASK) != 0u || wf_ty_is_bool(src_ty);
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, WF_REG_RAX, 0u, 0u, 0u, 0));
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, WF_REG_RDX, 0u, 0u, 0u, 0));
-        const WfVal s64 = wf_emit_cast_cold(eng, src, wf_ty_scalar(3u, suns), WF_REG_RAX);
+        const WfVal s64 = wf_emit_scalar_cast_cold(eng, src, wf_ty_scalar(3u, suns), WF_REG_RAX);
         wf_emit_load_lval(eng, s64, WF_REG_RAX);
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot));
         if (suns)
@@ -1024,8 +1025,10 @@ static WfVal wf_emit_ldouble_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty
     if (wf_ty_is_ldouble(dst_ty) && wf_ty_is_ldouble(src_ty)) return src;
     if (wf_ty_is_ldouble(dst_ty))
     {
-        // Convert scalar (int/float/double) -> double -> 80-bit x87 long double on stack!
-        const WfVal d64 = wf_emit_cast_cold(eng, src, wf_ty_float(true), WF_REG_RAX);
+        // Convert scalar/i128 -> double -> 80-bit x87 long double on stack!
+        const WfVal d64 = wf_ty_is_i128(src_ty)
+                              ? wf_emit_i128_cast_cold(eng, src, wf_ty_float(true), WF_REG_RAX)
+                              : wf_emit_scalar_cast_cold(eng, src, wf_ty_float(true), WF_REG_RAX);
         wf_emit_load_lval(eng, d64, WF_REG_RAX);
         eng->fn_next_slot -= 8;
         const int32_t tmp8 = eng->fn_next_slot;
@@ -1049,7 +1052,8 @@ static WfVal wf_emit_ldouble_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, dst_reg, WF_REG_RBP, 0u, 0u, tmp8));
     const WfVal dval = wf_val_pack(dst_reg, 0u, wf_ty_float(true), 0);
     if (wf_ty_is_f64(dst_ty)) return dval;
-    return wf_emit_cast_cold(eng, dval, dst_ty, dst_reg);
+    if (wf_ty_is_i128(dst_ty)) return wf_emit_i128_cast_cold(eng, dval, dst_ty, dst_reg);
+    return wf_emit_scalar_cast_cold(eng, dval, dst_ty, dst_reg);
 }
 
 BUSTER_WF_PRESERVE_COLD
@@ -1144,6 +1148,25 @@ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_
     if (wf_ty_is_i128(dst_ty) || wf_ty_is_i128(src_ty))
     {
         return wf_emit_i128_cast_cold(eng, src, dst_ty, dst_reg);
+    }
+    return wf_emit_scalar_cast_cold(eng, src, dst_ty, dst_reg);
+}
+
+BUSTER_WF_PRESERVE_WARM
+static WfVal wf_emit_scalar_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg)
+{
+    const uint32_t src_ty = wf_ty_strip_bitfield(wf_val_type(src));
+    if ((dst_ty & BUSTER_WF_TY_VOID) != 0u && (dst_ty & BUSTER_WF_TY_PTR_MASK) == 0u)
+    {
+        return wf_val_pack(dst_reg, 0u, wf_ty_void(), 0);
+    }
+    if ((dst_ty & BUSTER_WF_TY_STRUCT) != 0u && (dst_ty & BUSTER_WF_TY_PTR_MASK) == 0u)
+    {
+        if (wf_ty_is_vector(eng, dst_ty))
+        {
+            return wf_val_pack(wf_val_reg(src), (uint32_t)(src & 0xf0u), dst_ty, wf_val_disp(src));
+        }
+        return src;
     }
 
     // Constant folding for integer -> integer / _Bool casts!

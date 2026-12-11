@@ -1241,7 +1241,8 @@ struct WfEngine
     // Pinned 16 KB L1D SoA MicroOp ring starting at offset +0x40 (1-byte disp8!) + L1D expr/control frames
     uint32_t mop_lo[BUSTER_WF_MOP_RING_CAP + 16u] __attribute__((aligned(64)));
     uint32_t mop_hi[BUSTER_WF_MOP_RING_CAP + 16u] __attribute__((aligned(64)));
-    WfExprFrame expr_frames[8] __attribute__((aligned(64)));
+#define BUSTER_WF_MAX_EXPR_DEPTH 32u
+    WfExprFrame expr_frames[BUSTER_WF_MAX_EXPR_DEPTH] __attribute__((aligned(64)));
     uint32_t addr_taken_ids[64];
     uint32_t param_ids[6];
     uint32_t param_types[6];

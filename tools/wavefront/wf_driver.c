@@ -255,7 +255,7 @@ static int wf_run_oracle_test(void)
     fwrite(harness_src, 1u, sizeof(harness_src) - 1u, f);
     fclose(f);
 
-    WfEngine eng;
+    static WfEngine eng;
     if (!wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES))
     {
         fprintf(stderr, "wf_engine_init failed\n");
@@ -765,6 +765,7 @@ static int wf_generate_sqlite_1x_corpus(const char* out_path, uint64_t target_by
 
 int main(int argc, char** argv)
 {
+    static WfEngine eng;
     if (argc >= 2 && strcmp(argv[1], "--test") == 0)
     {
         return wf_run_oracle_test();
@@ -800,7 +801,6 @@ int main(int argc, char** argv)
         const char* const in_path = argv[2];
         const char* const out_path = argv[3];
         const uint32_t reps = (uint32_t)strtoul(argv[4], NULL, 10);
-        WfEngine eng;
         if (!wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES))
         {
             return 1;
@@ -825,7 +825,6 @@ int main(int argc, char** argv)
     {
         const uint32_t reps = (uint32_t)strtoul(argv[2], NULL, 10);
         const char* const in_path = argv[3];
-        WfEngine eng;
         if (!wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES)) return 1;
         for (int i = 4; i < argc; i += 1)
         {
@@ -884,7 +883,6 @@ int main(int argc, char** argv)
         const uint32_t reps = (uint32_t)strtoul(argv[2], NULL, 10);
         const char* const in_path = argv[3];
         const char* const out_path = argv[4];
-        WfEngine eng;
         if (!wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES)) return 1;
         for (int i = 5; i < argc; i += 1)
         {
@@ -965,7 +963,6 @@ int main(int argc, char** argv)
     if (argc >= 4 && strcmp(argv[1], "--bench-batch") == 0)
     {
         const uint32_t reps = (uint32_t)strtoul(argv[2], NULL, 10);
-        WfEngine eng;
         if (!wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES)) return 1;
         const char* files[2048];
         uint32_t file_count = 0u;
@@ -1089,7 +1086,6 @@ int main(int argc, char** argv)
 
     // GCC/Clang-compatible CLI: `buster-wf [-nostdinc] [-I...] [-D...] [-U...] [-include ...] -c input.c [-o output.o]`
     // Also supports multi-file single-process batch: `buster-wf [flags...] -c file1.c file2.c ...` (writes <basename>.o in CWD).
-    WfEngine eng;
     if (!wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES))
     {
         fprintf(stderr, "fatal error: wavefront engine init failed\n");
