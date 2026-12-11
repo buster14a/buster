@@ -77,7 +77,7 @@ static bool check_test_common_candidate(CheckCommonCandidate kind, CheckOp op)
         } break;
         case CHECK_COMMON_CANDIDATE_MASK:
         {
-            result = op == CHECK_OP_SIZEOF || op == CHECK_OP_ALIGNOF || op == CHECK_OP_CONDITIONAL ||
+            result = op == CHECK_OP_SIZEOF || op == CHECK_OP_ALIGNOF || op == CHECK_OP_SIZEOF_VLA || op == CHECK_OP_CONDITIONAL ||
                      op == CHECK_OP_LOGICAL_AND || op == CHECK_OP_LOGICAL_OR;
         } break;
         case CHECK_COMMON_CANDIDATE_DISCARD:

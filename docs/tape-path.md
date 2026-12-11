@@ -288,8 +288,9 @@ The path is opt-in because of these, each a place to extend it:
 - **Language.** It leaves a unit for: `_Complex`, a bit-field in a 64-bit unit, VLAs but a block's own (#4244),
   inline assembly but the templates musl's headers are written with and [the RAD Debugger's](#the-rad-debugger-3743)
   (`cpuid`, `xgetbv`), a vector operation or builtin it doesn't make, a statement expression with a loop but `do`, a
-  jump or a label in it, `typeof` of an expression after a type specifier in a cast or in a parameter's, a member's
-  or a `_Generic` association's type, `__auto_type` without an initializer or with more than one declarator (#4249),
+  jump or a label in it, `typeof` of an expression after a type specifier in a cast or in the member type of a
+  record declared before its definition, naming an earlier parameter in a parameter's `typeof`,
+  `__auto_type` without an initializer or with more than one declarator (#4249),
   digraphs and trigraphs, a multi-character constant, a function whose result is a record that is a `long double`
   and nothing else, a transparent union but the typedef of a union of pointers, a record aligned past 16 bytes
   passed by value, and what `test-tape`'s refusals and the bail log
@@ -1953,10 +1954,18 @@ are read, and handed to them by its own token (`c_tape_typeof.c`):
   `cold`. Both matter: a first version that looked ahead of every declaration starting with a storage class or a
   qualifier (some 9,000 of `sqlite3.c`'s) cost +0.49 M instructions, and one whose specifier case the compiler inlined
   into `tape_cc_spec_token` made each call of it save two more registers (+0.39 M).
+- **In a parameter's or a `_Generic` association's type** (#4622): the declarator reader leaves at the parameter's
+  `typeof` as the specifier reader does at a declaration's, and `tape_cc_declaration` tests for it where its
+  declarator left, its tokens held while they are read as the specifiers' are; `tape_cc_typeof_retry_declarator` reads
+  that one ahead at its own token and the declarator again, the failed read's staged parameters put back by the
+  reader itself (`tape_cc_declarator_complex`'s checkpoint). A `_Generic` association's type is read ahead likewise,
+  in the scan that chooses and in the engine's read of each association again (`tape_cc_typeof_generic_type`). A
+  parameter's `typeof` naming an earlier parameter leaves: its binding is staged where the read ahead can't reach
+  it, and the outer binding it would resolve is clang's wrong object (`tape_cc_typeof_param_named`).
 - **What leaves**, with its reason: a `typeof` of an expression after specifiers in a cast but `const`, `volatile`
   and `restrict` (`(const typeof(e))` is read ahead since #4622, as many qualifiers as the frame's two offset bits
   hold: two in a cast, one in `sizeof`; `tape_cc_typeof_qualified`, reached by one bitwise test of the type name's
-  first two tokens), in a parameter's or a `_Generic` association's type, inside a `typeof`'s type name in an
+  first two tokens), inside a `typeof`'s type name in an
   expression's frame (`(typeof(typeof(e)*))`), or inside a declaration's specifiers whose record or enum was declared
   before its definition (its tag isn't the failed read's to unbind); `__auto_type` without an initializer, after
   `_Atomic` (#4246), with a nullability qualifier (which the path doesn't read anywhere), with more than one declarator

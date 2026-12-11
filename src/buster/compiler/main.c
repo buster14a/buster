@@ -133,6 +133,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 
 // CPU architecture dependent includes
@@ -2883,6 +2884,20 @@ void* __wrap___deregister_frame_info(const void* begin)
 int main(int argc, char** argv)
 {
     int result;
+#if defined(RLIMIT_STACK)
+    // Lane 0 runs on this thread (lane.c), and a unity unit's checker phases below it take more than an 8 MB
+    // soft limit leaves under the sanitizers: raise the soft limit toward 32 MB where the hard one allows.
+    // Best effort: the lanes' own threads carry their stacks already (BUSTER_LANE_STACK_BYTES).
+    {
+        struct rlimit stack;
+        if (getrlimit(RLIMIT_STACK, &stack) == 0 && stack.rlim_cur != RLIM_INFINITY &&
+            stack.rlim_cur < (rlim_t)32 * 1024 * 1024)
+        {
+            stack.rlim_cur = stack.rlim_max == RLIM_INFINITY || stack.rlim_max >= (rlim_t)32 * 1024 * 1024 ? (rlim_t)32 * 1024 * 1024 : stack.rlim_max;
+            (void)setrlimit(RLIMIT_STACK, &stack);
+        }
+    }
+#endif
 #if BUSTER_FUZZ_AVAILABLE
     // The no-main engine takes over before normal command dispatch. Keep its
     // signal handlers, argument parsing, crash artifacts and replay protocol.
