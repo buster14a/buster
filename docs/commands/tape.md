@@ -582,6 +582,16 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   build calls: of a `float`, a `double` and a `long double`, of a NaN made
   at run time, an infinity and plain values, as a condition, as a value,
   negated, in `&&`, `||` and `?:`, and under a value waiting in a register.
+  Two are #4253's: `__builtin_clear_padding`'s bytes dumped after a fill of
+  `0xff` (holes, trailing padding, named and unnamed bit-fields, a zero-width
+  separator, unions whose members cover each other's padding, a packed
+  record, nested records, an array of 3000 through the loop and small ones
+  unrolled, an enum, a vector, a complex, a volatile
+  record and a `long double`'s tail), and `__builtin_addressof`'s (a
+  dereference, a member, an array's pointer to itself, a decayed parameter
+  array, a function and its dereference, a string literal, a compound
+  literal, a volatile and a void dereference, under `-w` for
+  the last one's warning).
   One is what `-w` turns off, with one vector type under two typedefs. The
   programs are compiled with `-w`, as the RAD Debugger's units are, and
   this one has the three warnings [the checks let pass there](#strictness-3820):
@@ -1405,11 +1415,27 @@ catalog number. A plain compile without one runs none of it:
   doesn't make it ("unsupported"). Clang wants the level as an integer constant expression (#4252: the call's scan,
   `tape_cc_ice_scan`), so a level the path folds to 0 that isn't one, `(0, 0)`, leaves, as does a frame's address
   in a static initializer.
+- **Addressof and clear_padding** (#4253): `__builtin_addressof(e)` is `&e` as the operator takes it
+  (`tape_cc_builtin_addressof`): its operand's place, not its value, made a pointer to the operand's type as
+  written (an array's not decayed), of a dereferenced pointer, a member, a function or a void pointer's
+  dereference (which leaves where `-Wvoid-ptr-dereference` may print). A bit-field's, a register variable's, a
+  vector element's (marked on the element's value, `BUSTER_TAPE_VALUE_VECTOR_ELEMENT`) and a temporary's leave,
+  as clang's errors do; a packed member's is its packed view's address, and leaves for its warning where that
+  may print. `__builtin_clear_padding(p)` (`tape_cc_builtin_clear_padding`) zeroes the padding bits of `*p`:
+  the intervals its members' scalars, bit-fields and vectors hold are walked from the layouts
+  `c_tape_types.c` made (`tape_cc_padding_walk` over `TapeCC.members`), merged, and the complement's runs and
+  partial bytes are stored (`and` with the held bits where a byte is part held), an array's elements by their
+  element's runs, unrolled or in one loop. Its argument must be a pointer as written to a complete,
+  not-const, non-function type with no flexible or variable array in it, and the walk past its room (nesting,
+  intervals, stores) leaves: each is clang's error or the full pipeline's, which says it. An array its
+  declarator's parentheses spell (`struct S (a)[2]`) the path can't tell from a plain one, its types keeping
+  no sugar outside `-g`, and clears where clang leaves its padding: the one shape known to differ.
 
 **What a call is**: a const builtin's unused value is `-Wunused-value` ("ignoring return value of function declared
 with const attribute"), in a statement, a comma's left operand or a for's third clause. `tape_builtin_calls` marks
 the path's const builtins as pure (the quiet comparisons and the thread pointer too), the new ones and the old (`__builtin_expect`, the infinities and NaNs, the bit
-builtins, `__builtin_isnan`), as clang's catalog has them. The fences and the overflow builtins have effects. A
+builtins, `__builtin_isnan`), as clang's catalog has them. The fences, the overflow builtins and
+`__builtin_clear_padding` have effects. A
 builtin's name is bound with an unsupported type, so that `sizeof`, `typeof` or `_Generic` of one that isn't called
 (clang's error: "builtin functions must be directly called") leaves; a call's value has its own type.
 
@@ -1457,7 +1483,7 @@ statement but a return, and every other `[[...]]`.
   (#3820) change.
 - `__builtin_fpclassify`, which evaluates only the selected class's argument.
 - `__builtin_verbose_trap` (its strings must be constant), `__builtin_expect_with_probability` (clang folds a const
-  global's probability), `__builtin_clzg` and `ctzg` (a bit-field's or an enum's promotion), `__builtin_clear_padding`,
+  global's probability), `__builtin_clzg` and `ctzg` (a bit-field's or an enum's promotion),
   and the classification of a `long double` (the x87 encodings).
 - An alignment from a const object's initializer, which the path doesn't keep (`tests/checker/align/0043.c`).
 - Cleanup, ten units of `tests/`: a goto or a label in its scope (four), a for statement's first clause (two), a

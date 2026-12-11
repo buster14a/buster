@@ -1056,7 +1056,7 @@ static __attribute__((noinline, cold)) bool tape_cc_vector_index(TapeCC* cc, Tap
         a->disp = (int32_t)disp;
         // (An element of a const vector is const as an array's is: its read is a const object's read above.)
         a->type = qualifiers != 0 ? tape_cc_qualify(cc, element, qualifiers) : element;
-        a->flags = (uint8_t)(const_derived ? BUSTER_TAPE_VALUE_CONST_DERIVED : 0u);
+        a->flags = (uint8_t)((const_derived ? BUSTER_TAPE_VALUE_CONST_DERIVED : 0u) | BUSTER_TAPE_VALUE_VECTOR_ELEMENT);
     }
     else
     {
@@ -1068,7 +1068,7 @@ static __attribute__((noinline, cold)) bool tape_cc_vector_index(TapeCC* cc, Tap
         cc->gp_free &= ~(1u << base);
         tape_cc_arith_reg(cc, i, ci, TAPE_CLASS_I64);
         const uint32_t scale = size == 1u ? 0u : (size == 2u ? 1u : (size == 4u ? 2u : 3u));
-        *a = (TapeValue){ .type = element, .kind = TAPE_VALUE_IND, .reg = (uint8_t)base, .index = (uint8_t)(BUSTER_TAPE_INDEX_PRESENT | (scale << 4) | i->reg) };
+        *a = (TapeValue){ .type = element, .kind = TAPE_VALUE_IND, .reg = (uint8_t)base, .flags = BUSTER_TAPE_VALUE_VECTOR_ELEMENT, .index = (uint8_t)(BUSTER_TAPE_INDEX_PRESENT | (scale << 4) | i->reg) };
     }
     i->kind = TAPE_VALUE_VOID;
     return true;

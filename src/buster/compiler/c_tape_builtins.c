@@ -14,6 +14,8 @@
 //   fences           __atomic_thread_fence and __atomic_signal_fence, and their __c11_ names
 //   alignment        __builtin_align_up, align_down and is_aligned
 //   overflow         __builtin_add_overflow, sub and mul, and the typed ones, __builtin_sadd_overflow to umulll
+//   addressof        __builtin_addressof: & of its operand as the operator takes it
+//   clear_padding    __builtin_clear_padding: zeroes the padding bytes and bits of the object a pointer names
 //   library          __builtin_X of a library function X (memset, strlen, sqrt, printf): a call of X, checked as X's
 //                    (tape_cc_builtin_library, in c_tape_cc.c beside the library declarations' checks, #4253)
 //   the bootstrap's  clrsb, clrsbl, clrsbll, cpu_supports, elementwise_max, _min, _clzg, _popcount, _fshl and _fshr of integer
@@ -47,6 +49,7 @@
 #define TAPE_BUILTIN_LATE_UNPREDICTABLE 0xff02u
 
 static uint32_t tape_cc_builtin_library(TapeCC* cc, uint32_t ident);
+static uint32_t tape_cc_address_packed(TapeCC* cc, TapeValue* v);
 
 // An x86 builtin bound by its row (#4252, tape_cc_x86_bind): TAPE_BUILTIN_ROW + its place among the unit's, with
 // TAPE_BUILTIN_ROW_PURE where clang's record of it says const or pure. Below the library builtins' numbers, which a
@@ -248,6 +251,8 @@ static bool tape_builtin_late_taken(uint32_t id)
         case CBUILTIN_ISLESSEQUAL:
         case CBUILTIN_ISLESSGREATER:
         case CBUILTIN_ISUNORDERED:
+        case CBUILTIN_ADDRESSOF:
+        case CBUILTIN_CLEAR_PADDING:
         case CBUILTIN_FRAME_ADDRESS:
         case CBUILTIN_RETURN_ADDRESS:
         case TAPE_BUILTIN_LATE_THREAD_POINTER:
@@ -430,9 +435,9 @@ static inline uint32_t tape_builtin_calls(uint32_t builtin)
                            id == CBUILTIN_C11_ATOMIC_SIGNAL_FENCE;
         const bool overflow = id == CBUILTIN_ADD_OVERFLOW || id == CBUILTIN_SUB_OVERFLOW || id == CBUILTIN_MUL_OVERFLOW || id == CBUILTIN_UMULL_OVERFLOW ||
                               (id >= CBUILTIN_SADD_OVERFLOW && id <= CBUILTIN_UMULLL_OVERFLOW);
-        // (The frame's addresses, the debug trap and the nontemporal store are neither const nor pure to clang; the
-        // thread pointer and __builtin_unpredictable are const.)
-        const bool machine = id == CBUILTIN_FRAME_ADDRESS || id == CBUILTIN_RETURN_ADDRESS || id == TAPE_BUILTIN_LATE_DEBUGTRAP || id == CBUILTIN_NONTEMPORAL_STORE;
+        // (The frame's addresses, the debug trap, the nontemporal store and clear_padding are neither const nor pure
+        // to clang; the thread pointer and __builtin_unpredictable are const.)
+        const bool machine = id == CBUILTIN_FRAME_ADDRESS || id == CBUILTIN_RETURN_ADDRESS || id == TAPE_BUILTIN_LATE_DEBUGTRAP || id == CBUILTIN_NONTEMPORAL_STORE || id == CBUILTIN_CLEAR_PADDING;
         calls = fence || overflow || machine ? 0u : BUSTER_TAPE_CALL_PURE;
     }
     return calls;
@@ -1612,6 +1617,508 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_cpu_supports(Ta
     return result;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// __builtin_addressof and __builtin_clear_padding (#4253).
+
+// __builtin_addressof(e): &e, as the operator takes it, of an lvalue or a function designator. Its operand is
+// not evaluated as a value: the argument left the object's place, which tape_cc_address makes a pointer of, to
+// the operand's type as written (an array's not decayed). What clang refuses leaves before the full pipeline
+// says it: a bit-field's, a register variable's (tape_cc_address's refusals), a vector element's, and what is no
+// object (a temporary's place, tape_cc_address's too). A packed member's address is its packed view's, as &'s
+// is, and the call's packed check then leaves for its warning where that may print. A void pointer's
+// dereference warns (-Wvoid-ptr-dereference) where that may print, and is a void pointer's under -w. Its shape
+// is an address's (BUSTER_TAPE_LAST_ADDRESS), as &'s is, where the address is known not null.
+static TapeValue tape_cc_builtin_addressof(TapeCC* cc, TapeValue* args, uint32_t argc)
+{
+    TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
+    if (argc != 1u)
+    {
+        tape_cc_bail(cc, "__builtin_addressof without its one argument");
+    }
+    else
+    {
+        TapeValue* const v = args;
+        if (__builtin_expect((v->flags & BUSTER_TAPE_VALUE_VECTOR_ELEMENT) != 0, 0))
+        {
+            tape_cc_bail(cc, "the address of a vector element");
+        }
+        else if (tape_cc_class(cc, v->type) == TAPE_CLASS_VOID && ((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) != 0)
+        {
+            tape_cc_bail_warning(cc, "an object of type void, a void pointer's dereference (-Wvoid-ptr-dereference)");
+        }
+        if (__builtin_expect((v->flags & (BUSTER_TAPE_VALUE_OWN_CONST | BUSTER_TAPE_VALUE_TEMPORARY)) != 0, 0) &&
+            ((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) != 0)
+        {
+            if ((v->flags & BUSTER_TAPE_VALUE_TEMPORARY) != 0)
+            {
+                tape_cc_bail(cc, "the address of something that isn't an object");
+            }
+            else if ((tape_cc_own_qualifiers(v->type) & BUSTER_TAPE_QUALIFIER_CONST) == 0)
+            {
+                tape_cc_bail(cc, "the address of a pointer that is const itself, but a cast's operand");
+            }
+        }
+        const bool element = v->kind == TAPE_VALUE_IND && v->index != 0;
+        const bool symbol = v->kind == TAPE_VALUE_GLOBAL || v->kind == TAPE_VALUE_GLOBAL_GOT || (v->kind == TAPE_VALUE_IND && v->sym != 0);
+        const bool weak = symbol && (cc->compiled->syms[v->sym].flags & BUSTER_TAPE_SYM_WEAK) != 0;
+        if (__builtin_expect(cc->packed_records != 0, 0) && tape_cc_value_same(v, &cc->misaligned))
+        {
+            (void)tape_cc_address_packed(cc, v);
+        }
+        tape_cc_address(cc, v);
+        result = *v;
+        v->kind = TAPE_VALUE_VOID;
+        cc->last |= (uint32_t)(!element && !weak) * BUSTER_TAPE_LAST_ADDRESS;
+    }
+    return result;
+}
+
+// __builtin_clear_padding(p): zeroes the padding bits of `*p`, as clang's PaddingClearer finds them: the bits
+// no scalar, bit-field or vector of the object holds (an unnamed bit-field's among them, a union's bits none of
+// its members holds, a long double's last 48), walked over the record layouts c_tape_types.c made. An array's
+// elements are cleared by their element's runs, unrolled or in one loop over their bytes. Its argument is a
+// pointer as written (an array as written is clang's error), to a complete type that isn't const, is no
+// function and has no flexible or variable array in it: each refusal leaves for the full pipeline's error.
+// Past the walk's room (nesting, intervals, stores) the unit leaves as well.
+
+typedef struct TapePaddingBits TapePaddingBits;
+struct TapePaddingBits
+{
+    uint64_t first;
+    uint64_t last;
+};
+
+typedef struct TapePaddingRun TapePaddingRun;
+struct TapePaddingRun
+{
+    uint32_t offset;    // the byte in the element
+    uint32_t count;     // a zero run's bytes; 0, with `mask`, for one byte held in part
+    uint32_t mask;      // a partial byte's held bits
+};
+
+typedef struct TapePaddingFrame TapePaddingFrame;
+struct TapePaddingFrame
+{
+    uint64_t offset;    // the frame type's first bit in the element
+    uint32_t type;
+    uint32_t index;     // the next member, or array element, to walk
+};
+
+#define BUSTER_TAPE_PADDING_FRAMES 128u
+#define BUSTER_TAPE_PADDING_BITS   16384u
+#define BUSTER_TAPE_PADDING_STORES 2048u
+
+// The bits a scalar of `cls` holds, as clang's PaddingClearer counts them: a long double's 80 and a complex
+// long double's twice that, any other's its size in bits.
+static uint64_t tape_cc_padding_occupied(const TapeCC* cc, uint32_t type, uint32_t cls)
+{
+    const uint64_t bits = cls == TAPE_CLASS_F80 ? 80 : cls == TAPE_CLASS_CF80 ? 160 : (uint64_t)tape_cc_size(cc, type) * 8u;
+    return bits;
+}
+
+// One more interval [first, last) in `*bits` (grown in the arena past `*capacity`, to the cap), true where it fits.
+static bool tape_cc_padding_add(TapeCC* cc, TapePaddingBits** bits, uint32_t* capacity, uint32_t* count, uint64_t first, uint64_t last)
+{
+    bool ok = true;
+    if (last > first && *count == *capacity)
+    {
+        const uint32_t room = *capacity * 2u;
+        TapePaddingBits* const grown = room <= BUSTER_TAPE_PADDING_BITS ? tape_arena_bump(cc->arena, (uint64_t)room * sizeof(**bits), 8u) : NULL;
+        ok = grown != NULL;
+        if (ok)
+        {
+            memcpy(grown, *bits, (uint64_t)*count * sizeof(*grown));
+            *bits = grown;
+            *capacity = room;
+        }
+    }
+    if (ok && last > first)
+    {
+        (*bits)[*count] = (TapePaddingBits){ .first = first, .last = last };
+        *count += 1u;
+    }
+    return ok;
+}
+
+// The occupied bit intervals of one element of `type`, by an explicit stack (no recursion): a scalar's and a
+// vector's bits whole (a bool vector's its elements' bits, one each, where its size says so), a bit-field's its
+// width at its storage, a record's and union's its members' (an unnamed bit-field is no member, and its bits
+// are padding), an array's its elements'. `*bits` the intervals in the arena; the count returned.
+static uint32_t tape_cc_padding_walk(TapeCC* cc, uint32_t type, TapePaddingBits** bits)
+{
+    TapePaddingFrame frames[BUSTER_TAPE_PADDING_FRAMES];
+    uint32_t capacity = 128u;
+    uint32_t count = 0u;
+    uint32_t depth = 1u;
+    TapePaddingBits* intervals = tape_arena_bump(cc->arena, (uint64_t)capacity * sizeof(*intervals), 8u);
+    frames[0] = (TapePaddingFrame){ .offset = 0, .type = type };
+    if (intervals == NULL)
+    {
+        tape_cc_bail(cc, "a __builtin_clear_padding whose padding the path doesn't walk");
+    }
+    while (depth != 0 && cc->bail == NULL)
+    {
+        TapePaddingFrame* const frame = frames + depth - 1u;
+        const uint32_t cls = tape_cc_class(cc, frame->type);
+        const TapeType* const record = cc->types + (frame->type >> BUSTER_TAPE_TYPE_SHIFT);
+        bool walked = true;
+        if (tape_class_in(cls, BUSTER_TAPE_CLASSES_TRUTH))
+        {
+            walked = tape_cc_padding_add(cc, &intervals, &capacity, &count, frame->offset,
+                                         frame->offset + tape_cc_padding_occupied(cc, frame->type, cls));
+            depth -= 1u;
+        }
+        else if (cls == TAPE_CLASS_ARRAY)
+        {
+            if ((record->flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0 || (record->marks & BUSTER_TAPE_MARK_VARIABLE) != 0)
+            {
+                tape_cc_bail(cc, "a __builtin_clear_padding of a flexible or variable array");
+            }
+            else if (frame->index < record->count)
+            {
+                const uint64_t at = frame->offset + (uint64_t)frame->index * tape_cc_size(cc, record->inner) * 8u;
+                frame->index += 1u;
+                if (depth == BUSTER_TAPE_PADDING_FRAMES)
+                {
+                    tape_cc_bail(cc, "a __builtin_clear_padding of a type nested past the path's walk");
+                }
+                else
+                {
+                    frames[depth] = (TapePaddingFrame){ .offset = at, .type = record->inner };
+                    depth += 1u;
+                }
+            }
+            else
+            {
+                depth -= 1u;
+            }
+        }
+        else if (cls == TAPE_CLASS_RECORD)
+        {
+            if (record->kind == TAPE_TYPE_VECTOR)
+            {
+                const uint32_t element = record->inner;
+                const uint64_t bits = tape_cc_class(cc, element) == TAPE_CLASS_BOOL &&
+                                              (uint64_t)tape_cc_size(cc, frame->type) != (uint64_t)record->count * tape_cc_size(cc, element)
+                                          ? record->count
+                                          : (uint64_t)tape_cc_size(cc, frame->type) * 8u;
+                walked = tape_cc_padding_add(cc, &intervals, &capacity, &count, frame->offset, frame->offset + bits);
+                depth -= 1u;
+            }
+            else if (frame->index < record->count)
+            {
+                const TapeMember* const member = cc->members + record->first + frame->index;
+                frame->index += 1u;
+                if (tape_cc_class(cc, member->type) == TAPE_CLASS_BITFIELD)
+                {
+                    const TapeType* const field = cc->types + (member->type >> BUSTER_TAPE_TYPE_SHIFT);
+                    const uint64_t first = frame->offset + (uint64_t)member->offset * 8u + field->bit_offset;
+                    walked = tape_cc_padding_add(cc, &intervals, &capacity, &count, first, first + field->bit_width);
+                }
+                else if (depth == BUSTER_TAPE_PADDING_FRAMES)
+                {
+                    tape_cc_bail(cc, "a __builtin_clear_padding of a type nested past the path's walk");
+                }
+                else
+                {
+                    frames[depth] = (TapePaddingFrame){ .offset = frame->offset + (uint64_t)member->offset * 8u, .type = member->type };
+                    depth += 1u;
+                }
+            }
+            else
+            {
+                depth -= 1u;
+            }
+        }
+        else
+        {
+            tape_cc_bail(cc, "a __builtin_clear_padding whose padding the path doesn't walk");
+        }
+        if (!walked)
+        {
+            tape_cc_bail(cc, "a __builtin_clear_padding whose padding the path doesn't walk");
+        }
+    }
+    *bits = intervals;
+    return count;
+}
+
+// The intervals `bits` sorted and merged (overlapping and touching as one) in place, through `spare`: the count.
+static uint32_t tape_cc_padding_normalize(TapePaddingBits* bits, TapePaddingBits* spare, uint32_t count)
+{
+    TapePaddingBits* from = bits;
+    TapePaddingBits* to = spare;
+    for (uint32_t width = 1; width < count; width *= 2u)
+    {
+        for (uint32_t left = 0; left < count; left += 2u * width)
+        {
+            const uint32_t middle = left + width < count ? left + width : count;
+            const uint32_t end = middle + width < count ? middle + width : count;
+            uint32_t a = left;
+            uint32_t b = middle;
+            for (uint32_t k = left; k < end; k += 1u)
+            {
+                const bool take_a = a < middle && (b >= end || from[a].first <= from[b].first);
+                to[k] = take_a ? from[a] : from[b];
+                a += take_a;
+                b += !take_a;
+            }
+        }
+        TapePaddingBits* const swap = from;
+        from = to;
+        to = swap;
+    }
+    if (from != bits)
+    {
+        memcpy(bits, from, (uint64_t)count * sizeof(*bits));
+    }
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < count; i += 1u)
+    {
+        const bool merged = kept != 0 && bits[i].first <= bits[kept - 1u].last;
+        if (merged)
+        {
+            bits[kept - 1u].last = bits[i].last > bits[kept - 1u].last ? bits[i].last : bits[kept - 1u].last;
+        }
+        else
+        {
+            bits[kept] = bits[i];
+            kept += 1u;
+        }
+    }
+    return kept;
+}
+
+// The padding runs of an element of `elem_bits` bits from its merged intervals: zero runs, and the bytes an
+// interval holds in part as the mask of their held bits an AND keeps. `*runs` in the arena; the count returned.
+static uint32_t tape_cc_padding_entries(TapeCC* cc, const TapePaddingBits* bits, uint32_t count, uint64_t elem_bits, TapePaddingRun** runs)
+{
+    TapePaddingRun* const made = tape_arena_bump(cc->arena, (uint64_t)(2u * count + 2u) * sizeof(*made), 8u);
+    uint32_t entries = 0u;
+    uint64_t next = 0u;
+    uint32_t pending = UINT32_MAX;
+    uint32_t mask = 0u;
+    if (made == NULL)
+    {
+        tape_cc_bail(cc, "a __builtin_clear_padding whose padding the path doesn't walk");
+    }
+    for (uint32_t i = 0; cc->bail == NULL && i <= count; i += 1u)
+    {
+        const uint64_t a = i < count ? bits[i].first : elem_bits;
+        const uint64_t b = i < count ? bits[i].last : elem_bits;
+        const uint64_t byte = a / 8u;
+        if (pending != UINT32_MAX && pending < byte)
+        {
+            if (mask != 0xffu && made != NULL)
+            {
+                made[entries] = (TapePaddingRun){ .offset = pending, .mask = mask };
+                entries += 1u;
+            }
+            next = pending + 1u;
+            pending = UINT32_MAX;
+        }
+        if (pending == UINT32_MAX && next < byte)
+        {
+            if (made != NULL)
+            {
+                made[entries] = (TapePaddingRun){ .offset = (uint32_t)next, .count = (uint32_t)(byte - next) };
+                entries += 1u;
+            }
+            next = byte;
+        }
+        if (i < count)
+        {
+            const uint64_t final = (b - 1u) / 8u;
+            const uint32_t head = byte == final ? (uint32_t)(((1u << ((b - 1u) % 8u + 1u)) - 1u) & ~((1u << (a % 8u)) - 1u))
+                                                : (uint32_t)(0xffu & ~((1u << (a % 8u)) - 1u));
+            const uint32_t merged = (pending == byte ? mask : 0u) | head;
+            if (byte != final && merged != 0xffu && made != NULL)
+            {
+                made[entries] = (TapePaddingRun){ .offset = (uint32_t)byte, .mask = merged };
+                entries += 1u;
+            }
+            pending = (uint32_t)final;
+            mask = byte == final ? merged : (uint32_t)((1u << ((b - 1u) % 8u + 1u)) - 1u);
+            next = final + 1u;
+        }
+    }
+    *runs = made;
+    return entries;
+}
+
+// The stores one element's runs take, in the chunks tape_cc_padding_store writes them.
+static uint32_t tape_cc_padding_stores(const TapePaddingRun* runs, uint32_t count)
+{
+    uint32_t stores = 0u;
+    for (uint32_t i = 0; i < count; i += 1u)
+    {
+        uint32_t left = runs[i].count;
+        stores += left == 0 ? 1u : 0u;
+        while (left != 0)
+        {
+            const uint32_t step = left >= 8u ? 8u : (left >= 4u ? 4u : (left >= 2u ? 2u : 1u));
+            stores += 1u;
+            left -= step;
+        }
+    }
+    return stores;
+}
+
+// One run's stores at [base + index + at + offset] (`index` a register's place, or UINT32_MAX for none), under
+// no register the stores themselves want.
+static void tape_cc_padding_store(TapeCC* cc, uint32_t base, uint32_t index, const TapePaddingRun* run, uint32_t at)
+{
+    TapeValue place = { .type = BUSTER_TAPE_T_INT,
+                        .kind = TAPE_VALUE_IND,
+                        .reg = (uint8_t)base,
+                        .index = (uint8_t)(index == UINT32_MAX ? 0u : BUSTER_TAPE_INDEX_PRESENT | index),
+                        .disp = (int32_t)(at + run->offset) };
+    if (run->count == 0)
+    {
+        tape_x_alu_mi(cc, TAPE_ALU_AND, &place, (int32_t)run->mask, 1u);
+    }
+    else
+    {
+        uint32_t left = run->count;
+        while (left != 0)
+        {
+            const uint32_t step = left >= 8u ? 8u : (left >= 4u ? 4u : (left >= 2u ? 2u : 1u));
+            tape_x_mov_mi(cc, &place, 0, step);
+            place.disp += (int32_t)step;
+            left -= step;
+        }
+    }
+}
+
+static TapeValue tape_cc_builtin_clear_padding(TapeCC* cc, TapeValue* args, uint32_t argc)
+{
+    TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
+    if (argc != 1u)
+    {
+        tape_cc_bail(cc, "__builtin_clear_padding without its one argument");
+    }
+    else if (tape_cc_class(cc, args->type) != TAPE_CLASS_PTR)
+    {
+        tape_cc_bail(cc, "__builtin_clear_padding of something that isn't a pointer");
+    }
+    else
+    {
+        const uint32_t pointee = tape_cc_pointee(cc, args->type);
+        const uint32_t cls = tape_cc_class(cc, pointee);
+        const uint32_t size = tape_cc_size(cc, pointee);
+        if (cls == TAPE_CLASS_FUNCTION)
+        {
+            tape_cc_bail(cc, "__builtin_clear_padding of a pointer to a function");
+        }
+        else if (cls == TAPE_CLASS_VOID || ((cls == TAPE_CLASS_RECORD || cls == TAPE_CLASS_ARRAY) && !tape_cc_type_complete(cc, pointee)))
+        {
+            tape_cc_bail(cc, "__builtin_clear_padding of a pointer to an incomplete type");
+        }
+        else if ((tape_cc_own_qualifiers(pointee) & BUSTER_TAPE_QUALIFIER_CONST) != 0)
+        {
+            tape_cc_bail(cc, "__builtin_clear_padding of a pointer to a const type");
+        }
+        else if (cc->constant != 0)
+    {
+        tape_cc_bail(cc, "__builtin_clear_padding in a constant expression");
+    }
+    else if (cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_BITFIELD || size > 0x7fffffffu)
+        {
+            tape_cc_bail(cc, "a __builtin_clear_padding whose padding the path doesn't walk");
+        }
+        else
+        {
+            // The object's arrays peeled to their element: its elements lie at their strides, flat.
+            uint32_t element = pointee;
+            uint64_t total = 1u;
+            uint64_t elem_size = size;
+            while (tape_cc_class(cc, element) == TAPE_CLASS_ARRAY)
+            {
+                const TapeType* const array = cc->types + (element >> BUSTER_TAPE_TYPE_SHIFT);
+                if ((array->flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0 || (array->marks & BUSTER_TAPE_MARK_VARIABLE) != 0)
+                {
+                    tape_cc_bail(cc, "a __builtin_clear_padding of a flexible or variable array");
+                }
+                else if (array->count != 0 && total > UINT64_MAX / array->count)
+                {
+                    tape_cc_bail(cc, "a __builtin_clear_padding whose padding the path doesn't walk");
+                }
+                else
+                {
+                    total *= array->count;
+                    element = array->inner;
+                    elem_size = tape_cc_size(cc, element);
+                }
+                if (cc->bail != NULL || total == 0)
+                {
+                    break;
+                }
+            }
+            TapePaddingBits* bits = NULL;
+            TapePaddingRun* runs = NULL;
+            uint32_t entries = 0u;
+            if (cc->bail == NULL && total != 0 && elem_size != 0)
+            {
+                uint32_t count = tape_cc_padding_walk(cc, element, &bits);
+                TapePaddingBits* const spare = cc->bail == NULL && count != 0 ? tape_arena_bump(cc->arena, (uint64_t)count * sizeof(*spare), 8u) : NULL;
+                if (cc->bail == NULL && count != 0 && spare == NULL)
+                {
+                    tape_cc_bail(cc, "a __builtin_clear_padding whose padding the path doesn't walk");
+                }
+                else if (cc->bail == NULL)
+                {
+                    count = tape_cc_padding_normalize(bits, spare, count);
+                    entries = tape_cc_padding_entries(cc, bits, count, elem_size * 8u, &runs);
+                }
+            }
+            if (entries != 0 && cc->bail == NULL)
+            {
+                const uint32_t per_element = tape_cc_padding_stores(runs, entries);
+                const uint64_t stores = (uint64_t)per_element * total;
+                if (stores <= BUSTER_TAPE_PADDING_STORES)
+                {
+                    tape_cc_to_reg(cc, args, TAPE_CLASS_PTR);
+                    const uint32_t base = args->reg;
+                    for (uint64_t f = 0; f < total; f += 1u)
+                    {
+                        for (uint32_t i = 0; i < entries; i += 1u)
+                        {
+                            tape_cc_padding_store(cc, base, UINT32_MAX, runs + i, (uint32_t)(f * elem_size));
+                        }
+                    }
+                    tape_cc_release(cc, args);
+                    args->kind = TAPE_VALUE_VOID;
+                }
+                else if (total > 1u && per_element <= BUSTER_TAPE_PADDING_STORES && elem_size <= 0x7fffffffu)
+                {
+                    const uint32_t index_reg = tape_cc_gp_alloc(cc);
+                    const uint32_t end_reg = tape_cc_gp_alloc(cc);
+                    tape_cc_to_reg(cc, args, TAPE_CLASS_PTR);
+                    const uint32_t base = args->reg;
+                    tape_x_rr(cc, 0x31, index_reg, index_reg);
+                    tape_x_mov_ri(cc, end_reg, (int64_t)size, true);
+                    const uint32_t top = tape_cc_here(cc);
+                    for (uint32_t i = 0; i < entries; i += 1u)
+                    {
+                        tape_cc_padding_store(cc, base, index_reg, runs + i, 0u);
+                    }
+                    tape_x_alu_ri(cc, TAPE_ALU_ADD, index_reg, (int32_t)elem_size, true);
+                    tape_x_rr(cc, 0x39 | BUSTER_TAPE_X_W, end_reg, index_reg);
+                    tape_cc_jump_back_if(cc, TAPE_CC_NE, top);
+                    cc->gp_free |= (1u << index_reg) | (1u << end_reg);
+                    tape_cc_release(cc, args);
+                    args->kind = TAPE_VALUE_VOID;
+                }
+                else
+                {
+                    tape_cc_bail(cc, "a __builtin_clear_padding of more padding stores than the path makes");
+                }
+            }
+        }
+    }
+    return result;
+}
+
 static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_late_call(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc, uint32_t ice)
 {
     // The typed stream's sink (#4191) writes none of these: the function is the lowering's.
@@ -1643,6 +2150,12 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_late_call(TapeC
         case CBUILTIN_ISLESSGREATER:
         case CBUILTIN_ISUNORDERED:
             result = tape_cc_builtin_compare(cc, id, args, argc);
+            break;
+        case CBUILTIN_ADDRESSOF:
+            result = tape_cc_builtin_addressof(cc, args, argc);
+            break;
+        case CBUILTIN_CLEAR_PADDING:
+            result = tape_cc_builtin_clear_padding(cc, args, argc);
             break;
         case CBUILTIN_FRAME_ADDRESS:
         case CBUILTIN_RETURN_ADDRESS:

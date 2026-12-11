@@ -430,6 +430,10 @@ typedef enum TapeValueKind
 // object's place carries (a register or indirect value is no place here, and a load sets flags anew); a conditional's
 // result carries its arms' summary in the bits below it instead (BUSTER_TAPE_CONST_DERIVED there).
 #define BUSTER_TAPE_VALUE_CONST_DERIVED 0x80u
+// A vector element in memory (tape_cc_vector_index, c_tape_vector.c): its address is clang's error ("address of
+// vector element requested"), which the path's & doesn't take but __builtin_addressof does (#4253). Bit 3 of a
+// memory value's flags (BUSTER_TAPE_VALUE_CHAR is bit 3 of a constant's, c_tape_values.c); a load clears it.
+#define BUSTER_TAPE_VALUE_VECTOR_ELEMENT 0x08u
 
 // An assignment's memory result was already written (#4196), so discarding it must not introduce a volatile load.
 // Actual volatile destinations keep their converted result separately (#4280); a nonvolatile destination can still

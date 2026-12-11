@@ -7536,6 +7536,19 @@
         .source_path = "tests/tape/machine-builtins/frames.c",
     },
     {
+        .name = "__builtin_clear_padding zeroes only padding bytes and bits: holes, trailing padding, bit-fields, unions, packed, nested, arrays, a long double's tail (#4253)",
+        .argument = 7,
+        .expected = INT64_C(4963226634214630946),
+        .loud = true,
+        .source_path = "tests/tape/machine-builtins/clear-padding.c",
+    },
+    {
+        .name = "__builtin_addressof of a dereference, a member, an array, a function, a literal, a compound literal and a void dereference (#4253)",
+        .argument = 7,
+        .expected = INT64_C(4522731758081643543),
+        .source_path = "tests/tape/machine-builtins/addressof.c",
+    },
+    {
         .name = "labels and cases in the scope of over-aligned locals, and their sizes in constants (#4252)",
         .argument = 1,
         .expected = 3330971,
