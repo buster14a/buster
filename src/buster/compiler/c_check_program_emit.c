@@ -4900,6 +4900,11 @@ static bool check_program_emit_tls_atoms(CheckProgramCode* code, const CheckProg
 {
     static const uint8_t general[] = { 0x48, 0x83, 0xec, 0x08, 0x66, 0x48, 0x8d, 0x3d, 0, 0, 0, 0, 0x66, 0x66, 0x48, 0xe8, 0, 0, 0, 0, 0x48, 0x83, 0xc4, 0x08, 0xc3 };
     static const uint8_t local[] = { 0x48, 0x83, 0xec, 0x08, 0x48, 0x8d, 0x3d, 0, 0, 0, 0, 0xe8, 0, 0, 0, 0, 0x48, 0x8d, 0x80, 0, 0, 0, 0, 0x48, 0x83, 0xc4, 0x08, 0xc3 };
+    // Initial-exec and local-exec (#4907): no call, so no stack adjustment — the GOTTPOFF load (initial-exec) or
+    // the thread pointer plus the TPOFF32 addend (local-exec, the absolute form the writer's TPOFF32 computes),
+    // in rax.
+    static const uint8_t initial_exec[] = { 0x48, 0x8b, 0x05, 0, 0, 0, 0, 0x64, 0x48, 0x03, 0x04, 0x25, 0, 0, 0, 0, 0xc3 };
+    static const uint8_t local_exec[] = { 0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0, 0x48, 0x05, 0, 0, 0, 0, 0xc3 };
     Link* link = &code->link;
     bool valid = tls_get_addr != 0;
     *frame_count = 0;
@@ -4907,18 +4912,30 @@ static bool check_program_emit_tls_atoms(CheckProgramCode* code, const CheckProg
     {
         if (symbols[v] != 0)
         {
-            const bool own = models[v] == BUSTER_CHECK_LOWER_TLS_LOCAL;
-            const uint32_t size = own ? (uint32_t)sizeof(local) : (uint32_t)sizeof(general);
+            const uint8_t model = models[v];
+            const bool own = model == BUSTER_CHECK_LOWER_TLS_LOCAL;
+            const bool exec = model == BUSTER_CHECK_LOWER_TLS_INITIAL || model == BUSTER_CHECK_LOWER_TLS_LOCAL_EXEC;
+            const uint32_t size = exec ? (uint32_t)sizeof(initial_exec) : own ? (uint32_t)sizeof(local) : (uint32_t)sizeof(general);
             uint8_t* text = arena_push(bytes, size, 16);
-            const AtomId atom = text != NULL ? link_add_atom(link, BUSTER_LINK_CLASS_TEXT, 4, size, memcpy(text, own ? local : general, size), 0) : 0;
-            valid = atom != 0 && link_add_fixup(link, atom, own ? 7 : 8, own ? BUSTER_LINK_FIXUP_TLSLD : BUSTER_LINK_FIXUP_TLSGD, v, -4) != 0 &&
-                    link_add_fixup(link, atom, own ? 12 : 16, BUSTER_LINK_FIXUP_CALL, tls_get_addr, -4) != 0 &&
-                    (!own || link_add_fixup(link, atom, 19, BUSTER_LINK_FIXUP_DTPOFF32, v, 0) != 0) && link_define_symbol(link, symbols[v], atom, 0, size);
+            const AtomId atom = text != NULL ? link_add_atom(link, BUSTER_LINK_CLASS_TEXT, 4, size,
+                                                            memcpy(text,
+                                                                   exec ? (model == BUSTER_CHECK_LOWER_TLS_INITIAL ? initial_exec : local_exec) : own ? local : general,
+                                                                   size),
+                                                            0) :
+                                               0;
+            valid = atom != 0 &&
+                    (exec ? link_add_fixup(link, atom, model == BUSTER_CHECK_LOWER_TLS_INITIAL ? 3 : 11,
+                                           model == BUSTER_CHECK_LOWER_TLS_INITIAL ? BUSTER_LINK_FIXUP_GOTTPOFF : BUSTER_LINK_FIXUP_TPOFF32, v,
+                                           model == BUSTER_CHECK_LOWER_TLS_INITIAL ? -4 : 0) != 0
+                          : link_add_fixup(link, atom, own ? 7 : 8, own ? BUSTER_LINK_FIXUP_TLSLD : BUSTER_LINK_FIXUP_TLSGD, v, -4) != 0 &&
+                            link_add_fixup(link, atom, own ? 12 : 16, BUSTER_LINK_FIXUP_CALL, tls_get_addr, -4) != 0 &&
+                            (!own || link_add_fixup(link, atom, 19, BUSTER_LINK_FIXUP_DTPOFF32, v, 0) != 0)) &&
+                    link_define_symbol(link, symbols[v], atom, 0, size);
             if (valid)
             {
                 link->symbols.source[symbols[v]] = BUSTER_LINK_SOURCE_PROGRAM;
             }
-            if (valid && code->assembly_code != NULL)
+            if (valid && code->assembly_code != NULL && !exec)
             {
                 // Keep the selected instructions for -S. The general-dynamic ABI's redundant data16/rex prefixes
                 // remain byte gaps between these records, so reassembly retains the exact 16-byte relaxation window.
@@ -4974,9 +4991,18 @@ static bool check_program_emit_tls_atoms(CheckProgramCode* code, const CheckProg
             valid = valid && (frames == NULL || rows != NULL);
             if (valid && frames != NULL)
             {
-                rows[0] = (EmissionFrameRow){ .offset = 4, .kind = EMISSION_FRAME_CFA_OFFSET, .value = 16 };
-                rows[1] = (EmissionFrameRow){ .offset = size - 1, .kind = EMISSION_FRAME_CFA_OFFSET, .value = 8 };
-                frames[*frame_count] = (UnwindFunction){ .size = size, .open = BUSTER_UNWIND_ROWS, .rows = rows, .row_count = 2 };
+                if (exec)
+                {
+                    // No stack adjustment to describe: the CFA is rsp + 8 throughout.
+                    rows[0] = (EmissionFrameRow){ .offset = 0, .kind = EMISSION_FRAME_CFA_OFFSET, .value = 8 };
+                    frames[*frame_count] = (UnwindFunction){ .size = size, .open = BUSTER_UNWIND_ROWS, .rows = rows, .row_count = 1 };
+                }
+                else
+                {
+                    rows[0] = (EmissionFrameRow){ .offset = 4, .kind = EMISSION_FRAME_CFA_OFFSET, .value = 16 };
+                    rows[1] = (EmissionFrameRow){ .offset = size - 1, .kind = EMISSION_FRAME_CFA_OFFSET, .value = 8 };
+                    frames[*frame_count] = (UnwindFunction){ .size = size, .open = BUSTER_UNWIND_ROWS, .rows = rows, .row_count = 2 };
+                }
                 frame_symbols[*frame_count] = symbols[v];
                 *frame_count += 1;
             }

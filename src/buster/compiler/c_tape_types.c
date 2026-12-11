@@ -1827,6 +1827,7 @@ typedef enum TapeAttributeAction
     TAPE_ATTRIBUTE_UNKNOWN,    // GCC's, which clang doesn't know: -Wunknown-attributes (access, optimize)
     TAPE_ATTRIBUTE_NOESCAPE,   // a pointer parameter's alone, which the path doesn't tell apart: -Wignored-attributes (#4717)
     TAPE_ATTRIBUTE_EXT_VECTOR, // ext_vector_type: a typedef's alone, as vector_size's (BUSTER_TAPE_MODE_EXT_VECTOR, #4252)
+    TAPE_ATTRIBUTE_TLS_MODEL,  // tls_model: a thread-local object's access model (#4907, TapeRareAttributes.tls_model)
     // (The last six, one test in tape_cc_attributes' chain: tape_cc_attribute_last, #4252.)
     TAPE_ATTRIBUTE_CONSTRUCTOR, // constructor and destructor: a function's alone, with a priority (#4252)
     TAPE_ATTRIBUTE_DESTRUCTOR,
@@ -1854,6 +1855,7 @@ static const TapeAttributeName tape_attribute_names[] = {
     { "noreturn", TAPE_ATTRIBUTE_NORETURN },
     { "weak", TAPE_ATTRIBUTE_WEAK },
     { "visibility", TAPE_ATTRIBUTE_VISIBILITY },
+    { "tls_model", TAPE_ATTRIBUTE_TLS_MODEL },
     { "used", TAPE_ATTRIBUTE_USED },
     { "mode", TAPE_ATTRIBUTE_MODE },
     { "fallthrough", TAPE_ATTRIBUTE_FALLTHROUGH },
@@ -2039,6 +2041,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_attr_lookup(TapeCC* cc, 
             case 't':
                 if (len == 6u && memcmp(name, "target", 6u) == 0) { action = TAPE_ATTRIBUTE_TARGET; }
                 else if (len == 17u && memcmp(name, "transparent_union", 17u) == 0) { action = TAPE_ATTRIBUTE_TRANSPARENT_UNION; }
+                else if (len == 9u && memcmp(name, "tls_model", 9u) == 0) { action = TAPE_ATTRIBUTE_TLS_MODEL; }
                 break;
             case 'u':
                 if (len == 6u && memcmp(name, "unused", 6u) == 0) { action = TAPE_ATTRIBUTE_BARE; }
@@ -3103,6 +3106,41 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                         else if (action == TAPE_ATTRIBUTE_SECTION)
                         {
                             tape_cc_attribute_section(cc, attributes, arguments);
+                        }
+                        else if (action == TAPE_ATTRIBUTE_TLS_MODEL)
+                        {
+                            // tls_model("...") (#4907): recorded for the declaration's thread-local objects'
+                            // access sequences (tape_cc_tls_address); an unknown model leaves to the full pipeline.
+                            cc->pos += arguments;
+                            if (!arguments || tape_cc_peek(cc, 0) != TAPE_STRING)
+                            {
+                                tape_cc_bail(cc, "a tls_model attribute without its string");
+                            }
+                            else
+                            {
+                                tape_cc_unevaluated_string(cc);
+                                const TapeString* const string = cc->tape->strings + cc->data[cc->pos];
+                                const char* const text = (const char*)cc->tape->string_bytes + string->offset;
+                                const uint32_t model = string->length == 14u && memcmp(text, "global-dynamic", 14) == 0 ? 1u :
+                                                       string->length == 13u && memcmp(text, "local-dynamic", 13) == 0 ? 2u :
+                                                       string->length == 12u && memcmp(text, "initial-exec", 12) == 0 ? 3u :
+                                                       string->length == 10u && memcmp(text, "local-exec", 10) == 0 ? 4u :
+                                                                                                                   0u;
+                                if (model == 0)
+                                {
+                                    tape_cc_bail(cc, "a tls_model the path doesn't make");
+                                }
+                                else
+                                {
+                                    TapeRareAttributes* const rare = tape_cc_rare_make(cc, attributes);
+                                    if (rare != NULL)
+                                    {
+                                        rare->tls_model = model;
+                                    }
+                                }
+                                cc->pos += 1;
+                                tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a tls_model");
+                            }
                         }
                         else if (action == TAPE_ATTRIBUTE_VISIBILITY)
                         {

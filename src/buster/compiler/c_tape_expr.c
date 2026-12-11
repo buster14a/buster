@@ -7931,13 +7931,49 @@ static __attribute__((noinline, cold)) void tape_cc_tls_dynamic(TapeCC* cc, Tape
     }
 }
 
+// A thread-local's local-exec address (#4907): the thread pointer plus its TP offset (the absolute TPOFF32
+// form the writer computes), in a register.
+static __attribute__((noinline, cold)) void tape_cc_tls_local(TapeCC* cc, TapeValue* v)
+{
+    const uint32_t reg = tape_cc_gp_alloc(cc);
+    uint8_t* const p = cc->cp;
+    p[0] = 0x64;
+    p[1] = (uint8_t)(0x48u | ((reg >> 3) << 2));
+    p[2] = 0x8b;
+    p[3] = (uint8_t)(((reg & 7u) << 3) | 4u);
+    p[4] = 0x25;
+    memset(p + 5, 0, 4);
+    // `add r64, imm32` in ModRM form (81 /0): the accumulator form (05) names only rax, REX.B ignored there.
+    p[9] = (uint8_t)(0x48u | (reg >> 3));
+    p[10] = 0x81;
+    p[11] = (uint8_t)(0xc0u | (reg & 7u));
+    memset(p + 12, 0, 4);
+    cc->cp = p + 16;
+    if (cc->dead == 0)
+    {
+        tape_object_reloc(cc->compiled, TAPE_SECTION_TEXT, (uint64_t)(p + 12 - cc->text), v->sym, 0, R_X86_64_TPOFF32);
+    }
+    v->kind = TAPE_VALUE_IND;
+    v->reg = (uint8_t)reg;
+    v->index = 0;
+    v->disp = 0;
+    v->sym = 0;
+}
+
 static __attribute__((noinline, cold)) void tape_cc_tls_address(TapeCC* cc, TapeValue* v)
 {
+    // Its tls_model (#4907), in the symbol's tls byte (1 where none was written): initial-exec takes the GOT
+    // path below even in a library, local-exec the TP-offset lea; the rest keep today's choice.
+    const uint8_t model = v->sym < cc->compiled->sym_count ? cc->compiled->syms[v->sym].tls : 1;
     if (cc->constant != 0)
     {
         tape_cc_bail(cc, "a thread-local object's address where a constant is needed");
     }
-    else if (cc->library)
+    else if (model == 4)
+    {
+        tape_cc_tls_local(cc, v);
+    }
+    else if (cc->library && model != 3)
     {
         tape_cc_tls_dynamic(cc, v);
     }

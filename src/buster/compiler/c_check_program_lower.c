@@ -342,9 +342,12 @@ struct CheckLowerTable
 #define BUSTER_CHECK_LOWER_TYPE_KIND 0x80u
 
 // A thread-local's access model in position-independent code (#2101, CheckLowerShared.tls_models): general-dynamic for
-// one another module may preempt, local-dynamic for the unit's own.
+// one another module may preempt, local-dynamic for the unit's own. A tls_model attribute (#4907) overrides both,
+// and initial-exec/local-exec apply outside position-independent code too.
 #define BUSTER_CHECK_LOWER_TLS_GENERAL 1u
 #define BUSTER_CHECK_LOWER_TLS_LOCAL 2u
+#define BUSTER_CHECK_LOWER_TLS_INITIAL 3u
+#define BUSTER_CHECK_LOWER_TLS_LOCAL_EXEC 4u
 // KIND marks check_lower_kind_facts' entries alone, and no type's facts hold it (check_lower_classify_types drops it): a
 // _BitInt's facts, which the rules alone give (check_lower_type_facts), take its bit.
 #define BUSTER_CHECK_LOWER_TYPE_BIT_INT BUSTER_CHECK_LOWER_TYPE_KIND
@@ -22861,14 +22864,46 @@ static void check_program_defined_objects(const CheckProgram* program, uint8_t* 
 // thread-local, and `*count` the thread-locals. Visibility can depend on whether the unit defines the symbol under
 // -fvisibility= (#3576) or with __private_extern__ declarations (#1447).
 // Returns false for a failed allocation.
+// A declaration's tls_model attribute's model (#4907), or 0 for none: the last one's, as clang's handlers take it.
+static uint8_t check_lower_tls_model_attribute(const CheckInput* input, uint32_t declaration)
+{
+    const CheckInputAttributes* attributes = declaration != BUSTER_CHECK_NONE ? check_input_attributes_at(input, declaration) : NULL;
+    uint8_t result = 0;
+    if (attributes != NULL)
+    {
+        for (uint32_t i = 0; i < attributes->count; i += 1)
+        {
+            const CheckInputAttribute* attribute = attributes->records + i;
+            if (attribute->kind != CHECK_ATTRIBUTE_TLS_MODEL || attribute->ignored)
+            {
+                continue;
+            }
+            const String8 text = attribute->text;
+            const bool named = (text.length == 14 && memcmp(text.pointer, "global-dynamic", 14) == 0) ||
+                               (text.length == 13 && memcmp(text.pointer, "local-dynamic", 13) == 0) ||
+                               (text.length == 12 && memcmp(text.pointer, "initial-exec", 12) == 0) ||
+                               (text.length == 10 && memcmp(text.pointer, "local-exec", 10) == 0);
+            if (named)
+            {
+                result = text.length == 14 ? BUSTER_CHECK_LOWER_TLS_GENERAL :
+                         text.length == 13 ? BUSTER_CHECK_LOWER_TLS_LOCAL :
+                         text.length == 12 ? BUSTER_CHECK_LOWER_TLS_INITIAL :
+                                             BUSTER_CHECK_LOWER_TLS_LOCAL_EXEC;
+            }
+        }
+    }
+    return result;
+}
+
 static bool check_lower_tls_models(const CheckProgram* program, Arena* scratch, uint8_t** models, uint32_t* count)
 {
     const CheckInput* input = program->input;
     uint32_t found = 0;
-    for (uint32_t s = 0; program->pic && s < program->symbol_count; s += 1)
+    for (uint32_t s = 0; s < program->symbol_count; s += 1)
     {
         const uint32_t declaration = program->object_declarations[program->symbol_objects[s]];
-        found += declaration != BUSTER_CHECK_NONE && check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_THREAD_LOCAL);
+        const bool thread_local = declaration != BUSTER_CHECK_NONE && check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_THREAD_LOCAL);
+        found += thread_local && (program->pic || check_lower_tls_model_attribute(input, declaration) != 0);
     }
     uint8_t* made = found != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)program->symbol_count + 1) : NULL;
     const bool visibility = made != NULL && (program->visibility != BUSTER_LINK_SYMBOL_DEFAULT || input->private_visibility != NULL);
@@ -22884,7 +22919,10 @@ static bool check_lower_tls_models(const CheckProgram* program, Arena* scratch, 
         const uint32_t declaration = s != 0 ? program->object_declarations[object] : BUSTER_CHECK_NONE;
         const bool thread_local = declaration != BUSTER_CHECK_NONE && check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_THREAD_LOCAL);
         const bool own = thread_local && defined != NULL && defined[object] != 0;
-        made[s] = !thread_local ? 0 : check_program_preemptible(program, object, own) ? BUSTER_CHECK_LOWER_TLS_GENERAL : BUSTER_CHECK_LOWER_TLS_LOCAL;
+        const uint8_t attribute_model = thread_local ? check_lower_tls_model_attribute(input, declaration) : 0;
+        made[s] = attribute_model != 0 ? attribute_model :
+                  !thread_local || !program->pic ? 0 :
+                                                   check_program_preemptible(program, object, own) ? BUSTER_CHECK_LOWER_TLS_GENERAL : BUSTER_CHECK_LOWER_TLS_LOCAL;
     }
     *models = made;
     *count = made != NULL ? found : 0;

@@ -7925,7 +7925,12 @@ static __attribute__((noinline, cold)) void tape_cc_thread_declaration(TapeCC* c
             const uint32_t sym = local_static ? tape_cc_local_static_symbol(cc, name, type) : tape_cc_global_symbol(cc, name, type, spec, &declarator.attributes, false);
             if (cc->bail == NULL)
             {
-                cc->compiled->syms[sym].tls = 1;
+                // Its tls_model (#4907), in the symbol's tls byte beside the thread-local mark (1 where none
+                // was written, as before): the declarator's own wins over the specifiers'.
+                const TapeRareAttributes* const specified = tape_cc_rare(cc, &spec->attributes);
+                const TapeRareAttributes* const own = tape_cc_rare(cc, &declarator.attributes);
+                const uint32_t model = own->tls_model != 0 ? own->tls_model : specified->tls_model;
+                cc->compiled->syms[sym].tls = model != 0 ? (uint8_t)model : 1;
                 cc->compiled->tls = true;
                 tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TLS, .sym = sym });
                 if (local_static)
