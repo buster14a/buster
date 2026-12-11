@@ -35,10 +35,17 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
         eng->ident_str_off = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
         eng->ident_str_len = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint16_t), 64u);
         eng->ident_sym_idx = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
+        eng->ident_asm_off = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
         eng->tag_struct_id = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
         eng->structs = (WfStructInfo*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_STRUCTS * sizeof(WfStructInfo), 64u);
         eng->struct_field_cap = 32768u;
         eng->struct_fields = (WfStructField*)wf_slab_alloc(s, (uint64_t)eng->struct_field_cap * sizeof(WfStructField), 64u);
+        eng->arr_info = (WfArrayInfo*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_ARRAYS * sizeof(WfArrayInfo), 64u);
+        eng->fn_sigs = (WfFnSig*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_FN_SIGS * sizeof(WfFnSig), 64u);
+        eng->i64_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_I64_POOL * sizeof(uint64_t), 64u);
+        eng->i64_type = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_I64_POOL * sizeof(uint32_t), 64u);
+        eng->f64_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint64_t), 64u);
+        eng->f64_is_f32 = (uint8_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint8_t), 64u);
         eng->macros = (WfMacro*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_MACROS * sizeof(WfMacro), 64u);
         eng->macro_of_ident = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
         eng->str_pool_cap = 2u << 20;
@@ -57,18 +64,22 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
         eng->syms = (WfObjSym*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_SYMS * sizeof(WfObjSym), 64u);
         eng->sym_remap = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_SYMS * sizeof(uint32_t), 64u);
         eng->relocs = (WfObjReloc*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_RELOCS * sizeof(WfObjReloc), 64u);
+        eng->data_relocs = (WfObjReloc*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_DATA_RELOCS * sizeof(WfObjReloc), 64u);
         eng->slab.persistent_end = eng->slab.used;
 
         ok = eng->t0 != NULL && eng->t1 != NULL && eng->l2_idents != NULL &&
              eng->member_l1 != NULL && eng->members != NULL && eng->binds != NULL && eng->tile != NULL &&
-             eng->struct_fields != NULL && eng->text != NULL && eng->rodata != NULL && eng->data_sec != NULL &&
-             eng->syms != NULL && eng->sym_remap != NULL && eng->relocs != NULL &&
+             eng->ident_asm_off != NULL && eng->struct_fields != NULL && eng->arr_info != NULL && eng->fn_sigs != NULL &&
+             eng->i64_pool != NULL && eng->i64_type != NULL && eng->f64_pool != NULL && eng->f64_is_f32 != NULL &&
+             eng->text != NULL && eng->rodata != NULL && eng->data_sec != NULL &&
+             eng->syms != NULL && eng->sym_remap != NULL && eng->relocs != NULL && eng->data_relocs != NULL &&
              eng->elf_out != NULL;
         if (ok)
         {
             memset(eng->t1, 0xff, (size_t)BUSTER_WF_T1_SIZE * sizeof(WfT1Entry));
             eng->str_pool[0] = 0;
             eng->str_pool_used = 1u;
+            eng->sym_count = 1u;
             wf_seed_keywords(eng);
         }
     }
@@ -97,11 +108,16 @@ static void wf_engine_reset_warm(WfEngine* eng)
     const uint32_t nclear = eng->ident_count + 1u;
     memset(eng->binds, 0, (size_t)nclear * sizeof(WfBind));
     memset(eng->ident_sym_idx, 0, (size_t)nclear * sizeof(uint32_t));
+    memset(eng->ident_asm_off, 0, (size_t)nclear * sizeof(uint32_t));
     memset(eng->tag_struct_id, 0, (size_t)nclear * sizeof(uint32_t));
 
     eng->ident_count = 0u;
     eng->struct_count = 0u;
     eng->struct_field_count = 0u;
+    eng->arr_count = 0u;
+    eng->fn_sig_count = 0u;
+    eng->i64_count = 0u;
+    eng->f64_count = 0u;
     eng->macro_count = 0u;
     eng->has_macros = false;
     eng->has_defines = false;
@@ -119,9 +135,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->rodata_used = 0u;
     eng->data_used = 0u;
     eng->bss_used = 0u;
-    eng->sym_count = 0u;
+    eng->sym_count = 1u;
     eng->local_sym_count = 0u;
     eng->reloc_count = 0u;
+    eng->data_reloc_count = 0u;
     eng->elf_out_size = 0u;
     eng->lex_pos = 0u;
     eng->carry_brace = 0u;

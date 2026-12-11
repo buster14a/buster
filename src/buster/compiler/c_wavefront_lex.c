@@ -131,7 +131,7 @@ static const uint8_t wf_hex_lut[256] __attribute__((aligned(64))) = {
     ['A'] = 11, ['B'] = 12, ['C'] = 13, ['D'] = 14, ['E'] = 15, ['F'] = 16,
 };
 
-// Warm hex / octal / >8-digit / suffixed integer parser (full -O3 in .text.wf_warm!).
+// Warm hex / octal / >8-digit / suffixed integer parser (returns uint32_t for #if/#define fast use).
 BUSTER_WF_PRESERVE_WARM
 static uint32_t wf_parse_int_slow(const uint8_t* p, uint32_t len)
 {
@@ -143,6 +143,14 @@ static uint32_t wf_parse_int_slow(const uint8_t* p, uint32_t len)
             const uint32_t d = wf_hex_lut[p[i]];
             if (d == 0u) break;
             val = (val << 4) | (uint64_t)(d - 1u);
+        }
+    }
+    else if (len >= 2u && p[0] == '0' && (p[1] == 'b' || p[1] == 'B'))
+    {
+        for (uint32_t i = 2u; i < len; i += 1u)
+        {
+            if (p[i] == '0' || p[i] == '1') val = (val << 1) | (uint64_t)(p[i] - '0');
+            else break;
         }
     }
     else if (len >= 2u && p[0] == '0' && p[1] >= '0' && p[1] <= '7')
@@ -166,8 +174,144 @@ static uint32_t wf_parse_int_slow(const uint8_t* p, uint32_t len)
     return (uint32_t)val;
 }
 
+// Full C17 integer / scientific-float literal parser (cold/warm path for U/L/LL/ULL, >INT32_MAX, 0x80000000+, 1e10).
+BUSTER_WF_PRESERVE_WARM
+static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, const uint8_t* p, uint32_t len)
+{
+    uint64_t val = 0u;
+    uint32_t i = 0u;
+    bool is_hex = false;
+    bool is_oct_bin = false;
+    if (len >= 2u && p[0] == '0' && (p[1] == 'x' || p[1] == 'X'))
+    {
+        is_hex = true;
+        for (i = 2u; i < len; i += 1u)
+        {
+            const uint32_t d = wf_hex_lut[p[i]];
+            if (d == 0u) break;
+            val = (val << 4) | (uint64_t)(d - 1u);
+        }
+    }
+    else if (len >= 2u && p[0] == '0' && (p[1] == 'b' || p[1] == 'B'))
+    {
+        is_oct_bin = true;
+        for (i = 2u; i < len; i += 1u)
+        {
+            if (p[i] == '0' || p[i] == '1') val = (val << 1) | (uint64_t)(p[i] - '0');
+            else break;
+        }
+    }
+    else if (len >= 2u && p[0] == '0' && p[1] >= '0' && p[1] <= '7')
+    {
+        is_oct_bin = true;
+        for (i = 1u; i < len; i += 1u)
+        {
+            const uint8_t c = p[i];
+            if (c >= '0' && c <= '7') val = (val << 3) | (uint64_t)(c - '0');
+            else break;
+        }
+    }
+    else
+    {
+        for (i = 0u; i < len; i += 1u)
+        {
+            const uint8_t c = p[i];
+            if (c >= '0' && c <= '9') val = val * 10u + (uint64_t)(c - '0');
+            else break;
+        }
+    }
+
+    // Scientific float literal without decimal point (e.g. 1e10, 1e-5, 1e5f, 0x1p3, 0x1p-3):
+    if (i < len && ((!is_hex && (p[i] == 'e' || p[i] == 'E')) || (is_hex && (p[i] == 'p' || p[i] == 'P'))))
+    {
+        uint32_t flen = len;
+        if (i + 1u == len && (p[len] == '+' || p[len] == '-') && idx + 2u < tile->count &&
+            (tile->kind[idx + 1u] == WF_TOK_PLUS || tile->kind[idx + 1u] == WF_TOK_MINUS) &&
+            tile->kind[idx + 2u] == WF_TOK_INT)
+        {
+            const uint32_t elen = tile->tok_len[idx + 2u];
+            flen = len + 1u + elen;
+            tile->kind[idx + 1u] = WF_TOK_OTHER;
+            tile->kind[idx + 2u] = WF_TOK_OTHER;
+            tile->saw_float = true;
+        }
+        char buf[64];
+        const uint32_t bl = flen < 60u ? flen : 60u;
+        memcpy(buf, p, bl);
+        buf[bl] = '\0';
+        const bool is_f32 = (bl > 0u && (buf[bl - 1u] == 'f' || buf[bl - 1u] == 'F'));
+        char* endp = NULL;
+        const double dv = strtod(buf, &endp);
+        uint64_t bits = 0u;
+        if (is_f32)
+        {
+            const float fv = (float)dv;
+            uint32_t fb = 0u;
+            memcpy(&fb, &fv, 4u);
+            bits = (uint64_t)fb;
+        }
+        else
+        {
+            memcpy(&bits, &dv, 8u);
+        }
+        if (eng->f64_count < BUSTER_WF_MAX_F64_POOL)
+        {
+            const uint32_t fid = eng->f64_count++;
+            eng->f64_pool[fid] = bits;
+            eng->f64_is_f32[fid] = is_f32 ? 1u : 0u;
+            tile->kind[idx] = WF_TOK_FLOAT;
+            tile->data[idx] = fid;
+            return;
+        }
+    }
+
+    bool has_u = false;
+    bool has_l = false;
+    for (; i < len; i += 1u)
+    {
+        const uint8_t c = p[i];
+        if (c == 'u' || c == 'U') has_u = true;
+        else if (c == 'l' || c == 'L') has_l = true;
+    }
+
+    if (!has_u && !has_l && val <= UINT64_C(0x7fffffff))
+    {
+        tile->data[idx] = (uint32_t)val;
+        return;
+    }
+
+    uint32_t ty;
+    if (has_l || val > UINT64_C(0xffffffff))
+    {
+        const bool is_u = has_u || ((is_hex || is_oct_bin) && val > UINT64_C(0x7fffffffffffffff)) || val > UINT64_C(0x7fffffffffffffff);
+        ty = wf_ty_scalar(3u, is_u);
+    }
+    else if (has_u || ((is_hex || is_oct_bin) && val > UINT64_C(0x7fffffff)))
+    {
+        ty = wf_ty_scalar(2u, true);
+    }
+    else
+    {
+        // Decimal > INT32_MAX and <= UINT32_MAX has type `long` (64-bit signed) in C17 LP64!
+        ty = wf_ty_scalar(3u, false);
+    }
+
+    if (eng->i64_count < BUSTER_WF_MAX_I64_POOL)
+    {
+        const uint32_t iid = eng->i64_count++;
+        eng->i64_pool[iid] = val;
+        eng->i64_type[iid] = ty;
+        tile->kind[idx] = WF_TOK_INT64;
+        tile->data[idx] = iid;
+    }
+    else
+    {
+        tile->data[idx] = (uint32_t)val;
+    }
+}
+
 // Fast >=3-digit parser: branchless 3..8-digit decimal SWAR64 + branchless 1..8-digit hex SWAR64/PEXT!
-static inline __attribute__((always_inline)) uint32_t wf_parse_int_3p(const uint8_t* p, uint32_t len)
+static inline __attribute__((always_inline)) bool wf_parse_int_3p_fast(const uint8_t* p, uint32_t len, uint32_t* out_val)
 {
     if (__builtin_expect(p[0] != '0' && len <= 8u, 1))
     {
@@ -178,7 +322,8 @@ static inline __attribute__((always_inline)) uint32_t wf_parse_int_3p(const uint
         {
             d = ((d * UINT64_C(2561)) >> 8) & UINT64_C(0x00ff00ff00ff00ff);
             d = ((d * UINT64_C(6553601)) >> 16) & UINT64_C(0x0000ffff0000ffff);
-            return (uint32_t)d * 10000u + (uint32_t)(d >> 32);
+            *out_val = (uint32_t)d * 10000u + (uint32_t)(d >> 32);
+            return true;
         }
     }
     else if (__builtin_expect(p[0] == '0' && len >= 3u && (p[1] | 0x20u) == 'x' && len <= 10u, 1))
@@ -198,10 +343,15 @@ static inline __attribute__((always_inline)) uint32_t wf_parse_int_3p(const uint
             const uint64_t s = __builtin_bswap64(rsh);
             const uint64_t nib = (s & UINT64_C(0x0f0f0f0f0f0f0f0f)) +
                                  (((s & UINT64_C(0x4040404040404040)) >> 6) * 9u);
-            return (uint32_t)_pext_u64(nib, UINT64_C(0x0f0f0f0f0f0f0f0f));
+            const uint32_t v = (uint32_t)_pext_u64(nib, UINT64_C(0x0f0f0f0f0f0f0f0f));
+            if (__builtin_expect((v & UINT32_C(0x80000000)) == 0u, 1))
+            {
+                *out_val = v;
+                return true;
+            }
         }
     }
-    return wf_parse_int_slow(p, len);
+    return false;
 }
 
 // Fast >=2-digit decimal parser: 2/3-digit fast paths + 4..8-digit SWAR64!
@@ -1103,16 +1253,37 @@ static inline uint64_t wf_scan_string(const uint8_t* src, uint64_t pos, uint64_t
 static inline uint64_t wf_scan_char(const uint8_t* src, uint64_t pos, uint64_t len, uint32_t* out_val)
 {
     uint64_t p = pos + 1u;
-    uint32_t val = 0;
+    uint32_t val = 0u;
     if (p < len && src[p] == '\\' && p + 1u < len)
     {
         const uint8_t e = src[p + 1u];
+        p += 2u;
         if (e == 'n') val = '\n';
         else if (e == 't') val = '\t';
         else if (e == 'r') val = '\r';
-        else if (e == '0') val = 0u;
+        else if (e == 'a') val = '\a';
+        else if (e == 'b') val = '\b';
+        else if (e == 'f') val = '\f';
+        else if (e == 'v') val = '\v';
+        else if (e == 'x' || e == 'X')
+        {
+            while (p < len && wf_hex_lut[src[p]] != 0u)
+            {
+                val = (val << 4) | (uint32_t)(wf_hex_lut[src[p]] - 1u);
+                p += 1u;
+            }
+            val &= 0xffu;
+        }
+        else if (e >= '0' && e <= '7')
+        {
+            val = (uint32_t)(e - '0');
+            for (uint32_t k = 0u; k < 2u && p < len && src[p] >= '0' && src[p] <= '7'; k += 1u)
+            {
+                val = (val << 3) | (uint32_t)(src[p++] - '0');
+            }
+            val &= 0xffu;
+        }
         else val = e;
-        p += 2u;
     }
     else if (p < len)
     {

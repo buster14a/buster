@@ -528,8 +528,9 @@ static inline __attribute__((always_inline)) uint32_t wf_add_sym_id(WfEngine* en
     if (__builtin_expect(eng->sym_count < BUSTER_WF_MAX_SYMS, 1))
     {
         idx = eng->sym_count;
+        const uint32_t aoff = eng->ident_asm_off[ident_id];
         eng->syms[idx] = (WfObjSym){
-            .name_off = eng->ident_str_off[ident_id],
+            .name_off = aoff != 0u ? aoff : eng->ident_str_off[ident_id],
             .value = value,
             .size = size,
             .shndx = shndx,
@@ -542,6 +543,25 @@ static inline __attribute__((always_inline)) uint32_t wf_add_sym_id(WfEngine* en
     return idx;
 }
 
+BUSTER_WF_PRESERVE_COLD
+static void wf_add_data_reloc_cold(WfEngine* eng, uint32_t data_off, uint32_t sym_idx, int32_t addend, uint32_t rtype)
+{
+    if (__builtin_expect(eng->data_reloc_count < BUSTER_WF_MAX_DATA_RELOCS, 1))
+    {
+        eng->data_relocs[eng->data_reloc_count++] = (WfObjReloc){
+            .offset = data_off,
+            .sym_idx = sym_idx,
+            .addend = addend,
+            .type = rtype,
+        };
+    }
+    else
+    {
+        eng->failed = true;
+        eng->fail_reason = "data reloc overflow";
+    }
+}
+
 // Assemble a complete, valid SysV x86-64 ELF64 ET_REL object in eng->elf_out.
 BUSTER_WF_WARM
 static bool wf_build_elf(WfEngine* eng)
@@ -550,29 +570,35 @@ static bool wf_build_elf(WfEngine* eng)
     eng->stats.total_text_bytes = eng->text_used;
 
     static const char shstrtab[] =
-        "\0.text\0.rodata\0.data\0.bss\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.comment\0.note.GNU-stack\0";
+        "\0.text\0.rodata\0.data\0.bss\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.comment\0.note.GNU-stack\0.rela.data\0";
     static const char comment[] = "buster wavefront";
 
     // Sym 0 = NULL; Sym 1..4 = section symbols (.text, .rodata, .data, .bss).
-    const uint32_t nuser = eng->sym_count;
+    // eng->syms[0] is reserved so valid sym_idx is always >= 1 (never colliding with ident_sym_idx == 0!).
+    const uint32_t sym_end = eng->sym_count;
+    const uint32_t nuser = sym_end > 1u ? (sym_end - 1u) : 0u;
     const uint32_t local_count = 5u + eng->local_sym_count;
     const uint32_t total_syms = 5u + nuser;
+    const bool has_drel = eng->data_reloc_count != 0u;
+    const uint32_t sh_count = has_drel ? (BUSTER_WF_SH_COUNT + 1u) : BUSTER_WF_SH_COUNT;
 
     const uint32_t text_off = 64u;
     const uint32_t rodata_off = (text_off + eng->text_used + 15u) & ~15u;
     const uint32_t data_off = (rodata_off + eng->rodata_used + 15u) & ~15u;
     const uint32_t rela_off = (data_off + eng->data_used + 7u) & ~7u;
     const uint32_t rela_size = eng->reloc_count * (uint32_t)sizeof(Elf64_Rela);
-    const uint32_t symtab_off = (rela_off + rela_size + 7u) & ~7u;
+    const uint32_t data_rela_off = (rela_off + rela_size + 7u) & ~7u;
+    const uint32_t data_rela_size = eng->data_reloc_count * (uint32_t)sizeof(Elf64_Rela);
+    const uint32_t symtab_off = (data_rela_off + data_rela_size + 7u) & ~7u;
     const uint32_t symtab_size = total_syms * (uint32_t)sizeof(Elf64_Sym);
     const uint32_t strtab_off = symtab_off + symtab_size;
     const uint32_t strtab_size = eng->str_pool_used;
     const uint32_t shstrtab_off = strtab_off + strtab_size;
-    const uint32_t shstrtab_size = (uint32_t)sizeof(shstrtab) - 1u;
+    const uint32_t shstrtab_size = has_drel ? ((uint32_t)sizeof(shstrtab) - 1u) : 88u;
     const uint32_t comment_off = shstrtab_off + shstrtab_size;
     const uint32_t comment_size = (uint32_t)sizeof(comment);
     const uint32_t shdr_off = (comment_off + comment_size + 7u) & ~7u;
-    const uint32_t total_size = shdr_off + BUSTER_WF_SH_COUNT * (uint32_t)sizeof(Elf64_Shdr);
+    const uint32_t total_size = shdr_off + sh_count * (uint32_t)sizeof(Elf64_Shdr);
 
     bool ok = total_size <= eng->elf_out_cap;
     if (ok)
@@ -594,7 +620,7 @@ static bool wf_build_elf(WfEngine* eng)
         eh->e_shoff = shdr_off;
         eh->e_ehsize = sizeof(Elf64_Ehdr);
         eh->e_shentsize = sizeof(Elf64_Shdr);
-        eh->e_shnum = BUSTER_WF_SH_COUNT;
+        eh->e_shnum = (uint16_t)sh_count;
         eh->e_shstrndx = BUSTER_WF_SH_SHSTRTAB;
 
         if (eng->text_used != 0u && eng->text != out + text_off)
@@ -626,9 +652,10 @@ static bool wf_build_elf(WfEngine* eng)
         esyms[3].st_shndx = BUSTER_WF_SH_DATA;
         esyms[4].st_info = ELF64_ST_INFO(STB_LOCAL, STT_SECTION);
         esyms[4].st_shndx = BUSTER_WF_SH_BSS;
+        remap[0] = 0u;
         uint32_t lpos = 5u;
         uint32_t gpos = local_count;
-        for (uint32_t i = 0u; i < nuser; i += 1u)
+        for (uint32_t i = 1u; i < sym_end; i += 1u)
         {
             const WfObjSym* const s = eng->syms + i;
             const uint32_t dst_idx = (s->bind == STB_LOCAL) ? lpos++ : gpos++;
@@ -651,7 +678,7 @@ static bool wf_build_elf(WfEngine* eng)
             const WfObjReloc* const r = eng->relocs + i;
             const uint32_t esym = (r->sym_idx & UINT32_C(0x80000000)) != 0u
                                       ? (r->sym_idx & UINT32_C(0x7fffffff))
-                                      : (r->sym_idx < nuser ? remap[r->sym_idx] : 0u);
+                                      : (r->sym_idx < sym_end ? remap[r->sym_idx] : 0u);
             relas[i] = (Elf64_Rela){
                 .r_offset = r->offset,
                 .r_info = ELF64_R_INFO(esym, r->type),
@@ -659,12 +686,30 @@ static bool wf_build_elf(WfEngine* eng)
             };
         }
 
+        if (has_drel)
+        {
+            Elf64_Rela* const drelas = (Elf64_Rela*)(out + data_rela_off);
+            const uint32_t ndrel = eng->data_reloc_count;
+            for (uint32_t i = 0u; i < ndrel; i += 1u)
+            {
+                const WfObjReloc* const r = eng->data_relocs + i;
+                const uint32_t esym = (r->sym_idx & UINT32_C(0x80000000)) != 0u
+                                          ? (r->sym_idx & UINT32_C(0x7fffffff))
+                                          : (r->sym_idx < sym_end ? remap[r->sym_idx] : 0u);
+                drelas[i] = (Elf64_Rela){
+                    .r_offset = r->offset,
+                    .r_info = ELF64_R_INFO(esym, r->type),
+                    .r_addend = r->addend,
+                };
+            }
+        }
+
         memcpy(out + strtab_off, eng->str_pool, strtab_size);
         memcpy(out + shstrtab_off, shstrtab, shstrtab_size);
         memcpy(out + comment_off, comment, comment_size);
 
         Elf64_Shdr* const sh = (Elf64_Shdr*)(out + shdr_off);
-        memset(sh, 0, BUSTER_WF_SH_COUNT * sizeof(Elf64_Shdr));
+        memset(sh, 0, sh_count * sizeof(Elf64_Shdr));
 
         sh[BUSTER_WF_SH_TEXT] = (Elf64_Shdr){ .sh_name = 1, .sh_type = SHT_PROGBITS, .sh_flags = SHF_ALLOC | SHF_EXECINSTR, .sh_offset = text_off, .sh_size = eng->text_used, .sh_addralign = 16 };
         sh[BUSTER_WF_SH_RODATA] = (Elf64_Shdr){ .sh_name = 7, .sh_type = SHT_PROGBITS, .sh_flags = SHF_ALLOC, .sh_offset = rodata_off, .sh_size = eng->rodata_used, .sh_addralign = 16 };
@@ -676,6 +721,10 @@ static bool wf_build_elf(WfEngine* eng)
         sh[BUSTER_WF_SH_SHSTRTAB] = (Elf64_Shdr){ .sh_name = 53, .sh_type = SHT_STRTAB, .sh_offset = shstrtab_off, .sh_size = shstrtab_size, .sh_addralign = 1 };
         sh[BUSTER_WF_SH_COMMENT] = (Elf64_Shdr){ .sh_name = 63, .sh_type = SHT_PROGBITS, .sh_flags = SHF_MERGE | SHF_STRINGS, .sh_offset = comment_off, .sh_size = comment_size, .sh_addralign = 1, .sh_entsize = 1 };
         sh[BUSTER_WF_SH_GNUSTACK] = (Elf64_Shdr){ .sh_name = 72, .sh_type = SHT_PROGBITS, .sh_offset = shdr_off, .sh_size = 0, .sh_addralign = 1 };
+        if (has_drel)
+        {
+            sh[BUSTER_WF_SH_COUNT] = (Elf64_Shdr){ .sh_name = 88, .sh_type = SHT_RELA, .sh_flags = SHF_INFO_LINK, .sh_offset = data_rela_off, .sh_size = data_rela_size, .sh_link = BUSTER_WF_SH_SYMTAB, .sh_info = BUSTER_WF_SH_DATA, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Rela) };
+        }
 
         eng->elf_out_size = total_size;
     }

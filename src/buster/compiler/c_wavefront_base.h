@@ -78,7 +78,7 @@
 // 16 KB L1D direct-mapped struct-member cache (1024 * 16 B) + 64 KB 4-way L2 backing store.
 #define BUSTER_WF_MEMB_L1_SHIFT 10u
 #define BUSTER_WF_MEMB_L1_SIZE (1u << BUSTER_WF_MEMB_L1_SHIFT)
-#define BUSTER_WF_MEMB_SHIFT 10u
+#define BUSTER_WF_MEMB_SHIFT 11u
 #define BUSTER_WF_MEMB_SETS (1u << BUSTER_WF_MEMB_SHIFT)
 #define BUSTER_WF_MEMB_MASK (BUSTER_WF_MEMB_SETS - 1u)
 
@@ -90,13 +90,18 @@
 #define BUSTER_WF_MAX_IDENTS 32768u
 #define BUSTER_WF_MAX_MACROS 4096u
 #define BUSTER_WF_MAX_STRUCTS 2048u
+#define BUSTER_WF_MAX_ARRAYS 2048u
 #define BUSTER_WF_MAX_SYMS 32768u
 #define BUSTER_WF_MAX_RELOCS 262144u
-#define BUSTER_WF_MAX_LABELS 4096u
-#define BUSTER_WF_MAX_PATCHES 16384u
+#define BUSTER_WF_MAX_DATA_RELOCS 65536u
+#define BUSTER_WF_MAX_I64_POOL 32768u
+#define BUSTER_WF_MAX_F64_POOL 16384u
+#define BUSTER_WF_MAX_LABELS 8192u
+#define BUSTER_WF_MAX_PATCHES 32768u
 #define BUSTER_WF_MAX_LOCALS 512u
-#define BUSTER_WF_MAX_UNDO 1024u
+#define BUSTER_WF_MAX_UNDO 2048u
 #define BUSTER_WF_MAX_CONTROL 64u
+#define BUSTER_WF_MAX_PARAMS 32u
 
 // Dense 1-byte token kinds arranged for single-VPSHUFB classification and precedence lookup.
 enum WfTokKind
@@ -106,6 +111,8 @@ enum WfTokKind
     WF_TOK_INT = 2,
     WF_TOK_STR = 3,
     WF_TOK_CHAR = 4,
+    WF_TOK_INT64 = 5,
+    WF_TOK_FLOAT = 6,
 
     WF_TOK_LPAREN = 16,
     WF_TOK_RPAREN = 17,
@@ -156,7 +163,7 @@ enum WfTokKind
     WF_TOK_BINOP_FIRST = WF_TOK_ASSIGN,
     WF_TOK_BINOP_LAST = WF_TOK_PERCENT,
 
-    // Keywords: ident_id in [1..31] maps directly to WF_TOK_KW_BASE + ident_id.
+    // Canonical keyword tokens (aliases like __restrict/__inline/__const map directly via wf_kw_tok_kind[]).
     WF_TOK_KW_BASE = 64,
     WF_TOK_KW_VOID = 65,
     WF_TOK_KW_CHAR = 66,
@@ -189,20 +196,51 @@ enum WfTokKind
     WF_TOK_KW_SIZEOF = 93,
     WF_TOK_KW_GOTO = 94,
     WF_TOK_KW_BOOL = 95,
-    WF_TOK_KW_LAST = 95,
-    WF_TOK_HASH = 96,
-    WF_TOK_OTHER = 97,
+    WF_TOK_KW_FLOAT = 96,
+    WF_TOK_KW_DOUBLE = 97,
+    WF_TOK_KW_AUTO = 98,
+    WF_TOK_KW_REGISTER = 99,
+    WF_TOK_KW_ALIGNOF = 100,
+    WF_TOK_KW_GENERIC = 101,
+    WF_TOK_KW_STATIC_ASSERT = 102,
+    WF_TOK_KW_ATTRIBUTE = 103,
+    WF_TOK_KW_EXTENSION = 104,
+    WF_TOK_KW_ASM = 105,
+    WF_TOK_KW_INT128 = 106,
+    WF_TOK_KW_COMPLEX = 107,
+    WF_TOK_KW_NORETURN = 108,
+    WF_TOK_KW_THREAD_LOCAL = 109,
+    WF_TOK_KW_ALIGNAS = 110,
+    WF_TOK_KW_BUILTIN_VA_START = 111,
+    WF_TOK_KW_BUILTIN_VA_ARG = 112,
+    WF_TOK_KW_BUILTIN_VA_END = 113,
+    WF_TOK_KW_BUILTIN_VA_COPY = 114,
+    WF_TOK_KW_BUILTIN_OFFSETOF = 115,
+    WF_TOK_KW_BUILTIN_CLZLL = 116,
+    WF_TOK_KW_BUILTIN_CLZ = 117,
+    WF_TOK_KW_BUILTIN_CTZ = 118,
+    WF_TOK_KW_BUILTIN_CTZLL = 119,
+    WF_TOK_KW_BUILTIN_INFF = 120,
+    WF_TOK_KW_BUILTIN_INF = 121,
+    WF_TOK_KW_BUILTIN_NANF = 122,
+    WF_TOK_KW_BUILTIN_EXPECT = 123,
+    WF_TOK_KW_BUILTIN_BSWAP16 = 124,
+    WF_TOK_KW_BUILTIN_BSWAP32 = 125,
+    WF_TOK_KW_BUILTIN_BSWAP64 = 126,
+    WF_TOK_KW_LAST = 126,
+    WF_TOK_HASH = 127,
+    WF_TOK_OTHER = 128,
 };
 
-#define BUSTER_WF_KW_COUNT 31u
+#define BUSTER_WF_KW_COUNT 76u
 
 // Packed 24-bit WfType (fits inside a single 64-bit WfVal register alongside reg/flags/disp32!):
 //   bits [0:1]   size_log2 (0=1B, 1=2B, 2=4B, 3=8B)
 //   bit  [2]     is_unsigned
-//   bit  [3]     is_float
+//   bit  [3]     is_float (also preserved on scalar pointers to remember float*/double* pointee!)
 //   bits [4:6]   ptr_depth (0..7)
 //   bit  [7]     is_struct
-//   bits [8:18]  struct_id (0..2047)
+//   bits [8:18]  struct_id (if is_struct=1) OR arr_id (if is_struct=0, 1..2047 -> eng->arr_info[])
 //   bits [19:20] pointee_log2 (0..3 for scalar pointers)
 //   bit  [21]    is_void
 //   bit  [22]    is_array
@@ -231,6 +269,78 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_scalar(uint32_t size
     return (size_log2 & 3u) | (is_unsigned ? BUSTER_WF_TY_UNSIGNED : 0u);
 }
 
+static inline __attribute__((always_inline)) uint32_t wf_ty_float(bool is_double)
+{
+    return (is_double ? 3u : 2u) | BUSTER_WF_TY_FLOAT;
+}
+
+static inline __attribute__((always_inline)) bool wf_ty_is_float(uint32_t t)
+{
+    return (t & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT)) == BUSTER_WF_TY_FLOAT;
+}
+
+static inline __attribute__((always_inline)) bool wf_ty_is_f64(uint32_t t)
+{
+    return (t & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | 3u)) == (BUSTER_WF_TY_FLOAT | 3u);
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_bool(void)
+{
+    return wf_ty_scalar(0u, true) | BUSTER_WF_TY_PUNSIGNED;
+}
+
+static inline __attribute__((always_inline)) bool wf_ty_is_bool(uint32_t t)
+{
+    return (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED)) == BUSTER_WF_TY_PUNSIGNED;
+}
+
+#define BUSTER_WF_TY_BITFIELD (UINT32_C(1) << 20)
+#define BUSTER_WF_TY_COMPLEX_ARR BUSTER_WF_TY_VOID
+
+static inline __attribute__((always_inline)) bool wf_ty_is_bitfield(uint32_t t)
+{
+    return (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_BITFIELD)) == BUSTER_WF_TY_BITFIELD;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_make_bitfield(uint32_t base_ty, uint32_t bit_off, uint32_t bit_width)
+{
+    const uint32_t bw = bit_width > 0u ? (bit_width - 1u) : 0u;
+    return (base_ty & 7u) | ((bit_off & 63u) << 8) | ((bw & 63u) << 14) | BUSTER_WF_TY_BITFIELD;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_bf_off(uint32_t t)
+{
+    return (t >> 8) & 63u;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_bf_width(uint32_t t)
+{
+    return ((t >> 14) & 63u) + 1u;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_strip_bitfield(uint32_t t)
+{
+    return wf_ty_is_bitfield(t) ? (t & 7u) : t;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_arr_id(uint32_t t)
+{
+    return (t & BUSTER_WF_TY_PTR_MASK) != 0u && (t & BUSTER_WF_TY_STRUCT) == 0u
+               ? ((t & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT)
+               : 0u;
+}
+
+static inline __attribute__((always_inline)) bool wf_ty_is_fnptr(uint32_t t)
+{
+    return (t & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_VOID &&
+           (t & BUSTER_WF_TY_PTR_MASK) != 0u && wf_ty_arr_id(t) == 0u;
+}
+
+static inline __attribute__((always_inline)) bool wf_ty_fnptr_ret_is_fnptr(uint32_t t)
+{
+    return wf_ty_is_fnptr(t) && (t & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PUNSIGNED)) == (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PUNSIGNED);
+}
+
 static inline __attribute__((always_inline)) uint32_t wf_ty_ptr(uint32_t base, uint32_t pointee_size)
 {
     (void)pointee_size;
@@ -239,8 +349,20 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_ptr(uint32_t base, u
     const uint32_t plog = (base & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (base & 3u);
     const uint32_t punsigned = ((base & BUSTER_WF_TY_PTR_MASK) == 0u && (base & BUSTER_WF_TY_UNSIGNED) != 0u) ? BUSTER_WF_TY_PUNSIGNED : 0u;
     const uint32_t sid_bits = (base & BUSTER_WF_TY_STRUCT) != 0u ? (base & BUSTER_WF_TY_ID_MASK) : 0u;
-    return 3u | BUSTER_WF_TY_UNSIGNED | (capped << BUSTER_WF_TY_PTR_SHIFT) | (base & BUSTER_WF_TY_STRUCT) |
+    const uint32_t pfloat = (base & BUSTER_WF_TY_STRUCT) == 0u ? (base & BUSTER_WF_TY_FLOAT) : 0u;
+    const uint32_t pfn = wf_ty_is_fnptr(base) ? BUSTER_WF_TY_VOID : 0u;
+    return 3u | BUSTER_WF_TY_UNSIGNED | pfloat | pfn | (capped << BUSTER_WF_TY_PTR_SHIFT) | (base & BUSTER_WF_TY_STRUCT) |
            sid_bits | (plog << BUSTER_WF_TY_PELEM_SHIFT) | punsigned;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_fnptr(uint32_t ret_ty)
+{
+    if (wf_ty_is_fnptr(ret_ty))
+    {
+        return 3u | BUSTER_WF_TY_UNSIGNED | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PUNSIGNED | BUSTER_WF_TY_VOID |
+               (1u << BUSTER_WF_TY_PTR_SHIFT) | (3u << BUSTER_WF_TY_PELEM_SHIFT);
+    }
+    return wf_ty_ptr(ret_ty, 0u) | BUSTER_WF_TY_VOID;
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_deref(uint32_t t)
@@ -249,7 +371,7 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_deref(uint32_t t)
     uint32_t out = wf_ty_scalar(2u, false);
     if (depth > 1u)
     {
-        out = (t & ~BUSTER_WF_TY_PTR_MASK) | ((depth - 1u) << BUSTER_WF_TY_PTR_SHIFT);
+        out = (t & ~(BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) | ((depth - 1u) << BUSTER_WF_TY_PTR_SHIFT);
     }
     else if (depth == 1u)
     {
@@ -261,7 +383,7 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_deref(uint32_t t)
         {
             const uint32_t plog = (t >> BUSTER_WF_TY_PELEM_SHIFT) & 3u;
             const bool puns = (t & BUSTER_WF_TY_PUNSIGNED) != 0u;
-            out = wf_ty_scalar(plog, puns);
+            out = wf_ty_scalar(plog, puns) | (t & BUSTER_WF_TY_FLOAT);
         }
     }
     return out;
@@ -282,6 +404,11 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_common(uint32_t a, u
     else if ((b & BUSTER_WF_TY_PTR_MASK) != 0u)
     {
         out = b;
+    }
+    else if (((a | b) & BUSTER_WF_TY_FLOAT) != 0u)
+    {
+        const bool is_d = wf_ty_is_f64(a) || wf_ty_is_f64(b);
+        out = wf_ty_float(is_d);
     }
     else
     {
@@ -599,6 +726,17 @@ static inline WfBind wf_bind_sym(uint8_t kind, uint32_t type)
     return ((uint64_t)(kind & 0xfu)) | ((uint64_t)(type & BUSTER_WF_TY_MASK) << 8);
 }
 
+static inline WfBind wf_bind_func(uint32_t ret_type, uint32_t sig_idx, bool needs_full)
+{
+    return ((uint64_t)WF_SYM_FUNC) | ((uint64_t)(ret_type & BUSTER_WF_TY_MASK) << 8) |
+           ((uint64_t)(needs_full ? 1u : 0u) << 32) | ((uint64_t)(sig_idx & 0xffffu) << 33);
+}
+
+static inline uint32_t wf_bind_fn_sig(WfBind b)
+{
+    return (uint32_t)((b >> 33) & 0xffffu);
+}
+
 static inline bool wf_bind_is_fast(WfBind b) { return (b & BUSTER_WF_VAL_FAST_LOCAL) != 0u; }
 static inline bool wf_bind_is_local_reg(WfBind b)
 {
@@ -678,6 +816,7 @@ struct WfTile
 {
     uint32_t count;
     bool saw_char;
+    bool saw_float;
     uint8_t kind[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
     uint8_t tok_len[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
     uint8_t brace_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
@@ -779,6 +918,25 @@ struct WfStructField
     uint32_t byte_off;
     uint32_t field_type;
     uint32_t next_field;
+    uint32_t bf_meta; // bits [0:7]=bit_off, bits [8:15]=bit_width (0=not bitfield)
+};
+
+typedef struct WfArrayInfo WfArrayInfo;
+struct WfArrayInfo
+{
+    uint32_t total_bytes;
+    uint32_t elem_stride;
+    uint32_t elem_type;
+    uint32_t elem_count;
+};
+
+#define BUSTER_WF_MAX_FN_SIGS 8192u
+typedef struct WfFnSig WfFnSig;
+struct WfFnSig
+{
+    uint32_t param_types[BUSTER_WF_MAX_PARAMS];
+    uint8_t nparams;
+    bool is_variadic;
 };
 
 typedef struct WfExprFrame WfExprFrame;
@@ -833,14 +991,25 @@ struct WfEngine
     uint32_t fn_fixup_count;
     WfUndo undo[BUSTER_WF_MAX_UNDO];
 
-    // Cold per-function ctrl/goto/switch state (after undo[] so hot offsets stay unchanged!)
+    // Cold per-function ctrl/goto/switch/variadic/sret state (after undo[] so hot offsets stay unchanged!)
     uint32_t ctrl_cont_lbl[BUSTER_WF_MAX_CONTROL];
-    WfGotoLabel goto_labels[128];
+    WfGotoLabel goto_labels[256];
     uint32_t goto_label_count;
-    WfSwitchCase switch_cases[1024];
+    WfSwitchCase switch_cases[2048];
     uint32_t switch_case_count;
     WfSwitchFrame switch_stack[16];
     uint32_t switch_depth;
+    uint32_t param_ids_ext[BUSTER_WF_MAX_PARAMS];
+    uint32_t param_types_ext[BUSTER_WF_MAX_PARAMS];
+    bool fn_is_variadic;
+    uint8_t fn_n_gp_params;
+    uint8_t fn_n_fp_params;
+    uint8_t fn_n_stack_params;
+    int32_t fn_va_save_slot;
+    int32_t fn_sret_slot;
+    uint32_t fn_sret_size;
+    uint32_t last_bf_meta; // Sideband bitfield meta for most recent struct member lookup (0 = normal field)
+    uint32_t va_list_type;
 
     // Persistent L2 tables & source cursors
     WfSlab slab;
@@ -853,11 +1022,22 @@ struct WfEngine
     uint32_t* ident_str_off;
     uint16_t* ident_str_len;
     uint32_t* ident_sym_idx;
+    uint32_t* ident_asm_off;
     uint32_t* tag_struct_id;
     WfStructInfo* structs;
     WfStructField* struct_fields;
     uint32_t struct_field_count;
     uint32_t struct_field_cap;
+    WfArrayInfo* arr_info;
+    uint32_t arr_count;
+    WfFnSig* fn_sigs;
+    uint32_t fn_sig_count;
+    uint64_t* i64_pool;
+    uint32_t* i64_type;
+    uint32_t i64_count;
+    uint64_t* f64_pool;
+    uint8_t* f64_is_f32;
+    uint32_t f64_count;
     WfMacro* macros;
     uint32_t* macro_of_ident;
     uint8_t* str_pool;
@@ -891,6 +1071,8 @@ struct WfEngine
     uint32_t local_sym_count;
     WfObjReloc* relocs;
     uint32_t reloc_count;
+    WfObjReloc* data_relocs;
+    uint32_t data_reloc_count;
 
     // Lexer cross-tile brace/paren carry & status
     uint8_t carry_brace;

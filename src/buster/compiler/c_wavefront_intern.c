@@ -41,6 +41,133 @@ static const char* const wf_keywords[BUSTER_WF_KW_COUNT] = {
     "sizeof",
     "goto",
     "_Bool",
+    "float",
+    "double",
+    "auto",
+    "register",
+    "_Alignof",
+    "_Generic",
+    "_Static_assert",
+    "__attribute__",
+    "__extension__",
+    "__asm__",
+    "__int128",
+    "_Complex",
+    "_Noreturn",
+    "_Thread_local",
+    "_Alignas",
+    "__builtin_va_start",
+    "__builtin_va_arg",
+    "__builtin_va_end",
+    "__builtin_va_copy",
+    "__builtin_offsetof",
+    "__builtin_clzll",
+    "__builtin_clz",
+    "__builtin_ctz",
+    "__builtin_ctzll",
+    "__builtin_inff",
+    "__builtin_inf",
+    "__builtin_nanf",
+    "__builtin_expect",
+    "__builtin_bswap16",
+    "__builtin_bswap32",
+    "__builtin_bswap64",
+    // Canonical aliases mapping straight to their primary keyword token kind:
+    "__restrict",
+    "__restrict__",
+    "__inline",
+    "__inline__",
+    "__const",
+    "__const__",
+    "__signed__",
+    "__volatile__",
+    "__attribute",
+    "__alignof__",
+    "__asm",
+    "__signed",
+    "__volatile",
+    "__builtin_huge_val",
+};
+
+static const uint8_t wf_kw_tok_kind[BUSTER_WF_KW_COUNT + 1u] = {
+    WF_TOK_IDENT,
+    WF_TOK_KW_VOID,
+    WF_TOK_KW_CHAR,
+    WF_TOK_KW_SHORT,
+    WF_TOK_KW_INT,
+    WF_TOK_KW_LONG,
+    WF_TOK_KW_UNSIGNED,
+    WF_TOK_KW_SIGNED,
+    WF_TOK_KW_STRUCT,
+    WF_TOK_KW_UNION,
+    WF_TOK_KW_ENUM,
+    WF_TOK_KW_TYPEDEF,
+    WF_TOK_KW_STATIC,
+    WF_TOK_KW_EXTERN,
+    WF_TOK_KW_CONST,
+    WF_TOK_KW_VOLATILE,
+    WF_TOK_KW_INLINE,
+    WF_TOK_KW_RESTRICT,
+    WF_TOK_KW_RETURN,
+    WF_TOK_KW_IF,
+    WF_TOK_KW_ELSE,
+    WF_TOK_KW_WHILE,
+    WF_TOK_KW_FOR,
+    WF_TOK_KW_DO,
+    WF_TOK_KW_BREAK,
+    WF_TOK_KW_CONTINUE,
+    WF_TOK_KW_SWITCH,
+    WF_TOK_KW_CASE,
+    WF_TOK_KW_DEFAULT,
+    WF_TOK_KW_SIZEOF,
+    WF_TOK_KW_GOTO,
+    WF_TOK_KW_BOOL,
+    WF_TOK_KW_FLOAT,
+    WF_TOK_KW_DOUBLE,
+    WF_TOK_KW_AUTO,
+    WF_TOK_KW_REGISTER,
+    WF_TOK_KW_ALIGNOF,
+    WF_TOK_KW_GENERIC,
+    WF_TOK_KW_STATIC_ASSERT,
+    WF_TOK_KW_ATTRIBUTE,
+    WF_TOK_KW_EXTENSION,
+    WF_TOK_KW_ASM,
+    WF_TOK_KW_INT128,
+    WF_TOK_KW_COMPLEX,
+    WF_TOK_KW_NORETURN,
+    WF_TOK_KW_THREAD_LOCAL,
+    WF_TOK_KW_ALIGNAS,
+    WF_TOK_KW_BUILTIN_VA_START,
+    WF_TOK_KW_BUILTIN_VA_ARG,
+    WF_TOK_KW_BUILTIN_VA_END,
+    WF_TOK_KW_BUILTIN_VA_COPY,
+    WF_TOK_KW_BUILTIN_OFFSETOF,
+    WF_TOK_KW_BUILTIN_CLZLL,
+    WF_TOK_KW_BUILTIN_CLZ,
+    WF_TOK_KW_BUILTIN_CTZ,
+    WF_TOK_KW_BUILTIN_CTZLL,
+    WF_TOK_KW_BUILTIN_INFF,
+    WF_TOK_KW_BUILTIN_INF,
+    WF_TOK_KW_BUILTIN_NANF,
+    WF_TOK_KW_BUILTIN_EXPECT,
+    WF_TOK_KW_BUILTIN_BSWAP16,
+    WF_TOK_KW_BUILTIN_BSWAP32,
+    WF_TOK_KW_BUILTIN_BSWAP64,
+    // Aliases:
+    WF_TOK_KW_RESTRICT,
+    WF_TOK_KW_RESTRICT,
+    WF_TOK_KW_INLINE,
+    WF_TOK_KW_INLINE,
+    WF_TOK_KW_CONST,
+    WF_TOK_KW_CONST,
+    WF_TOK_KW_SIGNED,
+    WF_TOK_KW_VOLATILE,
+    WF_TOK_KW_ATTRIBUTE,
+    WF_TOK_KW_ALIGNOF,
+    WF_TOK_KW_ASM,
+    WF_TOK_KW_SIGNED,
+    WF_TOK_KW_VOLATILE,
+    WF_TOK_KW_BUILTIN_INF,
 };
 
 // Single 64-byte L1D cache line sliding mask window for <=24B Tier-1 keys.
@@ -119,7 +246,7 @@ static uint32_t wf_hash_long(const uint8_t* p, uint32_t len)
 
 static inline uint32_t wf_bake_ident(const WfEngine* eng, uint32_t id, uint8_t* out_kind)
 {
-    uint8_t k = id <= BUSTER_WF_KW_COUNT ? (uint8_t)(WF_TOK_KW_BASE + id) : WF_TOK_IDENT;
+    uint8_t k = id <= BUSTER_WF_KW_COUNT ? wf_kw_tok_kind[id] : WF_TOK_IDENT;
     uint32_t d = id;
     if (__builtin_expect(eng->has_macros && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u), 0))
     {
@@ -502,6 +629,35 @@ static void wf_seed_keywords(WfEngine* eng)
         memcpy(padded, predefs[i].name, len);
         wf_register_define(eng, padded, len, WF_TOK_INT, predefs[i].val);
     }
+
+    // Register SysV x86-64 __builtin_va_list as typedef struct { u32 gp, fp; void *ovf, *reg; }[1] (24 bytes).
+    if (eng->struct_count == 0u)
+    {
+        eng->struct_count = 1u;
+        eng->structs[1] = (WfStructInfo){ .size = 24u, .align = 8u, .first_field = 0u, .last_field = 0u, .complete = true };
+    }
+    if (eng->arr_count == 0u)
+    {
+        eng->arr_count = 1u;
+        eng->arr_info[1] = (WfArrayInfo){
+            .total_bytes = 24u,
+            .elem_stride = 24u,
+            .elem_type = BUSTER_WF_TY_STRUCT | (1u << BUSTER_WF_TY_ID_SHIFT),
+            .elem_count = 1u,
+        };
+    }
+    eng->va_list_type = 3u | BUSTER_WF_TY_UNSIGNED | (1u << BUSTER_WF_TY_PTR_SHIFT) |
+                        BUSTER_WF_TY_ARRAY | (1u << BUSTER_WF_TY_ID_SHIFT);
+    {
+        static const char va_name[] = "__builtin_va_list";
+        const uint32_t vlen = (uint32_t)sizeof(va_name) - 1u;
+        memset(padded, 0, sizeof(padded));
+        memcpy(padded, va_name, vlen);
+        const uint32_t vhash = wf_hash_24_u32(padded, vlen);
+        const uint32_t vid = (uint32_t)wf_intern_l2(eng, padded, vlen, vhash, 0u);
+        wf_caches_install_baked(eng, padded, vlen, vid, WF_TOK_IDENT);
+        eng->binds[vid] = wf_bind_sym(WF_SYM_TYPEDEF, eng->va_list_type);
+    }
 }
 
 // Isolated ZERO-SPILL 2-way interleaved BZHI Tier-0 SoA direct-mapped <=8B batch probe (48 KB = 100% Zen 5 L1D!).
@@ -845,7 +1001,8 @@ static void wf_parse_ints_batch(WfEngine* eng, uint32_t nint1, uint32_t nint2, u
                 uint16_t raw2;
                 memcpy(&raw2, p, 2u);
                 const uint32_t d1 = (uint32_t)(raw2 >> 8) - '0';
-                datas[idx] = (d1 <= 9u) ? (((uint32_t)(raw2 & 0xffu) - '0') * 10u + d1) : wf_parse_int_slow(p, 2u);
+                if (d1 <= 9u) datas[idx] = ((uint32_t)(raw2 & 0xffu) - '0') * 10u + d1;
+                else wf_parse_int_slow_ext(eng, tile, idx, p, 2u);
             }
         }
     }
@@ -858,7 +1015,8 @@ static void wf_parse_ints_batch(WfEngine* eng, uint32_t nint1, uint32_t nint2, u
         memcpy(&raw2, p, 2u);
         const uint32_t d0 = (uint32_t)(raw2 & 0xffu) - '0';
         const uint32_t d1 = (uint32_t)(raw2 >> 8) - '0';
-        datas[idx] = __builtin_expect(d1 <= 9u, 1) ? (d0 * 10u + d1) : wf_parse_int_slow(p, 2u);
+        if (__builtin_expect(d1 <= 9u, 1)) datas[idx] = d0 * 10u + d1;
+        else wf_parse_int_slow_ext(eng, tile, idx, p, 2u);
     }
 
     uint32_t k3 = 0u;
@@ -907,7 +1065,7 @@ static void wf_parse_ints_batch(WfEngine* eng, uint32_t nint1, uint32_t nint2, u
                 }
                 else
                 {
-                    datas[idx] = wf_parse_int_slow(p, 3u);
+                    wf_parse_int_slow_ext(eng, tile, idx, p, 3u);
                 }
             }
         }
@@ -927,7 +1085,7 @@ static void wf_parse_ints_batch(WfEngine* eng, uint32_t nint1, uint32_t nint2, u
         }
         else
         {
-            datas[idx] = wf_parse_int_slow(p, 3u);
+            wf_parse_int_slow_ext(eng, tile, idx, p, 3u);
         }
     }
 
@@ -935,8 +1093,126 @@ static void wf_parse_ints_batch(WfEngine* eng, uint32_t nint1, uint32_t nint2, u
     for (uint32_t k = 0u; k < nint4p; k += 1u)
     {
         const uint32_t idx = int4p_idxs[k];
-        datas[idx] = wf_parse_int_3p(src + datas[idx], lens[idx]);
+        const uint8_t* const p = src + datas[idx];
+        const uint32_t tlen = lens[idx];
+        uint32_t v = 0u;
+        if (__builtin_expect(wf_parse_int_3p_fast(p, tlen, &v), 1))
+        {
+            datas[idx] = v;
+        }
+        else
+        {
+            wf_parse_int_slow_ext(eng, tile, idx, p, tlen);
+        }
     }
+}
+
+BUSTER_WF_PRESERVE_FE_COLD
+static void wf_fixup_floats_tile_cold(WfEngine* eng, WfTile* tile, uint32_t start_count)
+{
+    const uint8_t* const src = eng->src;
+    uint8_t* const kinds = tile->kind;
+    const uint8_t* const lens = tile->tok_len;
+    uint32_t* const datas = tile->data;
+    const uint32_t count = tile->count;
+    for (uint32_t i = start_count; i < count; i += 1u)
+    {
+        const uint8_t k = kinds[i];
+        bool is_fl = false;
+        if (k == WF_TOK_INT && i + 1u < count && kinds[i + 1u] == WF_TOK_DOT &&
+            datas[i] + (uint32_t)lens[i] == datas[i + 1u])
+        {
+            is_fl = true;
+        }
+        else if (k == WF_TOK_DOT && i + 1u < count && kinds[i + 1u] == WF_TOK_INT &&
+                 datas[i] + 1u == datas[i + 1u])
+        {
+            is_fl = true;
+        }
+        if (!is_fl) continue;
+
+        const uint32_t off0 = datas[i];
+        uint32_t last = i + 1u;
+        if (k == WF_TOK_INT && last + 1u < count &&
+            (kinds[last + 1u] == WF_TOK_INT || kinds[last + 1u] == WF_TOK_IDENT) &&
+            datas[last] + (uint32_t)lens[last] == datas[last + 1u])
+        {
+            last += 1u;
+        }
+        const uint32_t end_after_frac = datas[last] + (uint32_t)lens[last];
+        if (last + 2u < count &&
+            (kinds[last + 1u] == WF_TOK_PLUS || kinds[last + 1u] == WF_TOK_MINUS) &&
+            kinds[last + 2u] == WF_TOK_INT &&
+            datas[last + 1u] == end_after_frac &&
+            datas[last + 2u] == end_after_frac + 1u)
+        {
+            const uint8_t prev_c = src[end_after_frac - 1u];
+            if (prev_c == 'e' || prev_c == 'E' || prev_c == 'p' || prev_c == 'P')
+            {
+                last += 2u;
+            }
+        }
+        const uint32_t end_off = datas[last] + (uint32_t)lens[last];
+        const uint32_t flen = end_off - off0;
+        char buf[64];
+        const uint32_t bl = flen < 60u ? flen : 60u;
+        memcpy(buf, src + off0, bl);
+        buf[bl] = '\0';
+        const bool is_f32 = (bl > 0u && (buf[bl - 1u] == 'f' || buf[bl - 1u] == 'F'));
+        char* endp = NULL;
+        const double dv = strtod(buf, &endp);
+        uint64_t bits = 0u;
+        if (is_f32)
+        {
+            const float fv = (float)dv;
+            uint32_t fb = 0u;
+            memcpy(&fb, &fv, 4u);
+            bits = (uint64_t)fb;
+        }
+        else
+        {
+            memcpy(&bits, &dv, 8u);
+        }
+        if (eng->f64_count < BUSTER_WF_MAX_F64_POOL)
+        {
+            const uint32_t fid = eng->f64_count++;
+            eng->f64_pool[fid] = bits;
+            eng->f64_is_f32[fid] = is_f32 ? 1u : 0u;
+            kinds[i] = WF_TOK_FLOAT;
+            datas[i] = fid;
+            for (uint32_t j = i + 1u; j <= last; j += 1u)
+            {
+                kinds[j] = WF_TOK_OTHER;
+            }
+            tile->saw_float = true;
+        }
+        i = last;
+    }
+}
+
+BUSTER_WF_PRESERVE_FE_COLD
+static void wf_compact_skipped_cold(WfTile* tile, uint32_t start_count)
+{
+    uint8_t* const kinds = tile->kind;
+    uint8_t* const lens = tile->tok_len;
+    uint32_t* const datas = tile->data;
+    const uint32_t count = tile->count;
+    uint32_t w = start_count;
+    for (uint32_t r = start_count; r < count; r += 1u)
+    {
+        if (kinds[r] != WF_TOK_OTHER)
+        {
+            if (w != r)
+            {
+                kinds[w] = kinds[r];
+                lens[w] = lens[r];
+                datas[w] = datas[r];
+            }
+            w += 1u;
+        }
+    }
+    tile->count = w;
+    memset(kinds + w, 0, BUSTER_WF_TILE_PAD);
 }
 
 BUSTER_WF_WARM
@@ -1078,6 +1354,42 @@ static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
     WfTile* const tile = eng->tile;
     const uint32_t count = tile->count;
     const bool saw_char = tile->saw_char;
+    tile->saw_float = false;
+
+    // 1-uop/64-tok AVX-512 dot-float detector (runs before int parsing overwrites src offsets!).
+    {
+        const __m512i vdot = _mm512_set1_epi8(WF_TOK_DOT);
+        const __m512i vint = _mm512_set1_epi8(WF_TOK_INT);
+        uint64_t prev_dot = 0u;
+        uint64_t prev_int = 0u;
+        uint64_t any_fl = 0u;
+        for (uint32_t fi = start_count & ~63u; fi < count; fi += 64u)
+        {
+            const __m512i vk = _mm512_load_si512((const void*)(tile->kind + fi));
+            uint64_t kd = (uint64_t)_mm512_cmpeq_epi8_mask(vk, vdot);
+            uint64_t ki = (uint64_t)_mm512_cmpeq_epi8_mask(vk, vint);
+            if (__builtin_expect(fi < start_count, 0))
+            {
+                const uint64_t m = ~((UINT64_C(1) << (start_count - fi)) - 1u);
+                kd &= m;
+                ki &= m;
+            }
+            if (__builtin_expect(fi + 64u > count, 0))
+            {
+                const uint64_t m = (UINT64_C(1) << (count - fi)) - 1u;
+                kd &= m;
+                ki &= m;
+            }
+            any_fl |= (ki & ((kd >> 1) | (kd << 1))) | (prev_dot & (ki & 1u)) | (prev_int & (kd & 1u));
+            prev_dot = kd >> 63;
+            prev_int = ki >> 63;
+        }
+        if (__builtin_expect(any_fl != 0u, 0))
+        {
+            wf_fixup_floats_tile_cold(eng, tile, start_count);
+        }
+    }
+
     uint32_t nlong = 0u;
     uint32_t blk_start = start_count;
     while (blk_start < count)
@@ -1109,6 +1421,10 @@ static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
             const uint32_t bcnt = (b + BUSTER_WF_T1_BATCH < nlong) ? BUSTER_WF_T1_BATCH : (nlong - b);
             wf_intern_batch_t1(eng, tile->intern_long_idxs + b, bcnt);
         }
+    }
+    if (__builtin_expect(tile->saw_float, 0))
+    {
+        wf_compact_skipped_cold(tile, start_count);
     }
 }
 
