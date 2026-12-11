@@ -487,7 +487,10 @@ static bool check_repair_input_report(const CheckRepair* repair, const CheckInpu
                  ((report->message == CHECK_INPUT_DECLARATION || report->message == CHECK_INPUT_REGISTER_NAME) && asm_name) ||
                  // An unevaluated string literal's escape sequence (#147) is its own spelling's error, whatever follows.
                  ((report->message == CHECK_INPUT_UNEVALUATED_ESCAPE || report->message == CHECK_INPUT_UNEVALUATED_KEPT) && kind == PARSE_KIND_STRING) ||
-                 (report->message == CHECK_INPUT_RETURN && kind == PARSE_KIND_RETURN);
+                 (report->message == CHECK_INPUT_RETURN && kind == PARSE_KIND_RETURN) ||
+                 // A complete _Generic in a retained statement: its associations and control type are fixed by
+                 // original tokens before the cut, wherever the unterminated body after them ends (#4740).
+                 (report->message == CHECK_INPUT_GENERIC_NO_MATCH && report->completion != 0 && report->completion <= repair->record_begin);
         // A retained ordinary malformed callee's unavailable use and declaration are both original (#2406).
         // Closing a later body cannot change that lookup; keep other availability errors outside this whitelist.
         const uint32_t invalid_call = report->message == CHECK_INPUT_UNAVAILABLE_USE && kind == PARSE_KIND_IDENTIFIER && role == PARSE_ROLE_OPERAND ?
