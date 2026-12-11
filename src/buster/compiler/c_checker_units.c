@@ -2515,16 +2515,19 @@ static bool check_units_tape(CheckUnitsRun* run, CheckUnitsLane* lane, CheckUnit
         bool reportable = false;
         request.out_bail_reportable = &reportable;
         int status = command->tape_debug ? c_tape_try_compile_g(&request) : command->tape_wall ? c_tape_try_compile_w(&request) : c_tape_try_compile(&request);
-        if (status == 1 && reportable && !command->tape_debug &&
+        if (status == 1 && reportable &&
             (command->tape_wall ? check_driver_tape_wall_reports(&command->options) : check_driver_tape_reports(&command->options)))
         {
             request.out_bail_reportable = NULL;
-            // (The -Wall variant that reports, c_tape_wr.c (#4647), keeps no lane's cache: its tables go back.)
-            request.lane_cache = command->tape_wall ? NULL : lane->tape_cache;
+            // (The -Wall variant that reports, c_tape_wr.c (#4647), and the reporting variant with debug
+            // information, c_tape_rg.c (#4613), keep no lane's cache: their tables go back.)
+            request.lane_cache = (command->tape_wall || command->tape_debug) ? NULL : lane->tape_cache;
             request.release = request.lane_cache == NULL;
             request.say = check_units_tape_say;
             request.say_context = unit;
-            status = command->tape_wall ? c_tape_try_compile_wr(&request) : c_tape_try_compile_r(&request);
+            // (With -g, c_tape_rg.c (#4613); a -Wall command with -g keeps no tape units (tape_command).)
+            status = command->tape_debug ? c_tape_try_compile_rg(&request) :
+                     command->tape_wall ? c_tape_try_compile_wr(&request) : c_tape_try_compile_r(&request);
             if (status != 0 && unit->diagnostics != NULL)
             {
                 free(unit->diagnostics);

@@ -2989,6 +2989,7 @@ static void check_test_driver_damaged_snapshot(CheckTest* test, const char* exec
         char* text = NULL;
         const int first = check_test_driver_spawn(arguments, &text);
         free(text);
+        text = NULL;
         char before[256];
         const bool ran = first == 0 && check_test_driver_capture(output, before, sizeof(before));
         snprintf(description, sizeof(description), "the %s libgcc program linked, writing the snapshot", label);
@@ -5608,22 +5609,22 @@ static void check_test_driver_layout_options(CheckTest* test, const char* clang,
         bool reject;
         const char* diagnostic;
     } cases[] = {
-        { "-fshort-enums", NULL, true, "-fshort-enums" },
-        { "-fpack-struct", NULL, true, "-fpack-struct" },
-        { "-fpack-struct=2", NULL, true, "-fpack-struct=2" },
+        { "-fshort-enums", NULL, false, NULL },
+        { "-fpack-struct", NULL, false, NULL },
+        { "-fpack-struct=2", NULL, false, NULL },
         { "-fpack-struct=abc", "-fno-pack-struct", true, "-fpack-struct=abc" },
         { "-fpack-struct=08", "-fno-pack-struct", true, "-fpack-struct=08" },
         { "-fpack-struct=4294967296", "-fno-pack-struct", true, "-fpack-struct=4294967296" },
         { "-fshort-enums", "-fno-short-enums", false, NULL },
-        { "-fno-short-enums", "-fshort-enums", true, "-fshort-enums" },
-        { "-fpack-struct=2", "-fno-pack-struct", true, "-fpack-struct=2" },
+        { "-fno-short-enums", "-fshort-enums", false, NULL },
+        { "-fpack-struct=2", "-fno-pack-struct", false, NULL },
         { "-fpack-struct", "-fno-pack-struct", false, NULL },
         { "-fpack-struct", "-fpack-struct=0", false, NULL },
         { "-fpack-struct=0", "-fpack-struct", false, NULL },
         { "-fpack-struct=bad", "-fpack-struct=0", false, NULL },
         { "-fpack-struct=2", "-fpack-struct=0", false, NULL },
         { "-fpack-struct", "-fpack-struct=0x0", false, NULL },
-        { "-fpack-struct=0", "-fpack-struct=2", true, "-fpack-struct=2" },
+        { "-fpack-struct=0", "-fpack-struct=2", false, NULL },
     };
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(cases); i += 1)
     {
@@ -5660,8 +5661,7 @@ static void check_test_driver_layout_options(CheckTest* test, const char* clang,
     char* const syntax[] = { (char*)executable, "check", "-fsyntax-only", "-fshort-enums", source, NULL };
     char* text = NULL;
     const int syntax_status = check_test_driver_spawn(syntax, &text);
-    check_test_expect(test, syntax_status == 1 && text != NULL && strstr(text, "-fshort-enums") != NULL,
-                      "the check command refuses unsupported layout options");
+    check_test_expect(test, syntax_status == 0, "the check command takes a layout option both pipelines implement (#4251)");
     free(text);
     char* const preprocess[] = { (char*)executable, "-E", "-fshort-enums", "-fpack-struct=2", source, NULL };
     text = NULL;
@@ -9949,6 +9949,13 @@ static int run_checker_driver_tests(int argc, char** argv)
     // SOURCE_DATE_EPOCH fixed where it isn't set, so that the compilers' runs it compares with can be kept
     // (oracle_epoch_begin, oracle_cache.c).
     const bool epoch = oracle_epoch_begin();
+    // The driver's checks hold the full pipeline's routes to each other and to clang, byte for byte (the vector and
+    // scalar paths' objects, lane counts, a link's runtime members): the tape path, a plain -c's first (#3820), is held
+    // off while the suite runs, as the lanes and units suites hold it, and a check of the path's own unsets it for its
+    // run (env -u). The epoch above held it off until the path took SOURCE_DATE_EPOCH (#4251).
+    const char* const outer_no_tape = getenv("BUSTER_NO_TAPE");
+    char* const restored_no_tape = outer_no_tape != NULL ? strdup(outer_no_tape) : NULL;
+    setenv("BUSTER_NO_TAPE", "1", 1);
     CheckTest test = { 0 };
     const char* clang = "clang";
     // The bare form's executable is this process, as the spawn path already classifies it (check_test_driver_spawn_stream):
@@ -12183,6 +12190,15 @@ static int run_checker_driver_tests(int argc, char** argv)
     const int returned = test.failures != 0;
     // The in-process runs' arenas, which nothing reserves now.
     main_source_command_pool_release();
+    if (restored_no_tape != NULL)
+    {
+        setenv("BUSTER_NO_TAPE", restored_no_tape, 1);
+    }
+    else
+    {
+        unsetenv("BUSTER_NO_TAPE");
+    }
+    free(restored_no_tape);
     oracle_epoch_end(epoch);
     return returned;
 }

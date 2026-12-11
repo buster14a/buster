@@ -745,7 +745,8 @@ static uint32_t check_input_enum_late_alignment(const CheckInputReader* reader, 
 
 static bool check_input_enum_complete(CheckInputReader* reader, CheckTagFrame* frame, CheckTagMember* members)
 {
-    const bool packed = frame->attributes != 0 && frame->attributes->packed;
+    // A packed enum's underlying type is the smallest that fits its enumerators, and -fshort-enums' is (#4251).
+    const bool packed = (frame->attributes != 0 && frame->attributes->packed) || reader->pp->options.predefines.short_enums;
     const uint8_t alignment = frame->attributes != 0 ? frame->attributes->alignment_log2 : 0;
     const uint32_t tag = reader->types->types.index[type_index(frame->type)];
     bool valid = frame->count != 0 || frame->dropped;

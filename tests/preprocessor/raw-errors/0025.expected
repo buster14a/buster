@@ -1,0 +1,3 @@
+%d/structure.c:1:11: warning: empty character constant [-Winvalid-pp-token]
+%d/structure.c:2:11: warning: empty character constant [-Winvalid-pp-token]
+%d/structure.c:3:13: warning: empty character constant [-Winvalid-pp-token]

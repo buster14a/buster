@@ -38,19 +38,19 @@ static void check_test_raw_string_packets(CheckTest* test, uint8_t* limit, Arena
             { .bytes = spelling, .length = length },
         };
         const uint64_t mark = arena->length;
-        const CheckStringLiteral literal = check_literal_strings(parts, BUSTER_ARRAY_LENGTH(parts), true, arena);
+        const CheckStringLiteral literal = check_literal_strings(parts, BUSTER_ARRAY_LENGTH(parts), true, false, arena);
         check_test_expect(test, literal.valid && literal.element_type == BUSTER_TYPE_UCHAR && literal.utf8 && literal.byte_count == payload_length + 2 &&
                                 literal.bytes[0] == 'a' && memcmp(literal.bytes + 1, payload, payload_length) == 0 && literal.bytes[payload_length + 1] == 0,
                           "raw UTF-8 literal retains an almost-matching delimiter and a complete character across each packet boundary");
         arena_pop_to(arena, mark);
         // Completing the delimiter ends the raw token before its final quote.
         payload[offset + sizeof(suffix) - 3] = 'p';
-        const CheckStringLiteral closed = check_literal_strings(parts, BUSTER_ARRAY_LENGTH(parts), true, arena);
+        const CheckStringLiteral closed = check_literal_strings(parts, BUSTER_ARRAY_LENGTH(parts), true, false, arena);
         check_test_expect(test, !closed.valid && !closed.resource && closed.failed_part == 1 && arena->length == mark, "raw literal rejects a matching internal closing sequence");
         arena_pop_to(arena, mark);
         payload[offset + sizeof(suffix) - 3] = 'P';
         payload[payload_length - 1] = 0x7f;
-        const CheckStringLiteral broken = check_literal_strings(parts, BUSTER_ARRAY_LENGTH(parts), true, arena);
+        const CheckStringLiteral broken = check_literal_strings(parts, BUSTER_ARRAY_LENGTH(parts), true, false, arena);
         check_test_expect(test, !broken.valid && !broken.resource && broken.failed_part == 1 && arena->length == mark, "raw literal rejects an incomplete UTF-8 character in the second string part");
         arena_pop_to(arena, mark);
     }
@@ -90,13 +90,13 @@ static void check_test_raw_wide_packets(CheckTest* test, uint8_t* limit, Arena* 
             parts[raw] = (CheckStringPart){ .bytes = spelling, .length = length };
             parts[1 - raw] = (CheckStringPart){ .bytes = prefixes[k], .length = 3 };
             const uint64_t mark = arena->length;
-            const CheckStringLiteral literal = check_literal_strings(parts, 2, true, arena);
+            const CheckStringLiteral literal = check_literal_strings(parts, 2, true, false, arena);
             check_test_expect(test, literal.valid && !literal.utf8 && literal.element_type == types[k] && literal.byte_count == bytes && literal.unit_count == bytes / width &&
                                     memcmp(literal.bytes, expected, bytes) == 0, "wide raw groups encode complete code points and preserve surrogate pairs at packet boundaries");
             arena_pop_to(arena, mark);
             // The second byte of U+10FFFF now takes it beyond the Unicode limit.
             limit[-6] = 0x90;
-            const CheckStringLiteral broken = check_literal_strings(parts, 2, true, arena);
+            const CheckStringLiteral broken = check_literal_strings(parts, 2, true, false, arena);
             check_test_expect(test, !broken.valid && !broken.resource && broken.failed_part == raw && arena->length == mark, "invalid wide raw input names its part without allocating");
             arena_pop_to(arena, mark);
         }
@@ -149,7 +149,7 @@ static void check_test_string_literals(CheckTest* test, const char* clang)
         }
         for (uint32_t mode = 0; mode < 2; mode += 1)
         {
-            const CheckStringLiteral value = check_literal_strings(parts, fixtures[i].count, mode != 0, &arena);
+            const CheckStringLiteral value = check_literal_strings(parts, fixtures[i].count, mode != 0, false, &arena);
             const TypeId element = mode != 0 && i == 4 ? BUSTER_TYPE_UCHAR : fixtures[i].element;
             const uint32_t width = element == BUSTER_TYPE_USHORT ? 2 : element == BUSTER_TYPE_UINT || element == BUSTER_TYPE_INT ? 4 : 1;
             char message[160];
@@ -228,30 +228,30 @@ static void check_test_string_literals(CheckTest* test, const char* clang)
     {
         const CheckStringPart part = { .bytes = (const uint8_t*)invalid[i], .length = (uint32_t)strlen(invalid[i]) };
         const uint64_t mark = arena.length;
-        const CheckStringLiteral value = check_literal_strings(&part, 1, false, &arena);
+        const CheckStringLiteral value = check_literal_strings(&part, 1, false, false, &arena);
         check_test_expect(test, !value.valid && !value.resource && value.failed_part == 0 && value.bytes == NULL && arena.length == mark, "malformed string fails without partial arena publication");
     }
     const CheckStringPart mixed[] = {
         { .bytes = (const uint8_t*)"u\"x\"", .length = 4 },
         { .bytes = (const uint8_t*)"U\"y\"", .length = 4 },
     };
-    const CheckStringLiteral mismatch = check_literal_strings(mixed, 2, false, &arena);
+    const CheckStringLiteral mismatch = check_literal_strings(mixed, 2, false, false, &arena);
     check_test_expect(test, !mismatch.valid && mismatch.failed_part == 1, "distinct nonordinary string prefixes cannot concatenate");
     const uint8_t invalid_zero[] = { '"', '\\', 0, '"' };
     const CheckStringPart zero = { .bytes = invalid_zero, .length = sizeof(invalid_zero) };
-    check_test_expect(test, !check_literal_strings(&zero, 1, false, &arena).valid, "escaped physical NUL stays within the bounded escape table");
+    check_test_expect(test, !check_literal_strings(&zero, 1, false, false, &arena).valid, "escaped physical NUL stays within the bounded escape table");
     _Alignas(16) uint8_t buffer[64];
     const CheckStringPart small = { .bytes = (const uint8_t*)"U\"a\"", .length = 4 };
     for (uint64_t capacity = 3; capacity < 12; capacity += 1)
     {
         memset(buffer, 0xa5, sizeof(buffer));
         Arena bounded = { .base = buffer, .length = 3, .capacity = capacity };
-        const CheckStringLiteral value = check_literal_strings(&small, 1, false, &bounded);
+        const CheckStringLiteral value = check_literal_strings(&small, 1, false, false, &bounded);
         check_test_expect(test, !value.valid && value.resource && value.bytes == NULL && bounded.length == 3 && check_test_graph_canary(buffer, 0, sizeof(buffer)), "every partial string output capacity fails atomically");
     }
     memset(buffer, 0xa5, sizeof(buffer));
     Arena exact = { .base = buffer, .length = 3, .capacity = 12 };
-    const CheckStringLiteral exact_string = check_literal_strings(&small, 1, false, &exact);
+    const CheckStringLiteral exact_string = check_literal_strings(&small, 1, false, false, &exact);
     check_test_expect(test, exact_string.valid && exact.length == 12 && exact_string.bytes == buffer + 4 && check_test_graph_canary(buffer, 0, 4) && check_test_graph_canary(buffer, 12, sizeof(buffer)), "exact string capacity includes alignment and writes only its target bytes");
     for (uint64_t capacity = 3; capacity < 7; capacity += 1)
     {
@@ -281,7 +281,7 @@ static void check_test_string_literals(CheckTest* test, const char* clang)
             bytes[length - 1] = '"';
         }
         const CheckStringPart part = { .bytes = bytes, .length = length };
-        const CheckStringLiteral value = check_literal_strings(&part, 1, false, &arena);
+        const CheckStringLiteral value = check_literal_strings(&part, 1, false, false, &arena);
         check_test_expect(test, value.valid == (length >= 2) && (!value.valid || value.unit_count == length - 1), "unrounded string input ends at a protected page");
     }
     for (uint32_t count = 0; guarded && count <= 33; count += 1)
@@ -291,7 +291,7 @@ static void check_test_string_literals(CheckTest* test, const char* clang)
         {
             parts[i] = (CheckStringPart){ .bytes = (const uint8_t*)"\"a\"", .length = 3 };
         }
-        const CheckStringLiteral value = check_literal_strings(parts, count, false, &arena);
+        const CheckStringLiteral value = check_literal_strings(parts, count, false, false, &arena);
         check_test_expect(test, value.valid == (count != 0) && (!value.valid || value.unit_count == count + 1), "literal-part batches end at a protected page for counts zero through 33");
     }
     if (mapping != MAP_FAILED)
@@ -601,7 +601,7 @@ static void check_test_gnu_actions(CheckTest* test, TypeTable* table)
         result = check_test_action(test, table, action);
         check_test_expect(test, result.diagnostic == CHECK_DIAG_NONE && result.value.type == BUSTER_TYPE_VOID, "GNU discarded void indirection can be explicitly converted to void");
     }
-    const CheckLiteral escape = check_literal_character((const uint8_t*)"'\\e'", 4, false, false);
+    const CheckLiteral escape = check_literal_character((const uint8_t*)"'\\e'", 4, false, false, false);
     check_test_expect(test, escape.valid && escape.integer == 27, "GNU escape character uses target ESC code 27");
     const TypeId void_pointer = type_pointer(table, BUSTER_TYPE_VOID);
     const TypeId function_pointer = type_pointer(table, function);
@@ -1103,8 +1103,8 @@ static void check_test_string_literal_blocks(CheckTest* test)
         const bool c23 = (trial & 1) != 0;
         const uint64_t scalar_mark = scalar_arena.length;
         const uint64_t vector_mark = vector_arena.length;
-        const CheckStringLiteral scalar = check_literal_strings_by(parts, count, c23, true, &scalar_arena);
-        const CheckStringLiteral vector = check_literal_strings_by(parts, count, c23, false, &vector_arena);
+        const CheckStringLiteral scalar = check_literal_strings_by(parts, count, c23, true, false, &scalar_arena);
+        const CheckStringLiteral vector = check_literal_strings_by(parts, count, c23, false, false, &vector_arena);
         const bool same = scalar.valid == vector.valid && scalar.failed_part == vector.failed_part && scalar.resource == vector.resource &&
                           scalar.element_type == vector.element_type && scalar.byte_count == vector.byte_count && scalar.unit_count == vector.unit_count &&
                           scalar.utf8 == vector.utf8 && (!scalar.valid || memcmp(scalar.bytes, vector.bytes, scalar.byte_count) == 0);

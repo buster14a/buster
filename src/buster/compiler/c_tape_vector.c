@@ -567,9 +567,11 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_vector_row(TapeCC* cc, 
 static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_elementwise(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc)
 {
     TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
+    // (abs takes one operand, the saturating sums two: #4252's headers' _mm512_abs_epi32 and _mm512_subs_epu8.)
     const bool funnel = id == CBUILTIN_ELEMENTWISE_FSHL || id == CBUILTIN_ELEMENTWISE_FSHR;
-    const uint32_t least = funnel ? 3u : id == CBUILTIN_ELEMENTWISE_MAX || id == CBUILTIN_ELEMENTWISE_MIN ? 2u : 1u;
-    const uint32_t most = funnel ? 3u : id == CBUILTIN_ELEMENTWISE_POPCOUNT ? 1u : 2u;
+    const bool pair = id == CBUILTIN_ELEMENTWISE_MAX || id == CBUILTIN_ELEMENTWISE_MIN || id == CBUILTIN_ELEMENTWISE_ADD_SAT || id == CBUILTIN_ELEMENTWISE_SUB_SAT;
+    const uint32_t least = funnel ? 3u : pair ? 2u : 1u;
+    const uint32_t most = funnel ? 3u : id == CBUILTIN_ELEMENTWISE_POPCOUNT || id == CBUILTIN_ELEMENTWISE_ABS ? 1u : 2u;
     const bool counted = argc >= least && argc <= most;
     const uint32_t type = counted && tape_cc_is_vector(cc, args[0].type) ? tape_cc_unqualified(args[0].type) : BUSTER_TAPE_T_VOID;
     const uint32_t element = type != BUSTER_TAPE_T_VOID ? tape_cc_vector_element(cc, type) : BUSTER_TAPE_T_VOID;
@@ -1037,6 +1039,8 @@ static __attribute__((noinline, cold)) bool tape_cc_vector_index(TapeCC* cc, Tap
     }
     else if (i->kind == TAPE_VALUE_IMM)
     {
+        const bool const_derived = BUSTER_TAPE_CONST_FOLDED(a) || BUSTER_TAPE_CONST_DERIVED(a);
+        const uint32_t qualifiers = tape_cc_own_qualifiers(a->type);
         tape_cc_ready(cc, a);
         // Bound the index before the product: a displacement in int32 needs |imm * size| below 2^33 (size >= 1), so any
         // index outside that bound is too far, and the signed product below cannot overflow (size is a scalar's, <= 2^16).
@@ -1052,8 +1056,9 @@ static __attribute__((noinline, cold)) bool tape_cc_vector_index(TapeCC* cc, Tap
             tape_cc_bail(cc, "an element at a constant index of a vector clang may know, and fold");
         }
         a->disp = (int32_t)disp;
-        a->type = element;
-        a->flags = 0;
+        // (An element of a const vector is const as an array's is: its read is a const object's read above.)
+        a->type = qualifiers != 0 ? tape_cc_qualify(cc, element, qualifiers) : element;
+        a->flags = (uint8_t)(const_derived ? BUSTER_TAPE_VALUE_CONST_DERIVED : 0u);
     }
     else
     {

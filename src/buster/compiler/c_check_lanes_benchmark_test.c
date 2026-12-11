@@ -131,10 +131,10 @@ static __attribute__((noinline)) void check_test_check_lanes_benchmark(CheckTest
             .label = "check-lanes: a refused request fails the command with the driver's refusal, not a usage error",
             .fixture = 1,
             .second = -1,
-            .option = "-fshort-enums",
+            .option = "-fpack-struct=abc",
             .march = "-march=x86-64",
             .status = 1,
-            .report = "/attribute.c refused=\"unsupported option '-fshort-enums' (the checker does not implement its ABI layout)\"\n",
+            .report = "/attribute.c refused=\"unsupported option '-fpack-struct=abc' (the checker does not implement its ABI layout)\"\n",
         },
     };
     char directory[] = "/tmp/buster-check-lanes-XXXXXX";
