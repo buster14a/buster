@@ -18546,12 +18546,109 @@ static PredefinesFeatures check_driver_tape_target_map(const PPOptions* options,
 }
 
 #if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
+// A link fixup kind's ELF relocation type against a section symbol, or false for one the path doesn't place (GOT,
+// TLS and size kinds reach a symbol itself, which no section symbol names).
+static bool tape_asm_reloc_type(uint32_t kind, uint32_t* type)
+{
+    bool ok = true;
+    switch (kind & BUSTER_LINK_FIXUP_KIND)
+    {
+        case BUSTER_LINK_FIXUP_PC32:
+        case BUSTER_LINK_FIXUP_CALL:
+            *type = R_X86_64_PC32;
+            break;
+        case BUSTER_LINK_FIXUP_ABS64:
+            *type = R_X86_64_64;
+            break;
+        case BUSTER_LINK_FIXUP_ABS32:
+            *type = R_X86_64_32;
+            break;
+        case BUSTER_LINK_FIXUP_ABS32S:
+            *type = R_X86_64_32S;
+            break;
+        case BUSTER_LINK_FIXUP_PC64:
+            *type = R_X86_64_PC64;
+            break;
+        default:
+            ok = false;
+            break;
+    }
+    return ok;
+}
+
+// One fixup of a template, as the caller places it: `offset` in its atom's bytes (past the .skip padding in the
+// code's), to a goto label or a section symbol plus the target symbol's offset in its atom. False, with a reason.
+static bool tape_asm_convert_fixup(const Link* link, FixupId fixup, uint32_t skip, bool in_text, AtomId text_atom, const AtomId* extra_atoms,
+                                   uint32_t extra_count, bool file_scope, CTapeAsmFixup* out, const char** refused)
+{
+    const uint32_t kind_bits = link->fixups.kind[fixup];
+    const uint32_t kind = kind_bits & BUSTER_LINK_FIXUP_KIND;
+    const int64_t raw = (kind_bits & BUSTER_LINK_FIXUP_WIDE) != 0 ? link->fixups.wide_addends[(uint32_t)link->fixups.addend[fixup]]
+                                                                   : link->fixups.addend[fixup];
+    const SymbolId target = link->fixups.target[fixup];
+    const AtomId target_atom = link->symbols.atom[target];
+    bool ok = link->fixups.offset[fixup] >= (in_text ? skip : 0u);
+    *out = (CTapeAsmFixup){ .offset = ok ? link->fixups.offset[fixup] - (in_text ? skip : 0u) : 0u };
+    if (target_atom == 0)
+    {
+        // An asm goto label's reference, undefined: numbered, as the caller's substitution names it.
+        const size_t prefix_length = sizeof(BUSTER_C_TAPE_ASM_GOTO_PREFIX) - 1u;
+        const NameId name = link->symbols.name[target];
+        uint32_t label = 0;
+        bool numbered = name != 0 && link->names.length[name] > prefix_length;
+        for (uint32_t at = (uint32_t)prefix_length; numbered && at < link->names.length[name]; at += 1)
+        {
+            const uint8_t digit = link->names.bytes[name][at];
+            numbered = digit >= '0' && digit <= '9' && label < 1000000u;
+            label = label * 10u + (uint32_t)(digit - '0');
+        }
+        uint32_t type = 0;
+        ok = ok && numbered && !file_scope && tape_asm_reloc_type(kind, &type) && (!in_text || kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_CALL);
+        if (ok)
+        {
+            *out = (CTapeAsmFixup){ .offset = out->offset, .label = label, .addend = (int32_t)raw, .kind = BUSTER_C_TAPE_ASM_FIXUP_GOTO, .type = type };
+        }
+    }
+    else
+    {
+        uint32_t section = BUSTER_C_TAPE_ASM_TEXT_SECTION;
+        int64_t value = (int64_t)link->symbols.value[target];
+        if (target_atom == text_atom)
+        {
+            ok = ok && value >= (int64_t)skip;
+            value -= (int64_t)skip;
+        }
+        else
+        {
+            section = extra_count;
+            for (uint32_t e = 0; e < extra_count; e += 1)
+            {
+                section = extra_atoms[e] == target_atom ? e : section;
+            }
+            ok = ok && section != extra_count;
+        }
+        uint32_t type = 0;
+        ok = ok && tape_asm_reloc_type(kind, &type);
+        if (ok)
+        {
+            *out = (CTapeAsmFixup){ .offset = out->offset, .label = section, .addend = (int32_t)(raw + value), .kind = BUSTER_C_TAPE_ASM_FIXUP_SECTION, .type = type };
+        }
+    }
+    if (!ok && *refused == NULL)
+    {
+        *refused = "inline assembly with a relocation the path doesn't place";
+    }
+    return ok;
+}
+
 // The tape path's inline assembly (#4247, CTapeRequest.assemble): a template, its operands substituted, assembled whole
 // by asm_assemble with the index every form is in (check_asm_matches, as the full pipeline's templates), on an arena of
 // the calling thread's pool, after `.skip` of the code's offset in .text modulo 4096, so that an alignment directive
 // pads as it would in place (the padding's bytes are then dropped, and .text must be aligned as far as the atom is).
-// What the path can place is one atom of code in .text, aligned to at most 4096 bytes, whose only fixups are 32-bit PC-relative references to the statement's asm goto labels and whose only symbols are
-// `.L` labels (which the object doesn't name) and those labels' names, undefined. Anything else refuses, with a reason.
+// What the path can place is one atom of code in .text, aligned to at most 4096 bytes, and other sections of code or
+// data (plain progbits or nobits, no merge, group, link-order or retain flags, no entry size) whose fixups reach only
+// those atoms or the statement's asm goto labels, and whose only symbols are `.L` labels and numbers (which the object
+// doesn't name) and those labels' names, undefined. Anything else refuses, with a reason.
 bool c_tape_assemble(const uint8_t* text, uint64_t length, CTapeAsmCode* code, const char** reason)
 {
     const X86MatchIndex* const index = check_asm_matches();
@@ -18578,17 +18675,25 @@ bool c_tape_assemble(const uint8_t* text, uint64_t length, CTapeAsmCode* code, c
     const uint32_t skip = (uint32_t)(code->offset & 4095u);
     const Link* const link = &result.link;
     const size_t prefix_length = sizeof(BUSTER_C_TAPE_ASM_GOTO_PREFIX) - 1u;
-    if (refused == NULL && (result.cfi_procedures != 0 || result.common_count != 0 || result.absolute_count != 0))
+    if (refused == NULL && (result.cfi_procedures != 0 || result.common_count != 0 || result.absolute_count != 0 || link->groups.count != 0))
     {
         refused = "inline assembly with directives the path doesn't place";
     }
-    // Its symbols: `.L` labels and goto labels' references alone.
+    // Its symbols: `.L` labels, numbers and goto labels' references alone.
     for (uint32_t s = 1; refused == NULL && s < link->symbols.count; s += 1)
     {
         const NameId name = link->symbols.name[s];
         const uint8_t* const bytes = name != 0 ? link->names.bytes[name] : NULL;
         const uint32_t name_length = name != 0 ? link->names.length[name] : 0;
-        const bool local = name_length >= 2u && bytes[0] == '.' && bytes[1] == 'L';
+        bool local = name_length >= 2u && bytes[0] == '.' && bytes[1] == 'L';
+        if (!local && name_length != 0)
+        {
+            local = true;
+            for (uint32_t i = 0; i < name_length; i += 1)
+            {
+                local = local && bytes[i] >= '0' && bytes[i] <= '9';
+            }
+        }
         const bool label = name_length > prefix_length && memcmp(bytes, BUSTER_C_TAPE_ASM_GOTO_PREFIX, prefix_length) == 0;
         const bool defined = link->symbols.atom[s] != 0;
         if (name != 0 && !(defined ? local : label))
@@ -18596,21 +18701,78 @@ bool c_tape_assemble(const uint8_t* text, uint64_t length, CTapeAsmCode* code, c
             refused = "inline assembly that names a symbol the path doesn't place";
         }
     }
-    // Its atoms: one of code at most, in .text, aligned to a byte.
+    // Its atoms: one of code in .text (its descriptor's name empty or ".text"), and other sections the template
+    // moves to, each plain progbits or nobits in a class the tape object has, aligned to at most 4096 bytes.
     AtomId atom = 0;
+    AtomId extra_atoms[BUSTER_C_TAPE_ASM_SECTIONS];
+    uint32_t extra_count = 0;
+    code->section_count = 0;
     for (uint32_t a = 1; refused == NULL && a < link->atoms.count; a += 1)
     {
-        if (link->atoms.size[a] != 0 || link->atoms.fixup_count[a] != 0)
+        if (link->atoms.size[a] == 0 && link->atoms.fixup_count[a] == 0)
         {
-            if (atom != 0 || link->atoms.class[a] != BUSTER_LINK_CLASS_TEXT || link->atoms.alignment_log2[a] > 12u || link->atoms.section[a].length != 0)
+            continue;
+        }
+        const ObjectAtomSection* const desc = a < result.object_options.atom_section_count ? result.object_options.atom_sections + a : NULL;
+        const uint32_t cls = link->atoms.class[a];
+        const bool text = desc != NULL && cls == BUSTER_LINK_CLASS_TEXT &&
+                          (desc->name.length == 0 || (desc->name.length == 5u && memcmp(desc->name.pointer, ".text", 5u) == 0));
+        const bool too_long = extra_count >= BUSTER_C_TAPE_ASM_SECTIONS || link->atoms.size[a] > BUSTER_C_TAPE_ASM_SECTION_BYTES ||
+                              (desc != NULL && desc->name.length > sizeof(code->sections[0].name) - 1u);
+        const bool placed = desc != NULL && desc->entry_size == 0 && desc->link == 0 && desc->identity == 0 &&
+                            (desc->flags & ~(SHF_ALLOC | SHF_WRITE | SHF_EXECINSTR)) == 0 && (desc->type == SHT_PROGBITS || desc->type == SHT_NOBITS) &&
+                            (cls == BUSTER_LINK_CLASS_RODATA || cls == BUSTER_LINK_CLASS_DATA || cls == BUSTER_LINK_CLASS_BSS ||
+                             cls == BUSTER_LINK_CLASS_DATA_RELRO || cls == BUSTER_LINK_CLASS_TEXT) &&
+                            !(link->atoms.size[a] == 0 && link->atoms.fixup_count[a] != 0);
+        if (desc == NULL || link->atoms.alignment_log2[a] > 12u || (!text && !placed))
+        {
+            refused = !text && too_long && placed ? "inline assembly longer than the path places" : "inline assembly with directives the path doesn't place";
+        }
+        else if (text)
+        {
+            if (atom != 0)
             {
                 refused = "inline assembly with directives the path doesn't place";
             }
             atom = a;
         }
+        else if (too_long)
+        {
+            refused = "inline assembly longer than the path places";
+        }
+        else
+        {
+            CTapeAsmSection* const out = code->sections + extra_count;
+            const char* const canonical = cls == BUSTER_LINK_CLASS_RODATA ? ".rodata" :
+                                          cls == BUSTER_LINK_CLASS_DATA     ? ".data" :
+                                          cls == BUSTER_LINK_CLASS_BSS      ? ".bss" :
+                                          cls == BUSTER_LINK_CLASS_DATA_RELRO ? ".data.rel.ro" :
+                                                                                  ".text";
+            const String8 name = desc->name.length != 0 ? desc->name : (String8){ .pointer = (char*)canonical, .length = (uint32_t)strlen(canonical) };
+            *out = (CTapeAsmSection){ .name_length = (uint32_t)name.length,
+                                     .type = desc->type,
+                                     .flags = desc->flags,
+                                     .link_class = cls,
+                                     .alignment = 1u << link->atoms.alignment_log2[a],
+                                     .size = (uint32_t)link->atoms.size[a] };
+            memcpy(out->name, name.pointer, name.length);
+            out->name[name.length] = 0;
+            if (link->atoms.bytes[a] != NULL)
+            {
+                memcpy(out->bytes, link->atoms.bytes[a], out->size);
+            }
+            else
+            {
+                memset(out->bytes, 0, out->size);
+            }
+            extra_atoms[extra_count] = a;
+            extra_count += 1;
+            code->section_count = extra_count;
+        }
     }
     const uint64_t size = atom != 0 && link->atoms.size[atom] >= skip ? link->atoms.size[atom] - skip : 0;
-    if (refused == NULL && (size > code->capacity || (atom != 0 && link->atoms.fixup_count[atom] > code->fixup_capacity)))
+    if (refused == NULL && (size > code->capacity || (atom != 0 && link->atoms.fixup_count[atom] > code->fixup_capacity) ||
+                            (size != 0 && link->atoms.bytes[atom] == NULL)))
     {
         refused = "inline assembly longer than the path places";
     }
@@ -18618,32 +18780,39 @@ bool c_tape_assemble(const uint8_t* text, uint64_t length, CTapeAsmCode* code, c
     code->fixup_count = 0;
     if (refused == NULL && atom != 0)
     {
-        memcpy(code->bytes, link->atoms.bytes[atom] + skip, (size_t)size);
+        if (size != 0)
+        {
+            memcpy(code->bytes, link->atoms.bytes[atom] + skip, (size_t)size);
+        }
         code->size = (uint32_t)size;
         code->alignment = 1u << link->atoms.alignment_log2[atom];
         const FixupId begin = link->atoms.fixup_begin[atom];
         for (uint32_t f = 0; refused == NULL && f < link->atoms.fixup_count[atom]; f += 1)
         {
-            const FixupId fixup = begin + f;
-            const uint8_t kind = link->fixups.kind[fixup];
-            const SymbolId target = link->fixups.target[fixup];
-            const NameId name = link->symbols.name[target];
-            uint32_t label = 0;
-            bool numbered = name != 0 && link->symbols.atom[target] == 0 && link->names.length[name] > prefix_length;
-            for (uint32_t at = (uint32_t)prefix_length; numbered && at < link->names.length[name]; at += 1)
+            CTapeAsmFixup converted;
+            if (tape_asm_convert_fixup(link, begin + f, skip, true, atom, extra_atoms, extra_count, code->file_scope, &converted, &refused))
             {
-                const uint8_t digit = link->names.bytes[name][at];
-                numbered = digit >= '0' && digit <= '9' && label < 1000000u;
-                label = label * 10u + (uint32_t)(digit - '0');
+                code->fixups[code->fixup_count] = converted;
+                code->fixup_count += 1u;
             }
-            if (!numbered || (kind != BUSTER_LINK_FIXUP_PC32 && kind != BUSTER_LINK_FIXUP_CALL) || link->fixups.offset[fixup] < skip)
+        }
+    }
+    for (uint32_t e = 0; refused == NULL && e < extra_count; e += 1)
+    {
+        CTapeAsmSection* const out = code->sections + e;
+        const AtomId a = extra_atoms[e];
+        if (link->atoms.fixup_count[a] > BUSTER_C_TAPE_ASM_SECTION_FIXUPS)
+        {
+            refused = "inline assembly longer than the path places";
+        }
+        const FixupId begin = link->atoms.fixup_begin[a];
+        for (uint32_t f = 0; refused == NULL && f < link->atoms.fixup_count[a]; f += 1)
+        {
+            CTapeAsmFixup converted;
+            if (tape_asm_convert_fixup(link, begin + f, skip, false, atom, extra_atoms, extra_count, code->file_scope, &converted, &refused))
             {
-                refused = "inline assembly with a relocation the path doesn't place";
-            }
-            else
-            {
-                code->fixups[f] = (CTapeAsmFixup){ .offset = link->fixups.offset[fixup] - skip, .label = label, .addend = link->fixups.addend[fixup] };
-                code->fixup_count = f + 1u;
+                out->fixups[out->fixup_count] = converted;
+                out->fixup_count += 1u;
             }
         }
     }

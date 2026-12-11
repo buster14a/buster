@@ -3884,6 +3884,12 @@
         .source_path = "tests/tape/inline-assembly/cleanup-goto.c",
     },
     {
+        .name = "inline assembly that moves to another section (#4247): pushsection data a numeric label reads, .previous, .data and .bss sections, and an asm goto's labels in data",
+        .argument = 5,
+        .expected = 205,
+        .source_path = "tests/tape/inline-assembly/sections.c",
+    },
+    {
         .name = "inline assembly: system calls, atomics and the thread pointer",
         .argument = 5,
         .expected = 607175292,

@@ -4,6 +4,9 @@
 // assembler, each operand in its constraint's register. A -c of this unit is the path's object (it leaves nothing);
 // tools/ci/correctness.tests links and runs it and clang's object of it, and compares what they print.
 #include <stdio.h>
+#include <stdint.h>
+
+__asm__(".pushsection .rodata.tape_file,\"a\"\n\t.byte 0x41\n\t.popsection\n");
 
 long global_word = 5;
 int global_counts[4] = { 1, 2, 3, 4 };
@@ -181,6 +184,55 @@ in:       total += 20; }
     return total * 1000 + (long)(cleanup_count - before);
 }
 
+// Section directives (#4247): other-section bytes in their sections, code in .text, references between them.
+static long section_rodata(long x)
+{
+    const unsigned *value;
+    __asm__(".pushsection .rodata.tape_test,\"a\"\n\t.p2align 2\n1:\n\t.long 0x12345678\n\t.popsection\n\tleaq 1b(%%rip), %0" : "=r"(value));
+    return x + *value;
+}
+
+static long section_previous(long x)
+{
+    const unsigned char *value;
+    __asm__(".section .rodata.tape_prev\n.Lprev%=:\n\t.byte 43\n\t.previous\n\tleaq .Lprev%=(%%rip), %0" : "=r"(value));
+    return x + *value;
+}
+
+static long section_data(long x)
+{
+    unsigned char *value;
+    __asm__(".pushsection .data.tape_data,\"aw\"\n1:\n\t.byte 9\n\t.popsection\n\tleaq 1b(%%rip), %0" : "=r"(value));
+    long before = *value;
+    *value = 10;
+    return x + before * 100 + *value;
+}
+
+static long section_bss(long x)
+{
+    unsigned char *value;
+    __asm__(".pushsection .bss.tape_bss,\"aw\",@nobits\n1:\n\t.zero 8\n\t.popsection\n\tleaq 1b(%%rip), %0" : "=r"(value));
+    long before = value[0] + value[7];
+    value[0] = 7;
+    return x + before * 100 + value[0];
+}
+
+static long section_goto_table(long n)
+{
+    const uintptr_t *table;
+    __asm__ goto("leaq 2f(%%rip), %0\n\tcmpl $3, %k1\n\tje %l[yes]\n\tjmp 3f\n\t.pushsection __jump_table, \"aw\"\n\t.balign 8\n2:\n\t.quad 1f, %l[yes]\n\t.long 1f - ., %l[yes] - .\n\t.popsection\n1:\n3:" : "=&r"(table) : "r"((int)n) : "cc" : yes);
+    return -1;
+yes:
+    {
+        const long first_low = (long)(int32_t)(table[2] & 0xffffffffL);
+        const long second_low = (long)(int32_t)(table[2] >> 32);
+        long ok = table[0] != table[1];
+        ok = ok && first_low == (long)((char *)table[0] - (char *)table - 16);
+        ok = ok && second_low == (long)((char *)table[1] - (char *)table - 20);
+        return ok * 100 + (n & 3);
+    }
+}
+
 // Compiler barriers: no code, and their operands as they were.
 static long barriers(long x)
 {
@@ -229,8 +281,9 @@ int main(void)
     for (long x = -4; x < 12; x += 3)
     {
         long through = x * 7;
-        printf("%ld: %ld %ld %ld %ld %ld %ld %ld %ld %ld %d %d %ld %ld %ld %ld %ld\n", x, modifiers(x), fixed(x), variable(x), memory(x, &through), constants(x),
-               flags(x), labels(x), vectors(x), x87(x), sign((int)x), bumped((int)x), barriers(x), aliases(x), aligned(x), dialect(x), cleanup_goto(x));
+        printf("%ld: %ld %ld %ld %ld %ld %ld %ld %ld %ld %d %d %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld\n", x, modifiers(x), fixed(x), variable(x), memory(x, &through), constants(x),
+               flags(x), labels(x), vectors(x), x87(x), sign((int)x), bumped((int)x), barriers(x), aliases(x), aligned(x), dialect(x), cleanup_goto(x), section_rodata(x),
+               section_previous(x), section_data(x), section_bss(x), section_goto_table(3));
     }
     return 0;
 }

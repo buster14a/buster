@@ -669,6 +669,7 @@ struct TapeLabelRef
     uint32_t section;
     uint32_t reloc;            // its index among the section's relocations
     uint32_t label;
+    int32_t addend;            // its reloc's addend before the label's offset is added (#4247)
 };
 
 // A local declared with a register's name (asm("r10")), for an asm statement's "r" operand that names it.

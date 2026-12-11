@@ -14640,7 +14640,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     for (uint32_t i = 0; i < cc->label_ref_count && cc->bail == NULL; i += 1)
     {
         const TapeLabelRef* const ref = cc->label_refs + i;
-        compiled->relocs[ref->section][ref->reloc].addend = (int32_t)cc->labels[ref->label].offset;
+        compiled->relocs[ref->section][ref->reloc].addend = (int32_t)cc->labels[ref->label].offset + ref->addend;
     }
     cc->label_ref_count = 0;
     cc->scope_depth = 0;
@@ -16592,7 +16592,8 @@ static void tape_cc_run_until_eof(TapeCC* cc)
         }
         else if (kind == TAPE_KW_ASM)
         {
-            tape_cc_bail(cc, "assembly at file scope");
+            tape_cc_file_asm(cc);
+            tape_cc_expect(cc, TAPE_SEMI, "expected ; after an asm statement");
         }
         else if (!tape_cc_file_declaration(cc))
         {

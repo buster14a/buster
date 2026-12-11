@@ -312,22 +312,54 @@ struct CTapePiece
 #define BUSTER_C_TAPE_QUIET_UNDEF_TRUE 0x400000u
 #define BUSTER_C_TAPE_QUIET_INVALID_PP_TOKEN 0x800000u
 
-// An asm statement's template assembled (#4247, CTapeRequest.assemble): its code's bytes, written to `bytes` (room for
-// `capacity`), and its references to the statement's asm goto labels, a 32-bit PC-relative field each at `offset` in
-// the bytes, to label `label` plus `addend` (the field's value is the label's address plus the addend less the field's).
+// An asm template assembled (#4247, CTapeRequest.assemble): its code's bytes, written to `bytes` (room for
+// `capacity`), its other sections' bytes in `sections`, and the fixups between them. A fixup's field is at
+// `offset` in its atom's bytes (the code's, or its section's); a section fixup reaches the target section's
+// symbol plus `addend` plus the target atom's place in that section (the assembler leaves the target symbol's
+// offset in its atom in `addend`, and the caller adds the atom's place), with the ELF relocation type in `type`.
+// A goto fixup in the code is a 32-bit PC-relative field to label plus `addend`; in a section it is a
+// relocation against .text whose addend the caller's label places complete at the function's end.
 typedef struct CTapeAsmFixup CTapeAsmFixup;
 struct CTapeAsmFixup
 {
     uint32_t offset;
-    uint32_t label;
+    uint32_t label;            // a goto's label, a section's index in `sections`, or BUSTER_C_TAPE_ASM_TEXT_SECTION
     int32_t addend;
+    uint32_t kind;             // BUSTER_C_TAPE_ASM_FIXUP_GOTO or _SECTION
+    uint32_t type;             // a section fixup's ELF relocation type (R_X86_64_*)
+};
+
+#define BUSTER_C_TAPE_ASM_FIXUP_GOTO 0u
+#define BUSTER_C_TAPE_ASM_FIXUP_SECTION 1u
+#define BUSTER_C_TAPE_ASM_SECTIONS 8u
+#define BUSTER_C_TAPE_ASM_SECTION_BYTES 1024u
+#define BUSTER_C_TAPE_ASM_SECTION_FIXUPS 16u
+// A fixup target that is the code's own bytes, past the last section index.
+#define BUSTER_C_TAPE_ASM_TEXT_SECTION BUSTER_C_TAPE_ASM_SECTIONS
+
+// One other section a template moves to, assembled (#4247): the assembler's descriptor (name, type, flags, link
+// class), its bytes, and the fixups its data holds.
+typedef struct CTapeAsmSection CTapeAsmSection;
+struct CTapeAsmSection
+{
+    char name[96];
+    uint32_t name_length;
+    uint32_t type;             // SHT_PROGBITS or SHT_NOBITS
+    uint64_t flags;            // SHF_ALLOC, SHF_WRITE or SHF_EXECINSTR
+    uint32_t link_class;       // a BUSTER_LINK_CLASS_*
+    uint32_t alignment;
+    uint32_t size;
+    uint8_t bytes[BUSTER_C_TAPE_ASM_SECTION_BYTES];
+    CTapeAsmFixup fixups[BUSTER_C_TAPE_ASM_SECTION_FIXUPS];
+    uint32_t fixup_count;
 };
 
 // The name a template's operand substitution gives a reference to its asm goto label N: the prefix, then N.
 #define BUSTER_C_TAPE_ASM_GOTO_PREFIX "buster_tape_goto_"
 
 // `offset` is where the code goes in .text, which a template's alignment directives are laid out against; `alignment`
-// receives the alignment the code then needs of .text (1 where it has no such directive).
+// receives the alignment the code then needs of .text (1 where it has no such directive). `file_scope` asks for a
+// file-scope asm's template: no asm goto labels, the code going into .text where the statement stands.
 typedef struct CTapeAsmCode CTapeAsmCode;
 struct CTapeAsmCode
 {
@@ -339,6 +371,9 @@ struct CTapeAsmCode
     CTapeAsmFixup* fixups;
     uint32_t fixup_capacity;
     uint32_t fixup_count;
+    CTapeAsmSection sections[BUSTER_C_TAPE_ASM_SECTIONS];
+    uint32_t section_count;
+    bool file_scope;
 };
 
 // A per-lane reusable cache across multi-file compiles (--lanes): persistent arena spans, predefines index, header
@@ -494,11 +529,12 @@ struct CTapeRequest
     // the call returns; a false return leaves the unit to the full pipeline. The plain unit never calls it.
     bool (*say)(void* context, const char* text, uint64_t length);
     void* say_context;
-    // Inline assembly (#4247): an asm statement's template, its operands substituted (AT&T syntax, as GNU as reads it),
-    // assembled by buster's assembler into `code`. False, with `*reason` (a static string), where the assembler refuses
-    // it or its code isn't bytes of the function's own: a directive that moves to another section, data that
-    // needs a relocation, a label the object would name (anything but a `.L` label or a number), or a reference to any
-    // symbol but the statement's asm goto labels (BUSTER_C_TAPE_ASM_GOTO_PREFIX). NULL: a template of any instruction
+    // Inline assembly (#4247): an asm template, operands substituted where the statement has them (AT&T syntax, as
+    // GNU as reads it; a file-scope asm's template verbatim), assembled by buster's assembler into `code`, sections
+    // it moves to included. False, with `*reason` (a static string), where the assembler refuses it or what it makes
+    // isn't bytes the path places: a section of a kind or flags it doesn't place, data that needs a relocation to a
+    // symbol, a label the object would name (anything but a `.L` label or a number), or a reference to any symbol
+    // but the statement's asm goto labels (BUSTER_C_TAPE_ASM_GOTO_PREFIX). NULL: a template of any instruction
     // leaves the unit. c_tape_assemble is the compiler's.
     bool (*assemble)(const uint8_t* text, uint64_t length, CTapeAsmCode* code, const char** reason);
     // Optional per-lane persistent cache (c_tape_lane_cache_create): reuses arena pages, predefines, header files,
