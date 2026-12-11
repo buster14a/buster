@@ -1,0 +1,858 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// Wavefront Engine: L1D/L2 tile-locked vertical SoA C compiler for AMD Zen 5.
+#ifndef BUSTER_C_WAVEFRONT_BASE_H
+#define BUSTER_C_WAVEFRONT_BASE_H
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include "buster/compiler/host_isa.h"
+#include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <nmmintrin.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define BUSTER_WF_HUGE_PAGE (UINT64_C(1) << 21)
+#define BUSTER_WF_SLAB_BYTES (UINT64_C(128) << 20)
+#define BUSTER_WF_SRC_PAD 256u
+#ifndef BUSTER_WF_TILE_MAX
+#define BUSTER_WF_TILE_MAX 32768u
+#endif
+#define BUSTER_WF_TILE_PAD 64u
+
+#if defined(__clang__) && defined(__x86_64__)
+#define BUSTER_WF_PRESERVE_MOST __attribute__((noinline, preserve_most))
+#define BUSTER_WF_PRESERVE_WARM __attribute__((noinline, preserve_most, section(".text.wf_warm")))
+#define BUSTER_WF_PRESERVE_COLD __attribute__((noinline, cold, preserve_most))
+#define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold")))
+#define BUSTER_WF_HOT_BE_PM __attribute__((noinline, aligned(64), section(".text.wf_hot_be")))
+#else
+#define BUSTER_WF_PRESERVE_MOST __attribute__((noinline))
+#define BUSTER_WF_PRESERVE_WARM __attribute__((noinline, section(".text.wf_warm")))
+#define BUSTER_WF_PRESERVE_COLD __attribute__((noinline, cold))
+#define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, section(".text.wf_cold")))
+#define BUSTER_WF_HOT_BE_PM __attribute__((noinline, aligned(64), section(".text.wf_hot_be")))
+#endif
+#define BUSTER_WF_WARM __attribute__((noinline, section(".text.wf_warm")))
+#define BUSTER_WF_COLD __attribute__((noinline, cold))
+#define BUSTER_WF_HOT_FE __attribute__((noinline, aligned(64), section(".text.wf_hot_fe")))
+#define BUSTER_WF_HOT_BE __attribute__((noinline, aligned(64), section(".text.wf_hot_be")))
+#define BUSTER_WF_HOT_BE_HEAD __attribute__((noinline, aligned(4096), section(".text.wf_hot_be")))
+
+// Dual-Direct Interner (9700X-tuned):
+//   Tier-0: <=8B direct-mapped pre-baked L1D/L2 table (16 B/entry; default 8192 = 128 KB).
+//   Tier-1: <=24B direct-mapped pre-baked L2 table (32 B/entry; default 2048 = 64 KB).
+#ifndef BUSTER_WF_T0_SHIFT
+#define BUSTER_WF_T0_SHIFT 12u
+#endif
+#define BUSTER_WF_T0_SIZE (1u << BUSTER_WF_T0_SHIFT)
+#define BUSTER_WF_T0_MASK (BUSTER_WF_T0_SIZE - 1u)
+
+#ifndef BUSTER_WF_T1_SHIFT
+#define BUSTER_WF_T1_SHIFT 11u
+#endif
+#define BUSTER_WF_T1_SIZE (1u << BUSTER_WF_T1_SHIFT)
+#define BUSTER_WF_T1_MASK (BUSTER_WF_T1_SIZE - 1u)
+
+// L2 256 KB 8-way AVX2 identifier slot table (default 4096 sets * 64 B = 262,144 B, 32,768 slots).
+#ifndef BUSTER_WF_L2_SETS
+#define BUSTER_WF_L2_SETS 4096u
+#endif
+#define BUSTER_WF_L2_MASK (BUSTER_WF_L2_SETS - 1u)
+
+// L1D 16 KB active-macro bloom filter (2048 * 64 = 131,072 bits).
+#define BUSTER_WF_BLOOM_WORDS 2048u
+#define BUSTER_WF_BLOOM_MASK ((BUSTER_WF_BLOOM_WORDS * 64u) - 1u)
+
+// 16 KB L1D direct-mapped struct-member cache (1024 * 16 B) + 64 KB 4-way L2 backing store.
+#define BUSTER_WF_MEMB_L1_SHIFT 10u
+#define BUSTER_WF_MEMB_L1_SIZE (1u << BUSTER_WF_MEMB_L1_SHIFT)
+#define BUSTER_WF_MEMB_SHIFT 10u
+#define BUSTER_WF_MEMB_SETS (1u << BUSTER_WF_MEMB_SHIFT)
+#define BUSTER_WF_MEMB_MASK (BUSTER_WF_MEMB_SETS - 1u)
+
+// Pinned 16 KB L1D MicroOp ring (2048 * 8 B = 16,384 B).
+#define BUSTER_WF_MOP_RING_CAP 2048u
+#define BUSTER_WF_MOP_FLUSH_AT 1024u
+#define BUSTER_WF_MAX_FN_FIXUPS 512u
+
+#define BUSTER_WF_MAX_IDENTS 32768u
+#define BUSTER_WF_MAX_MACROS 4096u
+#define BUSTER_WF_MAX_STRUCTS 2048u
+#define BUSTER_WF_MAX_SYMS 32768u
+#define BUSTER_WF_MAX_RELOCS 262144u
+#define BUSTER_WF_MAX_LABELS 4096u
+#define BUSTER_WF_MAX_PATCHES 16384u
+#define BUSTER_WF_MAX_LOCALS 512u
+#define BUSTER_WF_MAX_UNDO 1024u
+#define BUSTER_WF_MAX_CONTROL 64u
+
+// Dense 1-byte token kinds arranged for single-VPSHUFB classification and precedence lookup.
+enum WfTokKind
+{
+    WF_TOK_EOF = 0,
+    WF_TOK_IDENT = 1,
+    WF_TOK_INT = 2,
+    WF_TOK_STR = 3,
+    WF_TOK_CHAR = 4,
+
+    WF_TOK_LPAREN = 16,
+    WF_TOK_RPAREN = 17,
+    WF_TOK_LBRACE = 18,
+    WF_TOK_RBRACE = 19,
+    WF_TOK_LBRACKET = 20,
+    WF_TOK_RBRACKET = 21,
+    WF_TOK_SEMI = 22,
+    WF_TOK_COMMA = 23,
+    WF_TOK_COLON = 24,
+    WF_TOK_QUESTION = 25,
+    WF_TOK_DOT = 26,
+    WF_TOK_ARROW = 27,
+    WF_TOK_BITNOT = 28,
+    WF_TOK_ASSIGN = 32,
+    WF_TOK_ADD_ASSIGN = 33,
+    WF_TOK_SUB_ASSIGN = 34,
+    WF_TOK_MUL_ASSIGN = 35,
+    WF_TOK_DIV_ASSIGN = 36,
+    WF_TOK_MOD_ASSIGN = 37,
+    WF_TOK_AND_ASSIGN = 38,
+    WF_TOK_OR_ASSIGN = 39,
+    WF_TOK_XOR_ASSIGN = 40,
+    WF_TOK_SHL_ASSIGN = 41,
+    WF_TOK_SHR_ASSIGN = 42,
+    WF_TOK_LOR = 43,
+    WF_TOK_LAND = 44,
+    WF_TOK_BITOR = 45,
+    WF_TOK_BITXOR = 46,
+    WF_TOK_AMP = 47,
+    WF_TOK_EQ = 48,
+    WF_TOK_NE = 49,
+    WF_TOK_LT = 50,
+    WF_TOK_LE = 51,
+    WF_TOK_GT = 52,
+    WF_TOK_GE = 53,
+    WF_TOK_SHL = 54,
+    WF_TOK_SHR = 55,
+    WF_TOK_PLUS = 56,
+    WF_TOK_MINUS = 57,
+    WF_TOK_STAR = 58,
+    WF_TOK_SLASH = 59,
+    WF_TOK_PERCENT = 60,
+    WF_TOK_LNOT = 61,
+    WF_TOK_DEC = 62,
+    WF_TOK_INC = 63,
+
+    WF_TOK_BINOP_FIRST = WF_TOK_ASSIGN,
+    WF_TOK_BINOP_LAST = WF_TOK_PERCENT,
+
+    // Keywords: ident_id in [1..31] maps directly to WF_TOK_KW_BASE + ident_id.
+    WF_TOK_KW_BASE = 64,
+    WF_TOK_KW_VOID = 65,
+    WF_TOK_KW_CHAR = 66,
+    WF_TOK_KW_SHORT = 67,
+    WF_TOK_KW_INT = 68,
+    WF_TOK_KW_LONG = 69,
+    WF_TOK_KW_UNSIGNED = 70,
+    WF_TOK_KW_SIGNED = 71,
+    WF_TOK_KW_STRUCT = 72,
+    WF_TOK_KW_UNION = 73,
+    WF_TOK_KW_ENUM = 74,
+    WF_TOK_KW_TYPEDEF = 75,
+    WF_TOK_KW_STATIC = 76,
+    WF_TOK_KW_EXTERN = 77,
+    WF_TOK_KW_CONST = 78,
+    WF_TOK_KW_VOLATILE = 79,
+    WF_TOK_KW_INLINE = 80,
+    WF_TOK_KW_RESTRICT = 81,
+    WF_TOK_KW_RETURN = 82,
+    WF_TOK_KW_IF = 83,
+    WF_TOK_KW_ELSE = 84,
+    WF_TOK_KW_WHILE = 85,
+    WF_TOK_KW_FOR = 86,
+    WF_TOK_KW_DO = 87,
+    WF_TOK_KW_BREAK = 88,
+    WF_TOK_KW_CONTINUE = 89,
+    WF_TOK_KW_SWITCH = 90,
+    WF_TOK_KW_CASE = 91,
+    WF_TOK_KW_DEFAULT = 92,
+    WF_TOK_KW_SIZEOF = 93,
+    WF_TOK_KW_GOTO = 94,
+    WF_TOK_KW_BOOL = 95,
+    WF_TOK_KW_LAST = 95,
+    WF_TOK_HASH = 96,
+    WF_TOK_OTHER = 97,
+};
+
+#define BUSTER_WF_KW_COUNT 31u
+
+// Packed 24-bit WfType (fits inside a single 64-bit WfVal register alongside reg/flags/disp32!):
+//   bits [0:1]   size_log2 (0=1B, 1=2B, 2=4B, 3=8B)
+//   bit  [2]     is_unsigned
+//   bit  [3]     is_float
+//   bits [4:6]   ptr_depth (0..7)
+//   bit  [7]     is_struct
+//   bits [8:18]  struct_id (0..2047)
+//   bits [19:20] pointee_log2 (0..3 for scalar pointers)
+//   bit  [21]    is_void
+//   bit  [22]    is_array
+//   bit  [23]    pointee_unsigned
+#define BUSTER_WF_TY_SIZE_MASK 0x03u
+#define BUSTER_WF_TY_UNSIGNED 0x04u
+#define BUSTER_WF_TY_FLOAT 0x08u
+#define BUSTER_WF_TY_PTR_SHIFT 4u
+#define BUSTER_WF_TY_PTR_MASK 0x70u
+#define BUSTER_WF_TY_STRUCT 0x80u
+#define BUSTER_WF_TY_ID_SHIFT 8u
+#define BUSTER_WF_TY_ID_MASK 0x0007ff00u
+#define BUSTER_WF_TY_PELEM_SHIFT 19u
+#define BUSTER_WF_TY_VOID (UINT32_C(1) << 21)
+#define BUSTER_WF_TY_ARRAY (UINT32_C(1) << 22)
+#define BUSTER_WF_TY_PUNSIGNED (UINT32_C(1) << 23)
+#define BUSTER_WF_TY_MASK 0x00ffffffu
+
+static inline uint32_t wf_ty_void(void)
+{
+    return BUSTER_WF_TY_VOID;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_scalar(uint32_t size_log2, bool is_unsigned)
+{
+    return (size_log2 & 3u) | (is_unsigned ? BUSTER_WF_TY_UNSIGNED : 0u);
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_ptr(uint32_t base, uint32_t pointee_size)
+{
+    (void)pointee_size;
+    const uint32_t depth = ((base & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT) + 1u;
+    const uint32_t capped = depth > 7u ? 7u : depth;
+    const uint32_t plog = (base & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (base & 3u);
+    const uint32_t punsigned = ((base & BUSTER_WF_TY_PTR_MASK) == 0u && (base & BUSTER_WF_TY_UNSIGNED) != 0u) ? BUSTER_WF_TY_PUNSIGNED : 0u;
+    const uint32_t sid_bits = (base & BUSTER_WF_TY_STRUCT) != 0u ? (base & BUSTER_WF_TY_ID_MASK) : 0u;
+    return 3u | BUSTER_WF_TY_UNSIGNED | (capped << BUSTER_WF_TY_PTR_SHIFT) | (base & BUSTER_WF_TY_STRUCT) |
+           sid_bits | (plog << BUSTER_WF_TY_PELEM_SHIFT) | punsigned;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_deref(uint32_t t)
+{
+    const uint32_t depth = (t & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT;
+    uint32_t out = wf_ty_scalar(2u, false);
+    if (depth > 1u)
+    {
+        out = (t & ~BUSTER_WF_TY_PTR_MASK) | ((depth - 1u) << BUSTER_WF_TY_PTR_SHIFT);
+    }
+    else if (depth == 1u)
+    {
+        if ((t & BUSTER_WF_TY_STRUCT) != 0u)
+        {
+            out = (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ID_MASK));
+        }
+        else
+        {
+            const uint32_t plog = (t >> BUSTER_WF_TY_PELEM_SHIFT) & 3u;
+            const bool puns = (t & BUSTER_WF_TY_PUNSIGNED) != 0u;
+            out = wf_ty_scalar(plog, puns);
+        }
+    }
+    return out;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_size_log2(uint32_t t)
+{
+    return (t & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (t & 3u);
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_common(uint32_t a, uint32_t b)
+{
+    uint32_t out = a;
+    if ((a & BUSTER_WF_TY_PTR_MASK) != 0u)
+    {
+        out = a;
+    }
+    else if ((b & BUSTER_WF_TY_PTR_MASK) != 0u)
+    {
+        out = b;
+    }
+    else
+    {
+        const uint32_t sa = a & 3u;
+        const uint32_t sb = b & 3u;
+        const uint32_t s = (sa > sb ? sa : sb);
+        const uint32_t promo = s < 2u ? 2u : s;
+        const bool uns = (promo == sa && (a & BUSTER_WF_TY_UNSIGNED) != 0u) ||
+                         (promo == sb && (b & BUSTER_WF_TY_UNSIGNED) != 0u);
+        out = wf_ty_scalar(promo, uns);
+    }
+    return out;
+}
+
+// Single-register 64-bit WfVal:
+//   bits [0:3]   reg (0..15)
+//   bit  [4]     WF_VAL_LVAL
+//   bit  [5]     WF_VAL_IMM
+//   bit  [6]     WF_VAL_STACK
+//   bit  [7]     WF_VAL_FAST_LOCAL (set on pre-packed local reg/stack/enum WfBind entries -> 1-load ident!)
+//   bits [8:31]  24-bit WfType
+//   bits [32:63] int32_t disp / imm32
+typedef uint64_t WfVal;
+#define BUSTER_WF_VAL_LVAL UINT64_C(0x10)
+#define BUSTER_WF_VAL_IMM UINT64_C(0x20)
+#define BUSTER_WF_VAL_STACK UINT64_C(0x40)
+#define BUSTER_WF_VAL_FAST_LOCAL UINT64_C(0x80)
+
+static inline __attribute__((always_inline)) WfVal wf_val_pack(uint8_t reg, uint32_t flags, uint32_t type, int32_t disp)
+{
+    return ((uint64_t)(reg & 15u)) | ((uint64_t)(flags & 0xf0u)) |
+           ((uint64_t)(type & BUSTER_WF_TY_MASK) << 8) | ((uint64_t)(uint32_t)disp << 32);
+}
+
+static inline __attribute__((always_inline)) uint8_t wf_val_reg(WfVal v) { return (uint8_t)(v & 15u); }
+static inline __attribute__((always_inline)) bool wf_val_is_lval(WfVal v) { return (v & BUSTER_WF_VAL_LVAL) != 0u; }
+static inline __attribute__((always_inline)) bool wf_val_is_imm(WfVal v) { return (v & BUSTER_WF_VAL_IMM) != 0u; }
+static inline __attribute__((always_inline)) bool wf_val_is_stack(WfVal v) { return (v & BUSTER_WF_VAL_STACK) != 0u; }
+static inline uint32_t wf_val_type(WfVal v) { return (uint32_t)((v >> 8) & BUSTER_WF_TY_MASK); }
+static inline __attribute__((always_inline)) uint32_t wf_val_struct_id(WfVal v)
+{
+    return (uint32_t)(v >> (8u + BUSTER_WF_TY_ID_SHIFT)) & 0x7ffu;
+}
+static inline int32_t wf_val_disp(WfVal v) { return (int32_t)(v >> 32); }
+
+// x86-64 physical registers (SysV ABI). Notice r12 (12, &7==4) is never allocated as a base register
+// so [reg + disp32] never needs a SIB byte!
+enum WfReg
+{
+    WF_REG_RAX = 0,
+    WF_REG_RCX = 1,
+    WF_REG_RDX = 2,
+    WF_REG_RBX = 3,
+    WF_REG_RSP = 4,
+    WF_REG_RBP = 5,
+    WF_REG_RSI = 6,
+    WF_REG_RDI = 7,
+    WF_REG_R8 = 8,
+    WF_REG_R9 = 9,
+    WF_REG_R10 = 10,
+    WF_REG_R11 = 11,
+    WF_REG_R12 = 12,
+    WF_REG_R13 = 13,
+    WF_REG_R14 = 14,
+    WF_REG_R15 = 15,
+};
+
+// x86 condition codes (low 4 bits of 0x80+cc / 0x90+cc).
+enum WfCond
+{
+    WF_CC_E = 0x4,
+    WF_CC_NE = 0x5,
+    WF_CC_B = 0x2,
+    WF_CC_AE = 0x3,
+    WF_CC_BE = 0x6,
+    WF_CC_A = 0x7,
+    WF_CC_L = 0xC,
+    WF_CC_GE = 0xD,
+    WF_CC_LE = 0xE,
+    WF_CC_G = 0xF,
+};
+
+// Fixed-width MicroOp opcodes (every single opcode encodes to 0..8 bytes deterministically!).
+enum WfMopOp
+{
+    WF_MOP_NOP = 0,
+    WF_MOP_LABEL = 1,
+    WF_MOP_RET = 2,
+    WF_MOP_LEAVE_RET = 3,
+    WF_MOP_PUSH_R = 4,
+    WF_MOP_POP_R = 5,
+    WF_MOP_MOV_RR = 6,
+    WF_MOP_ADD_RR = 7,
+    WF_MOP_SUB_RR = 8,
+    WF_MOP_AND_RR = 9,
+    WF_MOP_OR_RR = 10,
+    WF_MOP_XOR_RR = 11,
+    WF_MOP_CMP_RR = 12,
+    WF_MOP_TEST_RR = 13,
+    WF_MOP_IMUL_RR = 14,
+    WF_MOP_NEG_R = 15,
+    WF_MOP_NOT_R = 16,
+    WF_MOP_SHL_CL = 17,
+    WF_MOP_SHR_CL = 18,
+    WF_MOP_SAR_CL = 19,
+    WF_MOP_SHL_RI = 20,
+    WF_MOP_SHR_RI = 21,
+    WF_MOP_SAR_RI = 22,
+    WF_MOP_MOV_RI32 = 23,
+    WF_MOP_ADD_RI = 24,
+    WF_MOP_SUB_RI = 25,
+    WF_MOP_AND_RI = 26,
+    WF_MOP_OR_RI = 27,
+    WF_MOP_XOR_RI = 28,
+    WF_MOP_CMP_RI = 29,
+    WF_MOP_LOAD_DISP = 30,
+    WF_MOP_LOAD_DISP8U = 31,
+    WF_MOP_LOAD_DISP8S = 32,
+    WF_MOP_LOAD_DISP16U = 33,
+    WF_MOP_LOAD_DISP16S = 34,
+    WF_MOP_LOAD_DISP32S = 35,
+    WF_MOP_STORE_DISP = 36,
+    WF_MOP_STORE_DISP8 = 37,
+    WF_MOP_STORE_DISP16 = 38,
+    WF_MOP_LEA_DISP = 39,
+    WF_MOP_LEA_RIP = 40,
+    WF_MOP_LOAD_RIP = 41,
+    WF_MOP_STORE_RIP = 42,
+    WF_MOP_ADD_MEM = 43,
+    WF_MOP_SUB_MEM = 44,
+    WF_MOP_AND_MEM = 45,
+    WF_MOP_OR_MEM = 46,
+    WF_MOP_XOR_MEM = 47,
+    WF_MOP_CMP_MEM = 48,
+    WF_MOP_CDQ_IDIV = 49,
+    WF_MOP_XOR_DIV = 50,
+    WF_MOP_SETCC = 51,
+    WF_MOP_JCC_REL32 = 52,
+    WF_MOP_JMP_REL32 = 53,
+    WF_MOP_CALL_REL32 = 54,
+    WF_MOP_CALL_REG = 55,
+    WF_MOP_MOVSXD_RR = 56,
+    WF_MOP_LEA_SIB = 57,
+    WF_MOP_ADD_MI8 = 58,
+    WF_MOP_MOVZX8_RR = 59,
+    WF_MOP_MOVSX8_RR = 60,
+    WF_MOP_MOVZX16_RR = 61,
+    WF_MOP_MOVSX16_RR = 62,
+    WF_MOP_IMUL_RI = 63,
+    WF_MOP_COUNT = 64,
+};
+
+#define BUSTER_WF_MOP_FLAG_RELOC 1u
+#define BUSTER_WF_MOP_FLAG_BRANCH 2u
+#define BUSTER_WF_MOP_FLAG_LABEL 4u
+
+static inline uint64_t wf_mop_pack(uint32_t op, uint32_t size_log2, uint32_t dst, uint32_t src, uint32_t aux, uint32_t flags, int32_t imm32)
+{
+    const uint32_t lo = (op & 0x3fu) | ((size_log2 & 3u) << 6) | ((dst & 0xfu) << 8) | ((src & 0xfu) << 12) |
+                        ((aux & 0xfu) << 16) | ((flags & 0xfu) << 20);
+    return (uint64_t)lo | ((uint64_t)(uint32_t)imm32 << 32);
+}
+
+// Single huge-page-backed contiguous slab (PROT_NONE + mprotect RW for tests/arena/resources.c compliance).
+typedef struct WfSlab WfSlab;
+struct WfSlab
+{
+    uint8_t* base;
+    uint64_t size;
+    uint64_t used;
+    uint64_t persistent_end;
+};
+
+static inline bool wf_slab_init(WfSlab* slab, uint64_t bytes)
+{
+    const uint64_t rounded = (bytes + BUSTER_WF_HUGE_PAGE - 1u) & ~(BUSTER_WF_HUGE_PAGE - 1u);
+    void* const raw = mmap(NULL, rounded + BUSTER_WF_HUGE_PAGE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    bool ok = raw != MAP_FAILED;
+    if (ok && mprotect(raw, rounded + BUSTER_WF_HUGE_PAGE, PROT_READ | PROT_WRITE) != 0)
+    {
+        (void)munmap(raw, rounded + BUSTER_WF_HUGE_PAGE);
+        ok = false;
+    }
+    if (ok)
+    {
+        const uintptr_t aligned = ((uintptr_t)raw + BUSTER_WF_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u);
+        (void)madvise((void*)aligned, rounded, MADV_HUGEPAGE);
+        slab->base = (uint8_t*)raw;
+        slab->size = rounded + BUSTER_WF_HUGE_PAGE;
+        slab->used = (uint64_t)(aligned - (uintptr_t)raw);
+        slab->persistent_end = slab->used;
+    }
+    else
+    {
+        slab->base = NULL;
+        slab->size = 0;
+        slab->used = 0;
+        slab->persistent_end = 0;
+    }
+    return ok;
+}
+
+static inline void* wf_slab_alloc(WfSlab* slab, uint64_t bytes, uint64_t align)
+{
+    const uint64_t mask = align - 1u;
+    const uint64_t start = (slab->used + mask) & ~mask;
+    void* result = NULL;
+    if (slab->base != NULL && start >= slab->used && bytes <= slab->size - start)
+    {
+        result = slab->base + start;
+        slab->used = start + bytes;
+    }
+    return result;
+}
+
+static inline void wf_slab_destroy(WfSlab* slab)
+{
+    if (slab->base != NULL)
+    {
+        (void)munmap(slab->base, slab->size);
+    }
+    slab->base = NULL;
+    slab->size = 0;
+    slab->used = 0;
+    slab->persistent_end = 0;
+}
+
+// Tier-0 L1D/L2 direct-mapped <=8B pre-baked SoA table:
+//   t0[0 .. T0_SIZE-1]                    = uint64_t key8 (32 KB, empty = 0)
+//   ((uint32_t*)(t0 + T0_SIZE))[0..SIZE-1]= uint32_t dk32 (16 KB, (data << 8) | kind) -> 48 KB fits 100% in Zen 5 L1D!
+// Direct SIB *8 indexing on both halves eliminates shl $4 and base-pointer add per ident!
+
+// Tier-1 2-way set-associative <=24B pre-baked cache-line set (2 * 32 B = 64 B = 1 Zen 5 cache line!).
+typedef struct WfT1Entry WfT1Entry;
+struct WfT1Entry
+{
+    uint64_t k0;
+    uint64_t k1;
+    uint64_t k2;
+    uint32_t data;
+    uint8_t kind;
+    uint8_t pad[3];
+} __attribute__((aligned(32)));
+_Static_assert(sizeof(WfT1Entry) == 32u, "WfT1Entry must be 32 bytes");
+
+typedef struct WfT1Set WfT1Set;
+struct WfT1Set
+{
+    WfT1Entry w[2];
+} __attribute__((aligned(64)));
+_Static_assert(sizeof(WfT1Set) == 64u, "WfT1Set must be 64 bytes");
+
+// L2 256 KB 8-way AVX2 identifier slot cache line (exactly 64 bytes — 32,768 slots in half the L2 footprint!).
+typedef struct WfL2Set WfL2Set;
+struct WfL2Set
+{
+    uint32_t hash[8];
+    uint16_t id[8];
+    uint16_t len[8];
+} __attribute__((aligned(64)));
+_Static_assert(sizeof(WfL2Set) == 64u, "WfL2Set must be one 64B cache line");
+_Static_assert(BUSTER_WF_MAX_IDENTS <= 65536u, "ident_id must fit in uint16_t");
+
+// 16 KB L1D direct-mapped struct-member cache entry (16 bytes; pre-baked WfVal -> 1 load + 1 OR!).
+typedef struct WfMemberCache WfMemberCache;
+struct WfMemberCache
+{
+    uint32_t full_key;
+    uint32_t pad;
+    WfVal packed_val;
+} __attribute__((aligned(16)));
+_Static_assert(sizeof(WfMemberCache) == 16u, "WfMemberCache must be 16 bytes");
+
+// 64 KB 4-way flat global struct-member cache line (full_key = (sid<<16)|fid is unique; 1 SSE compare!).
+typedef struct WfMemberSet WfMemberSet;
+struct WfMemberSet
+{
+    uint32_t full_key[4];
+    uint32_t byte_off[4];
+    uint32_t field_type[4];
+    uint32_t pad[4];
+} __attribute__((aligned(64)));
+_Static_assert(sizeof(WfMemberSet) == 64u, "WfMemberSet must be one 64B cache line");
+
+// Pre-packed 64-bit binding entry (indexed by ident_id; 8 bytes):
+//   bit 7 == 1 (BUSTER_WF_VAL_FAST_LOCAL): directly usable WfVal (local reg, local stack, or enum imm)!
+//   bit 7 == 0: non-local symbol (bits [0:3]=WfSymKind, bits [8:31]=WfType).
+enum WfSymKind
+{
+    WF_SYM_NONE = 0,
+    WF_SYM_LOCAL_REG = 1,
+    WF_SYM_LOCAL_STACK = 2,
+    WF_SYM_GLOBAL_DATA = 3,
+    WF_SYM_GLOBAL_RODATA = 4,
+    WF_SYM_GLOBAL_BSS = 5,
+    WF_SYM_FUNC = 6,
+    WF_SYM_TYPEDEF = 7,
+    WF_SYM_ENUM_CONST = 8,
+};
+
+typedef uint64_t WfBind;
+
+static inline WfBind wf_bind_local_reg(uint8_t reg, uint32_t type)
+{
+    return wf_val_pack(reg, BUSTER_WF_VAL_FAST_LOCAL, type, 0);
+}
+
+static inline WfBind wf_bind_local_stack(int32_t slot, uint32_t type)
+{
+    return wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, type, slot);
+}
+
+static inline WfBind wf_bind_sym(uint8_t kind, uint32_t type)
+{
+    return ((uint64_t)(kind & 0xfu)) | ((uint64_t)(type & BUSTER_WF_TY_MASK) << 8);
+}
+
+static inline bool wf_bind_is_fast(WfBind b) { return (b & BUSTER_WF_VAL_FAST_LOCAL) != 0u; }
+static inline bool wf_bind_is_local_reg(WfBind b)
+{
+    return (b & (BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) == BUSTER_WF_VAL_FAST_LOCAL;
+}
+static inline bool wf_bind_is_local_stack(WfBind b)
+{
+    return (b & (BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_STACK)) == (BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_STACK);
+}
+static inline uint32_t wf_bind_sym_kind(WfBind b) { return (uint32_t)(b & 0x8fu); }
+
+typedef struct WfUndo WfUndo;
+struct WfUndo
+{
+    uint32_t ident_id;
+    WfBind prev;
+};
+
+typedef struct WfObjSym WfObjSym;
+struct WfObjSym
+{
+    uint32_t name_off;
+    uint32_t value;
+    uint32_t size;
+    uint16_t shndx;
+    uint8_t bind;
+    uint8_t type;
+};
+
+typedef struct WfObjReloc WfObjReloc;
+struct WfObjReloc
+{
+    uint32_t offset;
+    uint32_t sym_idx;
+    int32_t addend;
+    uint32_t type;
+};
+
+typedef struct WfBranchPatch WfBranchPatch;
+struct WfBranchPatch
+{
+    uint32_t text_off;
+    uint32_t label_id;
+};
+
+typedef struct WfFnSymFixup WfFnSymFixup;
+struct WfFnSymFixup
+{
+    uint32_t sym_idx;
+    uint32_t start_lbl;
+    uint32_t end_lbl;
+};
+
+typedef struct WfStructInfo WfStructInfo;
+struct WfStructInfo
+{
+    uint32_t size;
+    uint32_t align;
+    bool complete;
+};
+
+typedef struct WfMacro WfMacro;
+struct WfMacro
+{
+    uint32_t ident_id;
+    uint8_t kind;
+    uint8_t pad[3];
+    uint32_t data;
+};
+
+// 4,096-token L2-resident SoA tile with precomputed Stage 3 structural bitmasks (O(1) tzcnt scans!).
+#define BUSTER_WF_TILE_WORDS (BUSTER_WF_TILE_MAX / 64u)
+typedef struct WfTile WfTile;
+struct WfTile
+{
+    uint32_t count;
+    bool saw_char;
+    uint8_t kind[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    uint8_t tok_len[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    uint8_t brace_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    uint8_t paren_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    uint32_t data[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    uint64_t semi_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+    uint64_t rbrace_b0_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+    uint64_t top_end_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+    uint64_t amp_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+    uint64_t comma_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+    uint64_t rparen_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+#ifndef BUSTER_WF_INTERN_BLK
+#define BUSTER_WF_INTERN_BLK 2048u
+#endif
+#define BUSTER_WF_INTERN_ACC (BUSTER_WF_INTERN_BLK * 2u)
+    uint16_t intern_short_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    uint16_t intern_long_idxs[BUSTER_WF_INTERN_ACC + 128u] __attribute__((aligned(64)));
+    uint16_t intern_int1_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    uint16_t intern_int2_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    uint16_t intern_int3_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    uint16_t intern_int4p_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+#ifndef BUSTER_WF_T1_BATCH
+#define BUSTER_WF_T1_BATCH 128u
+#endif
+    __m256i intern_m_key[BUSTER_WF_T1_BATCH] __attribute__((aligned(64)));
+    uint64_t intern_m_h64[256] __attribute__((aligned(64)));
+    uint32_t intern_m_s1[256] __attribute__((aligned(64)));
+    uint32_t intern_batch_off[BUSTER_WF_T1_BATCH] __attribute__((aligned(64)));
+    uint32_t intern_l2_off[256] __attribute__((aligned(64)));
+    uint32_t intern_l2_hash[256] __attribute__((aligned(64)));
+    uint16_t intern_l2_idx[256] __attribute__((aligned(64)));
+    uint16_t intern_t0_idx[256] __attribute__((aligned(64)));
+    uint8_t intern_l2_j[BUSTER_WF_T1_BATCH + 1u] __attribute__((aligned(64)));
+    bool has_amp;
+};
+
+typedef struct WfTimings WfTimings;
+struct WfTimings
+{
+    uint64_t io_read_ns;
+    uint64_t lex_ns;
+    uint64_t intern_ns;
+    uint64_t struct_ns;
+    uint64_t lower_ns;
+    uint64_t encode_ns;
+    uint64_t elf_write_ns;
+    uint64_t total_tokens;
+    uint64_t total_idents;
+    uint64_t t0_hits;
+    uint64_t l1_hits;
+    uint64_t l2_hits;
+    uint64_t total_mops;
+    uint64_t total_text_bytes;
+    uint64_t total_funcs;
+};
+
+typedef struct WfCtrlFrame WfCtrlFrame;
+struct WfCtrlFrame
+{
+    uint32_t lbl_head;
+    uint32_t lbl_end;
+    uint16_t step_start;
+    uint16_t step_end;
+    uint16_t undo_mark;
+    uint8_t kind;
+    uint8_t target_bdepth;
+};
+
+typedef struct WfExprFrame WfExprFrame;
+struct WfExprFrame
+{
+    WfVal vstack[32];
+    uint32_t ostack[32];
+    uint32_t call_arg_s[6];
+    uint32_t call_arg_e[6];
+} __attribute__((aligned(64)));
+
+// Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
+typedef struct WfEngine WfEngine;
+struct WfEngine
+{
+    // 64-byte L1D hot header (offset 0..63 -> 0-byte / 1-byte disp8 addressing across ALL hot kernels!)
+    uint32_t mop_count;
+    uint32_t expr_depth;
+    WfTile* tile;
+    WfBind* binds;
+    WfMemberCache* member_l1;
+    uint8_t* src;
+    uint32_t label_count;
+    uint32_t undo_count;
+    uint8_t fn_next_callee;
+    uint8_t fn_used_callee;
+    uint8_t fn_nat;
+    uint8_t fn_pad0;
+    int32_t fn_next_slot;
+    uint64_t* t0;
+
+    // Pinned 16 KB L1D SoA MicroOp ring starting at offset +0x40 (1-byte disp8!) + L1D expr/control frames
+    uint32_t mop_lo[BUSTER_WF_MOP_RING_CAP + 16u] __attribute__((aligned(64)));
+    uint32_t mop_hi[BUSTER_WF_MOP_RING_CAP + 16u] __attribute__((aligned(64)));
+    WfExprFrame expr_frames[8] __attribute__((aligned(64)));
+    uint32_t addr_taken_ids[16];
+    uint32_t param_ids[6];
+    uint32_t param_types[6];
+    uint32_t fn_body_end;
+    uint32_t fn_ret_type;
+    uint32_t fn_epilogue_label;
+    uint32_t flush_gen;
+    uint32_t text_used;
+    WfCtrlFrame ctrl[BUSTER_WF_MAX_CONTROL];
+
+    // Per-tile branch/label/function-symbol tables (flushed once per tile instead of per function!)
+    uint32_t label_off[BUSTER_WF_MAX_LABELS];
+    WfBranchPatch patches[BUSTER_WF_MAX_PATCHES];
+    uint32_t patch_count;
+    WfFnSymFixup fn_fixups[BUSTER_WF_MAX_FN_FIXUPS];
+    uint32_t fn_fixup_count;
+    WfUndo undo[BUSTER_WF_MAX_UNDO];
+
+    // Persistent L2 tables & source cursors
+    WfSlab slab;
+    uint64_t src_len;
+    uint64_t src_mapped_len;
+    uint64_t lex_pos;
+    WfT1Entry* t1;
+    WfL2Set* l2_idents;
+    WfMemberSet* members;
+    uint32_t* ident_str_off;
+    uint16_t* ident_str_len;
+    uint32_t* ident_sym_idx;
+    uint32_t* tag_struct_id;
+    WfStructInfo* structs;
+    WfMacro* macros;
+    uint32_t* macro_of_ident;
+    uint8_t* str_pool;
+    uint32_t str_pool_used;
+    uint32_t str_pool_cap;
+    uint32_t ident_count;
+    uint32_t struct_count;
+    uint32_t macro_count;
+    bool has_macros;
+    bool has_defines;
+    uint8_t pp_if_stack[64];
+    uint32_t pp_if_depth;
+
+    // Emitted ELF sections in slab (text lives IN-PLACE at elf_out + 64 -> zero memcpy!)
+    uint8_t* text;
+    uint32_t text_cap;
+    uint8_t* rodata;
+    uint32_t rodata_used;
+    uint32_t rodata_cap;
+    uint8_t* data_sec;
+    uint32_t data_used;
+    uint32_t data_cap;
+    uint32_t bss_used;
+    uint8_t* elf_out;
+    uint32_t elf_out_cap;
+    uint32_t elf_out_size;
+
+    WfObjSym* syms;
+    uint32_t* sym_remap;
+    uint32_t sym_count;
+    uint32_t local_sym_count;
+    WfObjReloc* relocs;
+    uint32_t reloc_count;
+
+    // Lexer cross-tile brace/paren carry & status
+    uint8_t carry_brace;
+    uint8_t carry_paren;
+    bool failed;
+    const char* fail_reason;
+    WfTimings stats;
+
+    // Cold 12 KB macro bitmaps parked at tail so hot fields stay in disp8 range!
+    uint64_t is_macro_bits[BUSTER_WF_MAX_IDENTS / 64u] __attribute__((aligned(64)));
+    uint64_t is_defined_bits[BUSTER_WF_MAX_IDENTS / 64u] __attribute__((aligned(64)));
+    uint64_t defined_bloom[512] __attribute__((aligned(64)));
+};
+
+#endif
