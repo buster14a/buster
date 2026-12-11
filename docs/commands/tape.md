@@ -2755,7 +2755,9 @@ is one test where the code is hot, without a branch inside, and a cold function 
   (`BUSTER_C_TAPE_ASM_FIXUP_NAME` and `_CALL`, the names' bytes in `CTapeAsmCode.names`) and the local labels it defines
   (`CTapeAsmCode.labels`). Each label becomes a local symbol of no type in `.text` where it is (`tape_asm_labels`, as
   clang's assembler makes it); each name is a label an earlier template defined, or the unit's file-scope object or
-  function of that name (`tape_asm_name_symbol`), referred to as an operand's symbol is (`tape_asm_symbols`). A name the
+  function of that name (`tape_asm_name_symbol`), referred to as an operand's symbol is (`tape_asm_symbols`; a label by a
+  PC-relative relocation without the PLT, so that -S prints `jmp label`, `{disp32}` keeping its rel32, which clang's
+  assembler resolves into the -c object's bytes). A name the
   unit doesn't declare, a later template's label, a label defined twice or of a declaration's name (clang's error), a
   global label and a template with labels taken from the cache leave or don't arise (a template with labels isn't
   cached). `tests/tape/selfhost/asm-names.c` runs by the driver.

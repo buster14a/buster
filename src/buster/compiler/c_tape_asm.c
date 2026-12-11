@@ -490,7 +490,14 @@ static __attribute__((noinline, cold)) void tape_asm_symbols(TapeCC* cc, const T
             }
             else if (reason == NULL)
             {
-                const bool plt = fixup->kind == BUSTER_C_TAPE_ASM_FIXUP_SYMBOL_CALL || fixup->kind == BUSTER_C_TAPE_ASM_FIXUP_NAME_CALL;
+                // (A label an earlier template defined, a local symbol of .text, by a PC-relative relocation without the
+                // PLT: -S prints `jmp label` as clang's text has it, which an assembler resolves, #4252.)
+                bool label = false;
+                for (uint32_t i = 0; i < cc->asm_label_count && i < sizeof(cc->asm_labels) / sizeof(cc->asm_labels[0]); i += 1)
+                {
+                    label = label || cc->asm_labels[i] == sym;
+                }
+                const bool plt = !label && (fixup->kind == BUSTER_C_TAPE_ASM_FIXUP_SYMBOL_CALL || fixup->kind == BUSTER_C_TAPE_ASM_FIXUP_NAME_CALL);
                 compiled->syms[sym].flags |= BUSTER_TAPE_SYM_REFERENCED;
                 tape_object_reloc(compiled, TAPE_SECTION_TEXT, start + fixup->offset, sym, fixup->addend, plt ? R_X86_64_PLT32 : R_X86_64_PC32);
             }
