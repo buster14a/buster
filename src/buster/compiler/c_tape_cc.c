@@ -8577,10 +8577,15 @@ static __attribute__((noinline, cold)) void tape_cc_defer(TapeCC* cc, uint32_t s
 // than int and two char **, whose pointers may be const, are refused. A volatile, which a handle doesn't keep, and a
 // typedef's name, which could hide one, are found in the parameter list's tokens: the last `main (` before the
 // declarator's end. A non-int result needs the full pipeline's diagnostic unless warnings are suppressed in GNU mode.
-static __attribute__((noinline, cold)) void tape_cc_check_main(TapeCC* cc, uint32_t type, bool is_inline, bool is_static)
+static __attribute__((noinline, cold)) void tape_cc_check_main(TapeCC* cc, uint32_t type, bool is_inline, bool is_static, bool noreturn_keyword)
 {
     const TapeType* const function = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
     const bool warn_return = cc->request->strict_iso || !cc->request->quiet;
+    // A main declared _Noreturn (#4744): clang's -Wmain, which the full pipeline gives.
+    if (noreturn_keyword)
+    {
+        tape_cc_bail_warning(cc, "a main declared _Noreturn (-Wmain)");
+    }
     // Static, variadic and one-parameter mains are clang's -Wmain warnings alone (#4383), which the full pipeline gives
     // and -w turns off.
     const bool warned = is_static || (function->flags & BUSTER_TAPE_TYPE_VARIADIC) != 0 || function->count == 1u;
@@ -9050,13 +9055,18 @@ static bool tape_cc_declaration(TapeCC* cc)
         }
         // An attribute clang takes on another kind of declaration alone, or a deprecated declaration that isn't a
         // function's (#4344): one test of the declarator's attributes, a function's asking less.
-        if (__builtin_expect((declared_flags & (declares_function ? BUSTER_TAPE_ATTR_FUNCTION_ASKED : BUSTER_TAPE_ATTR_SUBJECT)) != 0, 0))
+        if (__builtin_expect((declared_flags & ((declares_function ? BUSTER_TAPE_ATTR_FUNCTION_ASKED : BUSTER_TAPE_ATTR_SUBJECT) |
+                                                 BUSTER_TAPE_ATTR_PACKED)) != 0 ||
+                                 tape_cc_rare(cc, &spec.attributes)->sentinel != 0 || tape_cc_rare(cc, &declarator.attributes)->sentinel != 0,
+                             0))
         {
             const TapeSubject subject = declares_function ? TAPE_SUBJECT_FUNCTION :
                                         spec.storage == TAPE_STORAGE_TYPEDEF ? TAPE_SUBJECT_TYPEDEF :
                                         spec.storage == TAPE_STORAGE_EXTERN ? TAPE_SUBJECT_EXTERN :
                                         local && spec.storage != TAPE_STORAGE_STATIC ? TAPE_SUBJECT_AUTOMATIC : TAPE_SUBJECT_OBJECT;
-            type = tape_cc_attribute_subject(cc, declared_flags, type, subject, (spec.flags & BUSTER_TAPE_SPEC_INLINE) != 0);
+            type = tape_cc_attribute_subject(cc, declared_flags, type, subject, (spec.flags & BUSTER_TAPE_SPEC_INLINE) != 0,
+                                             tape_cc_rare(cc, &spec.attributes)->sentinel != 0 ||
+                                                 tape_cc_rare(cc, &declarator.attributes)->sentinel != 0);
         }
         // A format on a block's pointer to a function: clang checks the calls through it, which name no symbol the
         // path keeps a mark for (#4725; wider: one never called).
@@ -9201,7 +9211,8 @@ static bool tape_cc_declaration(TapeCC* cc)
         {
             if (__builtin_expect(name == cc->id_main, 0))
             {
-                tape_cc_check_main(cc, type, (spec.flags & BUSTER_TAPE_SPEC_INLINE) != 0, spec.storage == TAPE_STORAGE_STATIC);
+                tape_cc_check_main(cc, type, (spec.flags & BUSTER_TAPE_SPEC_INLINE) != 0, spec.storage == TAPE_STORAGE_STATIC,
+                                   (spec.attributes.flags & BUSTER_TAPE_ATTR_NORETURN_SPEC) != 0);
             }
             const uint32_t sym = tape_cc_global_symbol(cc, name, type, &spec, &declarator.attributes, true);
             if (cc->bail == NULL)
