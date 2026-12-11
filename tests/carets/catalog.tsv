@@ -403,3 +403,7 @@ main-signature-everything	main-signature-errors.c	-	-std=c17 -fsyntax-only -DEVE
 main-signature-everything-gnu	main-signature-errors.c	-	-std=gnu17 -fsyntax-only -DEVERYTHING	the same in GNU's modes, whose return type note ranges the three tokens (#4752)
 main-signature-variadic	main-signature-errors.c	-	-std=c17 -fsyntax-only -DVARIADIC	the variadic warning precedes the first parameter's error (#4752)
 main-signature-pointer	main-signature-errors.c	-	-std=c17 -fsyntax-only	a pointer return type's range takes its * and the third parameter's error follows (#4752)
+extint-deprecated	extint-deprecated.c	-	-fsyntax-only	_ExtInt warns once at each keyword in declarations, casts and type names, with _BitInt's fix-it (#4882)
+extint-deprecated-suppressed	extint-deprecated.c	-	-fsyntax-only -Wno-deprecated-type	-Wno-deprecated-type silences every _ExtInt warning (#4882)
+extint-deprecated-promoted	extint-deprecated.c	-	-fsyntax-only -Werror=deprecated-type -ferror-limit=0	-Werror=deprecated-type makes each _ExtInt warning an error (#4882)
+extint-deprecated-object	extint-deprecated.c	-	-c -o /dev/null	the same warnings through the object path, which the tape leaves (#4882)

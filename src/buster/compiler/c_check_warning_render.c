@@ -301,6 +301,10 @@ static void check_warning_event_fixits(const Parser* parser, Preprocessor* pp, c
             pp_diagnostic_fixit_tokens(pp, source, source, "");
         }
     }
+    else if (event->kind == CHECK_WARNING_EVENT_DEPRECATED_TYPE)
+    {
+        pp_diagnostic_fixit_tokens(pp, source, source, "_BitInt");
+    }
     else if (event->kind == CHECK_WARNING_EVENT_GNU_DESIGNATOR && event->payload.data == BUSTER_CHECK_GNU_DESIGNATOR_MISSING_EQUAL)
     {
         pp_diagnostic_fixit_insert(pp, source, false, "= ");
@@ -2955,6 +2959,9 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
             break;
         case CHECK_WARNING_EVENT_BIT_INT_SUFFIX:
             result = "'_BitInt' suffix for literals is a C23 extension";
+            break;
+        case CHECK_WARNING_EVENT_DEPRECATED_TYPE:
+            result = "'_ExtInt' is deprecated; use '_BitInt' instead";
             break;
         case CHECK_WARNING_EVENT_ASM_LABEL_ON_AUTO:
         {

@@ -14299,6 +14299,10 @@ static bool tape_test_keywords(TapeTestPaths* paths, const char* tape_log)
         { "-std=gnu17", "int __thread;\n", -1 },
         { "-std=gnu17", "struct S { int __builtin_bit_cast; };\n", -1 },
         { "-std=gnu17", "void g(void) { __real__: ; }\n", -1 },
+        // _ExtInt as a type specifier or a cast's type (#4882): the path doesn't take it (TAPE_KW_RESERVED, as
+        // _BitInt), so the unit leaves to the full pipeline, whose checker gives -Wdeprecated-type there.
+        { "-std=gnu17", "_ExtInt(32) extint_4882;\n", -1 },
+        { "-std=gnu17", "long run(long x) { return (_ExtInt(32))x; }\n", -1 },
         { "-std=gnu17", "static long true = 2;\nlong run(long nullptr) { return nullptr + true; }\n", 7 },
         { "-std=gnu17", "long run(long x) { return x + (long)sizeof(__complex double); }\n", 21 },
         { "-std=gnu17", "long run(long x) { double d = (double)x; return __builtin_bit_cast(long, d) == 0x4014000000000000 ? x + 1 : 0; }\n", 6 },

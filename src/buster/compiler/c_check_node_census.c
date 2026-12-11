@@ -416,6 +416,8 @@ static const uint8_t node_census_warning_classes[CHECK_WARNING_ID_COUNT] = {
     [CHECK_WARNING_ID_BITWISE_CONDITIONAL_PARENTHESES] = NODE_CENSUS_WARNING_TESTED,
     [CHECK_WARNING_ID_KNR_PROMOTED_PARAMETER] = NODE_CENSUS_WARNING_OUTSIDE,
     [CHECK_WARNING_ID_BRACED_SCALAR_INIT] = NODE_CENSUS_WARNING_OUTSIDE,
+    // `_ExtInt` in a declaration's specifiers and in a cast's or a type query's type name (#4882).
+    [CHECK_WARNING_ID_DEPRECATED_TYPE] = NODE_CENSUS_WARNING_TESTED,
 };
 
 // Which of the warnings the silence tests stand for the unit enables anywhere (check_common_enabled): the actions' warning
