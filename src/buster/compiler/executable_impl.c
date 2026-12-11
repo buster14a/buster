@@ -1487,7 +1487,7 @@ struct ExecutableSectionGroups
 };
 
 // The names the linker defines (executable_linker_names).
-#define BUSTER_EXECUTABLE_LINKER_NAMES 20
+#define BUSTER_EXECUTABLE_LINKER_NAMES 22
 
 typedef struct ExecutableLayout ExecutableLayout;
 struct ExecutableLayout
@@ -3076,10 +3076,12 @@ static const char executable_linker_names[][BUSTER_EXECUTABLE_LINKER_NAME_BYTES]
     "__bss_start",
     "_end",
     "end",
+    "__data_start",
+    "data_start",
 };
 _Static_assert(BUSTER_ARRAY_LENGTH(executable_linker_names) == BUSTER_EXECUTABLE_LINKER_NAMES, "the layout's room for the names' values");
 
-// The linker's names' values, in the layout's linker_values: once a link, after its layout, all 20 together.
+// The linker's names' values, in the layout's linker_values: once a link, after its layout, all 22 together.
 static void executable_linker_values(ExecutableLayout* layout)
 {
     const ExecutableSectionLayout* init = &layout->sections[EXECUTABLE_SECTION_INIT_ARRAY];
@@ -3115,6 +3117,9 @@ static void executable_linker_values(ExecutableLayout* layout)
         layout->sections[EXECUTABLE_SECTION_BSS].address,
         layout->image_size,
         layout->image_size,
+        // __data_start/data_start (#4906): the .data section's start.
+        layout->sections[EXECUTABLE_SECTION_DATA].address,
+        layout->sections[EXECUTABLE_SECTION_DATA].address,
     };
     _Static_assert(BUSTER_ARRAY_LENGTH(computed) == BUSTER_ARRAY_LENGTH(executable_linker_names), "a value per name");
     memcpy(layout->linker_values, computed, sizeof(computed));

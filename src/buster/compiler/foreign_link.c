@@ -405,7 +405,7 @@ static bool foreign_link_relaxed_name(RuntimeKind kind, const uint8_t* bytes, ui
 // the arrays' bounds, _GLOBAL_OFFSET_TABLE_, _DYNAMIC) hidden, which a regular symbol table then has local.
 static uint8_t foreign_link_linker_visibility(const uint8_t* bytes, uint32_t length)
 {
-    static const char* const visible[] = { "end", "_end", "etext", "_etext", "__etext", "edata", "_edata", "__bss_start" };
+    static const char* const visible[] = { "end", "_end", "etext", "_etext", "__etext", "edata", "_edata", "__bss_start", "__data_start", "data_start" };
     uint8_t result = STV_HIDDEN;
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(visible); i += 1)
     {
@@ -541,6 +541,29 @@ struct ForeignLinkName
     ForeignLinkError error;
 };
 
+// Whether the object defining `name` is a crt startup object (its input's basename names one: Scrt1.o, crt1.o,
+// rcrt1.o), whose own __data_start/data_start definitions the linker supersedes (#4906).
+static bool foreign_link_crt_object(const Foreign* foreign, const ForeignNames* names, uint32_t name)
+{
+    const uint32_t object = names->winner[name].object;
+    bool result = false;
+    if (object != 0 && object <= foreign->object_count)
+    {
+        const String8 path = foreign->inputs[foreign->objects[object].input].path;
+        const char* base = path.pointer;
+        for (uint32_t i = 0; i < path.length; i += 1)
+        {
+            base = path.pointer[i] == '/' ? path.pointer + i + 1 : base;
+        }
+        const uint32_t length = (uint32_t)(path.pointer + path.length - base);
+        for (uint32_t i = 0; !result && i + 4 <= length; i += 1)
+        {
+            result = memcmp(base + i, "crt1", 4) == 0;
+        }
+    }
+    return result;
+}
+
 // The decision for name `name`, which reads the conversion so far and changes nothing (foreign_link_add_name acts on
 // it): the same on any lane.
 static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide_name(const ForeignLink* output, const Foreign* foreign, const uint8_t* required,
@@ -564,6 +587,14 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     if (names->definitions[name] > 1)
     {
         result.error = FOREIGN_LINK_ERROR_DUPLICATE;
+    }
+    else if (defined && foreign_link_linker_name(kind, names->bytes[name], names->length[name]) && foreign_link_crt_object(foreign, names, name))
+    {
+        // __data_start/data_start from a crt object's own definition are the linker's (#4906): the .data
+        // section's start, wherever that object's .data contribution landed. (A program's own definition
+        // of either keeps its place, as GNU ld's PROVIDE does.)
+        source = BUSTER_LINK_SOURCE_LINKER;
+        linker = true;
     }
     else if (defined)
     {

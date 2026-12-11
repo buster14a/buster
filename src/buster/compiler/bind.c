@@ -1198,6 +1198,35 @@ static bool bind_section_bound(Bind* bind, const Link* link, NameId name)
     return bound;
 }
 
+// __data_start and data_start are the .data section's start (#4906), wherever Scrt1.o's own definition in its
+// .data contribution landed among the program's atoms: a runtime's definition of either becomes the linker's
+// (its atom dropped, its bytes staying in .data), so the writer values them at the section's start. The
+// program's own definition keeps its place, as GNU ld's PROVIDE does. Called after the head pieces join and
+// again after a static runtime's members join (whose crt1.o defines them there).
+static void bind_data_start_linker(Bind* bind, Link* link)
+{
+    const RuntimeNames* names = &bind->runtime->global_names;
+    LinkSymbols* symbols = &link->symbols;
+    for (uint32_t entry = 0; entry < names->count; entry += 1)
+    {
+        if (!names->linker[entry])
+        {
+            continue;
+        }
+        const uint32_t length = names->length[entry];
+        const uint8_t* const bytes = names->strings + names->offset[entry];
+        const bool start = (length == 12 && memcmp(bytes, "__data_start", 12) == 0) || (length == 10 && memcmp(bytes, "data_start", 10) == 0);
+        const SymbolId symbol = start ? bind->name_symbols[entry] : 0;
+        if (symbol != 0 && symbols->source[symbol] == BUSTER_LINK_SOURCE_RUNTIME_ARCHIVE)
+        {
+            symbols->atom[symbol] = 0;
+            symbols->value[symbol] = 0;
+            symbols->size[symbol] = 0;
+            symbols->source[symbol] = BUSTER_LINK_SOURCE_LINKER;
+        }
+    }
+}
+
 // Binds `symbol`, which nothing in the link defines; with `members`, an archive member defining it is marked needed.
 static void bind_resolve_symbol(Bind* bind, Link* link, SymbolId symbol, BindMemberWords* members)
 {
@@ -2421,6 +2450,7 @@ static bool bind_start(Bind* bind, Link* link, const Runtime* runtime, Arena* by
     {
         bind_join(bind, link, head[i]);
     }
+    bind_data_start_linker(bind, link);
     // crtendS.o and crtn.o join last, but binding reads which of their symbols are in atoms before (bind_resolve_symbol).
     const uint32_t tail[] = {
         RUNTIME_OBJECT_END,
@@ -2474,6 +2504,7 @@ BUSTER_LINKER_ENTRY bool bind_end(Bind* bind, Link* link)
     {
         bind_static_members(bind, link);
     }
+    bind_data_start_linker(bind, link);
     bind->bound = true;
     if (bind->error == BIND_ERROR_NONE && static_runtime)
     {
