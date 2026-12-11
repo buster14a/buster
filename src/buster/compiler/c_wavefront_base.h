@@ -27,7 +27,7 @@
 #define BUSTER_WF_SLAB_BYTES (UINT64_C(128) << 20)
 #define BUSTER_WF_SRC_PAD 256u
 #ifndef BUSTER_WF_TILE_MAX
-#define BUSTER_WF_TILE_MAX 32768u
+#define BUSTER_WF_TILE_MAX 65536u
 #endif
 #define BUSTER_WF_TILE_PAD 64u
 
@@ -65,9 +65,9 @@
 #define BUSTER_WF_T1_SIZE (1u << BUSTER_WF_T1_SHIFT)
 #define BUSTER_WF_T1_MASK (BUSTER_WF_T1_SIZE - 1u)
 
-// L2 256 KB 8-way AVX2 identifier slot table (default 4096 sets * 64 B = 262,144 B, 32,768 slots).
+// L2 512 KB 8-way AVX2 identifier slot table (default 8192 sets * 64 B = 524,288 B, 65,536 slots).
 #ifndef BUSTER_WF_L2_SETS
-#define BUSTER_WF_L2_SETS 4096u
+#define BUSTER_WF_L2_SETS 8192u
 #endif
 #define BUSTER_WF_L2_MASK (BUSTER_WF_L2_SETS - 1u)
 
@@ -87,8 +87,8 @@
 #define BUSTER_WF_MOP_FLUSH_AT 1024u
 #define BUSTER_WF_MAX_FN_FIXUPS 512u
 
-#define BUSTER_WF_MAX_IDENTS 32768u
-#define BUSTER_WF_MAX_MACROS 4096u
+#define BUSTER_WF_MAX_IDENTS 65536u
+#define BUSTER_WF_MAX_MACROS 16384u
 #define BUSTER_WF_MAX_STRUCTS 2048u
 #define BUSTER_WF_MAX_ARRAYS 2048u
 #define BUSTER_WF_MAX_SYMS 32768u
@@ -100,7 +100,7 @@
 #define BUSTER_WF_MAX_PATCHES 32768u
 #define BUSTER_WF_MAX_LOCALS 512u
 #define BUSTER_WF_MAX_UNDO 2048u
-#define BUSTER_WF_MAX_CONTROL 64u
+#define BUSTER_WF_MAX_CONTROL 512u
 #define BUSTER_WF_MAX_PARAMS 32u
 
 // Dense 1-byte token kinds arranged for single-VPSHUFB classification and precedence lookup.
@@ -166,6 +166,7 @@ enum WfTokKind
     // Canonical keyword tokens (aliases like __restrict/__inline/__const map directly via wf_kw_tok_kind[]).
     WF_TOK_KW_BASE = 64,
     WF_TOK_KW_VOID = 65,
+    WF_TOK_KW_FIRST = WF_TOK_KW_VOID,
     WF_TOK_KW_CHAR = 66,
     WF_TOK_KW_SHORT = 67,
     WF_TOK_KW_INT = 68,
@@ -233,6 +234,12 @@ enum WfTokKind
     WF_TOK_KW_BUILTIN_FLOOR = 130,
     WF_TOK_KW_BUILTIN_CEIL = 131,
     WF_TOK_KW_LAST = 131,
+    WF_TOK_MACRO_IDENT = 132,
+    WF_TOK_PP_PARAM = 133,
+    WF_TOK_PP_PASTE = 134,
+    WF_TOK_PP_STR = 135,
+    WF_TOK_PP_PLACEMARKER = 136,
+    WF_TOK_PP_EMPTY = 137,
     WF_TOK_HASH = 254,
     WF_TOK_OTHER = 255,
 };
@@ -279,9 +286,19 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_float(bool is_double
     return (is_double ? 3u : 2u) | BUSTER_WF_TY_FLOAT;
 }
 
+static inline __attribute__((always_inline)) uint32_t wf_ty_ldouble(void)
+{
+    return 1u | BUSTER_WF_TY_FLOAT;
+}
+
+static inline __attribute__((always_inline)) bool wf_ty_is_ldouble(uint32_t t)
+{
+    return (t & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | 3u)) == (BUSTER_WF_TY_FLOAT | 1u);
+}
+
 static inline __attribute__((always_inline)) bool wf_ty_is_float(uint32_t t)
 {
-    return (t & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT)) == BUSTER_WF_TY_FLOAT;
+    return (t & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT)) == BUSTER_WF_TY_FLOAT && (t & 3u) >= 2u;
 }
 
 static inline __attribute__((always_inline)) bool wf_ty_is_f64(uint32_t t)
@@ -443,6 +460,10 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_common(uint32_t a, u
     else if ((b & BUSTER_WF_TY_PTR_MASK) != 0u)
     {
         out = b;
+    }
+    else if (wf_ty_is_ldouble(a) || wf_ty_is_ldouble(b))
+    {
+        out = wf_ty_ldouble();
     }
     else if (((a | b) & BUSTER_WF_TY_FLOAT) != 0u)
     {
@@ -845,16 +866,103 @@ struct WfStructInfo
     bool complete;
 };
 
+enum WfMacroKind
+{
+    WF_MAC_NONE = 0,
+    WF_MAC_EMPTY = 1,
+    WF_MAC_SINGLE = 2,
+    WF_MAC_OBJECT = 3,
+    WF_MAC_FUNC = 4,
+    WF_MAC_DYNAMIC = 5,
+};
+
+#define BUSTER_WF_MAC_VARIADIC 0x01u
+#define BUSTER_WF_MAC_GNU_VA 0x02u
+#define BUSTER_WF_MAC_HAS_PASTE 0x04u
+#define BUSTER_WF_MAC_HAS_INT 0x08u
+
+#define BUSTER_WF_PP_SPACE 0x01u
+#define BUSTER_WF_PP_NO_EXPAND 0x02u
+#define BUSTER_WF_PP_PARAM_STR 0x04u
+#define BUSTER_WF_PP_PARAM_RAW 0x08u
+
+#define BUSTER_WF_MAX_INC_DEPTH 64u
+#define BUSTER_WF_MAX_HDR_CACHE 512u
+#define BUSTER_WF_MAX_PUSH_MACROS 128u
+#define BUSTER_WF_MAX_INC_DIRS 64u
+#define BUSTER_WF_MAX_CLI_DEFS 256u
+#define BUSTER_WF_SRC_ARENA_BYTES (UINT64_C(128) << 20)
+
 typedef struct WfMacro WfMacro;
 struct WfMacro
 {
     uint32_t ident_id;
-    uint8_t kind;
-    uint8_t pad[3];
-    uint32_t data;
+    uint8_t mac_kind;
+    uint8_t single_kind;
+    uint8_t flags;
+    uint8_t dyn_kind;
+    uint32_t single_data;
+    uint8_t single_len;
+    uint8_t pad0;
+    uint16_t param_count;
+    uint32_t param_start;
+    uint32_t tok_start;
+    uint32_t tok_count;
+    int64_t const_int_val;
 };
 
-// 4,096-token L2-resident SoA tile with precomputed Stage 3 structural bitmasks (O(1) tzcnt scans!).
+typedef struct WfPpTok WfPpTok;
+struct WfPpTok
+{
+    uint8_t kind;
+    uint8_t len;
+    uint8_t flags;
+    uint8_t hs_len;
+    uint32_t data;
+    uint32_t src_off;
+    uint32_t hs_off;
+};
+
+typedef struct WfIncFrame WfIncFrame;
+struct WfIncFrame
+{
+    uint32_t src_start;
+    uint32_t src_end;
+    uint32_t saved_pos;
+    uint32_t line_off;
+    int32_t line_num;
+    uint32_t dir_idx;
+    uint32_t file_path_off;
+    uint32_t file_path_len;
+    uint32_t virt_file_off;
+    uint32_t virt_file_len;
+    uint32_t if_depth_base;
+    int32_t hdr_idx;
+};
+
+typedef struct WfHdrCacheEntry WfHdrCacheEntry;
+struct WfHdrCacheEntry
+{
+    uint64_t dev;
+    uint64_t ino;
+    uint32_t src_start;
+    uint32_t src_end;
+    uint32_t path_off;
+    uint32_t path_len;
+    uint32_t dir_idx;
+    uint32_t guard_id;
+    bool pragma_once;
+};
+
+typedef struct WfMacroSaved WfMacroSaved;
+struct WfMacroSaved
+{
+    uint32_t ident_id;
+    bool was_defined;
+    WfMacro saved;
+};
+
+// 32,768-token L2-resident SoA tile with precomputed Stage 3 structural bitmasks (O(1) tzcnt scans!).
 #define BUSTER_WF_TILE_WORDS (BUSTER_WF_TILE_MAX / 64u)
 typedef struct WfTile WfTile;
 struct WfTile
@@ -896,6 +1004,9 @@ struct WfTile
     uint16_t intern_t0_idx[256] __attribute__((aligned(64)));
     uint8_t intern_l2_j[BUSTER_WF_T1_BATCH + 1u] __attribute__((aligned(64)));
     bool has_amp;
+    uint32_t dyn_line_count;
+    uint16_t dyn_line_idx[512];
+    uint32_t dyn_line_off[512];
 };
 
 typedef struct WfTimings WfTimings;
@@ -904,6 +1015,7 @@ struct WfTimings
     uint64_t io_read_ns;
     uint64_t lex_ns;
     uint64_t intern_ns;
+    uint64_t pp_ns;
     uint64_t struct_ns;
     uint64_t lower_ns;
     uint64_t encode_ns;
@@ -1080,10 +1192,13 @@ struct WfEngine
     uint32_t fn_sig_count;
     uint64_t* i64_pool;
     uint32_t* i64_type;
+    uint8_t* i64_is_ll;
     uint32_t i64_count;
     uint64_t* f64_pool;
     uint8_t* f64_is_f32;
     uint32_t f64_count;
+    uint8_t* ident_ty_extra;
+    uint8_t last_ty_extra;
     WfMacro* macros;
     uint32_t* macro_of_ident;
     uint8_t* str_pool;
@@ -1131,6 +1246,71 @@ struct WfEngine
     uint64_t is_macro_bits[BUSTER_WF_MAX_IDENTS / 64u] __attribute__((aligned(64)));
     uint64_t is_defined_bits[BUSTER_WF_MAX_IDENTS / 64u] __attribute__((aligned(64)));
     uint64_t defined_bloom[512] __attribute__((aligned(64)));
+
+    // Wave M2.4 C17 Preprocessor state (strictly cold tail, zero hot L1D offset shift!)
+    uint8_t* src_arena;
+    uint64_t src_arena_cap;
+    uint32_t src_arena_used;
+    uint32_t cur_src_start;
+    uint32_t cur_src_end;
+    uint32_t lex_start_count;
+    bool lex_stopped_at_dir;
+    bool pp_deferred_macro;
+    uint32_t pp_deferred_pos;
+    uint32_t pp_counter;
+    uint32_t line_ident_id;
+    uint32_t file_ident_id;
+    uint32_t counter_ident_id;
+    uint32_t date_ident_id;
+    uint32_t time_ident_id;
+    uint32_t base_file_ident_id;
+    uint32_t va_args_ident_id;
+    uint32_t defined_ident_id;
+    uint32_t has_builtin_id;
+    uint32_t has_attribute_id;
+    uint32_t has_feature_id;
+    uint32_t has_extension_id;
+    uint32_t has_include_id;
+    uint32_t has_include_next_id;
+    bool pp_strict_ansi;
+    bool pp_sys_dirs_inited;
+    bool pp_predefs_seeded;
+    uint32_t pp_tok_cap;
+    uint32_t pp_tok_used;
+    uint8_t* pp_tok_kind;
+    uint8_t* pp_tok_len;
+    uint8_t* pp_tok_flags;
+    uint32_t* pp_tok_data;
+    uint32_t pp_param_cap;
+    uint32_t pp_param_used;
+    uint32_t* pp_param_ids;
+    uint32_t* pp_hs_pool;
+    uint32_t pp_hs_cap;
+    uint32_t pp_hs_used;
+    WfPpTok* pp_work_in;
+    WfPpTok* pp_work_out;
+    uint32_t pp_work_cap;
+    WfPpTok* pp_spill;
+    uint32_t pp_spill_cap;
+    uint32_t pp_spill_head;
+    uint32_t pp_spill_tail;
+    uint32_t pp_spill_defer_off;
+    WfIncFrame inc_stack[BUSTER_WF_MAX_INC_DEPTH];
+    uint32_t inc_depth;
+    WfHdrCacheEntry hdr_cache[BUSTER_WF_MAX_HDR_CACHE];
+    uint32_t hdr_cache_count;
+    WfMacroSaved pp_macro_stack[BUSTER_WF_MAX_PUSH_MACROS];
+    uint32_t pp_macro_sp;
+    const char* inc_dirs[BUSTER_WF_MAX_INC_DIRS];
+    uint32_t inc_dir_count;
+    uint32_t inc_sys_start;
+    const char* cli_defines[BUSTER_WF_MAX_CLI_DEFS];
+    uint32_t cli_define_count;
+    const char* cli_undefs[64];
+    uint32_t cli_undef_count;
+    const char* cli_includes[16];
+    uint32_t cli_include_count;
+    char sys_inc_buf[8][128];
 };
 
 #endif

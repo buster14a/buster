@@ -618,6 +618,16 @@ static inline __attribute__((always_inline)) uint32_t wf_add_sym_id(WfEngine* en
 BUSTER_WF_PRESERVE_COLD
 static void wf_add_data_reloc_cold(WfEngine* eng, uint32_t data_off, uint32_t sym_idx, int32_t addend, uint32_t rtype)
 {
+    for (uint32_t i = eng->data_reloc_count; i > 0u; i -= 1u)
+    {
+        if (eng->data_relocs[i - 1u].offset == data_off)
+        {
+            eng->data_relocs[i - 1u].sym_idx = sym_idx;
+            eng->data_relocs[i - 1u].addend = addend;
+            eng->data_relocs[i - 1u].type = rtype;
+            return;
+        }
+    }
     if (__builtin_expect(eng->data_reloc_count < BUSTER_WF_MAX_DATA_RELOCS, 1))
     {
         eng->data_relocs[eng->data_reloc_count++] = (WfObjReloc){
@@ -631,6 +641,19 @@ static void wf_add_data_reloc_cold(WfEngine* eng, uint32_t data_off, uint32_t sy
     {
         eng->failed = true;
         eng->fail_reason = "data reloc overflow";
+    }
+}
+
+BUSTER_WF_PRESERVE_COLD
+static void wf_clear_data_reloc_cold(WfEngine* eng, uint32_t data_off)
+{
+    for (uint32_t i = eng->data_reloc_count; i > 0u; i -= 1u)
+    {
+        if (eng->data_relocs[i - 1u].offset == data_off)
+        {
+            eng->data_relocs[i - 1u] = eng->data_relocs[--eng->data_reloc_count];
+            return;
+        }
     }
 }
 

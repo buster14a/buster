@@ -23,10 +23,11 @@ static void wf_print_stage_report(const char* label, uint64_t src_bytes, const W
            (unsigned long long)(st->total_funcs / reps),
            (unsigned long long)(st->total_mops / reps),
            (unsigned long long)(st->total_text_bytes / reps));
-    printf("  breakdown (ms): read=%.3f lex=%.3f intern=%.3f struct=%.3f lower+enc=%.3f elf+write=%.3f\n",
+    printf("  breakdown (ms): read=%.3f lex=%.3f intern=%.3f pp=%.3f struct=%.3f lower+enc=%.3f elf+write=%.3f\n",
            (double)st->io_read_ns / (double)reps / 1e6,
            (double)st->lex_ns / (double)reps / 1e6,
            (double)st->intern_ns / (double)reps / 1e6,
+           (double)st->pp_ns / (double)reps / 1e6,
            (double)st->struct_ns / (double)reps / 1e6,
            (double)st->lower_ns / (double)reps / 1e6,
            (double)st->elf_write_ns / (double)reps / 1e6);
@@ -265,10 +266,10 @@ static int wf_run_oracle_test(void)
         !wf_write_elf_file(&eng, "/tmp/wf_test_unit.o"))
     {
         fprintf(stderr, "wavefront compile failed: %s\n", eng.fail_reason != NULL ? eng.fail_reason : "unknown");
-        wf_slab_destroy(&eng.slab);
+        wf_engine_destroy(&eng);
         return 1;
     }
-    wf_slab_destroy(&eng.slab);
+    wf_engine_destroy(&eng);
 
     const int rc = system(
         "clang -O2 /tmp/wf_test_unit.c /tmp/wf_test_harness.c -o /tmp/wf_ref && "
@@ -826,6 +827,33 @@ int main(int argc, char** argv)
         const char* const in_path = argv[3];
         WfEngine eng;
         if (!wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES)) return 1;
+        for (int i = 4; i < argc; i += 1)
+        {
+            const char* const a = argv[i];
+            if (strncmp(a, "-I", 2u) == 0)
+            {
+                const char* dir = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
+                if (dir != NULL && eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng.inc_dirs[eng.inc_dir_count++] = dir;
+            }
+            else if (strcmp(a, "-isystem") == 0 && i + 1 < argc)
+            {
+                if (eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng.inc_dirs[eng.inc_dir_count++] = argv[++i];
+            }
+            else if (strncmp(a, "-D", 2u) == 0)
+            {
+                const char* def = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
+                if (def != NULL && eng.cli_define_count < BUSTER_WF_MAX_CLI_DEFS) eng.cli_defines[eng.cli_define_count++] = def;
+            }
+            else if (strncmp(a, "-U", 2u) == 0)
+            {
+                const char* ud = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
+                if (ud != NULL && eng.cli_undef_count < 64u) eng.cli_undefs[eng.cli_undef_count++] = ud;
+            }
+            else if (strcmp(a, "-include") == 0 && i + 1 < argc)
+            {
+                if (eng.cli_include_count < 16u) eng.cli_includes[eng.cli_include_count++] = argv[++i];
+            }
+        }
         if (!wf_read_source_into_slab(&eng, in_path)) return 1;
         // 1 warmup pass to fault huge pages.
         (void)wf_run_frontend_only(&eng, false);
@@ -837,6 +865,7 @@ int main(int argc, char** argv)
             (void)wf_run_frontend_only(&eng, true);
             sum.lex_ns += eng.stats.lex_ns;
             sum.intern_ns += eng.stats.intern_ns;
+            sum.pp_ns += eng.stats.pp_ns;
             sum.struct_ns += eng.stats.struct_ns;
             sum.total_tokens += eng.stats.total_tokens;
             sum.total_idents += eng.stats.total_idents;
@@ -849,7 +878,7 @@ int main(int argc, char** argv)
         _exit(0);
     }
 
-    // Full end-to-end Stages 0-5 warm benchmark (read + lex + intern + struct + lower + encode + elf + write!).
+    // Full end-to-end Stages 0-5 warm benchmark (read + lex + intern + pp + struct + lower + encode + elf + write!).
     if (argc >= 5 && strcmp(argv[1], "--bench-warm") == 0)
     {
         const uint32_t reps = (uint32_t)strtoul(argv[2], NULL, 10);
@@ -857,6 +886,37 @@ int main(int argc, char** argv)
         const char* const out_path = argv[4];
         WfEngine eng;
         if (!wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES)) return 1;
+        for (int i = 5; i < argc; i += 1)
+        {
+            const char* const a = argv[i];
+            if (strncmp(a, "-I", 2u) == 0)
+            {
+                const char* dir = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
+                if (dir != NULL && eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng.inc_dirs[eng.inc_dir_count++] = dir;
+            }
+            else if (strcmp(a, "-isystem") == 0 && i + 1 < argc)
+            {
+                if (eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng.inc_dirs[eng.inc_dir_count++] = argv[++i];
+            }
+            else if (strncmp(a, "-D", 2u) == 0)
+            {
+                const char* def = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
+                if (def != NULL && eng.cli_define_count < BUSTER_WF_MAX_CLI_DEFS) eng.cli_defines[eng.cli_define_count++] = def;
+            }
+            else if (strncmp(a, "-U", 2u) == 0)
+            {
+                const char* ud = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
+                if (ud != NULL && eng.cli_undef_count < 64u) eng.cli_undefs[eng.cli_undef_count++] = ud;
+            }
+            else if (strcmp(a, "-include") == 0 && i + 1 < argc)
+            {
+                if (eng.cli_include_count < 16u) eng.cli_includes[eng.cli_include_count++] = argv[++i];
+            }
+            else if (strncmp(a, "-std=c", 6u) == 0)
+            {
+                eng.pp_strict_ansi = true;
+            }
+        }
         // 1 warmup compile to pre-fault the huge-page slab.
         if (!wf_read_source_into_slab(&eng, in_path) || !wf_compile_memory(&eng, false) || !wf_write_elf_file(&eng, out_path))
         {
@@ -883,6 +943,7 @@ int main(int argc, char** argv)
             sum.io_read_ns += tr1 - tr0;
             sum.lex_ns += eng.stats.lex_ns;
             sum.intern_ns += eng.stats.intern_ns;
+            sum.pp_ns += eng.stats.pp_ns;
             sum.struct_ns += eng.stats.struct_ns;
             sum.lower_ns += eng.stats.lower_ns;
             sum.elf_write_ns += eng.stats.elf_write_ns + (tw1 - tw0);
@@ -900,33 +961,75 @@ int main(int argc, char** argv)
         _exit(0);
     }
 
-    // Cold single-invocation CLI: `buster-wf -c input.c -o output.o` (with fast _exit(0)!).
+    // Cold single-invocation GCC/Clang-compatible CLI: `buster-wf [-I...] [-D...] [-U...] [-include ...] -c input.c -o output.o`
+    WfEngine eng;
+    if (!wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES))
+    {
+        fprintf(stderr, "fatal error: wavefront engine init failed\n");
+        return 1;
+    }
     const char* in_path = NULL;
     const char* out_path = NULL;
     for (int i = 1; i < argc; i += 1)
     {
-        if (strcmp(argv[i], "-c") == 0)
+        const char* const a = argv[i];
+        if (strcmp(a, "-c") == 0 || strcmp(a, "-pipe") == 0 || strcmp(a, "-pthread") == 0 ||
+            strcmp(a, "-MMD") == 0 || strcmp(a, "-MD") == 0 || strcmp(a, "-MP") == 0)
         {
             continue;
         }
-        else if (strcmp(argv[i], "-o") == 0 && i + 1 < argc)
+        else if (strcmp(a, "-o") == 0 && i + 1 < argc)
         {
             out_path = argv[++i];
         }
-        else if (argv[i][0] != '-')
+        else if ((strcmp(a, "-MF") == 0 || strcmp(a, "-MT") == 0 || strcmp(a, "-MQ") == 0 || strcmp(a, "-x") == 0) && i + 1 < argc)
         {
-            in_path = argv[i];
+            i += 1;
+        }
+        else if (strncmp(a, "-I", 2u) == 0)
+        {
+            const char* dir = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
+            if (dir != NULL && eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng.inc_dirs[eng.inc_dir_count++] = dir;
+        }
+        else if ((strcmp(a, "-isystem") == 0 || strcmp(a, "-iquote") == 0) && i + 1 < argc)
+        {
+            if (eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng.inc_dirs[eng.inc_dir_count++] = argv[++i];
+        }
+        else if (strncmp(a, "-D", 2u) == 0)
+        {
+            const char* def = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
+            if (def != NULL && eng.cli_define_count < BUSTER_WF_MAX_CLI_DEFS) eng.cli_defines[eng.cli_define_count++] = def;
+        }
+        else if (strncmp(a, "-U", 2u) == 0)
+        {
+            const char* ud = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
+            if (ud != NULL && eng.cli_undef_count < 64u) eng.cli_undefs[eng.cli_undef_count++] = ud;
+        }
+        else if (strcmp(a, "-include") == 0 && i + 1 < argc)
+        {
+            if (eng.cli_include_count < 16u) eng.cli_includes[eng.cli_include_count++] = argv[++i];
+        }
+        else if (strncmp(a, "-std=c", 6u) == 0)
+        {
+            eng.pp_strict_ansi = true;
+        }
+        else if (a[0] == '-')
+        {
+            // Ignore optimization/debug/warning/target flags (-O*, -g*, -W*, -f*, -m*, -std=gnu*).
+            continue;
+        }
+        else
+        {
+            in_path = a;
         }
     }
     if (in_path == NULL || out_path == NULL)
     {
-        fprintf(stderr, "usage: buster-wf -c input.c -o output.o\n");
+        fprintf(stderr, "usage: buster-wf [-I dir] [-D NAME[=VAL]] [-U NAME] -c input.c -o output.o\n");
         return 1;
     }
 
-    WfEngine eng;
-    if (!wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES) ||
-        !wf_read_source_into_slab(&eng, in_path) ||
+    if (!wf_read_source_into_slab(&eng, in_path) ||
         !wf_compile_memory(&eng, false) ||
         !wf_write_elf_file(&eng, out_path))
     {
