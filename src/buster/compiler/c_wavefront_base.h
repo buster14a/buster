@@ -657,6 +657,8 @@ struct WfStructInfo
 {
     uint32_t size;
     uint32_t align;
+    uint32_t first_field;
+    uint32_t last_field;
     bool complete;
 };
 
@@ -743,6 +745,41 @@ struct WfCtrlFrame
     uint8_t kind;
     uint8_t target_bdepth;
 };
+_Static_assert(sizeof(WfCtrlFrame) == 16u, "WfCtrlFrame must stay 16 bytes for 128-bit store");
+
+typedef struct WfGotoLabel WfGotoLabel;
+struct WfGotoLabel
+{
+    uint32_t ident_id;
+    uint32_t label_id;
+};
+
+typedef struct WfSwitchCase WfSwitchCase;
+struct WfSwitchCase
+{
+    int64_t val;
+    uint32_t label_id;
+};
+
+typedef struct WfSwitchFrame WfSwitchFrame;
+struct WfSwitchFrame
+{
+    uint32_t case_start;
+    uint32_t dispatch_lbl;
+    uint32_t default_lbl;
+    uint32_t end_lbl;
+    int32_t sw_slot;
+    uint32_t cond_ty;
+};
+
+typedef struct WfStructField WfStructField;
+struct WfStructField
+{
+    uint32_t field_id;
+    uint32_t byte_off;
+    uint32_t field_type;
+    uint32_t next_field;
+};
 
 typedef struct WfExprFrame WfExprFrame;
 struct WfExprFrame
@@ -785,6 +822,7 @@ struct WfEngine
     uint32_t fn_epilogue_label;
     uint32_t flush_gen;
     uint32_t text_used;
+    uint32_t main_ident_id;
     WfCtrlFrame ctrl[BUSTER_WF_MAX_CONTROL];
 
     // Per-tile branch/label/function-symbol tables (flushed once per tile instead of per function!)
@@ -794,6 +832,15 @@ struct WfEngine
     WfFnSymFixup fn_fixups[BUSTER_WF_MAX_FN_FIXUPS];
     uint32_t fn_fixup_count;
     WfUndo undo[BUSTER_WF_MAX_UNDO];
+
+    // Cold per-function ctrl/goto/switch state (after undo[] so hot offsets stay unchanged!)
+    uint32_t ctrl_cont_lbl[BUSTER_WF_MAX_CONTROL];
+    WfGotoLabel goto_labels[128];
+    uint32_t goto_label_count;
+    WfSwitchCase switch_cases[1024];
+    uint32_t switch_case_count;
+    WfSwitchFrame switch_stack[16];
+    uint32_t switch_depth;
 
     // Persistent L2 tables & source cursors
     WfSlab slab;
@@ -808,6 +855,9 @@ struct WfEngine
     uint32_t* ident_sym_idx;
     uint32_t* tag_struct_id;
     WfStructInfo* structs;
+    WfStructField* struct_fields;
+    uint32_t struct_field_count;
+    uint32_t struct_field_cap;
     WfMacro* macros;
     uint32_t* macro_of_ident;
     uint8_t* str_pool;

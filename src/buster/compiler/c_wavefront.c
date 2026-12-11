@@ -37,6 +37,8 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
         eng->ident_sym_idx = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
         eng->tag_struct_id = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
         eng->structs = (WfStructInfo*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_STRUCTS * sizeof(WfStructInfo), 64u);
+        eng->struct_field_cap = 32768u;
+        eng->struct_fields = (WfStructField*)wf_slab_alloc(s, (uint64_t)eng->struct_field_cap * sizeof(WfStructField), 64u);
         eng->macros = (WfMacro*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_MACROS * sizeof(WfMacro), 64u);
         eng->macro_of_ident = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
         eng->str_pool_cap = 2u << 20;
@@ -59,7 +61,7 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
 
         ok = eng->t0 != NULL && eng->t1 != NULL && eng->l2_idents != NULL &&
              eng->member_l1 != NULL && eng->members != NULL && eng->binds != NULL && eng->tile != NULL &&
-             eng->text != NULL && eng->rodata != NULL && eng->data_sec != NULL &&
+             eng->struct_fields != NULL && eng->text != NULL && eng->rodata != NULL && eng->data_sec != NULL &&
              eng->syms != NULL && eng->sym_remap != NULL && eng->relocs != NULL &&
              eng->elf_out != NULL;
         if (ok)
@@ -99,6 +101,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
 
     eng->ident_count = 0u;
     eng->struct_count = 0u;
+    eng->struct_field_count = 0u;
     eng->macro_count = 0u;
     eng->has_macros = false;
     eng->has_defines = false;
@@ -123,6 +126,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->lex_pos = 0u;
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
+    eng->main_ident_id = 0u;
     eng->failed = false;
     eng->fail_reason = NULL;
     memset(&eng->stats, 0, sizeof(eng->stats));

@@ -451,6 +451,46 @@ static inline void wf_emit_mop(WfEngine* eng, uint64_t mop)
     }
 }
 
+// Cold escape for rare x86-64 encodings (movabs, SSE2 FP, rep movsb, etc.) -> ZERO impact on hot wf_encode_flush!
+BUSTER_WF_PRESERVE_COLD
+static void wf_emit_raw_cold(WfEngine* eng, const uint8_t* bytes, uint32_t n)
+{
+    wf_encode_flush(eng);
+    if (__builtin_expect((uint64_t)eng->text_used + (uint64_t)n + 64u <= (uint64_t)eng->text_cap, 1))
+    {
+        memcpy(eng->text + eng->text_used, bytes, n);
+        eng->text_used += n;
+    }
+    else
+    {
+        eng->failed = true;
+        eng->fail_reason = "text section overflow";
+    }
+}
+
+BUSTER_WF_PRESERVE_COLD
+static void wf_emit_raw_reloc_cold(WfEngine* eng, const uint8_t* bytes, uint32_t n, uint32_t disp_off, uint32_t sym_idx, int32_t addend, uint32_t rtype)
+{
+    wf_encode_flush(eng);
+    if (__builtin_expect((uint64_t)eng->text_used + (uint64_t)n + 64u <= (uint64_t)eng->text_cap && eng->reloc_count < BUSTER_WF_MAX_RELOCS, 1))
+    {
+        const uint32_t base_off = eng->text_used;
+        memcpy(eng->text + base_off, bytes, n);
+        eng->text_used = base_off + n;
+        eng->relocs[eng->reloc_count++] = (WfObjReloc){
+            .offset = base_off + disp_off,
+            .sym_idx = sym_idx,
+            .addend = addend,
+            .type = rtype,
+        };
+    }
+    else
+    {
+        eng->failed = true;
+        eng->fail_reason = "text/reloc overflow";
+    }
+}
+
 // Deferred per-tile flush + branch patching + function symbol offset/size fixup!
 // Eliminates per-function wf_encode_flush calls and per-function 16-lane NOP padding waste!
 BUSTER_WF_PRESERVE_MOST

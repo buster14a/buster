@@ -260,6 +260,10 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
                     set->hash[w] = hash;
                     set->id[w] = (uint16_t)new_id;
                     set->len[w] = (uint16_t)len;
+                    if (__builtin_expect(len == 4u && memcmp(p, "main", 4u) == 0, 0))
+                    {
+                        eng->main_ident_id = new_id;
+                    }
                     if (__builtin_expect(mode != 0u && new_id > BUSTER_WF_KW_COUNT, 1))
                     {
                         return (uint64_t)new_id | ((uint64_t)WF_TOK_IDENT << 32);
