@@ -2106,24 +2106,26 @@ static inline uint32_t wf_pp_hash_name(const char* s, uint32_t len)
     return h;
 }
 
-static inline void wf_pp_dir_bloom_add(uint64_t bloom[4], const char* s, uint32_t len)
+static inline void wf_pp_dir_bloom_add(uint64_t bloom[16], const char* s, uint32_t len)
 {
     const uint32_t h = wf_pp_hash_name(s, len);
-    const uint32_t b0 = h & 255u;
-    const uint32_t b1 = (h >> 8) & 255u;
-    const uint32_t b2 = ((h >> 16) ^ (h >> 24)) & 255u;
+    const uint32_t h2 = h * UINT32_C(0x9e3779b1);
+    const uint32_t b0 = h & 1023u;
+    const uint32_t b1 = (h >> 10) & 1023u;
+    const uint32_t b2 = (h2 >> 22) & 1023u;
     bloom[b0 >> 6] |= UINT64_C(1) << (b0 & 63u);
     bloom[b1 >> 6] |= UINT64_C(1) << (b1 & 63u);
     bloom[b2 >> 6] |= UINT64_C(1) << (b2 & 63u);
 }
 
-static inline bool wf_pp_dir_bloom_has(const uint64_t bloom[4], const char* s, uint32_t len)
+static inline bool wf_pp_dir_bloom_has(const uint64_t bloom[16], const char* s, uint32_t len)
 {
     if (len == 0u || s[0] == '.') return true;
     const uint32_t h = wf_pp_hash_name(s, len);
-    const uint32_t b0 = h & 255u;
-    const uint32_t b1 = (h >> 8) & 255u;
-    const uint32_t b2 = ((h >> 16) ^ (h >> 24)) & 255u;
+    const uint32_t h2 = h * UINT32_C(0x9e3779b1);
+    const uint32_t b0 = h & 1023u;
+    const uint32_t b1 = (h >> 10) & 1023u;
+    const uint32_t b2 = (h2 >> 22) & 1023u;
     return (((bloom[b0 >> 6] >> (b0 & 63u)) & 1u) != 0u) &&
            (((bloom[b1 >> 6] >> (b1 & 63u)) & 1u) != 0u) &&
            (((bloom[b2 >> 6] >> (b2 & 63u)) & 1u) != 0u);
@@ -2163,8 +2165,8 @@ static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
         }
     }
 
-    // Pre-open include dir FDs and build 256-bit top-level entry bloom filters for small dirs (eliminates ~525 ENOENT syscalls!).
-    uint8_t dbuf[8192];
+    // Pre-open include dir FDs and build 1024-bit top-level entry bloom filters (eliminates >150 ENOENT syscalls!).
+    uint8_t dbuf[32768];
     for (uint32_t d = 0u; d < eng->inc_dir_count; d += 1u)
     {
         const int dfd = open(eng->inc_dirs[d], O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -2179,7 +2181,7 @@ static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
         }
         uint32_t entries = 0u;
         bool reached_eof = false;
-        for (uint32_t pass = 0u; pass < 2u; pass += 1u)
+        for (uint32_t pass = 0u; pass < 8u; pass += 1u)
         {
             const long nread = syscall(SYS_getdents64, dfd, dbuf, (size_t)sizeof(dbuf));
             if (nread < 0) break;

@@ -5,6 +5,8 @@
 #include "buster/compiler/c_wavefront.c"
 #include <sys/wait.h>
 
+static WfEngine eng;
+
 static void wf_print_stage_report(const char* label, uint64_t src_bytes, const WfTimings* st, uint64_t total_ns, uint32_t reps)
 {
     const double s_tot = (double)total_ns / (double)reps / 1e9;
@@ -255,7 +257,6 @@ static int wf_run_oracle_test(void)
     fwrite(harness_src, 1u, sizeof(harness_src) - 1u, f);
     fclose(f);
 
-    static WfEngine eng;
     if (!wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES))
     {
         fprintf(stderr, "wf_engine_init failed\n");
@@ -765,7 +766,6 @@ static int wf_generate_sqlite_1x_corpus(const char* out_path, uint64_t target_by
 
 int main(int argc, char** argv)
 {
-    static WfEngine eng;
     if (argc >= 2 && strcmp(argv[1], "--test") == 0)
     {
         return wf_run_oracle_test();

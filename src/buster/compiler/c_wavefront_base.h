@@ -668,22 +668,21 @@ struct WfSlab
     uint64_t persistent_end;
 };
 
-static inline bool wf_slab_init(WfSlab* slab, uint64_t bytes)
+static inline bool wf_slab_init_ex(WfSlab* slab, uint64_t bytes, bool use_hugepages)
 {
-    const uint64_t rounded = (bytes + BUSTER_WF_HUGE_PAGE - 1u) & ~(BUSTER_WF_HUGE_PAGE - 1u);
-    void* const raw = mmap(NULL, rounded + BUSTER_WF_HUGE_PAGE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    const uint64_t align_unit = use_hugepages ? BUSTER_WF_HUGE_PAGE : UINT64_C(4096);
+    const uint64_t rounded = (bytes + align_unit - 1u) & ~(align_unit - 1u);
+    const uint64_t map_sz = rounded + (use_hugepages ? BUSTER_WF_HUGE_PAGE : UINT64_C(0));
+    void* const raw = mmap(NULL, map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     bool ok = raw != MAP_FAILED;
-    if (ok && mprotect(raw, rounded + BUSTER_WF_HUGE_PAGE, PROT_READ | PROT_WRITE) != 0)
-    {
-        (void)munmap(raw, rounded + BUSTER_WF_HUGE_PAGE);
-        ok = false;
-    }
     if (ok)
     {
-        const uintptr_t aligned = ((uintptr_t)raw + BUSTER_WF_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u);
-        (void)madvise((void*)aligned, rounded, MADV_HUGEPAGE);
+        const uintptr_t aligned = use_hugepages
+                                      ? (((uintptr_t)raw + BUSTER_WF_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u))
+                                      : (uintptr_t)raw;
+        (void)madvise((void*)aligned, rounded, use_hugepages ? MADV_HUGEPAGE : MADV_NOHUGEPAGE);
         slab->base = (uint8_t*)raw;
-        slab->size = rounded + BUSTER_WF_HUGE_PAGE;
+        slab->size = map_sz;
         slab->used = (uint64_t)(aligned - (uintptr_t)raw);
         slab->persistent_end = slab->used;
     }
@@ -697,15 +696,25 @@ static inline bool wf_slab_init(WfSlab* slab, uint64_t bytes)
     return ok;
 }
 
+static inline bool wf_slab_init(WfSlab* slab, uint64_t bytes)
+{
+    return wf_slab_init_ex(slab, bytes, true);
+}
+
 static inline void* wf_slab_alloc(WfSlab* slab, uint64_t bytes, uint64_t align)
 {
-    const uint64_t mask = align - 1u;
-    const uint64_t start = (slab->used + mask) & ~mask;
+    const uintptr_t mask = (uintptr_t)(align - 1u);
     void* result = NULL;
-    if (slab->base != NULL && start >= slab->used && bytes <= slab->size - start)
+    if (slab->base != NULL)
     {
-        result = slab->base + start;
-        slab->used = start + bytes;
+        const uintptr_t cur = (uintptr_t)slab->base + (uintptr_t)slab->used;
+        const uintptr_t aligned = (cur + mask) & ~mask;
+        const uint64_t start = (uint64_t)(aligned - (uintptr_t)slab->base);
+        if (start >= slab->used && start <= slab->size && bytes <= slab->size - start)
+        {
+            result = (void*)aligned;
+            slab->used = start + bytes;
+        }
     }
     return result;
 }
@@ -1254,9 +1263,9 @@ struct WfEngine
     uint32_t main_ident_id;
     WfCtrlFrame ctrl[BUSTER_WF_MAX_CONTROL];
 
-    // Per-tile branch/label/function-symbol tables (flushed once per tile instead of per function!)
-    uint32_t label_off[BUSTER_WF_MAX_LABELS + 1u];
-    WfBranchPatch patches[BUSTER_WF_MAX_PATCHES + 16u];
+    // Per-tile branch/label/function-symbol tables (allocated in demand-paged slab to shrink cold WfEngine footprint!)
+    uint32_t* label_off;
+    WfBranchPatch* patches;
     uint32_t patch_count;
     WfFnSymFixup fn_fixups[BUSTER_WF_MAX_FN_FIXUPS];
     uint32_t fn_fixup_count;
@@ -1277,7 +1286,7 @@ struct WfEngine
     bool decl_is_inline;
     bool decl_is_gnu_inline;
     bool emitting_deferred;
-    WfSwitchCase switch_cases[2048];
+    WfSwitchCase* switch_cases;
     uint32_t switch_case_count;
     WfSwitchFrame switch_stack[16];
     uint32_t switch_depth;
@@ -1295,6 +1304,7 @@ struct WfEngine
     uint32_t va_list_type;
 
     // Persistent L2 tables & source cursors
+    WfSlab hot_slab;
     WfSlab slab;
     uint64_t src_len;
     uint64_t src_mapped_len;
@@ -1431,13 +1441,13 @@ struct WfEngine
     uint32_t pp_spill_defer_off;
     WfIncFrame inc_stack[BUSTER_WF_MAX_INC_DEPTH];
     uint32_t inc_depth;
-    WfHdrCacheEntry hdr_cache[BUSTER_WF_MAX_HDR_CACHE];
+    WfHdrCacheEntry* hdr_cache;
     uint32_t hdr_cache_count;
     WfMacroSaved pp_macro_stack[BUSTER_WF_MAX_PUSH_MACROS];
     uint32_t pp_macro_sp;
     const char* inc_dirs[BUSTER_WF_MAX_INC_DIRS];
     int inc_dir_fds[BUSTER_WF_MAX_INC_DIRS];
-    uint64_t inc_dir_bloom[BUSTER_WF_MAX_INC_DIRS][4];
+    uint64_t inc_dir_bloom[BUSTER_WF_MAX_INC_DIRS][16];
     bool inc_dir_has_bloom[BUSTER_WF_MAX_INC_DIRS];
     bool inc_dir_empty[BUSTER_WF_MAX_INC_DIRS];
     uint32_t inc_dir_count;

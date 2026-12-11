@@ -23,15 +23,27 @@ BUSTER_WF_COLD
 static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
 {
     memset(eng, 0, sizeof(*eng));
-    bool ok = wf_slab_init(&eng->slab, slab_bytes);
+    // Zone 0: 1 single 2 MB huge page for ALL compact hot hash tables (t0, t1, member_l1, l2_idents, members, vfs_ht ~= 1.75 MB)!
+    // Zone 1: 4 KB demand-paged MADV_NOHUGEPAGE slab for sparse large buffers (zero kernel clear_page_erms on untouched tails!).
+    bool ok = wf_slab_init_ex(&eng->hot_slab, BUSTER_WF_HUGE_PAGE, true) &&
+              wf_slab_init_ex(&eng->slab, slab_bytes, false);
     if (ok)
     {
+        WfSlab* const hs = &eng->hot_slab;
         WfSlab* const s = &eng->slab;
-        eng->t0 = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_T0_SIZE * (sizeof(uint64_t) + sizeof(uint32_t)), 64u);
-        eng->t1 = (WfT1Entry*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_T1_SIZE * sizeof(WfT1Entry), 64u);
-        eng->l2_idents = (WfL2Set*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_L2_SETS * sizeof(WfL2Set), 64u);
-        eng->member_l1 = (WfMemberCache*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MEMB_L1_SIZE * sizeof(WfMemberCache), 64u);
-        eng->members = (WfMemberSet*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MEMB_SETS * sizeof(WfMemberSet), 64u);
+        eng->t0 = (uint64_t*)wf_slab_alloc(hs, (uint64_t)BUSTER_WF_T0_SIZE * (sizeof(uint64_t) + sizeof(uint32_t)), 64u);
+        eng->t1 = (WfT1Entry*)wf_slab_alloc(hs, (uint64_t)BUSTER_WF_T1_SIZE * sizeof(WfT1Entry), 64u);
+        eng->member_l1 = (WfMemberCache*)wf_slab_alloc(hs, (uint64_t)BUSTER_WF_MEMB_L1_SIZE * sizeof(WfMemberCache), 64u);
+        eng->l2_idents = (WfL2Set*)wf_slab_alloc(hs, (uint64_t)BUSTER_WF_L2_SETS * sizeof(WfL2Set), 64u);
+        eng->members = (WfMemberSet*)wf_slab_alloc(hs, (uint64_t)BUSTER_WF_MEMB_SETS * sizeof(WfMemberSet), 64u);
+        eng->vfs_ht = (uint16_t*)wf_slab_alloc(hs, (uint64_t)BUSTER_WF_VFS_HT_SIZE * sizeof(uint16_t), 64u);
+        eng->hot_slab.persistent_end = eng->hot_slab.used;
+
+        eng->label_off = (uint32_t*)wf_slab_alloc(s, (uint64_t)(BUSTER_WF_MAX_LABELS + 1u) * sizeof(uint32_t), 64u);
+        eng->patches = (WfBranchPatch*)wf_slab_alloc(s, (uint64_t)(BUSTER_WF_MAX_PATCHES + 16u) * sizeof(WfBranchPatch), 64u);
+        eng->switch_cases = (WfSwitchCase*)wf_slab_alloc(s, 2048u * sizeof(WfSwitchCase), 64u);
+        eng->hdr_cache = (WfHdrCacheEntry*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_HDR_CACHE * sizeof(WfHdrCacheEntry), 64u);
+
         eng->binds = (WfBind*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(WfBind), 64u);
         eng->ident_str_off = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
         eng->ident_str_len = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint16_t), 64u);
@@ -71,7 +83,8 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
         eng->pp_spill = (WfPpTok*)wf_slab_alloc(s, (uint64_t)eng->pp_spill_cap * sizeof(WfPpTok), 64u);
 
         eng->elf_out_cap = 64u << 20;
-        eng->elf_out = (uint8_t*)wf_slab_alloc(s, eng->elf_out_cap, 64u);
+        eng->elf_out = (uint8_t*)wf_slab_alloc(s, eng->elf_out_cap, BUSTER_WF_HUGE_PAGE);
+        if (eng->elf_out != NULL) (void)madvise(eng->elf_out, eng->elf_out_cap, MADV_HUGEPAGE);
         // .text is emitted IN-PLACE at elf_out + 64 (zero .text memcpy in wf_build_elf!).
         eng->text = eng->elf_out != NULL ? (eng->elf_out + 64u) : NULL;
         eng->text_cap = 24u << 20;
@@ -86,7 +99,6 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
         eng->relocs = (WfObjReloc*)wf_slab_alloc(s, (uint64_t)(BUSTER_WF_MAX_RELOCS + 16u) * sizeof(WfObjReloc), 64u);
         eng->data_relocs = (WfObjReloc*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_DATA_RELOCS * sizeof(WfObjReloc), 64u);
         eng->vfs_entries = (WfVfsEntry*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_VFS_HDRS * sizeof(WfVfsEntry), 64u);
-        eng->vfs_ht = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_VFS_HT_SIZE * sizeof(uint16_t), 64u);
         eng->slab.persistent_end = eng->slab.used;
 
         // 192 MB contiguous virtual source arena (0..96MB per-TU + 96..192MB persistent zero-copy VFS header pool!).
@@ -97,6 +109,7 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
 
         ok = eng->t0 != NULL && eng->t1 != NULL && eng->l2_idents != NULL &&
              eng->member_l1 != NULL && eng->members != NULL && eng->binds != NULL && eng->tile != NULL &&
+             eng->label_off != NULL && eng->patches != NULL && eng->switch_cases != NULL && eng->hdr_cache != NULL &&
              eng->ident_asm_off != NULL && eng->struct_fields != NULL && eng->arr_info != NULL && eng->fn_sigs != NULL &&
              eng->i64_pool != NULL && eng->i64_type != NULL && eng->i64_is_ll != NULL &&
              eng->f64_pool != NULL && eng->f64_is_f32 != NULL && eng->ident_ty_extra != NULL &&
@@ -167,6 +180,7 @@ static void wf_engine_destroy(WfEngine* eng)
         eng->inl_data = NULL;
     }
     wf_slab_destroy(&eng->slab);
+    wf_slab_destroy(&eng->hot_slab);
 }
 
 // Fast warm reset between compilations (zero mmap/munmap, zero page faults!).
@@ -260,6 +274,9 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->pragma_pack = 0u;
     eng->pragma_pack_sp = 0u;
     eng->undo_count = 0u;
+    if (eng->rodata_used != 0u) memset(eng->rodata, 0, eng->rodata_used);
+    if (eng->data_used != 0u) memset(eng->data_sec, 0, eng->data_used);
+    if (eng->tdata_used != 0u) memset(eng->tdata, 0, eng->tdata_used);
     eng->text_used = 0u;
     eng->rodata_used = 0u;
     eng->data_used = 0u;
