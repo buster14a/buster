@@ -567,20 +567,33 @@ static bool check_input_pack_pragmas(CheckInputReader* reader, uint8_t* handled)
         const bool range = check_input_retained_pragma(reader, pragma, &previous_end, &previous_token, &source, &end, &token);
         capacity += range && (pp_token_is_name(reader->pp, &reader->pp->output, source + 2, end, "pack") || check_input_pack_align_name(reader, source, end));
     }
+    // -fpack-struct's initial packing (#4251), in the column's encoding (log2 + 1): #pragma pack's pop and reset
+    // return to it, as clang's do. The driver refuses a value that isn't a power of two before this runs.
+    const uint32_t pack_initial = predefines_pack_struct(&reader->pp->options.predefines);
+    uint8_t initial_log2 = 0;
+    if (pack_initial != 0 && (pack_initial & (pack_initial - 1)) == 0)
+    {
+        initial_log2 = 1;
+        for (uint32_t value = pack_initial; value > 1; value >>= 1)
+        {
+            initial_log2 += 1;
+        }
+    }
     bool valid = true;
     CheckInputPackPragmas* history = 0;
     uint8_t* column = 0;
-    if (capacity != 0)
+    if (capacity != 0 || initial_log2 != 0)
     {
+        const uint32_t alloc_capacity = capacity != 0 ? capacity : 1;
         uint64_t label_capacity = 1;
         while (label_capacity < (uint64_t)capacity * 2 + 1)
         {
             label_capacity *= 2;
         }
         history = arena_push(reader->arena, sizeof(*history), _Alignof(CheckInputPackPragmas));
-        CheckInputPackPragma* records = history != 0 ? arena_push_array(reader->arena, capacity, sizeof(*records), _Alignof(CheckInputPackPragma)) : 0;
+        CheckInputPackPragma* records = history != 0 ? arena_push_array(reader->arena, alloc_capacity, sizeof(*records), _Alignof(CheckInputPackPragma)) : 0;
         column = records != 0 ? arena_push_array(reader->arena, (uint64_t)token_count + 1, sizeof(uint8_t), 1) : 0;
-        uint32_t* stack = column != 0 ? arena_push_array(reader->scratch, capacity, sizeof(*stack), 4) : 0;
+        uint32_t* stack = column != 0 ? arena_push_array(reader->scratch, alloc_capacity, sizeof(*stack), 4) : 0;
         CheckPackLabel* labels = stack != 0 ? arena_push_array(reader->scratch, label_capacity, sizeof(*labels), _Alignof(CheckPackLabel)) : 0;
         valid = history != 0 && records != 0 && column != 0 && stack != 0 && labels != 0;
         reader->output->resource |= !valid;
@@ -590,6 +603,8 @@ static bool check_input_pack_pragmas(CheckInputReader* reader, uint8_t* handled)
             {
                 .records = records,
                 .current = BUSTER_CHECK_NONE,
+                .final_log2 = initial_log2,
+                .final_custom = initial_log2 != 0,
             };
             memset(labels, 0, label_capacity * sizeof(*labels));
             previous_end = 0;
@@ -664,8 +679,9 @@ static bool check_input_pack_pragmas(CheckInputReader* reader, uint8_t* handled)
                         }
                         else if (record.operation == CHECK_PACK_RESET)
                         {
-                            history->final_log2 = 0;
-                            history->final_custom = false;
+                            // A reset returns to the default packing: -fpack-struct's where it asks (#4251).
+                            history->final_log2 = initial_log2;
+                            history->final_custom = initial_log2 != 0;
                             history->current = history->count;
                         }
                         else if (record.operation == CHECK_PACK_SHOW)

@@ -869,6 +869,7 @@ struct TapeCC
     uint8_t array_declaration; // a declaration's own declarator is being read (1: decl, 2: sizeof type-name)
     uint8_t array_suffix;
     uint8_t const_pending;
+    uint8_t const_depth;       // tape_cc_const_fold's nesting (a _Generic's arm, a type name's array size in sizeof's)
     // The size tape_cc_const_resolve reads by the engine, which must be an integer constant expression: 1 where the
     // array can't be variable, 2 where it can (tape_cc_const_skipped).
     uint8_t const_ice;

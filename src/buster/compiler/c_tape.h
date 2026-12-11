@@ -394,6 +394,13 @@ struct CTapeRequest
                                      // return, calling __stack_chk_fail where it changed
     bool stack_clash;                // -fstack-clash-protection (#4251): a frame of a page or more is grown a page at a
                                      // time, each page written
+    bool short_enums;                // -fshort-enums (#4251): an enum's underlying type is the smallest integer type
+                                     // over its enumerators, as a packed enum's is
+    bool short_wchar;                // -fshort-wchar (#4251): wchar_t is unsigned short (the predefines' __WCHAR_TYPE__
+                                     // says it to headers' typedefs), its literals' type and width with it
+    uint32_t pack_struct;            // -fpack-struct[=N] (#4251): a cap on every record's field alignment (1 for the
+                                     // bare option, 0 for none), #pragma pack's initial value: pop and reset
+                                     // return to it, as clang's do
     bool c23;
     bool c89;                        // a standard before C99 (#4251): `restrict` is an identifier, and `inline` is one
                                      // without GNU's keywords, whose line comments a unit with `//` leaves for
