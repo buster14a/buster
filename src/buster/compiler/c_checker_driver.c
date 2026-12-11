@@ -19527,9 +19527,34 @@ static uint8_t check_driver_tape_stack_protector(const PredefinesOptions* predef
     return guard == BUSTER_PREDEFINES_SSP_ON ? 1u : guard == BUSTER_PREDEFINES_SSP_STRONG ? 2u : guard == BUSTER_PREDEFINES_SSP_ALL ? 3u : 0u;
 }
 
+// SOURCE_DATE_EPOCH for the tape path (#4251): 0 where it isn't set; 1, with its seconds, where it is one the
+// preprocessor takes (pp_initialize_time's and pp_calendar's checks, and clang's: a complete nonnegative decimal integer
+// whose calendar in UTC is within the years 0000 to 9999, so at most 253402300799); -1 where it isn't one, which the full
+// pipeline reports as its fatal error.
+static int check_driver_tape_epoch(int64_t* seconds)
+{
+    const char* const epoch = getenv("SOURCE_DATE_EPOCH");
+    int result = 0;
+    *seconds = 0;
+    if (epoch != NULL)
+    {
+        char* end = NULL;
+        errno = 0;
+        const long long parsed = strtoll(epoch, &end, 10);
+        const time_t value = (time_t)parsed;
+        struct tm calendar;
+        const bool number = errno == 0 && epoch[0] >= '0' && epoch[0] <= '9' && end != epoch && *end == 0 && parsed >= 0 && (long long)value == parsed;
+        result = number && gmtime_r(&value, &calendar) != NULL && calendar.tm_year <= 8099 ? 1 : -1;
+        *seconds = result == 1 ? (int64_t)parsed : 0;
+    }
+    return result;
+}
+
 static CTapeRequest check_driver_tape_request(const PPOptions* options, const PPSearchDirectories* search, const char* predefines, uint32_t predefines_length,
                                               uint32_t flt_eval_method, bool unwind_tables, bool quiet)
 {
+    int64_t epoch_seconds = 0;
+    const int epoch = check_driver_tape_epoch(&epoch_seconds);
     const uint32_t raw_strings = pp_raw_strings(options);
     // -fpatchable-function-entry (#4251): the predefines read it and refused what isn't one.
     uint32_t patchable_count = 0;
@@ -19589,6 +19614,8 @@ static CTapeRequest check_driver_tape_request(const PPOptions* options, const PP
         .x86_code = check_driver_tape_x86_code,
         .x86_vector = check_driver_tape_x86_vector,
         .assemble = c_tape_assemble,
+        .source_date_epoch_set = (uint8_t)(epoch == 1),
+        .source_date_epoch = epoch_seconds,
     };
     return request;
 }
@@ -20824,9 +20851,11 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         CheckDriverTapeDependencies tape_dependencies = { 0 };
         // The command's own part of it: what its options ask, whatever its inputs. (-Wall's variant has no -g of its own.)
         const CheckDriverTapeWarnings tape_warnings = check_driver_tape_warnings(&options);
+        // (SOURCE_DATE_EPOCH, #4251: the path spells __DATE__ and __TIME__ of a valid one, check_driver_tape_epoch.)
+        int64_t tape_epoch = 0;
         const bool tape_command =
             (emit_object || link) && !(emit_assembly && assembly_intel) && !no_tape &&
-            getenv("BUSTER_NO_TAPE") == NULL && getenv("SOURCE_DATE_EPOCH") == NULL &&
+            getenv("BUSTER_NO_TAPE") == NULL && check_driver_tape_epoch(&tape_epoch) >= 0 &&
             (!link || output == NULL || strcmp(output, "-") != 0) &&
             !scalar && !verify && !check_transitions && !dump && !dump_static &&
             !lanes->tier1 && !lazy_system_headers && !deferred_bodies && !node_bodies &&

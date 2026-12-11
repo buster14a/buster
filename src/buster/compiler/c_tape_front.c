@@ -2232,6 +2232,12 @@ static __attribute__((noinline)) uint32_t front_number_floating(TapeFront* F, co
         type = TAPE_NUMBER_LDOUBLE;
         digits -= 1;
     }
+    else if (last == 'q' || last == 'Q')
+    {
+        // GNU's __float128 (#4801): c_check_control_input.c's limits, 0x1p-16494Q and 0x1.ff...p16383Q.
+        type = TAPE_NUMBER_FLOAT128;
+        digits -= 1;
+    }
     memcpy(copy, q, digits);
     copy[digits] = 0;
     char* parsed = copy;
@@ -2253,8 +2259,8 @@ static __attribute__((noinline)) uint32_t front_number_floating(TapeFront* F, co
     // subnormal value is quiet).
     const bool ranged = errno == 0 || (bits << 1) != 0;
     const bool infinite = type == TAPE_NUMBER_FLOAT ? (bits & 0x7fffffffu) == 0x7f800000u : (bits & UINT64_C(0x7fffffffffffffff)) == UINT64_C(0x7ff0000000000000);
-    // (A long double's range isn't a double's: its consumer judges it.)
-    bool ok = digits != 0 && parsed == copy + digits && ((ranged && !infinite) || type == TAPE_NUMBER_LDOUBLE);
+    // (A long double's range and a __float128's aren't a double's: their consumer judges them.)
+    bool ok = digits != 0 && parsed == copy + digits && ((ranged && !infinite) || BUSTER_TAPE_NUMBER_SPELLED(type));
     if (ok && hex)
     {
         bool exponent = false;
@@ -2265,7 +2271,7 @@ static __attribute__((noinline)) uint32_t front_number_floating(TapeFront* F, co
         ok = exponent;
     }
     uint32_t data = UINT32_MAX;
-    if (ok && type == TAPE_NUMBER_LDOUBLE)
+    if (ok && BUSTER_TAPE_NUMBER_SPELLED(type))
     {
         data = front_number_add(F, bits, type, front_string_add(F, (const uint8_t*)copy, digits));
     }
@@ -7468,13 +7474,15 @@ static void front_builtin_object(TapeFront* F, const FrontMacro* macro, const Fr
         case FRONT_BUILTIN_DATE:
         case FRONT_BUILTIN_TIME:
         {
-            // As clang spells them: "Mmm dd yyyy" with the day padded by a space, and "hh:mm:ss".
+            // As clang spells them: "Mmm dd yyyy" with the day padded by a space, and "hh:mm:ss"; of SOURCE_DATE_EPOCH's
+            // time in UTC where it is set (#4251, the driver checked it), else of the time of day in local time.
             static const char months[12][4] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
-            const time_t now = time(NULL);
+            const bool epoch = F->request->source_date_epoch_set != 0;
+            const time_t now = epoch ? (time_t)F->request->source_date_epoch : time(NULL);
             struct tm parts;
             char text[32];
             int length = 0;
-            if (localtime_r(&now, &parts) == NULL)
+            if ((epoch ? gmtime_r(&now, &parts) : localtime_r(&now, &parts)) == NULL)
             {
                 front_bail(F, "the time of day");
             }
@@ -11253,6 +11261,42 @@ static __attribute__((noinline, cold)) void front_pragma_pack(TapeFront* F, cons
     }
 }
 
+// #pragma clang section (#4252, main.c's checker code): its settings, each KIND = "NAME" (adjacent literals aren't
+// joined: the line leaves). text's names the section of the code of the functions defined after it ("" none), a
+// TAPE_PRAGMA_SECTION token with its string's index from 1 (0 for none), which the generator reads at file scope. The
+// objects' kinds (data, bss, rodata, relro) leave unless cleared, and a malformed line (clang's error) leaves too.
+static __attribute__((noinline, cold)) void front_pragma_section(TapeFront* F, const FrontSink* sink)
+{
+    const uint32_t n = sink->count;
+    const TapeIdents* const idents = &F->tape->idents;
+    bool ok = n > 2u;
+    uint32_t text = UINT32_MAX;
+    for (uint32_t i = 2; ok && i < n; i += 3u)
+    {
+        const char* const kind = front_kind_is_name(sink->kinds[i]) ? tape_ident_text(idents, sink->data[i]) : "";
+        ok = i + 2u < n && sink->kinds[i + 1u] == TAPE_ASSIGN && sink->kinds[i + 2u] == TAPE_STRING;
+        const TapeString* const string = ok ? F->tape->strings + sink->data[i + 2u] : NULL;
+        ok = ok && string->prefix == 0 && (string->flags & BUSTER_TAPE_STRING_U8) == 0;
+        if (ok && strcmp(kind, "text") == 0)
+        {
+            text = string->length == 0 ? 0u : sink->data[i + 2u] + 1u;
+        }
+        else if (ok)
+        {
+            ok = (strcmp(kind, "data") == 0 || strcmp(kind, "bss") == 0 || strcmp(kind, "rodata") == 0 || strcmp(kind, "relro") == 0) && string->length == 0;
+        }
+    }
+    if (!ok)
+    {
+        front_bail(F, "a #pragma clang section the path doesn't take (but text's, and the objects' kinds cleared)");
+    }
+    else if (text != UINT32_MAX)
+    {
+        const FrontTok tok = { .kind = TAPE_PRAGMA_SECTION, .data = text };
+        front_emit(F, &tok);
+    }
+}
+
 // #pragma weak NAME and #pragma weak ALIAS = TARGET (#4248): a TAPE_PRAGMA_WEAK token with the name (the alias's),
 // and for an alias a TAPE_PRAGMA_WEAK_ALIAS token after it with the target; the generator applies them
 // (tape_cc_pragma_weak). Each name is an identifier no macro names (clang reads the line expanded): any other form
@@ -11777,6 +11821,10 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     else if (strcmp(first, "clang") == 0 && strcmp(second, "assume_nonnull") == 0)
     {
         front_pragma_nonnull(F, sink);
+    }
+    else if (strcmp(first, "clang") == 0 && strcmp(second, "section") == 0)
+    {
+        front_pragma_section(F, sink);
     }
     else if (strcmp(first, "GCC") == 0 && strcmp(second, "visibility") == 0)
     {
@@ -14331,7 +14379,7 @@ static uint32_t front_hrec_map_num(const Tape* tape, uint32_t start_num, uint32_
         {
             const TapeNumber orig = tape->numbers[n_idx];
             bool str_ok = true;
-            if (orig.type == TAPE_NUMBER_LDOUBLE)
+            if (BUSTER_TAPE_NUMBER_SPELLED(orig.type))
             {
                 str_ok = front_hrec_map_str(tape, start_str, orig.text, ext_str_ids, ext_str_count, ext_str_bytes, true) != UINT32_MAX;
             }
@@ -14387,7 +14435,7 @@ static uint32_t front_header_rec_commit(TapeFront* F, uint8_t end_kind, uint32_t
         for (uint32_t i = 0; ok && i < num_count; i += 1u)
         {
             const TapeNumber num = tape->numbers[r->start_num + i];
-            if (num.type == TAPE_NUMBER_LDOUBLE)
+            if (BUSTER_TAPE_NUMBER_SPELLED(num.type))
             {
                 ok = front_hrec_map_str(tape, r->start_str, num.text, ext_str_ids, &ext_str_count, &ext_str_bytes, true) != UINT32_MAX;
                 if (!ok) { fail_why = "num_ldbl"; }

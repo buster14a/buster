@@ -567,9 +567,11 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_vector_row(TapeCC* cc, 
 static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_elementwise(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc)
 {
     TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
+    // (abs takes one operand, the saturating sums two: #4252's headers' _mm512_abs_epi32 and _mm512_subs_epu8.)
     const bool funnel = id == CBUILTIN_ELEMENTWISE_FSHL || id == CBUILTIN_ELEMENTWISE_FSHR;
-    const uint32_t least = funnel ? 3u : id == CBUILTIN_ELEMENTWISE_MAX || id == CBUILTIN_ELEMENTWISE_MIN ? 2u : 1u;
-    const uint32_t most = funnel ? 3u : id == CBUILTIN_ELEMENTWISE_POPCOUNT ? 1u : 2u;
+    const bool pair = id == CBUILTIN_ELEMENTWISE_MAX || id == CBUILTIN_ELEMENTWISE_MIN || id == CBUILTIN_ELEMENTWISE_ADD_SAT || id == CBUILTIN_ELEMENTWISE_SUB_SAT;
+    const uint32_t least = funnel ? 3u : pair ? 2u : 1u;
+    const uint32_t most = funnel ? 3u : id == CBUILTIN_ELEMENTWISE_POPCOUNT || id == CBUILTIN_ELEMENTWISE_ABS ? 1u : 2u;
     const bool counted = argc >= least && argc <= most;
     const uint32_t type = counted && tape_cc_is_vector(cc, args[0].type) ? tape_cc_unqualified(args[0].type) : BUSTER_TAPE_T_VOID;
     const uint32_t element = type != BUSTER_TAPE_T_VOID ? tape_cc_vector_element(cc, type) : BUSTER_TAPE_T_VOID;
