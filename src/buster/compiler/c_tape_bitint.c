@@ -236,6 +236,45 @@ static __attribute__((noinline, cold)) void tape_cc_convert_bitint(TapeCC* cc, T
 
 // A store to a _BitInt object (tape_cc_store_classes' rare branch): the value converted to the object's type, then its
 // bytes: the container's low ones from a register or a constant, 16 bytes from a wide one's copy.
+// == and != with a _BitInt (#4252: c_check_builtin_bits_test.c's `x != 0` of its unsigned _BitInts): of two of one type,
+// or of one and an integer constant its type holds exactly, whose comparison is of their values, so both are made
+// 128-bit integers that hold every such value (an unsigned __int128 for an unsigned _BitInt(128), an __int128 for any
+// other) and compared as those are. Another operator, a value of another type, and a constant the _BitInt's type
+// doesn't hold (whose usual arithmetic conversions the path doesn't make) leave.
+static __attribute__((noinline, cold)) void tape_cc_bitint_equality(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t ca, uint32_t cb)
+{
+    const TapeValue* const bitint = ca == TAPE_CLASS_BITINT ? a : b;
+    const TapeValue* const other = ca == TAPE_CLASS_BITINT ? b : a;
+    const uint32_t other_class = ca == TAPE_CLASS_BITINT ? cb : ca;
+    const uint32_t width = tape_bitint_width(cc, bitint->type);
+    const bool is_signed = tape_bitint_signed(cc, bitint->type);
+    bool held = false;
+    if (other_class == TAPE_CLASS_BITINT)
+    {
+        held = tape_cc_unqualified(other->type) == tape_cc_unqualified(bitint->type);
+    }
+    else if (other->kind == TAPE_VALUE_IMM && tape_class_in(other_class, BUSTER_TAPE_CLASSES_INTEGER))
+    {
+        const int64_t value = tape_imm_normalize(other_class, other->imm);
+        const bool negative = tape_class_in(other_class, BUSTER_TAPE_CLASSES_SIGNED) && value < 0;
+        const uint64_t magnitude = (uint64_t)value;
+        const uint32_t bits = is_signed ? width - 1u : width;
+        held = negative ? is_signed && (bits >= 64u || value >= -(int64_t)(UINT64_C(1) << bits)) : (bits >= 64u || magnitude < (UINT64_C(1) << bits));
+    }
+    if ((token != TAPE_EQ && token != TAPE_NE) || !held)
+    {
+        tape_cc_bail(cc, "an operation on a _BitInt the path doesn't make: one but == or != of one type or of a constant it holds");
+    }
+    else
+    {
+        const uint32_t container = width == 128u && !is_signed ? TAPE_CLASS_U128 : TAPE_CLASS_I128;
+        const uint32_t type = container == TAPE_CLASS_U128 ? BUSTER_TAPE_T_UINT128 : BUSTER_TAPE_T_INT128;
+        tape_cc_convert(cc, a, ca, type);
+        tape_cc_convert(cc, b, cb, type);
+        tape_cc_binary_wide(cc, token, a, b, container, container);
+    }
+}
+
 static __attribute__((noinline, cold)) void tape_cc_bitint_store(TapeCC* cc, TapeValue* target, TapeValue* value, uint32_t from)
 {
     const uint32_t type = target->type;

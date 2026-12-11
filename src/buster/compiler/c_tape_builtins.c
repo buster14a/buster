@@ -321,6 +321,29 @@ static bool tape_builtin_late_taken(uint32_t id)
         case CBUILTIN_BITREVERSE16:
         case CBUILTIN_BITREVERSE32:
         case CBUILTIN_BITREVERSE64:
+        case CBUILTIN_BITREVERSEG:
+        case CBUILTIN_BSWAPG:
+        case CBUILTIN_CLZS:
+        case CBUILTIN_CTZS:
+        case CBUILTIN_POPCOUNTG:
+        case CBUILTIN_CLZG:
+        case CBUILTIN_CTZG:
+        case CBUILTIN_STDC_LEADING_ZEROS:
+        case CBUILTIN_STDC_LEADING_ONES:
+        case CBUILTIN_STDC_TRAILING_ZEROS:
+        case CBUILTIN_STDC_TRAILING_ONES:
+        case CBUILTIN_STDC_FIRST_LEADING_ZERO:
+        case CBUILTIN_STDC_FIRST_LEADING_ONE:
+        case CBUILTIN_STDC_FIRST_TRAILING_ZERO:
+        case CBUILTIN_STDC_FIRST_TRAILING_ONE:
+        case CBUILTIN_STDC_COUNT_ZEROS:
+        case CBUILTIN_STDC_COUNT_ONES:
+        case CBUILTIN_STDC_HAS_SINGLE_BIT:
+        case CBUILTIN_STDC_BIT_WIDTH:
+        case CBUILTIN_STDC_BIT_FLOOR:
+        case CBUILTIN_STDC_BIT_CEIL:
+        case CBUILTIN_STDC_ROTATE_LEFT:
+        case CBUILTIN_STDC_ROTATE_RIGHT:
         case CBUILTIN_REDUCE_ADD:
         case CBUILTIN_REDUCE_MUL:
         case CBUILTIN_REDUCE_AND:
@@ -2141,6 +2164,31 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_unpredictable(T
 
 static void tape_cc_popcount(TapeCC* cc, uint32_t reg, bool wide);
 
+// The bits of each byte of a register (its 32 or 64 bits) reversed: its nibbles, its bit pairs and its bits swapped,
+// each swap the bits under the mask (0x0f.., 0x33.., 0x55..) moved up and those above it moved down, or'd (bitreverse's
+// and c_tape_stdbit.c's bitreverseg's, after their bytes' reversal).
+static void tape_cc_bits_in_bytes_reversed(TapeCC* cc, uint32_t reg, bool wide)
+{
+    const uint32_t w = wide ? BUSTER_TAPE_X_W : 0u;
+    static const uint64_t masks[3] = { UINT64_C(0x0f0f0f0f0f0f0f0f), UINT64_C(0x3333333333333333), UINT64_C(0x5555555555555555) };
+    static const uint8_t shifts[3] = { 4, 2, 1 };
+    const uint32_t t = tape_cc_gp_alloc(cc);
+    for (uint32_t step = 0; step < 3u; step += 1)
+    {
+        // t = x >> k & m; x = (x & m) << k | t
+        tape_x_mov_ri(cc, TAPE_R11, wide ? (int64_t)masks[step] : (int64_t)(uint32_t)masks[step], false);
+        tape_x_rr(cc, 0x8b | w, t, reg);
+        tape_x_rr(cc, 0xc1 | w, 5, t);
+        tape_x_imm8(cc, shifts[step]);
+        tape_x_rr(cc, 0x23 | w, t, TAPE_R11);
+        tape_x_rr(cc, 0x23 | w, reg, TAPE_R11);
+        tape_x_rr(cc, 0xc1 | w, 4, reg);
+        tape_x_imm8(cc, shifts[step]);
+        tape_x_rr(cc, 0x0b | w, reg, t);
+    }
+    cc->gp_free |= (1u << t) & BUSTER_TAPE_GP_TEMPS;
+}
+
 // __builtin_bitreverse8, 16, 32 and 64 (#4252: c_check_builtin_bits.c's wide folds, in main_unit_checker.c,
 // main_unit_backend.c and c_checker_benchmark.c), of an integer converted to the builtin's unsigned char, short, int or
 // long, whose type the result has, as clang's. A constant's is a constant, as clang folds it; a value's is its bytes
@@ -2165,7 +2213,6 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_bitreverse(Tape
     else
     {
         const bool wide = width == 64u;
-        const uint32_t w = wide ? BUSTER_TAPE_X_W : 0u;
         tape_cc_convert(cc, args, cls, type);
         tape_cc_arith_reg(cc, args, tape_cc_class(cc, type), wide ? TAPE_CLASS_U64 : TAPE_CLASS_U32);
         const uint32_t reg = args->reg;
@@ -2187,23 +2234,7 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_bitreverse(Tape
             p[1] = (uint8_t)(0xc8u | (reg & 7u));
             cc->cp = p + 2;
         }
-        static const uint64_t masks[3] = { UINT64_C(0x0f0f0f0f0f0f0f0f), UINT64_C(0x3333333333333333), UINT64_C(0x5555555555555555) };
-        static const uint8_t shifts[3] = { 4, 2, 1 };
-        const uint32_t t = tape_cc_gp_alloc(cc);
-        for (uint32_t step = 0; step < 3u; step += 1)
-        {
-            // t = x >> k & m; x = (x & m) << k | t
-            tape_x_mov_ri(cc, TAPE_R11, wide ? (int64_t)masks[step] : (int64_t)(uint32_t)masks[step], false);
-            tape_x_rr(cc, 0x8b | w, t, reg);
-            tape_x_rr(cc, 0xc1 | w, 5, t);
-            tape_x_imm8(cc, shifts[step]);
-            tape_x_rr(cc, 0x23 | w, t, TAPE_R11);
-            tape_x_rr(cc, 0x23 | w, reg, TAPE_R11);
-            tape_x_rr(cc, 0xc1 | w, 4, reg);
-            tape_x_imm8(cc, shifts[step]);
-            tape_x_rr(cc, 0x0b | w, reg, t);
-        }
-        cc->gp_free |= (1u << t) & BUSTER_TAPE_GP_TEMPS;
+        tape_cc_bits_in_bytes_reversed(cc, reg, wide);
         result = args[0];
         result.type = type;
         result.flags = 0;
@@ -2561,6 +2592,7 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_cpu_supports(Ta
 
 static TapeValue tape_cc_builtin_dump_struct(TapeCC* cc, TapeValue* args, uint32_t argc, uint32_t scan);
 static TapeValue tape_cc_builtin_atomic(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc);
+static TapeValue tape_cc_builtin_stdbit(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc);
 
 // __builtin_flt_rounds (#4252: c_builtin_rounds_helper_test.c's, in main_unit_backend.c): the x87 control word's
 // rounding field, rc, as FLT_ROUNDS numbers it (0 toward zero, 1 nearest, 2 up, 3 down), as clang's llvm.get.rounding
@@ -2758,6 +2790,32 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_late_call(TapeC
         case CBUILTIN_BITREVERSE32:
         case CBUILTIN_BITREVERSE64:
             result = tape_cc_builtin_bitreverse(cc, id, args, argc);
+            break;
+        case CBUILTIN_BITREVERSEG:
+        case CBUILTIN_BSWAPG:
+        case CBUILTIN_CLZS:
+        case CBUILTIN_CTZS:
+        case CBUILTIN_POPCOUNTG:
+        case CBUILTIN_CLZG:
+        case CBUILTIN_CTZG:
+        case CBUILTIN_STDC_LEADING_ZEROS:
+        case CBUILTIN_STDC_LEADING_ONES:
+        case CBUILTIN_STDC_TRAILING_ZEROS:
+        case CBUILTIN_STDC_TRAILING_ONES:
+        case CBUILTIN_STDC_FIRST_LEADING_ZERO:
+        case CBUILTIN_STDC_FIRST_LEADING_ONE:
+        case CBUILTIN_STDC_FIRST_TRAILING_ZERO:
+        case CBUILTIN_STDC_FIRST_TRAILING_ONE:
+        case CBUILTIN_STDC_COUNT_ZEROS:
+        case CBUILTIN_STDC_COUNT_ONES:
+        case CBUILTIN_STDC_HAS_SINGLE_BIT:
+        case CBUILTIN_STDC_BIT_WIDTH:
+        case CBUILTIN_STDC_BIT_FLOOR:
+        case CBUILTIN_STDC_BIT_CEIL:
+        case CBUILTIN_STDC_ROTATE_LEFT:
+        case CBUILTIN_STDC_ROTATE_RIGHT:
+            // (c_tape_stdbit.c, #4252.)
+            result = tape_cc_builtin_stdbit(cc, id, args, argc);
             break;
         case CBUILTIN_NONTEMPORAL_STORE:
             result = tape_cc_builtin_nontemporal(cc, args, argc);

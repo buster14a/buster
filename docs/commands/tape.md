@@ -2784,13 +2784,32 @@ is one test where the code is hot, without a branch inside, and a cold function 
   (`tape_cc_bitint_store`). Objects, arrays, pointers' objects, records' members, typedefs, casts, `sizeof` and
   `_Alignof` take them; an overflow builtin's `_BitInt` result is `tape_cc_overflow_wide`'s narrower one
   (`tape_cc_overflow_bitint_store`), its exact 128 bits checked against N, an unsigned `_BitInt(128)` of signed operands
-  by the operation's sign (`tape_cc_overflow_wide_code`'s `unsigned_result`). Arithmetic, conditions, conditionals,
+  by the operation's sign (`tape_cc_overflow_wide_code`'s `unsigned_result`). `==` and `!=` of one `_BitInt` type, or
+  of one and an integer constant its type holds exactly, compare their values as 128-bit integers that hold them
+  (`tape_cc_bitint_equality`: `c_check_builtin_bits_test.c`'s `x != 0`). Other operators, conditions, conditionals,
   bit-fields, a parameter, an argument, a return and a static initializer leave, as does an operation of unsigned
   `__int128` operands into a signed one. Implicit conversions are checked as an integer's
   (`tape_cc_bitint_conversion_reason`: a constant against N, a const object's read and a conditional's constant arms
   leave as -Wconstant-conversion, a pointer's as -Wint-conversion), and a value of another type stored to a `_BitInt` of
   fewer than 8 bits leaves, but under -w, since a conditional's small arms carry no summary.
   `tests/tape/selfhost/bitint.c` runs by the driver.
+- **The generic bit builtins** (#4252: `c_check_builtin_bits_test.c`'s host oracle in `main_unit_check_builtins.c`;
+  `c_tape_stdbit.c`): `__builtin_popcountg`, `clzg` and `ctzg` (with and without their result for zero), `bitreverseg`,
+  `bswapg`, `clzs`, `ctzs` and C23's 16 `__builtin_stdc_` ones, of the types clang takes: an unsigned integer, `_Bool`
+  and unsigned `_BitInt`s to 128 bits (the stdc ones no `_Bool`), any integer for `bitreverseg` and `bswapg` (whose
+  `_BitInt`s are of 1, 8 or a multiple of 16 bits), clzg's and ctzg's second argument promoting to int, a rotation's
+  count of any integer type; an enumeration leaves. The operand's N bits are held zero-extended in a register, past 64
+  bits in two (`TapeBits`), and each builtin is a few instructions over its highest set bit's index (bsr, -1 for
+  zero), its lowest's (bsf) and its population (popcnt, or the path's count without it); bit_floor and bit_ceil set
+  one bit (bts), 0 where bit_ceil's power overflows, as clang's code gives; bitreverseg and bswapg reverse 64 or 128
+  bits and shift the rest out (`tape_cc_bits_in_bytes_reversed`, bitreverse's too). A rotation's count is its
+  mathematical remainder modulo N (a negative count rotates the other way, as clang's NormalizeRotateAmount), by a
+  mask for a power of two and div otherwise (a 128-bit count's halves' remainders joined), and the rotation is
+  `(x << m) | (x >> (N - m))` within N bits. A call of constants of 64 bits or fewer folds as clang's evaluator does;
+  a wider constant, a value in a constant expression and a zero clang leaves undefined (clzg and ctzg without their
+  second argument, clzs, ctzs) leave. The arguments are evaluated once, as the full pipeline evaluates them (clang's
+  code evaluates bitreverseg's and bswapg's twice). `tests/tape/selfhost/stdbit.c` and `stdbit-folds.c` run by the
+  driver.
 - **A pointer object's compare-exchange** (#4252, part 15: `c_check_wide.c`'s region, in `main_unit_checker.c`,
   `main_unit_backend.c` and `c_checker_benchmark.c`): `__atomic_compare_exchange_n` takes a pointer object as an
   8-byte integer's (`tape_cc_atomic_object`'s `wide_ok`), its expected object and its new value of the object's very

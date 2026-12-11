@@ -3939,6 +3939,8 @@ static bool tape_cc_atomic_orders(TapeCC* cc, TapeValue* orders, uint32_t count,
 
 // The atomic builtins of c_tape_atomic.c, and its read-modify-write loop, which the handlers below take too.
 #include "buster/compiler/c_tape_atomic.c"
+// The generic bit builtins (popcountg to the stdc ones) of c_tape_stdbit.c (#4252).
+#include "buster/compiler/c_tape_stdbit.c"
 
 // __builtin_prefetch's operands that are integer constant expressions (#4290), by the C rule. The name's scan finds them
 // in its tokens, from the `(` to the matching `)`, where the name is read: an operand the path folds to a constant, `(int)

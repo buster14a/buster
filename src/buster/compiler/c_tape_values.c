@@ -5083,6 +5083,8 @@ static __attribute__((noinline, cold)) void tape_cc_wide_index(TapeCC* cc, uint3
     }
 }
 
+static void tape_cc_bitint_equality(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t ca, uint32_t cb);
+
 static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b)
 {
     // A condition with jumps waiting is made a value before any other code (the left one was when the operator came).
@@ -5163,6 +5165,11 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
         else if (tape_class_in(ca, BUSTER_TAPE_CLASSES_WIDE128) || tape_class_in(cb, BUSTER_TAPE_CLASSES_WIDE128))
         {
             tape_cc_binary_wide(cc, token, a, b, ca, cb);
+        }
+        else if (__builtin_expect(ca == TAPE_CLASS_BITINT || cb == TAPE_CLASS_BITINT, 0))
+        {
+            // (c_tape_bitint.c's, #4252.)
+            tape_cc_bitint_equality(cc, token, a, b, ca, cb);
         }
         else if (!tape_cc_vector_binary(cc, token, a, b))
         {
