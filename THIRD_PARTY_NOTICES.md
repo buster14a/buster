@@ -28,6 +28,10 @@ the standard error of Clang 23.1.4 at LLVM revision
 oracle on the project's own case sources, with the cases' directory written
 `$R`; the cases and their generator (`cases.py`, `mk.py`) are in
 buster-performance's `docs/measurements/tape-reports-4403-2026-12-07/checks/`.
+The reporting variant with debug information for #4613 (`c_tape_rg.c`, the
+`BUSTER_TAPE_REPORT` and `BUSTER_TAPE_DWARF` portions of the tape path's
+sources and of the driver) is original project material under the default
+terms, reusing #4403's frozen Clang 23.1.4 cases.
 The -Wall variant that reports for #4647 (`c_tape_wr.c`, the `BUSTER_TAPE_WALL`
 and `BUSTER_TAPE_REPORT` portions of `c_tape_wall.c`) and the runtime fixtures
 `tests/tape/extra/said-parameters.c`, `included-parameter.c` and

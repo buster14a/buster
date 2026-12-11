@@ -565,6 +565,15 @@ int c_tape_try_compile_g(const CTapeRequest* request);
 // The tests' entry to that unit: a compile at the windows' sizes given (0: the front's own).
 int c_tape_compile_g(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens);
 
+// The reporting variant with debug information (#4613): the path compiled a seventh time (c_tape_rg.c, both
+// BUSTER_TAPE_REPORT and BUSTER_TAPE_DWARF), for a -g unit the -g unit left for a warning the reporting variant
+// says (CTapeRequest.out_bail_reportable). It says the warning through CTapeRequest.say, as c_tape_try_compile_r
+// does, and writes the -g unit's object. What it can't say exactly it leaves (1), as the others do.
+int c_tape_try_compile_rg(const CTapeRequest* request);
+
+// The tests' entry to that unit: a compile at the windows' sizes given (0: the front's own).
+int c_tape_compile_rg(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens);
+
 // The stream variant (#4191, step 3 of #3817): the path compiled a third time (c_tape_stream.c), with its second sink
 // compiled in. Where the generator's x86 sink writes an instruction for a reduction, the stream sink writes an entry of
 // the typed stream Tier 1 reads (typed_stream.h's Tier0Function): a function's entries in evaluation order, its locals and its

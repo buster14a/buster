@@ -700,7 +700,8 @@ struct TapeAsmLocal
 typedef struct TapeCase TapeCase;
 struct TapeCase
 {
-    int64_t value;
+    int64_t value;             // the case value's low half (a 128-bit switch's: value_high its high one)
+    int64_t value_high;
     uint32_t offset;
     uint32_t pad;
 };
@@ -897,6 +898,9 @@ struct TapeCC
     // A pointer cast that size evaluated (#4714): no integer constant expression, though its value may fold to one.
     uint8_t const_pointer_cast;
     uint8_t sizeof_vla_active;
+    // Reads of still-unset locals in unevaluated operands (tape_wall_used): an indirect variable array's sizeof
+    // evaluates its operand after all where the full pipeline warns, so its close reads the count's change.
+    uint32_t unevaluated_unset_reads;
     uint32_t const_pending_start;
     uint32_t const_pending_outer;
     uint32_t const_pending_held;
@@ -1015,7 +1019,7 @@ struct TapeCC
     TapeCase* cases;           // the open switches' cases, innermost last
     uint32_t case_count;
     uint32_t case_capacity;
-    uint64_t* case_keys;       // two scratch columns for sorting a completed switch's values
+    uint64_t* case_keys;       // four scratch columns (two halves, from and to) for sorting a completed switch's values
     uint64_t* enum_keys;       // two scratch columns for an enum switch's -Wswitch check (tape_cc_switch_enum_check)
 
     TapeF80* f80_values;       // the long double constants: a constant value's imm is its index here (c_tape_f80.c)

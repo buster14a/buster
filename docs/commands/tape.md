@@ -72,11 +72,21 @@ whole compiler, none built.
   entered by `c_tape_try_compile_wr` for a unit the -Wall variant left with
   `CTapeRequest.out_bail_reportable` set. It says an unused parameter and the
   reporting variant's families ([-Wextra](#-wall-4250)).
+- `c_tape_rg.c` is the unit compiled a seventh time, with `BUSTER_TAPE_REPORT`
+  and `BUSTER_TAPE_DWARF` both set: the reporting variant with debug
+  information (#4613, #3817's step 4), entered by `c_tape_try_compile_rg` for
+  a `-g` unit the `-g` unit left with `CTapeRequest.out_bail_reportable` set.
+  It says the reporting variant's warnings and writes the `-g` unit's
+  object. It covers a plain `-c -g`, an `-S -g` of one file and each unit of
+  a `-c -g` of several files; a `-Wall` command with `-g` and a link with
+  `-g` stay the full pipeline's ([What the path says](#what-the-path-says-4403)).
+  The seventh compile costs one more compile of the unit in every build, as
+  `c_tape_wr.c`'s did; no compile pays for it at run time.
 - `c_tape_test.c` and `c_tape_test_cases.inc` are `test-tape`;
   `c_tape_debug_test.c` and `c_tape_debug_test_cases.inc` are its `-g` half,
   `c_tape_report_test.c` and `c_tape_report_test_cases.inc` the reporting
-  variant's, and `c_tape_wall_report_test_cases.inc` the -Wall variant that
-  reports.
+  variant's (with `-g` too, #4613), and `c_tape_wall_report_test_cases.inc`
+  the -Wall variant that reports.
 
 ## Compiling with it
 
@@ -335,7 +345,10 @@ the object `-c` writes. With `-g` the text has the debug sections.
 
 The object is the one without `-g` with `.debug_abbrev`, `.debug_info`,
 `.debug_line` and `.debug_addr` added (`llvm-objcopy --strip-debug` of it is
-that file). A unit the path leaves with `-g` goes to the full pipeline.
+that file). A unit the path leaves with `-g` goes to the full pipeline,
+unless it left for a warning the reporting variant says, which the reporting
+variant with debug information (`c_tape_rg.c`, #4613) writes as the `-g`
+unit's object under `-w` ([What the path says](#what-the-path-says-4403)).
 [What is in it, how it is made and what it costs](../tape-path.md#debug-information-3743).
 
 The RAD Debugger's Linux build compiles each unity unit from its `build/` directory with `build.sh`'s
@@ -1244,7 +1257,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 941 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 943 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`) compiles every C file
@@ -1255,7 +1268,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write printing what the full pipeline prints; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 0 and 933 (713 until #4352's unit, which joins the tests/ tree, took 1; 567 until #3817's cleanup attribute and late builtins took 33, 600 until #4248's
+  files") holds `tests/` at 0 and 945 (713 until #4352's unit, which joins the tests/ tree, took 1; 567 until #3817's cleanup attribute and late builtins took 33, 600 until #4248's
   pragmas and the fixtures merged meanwhile took 39, 639 until #4248's pack, eval_method, `__builtin_constant_p` and
   weak alias forms took 12, 651 before #4403's two said units, 653 until #4383, whose catalog's silent library
   declarations it took with the units written since, 673 until the units written since then took 33, 706 until #4351's
@@ -1265,7 +1278,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   engine took one and its fixture `tests/tape/type-constants/engine.c` one, 741 when its variable length arrays took
   13 and their fixture `tests/tape/variable-length-arrays/scopes.c` one, 783 when #4249's `typeof` and
   `__auto_type` took the rest, 36 of the units its inventory counted and its 4 `tests/tape/typeof/` fixtures among them,
-  and 942 now (932 until #4244's specifier constants took 8 constant-expression units and its fixture `tests/tape/type-constants/specifiers.c`, 933 with #4622's nullability fixture `tests/tape/typeof/nullability.c`; with the batch merged after it at 932: #4572's inline assembly, #4567's builtins, #4583's options and #4250's `-W` options stack, whose 47 `tests/tape/wall/` and `tests/tape/extra/` units say nothing without -Wall or -Wextra) and c-testsuite's programs at 0 and 198 (197 until #4244's variable length arrays took `00207.c`): since step 1's checks
+  and 945 now (932 until #4244's specifier constants took 8 constant-expression units and its fixture `tests/tape/type-constants/specifiers.c`, the type-name VLAs of #4244 took 2 and #4622's nullability fixture `tests/tape/typeof/nullability.c` 1; with the batch merged after it at 932: #4572's inline assembly, #4567's builtins, #4583's options and #4250's `-W` options stack, whose 47 `tests/tape/wall/` and `tests/tape/extra/` units say nothing without -Wall or -Wextra) and c-testsuite's programs at 0 and 198 (197 until #4244's variable length arrays took `00207.c`): since step 1's checks
   (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
@@ -1292,7 +1305,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
   `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
   file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
-  path's -S text to its -c object") holds `tests/` at 0, 941 and 3 (931 until #4244's specifier constants; 782 until the batch after #4249, #4572's inline assembly, #4567's builtins, #4583's options and #4250's `-W` options stack, whose 47 `tests/tape/wall/` and `tests/tape/extra/` units say nothing without -Wall or -Wextra; 740 until #4249's `typeof` and `__auto_type`, 705 until #4351's attribute units, 708 after them, 710 until #4345's two, 724 until #4244's array sizes, 726 until its variable length arrays; 941 with #4622's nullability fixture; an inline definition beside an external
+  path's -S text to its -c object") holds `tests/` at 0, 943 and 3 (931 until #4244's specifier constants; 782 until the batch after #4249, #4572's inline assembly, #4567's builtins, #4583's options and #4250's `-W` options stack, whose 47 `tests/tape/wall/` and `tests/tape/extra/` units say nothing without -Wall or -Wextra; 740 until #4249's `typeof` and `__auto_type`, 705 until #4351's attribute units, 708 after them, 710 until #4345's two, 724 until #4244's array sizes, 726 until its variable length arrays; 941 with #4622's nullability fixture, 943 with #4244's type-name VLAs; an inline definition beside an external
   reference of its own name, `tests/driver/programs/inline-modes/direct-source.c`'s and since #4252
   `tests/tape/selfhost/elsewhere.c`'s, which took the third: two symbols of one name, which an assembler can't make,
   and since #4252
@@ -1549,16 +1562,24 @@ slot of the block (still no call from types into the engine):
   the unit leaves, and so do a case label in one's scope, labels as values and a computed goto.
 - A parameter's outermost `[n]`, `[static n]`, is its pointer's: taken where the size names only objects, constants
   and the parameters before it, with arithmetic (nothing evaluated for its effects).
-- **Still left:** a size in a type name (`sizeof(int[n])`), a pointer to a variable array (`int (*p)[n]`, which needs a
-  stride known at run time), a variable array as an element (`int a[n][m]`'s `[m]`), one in a statement expression or a
-  for statement's first clause, an initializer (C23's `= {}` among them), a goto that leaves or enters one's scope, and
-  an aligned or register one. musl's `if_nameindex.c` (`sizeof(T[n])`) and `lsearch.c` (`char (*p)[width]`) leave for
-  the first two.
+- A size in a type name is evaluated where the engine reads it, by a frame of its own as `sizeof(int[n])`'s is
+  (#4641): `sizeof(int (*)[n])` and `_Alignof(int[n])` read the length in code that isn't kept (clang evaluates
+  neither), a cast `(int (*)[n])x` evaluates it live into a slot and strides by it, and `sizeof(*p)` / `sizeof(p[i])`
+  of a pointer to a variable array reads the slot where its operand had no call or volatile read. Walking such a
+  pointer (`p + i`, `p - q`, `p[i]`, `++`) strides by the slot throughout.
+- **Still left:** a variable array as an element (`int a[n][m]`'s `[m]`, a 2D pointer to one, a 2D type name), one in a
+  statement expression or a for statement's first clause, an initializer (C23's `= {}` among them), a goto that leaves
+  or enters one's scope, an aligned or register one, a pointer to one as a parameter, a cast to one inside a `sizeof`
+  operand, and a compound literal of one. musl's `if_nameindex.c` (`sizeof(T[n])`) and `lsearch.c`
+  (`char (*p)[width]`) take.
 
 `tests/tape/variable-length-arrays/scopes.c` (its result clang's at `-O0`, `-O2 -fwrapv` and under UBSan and ASan)
 runs blocks in loops with `break`, `continue` and a switch, stack arguments beside them, a thousand turns of a 64 KB
 array that would pass the stack's 8 MB if `continue` didn't give it back, a typedef evaluated once, parameters and
-gotos; eleven refusals hold the rest.
+gotos; eleven refusals hold the rest. `tests/tape/variable-length-arrays/type-names.c` runs the type names'
+lengths (evaluated and not), casts to a pointer to a variable array, and walking one; four refusals beside those
+(`sizeof(*p++)`, a cast inside a `sizeof` operand, a parameter's pointer to one, a compound literal of one) hold
+what still leaves.
 
 ## Strictness (#3820)
 
@@ -3253,12 +3274,16 @@ measurements](../tape-path.md#what-the-path-says-4403)).
   shift whose operand is a `+` or a `-`, and no other rule of that reduction holds, it sets `Tape.bail_reportable`
   (`tape_cc_precedence_check`, cold), which the entry hands the driver in `CTapeRequest.out_bail_reportable`.
 - **The driver** then compiles the unit again by the reporting variant (`c_tape_try_compile_r`), where the command
-  is a `-c`, a `-S` or a link of one C file without `-g` whose diagnostics have the default layout
+  is a `-c`, a `-S` or a link of one C file whose diagnostics have the default layout
   (`check_driver_tape_reports`: carets and the gutter's line numbers, the count after, no `-ferror-limit`,
   `-Wfatal-errors` or `-W` option). The variant says through `CTapeRequest.say`, once, before it writes the object;
   the driver keeps the text and prints it when the unit is the path's for good (after a link's unit linked), so a
-  unit that leaves after all prints the full pipeline's text alone. A `-c` of several files, `-g` and
-  `--tape-stream` don't ask for it yet.
+  unit that leaves after all prints the full pipeline's text alone. Each unit of a `-c` of several files asks
+  likewise (`check_units_tape`). **With `-g` (#4613)** the same retry runs the reporting variant with debug
+  information (`c_tape_rg.c`, `c_tape_try_compile_rg`) in place of `c_tape_r.c`: a plain `-c -g`, an `-S -g` of one
+  file and each unit of a `-c -g` of several files, whose object is the `-g` unit's under `-w`. A `-Wall` command
+  with `-g` never reaches the path, and a link with `-g` stays the full pipeline's, so neither asks for it;
+  `--tape-stream` doesn't either.
 - **The reporting variant** (`c_tape_r.c`, `BUSTER_TAPE_REPORT`) is the plain unit with three additions. Its front
   keeps two words a token of the window: its first byte's place in the text (`Tape.places`, none for a token an
   expansion or a directive made) and the inclusion it came from (`Tape.origins`, an index into `Tape.inclusions`:

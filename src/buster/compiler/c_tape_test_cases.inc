@@ -7508,6 +7508,13 @@
         .loud = true,
     },
     {
+        .name = "a switch on __int128 and on unsigned __int128: wider-than-64-bit cases, fallthrough, default, break and continue in a loop (#4246)",
+        .argument = 5,
+        .expected = 229499111,
+        .source_path = "tests/tape/int128/switch.c",
+        .loud = true,
+    },
+    {
         .name = "attributes where clang takes them silently stay on the path (#4344)",
         .argument = 5,
         .expected = 10,
@@ -7849,6 +7856,13 @@
         .argument = 5,
         .expected = 1880224820,
         .source_path = "tests/tape/variable-length-arrays/scopes.c",
+        .loud = true,
+    },
+    {
+        .name = "type names' variable length arrays and pointers to them: evaluation, runtime stride, sizeof of a dereference (#4244)",
+        .argument = 5,
+        .expected = 609,
+        .source_path = "tests/tape/variable-length-arrays/type-names.c",
         .loud = true,
     },
     {

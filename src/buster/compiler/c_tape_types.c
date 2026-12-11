@@ -675,7 +675,7 @@ static __attribute__((noinline, cold)) void tape_cc_switch_enum_check(TapeCC* cc
     const uint32_t count = cc->types[control->enumerated >> BUSTER_TAPE_TYPE_SHIFT].first;
     const TapeCase* const cases = cc->cases + control->b;
     const uint32_t case_count = cc->case_count - control->b;
-    const bool wide = (control->c >> 24) != 0;
+    const bool wide = ((control->c >> 24) & 1u) != 0;
     const bool has_default = control->top != 0;
     bool matches = cc->enum_values != NULL && first + count <= cc->enum_value_count;
     const size_t room = (cc->case_capacity - cc->case_count) * sizeof(TapeCase);
@@ -730,8 +730,8 @@ static __attribute__((noinline, cold)) void tape_cc_switch_enum_check(TapeCC* cc
             const uint64_t* const sorted = tape_cc_sort_keys(a, b, count);
             uint64_t* const unique = sorted == a ? b : a;
             const uint32_t distinct = count - tape_cc_sorted_repeats(sorted, count, unique);
-            _Static_assert(sizeof(TapeCase) == 16 && offsetof(TapeCase, value) == 0, "a case value is its first qword");
-            const __m256i offsets = _mm256_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14);
+            _Static_assert(sizeof(TapeCase) == 24 && offsetof(TapeCase, value) == 0, "a case value is its first qword");
+            const __m256i offsets = _mm256_setr_epi32(0, 3, 6, 9, 12, 15, 18, 21);
             for (uint32_t c = 0; c < case_count; c += 8u)
             {
                 const __mmask8 live = tape_lanes8(case_count - c);
@@ -5667,6 +5667,9 @@ static inline bool tape_cc_is_variable(const TapeCC* cc, uint32_t type);
 static __attribute__((noinline, cold)) void tape_cc_vla_sizeof(TapeCC* cc, TapeValue* v, uint32_t type);
 static __attribute__((noinline, cold)) void tape_cc_vla_index(TapeCC* cc, TapeValue* a, TapeValue* i, uint32_t ci, uint32_t element);
 static __attribute__((noinline, cold)) void tape_cc_vla_pointer_add(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t cb, uint32_t element);
+static __attribute__((noinline, cold)) bool tape_cc_vla_diff_pointee(const TapeCC* cc, uint32_t pointer);
+static __attribute__((noinline, cold)) void tape_cc_vla_pointer_diff(TapeCC* cc, TapeValue* a, TapeValue* b);
+static __attribute__((noinline, cold)) bool tape_cc_vla_sizeof_indirect(const TapeCC* cc, const TapeOp* op, const TapeValue* v);
 
 // An array of `element` whose size isn't in its type (c_tape_constants.c): not complete, marked variable.
 static __attribute__((noinline, cold)) uint32_t tape_cc_variable_array_of(TapeCC* cc, uint32_t element)
@@ -6359,15 +6362,19 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                 // outermost may have a size that is no constant, which its pointer doesn't keep (2, c_tape_vla.c).
                 const uint32_t outermost = (uint32_t)(f->suffix_counts[f->level] == 0) & (uint32_t)(f->level + 1u == f->level_count);
                 // Pointer to a 1D VLA `T (*p)[n]` (level 1 has `*`, level 0 has `[n]`) and `sizeof(T[n])` (array_declaration == 2).
-                const uint32_t ptr_vla = (cc->array_declaration & 1u) & (uint32_t)(depth == 0) & (uint32_t)(f->name != 0) &
+                const uint32_t ptr_vla = (cc->array_declaration != 0) & (uint32_t)(depth == 0) & (uint32_t)(f->name != 0) &
                                          (uint32_t)(f->level == 0) & (uint32_t)(f->level_count == 2) &
                                          (uint32_t)(f->stars[0] == 0) & (uint32_t)(f->stars[1] == 1) &
                                          (uint32_t)(f->suffix_counts[0] == 0) & (uint32_t)(f->suffix_counts[1] == 0);
                 const uint32_t sizeof_vla = (cc->array_declaration >> 1) & (uint32_t)(depth == 0) & outermost &
                                             (uint32_t)(f->level == 0) & (uint32_t)(f->stars[0] == 0);
+                // The same pointer shape as an abstract declarator in a type name (`sizeof(int (*)[n])`, a cast): no name.
+                const uint32_t ptr_vla_name = (cc->array_declaration >> 1) & (uint32_t)(depth == 0) & (uint32_t)(f->level == 0) &
+                                              (uint32_t)(f->level_count == 2) & (uint32_t)(f->stars[0] == 0) & (uint32_t)(f->stars[1] == 1) &
+                                              (uint32_t)(f->suffix_counts[0] == 0) & (uint32_t)(f->suffix_counts[1] == 0);
                 // (Without a branch: a frame at depth 0 reads its own in_params, which the test's depth clears.)
                 const uint32_t parameter = outermost & (uint32_t)(depth != 0) & (uint32_t)(frames[depth - (uint32_t)(depth != 0)].in_params != 0);
-                cc->array_suffix = (uint8_t)(((cc->array_declaration & 1u) & (uint32_t)(depth == 0) & (uint32_t)(f->name != 0) & outermost) | ptr_vla | sizeof_vla | (parameter << 1));
+                cc->array_suffix = (uint8_t)(((cc->array_declaration & 1u) & (uint32_t)(depth == 0) & (uint32_t)(f->name != 0) & outermost) | ptr_vla | ptr_vla_name | sizeof_vla | (parameter << 1));
                 if (__builtin_expect(parameter != 0, 0))
                 {
                     cc->vla_names = staged_names + frames[depth - 1u].param_base;
