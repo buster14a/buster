@@ -79,6 +79,15 @@ static const CallGraphAllowed call_graph_allowed[] = {
     // enum's underlying type): each turn down enters one enum definition nested inside the previous one's base
     // group, a strictly smaller token range, so the turns are bounded by the nesting in the source.
     { .functions = BUSTER_S8_INIT("check_constant_bind check_constant_raw_bind check_constant_tag_finish check_input_constant check_input_constant_read check_input_constant_read_nodes check_input_constant_type check_input_constant_value check_input_enum_underlying check_input_evaluate check_input_tag_identity") },
+    // A type name inside a folded constant (sizeof's, a cast's, offsetof's, a _Generic association's), whose array
+    // sizes the folder folds again (tape_cc_const_fold, #4244): each nesting is one fold recursion, bounded at 24
+    // by the folder's own depth, past which it leaves.
+    { .functions = BUSTER_S8_INIT("tape_cc_const_choose tape_cc_const_fold tape_cc_const_generic tape_cc_offsetof tape_cc_simple_arrays tape_cc_simple_object_cast tape_cc_simple_object_type tape_cc_simple_type_name") },
+    // Reading a typeof or __auto_type declaration ahead (tape_cc_typeof_ahead) types its operand or initializer
+    // through the expression reader, whose typeof and _Generic association types read ahead again
+    // (tape_cc_typeof_generic_type): one level per such nesting in the source, capped at 24 in
+    // tape_cc_typeof_ahead, where the unit leaves.
+    { .functions = BUSTER_S8_INIT("tape_cc_expr tape_cc_generic_select tape_cc_special tape_cc_typeof_ahead tape_cc_typeof_generic_type") },
 };
 
 typedef struct CallGraphInput CallGraphInput;

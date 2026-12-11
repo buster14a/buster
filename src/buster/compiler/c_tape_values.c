@@ -577,12 +577,49 @@ static __attribute__((noinline, cold)) uint32_t tape_imm_bits_pool(const TapeCC*
     return *negative ? 128u - (uint32_t)__builtin_clrsbll((int64_t)high) : 128u - (uint32_t)__builtin_clzll(high);
 }
 
+// Whether `v` reads a const object whose value clang may fold in an implicit conversion's check (#4584): an initialized
+// local's (BUSTER_TAPE_LOCAL_CONST_KNOWN, a member's or an element's of it too), or
+// a const symbol's object, an element's or a member's at a constant place (tape_cc_const_value reads it).
+#define BUSTER_TAPE_CONST_READ(v) \
+    ((((v)->kind == TAPE_VALUE_LOCAL) & (((v)->sym & BUSTER_TAPE_LOCAL_CONST_KNOWN) != 0)) | \
+     ((((v)->kind == TAPE_VALUE_GLOBAL) | (((v)->kind == TAPE_VALUE_IND) & ((v)->sym != 0) & ((v)->index == 0))) & \
+      (((v)->type & BUSTER_TAPE_TYPE_BASE_QUALIFIERS) == BUSTER_TAPE_TYPE_CONST)))
+
+// Whether `v` reads a const object clang folds in an expression (#4584): a symbol's, or a local's a constant
+// initializer gave (BUSTER_TAPE_LOCAL_CONST_VALUE; a run-time initialized local const folds nowhere).
+#define BUSTER_TAPE_CONST_FOLDED(v) \
+    (BUSTER_TAPE_CONST_READ(v) && ((v)->kind != TAPE_VALUE_LOCAL || (((v)->sym & BUSTER_TAPE_LOCAL_CONST_VALUE) != 0)))
+
+// Whether `v` is a value made from such a read by an operator (#4584, BUSTER_TAPE_VALUE_CONST_DERIVED): a register's
+// or an indirect one's, never a constant's nor an object in memory (whose own-const bit is its place's), and with no
+// arm summary's bits (a conditional's result, whose top summary bit is this bit's, is none here: its arms are
+// summarized instead).
+#define BUSTER_TAPE_VALUE_DERIVED_KINDS BUSTER_TAPE_KINDS_GP
+#define BUSTER_TAPE_CONST_DERIVED(v) \
+    ((((BUSTER_TAPE_VALUE_DERIVED_KINDS >> (v)->kind) & 1u) != 0) & (((v)->flags & BUSTER_TAPE_VALUE_CONST_DERIVED) != 0) & (((v)->flags & 0x7cu) == 0))
+
+// A const symbol's integer of class `cls` that `v` reads, as an immediate into `known` (tape_cc_const_value below).
+static __attribute__((noinline, cold)) bool tape_cc_const_value(const TapeCC* cc, const TapeValue* v, uint32_t cls, TapeValue* known);
+
 // One arm's summary (BUSTER_TAPE_VALUE_ARMS's bits): an integer or floating constant's, or a conditional's.
 static __attribute__((cold, noinline)) uint32_t tape_cc_arm_summary(const TapeCC* cc, const TapeValue* v, uint32_t cls)
 {
-    (void)cc;
+    // (A const object's read, or a value made from one (#4584): a symbol's at its read value, another's at the most
+    // bits any arm may need, as a wide constant's. One step, not a recursive call: the call graph takes no cycle
+    // here, and the folded value's own branches below are the recursion's.)
+    TapeValue known;
+    if (v->kind != TAPE_VALUE_IMM && tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_WIDE128) && BUSTER_TAPE_CONST_READ(v) &&
+        v->kind != TAPE_VALUE_LOCAL && tape_cc_const_value(cc, v, cls, &known))
+    {
+        v = &known;
+    }
     uint32_t summary = v->kind == TAPE_VALUE_IMM ? 0u : (v->flags & BUSTER_TAPE_VALUE_ARMS);
-    if (v->kind != TAPE_VALUE_IMM)
+    if (v->kind != TAPE_VALUE_IMM && tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_WIDE128) &&
+             (BUSTER_TAPE_CONST_FOLDED(v) || BUSTER_TAPE_CONST_DERIVED(v)))
+    {
+        summary = (10u << 2) | (3u << 6);
+    }
+    else if (v->kind != TAPE_VALUE_IMM)
     {
     }
     else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_WIDE128))
@@ -663,14 +700,6 @@ static bool tape_imm_float_exact(const TapeCC* cc, uint32_t cls, const TapeValue
     return magnitude == 0 || 64u - (uint32_t)__builtin_clzll(magnitude) - (uint32_t)__builtin_ctzll(magnitude) <= significand;
 }
 
-// Whether `v` reads a const object whose value clang may fold in an implicit conversion's check (#4584): an initialized
-// local's (BUSTER_TAPE_LOCAL_CONST_KNOWN, a member's or an element's of it too), or
-// a const symbol's object, an element's or a member's at a constant place (tape_cc_const_value reads it).
-#define BUSTER_TAPE_CONST_READ(v) \
-    ((((v)->kind == TAPE_VALUE_LOCAL) & (((v)->sym & BUSTER_TAPE_LOCAL_CONST_KNOWN) != 0)) | \
-     ((((v)->kind == TAPE_VALUE_GLOBAL) | (((v)->kind == TAPE_VALUE_IND) & ((v)->sym != 0) & ((v)->index == 0))) & \
-      (((v)->type & BUSTER_TAPE_TYPE_BASE_QUALIFIERS) == BUSTER_TAPE_TYPE_CONST)))
-
 // A const symbol's integer of class `cls` that `v` reads, as an immediate into `known`: its defined, not weak object's
 // bytes at the value's place (an object of the zero-fill section reads 0). False where the path doesn't know it.
 static __attribute__((noinline, cold)) bool tape_cc_const_value(const TapeCC* cc, const TapeValue* v, uint32_t cls, TapeValue* known)
@@ -736,6 +765,31 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
         {
             reason = "a constant a bit-field doesn't hold (-Wbitfield-constant-conversion)";
             family = BUSTER_C_TAPE_QUIET_BITFIELD_CONSTANT_CONVERSION;
+        }
+        else if (v->kind != TAPE_VALUE_IMM && declared != TAPE_CLASS_BOOL && tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER) &&
+                 (BUSTER_TAPE_CONST_FOLDED(v) || BUSTER_TAPE_CONST_DERIVED(v)))
+        {
+            // A const object's read, or a value made from one, a bit-field assignment truncates (#4584): a symbol's at
+            // its read value, another's where its type is wider than the field or a sign made it. Each but under -w,
+            // and the rest against the declared type below.
+            TapeValue known;
+            bool holds = false;
+            if (v->kind != TAPE_VALUE_LOCAL && (v->kind != TAPE_VALUE_IND || v->sym != 0) && tape_cc_const_value(cc, v, from, &known))
+            {
+                holds = tape_bitfield_holds(cc, from, &known, field->bit_width, (field->flags & BUSTER_TAPE_TYPE_SIGNED) != 0,
+                                            (shape & BUSTER_TAPE_LAST_SIGN_BITS) != 0);
+            }
+            else
+            {
+                holds = tape_class_sizes[from] * 8u <= field->bit_width && (shape & BUSTER_TAPE_LAST_SIGN_BITS) == 0;
+            }
+            if (!holds)
+            {
+                reason = "a value made from a const object's read a bit-field doesn't hold (-Wbitfield-constant-conversion)";
+                warning_only = true;
+                gated = true;
+                family = BUSTER_C_TAPE_QUIET_BITFIELD_CONSTANT_CONVERSION;
+            }
         }
         to = declared;
     }
@@ -803,6 +857,30 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
             reason = "a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)";
         }
         gated = true;
+    }
+    else if (__builtin_expect(v->kind != TAPE_VALUE_IMM, 0) && BUSTER_TAPE_CONST_DERIVED(v) && tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER) &&
+             tape_class_in(to, BUSTER_TAPE_CLASSES_INTEGER) && to != TAPE_CLASS_BOOL && from != TAPE_CLASS_BOOL)
+    {
+        // A value made from a const object's read by an operator (#4584): a symbol element's at its read value,
+        // another's where the conversion narrows, whose value clang may fold. Each but under -w. (A conditional's
+        // arms are summarized below, as a literal arm's is.)
+        TapeValue known;
+        warning_only = true;
+        gated = true;
+        family = BUSTER_C_TAPE_QUIET_CONSTANT_CONVERSION;
+        if (v->kind != TAPE_VALUE_LOCAL && v->kind != TAPE_VALUE_REG && (v->kind != TAPE_VALUE_IND || v->sym != 0) && tape_cc_const_value(cc, v, from, &known))
+        {
+            bool negative = false;
+            const uint32_t bits = tape_imm_bits(cc, from, &known, &negative);
+            const uint32_t width = tape_class_sizes[to] * 8u;
+            const bool same = bits == width && (!tape_class_in(to, BUSTER_TAPE_CLASSES_SIGNED) || !tape_class_in(from, BUSTER_TAPE_CLASSES_SIGNED));
+            const bool quiet = negative ? bits <= width : (bits < width || same);
+            reason = quiet ? NULL : "a value made from a const object's read an implicit conversion changes (-Wconstant-conversion)";
+        }
+        else if (tape_class_sizes[to] < tape_class_sizes[from])
+        {
+            reason = "a value made from a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)";
+        }
     }
     else if (v->kind == TAPE_VALUE_IMM && tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_WIDE128))
     {
@@ -983,6 +1061,7 @@ static const uint32_t tape_conversion_targets[TAPE_CLASS_COUNT] = {
 #define BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, shape) \
     ((((v)->kind == TAPE_VALUE_IMM) & (((v)->imm < tape_conversion_low[(to)]) | ((v)->imm > tape_conversion_high[(to)]) | (((BUSTER_TAPE_CLASSES_UNREAD >> (from)) & 1u) != 0))) | \
      BUSTER_TAPE_CONST_READ(v) | \
+     (tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER) & BUSTER_TAPE_CONST_DERIVED(v)) | \
      (((v)->kind != TAPE_VALUE_IMM) & (((v)->flags & BUSTER_TAPE_VALUE_ARMS) != 0)) | \
      (((((BUSTER_TAPE_KINDS_ADDRESS >> (v)->kind) & 1u) != 0) | ((from) == TAPE_CLASS_ARRAY) | ((from) == TAPE_CLASS_FUNCTION) | \
        (((shape) & (BUSTER_TAPE_LAST_ADDRESS | BUSTER_TAPE_LAST_CONSTANT_TRUTH)) != 0)) & ((to) == TAPE_CLASS_BOOL)) | \
@@ -3930,7 +4009,8 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
         }
         }
     }
-    else if (token == TAPE_MINUS && ca == TAPE_CLASS_PTR && cb == TAPE_CLASS_PTR)
+    else if (token == TAPE_MINUS && ca == TAPE_CLASS_PTR && cb == TAPE_CLASS_PTR &&
+               !__builtin_expect(tape_cc_is_variable(cc, tape_cc_pointee(cc, a->type)) && tape_cc_vla_diff_pointee(cc, a->type), 0))
     {
         const int64_t size = tape_cc_pointer_step(cc, a->type);
         if (a->type != b->type)
@@ -3980,6 +4060,10 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
             tape_x_rr(cc, 0xf7 | BUSTER_TAPE_X_W, 7, TAPE_R11);
         }
         a->type = BUSTER_TAPE_T_LONG;
+    }
+    else if (token == TAPE_MINUS && ca == TAPE_CLASS_PTR && cb == TAPE_CLASS_PTR)
+    {
+        tape_cc_vla_pointer_diff(cc, a, b);
     }
     else if (token >= TAPE_LT && token <= TAPE_NE && (!tape_class_in(ca, BUSTER_TAPE_CLASSES_GP) || !tape_class_in(cb, BUSTER_TAPE_CLASSES_GP)))
     {
@@ -4846,6 +4930,8 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
     {
         tape_cc_flags_to_reg(cc, b);
     }
+    // (An operand clang folds from a const object's read makes the result one a conversion may question (#4584).)
+    const bool const_derived = BUSTER_TAPE_CONST_FOLDED(a) || BUSTER_TAPE_CONST_FOLDED(b) || BUSTER_TAPE_CONST_DERIVED(a) || BUSTER_TAPE_CONST_DERIVED(b);
     // tape_cc_decay's two tests as one: an array, a function, a long double, a bit-field or a record takes the rare
     // path, where an array's or a function's designator compared with a null pointer constant is looked at first.
     uint32_t ca = tape_cc_class(cc, a->type);
@@ -5034,6 +5120,10 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
         {
             tape_cc_binary_special(cc, token, a, b, ca, cb, cls);
             a->type = type;
+            if (const_derived && a->kind == TAPE_VALUE_REG)
+            {
+                a->flags |= BUSTER_TAPE_VALUE_CONST_DERIVED;
+            }
         }
         else
         {
@@ -5074,7 +5164,7 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
                 cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
             }
             a->type = type;
-            a->flags = 0;
+            a->flags = (uint8_t)(const_derived && a->kind == TAPE_VALUE_REG ? BUSTER_TAPE_VALUE_CONST_DERIVED : 0u);
         }
         // (An operator's result isn't the literal either of its operands was, for -Wstring-plus-char: #4729. A
         // comparison's FLAGS value keeps its arms bits, which this never touches.)
@@ -5153,6 +5243,8 @@ static __attribute__((noinline, cold)) void tape_cc_unary_evaluated(TapeCC* cc, 
 
 static void tape_cc_unary(TapeCC* cc, uint32_t token, TapeValue* v)
 {
+    // (An operand clang folds from a const object's read makes the result one a conversion may question (#4584).)
+    const bool const_derived = BUSTER_TAPE_CONST_FOLDED(v) || BUSTER_TAPE_CONST_DERIVED(v);
     const uint32_t cls = tape_cc_decay(cc, v);
     if (token == TAPE_BANG)
     {
@@ -5260,7 +5352,7 @@ static void tape_cc_unary(TapeCC* cc, uint32_t token, TapeValue* v)
             tape_cc_arith_reg(cc, v, cls, promoted);
         }
         v->type = type;
-        v->flags = 0;
+        v->flags = (uint8_t)(const_derived && v->kind == TAPE_VALUE_REG ? BUSTER_TAPE_VALUE_CONST_DERIVED : 0u);
     }
     // A unary operator's value is no object, its type unqualified as clang's rvalue: a register's or a temporary's
     // (#4683; a unary + leaves an object in memory, which tape_cc_not_object marks).
@@ -5283,6 +5375,13 @@ static inline void tape_cc_deref(TapeCC* cc, TapeValue* v, bool unary)
     else
     {
         const uint32_t pointee = tape_cc_pointee(cc, v->type);
+        // (Through a const pointer to a const object (#4584): clang folds the element it reads there. A const
+        // pointer's own qualifiers say so where its binding's const mark, which a pointer's declaration does not set,
+        // does not.)
+        const bool const_derived =
+            (BUSTER_TAPE_CONST_READ(v) || (((v->kind == TAPE_VALUE_LOCAL) | (v->kind == TAPE_VALUE_GLOBAL)) &&
+                                            (tape_cc_own_qualifiers(v->type) & BUSTER_TAPE_QUALIFIER_CONST) != 0)) &&
+            (tape_cc_own_qualifiers(pointee) & BUSTER_TAPE_QUALIFIER_CONST) != 0;
         switch (v->kind)
         {
             case TAPE_VALUE_LOCAL:
@@ -5324,7 +5423,7 @@ static inline void tape_cc_deref(TapeCC* cc, TapeValue* v, bool unary)
                 v->sym = 0;
                 break;
         }
-        v->flags = 0;
+        v->flags = (uint8_t)(const_derived && v->kind == TAPE_VALUE_IND ? BUSTER_TAPE_VALUE_CONST_DERIVED : 0u);
         v->type = pointee;
     }
 }
@@ -5535,6 +5634,8 @@ static void tape_cc_index(TapeCC* cc, TapeValue* a, TapeValue* i, uint32_t follo
             }
             else
             {
+                const bool const_derived = BUSTER_TAPE_CONST_DERIVED(a) &&
+                                           (tape_cc_own_qualifiers(element) & BUSTER_TAPE_QUALIFIER_CONST) != 0;
                 switch (a->kind)
                 {
                     case TAPE_VALUE_ADDR_LOCAL: a->kind = TAPE_VALUE_LOCAL; break;
@@ -5551,7 +5652,7 @@ static void tape_cc_index(TapeCC* cc, TapeValue* a, TapeValue* i, uint32_t follo
                         break;
                 }
                 a->disp = (int32_t)disp;
-                a->flags = 0;
+                a->flags = (uint8_t)(const_derived && a->kind == TAPE_VALUE_IND ? BUSTER_TAPE_VALUE_CONST_DERIVED : 0u);
                 a->type = element;
             }
         }

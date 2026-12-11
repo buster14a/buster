@@ -481,16 +481,22 @@ typedef enum CheckInputMessage
     // _Atomic applied to a type it cannot take (#4856): the retained operand type, value the category
     // (CheckInputAtomicType).
     CHECK_INPUT_ATOMIC_TYPE,
+    // C23's constexpr among a function parameter's specifiers (#4744), at its keyword.
+    CHECK_INPUT_PARAMETER_CONSTEXPR,
+    // A call of a function declared with the error attribute (#4744), at the callee's name: `value` its message's
+    // copied text. Given only where an object is emitted (the options' diagnose_error_attributes), as clang's is.
+    CHECK_INPUT_ERROR_ATTRIBUTE_CALL,
 } CheckInputMessage;
 
 #define BUSTER_CHECK_MAIN_RETURN 3u
 #define BUSTER_CHECK_MAIN_SURPLUS 4u
-// CheckMain's order among one declarator's diagnostics, all published where it completes (#4752): static, the return type,
-// variadic, too many parameters, each parameter's, one parameter.
+// CheckMain's order among one declarator's diagnostics, all published where it completes (#4752): static, _Noreturn
+// (#4744), the return type, variadic, too many parameters, each parameter's, one parameter.
 #define BUSTER_CHECK_MAIN_ORDER_STATIC 1u
-#define BUSTER_CHECK_MAIN_ORDER_RETURN 2u
-#define BUSTER_CHECK_MAIN_ORDER_VARIADIC 3u
-#define BUSTER_CHECK_MAIN_ORDER_SURPLUS 4u
+#define BUSTER_CHECK_MAIN_ORDER_NORETURN 2u
+#define BUSTER_CHECK_MAIN_ORDER_RETURN 3u
+#define BUSTER_CHECK_MAIN_ORDER_VARIADIC 4u
+#define BUSTER_CHECK_MAIN_ORDER_SURPLUS 5u
 #define BUSTER_CHECK_MAIN_ORDER_ONE 8u
 
 typedef enum CheckInputBitField
@@ -720,18 +726,20 @@ static const char* const check_input_messages[] =
     [CHECK_INPUT_MAIN] = "invalid declaration of 'main'",
     [CHECK_INPUT_BITINT_WIDTH] = "invalid _BitInt width",
     [CHECK_INPUT_ATOMIC_TYPE] = "invalid _Atomic type",
+    [CHECK_INPUT_PARAMETER_CONSTEXPR] = "function parameter cannot be constexpr",
+    [CHECK_INPUT_ERROR_ATTRIBUTE_CALL] = "call to function declared with 'error' attribute",
 };
 
-// The type/action tables currently describe one C LP64 model: 32-bit wchar_t, x87 long double stored in 16 bytes, and
-// arithmetic evaluated in its source format, with plain char signed or unsigned as the options say
-// (TypeTable.char_unsigned). Refuse preprocessing options that advertise a different model before applying those fixed
-// tables to the source.
+// The type/action tables currently describe one C LP64 model: x87 long double stored in 16 bytes, and arithmetic
+// evaluated in its source format, with plain char signed or unsigned and wchar_t 16 or 32 bits as the options say
+// (TypeTable.char_unsigned, the predefines' short wchar_t). Refuse preprocessing options that advertise a different
+// model before applying those fixed tables to the source.
 static bool check_input_target_supported(const PPOptions* options)
 {
     const PredefinesOptions* target = &options->predefines;
     const bool source_evaluation = target->fp_eval_method == BUSTER_PREDEFINES_EVAL_SOURCE ||
                                    (target->fp_eval_method == BUSTER_PREDEFINES_EVAL_DEFAULT && predefines_eval_method(target) == 0);
-    return !options->assembly && !target->short_wchar && target->long_double == BUSTER_PREDEFINES_LONG_DOUBLE_80 && source_evaluation;
+    return !options->assembly && target->long_double == BUSTER_PREDEFINES_LONG_DOUBLE_80 && source_evaluation;
 }
 
 // CheckInputReader.enum_fixed: an enum without a fixed underlying type (or another tag), one with it whose enumerators
@@ -7109,6 +7117,95 @@ static TypeId check_input_named_specifiers(CheckInputReader* reader, uint32_t* c
     return valid ? base : 0;
 }
 
+// clang's -Wignored-qualifiers for a const or volatile in the specifiers from `first` to `end` whose typedef base is a
+// function type (#4744): one warning at each distinct qualifier's first token, naming the qualifier as clang does (a
+// GNU spelling's canonical name), the function type spelled through its typedef's declaration, completing at the
+// specifiers' end so a repeated qualifier's duplicate warning (at the repeat) comes first. A specifier list is read
+// again by the query readers, so each is given once (check_input_warning_once).
+static void check_input_function_qualifier_warnings(CheckInputReader* reader, uint32_t first, uint32_t end)
+{
+    const Parser* parser = reader->parser;
+    const CheckInput* input = reader->output;
+    uint32_t spelling = 0;
+    TypeId function = 0;
+    uint32_t tokens[2] = { BUSTER_CHECK_NONE, BUSTER_CHECK_NONE };
+    uint32_t names[2] = { 0, 0 };
+    for (uint32_t t = first; t < end; t += 1)
+    {
+        const uint8_t kind = parser->tokens.kinds[t];
+        const uint32_t next = t + 1 < end ? parser->tokens.kinds[t + 1] : PARSE_KIND_END;
+        if (((kind == PARSE_KIND_ATTRIBUTE || kind == PARSE_KIND_ALIGNAS || kind == PARSE_KIND_TYPEOF || kind == PARSE_KIND_ATOMIC) &&
+             next == PARSE_KIND_L_PAREN) ||
+            (kind == PARSE_KIND_L_SQUARE && next == PARSE_KIND_L_SQUARE))
+        {
+            const uint32_t close = parser->tree.parents[kind == PARSE_KIND_L_SQUARE ? t : t + 1];
+            t = close > t && close < end ? close : t;
+            continue;
+        }
+        if (kind == PARSE_KIND_QUALIFIER)
+        {
+            const uint32_t name = parser->tokens.names[t];
+            uint32_t canonical = 0;
+            uint32_t slot = 0;
+            if (name == C_NAME_CONST || name == C_NAME_GNU_CONST || name == C_NAME_GNU_CONST2)
+            {
+                canonical = C_NAME_CONST;
+            }
+            else if (name == C_NAME_VOLATILE || name == C_NAME_GNU_VOLATILE || name == C_NAME_GNU_VOLATILE2)
+            {
+                canonical = C_NAME_VOLATILE;
+                slot = 1;
+            }
+            if (canonical != 0 && tokens[slot] == BUSTER_CHECK_NONE)
+            {
+                tokens[slot] = t;
+                names[slot] = canonical;
+            }
+        }
+        else if (kind == PARSE_KIND_IDENTIFIER && parser->tree.roles[t] == PARSE_ROLE_SPECIFIER && spelling == 0 &&
+                 input->declarations != NULL && input->declared_types != NULL && input->declaration_kinds != NULL)
+        {
+            const uint32_t declaration = input->declarations[t];
+            if (declaration != t && declaration < input->token_count && declaration != BUSTER_CHECK_NONE)
+            {
+                const TypeId declared = input->declaration_kinds[declaration] == C_BINDING_TYPEDEF ? input->declared_types[declaration] : 0;
+                if (declared != 0 && type_kind(reader->types, type_strip_aligned(reader->types, declared)) == BUSTER_TYPE_KIND_FUNCTION)
+                {
+                    spelling = declaration;
+                    function = declared;
+                }
+            }
+        }
+    }
+    uint32_t order[2] = { 0, 1 };
+    if (tokens[1] != BUSTER_CHECK_NONE && (tokens[0] == BUSTER_CHECK_NONE || tokens[1] < tokens[0]))
+    {
+        order[0] = 1;
+        order[1] = 0;
+    }
+    for (uint32_t pass = 0; pass < 2; pass += 1)
+    {
+        const uint32_t slot = order[pass];
+        if (spelling != 0 && tokens[slot] != BUSTER_CHECK_NONE)
+        {
+            const CheckWarningEvent event =
+            {
+                .id = CHECK_WARNING_ID_IGNORED_QUALIFIERS,
+                .kind = CHECK_WARNING_EVENT_IGNORED_FUNCTION_QUALIFIER,
+                .token = tokens[slot],
+                .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+                .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+                .completion = end,
+                .payload = { .first_type = function, .name = names[slot], .token = BUSTER_CHECK_WARNING_NO_SOURCE, .data = spelling },
+                // Clang ranges the qualifier's spelling; explicit, so the object path keeps it as the syntax-only one does.
+                .range_begin = tokens[slot],
+                .range_end = tokens[slot] + 1,
+            };
+            check_input_warning_once(reader, &event);
+        }
+    }
+}
+
 static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor, uint32_t end, bool* is_typedef, uint32_t* storage_class, bool* is_inline,
                                     bool parameter, bool defer_prefix_modes)
 {
@@ -7133,6 +7230,7 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
     uint32_t signedness = 0;
     uint32_t storage = 0;
     uint32_t restrict_token = BUSTER_CHECK_NONE;
+    // The specifier list's typedef name of function type, for the ignored-qualifiers warning (#4744).
     uint32_t complex_token = BUSTER_CHECK_NONE;
     TypeId base = 0;
     uint8_t abi_origin = 0;
@@ -7809,6 +7907,37 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
             valid = false;
         }
     }
+    if (attributes != 0 && valid && auto_type == BUSTER_CHECK_NONE && !inferred_auto && !free_standing &&
+        type_kind(reader->types, type_strip_aligned(reader->types, base)) != BUSTER_TYPE_KIND_POINTER)
+    {
+        // A nullability specifier among the specifiers on a type that isn't a pointer is clang's error at each
+        // specifier, naming the type as written (#4744); a deduced type's is check_input_auto_nullability's.
+        uint32_t spelling = BUSTER_CHECK_NONE;
+        for (uint32_t token = first; spelling == BUSTER_CHECK_NONE && token < i; token += 1)
+        {
+            spelling = parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER && parser->tree.roles[token] == PARSE_ROLE_SPECIFIER &&
+                               reader->output->declarations[token] < parser->tokens.count && reader->declared_types[token] == base
+                           ? token
+                           : BUSTER_CHECK_NONE;
+        }
+        for (uint32_t a = 0; a < attributes->count; a += 1)
+        {
+            const CheckInputAttribute* attribute = attributes->records + a;
+            if (attribute->kind == CHECK_ATTRIBUTE_NULLABILITY && attribute->keyword)
+            {
+                const uint32_t before = reader->output->report_count;
+                check_input_report(reader, attribute->name_token, CHECK_INPUT_AUTO_TYPE_NULLABILITY);
+                if (reader->output->report_count > before)
+                {
+                    CheckInputReport* report = reader->output->reports + before;
+                    report->type = base;
+                    report->type_spelling = spelling != BUSTER_CHECK_NONE ? check_input_typedef_spelling(reader->output, parser, spelling) : 0;
+                    report->sort = attribute->name_token;
+                }
+                valid = false;
+            }
+        }
+    }
     if (complex && valid)
     {
         const uint32_t code = type_index(base);
@@ -7939,6 +8068,12 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
     if (valid && plain_complex)
     {
         check_input_warning(reader, CHECK_WARNING_ID_PLAIN_COMPLEX, CHECK_WARNING_EVENT_PLAIN_COMPLEX, complex_token, CHECK_WARNING_COMPLETE_AT_TOKEN, i);
+    }
+    // A const or volatile on a function type the specifiers name, which clang drops with -Wignored-qualifiers (#4744).
+    if (valid && (qualifiers & (BUSTER_TYPE_CONST | BUSTER_TYPE_VOLATILE)) != 0 && base != 0 &&
+        type_kind(reader->types, type_strip_aligned(reader->types, base)) == BUSTER_TYPE_KIND_FUNCTION)
+    {
+        check_input_function_qualifier_warnings(reader, first, i);
     }
     CheckDeclspecResult declspec;
     if (!valid && reader->output->report_count == reports && check_declspec_error(parser, first, end, &declspec))
@@ -8142,8 +8277,8 @@ static __attribute__((noinline, cold)) CheckStringLiteral check_input_strings_ex
 {
     uint32_t open = 0;
     const bool pedantic = !check_input_assertion_message(reader, token, token + count, &open);
-    const CheckStringLiteral literal = pedantic ? check_literal_strings_extended(parts, count, reader->parser->language.standard >= 2023, reader->arena) :
-                                                 check_literal_strings_unevaluated(parts, count, reader->parser->language.standard >= 2023,
+    const CheckStringLiteral literal = pedantic ? check_literal_strings_extended(parts, count, reader->parser->language.standard >= 2023, reader->pp->options.predefines.short_wchar, reader->arena) :
+                                                 check_literal_strings_unevaluated(parts, count, reader->parser->language.standard >= 2023, reader->pp->options.predefines.short_wchar,
                                                                                   reader->scratch, reader->arena, NULL);
     reader->output->resource |= literal.resource;
     for (uint32_t i = 0; literal.valid && i < count; i += 1)
@@ -8232,7 +8367,7 @@ static const CheckInitString* check_input_string(CheckInputReader* reader, uint3
             CheckStringLiteral literal = { 0 };
             if (valid)
             {
-                literal = check_literal_strings_by(parts, count, parser->language.standard >= 2023, BUSTER_SCALAR_PATH(parser->options.scalar), reader->arena);
+                literal = check_literal_strings_by(parts, count, parser->language.standard >= 2023, BUSTER_SCALAR_PATH(parser->options.scalar), reader->pp->options.predefines.short_wchar, reader->arena);
                 reader->output->resource |= literal.resource;
                 valid = literal.valid;
                 // (Not a static assertion's message, an unevaluated string literal, whose escapes are the driver's:
@@ -8334,11 +8469,11 @@ static inline __attribute__((always_inline)) void check_input_literal(CheckInput
     {
         if (reader->parser->tokens.kinds[token] == PARSE_KIND_CHARACTER)
         {
-            *result = check_literal_character(bytes, length, reader->pp->options.language.standard >= 2023, reader->types->char_unsigned);
+            *result = check_literal_character(bytes, length, reader->pp->options.language.standard >= 2023, reader->types->char_unsigned, reader->pp->options.predefines.short_wchar);
             if (!result->valid)
             {
                 // clang's escapes the fast decoding refuses (#1447, check_input_unknown_escapes).
-                *result = check_literal_character_by(bytes, length, reader->pp->options.language.standard >= 2023, reader->types->char_unsigned, true);
+                *result = check_literal_character_by(bytes, length, reader->pp->options.language.standard >= 2023, reader->types->char_unsigned, true, reader->pp->options.predefines.short_wchar);
                 if (result->valid)
                 {
                     check_input_unknown_escapes(reader, token, bytes, length, true, true);
@@ -10778,6 +10913,15 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                         valid = run->recover && !reader->lane && check_input_recover_reports(reader, before);
                         storage = 0;
                     }
+                    if (valid && reader->specifier_constexpr != BUSTER_CHECK_NONE)
+                    {
+                        // C23's constexpr on a parameter is clang's error at its keyword; the parameter keeps its
+                        // type, as a dropped storage class's does (#4744).
+                        const uint32_t before = reader->output->report_count;
+                        check_input_report(reader, reader->specifier_constexpr, CHECK_INPUT_PARAMETER_CONSTEXPR);
+                        check_input_lane_refuse(reader, run->recover && reader->lane, "a constexpr parameter recovers in source order");
+                        valid = run->recover && !reader->lane && check_input_recover_reports(reader, before);
+                    }
                     if (valid)
                     {
                         frames[depth++] = check_input_declarator_frame(parameter, i, close, false, true, storage, reader->specifier_abi_origin, reader->specifier_noderef);
@@ -12317,6 +12461,9 @@ static uint32_t check_input_record_restore_names(CheckInputReader* reader, const
 
 static void check_input_invalid_initializer(CheckInputReader* reader, uint32_t token, uint32_t point);
 
+// A member static assertion's no-message warning (#4744), defined with the label warnings below.
+static void check_input_static_assert_warning(CheckInputReader* reader, uint32_t close);
+
 static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token, uint32_t end, uint32_t owner)
 {
     const Parser* parser = reader->parser;
@@ -12625,6 +12772,11 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
             valid = close < frame->close && close + 1 < frame->close && parser->tokens.kinds[close + 1] == PARSE_KIND_SEMI;
             if (valid)
             {
+                // No message before C23 (#4744): the separator is the `)` itself.
+                if (check_constant_punctuation(parser, i + 2, close, PARSE_KIND_COMMA) == close)
+                {
+                    check_input_static_assert_warning(reader, close);
+                }
                 reader->ignored[close + 1] = true;
                 frame->cursor = close + 2;
             }
@@ -13684,10 +13836,45 @@ static uint32_t check_input_static_token(const Parser* parser, uint32_t first, u
 }
 
 // The -Wmain warnings clang's Sema::CheckMain gives a hosted main's declaration, at file scope or in a block, around
+// The _Noreturn keyword among a declaration's specifiers from first to its name, or BUSTER_CHECK_NONE: an attribute
+// spelling's name token is no specifier, and clang warns of the keyword alone (#4744).
+static uint32_t check_input_noreturn_specifier(const Parser* parser, uint32_t first, uint32_t name)
+{
+    uint32_t result = BUSTER_CHECK_NONE;
+    for (uint32_t t = first; result == BUSTER_CHECK_NONE && t < name; t += 1)
+    {
+        result = parser->tree.roles[t] == PARSE_ROLE_SPECIFIER && parser->tokens.names[t] == C_NAME_NORETURN ? t : BUSTER_CHECK_NONE;
+    }
+    return result;
+}
+
+// A hosted main's _Noreturn warning (#4744, CheckMain's): at the keyword, with the note that removes it.
+static void check_input_main_noreturn_warning(CheckInputReader* reader, uint32_t token, uint32_t completion)
+{
+    const CheckWarningEvent event = {
+        .id = CHECK_WARNING_ID_MAIN_NORETURN,
+        .kind = CHECK_WARNING_EVENT_MAIN_NORETURN,
+        .token = token,
+        .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+        .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+        .completion = completion,
+        .suborder = BUSTER_CHECK_MAIN_ORDER_NORETURN,
+        .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+    };
+    const CheckWarningNote note = {
+        .kind = CHECK_WARNING_NOTE_MAIN_NORETURN,
+        .token = token,
+        .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+        .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+    };
+    check_input_warning_event(reader, &event, &note, 1);
+}
+
 // check_input_main's errors: static before them (at the static keyword among the specifiers from first, the declaration
 // group's, underlined as the fix-it that removes it); one parameter after them, at the name, where it is still valid
 // (`one`). The variadic warning, between them, is check_input_main's.
-static void check_input_main_warnings(CheckInputReader* reader, TypeId type, uint32_t first, uint32_t name, uint32_t completion, bool is_static, bool one)
+static void check_input_main_warnings(CheckInputReader* reader, TypeId type, uint32_t first, uint32_t name, uint32_t completion, bool is_static, bool one,
+                                      uint32_t noreturn)
 {
     const TypeId function = type_strip_aligned(reader->types, type);
     uint32_t count = 0;
@@ -13708,6 +13895,10 @@ static void check_input_main_warnings(CheckInputReader* reader, TypeId type, uin
             .range_end = keyword + 1,
         };
         check_input_warning_event(reader, &event, NULL, 0);
+    }
+    if (noreturn != BUSTER_CHECK_NONE)
+    {
+        check_input_main_noreturn_warning(reader, noreturn, completion);
     }
     if (one && count == 1)
     {
@@ -14413,6 +14604,138 @@ static bool check_input_extension_assertion(const Parser* parser, uint32_t first
         token += 1;
     }
     return token > first && token < parser->tokens.count && parser->tokens.kinds[token] == PARSE_KIND_STATIC_ASSERT;
+}
+
+// clang's -Wc23-extensions for a _Static_assert with no message before C23 (#4744), at its `)`, once: it completes there,
+// before the assertion's own failure at the same token (a lexical diagnostic in the driver).
+static void check_input_static_assert_warning(CheckInputReader* reader, uint32_t close)
+{
+    if (reader->parser->language.standard < 2023)
+    {
+        const CheckWarningEvent event =
+        {
+            .id = CHECK_WARNING_ID_C23_PARAMETER,
+            .kind = CHECK_WARNING_EVENT_STATIC_ASSERT_NO_MESSAGE,
+            .token = close,
+            .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+            .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+            .completion = close,
+            .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+        };
+        check_input_warning_once(reader, &event);
+    }
+}
+
+// A -Wc23-extensions label warning (#4744, CHECK_WARNING_ID_C23_PARAMETER's group), at `token` completing as given.
+static void check_input_label_warning(CheckInputReader* reader, uint32_t kind, uint32_t token, uint32_t completion_kind, uint32_t completion)
+{
+    const CheckWarningEvent event =
+    {
+        .id = CHECK_WARNING_ID_C23_PARAMETER,
+        .kind = kind,
+        .token = token,
+        .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+        .completion_kind = completion_kind,
+        .completion = completion,
+        .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+    };
+    check_input_warning_once(reader, &event);
+}
+
+// The token at or after `first` that begins a declaration's specifiers, past leading __extension__ markers and
+// attribute lists (#4744): clang's label warning is there, not at an attribute list's.
+static uint32_t check_input_label_declaration_token(const Parser* parser, uint32_t first)
+{
+    uint32_t at = first;
+    bool reading = true;
+    while (reading && at < parser->tokens.count)
+    {
+        const uint8_t kind = parser->tokens.kinds[at];
+        if (kind == PARSE_KIND_EXTENSION)
+        {
+            at += 1;
+        }
+        else if ((kind == PARSE_KIND_ATTRIBUTE || kind == PARSE_KIND_ALIGNAS) && at + 1 < parser->tokens.count &&
+                 parser->tokens.kinds[at + 1] == PARSE_KIND_L_PAREN)
+        {
+            // A GNU list only: clang places the warning at a C23 list's `[[`, which begins the specifiers.
+            const uint32_t close = parser->tree.parents[at + 1];
+            reading = close > at && close <= parser->tokens.count;
+            at = reading ? close + 1 : at;
+        }
+        else
+        {
+            reading = false;
+        }
+    }
+    return at;
+}
+
+// Whether the declaration from `first` follows a label's colon (#4744), past leading __extension__ markers and
+// attribute lists between them: scanning back, the first token that is none of those is the colon, or the
+// declaration follows something else (a `;`, a `{`).
+static bool check_input_after_label(const Parser* parser, uint32_t first)
+{
+    uint32_t at = first;
+    bool after = false;
+    bool reading = at != 0;
+    while (reading && at != 0)
+    {
+        at -= 1;
+        const uint8_t kind = parser->tokens.kinds[at];
+        if (kind == PARSE_KIND_COLON)
+        {
+            after = true;
+            reading = false;
+        }
+        else if (kind == PARSE_KIND_EXTENSION)
+        {
+            // Past it, to the colon or whatever precedes the marker.
+        }
+        else if (kind == PARSE_KIND_R_PAREN || kind == PARSE_KIND_R_SQUARE)
+        {
+            const uint8_t open_kind = kind == PARSE_KIND_R_PAREN ? PARSE_KIND_L_PAREN : PARSE_KIND_L_SQUARE;
+            uint32_t depth = 1;
+            while (depth != 0 && at != 0)
+            {
+                at -= 1;
+                const uint8_t token_kind = parser->tokens.kinds[at];
+                depth += token_kind == kind;
+                depth -= token_kind == open_kind;
+            }
+            // At the group's opener: an attribute list's (a C23 list's opener is the first `[`), whose keyword the
+            // next turn of the scan steps over; any other group is no label's colon.
+            reading = depth == 0 && at != 0 &&
+                      (open_kind == PARSE_KIND_L_SQUARE || parser->tokens.kinds[at - 1] == PARSE_KIND_ATTRIBUTE ||
+                       parser->tokens.kinds[at - 1] == PARSE_KIND_ALIGNAS);
+            at = reading && open_kind == PARSE_KIND_L_PAREN ? at - 1 : at;
+        }
+        else
+        {
+            reading = false;
+        }
+    }
+    return after;
+}
+
+// The `;` ending the declaration from `first`, or the token count where none ends it (#4744): balances stay inside
+// initializers and record bodies.
+static uint32_t check_input_label_declaration_end(const Parser* parser, uint32_t first)
+{
+    uint32_t depth = 0;
+    uint32_t at = first;
+    while (at < parser->tokens.count)
+    {
+        const uint8_t kind = parser->tokens.kinds[at];
+        depth += (kind == PARSE_KIND_L_PAREN || kind == PARSE_KIND_L_SQUARE || kind == PARSE_KIND_L_BRACE);
+        if (kind == PARSE_KIND_SEMI && depth == 0)
+        {
+            break;
+        }
+        depth -= depth != 0 && (kind == PARSE_KIND_R_PAREN || kind == PARSE_KIND_R_SQUARE || kind == PARSE_KIND_R_BRACE);
+        at += 1;
+    }
+    return at;
 }
 
 // Whether the file-scope declaration from `first` to its `;` at `end` is GNU attribute lists and then `__extension__`s
@@ -15454,14 +15777,19 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 // A hosted program's main, at file scope or in a block, as clang checks it there too: an inline one
                 // first, at its inline.
                 const uint32_t specifier = is_inline ? check_input_inline_token(parser, first, name) : BUSTER_CHECK_NONE;
+                const uint32_t noreturn = check_input_noreturn_specifier(parser, declaration_group, name);
                 if (is_inline)
                 {
                     check_input_report(reader, specifier != BUSTER_CHECK_NONE ? specifier : name, CHECK_INPUT_DECLARATION);
                     valid = false;
+                    if (noreturn != BUSTER_CHECK_NONE)
+                    {
+                        check_input_main_noreturn_warning(reader, noreturn, i);
+                    }
                 }
                 else
                 {
-                    check_input_main_warnings(reader, type, declaration_group, name, i, static_storage, false);
+                    check_input_main_warnings(reader, type, declaration_group, name, i, static_storage, false, noreturn);
                     // Clang marks an invalid main and reads on (#4752): its errors are recovered reports, so that the
                     // reader goes on to later declarations' diagnostics, another main's among them.
                     const uint32_t before = reader->output->report_count;
@@ -15469,7 +15797,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                     valid = !invalid || (reader->output->report_count > before && check_input_recover_reports(reader, before));
                     if (!invalid)
                     {
-                        check_input_main_warnings(reader, type, declaration_group, name, i, false, true);
+                        check_input_main_warnings(reader, type, declaration_group, name, i, false, true, BUSTER_CHECK_NONE);
                     }
                 }
             }
@@ -18085,6 +18413,16 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
         }
         while (BUSTER_CHECK_RESOLVE_RARE(mark, BUSTER_CHECK_RESOLVE_SCOPE) && reader->scope_count != 0 && reader->scope_ends[reader->scope_count - 1] < i)
         {
+            // A label at this scope's compound end before C23 (#4744, -Wc23-extensions at its `}`): the colon of a
+            // case, default or goto label directly before its close, which the walk jumps over (a statement's `;` or
+            // a `{`'s close is no label there). Given once, here where the scope ends.
+            const uint32_t scope_close = reader->scope_ends[reader->scope_count - 1];
+            if (parser->language.standard < 2023 && scope_close != 0 && scope_close < parser->tokens.count &&
+                parser->tokens.kinds[scope_close - 1] == PARSE_KIND_COLON &&
+                (parser->tree.roles[scope_close] == PARSE_ROLE_CLOSE_BLOCK || parser->tree.roles[scope_close] == PARSE_ROLE_CLOSE_BODY))
+            {
+                check_input_label_warning(reader, CHECK_WARNING_EVENT_LABEL_AT_END, scope_close, CHECK_WARNING_COMPLETE_AT_TOKEN, scope_close);
+            }
             reader->scope_count -= 1;
             // A scope that declared nothing has nothing to end, and its restore is left out where the stream, which
             // takes its events in source order, has one past the scope's end already: a definition in a bound after
@@ -18140,6 +18478,9 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
         const uint8_t kind = parser->tokens.kinds[i];
         const uint32_t parent = parser->tree.parents[i];
         const uint8_t syntax = reader->syntax[i];
+        // A label at a compound statement's end before C23 (#4744, -Wc23-extensions at its `}`): the colon of a case,
+        // default or goto label directly before a block's close (a statement's `;` or a `{`'s close is no label there).
+        // Here, before the syntax-only visits below skip an ignored close token (the warning is given once).
         // Two kinds of visit marked for their syntax alone take paths of their own on the vector path (#1671), where the
         // general visit below makes every test; the scalar path, which visits every token and makes every test, is their
         // twin. Each of the walk's tests of the other marks' reasons is false at them by their mark.
@@ -18373,6 +18714,7 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
         // before one of the first three: a sixteenth of the visits, tested without branches but for __extension__'s.
         const bool specifier = (role == PARSE_ROLE_SPECIFIER) | (kind == PARSE_KIND_STRUCT) | (kind == PARSE_KIND_ENUM) | (kind == PARSE_KIND_TYPEOF) |
                                (kind == PARSE_KIND_ATOMIC) | ((syntax & BUSTER_CHECK_SYNTAX_ATTRIBUTE) != 0);
+
         if ((__builtin_expect(specifier, 0) && syntactic && !reader->ignored[i]) ||
             (__builtin_expect(kind == PARSE_KIND_EXTENSION, 0) && syntactic && !reader->ignored[i] && i + 1 < parser->tokens.count &&
              (parser->tree.roles[i + 1] == PARSE_ROLE_SPECIFIER || parser->tokens.kinds[i + 1] == PARSE_KIND_STRUCT || parser->tokens.kinds[i + 1] == PARSE_KIND_ENUM)) ||
@@ -18392,6 +18734,17 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
                 {
                     check_input_warning(reader, CHECK_WARNING_ID_GCC_COMPAT, CHECK_WARNING_EVENT_GCC_FOR_DECLARATION, declaration_first, CHECK_WARNING_COMPLETE_AT_TOKEN,
                                         declaration_first);
+                }
+                // A declaration right after a case, default or goto label before C23 (#4744, -Wc23-extensions at its
+                // first specifier, completing at its `;` so its declarators' and initializers' diagnostics come first,
+                // as clang's do).
+                if (parser->language.standard < 2023 && reader->function_body != BUSTER_CHECK_NONE && declaration_first != 0 &&
+                    check_input_after_label(parser, declaration_first))
+                {
+                    const uint32_t end = check_input_label_declaration_end(parser, declaration_first);
+                    const uint32_t token = check_input_label_declaration_token(parser, declaration_first);
+                    check_input_label_warning(reader, CHECK_WARNING_EVENT_LABEL_DECLARATION, token,
+                                              end < parser->tokens.count ? CHECK_WARNING_COMPLETE_AFTER_DELIMITER : CHECK_WARNING_COMPLETE_AT_TOKEN, end);
                 }
                 check_input_declaration(reader, declaration_first);
             }
@@ -19699,6 +20052,16 @@ static __attribute__((noinline)) void check_input_expression_act(CheckInputReade
             graph->contexts[a] |= BUSTER_CHECK_CONTEXT_GNU_CONSTANT;
             const uint32_t completion = token + 1 < parser->tokens.count && parser->tokens.kinds[token + 1] == PARSE_KIND_SEMI ? token + 1 : token;
             check_input_const_warning(reader, a, keyword + 2, CHECK_WARNING_COMPLETE_AFTER_DELIMITER, completion);
+            // No message before C23 (#4744): the separator is the `)` itself. After a label, clang also warns of the
+            // declaration there, after this assertion's own warning (completing at its `;`).
+            if (separator == token)
+            {
+                check_input_static_assert_warning(reader, token);
+            }
+            if (parser->language.standard < 2023 && check_input_after_label(parser, keyword))
+            {
+                check_input_label_warning(reader, CHECK_WARNING_EVENT_LABEL_DECLARATION, keyword, CHECK_WARNING_COMPLETE_AFTER_DELIMITER, completion);
+            }
         }
     }
     else if (role == PARSE_ROLE_CLOSE_CONDITION)
@@ -19756,6 +20119,12 @@ static __attribute__((noinline)) void check_input_expression_act(CheckInputReade
     }
     else if (role == PARSE_ROLE_CLOSE_COMPOUND_BODY)
     {
+        // A label at this compound's end before C23 (#4744, -Wc23-extensions at its `}`), a statement expression's
+        // included: a colon directly before the close (a compound literal's last element is none).
+        if (parser->language.standard < 2023 && token != 0 && parser->tokens.kinds[token - 1] == PARSE_KIND_COLON)
+        {
+            check_input_label_warning(reader, CHECK_WARNING_EVENT_LABEL_AT_END, token, CHECK_WARNING_COMPLETE_AT_TOKEN, token);
+        }
         const uint32_t declaration = reader->initializer_declarations[token];
         supported = declaration != BUSTER_CHECK_NONE && check_input_bit(reader->output->declaration_bits, declaration, BUSTER_CHECK_BITS_COMPOUND);
         if (supported)
@@ -20815,6 +21184,7 @@ static void check_input_constant_context(CheckInputReader* reader, uint32_t toke
 static void check_input_constant_contexts_range(CheckInputReader* reader, uint32_t begin, uint32_t end)
 {
     const Parser* parser = reader->parser;
+    const bool labels = parser->language.standard < 2023;
     uint32_t assertion_end = 0;
     for (uint32_t first = begin; first < end; first += 64)
     {
@@ -20824,6 +21194,47 @@ static void check_input_constant_contexts_range(CheckInputReader* reader, uint32
         for (; selected != 0; selected &= selected - 1)
         {
             check_input_constant_context(reader, first + (uint32_t)__builtin_ctzll(selected), &assertion_end);
+        }
+        // A label, case or default at a compound statement's end before C23 (#4744), and a _Static_assert after one
+        // (the walk's declaration step never sees the latter): the walk jumps over such a colon with its statement,
+        // so the scan that visits tokens by kind asks it here.
+        if (labels)
+        {
+            uint64_t colons = check_input_scan_equal(parser->tokens.kinds, first, end, PARSE_KIND_COLON);
+            for (; colons != 0; colons &= colons - 1)
+            {
+                const uint32_t token = first + (uint32_t)__builtin_ctzll(colons);
+                const bool labelled = parser->tree.roles[token] == PARSE_ROLE_LABEL || parser->tree.roles[token] == PARSE_ROLE_CLOSE_CASE;
+                if (labelled && token + 1 < parser->tokens.count && parser->tokens.kinds[token + 1] == PARSE_KIND_R_BRACE)
+                {
+                    const CheckWarningEvent event = {
+                        .id = CHECK_WARNING_ID_C23_PARAMETER,
+                        .kind = CHECK_WARNING_EVENT_LABEL_AT_END,
+                        .token = token + 1,
+                        .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+                        .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+                        .completion = token + 1,
+                        .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+                    };
+                    check_input_warning_once(reader, &event);
+                }
+                else if (labelled && token + 2 < parser->tokens.count && parser->tokens.kinds[token + 1] == PARSE_KIND_STATIC_ASSERT &&
+                         parser->tokens.kinds[token + 2] == PARSE_KIND_L_PAREN)
+                {
+                    const uint32_t close = parser->tree.parents[token + 2];
+                    const uint32_t semi = close + 1 < parser->tokens.count && parser->tokens.kinds[close + 1] == PARSE_KIND_SEMI ? close + 1 : close;
+                    const CheckWarningEvent event = {
+                        .id = CHECK_WARNING_ID_C23_PARAMETER,
+                        .kind = CHECK_WARNING_EVENT_LABEL_DECLARATION,
+                        .token = token + 1,
+                        .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+                        .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+                        .completion = semi + 1 < parser->tokens.count ? semi + 1 : semi,
+                        .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+                    };
+                    check_input_warning_once(reader, &event);
+                }
+            }
         }
     }
 }
@@ -21955,7 +22366,9 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
         // The parser uses SEPARATOR for commas inside any parentheses. The enclosing delimiter distinguishes
         // expression commas from call/declaration separators; only separators inherit that fact from a parent.
         check_input_expression_commas(&reader);
-        if (parser->tokens.pragma_count != 0)
+        // With no pragma at all the pack pass still runs where -fpack-struct asks (#4251): it lays the initial
+        // packing's column every record samples.
+        if (parser->tokens.pragma_count != 0 || predefines_pack_struct(&reader.pp->options.predefines) != 0)
         {
             uint8_t* handled = arena_push_array(scratch, parser->tokens.pragma_count, sizeof(uint8_t), 1);
             // Argument errors stop at the pragma. Placement/conflict errors stop after the annotated statement.
@@ -22150,7 +22563,9 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
             {
                 check_input_tcb_calls(&reader);
             }
-            if ((input->condition_declaration_count != 0 || reader.object_size_declarations) && complete_translation_unit && !input->resource)
+            if ((input->condition_declaration_count != 0 || reader.object_size_declarations ||
+                 (reader.pp->options.diagnose_error_attributes && check_input_attributed_next(input->attributes, 0, input->token_count) < input->token_count)) &&
+                complete_translation_unit && !input->resource)
             {
                 check_input_condition_uses(&reader);
                 // diagnose_if's constant conditions are checked after binding recovery. Their rejected callees cut

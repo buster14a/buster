@@ -1,0 +1,1 @@
++0.76 const objects folded in expressions checked for -Wconstant-conversion (#4584)

@@ -609,6 +609,9 @@ struct TapeFront
     bool pending_space;        // an expansion gave no token: the next token takes its name's leading space
     bool any_pragma;           // a test's knob (tape_front_window): a pragma the front doesn't know is passed over
     bool window_overridden;    // tape_front_window set explicit window/segment targets
+    bool preprocessed;         // already-preprocessed input (#4251, CTapeRequest.preprocessed): no macro table is
+                               // built (no predefines, command-line macros, forced includes or builtin macros) and
+                               // no directive but a line marker, #line and #pragma is taken
 
     // Files (the stack itself is the state's last field).
     uint32_t file_depth;
@@ -701,6 +704,7 @@ struct TapeFront
     uint64_t segments;         // counts for reports
     uint64_t expansions;
     uint32_t pack;             // #pragma pack's alignment (0: none) and its push stack (front_pragma_pack)
+    uint32_t pack_initial;     // -fpack-struct's (#4251): what a bare #pragma pack() resets to, as clang's does
     uint32_t pack_depth;
     uint8_t pack_stack[16];
     uint32_t raw_nodebug_ids[4]; // DEFAULT_FN_ATTRS* macros found to name nodebug, for front_try_raw_static_fns (#3743):
@@ -1904,6 +1908,20 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
         {
             untaken = "a character constant the front doesn't take";
         }
+        else if (prefix == 'L' && F->request->short_wchar)
+        {
+            // L'x' under -fshort-wchar is a wchar_t, an unsigned short (#4251): TAPE_CHAR with the top bit set
+            // (a plain or long wchar_t's value never reaches it), which the generator types as that short.
+            if ((uint32_t)value > 0xffffu)
+            {
+                untaken = "a wide character constant too large for -fshort-wchar's wchar_t";
+            }
+            else
+            {
+                kind = TAPE_CHAR;
+                data = (uint32_t)value | 0x80000000u;
+            }
+        }
         else if (value == 0)
         {
             kind = TAPE_NUMBER;
@@ -1924,8 +1942,9 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
     }
     else if (prefix != 0)
     {
-        // A wide string: its code units, 4 bytes each (2 for u"...", UTF-16), in the target's order.
-        const uint32_t width = prefix == 'u' ? 2u : 4u;
+        // A wide string: its code units, 4 bytes each (2 for u"...", UTF-16, and for L"..." under
+        // -fshort-wchar, #4251), in the target's order.
+        const uint32_t width = prefix == 'u' || (prefix == 'L' && F->request->short_wchar) ? 2u : 4u;
         const uint32_t span = (uint32_t)(close - (q + 1));
         kind = TAPE_STRING;
         data = front_string_add(F, NULL, (span + 1u) * 4u);
@@ -1947,8 +1966,8 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
                     bool unit = false;
                     string_flags |= (uint8_t)(*body == '\\' && front_escape_unevaluated_refused(body[1]));
                     const int64_t value = front_wide_character(&body, close, &unit);
-                    decoded = value >= 0 && (width == 4u || value <= 0xffff || (!unit && value <= 0x10ffff));
-                    if (decoded && width == 2u && value > 0xffff)
+                    decoded = value >= 0 && (width == 4u || value <= 0xffff || (prefix == 'u' && !unit && value <= 0x10ffff));
+                    if (decoded && prefix == 'u' && value > 0xffff)
                     {
                         const uint16_t high = (uint16_t)(0xd800u + (((uint32_t)value - 0x10000u) >> 10));
                         const uint16_t low = (uint16_t)(0xdc00u + (((uint32_t)value - 0x10000u) & 0x3ffu));
@@ -1970,11 +1989,11 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
             }
             else
             {
-                memset(out + length, 0, 4);
+                memset(out + length, 0, width);
                 F->tape->strings[data].length = length;
                 F->tape->strings[data].prefix = prefix;
                 F->tape->strings[data].flags = string_flags;
-                F->tape->string_bytes_used = F->tape->strings[data].offset + length + 4u;
+                F->tape->string_bytes_used = F->tape->strings[data].offset + length + width;
             }
         }
     }
@@ -11082,7 +11101,8 @@ static __attribute__((noinline, cold)) void front_pragma_pack(TapeFront* F, cons
         }
         else if (value != UINT32_MAX || n == 3)
         {
-            F->pack = value != UINT32_MAX ? value : 0u;
+            // A bare #pragma pack() resets to the default packing: -fpack-struct's where it asks (#4251).
+            F->pack = value != UINT32_MAX ? value : F->pack_initial;
         }
         const FrontTok tok = { .kind = TAPE_PRAGMA_PACK, .data = F->pack };
         front_emit(F, &tok);
@@ -11684,6 +11704,66 @@ static void front_pragma_text(TapeFront* F, const uint8_t* bytes, uint32_t lengt
 static void front_source_renamed(TapeFront* F, FrontFile* file, uint32_t name);
 #endif
 
+// A line marker in already-preprocessed input (#4251): `# NUMBER "NAME" FLAGS`, as a preprocessor prints one and
+// never a directive a macro made. The number is the next line's, the name the file's from here on (a string no
+// escape may change, as #line's), and the flags are 1 (entering), 2 (leaving), 3 (a system header's text, which
+// the tokens from here take) and 4 (extern "C"), each at most once and in that order; anything else leaves the
+// unit, as a #line the front doesn't take does. No expansion reads the line: its tokens are the numbers and the
+// name as written.
+static __attribute__((noinline, cold)) void front_line_marker(TapeFront* F, FrontFile* file, const uint8_t* at, FrontCursor* cursor)
+{
+#if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
+    if (__builtin_expect(F->hrec_active, 0))
+    {
+        front_hrec_taint(F, "line marker");
+    }
+#endif
+    bool ok = front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line);
+    const FrontTok* const toks = F->line_toks;
+    const uint32_t count = F->line_tok_count;
+    const bool named = ok && count >= 2 && toks[1].kind == TAPE_STRING && F->text[toks[1].spell] == '"';
+    ok = ok && count >= 1 && count <= 6 && toks[0].kind == TAPE_INT && toks[0].data != 0 && front_is_digit(F->text[toks[0].spell]) &&
+         F->text[toks[0].spell] != '0' && (count < 2 || named);
+    if (ok && named)
+    {
+        const TapeString string = F->tape->strings[toks[1].data];
+        ok = string.length != 0 && memchr(F->text + toks[1].spell, '\\', front_spelling_length(F, toks[1].spell)) == NULL;
+    }
+    uint32_t flags = 0;
+    uint32_t last = 0;
+    for (uint32_t i = 2; ok && i < count; i += 1)
+    {
+        const uint32_t flag = toks[i].data;
+        ok = toks[i].kind == TAPE_INT && flag > last && flag <= 4 && front_is_digit(F->text[toks[i].spell]) && F->text[toks[i].spell] != '0';
+        flags |= ok ? 1u << (flag - 1u) : 0;
+        last = flag;
+    }
+    if (ok)
+    {
+        // As #line: the line after the one the marker's # is on has the number, spliced or not.
+        const uint8_t* const line_end = (const uint8_t*)memchr(at, '\n', (size_t)(cursor->end - at));
+        file->line_anchor = line_end != NULL ? line_end + 1 : cursor->end;
+        file->line_number = toks[0].data;
+        file->line_fixed = 1;
+        file->system = (flags & 4u) != 0 ? 1u : 0u;
+        if (named)
+        {
+            file->presumed = toks[1].data + 1u;
+        }
+        front_sys_note(F);
+#if BUSTER_TAPE_DWARF
+        front_source_renamed(F, file, named ? toks[1].data : UINT32_MAX);
+#endif
+#if BUSTER_TAPE_REPORT
+        front_report_inexact(F, file);
+#endif
+    }
+    else
+    {
+        front_bail(F, "a line marker in preprocessed input the front doesn't take");
+    }
+}
+
 static __attribute__((noinline)) void front_directive(TapeFront* F, bool inside)
 {
 #if BUSTER_TAPE_WALL
@@ -11698,7 +11778,7 @@ static __attribute__((noinline)) void front_directive(TapeFront* F, bool inside)
     FrontCursor* const cursor = &file->cursor;
     const uint8_t* const at = cursor->cur;
     const uint8_t* after = at;
-    const FrontDirective directive = front_directive_name(at, &after);
+    FrontDirective directive = front_directive_name(at, &after);
     const uint32_t clock = front_clock(directive == FRONT_DIRECTIVE_DEFINE ? BUSTER_FRONT_CLOCK_DEFINE : directive == FRONT_DIRECTIVE_INCLUDE || directive == FRONT_DIRECTIVE_INCLUDE_NEXT ? BUSTER_FRONT_CLOCK_INCLUDE : BUSTER_FRONT_CLOCK_DIRECTIVE);
     cursor->cur = after;
     // An include guard: #ifndef as the file's first directive, nothing before it and nothing after its #endif.
@@ -11709,6 +11789,13 @@ static __attribute__((noinline)) void front_directive(TapeFront* F, bool inside)
         {
             file->guard_state = BUSTER_FRONT_GUARD_NONE;
         }
+    }
+    // Already-preprocessed input (#4251): a line marker, #line and #pragma are taken below; every other named
+    // directive leaves the unit to the full pipeline, whose directives still run, by way of the default case.
+    if (F->preprocessed && directive != FRONT_DIRECTIVE_NULL && directive != FRONT_DIRECTIVE_PRAGMA && directive != FRONT_DIRECTIVE_LINE &&
+        directive != FRONT_DIRECTIVE_OTHER)
+    {
+        directive = FRONT_DIRECTIVE_OTHER;
     }
     switch (directive)
     {
@@ -11952,7 +12039,14 @@ static __attribute__((noinline)) void front_directive(TapeFront* F, bool inside)
         }
         default:
         {
-            front_bail(F, "a directive the front doesn't take");
+            if (F->preprocessed && !inside)
+            {
+                front_line_marker(F, file, at, cursor);
+            }
+            else
+            {
+                front_bail(F, "a directive the front doesn't take");
+            }
             break;
         }
     }
@@ -21255,6 +21349,9 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
             F->tape = tape;
             F->arena = arena;
             F->request = request;
+            F->pack = request->pack_struct;
+            F->pack_initial = request->pack_struct;
+            F->preprocessed = request->preprocessed;
             F->text = span;
             F->dependency_table = NULL;
             F->dependency_table_capacity = 0;
@@ -21392,7 +21489,9 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
             { "__building_module", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_BUILDING_MODULE },
         };
         ok = F->id_defined != 0 && F->id_va_args != 0 && F->id_va_opt != 0;
-        for (uint32_t i = 0; ok && i < sizeof(builtins) / sizeof(builtins[0]); i += 1)
+        // In preprocessed input no builtin macro is registered (#4251): `__LINE__` and its kin there are plain
+        // identifiers, as the full pipeline keeps them, and the generator leaves the unit for them to say so.
+        for (uint32_t i = 0; ok && !request->preprocessed && i < sizeof(builtins) / sizeof(builtins[0]); i += 1)
         {
             ok = front_builtin_add(F, builtins[i].name, builtins[i].builtin);
         }
@@ -21445,7 +21544,7 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
 #endif
         }
     }
-    for (uint32_t i = request != NULL ? request->include_count : 0; ok && i > 0; i -= 1)
+    for (uint32_t i = request != NULL && !request->preprocessed ? request->include_count : 0; ok && i > 0; i -= 1)
     {
         const char* const path = request->includes[i - 1u];
         if (path != NULL && path[0] != 0)
@@ -21464,7 +21563,7 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
             F->files[F->file_depth - 1u].observe = (uint8_t)(F->collecting && ok);
         }
     }
-    if (ok && request->macro_count != 0)
+    if (ok && !request->preprocessed && request->macro_count != 0)
     {
         uint64_t bytes = 16;
         for (uint32_t i = 0; i < request->macro_count; i += 1)
@@ -21476,7 +21575,7 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
         const uint64_t n = ok ? front_command_line_text(F, request, text, bytes) : 0;
         ok = ok && !F->bailed && front_synthetic(F, "<command line>", text, n, false);
     }
-    if (ok && request->predefines_path != NULL)
+    if (ok && !request->preprocessed && request->predefines_path != NULL)
     {
         char text[64];
         const int length = snprintf(text, sizeof(text), "#define __FLT_EVAL_METHOD__ %u\n", request->flt_eval_method);
@@ -21486,7 +21585,7 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
             F->files[F->file_depth - 1u].observe = (uint8_t)F->collecting;
         }
     }
-    else if (ok)
+    else if (ok && !request->preprocessed)
     {
         if (!front_predefines_lazy(F, request->predefines_text, request->predefines_length, request->flt_eval_method))
         {
@@ -21660,6 +21759,9 @@ static bool tape_front_open_cached(Tape* tape, TapeArena* arena, const CTapeRequ
         F->tape = tape;
         F->arena = arena;
         F->request = request;
+        F->pack = request->pack_struct;
+        F->pack_initial = request->pack_struct;
+        F->preprocessed = request->preprocessed;
         F->text = span;
         tape->front_text = span;
 #if BUSTER_TAPE_REPORT
@@ -21824,7 +21926,7 @@ static bool tape_front_open_cached(Tape* tape, TapeArena* arena, const CTapeRequ
             { "__is_target_variant_environment", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_IS_TARGET_VARIANT_ENVIRONMENT },
             { "__building_module", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_BUILDING_MODULE },
         };
-        for (uint32_t i = 0; ok && i < sizeof(builtins) / sizeof(builtins[0]); i += 1u)
+        for (uint32_t i = 0; ok && !request->preprocessed && i < sizeof(builtins) / sizeof(builtins[0]); i += 1u)
         {
             ok = front_builtin_add(F, builtins[i].name, builtins[i].builtin);
         }

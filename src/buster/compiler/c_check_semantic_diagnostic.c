@@ -640,6 +640,12 @@ static const char* check_semantic_input(const Parser* parser, Preprocessor* pp, 
         result = type.length == 0 ? NULL : check_warning_text(scratch, "nullability specifier '%.*s' cannot be applied to non-pointer type %.*s",
                                                               (int)name.length, name.pointer, (int)type.length, type.pointer);
     }
+    else if (report->message == CHECK_INPUT_ERROR_ATTRIBUTE_CALL && name.length != 0 && report->value != 0)
+    {
+        // A call of a function declared with the error attribute (#4744): text its copied message.
+        result = check_warning_text(scratch, "call to '%.*s' declared with 'error' attribute: %s", (int)name.length, name.pointer,
+                                    (const char*)(uintptr_t)report->value);
+    }
     else if (report->message == CHECK_INPUT_AUTO_INCOMPATIBLE_INITIALIZER && report->type != 0 && name.length != 0)
     {
         // (A C23 auto's, detail 1, spells its placeholder `auto`.)
@@ -813,7 +819,7 @@ static String8 check_semantic_character(Preprocessor* pp, String8 written, Arena
     String8 result = written;
     const uint8_t* bytes = (const uint8_t*)written.pointer;
     const CheckLiteral literal = check_literal_character_by(bytes, (uint32_t)written.length, pp->options.language.standard >= 2023,
-                                                            pp->options.predefines.char_unsigned, true);
+                                                            pp->options.predefines.char_unsigned, true, pp->options.predefines.short_wchar);
     uint32_t prefix = 0;
     while (prefix < written.length && bytes[prefix] != '\'')
     {
@@ -1838,12 +1844,12 @@ static const char* check_semantic_assert(const Parser* parser, Preprocessor* pp,
         {
             check_literal_unevaluated_parts(parts, close - strings);
         }
-        CheckStringLiteral decoded = valid && message ? check_literal_strings(parts, close - strings, parser->language.standard >= 2023, scratch) : (CheckStringLiteral){ 0 };
+        CheckStringLiteral decoded = valid && message ? check_literal_strings(parts, close - strings, parser->language.standard >= 2023, pp->options.predefines.short_wchar, scratch) : (CheckStringLiteral){ 0 };
         // A message of escapes clang takes that the fast decoding refuses (#1447: a delimited one, a named universal
         // character name, an unknown one), read as clang reads them.
         if (valid && message && !decoded.valid)
         {
-            decoded = check_literal_strings_unevaluated(parts, close - strings, parser->language.standard >= 2023, scratch, scratch, NULL);
+            decoded = check_literal_strings_unevaluated(parts, close - strings, parser->language.standard >= 2023, pp->options.predefines.short_wchar, scratch, scratch, NULL);
         }
         valid &= !message || (decoded.valid && decoded.byte_count != 0 && decoded.byte_count - 1 <= INT_MAX);
         const String8 displayed = valid && message ? check_warning_message_nuls((String8){ (char*)decoded.bytes, decoded.byte_count - 1 }, scratch) : (String8){ 0 };
