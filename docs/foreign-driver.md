@@ -94,8 +94,9 @@ remapping.
 The options GCC's driver gives GNU ld that describe what every output of this
 command is already are taken and change nothing: `--build-id`,
 `--eh-frame-hdr`, `--hash-style=gnu`, `-m elf_x86_64` (and `-melf_x86_64`),
-and `-z now`, `-z relro`, `-z noexecstack` and `-z text` (the writer never
-writes a relocation in read-only memory). `-dynamic-linker` is
+and `-z relro`, `-z noexecstack` and `-z text` (the writer never
+writes a relocation in read-only memory). `-z now` is emitted as `DT_BIND_NOW`
+with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW` (#4908). `-dynamic-linker` is
 `--dynamic-linker`. Any other `-m` or `-z` keyword is refused, naming it. So
 a driver's command line for supported inputs can be passed directly: `-pie`
 for a PIE, `-static`, `-static -pie` and `-shared` for the others, and

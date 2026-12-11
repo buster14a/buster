@@ -14764,6 +14764,7 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
         }
         dynamic.runpath = libraries->linker.runpath;
         dynamic.old_dtags = libraries->linker.old_dtags;
+        dynamic.bind_now = libraries->linker.bind_now;
         SymbolId entry = valid ? dynamic_global(&runtime, &bind, "_start") : 0;
         if (valid && libraries->linker.entry.pointer != NULL)
         {

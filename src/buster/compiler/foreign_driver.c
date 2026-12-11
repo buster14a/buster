@@ -1136,6 +1136,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
         converted.dynamic.soname = driver.kind == RUNTIME_KIND_SHARED ? driver.soname : (String8){ 0 };
         converted.dynamic.runpath = driver.linker.runpath;
         converted.dynamic.old_dtags = driver.linker.old_dtags;
+        converted.dynamic.bind_now = driver.linker.bind_now;
         entry_symbol = foreign_driver_entry(&driver, &foreign, &converted);
         if (driver.incremental && converted.link.atoms.count > 1)
         {

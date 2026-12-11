@@ -664,6 +664,9 @@ struct ExecutableDynamic
     // Optional runtime search path. A non-null pointer requests a tag even for an empty path; bytes are borrowed.
     String8 runpath;
     bool old_dtags;
+    // Whether `-z now` was given: DT_BIND_NOW, DF_BIND_NOW and (in a PIE) DF_1_NOW, as GNU ld writes them (#4908).
+    // The writer binds eagerly in any case (no lazy PLT), so this names the policy to the loader.
+    bool bind_now;
 };
 
 // What a static executable that links the C runtime (crt1.o, libc.a's members and the rest of the driver's group, which
