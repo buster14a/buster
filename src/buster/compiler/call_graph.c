@@ -74,6 +74,11 @@ static const CallGraphAllowed call_graph_allowed[] = {
     // make a macro's plan or kept expansion for an invocation in its top list (front_engine_fast, front_engine_plan),
     // a trial whose own engine takes no such step (front_engine_fast's caller tests for a trial): two levels.
     { .functions = BUSTER_S8_INIT("front_engine front_engine_fast front_engine_plan front_macro_isolate front_macro_isolated front_macro_plan front_macro_planned") },
+    // Reading a typeof or __auto_type declaration ahead (tape_cc_typeof_ahead) types its operand or initializer
+    // through the expression reader, whose typeof and _Generic association types read ahead again
+    // (tape_cc_typeof_generic_type): one level per such nesting in the source, capped at 24 in
+    // tape_cc_typeof_ahead, where the unit leaves.
+    { .functions = BUSTER_S8_INIT("tape_cc_expr tape_cc_special tape_cc_typeof_ahead tape_cc_typeof_generic_type") },
 };
 
 typedef struct CallGraphInput CallGraphInput;

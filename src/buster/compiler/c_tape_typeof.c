@@ -571,6 +571,15 @@ static __attribute__((noinline, cold)) void tape_cc_typeof_ahead(TapeCC* cc)
     uint32_t start;
     uint32_t outer;
     BUSTER_TAPE_HOLD_BEGIN(cc, start, outer);
+    // (The cycle through tape_cc_expr and tape_cc_special's association types re-enters here per typeof or
+    // _Generic nesting level: capped, where the unit leaves.)
+    if (cc->typeof_ahead_depth >= 24)
+    {
+        tape_cc_bail(cc, "typeof read ahead nested too deep for the path");
+        BUSTER_TAPE_HOLD_END(cc, start, outer);
+        return;
+    }
+    cc->typeof_ahead_depth += 1;
     cc->pos += tape_cc_typeof_lead(cc);
     const uint32_t at = cc->pos - cc->hold;
     if (tape_cc_peek(cc, 0) == TAPE_KW_TYPEOF)
@@ -649,6 +658,7 @@ static __attribute__((noinline, cold)) void tape_cc_typeof_ahead(TapeCC* cc)
             tape_cc_typeof_record_read(cc, cc->hold + at, cc->hold + at + 1u, type, 0);
         }
     }
+    cc->typeof_ahead_depth -= 1;
     BUSTER_TAPE_HOLD_END(cc, start, outer);
 }
 
