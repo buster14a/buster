@@ -389,6 +389,23 @@ block's own, which run once its value is computed), and the check places the
 call at the CLEANUP control of its scope's closing token, in that control's
 statement, or in a statement expression's, the statement that reached it.
 
+The same check refuses the register floating point a function's features do
+not carry (#4744): an emitted function whose result is a double (or holds one
+in its first 16 bytes) where SSE2 is disabled and x87 is not — "SSE2 register
+return with SSE2 disabled" at its name, once per function, and likewise
+"SSE register return" under `-mno-sse`; a double parameter alone, which clang
+23 reaches only by crashing in its FP stackifier, is "SSE2 register argument"
+here — and a long double use where x87 is disabled, in any body, emitted or
+not: the use named at its token ("'g' requires  'long double' type support,
+but target '...' does not support it", once per object), a long double
+parameter or result at the function's name. A float result, a double local
+and an integer-only unit are silent, as clang's are, and with x87 also off a
+double result is silent too. The last of `-msse2`/`-mno-sse2` (and of
+`-m80387`/`-mno-80387`) wins, and no `-march` re-enables a disabling flag in
+either order: the maps are `predefines_apply`'s. The tape path leaves a
+function whose signature carries either shape, and a unit compiled without
+x87 whole, to this check.
+
 A `target_clones` body (#2211) is checked against its **first** version's
 features, for every copy: clang's `checkTargetFeatures` asks
 `getFunctionFeatureMap` for the function's `GlobalDecl`, whose version index is

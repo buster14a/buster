@@ -16,6 +16,12 @@
 // without AVX (check_target_feature_predicate). Clang checks a builtin's call before it emits its arguments, so its
 // errors come before its arguments' calls': it is ordered by its beginning, a function's call by its end.
 //
+// #4744's other two: an emitted function whose result (or parameter) is a double where SSE2 is disabled and x87 is
+// not (clang's "SSE2 register return with SSE2 disabled" at the function's name; a double parameter alone clang
+// only reaches by crashing in its FP stackifier, so buster says "argument"), and a long double use where x87 is
+// disabled (clang's Sema "'X' requires  'long double' type support, but target '...' does not support it", at the
+// use and, for a long double parameter or result, at the function). Neither ends the emission, as clang's don't.
+//
 // A function's features are predefines_apply's for its attribute, or the unit's without one (ASTContext::
 // getFunctionFeatureMap), and its attributes those of its declarations before the call (the callee's) or up to its
 // definition (the caller's), as a declaration's inherited attributes are. A target_clones body's features are its first
@@ -104,6 +110,12 @@ struct CheckTargetFeatureError
     bool abi;
     bool abi_definition;
     bool warning;
+    // An SSE/SSE2 register return or argument (#4744): `feature` is PREDEFINES_FEATURE_SSE or _SSE2, and
+    // `sse_argument` where a parameter, not the result, carries the double.
+    bool sse2;
+    bool sse_argument;
+    // A long double use where x87 is disabled (#4744), at its token (whose name the message reads).
+    bool long_double;
     TypeId abi_type;
     uint32_t abi_call;
     uint32_t abi_argument;
@@ -121,13 +133,14 @@ static uint32_t check_target_feature_hard(const CheckTargetFeatureError* errors,
 }
 
 // The errors among `count` after which clang emits no further function: the target features' alone, not the AVX
-// calling convention's (#2367), after which it goes on.
+// calling convention's (#2367), after which it goes on, nor the SSE2 register (#4744) and long double (#4744)
+// errors, after which it likewise goes on to the next function.
 static uint32_t check_target_feature_stops(const CheckTargetFeatureError* errors, uint32_t count)
 {
     uint32_t stops = 0;
     for (uint32_t i = 0; i < count; i += 1)
     {
-        stops += !errors[i].abi;
+        stops += !errors[i].abi && !errors[i].sse2 && !errors[i].long_double;
     }
     return stops;
 }
@@ -2352,6 +2365,222 @@ static bool check_target_feature_abi_type(const TypeTable* types, TypeId functio
     return result;
 }
 
+// A type stripped of its aligned, qualified and atomic wrappers, as the comparisons below read it.
+static TypeId check_target_feature_bare(const TypeTable* types, TypeId type)
+{
+    TypeId result = type_unqualified(type_strip_aligned(types, type));
+    while (type_kind(types, result) == BUSTER_TYPE_KIND_ATOMIC)
+    {
+        result = type_unqualified(type_strip_aligned(types, type_element(types, result)));
+    }
+    return result;
+}
+
+// Whether `type` classifies in an SSE register on x86-64 (#4744): a double, a _Complex double, a vector of
+// doubles, or a struct of at most 16 bytes holding one (clang's return classification; a union's merges away, and
+// a wider record is memory's). `depth` bounds the recursion through nested records.
+static bool check_target_feature_double_register(const TypeTable* types, TypeId type, uint32_t depth)
+{
+    bool result = false;
+    if (depth != 0)
+    {
+        const TypeId bare = check_target_feature_bare(types, type);
+        const uint8_t kind = type_kind(types, bare);
+        if (bare == BUSTER_TYPE_DOUBLE)
+        {
+            result = true;
+        }
+        else if (kind == BUSTER_TYPE_KIND_COMPLEX || kind == BUSTER_TYPE_KIND_VECTOR || kind == BUSTER_TYPE_KIND_EXT_VECTOR)
+        {
+            result = check_target_feature_bare(types, type_element(types, bare)) == BUSTER_TYPE_DOUBLE;
+        }
+        else if (type_kind_is_array(kind) && type_size(types, bare) <= 16)
+        {
+            result = check_target_feature_double_register(types, type_element(types, bare), depth - 1);
+        }
+        else if (kind == BUSTER_TYPE_KIND_STRUCT && type_size(types, bare) <= 16)
+        {
+            const uint32_t tag = types->types.index[type_index(bare)];
+            const uint32_t first = types->tags.member_begin[tag];
+            const uint32_t count = types->tags.member_count[tag];
+            for (uint32_t m = first; !result && m < first + count; m += 1)
+            {
+                result = check_target_feature_double_register(types, types->members.type[m], depth - 1);
+            }
+        }
+    }
+    return result;
+}
+
+// Whether `type` is the scalar long double (#4744): clang's target check reads it, not the complex of it.
+static bool check_target_feature_long_double(const TypeTable* types, TypeId type)
+{
+    return check_target_feature_bare(types, type) == BUSTER_TYPE_LONG_DOUBLE;
+}
+
+// The closing brace token of the body whose opening is `opening` (its tokens' kinds by braces), or the token count
+// where none closes it: the token range a body's scan reads.
+static uint32_t check_target_feature_close(const Parser* parser, uint32_t opening)
+{
+    uint32_t result = parser->tokens.count;
+    uint32_t depth = 0;
+    for (uint32_t at = opening; result == parser->tokens.count && at < parser->tokens.count; at += 1)
+    {
+        depth += parser->tokens.kinds[at] == PARSE_KIND_L_BRACE ? 1u : 0u;
+        depth -= parser->tokens.kinds[at] == PARSE_KIND_R_BRACE ? 1u : 0u;
+        result = depth == 0 && at > opening ? at : result;
+    }
+    return result;
+}
+
+// Whether graph node `node` stands in an unevaluated operand of its graph (#4744): a sizeof or alignof operand, or
+// a _Generic / choose_expr arm the selection did not take (its operand1/2, where the controlling operand0 is
+// evaluated). `parent` is each node's first parent, or BUSTER_CHECK_NONE.
+static bool check_target_feature_unevaluated(const CheckGraph* graph, const uint32_t* parent, uint32_t node)
+{
+    bool result = false;
+    for (uint32_t at = node, steps = 0; !result && at < graph->count && steps <= graph->count; steps += 1)
+    {
+        const uint32_t above = parent[at];
+        if (above >= graph->count)
+        {
+            at = above;
+        }
+        else
+        {
+            const CheckOp op = graph->ops[above];
+            result = op == CHECK_OP_SIZEOF || op == CHECK_OP_ALIGNOF || (op == CHECK_OP_SELECT && at != graph->operand0[above]);
+            at = above;
+        }
+    }
+    return result;
+}
+
+// Each graph node's first parent (or BUSTER_CHECK_NONE), in `scratch`: the long double scan's unevaluated test
+// reads it. Built once for a pass that needs it, in the cold path where some function's features lack x87.
+static uint32_t* check_target_feature_parents(CheckProgram* program, Arena* scratch)
+{
+    const CheckGraph* graph = &program->input->graph;
+    uint32_t* parent = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, graph->count != 0 ? graph->count : 1);
+    for (uint32_t node = 0; parent != NULL && node < graph->count; node += 1)
+    {
+        parent[node] = BUSTER_CHECK_NONE;
+    }
+    for (uint32_t node = 0; parent != NULL && node < graph->count; node += 1)
+    {
+        const uint32_t operands[] = { graph->operand0[node], graph->operand1[node], graph->operand2[node] };
+        for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(operands); k += 1)
+        {
+            if (operands[k] < graph->count && parent[operands[k]] == BUSTER_CHECK_NONE)
+            {
+                parent[operands[k]] = node;
+            }
+        }
+        const uint32_t offset = graph->argument_offsets != NULL ? graph->argument_offsets[node] : 0;
+        const uint32_t arguments = graph->argument_counts != NULL && graph->argument_nodes != NULL ? graph->argument_counts[node] : 0;
+        for (uint32_t a = 0; a < arguments; a += 1)
+        {
+            const uint32_t argument = graph->argument_nodes[offset + a];
+            if (argument < graph->count && parent[argument] == BUSTER_CHECK_NONE)
+            {
+                parent[argument] = node;
+            }
+        }
+    }
+    return parent;
+}
+
+// Body `b`'s long double errors where its features lack x87 (#4744): each first use of a long double object (a
+// variable, parameter or local's value, a long double member or an array element of them), deduped by object in
+// `reported`'s bitset over the program's objects, at the use; then one at the function's name for each long double
+// parameter and, where its result is one, for the result. The scan reads every node of the body's token range, dead
+// code included, as Sema reads it, but no operand sizeof or a selection leaves unevaluated. Appends to `errors`;
+// returns false without room.
+static bool check_target_feature_long_doubles(CheckProgram* program, const CheckProgramBody* body, bool deferred, uint64_t* reported,
+                                              const uint32_t* parent, Arena* output, CheckTargetFeatureError** errors, uint32_t* error_count)
+{
+    const CheckInput* input = program->input;
+    const CheckGraph* graph = &input->graph;
+    const CheckStream* stream = program->stream;
+    const TypeTable* types = program->types;
+    const uint32_t name = body->object < program->object_count ? program->object_declarations[body->object] : BUSTER_CHECK_NONE;
+    const uint32_t close = check_target_feature_close(program->parser, body->opening);
+    bool valid = true;
+    for (uint32_t node = 0; valid && node < graph->count; node += 1)
+    {
+        const uint32_t token = graph->tokens[node];
+        const CheckOp op = graph->ops[node];
+        // A literal's constant kind (floating, integer, complex) is not a use; a variable's address kind is.
+        const CheckConstantKind constant = check_stream_constant_kind(stream, node);
+        const bool relevant = (op == CHECK_OP_VALUE || op == CHECK_OP_MEMBER || op == CHECK_OP_ARROW || op == CHECK_OP_SUBSCRIPT) &&
+                              token >= body->opening && token <= close && token < input->token_count &&
+                              check_target_feature_long_double(types, check_stream_type(stream, node)) &&
+                              constant != CHECK_CONSTANT_FLOATING && constant != CHECK_CONSTANT_INTEGER && constant != CHECK_CONSTANT_COMPLEX &&
+                              !check_target_feature_unevaluated(graph, parent, node);
+        uint32_t object = op == CHECK_OP_VALUE ? check_stream_object(stream, node) : BUSTER_CHECK_NONE;
+        uint32_t place = token;
+        uint32_t member_name = 0;
+        if (op == CHECK_OP_SUBSCRIPT && graph->operand0[node] < graph->count)
+        {
+            // An array element's use is its array's: the operand's token and object name it.
+            object = check_stream_object(stream, graph->operand0[node]);
+            place = graph->tokens[graph->operand0[node]];
+        }
+        else if (op != CHECK_OP_VALUE && graph->operand0[node] < graph->count)
+        {
+            object = check_stream_object(stream, graph->operand0[node]);
+        }
+        if (op == CHECK_OP_MEMBER || op == CHECK_OP_ARROW)
+        {
+            // The node's token is the '.' or '->'; its member's name id rides in `feature`, and the name's own
+            // token follows where it spells the member.
+            member_name = graph->members != NULL ? graph->members[node] : 0;
+            place = token + 1 < program->parser->tokens.count && program->parser->tokens.names[token + 1] == member_name ? token + 1 : place;
+        }
+        const bool fresh = object >= program->object_count || ((reported[object / 64] >> (object % 64)) & 1) == 0;
+        if (relevant && fresh)
+        {
+            if (object < program->object_count)
+            {
+                reported[object / 64] |= 1ull << (object % 64);
+            }
+            const CheckTargetFeatureError error = { .token = place,
+                                                    .caller = body->object,
+                                                    .callee = body->object,
+                                                    .feature = member_name,
+                                                    .deferred = deferred,
+                                                    .long_double = true };
+            valid = check_target_feature_report(output, errors, error_count, error);
+        }
+    }
+    // The signature's: a long double parameter (one error each) and a long double result read at the function's name.
+    const TypeId function = check_target_feature_object_type(program, body->object);
+    uint32_t parameters_count = 0;
+    const TypeId* parameters = function != 0 && type_kind(types, function) == BUSTER_TYPE_KIND_FUNCTION ? type_parameters(types, function, &parameters_count) : NULL;
+    for (uint32_t p = 0; valid && p < parameters_count; p += 1)
+    {
+        if (check_target_feature_long_double(types, parameters[p]))
+        {
+            const CheckTargetFeatureError error = { .token = name,
+                                                    .caller = body->object,
+                                                    .callee = body->object,
+                                                    .deferred = deferred,
+                                                    .long_double = true };
+            valid = check_target_feature_report(output, errors, error_count, error);
+        }
+    }
+    if (valid && parameters != NULL && check_target_feature_long_double(types, type_return(types, function)))
+    {
+        const CheckTargetFeatureError error = { .token = name,
+                                                .caller = body->object,
+                                                .callee = body->object,
+                                                .deferred = deferred,
+                                                .long_double = true };
+        valid = check_target_feature_report(output, errors, error_count, error);
+    }
+    return valid;
+}
+
 // Whether a unit's types hold a vector wider than 128 bits, which only the AVX calling-convention check (#2367) needs:
 // a scan for the vector kinds' types, which a unit without vectors ends at once.
 static bool check_target_feature_abi_unit(const TypeTable* types)
@@ -2468,7 +2697,16 @@ static __attribute__((unused)) bool check_program_target_features(CheckProgram* 
     // Or with a vector wider than 128 bits (#2367), whose direct calls take the AVX calling-convention check, where some
     // function may lack avx512f: the unit, or one with an attribute.
     const bool abi = options != NULL && program->body_count != 0 && check_target_feature_abi_unit(program->types);
-    if ((program->attribute_keys != 0 || program->stream->x86_count != 0 || abi) && options != NULL)
+    // Or with a feature turned off by -mno-sse2, -mno-sse or -mno-80387 (#4744), which a function may lack (a
+    // target attribute that turns x87 off where the unit has it enters by attribute_keys above).
+    bool plain_fp = false;
+    for (uint32_t f = 0; options != NULL && f < options->feature_count; f += 1)
+    {
+        const uint32_t feature = options->features[f] >> 1;
+        plain_fp = plain_fp || ((options->features[f] & 1) == 0 && (feature == PREDEFINES_FEATURE_SSE || feature == PREDEFINES_FEATURE_SSE2 ||
+                                                                     feature == PREDEFINES_FEATURE_X87));
+    }
+    if ((program->attribute_keys != 0 || program->stream->x86_count != 0 || abi || plain_fp) && options != NULL)
     {
         const CheckInput* input = program->input;
         const uint64_t mark = scratch->length;
@@ -2492,6 +2730,30 @@ static __attribute__((unused)) bool check_program_target_features(CheckProgram* 
                 attributed[object / 64] |= object < object_count ? 1ull << (object % 64) : 0;
             }
         }
+        // The objects some body references, and the long double objects already reported (#4744): a deferred
+        // function another body references is one clang emits at the unit's end, and a long double object's first
+        // use is its only report.
+        uint64_t* referenced = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, words) : 0;
+        uint64_t* ld_reported = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, words) : 0;
+        valid = valid && referenced != NULL && ld_reported != NULL;
+        if (valid)
+        {
+            memset(referenced, 0, words * sizeof(uint64_t));
+            memset(ld_reported, 0, words * sizeof(uint64_t));
+            for (uint32_t b = 0; b < program->body_count; b += 1)
+            {
+                const CheckProgramBody* referred = program->bodies + b;
+                for (uint32_t r = 0; r < referred->reference_count; r += 1)
+                {
+                    const uint32_t object = program->references[referred->reference_first + r];
+                    if (object < program->object_count)
+                    {
+                        referenced[object / 64] |= 1ull << (object % 64);
+                    }
+                }
+            }
+        }
+        uint32_t* ld_parents = NULL;
         // The bodies with an x86 builtin's call whose features their functions' maps lack (#148), a byte each: each call's
         // body is the one its record names (CheckInputIntrinsicCall.function_body, the body's opening brace), and its
         // function's map its attributes', by the declarations up to its definition, as the walk's caller's below.
@@ -2550,6 +2812,12 @@ static __attribute__((unused)) bool check_program_target_features(CheckProgram* 
                 bool candidate = false;
                 CheckTargetFeatureAttributes caller = { 0 };
                 PredefinesFeatures caller_map = maps.unit;
+                // This body's SSE register error (#4744), held until its walk is known: clang's backend says it,
+                // after the frontend's errors, and not at all where the walk left a stopping one.
+                bool sse2_pending = false;
+                uint32_t sse2_feature = 0;
+                bool sse2_argument = false;
+                const uint32_t stops_before = check_target_feature_stops(*errors, *count);
                 if (eager == (deferred == 0))
                 {
                     const bool keyed_caller = body->object < program->object_count && ((attributed[body->object / 64] >> (body->object % 64)) & 1) != 0;
@@ -2590,6 +2858,40 @@ static __attribute__((unused)) bool check_program_target_features(CheckProgram* 
                             candidate = check_target_feature_fails(&maps, &caller, caller_map, &callee);
                             answer->object = keyed && plain ? object : answer->object;
                             answer->fails = keyed && plain ? candidate : answer->fails;
+                        }
+                    }
+                    // #4744's long double uses, where this function's features lack x87 (every body, emitted or
+                    // not, as Sema reads it), and its SSE register result or parameter, where x87 is not (only a
+                    // function clang emits: an eager one, or a deferred one another body references).
+                    if (valid && !check_target_feature_has(caller_map, PREDEFINES_FEATURE_X87))
+                    {
+                        if (ld_parents == NULL)
+                        {
+                            ld_parents = check_target_feature_parents(program, scratch);
+                        }
+                        valid = ld_parents != NULL &&
+                                check_target_feature_long_doubles(program, body, deferred != 0, ld_reported, ld_parents, output, errors, count);
+                    }
+                    if (valid && check_target_feature_has(caller_map, PREDEFINES_FEATURE_X87) && body->object < program->object_count)
+                    {
+                        const TypeId function = check_target_feature_object_type(program, body->object);
+                        uint32_t parameter_count = 0;
+                        const TypeId* parameters = function != 0 && type_kind(program->types, function) == BUSTER_TYPE_KIND_FUNCTION ?
+                                                       type_parameters(program->types, function, &parameter_count) :
+                                                       NULL;
+                        bool argument = false;
+                        for (uint32_t p = 0; parameters != NULL && !argument && p < parameter_count; p += 1)
+                        {
+                            argument = check_target_feature_double_register(program->types, parameters[p], 32);
+                        }
+                        const bool result = parameters != NULL && check_target_feature_double_register(program->types, type_return(program->types, function), 32);
+                        const bool emitted = eager || ((referenced[body->object / 64] >> (body->object % 64)) & 1) != 0;
+                        const uint32_t feature = check_target_feature_has(caller_map, PREDEFINES_FEATURE_SSE) ? PREDEFINES_FEATURE_SSE2 : PREDEFINES_FEATURE_SSE;
+                        if (emitted && (result || argument) && !check_target_feature_has(caller_map, feature))
+                        {
+                            sse2_pending = true;
+                            sse2_feature = feature;
+                            sse2_argument = argument && !result;
                         }
                     }
                 }
@@ -2757,6 +3059,26 @@ static __attribute__((unused)) bool check_program_target_features(CheckProgram* 
                         }
                     }
                     arena_pop_to(scratch, calls_mark);
+                }
+                // The body's SSE register error (#4744), where its walk left no stopping error: clang's backend
+                // runs only past a clean frontend, so a builtin's or a call's stopping error silences it, and a
+                // target_clones body's copies each carry it as they carry the walk's.
+                if (valid && sse2_pending && check_target_feature_stops(*errors, *count) == stops_before)
+                {
+                    const CheckTargetFeatureError error = { .token = program->object_declarations[body->object],
+                                                            .caller = body->object,
+                                                            .callee = body->object,
+                                                            .feature = sse2_feature,
+                                                            .deferred = deferred != 0,
+                                                            .sse2 = true,
+                                                            .sse_argument = sse2_argument };
+                    const uint32_t copies = caller.clones != 0 && caller.version == 0 && caller.specific == 0 ?
+                                            check_target_feature_clone_count(caller.clones) :
+                                            1;
+                    for (uint32_t copy = 0; valid && copy < copies; copy += 1)
+                    {
+                        valid = check_target_feature_report(output, errors, count, error);
+                    }
                 }
             }
         }
