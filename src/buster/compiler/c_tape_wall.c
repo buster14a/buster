@@ -165,6 +165,13 @@ static inline bool tape_wall_reaches(const TapeCC* cc)
     return (cc->dead | cc->unreachable | cc->unevaluated | cc->wall->tail_dead) == 0;
 }
 
+// tape_wall_reaches without the unevaluated term: whether code about to open an unevaluated operand (a sizeof's)
+// is itself reached, for the warnings that operand can still earn (an indirect variable array's sizeof).
+static bool tape_wall_reaches_open(const TapeCC* cc)
+{
+    return (cc->dead | cc->unreachable | cc->wall->tail_dead) == 0;
+}
+
 // Whether the command turns on any of the families `bits` (BUSTER_C_TAPE_WALL_*): the variant leaves for those alone.
 static inline bool tape_wall_on(const TapeCC* cc, uint32_t bits)
 {
@@ -266,6 +273,13 @@ static uint32_t tape_wall_used(TapeCC* cc, uint32_t ident, uint32_t word, bool r
                 tape_cc_bail_warning(cc, "a local object read before anything writes it (-Wuninitialized)");
             }
         }
+    }
+    else if ((word & BUSTER_TAPE_WALL_UNSET) != 0 && read && !written &&
+             tape_wall_on(cc, BUSTER_C_TAPE_WALL_UNINITIALIZED))
+    {
+        // (An unevaluated operand's read: only an indirect variable array's sizeof evaluates it after all, at its
+        // close, where this count has moved since its open and the sizeof stood in reached code.)
+        cc->unevaluated_unset_reads += 1;
     }
     return result;
 }

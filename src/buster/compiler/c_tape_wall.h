@@ -47,6 +47,7 @@ typedef struct TapeControl TapeControl;
 typedef struct TapeLabel TapeLabel;
 typedef struct TapeAttributes TapeAttributes;
 
+static bool tape_wall_reaches_open(const TapeCC* cc);
 static inline void tape_wall_name(TapeCC* cc, const uint8_t* at, const uint32_t* data);
 static void tape_wall_use(TapeCC* cc, uint32_t ident, uint32_t use);
 static inline void tape_wall_bind(TapeCC* cc, uint32_t ident, uint32_t undo);
