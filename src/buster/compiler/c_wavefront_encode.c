@@ -154,7 +154,7 @@ static void wf_encode_flush(WfEngine* eng)
     uint8_t* const text_base = eng->text;
     uint32_t text_pos = eng->text_used;
 
-    if (__builtin_expect((uint64_t)text_pos + (uint64_t)padded * 8u + 64u > (uint64_t)eng->text_cap, 0))
+    if (__builtin_expect((uint64_t)text_pos + (uint64_t)padded * 9u + 64u > (uint64_t)eng->text_cap, 0))
     {
         eng->failed = true;
         eng->fail_reason = "text section overflow";
@@ -349,6 +349,78 @@ static void wf_encode_flush(WfEngine* eng)
                     out_hi = _mm512_mask_mov_epi32(out_hi, km_udiv, u_hi);
                 }
             }
+        }
+
+        // x86-64 ModRM rm==4 (RSP/R12) on base+disp32 memory ops requires a mandatory SIB byte 0x24 after ModRM!
+        const __mmask16 km_sib_op = (__mmask16)(_mm512_cmpeq_epi32_mask(v_op1, _mm512_set1_epi32(0x80)) & ~km_ctrl);
+        const __mmask16 km_sib = _mm512_mask_cmpeq_epi32_mask(km_sib_op, v_slo_sh16, _mm512_set1_epi32(4 << 16));
+        if (__builtin_expect(km_sib != 0, 0))
+        {
+            uint32_t slo_arr[16] __attribute__((aligned(64)));
+            uint32_t shi_arr[16] __attribute__((aligned(64)));
+            uint8_t slen_arr[16] __attribute__((aligned(16)));
+            _mm512_store_si512((void*)slo_arr, out_lo);
+            _mm512_store_si512((void*)shi_arr, out_hi);
+            _mm_store_si128((__m128i*)slen_arr, len_b16);
+            for (uint32_t lane = 0u; lane < 16u; lane += 1u)
+            {
+                const uint32_t lo = eng->mop_lo[b + lane];
+                const uint32_t imm = eng->mop_hi[b + lane];
+                const uint32_t op = lo & 0x3fu;
+                const uint32_t fl = (lo >> 20) & 0xfu;
+                const uint32_t insn_off = text_pos;
+                uint8_t raw[8];
+                memcpy(raw, &slo_arr[lane], 4u);
+                memcpy(raw + 4u, &shi_arr[lane], 4u);
+                const uint32_t ilen = slen_arr[lane];
+                if (((km_sib >> lane) & 1u) != 0u)
+                {
+                    const uint32_t mpos = (op == WF_MOP_LOAD_DISP8U || op == WF_MOP_LOAD_DISP8S ||
+                                           op == WF_MOP_LOAD_DISP16U || op == WF_MOP_LOAD_DISP16S ||
+                                           op == WF_MOP_STORE_DISP16) ? 3u : 2u;
+                    const uint32_t pre = mpos + 1u;
+                    memcpy(text_base + text_pos, raw, pre);
+                    text_base[text_pos + pre] = 0x24u;
+                    memcpy(text_base + text_pos + pre + 1u, raw + pre, ilen - pre);
+                    text_pos += ilen + 1u;
+                }
+                else
+                {
+                    if (ilen != 0u)
+                    {
+                        memcpy(text_base + text_pos, raw, ilen);
+                        text_pos += ilen;
+                    }
+                }
+                if ((fl & 7u) != 0u)
+                {
+                    if ((fl & BUSTER_WF_MOP_FLAG_LABEL) != 0u)
+                    {
+                        if (imm < BUSTER_WF_MAX_LABELS) eng->label_off[imm] = insn_off;
+                    }
+                    else if ((fl & BUSTER_WF_MOP_FLAG_BRANCH) != 0u)
+                    {
+                        if (eng->patch_count < BUSTER_WF_MAX_PATCHES)
+                        {
+                            const uint32_t disp_off = insn_off + 1u + (uint32_t)(op == WF_MOP_JCC_REL32);
+                            eng->patches[eng->patch_count++] = (WfBranchPatch){ .text_off = disp_off, .label_id = imm };
+                        }
+                    }
+                    else if (eng->reloc_count < BUSTER_WF_MAX_RELOCS)
+                    {
+                        const uint32_t disp_off = op == WF_MOP_CALL_REL32 ? insn_off + 1u : insn_off + 3u;
+                        const uint32_t rtype = op == WF_MOP_CALL_REL32 ? R_X86_64_PLT32 : R_X86_64_PC32;
+                        const bool is_rodata = (op == WF_MOP_LEA_RIP && ((lo >> 16) & 15u) != 0u);
+                        eng->relocs[eng->reloc_count++] = (WfObjReloc){
+                            .offset = disp_off,
+                            .sym_idx = is_rodata ? (UINT32_C(0x80000000) | BUSTER_WF_SH_RODATA) : imm,
+                            .addend = is_rodata ? ((int32_t)imm - 4) : -4,
+                            .type = rtype,
+                        };
+                    }
+                }
+            }
+            continue;
         }
 
         // Pack all 16 variable-length x86-64 encodings in-register via 2x VPERMT2D + 2x VPCOMPRESSB -> ONLY 2 ZMM stores!

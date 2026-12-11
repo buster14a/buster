@@ -227,12 +227,17 @@ enum WfTokKind
     WF_TOK_KW_BUILTIN_BSWAP16 = 124,
     WF_TOK_KW_BUILTIN_BSWAP32 = 125,
     WF_TOK_KW_BUILTIN_BSWAP64 = 126,
-    WF_TOK_KW_LAST = 126,
-    WF_TOK_HASH = 127,
-    WF_TOK_OTHER = 128,
+    WF_TOK_KW_ATOMIC_LOAD_N = 127,
+    WF_TOK_KW_ATOMIC_STORE_N = 128,
+    WF_TOK_KW_SYNC_SYNCHRONIZE = 129,
+    WF_TOK_KW_BUILTIN_FLOOR = 130,
+    WF_TOK_KW_BUILTIN_CEIL = 131,
+    WF_TOK_KW_LAST = 131,
+    WF_TOK_HASH = 254,
+    WF_TOK_OTHER = 255,
 };
 
-#define BUSTER_WF_KW_COUNT 76u
+#define BUSTER_WF_KW_COUNT 81u
 
 // Packed 24-bit WfType (fits inside a single 64-bit WfVal register alongside reg/flags/disp32!):
 //   bits [0:1]   size_log2 (0=1B, 1=2B, 2=4B, 3=8B)
@@ -294,8 +299,19 @@ static inline __attribute__((always_inline)) bool wf_ty_is_bool(uint32_t t)
     return (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED)) == BUSTER_WF_TY_PUNSIGNED;
 }
 
+#define BUSTER_WF_TY_I128 (UINT32_C(1) << 18)
 #define BUSTER_WF_TY_BITFIELD (UINT32_C(1) << 20)
 #define BUSTER_WF_TY_COMPLEX_ARR BUSTER_WF_TY_VOID
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_i128(bool is_unsigned)
+{
+    return 3u | (is_unsigned ? BUSTER_WF_TY_UNSIGNED : 0u) | BUSTER_WF_TY_I128;
+}
+
+static inline __attribute__((always_inline)) bool wf_ty_is_i128(uint32_t t)
+{
+    return (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_BITFIELD | BUSTER_WF_TY_I128)) == BUSTER_WF_TY_I128;
+}
 
 static inline __attribute__((always_inline)) bool wf_ty_is_bitfield(uint32_t t)
 {
@@ -330,6 +346,13 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_arr_id(uint32_t t)
                : 0u;
 }
 
+static inline __attribute__((always_inline)) bool wf_ty_is_ptr_i128(uint32_t t)
+{
+    return ((t & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT) == 1u &&
+           (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT)) == BUSTER_WF_TY_FLOAT &&
+           ((t >> BUSTER_WF_TY_PELEM_SHIFT) & 3u) == 0u && wf_ty_arr_id(t) == 0u;
+}
+
 static inline __attribute__((always_inline)) bool wf_ty_is_fnptr(uint32_t t)
 {
     return (t & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_VOID &&
@@ -344,14 +367,25 @@ static inline __attribute__((always_inline)) bool wf_ty_fnptr_ret_is_fnptr(uint3
 static inline __attribute__((always_inline)) uint32_t wf_ty_ptr(uint32_t base, uint32_t pointee_size)
 {
     (void)pointee_size;
+    if (wf_ty_is_fnptr(base))
+    {
+        // Encode extra pointer indirection to a fnptr in bits [0:1] (3=direct fnptr, 2=fnptr*, 1=fnptr**, 0=fnptr***)
+        // so `T* (*)(...)` (ptr_depth=2, lo=3) NEVER collides with `T (**)(...)` (ptr_depth=1, lo=2)!
+        const uint32_t lo = base & 3u;
+        return (base & ~3u) | (lo > 0u ? (lo - 1u) : 0u);
+    }
     const uint32_t depth = ((base & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT) + 1u;
     const uint32_t capped = depth > 7u ? 7u : depth;
-    const uint32_t plog = (base & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (base & 3u);
-    const uint32_t punsigned = ((base & BUSTER_WF_TY_PTR_MASK) == 0u && (base & BUSTER_WF_TY_UNSIGNED) != 0u) ? BUSTER_WF_TY_PUNSIGNED : 0u;
+    const bool base_i128 = wf_ty_is_i128(base);
+    const uint32_t plog = base_i128
+                              ? 0u
+                              : ((base & BUSTER_WF_TY_PTR_MASK) != 0u ? ((base >> BUSTER_WF_TY_PELEM_SHIFT) & 3u) : (base & 3u));
+    const uint32_t punsigned = (base & BUSTER_WF_TY_PTR_MASK) != 0u
+                                   ? (base & BUSTER_WF_TY_PUNSIGNED)
+                                   : ((base & BUSTER_WF_TY_UNSIGNED) != 0u ? BUSTER_WF_TY_PUNSIGNED : 0u);
     const uint32_t sid_bits = (base & BUSTER_WF_TY_STRUCT) != 0u ? (base & BUSTER_WF_TY_ID_MASK) : 0u;
-    const uint32_t pfloat = (base & BUSTER_WF_TY_STRUCT) == 0u ? (base & BUSTER_WF_TY_FLOAT) : 0u;
-    const uint32_t pfn = wf_ty_is_fnptr(base) ? BUSTER_WF_TY_VOID : 0u;
-    return 3u | BUSTER_WF_TY_UNSIGNED | pfloat | pfn | (capped << BUSTER_WF_TY_PTR_SHIFT) | (base & BUSTER_WF_TY_STRUCT) |
+    const uint32_t pfloat = base_i128 ? BUSTER_WF_TY_FLOAT : ((base & BUSTER_WF_TY_STRUCT) == 0u ? (base & BUSTER_WF_TY_FLOAT) : 0u);
+    return 3u | BUSTER_WF_TY_UNSIGNED | pfloat | (capped << BUSTER_WF_TY_PTR_SHIFT) | (base & BUSTER_WF_TY_STRUCT) |
            sid_bits | (plog << BUSTER_WF_TY_PELEM_SHIFT) | punsigned;
 }
 
@@ -367,6 +401,10 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_fnptr(uint32_t ret_t
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_deref(uint32_t t)
 {
+    if (wf_ty_is_fnptr(t) && (t & 3u) < 3u)
+    {
+        return (t & ~3u) | ((t & 3u) + 1u);
+    }
     const uint32_t depth = (t & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT;
     uint32_t out = wf_ty_scalar(2u, false);
     if (depth > 1u)
@@ -383,7 +421,8 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_deref(uint32_t t)
         {
             const uint32_t plog = (t >> BUSTER_WF_TY_PELEM_SHIFT) & 3u;
             const bool puns = (t & BUSTER_WF_TY_PUNSIGNED) != 0u;
-            out = wf_ty_scalar(plog, puns) | (t & BUSTER_WF_TY_FLOAT);
+            if ((t & BUSTER_WF_TY_FLOAT) != 0u && plog == 0u) out = wf_ty_i128(puns);
+            else out = wf_ty_scalar(plog, puns) | (t & BUSTER_WF_TY_FLOAT);
         }
     }
     return out;
@@ -409,6 +448,12 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_common(uint32_t a, u
     {
         const bool is_d = wf_ty_is_f64(a) || wf_ty_is_f64(b);
         out = wf_ty_float(is_d);
+    }
+    else if (wf_ty_is_i128(a) || wf_ty_is_i128(b))
+    {
+        const bool uns = (wf_ty_is_i128(a) && (a & BUSTER_WF_TY_UNSIGNED) != 0u) ||
+                         (wf_ty_is_i128(b) && (b & BUSTER_WF_TY_UNSIGNED) != 0u);
+        out = wf_ty_i128(uns);
     }
     else
     {
@@ -972,7 +1017,7 @@ struct WfEngine
     uint32_t mop_lo[BUSTER_WF_MOP_RING_CAP + 16u] __attribute__((aligned(64)));
     uint32_t mop_hi[BUSTER_WF_MOP_RING_CAP + 16u] __attribute__((aligned(64)));
     WfExprFrame expr_frames[8] __attribute__((aligned(64)));
-    uint32_t addr_taken_ids[16];
+    uint32_t addr_taken_ids[64];
     uint32_t param_ids[6];
     uint32_t param_types[6];
     uint32_t fn_body_end;
@@ -1002,6 +1047,7 @@ struct WfEngine
     uint32_t param_ids_ext[BUSTER_WF_MAX_PARAMS];
     uint32_t param_types_ext[BUSTER_WF_MAX_PARAMS];
     bool fn_is_variadic;
+    bool fn_is_main;
     uint8_t fn_n_gp_params;
     uint8_t fn_n_fp_params;
     uint8_t fn_n_stack_params;

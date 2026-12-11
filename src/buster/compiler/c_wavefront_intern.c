@@ -72,6 +72,11 @@ static const char* const wf_keywords[BUSTER_WF_KW_COUNT] = {
     "__builtin_bswap16",
     "__builtin_bswap32",
     "__builtin_bswap64",
+    "__atomic_load_n",
+    "__atomic_store_n",
+    "__sync_synchronize",
+    "__builtin_floor",
+    "__builtin_ceil",
     // Canonical aliases mapping straight to their primary keyword token kind:
     "__restrict",
     "__restrict__",
@@ -153,6 +158,11 @@ static const uint8_t wf_kw_tok_kind[BUSTER_WF_KW_COUNT + 1u] = {
     WF_TOK_KW_BUILTIN_BSWAP16,
     WF_TOK_KW_BUILTIN_BSWAP32,
     WF_TOK_KW_BUILTIN_BSWAP64,
+    WF_TOK_KW_ATOMIC_LOAD_N,
+    WF_TOK_KW_ATOMIC_STORE_N,
+    WF_TOK_KW_SYNC_SYNCHRONIZE,
+    WF_TOK_KW_BUILTIN_FLOOR,
+    WF_TOK_KW_BUILTIN_CEIL,
     // Aliases:
     WF_TOK_KW_RESTRICT,
     WF_TOK_KW_RESTRICT,
@@ -657,6 +667,23 @@ static void wf_seed_keywords(WfEngine* eng)
         const uint32_t vid = (uint32_t)wf_intern_l2(eng, padded, vlen, vhash, 0u);
         wf_caches_install_baked(eng, padded, vlen, vid, WF_TOK_IDENT);
         eng->binds[vid] = wf_bind_sym(WF_SYM_TYPEDEF, eng->va_list_type);
+    }
+    // Pre-register GNU/Clang x86-64 built-in 128-bit integer typedefs.
+    {
+        static const struct { const char* name; bool is_uns; } i128_defs[2] = {
+            { "__int128_t", false },
+            { "__uint128_t", true },
+        };
+        for (uint32_t i = 0u; i < 2u; i += 1u)
+        {
+            const uint32_t ilen = (uint32_t)strlen(i128_defs[i].name);
+            memset(padded, 0, sizeof(padded));
+            memcpy(padded, i128_defs[i].name, ilen);
+            const uint32_t ihash = wf_hash_24_u32(padded, ilen);
+            const uint32_t iid = (uint32_t)wf_intern_l2(eng, padded, ilen, ihash, 0u);
+            wf_caches_install_baked(eng, padded, ilen, iid, WF_TOK_IDENT);
+            eng->binds[iid] = wf_bind_sym(WF_SYM_TYPEDEF, wf_ty_i128(i128_defs[i].is_uns));
+        }
     }
 }
 

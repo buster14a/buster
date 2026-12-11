@@ -327,6 +327,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             break;
         }
         wf_intern_tile(eng, carry);
+        const uint32_t n_cur = eng->tile->count;
         const uint64_t t2 = timed ? wf_now_ns() : 0u;
         const bool is_eof = eng->lex_pos >= eng->src_len;
         eng->carry_brace = 0u;
@@ -344,7 +345,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             eng->stats.lower_ns += t4 - t3;
         }
 
-        if (consumed < n && !is_eof)
+        if (consumed < n_cur && !is_eof)
         {
             if (consumed == 0u)
             {
@@ -353,7 +354,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
                 break;
             }
             // Zero-rewind L1D carry-forward: every source byte is lexed & interned exactly once!
-            const uint32_t rem = n - consumed;
+            const uint32_t rem = n_cur - consumed;
             WfTile* const tile = eng->tile;
             memmove(tile->kind, tile->kind + consumed, rem);
             memmove(tile->tok_len, tile->tok_len + consumed, rem);
