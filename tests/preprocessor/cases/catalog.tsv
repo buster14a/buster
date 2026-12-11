@@ -673,3 +673,7 @@ buster-fixtures v1 preprocessor-cases
 0453	c17	-	-Wno-expansion-to-defined -Wno-undef-true	#if expansion-to-defined and undef-true can be disabled (#4744)
 0454	c23	-	-	#if true is 1 in C23, with no diagnostic (#4744)
 0455	c17	-	-w	__VA_OPT__ naming and empty character constant stay suppressed by -w (#4744)
+0456	c17	warnings=1	-	__VA_OPT__ in ordinary text warns (#4896)
+0457	c17	fails,errors=1	-	malformed defined() is one error and takes no branch (#4893)
+0458	c17	fails,errors=1	-	__has_include outside a directive passes through (#4894)
+0459	c17	warnings=1	-	__has_include_next in the primary file warns (#4894)

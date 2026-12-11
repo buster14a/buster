@@ -182,7 +182,7 @@ case/__VA_OPT__ without variadic parameters #4cc49d8c768f3276	7223cefc090b8229
 case/__VA_OPT__'s content pasted left to right #46f397ac3fc03dfc	6d310554c5cefb32
 case/__has_constexpr_builtin's name is raw, a macro's too #b87f855d5a01fad3	2085e0e88a068200
 case/__has_embed #a2382b74df73402e	ecdf9369e691357d
-case/__has_embed outside #if #93bd7884ed4aba83	9d33577f75c089c0
+case/__has_embed outside #if #93bd7884ed4aba83	ba0ff40383a3120a
 case/__has_embed: clang's limit and clang::offset #8566d367594b43e2	7a81a3226a7cfa99
 case/__has_include in a macro's argument in #if #11845681853373e8	a0fa85b0e17df046
 case/__has_warning #e931d1895881db62	9877f01ec12e845d
@@ -662,7 +662,7 @@ compile/__VA_OPT__ without variadic parameters #4cc49d8c768f3276	bc54d256b321a96
 compile/__VA_OPT__'s content pasted left to right #46f397ac3fc03dfc	006bea97c5c0d832
 compile/__has_constexpr_builtin's name is raw, a macro's too #b87f855d5a01fad3	ff603984f2aeb6c0
 compile/__has_embed #a2382b74df73402e	ecdf9369e691357d
-compile/__has_embed outside #if #93bd7884ed4aba83	bd01216a0bb01700
+compile/__has_embed outside #if #93bd7884ed4aba83	ba0ff40383a3120a
 compile/__has_embed: clang's limit and clang::offset #8566d367594b43e2	7a81a3226a7cfa99
 compile/__has_include in a macro's argument in #if #11845681853373e8	a0fa85b0e17df046
 compile/__has_warning #e931d1895881db62	9958fd96185e661d
@@ -992,8 +992,8 @@ eval-method/case 4	91c8edf2a849cbf4
 final-copy/source 0	bdd415564fb81872
 final-copy/source 1	54488a280de27466
 # Expression overflow warnings (#4307): both modes still match Clang on all 1500 cases; two TMPDIR lengths.
-fuzz/c17	3043cd2340c3a8e0
-fuzz/c23	5a0a48d14d6107e0
+fuzz/c17	66ce6f140c5040e0
+fuzz/c23	57eb5c64bde490c0
 guards/!defined G || 0	cbbd5abae754f2f8
 guards/#if !defined G	27b3024125da04dc
 guards/#if !defined(G)	af5a4340aaafdfa8
@@ -2032,3 +2032,14 @@ print/expansion to defined can be disabled #78da7107d6f6658c	215b3819258f45d0
 compile/undef-true becomes an error under -Werror #c557053ff6a07617	889faa51cc0bd5e7
 case/undef-true becomes an error under -Werror #c557053ff6a07617	889faa51cc0bd5e7
 print/undef-true becomes an error under -Werror #c557053ff6a07617	3e18138e9763dba7
+case/__VA_OPT__ in ordinary text warns (#4896) #5220ae4966f7179b	dd626c7108de11c5
+case/__has_include outside a directive passes through (#4894) #7d9ae4f4ba12e548	1055509075940eef
+case/__has_include_next in the primary file warns (#4894) #015367337d1f8e96	aa0620bf45a0bff0
+case/malformed defined() is one error and takes no branch (#4893) #3916dbf01db84710	ffc1438a1889ebc2
+compile/__VA_OPT__ in ordinary text warns (#4896) #5220ae4966f7179b	dd626c7108de11c5
+compile/__has_include outside a directive passes through (#4894) #7d9ae4f4ba12e548	1055509075940eef
+compile/__has_include_next in the primary file warns (#4894) #015367337d1f8e96	aa0620bf45a0bff0
+compile/malformed defined() is one error and takes no branch (#4893) #3916dbf01db84710	ffc1438a1889ebc2
+print/__VA_OPT__ in ordinary text warns (#4896) #5220ae4966f7179b	96fa4d9e0a7b27d1
+print/__has_include_next in the primary file warns (#4894) #015367337d1f8e96	7c941349776afaae
+print/__has_include outside a directive passes through (#4894) #7d9ae4f4ba12e548	90cd79fdf5e88aca

@@ -220,6 +220,9 @@ typedef enum PPWarning
     PP_WARNING_UNDEF_TRUE,
     // An empty character constant in a preprocessing token (#4744): clang's -Winvalid-pp-token.
     PP_WARNING_INVALID_PP_TOKEN,
+    // An #include_next or __has_include_next in the primary source file (#4894): clang's
+    // -Winclude-next-outside-header, at the directive's or the name's token.
+    PP_WARNING_INCLUDE_NEXT_OUTSIDE_HEADER,
     BUSTER_PP_WARNINGS,
 } PPWarning;
 
@@ -276,6 +279,7 @@ static const PPWarningKind pp_warnings[BUSTER_PP_WARNINGS] =
     { "expansion-to-defined", NULL, NULL, false, true, true, false },
     { "undef-true", NULL, NULL, false, true, true, false },
     { "invalid-pp-token", NULL, NULL, true, true, true, false },
+    { "include-next-outside-header", NULL, NULL, false, true, false, false },
 };
 
 _Static_assert(BUSTER_PP_WARNINGS <= sizeof(((Preprocessor*)0)->warning_mappings), "a mapping for each warning");
@@ -3735,7 +3739,14 @@ static uint32_t pp_copy_file_run_vector(Preprocessor* pp, const PPFileData* data
         for (uint64_t bits = identifiers; bits != 0; bits &= bits - 1)
         {
             const uint32_t lane = (uint32_t)__builtin_ctzll(bits);
-            if (pp_is_macro(pp, data->values[p + lane]))
+            if (data->values[p + lane] == C_NAME_VA_OPT)
+            {
+                // Warned in place (#4896), not stopped for: a run's segmentation (and its statistics) is
+                // the same in the recording run and the deferred replay either way.
+                pp_diagnose_group(pp, PP_WARNING_VARIADIC_MACROS, base + data->starts[p + lane],
+                                  "__VA_OPT__ can only appear in the expansion of a variadic macro");
+            }
+            else if (pp_is_macro(pp, data->values[p + lane]))
             {
                 take = lane;
                 stopped = true;
@@ -3780,7 +3791,12 @@ static uint32_t pp_copy_file_text_vector(Preprocessor* pp, const PPFileData* dat
         {
             const uint32_t lane = (uint32_t)__builtin_ctzll(bits);
             const IdentId value = data->values[p + lane];
-            if (pp_is_macro(pp, value))
+            if (value == C_NAME_VA_OPT)
+            {
+                pp_diagnose_group(pp, PP_WARNING_VARIADIC_MACROS, base + data->starts[p + lane],
+                                  "__VA_OPT__ can only appear in the expansion of a variadic macro");
+            }
+            else if (pp_is_macro(pp, value))
             {
                 const PPMacro* macro = &pp->macros[pp->macro_of[value]];
                 const PPFileData* body = &pp->datas[macro->data];
@@ -3839,7 +3855,9 @@ static uint32_t pp_copy_file_text_vector(Preprocessor* pp, const PPFileData* dat
     return p;
 }
 
-static uint32_t pp_copy_buffer_run_vector(Preprocessor* pp, const PPTokens* tokens, uint32_t position, uint32_t end)
+static __attribute__((noinline, cold)) bool pp_macro_body_token(const Preprocessor* pp, const PPMacro* macro, uint32_t location, IdentId value);
+
+static uint32_t pp_copy_buffer_run_vector(Preprocessor* pp, const PPTokens* tokens, uint32_t position, uint32_t end, const PPMacro* producer)
 {
     PPTokens* target = pp_target(pp);
     uint32_t p = position;
@@ -3870,6 +3888,18 @@ static uint32_t pp_copy_buffer_run_vector(Preprocessor* pp, const PPTokens* toke
                     stopped = true;
                     break;
                 }
+            }
+        }
+        // A __VA_OPT__ among the copied tokens warns in place (#4896), painted or not, unless it is the
+        // producing macro's own body token (warned at its definition): stopping the run for it would change
+        // the runs' segmentation between the recording run and a deferred replay (#4896 statistics).
+        for (uint32_t lane = 0; lane < take; lane += 1)
+        {
+            if (tokens->kinds[p + lane] == C_TOKEN_RAW_IDENTIFIER && tokens->values[p + lane] == C_NAME_VA_OPT &&
+                !(producer != NULL && pp_macro_body_token(pp, producer, tokens->locations[p + lane], C_NAME_VA_OPT)))
+            {
+                pp_diagnose_group(pp, PP_WARNING_VARIADIC_MACROS, tokens->locations[p + lane],
+                                  "__VA_OPT__ can only appear in the expansion of a variadic macro");
             }
         }
         const uint32_t out = target->count;
@@ -8310,9 +8340,15 @@ static uint64_t pp_builtin_value(Preprocessor* pp, PPBuiltin builtin, const PPTo
     uint8_t text[512];
     uint32_t length;
     bool angled;
+    if (builtin == PP_BUILTIN_HAS_INCLUDE_NEXT && pp->include_depth == 0)
+    {
+        pp_diagnose_group(pp, PP_WARNING_INCLUDE_NEXT_OUTSIDE_HEADER, location,
+                          "#include_next in primary source file; will search from start of include path");
+    }
     if ((include || builtin == PP_BUILTIN_HAS_EMBED) && !pp_in_condition(pp))
     {
-        pp_diagnose(pp, PP_SEVERITY_ERROR, location, "%s must be used within a preprocessing directive", include ? "__has_include" : "__has_embed");
+        pp_diagnose(pp, PP_SEVERITY_ERROR, location, "'%s' must be used within a preprocessing directive",
+                    builtin == PP_BUILTIN_HAS_INCLUDE_NEXT ? "__has_include_next" : include ? "__has_include" : "__has_embed");
     }
     else if (builtin == PP_BUILTIN_HAS_EMBED)
     {
@@ -9012,7 +9048,7 @@ static void pp_eval_method_use(Preprocessor* pp, PPToken name)
 // macro's own replacement list puts the `defined` its expansion is evaluated with, but does where any other
 // expansion produced it (an object-like macro's body, a nested expansion, a substituted argument). The body's
 // token starts are searched, so the answer is the same with no history recorded (a deferred unit's first run).
-static __attribute__((noinline, cold)) bool pp_defined_body_token(const Preprocessor* pp, const PPMacro* macro, uint32_t location)
+static __attribute__((noinline, cold)) bool pp_macro_body_token(const Preprocessor* pp, const PPMacro* macro, uint32_t location, IdentId value)
 {
     bool result = false;
     if (macro->data < pp->data_count && location >= macro->base)
@@ -9028,7 +9064,7 @@ static __attribute__((noinline, cold)) bool pp_defined_body_token(const Preproce
             low = before ? middle + 1 : low;
             high = before ? high : middle;
         }
-        result = low < macro->body_end && data->starts[low] == offset && (data->kinds[low] & 0x7F) == C_TOKEN_RAW_IDENTIFIER && data->values[low] == C_NAME_DEFINED;
+        result = low < macro->body_end && data->starts[low] == offset && (data->kinds[low] & 0x7F) == C_TOKEN_RAW_IDENTIFIER && data->values[low] == value;
     }
     return result;
 }
@@ -9165,22 +9201,23 @@ static void pp_expand_builtin(Preprocessor* pp, PPMacroId id, PPToken name, uint
                 bool valid = pp_read_token(pp, &token, &end);
                 const bool parenthesized = valid && token.kind == C_TOKEN_L_PAREN;
                 valid = parenthesized ? pp_read_token(pp, &token, &end) : valid;
-                valid = valid && token.kind == C_TOKEN_RAW_IDENTIFIER;
-                if (valid && token.value == C_NAME_VA_OPT)
+                const bool read = valid;
+                const bool operand = valid && token.kind == C_TOKEN_RAW_IDENTIFIER;
+                if (operand && token.value == C_NAME_VA_OPT)
                 {
                     pp_diagnose_group(pp, PP_WARNING_VARIADIC_MACROS, token.location, "__VA_OPT__ can only appear in the expansion of a variadic macro");
                 }
-                const bool defined = valid && pp_is_defined(pp, token.value);
+                const bool defined = operand && pp_is_defined(pp, token.value);
                 if (defined)
                 {
                     const PPTokens* target = pp_target(pp);
                     pp_defined_answer(pp, token.value, target, target->count);
                 }
                 PPToken close;
-                if (valid && parenthesized)
-                {
-                    valid = pp_read_token(pp, &close, &end) && close.kind == C_TOKEN_R_PAREN;
-                }
+                // The closing paren is consumed even when the operand was no identifier (#4893), so it doesn't
+                // leak into the expression as a stray unbalanced token.
+                const bool closed = !parenthesized || (valid && pp_read_token(pp, &close, &end) && close.kind == C_TOKEN_R_PAREN);
+                valid = operand && closed;
                 if (valid && producer_macro != 0)
                 {
                     // A macro expansion producing `defined` (#4744): clang's -Wexpansion-to-defined, unless the
@@ -9188,7 +9225,7 @@ static void pp_expand_builtin(Preprocessor* pp, PPMacroId id, PPToken name, uint
                     // paste formed this `defined` (its spelling is in the scratch space, as clang's is).
                     const PPMacro* producer = &pp->macros[producer_macro];
                     const bool body_token = (producer->flags & (BUSTER_PP_MACRO_FUNCTION | BUSTER_PP_MACRO_BUILTIN)) == BUSTER_PP_MACRO_FUNCTION &&
-                                            pp_defined_body_token(pp, producer, name.location);
+                                            pp_macro_body_token(pp, producer, name.location, C_NAME_DEFINED);
                     const uint32_t range = pp_find_range(pp, name.location);
                     const bool pasted = range != BUSTER_PP_NONE && pp->ranges[range].file == BUSTER_PP_NONE;
                     if (!body_token && !pasted)
@@ -9198,9 +9235,26 @@ static void pp_expand_builtin(Preprocessor* pp, PPMacroId id, PPToken name, uint
                 }
                 if (!valid)
                 {
-                    pp_diagnose(pp, PP_SEVERITY_ERROR, name.location, "macro name missing or malformed after 'defined'");
+                    // Clang's at the operand, and the expression fails with it (#4893): a clean 0 here would
+                    // still take branches (`!defined()` printing its group), so an unknown token goes out.
+                    if (operand)
+                    {
+                        pp_diagnose(pp, PP_SEVERITY_ERROR, name.location, "macro name missing or malformed after 'defined'");
+                    }
+                    else if (read)
+                    {
+                        pp_diagnose(pp, PP_SEVERITY_ERROR, token.location, "macro name must be an identifier");
+                    }
+                    else
+                    {
+                        pp_diagnose(pp, PP_SEVERITY_ERROR, name.location, "macro name missing or malformed after 'defined'");
+                    }
+                    pp_emit(pp, (PPToken){ .kind = C_TOKEN_UNKNOWN, .flags = (uint8_t)(flags | BUSTER_PP_NO_EXPAND), .value = name.value, .location = name.location, .origin = name.origin });
                 }
-                pp_emit(pp, pp_number_token(pp, defined, flags));
+                else
+                {
+                    pp_emit(pp, pp_number_token(pp, defined, flags));
+                }
             }
             break;
         default:
@@ -9277,6 +9331,37 @@ static void pp_expand_current(Preprocessor* pp)
         if (context->kind == BUSTER_PP_CONTEXT_FILE)
         {
             pp_check_poison(pp, name.value, name.location);
+        }
+        // __VA_OPT__ outside a variadic macro's substitution (#4896): clang's -Wvariadic-macros warning, its
+        // tokens passing through as written. (In a definition pp_define_marked warns; in an argument collected
+        // raw it is never read here; a producing macro's own body token was warned there, not again on rescan.)
+        if (name.value == C_NAME_VA_OPT)
+        {
+            const bool body_token = context->kind == BUSTER_PP_CONTEXT_BUFFER && context->macro != 0 &&
+                                    pp_macro_body_token(pp, &pp->macros[context->macro], name.location, C_NAME_VA_OPT);
+            if (!body_token)
+            {
+                pp_diagnose_group(pp, PP_WARNING_VARIADIC_MACROS, name.location, "__VA_OPT__ can only appear in the expansion of a variadic macro");
+            }
+            context->position += 1;
+            pp_emit(pp, name);
+            return;
+        }
+        // An include-like builtin outside a directive (#4894): clang's error names it quoted (an
+        // include_next in the primary file warns first), and the name goes out as written, its operand
+        // following as ordinary tokens -- expanded, as clang expands it there -- instead of an answer of 0.
+        if ((name.value == C_NAME_HAS_INCLUDE || name.value == C_NAME_HAS_INCLUDE_NEXT || name.value == C_NAME_HAS_EMBED) && !pp_in_condition(pp))
+        {
+            if (name.value == C_NAME_HAS_INCLUDE_NEXT && pp->include_depth == 0)
+            {
+                pp_diagnose_group(pp, PP_WARNING_INCLUDE_NEXT_OUTSIDE_HEADER, name.location,
+                                  "#include_next in primary source file; will search from start of include path");
+            }
+            pp_diagnose(pp, PP_SEVERITY_ERROR, name.location, "'%.*s' must be used within a preprocessing directive",
+                        (int)intern_length(pp->table, name.value), intern_bytes(pp->table, name.value));
+            context->position += 1;
+            pp_emit(pp, name);
+            return;
         }
         else if (context->barrier)
         {
@@ -9484,7 +9569,8 @@ static void pp_step_file(Preprocessor* pp, PPContext* context)
 static void pp_step_buffer(Preprocessor* pp, PPContext* context)
 {
     const uint32_t run_end = pp_step_limit(pp, context->position, context->end);
-    const uint32_t stop = pp_copy_buffer_run_vector(pp, context->tokens, context->position, run_end);
+    const uint32_t stop = pp_copy_buffer_run_vector(pp, context->tokens, context->position, run_end,
+                                                    context->macro != 0 ? &pp->macros[context->macro] : NULL);
     PPTokens* target = pp_target(pp);
     pp_history_copy(pp, target, target->count - (stop - context->position), context->tokens, context->position, stop);
     pp_take_pending_flags(pp, context, stop - context->position);
@@ -10735,6 +10821,11 @@ static void pp_include_file(Preprocessor* pp, PPContext* context, uint8_t kind, 
             }
         }
         pp->diagnostic_origin = diagnosis.origin;
+        if (kind == PP_DIRECTIVE_INCLUDE_NEXT && pp->include_depth == 0)
+        {
+            pp_diagnose_group(pp, PP_WARNING_INCLUDE_NEXT_OUTSIDE_HEADER, location,
+                              "#include_next in primary source file; will search from start of include path");
+        }
         const bool next = kind == PP_DIRECTIVE_INCLUDE_NEXT && pp->include_depth != 0;
         file = pp_find_include(pp, name, length, angled, next, context->file, context->search_index, &found_in, diagnosis.location);
         if (file == BUSTER_PP_NONE && !pp->fatal)
@@ -13431,6 +13522,12 @@ static bool pp_evaluate_value(Preprocessor* pp, const PPTokens* tokens, uint32_t
                     value_count += 1;
                     expect_operand = false;
                 }
+            }
+            else if (kind == C_TOKEN_UNKNOWN && (tokens->flags[i] & BUSTER_PP_NO_EXPAND) != 0)
+            {
+                // A token an expansion already diagnosed (#4893's malformed `defined`): the expression fails
+                // with it, without a second error of the evaluator's own.
+                valid = false;
             }
             else
             {
