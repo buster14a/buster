@@ -2876,11 +2876,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "an __auto_type object named in its own initializer",
     },
     {
-        .name = "__auto_type with two declarators in a statement expression",
-        .source = "long run(long x)\n{\n    long y = ({ __auto_type a = x, b = 2L; a + b; });\n    return y;\n}\n",
-        .reason = "__auto_type with more than one declarator",
-    },
-    {
         .name = "__auto_type without an initializer (clang's error)",
         .source = "long run(long x)\n{\n    __auto_type y;\n    y = x;\n    return y;\n}\n",
         .reason = "where it isn't read ahead",

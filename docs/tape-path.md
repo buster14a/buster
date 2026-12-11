@@ -1944,11 +1944,15 @@ are read, and handed to them by its own token (`c_tape_typeof.c`):
 - **typeof of type names inside a type name** (`typeof(typeof(int))`): the reader leaves at the inner one, which is read
   and recorded first, and the outer type name read again; a chain is read from its innermost out, with a stack of the
   links waiting (`tape_cc_typeof_type_name`), in declarations and in an expression's casts and `sizeof`.
-- **Inside an expression** (a cast's or a compound literal's `(typeof(`, `sizeof(typeof(` and `_Alignof(typeof(`, and
-  a statement expression's `__auto_type`), a frame of the engine (`TAPE_OP_PAREN`, token `TAPE_KW_AUTO_TYPE`) reads
-  the operand. At its `)` (an initializer's `;`) the type is recorded and the engine goes back to the construct's first
-  token, which it reads again with the type known; the tokens from there are held while the frame is open
-  (`TapeCC.hold`), so a window that ends inside the operand keeps them (`tests/tape/typeof/long-operands.c`).
+- **Inside an expression** (a cast's or a compound literal's `(typeof(`, `sizeof(typeof(` and `_Alignof(typeof(`),
+  a frame of the engine (`TAPE_OP_PAREN`, token `TAPE_KW_AUTO_TYPE`) reads the operand. At its `)` the type is
+  recorded and the engine goes back to the construct's first token, which it reads again with the type known; the
+  tokens from there are held while the frame is open (`TapeCC.hold`), so a window that ends inside the operand
+  keeps them (`tests/tape/typeof/long-operands.c`). A statement expression's `typeof` or `__auto_type` declaration
+  has no frame: past the tokens `tape_cc_typeof_lead` takes before it (whose parentheses a frame's two-bit offset
+  cannot hold), every declarator's initializer (or the `typeof` operand) is read ahead whole by
+  `tape_cc_typeof_open` and the statement read again from its first token with the type known
+  (`tests/tape/typeof/statement-leads.c`, #4622).
 - **The common paths don't pay** (G2): a declaration whose specifiers take the slow reader tests one reason, a cast
   and `sizeof(type)` compare the first token of their type name, and the family's functions are `noinline` and
   `cold`. Both matter: a first version that looked ahead of every declaration starting with a storage class or a
@@ -1968,8 +1972,8 @@ are read, and handed to them by its own token (`c_tape_typeof.c`):
   first two tokens), inside a `typeof`'s type name in an
   expression's frame (`(typeof(typeof(e)*))`), or inside a declaration's specifiers whose record or enum was declared
   before its definition (its tag isn't the failed read's to unbind); `__auto_type` without an initializer, after
-  `_Atomic` (#4246), with a nullability qualifier (which the path doesn't read anywhere), with more than one declarator
-  in a statement expression, or whose later declarator's initializer names an earlier one; a comma operator in a
+  `_Atomic` (#4246), with a nullability qualifier (which the path doesn't read anywhere), or whose later
+  declarator's initializer names an earlier one; a comma operator in a
   frame's `typeof` operand; and clang's errors: a bit-field's `typeof` or `__auto_type`, an `__auto_type` object named
   in its own initializer, declarators that deduce other types, a pointer declarator over an initializer that isn't a
   pointer, a `typeof` type name whose pointer is const itself (a handle can't say so), and a `mode` or `vector_size`

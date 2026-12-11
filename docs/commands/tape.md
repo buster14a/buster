@@ -501,6 +501,8 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   `TAPE_KW_RESERVED`, is a hundred reserved words'), with const pointers and a function-pointer declarator (#4622; the
   read-ahead scan takes one before the name only, the declarator loops skip it only after `__auto_type` itself, and
   a non-pointer deduced type leaves).
+  `tests/tape/typeof/statement-leads.c` has a statement expression's `__auto_type` and `typeof` of an expression
+  after an attribute, `_Alignas`, qualifiers, storage and `__extension__`, several declarators among them (#4622).
   Six are `long double` (`c_tape_f80.c`): arithmetic with constants in
   every form (a zero, a one and a negative zero, which load differently, a
   subnormal, the largest, hexadecimal, folded ones and folded NaNs);
