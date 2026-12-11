@@ -1213,12 +1213,13 @@ driver as a process, in a directory of its own:
   standard error is each unit's alone, in the command line's order; `-c`
   writes the objects of the units without errors only, and the link writes
   nothing.
-- **Fatal prefix (#153):** a slow earlier warning, two fatal units and a later
-  warning, whose source sizes put the later fatal ahead of the earlier one in
-  work order. With a missing nested include and with `-Wfatal-errors`, both
-  paths at 1/2/3/8 lanes, changed IDs and poisoned arenas must reproduce only
-  the first two units' standalone diagnostic groups, notes and summary, for
-  syntax checking, objects and linking. Multi-input `-E` is sequential; its
+- **Fatal units (#153, #4744):** a slow earlier warning, two fatal units and a
+  later warning, whose source sizes put the later fatal ahead of the earlier
+  one in work order. With a missing nested include and with `-Wfatal-errors`,
+  both paths at 1/2/3/8 lanes, changed IDs and poisoned arenas must reproduce
+  every unit's standalone diagnostic groups, notes and summary in input
+  order — as clang prints every file's, a fatal in one unit ends no later
+  unit's diagnostics — for syntax checking, objects and linking. Multi-input `-E` is sequential; its
   text and diagnostics, with and without markers and through both kernels,
   must equal the valid units' standalone bytes concatenated in input order,
   with no macro state leaking between them.

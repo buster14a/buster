@@ -3223,22 +3223,23 @@ static int check_driver_units_once(const CheckDriverCommand* command, char** inp
             lane_restore(caller);
             lanes->active = active;
             check_clock_mark(stage_clock, CHECK_STAGE_LANES);
-            // All jobs have finished: publish input order's prefix through its first fatal, including that unit's notes
-            // and summary. A later job's fatal cannot cancel an earlier job. Release every buffer even past the cutoff.
+            // All jobs have finished: publish every unit's diagnostics in input order, its notes and summary
+            // included, as clang prints every file's (#4744): a fatal in one unit (a missing include) ends no
+            // later unit's diagnostics. Release every buffer.
             result = 0;
-            bool stopped = false;
             for (uint32_t u = 0; u < count; u += 1)
             {
-                // (Not again where the command runs a second time, after the tape path's objects' link failed.)
-                if (!stopped && units[u].diagnostic_bytes != 0 && !command->units_quiet)
+                // (Not again where the command runs a second time, after the tape path's objects' link failed:
+                // those buffers are gone, so nothing is left to publish.)
+                if (units[u].diagnostic_bytes != 0 && !command->units_quiet)
                 {
                     result = fwrite(units[u].diagnostics, 1, units[u].diagnostic_bytes, stderr) == units[u].diagnostic_bytes ? result : 1;
                 }
-                if (!stopped && units[u].unbuffered && !command->units_quiet)
+                if (units[u].unbuffered && !command->units_quiet)
                 {
                     fprintf(stderr, "fatal error: %s: can't buffer its diagnostics\n", units[u].path);
+                    result = 1;
                 }
-                stopped |= units[u].fatal || units[u].unbuffered;
                 free(units[u].diagnostics);
                 units[u].diagnostics = NULL;
                 result = units[u].status != 0 ? 1 : result;

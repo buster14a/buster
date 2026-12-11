@@ -352,13 +352,12 @@ struct FrontIncludeEntry
     uint32_t directory;    // the search directory that found it, or UINT32_MAX (the includer's, or an absolute name)
 };
 
-// -MD and its kin (#3820): a file the unit read, by its device and inode (four to a vector), and its record: the first
-// path that read it and whether every reading of it was a system header's.
+// -MD and its kin (#3820): a file the unit read, by its prerequisite spelling (four to a vector), and its record:
+// the first path that read it and whether every reading of it was a system header's.
 typedef struct FrontDependencyId FrontDependencyId;
 struct FrontDependencyId
 {
-    uint64_t device;
-    uint64_t inode;
+    uint64_t hash; // Of the record's prerequisite spelling (#4744), leading "./" dropped.
 };
 
 // #pragma once (#4381): the files with it, by their device and inode, an open-addressing table with linear probing. The
@@ -12391,25 +12390,57 @@ static inline void front_identify(TapeFront* F, uint32_t info_index, const struc
     info->identified = 1;
 }
 
-// A file's device and inode as a hash of its record's index. Records are unique by them, so the table probes to the
-// one record or an empty slot.
-static inline uint64_t front_dependency_hash(uint64_t device, uint64_t inode)
+// A prerequisite spelling's span and hash (#4744): leading "./" components dropped, as clang's prerequisite and
+// tape_front_dependencies drop them; interior components (inc/./b.h, sub/../inc/b.h) stay, so each spelling a
+// file is reached by is its own record. Records are unique by the span, so the table probes to the one record or
+// an empty slot.
+static inline void front_dependency_span(const uint8_t* path, uint32_t length, const uint8_t** span, uint32_t* span_length)
 {
-    const uint64_t mixed = (inode ^ (device * UINT64_C(0x9e3779b97f4a7c15))) * UINT64_C(0xd6e8feb86659fd93);
-    return mixed ^ (mixed >> 32);
+    while (length >= 2u && path[0] == '.' && path[1] == '/')
+    {
+        path += 2;
+        length -= 2u;
+    }
+    *span = path;
+    *span_length = length;
 }
 
-// The record (+ 1) of the file by its device and inode, or 0.
-static uint32_t front_dependency_find(TapeFront* F, uint64_t device, uint64_t inode)
+static inline uint64_t front_dependency_hash(const uint8_t* path, uint32_t length)
+{
+    const uint8_t* span = NULL;
+    uint32_t span_length = 0;
+    front_dependency_span(path, length, &span, &span_length);
+    uint64_t hash = UINT64_C(0xcbf29ce484222325);
+    for (uint32_t i = 0; i < span_length; i += 1)
+    {
+        hash ^= span[i];
+        hash *= UINT64_C(0x100000001b3);
+    }
+    return hash ^ (hash >> 32);
+}
+
+static inline bool front_dependency_path_eq(const uint8_t* a, uint32_t a_length, const uint8_t* b, uint32_t b_length)
+{
+    const uint8_t* a_span = NULL;
+    const uint8_t* b_span = NULL;
+    uint32_t a_span_length = 0;
+    uint32_t b_span_length = 0;
+    front_dependency_span(a, a_length, &a_span, &a_span_length);
+    front_dependency_span(b, b_length, &b_span, &b_span_length);
+    return a_span_length == b_span_length && memcmp(a_span, b_span, a_span_length) == 0;
+}
+
+// The record (+ 1) of the file by its prerequisite spelling (`path` in the names, of `length`), or 0.
+static uint32_t front_dependency_find(TapeFront* F, uint32_t path, uint32_t length)
 {
     uint32_t record = 0;
     if (F->dependency_table_capacity != 0)
     {
-        uint32_t at = (uint32_t)front_dependency_hash(device, inode) & (F->dependency_table_capacity - 1u);
+        uint32_t at = (uint32_t)front_dependency_hash(F->names + path, length) & (F->dependency_table_capacity - 1u);
         while (record == 0 && F->dependency_table[at] != 0)
         {
-            const FrontDependencyId* const id = F->dependency_ids + (F->dependency_table[at] - 1u);
-            if (id->device == device && id->inode == inode)
+            const FrontDependency* const dependency = F->dependencies + (F->dependency_table[at] - 1u);
+            if (front_dependency_path_eq(F->names + path, length, F->names + dependency->path, dependency->length))
             {
                 record = F->dependency_table[at];
             }
@@ -12426,7 +12457,7 @@ static uint32_t front_dependency_find(TapeFront* F, uint64_t device, uint64_t in
 static void front_dependency_table_put(TapeFront* F, uint32_t record)
 {
     const FrontDependencyId* const id = F->dependency_ids + (record - 1u);
-    uint32_t at = (uint32_t)front_dependency_hash(id->device, id->inode) & (F->dependency_table_capacity - 1u);
+    uint32_t at = (uint32_t)id->hash & (F->dependency_table_capacity - 1u);
     while (F->dependency_table[at] != 0)
     {
         at = (at + 1u) & (F->dependency_table_capacity - 1u);
@@ -12466,8 +12497,9 @@ static bool front_dependency_table_add(TapeFront* F, uint32_t record)
 }
 
 // -MD and its kin (#3820): a reading of the file `info_index`, as a system header's or not, as the full pipeline's
-// pp_dependency_observe and clang have it: a new record under this path, or the file's by its device and inode, which a
-// reading as a user file's makes a user file's. (#pragma GCC system_header marks what the file reads after it, not a
+// pp_dependency_observe and clang have it: a new record under this path, or the file's by this prerequisite
+// spelling (#4744: each spelling a file is reached by is its own record, as clang lists them), which a reading
+// as a user file's makes a user file's. (#pragma GCC system_header marks what the file reads after it, not a
 // later reading of the file: clang lists one a user file reads again, where the direct path didn't.) Returns the
 // record + 1; a file that can't be identified leaves.
 static __attribute__((cold, noinline)) uint32_t front_dependency_observe(TapeFront* F, uint32_t info_index, bool system)
@@ -12483,12 +12515,12 @@ static __attribute__((cold, noinline)) uint32_t front_dependency_observe(TapeFro
         }
         if (info->identified != 0)
         {
-            record = front_dependency_find(F, info->device, info->inode);
+            record = front_dependency_find(F, info->path, info->path_length);
             const uint32_t count = F->dependency_count;
             if (record == 0 && front_reserve(F, &F->dependency_ids, &F->dependency_id_capacity, count, (uint64_t)count + 1u, sizeof(FrontDependencyId), 0) &&
                 front_reserve(F, &F->dependencies, &F->dependency_capacity, count, (uint64_t)count + 1u, sizeof(FrontDependency), 0))
             {
-                F->dependency_ids[count] = (FrontDependencyId){ .device = info->device, .inode = info->inode };
+                F->dependency_ids[count] = (FrontDependencyId){ .hash = front_dependency_hash(F->names + info->path, info->path_length) };
                 F->dependencies[count] = (FrontDependency){ .path = info->path, .length = info->path_length, .system = 1 };
                 F->dependency_count = count + 1u;
                 record = count + 1u;
