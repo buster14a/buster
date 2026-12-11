@@ -78,7 +78,7 @@ static const CallGraphAllowed call_graph_allowed[] = {
     // through the expression reader, whose typeof and _Generic association types read ahead again
     // (tape_cc_typeof_generic_type): one level per such nesting in the source, capped at 24 in
     // tape_cc_typeof_ahead, where the unit leaves.
-    { .functions = BUSTER_S8_INIT("tape_cc_expr tape_cc_special tape_cc_typeof_ahead tape_cc_typeof_generic_type") },
+    { .functions = BUSTER_S8_INIT("tape_cc_expr tape_cc_generic_select tape_cc_special tape_cc_typeof_ahead tape_cc_typeof_generic_type") },
 };
 
 typedef struct CallGraphInput CallGraphInput;
