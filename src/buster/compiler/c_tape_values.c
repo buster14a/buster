@@ -2606,8 +2606,29 @@ static __attribute__((noinline)) void tape_cc_bitfield_store128(TapeCC* cc, Tape
         tape_x_rr(cc, 0x21 | BUSTER_TAPE_X_W, scratch, TAPE_R11);
     }
     tape_cc_bitfield_pair_shl(cc, value_low, value_high, offset);
-    tape_x_rr(cc, 0x09 | BUSTER_TAPE_X_W, value_low, unit_low);
-    tape_x_rr(cc, 0x09 | BUSTER_TAPE_X_W, value_high, TAPE_R11);
+    // The shifted value's bits past the field's top are the neighbours' bits in the unit, not the field's: mask
+    // them off before the merge, as the width mask above cleared the field's own bits for their arrival. A half
+    // the field covers whole was not cleared above, so its value replaces the unit's half there, never ORs into it.
+    if (mask_low != UINT64_MAX)
+    {
+        tape_x_mov_ri(cc, scratch, (int64_t)mask_low, true);
+        tape_x_rr(cc, 0x21 | BUSTER_TAPE_X_W, scratch, value_low);
+        tape_x_rr(cc, 0x09 | BUSTER_TAPE_X_W, value_low, unit_low);
+    }
+    else
+    {
+        tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, unit_low, value_low);
+    }
+    if (mask_high != UINT64_MAX)
+    {
+        tape_x_mov_ri(cc, scratch, (int64_t)mask_high, true);
+        tape_x_rr(cc, 0x21 | BUSTER_TAPE_X_W, scratch, value_high);
+        tape_x_rr(cc, 0x09 | BUSTER_TAPE_X_W, value_high, TAPE_R11);
+    }
+    else
+    {
+        tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, value_high);
+    }
     if (span >= 8u)
     {
         tape_cc_bitfield_store_bytes(cc, target, 8, unit_low);
