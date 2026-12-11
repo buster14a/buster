@@ -379,7 +379,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 224 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 332 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -470,6 +470,11 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   `tests/tape/typeof/qualified-casts.c` has a `typeof` of an expression after `const`, `volatile` or both in a cast, a
   compound literal, `sizeof` and `_Alignof` (#4622, `tape_cc_typeof_qualified`: as many qualifiers as the frame's
   offset holds, two in a cast and one in `sizeof`; a longer run leaves as before).
+  `tests/tape/typeof/parameters.c` and `generic.c` have a `typeof` of an expression in a parameter's type (in
+  definitions and declarations, a pointer's, a qualified one's, several in one list, a nested function pointer's,
+  a typedef's function type, chains, an unnamed parameter) and in `_Generic` associations' types (#4622,
+  `tape_cc_typeof_retry_declarator`, `tape_cc_typeof_generic_type`; a parameter's `typeof` naming an earlier
+  parameter leaves, `tape_cc_typeof_param_named`).
   `tests/tape/typeof/nullability.c` has nullability qualifiers after `__auto_type`, bare and after its pointer, in all
   three spellings (`_Nullable`, `_Nonnull`, `_Null_unspecified`, matched by ident spelling: their kind,
   `TAPE_KW_RESERVED`, is a hundred reserved words'), with const pointers and a function-pointer declarator (#4622; the
@@ -1236,7 +1241,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 932 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 934 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`) compiles every C file
@@ -1247,7 +1252,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write printing what the full pipeline prints; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 0 and 933 (713 until #4352's unit, which joins the tests/ tree, took 1; 567 until #3817's cleanup attribute and late builtins took 33, 600 until #4248's
+  files") holds `tests/` at 0 and 935 (713 until #4352's unit, which joins the tests/ tree, took 1; 567 until #3817's cleanup attribute and late builtins took 33, 600 until #4248's
   pragmas and the fixtures merged meanwhile took 39, 639 until #4248's pack, eval_method, `__builtin_constant_p` and
   weak alias forms took 12, 651 before #4403's two said units, 653 until #4383, whose catalog's silent library
   declarations it took with the units written since, 673 until the units written since then took 33, 706 until #4351's
@@ -1257,7 +1262,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   engine took one and its fixture `tests/tape/type-constants/engine.c` one, 741 when its variable length arrays took
   13 and their fixture `tests/tape/variable-length-arrays/scopes.c` one, 783 when #4249's `typeof` and
   `__auto_type` took the rest, 36 of the units its inventory counted and its 4 `tests/tape/typeof/` fixtures among them,
-  and 932 now, with the batch merged after it: #4572's inline assembly, #4567's builtins, #4583's options and #4250's `-W` options stack, whose 47 `tests/tape/wall/` and `tests/tape/extra/` units say nothing without -Wall or -Wextra; 933 with #4622's nullability fixture `tests/tape/typeof/nullability.c`) and c-testsuite's programs at 0 and 198 (197 until #4244's variable length arrays took `00207.c`): since step 1's checks
+  and 935 now (932 until the type-name VLAs of #4244 took 2 and #4622's nullability fixture `tests/tape/typeof/nullability.c` 1; with the batch merged after it: #4572's inline assembly, #4567's builtins, #4583's options and #4250's `-W` options stack, whose 47 `tests/tape/wall/` and `tests/tape/extra/` units say nothing without -Wall or -Wextra) and c-testsuite's programs at 0 and 198 (197 until #4244's variable length arrays took `00207.c`): since step 1's checks
   (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
@@ -1520,16 +1525,24 @@ slot of the block (still no call from types into the engine):
   the unit leaves, and so do a case label in one's scope, labels as values and a computed goto.
 - A parameter's outermost `[n]`, `[static n]`, is its pointer's: taken where the size names only objects, constants
   and the parameters before it, with arithmetic (nothing evaluated for its effects).
-- **Still left:** a size in a type name (`sizeof(int[n])`), a pointer to a variable array (`int (*p)[n]`, which needs a
-  stride known at run time), a variable array as an element (`int a[n][m]`'s `[m]`), one in a statement expression or a
-  for statement's first clause, an initializer (C23's `= {}` among them), a goto that leaves or enters one's scope, and
-  an aligned or register one. musl's `if_nameindex.c` (`sizeof(T[n])`) and `lsearch.c` (`char (*p)[width]`) leave for
-  the first two.
+- A size in a type name is evaluated where the engine reads it, by a frame of its own as `sizeof(int[n])`'s is
+  (#4641): `sizeof(int (*)[n])` and `_Alignof(int[n])` read the length in code that isn't kept (clang evaluates
+  neither), a cast `(int (*)[n])x` evaluates it live into a slot and strides by it, and `sizeof(*p)` / `sizeof(p[i])`
+  of a pointer to a variable array reads the slot where its operand had no call or volatile read. Walking such a
+  pointer (`p + i`, `p - q`, `p[i]`, `++`) strides by the slot throughout.
+- **Still left:** a variable array as an element (`int a[n][m]`'s `[m]`, a 2D pointer to one, a 2D type name), one in a
+  statement expression or a for statement's first clause, an initializer (C23's `= {}` among them), a goto that leaves
+  or enters one's scope, an aligned or register one, a pointer to one as a parameter, a cast to one inside a `sizeof`
+  operand, and a compound literal of one. musl's `if_nameindex.c` (`sizeof(T[n])`) and `lsearch.c`
+  (`char (*p)[width]`) take.
 
 `tests/tape/variable-length-arrays/scopes.c` (its result clang's at `-O0`, `-O2 -fwrapv` and under UBSan and ASan)
 runs blocks in loops with `break`, `continue` and a switch, stack arguments beside them, a thousand turns of a 64 KB
 array that would pass the stack's 8 MB if `continue` didn't give it back, a typedef evaluated once, parameters and
-gotos; eleven refusals hold the rest.
+gotos; eleven refusals hold the rest. `tests/tape/variable-length-arrays/type-names.c` runs the type names'
+lengths (evaluated and not), casts to a pointer to a variable array, and walking one; four refusals beside those
+(`sizeof(*p++)`, a cast inside a `sizeof` operand, a parameter's pointer to one, a compound literal of one) hold
+what still leaves.
 
 ## Strictness (#3820)
 

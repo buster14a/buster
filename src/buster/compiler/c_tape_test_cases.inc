@@ -7820,6 +7820,20 @@
         .loud = true,
     },
     {
+        .name = "typeof of an expression in a parameter's type: definitions and declarations, pointers, qualifiers, several in one list, a nested function pointer's, a typedef's function type, chains and an unnamed parameter (#4622)",
+        .argument = 5,
+        .expected = 113931,
+        .source_path = "tests/tape/typeof/parameters.c",
+        .loud = true,
+    },
+    {
+        .name = "typeof of an expression and of a chain of type names in _Generic associations' types, pointers among them (#4622)",
+        .argument = 5,
+        .expected = 237951,
+        .source_path = "tests/tape/typeof/generic.c",
+        .loud = true,
+    },
+    {
         .name = "nullability qualifiers after __auto_type, bare and after its pointer, in all three spellings, with const pointers and a function-pointer declarator (#4622)",
         .argument = 5,
         .expected = 1255,
@@ -7849,6 +7863,13 @@
         .argument = 5,
         .expected = 1880224820,
         .source_path = "tests/tape/variable-length-arrays/scopes.c",
+        .loud = true,
+    },
+    {
+        .name = "type names' variable length arrays and pointers to them: evaluation, runtime stride, sizeof of a dereference (#4244)",
+        .argument = 5,
+        .expected = 609,
+        .source_path = "tests/tape/variable-length-arrays/type-names.c",
         .loud = true,
     },
     {
