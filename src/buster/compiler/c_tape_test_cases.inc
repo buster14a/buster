@@ -7820,6 +7820,20 @@
         .loud = true,
     },
     {
+        .name = "typeof of an expression in a parameter's type: definitions and declarations, pointers, qualifiers, several in one list, a nested function pointer's, a typedef's function type, chains and an unnamed parameter (#4622)",
+        .argument = 5,
+        .expected = 113931,
+        .source_path = "tests/tape/typeof/parameters.c",
+        .loud = true,
+    },
+    {
+        .name = "typeof of an expression and of a chain of type names in _Generic associations' types, pointers among them (#4622)",
+        .argument = 5,
+        .expected = 237951,
+        .source_path = "tests/tape/typeof/generic.c",
+        .loud = true,
+    },
+    {
         .name = "nullability qualifiers after __auto_type, bare and after its pointer, in all three spellings, with const pointers and a function-pointer declarator (#4622)",
         .argument = 5,
         .expected = 1255,

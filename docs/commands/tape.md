@@ -379,7 +379,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 224 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 332 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -470,6 +470,11 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   `tests/tape/typeof/qualified-casts.c` has a `typeof` of an expression after `const`, `volatile` or both in a cast, a
   compound literal, `sizeof` and `_Alignof` (#4622, `tape_cc_typeof_qualified`: as many qualifiers as the frame's
   offset holds, two in a cast and one in `sizeof`; a longer run leaves as before).
+  `tests/tape/typeof/parameters.c` and `generic.c` have a `typeof` of an expression in a parameter's type (in
+  definitions and declarations, a pointer's, a qualified one's, several in one list, a nested function pointer's,
+  a typedef's function type, chains, an unnamed parameter) and in `_Generic` associations' types (#4622,
+  `tape_cc_typeof_retry_declarator`, `tape_cc_typeof_generic_type`; a parameter's `typeof` naming an earlier
+  parameter leaves, `tape_cc_typeof_param_named`).
   `tests/tape/typeof/nullability.c` has nullability qualifiers after `__auto_type`, bare and after its pointer, in all
   three spellings (`_Nullable`, `_Nonnull`, `_Null_unspecified`, matched by ident spelling: their kind,
   `TAPE_KW_RESERVED`, is a hundred reserved words'), with const pointers and a function-pointer declarator (#4622; the

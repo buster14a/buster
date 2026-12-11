@@ -3672,7 +3672,7 @@ typedef enum TapeSpecStep
 
 static __attribute__((noinline, cold)) TapeSpecStep tape_cc_typeof_specifier(TapeCC* cc, TapeSpec* spec, uint32_t kind);
 // The reason it leaves with where the type isn't known: tape_cc_declaration reads it ahead and goes on (c_tape_typeof.c).
-static const char tape_cc_typeof_wanted[] = "typeof of an expression, or __auto_type, where it isn't read ahead (a parameter's or a member's type, a cast's after other specifiers, no initializer)";
+static const char tape_cc_typeof_wanted[] = "typeof of an expression, or __auto_type, where it isn't read ahead (a cast's after other specifiers, no initializer)";
 
 // One specifier token, taken into `spec`. An attribute list is left to the caller: a type name inside a constant
 // has none, which keeps the constants an attribute reads from coming back here.
@@ -5530,6 +5530,17 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
     memset(&frames[0], 0, sizeof(frames[0]));
     frames[0].base = base;
     frames[0].level_count = 1;
+    // What this read stages, put back where it leaves at a typeof in a parameter's type (tape_cc_typeof_wanted):
+    // the declarator is read again once its type is known (c_tape_typeof.c, #4622). The parameters' marks
+    // (cc->const_params and its kin) only gain bits, which the second read sets again.
+    const uint32_t saved_params = cc->param_count;
+    const uint32_t saved_lists = cc->param_lists;
+    const uint32_t saved_pending = cc->const_pending;
+    const uint32_t saved_pending_start = cc->const_pending_start;
+    const uint32_t saved_pending_outer = cc->const_pending_outer;
+    const uint32_t saved_pending_held = cc->const_pending_held;
+    const uint32_t* const saved_vla_names = cc->vla_names;
+    const uint32_t saved_vla_count = cc->vla_name_count;
 #if BUSTER_TAPE_DWARF
     frames[0].dbase = dbase;
 #endif
@@ -6114,6 +6125,17 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                 depth -= 1;
             }
         }
+    }
+    if (__builtin_expect(cc->bail == tape_cc_typeof_wanted, 0))
+    {
+        cc->param_count = saved_params;
+        cc->param_lists = saved_lists;
+        cc->const_pending = (uint8_t)saved_pending;
+        cc->const_pending_start = saved_pending_start;
+        cc->const_pending_outer = saved_pending_outer;
+        cc->const_pending_held = saved_pending_held;
+        cc->vla_names = saved_vla_names;
+        cc->vla_name_count = saved_vla_count;
     }
 #if BUSTER_TAPE_DWARF
     dw->spec_type = spec_type;
