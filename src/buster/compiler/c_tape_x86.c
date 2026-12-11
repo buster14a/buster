@@ -327,6 +327,7 @@ struct TapeDeferred
     uint32_t name_count;
     uint32_t compiled;
     uint32_t fp;               // the floating-point pragmas' state at its definition (BUSTER_TAPE_FP_SLOT's)
+    uint32_t text_section;     // and #pragma clang section's text there (TapeCC.text_section, #4252)
 };
 
 typedef struct TapeType TapeType;
@@ -424,6 +425,13 @@ typedef enum TapeValueKind
 // a register's value has; a load clears it.
 #define BUSTER_TAPE_VALUE_KNOWN 0x40u
 
+// A register or element value made from a const object's read by an operator, a cast's operand aside (#4584): clang
+// folds such a value in an implicit conversion's check where its initializer is known, and the path leaves for a
+// narrowing conversion of it (tape_cc_conversion_check). The bit is BUSTER_TAPE_VALUE_OWN_CONST's, which only an
+// object's place carries (a register or indirect value is no place here, and a load sets flags anew); a conditional's
+// result carries its arms' summary in the bits below it instead (BUSTER_TAPE_CONST_DERIVED there).
+#define BUSTER_TAPE_VALUE_CONST_DERIVED 0x80u
+
 // An assignment's memory result was already written (#4196), so discarding it must not introduce a volatile load.
 // Actual volatile destinations keep their converted result separately (#4280); a nonvolatile destination can still
 // carry this mark when its pointed-to type is volatile. The bit is BUSTER_TAPE_VALUE_WIDE_POOL's, which a constant
@@ -454,8 +462,30 @@ typedef enum TapeValueKind
 #define BUSTER_TAPE_LOCAL_CONST_KNOWN 8u
 #define BUSTER_TAPE_LOCAL_PARAM 16u
 // ... and one whose initializer stored a constant (`const int c = 5;`), which clang folds where a logical operator's
-// operand is checked (-Wconstant-logical-operand, #4730).
+// operand is checked (-Wconstant-logical-operand, #4730) and in expressions generally (#4584, whose name it also
+// carries below: one fact, one bit).
 #define BUSTER_TAPE_LOCAL_CONST_FOLDED 32u
+#define BUSTER_TAPE_LOCAL_CONST_VALUE BUSTER_TAPE_LOCAL_CONST_FOLDED
+
+// A const local with an initializer, as clang's -Wconstant-conversion folds a read of it (#4252, TapeCC.const_locals):
+// its place (`reg`, `disp`: a home or rbp, and its slot), what clang makes of its initializer, and a constant's value
+// in the local's own class. A function's are noted at their declarations (tape_cc_const_local_note) and looked up,
+// the newest first, where a narrowing reads one (tape_cc_const_local_find), so that a slot another scope reuses never
+// gives the older local's note. Past BUSTER_TAPE_CONST_LOCALS a function's later ones are unknown.
+typedef struct TapeConstLocal TapeConstLocal;
+struct TapeConstLocal
+{
+    int64_t value;
+    int32_t disp;
+    uint32_t size;             // its bytes: a member's or an element's read, inside them, is the local's
+    uint8_t reg;
+    uint8_t state;             // BUSTER_TAPE_CONST_LOCAL_*
+};
+
+#define BUSTER_TAPE_CONST_LOCALS 64u
+#define BUSTER_TAPE_CONST_LOCAL_UNKNOWN 0u   // clang may fold it, to a value the path doesn't know: a narrowing read leaves
+#define BUSTER_TAPE_CONST_LOCAL_VALUE 1u     // its initializer was a constant, `value`
+#define BUSTER_TAPE_CONST_LOCAL_RUNTIME 2u   // clang can't fold its initializer: a read is never a constant to clang
 
 typedef struct TapeValue TapeValue;
 struct TapeValue
@@ -523,6 +553,7 @@ struct TapePlaced
     uint32_t no_builtin;       // 1: the function's definition has clang's no_builtin attribute
     uint32_t align;            // 0, or a function's aligned attribute past 16: where its code starts
     uint32_t preserve_most;    // 1: a function of clang's preserve_most convention (#4252, tape_cc_preserve_begin)
+    uint32_t naked;            // 1: a naked function (#4252, tape_cc_naked_begin)
 };
 typedef struct TapePlaced TapePlaced;
 
@@ -539,6 +570,9 @@ struct TapeRareAttributes
     uint32_t no_builtin;       // 1 where clang's no_builtin attribute is (#4252)
     uint32_t unused;           // 1 where the unused attribute is: the -Wall variants' alone keep it (#4673)
     uint32_t preserve_most;    // 1 where clang's preserve_most attribute is (#4252)
+    uint32_t naked;            // 1 where the naked attribute is (#4252)
+    uint32_t diagnose;         // 1 where the error or warning attribute is (#4744): its calls leave
+    uint32_t sentinel;         // 1 where a sentinel attribute is (#4744: its variadic subject is asked later)
 };
 typedef struct TapeRareAttributes TapeRareAttributes;
 
@@ -667,7 +701,8 @@ struct TapeAsmLocal
 typedef struct TapeCase TapeCase;
 struct TapeCase
 {
-    int64_t value;
+    int64_t value;             // the case value's low half (a 128-bit switch's: value_high its high one)
+    int64_t value_high;
     uint32_t offset;
     uint32_t pad;
 };
@@ -857,12 +892,16 @@ struct TapeCC
     uint8_t array_declaration; // a declaration's own declarator is being read (1: decl, 2: sizeof type-name)
     uint8_t array_suffix;
     uint8_t const_pending;
+    uint8_t const_depth;       // tape_cc_const_fold's nesting (a _Generic's arm, a type name's array size in sizeof's)
     // The size tape_cc_const_resolve reads by the engine, which must be an integer constant expression: 1 where the
     // array can't be variable, 2 where it can (tape_cc_const_skipped).
     uint8_t const_ice;
     // A pointer cast that size evaluated (#4714): no integer constant expression, though its value may fold to one.
     uint8_t const_pointer_cast;
     uint8_t sizeof_vla_active;
+    // Reads of still-unset locals in unevaluated operands (tape_wall_used): an indirect variable array's sizeof
+    // evaluates its operand after all where the full pipeline warns, so its close reads the count's change.
+    uint32_t unevaluated_unset_reads;
     uint32_t const_pending_start;
     uint32_t const_pending_outer;
     uint32_t const_pending_held;
@@ -981,7 +1020,7 @@ struct TapeCC
     TapeCase* cases;           // the open switches' cases, innermost last
     uint32_t case_count;
     uint32_t case_capacity;
-    uint64_t* case_keys;       // two scratch columns for sorting a completed switch's values
+    uint64_t* case_keys;       // four scratch columns (two halves, from and to) for sorting a completed switch's values
     uint64_t* enum_keys;       // two scratch columns for an enum switch's -Wswitch check (tape_cc_switch_enum_check)
 
     TapeF80* f80_values;       // the long double constants: a constant value's imm is its index here (c_tape_f80.c)
@@ -1114,6 +1153,7 @@ struct TapeCC
     uint32_t unevaluated;      // sizeof's, _Alignof's or a _Generic's controlling operands open: an assignment, ++ or --
                                // there is -Wunevaluated-expression's (#3820)
     uint32_t typeof_unevaluated; // ... of those, typeof's operands (c_tape_typeof.c), whose effects clang doesn't question
+    uint32_t typeof_ahead_depth; // tape_cc_typeof_ahead re-entering through an expression's typeof or _Generic association type: capped (24)
     // 1-entry cached pre-decoded flat-struct layout for tape_cc_init_struct_rows (#3743).
     uint32_t row_cache_type;
     uint32_t row_cache_mcount;
@@ -1132,8 +1172,11 @@ struct TapeCC
     // Where a call's comma looks further (tape_expr_comma): at the value stack's end, or lower while a __builtin_expect's
     // first argument is being read, whose comma opens the second (tape_cc_argument_watch).
     TapeValue* argument_limit;
-    uint32_t init_zero;        // the last automatic scalar's initializer stored the constant 0 (#3820, tape_cc_const_zero)
     uint32_t init_runtime;     // an automatic object's initializer stored a value that isn't a constant
+    // The last automatic scalar's initializer's value and type, as tape_cc_init_store stored it: a constant's where
+    // init_runtime is clear (the constant 0 for tape_cc_const_zero, #3820; a const local's value, #4252).
+    uint32_t init_type;
+    int64_t init_imm;
     uint64_t* init_spans;      // initializer walks' logs, [start, end) bit pairs (TapeInitTrack, tape_cc_init_log),
     uint8_t* init_kinds;       // and each entry's kind (BUSTER_TAPE_INIT_*)
     uint32_t init_span_count;
@@ -1155,6 +1198,9 @@ struct TapeCC
                                      // binding order, with repeats; an entry may be stale (a later bind or scope close changed it), so the
                                      // scans re-read each binding. The fortify check scans these, not every identifier
     uint32_t frame_count;            // the entries of frame_idents used
+    // The function's const locals noted (TapeCC.const_locals, #4252), BUSTER_TAPE_CONST_LOCALS + 1 once they overflowed:
+    // beside frame_count, whose reset at the function's start it shares (one store).
+    uint32_t const_local_count;
     uint32_t frame_capacity;         // frame_idents' capacity (the identifier capacity: a function's frame bindings fit, else it overflows)
     bool frame_overflow;             // a frame binding did not fit in frame_idents: the scans visit every identifier instead
     // The provenance the fortify check reads (#4507), which pointer arithmetic folds away: the last constant step of a
@@ -1353,6 +1399,7 @@ struct TapeCC
     // after other type specifiers), and in which window: the token tape_cc_typeof_retry reads ahead.
     uint32_t typeof_wanted_at;
     uint32_t typeof_wanted_window;
+    uint32_t typeof_named;       // typeofs of a name the specifier reader took where they were (c_tape_typeof.c)
     uint32_t windows;          // the windows tape_cc_refill has moved to: a declaration's tokens still where they were
 #if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
     uint32_t decl_rec_ridx;
@@ -1380,6 +1427,10 @@ struct TapeCC
     int64_t wide_offsets[BUSTER_TAPE_WIDE_OFFSETS];
     uint32_t wide_owners[BUSTER_TAPE_WIDE_OFFSETS];
     TapeReloc wide_relocs[BUSTER_TAPE_WIDE_OFFSETS];
+    // Symbols declared with the error or warning attribute (#4744), each plus one: their direct calls leave
+    // (tape_cc_call), as clang diagnoses them where an object is emitted.
+    uint32_t diagnose_syms[16];
+    uint32_t diagnose_count;
     uint32_t format_syms[BUSTER_TAPE_CALL_TABLE];
     uint32_t format_marks[BUSTER_TAPE_CALL_TABLE];
     uint32_t format_nonnull[BUSTER_TAPE_CALL_TABLE];
@@ -1392,6 +1443,14 @@ struct TapeCC
     uint32_t cpu_model_syms[2]; // __cpu_model and __cpu_features2, each from its first use (tape_cc_builtin_cpu_supports)
     struct TapePlaced* placed; // the symbols a section, constructor or destructor attribute placed (tape_cc_placed, #4252)
     uint32_t placed_count;
+    // #pragma clang section's text (#4252): its string's index (Tape.strings) from 1, or 0; and the section of the
+    // function being compiled, its attribute's or the pragma's at its definition (tape_cc_function_place), whose code
+    // goes there at its end (tape_cc_function_move).
+    uint32_t text_section;
+    uint32_t function_section;
+    // Whether a call of a function the unit defined already is its displacement in .text, without a relocation: not
+    // under -fPIC, nor in a function bound for another section (tape_cc_function_place, #4252).
+    bool direct_calls;
     uint32_t rare_count;       // the records of rarer attributes (TapeAttributes.rare, #4252), the unit's
     struct TapeRareAttributes* rare;
     uint32_t format_arm_top;
@@ -1403,6 +1462,13 @@ struct TapeCC
     uint32_t format_arms_callee;
     uint32_t format_arms_count;
     uint32_t format_arms[BUSTER_TAPE_FORMAT_ARMS * 2u];
+    // The function's const locals (TapeConstLocal, #4252; TapeCC.const_local_count noted).
+    // A naked function's (#4252, tape_cc_naked_begin): where its code starts, its templates' bytes (c_tape_asm.c), and
+    // 1 until its first asm statement takes back the code before it.
+    uint32_t naked_start;
+    uint32_t naked_bytes;
+    uint32_t naked_rewind;
+    TapeConstLocal const_locals[BUSTER_TAPE_CONST_LOCALS];
     struct TapeCleanups* cleanups; // the cleanup attribute's state, from a unit's first one (c_tape_cleanup.c)
     struct TapePretty* pretty;     // __PRETTY_FUNCTION__'s printer, from a unit's first one (c_tape_pretty.c)
 #if BUSTER_TAPE_DWARF

@@ -57,6 +57,9 @@
 // A sixth, c_tape_wr.c, sets both (#4647): the -Wall variant that reports, which says the warnings the -Wall variant
 // leaves for that it knows (an unused parameter's) and those the reporting variant says. It keeps no lane's cache: it
 // runs for the units the -Wall variant left, each read whole.
+// A seventh, c_tape_rg.c, sets BUSTER_TAPE_REPORT and BUSTER_TAPE_DWARF (#4613): the reporting variant with debug
+// information, for a -g unit the -g unit left for a warning the reporting variant says. It keeps no lane's cache
+// (BUSTER_TAPE_CACHE is already 0 under BUSTER_TAPE_DWARF) and no pipe, as the reporting variant does.
 #define BUSTER_TAPE_VARIANT (BUSTER_TAPE_DWARF || BUSTER_TAPE_STREAM || BUSTER_TAPE_REPORT || BUSTER_TAPE_WALL)
 #define BUSTER_TAPE_CACHE (!BUSTER_TAPE_DWARF && !BUSTER_TAPE_STREAM && !(BUSTER_TAPE_REPORT && BUSTER_TAPE_WALL))
 
@@ -215,6 +218,8 @@ typedef enum TapeKind
     TAPE_CACHE_DECL_BEGIN, // Layer 6 per-lane cache: begin recording file-scope declaration delta (data: replay slot)
     TAPE_CACHE_DECL_END,   // Layer 6 per-lane cache: commit file-scope declaration delta (data: replay slot)
     TAPE_CACHE_DECL_REPLAY,// Layer 6 per-lane cache: replay cached file-scope declaration delta (data: replay slot)
+    TAPE_PRAGMA_SECTION,   // #pragma clang section's text: data the section's name's string (Tape.strings) from 1, or 0 for
+                           // none: the code of the functions defined from here on (front_pragma_section, #4252)
 
     TAPE_KIND_COUNT,
     // Kinds from here to 255 are the front's own (a macro's name, `#`, `##`, a placemarker); the generator never sees one.
@@ -392,6 +397,7 @@ static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
     [TAPE_PRAGMA_FP] = "#pragma STDC FENV_ACCESS",
     [TAPE_PRAGMA_NONNULL] = "#pragma clang assume_nonnull",
     [TAPE_PRAGMA_VISIBILITY] = "#pragma GCC visibility",
+    [TAPE_PRAGMA_SECTION] = "#pragma clang section",
     [TAPE_RAW_BYTES] = "<raw-bytes>",
     [TAPE_RAW_FUNC] = "<raw-func>",
     [TAPE_INT_PATTERN] = "<int>",
@@ -1583,8 +1589,12 @@ typedef enum TapeNumberType
     TAPE_NUMBER_LDOUBLE,   // bits: the value as a double's (an infinity or a zero where a double doesn't hold it);
                            // text: its spelling without the suffix, a string of the tape's, for the consumer that
                            // compiles it to convert (the front doesn't: front_number_floating says why)
-    TAPE_NUMBER_FLOAT16    // a _Float16 constant (f16): bits the value as a double's, which holds every _Float16 value
+    TAPE_NUMBER_FLOAT16,   // a _Float16 constant (f16): bits the value as a double's, which holds every _Float16 value
+    TAPE_NUMBER_FLOAT128   // a __float128 constant (GNU's q or Q, #4801): bits and text as a long double's
 } TapeNumberType;
+
+// A number whose consumer reads its spelling (TapeNumber.text a string of the tape's): a long double's and a __float128's.
+#define BUSTER_TAPE_NUMBER_SPELLED(type) ((type) == TAPE_NUMBER_LDOUBLE || (type) == TAPE_NUMBER_FLOAT128)
 
 // An integer zero from a character literal keeps its spelling kind for pointer comparisons.
 #define BUSTER_TAPE_NUMBER_NULL_CHAR UINT32_MAX

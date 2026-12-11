@@ -139,6 +139,14 @@ static void check_warning_note_edits(const Parser* parser, const CheckWarningEve
         fixit.range.end = parse_source_index(&parser->tokens, note->payload.data - 1);
         fixit.text = "int";
     }
+    else if (note->kind == CHECK_WARNING_NOTE_MAIN_NORETURN)
+    {
+        // Deleting the _Noreturn keyword (#4744), ranged on the keyword alone as clang ranges it: the fix-it's
+        // range is at the keyword's token, which the collector expands to the token.
+        check_warning_note_range(parser, note->token, note->token + 1, output);
+        fixit.range.end = source;
+        fixit.text = "";
+    }
     else if (note->kind == CHECK_WARNING_NOTE_COMPARISON_ASSIGNMENT)
     {
         fixit.text = note->payload.data == BUSTER_CHECK_UNUSED_EQUALITY ? "=" : "|=";
@@ -301,6 +309,11 @@ static void check_warning_event_fixits(const Parser* parser, Preprocessor* pp, c
             pp_diagnostic_fixit_tokens(pp, source, source, "");
         }
     }
+    else if (event->kind == CHECK_WARNING_EVENT_STATIC_ASSERT_NO_MESSAGE)
+    {
+        // A message inserted before the `)` (#4744).
+        pp_diagnostic_fixit_insert(pp, source, false, ", \"\"");
+    }
     else if (event->kind == CHECK_WARNING_EVENT_GNU_DESIGNATOR && event->payload.data == BUSTER_CHECK_GNU_DESIGNATOR_MISSING_EQUAL)
     {
         pp_diagnostic_fixit_insert(pp, source, false, "= ");
@@ -312,6 +325,12 @@ static void check_warning_event_fixits(const Parser* parser, Preprocessor* pp, c
         const char* text = check_warning_text(scratch, ".%.*s = ", (int)name.length, name.pointer);
         pp->diagnostic_collection_failed |= text == NULL;
         pp_diagnostic_fixit_tokens(pp, source, parse_source_index(&parser->tokens, token + 1), text);
+    }
+    else if (event->kind == CHECK_WARNING_EVENT_STATIC_ASSERT_NO_MESSAGE &&
+             (parser->tokens.flags == NULL || (parser->tokens.flags[token] & BUSTER_PP_FROM_MACRO) == 0))
+    {
+        // clang's fix-it inserts the missing message before the `)` (#4744); a macro's expansion has none there.
+        pp_diagnostic_fixit_insert(pp, source, false, ", \"\"");
     }
 }
 
@@ -364,7 +383,7 @@ static String8 check_warning_string_value(const Parser* parser, Preprocessor* pp
 {
     const String8 spelling = check_warning_string_spelling(parser, pp, token, scratch);
     const CheckStringPart part = { .bytes = (const uint8_t*)spelling.pointer, .length = spelling.length };
-    const CheckStringLiteral decoded = spelling.length != 0 ? check_literal_strings(&part, 1, pp->options.language.standard >= 2023, scratch) :
+    const CheckStringLiteral decoded = spelling.length != 0 ? check_literal_strings(&part, 1, pp->options.language.standard >= 2023, pp->options.predefines.short_wchar, scratch) :
                                                              (CheckStringLiteral){ 0 };
     return decoded.valid && decoded.byte_count != 0 ? (String8){ (char*)decoded.bytes, decoded.byte_count - 1 } : (String8){ 0 };
 }
@@ -387,11 +406,11 @@ static String8 check_warning_strings_value_by(const Parser* parser, Preprocessor
         parts[i - token] = (CheckStringPart){ .bytes = (const uint8_t*)spelling.pointer, .length = spelling.length };
         valid = spelling.length != 0;
     }
-    CheckStringLiteral decoded = valid ? check_literal_strings(parts, end - token, pp->options.language.standard >= 2023, scratch) : (CheckStringLiteral){ 0 };
+    CheckStringLiteral decoded = valid ? check_literal_strings(parts, end - token, pp->options.language.standard >= 2023, pp->options.predefines.short_wchar, scratch) : (CheckStringLiteral){ 0 };
     bool repaired = false;
     if (valid && !decoded.valid && !decoded.resource)
     {
-        decoded = check_literal_strings_unevaluated(parts, end - token, pp->options.language.standard >= 2023, scratch, scratch, &repaired);
+        decoded = check_literal_strings_unevaluated(parts, end - token, pp->options.language.standard >= 2023, pp->options.predefines.short_wchar, scratch, scratch, &repaired);
     }
     if (recovered != NULL)
     {
@@ -2899,6 +2918,14 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
             result = check_warning_text(scratch, "%.*s", (int)message.length, message.pointer);
             break;
         }
+        case CHECK_WARNING_EVENT_ATTRIBUTE_WARNING:
+        {
+            // A call of a function declared with the warning attribute (#4744): its name and message as written.
+            const String8 message = check_warning_attribute_message(parser, pp, payload->token, scratch);
+            result = name.length == 0 ? NULL : check_warning_text(scratch, "call to '%.*s' declared with 'warning' attribute: %.*s", (int)name.length, name.pointer,
+                                                                  (int)message.length, message.pointer);
+            break;
+        }
         case CHECK_WARNING_EVENT_DEPRECATED_USE:
         {
             // The message is the attribute's string as written, without its quotes or prefix. An anonymous tag's name is its
@@ -2956,6 +2983,26 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
         case CHECK_WARNING_EVENT_BIT_INT_SUFFIX:
             result = "'_BitInt' suffix for literals is a C23 extension";
             break;
+        case CHECK_WARNING_EVENT_STATIC_ASSERT_NO_MESSAGE:
+            result = "'_Static_assert' with no message is a C23 extension";
+            break;
+        case CHECK_WARNING_EVENT_LABEL_DECLARATION:
+            result = "label followed by a declaration is a C23 extension";
+            break;
+        case CHECK_WARNING_EVENT_LABEL_AT_END:
+            result = "label at end of compound statement is a C23 extension";
+            break;
+        case CHECK_WARNING_EVENT_IGNORED_FUNCTION_QUALIFIER:
+        {
+            // clang's "'const' qualifier on function type 'F' (aka 'int (void)') has no effect and is a Clang
+            // extension" (#4744): the qualifier canonical, the type through its typedef's spelling, quoted with its a.k.a.
+            const String8 type = check_driver_warning_type(parser, pp, input, types, spell, scratch, payload->first_type, payload->data);
+            const String8 qualifier = check_driver_warning_name(pp, payload->name);
+            result = type.length != 0 && qualifier.length != 0 ? check_warning_text(scratch, "'%.*s' qualifier on function type %.*s has no effect and is a Clang extension",
+                                                                                      (int)qualifier.length, qualifier.pointer, (int)type.length, type.pointer) :
+                                                                 NULL;
+            break;
+        }
         case CHECK_WARNING_EVENT_ASM_LABEL_ON_AUTO:
         {
             // The label's decoded string, as clang's warn_asm_label_on_auto_decl prints it (#2370).
@@ -2966,6 +3013,17 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
         case CHECK_WARNING_EVENT_C23_ATTRIBUTES:
             result = "[[]] attributes are a C23 extension";
             break;
+        case CHECK_WARNING_EVENT_QUALIFIED_FUNCTION_TYPE:
+        {
+            // A qualifier beside a typedef'd function type (#4744): the qualifier as written and the type as clang
+            // spells it ('F' (aka 'int (void)')).
+            const String8 qualifier = check_driver_warning_name(pp, parser->tokens.names[event->token]);
+            const String8 type = check_driver_warning_type_at(parser, pp, input, types, spell, scratch, payload->first_type, payload->data,
+                                                                            payload->token, payload->second_type);
+            result = type.length != 0 ? check_warning_text(scratch, "'%.*s' qualifier on function type %.*s has no effect and is a Clang extension",
+                                                          (int)qualifier.length, qualifier.pointer, (int)type.length, type.pointer) : NULL;
+            break;
+        }
         case CHECK_WARNING_EVENT_GNU_EMPTY_STRUCT:
             result = check_warning_text(scratch, (payload->data & 2u) != 0 ? "%s without named members is a GNU extension" : "empty %s is a GNU extension",
                                         (payload->data & 1u) != 0 ? "union" : "struct");
@@ -3020,6 +3078,8 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
         case CHECK_WARNING_EVENT_CONVENTION_UNSUPPORTED:
         case CHECK_WARNING_EVENT_ATTRIBUTE_IGNORED:
         case CHECK_WARNING_EVENT_RETURN_POINTERS:
+        case CHECK_WARNING_EVENT_SENTINEL_VARIADIC:
+        case CHECK_WARNING_EVENT_UNUSED_RESULT_NO_RETURN:
         case CHECK_WARNING_EVENT_ATTRIBUTE_SIGNATURE_IGNORED:
         case CHECK_WARNING_EVENT_RETURN_POINTERS_REFERENCES:
         case CHECK_WARNING_EVENT_ARGUMENT_UNSUPPORTED:
@@ -3200,6 +3260,10 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
                                         event->kind == CHECK_WARNING_EVENT_LIKELIHOOD_CONFLICT ? "conflicting attributes '%.*s%s%.*s' are ignored" :
                                         event->kind == CHECK_WARNING_EVENT_NO_CALLS ?
                                             "'%.*s%s%.*s' attribute is ignored because there exists no call expression inside the statement" :
+                                        event->kind == CHECK_WARNING_EVENT_SENTINEL_VARIADIC ?
+                                            "'%.*s%s%.*s' attribute only supported for variadic functions" :
+                                        event->kind == CHECK_WARNING_EVENT_UNUSED_RESULT_NO_RETURN ?
+                                            "attribute '%.*s%s%.*s' cannot be applied to functions without return value" :
                                         "'%.*s%s%.*s' attribute ignored",
                                         (int)scope.length, scope.pointer, scope.length != 0 ? "::" : "", (int)attribute.length, attribute.pointer);
             break;
@@ -3405,6 +3469,7 @@ static const char* check_driver_warning_note(const Parser* parser, Preprocessor*
             result = check_warning_text(scratch, "use 'static' to give inline function '%.*s' internal linkage", (int)name.length, name.pointer);
             break;
         case CHECK_WARNING_NOTE_MAIN_RETURN_TYPE: result = "change return type to 'int'"; break;
+        case CHECK_WARNING_NOTE_MAIN_NORETURN: result = "remove '_Noreturn'"; break;
         case CHECK_WARNING_NOTE_LIBRARY_BUILTIN:
         {
             // The library row's prototype as clang spells the builtin's type (#4383), with the function's own name: size_t's
@@ -3684,9 +3749,11 @@ static bool check_driver_warning_events_from(const Parser* parser, Preprocessor*
                                                    severity == CHECK_WARNING_ERROR ? PP_SEVERITY_MAPPED_ERROR : PP_SEVERITY_WARNING;
                     check_warning_event_ranges(parser, pp, input, event);
                     check_warning_event_fixits(parser, pp, event, scratch);
-                    if (event->kind == CHECK_WARNING_EVENT_CLANG_MACRO_SCOPE || event->kind == CHECK_WARNING_EVENT_BIT_INT_SUFFIX)
+                    if (event->kind == CHECK_WARNING_EVENT_CLANG_MACRO_SCOPE || event->kind == CHECK_WARNING_EVENT_BIT_INT_SUFFIX ||
+                        event->kind == CHECK_WARNING_EVENT_STATIC_ASSERT_NO_MESSAGE)
                     {
-                        // A literal suffix is diagnosed before its enclosing semantic action at the same boundary.
+                        // A literal suffix is diagnosed before its enclosing semantic action at the same boundary; a
+                        // message-less static assertion's warning likewise precedes its failure (#4744).
                         pp_diagnose_output_notes_phase(pp, disposition, source, boundary, PP_DIAGNOSTIC_LEXICAL, notes, note_total, "%s%s", message, suffix);
                     }
                     else if (event->kind == CHECK_WARNING_EVENT_PRAGMA)

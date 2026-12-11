@@ -23,7 +23,11 @@
 // takes as a variable length array.
 //
 // Everywhere else (an enumerator's value, a bit-field's width, an attribute's argument, a member's or a parameter's
-// array, a type name's) what the folder doesn't read leaves the path: those constants are read inside the specifiers.
+// array, a type name's) what the folder doesn't read leaves the path: those constants are read inside the specifiers,
+// which the engine can't be called from. The folder itself reads more of them since (#4244): a _Generic or
+// __builtin_choose_expr or __builtin_types_compatible_p whose controlling type it tracks exactly, sizeof and
+// _Alignof of a function or void type, a type name's folded array sizes and function types, joined and wide string
+// literals in sizeof, and offsetof's folded index (c_tape_types.c's tape_cc_const_generic and its kin).
 
 #ifndef BUSTER_C_TAPE_CONSTANTS_C
 #define BUSTER_C_TAPE_CONSTANTS_C
