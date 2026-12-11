@@ -452,6 +452,27 @@ static void check_input_builtin_evidence(CheckInputReader* reader, uint32_t firs
         const uint64_t whole = type_size(reader->types, type);
         if (declaration != BUSTER_CHECK_NONE && whole != 0)
         {
+            // A const object with a constant initializer (#4917): clang certifies a plain reference to it in
+            // __builtin_constant_p (not volatile's, not an array's decay, not a variable initializer's).
+            if (first + 1 == end)
+            {
+                const TypeId plain = type_strip_aligned(reader->types, type);
+                const uint32_t qualifiers = type_qualifiers(plain);
+                const uint8_t plain_kind = type_kind(reader->types, plain);
+                if ((qualifiers & BUSTER_TYPE_CONST) != 0 && (qualifiers & BUSTER_TYPE_VOLATILE) == 0 && !type_kind_is_array(plain_kind) &&
+                    plain_kind != BUSTER_TYPE_KIND_INCOMPLETE_ARRAY)
+                {
+                    const uint32_t begin = check_sparse_get(reader->output->initializer_begins, declaration);
+                    const uint32_t init_end = check_sparse_get(reader->output->initializer_ends, declaration);
+                    CheckValue init = { 0 };
+                    if (begin != BUSTER_CHECK_NONE && init_end != BUSTER_CHECK_NONE && begin < init_end && init_end <= parser->tokens.count &&
+                        check_input_evaluate(reader, begin, init_end, &init) && init.constant_kind != CHECK_CONSTANT_NONE &&
+                        init.fault == CHECK_FAULT_NONE && (init.flags & BUSTER_CHECK_SIDE_EFFECT) == 0)
+                    {
+                        evidence->constant_p_const_object = true;
+                    }
+                }
+            }
             if (first + 1 == end)
             {
                 if (address || type_kind_is_array(type_kind(reader->types, type_strip_aligned(reader->types, type))))

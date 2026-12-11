@@ -642,7 +642,8 @@ static void check_query_prove(TypeTable* types, const CheckGraph* graph, const C
         const CheckValue value = check_query_convert(types, &(CheckAction){ .node = node, .context = check_graph_context(graph, node, false) },
                                                    child->values[lane], stream->argument_conversions[graph->argument_offsets[node]], lane != 2);
         input.complex_constant = value.constant_kind == CHECK_CONSTANT_COMPLEX;
-        folded[lane] = child->valid[lane] && check_builtin_query_constant(types, &input, &value);
+        folded[lane] = (child->valid[lane] && check_builtin_query_constant(types, &input, &value)) ||
+                       (lane == 0 && witness != NULL && witness->constant_p_const_object);
         proof->values[lane] = check_stream_value(stream, node);
         proof->values[lane].constant_kind = CHECK_CONSTANT_INTEGER;
         proof->values[lane].integer = folded[lane];
@@ -721,7 +722,8 @@ static void check_query_publish(TypeTable* types, const CheckGraph* graph, const
         .complex_constant = child->values[0].constant_kind == CHECK_CONSTANT_COMPLEX,
         .constant_p_source_proof = proof->values[0].integer != 0 ? CHECK_BUILTIN_QUERY_PROOF_ONE : CHECK_BUILTIN_QUERY_PROOF_ZERO,
         .constant_p_runtime_plan = proof->evaluated != 0 ? CHECK_BUILTIN_QUERY_RUNTIME_EVALUATE_KNOWN : CHECK_BUILTIN_QUERY_RUNTIME_SKIP,
-        .constant_p_runtime_result = (uint8_t)proof->values[2].integer,
+        // A const object's reference (#4917): its certified source answer is the runtime one too.
+        .constant_p_runtime_result = (uint8_t)proof->values[2].integer | (witness != NULL && witness->constant_p_const_object ? 1 : 0),
         .constant_p_runtime_effects = {
             .flags = child->values[2].flags & BUSTER_CHECK_SIDE_EFFECT,
             .fault = child->values[2].fault,
