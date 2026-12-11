@@ -74,6 +74,11 @@ static const CallGraphAllowed call_graph_allowed[] = {
     // make a macro's plan or kept expansion for an invocation in its top list (front_engine_fast, front_engine_plan),
     // a trial whose own engine takes no such step (front_engine_fast's caller tests for a trial): two levels.
     { .functions = BUSTER_S8_INIT("front_engine front_engine_fast front_engine_plan front_macro_isolate front_macro_isolated front_macro_plan front_macro_planned") },
+    // An enum's underlying type read through a constant type name (#4857: `_Atomic(T)` and `typeof(...)` bases go
+    // through check_input_constant_type, whose tag reads reach check_input_tag_identity, which reads a defined
+    // enum's underlying type): each turn down enters one enum definition nested inside the previous one's base
+    // group, a strictly smaller token range, so the turns are bounded by the nesting in the source.
+    { .functions = BUSTER_S8_INIT("check_constant_bind check_constant_raw_bind check_constant_tag_finish check_input_constant check_input_constant_read check_input_constant_read_nodes check_input_constant_type check_input_constant_value check_input_enum_underlying check_input_evaluate check_input_tag_identity") },
 };
 
 typedef struct CallGraphInput CallGraphInput;
