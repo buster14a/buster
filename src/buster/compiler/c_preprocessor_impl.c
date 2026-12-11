@@ -13463,12 +13463,13 @@ static bool pp_reduce(Preprocessor* pp, PPValue* values, uint32_t* value_count, 
 static bool pp_evaluate_value(Preprocessor* pp, const PPTokens* tokens, uint32_t begin, uint32_t end, uint32_t location, PPValue* value)
 {
     const uint32_t saved_origin = pp->diagnostic_origin;
-    // The operator and value stacks in scratch (#4851): 8192 deep is past clang's recursive evaluator's crash
-    // point, and far too much automatic stack; the arena pages fault only as deep as the expression nests.
-    Scratch stacks = scratch_begin(0);
-    PPValue* values = BUSTER_ARENA_PUSH_ARRAY(stacks.arena, PPValue, BUSTER_PP_EXPRESSION_DEPTH);
-    uint8_t* operators = BUSTER_ARENA_PUSH_ARRAY(stacks.arena, uint8_t, BUSTER_PP_EXPRESSION_DEPTH);
-    PPExpressionContext* contexts = BUSTER_ARENA_PUSH_ARRAY(stacks.arena, PPExpressionContext, BUSTER_PP_EXPRESSION_DEPTH);
+    // The operator and value stacks in the expression arena (#4851): 8192 deep is past clang's recursive
+    // evaluator's crash point, and far too much automatic stack; the arena pages fault only as deep as the
+    // expression nests. The unit's own arena, popped per evaluation: a reusable command releases it whole.
+    const uint64_t stacks_mark = pp->expression_scratch.length;
+    PPValue* values = BUSTER_ARENA_PUSH_ARRAY(&pp->expression_scratch, PPValue, BUSTER_PP_EXPRESSION_DEPTH);
+    uint8_t* operators = BUSTER_ARENA_PUSH_ARRAY(&pp->expression_scratch, uint8_t, BUSTER_PP_EXPRESSION_DEPTH);
+    PPExpressionContext* contexts = BUSTER_ARENA_PUSH_ARRAY(&pp->expression_scratch, PPExpressionContext, BUSTER_PP_EXPRESSION_DEPTH);
     uint32_t value_count = 0;
     uint32_t operator_count = 0;
     bool valid = values != NULL && operators != NULL && contexts != NULL;
@@ -13476,7 +13477,7 @@ static bool pp_evaluate_value(Preprocessor* pp, const PPTokens* tokens, uint32_t
     {
         pp_diagnose(pp, PP_SEVERITY_ERROR, location, "preprocessor expression nests too deeply");
         pp->diagnostic_origin = saved_origin;
-        scratch_end(stacks);
+        arena_pop_to(&pp->expression_scratch, stacks_mark);
         return valid;
     }
     bool expect_operand = true;
@@ -13695,7 +13696,7 @@ static bool pp_evaluate_value(Preprocessor* pp, const PPTokens* tokens, uint32_t
         valid = false;
     }
     *value = valid ? values[0] : (PPValue){ 0 };
-    scratch_end(stacks);
+    arena_pop_to(&pp->expression_scratch, stacks_mark);
     return valid;
 }
 
@@ -15279,6 +15280,8 @@ static bool pp_initialize_once(Preprocessor* pp, const PPOptions* options, Inter
         pp->scratch[i] = arena_reserve(BUSTER_PP_SCRATCH_BYTES);
         result = pp->scratch[i].base != 0;
     }
+    pp->expression_scratch = arena_reserve(BUSTER_PP_SCRATCH_BYTES);
+    result = result && pp->expression_scratch.base != 0;
     pp->scratch_range[0] = BUSTER_PP_NONE;
     pp->scratch_range[1] = BUSTER_PP_NONE;
     const uint64_t largest_tables[] = {
@@ -15508,6 +15511,7 @@ static void pp_root_arenas(Preprocessor* pp, Arena* arenas[BUSTER_PP_ROOT_ARENAS
     arenas[BUSTER_PP_ROOT_SCRATCH] = &pp->scratch[0];
     arenas[BUSTER_PP_ROOT_SCRATCH + 1] = &pp->scratch[1];
     arenas[6] = &pp->history_initial;
+    arenas[7] = &pp->expression_scratch;
 }
 
 // The tables of the unit's arena of tables (pp_initialize_once's plan) that a release restores by their counts, with the

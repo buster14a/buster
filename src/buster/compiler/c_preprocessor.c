@@ -1899,6 +1899,9 @@ struct Preprocessor
     // arena, the range of the chunk being filled (BUSTER_PP_NONE before the first) and how much of it is used. A clean
     // spelling is known by its arena (pp_without_splices).
     Arena scratch[2];
+    // The expression evaluator's stacks (#4851): this unit's own arena, popped per evaluation and released with
+    // the unit, so a reusable command's mappings all return however the lanes ran it.
+    Arena expression_scratch;
     uint32_t scratch_range[2];
     uint32_t scratch_used[2];
     // Clang numbers the combined stream of synthesized spellings in its own virtual buffers.
@@ -2111,7 +2114,7 @@ struct Preprocessor
 #define BUSTER_PP_ROOT_STACK 1
 // The preprocessor's arenas a root keeps (the unit's, its three of columns, its two of scratch spellings and its
 // history's first tables') beside its arena of tables, and the most tables it lists.
-#define BUSTER_PP_ROOT_ARENAS 7
+#define BUSTER_PP_ROOT_ARENAS 8
 #define BUSTER_PP_ROOT_TABLES 48
 // How many times a root is dropped before it stops capturing.
 #define BUSTER_PP_ROOT_DROPS 8
@@ -7133,6 +7136,7 @@ static void pp_release_unit(Preprocessor* pp)
         arena_release(&pp->history_initial);
         arena_release(&pp->scratch[0]);
         arena_release(&pp->scratch[1]);
+        arena_release(&pp->expression_scratch);
         arena_release(&pp->arena);
         for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(pp->columns); i += 1)
         {
