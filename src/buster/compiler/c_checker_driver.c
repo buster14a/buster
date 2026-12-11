@@ -634,6 +634,15 @@ static void check_driver_attribute_argument(const Parser* parser, const Preproce
                      literal.pointer);
             break;
         }
+        case CHECK_ARGUMENT_EXPRESSION_SIZEOF_BIT_FIELD:
+        {
+            // The keyword as written (the value its name: check_constant_failure_error), as SIZEOF's above (#4913).
+            const uint32_t keyword = (uint32_t)value;
+            const bool aligned = keyword == C_NAME_ALIGNOF_C11 || keyword == C_NAME_ALIGNOF;
+            const bool gnu = keyword == C_NAME_GNU_ALIGNOF || keyword == C_NAME_GNU_ALIGNOF2;
+            snprintf(text, capacity, "invalid application of '%s' to bit-field", aligned ? "alignof" : gnu ? "__alignof" : "sizeof");
+            break;
+        }
         case CHECK_ARGUMENT_EXPRESSION_CALL_COUNT:
         {
             // The value: the count, the variadic bit (32) and the named only parameter's token plus 1 (from 33), whose
@@ -8160,7 +8169,10 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                                                                                                      (CBuiltinLibraryNamed){ 0 };
                             check_driver_attribute_argument(parser, pp, report->attribute, report->detail, report->value, literal, &library_named, text, sizeof(text));
                             const bool ranged = located < report->subject && report->subject <= count;
-                            const bool query = ranged && argument_error == CHECK_ARGUMENT_EXPRESSION_SIZEOF;
+                            const bool query = ranged && (argument_error == CHECK_ARGUMENT_EXPRESSION_SIZEOF ||
+                                                          (argument_error == CHECK_ARGUMENT_EXPRESSION_SIZEOF_BIT_FIELD &&
+                                                           ((uint32_t)report->value == C_NAME_ALIGNOF_C11 || (uint32_t)report->value == C_NAME_ALIGNOF ||
+                                                            (uint32_t)report->value == C_NAME_GNU_ALIGNOF || (uint32_t)report->value == C_NAME_GNU_ALIGNOF2)));
                             const bool type_query = query && located + 1 < report->subject &&
                                                     (report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT || parser->tokens.kinds[located] == PARSE_KIND_SIZEOF);
                             const bool array_bound = ranged &&

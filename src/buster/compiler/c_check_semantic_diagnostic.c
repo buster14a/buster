@@ -4393,6 +4393,18 @@ static const char* check_semantic_expression(const Parser* parser, Preprocessor*
                 {
                     *location = check_semantic_first_token(parser, graph->tokens[operand]);
                 }
+                if (op == CHECK_OP_ALIGNOF)
+                {
+                    // Clang ranges _Alignof's operand (its parens included) where sizeof's is a point (#4915).
+                    const PPDiagnosticRange range = check_semantic_token_range(parser, graph->tokens[operand], true);
+                    if (range.pending == PP_RANGE_TOKENS)
+                    {
+                        const bool paren = token + 1 < parser->tokens.count && parser->tokens.kinds[token + 1] == PARSE_KIND_L_PAREN;
+                        const uint32_t begin = paren ? parse_source_index(&parser->tokens, token + 1) : range.begin;
+                        const uint32_t end = paren ? parse_source_index(&parser->tokens, parser->tree.parents[token + 1]) : range.end;
+                        pp_diagnostic_range_tokens(pp, begin, end);
+                    }
+                }
             }
         }
         else if (report->diagnostic == CHECK_DIAG_CALL && op == CHECK_OP_CALL && operand_type != 0 && graph->tokens[node] == token)

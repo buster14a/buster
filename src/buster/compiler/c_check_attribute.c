@@ -953,6 +953,9 @@ typedef enum CheckAttributeArgumentError
     // 'struct T'", at the operator, with the tag's note (#1447, check_constant_failure_error).
     CHECK_ARGUMENT_EXPRESSION_ARROW_POINTER,
     CHECK_ARGUMENT_EXPRESSION_INCOMPLETE_ARITHMETIC,
+    // sizeof/alignof applied to a bit-field in a constant (#4913, clang's err_sizeof_bit_field /
+    // err_alignof_bit_field): at the keyword's '(', value the keyword's name as written.
+    CHECK_ARGUMENT_EXPRESSION_SIZEOF_BIT_FIELD,
     CHECK_ARGUMENT_ANNOTATE_CONSTANT,
     CHECK_ARGUMENT_TARGET_CLONES_DEFAULT,
     CHECK_ARGUMENT_SELECTANY_LINKAGE,

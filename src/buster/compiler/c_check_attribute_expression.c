@@ -62,6 +62,7 @@ static CheckConstantError check_constant_failure_error(CheckInputReader* reader,
     const uint8_t kind = type != 0 ? type_kind(types, type_strip_aligned(types, type)) : 0;
     const bool record = kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION;
     const bool size = failure->diagnostic == CHECK_DIAG_INCOMPLETE && (failure->op == CHECK_OP_SIZEOF || failure->op == CHECK_OP_ALIGNOF);
+    const bool bit_field = failure->diagnostic == CHECK_DIAG_BIT_FIELD && (failure->op == CHECK_OP_SIZEOF || failure->op == CHECK_OP_ALIGNOF);
     const bool grouped = size && token + 2 < count && parser->tokens.kinds[token + 1] == PARSE_KIND_L_PAREN;
     const bool type_operand = grouped && check_input_attribute_type_start(reader, token + 2);
     const bool array_operand = size && kind == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY && !type_operand && token + 1 < count;
@@ -86,6 +87,7 @@ static CheckConstantError check_constant_failure_error(CheckInputReader* reader,
     {
         .error = member && (failure->diagnostic == CHECK_DIAG_MEMBER || arrow_pointer) ?
                  (arrow_pointer ? CHECK_ARGUMENT_EXPRESSION_ARROW_POINTER : record ? CHECK_ARGUMENT_EXPRESSION_MEMBER_NAME : CHECK_ARGUMENT_EXPRESSION_MEMBER_BASE) :
+                 bit_field ? CHECK_ARGUMENT_EXPRESSION_SIZEOF_BIT_FIELD :
                  size ? CHECK_ARGUMENT_EXPRESSION_SIZEOF : call ? CHECK_ARGUMENT_EXPRESSION_CALL_COUNT : noncallable ? CHECK_ARGUMENT_EXPRESSION_CALL_TYPE :
                  binary ? CHECK_ARGUMENT_EXPRESSION_BINARY :
                  arithmetic ? CHECK_ARGUMENT_EXPRESSION_INCOMPLETE_ARITHMETIC : CHECK_ARGUMENT_EXPECTED_EXPRESSION,
@@ -95,12 +97,62 @@ static CheckConstantError check_constant_failure_error(CheckInputReader* reader,
         // (sizeof's and alignof's keyword as written, whose spelling clang's message takes, where it reports at the keyword:
         // a type's operand, in parentheses; check_driver_attribute_argument.)
         .value = call ? failure->actual | ((uint64_t)failure->variadic << 32) : member ? failure->name : binary ? failure->second_type :
+                 bit_field ? parser->tokens.names[token] :
                  size && (type_operand || array_operand) ? parser->tokens.names[token] : 0,
         .note_token = BUSTER_CHECK_NONE,
     };
+    if (bit_field)
+    {
+        // The operand's token range, read syntactically from the keyword: to its terminator at depth 0.
+        const uint32_t operand_first = token + 1;
+        uint32_t operand_end = operand_first;
+        uint32_t depth = 0;
+        while (operand_end < count)
+        {
+            const uint8_t kind = parser->tokens.kinds[operand_end];
+            if (kind == PARSE_KIND_L_PAREN || kind == PARSE_KIND_L_SQUARE || kind == PARSE_KIND_L_BRACE)
+            {
+                depth += 1;
+            }
+            else if (kind == PARSE_KIND_R_PAREN || kind == PARSE_KIND_R_SQUARE || kind == PARSE_KIND_R_BRACE)
+            {
+                if (depth == 0)
+                {
+                    break;
+                }
+                depth -= 1;
+            }
+            else if ((kind == PARSE_KIND_SEMI || kind == PARSE_KIND_COMMA) && depth == 0)
+            {
+                break;
+            }
+            operand_end += 1;
+        }
+        // Clang's place (#4915): the keyword's '(' with parens (the operand's range for _Alignof, whose error
+        // ranges the operand), else the bit-field's name in the operand.
+        if (operand_first < count && parser->tokens.kinds[operand_first] == PARSE_KIND_L_PAREN)
+        {
+            result.token = operand_first;
+            if (failure->op == CHECK_OP_ALIGNOF)
+            {
+                result.operand_end = operand_end;
+            }
+        }
+        else
+        {
+            for (uint32_t t = operand_first; t + 1 < operand_end; t += 1)
+            {
+                if ((parser->tokens.kinds[t] == PARSE_KIND_PERIOD || parser->tokens.kinds[t] == PARSE_KIND_ARROW) &&
+                    parser->tokens.kinds[t + 1] == PARSE_KIND_IDENTIFIER)
+                {
+                    result.token = t + 1;
+                }
+            }
+        }
+    }
     // A member's name follows its operator, where clang reports a missing member and `->` of no pointer.
     const bool named = result.error == CHECK_ARGUMENT_EXPRESSION_MEMBER_NAME || result.error == CHECK_ARGUMENT_EXPRESSION_ARROW_POINTER;
-    result.token = named && token + 1 < count && parser->tokens.kinds[token + 1] == PARSE_KIND_IDENTIFIER ? token + 1 : token;
+    result.token = named && token + 1 < count && parser->tokens.kinds[token + 1] == PARSE_KIND_IDENTIFIER ? token + 1 : result.token;
     const uint32_t open = !call ? count : failure->call_open != 0 ? failure->call_open - 1 :
                           token < count && check_input_attribute_call_open(parser, token) ? token : count;
     const uint32_t call_close = open < count ? parser->tree.parents[open] : count;
