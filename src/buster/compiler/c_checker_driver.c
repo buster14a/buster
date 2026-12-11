@@ -21241,6 +21241,10 @@ static int run_check_command_mode(int count, char** arguments, bool executable, 
             lane_park_broadcast((uint64_t)(uint32_t)result, 0);
         }
     }
+    if (release)
+    {
+        scratch_release();
+    }
     return result;
 }
 
