@@ -2059,8 +2059,17 @@ moved by a hundred in 166 million on `sqlite3.c` (the one word, `Tape.bail_repor
 it); its user cycles read 71.5 to 71.9 M at the base and 71.9 to 72.2 M at the head in these two builds, which is
 inside what one placement of the code moves them.
 
+**With `-g` (#4613).** A seventh compile, `c_tape_rg.c` (`BUSTER_TAPE_REPORT` and `BUSTER_TAPE_DWARF` both set),
+is the reporting unit with debug information: the places front and the `-g` front in one unit, the look at a full
+expression's end and the DWARF writer in one generator, no lane's cache and no pipe as in the reporting unit. The
+driver runs it where the `-g` unit (`c_tape_g.c`) left a unit reportable, in place of the reporting unit: a plain
+`-c -g`, an `-S -g` of one file and each unit of a `-c -g` of several files, writing the `-g` unit's object under
+`-w`. A `-Wall` command with `-g` reaches neither unit (the gate leaves it whole to the full pipeline), and a
+link with `-g` stays the full pipeline's, so those ask for neither. The cost is one more compile of the unit in
+every build, as `c_tape_wr.c`'s was; a compile that runs no variant pays none of it.
+
 **What is next.** The other families musl's and Lua's units leave for (the bail log's reasons, in the record), the
-units of a command with several files (`check_units_tape`), `-g`, a macro's expansion's notes, a range over
+units of a command with several files (`check_units_tape`), a `-Wall` command's `-g`, a macro's expansion's notes, a range over
 several lines, and the `-W` options (#4250), each its own step of #3817's step 4.
 
 ## Where the cycles go

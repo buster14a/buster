@@ -424,6 +424,13 @@ typedef enum TapeValueKind
 // a register's value has; a load clears it.
 #define BUSTER_TAPE_VALUE_KNOWN 0x40u
 
+// A register or element value made from a const object's read by an operator, a cast's operand aside (#4584): clang
+// folds such a value in an implicit conversion's check where its initializer is known, and the path leaves for a
+// narrowing conversion of it (tape_cc_conversion_check). The bit is BUSTER_TAPE_VALUE_OWN_CONST's, which only an
+// object's place carries (a register or indirect value is no place here, and a load sets flags anew); a conditional's
+// result carries its arms' summary in the bits below it instead (BUSTER_TAPE_CONST_DERIVED there).
+#define BUSTER_TAPE_VALUE_CONST_DERIVED 0x80u
+
 // An assignment's memory result was already written (#4196), so discarding it must not introduce a volatile load.
 // Actual volatile destinations keep their converted result separately (#4280); a nonvolatile destination can still
 // carry this mark when its pointed-to type is volatile. The bit is BUSTER_TAPE_VALUE_WIDE_POOL's, which a constant
@@ -454,8 +461,10 @@ typedef enum TapeValueKind
 #define BUSTER_TAPE_LOCAL_CONST_KNOWN 8u
 #define BUSTER_TAPE_LOCAL_PARAM 16u
 // ... and one whose initializer stored a constant (`const int c = 5;`), which clang folds where a logical operator's
-// operand is checked (-Wconstant-logical-operand, #4730).
+// operand is checked (-Wconstant-logical-operand, #4730) and in expressions generally (#4584, whose name it also
+// carries below: one fact, one bit).
 #define BUSTER_TAPE_LOCAL_CONST_FOLDED 32u
+#define BUSTER_TAPE_LOCAL_CONST_VALUE BUSTER_TAPE_LOCAL_CONST_FOLDED
 
 typedef struct TapeValue TapeValue;
 struct TapeValue
@@ -667,7 +676,8 @@ struct TapeAsmLocal
 typedef struct TapeCase TapeCase;
 struct TapeCase
 {
-    int64_t value;
+    int64_t value;             // the case value's low half (a 128-bit switch's: value_high its high one)
+    int64_t value_high;
     uint32_t offset;
     uint32_t pad;
 };
@@ -981,7 +991,7 @@ struct TapeCC
     TapeCase* cases;           // the open switches' cases, innermost last
     uint32_t case_count;
     uint32_t case_capacity;
-    uint64_t* case_keys;       // two scratch columns for sorting a completed switch's values
+    uint64_t* case_keys;       // four scratch columns (two halves, from and to) for sorting a completed switch's values
     uint64_t* enum_keys;       // two scratch columns for an enum switch's -Wswitch check (tape_cc_switch_enum_check)
 
     TapeF80* f80_values;       // the long double constants: a constant value's imm is its index here (c_tape_f80.c)

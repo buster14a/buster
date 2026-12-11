@@ -122,6 +122,9 @@ static void check_test_driver_object_options(CheckTest* test, const char* execut
                         char* text = NULL;
                         const int status = check_test_driver_pic_command(executable, source, output, scalar != 0, (CheckPicAction)mode, options, 1 + tier, &text);
                         snprintf(label, sizeof(label), "object option %s scalar=%u tier=%u mode=%u existing=%u", flags[flag][0], scalar, tier, mode, existing);
+                        // Refused in every mode here (#4251): this suite fixes SOURCE_DATE_EPOCH
+                        // (oracle_epoch_begin), which sends even a plain -c to the full pipeline, where the
+                        // refusal stands; the tape path's own sections are test-tape's (tape_test_sections).
                         check_test_expect(test, prepared && status == 1 && text != NULL && strstr(text, expected) != NULL &&
                                                (existing == 0 ? access(output, F_OK) != 0 : check_test_driver_same_files(saved, output)), label);
                         free(text);

@@ -264,9 +264,11 @@ pipeline does, byte for byte, and writes the object; the driver prints what it
 said once the unit is the path's for good, and what the variant can't say
 exactly it leaves to the full pipeline as before ([What the path
 says](tape.md#what-the-path-says-4403)). That is a plain `-c`, `-S` or link
-of one C file without `-g`, with the diagnostics' default layout (no
+of one C file, with the diagnostics' default layout (no
 `-fno-caret-diagnostics`, `-fno-diagnostics-show-line-numbers`, `-ferror-limit`
-or `-Wfatal-errors`). `-Wall` without `-g` goes to the path's -Wall variant
+or `-Wfatal-errors`); with `-g` the reporting variant with debug information
+(`c_tape_rg.c`, #4613) does it for a `-c` and an `-S`, and a link with `-g`
+stays the full pipeline's below. `-Wall` without `-g` goes to the path's -Wall variant
 (`c_tape_w.c`, #4250, [its section](tape.md#-wall-4250)), as do `-Wextra`,
 `-WNAME` of a group -Wall or -Wextra holds and `-Wno-NAME` of a known group,
 each family leaving the unit only where the full pipeline's policy turns it on,
@@ -319,7 +321,9 @@ the tape path too, on the lane that takes the unit (`check_units_tape`,
 `c_checker_units.c`): the path writes the unit's object, its plain `-c`'s byte
 for byte, and makes its dependency rule there, with none of the lane's own
 setup. A unit the path leaves is compiled by the full pipeline on that lane,
-alone, as it was before (the reporting variant, #4403, is a single unit's so far); preprocessed, assembly and object inputs are the full
+alone, as it was before (a unit left for a warning the reporting variant
+says is compiled again by it on that lane, with `-g` by the reporting
+variant with debug information, #4613); preprocessed, assembly and object inputs are the full
 pipeline's as before. The command's standard error (the units' diagnostics, in
 the command line's order) and its exit status are therefore still the full
 pipeline's. The options that send a plain `-c` to the full pipeline send these
