@@ -549,6 +549,7 @@ struct TapeRareAttributes
     uint32_t unused;           // 1 where the unused attribute is: the -Wall variants' alone keep it (#4673)
     uint32_t preserve_most;    // 1 where clang's preserve_most attribute is (#4252)
     uint32_t diagnose;         // 1 where the error or warning attribute is (#4744): its calls leave
+    uint32_t sentinel;         // 1 where a sentinel attribute is (#4744: its variadic subject is asked later)
 };
 typedef struct TapeRareAttributes TapeRareAttributes;
 
@@ -874,6 +875,9 @@ struct TapeCC
     // A pointer cast that size evaluated (#4714): no integer constant expression, though its value may fold to one.
     uint8_t const_pointer_cast;
     uint8_t sizeof_vla_active;
+    // Reads of still-unset locals in unevaluated operands (tape_wall_used): an indirect variable array's sizeof
+    // evaluates its operand after all where the full pipeline warns, so its close reads the count's change.
+    uint32_t unevaluated_unset_reads;
     uint32_t const_pending_start;
     uint32_t const_pending_outer;
     uint32_t const_pending_held;
@@ -1125,6 +1129,7 @@ struct TapeCC
     uint32_t unevaluated;      // sizeof's, _Alignof's or a _Generic's controlling operands open: an assignment, ++ or --
                                // there is -Wunevaluated-expression's (#3820)
     uint32_t typeof_unevaluated; // ... of those, typeof's operands (c_tape_typeof.c), whose effects clang doesn't question
+    uint32_t typeof_ahead_depth; // tape_cc_typeof_ahead re-entering through an expression's typeof or _Generic association type: capped (24)
     // 1-entry cached pre-decoded flat-struct layout for tape_cc_init_struct_rows (#3743).
     uint32_t row_cache_type;
     uint32_t row_cache_mcount;
@@ -1364,6 +1369,7 @@ struct TapeCC
     // after other type specifiers), and in which window: the token tape_cc_typeof_retry reads ahead.
     uint32_t typeof_wanted_at;
     uint32_t typeof_wanted_window;
+    uint32_t typeof_named;       // typeofs of a name the specifier reader took where they were (c_tape_typeof.c)
     uint32_t windows;          // the windows tape_cc_refill has moved to: a declaration's tokens still where they were
 #if BUSTER_TAPE_CACHE && !BUSTER_TAPE_VARIANT
     uint32_t decl_rec_ridx;

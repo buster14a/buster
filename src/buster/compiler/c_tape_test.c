@@ -2807,11 +2807,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
     },
     // typeof and __auto_type (#4249): what isn't read ahead of its specifiers, and clang's errors.
     {
-        .name = "typeof of an expression in a _Generic association's type",
-        .source = "long run(long x)\n{\n    return _Generic(x, __typeof__(x + 1): 1, default: 0);\n}\n",
-        .reason = "where it isn't read ahead",
-    },
-    {
         .name = "typeof of an expression in a record's member, the record declared before its definition (#4622: its tag isn't the read's)",
         .source = "struct holder;\nstruct holder* later;\nlong v;\nstruct holder { long a; __typeof__((char)v) n; };\nlong run(long x)\n{\n    return x;\n}\n",
         .reason = "a record with two members of one name",
@@ -2829,8 +2824,17 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "where it isn't read ahead",
     },
     {
-        .name = "typeof of an expression in a parameter's type",
-        .source = "static long g;\nstatic long f(__typeof__(g + 1) a)\n{\n    return a;\n}\nlong run(long x)\n{\n    return f(x);\n}\n",
+        // (A parameter's typeof naming an earlier parameter: the read ahead resolves the outer binding, where
+        // clang's has the parameter's, so it leaves (#4622).)
+        .name = "typeof of an earlier parameter in a parameter's type",
+        .source = "static long f(int n, __typeof__(n) a)\n{\n    return a;\n}\nlong run(long x)\n{\n    return f(1, (int)x);\n}\n",
+        .reason = "where it isn't read ahead",
+    },
+    {
+        // (The same with an outer object of the name: the specifier reader takes the name's type where it is,
+        // never leaving for the read ahead (tape_cc_typeof_declarator_named, #4622).)
+        .name = "typeof of an earlier parameter that an outer object shadows in a parameter's type",
+        .source = "static long n;\nstatic long f(int n, __typeof__(n) a)\n{\n    return a;\n}\nlong run(long x)\n{\n    return f(1, (int)x);\n}\n",
         .reason = "where it isn't read ahead",
     },
     {
@@ -6336,9 +6340,29 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    long (*p)[x + 1][x + 2] = 0;\n    return (long)sizeof(*p);\n}\n",
     },
     {
-        .name = "sizeof of a dereferenced pointer to a variable length array (#4641)",
-        .source = "long run(long x)\n{\n    long (*p)[x + 1];\n    return (long)sizeof(*p);\n}\n",
-        .reason = "sizeof of a value whose type has no size",
+        .name = "a parameter that is a pointer to a variable length array (#4244)",
+        .source = "static long f(long n, long (*p)[n])\n{\n    return p[0][0];\n}\nlong run(long x)\n{\n    long a[2] = { 1, 2 };\n    return f(x + 1, (void *)a);\n}\n",
+        .reason = "a name that isn't a constant inside a type's constant",
+    },
+    {
+        .name = "sizeof of a dereferenced pointer to a variable length array with an effect in its operand (#4244)",
+        .source = "long run(long x)\n{\n    long (*p)[x + 1] = (void *)0;\n    return (long)sizeof(*p++);\n}\n",
+        .reason = "an effect in an operand that isn't evaluated (-Wunevaluated-expression)",
+    },
+    {
+        .name = "sizeof of a dereferenced cast to a pointer to a variable length array (#4244)",
+        .source = "long run(long x)\n{\n    long a[4];\n    return (long)sizeof(*(long (*)[x + 1])a);\n}\n",
+        .reason = "a variable length array type name the path doesn't place",
+    },
+    {
+        .name = "a compound literal of a variable length array type (#4244)",
+        .source = "long run(long x)\n{\n    long n = x + 1;\n    return ((int[n]){ 1, 2 })[0];\n}\n",
+        .reason = "a compound literal of a type the path doesn't make (a function's, an incomplete type)",
+    },
+    {
+        .name = "_Alignof of a variable length array type name whose length calls a function (#4244)",
+        .source = "static int m(void);\nint f(void)\n{\n    return _Alignof(int[m()]);\n}\n",
+        .reason = "a variable length array type name the path doesn't place",
     },
     {
         .name = "sizeof of a 2D variable length array's type name (#4244)",
@@ -8056,6 +8080,96 @@ static const TapeTestRefusal tape_test_refusals[] = {
                   "}\n",
         .reason = "an alignment the path doesn't make",
         .loud_too = true,
+    },
+    {
+        .name = "packed on an object leaves (#4744)",
+        .source_path = "tests/tape/invalid-units/packed-object.c",
+        .reason = "a packed attribute on something that isn't a record or a member",
+        .loud = true,
+    },
+    {
+        .name = "packed on a typedef leaves (#4744)",
+        .source_path = "tests/tape/invalid-units/packed-typedef.c",
+        .reason = "a packed attribute on something that isn't a record or a member",
+        .loud = true,
+    },
+    {
+        .name = "packed on a parameter leaves (#4744)",
+        .source_path = "tests/tape/invalid-units/packed-parameter.c",
+        .reason = "a packed attribute on something that isn't a record or a member",
+        .loud = true,
+    },
+    {
+        .name = "packed on a local leaves (#4744)",
+        .source_path = "tests/tape/invalid-units/packed-local.c",
+        .reason = "a packed attribute on something that isn't a record or a member",
+        .loud = true,
+    },
+    {
+        .name = "packed on a function declaration leaves (#4744)",
+        .source_path = "tests/tape/invalid-units/packed-function.c",
+        .reason = "a packed attribute on something that isn't a record or a member",
+        .loud = true,
+    },
+    {
+        .name = "returns_nonnull on an integer result leaves (#4744)",
+        .source_path = "tests/tape/invalid-units/returns-nonnull-integer.c",
+        .reason = "a returns_nonnull function",
+        .loud = true,
+    },
+    {
+        .name = "sentinel on a non-variadic function leaves (#4744)",
+        .source_path = "tests/tape/invalid-units/sentinel-nonvariadic.c",
+        .reason = "a sentinel attribute on a function that isn't variadic",
+        .loud = true,
+    },
+    {
+        .name = "warn_unused_result on a void function leaves (#4744)",
+        .source_path = "tests/tape/invalid-units/warn-unused-result-void.c",
+        .reason = "a warn_unused_result attribute on a function without a return value",
+        .loud = true,
+    },
+    {
+        .name = "a qualifier on a typedef'd function type leaves (#4744)",
+        .source_path = "tests/tape/invalid-units/qualified-function-typedef.c",
+        .reason = "a qualifier on a function type",
+        .loud = true,
+    },
+    {
+        .name = "a qualifier on a function declaration's type leaves (#4744)",
+        .source_path = "tests/tape/invalid-units/qualified-function-object.c",
+        .reason = "a qualifier on a function type",
+        .loud = true,
+    },
+    {
+        .name = "a _Static_assert with no message before C23 leaves (#4744)",
+        .source_path = "tests/tape/invalid-units/static-assert-no-message.c",
+        .reason = "a _Static_assert with no message before C23",
+        .loud = true,
+    },
+    {
+        .name = "a main declared _Noreturn leaves (#4744)",
+        .source_path = "tests/tape/invalid-units/noreturn-main.c",
+        .reason = "a main declared _Noreturn",
+        .loud = true,
+    },
+    {
+        .name = "a declaration after a label before C23 leaves (#4744)",
+        .source_path = "tests/tape/invalid-units/label-declaration.c",
+        .reason = "a declaration after a label (-Wc23-extensions)",
+        .loud = true,
+    },
+    {
+        .name = "a declaration after a case before C23 leaves (#4744)",
+        .source_path = "tests/tape/invalid-units/case-declaration.c",
+        .reason = "a declaration after a label (-Wc23-extensions)",
+        .loud = true,
+    },
+    {
+        .name = "a label at a compound statement's end before C23 leaves (#4744)",
+        .source_path = "tests/tape/invalid-units/label-at-end.c",
+        .reason = "a label at the end of a compound statement (-Wc23-extensions)",
+        .loud = true,
     },
 };
 

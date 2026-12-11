@@ -669,7 +669,8 @@ static void tape_cc_compound(TapeCC* cc, uint32_t token)
     const bool keep_value = (tape_cc_own_qualifiers(place->type) & BUSTER_TAPE_QUALIFIER_VOLATILE) != 0;
     const bool in_place = !keep_value && ((BUSTER_TAPE_KINDS_MEMORY >> place->kind) & 1u) != 0 && tape_class_in(vc, BUSTER_TAPE_CLASSES_INTEGER) &&
                           ((tape_class_in(pc, BUSTER_TAPE_CLASSES_INTEGER) && pc != TAPE_CLASS_BOOL && (token == TAPE_PLUS || token == TAPE_MINUS || token == TAPE_AMP || token == TAPE_CARET || token == TAPE_PIPE)) ||
-                           (pc == TAPE_CLASS_PTR && (token == TAPE_PLUS || token == TAPE_MINUS)));
+                           (pc == TAPE_CLASS_PTR && (token == TAPE_PLUS || token == TAPE_MINUS) &&
+                            !__builtin_expect(tape_cc_is_variable(cc, tape_cc_pointee(cc, place->type)) && tape_cc_vla_diff_pointee(cc, place->type), 0)));
     if (in_place)
     {
         // The operation on the object itself: its low bytes are the same as the wide computation's.
@@ -6315,10 +6316,20 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
             bool variable = false;
             if (cls == TAPE_CLASS_BITFIELD || cls == TAPE_CLASS_UNSUPPORTED || (cls != TAPE_CLASS_VOID && cls != TAPE_CLASS_FUNCTION && !tape_cc_type_complete(cc, v->type)))
             {
-                // (A variable length array's is its slot's, read below, c_tape_vla.c. Only a direct VLA object
-                // (`TAPE_VALUE_IND_SLOT`, `sizeof(a)`) needs no runtime operand evaluation; an indirect VLA lvalue
-                // such as `sizeof(*p)` must evaluate its operand (C99 6.5.3.4p2), including side effects and -Wuninitialized.)
-                variable = cls == TAPE_CLASS_ARRAY && op.token == TAPE_KW_SIZEOF && v->kind == TAPE_VALUE_IND_SLOT && tape_cc_is_variable(cc, v->type);
+                // (A variable length array's is its slot's, read below, c_tape_vla.c. A direct VLA object
+                // (`TAPE_VALUE_IND_SLOT`, `sizeof(a)`) needs no runtime operand evaluation; an indirect one
+                // (`sizeof(*p)`) takes it only where its operand had no call or volatile read (tape_cc_vla_sizeof_indirect).)
+                variable = cls == TAPE_CLASS_ARRAY && op.token == TAPE_KW_SIZEOF &&
+                           ((v->kind == TAPE_VALUE_IND_SLOT && tape_cc_is_variable(cc, v->type)) ||
+                            (__builtin_expect(tape_cc_vla_sizeof_indirect(cc, &op, v), 0)));
+                // (An indirect one's operand is evaluated after all, as the full pipeline warns of its reads
+                // (TransformToPotentiallyEvaluated): a still-unset local read in reached code leaves here, as an
+                // evaluated read of one does. op.a is the count at the open with reached code in its top bit.)
+                if (variable && v->kind == TAPE_VALUE_IND && (op.a & 0x40000000u) != 0 &&
+                    cc->unevaluated_unset_reads != (op.a & 0x3fffffffu))
+                {
+                    tape_cc_bail_warning(cc, "a local object read before anything writes it in a variable array's sizeof (-Wuninitialized)");
+                }
                 if (!variable)
                 {
                     tape_cc_bail(cc, "sizeof of a value whose type has no size");
@@ -7767,6 +7778,9 @@ static inline uint32_t tape_cc_number_shape(const TapeNumber* number)
     return number->text == BUSTER_TAPE_NUMBER_NULL_CHAR ? BUSTER_TAPE_LAST_NULL_CHAR : number->text == BUSTER_TAPE_NUMBER_BIT_PATTERN ? BUSTER_TAPE_LAST_BIT_PATTERN : 0u;
 }
 
+static __attribute__((noinline, cold)) TapeExprState tape_cc_vla_name_open(TapeCC* cc, uint32_t type, uint32_t mode);
+static __attribute__((noinline, cold)) TapeExprState tape_cc_vla_name_close(TapeCC* cc, bool closing);
+
 // `sizeof(T[runtime_expr])`: opens a TAPE_OP_PAREN(TAPE_KW_SIZEOF) frame to evaluate `runtime_expr` without
 // recursion, holding the window tokens from `[` past `)` (#4641).
 static __attribute__((noinline, cold)) TapeExprState tape_cc_sizeof_vla_open(TapeCC* cc, uint32_t type)
@@ -7882,6 +7896,7 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_sizeof_vla_close(Ta
 // typeof's operands and __auto_type's initializers read ahead of their specifiers: frames too (c_tape_typeof.c).
 static __attribute__((noinline, cold)) bool tape_cc_typeof_open(TapeCC* cc, uint32_t restart, uint32_t at, uint32_t flags);
 static __attribute__((noinline, cold)) bool tape_cc_typeof_qualified(TapeCC* cc, uint32_t restart, uint32_t first);
+static __attribute__((noinline, cold)) uint32_t tape_cc_typeof_generic_type(TapeCC* cc, uint32_t from, uint32_t start);
 
 // Whether the type name at `first` tokens after the current one may be a typeof after qualifiers, `const typeof(`:
 // a qualifier followed by typeof or by another qualifier (tape_cc_typeof_qualified reads the rest). One test where a
@@ -7992,13 +8007,14 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
                 else
                 {
                     cc->pos += 1;
-                    const bool allow_vla = kind == TAPE_KW_SIZEOF && cc->unevaluated == 0 && cc->dead == 0 && cc->constant == 0 && cc->scope_depth != 0 && cc->const_pending == 0 && cc->sizeof_vla_active == 0;
+                    const bool allow_vla = cc->unevaluated == 0 && cc->dead == 0 && cc->constant == 0 && cc->scope_depth != 0 && cc->const_pending == 0 && cc->sizeof_vla_active == 0;
                     cc->array_declaration = (uint8_t)(allow_vla ? 2u : 0u);
                     const uint32_t type = tape_cc_type_name(cc);
                     cc->array_declaration = 0;
                     if (__builtin_expect(cc->const_pending != 0, 0))
                     {
-                        state = tape_cc_sizeof_vla_open(cc, type);
+                        state = kind == TAPE_KW_SIZEOF && tape_cc_is_variable(cc, type) ? tape_cc_sizeof_vla_open(cc, type)
+                                                                                        : tape_cc_vla_name_open(cc, type, kind == TAPE_KW_ALIGNOF ? 2u : 1u);
                     }
                     else
                     {
@@ -8039,7 +8055,16 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
             {
                 // (__alignof__'s operand, whether a name alone: tape_cc_alignof_declared.)
                 const uint32_t plain = kind == TAPE_KW_ALIGNOF ? tape_cc_alignof_plain(cc) : 0u;
-                tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_SIZEOF, .prec = BUSTER_TAPE_PREC_UNARY, .token = (uint8_t)kind, .a = plain });
+                uint32_t unset_reads = cc->unevaluated_unset_reads;
+#if BUSTER_TAPE_WALL
+                // (Reached code, for the close's -Wuninitialized leave: this sizeof's own dead/unevaluated
+                // increments follow the push.)
+                if (kind == TAPE_KW_SIZEOF && tape_wall_reaches_open(cc))
+                {
+                    unset_reads |= 0x40000000u;
+                }
+#endif
+                tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_SIZEOF, .prec = BUSTER_TAPE_PREC_UNARY, .token = (uint8_t)kind, .a = kind == TAPE_KW_SIZEOF ? unset_reads : plain, .b = cc->calls, .c = cc->unseen });
                 tape_cc_dead_enter(cc);
                 cc->unevaluated += 1;
                 if (c11_alignof)
@@ -8191,7 +8216,15 @@ static __attribute__((noinline)) void tape_cc_open_paren(TapeCC* cc, bool macro)
         }
         else
         {
+            cc->array_declaration = 2;
             const uint32_t type = tape_cc_type_name(cc);
+            cc->array_declaration = 0;
+            if (__builtin_expect(cc->const_pending != 0, 0))
+            {
+                (void)tape_cc_vla_name_open(cc, type, 0);
+            }
+            else
+            {
             tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a cast's type");
             if (tape_cc_peek(cc, 0) == TAPE_LBRACE)
             {
@@ -8203,6 +8236,7 @@ static __attribute__((noinline)) void tape_cc_open_paren(TapeCC* cc, bool macro)
                 tape_dwarf_cast(cc);
 #endif
                 tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_CAST, .prec = BUSTER_TAPE_PREC_UNARY, .a = type });
+            }
             }
         }
     }
@@ -8284,7 +8318,7 @@ static uint32_t tape_cc_generic_select(TapeCC* cc, uint32_t control_type)
         else
         {
             const uint32_t from = cc->pos - cc->hold;
-            const uint32_t type = tape_cc_type_name(cc);
+            const uint32_t type = tape_cc_typeof_generic_type(cc, from, cc->pos);
             tape_cc_generic_association(cc, type, from, types, type_count);
             types[type_count] = type;
             type_count += 1;
@@ -8354,7 +8388,7 @@ static __attribute__((noinline)) TapeExprState tape_cc_special(TapeCC* cc, bool 
     }
     else if (op->token == TAPE_KW_SIZEOF)
     {
-        state = tape_cc_sizeof_vla_close(cc, closing);
+        state = op->flags != 0 ? tape_cc_vla_name_close(cc, closing) : tape_cc_sizeof_vla_close(cc, closing);
     }
     else if (op->token == TAPE_KW_AUTO_TYPE)
     {
@@ -8472,7 +8506,7 @@ static __attribute__((noinline)) TapeExprState tape_cc_special(TapeCC* cc, bool 
             }
             else
             {
-                (void)tape_cc_type_name(cc);
+                (void)tape_cc_typeof_generic_type(cc, cc->hold != UINT32_MAX ? cc->pos - cc->hold : 0u, cc->pos);
             }
             tape_cc_expect(cc, TAPE_COLON, "expected : in a _Generic association");
             if (op->c != op->b)

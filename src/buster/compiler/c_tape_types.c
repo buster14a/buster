@@ -2584,8 +2584,9 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_indices(TapeCC* cc
 }
 
 // sentinel, or sentinel(position[, function pointer]) at its open parenthesis when `arguments` (#4351): a negative
-// position, a second argument but 0 or 1, or a third are clang's errors.
-static __attribute__((noinline, cold)) void tape_cc_attribute_sentinel(TapeCC* cc, bool arguments)
+// position, a second argument but 0 or 1, or a third are clang's errors. Its presence is kept (#4744): whether its
+// function is variadic is asked where its subject is known (tape_cc_attribute_subject).
+static __attribute__((noinline, cold)) void tape_cc_attribute_sentinel(TapeCC* cc, TapeAttributes* attributes, bool arguments)
 {
     bool valid = true;
     uint32_t count = 0;
@@ -2603,6 +2604,14 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_sentinel(TapeCC* c
     if (!valid)
     {
         tape_cc_bail(cc, "a sentinel attribute's arguments clang refuses");
+    }
+    else if (cc->bail == NULL)
+    {
+        TapeRareAttributes* const rare = tape_cc_rare_make(cc, attributes);
+        if (rare != NULL)
+        {
+            rare->sentinel = 1;
+        }
     }
 }
 
@@ -2991,7 +3000,7 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                         }
                         else if (action == TAPE_ATTRIBUTE_SENTINEL)
                         {
-                            tape_cc_attribute_sentinel(cc, arguments);
+                            tape_cc_attribute_sentinel(cc, attributes, arguments);
                         }
                         else if (action == TAPE_ATTRIBUTE_NO_SANITIZE)
                         {
@@ -3217,7 +3226,8 @@ typedef enum TapeSubject
                                   BUSTER_TAPE_ATTR_FUNCTION_LIKE | BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAPE_ATTR_NONSTRING | BUSTER_TAPE_ATTR_USED | \
                                   BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_PLACED | BUSTER_TAPE_ATTR_WEAK | BUSTER_TAPE_ATTR_VISIBILITY | \
                                   BUSTER_TAPE_ATTR_MUST_USE | BUSTER_TAPE_ATTR_PACKED)
-#define BUSTER_TAPE_ATTR_FUNCTION_ASKED (BUSTER_TAPE_ATTR_MALLOC | BUSTER_TAPE_ATTR_ARTIFICIAL | BUSTER_TAPE_ATTR_NONSTRING | BUSTER_TAPE_ATTR_PACKED)
+#define BUSTER_TAPE_ATTR_FUNCTION_ASKED (BUSTER_TAPE_ATTR_MALLOC | BUSTER_TAPE_ATTR_ARTIFICIAL | BUSTER_TAPE_ATTR_NONSTRING | BUSTER_TAPE_ATTR_MUST_USE | \
+                                         BUSTER_TAPE_ATTR_PACKED)
 
 // An attribute clang ignores on what this declaration declares, with -Wignored-attributes (#4344), or a deprecated
 // declaration other than a function's (-Wdeprecated-declarations): `flags` its attributes', `type` the declared type.
@@ -3256,11 +3266,17 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_noreturn_type(TapeCC* cc
 }
 
 // The declaration's type, a noreturn attribute's own where it is a function's or a pointer to one's, but a function's.
-static __attribute__((noinline, cold)) uint32_t tape_cc_attribute_subject(TapeCC* cc, uint32_t flags, uint32_t type, TapeSubject subject, bool inline_function)
+static __attribute__((noinline, cold)) uint32_t tape_cc_attribute_subject(TapeCC* cc, uint32_t flags, uint32_t type, TapeSubject subject, bool inline_function,
+                                                                           bool sentinel)
 {
     uint32_t result = type;
     const uint32_t cls = tape_cc_class(cc, type);
     const bool function = subject == TAPE_SUBJECT_FUNCTION;
+    // packed where clang ignores it (#4744): a member's alone takes it here (a record's own is tape_cc_record_attributes').
+    if ((flags & BUSTER_TAPE_ATTR_PACKED) != 0 && subject != TAPE_SUBJECT_MEMBER)
+    {
+        tape_cc_bail_warning(cc, "a packed attribute on something that isn't a record or a member (-Wignored-attributes)");
+    }
     const bool function_pointer = cls == TAPE_CLASS_FUNCTION || (cls == TAPE_CLASS_PTR && tape_cc_class(cc, tape_cc_pointee(cc, type)) == TAPE_CLASS_FUNCTION);
     uint32_t element = type;
     while (tape_cc_class(cc, element) == TAPE_CLASS_ARRAY)
@@ -3283,6 +3299,16 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_attribute_subject(TapeCC
         if ((flags & BUSTER_TAPE_ATTR_NONSTRING) != 0)
         {
             tape_cc_bail_warning(cc, "a nonstring attribute on a function (-Wignored-attributes)");
+        }
+        // warn_unused_result on a function without a return value (#4744), and sentinel on one that isn't
+        // variadic: each ignored with its warning, which the full pipeline gives.
+        if ((flags & BUSTER_TAPE_ATTR_MUST_USE) != 0 && tape_cc_class(cc, result) == TAPE_CLASS_VOID)
+        {
+            tape_cc_bail_warning(cc, "a warn_unused_result attribute on a function without a return value (-Wignored-attributes)");
+        }
+        if (sentinel && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_VARIADIC) == 0)
+        {
+            tape_cc_bail_warning(cc, "a sentinel attribute on a function that isn't variadic (-Wignored-attributes)");
         }
         if ((flags & BUSTER_TAPE_ATTR_PACKED) != 0)
         {
@@ -3340,6 +3366,35 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_attribute_subject(TapeCC
         if ((flags & BUSTER_TAPE_ATTR_MUST_USE) != 0 && !function_pointer && subject != TAPE_SUBJECT_TYPEDEF)
         {
             tape_cc_bail_warning(cc, "a warn_unused_result attribute on an object (-Wignored-attributes)");
+        }
+        // warn_unused_result on a function without a return value through a typedef or a pointer (#4744), and
+        // sentinel off a variadic function or a function pointer to one.
+        if ((flags & BUSTER_TAPE_ATTR_MUST_USE) != 0 && function_pointer)
+        {
+            const uint32_t pointed_type = cls == TAPE_CLASS_PTR ? tape_cc_unqualified(tape_cc_pointee(cc, type)) : type;
+            const uint32_t pointed_result = cc->types[pointed_type >> BUSTER_TAPE_TYPE_SHIFT].inner;
+            if (tape_cc_class(cc, pointed_result) == TAPE_CLASS_VOID)
+            {
+                tape_cc_bail_warning(cc, "a warn_unused_result attribute on a function without a return value (-Wignored-attributes)");
+            }
+        }
+        else if ((flags & BUSTER_TAPE_ATTR_MUST_USE) != 0 && subject == TAPE_SUBJECT_TYPEDEF && cls == TAPE_CLASS_FUNCTION &&
+                 tape_cc_class(cc, cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner) == TAPE_CLASS_VOID)
+        {
+            tape_cc_bail_warning(cc, "a warn_unused_result attribute on a function without a return value (-Wignored-attributes)");
+        }
+        if (sentinel && !function_pointer)
+        {
+            tape_cc_bail_warning(cc, "a sentinel attribute on something that isn't a function (-Wignored-attributes)");
+        }
+        else if (sentinel && cls == TAPE_CLASS_PTR)
+        {
+            const uint32_t pointed_type = tape_cc_unqualified(tape_cc_pointee(cc, type));
+            if (pointed_type != BUSTER_TAPE_T_UNSUPPORTED &&
+                (cc->types[pointed_type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_VARIADIC) == 0)
+            {
+                tape_cc_bail_warning(cc, "a sentinel attribute on a function that isn't variadic (-Wignored-attributes)");
+            }
         }
         // packed on anything but a member (a record's own packed its tag reader takes, #4744): clang's
         // -Wignored-attributes on an object, a typedef, a parameter and a local.
@@ -3681,7 +3736,7 @@ typedef enum TapeSpecStep
 
 static __attribute__((noinline, cold)) TapeSpecStep tape_cc_typeof_specifier(TapeCC* cc, TapeSpec* spec, uint32_t kind);
 // The reason it leaves with where the type isn't known: tape_cc_declaration reads it ahead and goes on (c_tape_typeof.c).
-static const char tape_cc_typeof_wanted[] = "typeof of an expression, or __auto_type, where it isn't read ahead (a parameter's or a member's type, a cast's after other specifiers, no initializer)";
+static const char tape_cc_typeof_wanted[] = "typeof of an expression, or __auto_type, where it isn't read ahead (a cast's after other specifiers, no initializer)";
 
 // One specifier token, taken into `spec`. An attribute list is left to the caller: a type name inside a constant
 // has none, which keeps the constants an attribute reads from coming back here.
@@ -4134,6 +4189,12 @@ static inline bool tape_cc_specifiers_end(TapeCC* cc, TapeSpec* spec)
     if ((spec->flags & (BUSTER_TAPE_SPEC_CONST | BUSTER_TAPE_SPEC_VOLATILE)) != 0)
     {
         spec->type = tape_cc_qualify(cc, spec->type, BUSTER_TAPE_SPEC_QUALIFIERS(spec->flags));
+    }
+    // A qualifier beside a typedef name of function type has no effect (#4744): clang's -Wignored-qualifiers, which
+    // the full pipeline gives.
+    if ((spec->flags & (BUSTER_TAPE_SPEC_CONST | BUSTER_TAPE_SPEC_VOLATILE)) != 0 && tape_cc_class(cc, spec->type) == TAPE_CLASS_FUNCTION)
+    {
+        tape_cc_bail_warning(cc, "a qualifier on a function type (-Wignored-qualifiers)");
     }
     // (const on a pointer's typedef: the pointer is const itself, which its place's flag says to the assignment check,
     // #3820.)
@@ -5178,6 +5239,9 @@ static inline bool tape_cc_is_variable(const TapeCC* cc, uint32_t type);
 static __attribute__((noinline, cold)) void tape_cc_vla_sizeof(TapeCC* cc, TapeValue* v, uint32_t type);
 static __attribute__((noinline, cold)) void tape_cc_vla_index(TapeCC* cc, TapeValue* a, TapeValue* i, uint32_t ci, uint32_t element);
 static __attribute__((noinline, cold)) void tape_cc_vla_pointer_add(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t cb, uint32_t element);
+static __attribute__((noinline, cold)) bool tape_cc_vla_diff_pointee(const TapeCC* cc, uint32_t pointer);
+static __attribute__((noinline, cold)) void tape_cc_vla_pointer_diff(TapeCC* cc, TapeValue* a, TapeValue* b);
+static __attribute__((noinline, cold)) bool tape_cc_vla_sizeof_indirect(const TapeCC* cc, const TapeOp* op, const TapeValue* v);
 
 // An array of `element` whose size isn't in its type (c_tape_constants.c): not complete, marked variable.
 static __attribute__((noinline, cold)) uint32_t tape_cc_variable_array_of(TapeCC* cc, uint32_t element)
@@ -5311,6 +5375,11 @@ static void tape_cc_static_assertion_end(TapeCC* cc, bool holds)
             tape_cc_unevaluated_string(cc);
             cc->pos += 1;
         }
+    }
+    else if (!cc->request->c23)
+    {
+        // No message before C23 (#4744): clang's -Wc23-extensions, which the full pipeline gives.
+        tape_cc_bail_warning(cc, "a _Static_assert with no message before C23 (-Wc23-extensions)");
     }
     tape_cc_expect(cc, TAPE_RPAREN, "expected ) after _Static_assert");
     tape_cc_expect(cc, TAPE_SEMI, "expected ; after _Static_assert");
@@ -5536,6 +5605,17 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
     memset(&frames[0], 0, sizeof(frames[0]));
     frames[0].base = base;
     frames[0].level_count = 1;
+    // What this read stages, put back where it leaves at a typeof in a parameter's type (tape_cc_typeof_wanted):
+    // the declarator is read again once its type is known (c_tape_typeof.c, #4622). The parameters' marks
+    // (cc->const_params and its kin) only gain bits, which the second read sets again.
+    const uint32_t saved_params = cc->param_count;
+    const uint32_t saved_lists = cc->param_lists;
+    const uint32_t saved_pending = cc->const_pending;
+    const uint32_t saved_pending_start = cc->const_pending_start;
+    const uint32_t saved_pending_outer = cc->const_pending_outer;
+    const uint32_t saved_pending_held = cc->const_pending_held;
+    const uint32_t* const saved_vla_names = cc->vla_names;
+    const uint32_t saved_vla_count = cc->vla_name_count;
 #if BUSTER_TAPE_DWARF
     frames[0].dbase = dbase;
 #endif
@@ -5646,13 +5726,16 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                 // A parameter's specifiers' attribute that clang takes on another kind of declaration alone, or a
                 // deprecated parameter (#4344), asked of its specifiers' type (wider where its declarator makes it a
                 // function's pointer or a character array).
-                if (__builtin_expect(typed && ((spec.attributes.flags & BUSTER_TAPE_ATTR_SUBJECT) | spec.attributes.alias) != 0, 0))
+                if (__builtin_expect(typed && (((spec.attributes.flags & (BUSTER_TAPE_ATTR_SUBJECT | BUSTER_TAPE_ATTR_PACKED)) | spec.attributes.alias) != 0 ||
+                                                 tape_cc_rare(cc, &spec.attributes)->sentinel != 0),
+                                     0))
                 {
                     if (spec.attributes.alias != 0)
                     {
                         tape_cc_bail(cc, "an alias attribute on something that isn't a function or a global variable");
                     }
-                    tape_cc_attribute_subject(cc, spec.attributes.flags, spec.type, TAPE_SUBJECT_PARAMETER, false);
+                    tape_cc_attribute_subject(cc, spec.attributes.flags, spec.type, TAPE_SUBJECT_PARAMETER, false,
+                                              tape_cc_rare(cc, &spec.attributes)->sentinel != 0);
                 }
                 if (__builtin_expect(typed && spec.attributes.format != 0, 0))
                 {
@@ -5870,15 +5953,19 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                 // outermost may have a size that is no constant, which its pointer doesn't keep (2, c_tape_vla.c).
                 const uint32_t outermost = (uint32_t)(f->suffix_counts[f->level] == 0) & (uint32_t)(f->level + 1u == f->level_count);
                 // Pointer to a 1D VLA `T (*p)[n]` (level 1 has `*`, level 0 has `[n]`) and `sizeof(T[n])` (array_declaration == 2).
-                const uint32_t ptr_vla = (cc->array_declaration & 1u) & (uint32_t)(depth == 0) & (uint32_t)(f->name != 0) &
+                const uint32_t ptr_vla = (cc->array_declaration != 0) & (uint32_t)(depth == 0) & (uint32_t)(f->name != 0) &
                                          (uint32_t)(f->level == 0) & (uint32_t)(f->level_count == 2) &
                                          (uint32_t)(f->stars[0] == 0) & (uint32_t)(f->stars[1] == 1) &
                                          (uint32_t)(f->suffix_counts[0] == 0) & (uint32_t)(f->suffix_counts[1] == 0);
                 const uint32_t sizeof_vla = (cc->array_declaration >> 1) & (uint32_t)(depth == 0) & outermost &
                                             (uint32_t)(f->level == 0) & (uint32_t)(f->stars[0] == 0);
+                // The same pointer shape as an abstract declarator in a type name (`sizeof(int (*)[n])`, a cast): no name.
+                const uint32_t ptr_vla_name = (cc->array_declaration >> 1) & (uint32_t)(depth == 0) & (uint32_t)(f->level == 0) &
+                                              (uint32_t)(f->level_count == 2) & (uint32_t)(f->stars[0] == 0) & (uint32_t)(f->stars[1] == 1) &
+                                              (uint32_t)(f->suffix_counts[0] == 0) & (uint32_t)(f->suffix_counts[1] == 0);
                 // (Without a branch: a frame at depth 0 reads its own in_params, which the test's depth clears.)
                 const uint32_t parameter = outermost & (uint32_t)(depth != 0) & (uint32_t)(frames[depth - (uint32_t)(depth != 0)].in_params != 0);
-                cc->array_suffix = (uint8_t)(((cc->array_declaration & 1u) & (uint32_t)(depth == 0) & (uint32_t)(f->name != 0) & outermost) | ptr_vla | sizeof_vla | (parameter << 1));
+                cc->array_suffix = (uint8_t)(((cc->array_declaration & 1u) & (uint32_t)(depth == 0) & (uint32_t)(f->name != 0) & outermost) | ptr_vla | ptr_vla_name | sizeof_vla | (parameter << 1));
                 if (__builtin_expect(parameter != 0, 0))
                 {
                     cc->vla_names = staged_names + frames[depth - 1u].param_base;
@@ -6064,14 +6151,17 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                 // A parameter: arrays and functions become pointers (the definition's own array is marked, #3820).
                 // Its declarator's attribute that clang takes on another kind of declaration alone, or a deprecated
                 // parameter, leaves (#4344).
-                if (__builtin_expect(((f->attributes.flags & BUSTER_TAPE_ATTR_SUBJECT) | f->attributes.alias) != 0, 0))
+                if (__builtin_expect((((f->attributes.flags & (BUSTER_TAPE_ATTR_SUBJECT | BUSTER_TAPE_ATTR_PACKED)) | f->attributes.alias) != 0 ||
+                                      tape_cc_rare(cc, &f->attributes)->sentinel != 0),
+                                     0))
                 {
                     // (An alias is a function's or a global variable's alone: clang's error, #4717.)
                     if (f->attributes.alias != 0)
                     {
                         tape_cc_bail(cc, "an alias attribute on something that isn't a function or a global variable");
                     }
-                    type = tape_cc_attribute_subject(cc, f->attributes.flags, type, TAPE_SUBJECT_PARAMETER, false);
+                    type = tape_cc_attribute_subject(cc, f->attributes.flags, type, TAPE_SUBJECT_PARAMETER, false,
+                                                     tape_cc_rare(cc, &f->attributes)->sentinel != 0);
                 }
                 // A format on a parameter, a pointer to a function: the calls through it name no symbol the path
                 // keeps a mark for (#4725).
@@ -6116,6 +6206,17 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                 depth -= 1;
             }
         }
+    }
+    if (__builtin_expect(cc->bail == tape_cc_typeof_wanted, 0))
+    {
+        cc->param_count = saved_params;
+        cc->param_lists = saved_lists;
+        cc->const_pending = (uint8_t)saved_pending;
+        cc->const_pending_start = saved_pending_start;
+        cc->const_pending_outer = saved_pending_outer;
+        cc->const_pending_held = saved_pending_held;
+        cc->vla_names = saved_vla_names;
+        cc->vla_name_count = saved_vla_count;
     }
 #if BUSTER_TAPE_DWARF
     dw->spec_type = spec_type;
@@ -7966,9 +8067,12 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                         }
                         // (An attribute clang takes on another kind of declaration alone, or a deprecated member,
                         // #4344: one test with packed's.)
-                        if ((member_flags & BUSTER_TAPE_ATTR_SUBJECT) != 0)
+                        if ((member_flags & BUSTER_TAPE_ATTR_SUBJECT) != 0 ||
+                            tape_cc_rare(cc, &spec.attributes)->sentinel != 0 || tape_cc_rare(cc, &declarator.attributes)->sentinel != 0)
                         {
-                            type = tape_cc_attribute_subject(cc, member_flags, type, TAPE_SUBJECT_MEMBER, false);
+                            type = tape_cc_attribute_subject(cc, member_flags, type, TAPE_SUBJECT_MEMBER, false,
+                                                            tape_cc_rare(cc, &spec.attributes)->sentinel != 0 ||
+                                                                tape_cc_rare(cc, &declarator.attributes)->sentinel != 0);
                         }
                         if ((member_flags & BUSTER_TAPE_ATTR_PACKED) != 0)
                         {
