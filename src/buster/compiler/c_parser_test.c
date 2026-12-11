@@ -1101,6 +1101,11 @@ static const ParseTestSnippet parse_test_snippets[] =
     { "int x __attribute__((unused)) (3) = 4;\n", "1:34: expected ';' after top level declarator", 0 },
     { "int x __attribute__((unused)) (int);\n", "1:32: expected expression", 0 },
     { "struct S { int x __attribute__((unused)) (3); };\n", "1:41: expected ';' at end of declaration list", 0 },
+    // An asm label after a declarator's attribute (but a function's first declarator's), a second asm label, and
+    // a definition's body after one ask for the `;` there (#4744).
+    { "int x __attribute__((unused)) __asm__(\"a\");\n", "1:30: expected ';' after top level declarator", 0 },
+    { "int x __asm__(\"a\") __asm__(\"a\");\n", "1:19: expected ';' after top level declarator", 0 },
+    { "int f(void) __asm__(\"g\") { return 0; }\n", "1:25: expected ';' after top level declarator", 0 },
     // A declarator's group holds no initializer: clang closes it at the `=`.
     { "int (*fp(int, ...) = 0;\n", "1:20: expected ')'", 0 },
     { "void f(void) { int (*p = 0; }\n", "1:24: expected ')'", 0 },

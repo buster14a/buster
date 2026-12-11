@@ -67,6 +67,7 @@ struct TapeExtraSection
 #define BUSTER_TAPE_EXTRA_CONST   1u
 #define BUSTER_TAPE_EXTRA_MUTABLE 2u
 #define BUSTER_TAPE_EXTRA_UNKNOWN 3u
+#define BUSTER_TAPE_EXTRA_CODE    4u   // functions' (tape_cc_function_move, #4252)
 
 // A common symbol's (-fcommon, #4251): no section of the object's, SHN_COMMON, its alignment as its value. Past every
 // section's index, the named ones' too (#4252), it names no section's bytes, relocations or symbol (DWARF's addresses
@@ -159,7 +160,7 @@ struct TapeReloc
 
 // A function of clang's preserve_most convention (#4252): the registers its prologue saves past System V's callee-saved
 // ones (BUSTER_TAPE_PRESERVE_*), their slots' rbp-relative start (each register's in the mask's order, 8 bytes each),
-// and where the stores end, from the function's start: its FDE says each is saved from there (tape_elf_fde_preserved).
+// and where the stores end, from the function's start: its FDE says each is saved from there (tape_elf_fde_rare).
 #define BUSTER_TAPE_PRESERVE_RAX 0x01u
 #define BUSTER_TAPE_PRESERVE_RCX 0x02u
 #define BUSTER_TAPE_PRESERVE_RDX 0x04u
@@ -176,6 +177,18 @@ struct TapePreserved
     uint32_t mask;
     int32_t slot;
     uint32_t end;
+    uint32_t naked;            // 1: a naked function's (#4252), whose FDE has no rule
+};
+
+// A function whose code went to a named section (tape_cc_function_move, #4252): its index in TapeCompiled.functions
+// (whose range there is empty), the section and its place there, which its FDE names (tape_elf_fde_rare).
+#define BUSTER_TAPE_MOVED_MAX 65536u
+typedef struct TapeMoved TapeMoved;
+struct TapeMoved
+{
+    uint32_t function;
+    uint32_t section;
+    uint32_t at;
 };
 
 typedef struct TapeFunctionRange TapeFunctionRange;
@@ -257,6 +270,8 @@ struct TapeCompiled
     uint32_t return_capacity;
     TapePreserved* preserved;  // preserve_most's functions, in their functions' order (#4252): from the arena at the
     uint32_t preserved_count;  // first, BUSTER_TAPE_PRESERVED_MAX of them
+    TapeMoved* moved;          // the functions in named sections, in their order (#4252), as preserved's
+    uint32_t moved_count;
 
     TapeReloc* aliases;        // alias attributes: {offset: the alias's symbol, addend: the name it gives (in names),
                                // type: 0, or BUSTER_TAPE_ALIAS_TYPE_WEAKREF for a weakref's (tape_object_weakrefs)}
@@ -279,6 +294,10 @@ struct TapeCompiled
     TapeArena* arena;
     bool unwind_tables;
     bool common;               // CTapeRequest.common: the tentative objects that stay so are common symbols
+    bool function_sections;    // CTapeRequest.function_sections (#4251): each function's code in its own
+                               // .text.<name> section of the file, split at the unit's end (tape_object_split)
+    bool data_sections;        // CTapeRequest.data_sections (#4251): each named object's bytes in its own
+                               // .data.<name>/.bss.<name>/.rodata.<name> section likewise
     uint8_t default_visibility; // CTapeRequest.default_visibility, of the definitions without one of their own
     uint8_t cf_protection;     // CTapeRequest.cf_protection: endbr64 begins every function, and the object has
                                // .note.gnu.property
@@ -754,14 +773,18 @@ static uint8_t* tape_elf_fde_returns(uint8_t* p, const uint64_t* returns, uint32
 #define BUSTER_TAPE_FDE_PRESERVED_BYTES 56u
 static const uint8_t tape_elf_preserve_dwarf[8] = { 0, 2, 1, 4, 5, 8, 9, 10 }; // rax, rcx, rdx, rsi, rdi, r8, r9, r10
 
-// Every FDE of a unit with preserve_most's functions, from `eh_frame`'s first after the CIE, each at its function's
-// size, with each function's first advance past what is before its push rbp (TapeCompiled.entry_bytes) as the plain
-// loop's pass makes it. Cold: no other unit runs it. The end, from the section's start.
-static __attribute__((noinline, cold)) uint32_t tape_elf_fde_preserved(const TapeCompiled* compiled, uint8_t* eh_frame, Elf64_Rela* eh_relas, uint64_t text_rel_info, uint32_t function_count)
+// Every FDE of a unit with preserve_most's functions or functions in named sections (#4252), from `eh_frame`'s first
+// after the CIE, each at its function's size, with each function's first advance past what is before its push rbp
+// (TapeCompiled.entry_bytes) as the plain loop's pass makes it, and a moved function's start its section's symbol
+// (`number` the symbols' places in the file) and its place there; a section-split function's its own section and
+// symbol (`text_split`, #4251). Cold: no other unit runs it. The end, from the section's start.
+static __attribute__((noinline, cold)) uint32_t tape_elf_fde_rare(const TapeCompiled* compiled, uint8_t* eh_frame, Elf64_Rela* eh_relas, uint64_t text_rel_info, uint32_t function_count,
+                                                                  const uint32_t* number, bool text_split)
 {
     const TapeFunctionRange* const funcs = compiled->functions;
     uint32_t at = (uint32_t)sizeof(tape_elf_cie);
     uint32_t next = 0;
+    uint32_t moved = 0;
     for (uint32_t i = 0; i < function_count; i += 1u)
     {
         uint8_t* const fde = eh_frame + at;
@@ -778,7 +801,16 @@ static __attribute__((noinline, cold)) uint32_t tape_elf_fde_preserved(const Tap
         }
         uint32_t end = 17u + tape_elf_fde_prologue_bytes[homes];
         uint32_t location = compiled->entry_bytes + 4u + tape_elf_fde_push_bytes[homes];
-        if (next < compiled->preserved_count && compiled->preserved[next].function == i)
+        bool naked = false;
+        if (next < compiled->preserved_count && compiled->preserved[next].function == i && compiled->preserved[next].naked != 0)
+        {
+            // A naked function's (#4252): clang's has no rule, its CFA the CIE's rsp + 8 throughout: no prologue's rules
+            // and no epilogue's rows (DW_CFA_nop's to the FDE's end).
+            end = 17u;
+            naked = true;
+            next += 1u;
+        }
+        else if (next < compiled->preserved_count && compiled->preserved[next].function == i)
         {
             const TapePreserved* const preserved = compiled->preserved + next;
             // Where the template's rules end, and the place they speak of: past push rbp, mov rbp, rsp and the homes'
@@ -803,7 +835,7 @@ static __attribute__((noinline, cold)) uint32_t tape_elf_fde_preserved(const Tap
             location = preserved->end;
             next += 1u;
         }
-        if (funcs[i].return_count != 0)
+        if (funcs[i].return_count != 0 && !naked)
         {
             // Its epilogues' rows after the prologue's (and the preserved registers'), as the plain loop's are (#4734).
             uint8_t* p = tape_elf_fde_returns(fde + end, compiled->returns + funcs[i].returns, funcs[i].return_count, funcs[i].start, flen, homes, location);
@@ -816,6 +848,21 @@ static __attribute__((noinline, cold)) uint32_t tape_elf_fde_preserved(const Tap
         eh_relas[i].r_offset = at + 8u;
         eh_relas[i].r_info = text_rel_info;
         eh_relas[i].r_addend = funcs[i].start;
+        if (moved < compiled->moved_count && compiled->moved[moved].function == i)
+        {
+            const TapeMoved* const record = compiled->moved + moved;
+            eh_relas[i].r_info = ELF64_R_INFO((uint64_t)number[compiled->section_syms[record->section]], R_X86_64_PC32);
+            eh_relas[i].r_addend = record->at;
+            const uint32_t length = compiled->syms[funcs[i].sym].size;
+            memcpy(fde + 12u, &length, 4u);
+            moved += 1u;
+        }
+        else if (text_split)
+        {
+            // -ffunction-sections (#4251): the FDE names its function's own section and symbol, at its start.
+            eh_relas[i].r_info = ELF64_R_INFO((uint64_t)number[funcs[i].sym], R_X86_64_PC32);
+            eh_relas[i].r_addend = 0;
+        }
         at += bytes;
     }
     return at;
@@ -1027,6 +1074,560 @@ static uint32_t tape_object_label_keeper(const TapeCompiled* compiled, uint32_t 
     return apart ? 0u : kept;
 }
 
+// A call from .text of a static function that isn't .text's: one in a named section (#4252, tape_cc_function_move) is a
+// relocation against its symbol; one never defined is the unit's error.
+static __attribute__((noinline, cold)) void tape_object_fixup_elsewhere(TapeCompiled* compiled, const TapeReloc* fixup)
+{
+    const TapeObjSym* const sym = compiled->syms + fixup->sym;
+    if ((sym->flags & BUSTER_TAPE_SYM_DEFINED) != 0 && sym->section >= TAPE_SECTION_COUNT && sym->section < TAPE_SECTION_COUNT + compiled->extra_count &&
+        compiled->extras[sym->section - TAPE_SECTION_COUNT].objects == BUSTER_TAPE_EXTRA_CODE)
+    {
+        tape_object_reloc(compiled, TAPE_SECTION_TEXT, fixup->offset, fixup->sym, -4, R_X86_64_PLT32);
+        // (The field holds nothing then, as an assembler's.)
+        memset(compiled->sections[TAPE_SECTION_TEXT].bytes + fixup->offset, 0, 4);
+    }
+    else
+    {
+        compiled->bail = "a static function is used but never defined";
+    }
+}
+
+// The unit's end where functions went to named sections (#4252, tape_cc_function_move): a PC-relative reference in a
+// code section to a static function of that section is resolved in place and its relocation dropped, as an
+// assembler resolves a local symbol's in its own section (the -S text the path prints assembles to these bytes).
+static __attribute__((noinline, cold)) void tape_object_resolve_moved(TapeCompiled* compiled)
+{
+    for (uint32_t section = TAPE_SECTION_COUNT; section < TAPE_SECTION_COUNT + compiled->extra_count; section += 1)
+    {
+        if (compiled->extras[section - TAPE_SECTION_COUNT].objects == BUSTER_TAPE_EXTRA_CODE)
+        {
+            TapeReloc* const relocs = compiled->relocs[section];
+            uint32_t kept = 0;
+            for (uint32_t i = 0; i < compiled->reloc_counts[section]; i += 1)
+            {
+                const TapeReloc reloc = relocs[i];
+                const TapeObjSym* const sym = compiled->syms + reloc.sym;
+                const bool local = (sym->flags & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_SECTION)) == (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_DEFINED) &&
+                                   sym->section == section && (reloc.type == R_X86_64_PC32 || reloc.type == R_X86_64_PLT32);
+                if (local)
+                {
+                    const int32_t field = (int32_t)((int64_t)sym->value + reloc.addend - (int64_t)reloc.offset);
+                    memcpy(compiled->sections[section].bytes + reloc.offset, &field, 4);
+                }
+                else
+                {
+                    relocs[kept] = reloc;
+                    kept += 1;
+                }
+            }
+            compiled->reloc_counts[section] = kept;
+        }
+    }
+}
+
+// -ffunction-sections and -fdata-sections (#4251), split at the unit's end: the generator wrote one .text and one
+// of each data section, so the split slices each function range and each named object's bytes out of its generator
+// section into a section of its own (.text.<name>, .data.<name>, .bss.<name>, .rodata.<name>,
+// .data.rel.ro.<name>), partitions that section's relocations by the range each patches, and leaves the bytes no
+// named object owns (padding, the constant pool, .bss holes) compacted in the section they were written in, as
+// the file's section a relocation names by its section symbol and an offset still reaches them. A symbol's
+// relocation keeps its addend (its place from the symbol, whose own place is now its section's start), and a
+// relocation by a section symbol is retargeted at the symbol whose range holds its addend, or remapped into the
+// compacted remainder. Calls of static functions, resolved in place as fixups while .text was one section, become
+// PC32 relocations against the callee's symbol, which a link places a section at a time under --gc-sections.
+// Shapes the split can't make -- debug information (whose addresses name .text and its objects by their places),
+// a thread-local object under -fdata-sections, a weakref's resolved-in-place call, a wide relocation (its index
+// into a generator section's relocations moves) -- bail, and the unit leaves for the full pipeline.
+typedef struct TapeSplitRange TapeSplitRange;
+struct TapeSplitRange
+{
+    uint64_t start;            // its place in the generator section, before the split
+    uint64_t size;
+    uint64_t moved;            // an unnamed range's place in the compacted section after the split
+    uint32_t sym;              // a named range's owning symbol
+    uint32_t section;          // a named range's split section (its index in TapeSplitPlan.sections)
+};
+
+typedef struct TapeSplitSection TapeSplitSection;
+struct TapeSplitSection
+{
+    char* name;                // ".text.<name>" and the like, in the arena
+    char* rela_name;           // ".rela" and the name, or NULL where it has no relocations
+    const uint8_t* bytes;      // NULL for a NOBITS section
+    uint64_t size;
+    uint64_t gen_start;        // its bytes' place in its generator section, before the split
+    uint32_t gen;              // its generator section (TapeSection)
+    uint32_t type;             // SHT_PROGBITS or SHT_NOBITS
+    uint32_t flags;            // SHF_*
+    uint32_t align;
+    TapeReloc* relocs;         // its relocations, offsets from its own start
+    uint32_t reloc_count;
+    uint32_t reloc_room;
+    Elf64_Rela* out_relas;     // its relocations as the file has them
+    uint64_t rela_offset;      // where those are in the file's tables
+    uint32_t elf;              // its place among the file's sections
+    uint32_t rela_elf;         // its relocations section's place, or 0 where it has none
+};
+
+typedef struct TapeSplitPlan TapeSplitPlan;
+struct TapeSplitPlan
+{
+    TapeSplitSection* sections;
+    uint32_t section_count;
+    uint32_t* sym_elf;         // each symbol's split section's place in the file, or 0 for its generator section's
+    TapeSplitRange* named[TAPE_SECTION_COUNT];
+    uint32_t named_count[TAPE_SECTION_COUNT];
+    TapeSplitRange* unnamed[TAPE_SECTION_COUNT];
+    uint32_t unnamed_count[TAPE_SECTION_COUNT];
+    uint64_t gen_used[TAPE_SECTION_COUNT]; // each split generator section's size before the split
+    const uint8_t* gen_bytes[TAPE_SECTION_COUNT]; // each split generator section's bytes before compaction
+    bool gen_active[TAPE_SECTION_COUNT];  // each generator section the split takes
+};
+
+// The range of generator section `gen` holding offset `at`, or NULL.
+static const TapeSplitRange* tape_split_find(const TapeSplitRange* ranges, uint32_t count, uint64_t at)
+{
+    const TapeSplitRange* found = NULL;
+    for (uint32_t i = 0; found == NULL && i < count; i += 1)
+    {
+        found = at >= ranges[i].start && at - ranges[i].start < ranges[i].size ? ranges + i : NULL;
+    }
+    return found;
+}
+
+// `text` with `prefix` before it, in the arena (NULL where it doesn't fit).
+static char* tape_split_name(TapeArena* arena, const char* prefix, const char* text)
+{
+    const uint32_t prefix_bytes = (uint32_t)strlen(prefix);
+    const uint32_t text_bytes = (uint32_t)strlen(text);
+    char* const name = (char*)tape_arena_bump(arena, (uint64_t)prefix_bytes + text_bytes + 1u, 1u);
+    char* result = NULL;
+    if (name != NULL)
+    {
+        memcpy(name, prefix, prefix_bytes);
+        memcpy(name + prefix_bytes, text, text_bytes + 1u);
+        result = name;
+    }
+    return result;
+}
+
+// One relocation through a split generator section's own symbol retargeted: its addend is a place in that
+// section, which the split took to the symbol whose range holds it (the place from that symbol) or to its moved
+// place in the compacted remainder. False (with compiled->bail set) where it names no place the split kept.
+static bool tape_split_retarget(TapeCompiled* compiled, TapeSplitPlan* plan, TapeReloc* reloc)
+{
+    bool ok = true;
+    const TapeObjSym* const sym = compiled->syms + reloc->sym;
+    const uint32_t gen = sym->section;
+    if ((sym->flags & BUSTER_TAPE_SYM_SECTION) != 0 && gen < TAPE_SECTION_COUNT && plan->gen_active[gen])
+    {
+        const uint64_t at = (uint64_t)(uint32_t)reloc->addend;
+        const TapeSplitRange* const range = tape_split_find(plan->named[gen], plan->named_count[gen], at);
+        const TapeSplitRange* const rest = range == NULL ? tape_split_find(plan->unnamed[gen], plan->unnamed_count[gen], at) : NULL;
+        if (range != NULL)
+        {
+            reloc->sym = range->sym;
+            reloc->addend = (int32_t)(at - range->start);
+        }
+        else if (rest != NULL)
+        {
+            reloc->addend = (int32_t)(rest->moved + (at - rest->start));
+        }
+        else if (at == plan->gen_used[gen])
+        {
+            reloc->addend = (int32_t)compiled->sections[gen].used;
+        }
+        else
+        {
+            compiled->bail = "a relocation by a split section's symbol outside its ranges";
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+// The split of `compiled`'s sections into `plan`, its sections taking the file's places from `section_count` on:
+// false with compiled->bail set where the split can't make the object. Runs after tentative objects are placed
+// and aliases resolved, before the symbol table is numbered, so the numbering reads each symbol's split place
+// and its place from its split section's start.
+static bool tape_object_split(TapeCompiled* compiled, TapeSplitPlan* plan, uint32_t* section_count)
+{
+    TapeArena* const arena = compiled->arena;
+    TapeObjSym* const syms = compiled->syms;
+    const uint32_t sym_count = compiled->sym_count;
+    const bool functions = compiled->function_sections;
+    const bool data = compiled->data_sections;
+#if BUSTER_TAPE_DWARF
+    const bool debug = compiled->debug != NULL;
+#else
+    const bool debug = false;
+#endif
+    bool ok = true;
+    if (debug)
+    {
+        compiled->bail = "debug information with function or data sections";
+        ok = false;
+    }
+    if (ok && data && compiled->tls)
+    {
+        compiled->bail = "a thread-local object with data sections";
+        ok = false;
+    }
+    if (ok && functions && compiled->weakrefs != 0)
+    {
+        compiled->bail = "a weakref with function sections";
+        ok = false;
+    }
+    if (ok && compiled->wide_reloc_count != 0)
+    {
+        compiled->bail = "a wide relocation with function or data sections";
+        ok = false;
+    }
+    plan->sym_elf = ok ? (uint32_t*)tape_arena_bump(arena, (uint64_t)sym_count * sizeof(uint32_t), 64u) : NULL;
+    ok = ok && plan->sym_elf != NULL;
+    if (!ok)
+    {
+        compiled->bail = "the object's tables don't fit";
+    }
+    // Each generator section the split takes: its named ranges (a function a range, an object the range its
+    // allocation took), then the complement, compacted to the section's start with each range 16-byte aligned
+    // as the pool's constants ask.
+    static const struct
+    {
+        uint32_t gen;
+        const char* prefix;
+        uint32_t type;
+        uint32_t flags;
+    } data_gens[] = {
+        { TAPE_SECTION_RODATA, ".rodata.", SHT_PROGBITS, SHF_ALLOC },
+        { TAPE_SECTION_DATA, ".data.", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE },
+        { TAPE_SECTION_RELRO, ".data.rel.ro.", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE },
+        { TAPE_SECTION_BSS, ".bss.", SHT_NOBITS, SHF_ALLOC | SHF_WRITE },
+    };
+    const uint32_t gen_total = (functions ? 1u : 0u) + (data ? (uint32_t)(sizeof(data_gens) / sizeof(data_gens[0])) : 0u);
+    for (uint32_t gi = 0; ok && gi < gen_total; gi += 1)
+    {
+        const bool text_gen = functions && gi == 0;
+        const uint32_t gen = text_gen ? TAPE_SECTION_TEXT : data_gens[gi - (functions ? 1u : 0u)].gen;
+        const uint64_t used = compiled->sections[gen].used;
+        plan->gen_used[gen] = used;
+        plan->gen_bytes[gen] = compiled->sections[gen].bytes;
+        plan->gen_active[gen] = true;
+        const uint32_t named_cap = text_gen ? compiled->function_count : sym_count;
+        TapeSplitRange* const named = (TapeSplitRange*)tape_arena_bump(arena, (uint64_t)(named_cap != 0 ? named_cap : 1u) * sizeof(TapeSplitRange), 64u);
+        uint32_t named_count = 0;
+        if (text_gen)
+        {
+            for (uint32_t i = 0; ok && i < compiled->function_count; i += 1)
+            {
+                const TapeFunctionRange* const fn = compiled->functions + i;
+                named[named_count++] = (TapeSplitRange){ .start = fn->start, .size = fn->length, .sym = fn->sym };
+            }
+        }
+        else
+        {
+            for (uint32_t i = 1; ok && i < sym_count; i += 1)
+            {
+                const TapeObjSym* const sym = syms + i;
+                const bool own = (sym->flags & (BUSTER_TAPE_SYM_SECTION | BUSTER_TAPE_SYM_DEFINED)) == BUSTER_TAPE_SYM_DEFINED && sym->section == gen && sym->size != 0;
+                bool shared = false;
+                for (uint32_t k = 0; own && !shared && k < named_count; k += 1)
+                {
+                    shared = named[k].start == sym->value;
+                }
+                if (own && !shared)
+                {
+                    named[named_count++] = (TapeSplitRange){ .start = sym->value, .size = sym->size, .sym = i };
+                }
+            }
+        }
+        ok = ok && named != NULL;
+        // Insertion sort by start (the split is cold, and the ranges mostly arrive in order).
+        for (uint32_t i = 1; ok && i < named_count; i += 1)
+        {
+            const TapeSplitRange range = named[i];
+            uint32_t k = i;
+            while (k != 0 && named[k - 1u].start > range.start)
+            {
+                named[k] = named[k - 1u];
+                k -= 1u;
+            }
+            named[k] = range;
+        }
+        for (uint32_t i = 1; ok && i < named_count; i += 1)
+        {
+            ok = named[i - 1u].start + named[i - 1u].size <= named[i].start;
+        }
+        if (!ok)
+        {
+            compiled->bail = "overlapping ranges with function or data sections";
+        }
+        TapeSplitRange* const unnamed = (TapeSplitRange*)tape_arena_bump(arena, (uint64_t)(named_count + 1u) * sizeof(TapeSplitRange), 64u);
+        uint32_t unnamed_count = 0;
+        uint64_t moved = 0;
+        uint64_t at = 0;
+        for (uint32_t i = 0; ok && i <= named_count; i += 1)
+        {
+            const uint64_t end = i < named_count ? named[i].start : used;
+            if (end > at)
+            {
+                moved = (moved + 15u) & ~UINT64_C(15);
+                unnamed[unnamed_count++] = (TapeSplitRange){ .start = at, .size = end - at, .moved = moved };
+                moved += end - at;
+            }
+            at = i < named_count ? named[i].start + named[i].size : used;
+        }
+        ok = ok && unnamed != NULL;
+        plan->named[gen] = named;
+        plan->named_count[gen] = named_count;
+        plan->unnamed[gen] = unnamed;
+        plan->unnamed_count[gen] = unnamed_count;
+        if (ok && !text_gen)
+        {
+            // The compacted remainder: the unnamed ranges' bytes, in order, at their moved places.
+            TapeSectionBytes* const section = compiled->sections + gen;
+            const uint8_t* const before = plan->gen_bytes[gen];
+            if (gen != TAPE_SECTION_BSS)
+            {
+                uint8_t* const compacted = (uint8_t*)tape_arena_span(arena, moved != 0 ? moved : 1u);
+                ok = compacted != NULL;
+                if (ok)
+                {
+                    memset(compacted, 0, (size_t)moved);
+                    for (uint32_t i = 0; i < unnamed_count; i += 1)
+                    {
+                        memcpy(compacted + unnamed[i].moved, before + unnamed[i].start, (size_t)unnamed[i].size);
+                    }
+                    section->bytes = compacted;
+                }
+            }
+            section->used = moved;
+        }
+        else if (ok)
+        {
+            compiled->sections[gen].used = 0;
+        }
+        if (!ok && compiled->bail == NULL)
+        {
+            compiled->bail = "the object's tables don't fit";
+        }
+    }
+    // A split section a named range, in the ranges' order: the function's, then each object's.
+    const uint32_t split_cap = (functions ? compiled->function_count : 0u) + (data ? sym_count : 0u);
+    plan->sections = ok ? (TapeSplitSection*)tape_arena_bump(arena, (uint64_t)(split_cap != 0 ? split_cap : 1u) * sizeof(TapeSplitSection), 64u) : NULL;
+    ok = ok && plan->sections != NULL;
+    if (!ok && compiled->bail == NULL)
+    {
+        compiled->bail = "the object's tables don't fit";
+    }
+    for (uint32_t gi = 0; ok && gi < gen_total; gi += 1)
+    {
+        const bool text_gen = functions && gi == 0;
+        const uint32_t gen = text_gen ? TAPE_SECTION_TEXT : data_gens[gi - (functions ? 1u : 0u)].gen;
+        for (uint32_t i = 0; ok && i < plan->named_count[gen]; i += 1)
+        {
+            TapeSplitRange* const range = plan->named[gen] + i;
+            const TapeObjSym* const sym = syms + range->sym;
+            const char* const sym_name = tape_object_symbol_name(compiled, sym);
+            const char* const prefix = text_gen ? ".text." : data_gens[gi - (functions ? 1u : 0u)].prefix;
+            TapeSplitSection* const section = plan->sections + plan->section_count;
+            *section = (TapeSplitSection){
+                .name = tape_split_name(arena, prefix, sym_name),
+                .bytes = gen == TAPE_SECTION_BSS ? NULL : plan->gen_bytes[gen] + range->start,
+                .size = range->size,
+                .gen_start = range->start,
+                .gen = gen,
+                .type = text_gen ? SHT_PROGBITS : data_gens[gi - (functions ? 1u : 0u)].type,
+                .flags = text_gen ? (SHF_ALLOC | SHF_EXECINSTR) : data_gens[gi - (functions ? 1u : 0u)].flags,
+                .align = compiled->section_align[gen] != 0 ? compiled->section_align[gen] : 1u,
+            };
+            ok = section->name != NULL;
+            range->section = plan->section_count;
+            plan->section_count += 1u;
+        }
+        if (!ok)
+        {
+            compiled->bail = "the object's tables don't fit";
+        }
+    }
+    // Partition each split generator section's relocations by the range each patches (its offset from that
+    // range's start in its split section, from its moved place in the compacted remainder), and TEXT's fixups --
+    // calls of static functions, resolved in place above -- into PC32 relocations against the callee's symbol,
+    // which a link places a section at a time now that they are sections apart.
+    for (uint32_t gen = TAPE_SECTION_TEXT; ok && gen < TAPE_SECTION_COUNT; gen += 1)
+    {
+        if (!plan->gen_active[gen])
+        {
+            continue;
+        }
+        const bool text_gen = gen == TAPE_SECTION_TEXT;
+        uint32_t base_count = 0;
+        for (uint32_t i = 0; ok && i < compiled->reloc_counts[gen]; i += 1)
+        {
+            const TapeReloc* const reloc = compiled->relocs[gen] + i;
+            const TapeSplitRange* const range = tape_split_find(plan->named[gen], plan->named_count[gen], reloc->offset);
+            if (range != NULL)
+            {
+                plan->sections[range->section].reloc_count += 1u;
+            }
+            else if (!text_gen && tape_split_find(plan->unnamed[gen], plan->unnamed_count[gen], reloc->offset) != NULL)
+            {
+                base_count += 1u;
+            }
+            else
+            {
+                compiled->bail = "a relocation outside any named range with function or data sections";
+                ok = false;
+            }
+        }
+        if (ok && text_gen)
+        {
+            for (uint32_t i = 0; ok && i < compiled->fixup_count; i += 1)
+            {
+                const TapeReloc* const fixup = compiled->fixups + i;
+                const TapeSplitRange* const range = fixup->type == 0 ? tape_split_find(plan->named[gen], plan->named_count[gen], fixup->offset) : NULL;
+                if (fixup->type == 0 && range == NULL)
+                {
+                    compiled->bail = "a call of a static function outside any function with function sections";
+                    ok = false;
+                }
+                else if (range != NULL)
+                {
+                    plan->sections[range->section].reloc_count += 1u;
+                }
+            }
+        }
+        TapeReloc* const base = ok ? (TapeReloc*)tape_arena_bump(arena, (uint64_t)(base_count != 0 ? base_count : 1u) * sizeof(TapeReloc), 64u) : NULL;
+        ok = ok && base != NULL;
+        for (uint32_t s = 0; ok && s < plan->section_count; s += 1)
+        {
+            TapeSplitSection* const section = plan->sections + s;
+            if (section->gen == gen && section->reloc_count != 0)
+            {
+                section->relocs = (TapeReloc*)tape_arena_bump(arena, (uint64_t)section->reloc_count * sizeof(TapeReloc), 64u);
+                section->reloc_room = section->reloc_count;
+                section->reloc_count = 0;
+                ok = section->relocs != NULL;
+            }
+        }
+        if (!ok && compiled->bail == NULL)
+        {
+            compiled->bail = "the object's tables don't fit";
+        }
+        uint32_t kept = 0;
+        for (uint32_t i = 0; ok && i < compiled->reloc_counts[gen]; i += 1)
+        {
+            TapeReloc reloc = compiled->relocs[gen][i];
+            const TapeSplitRange* const range = tape_split_find(plan->named[gen], plan->named_count[gen], reloc.offset);
+            if (range != NULL)
+            {
+                TapeSplitSection* const section = plan->sections + range->section;
+                reloc.offset -= (uint32_t)range->start;
+                section->relocs[section->reloc_count++] = reloc;
+            }
+            else
+            {
+                const TapeSplitRange* const rest = tape_split_find(plan->unnamed[gen], plan->unnamed_count[gen], reloc.offset);
+                reloc.offset = (uint32_t)(rest->moved + (reloc.offset - rest->start));
+                base[kept++] = reloc;
+            }
+        }
+        if (ok && text_gen)
+        {
+            for (uint32_t i = 0; i < compiled->fixup_count; i += 1)
+            {
+                const TapeReloc* const fixup = compiled->fixups + i;
+                if (fixup->type == 0)
+                {
+                    const TapeSplitRange* const range = tape_split_find(plan->named[gen], plan->named_count[gen], fixup->offset);
+                    TapeSplitSection* const section = plan->sections + range->section;
+                    section->relocs[section->reloc_count++] = (TapeReloc){
+                        .offset = fixup->offset - (uint32_t)range->start,
+                        .sym = fixup->sym,
+                        .addend = -4,
+                        .type = R_X86_64_PC32,
+                    };
+                }
+            }
+        }
+        if (ok)
+        {
+            compiled->relocs[gen] = base;
+            compiled->reloc_counts[gen] = kept;
+        }
+    }
+    // A relocation by a split section's own symbol: its addend is a place in that section, retargeted at the
+    // symbol whose range holds it (its place from that symbol), or remapped into the compacted remainder.
+    const uint32_t generator_count = TAPE_SECTION_COUNT + compiled->extra_count;
+    for (uint32_t gen = TAPE_SECTION_TEXT; ok && gen < generator_count; gen += 1)
+    {
+        for (uint32_t i = 0; ok && i < compiled->reloc_counts[gen]; i += 1)
+        {
+            ok = tape_split_retarget(compiled, plan, compiled->relocs[gen] + i);
+        }
+    }
+    for (uint32_t s = 0; ok && s < plan->section_count; s += 1)
+    {
+        TapeSplitSection* const section = plan->sections + s;
+        for (uint32_t i = 0; ok && i < section->reloc_count; i += 1)
+        {
+            ok = tape_split_retarget(compiled, plan, section->relocs + i);
+        }
+    }
+    // Each split section's place in the file, then its relocations' where it has any.
+    for (uint32_t s = 0; ok && s < plan->section_count; s += 1)
+    {
+        TapeSplitSection* const section = plan->sections + s;
+        section->elf = *section_count;
+        *section_count += 1u;
+        if (section->reloc_count != 0)
+        {
+            section->rela_elf = *section_count;
+            *section_count += 1u;
+            section->rela_name = tape_split_name(arena, ".rela", section->name);
+            ok = section->rela_name != NULL;
+        }
+        ok = ok && *section_count <= 0xffffu;
+    }
+    if (!ok && compiled->bail == NULL)
+    {
+        compiled->bail = "the object's sections don't fit";
+    }
+    // Each defined symbol in a split section takes its split place, its offset from its section's start (an
+    // unnamed one's, its moved place in the compacted remainder).
+    for (uint32_t i = 1; ok && i < sym_count; i += 1)
+    {
+        TapeObjSym* const sym = syms + i;
+        const uint32_t gen = sym->section;
+        const bool own = (sym->flags & (BUSTER_TAPE_SYM_SECTION | BUSTER_TAPE_SYM_DEFINED)) == BUSTER_TAPE_SYM_DEFINED && gen < TAPE_SECTION_COUNT && plan->gen_active[gen];
+        if (!own)
+        {
+            continue;
+        }
+        const TapeSplitRange* const range = tape_split_find(plan->named[gen], plan->named_count[gen], sym->value);
+        const TapeSplitRange* const rest = range == NULL ? tape_split_find(plan->unnamed[gen], plan->unnamed_count[gen], sym->value) : NULL;
+        if (range != NULL)
+        {
+            plan->sym_elf[i] = plan->sections[range->section].elf;
+            sym->value -= range->start;
+        }
+        else if (rest != NULL)
+        {
+            sym->value = rest->moved + (sym->value - rest->start);
+        }
+        else if (sym->value == plan->gen_used[gen])
+        {
+            sym->value = compiled->sections[gen].used;
+        }
+        else
+        {
+            compiled->bail = "a symbol outside the split ranges with function or data sections";
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 // The unit's end: fixups resolved, tentative objects placed, the file's tables made and its layout fixed. False
 // with compiled->bail set when the object can't be made.
 static bool tape_object_finish(TapeCompiled* compiled)
@@ -1034,6 +1635,10 @@ static bool tape_object_finish(TapeCompiled* compiled)
     TapeArena* const arena = compiled->arena;
     const uint32_t sym_count = compiled->sym_count;
     TapeObjSym* const syms = compiled->syms;
+    if (__builtin_expect(compiled->moved_count != 0, 0))
+    {
+        tape_object_resolve_moved(compiled);
+    }
     // Each generator section's place in the file, and its relocations': the fixed ones', then the named ones' after
     // every section a unit without them has (the thread-local ones, -fcf-protection's note and
     // -fpatchable-function-entry's table where the unit has them, #4251).
@@ -1068,7 +1673,7 @@ static bool tape_object_finish(TapeCompiled* compiled)
         memcpy(text + fixup->offset, &rel, 4);
         if (__builtin_expect((uint32_t)(fixup->type == 0) & (uint32_t)!defined, 0))
         {
-            compiled->bail = "a static function is used but never defined";
+            tape_object_fixup_elsewhere(compiled, fixup);
         }
     }
     if (compiled->reloc_counts[TAPE_SECTION_TDATA] != 0 && compiled->bail == NULL)
@@ -1148,6 +1753,12 @@ static bool tape_object_finish(TapeCompiled* compiled)
         }
     }
 
+    // -ffunction-sections/-fdata-sections (#4251): the split sections a function or a named object, before the
+    // symbol table is numbered from their places. A bail here leaves the unit like any other.
+    TapeSplitPlan split = { 0 };
+    const bool splitting = (compiled->function_sections || compiled->data_sections) && compiled->bail == NULL &&
+                           tape_object_split(compiled, &split, &section_count);
+
     // The symbol table: the null symbol, the local ones (the sections' first), then the others; only what the unit
     // defines or uses. `number` is each symbol's place in the file. The file's image, `number`, the symbol table,
     // relocations, .eh_frame, and the string table share one contiguous span (with the string table last, to the
@@ -1173,6 +1784,15 @@ static bool tape_object_finish(TapeCompiled* compiled)
         {
             rela_offsets[s] = cursor;
             cursor += ((uint64_t)rcount * sizeof(Elf64_Rela) + 63u) & ~UINT64_C(63);
+        }
+    }
+    for (uint32_t s = 0; splitting && s < split.section_count; s += 1)
+    {
+        TapeSplitSection* const section = split.sections + s;
+        if (section->reloc_count != 0)
+        {
+            section->rela_offset = cursor;
+            cursor += ((uint64_t)section->reloc_count * sizeof(Elf64_Rela) + 63u) & ~UINT64_C(63);
         }
     }
     const uint64_t eh_frame_offset = cursor;
@@ -1304,7 +1924,7 @@ static bool tape_object_finish(TapeCompiled* compiled)
                     out->st_info = (uint8_t)((bind << 4) | type);
                     // (A local's visibility is its binding's, DEFAULT, whatever the declaration said: clang's, #4738.)
                     out->st_other = local ? STV_DEFAULT : (sym->flags & BUSTER_TAPE_SYM_HIDDEN) != 0 ? STV_HIDDEN : (sym->extra_flags & BUSTER_TAPE_SYM_PROTECTED) != 0 ? STV_PROTECTED : STV_DEFAULT;
-                    out->st_shndx = defined ? elf_of[sym->section] : SHN_UNDEF;
+                    out->st_shndx = defined ? (splitting && split.sym_elf[i] != 0 ? (uint16_t)split.sym_elf[i] : elf_of[sym->section]) : SHN_UNDEF;
                     out->st_value = defined ? sym->value : 0;
                     out->st_size = defined ? sym->size : 0;
                     number[i] = elf_sym_count;
@@ -1431,6 +2051,23 @@ static bool tape_object_finish(TapeCompiled* compiled)
             rela_counts[s] = count;
         }
     }
+    // The split sections' relocations, plainly (the split is cold; the generator sections' packing above is the
+    // hot unit's). Their counts were reserved their places after the generator sections'.
+    for (uint32_t s = 0; splitting && s < split.section_count; s += 1)
+    {
+        TapeSplitSection* const section = split.sections + s;
+        if (section->reloc_count != 0 && tables != NULL)
+        {
+            Elf64_Rela* const out = (Elf64_Rela*)(tables + section->rela_offset);
+            for (uint32_t i = 0; i < section->reloc_count; i += 1)
+            {
+                out[i].r_offset = section->relocs[i].offset;
+                out[i].r_info = ELF64_R_INFO((uint64_t)number[section->relocs[i].sym], section->relocs[i].type);
+                out[i].r_addend = section->relocs[i].addend;
+            }
+            section->out_relas = out;
+        }
+    }
     for (uint32_t i = 0; i < compiled->wide_reloc_count && compiled->bail == NULL; i += 1)
     {
         // A static initializer's address whose offset passes 32 bits: the relocation's addend, its low half, gets its
@@ -1451,14 +2088,16 @@ static bool tape_object_finish(TapeCompiled* compiled)
         eh_relas = (Elf64_Rela*)(tables + eh_relas_offset);
         memcpy(eh_frame, tape_elf_cie, sizeof(tape_elf_cie));
         const uint64_t text_rel_info = ELF64_R_INFO((uint64_t)number[compiled->section_syms[TAPE_SECTION_TEXT]], R_X86_64_PC32);
+        // -ffunction-sections (#4251): each FDE names its function's symbol in its own section, at its start.
+        const bool text_split = splitting && compiled->function_sections;
         const TapeFunctionRange* const funcs = compiled->functions;
         const uint32_t entry = compiled->entry_bytes;
         uint32_t at = (uint32_t)sizeof(tape_elf_cie);
         // (A unit with preserve_most's functions, #4252: every FDE, theirs longer. Its loop's function count is 0 here.)
-        const uint32_t plain_count = __builtin_expect(compiled->preserved_count != 0, 0) ? 0u : function_count;
+        const uint32_t plain_count = __builtin_expect((compiled->preserved_count | compiled->moved_count) != 0, 0) ? 0u : function_count;
         if (plain_count != function_count)
         {
-            at = tape_elf_fde_preserved(compiled, eh_frame, eh_relas, text_rel_info, function_count);
+            at = tape_elf_fde_rare(compiled, eh_frame, eh_relas, text_rel_info, function_count, number, text_split);
         }
         for (uint32_t i = 0; i < plain_count; i += 1u)
         {
@@ -1477,8 +2116,8 @@ static bool tape_object_finish(TapeCompiled* compiled)
                 fde[17u] = (uint8_t)(0x40u | (1u + entry));
             }
             eh_relas[i].r_offset = at + 8u;
-            eh_relas[i].r_info = text_rel_info;
-            eh_relas[i].r_addend = funcs[i].start;
+            eh_relas[i].r_info = text_split ? ELF64_R_INFO((uint64_t)number[funcs[i].sym], R_X86_64_PC32) : text_rel_info;
+            eh_relas[i].r_addend = text_split ? 0 : funcs[i].start;
             uint8_t* p = fde + 17u + tape_elf_fde_prologue_bytes[homes];
             if (funcs[i].return_count != 0)
             {
@@ -1540,27 +2179,45 @@ static bool tape_object_finish(TapeCompiled* compiled)
     // A unit that names sections has more of them than the image's tables hold: tables of its own then, and each named
     // section's record as the fixed ones have theirs.
     TapeElfSection named[BUSTER_TAPE_EXTRA_SECTIONS * 2u];
+    // A split unit's named sections are its split ones (#4251), past the fixed ones and the named ones a unit
+    // names itself: their records take a table of the file's own size then.
+    TapeElfSection* named_secs = named;
     Elf64_Shdr* named_headers = NULL;
     char* named_shstrtab = NULL;
     struct iovec* named_vectors = NULL;
     uint64_t name_bytes = sizeof(((TapeElfImage*)NULL)->shstrtab);
-    if (compiled->extra_count != 0 && compiled->bail == NULL)
+    if ((compiled->extra_count != 0 || (splitting && split.section_count != 0)) && compiled->bail == NULL)
     {
-        for (uint32_t i = 0; i < compiled->extra_count; i += 1)
+        if (splitting && split.section_count != 0)
+        {
+            named_secs = (TapeElfSection*)tape_arena_bump(arena, (uint64_t)(section_count - fixed_count) * sizeof(TapeElfSection), 64u);
+            name_bytes += 16384u;
+            for (uint32_t s = 0; named_secs != NULL && s < split.section_count; s += 1)
+            {
+                const TapeSplitSection* const section = split.sections + s;
+                named_secs[section->elf - fixed_count] = (TapeElfSection){ section->name, section->type, section->flags, section->align, 0 };
+                if (section->rela_elf != 0)
+                {
+                    named_secs[section->rela_elf - fixed_count] = (TapeElfSection){ section->rela_name, SHT_RELA, SHF_INFO_LINK, 8, 24 };
+                }
+                name_bytes += strlen(section->name) + 1u + (section->rela_elf != 0 ? strlen(section->rela_name) + 1u : 0u);
+            }
+        }
+        for (uint32_t i = 0; named_secs != NULL && i < compiled->extra_count; i += 1)
         {
             const TapeExtraSection* const extra = compiled->extras + i;
             const uint32_t s = TAPE_SECTION_COUNT + i;
-            named[elf_of[s] - fixed_count] = (TapeElfSection){ (const char*)compiled->names + extra->name, extra->type, extra->flags, 1, 0 };
+            named_secs[elf_of[s] - fixed_count] = (TapeElfSection){ (const char*)compiled->names + extra->name, extra->type, extra->flags, 1, 0 };
             if (elf_rela_of[s] != 0)
             {
-                named[elf_rela_of[s] - fixed_count] = (TapeElfSection){ (const char*)compiled->names + extra->relocation_name, SHT_RELA, SHF_INFO_LINK, 8, 24 };
+                named_secs[elf_rela_of[s] - fixed_count] = (TapeElfSection){ (const char*)compiled->names + extra->relocation_name, SHT_RELA, SHF_INFO_LINK, 8, 24 };
             }
             name_bytes += 2u * strlen((const char*)compiled->names + extra->name) + 8u;
         }
         named_headers = (Elf64_Shdr*)tape_arena_bump(arena, (uint64_t)section_count * sizeof(Elf64_Shdr), 64u);
         named_shstrtab = (char*)tape_arena_bump(arena, name_bytes, 64u);
         named_vectors = (struct iovec*)tape_arena_bump(arena, (2u + (uint64_t)section_count * 2u + 8u) * sizeof(struct iovec), 64u);
-        if (named_headers == NULL || named_shstrtab == NULL || named_vectors == NULL)
+        if (named_secs == NULL || named_headers == NULL || named_shstrtab == NULL || named_vectors == NULL)
         {
             compiled->bail = "the object's tables don't fit";
         }
@@ -1580,8 +2237,27 @@ static bool tape_object_finish(TapeCompiled* compiled)
         // the thread-local ones, the CET note (#4251). (A named section's place may be one of theirs: e < fixed_count.)
         const uint64_t inactive = (compiled->tls ? 0u : (UINT64_C(1) << TAPE_ELF_TDATA) | (UINT64_C(1) << TAPE_ELF_TBSS)) |
                                   (compiled->cf_protection != 0 ? 0u : UINT64_C(1) << TAPE_ELF_NOTE_PROPERTY);
-        const void* contents[TAPE_ELF_SECTIONS_PATCH + BUSTER_TAPE_EXTRA_SECTIONS * 2u] = { NULL };
-        uint64_t sizes[TAPE_ELF_SECTIONS_PATCH + BUSTER_TAPE_EXTRA_SECTIONS * 2u] = { 0 };
+        const void* contents_stack[TAPE_ELF_SECTIONS_PATCH + BUSTER_TAPE_EXTRA_SECTIONS * 2u] = { NULL };
+        uint64_t sizes_stack[TAPE_ELF_SECTIONS_PATCH + BUSTER_TAPE_EXTRA_SECTIONS * 2u] = { 0 };
+        // A split unit's sections are its split ones (#4251), more than the image's tables hold: tables of their
+        // own then, of the file's size.
+        const void** contents = contents_stack;
+        uint64_t* sizes = sizes_stack;
+        void* contents_dyn = NULL;
+        if (splitting && split.section_count != 0)
+        {
+            contents_dyn = tape_arena_bump(arena, (uint64_t)section_count * (sizeof(void*) + sizeof(uint64_t)), 64u);
+            if (contents_dyn != NULL)
+            {
+                memset(contents_dyn, 0, (size_t)section_count * (sizeof(void*) + sizeof(uint64_t)));
+                contents = (const void**)contents_dyn;
+                sizes = (uint64_t*)((uint8_t*)contents_dyn + (size_t)section_count * sizeof(void*));
+            }
+            else
+            {
+                compiled->bail = "the object's tables don't fit";
+            }
+        }
         memset(headers, 0, named_headers != NULL ? (size_t)section_count * sizeof(Elf64_Shdr) : sizeof(image->headers));
         for (uint32_t s = TAPE_SECTION_TEXT; s < generator_count; s += 1)
         {
@@ -1592,6 +2268,17 @@ static bool tape_object_finish(TapeCompiled* compiled)
             {
                 contents[elf_rela_of[s]] = relas[s];
                 sizes[elf_rela_of[s]] = (uint64_t)rela_counts[s] * sizeof(Elf64_Rela);
+            }
+        }
+        for (uint32_t s = 0; contents_dyn != NULL && s < split.section_count; s += 1)
+        {
+            const TapeSplitSection* const section = split.sections + s;
+            contents[section->elf] = section->bytes;
+            sizes[section->elf] = section->size;
+            if (section->rela_elf != 0)
+            {
+                contents[section->rela_elf] = section->out_relas;
+                sizes[section->rela_elf] = (uint64_t)section->reloc_count * sizeof(Elf64_Rela);
             }
         }
         contents[TAPE_ELF_EH_FRAME] = eh_frame;
@@ -1649,10 +2336,14 @@ static bool tape_object_finish(TapeCompiled* compiled)
             {
                 memset(entries, 0, (size_t)count * 8u);
                 const uint32_t text_symbol = number[compiled->section_syms[TAPE_SECTION_TEXT]];
+                // -ffunction-sections (#4251): each entry names its function's symbol in its own section.
+                const bool text_split = splitting && compiled->function_sections;
                 for (uint32_t i = 0; i < count; i += 1)
                 {
-                    entry_relas[i] = (Elf64_Rela){ .r_offset = 8u * (uint64_t)i, .r_info = ELF64_R_INFO((uint64_t)text_symbol, R_X86_64_64),
-                                                   .r_addend = (int64_t)compiled->functions[i].start - (int64_t)compiled->patchable_offset };
+                    entry_relas[i] = (Elf64_Rela){ .r_offset = 8u * (uint64_t)i,
+                                                   .r_info = ELF64_R_INFO((uint64_t)(text_split ? number[compiled->functions[i].sym] : text_symbol), R_X86_64_64),
+                                                   .r_addend = text_split ? -(int64_t)compiled->patchable_offset
+                                                                          : (int64_t)compiled->functions[i].start - (int64_t)compiled->patchable_offset };
                 }
                 contents[TAPE_ELF_PATCH] = entries;
                 sizes[TAPE_ELF_PATCH] = (uint64_t)count * 8u;
@@ -1669,7 +2360,7 @@ static bool tape_object_finish(TapeCompiled* compiled)
             // (-fpatchable-function-entry's section by the name the option gives, and its relocations' ".rela" + it.)
             const bool patch_named = compiled->patchable_section != NULL && e < fixed_count && (e == TAPE_ELF_PATCH || e == TAPE_ELF_RELA_PATCH);
             const char* const prefix = patch_named && e == TAPE_ELF_RELA_PATCH ? ".rela" : "";
-            const char* const name = patch_named ? compiled->patchable_section : e < fixed_count ? tape_elf_sections[e].name : named[e - fixed_count].name;
+            const char* const name = patch_named ? compiled->patchable_section : e < fixed_count ? tape_elf_sections[e].name : named_secs[e - fixed_count].name;
             const uint32_t prefix_length = (uint32_t)strlen(prefix);
             const uint32_t length = (uint32_t)strlen(name);
             if (shstrtab_used + prefix_length + length + 1u > shstrtab_capacity)
@@ -1709,7 +2400,7 @@ static bool tape_object_finish(TapeCompiled* compiled)
             {
                 continue;
             }
-            const TapeElfSection* const section = e < fixed_count ? tape_elf_sections + e : named + (e - fixed_count);
+            const TapeElfSection* const section = e < fixed_count ? tape_elf_sections + e : named_secs + (e - fixed_count);
             uint32_t align = section->align;
             for (uint32_t s = TAPE_SECTION_TEXT; s < generator_count; s += 1)
             {

@@ -192,7 +192,7 @@ static bool check_input_asm_text(CheckInputReader* reader, uint32_t* cursor, uin
     }
     if (valid)
     {
-        CheckStringLiteral literal = check_literal_strings(parts, after - begin, parser->language.standard >= 2023, reader->arena);
+        CheckStringLiteral literal = check_literal_strings(parts, after - begin, parser->language.standard >= 2023, reader->pp->options.predefines.short_wchar, reader->arena);
         reader->output->resource |= literal.resource;
         if (!literal.valid && !literal.resource)
         {

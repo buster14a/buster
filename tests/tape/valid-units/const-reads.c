@@ -15,6 +15,8 @@ long run(long x)
     unsigned char e = 0 ? 1 : table[1];
     int i = wide;
     short s = later;
+    int j = small + 0;
+    unsigned char f = x ? small : 1;
     const long y = x;
-    return x + c + d + e + (i < 0) + s + take(small) + (char)y;
+    return x + c + d + e + (i < 0) + s + j + f + take(small) + (char)y;
 }

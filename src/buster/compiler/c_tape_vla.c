@@ -18,8 +18,12 @@
 //     the block: its `}`, and a break or continue out of it. A return's `leave` gives everything back.
 // Once a function has one, every statement to its end comes here first, as for a cleanup (TapeCC.statement_limit): a
 // goto must have the same arrays in scope as its label, and a case label in one's scope, labels as values and computed
-// gotos leave the path (clang refuses a jump into one's scope; one out of it would give the stack back). So do a size in a type name (`sizeof(int[n])`), a pointer to a variable array, a variable array's own
-// element that is one, one in a statement expression or a for statement's first clause, and an initializer. With -g
+// gotos leave the path (clang refuses a jump into one's scope; one out of it would give the stack back). A size in a
+// type name (`sizeof(int[n])`, `sizeof(int (*)[n])`, `_Alignof(int[n])`, a cast `(int (*)[n])x`) is evaluated where
+// the engine reads it, by a frame of its own (tape_cc_vla_name_open, as tape_cc_sizeof_vla_open does for the first),
+// and a pointer to a variable array walks by the slot's stride (`p + i`, `p - q`, `p[i]`, `sizeof(*p)`). So do a
+// variable array's own element that is one, one in a statement expression or a for statement's first clause, an
+// initializer, and a pointer to one as a parameter. With -g
 // the array is described through its slot as an array of no bound (c_tape_dwarf.c).
 
 #ifndef BUSTER_C_TAPE_VLA_C
@@ -390,6 +394,214 @@ static __attribute__((noinline, cold)) void tape_cc_vla_index(TapeCC* cc, TapeVa
     a->sym = 0;
     a->flags = 0;
     a->type = element;
+}
+
+// Whether `pointer` points to a variable length array whose stride slot this function holds (tape_cc_vla_pointer_diff).
+static __attribute__((noinline, cold)) bool tape_cc_vla_diff_pointee(const TapeCC* cc, uint32_t pointer)
+{
+    const uint32_t pointee = tape_cc_pointee(cc, pointer);
+    return tape_cc_is_variable(cc, pointee) && cc->types[pointee >> BUSTER_TAPE_TYPE_SHIFT].count != 0;
+}
+
+// `p - q` of pointers to a 1D variable length array: the byte difference divided by the stride in its slot
+// (`idiv [rbp + slot]`, signed as the constant stride's division is).
+static __attribute__((noinline, cold)) void tape_cc_vla_pointer_diff(TapeCC* cc, TapeValue* a, TapeValue* b)
+{
+    const uint32_t pointee = tape_cc_pointee(cc, a->type);
+    const int32_t slot = -(int32_t)cc->types[pointee >> BUSTER_TAPE_TYPE_SHIFT].count;
+    if (a->type != b->type)
+    {
+        if (!tape_cc_vla_diff_pointee(cc, b->type))
+        {
+            (void)tape_cc_pointer_step(cc, b->type);
+        }
+        if (cc->bail == NULL && !tape_cc_pointees_compatible(cc, a->type, b->type))
+        {
+            tape_cc_bail(cc, "subtraction of pointers to incompatible types");
+        }
+    }
+    if (cc->bail == NULL)
+    {
+        tape_cc_to_reg(cc, a, TAPE_CLASS_PTR);
+        tape_cc_ready(cc, b);
+        if (((BUSTER_TAPE_KINDS_MEMORY >> b->kind) & 1u) != 0)
+        {
+            tape_x_rm(cc, 0x2b | BUSTER_TAPE_X_W, a->reg, b, 0);
+        }
+        else
+        {
+            tape_cc_to_reg(cc, b, TAPE_CLASS_PTR);
+            tape_x_rr(cc, 0x29 | BUSTER_TAPE_X_W, b->reg, a->reg);
+        }
+        tape_cc_release(cc, b);
+        cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
+        b->kind = TAPE_VALUE_VOID;
+        if (a->reg != TAPE_RAX)
+        {
+            tape_cc_gp_evict(cc, TAPE_RAX);
+            tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RAX, a->reg);
+            cc->gp_free |= 1u << a->reg;
+            tape_cc_gp_take(cc, TAPE_RAX);
+            a->reg = TAPE_RAX;
+        }
+        tape_cc_gp_evict(cc, TAPE_RDX);
+        tape_x_byte(cc, 0x48);
+        tape_x_byte(cc, 0x99);
+        // idiv qword [rbp + slot]
+        tape_x_byte(cc, 0x48);
+        tape_x_byte(cc, 0xf7);
+        tape_x_byte(cc, 0xbd);
+        tape_x_imm32(cc, slot);
+        a->type = BUSTER_TAPE_T_LONG;
+    }
+}
+
+// `sizeof` of an indirect variable array (`sizeof(*p)`, `sizeof(p[0])`): its operand was read without being evaluated
+// (a VM operand is evaluated, C11 6.5.3.4p2), so only one with no call and no volatile read in it, whose stride slot
+// this function holds, takes its size from the slot; an effect in it already left at its site.
+static __attribute__((noinline, cold)) bool tape_cc_vla_sizeof_indirect(const TapeCC* cc, const TapeOp* op, const TapeValue* v)
+{
+    return v->kind == TAPE_VALUE_IND && tape_cc_is_variable(cc, v->type) && cc->types[v->type >> BUSTER_TAPE_TYPE_SHIFT].count != 0 && op->b == cc->calls &&
+           op->c == cc->unseen;
+}
+
+// A type name with a variable length array the folder deferred (`sizeof(int (*)[n])`, `_Alignof(int[n])`, a cast
+// `(int (*)[n])x`: modes 1 and 2 read its length in code that isn't kept, diagnostic only, as clang evaluates neither
+// (it evaluates `sizeof(int[n])`'s, tape_cc_sizeof_vla_open); mode 0 (a cast) evaluates it live into a slot, as a
+// declaration's length is (tape_cc_vla_count), and the resolved type is the cast's. The frame is a TAPE_OP_PAREN
+// (TAPE_KW_SIZEOF) like that one's, its flags: 0x04 a cast, 0x08 a length not kept, 0x10 _Alignof's, 0x01 a pointer (a
+// cast's `a` is then the element type, else the result's immediate value).
+static __attribute__((noinline, cold)) TapeExprState tape_cc_vla_name_open(TapeCC* cc, uint32_t type, uint32_t mode)
+{
+    tape_cc_expect(cc, TAPE_RPAREN, mode == 0 ? "expected ) after a cast's type" : "expected ) after sizeof's type");
+    const uint32_t resume = cc->pos - cc->hold;
+    const uint32_t start = cc->const_pending_start;
+    const uint32_t outer = cc->const_pending_outer;
+    const uint32_t held = cc->const_pending_held;
+    cc->const_pending = 0;
+    TapeExprState state = TAPE_EXPR_END;
+    const bool is_ptr = tape_cc_class(cc, type) == TAPE_CLASS_PTR;
+    const uint32_t arr = is_ptr ? tape_cc_pointee(cc, type) : type;
+    const uint32_t element = cc->types[arr >> BUSTER_TAPE_TYPE_SHIFT].inner;
+    const uint32_t ecls = tape_cc_class(cc, element);
+    const uint64_t element_size = tape_cc_size(cc, element);
+    bool valid = cc->bail == NULL && tape_cc_is_variable(cc, arr) && cc->types[arr >> BUSTER_TAPE_TYPE_SHIFT].count == 0 && tape_cc_type_complete(cc, element) &&
+                 ecls != TAPE_CLASS_FUNCTION && ecls != TAPE_CLASS_VOID && ecls != TAPE_CLASS_BITFIELD && ecls != TAPE_CLASS_UNSUPPORTED && element_size > 0 &&
+                 element_size <= 0x7fffffffu && (mode != 1 || is_ptr) && cc->sizeof_vla_active == 0 &&
+                 (mode != 0 || (cc->unevaluated == 0 && cc->dead == 0 && cc->constant == 0 && cc->scope_depth != 0 && cc->stmt_expr_count == 0));
+    if (valid && mode != 0)
+    {
+        // (A length only read: one with a call in it leaves, as the full pipeline warns of the call's use where
+        // clang evaluates neither (`_Alignof(int[m()])` marks `m` used).)
+        const uint32_t bound_end = cc->hold + resume - 2u;
+        for (uint32_t i = cc->hold + start; valid && i < bound_end; i += 1)
+        {
+            valid = cc->kinds[i] != TAPE_LPAREN ||
+                    (cc->kinds[i - 1u] != TAPE_IDENT && cc->kinds[i - 1u] != TAPE_RPAREN && cc->kinds[i - 1u] != TAPE_RBRACKET);
+        }
+    }
+    if (valid)
+    {
+        BUSTER_TAPE_STREAM_REFUSE(cc, "a variable length array type name");
+        const uint64_t result = mode == 2 ? tape_cc_align(cc, type) : tape_cc_size(cc, type);
+        cc->pos = cc->hold + start;
+        cc->sizeof_vla_held = held;
+        cc->sizeof_vla_active = 1;
+        const uint8_t flags =
+            (uint8_t)((mode == 0 ? 0x04u : 0x08u) | (uint8_t)((uint32_t)is_ptr & 1u) | (uint8_t)(mode == 2 ? 0x10u : 0u));
+        tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_PAREN, .prec = 0, .token = TAPE_KW_SIZEOF, .flags = flags, .a = mode == 0 ? element : (uint32_t)result,
+                                      .b = resume, .c = outer });
+        cc->last = 0;
+        if (mode != 0)
+        {
+            tape_cc_dead_enter(cc);
+        }
+        state = TAPE_EXPR_OPERAND;
+    }
+    else
+    {
+        const uint32_t moved = held - cc->hold;
+        cc->hold = outer == UINT32_MAX ? UINT32_MAX : outer - moved;
+        tape_cc_bail(cc, "a variable length array type name the path doesn't place");
+    }
+    return state;
+}
+
+// The length in a variable length array type name ended (tape_cc_vla_name_open): a cast's resolved type (its operand
+// follows), or the kept result of a sizeof or _Alignof whose length was only read.
+static __attribute__((noinline, cold)) TapeExprState tape_cc_vla_name_close(TapeCC* cc, bool closing)
+{
+    const TapeOp op = *cc->otop;
+    cc->otop -= 1;
+    TapeExprState state = TAPE_EXPR_END;
+    const uint32_t moved = cc->sizeof_vla_held - cc->hold;
+    const uint32_t resume_pos = cc->hold + op.b;
+    const uint32_t restored_hold = op.c == UINT32_MAX ? UINT32_MAX : op.c - moved;
+    cc->sizeof_vla_active = 0;
+    if (!closing || cc->pos == 0 || cc->kinds[cc->pos - 1u] != TAPE_RBRACKET || cc->pos + 1u != resume_pos)
+    {
+        cc->hold = restored_hold;
+        tape_cc_bail(cc, "expected ] and ) after a variable array type name's length");
+    }
+    else if ((op.flags & 0x04u) != 0)
+    {
+        TapeValue* const v = cc->vtop;
+        if (v->kind == TAPE_VALUE_FLAGS)
+        {
+            tape_cc_flags_to_reg(cc, v);
+        }
+        const uint32_t cls = tape_cc_decay(cc, v);
+        if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER))
+        {
+            cc->hold = restored_hold;
+            tape_cc_bail(cc, "a variable length array's size that isn't an integer");
+        }
+        else
+        {
+            if (cls != TAPE_CLASS_U64)
+            {
+                tape_cc_convert(cc, v, cls, BUSTER_TAPE_T_ULONG);
+            }
+            else
+            {
+                v->type = BUSTER_TAPE_T_ULONG;
+            }
+            const int32_t slot = tape_cc_block_slot(cc, 8, 8);
+            TapeValue place = { .type = BUSTER_TAPE_T_LONG, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
+            tape_cc_store(cc, &place, v);
+            tape_cc_discard(cc, v);
+            cc->vtop -= 1;
+            if (cc->bail == NULL)
+            {
+                const uint32_t arr = tape_cc_vla_array_of(cc, op.a, slot);
+                const uint32_t type = (op.flags & 1u) != 0 ? tape_cc_pointer_to(cc, arr) : arr;
+                cc->pos = resume_pos;
+                cc->hold = restored_hold;
+                if (cc->bail == NULL && tape_cc_peek(cc, 0) == TAPE_LBRACE)
+                {
+                    tape_cc_compound_open(cc, type, 0, false);
+                }
+                else if (cc->bail == NULL)
+                {
+                    tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_CAST, .prec = BUSTER_TAPE_PREC_UNARY, .a = type });
+                }
+                state = cc->bail == NULL ? TAPE_EXPR_OPERAND : TAPE_EXPR_END;
+            }
+        }
+    }
+    else
+    {
+        TapeValue* const v = cc->vtop;
+        tape_cc_discard(cc, v);
+        tape_cc_dead_leave(cc);
+        *v = (TapeValue){ .type = BUSTER_TAPE_T_ULONG, .kind = TAPE_VALUE_IMM, .imm = (int64_t)op.a };
+        cc->last_sizeof_type = BUSTER_TAPE_T_ULONG;
+        cc->last = (op.flags & 0x10u) != 0 ? 0 : BUSTER_TAPE_LAST_SIZEOF;
+        cc->pos = resume_pos;
+        cc->hold = restored_hold;
+        state = TAPE_EXPR_OPERATOR;
+    }
+    return state;
 }
 
 // The stack pointer given back to the mark of the outermost block with variable arrays inside the control at `outer`.
