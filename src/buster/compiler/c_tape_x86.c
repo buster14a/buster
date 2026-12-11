@@ -549,6 +549,7 @@ struct TapeRareAttributes
     uint32_t unused;           // 1 where the unused attribute is: the -Wall variants' alone keep it (#4673)
     uint32_t preserve_most;    // 1 where clang's preserve_most attribute is (#4252)
     uint32_t diagnose;         // 1 where the error or warning attribute is (#4744): its calls leave
+    uint32_t sentinel;         // 1 where a sentinel attribute is (#4744: its variadic subject is asked later)
 };
 typedef struct TapeRareAttributes TapeRareAttributes;
 
