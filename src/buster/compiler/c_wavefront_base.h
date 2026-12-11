@@ -35,17 +35,25 @@
 #if defined(__clang__) && defined(__x86_64__)
 #define BUSTER_WF_PRESERVE_MOST __attribute__((noinline, preserve_most))
 #define BUSTER_WF_PRESERVE_WARM __attribute__((noinline, preserve_most, section(".text.wf_warm_be")))
+#define BUSTER_WF_PRESERVE_WARM_HEAD __attribute__((noinline, preserve_most, aligned(4096), section(".text.wf_warm_be")))
+#define BUSTER_WF_PRESERVE_WARM_OZ __attribute__((noinline, preserve_most, minsize, section(".text.wf_warm_be")))
 #define BUSTER_WF_PRESERVE_WARM_FE __attribute__((noinline, preserve_most, section(".text.wf_warm_fe")))
 #define BUSTER_WF_PRESERVE_COLD __attribute__((noinline, cold, preserve_most))
+#define BUSTER_WF_PRESERVE_COLD_OZ __attribute__((noinline, cold, preserve_most, minsize))
 #define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold")))
 #define BUSTER_WF_HOT_BE_PM __attribute__((noinline, aligned(64), section(".text.wf_hot_be")))
+#define BUSTER_WF_WARM_OZ __attribute__((noinline, minsize, section(".text.wf_warm_be")))
 #else
 #define BUSTER_WF_PRESERVE_MOST __attribute__((noinline))
 #define BUSTER_WF_PRESERVE_WARM __attribute__((noinline, section(".text.wf_warm_be")))
+#define BUSTER_WF_PRESERVE_WARM_HEAD __attribute__((noinline, aligned(4096), section(".text.wf_warm_be")))
+#define BUSTER_WF_PRESERVE_WARM_OZ __attribute__((noinline, section(".text.wf_warm_be")))
 #define BUSTER_WF_PRESERVE_WARM_FE __attribute__((noinline, section(".text.wf_warm_fe")))
 #define BUSTER_WF_PRESERVE_COLD __attribute__((noinline, cold))
+#define BUSTER_WF_PRESERVE_COLD_OZ __attribute__((noinline, cold))
 #define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, section(".text.wf_cold")))
 #define BUSTER_WF_HOT_BE_PM __attribute__((noinline, aligned(64), section(".text.wf_hot_be")))
+#define BUSTER_WF_WARM_OZ __attribute__((noinline, section(".text.wf_warm_be")))
 #endif
 #define BUSTER_WF_WARM __attribute__((noinline, section(".text.wf_warm_be")))
 #define BUSTER_WF_WARM_FE __attribute__((noinline, section(".text.wf_warm_fe")))
@@ -53,6 +61,8 @@
 #define BUSTER_WF_HOT_FE __attribute__((noinline, aligned(64), section(".text.wf_hot_fe")))
 #define BUSTER_WF_HOT_BE __attribute__((noinline, aligned(64), section(".text.wf_hot_be")))
 #define BUSTER_WF_HOT_BE_HEAD __attribute__((noinline, aligned(4096), section(".text.wf_hot_be")))
+#define BUSTER_WF_HOT_ENC __attribute__((noinline, aligned(4096), section(".text.wf_hot_enc")))
+#define BUSTER_WF_WARM_BE_HEAD __attribute__((noinline, aligned(4096), section(".text.wf_warm_be")))
 
 // Dual-Direct Interner (9700X-tuned):
 //   Tier-0: <=8B direct-mapped pre-baked L1D/L2 table (16 B/entry; default 8192 = 128 KB).
@@ -1409,6 +1419,8 @@ struct WfEngine
     uint32_t lex_start_count;
     bool lex_stopped_at_dir;
     bool pp_deferred_macro;
+    bool pp_stream_saw_dynamic;
+    bool pp_stream_saw_paste;
     uint32_t pp_deferred_pos;
     uint32_t pp_counter;
     uint32_t pp_macro_gen;

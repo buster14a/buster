@@ -191,7 +191,7 @@ static inline uint32_t wf_pp_intern_raw(WfEngine* eng, const uint8_t* name, uint
 }
 
 BUSTER_WF_WARM_FE
-static void wf_pp_install_macro_struct(WfEngine* eng, uint32_t id, const WfMacro* m)
+static void wf_pp_install_macro_struct(WfEngine* eng, uint32_t id, const WfMacro* m, bool is_new_ident)
 {
     if (id == 0u || id >= BUSTER_WF_MAX_IDENTS) return;
     uint32_t mid = eng->macro_of_ident[id];
@@ -222,7 +222,7 @@ static void wf_pp_install_macro_struct(WfEngine* eng, uint32_t id, const WfMacro
         }
     }
     eng->macros[mid] = mm;
-    eng->pp_macro_gen += 1u;
+    if (!is_new_ident) eng->pp_macro_gen += 1u;
     eng->is_macro_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
     eng->is_defined_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
     const uint8_t* const name = eng->str_pool + eng->ident_str_off[id];
@@ -1255,6 +1255,8 @@ static uint32_t wf_pp_expand_stream_cold(
 
     // Reset transient hide-set pool per top-level expansion call.
     eng->pp_hs_used = 0u;
+    eng->pp_stream_saw_dynamic = false;
+    eng->pp_stream_saw_paste = false;
 
     WfPpExpFrame frames[16];
     uint32_t fp = 0u;
@@ -1436,6 +1438,7 @@ static uint32_t wf_pp_expand_stream_cold(
             uint32_t w = scr_used;
             if (__builtin_expect((m->flags & BUSTER_WF_MAC_HAS_PASTE) != 0u, 0))
             {
+                eng->pp_stream_saw_paste = true;
                 w = fr->subst_base;
                 uint32_t r = fr->subst_base;
                 while (r < scr_used)
@@ -1642,6 +1645,7 @@ static uint32_t wf_pp_expand_stream_cold(
 
             if (m->mac_kind == WF_MAC_DYNAMIC)
             {
+                eng->pp_stream_saw_dynamic = true;
                 const WfPpTok dt = wf_pp_eval_dynamic_cold(eng, m, &tok);
                 if (fr->is_prescan)
                 {
@@ -1660,6 +1664,27 @@ static uint32_t wf_pp_expand_stream_cold(
 
             if (m->mac_kind == WF_MAC_SINGLE)
             {
+                if (!fr->is_prescan && tok.hs_len == 0u && m->cached_gen == eng->pp_macro_gen && m->cached_mode == 5u)
+                {
+                    const uint32_t fstart = m->param_start;
+                    const uint32_t fcount = (uint32_t)m->cached_need;
+                    uint32_t oc = fr->out_cnt;
+                    for (uint32_t k = 0u; k < fcount && oc < out_cap; k += 1u)
+                    {
+                        const uint32_t ti = fstart + k;
+                        out_toks[oc++] = (WfPpTok){
+                            .kind = eng->pp_tok_kind[ti],
+                            .len = eng->pp_tok_len[ti],
+                            .flags = (uint8_t)(k == 0u ? (tok.flags & BUSTER_WF_PP_SPACE) : (eng->pp_tok_flags[ti] & BUSTER_WF_PP_SPACE)),
+                            .hs_len = 0u,
+                            .data = eng->pp_tok_data[ti],
+                            .src_off = tok.src_off,
+                            .hs_off = 0u,
+                        };
+                    }
+                    fr->out_cnt = oc;
+                    continue;
+                }
                 WfPpTok st = {
                     .kind = m->single_kind,
                     .len = m->single_len,
@@ -1696,6 +1721,27 @@ static uint32_t wf_pp_expand_stream_cold(
 
             if (m->mac_kind == WF_MAC_OBJECT)
             {
+                if (!fr->is_prescan && tok.hs_len == 0u && m->cached_gen == eng->pp_macro_gen && m->cached_mode == 5u)
+                {
+                    const uint32_t fstart = m->param_start;
+                    const uint32_t fcount = (uint32_t)m->cached_need;
+                    uint32_t oc = fr->out_cnt;
+                    for (uint32_t k = 0u; k < fcount && oc < out_cap; k += 1u)
+                    {
+                        const uint32_t ti = fstart + k;
+                        out_toks[oc++] = (WfPpTok){
+                            .kind = eng->pp_tok_kind[ti],
+                            .len = eng->pp_tok_len[ti],
+                            .flags = (uint8_t)(k == 0u ? (tok.flags & BUSTER_WF_PP_SPACE) : (eng->pp_tok_flags[ti] & BUSTER_WF_PP_SPACE)),
+                            .hs_len = 0u,
+                            .data = eng->pp_tok_data[ti],
+                            .src_off = tok.src_off,
+                            .hs_off = 0u,
+                        };
+                    }
+                    fr->out_cnt = oc;
+                    continue;
+                }
                 const uint32_t bstart = m->tok_start;
                 const uint32_t bcount = m->tok_count;
                 if ((m->flags & BUSTER_WF_MAC_HAS_PASTE) == 0u)
@@ -2234,8 +2280,10 @@ static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t 
 {
     if (name_len == 0u) return;
     const uint8_t* const src = eng->src;
+    const uint32_t prev_id_cnt = eng->ident_count;
     const uint32_t id = wf_pp_intern_raw(eng, src + name_start, name_len);
     if (id == 0u || id >= BUSTER_WF_MAX_IDENTS) return;
+    const bool is_new_ident = (id > prev_id_cnt);
 
     const uint64_t raw_len = line_end > after_name ? (line_end - after_name) : 0u;
     WfMacro m;
@@ -2244,14 +2292,14 @@ static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t 
     if (raw_len == 0u)
     {
         m.mac_kind = WF_MAC_EMPTY;
-        wf_pp_install_macro_struct(eng, id, &m);
+        wf_pp_install_macro_struct(eng, id, &m, is_new_ident);
         return;
     }
 
     m.mac_kind = WF_MAC_LAZY;
     m.tok_start = (uint32_t)after_name;
     m.tok_count = (uint32_t)raw_len;
-    wf_pp_install_macro_struct(eng, id, &m);
+    wf_pp_install_macro_struct(eng, id, &m, is_new_ident);
     if (__builtin_expect(raw_len > 2048u, 0))
     {
         const uint32_t mid = eng->macro_of_ident[id];
@@ -3144,7 +3192,7 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
                         eng->pp_macro_stack[j] = eng->pp_macro_stack[j + 1u];
                     }
                     eng->pp_macro_sp -= 1u;
-                    if (sv.was_defined) wf_pp_install_macro_struct(eng, id, &sv.saved);
+                    if (sv.was_defined) wf_pp_install_macro_struct(eng, id, &sv.saved, false);
                     else wf_pp_undef_id(eng, id);
                     break;
                 }
@@ -3737,22 +3785,12 @@ static inline uint8_t wf_pp_space_flag_at(const WfEngine* eng, const WfTile* til
     return BUSTER_WF_PP_SPACE;
 }
 
-// Branchless AVX-512 SoA token copy (zero glibc memcpy calls; masked 16-lane fast path + paired 64-token ZMM loop!).
-static inline __attribute__((always_inline)) void wf_soa_copy(
+// Out-of-line bulk 64-token AVX-512 SoA copy (keeps wf_pp_expand_tile_slow_cold & phase2_cold compact in L1I!).
+BUSTER_WF_WARM_FE
+static void wf_soa_copy_large(
     uint8_t* dst_k, uint8_t* dst_l, uint32_t* dst_d,
     const uint8_t* src_k, const uint8_t* src_l, const uint32_t* src_d, uint32_t n)
 {
-    if (__builtin_expect(n <= 16u, 1))
-    {
-        if (__builtin_expect(n != 0u, 1))
-        {
-            const __mmask16 km = (__mmask16)((1u << n) - 1u);
-            _mm_mask_storeu_epi8(dst_k, km, _mm_maskz_loadu_epi8(km, src_k));
-            _mm_mask_storeu_epi8(dst_l, km, _mm_maskz_loadu_epi8(km, src_l));
-            _mm512_mask_storeu_epi32(dst_d, km, _mm512_maskz_loadu_epi32(km, src_d));
-        }
-        return;
-    }
     uint32_t i = 0u;
     while (i + 64u <= n)
     {
@@ -3788,6 +3826,25 @@ static inline __attribute__((always_inline)) void wf_soa_copy(
             _mm512_mask_storeu_epi32(dst_d + i + j, km16, _mm512_maskz_loadu_epi32(km16, src_d + i + j));
         }
     }
+}
+
+// Branchless AVX-512 SoA token copy (3-instruction masked <=16-token fast path inline; bulk loop out-of-line!).
+static inline __attribute__((always_inline)) void wf_soa_copy(
+    uint8_t* dst_k, uint8_t* dst_l, uint32_t* dst_d,
+    const uint8_t* src_k, const uint8_t* src_l, const uint32_t* src_d, uint32_t n)
+{
+    if (__builtin_expect(n <= 16u, 1))
+    {
+        if (__builtin_expect(n != 0u, 1))
+        {
+            const __mmask16 km = (__mmask16)((1u << n) - 1u);
+            _mm_mask_storeu_epi8(dst_k, km, _mm_maskz_loadu_epi8(km, src_k));
+            _mm_mask_storeu_epi8(dst_l, km, _mm_maskz_loadu_epi8(km, src_l));
+            _mm512_mask_storeu_epi32(dst_d, km, _mm512_maskz_loadu_epi32(km, src_d));
+        }
+        return;
+    }
+    wf_soa_copy_large(dst_k, dst_l, dst_d, src_k, src_l, src_d, n);
 }
 
 // Direct SoA `#param` stringifier (matches wf_pp_stringify_cold byte-for-byte without WfPpTok AoS round-trip!).
@@ -3907,6 +3964,13 @@ static inline bool wf_pp_plain_obj_toks(
 {
     const WfMacro* const sub = wf_pp_get_macro(eng, sub_mid);
     if (sub->ident_id == forbid_id) return false;
+    if ((sub->mac_kind == WF_MAC_OBJECT || sub->mac_kind == WF_MAC_SINGLE) &&
+        sub->cached_gen == eng->pp_macro_gen && sub->cached_mode == 5u)
+    {
+        if (sub->cached_has_flt != 0u) *has_flt = true;
+        *out_cnt = (uint32_t)sub->cached_need;
+        return true;
+    }
     if (sub->mac_kind == WF_MAC_EMPTY)
     {
         *out_cnt = 0u;
@@ -3949,6 +4013,19 @@ static inline bool wf_pp_plain_obj_toks(
 static inline uint32_t wf_pp_emit_plain_obj(
     WfEngine* eng, const WfMacro* sub, uint32_t inv_soff, uint8_t* out_k, uint8_t* out_l, uint32_t* out_d, uint32_t out_n)
 {
+    if ((sub->mac_kind == WF_MAC_OBJECT || sub->mac_kind == WF_MAC_SINGLE) &&
+        sub->cached_gen == eng->pp_macro_gen && sub->cached_mode == 5u)
+    {
+        const uint32_t fn = (uint32_t)sub->cached_need;
+        if (fn > 0u)
+        {
+            const uint32_t fs = sub->param_start;
+            wf_soa_copy(out_k + out_n, out_l + out_n, out_d + out_n,
+                        eng->pp_tok_kind + fs, eng->pp_tok_len + fs, eng->pp_tok_data + fs, fn);
+            out_n += fn;
+        }
+        return out_n;
+    }
     if (sub->mac_kind == WF_MAC_EMPTY) return out_n;
     if (sub->mac_kind == WF_MAC_SINGLE)
     {
@@ -4000,6 +4077,78 @@ static inline uint32_t wf_pp_emit_plain_obj(
     return out_n;
 }
 
+// Pre-flatten a position-independent WF_MAC_OBJECT / chained WF_MAC_SINGLE once per pp_macro_gen
+// (eliminates repeated wf_pp_expand_stream_cold calls for APIENTRYP, __DEFAULT_FN_ATTRS*, RDI_U64, __THROW, etc.).
+BUSTER_WF_WARM_FE
+static bool wf_pp_try_cache_flat_obj_cold(WfEngine* eng, WfMacro* mac, uint32_t mac_gen, uint32_t work_half)
+{
+    WfPpTok one = {
+        .kind = WF_TOK_MACRO_IDENT,
+        .len = 0u,
+        .flags = 0u,
+        .hs_len = 0u,
+        .data = mac->ident_id,
+        .src_off = eng->cur_src_start,
+        .hs_off = 0u,
+    };
+    WfPpTok tmp_out[256];
+    const uint32_t saved_cap = eng->pp_work_cap;
+    eng->pp_work_cap = work_half;
+    const uint32_t n_out = wf_pp_expand_stream_cold(eng, &one, 1u, tmp_out, 256u, false, NULL);
+    eng->pp_work_cap = saved_cap;
+
+    bool ok = !eng->pp_stream_saw_dynamic && !eng->pp_stream_saw_paste && n_out < 256u;
+    uint32_t rn = 0u;
+    bool has_flt = false;
+    uint8_t last_k = WF_TOK_EOF;
+    uint32_t last_d = 0u;
+    for (uint32_t i = 0u; ok && i < n_out; i += 1u)
+    {
+        const uint8_t ek = tmp_out[i].kind;
+        if (ek == WF_TOK_OTHER || ek == WF_TOK_PP_EMPTY || ek == WF_TOK_PP_PLACEMARKER) continue;
+        if (ek == WF_TOK_MACRO_IDENT || ek == WF_TOK_PP_NUMBER)
+        {
+            ok = false;
+            break;
+        }
+        if (ek == WF_TOK_FLOAT) has_flt = true;
+        last_k = ek;
+        last_d = tmp_out[i].data;
+        rn += 1u;
+    }
+    // Reject if the final emitted token is an active macro (e.g. WF_MAC_FUNC that could combine with a following `(`).
+    if (ok && rn > 0u && (last_k == WF_TOK_IDENT || (last_k >= WF_TOK_KW_FIRST && last_k <= WF_TOK_KW_LAST)) &&
+        wf_pp_id_is_macro_bit(eng, last_d))
+    {
+        ok = false;
+    }
+    if (ok && eng->pp_tok_used + rn <= eng->pp_tok_cap)
+    {
+        const uint32_t fstart = eng->pp_tok_used;
+        uint32_t wi = fstart;
+        for (uint32_t i = 0u; i < n_out; i += 1u)
+        {
+            const uint8_t ek = tmp_out[i].kind;
+            if (ek == WF_TOK_OTHER || ek == WF_TOK_PP_EMPTY || ek == WF_TOK_PP_PLACEMARKER) continue;
+            eng->pp_tok_kind[wi] = ek;
+            eng->pp_tok_len[wi] = tmp_out[i].len;
+            eng->pp_tok_flags[wi] = tmp_out[i].flags;
+            eng->pp_tok_data[wi] = tmp_out[i].data;
+            wi += 1u;
+        }
+        eng->pp_tok_used = wi;
+        mac->param_start = fstart;
+        mac->cached_need = (uint16_t)rn;
+        mac->cached_has_flt = has_flt ? 1u : 0u;
+        mac->cached_mode = 5u;
+        mac->cached_gen = mac_gen;
+        return true;
+    }
+    mac->cached_mode = 6u;
+    mac->cached_gen = mac_gen;
+    return false;
+}
+
 BUSTER_WF_WARM_FE
 static const WfMacro* wf_pp_resolve_single_chain_cold(WfEngine* eng, const WfMacro* mac)
 {
@@ -4041,9 +4190,12 @@ static void wf_pp_classify_plain_body_cold(WfEngine* eng, WfMacro* mac, uint32_t
     const uint32_t bs = mac->tok_start;
     const uint32_t bn = mac->tok_count;
     const uint8_t* const bks = eng->pp_tok_kind + bs;
+    const uint8_t* const bls = eng->pp_tok_len + bs;
+    const uint8_t* const bfls = eng->pp_tok_flags + bs;
     const uint32_t* const bds = eng->pp_tok_data + bs;
     bool plain = true;
     bool has_sub = false;
+    bool has_dyn = false;
     bool has_flt = false;
     uint32_t need = 0u;
     for (uint32_t bi = 0u; bi < bn; bi += 1u)
@@ -4065,6 +4217,7 @@ static void wf_pp_classify_plain_body_cold(WfEngine* eng, WfMacro* mac, uint32_t
                 plain = false;
                 break;
             }
+            if (eng->macros[smid].mac_kind == WF_MAC_DYNAMIC) has_dyn = true;
             has_sub = true;
             need += sub_n;
         }
@@ -4072,6 +4225,38 @@ static void wf_pp_classify_plain_body_cold(WfEngine* eng, WfMacro* mac, uint32_t
         {
             need += 1u;
         }
+    }
+    if (plain && has_sub && !has_dyn && mac->mac_kind == WF_MAC_OBJECT && need <= 64u &&
+        eng->pp_tok_used + need <= eng->pp_tok_cap)
+    {
+        const uint32_t fstart = eng->pp_tok_used;
+        uint32_t out_n = fstart;
+        for (uint32_t bi = 0u; bi < bn; bi += 1u)
+        {
+            const uint8_t bk = bks[bi];
+            if ((bk == WF_TOK_IDENT || (bk >= WF_TOK_KW_FIRST && bk <= WF_TOK_KW_LAST)) && wf_pp_id_is_macro_bit(eng, bds[bi]))
+            {
+                const uint32_t prev_n = out_n;
+                out_n = wf_pp_emit_plain_obj(eng, &eng->macros[eng->macro_of_ident[bds[bi]]], 0u,
+                                             eng->pp_tok_kind, eng->pp_tok_len, eng->pp_tok_data, out_n);
+                for (uint32_t fi = prev_n; fi < out_n; fi += 1u) eng->pp_tok_flags[fi] = bfls[bi] & BUSTER_WF_PP_SPACE;
+            }
+            else
+            {
+                eng->pp_tok_kind[out_n] = bk;
+                eng->pp_tok_len[out_n] = bls[bi];
+                eng->pp_tok_flags[out_n] = bfls[bi] & BUSTER_WF_PP_SPACE;
+                eng->pp_tok_data[out_n] = bds[bi];
+                out_n += 1u;
+            }
+        }
+        eng->pp_tok_used = out_n;
+        mac->param_start = fstart;
+        mac->cached_gen = mac_gen;
+        mac->cached_mode = 5u;
+        mac->cached_need = (uint16_t)(out_n - fstart);
+        mac->cached_has_flt = has_flt ? 1u : 0u;
+        return;
     }
     mac->cached_gen = mac_gen;
     mac->cached_mode = plain ? (has_sub ? 2u : 1u) : 3u;
@@ -4272,6 +4457,23 @@ static uint32_t wf_pp_expand_tile_slow_cold(WfEngine* eng, uint32_t start_count,
                         }
                         continue;
                     }
+                }
+                if ((mac->mac_kind == WF_MAC_OBJECT || mac->mac_kind == WF_MAC_SINGLE) &&
+                    mac->cached_gen == mac_gen && mac->cached_mode == 5u && mac->cached_need <= 1u)
+                {
+                    if (mac->cached_need == 0u)
+                    {
+                        keep &= ~(UINT64_C(1) << b);
+                    }
+                    else
+                    {
+                        const uint32_t fs = mac->param_start;
+                        kinds[pos] = eng->pp_tok_kind[fs];
+                        lens[pos] = eng->pp_tok_len[fs];
+                        datas[pos] = eng->pp_tok_data[fs];
+                        if (__builtin_expect(mac->cached_has_flt != 0u, 0)) tile->saw_float = true;
+                    }
+                    continue;
                 }
                 if (mac->mac_kind == WF_MAC_FUNC)
                 {
@@ -4503,6 +4705,23 @@ static uint32_t wf_pp_expand_tile_slow_cold(WfEngine* eng, uint32_t start_count,
                             }
                         }
                     }
+                    // In-place pre-flattened cached_mode==5u macro when slack suffices:
+                    if ((sm->mac_kind == WF_MAC_OBJECT || sm->mac_kind == WF_MAC_SINGLE) &&
+                        sm->cached_gen == mac_gen && sm->cached_mode == 5u &&
+                        split_w + (uint32_t)sm->cached_need <= r_in + 1u)
+                    {
+                        const uint32_t fn = (uint32_t)sm->cached_need;
+                        if (fn > 0u)
+                        {
+                            const uint32_t fs = sm->param_start;
+                            wf_soa_copy(kinds + split_w, lens + split_w, datas + split_w,
+                                        eng->pp_tok_kind + fs, eng->pp_tok_len + fs, eng->pp_tok_data + fs, fn);
+                            split_w += fn;
+                        }
+                        if (sm->cached_has_flt != 0u) tile->saw_float = true;
+                        r_in += 1u;
+                        continue;
+                    }
                     // In-place plain WF_MAC_OBJECT when slack suffices (e.g. NULL, __THROW after slack built up!):
                     if (sm->mac_kind == WF_MAC_OBJECT && (sm->flags & BUSTER_WF_MAC_HAS_PASTE) == 0u &&
                         sm->tok_count > 0u && sm->tok_count <= 32u && split_w + sm->tok_count <= r_in + 1u)
@@ -4568,6 +4787,22 @@ static uint32_t wf_pp_expand_tile_slow_cold(WfEngine* eng, uint32_t start_count,
                 continue;
             }
         }
+        if ((mac->mac_kind == WF_MAC_OBJECT || mac->mac_kind == WF_MAC_SINGLE) &&
+            mac->cached_gen == mac_gen && mac->cached_mode == 5u &&
+            split_w + (uint32_t)mac->cached_need <= r_in + 1u)
+        {
+            const uint32_t fn = (uint32_t)mac->cached_need;
+            if (fn > 0u)
+            {
+                const uint32_t fs = mac->param_start;
+                wf_soa_copy(kinds + split_w, lens + split_w, datas + split_w,
+                            eng->pp_tok_kind + fs, eng->pp_tok_len + fs, eng->pp_tok_data + fs, fn);
+                split_w += fn;
+            }
+            if (mac->cached_has_flt != 0u) tile->saw_float = true;
+            r_in += 1u;
+            continue;
+        }
         if (mac->mac_kind == WF_MAC_FUNC && r_in + 1u < count)
         {
             const uint8_t nk = kinds[r_in + 1u];
@@ -4615,6 +4850,7 @@ static uint32_t wf_pp_expand_tile_phase2_cold(WfEngine* eng, uint32_t start_coun
     const uint32_t mac_gen = eng->pp_macro_gen;
 
     // Phase 2: Disjoint compact output SoA with L1D cache-set skew (+704B) to eliminate 4KB set aliasing with tile arrays!
+    const uint32_t max_tile = BUSTER_WF_TILE_MAX - 64u;
     const uint32_t half = eng->pp_work_cap / 2u;
     const uint32_t out_cap = half > 256u ? (half - 256u) : half;
     uint8_t* const raw_out = (uint8_t*)(eng->pp_work_out + half) + 192u;
@@ -4635,6 +4871,7 @@ static uint32_t wf_pp_expand_tile_phase2_cold(WfEngine* eng, uint32_t start_coun
     uint32_t defer_stk_cnt = 0u;
     bool defer_raw = false;
     uint32_t defer_raw_pos = count;
+    bool spilled = false;
 
     while (in_i < count)
     {
@@ -4661,7 +4898,7 @@ static uint32_t wf_pp_expand_tile_phase2_cold(WfEngine* eng, uint32_t start_coun
         const uint32_t mid = eng->macro_of_ident[datas[in_i]];
         if (mid == 0u)
         {
-            if (out_n < out_cap)
+            if (!spilled && out_n < out_cap)
             {
                 out_k[out_n] = WF_TOK_IDENT;
                 out_l[out_n] = lens[in_i];
@@ -4679,7 +4916,7 @@ static uint32_t wf_pp_expand_tile_phase2_cold(WfEngine* eng, uint32_t start_coun
             const WfMacro* const term = wf_pp_resolve_single_fast(eng, mac);
             if (term != NULL)
             {
-                if (__builtin_expect(out_n < out_cap, 1))
+                if (__builtin_expect(!spilled && out_n < out_cap, 1))
                 {
                     out_k[out_n] = term->single_kind;
                     out_l[out_n] = term->single_len;
@@ -4692,8 +4929,28 @@ static uint32_t wf_pp_expand_tile_phase2_cold(WfEngine* eng, uint32_t start_coun
             }
         }
 
+        // Fast Case C0: pre-flattened position-independent WF_MAC_OBJECT / chained WF_MAC_SINGLE (cached_mode == 5u):
+        if ((mac->mac_kind == WF_MAC_OBJECT || mac->mac_kind == WF_MAC_SINGLE) &&
+            mac->cached_gen == mac_gen && mac->cached_mode == 5u)
+        {
+            const uint32_t fn = (uint32_t)mac->cached_need;
+            if (__builtin_expect(!spilled && out_n + fn <= out_cap, 1))
+            {
+                if (fn > 0u)
+                {
+                    const uint32_t fs = mac->param_start;
+                    wf_soa_copy(out_k + out_n, out_l + out_n, out_d + out_n,
+                                eng->pp_tok_kind + fs, eng->pp_tok_len + fs, eng->pp_tok_data + fs, fn);
+                    out_n += fn;
+                }
+                if (mac->cached_has_flt != 0u) tile->saw_float = true;
+                in_i += 1u;
+                continue;
+            }
+        }
+
         // Fast Case A2: direct WF_MAC_DYNAMIC (__LINE__, __FILE__, __COUNTER__, ...):
-        if (mac->mac_kind == WF_MAC_DYNAMIC && out_n < out_cap)
+        if (mac->mac_kind == WF_MAC_DYNAMIC && !spilled && out_n < out_cap)
         {
             const uint32_t inv_soff = wf_pp_resolve_inv_soff(eng, tile, start_count, split_w, out_k, out_d, out_n, in_i, count, &dl_cursor, &last_soff);
             out_n = wf_pp_emit_plain_obj(eng, mac, inv_soff, out_k, out_l, out_d, out_n);
@@ -4711,12 +4968,23 @@ static uint32_t wf_pp_expand_tile_phase2_cold(WfEngine* eng, uint32_t start_coun
             const uint32_t* const bds = eng->pp_tok_data + bs;
             if (__builtin_expect(mac->cached_gen != mac_gen, 0)) wf_pp_classify_plain_body_cold(eng, mac, mac_gen);
             const uint8_t cm = mac->cached_mode;
-            if (cm <= 2u && out_n + (uint32_t)mac->cached_need <= out_cap)
+            if ((cm <= 2u || cm == 5u) && !spilled && out_n + (uint32_t)mac->cached_need <= out_cap)
             {
                 if (cm == 1u)
                 {
                     wf_soa_copy(out_k + out_n, out_l + out_n, out_d + out_n, bks, bls, bds, bn);
                     out_n += bn;
+                }
+                else if (cm == 5u)
+                {
+                    const uint32_t fn = (uint32_t)mac->cached_need;
+                    if (fn > 0u)
+                    {
+                        const uint32_t fs = mac->param_start;
+                        wf_soa_copy(out_k + out_n, out_l + out_n, out_d + out_n,
+                                    eng->pp_tok_kind + fs, eng->pp_tok_len + fs, eng->pp_tok_data + fs, fn);
+                        out_n += fn;
+                    }
                 }
                 else
                 {
@@ -4743,6 +5011,29 @@ static uint32_t wf_pp_expand_tile_phase2_cold(WfEngine* eng, uint32_t start_coun
             }
         }
 
+        // Fast Case C1: lazily pre-flatten any remaining complex WF_MAC_OBJECT or chained WF_MAC_SINGLE once per mac_gen!
+        if ((mac->mac_kind == WF_MAC_OBJECT || mac->mac_kind == WF_MAC_SINGLE) &&
+            !(mac->cached_gen == mac_gen && mac->cached_mode == 6u) && !spilled)
+        {
+            if (wf_pp_try_cache_flat_obj_cold(eng, mac, mac_gen, half))
+            {
+                const uint32_t fn = (uint32_t)mac->cached_need;
+                if (out_n + fn <= out_cap)
+                {
+                    if (fn > 0u)
+                    {
+                        const uint32_t fs = mac->param_start;
+                        wf_soa_copy(out_k + out_n, out_l + out_n, out_d + out_n,
+                                    eng->pp_tok_kind + fs, eng->pp_tok_len + fs, eng->pp_tok_data + fs, fn);
+                        out_n += fn;
+                    }
+                    if (mac->cached_has_flt != 0u) tile->saw_float = true;
+                    in_i += 1u;
+                    continue;
+                }
+            }
+        }
+
         // Fast Case D: function-like macro non-call, EMPTY body, D1b zero-param-use, or D2 plain 0..12-param (with #param + dynamic + object args!):
         if (mac->mac_kind == WF_MAC_FUNC)
         {
@@ -4754,28 +5045,28 @@ static uint32_t wf_pp_expand_tile_phase2_cold(WfEngine* eng, uint32_t start_coun
                     defer_raw_pos = in_i;
                     break;
                 }
-                if (out_n < out_cap)
+                if (!spilled && out_n < out_cap)
                 {
                     out_k[out_n] = wf_pp_base_kind_for_id(mac->ident_id);
                     out_l[out_n] = lens[in_i];
                     out_d[out_n] = datas[in_i];
                     out_n += 1u;
+                    in_i += 1u;
+                    continue;
                 }
-                in_i += 1u;
-                continue;
             }
-            const uint8_t nk = kinds[in_i + 1u];
-            if (nk != WF_TOK_LPAREN && nk != WF_TOK_MACRO_IDENT)
+            const uint8_t nk = (in_i + 1u < count) ? kinds[in_i + 1u] : WF_TOK_EOF;
+            if (in_i + 1u < count && nk != WF_TOK_LPAREN && nk != WF_TOK_MACRO_IDENT)
             {
-                if (out_n < out_cap)
+                if (!spilled && out_n < out_cap)
                 {
                     out_k[out_n] = wf_pp_base_kind_for_id(mac->ident_id);
                     out_l[out_n] = lens[in_i];
                     out_d[out_n] = datas[in_i];
                     out_n += 1u;
+                    in_i += 1u;
+                    continue;
                 }
-                in_i += 1u;
-                continue;
             }
             if (mac->tok_count == 0u && nk == WF_TOK_LPAREN)
             {
@@ -4817,7 +5108,7 @@ static uint32_t wf_pp_expand_tile_phase2_cold(WfEngine* eng, uint32_t start_coun
                             break;
                         }
                     }
-                    else if (out_n + (uint32_t)mac->cached_need <= out_cap)
+                    else if (!spilled && out_n + (uint32_t)mac->cached_need <= out_cap)
                     {
                         if (cm == 1u)
                         {
@@ -4968,7 +5259,7 @@ static uint32_t wf_pp_expand_tile_phase2_cold(WfEngine* eng, uint32_t start_coun
                         if (argc < 12u) arg_e[argc] = ai;
                         const bool arity_ok = (mac->param_count == 0u) ? (argc == 0u && ai == in_i + 2u) : (argc + 1u == mac->param_count);
                         const uint32_t max_need = (uint32_t)mac->cached_need + (uint32_t)mac->cached_pad * ((ai - (in_i + 2u)) + arg_extra);
-                        if (arity_ok && !has_complex_arg_mac && out_n + max_need <= out_cap)
+                        if (arity_ok && !has_complex_arg_mac && !spilled && out_n + max_need <= out_cap)
                         {
                             bool has_flt = (mac->cached_has_flt != 0u) || arg_has_flt;
                             const uint32_t inv_soff = (cm == 2u || has_simple_arg_mac)
@@ -5132,12 +5423,12 @@ static uint32_t wf_pp_expand_tile_phase2_cold(WfEngine* eng, uint32_t start_coun
         }
     }
 
-    // Save raw deferred tail into seg_in BEFORE copying out_k/out_l/out_d back into tile (avoids overlap)!
     uint32_t raw_def_n = 0u;
     if (defer_raw && defer_raw_pos < count)
     {
         raw_def_n = count - defer_raw_pos;
         if (raw_def_n > seg_cap) raw_def_n = seg_cap;
+        // Save raw deferred tail into seg_in BEFORE copying out_k/out_l/out_d back into tile (avoids overlap)!
         for (uint32_t di = 0u; di < raw_def_n; di += 1u)
         {
             const uint32_t ti = defer_raw_pos + di;
@@ -5154,7 +5445,6 @@ static uint32_t wf_pp_expand_tile_phase2_cold(WfEngine* eng, uint32_t start_coun
     }
 
     // Phase 3: AVX-512 bulk copy expanded tokens back into tile starting at split_w; spill any excess into eng->pp_spill!
-    const uint32_t max_tile = BUSTER_WF_TILE_MAX - 64u;
     const uint32_t avail = max_tile > split_w ? (max_tile - split_w) : 0u;
     const uint32_t fit = out_n < avail ? out_n : avail;
     if (fit > 0u)
@@ -5162,7 +5452,6 @@ static uint32_t wf_pp_expand_tile_phase2_cold(WfEngine* eng, uint32_t start_coun
         wf_soa_copy(kinds + split_w, lens + split_w, datas + split_w, out_k, out_l, out_d, fit);
     }
     uint32_t w = split_w + fit;
-    bool spilled = false;
     if (out_n > fit)
     {
         spilled = true;
@@ -5400,7 +5689,7 @@ static void wf_pp_seed_predefines_cold(WfEngine* eng)
         m.ident_id = id;
         m.mac_kind = WF_MAC_DYNAMIC;
         m.dyn_kind = dyns[i].dk;
-        wf_pp_install_macro_struct(eng, id, &m);
+        wf_pp_install_macro_struct(eng, id, &m, false);
     }
 
     // Standard x86-64 Linux C17 / GNU17 predefined macros (matching glibc & Clang headers):

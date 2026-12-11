@@ -123,7 +123,7 @@ static const uint8_t wf_enc_op1[64] __attribute__((aligned(64))) = {
 };
 
 // 16-wide branch-free AVX-512 x86-64 encoder draining SoA mop_lo/mop_hi straight into eng->text via 2x VPCOMPRESSB + 2 ZMM stores!
-BUSTER_WF_HOT_BE_HEAD
+BUSTER_WF_HOT_ENC
 static void wf_encode_flush(WfEngine* eng)
 {
     const uint32_t total = eng->mop_count;
@@ -687,7 +687,7 @@ static inline __attribute__((always_inline)) uint32_t wf_add_sym_id(WfEngine* en
     return idx;
 }
 
-BUSTER_WF_PRESERVE_WARM
+BUSTER_WF_PRESERVE_MOST
 static uint32_t wf_add_data_reloc_cold(WfEngine* eng, uint32_t data_off, uint32_t sym_idx, int32_t addend, uint32_t rtype)
 {
     if (__builtin_expect(eng->data_reloc_count > 0u && data_off <= eng->data_reloc_max_off, 0))
@@ -720,7 +720,7 @@ static uint32_t wf_add_data_reloc_cold(WfEngine* eng, uint32_t data_off, uint32_
     return UINT32_MAX;
 }
 
-BUSTER_WF_PRESERVE_WARM
+BUSTER_WF_PRESERVE_MOST
 static void wf_clear_data_reloc_cold(WfEngine* eng, uint32_t data_off)
 {
     if (__builtin_expect(eng->data_reloc_count == 0u || data_off > eng->data_reloc_max_off, 1)) return;
@@ -735,7 +735,7 @@ static void wf_clear_data_reloc_cold(WfEngine* eng, uint32_t data_off)
 }
 
 // Assemble a complete, valid SysV x86-64 ELF64 ET_REL object in eng->elf_out.
-BUSTER_WF_WARM
+__attribute__((noinline))
 static bool wf_build_elf(WfEngine* eng)
 {
     wf_flush_and_patch_tile(eng);

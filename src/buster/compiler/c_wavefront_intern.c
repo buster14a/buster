@@ -541,7 +541,7 @@ static uint32_t wf_lookup_ident_ro_hash(const WfEngine* restrict eng, const uint
     return found_id;
 }
 
-BUSTER_WF_WARM
+BUSTER_WF_WARM_FE
 static bool wf_is_macro_defined(const WfEngine* eng, const uint8_t* name, uint32_t name_len)
 {
     bool res = false;
@@ -612,6 +612,7 @@ static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name
     {
         hash = wf_hash_long(name, name_len);
     }
+    const uint32_t prev_id_cnt = eng->ident_count;
     const uint32_t id = (uint32_t)wf_intern_l2(eng, name, name_len, hash, 0u);
     if (id >= 1u && id < BUSTER_WF_MAX_IDENTS)
     {
@@ -636,7 +637,7 @@ static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name
             .single_len = 4u,
             .const_int_val = val_kind == WF_TOK_INT ? (int64_t)(int32_t)val_data : 0,
         };
-        eng->pp_macro_gen += 1u;
+        if (id <= prev_id_cnt) eng->pp_macro_gen += 1u;
         eng->is_macro_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
         eng->is_defined_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
         eng->defined_bloom[wf_bloom_word(hash)] |= wf_bloom_mask(hash);
@@ -673,6 +674,7 @@ static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_
     {
         hash = wf_hash_long(name, name_len);
     }
+    const uint32_t prev_id_cnt = eng->ident_count;
     const uint32_t id = (uint32_t)wf_intern_l2(eng, name, name_len, hash, 0u);
     if (id >= 1u && id < BUSTER_WF_MAX_IDENTS)
     {
@@ -689,7 +691,7 @@ static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_
             .mac_kind = WF_MAC_EMPTY,
             .flags = BUSTER_WF_MAC_ALWAYS_PLAIN,
         };
-        eng->pp_macro_gen += 1u;
+        if (id <= prev_id_cnt) eng->pp_macro_gen += 1u;
         eng->is_macro_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
         eng->is_defined_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
         eng->defined_bloom[wf_bloom_word(hash)] |= wf_bloom_mask(hash);
@@ -921,7 +923,7 @@ static uint32_t wf_intern_batch_t0(const WfEngine* restrict eng, uint32_t seg_ba
 }
 
 // 2-pass prefetched 4-wide 512-bit VAESENC_Z Tier-0 miss resolver (generation-stamped T1!).
-BUSTER_WF_WARM
+BUSTER_WF_WARM_FE
 static void wf_intern_resolve_t0_misses(WfEngine* eng, uint32_t seg_base, uint32_t nm)
 {
     WfTile* const restrict tile = eng->tile;
@@ -1556,7 +1558,7 @@ static void wf_compact_skipped_cold(WfTile* tile, uint32_t start_count)
     memset(kinds + w, 0, BUSTER_WF_TILE_PAD);
 }
 
-BUSTER_WF_WARM
+BUSTER_WF_WARM_FE
 static void wf_fixup_char_kinds(WfTile* tile, uint32_t blk_start, uint32_t blk_end)
 {
     uint8_t* const restrict kinds = tile->kind;
