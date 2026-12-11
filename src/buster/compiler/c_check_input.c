@@ -480,6 +480,23 @@ typedef enum CheckInputMessage
     // A call of a function declared with the error attribute (#4744), at the callee's name: `value` its message's
     // copied text. Given only where an object is emitted (the options' diagnose_error_attributes), as clang's is.
     CHECK_INPUT_ERROR_ATTRIBUTE_CALL,
+    // A flexible array member that is not a struct's last member (#4900, clang's
+    // err_flexible_array_member_not_at_end): at the member's name, typed with its type, noted at the next field
+    // (CHECK_INPUT_NOTE_NEXT_FIELD).
+    CHECK_INPUT_FLEXIBLE_MEMBER,
+    // A tag used with a kind other than its earlier declaration's (#4901, clang's
+    // err_use_with_mismatching_tag_type): at the keyword, detail the earlier kind, noted at the earlier use
+    // (CHECK_INPUT_NOTE_PREVIOUS_USE); where both define it, a CHECK_INPUT_REDECLARATION follows.
+    CHECK_INPUT_TAG_KIND_MISMATCH,
+    // A _Generic association whose type is a function type (#4913, clang's
+    // err_generic_association_type_not_object): at the type name's first token, typed, value its last token.
+    CHECK_INPUT_GENERIC_ASSOC_FUNCTION,
+    // A _Generic with no comma after its controlling expression (#4913): at its `)`, clang's expected ','.
+    CHECK_INPUT_GENERIC_EXPECTED_COMMA,
+    // A __builtin_choose_expr whose condition is not an integer constant expression (#4913): at the condition.
+    CHECK_INPUT_CHOOSE_EXPR_CONSTANT,
+    // A typeof applied to a bit-field (#4913, clang's err_typecheck_typeof_bit_field): at the operand.
+    CHECK_INPUT_TYPEOF_BIT_FIELD,
 } CheckInputMessage;
 
 #define BUSTER_CHECK_MAIN_RETURN 3u
@@ -690,6 +707,12 @@ static const char* const check_input_messages[] =
     [CHECK_INPUT_MAIN] = "invalid declaration of 'main'",
     [CHECK_INPUT_PARAMETER_CONSTEXPR] = "function parameter cannot be constexpr",
     [CHECK_INPUT_ERROR_ATTRIBUTE_CALL] = "call to function declared with 'error' attribute",
+    [CHECK_INPUT_FLEXIBLE_MEMBER] = "flexible array member is not at the end of struct",
+    [CHECK_INPUT_TAG_KIND_MISMATCH] = "use of tag with mismatching type",
+    [CHECK_INPUT_GENERIC_ASSOC_FUNCTION] = "type in generic association not an object type",
+    [CHECK_INPUT_GENERIC_EXPECTED_COMMA] = "expected ','",
+    [CHECK_INPUT_CHOOSE_EXPR_CONSTANT] = "'__builtin_choose_expr' requires a constant expression",
+    [CHECK_INPUT_TYPEOF_BIT_FIELD] = "invalid application of 'typeof' to bit-field",
 };
 
 // The type/action tables currently describe one C LP64 model: x87 long double stored in 16 bytes, and arithmetic
@@ -753,6 +776,10 @@ typedef enum CheckInputNoteKind
     CHECK_INPUT_NOTE_GENERIC_COMPATIBLE,
     // A _Generic selection's first default association (#2914): "previous default generic association is here".
     CHECK_INPUT_NOTE_GENERIC_DEFAULT,
+    // The field after a misplaced flexible array member (#4900): "next field declaration is here".
+    CHECK_INPUT_NOTE_NEXT_FIELD,
+    // A tag's earlier use, where a later use has another kind (#4901): "previous use is here".
+    CHECK_INPUT_NOTE_PREVIOUS_USE,
 } CheckInputNoteKind;
 
 // A version as clang's VersionTuple holds it (#1447: an availability attribute's): its components (major, minor,
@@ -6561,7 +6588,42 @@ static TypeId check_input_tag_identity(CheckInputReader* reader, uint32_t token,
             };
             check_input_warning_event(reader, &event, &note, 1);
         }
-        const bool anonymous = redefinition || again || compatible;
+        // A tag of another kind than the visible declaration's (#4901): in the same scope any use, and a reference
+        // to an outer scope's tag, are clang's mismatch error at the keyword (noted at the earlier use, with its
+        // redefinition where both define it); a definition in an inner scope is a new tag and no error. Recovered:
+        // the name keeps the earlier tag, and a same-scope body is read as an anonymous tag's below.
+        const TypeId mismatch_type = previous != 0 ? reader->declared_types[reader->bindings.declaration[previous - 1]] : 0;
+        const bool kind_mismatch = valid && mismatch_type != 0 && type_kind(reader->types, mismatch_type) != kind && (same_scope || !body);
+        if (kind_mismatch)
+        {
+            const uint32_t old = reader->bindings.declaration[previous - 1];
+            const uint32_t before = reader->output->report_count;
+            check_input_report_subject(reader, token, CHECK_INPUT_TAG_KIND_MISMATCH, old);
+            if (reader->output->report_count == before + 1 && !reader->output->resource)
+            {
+                CheckInputReport* report = reader->output->reports + before;
+                report->detail = type_kind(reader->types, mismatch_type);
+                report->note_token = old;
+                report->note_kind = CHECK_INPUT_NOTE_PREVIOUS_USE;
+            }
+            // The redefinition follows only where both define a record: an enum (either side) is the mismatch alone.
+            const uint32_t defined_at = body && kind != BUSTER_TYPE_KIND_ENUM && type_kind(reader->types, mismatch_type) != BUSTER_TYPE_KIND_ENUM ?
+                                            check_input_tag_definition_name(reader, mismatch_type, old) :
+                                            BUSTER_CHECK_NONE;
+            if (defined_at != BUSTER_CHECK_NONE)
+            {
+                check_input_report_subject(reader, declaration, CHECK_INPUT_REDECLARATION, old);
+                if (reader->output->report_count == before + 2 && !reader->output->resource)
+                {
+                    CheckInputReport* report = reader->output->reports + before + 1;
+                    report->detail = CHECK_REDECLARATION_DEFINITION;
+                    report->note_token = defined_at;
+                    report->note_kind = CHECK_INPUT_NOTE_PREVIOUS_DEFINITION;
+                }
+            }
+            valid = reader->output->report_count == before + (defined_at != BUSTER_CHECK_NONE ? 2 : 1) && check_input_recover_reports(reader, before);
+        }
+        const bool anonymous = redefinition || again || compatible || (kind_mismatch && body && same_scope);
         // A body that a mismatched enum's declaration drops, past which the tag ends.
         bool skipped = false;
         // A mismatched enum's declaration, which clang drops with its attributes.
@@ -6578,6 +6640,12 @@ static TypeId check_input_tag_identity(CheckInputReader* reader, uint32_t token,
                     (state == BUSTER_CHECK_ENUM_NONE ? !based && (!body || !type_is_complete(reader->types, type)) :
                                                        (based || (!body && !forward)) && (!body || state == BUSTER_CHECK_ENUM_FIXED) &&
                                                        (!based || reader->types->types.base[type_index(type)] == underlying));
+            if (!valid && kind_mismatch && !body)
+            {
+                // Reported and recovered above (#4901): the name keeps the earlier tag, this declaration dropped.
+                valid = true;
+                dropped = true;
+            }
             if (!valid && type_kind(reader->types, type) == kind && kind == BUSTER_TYPE_KIND_ENUM)
             {
                 // A base that differs from the enum's, or that it hadn't or had (#1447): clang's CheckEnumRedeclaration at
@@ -6841,6 +6909,7 @@ static __attribute__((noinline)) bool check_input_auto_type_specifiers(CheckInpu
 // Specifiers are retained in source order because their inherited base type precedes declarators semantically,
 // although the parser's ordinary postorder puts their nodes after those declarators.
 static void check_input_constant_failure_report(CheckInputReader* reader, const CheckConstantFailure* failure, uint32_t first, uint32_t fallback);
+static bool check_input_evaluate(CheckInputReader* reader, uint32_t first, uint32_t end, CheckValue* value);
 
 // A recovered typeof call keeps its first declarator and any initializer expressions it parsed.
 #define BUSTER_CHECK_SPECIFIER_TYPEOF_CALL 0xffu
@@ -7409,6 +7478,17 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
             if (selected == 0 && !dropped && failure.diagnostic != CHECK_DIAG_NONE && reader->output->report_count == typed_reports)
             {
                 check_input_constant_failure_report(reader, &failure, i + 2, i);
+            }
+            if (selected == 0 && !dropped && kind == PARSE_KIND_TYPEOF && reader->output->report_count == typed_reports)
+            {
+                // A bit-field operand (#4913): clang's invalid application of 'typeof' to bit-field at the operand.
+                CheckValue operand = { 0 };
+                if (close > i + 1 && close < end && check_input_evaluate(reader, i + 2, close, &operand) &&
+                    (operand.flags & BUSTER_CHECK_BIT_FIELD) != 0)
+                {
+                    // At the keyword's '(', as clang's caret is.
+                    check_input_report(reader, i + 1, CHECK_INPUT_TYPEOF_BIT_FIELD);
+                }
             }
             // A reading that reported its own error (an undeclared name's, #1447) needs no report here.
             reported |= selected == 0 && reader->output->report_count != typed_reports;
@@ -12398,6 +12478,15 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
                         if (!valid)
                         {
                             failed_token = members[member].token;
+                            // clang's err_flexible_array_member_not_at_end (#4900), noted at the next field.
+                            const uint32_t before = reader->output->report_count;
+                            check_input_report_typed(reader, members[member].token, CHECK_INPUT_FLEXIBLE_MEMBER, value.type, members[member].token, 0);
+                            if (reader->output->report_count > before && members[member].next != BUSTER_CHECK_NONE)
+                            {
+                                CheckInputReport* report = reader->output->reports + before;
+                                report->note_token = members[members[member].next].token;
+                                report->note_kind = CHECK_INPUT_NOTE_NEXT_FIELD;
+                            }
                         }
                     }
                 }
@@ -18755,6 +18844,13 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
                         reader->query_types[i] = type;
                         check_input_initializer_prepare(reader, i, true, rejected_initializer);
                         reader->ignored[close] = true;
+                    }
+                    else if (type_kind_value == BUSTER_TYPE_KIND_VOID && body_end < parser->tokens.count &&
+                             parser->tree.roles[body] == PARSE_ROLE_OPEN_COMPOUND_BODY)
+                    {
+                        // A compound literal of void type (#4913): clang's incomplete-object error over the whole
+                        // literal (`value` its closing brace, for the driver's range).
+                        check_input_report_typed(reader, i, CHECK_INPUT_INCOMPLETE_OBJECT, type, i, body_end);
                     }
                     else
                     {

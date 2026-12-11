@@ -123,6 +123,7 @@ static bool check_input_selection_prepare(CheckInputReader* reader, uint32_t key
     const uint32_t open = keyword + 1;
     const uint32_t close = open < parser->tokens.count ? parser->tree.parents[open] : parser->tokens.count;
     bool valid = open < close && close < parser->tokens.count && parser->tree.roles[open] == PARSE_ROLE_OPEN_KEYWORD;
+    bool diagnosed = false;
     const uint32_t separator = valid ? check_constant_punctuation(parser, open + 1, close, PARSE_KIND_COMMA) : close;
     valid &= open + 1 < separator && separator < close;
     if (valid && name == C_NAME_GENERIC)
@@ -153,6 +154,23 @@ static bool check_input_selection_prepare(CheckInputReader* reader, uint32_t key
         const uint32_t next = check_constant_punctuation(parser, separator + 1, close, PARSE_KIND_COMMA);
         valid = separator + 1 < next && next + 1 < close &&
                 check_constant_punctuation(parser, next + 1, close, PARSE_KIND_COMMA) == close;
+        if (valid)
+        {
+            // A condition that reads but is no integer constant expression (#4913): clang's error at the
+            // condition, where no arm can be chosen. A condition that does not read here keeps the generic one.
+            CheckValue condition = { 0 };
+            if (check_input_evaluate(reader, open + 1, separator, &condition) && !check_input_integer_ice(reader, &condition))
+            {
+                uint32_t at = open + 1;
+                while (at < separator && parser->tokens.kinds[at] == PARSE_KIND_L_PAREN && parser->tree.roles[at] == PARSE_ROLE_OPEN_GROUP)
+                {
+                    at += 1;
+                }
+                check_input_report(reader, at, CHECK_INPUT_CHOOSE_EXPR_CONSTANT);
+                diagnosed = true;
+                valid = false;
+            }
+        }
     }
     else
     {
@@ -162,7 +180,12 @@ static bool check_input_selection_prepare(CheckInputReader* reader, uint32_t key
     {
         reader->ignored[keyword] = true;
     }
-    else
+    else if (name == C_NAME_GENERIC && open + 1 < close && separator == close)
+    {
+        // No comma after the controlling expression (#4913): clang's expected ',' at the `)`.
+        check_input_report(reader, close, CHECK_INPUT_GENERIC_EXPECTED_COMMA);
+    }
+    else if (!diagnosed)
     {
         check_input_report(reader, keyword, CHECK_INPUT_DECLARATION);
     }
@@ -208,6 +231,11 @@ static bool check_input_selection_type(CheckInputReader* reader, uint32_t first)
     {
         check_input_rare_claim(reader, &reader->selection_types[end]);
         reader->selection_types[end] = type;
+    }
+    else if (type != 0 && kind == BUSTER_TYPE_KIND_FUNCTION && reader->output->report_count == reports)
+    {
+        // A function type in a generic association (#4913): clang's error over the type name (`value` its last token).
+        check_input_report_typed(reader, first, CHECK_INPUT_GENERIC_ASSOC_FUNCTION, type, first, end > first ? end - 1 : first);
     }
     else if (reader->output->report_count == reports)
     {
