@@ -305,8 +305,12 @@ struct CTapePiece
 #define BUSTER_C_TAPE_QUIET_INT_IN_BOOL_CONTEXT 0x8000u
 #define BUSTER_C_TAPE_QUIET_TAUTOLOGICAL_CONSTANT_COMPARE 0x10000u
 #define BUSTER_C_TAPE_QUIET_DEPRECATED_DECLARATIONS 0x20000u
+#define BUSTER_C_TAPE_QUIET_EXPANSION_TO_DEFINED 0x40000u
 #define BUSTER_C_TAPE_QUIET_IGNORED_QUALIFIERS 0x80000u
 #define BUSTER_C_TAPE_QUIET_IGNORED_ATTRIBUTES 0x100000u
+#define BUSTER_C_TAPE_QUIET_VARIADIC_MACROS 0x200000u
+#define BUSTER_C_TAPE_QUIET_UNDEF_TRUE 0x400000u
+#define BUSTER_C_TAPE_QUIET_INVALID_PP_TOKEN 0x800000u
 
 // An asm statement's template assembled (#4247, CTapeRequest.assemble): its code's bytes, written to `bytes` (room for
 // `capacity`), and its references to the statement's asm goto labels, a 32-bit PC-relative field each at `offset` in
@@ -511,6 +515,10 @@ struct CTapeRequest
     // The plain unit's (#4733): the default warnings the command can't print, the full pipeline's own verdict for each
     // (BUSTER_C_TAPE_QUIET_*); a leave for those alone is no leave.
     uint32_t quiet_families;
+    // SOURCE_DATE_EPOCH (#4251): set (nonzero), its seconds, which __DATE__ and __TIME__ spell in UTC as clang's do; the
+    // driver checked it as the preprocessor does (check_driver_tape_epoch). Unset, they spell the time of day, local.
+    uint8_t source_date_epoch_set;
+    int64_t source_date_epoch;
     // Already-preprocessed input (#4251, a `.i` by suffix, never `-x c`'s): no predefines, command-line macros or
     // forced includes reach the front, no builtin macro is registered and no directive but a line marker, `#line`
     // and `#pragma` is taken, as the full pipeline keeps a preprocessed unit's macro names as identifiers. The

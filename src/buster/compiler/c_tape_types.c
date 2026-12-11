@@ -1808,12 +1808,13 @@ typedef enum TapeAttributeAction
     TAPE_ATTRIBUTE_MUSTTAIL,   // a return statement's alone (tape_cc_musttail, #4245): a declaration's leaves
     TAPE_ATTRIBUTE_UNKNOWN,    // GCC's, which clang doesn't know: -Wunknown-attributes (access, optimize)
     TAPE_ATTRIBUTE_NOESCAPE,   // a pointer parameter's alone, which the path doesn't tell apart: -Wignored-attributes (#4717)
-    // (The last five, one test in tape_cc_attributes' chain: tape_cc_attribute_last, #4252.)
+    // (The last six, one test in tape_cc_attributes' chain: tape_cc_attribute_last, #4252.)
     TAPE_ATTRIBUTE_CONSTRUCTOR, // constructor and destructor: a function's alone, with a priority (#4252)
     TAPE_ATTRIBUTE_DESTRUCTOR,
     TAPE_ATTRIBUTE_NO_BUILTIN, // clang's no_builtin: a function definition's, naming library functions (#4252)
     TAPE_ATTRIBUTE_WEAKREF,    // weakref: TapeAttributes.alias's BUSTER_TAPE_ALIAS_WEAKREF (tape_cc_weakref, #4245)
     TAPE_ATTRIBUTE_PRESERVE_MOST, // clang's preserve_most convention: a function's alone (#4252, tape_cc_placed)
+    TAPE_ATTRIBUTE_NAKED,      // naked: a function's alone, whose body is asm statements alone (#4252, tape_cc_naked_begin)
     TAPE_ATTRIBUTE_COUNT
 } TapeAttributeAction;
 
@@ -1886,6 +1887,7 @@ static const TapeAttributeName tape_attribute_names[] = {
     { "weakref", TAPE_ATTRIBUTE_WEAKREF },
     { "musttail", TAPE_ATTRIBUTE_MUSTTAIL },
     { "preserve_most", TAPE_ATTRIBUTE_PRESERVE_MOST },
+    { "naked", TAPE_ATTRIBUTE_NAKED },
     { "access", TAPE_ATTRIBUTE_UNKNOWN },
     { "optimize", TAPE_ATTRIBUTE_UNKNOWN },
 };
@@ -1983,6 +1985,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_attr_lookup(TapeCC* cc, 
                 break;
             case 'n':
                 if (len == 7u && memcmp(name, "nothrow", 7u) == 0) { action = TAPE_ATTRIBUTE_NOTHROW; }
+                else if (len == 5u && memcmp(name, "naked", 5u) == 0) { action = TAPE_ATTRIBUTE_NAKED; }
                 else if (len == 7u && memcmp(name, "nonnull", 7u) == 0) { action = TAPE_ATTRIBUTE_NONNULL; }
                 else if (len == 7u && memcmp(name, "nodebug", 7u) == 0) { action = TAPE_ATTRIBUTE_NODEBUG; }
                 else if (len == 8u && memcmp(name, "noreturn", 8u) == 0) { action = TAPE_ATTRIBUTE_NORETURN; }
@@ -2778,12 +2781,31 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_preserve_most(Tape
     }
 }
 
-// constructor, destructor, no_builtin, weakref and preserve_most, the last actions (#4252): one test in
+// naked (#4252): a function's alone, and of no arguments (clang's error), kept in its placed record as preserve_most is;
+// its definition's body is asm statements alone (tape_cc_naked_begin).
+static __attribute__((noinline, cold)) void tape_cc_attribute_naked(TapeCC* cc, TapeAttributes* attributes, bool arguments)
+{
+    if (arguments)
+    {
+        tape_cc_bail(cc, "naked with arguments");
+    }
+    else
+    {
+        TapeRareAttributes* const rare = tape_cc_rare_make(cc, attributes);
+        attributes->flags |= BUSTER_TAPE_ATTR_PLACED;
+        if (rare != NULL)
+        {
+            rare->naked = 1;
+        }
+    }
+}
+
+// constructor, destructor, no_builtin, weakref, preserve_most and naked, the last actions (#4252): one test in
 // tape_cc_attributes' chain, in weakref's place there, as an action from constructor on.
 _Static_assert(TAPE_ATTRIBUTE_DESTRUCTOR == TAPE_ATTRIBUTE_CONSTRUCTOR + 1 && TAPE_ATTRIBUTE_NO_BUILTIN == TAPE_ATTRIBUTE_CONSTRUCTOR + 2 &&
                    TAPE_ATTRIBUTE_WEAKREF == TAPE_ATTRIBUTE_CONSTRUCTOR + 3 && TAPE_ATTRIBUTE_PRESERVE_MOST == TAPE_ATTRIBUTE_CONSTRUCTOR + 4 &&
-                   TAPE_ATTRIBUTE_COUNT == TAPE_ATTRIBUTE_CONSTRUCTOR + 5,
-               "constructor, destructor, no_builtin, weakref and preserve_most are the last actions");
+                   TAPE_ATTRIBUTE_NAKED == TAPE_ATTRIBUTE_CONSTRUCTOR + 5 && TAPE_ATTRIBUTE_COUNT == TAPE_ATTRIBUTE_CONSTRUCTOR + 6,
+               "constructor, destructor, no_builtin, weakref, preserve_most and naked are the last actions");
 static __attribute__((noinline, cold)) void tape_cc_attribute_last(TapeCC* cc, TapeAttributes* attributes, bool arguments, uint32_t action)
 {
     if (action == TAPE_ATTRIBUTE_WEAKREF)
@@ -2793,6 +2815,10 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_last(TapeCC* cc, T
     else if (action == TAPE_ATTRIBUTE_PRESERVE_MOST)
     {
         tape_cc_attribute_preserve_most(cc, attributes, arguments);
+    }
+    else if (action == TAPE_ATTRIBUTE_NAKED)
+    {
+        tape_cc_attribute_naked(cc, attributes, arguments);
     }
     else if (action == TAPE_ATTRIBUTE_NO_BUILTIN)
     {

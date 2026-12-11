@@ -1626,6 +1626,36 @@ static BUSTER_LEX_UNUSED CRawStringError c_raw_string_error(const uint8_t* sourc
     return result;
 }
 
+// Whether the token at the start of `source` is an empty character constant ('' or with an L, u, U or u8 prefix),
+// which the lexer turns into an UNKNOWN token: clang's -Winvalid-pp-token "empty character constant" (#4744). Read
+// as the lexer reads it, through line splices and trigraphs, so a spliced '' counts and an escaped quote does not
+// (a valid character constant, never UNKNOWN, is not this query's caller). Only the token's own logical characters
+// are read: the closing quote ends the token, whatever follows it.
+static BUSTER_LEX_UNUSED bool c_empty_character_constant(const uint8_t* source, uint64_t length, uint32_t flags)
+{
+    const ScalarLexer lexer = { .source = source, .length = length, .trigraphs = (flags & C_TOKENIZER_TRIGRAPHS) != 0 };
+    char prefix[4];
+    uint32_t count = 0;
+    uint64_t position = 0;
+    while (count < sizeof(prefix) && position < length)
+    {
+        uint64_t size;
+        uint64_t at;
+        const int32_t c = get_char(&lexer, position, &size, &at);
+        if (c == BUSTER_LEX_END_OF_FILE)
+        {
+            break;
+        }
+        prefix[count] = (char)c;
+        count += 1;
+        position += size;
+    }
+    const bool result = (count >= 2 && prefix[0] == '\'' && prefix[1] == '\'') ||
+                        (count >= 3 && (prefix[0] == 'L' || prefix[0] == 'u' || prefix[0] == 'U') && prefix[1] == '\'' && prefix[2] == '\'') ||
+                        (count >= 4 && memcmp(prefix, "u8''", 4) == 0);
+    return result;
+}
+
 // clang's LexCharConstant and LexStringLiteral: returns the end of the literal whose opening quote ends at
 // `position`, and turns `kind` into `C_TOKEN_UNKNOWN` if the literal is unterminated (or an empty character constant).
 // In C++, a user-defined suffix is part of the literal.

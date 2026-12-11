@@ -51,6 +51,9 @@ buster-fixtures v1 preprocessor-directives
 0049	c23	-	extra tokens on #elifdef
 0050	-	-	after #line
 0051	-	-	digraphs and splices
+0052	c17	expected	expansion to defined with its macro notes
+0053	c17	expected	undef-true directly, through a macro, and in a dead operand
+0054	c17	expected	defined in a function-like body is quiet, through an argument is not
 header-diagnostic-percent	gnu17	header,expected	percent text in header and main diagnostics
 expression-overflow	c17	expected	expression overflow operator locations and macro provenance
 expression-comma	c17	expected	comma operator locations and macro provenance
