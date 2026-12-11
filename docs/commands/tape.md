@@ -3300,6 +3300,27 @@ among names) is the elements' as before. `tests/tape/selfhost/vector-fills.c` ru
 -v2; `tests/tape/vector-fills/windows.c`, one of `test-tape`'s programs, has lists of 64 zeros and of 64 names read
 ahead across the windows' edges (without AVX: zero stores, and the names' elements stored).
 
+## Shuffles by unpacks and runs (#3817)
+
+`__builtin_shufflevector` with constant selectors (the headers' `_mm512_unpacklo_epi32`, `_mm512_broadcast_i32x4`,
+`_mm512_castsi512_si128` and the other casts) was built element by element, a load and a store each after the
+result's slot was zeroed (`_mm512_broadcast_i32x4` 47 instructions), but for four 32-bit lanes of 16 bytes (#4042's
+SSE2 shuffles, kept). `tape_cc_vector_shuffle` now takes, in turn:
+
+- **An unpack** (`tape_cc_shuffle_unpack`): operands and result of one size, and in each 128-bit lane the low (or
+  high) halves of a's lane and b's interleaved, a's first: `punpckl`/`punpckh` of bytes, words, dwords or quadwords,
+  SSE2's at 16 bytes, VEX's at 32 with AVX2, EVEX's at 64 with AVX-512F (BW for bytes and words; quadwords W1).
+- **Runs** (`tape_cc_shuffle_runs`): each maximal run of consecutive elements of one operand is copied by the widest
+  moves that fit, 16 bytes through an XMM register (SSE2's `movdqu`, every function's; a run that reads the 16 bytes
+  the register holds doesn't load them again) and less through r11. A run of one element is a load and a store, as
+  before; the `-1` selectors' lanes are zeroed run by run, or the whole result first where that takes fewer stores
+  (`tape_cc_zero_stores`: every other selector `-1`), as it was, so no shuffle's code grew.
+
+`_mm512_broadcast_i32x4` is 12 instructions. The vector builtins are bound only in a unit that includes the intrinsic
+headers (`tape_cc_vector_builtins_bind`), so `tests/tape/selfhost/shuffles.c` includes them at every `-march`; it runs
+by the driver at x86-64-v4, -v3 and -v2 against clang -O0's values (every unpack shape, runs of several shapes, fixed
+random selectors, `-1` selectors and the headers' own shuffles).
+
 ## Contraction (#4451)
 
 Clang's default `-ffp-contract=on` fuses a floating product and the sum or difference it is an operand of (`a * b + c`,
