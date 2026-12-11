@@ -340,6 +340,9 @@ enum
     CHECK_WARNING_ID_KNR_PROMOTED_PARAMETER,
     // A scalar member or element of an aggregate initialized by one value in braces of its own (#4531).
     CHECK_WARNING_ID_BRACED_SCALAR_INIT,
+    // A call of a function declared with the warning attribute (#4744, clang's DiagnoseAttribute): -Wattribute-warning,
+    // on by default, given only where an object is emitted.
+    CHECK_WARNING_ID_ATTRIBUTE_WARNING,
     // A const or volatile qualifier on a function type, which clang drops (#4744): each qualifier, at its token, with
     // payload.first_type the function type, payload.name the qualifier's canonical name and payload.data the typedef
     // declaration that spells it.
@@ -773,6 +776,9 @@ typedef enum CheckWarningEventKind
     // A scalar sub-object's one value in braces of its own (#4531, clang's warn_braces_around_init), at its `{`, the
     // braces its range.
     CHECK_WARNING_EVENT_BRACED_SCALAR_INIT,
+    // A call of a function declared with the warning attribute (#4744), at the callee: payload.name the callee's
+    // name, payload.token its message's string token.
+    CHECK_WARNING_EVENT_ATTRIBUTE_WARNING,
     // A sentinel attribute on a function that is not variadic (#4744, check_input_attribute_subjects): "'sentinel'
     // attribute only supported for variadic functions", at the attribute, named as CHECK_WARNING_EVENT_RETURN_POINTERS's.
     CHECK_WARNING_EVENT_SENTINEL_VARIADIC,

@@ -68,6 +68,7 @@ struct TapeTestRefusal
     bool loud_too;         // a semantic refusal: also leaves with warnings enabled, for the same reason
     bool pic;              // compiled as position-independent code: an object another module may define is reached
                            // through the GOT
+    bool c23;              // compiled with -std=c23: a keyword there only (#4744)
 };
 
 // A unit whose functions `first` and `second` have the same statements in another order.
@@ -1012,6 +1013,18 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud_too = true,
     },
     {
+        .name = "a function declared with the error attribute, called (#4744)",
+        .source_path = "tests/tape/attributes/error-function.c",
+        .reason = "a function declared with the error or warning attribute",
+        .loud_too = true,
+    },
+    {
+        .name = "a function declared with the warning attribute, called (#4744)",
+        .source_path = "tests/tape/attributes/warning-function.c",
+        .reason = "a function declared with the error or warning attribute",
+        .loud_too = true,
+    },
+    {
         .name = "a flatten attribute on a variable (#4351)",
         .source_path = "tests/tape/attributes/flatten-variable.c",
         .reason = "a flatten attribute on something that isn't a function",
@@ -1555,6 +1568,37 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source_path = "tests/tape/selfhost/alignof-declared.c",
         .reason = "a redeclared object whose declarations write _Alignas",
         .loud_too = true,
+    },
+    {
+        .name = "an asm label on a function definition (#4744)",
+        .source_path = "tests/tape/invalid-units/asm-definition.c",
+        .reason = "an asm label on a function definition",
+        .loud_too = true,
+    },
+    {
+        .name = "an asm label after an object declarator's attribute (#4744)",
+        .source_path = "tests/tape/invalid-units/asm-after-attribute.c",
+        .reason = "expected ; after a declaration",
+        .loud_too = true,
+    },
+    {
+        .name = "a second asm label (#4744)",
+        .source_path = "tests/tape/invalid-units/asm-twice.c",
+        .reason = "expected ; after a declaration",
+        .loud_too = true,
+    },
+    {
+        .name = "nullability on a non-pointer parameter (#4744)",
+        .source_path = "tests/tape/invalid-units/nullability-parameter.c",
+        .reason = "a parameter without a type",
+        .loud_too = true,
+    },
+    {
+        .name = "C23 constexpr on a function parameter (#4744)",
+        .source_path = "tests/tape/invalid-units/constexpr-parameter.c",
+        .reason = "a parameter without a type",
+        .loud_too = true,
+        .c23 = true,
     },
     {
         .name = "a _Bool bit-field wider than one bit (#4332)",
@@ -3877,6 +3921,42 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "__FLT_EVAL_METHOD__ past the end of a block that held an evaluation method",
         .source = "long run(long x)\n{\n    {\n#pragma clang fp eval_method(extended)\n        x += 1;\n    }\n    return x + __FLT_EVAL_METHOD__;\n}\n",
         .reason = "a builtin macro the front doesn't expand",
+    },
+    {
+        .name = "a macro expansion producing 'defined' (-Wexpansion-to-defined, #4744)",
+        .source = "#define D defined(X)\n#if D\nlong yes = 1;\n#endif\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a macro expansion producing 'defined' (-Wexpansion-to-defined)",
+        .loud = true,
+    },
+    {
+        .name = "an undefined 'true' in a condition (-Wundef-true, #4744)",
+        .source = "#if true\nlong yes = 1;\n#endif\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "an undefined 'true' in a directive's condition (-Wundef-true)",
+        .loud = true,
+    },
+    {
+        .name = "an undefined 'true' through a macro in a condition (-Wundef-true, #4744)",
+        .source = "#define T true\n#if T\nlong yes = 1;\n#endif\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "an undefined 'true' in a directive's condition (-Wundef-true)",
+        .loud = true,
+    },
+    {
+        .name = "an empty character constant in a macro body (-Winvalid-pp-token, #4744)",
+        .source = "#define X ''\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "an empty character constant (-Winvalid-pp-token)",
+        .loud = true,
+    },
+    {
+        .name = "__VA_OPT__ as a macro name (-Wvariadic-macros, #4744)",
+        .source = "#define __VA_OPT__ 1\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a __VA_OPT__ macro name (-Wvariadic-macros)",
+        .loud = true,
+    },
+    {
+        .name = "__VA_OPT__ undefined (-Wvariadic-macros, #4744)",
+        .source = "#undef __VA_OPT__\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a __VA_OPT__ macro name (-Wvariadic-macros)",
+        .loud = true,
     },
     {
         .name = "an evaluation method after the unit undefined __FLT_EVAL_METHOD__",
@@ -8559,6 +8639,9 @@ static bool tape_test_pic;
 // -fPIC's own (CTapeRequest.library, #4702): with tape_test_pic, a library's code (thread-locals by general-dynamic).
 static bool tape_test_library;
 
+// Whether the compiles are C23's, as a refusal may ask (TapeTestRefusal.c23).
+static bool tape_test_c23;
+
 // Whether the compiles take no huge pages, as a busy host's do (CTapeRequest.avoid_huge_pages).
 static bool tape_test_avoid_huge_pages;
 
@@ -8607,6 +8690,7 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
         .predefines_length = 0,
         .pic = tape_test_pic,
         .library = tape_test_pic && tape_test_library,
+        .c23 = tape_test_c23,
         .unwind_tables = true,
         .quiet = tape_test_quiet,
         .release = true,
@@ -11080,6 +11164,8 @@ static bool tape_test_command_line_macros(TapeTestPaths* paths, const char* tape
         { { "-Dlinux=2", NULL, NULL }, "a macro redefined" },
         { { "-U__STDC__", NULL, NULL }, "a macro the language defines, undefined" },
         { { "-D__STDC_HOSTED__=1", NULL, NULL }, "a macro the language defines, redefined" },
+        { { "-D__VA_OPT__=1", NULL, NULL }, "a __VA_OPT__ macro name (-Wvariadic-macros)" },
+        { { "-U__VA_OPT__", NULL, NULL }, "a __VA_OPT__ macro name (-Wvariadic-macros)" },
         { { "-DCMDX=1", "-DCMDX=1", NULL }, NULL },
         { { "-DCMDX=1", "-UCMDX", "-DCMDX=2" }, NULL },
     };
@@ -16677,6 +16763,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     {
         const TapeTestRefusal* const test = &tape_test_refusals[i];
         tape_test_pic = test->pic;
+        tape_test_c23 = test->c23;
         uint64_t source_size = 0;
         uint8_t* const source_bytes = test->source_path != NULL ? tape_test_read(test->source_path, &source_size) : NULL;
         const char* const source_text = test->source_path != NULL ? (const char*)source_bytes : test->source;
@@ -16755,6 +16842,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             passed = passed && same && quiet_passed && loud_left;
         }
         tape_test_pic = false;
+        tape_test_c23 = false;
         ok = ok && passed;
         refused += passed;
     }

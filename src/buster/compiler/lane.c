@@ -3928,9 +3928,9 @@ static bool lane_run(uint32_t count, void (*entry)(void* argument), void* argume
 // ---------------------------------------------------------------------------------------------------------------------
 // Sessions (#905)
 
-// The stack each of a session's lanes has, whatever RLIMIT_STACK says: glibc's default where that is 8 MB, of which a
-// lane touches what its deepest phase takes.
-#define BUSTER_LANE_STACK_BYTES (8ull << 20)
+// The stack each of a session's lanes has, whatever RLIMIT_STACK says: 32 MB, of which a lane touches what its
+// deepest phase takes (a unity unit's checker phases under the sanitizers pass 8 MB).
+#define BUSTER_LANE_STACK_BYTES (32ull << 20)
 
 static LaneSession* lane_session_current(void)
 {

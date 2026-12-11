@@ -548,6 +548,7 @@ struct TapeRareAttributes
     uint32_t no_builtin;       // 1 where clang's no_builtin attribute is (#4252)
     uint32_t unused;           // 1 where the unused attribute is: the -Wall variants' alone keep it (#4673)
     uint32_t preserve_most;    // 1 where clang's preserve_most attribute is (#4252)
+    uint32_t diagnose;         // 1 where the error or warning attribute is (#4744): its calls leave
     uint32_t sentinel;         // 1 where a sentinel attribute is (#4744: its variadic subject is asked later)
 };
 typedef struct TapeRareAttributes TapeRareAttributes;
@@ -1397,6 +1398,10 @@ struct TapeCC
     int64_t wide_offsets[BUSTER_TAPE_WIDE_OFFSETS];
     uint32_t wide_owners[BUSTER_TAPE_WIDE_OFFSETS];
     TapeReloc wide_relocs[BUSTER_TAPE_WIDE_OFFSETS];
+    // Symbols declared with the error or warning attribute (#4744), each plus one: their direct calls leave
+    // (tape_cc_call), as clang diagnoses them where an object is emitted.
+    uint32_t diagnose_syms[16];
+    uint32_t diagnose_count;
     uint32_t format_syms[BUSTER_TAPE_CALL_TABLE];
     uint32_t format_marks[BUSTER_TAPE_CALL_TABLE];
     uint32_t format_nonnull[BUSTER_TAPE_CALL_TABLE];
