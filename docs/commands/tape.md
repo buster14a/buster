@@ -925,6 +925,11 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   undefined, and read in `config-b.c`, where all are; and `made-b.c` pastes and
   stringifies `__LINE__` after `made-a.c` left long numbers in the front's
   scratch. (The larger unit of each pair is compiled first whatever the order.)
+  Seven more carry transparent unions (#4243): three share `transparent.h`,
+  whose union's mark must reach each unit the header is replayed into, and four
+  share `transparent-late.h`, whose union the third marks by a typedef after the
+  header. The fourth replays the snapshot the third left, so the mark comes back
+  off only where it noted the type mutated.
   With and without `-w`, each object must be the path's and the unit's alone.
 - **Target features.** Twelve units by the driver, each for its `-march`
   (`tape_test_target_features`): 32- and 64-byte vectors with and without
@@ -3320,6 +3325,48 @@ SSE2 shuffles, kept). `tape_cc_vector_shuffle` now takes, in turn:
 headers (`tape_cc_vector_builtins_bind`), so `tests/tape/selfhost/shuffles.c` includes them at every `-march`; it runs
 by the driver at x86-64-v4, -v3 and -v2 against clang -O0's values (every unpack shape, runs of several shapes, fixed
 random selectors, `-1` selectors and the headers' own shuffles).
+
+## Transparent unions (#4243)
+
+GNU's `transparent_union` on a union (`c_tape_transparent.c`): said before the union's body, after it, or on a typedef
+of a union whose members aren't all pointers. A typedef of pointers alone (glibc's `__SOCKADDR_ARG`) is still the
+first member's type under the typedef's name (`tape_cc_transparent_spelling`). The union stays a union, marked
+`BUSTER_TAPE_MARK_TRANSPARENT`, and follows clang's code (`useFirstFieldIfTransparentUnion`, probed at `-O0`):
+
+- **Arguments** of the union's type, to a parameter of it or past a prototype's parameters, travel in the first
+  member's convention (`tape_cc_call_general`; the record fast path doesn't take them): a short sign-extended, a
+  pointer in a register, a record by its own classes, an `__int128` in two registers.
+- **An argument of a member's type** initializes the first member, in order, that takes it, as clang checks each
+  member's assignment: a null pointer constant to a pointer member, an arithmetic value to an arithmetic member, a
+  pointer to a pointer member of the same pointee or of `void` that keeps its qualifiers, a record to a member of
+  its type. It goes into a temporary of the union's, which then travels as the first member.
+- **A parameter** of the union's type is received the same way into the union's slot (no home). One the caller left
+  on the stack is copied to the frame.
+- **`va_arg`** of the union's type fetches its first member's.
+- **A return** takes the union's own classes, as any union's.
+- **Compatibility**: GNU's merge (`mergeTransparentUnionType`) makes a function's parameter of the union's type
+  compatible with one of a member's type. The path applies it where it compares types as C does
+  (`tape_cc_types_compatible_c`: `_Generic`, `__builtin_types_compatible_p`, an alias's type). Elsewhere the two
+  stay apart and the unit leaves. A redeclaration that needs the merge gives the function a composite type, with the
+  member's type in place of the union's, which the path doesn't make. The same goes for a conversion, comparison or
+  conditional between pointers to two such functions.
+
+Clang ignores the attribute, saying so (`-Wignored-attributes`), for a union without members, a floating or vector
+first member, a member of another size or aligned past the first, or a bit-field: the path leaves for that warning.
+Under `-w`, where the warning is off, the union stays a plain union, as it does in clang.
+It also leaves for:
+
+- a struct's or an enum's attribute;
+- the attribute on a union declared without its body;
+- a union aligned past its first member. Clang passes such a union as itself, at its own size and alignment, once
+  the registers run out (`getIndirectResult` of the original type), and the path doesn't follow that.
+- the attribute said after a function's type took the union. The typedef of a union used before is one-pass code the
+  path doesn't revisit.
+
+`tests/tape/selfhost/transparent-unions.c` runs by the driver against clang -O0's values. It checks each side of a
+call against the first members' plain convention, which is clang's already. A plain function is called through a
+pointer to one of the unions' parameters, and a function of the unions' parameters through a pointer of the plain
+types. These calls go in registers and on the stack, and through `va_arg` both ways.
 
 ## Contraction (#4451)
 

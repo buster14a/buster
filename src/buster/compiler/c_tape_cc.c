@@ -9282,6 +9282,47 @@ static __attribute__((noinline, cold)) void tape_cc_const_local_note(TapeCC* cc,
     }
 }
 
+// A transparent_union attribute on a declarator (glibc's __SOCKADDR_ARG): a typedef of a union. A parameter of it takes
+// any of its members and is passed as its first. Where every member is a pointer, that is the first member's type, which
+// the name is given (an argument of another member's type is converted to it, where clang stores it as it is). Other
+// members mark the union itself (c_tape_transparent.c, #4243), under its tag and its other names too, and the name
+// stays the union's; where clang ignores the attribute (under -w, which keeps its warning quiet) it stays a plain
+// union. Out of tape_cc_declaration, whose other declarations never come here.
+static __attribute__((noinline, cold)) uint32_t tape_cc_transparent_typedef(TapeCC* cc, const TapeSpec* spec, uint32_t type, uint32_t cls, uint32_t name)
+{
+    const TapeType* const record = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+    uint32_t result = type;
+    bool pointers = false;
+    if (spec->storage != TAPE_STORAGE_TYPEDEF || cls != TAPE_CLASS_RECORD || record->kind != TAPE_TYPE_UNION || record->count == 0)
+    {
+        tape_cc_bail(cc, "a transparent_union attribute on anything but a union's typedef");
+    }
+    else
+    {
+        pointers = true;
+        for (uint32_t m = 0; m < record->count; m += 1)
+        {
+            pointers = pointers && tape_cc_class(cc, cc->members[record->first + m].type) == TAPE_CLASS_PTR;
+        }
+        if (!pointers)
+        {
+            tape_cc_transparent_mark(cc, type);
+        }
+    }
+    if (pointers && (record->marks & BUSTER_TAPE_MARK_TRANSPARENT) == 0 && cc->bail == NULL)
+    {
+        result = cc->members[record->first].type;
+        if (cc->transparent_count < 4u)
+        {
+            cc->transparent_types[cc->transparent_count] = result;
+            cc->transparent_unions[cc->transparent_count] = type;
+            cc->transparent_names[cc->transparent_count] = name;
+            cc->transparent_count += 1;
+        }
+    }
+    return result;
+}
+
 static bool tape_cc_declaration(TapeCC* cc)
 {
     TapeSpec spec;
@@ -9445,38 +9486,8 @@ static bool tape_cc_declaration(TapeCC* cc)
             }
             else if ((mode & BUSTER_TAPE_MODE_TRANSPARENT) != 0)
             {
-                // A transparent union's typedef (glibc's __SOCKADDR_ARG): a parameter of it takes any of its members
-                // and is passed as its first, whose type the name is given. That is the union's convention only
-                // where every member is a pointer: the attribute makes the union itself transparent, under its tag
-                // and its other names too, which the path passes by the union's own classes, and an argument of
-                // another member's type is converted to the first's here, where clang stores it as it is.
-                const TapeType* const record = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
-                if (spec.storage != TAPE_STORAGE_TYPEDEF || cls != TAPE_CLASS_RECORD || record->kind != TAPE_TYPE_UNION || record->count == 0)
-                {
-                    tape_cc_bail(cc, "a transparent_union attribute on anything but a union's typedef");
-                }
-                else
-                {
-                    bool pointers = true;
-                    for (uint32_t m = 0; m < record->count; m += 1)
-                    {
-                        pointers = pointers && tape_cc_class(cc, cc->members[record->first + m].type) == TAPE_CLASS_PTR;
-                    }
-                    if (!pointers)
-                    {
-                        tape_cc_bail(cc, "a transparent union with a member that isn't a pointer");
-                    }
-                    const uint32_t union_type = type;
-                    type = cc->members[record->first].type;
-                    cls = tape_cc_class(cc, type);
-                    if (cc->transparent_count < 4u)
-                    {
-                        cc->transparent_types[cc->transparent_count] = type;
-                        cc->transparent_unions[cc->transparent_count] = union_type;
-                        cc->transparent_names[cc->transparent_count] = name;
-                        cc->transparent_count += 1;
-                    }
-                }
+                type = tape_cc_transparent_typedef(cc, &spec, type, cls, name);
+                cls = tape_cc_class(cc, type);
             }
             else if (cls != TAPE_CLASS_UNSUPPORTED)
             {
@@ -13022,7 +13033,12 @@ static __attribute__((noinline)) void tape_cc_parameters(TapeCC* cc, const TapeT
             const uint32_t skipped = tape_abi_registers(record->abi, &first, &second);
             const uint32_t need_gp = (first == BUSTER_TAPE_ABI_INTEGER) + (second == BUSTER_TAPE_ABI_INTEGER);
             const uint32_t need_xmm = (first == BUSTER_TAPE_ABI_SSE) + (second == BUSTER_TAPE_ABI_SSE);
-            if (__builtin_expect(record->kind == TAPE_TYPE_VECTOR, 0) || tape_cc_record_holds_vector(cc, type))
+            if (__builtin_expect((record->marks & BUSTER_TAPE_MARK_TRANSPARENT) != 0, 0))
+            {
+                // A transparent union's: its first member's convention, into the union's slot (c_tape_transparent.c, #4243).
+                tape_cc_transparent_parameter(cc, type, &gp, &xmm, &stack, &binding);
+            }
+            else if (__builtin_expect(record->kind == TAPE_TYPE_VECTOR, 0) || tape_cc_record_holds_vector(cc, type))
             {
                 // A vector, or a record a vector register takes whole, from its register to its slot (c_tape_vector.c);
                 // past the eighth register, or a record of memory's class, where the caller left it: at its own
