@@ -72,11 +72,21 @@ whole compiler, none built.
   entered by `c_tape_try_compile_wr` for a unit the -Wall variant left with
   `CTapeRequest.out_bail_reportable` set. It says an unused parameter and the
   reporting variant's families ([-Wextra](#-wall-4250)).
+- `c_tape_rg.c` is the unit compiled a seventh time, with `BUSTER_TAPE_REPORT`
+  and `BUSTER_TAPE_DWARF` both set: the reporting variant with debug
+  information (#4613, #3817's step 4), entered by `c_tape_try_compile_rg` for
+  a `-g` unit the `-g` unit left with `CTapeRequest.out_bail_reportable` set.
+  It says the reporting variant's warnings and writes the `-g` unit's
+  object. It covers a plain `-c -g`, an `-S -g` of one file and each unit of
+  a `-c -g` of several files; a `-Wall` command with `-g` and a link with
+  `-g` stay the full pipeline's ([What the path says](#what-the-path-says-4403)).
+  The seventh compile costs one more compile of the unit in every build, as
+  `c_tape_wr.c`'s did; no compile pays for it at run time.
 - `c_tape_test.c` and `c_tape_test_cases.inc` are `test-tape`;
   `c_tape_debug_test.c` and `c_tape_debug_test_cases.inc` are its `-g` half,
   `c_tape_report_test.c` and `c_tape_report_test_cases.inc` the reporting
-  variant's, and `c_tape_wall_report_test_cases.inc` the -Wall variant that
-  reports.
+  variant's (with `-g` too, #4613), and `c_tape_wall_report_test_cases.inc`
+  the -Wall variant that reports.
 
 ## Compiling with it
 
@@ -113,7 +123,10 @@ before this path is tried.
 The driver's gate (`tape_eligible` in `check_driver_command`) names the options that send a command to the full
 pipeline before this path is tried; #4251 takes them out a row at a time. It doesn't name the options
 `check_request_refusal` refuses wherever code is emitted, by either path: the sanitizers, coverage, OpenMP,
-`-fblocks`, `-ffunction-sections`, `-fdata-sections`, `-fshort-enums`, `-fpack-struct` and `-fshort-wchar`. Nor
+`-fblocks` and an invalid `-fpack-struct=` value; `-fshort-enums`, `-fpack-struct` and `-fshort-wchar` it
+doesn't refuse, both pipelines laying out by them. `-ffunction-sections` and `-fdata-sections` it refuses too,
+but a single-file `-c` nothing else refuses is tried on the path first (below), and refused where the path
+leaves the unit. Nor
 `-fno-omit-frame-pointer` and `-mno-omit-leaf-frame-pointer`: the path's every function begins with `push rbp;
 mov rbp, rsp` (`tape_cc_function`), which is what they ask. `test-tape`'s `tape_test_gate_options` holds both: the
 refused options' commands write nothing and log no reason, and a frame pointer's command is the path's, each
@@ -126,6 +139,20 @@ rule the full pipeline's, which lists nothing for it; `-o -` writes the object t
 (`tape_object_write`). A link's `-o -` stays the full pipeline's. A command that reads standard input keeps the
 driver's arenas under `--tape` (its text doesn't fit the lean ones). `test-tape`'s `tape_test_standard_streams`
 compiles both ways, with and without `-MD`, against the full pipeline's rules, and runs the objects.
+
+Already-preprocessed input (a `.i` by suffix, never `-x c`'s) is the path's too (#4251), in the front's
+preprocessed mode (`CTapeRequest.preprocessed`, `front_line_marker`): no predefines (and no `--predefines` file),
+command-line macros, forced includes or builtin macros reach it, so a macro's name there is a plain identifier, as
+the full pipeline keeps it, and the generator leaves the unit for the full pipeline to name it. Line markers
+(`# NUMBER "NAME" FLAGS`) are taken as `#line` is, with flag 3's system-header region marked on the tokens that
+follow it (`front_sys_note`); `#line` and `#pragma` keep their ordinary handling, and every other named directive
+(`#define`, `#include`, a conditional) leaves the unit, whose directives the full pipeline still runs. A unit of
+several inputs keeps its preprocessed ones on the full pipeline (`check_units_tape`), and a lane's cached compile
+never takes one, whose snapshot carries an earlier unit's macro table. An assembly input (`.S`, `.s`) never
+reaches the path: a single input goes to it only as C, and each of several by its own kind, so `options.assembly`
+needed no term at the gate. `test-tape`'s `tape_test_preprocessed` holds the markers, a system region, the
+identifier forms, `-x c`'s override, a warning at a marker, `-g -MD` against `--no-tape`'s rule, and a `.S` unit
+the driver-assembler writes with no bail line.
 
 An output file with other names is replaced, not written through (#4735): a hard link of the old object keeps it, a
 source hard-linked to the output stays the source, and a symbolic link becomes the object with its target left alone,
@@ -156,6 +183,18 @@ stays a GOT load, which the link relaxes. `-S` prints a common symbol as `.comm`
 `tape_test_layout_options` reads each symbol's section and visibility under six combinations and runs each program;
 its loader places common symbols and relaxes `REX_GOTPCRELX` loads, as a link does.
 
+`-fshort-enums`, `-fpack-struct[=N]` and `-fshort-wchar` are the path's and the full pipeline's (#4251).
+Under `-fshort-enums` an enum's underlying type is the smallest integer type over its enumerators, as a packed
+enum's is. `-fpack-struct` (1 bare, else N) caps every record's field alignment: it is `#pragma pack`'s initial
+value on both paths, so a pop and a bare `#pragma pack()` reset return to it, as clang's do; the last
+`-fpack-struct=N` decides over any bare spellings around it, as clang's driver takes it. A value that isn't a
+power of two is refused by name (both pipelines lay out by log2 alignments; clang caps at any N). Under
+`-fshort-wchar` `wchar_t` is an unsigned short (the predefines' `__WCHAR_TYPE__` says it to headers' typedefs)
+and so are `L'x'`'s type and `L"..."`'s units; a wide character past 16 bits leaves the path for the full
+pipeline's error. The tape front starts at the packing and the generator's enum, string and character typing
+read the options (`CTapeRequest.short_enums`, `pack_struct`, `short_wchar`). `test-tape`'s `tape_test_abi_layout`
+runs a program that weighs each layout the three move, under nine combinations, against clang's values.
+
 `-fcf-protection` is the path's (#4251). With branch's protection every function begins with `endbr64` (clang leaves
 it out of a static function whose address isn't taken, which a one-pass compile doesn't know before the unit's end),
 its FDE's first advance past it, and a switch's table jump is `notrack jmp`; a body that calls setjmp's family (a
@@ -165,11 +204,27 @@ thread-local sections, whose headers are inactive (`SHT_NULL`) in a unit without
 note and skips them. `test-tape`'s `tape_test_cf_protection` reads each object's note, entries and table jump and runs
 it.
 
+`-ffunction-sections` and `-fdata-sections` are the path's, on a single-file `-c` (#4251): at the unit's end
+(`tape_object_split`, `c_tape_elf.c`) each function's code range and each named object's bytes are sliced out
+of the one section the generator wrote them into a section of their own — `.text.<name>`, `.data.<name>`,
+`.bss.<name>`, `.rodata.<name>`, `.data.rel.ro.<name>` — with clang's types and flags, their symbols at their
+sections' starts and their relocations partitioned by the range each patches, so a `--gc-sections` link drops
+an unreferenced function's and object's sections alike (calls of static functions, resolved in place while
+`.text` was one section, are PC32 relocations against the callee now). The bytes no named object owns —
+padding, the constant pool — stay compacted in the section they were written in, whose .text is empty under
+`-ffunction-sections` and whose .data/.bss/.rodata are empty of named objects under `-fdata-sections`; string
+literals keep `.rodata.str1.1`, an object in a section it names keeps that section, and a common symbol stays
+common. Shapes the split can't make leave the unit, and the driver's refusal is the command's: debug
+information (`-g`), a thread-local object under `-fdata-sections`, a weakref, a wide relocation. A link's,
+several units', `-S`'s and `--scalar`/`--tier1` commands keep the refusal. `test-tape`'s `tape_test_sections`
+reads each symbol's section under the four forms and runs each object.
+
 `-fpatchable-function-entry=N[,M[,SECTION]]` is the path's (#4251): each function has N bytes of nops at its entry, M of
 them before its symbol and the rest after it (after `endbr64` where there is one), and the object a section
 (`__patchable_function_entries`, or SECTION) linked to `.text` (`SHF_LINK_ORDER`) with each patch area's address, as
 one 8-byte entry a function. Clang writes a section a function, all of them linked to `.text` without
-`-ffunction-sections`; the path writes one, which a link places alike. The section follows the CET note in the
+`-ffunction-sections`; the path writes one, which a link places alike (under it, each entry names its function's
+symbol in the function's own section). The section follows the CET note in the
 object's fixed order, the optional ones it hasn't before it inactive. A C99 inline definition's body, which the path
 compiles under a local symbol and clang doesn't emit, has an entry too. More than 62 bytes before a function's
 `push rbp` leave (its FDE's advance). `test-tape`'s `tape_test_patchable` reads the section and the entries under
@@ -200,6 +255,14 @@ with a `//*` anywhere leaves the path, as one with a trigraph does where they ar
 a plain inline definition is external and an extern inline one is the one not emitted (`tape_cc_inline_definition`);
 any later file-scope declaration of such a name leaves. `test-tape`'s `tape_test_old_standards` covers each and runs
 the units it writes.
+
+`SOURCE_DATE_EPOCH` is the path's (#4251), which the self-host bootstrap sets. The driver reads it as the preprocessor
+does and clang does (`check_driver_tape_epoch`: a complete nonnegative decimal integer whose time in UTC is in the years
+0000 to 9999, at most 253402300799) and hands it to the path (`CTapeRequest.source_date_epoch`); the front spells
+`__DATE__` and `__TIME__` of it in UTC, as clang does, and of the time of day in local time where it isn't set. An
+invalid value leaves the command to the full pipeline, whose fatal error is clang's. `__TIMESTAMP__` still leaves.
+`test-tape`'s `tape_test_source_date_epoch` holds a unit's date and time to clang's at three times, and three invalid
+values to the full pipeline's error.
 
 `-H` is the path's (#4251): the front records each file an `#include` entered below the main file, at its depth
 (`front_shown_entered`; not one under `-include`, nor one a guard or `#pragma once` kept out), and the driver prints the
@@ -282,7 +345,10 @@ the object `-c` writes. With `-g` the text has the debug sections.
 
 The object is the one without `-g` with `.debug_abbrev`, `.debug_info`,
 `.debug_line` and `.debug_addr` added (`llvm-objcopy --strip-debug` of it is
-that file). A unit the path leaves with `-g` goes to the full pipeline.
+that file). A unit the path leaves with `-g` goes to the full pipeline,
+unless it left for a warning the reporting variant says, which the reporting
+variant with debug information (`c_tape_rg.c`, #4613) writes as the `-g`
+unit's object under `-w` ([What the path says](#what-the-path-says-4403)).
 [What is in it, how it is made and what it costs](../tape-path.md#debug-information-3743).
 
 The RAD Debugger's Linux build compiles each unity unit from its `build/` directory with `build.sh`'s
@@ -334,7 +400,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 225 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 333 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -425,6 +491,16 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   `tests/tape/typeof/qualified-casts.c` has a `typeof` of an expression after `const`, `volatile` or both in a cast, a
   compound literal, `sizeof` and `_Alignof` (#4622, `tape_cc_typeof_qualified`: as many qualifiers as the frame's
   offset holds, two in a cast and one in `sizeof`; a longer run leaves as before).
+  `tests/tape/typeof/parameters.c` and `generic.c` have a `typeof` of an expression in a parameter's type (in
+  definitions and declarations, a pointer's, a qualified one's, several in one list, a nested function pointer's,
+  a typedef's function type, chains, an unnamed parameter) and in `_Generic` associations' types (#4622,
+  `tape_cc_typeof_retry_declarator`, `tape_cc_typeof_generic_type`; a parameter's `typeof` naming an earlier
+  parameter leaves, `tape_cc_typeof_param_named`).
+  `tests/tape/typeof/nullability.c` has nullability qualifiers after `__auto_type`, bare and after its pointer, in all
+  three spellings (`_Nullable`, `_Nonnull`, `_Null_unspecified`, matched by ident spelling: their kind,
+  `TAPE_KW_RESERVED`, is a hundred reserved words'), with const pointers and a function-pointer declarator (#4622; the
+  read-ahead scan takes one before the name only, the declarator loops skip it only after `__auto_type` itself, and
+  a non-pointer deduced type leaves).
   Six are `long double` (`c_tape_f80.c`): arithmetic with constants in
   every form (a zero, a one and a negative zero, which load differently, a
   subnormal, the largest, hexadecimal, folded ones and folded NaNs);
@@ -918,7 +994,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   ABI's merge depends on the members' order, one with integers in its second
   eightbyte alone, one with a member that is memory's, a record around such
   a union) as an argument, a parameter and `va_arg`'s type; and a
-  conditional whose second arm alone is a `long double`. Five are
+  conditional whose second arm alone was a `long double` (#4252 takes it). Five are
   transparent unions whose convention the path doesn't have: the attribute
   on a union's definition, before its body and after it (said there, every
   use of the union by value passes as its first member: a struct of two
@@ -1193,7 +1269,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 932 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 943 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`) compiles every C file
@@ -1204,7 +1280,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write printing what the full pipeline prints; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 0 and 932 (713 until #4352's unit, which joins the tests/ tree, took 1; 567 until #3817's cleanup attribute and late builtins took 33, 600 until #4248's
+  files") holds `tests/` at 0 and 944 (713 until #4352's unit, which joins the tests/ tree, took 1; 567 until #3817's cleanup attribute and late builtins took 33, 600 until #4248's
   pragmas and the fixtures merged meanwhile took 39, 639 until #4248's pack, eval_method, `__builtin_constant_p` and
   weak alias forms took 12, 651 before #4403's two said units, 653 until #4383, whose catalog's silent library
   declarations it took with the units written since, 673 until the units written since then took 33, 706 until #4351's
@@ -1214,7 +1290,8 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   engine took one and its fixture `tests/tape/type-constants/engine.c` one, 741 when its variable length arrays took
   13 and their fixture `tests/tape/variable-length-arrays/scopes.c` one, 783 when #4249's `typeof` and
   `__auto_type` took the rest, 36 of the units its inventory counted and its 4 `tests/tape/typeof/` fixtures among them,
-  and 932 now, with the batch merged after it: #4572's inline assembly, #4567's builtins, #4583's options and #4250's `-W` options stack, whose 47 `tests/tape/wall/` and `tests/tape/extra/` units say nothing without -Wall or -Wextra) and c-testsuite's programs at 0 and 198 (197 until #4244's variable length arrays took `00207.c`): since step 1's checks
+  and 944 now (932 until #4244's specifier constants took 8 constant-expression units and its fixture `tests/tape/type-constants/specifiers.c`, the type-name VLAs of #4244 took 2 and #4622's nullability fixture `tests/tape/typeof/nullability.c` 1; with the batch merged after it at 932: #4572's inline assembly, #4567's builtins, #4583's options and #4250's `-W` options stack, whose 47 `tests/tape/wall/` and `tests/tape/extra/` units say nothing without -Wall or -Wextra) and c-testsuite's programs at 0 and 198 (197 until #4244's variable length arrays took `00207.c`): since step 1's checks
+  and 944 now (932 until #4244's specifier constants took 8 constant-expression units and its fixture `tests/tape/type-constants/specifiers.c`, the type-name VLAs of #4244 took 2 and #4622's nullability fixture `tests/tape/typeof/nullability.c` 1; with the batch merged after it: #4572's inline assembly, #4567's builtins, #4583's options and #4250's `-W` options stack, whose 47 `tests/tape/wall/` and `tests/tape/extra/` units say nothing without -Wall or -Wextra) and c-testsuite's programs at 0 and 198 (197 until #4244's variable length arrays took `00207.c`): since step 1's checks
   (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
@@ -1241,7 +1318,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
   `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
   file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
-  path's -S text to its -c object") holds `tests/` at 0, 931 and 3 (782 until the batch after #4249, #4572's inline assembly, #4567's builtins, #4583's options and #4250's `-W` options stack, whose 47 `tests/tape/wall/` and `tests/tape/extra/` units say nothing without -Wall or -Wextra; 740 until #4249's `typeof` and `__auto_type`, 705 until #4351's attribute units, 708 after them, 710 until #4345's two, 724 until #4244's array sizes, 726 until its variable length arrays; an inline definition beside an external
+  path's -S text to its -c object") holds `tests/` at 0, 942 and 3 (932 until #4244's specifier constants; 782 until the batch after #4249, #4572's inline assembly, #4567's builtins, #4583's options and #4250's `-W` options stack, whose 47 `tests/tape/wall/` and `tests/tape/extra/` units say nothing without -Wall or -Wextra; 740 until #4249's `typeof` and `__auto_type`, 705 until #4351's attribute units, 708 after them, 710 until #4345's two, 724 until #4244's array sizes, 726 until its variable length arrays; 941 with #4622's nullability fixture, 942 with #4244's type-name VLAs; an inline definition beside an external
   reference of its own name, `tests/driver/programs/inline-modes/direct-source.c`'s and since #4252
   `tests/tape/selfhost/elsewhere.c`'s, which took the third: two symbols of one name, which an assembler can't make,
   and since #4252
@@ -1288,14 +1365,24 @@ init, which would cost every unit its pages. A name with no binding already reac
 (`c_builtin_catalog.c`, the full pipeline's catalog) and binds a taken builtin as `TAPE_BUILTIN_LATE` plus its
 catalog number. A plain compile without one runs none of it:
 
-- **Classification**: `__builtin_isinf`, `isfinite`, `isnormal`, `issubnormal`, `iszero`, `signbit`, `signbitf`,
-  `isinf_sign`, `fabs` and `fabsf`, of a float or a double, and `__builtin_isfpclass` of one with a mask that is an
-  integer constant expression (`tape_cc_ice_scan`'s bit for the second argument, in [0, 1023] sign-extended from
-  the mask type's width, as clang's `BuiltinConstantArgRange`; a folded constant that isn't one -- a comma's, a
-  const object's -- leaves). The value's bits make one class number (zero, subnormal,
-  normal, infinity, signalling and quiet NaN, plus 6 if negative) by a carry chain of five compares, and a
-  predicate's result is one `bt` against its table of classes (`isinf_sign` subtracts two; `fabs` clears the sign;
-  `isfpclass`'s table is its mask's bits on those numbers, a NaN's bit either sign).
+- **Classification**: `__builtin_isinf`, `isfinite`, `isnormal`, `issubnormal`, `iszero`, `issignaling`, `signbit`,
+  `signbitf`, `signbitl`, `isinf_sign`, `isfpclass`, `fpclassify`, `fabs`, `fabsf` and `canonicalize`, `canonicalizef`
+  and `canonicalizel`. A float's or a double's bits make one class number (zero, subnormal, normal, infinity,
+  signalling and quiet NaN, plus 6 if negative) by a carry chain of five compares, and a predicate's result is one `bt`
+  against its table of classes (`isinf_sign` subtracts two; `fabs` clears the sign; `isfpclass`'s table is its mask's bits
+  on those numbers, a NaN's bit either sign). A long double's (#4252, the
+  bootstrap's `c_builtin_float_lower_test.c`) are the x87's encodings, which clang tells apart: six bits of its fields
+  (the fraction below the integer bit nonzero, the top fraction bit, the integer bit, the sign, a zero and an all-ones
+  exponent; `tape_cc_x87_index`) index tables of 64 answers, one `bt` and `adc` for each bit of the answer
+  (`tape_cc_class_select`); a constant's answer is folded. The answers are clang's for each encoding, from
+  `c_builtin_float_classes.c`, the full pipeline's own (`cbuiltin_float_class_table`): the x87's compares (isnan,
+  fpclassify and the masks one compare tests) take an unsupported encoding as unordered and a pseudo-denormal as a
+  number, the integer tests the rest, and under `FENV_ACCESS` or strict exceptions (strictfp code) the integer tests
+  alone, by which isnan counts a pseudo-denormal too. `fpclassify`'s five selectors must be integer constant
+  expressions, as must `isfpclass`'s mask (0 to 1023), both by the call's scan (`tape_cc_ice_scan`): clang evaluates
+  only the selected selector, and a mask that isn't one is its error. `canonicalize` is `x * 1.0`, `mulsd`, `mulss` or
+  `fmulp` as clang's, never folded. `tests/tape/selfhost/float-classes.c` runs every encoding of each sign through each
+  of them, plain, under `FENV_ACCESS` and under strict exceptions, with clang -O0's value.
 - **Fences**: `__atomic_thread_fence`, `__atomic_signal_fence` and the `__c11_` ones. On x86 only a thread fence
   that is sequentially consistent, or whose order isn't a constant, is code (`mfence`), as clang emits it.
 - **Alignment**: `__builtin_align_up`, `align_down` and `is_aligned`, of an integer, an object's pointer or an
@@ -1394,10 +1481,10 @@ statement but a return, and every other `[[...]]`.
 
 - `__builtin_setjmp` and `__builtin_longjmp`: every callee-saved register is the frame's, which register homes
   (#3820) change.
-- `__builtin_fpclassify`, which evaluates only the selected class's argument.
+- `__builtin_fpclassify` of a selector that isn't an integer constant expression, which clang evaluates only where
+  it's selected; `__builtin_isfpclass` of a mask that isn't one (clang's error).
 - `__builtin_verbose_trap` (its strings must be constant), `__builtin_expect_with_probability` (clang folds a const
-  global's probability), `__builtin_clzg` and `ctzg` (a bit-field's or an enum's promotion), `__builtin_clear_padding`,
-  and the classification of a `long double` (the x87 encodings).
+  global's probability), `__builtin_clzg` and `ctzg` (a bit-field's or an enum's promotion) and `__builtin_clear_padding`.
 - An alignment from a const object's initializer, which the path doesn't keep (`tests/checker/align/0043.c`).
 - Cleanup, ten units of `tests/`: a goto or a label in its scope (four), a for statement's first clause (two), a
   record returned past one (two), a statement expression's variable (one), and two cleanups on one declaration (one:
@@ -1443,17 +1530,28 @@ type names, which read specifiers and declarators, so **types never call the eng
   beside sizes whose skipped operands are constants, and static initializers, which may only fold) and four refusals.
   sqlite3.c's instrumented count (`compile-count.sh`) is the base's to the instruction.
 - **Fixed on the way**, each also wrong before in a function's body: `__alignof__` of a function is 4, as clang's (the
-  engine gave 1); the folder's `sizeof(L"hi")` counted bytes, not `wchar_t`s (it leaves the folder now); a parameter
+  engine gave 1); the folder's `sizeof(L"hi")` counted bytes, not `wchar_t`s (it left the folder then; the folder
+  counts its units since, above); a parameter
   list's comma after its `(` or after another comma (`int (*)(int, , int)`) is clang's error, which the path took; and
   `_Generic`'s associations and choice compare a function without a prototype with one as C does (`int (*)()` and
   `int (*)(double)` are compatible, so two such associations are clang's error), while a typedef's redefinition still
   asks for the same type.
-- **Still left:** constants read inside specifiers (an enumerator's value, a bit-field's width, an attribute's argument,
-  a member's array: a type ahead of enum bodies would be the way), type names' arrays, `__builtin_choose_expr` and
-  `__builtin_types_compatible_p` (the engine doesn't read them: #4243's `_Generic` row), C23's `[[...]]` attributes
-  other than the `[[gnu::weakref]]` after a declarator's name above (#4245), compound literals in constants, reads of
-  const objects' initializers
-  (`const int a[2] = {2, 5}; enum { E = a[1] }`), and what variable length arrays still leave (below).
+- **Constants inside specifiers** (#4244): the folder reads more of them itself, where types still never call the
+  engine: a `_Generic` whose controlling type it tracks exactly (a literal's, a cast's, `sizeof`'s, a lone floating
+  constant's; an enumerator's leaves, clang giving each enumerator its value's type where the path gives its enum's
+  until the body ends), `__builtin_choose_expr` and `__builtin_types_compatible_p` (the engine doesn't read them:
+  #4243's `_Generic` row), `sizeof` and `_Alignof` of a function type or name (1 and 4, as the engine gives them) and
+  of void (1 and 1), a type name's folded array sizes (`int[1 + 2]`, `int[sizeof(int[3])]`) and function types
+  (`int(int)`), joined and wide string literals in `sizeof`, and `offsetof`'s folded index. That is every enumerator's
+  value, bit-field's width, attribute's argument and member's array the folder reaches, through the one
+  `tape_cc_const_int` they all read by (`tests/tape/type-constants/specifiers.c`, its result clang's at `-O0` and
+  `-O2`, and two refusals for the shapes still left).
+- **Still left:** the specifier constants above that the folder doesn't track (a `_Generic` of an enumerator or of a
+  variable, a cast to a type name more than specifiers, pointers, function types and folded arrays), type names'
+  variable length arrays, `__builtin_choose_expr` and `__builtin_types_compatible_p` in expressions (the engine
+  doesn't read them there), C23's `[[...]]` attributes after a declarator (#4245), compound literals in constants,
+  reads of const objects' initializers (`const int a[2] = {2, 5}; enum { E = a[1] }`), and what variable length
+  arrays still leave (below).
 
 `test-tape`'s case "declarations' array sizes the folder leaves to the expression's engine" (`tests/tape/type-constants/engine.c`,
 its result clang's at `-O0`, at `-O2 -fwrapv` and under its undefined-behaviour sanitizer) runs them, and five refusals
@@ -1477,16 +1575,24 @@ slot of the block (still no call from types into the engine):
   the unit leaves, and so do a case label in one's scope, labels as values and a computed goto.
 - A parameter's outermost `[n]`, `[static n]`, is its pointer's: taken where the size names only objects, constants
   and the parameters before it, with arithmetic (nothing evaluated for its effects).
-- **Still left:** a size in a type name (`sizeof(int[n])`), a pointer to a variable array (`int (*p)[n]`, which needs a
-  stride known at run time), a variable array as an element (`int a[n][m]`'s `[m]`), one in a statement expression or a
-  for statement's first clause, an initializer (C23's `= {}` among them), a goto that leaves or enters one's scope, and
-  an aligned or register one. musl's `if_nameindex.c` (`sizeof(T[n])`) and `lsearch.c` (`char (*p)[width]`) leave for
-  the first two.
+- A size in a type name is evaluated where the engine reads it, by a frame of its own as `sizeof(int[n])`'s is
+  (#4641): `sizeof(int (*)[n])` and `_Alignof(int[n])` read the length in code that isn't kept (clang evaluates
+  neither), a cast `(int (*)[n])x` evaluates it live into a slot and strides by it, and `sizeof(*p)` / `sizeof(p[i])`
+  of a pointer to a variable array reads the slot where its operand had no call or volatile read. Walking such a
+  pointer (`p + i`, `p - q`, `p[i]`, `++`) strides by the slot throughout.
+- **Still left:** a variable array as an element (`int a[n][m]`'s `[m]`, a 2D pointer to one, a 2D type name), one in a
+  statement expression or a for statement's first clause, an initializer (C23's `= {}` among them), a goto that leaves
+  or enters one's scope, an aligned or register one, a pointer to one as a parameter, a cast to one inside a `sizeof`
+  operand, and a compound literal of one. musl's `if_nameindex.c` (`sizeof(T[n])`) and `lsearch.c`
+  (`char (*p)[width]`) take.
 
 `tests/tape/variable-length-arrays/scopes.c` (its result clang's at `-O0`, `-O2 -fwrapv` and under UBSan and ASan)
 runs blocks in loops with `break`, `continue` and a switch, stack arguments beside them, a thousand turns of a 64 KB
 array that would pass the stack's 8 MB if `continue` didn't give it back, a typedef evaluated once, parameters and
-gotos; eleven refusals hold the rest.
+gotos; eleven refusals hold the rest. `tests/tape/variable-length-arrays/type-names.c` runs the type names'
+lengths (evaluated and not), casts to a pointer to a variable array, and walking one; four refusals beside those
+(`sizeof(*p++)`, a cast inside a `sizeof` operand, a parameter's pointer to one, a compound literal of one) hold
+what still leaves.
 
 ## Strictness (#3820)
 
@@ -2021,7 +2127,7 @@ is one test where the code is hot, without a branch inside, and a cold function 
   for what the path doesn't read still leave; a `#pragma clang diagnostic warning` that turns one back on is the front's
   leave. The lane cache's options hash holds the mask. `test-tape`'s `tape_test_warning_errors` has the cases; the
   differential holds `-w` and the families' `-Wno-` options at 0 differ, and the correctness row pins `-w` over
-  `tests/` (1,511, 1,343 before) and c-testsuite's programs (207, 202 before) and `-Wno-everything` over `tests/` (1,163,
+  `tests/` (1,512, 1,343 before) and c-testsuite's programs (207, 202 before) and `-Wno-everything` over `tests/` (1,164,
   993 before); musl's `src/` writes 1,472 under `-w` either way. With the constant-conversion leave gone under
   `-Wno-constant-conversion`, a missed warning showed: a value whose truth clang knows (a shift of constants or of 0, a
   conditional of nonzero constants) made a `_Bool` by an initializer, an assignment, a return or an argument
@@ -2038,7 +2144,14 @@ is one test where the code is hot, without a branch inside, and a cold function 
   or a floating type; an object-like macro's body right after its name (`-Wc99-extensions`, the front's #define);
   a `#pragma pack(push)` open at the unit's end (`-Wpragma-pack`); a `void` parameter beside others; `...` without a
   comma before it; an array of an incomplete element (an array without its size among them); a `nonnull` index past
-  a non-variadic function's parameters.
+  a non-variadic function's parameters; a message-less `_Static_assert` before C23 (`-Wc23-extensions`,
+  `tape_cc_static_assertion_end`), a const or volatile on a function type (`-Wignored-qualifiers`,
+  `tape_cc_spec_type`), a `packed` attribute on an object, a typedef, a parameter, a local or a function
+  (`-Wignored-attributes`, `tape_cc_attribute_subject`: a record's and a member's keep the path's), and a
+  declaration after a case, default or goto label or a label at a compound's end before C23 (`-Wc23-extensions`,
+  `tape_cc_label_followed`); each leaves where the command can print its family (`tape_cc_bail_quiet`'s
+  `BUSTER_C_TAPE_QUIET_*`, #4744) and stays where it turns that family off (`-w`, `-Wno-everything`, a `-Wno-` of
+  the group), the full pipeline's warnings.
 - **Statements and operators**: a switch on a value known to be 0 or 1 (`-Wswitch-bool`: the condition's truth shape
   or a `_Bool`), a pointer's compound assignment of anything but an integer added or subtracted (`p -= q`; a 128-bit
   integer is an index narrowed to 64 bits, as clang has it, #4205), and a pointer given to any object's compound
@@ -2315,7 +2428,12 @@ is one test where the code is hot, without a branch inside, and a cold function 
   `++`, `--`, compound assignments, conditionals' arms and volatile reads are its objects' copies, as a 128-bit
   integer's. A record that holds one (SSE and SSEUP, which a record's merge doesn't have) still leaves as an argument,
   a parameter, a result and `va_arg`'s type (#4096's nine refusals), as do `%`, `~`, a `switch` on one and the typed
-  stream's operations.
+  stream's operations. GNU's `q` and `Q` constants (#4801, `TAPE_NUMBER_FLOAT128`; `c_check_control_input.c`'s
+  limits) keep their spelling, as a long double's do, and are read by glibc's `strtof128` (`tape_cc_f128_literal`),
+  correctly rounded as clang's APFloat reads them, as the full pipeline reads them; a magnitude that rounds to zero
+  or to infinity is `-Wliteral-range`'s and leaves. A number of a type from long double on is
+  `tape_cc_number_rare`'s: a `_Float16` constant (`f16`), a type the path doesn't have, leaves there (it used to be
+  added as its double's bits, #4801).
 - **Sections, constructors and destructors** (#4252, `tape_cc_placed`, `tape_cc_define_placed`,
   `tape_cc_placed_end`): `section("name")` places an object in a section of the object file
   (`tape_object_extra_section`, up to 15 a unit) as clang does: a name without a leading dot is `PROGBITS` (`A`
@@ -2403,12 +2521,37 @@ is one test where the code is hot, without a branch inside, and a cold function 
   nonzero or a cross product's high half or the sum's carry is, and with its sign again for a signed one. A narrower
   result and operands of the other signedness, which need more than 128 bits, leave, and so does a typed builtin of a
   128-bit operand. `tests/tape/selfhost/wide-conditional.c` and `overflow-wide.c` run them at their edges.
+- **A conditional's object result after a narrower first arm** (#4252, `tape_cc_arm_join_widened`, cold;
+  `c_check_actions.c`'s `nan ? 0 : check_quad_host(...)`): where the result is an object (a `__float128`, a `long
+  double` or a 128-bit integer) and the first arm is of a narrower arithmetic type, which waits in its own register, the
+  second arm is converted to the result and its address goes into a general register, then a jump over; the first
+  arm's jump lands past it, where the first arm is converted on its own path and its address goes into the same
+  register (the first arm's own where that is a general one; a register no spill takes where it was an XMM one, else
+  the unit leaves). `tests/tape/linked/object-arms-callee.c`, cross-linked with clang's, runs integer, float, double, constant and long double first
+  arms, nested and under register pressure. A `__float128` beside a `long double`, and a floating arm beside a 128-bit
+  integer, still leave.
 - **The bootstrap's bit builtins** (#4252, `c_tape_builtins.c`, bound late): `__builtin_clrsb`, `l` and `ll` are
   `bsr((x ^ (x >> (w - 1))) << 1 | 1) ^ (w - 1)`, of a non-constant argument. The bootstrap's other builtins of this
   kind are #4253's: `__builtin_memset` (glibc's `CPU_ZERO`), `fma`, `fmaf`, `trunc` and `truncf` library builtins,
   calls of their function (`tests/tape/library-builtins/floating.c` runs the four by the driver), and
   `__builtin_frame_address(0)` the machine's, of a level that is an integer constant expression and outside a constant
   one. `tests/tape/selfhost/builtin-bits.c` runs the counts and the frame's address.
+- **Functions in sections of their own** (#4252, part 6: `main.c`'s checker code, `tier1_frame.c`'s sort): a function's
+  `section` attribute, or `#pragma clang section`'s text at its definition (the front's `TAPE_PRAGMA_SECTION`; a
+  deferred body keeps the one at its definition), puts its code in that section. The code is made in `.text` and
+  moved at the function's end (`tape_cc_function_move`): its bytes to the section's end at the function's alignment,
+  its relocations (the last of `.text`'s) with them, its static calls (fixups) made relocations, its symbol the
+  section's, its FDE's start the section's symbol (`TapeCompiled.moved`, `tape_elf_fde_rare`), and `.text` cut back.
+  A call of a function the unit defined is no direct displacement in a function bound for a section, nor to one in
+  another section (`TapeCC.direct_calls`); `.text`'s calls of a moved static function become relocations at the unit's
+  end, and a code section's PC-relative references to its own static functions are resolved there, as an assembler
+  resolves a local symbol's (`tape_object_resolve_moved`). File-scope assembly takes a code section's
+  `.section NAME,"ax",@progbits`, `.text`, and `.p2align`, `.balign`, `.skip`, `.space` and `.zero` there
+  (`tape_cc_file_asm`: `main.c`'s page alignment of `.text.buster_checker`). The pragma's objects' kinds but cleared,
+  the pragma inside a function, any other file-scope assembly, a section an object names too, and a moved function
+  with a label's address, under `-g`, the typed stream or patchable entries leave. The graph of unreached internal
+  functions (#4590) takes its roots from the named sections' relocations too (#4802). `tests/tape/selfhost/function-sections.c`
+  runs by the driver.
 - **`preserve_most`** (#4252, part 4: `c_tape_base.c`'s and `c_tape_front.c`'s two functions): clang's convention,
   which keeps every general register but r11 and the result's. The attribute is a function's alone, given at its first
   declaration (a later one's alone is clang's error), and goes through the placed records (`tape_cc_placed`). A
@@ -2425,6 +2568,22 @@ is one test where the code is hot, without a branch inside, and a cold function 
   `-fcf-protection`, patchable entries), and reads each FDE's rules against the prologue's stores and each return's
   loads; `tests/tape/linked/preserve-most-*.c` cross clang's `-O2` callers, which keep values in the convention's
   registers, with the unwinder's walk through the frames.
+- **`naked`** (#4252, part 14: `c_tape_debug_test.c`'s probes, `x86_semantics_test.c`'s harness): a function's alone,
+  given at its first declaration, kept in the placed records as `preserve_most` is (the two together leave). Its code is
+  its body's assembly alone, as clang's: the body must be asm statements alone (`tape_cc_naked_begin` reads its tokens
+  to the closing brace), each operand an integer constant (`tape_cc_asm`: a register's is loaded or stored around the
+  template, a global's memory through a register, and a parameter's memory is the frame's, which a naked function
+  hasn't). Its prologue and the parameters' stores are made as any function's, and its first asm statement takes them
+  back (`TapeCC.naked_rewind`) and refuses a parameter named anywhere in the body (`sizeof x` too: clang's error,
+  `tape_cc_asm_naked_first`); at the epilogue's start (`tape_cc_naked_end`) the code must be the templates' bytes
+  alone (`TapeCC.naked_bytes`), so that a body with no asm statement, main's `xor` and a long double's fldz at the end
+  leave, and the function ends there. clang's `-fcf-protection` endbr64 and patchable entries' nops stay before it;
+  the stack protector's checks aren't made (its bit cleared), and `-g` leaves. Its end reached is no `-Wreturn-type`,
+  and its parameters are never `-Wunused-parameter`'s (the `-Wall` variant tracks none, `tape_wall_parameter`; the full
+  pipeline's marks skip them too, `check_input_parameter_marks`), as clang's. Its FDE has no rule (`tape_elf_fde_rare`: clang's CFA is the
+  CIE's `rsp + 8` throughout). The checks ride the frame's rarer parts' tests (`TapeCC.frame_rare`'s bit 4), so other
+  functions pay nothing. `tests/tape/selfhost/naked.c` runs by the driver; `tape_test_naked` reads each function's size
+  and FDE and runs it under the frame options.
 - **The bootstrap's swaps, hints and streams** (#4252, part 5): `__builtin_bswap16`, `32` and `64` of an integer
   constant are a constant (an integer constant expression's too: `main_unit_types.c`'s `_Static_assert`s), its argument
   first converted to the swap's unsigned width. `__builtin_unpredictable` (bound late, `tape_cc_builtin_unpredictable`)
@@ -2436,7 +2595,11 @@ is one test where the code is hot, without a branch inside, and a cold function 
   16- or 32-byte vector's, an unaligned or qualified pointee's and clang's errors leave. An x86 builtin's immediate
   cast to an enum tag, to a typedef of an enumerated type or of an integer is an integer constant expression
   (`tape_cc_ice_scan`); a cast through a pointer isn't. `-Wformat`'s `*` width or precision may be an `unsigned int`,
-  as clang's check takes it. `tape_test_target_features` runs each, and each refusal.
+  as clang's check takes it. `tape_test_target_features` runs each, and each refusal. Part 7: `__builtin_clz`, `clzll`,
+  `ctz` and `ctzll` of a nonzero constant are constants too (a zero's isn't to clang, and stays code), and
+  `__builtin_elementwise_abs` (one operand), `_add_sat` and `_sub_sat` (two) of integer vectors take the full pipeline's
+  rows as `_max` does (`tape_cc_builtin_elementwise`: the headers' `_mm512_abs_epi32`, `_mm512_adds_epi16`,
+  `_mm512_subs_epu8`); floating elements leave.
 - **`__builtin_cpu_supports`** (#4252, `tape_cc_builtin_cpu_supports`; `c_tape_test.c`'s check of the host's popcnt):
   string literals without a prefix, adjacent or in parentheses, naming a feature of `c_builtin_cpu.inc` are a bool:
   the model's word
@@ -2703,9 +2866,20 @@ under `tests/tape/warnings/`, `tests/tape/invalid-units/` and `tests/tape/fortif
   leaves too, a silent unit).
 - A 0 unary `+` made, made a pointer (#4584, `BUSTER_TAPE_LAST_UNARY_PLUS`); a const object's read an implicit conversion
   narrows (`BUSTER_TAPE_CONST_READ`): a const symbol's bytes are read and checked as a constant's
-  (`tape_cc_const_value`), a const local with an initializer (`BUSTER_TAPE_LOCAL_CONST_KNOWN`), whose value the path
-  doesn't keep, leaves where the conversion narrows (`const long t = 1; return t;` from an `int` function leaves, a
-  silent unit: `tests/checker/source-extensions/0074.c`).
+  (`tape_cc_const_value`). A const local with an initializer (`BUSTER_TAPE_LOCAL_CONST_KNOWN`) is noted at its
+  declaration (#4252, `TapeConstLocal`, `tape_cc_const_local_note`, cold; a function's, the newest first, by its slot):
+  - a scalar integer's constant initializer gives its value, which a narrowing read checks as a constant's
+    (`const long t = 1; return t;` from an `int` function is now the path's, as clang's;
+    `tests/checker/source-extensions/0074.c`);
+  - an initializer clang can't fold makes every read of it, a member's or an element's too, quiet, as clang is: before
+    the initializer's first conditional, logical operator or comma, a call of a function the unit declared that isn't a
+    library function clang knows, or a read of an object that isn't const, of a parameter, or of a const local noted
+    so, outside sizeof, `_Alignof`, typeof and `_Generic`'s operands (`tape_cc_initializer_unfoldable`; a builtin's
+    call folds where its arguments do, but `__builtin_constant_p` and the others clang folds whatever their operands);
+  - every other initializer (a chain through another const local's, a constant record's) still leaves where the
+    conversion narrows, and so does a function's 65th const local and those after it.
+  The bootstrap's units read 17 such locals (an assembler's layout and source, a preprocessor's error kind, the class
+  sets of the -Wall variant); without `-w`, 11 more of its 49 units are the path's.
 - A pointer's constant step past its last possible element, clang's -Warray-bounds of pointer arithmetic (#4526,
   `tape_cc_bounds_step`, from `tape_cc_binary_pointer` and the compound assignments' in-place path), but from a bounded
   array's start (`tape_cc_bounded_array`).
@@ -2886,7 +3060,15 @@ reads them):
   or a final backslash leaves (`front_command_line_text`).
 - **Diagnostics** (#4691): `#pragma GCC system_header` in the main file leaves (ignored under `-w`, as clang does); a
   `#define` or `#undef` of a `__STDC...` macro or `__FLT_EVAL_METHOD__` outside the predefines leaves without `-w`
-  (`-Wbuiltin-macro-redefined`); a redefinition that differs only in white space after a stringifying `#` leaves;
+  (`-Wbuiltin-macro-redefined`); the preprocessor's four default warnings (#4744, `front_bail_quiet`'s
+  `BUSTER_C_TAPE_QUIET_*` from `pp_tape_quiet_warnings`): an empty character constant where its token is read
+  (`-Winvalid-pp-token`, `front_lex_literal`), `__VA_OPT__` as a `#define`'s or `#undef`'s name
+  (`-Wvariadic-macros`), an undefined `true` in a condition (`-Wundef-true`, live in `front_evaluate`, wider where
+  the simple/token paths resolve a name to it), and a macro expansion producing `defined` in a condition
+  (`-Wexpansion-to-defined`: an object-like body token in `front_condition_expand_name` and in
+  `front_substitute`'s in-line scans of a body and of a substituted argument); each leaves where the command
+  can print its family and stays where it turns the family off;
+  a redefinition that differs only in white space after a stringifying `#` leaves;
   `defined(` whose name no `)` follows before anything expands leaves; an `#if` of 1,024 `!` goes to the full
   evaluator, which leaves; an include candidate that can't be opened for another reason than its absence (a loop of
   symbolic links, a name too long) leaves. `#include "/dev/null"` stays the path's, as clang compiles it (the full
@@ -2958,7 +3140,7 @@ Where the variant writes a unit, its object is the plain unit's, byte for byte: 
 at the path's window sizes and the tests' (`the -Wall variant wrote N of its M compiles (K of the L with -Wextra's
 checks), each the plain unit's object`), and sqlite3.c's and Lua's 34 files' objects are the plain ones. The correctness row ("Compare the tape path
 with the full pipeline on tests/'s and c-testsuite's C files") runs the differential again with `-Wall`: `tests/` at 0
-and 805, c-testsuite's programs at 0 and 181, musl's `src/` with its build's options at 0 and 1,190 (1,162 before #4647's variant said `endian.h`'s shift under -Wall).
+and 806, c-testsuite's programs at 0 and 181, musl's `src/` with its build's options at 0 and 1,190 (1,162 before #4647's variant said `endian.h`'s shift under -Wall).
 `tests/tape/wall/` has, for each family, a unit the variant leaves and one it writes.
 
 **Severity options.** `-Werror` and `-Wno-error`, `-Wno-error=` of a group the catalogue knows, and `-Werror=` of a
@@ -2993,7 +3175,7 @@ The `(n) =` rule (a macro's assignment to its argument) now asks that no unary o
 `*(p) = v` reads `p` (Lua's `lua_numbertointeger`), which `-Wunused-but-set-parameter` and `-variable` need. test-tape
 runs every other window size of the -Wall variant's compiles with -Wextra's checks (`(K of the N with -Wextra's
 checks)`), each written object the plain one. The correctness row runs the differential once more with `-Wall
--Wextra`: `tests/` at 0 and 803, c-testsuite's programs at 0 and 179, musl's `src/` at 0 and 1,099 (788 and 550 before
+-Wextra`: `tests/` at 0 and 804, c-testsuite's programs at 0 and 179, musl's `src/` at 0 and 1,099 (788 and 550 before
 #4647 said an unused parameter). `tests/tape/extra/` has a unit for each family
 and ones they write.
 
@@ -3029,7 +3211,7 @@ find the attribute (`tests/tape/extra/marked-set-parameters.c`). test-tape holds
 (`c_tape_wall_report_test_cases.inc`, clang's standard error under `-Wall -Wextra`): units the -Wall variant must leave
 as reportable, said at every window size and written as the plain unit's object under `-w`, and two it must leave.
 `tests/tape/extra/said-parameters.c` and `included-parameter.c` are the driver's. With `-Wall -Wextra` the
-correctness row's counts are `tests/` 803, musl's `src/` 1,099 (550 before); with `-Wall`, musl's `src/` 1,190.
+correctness row's counts are `tests/` 804, musl's `src/` 1,099 (550 before); with `-Wall`, musl's `src/` 1,190.
 
 **Warning groups.** Each family the variant leaves for is a bit of `CTapeRequest.wall_families`
 (`BUSTER_C_TAPE_WALL_*`), and the variant leaves only for the families the command turns on (`tape_wall_on`). The driver
@@ -3061,13 +3243,13 @@ others `pp_warning_unimplemented` names are the full pipeline's error. `-Weveryt
 no check for (missing declarations and the conversions, above all); `-Wsystem-headers` unsuppresses `-Wgcc-compat`
 in clang's own headers (a differential over `tests/` differs on `tests/peak-rss.c` alone under it), whose shapes -
 an attribute after a declarator - the path has no check for yet. With
-`-Wall -Wextra -Wno-unused-parameter -Wno-sign-compare`, musl's `src/` is written at -Wall's 1,190 and `tests/` at 809;
+`-Wall -Wextra -Wno-unused-parameter -Wno-sign-compare`, musl's `src/` is written at -Wall's 1,190 and `tests/` at 810;
 the correctness row runs both. `tape_test_warning_errors` holds each kind of option to what it writes or leaves.
 
 ```sh
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 805 tests -- "${H[@]}" -Wall
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 803 tests -- "${H[@]}" -Wall -Wextra
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 809 tests -- "${H[@]}" -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 806 tests -- "${H[@]}" -Wall
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 804 tests -- "${H[@]}" -Wall -Wextra
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 810 tests -- "${H[@]}" -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare
 ```
 
 **-Wpedantic and -Wformat=2 (#4648).** What `-Wpedantic`, `-pedantic` and `-pedantic-errors` turn on, the plain unit
@@ -3098,7 +3280,7 @@ as reportable, so that the -Wall variant that reports, which knows each token's 
 `-Wformat=2` and `-Wformat-nonliteral` turn on `BUSTER_C_TAPE_WALL_FORMAT_NONLITERAL`: a format-checked call whose
 format isn't a string literal leaves (`tape_cc_format_check`; wider than the full pipeline, which says
 `-Wformat-nonliteral` and `-Wmissing-format-attribute` in fewer places than clang). The correctness row runs
-`-Wpedantic -Wformat=2` over `tests/` (961) and c-testsuite's programs (198), and `-Wall -Wpedantic -Wformat=2` over
+`-Wpedantic -Wformat=2` over `tests/` (962) and c-testsuite's programs (198), and `-Wall -Wpedantic -Wformat=2` over
 musl's `src/` (1,190, -Wall's own count), each at 0 differ; `tests/tape/pedantic/` has a unit each check leaves and ones
 they write, an empty one among them, and `c_tape_wall_report_test_cases.inc` four empty units the reporting -Wall unit
 says under `-Wpedantic`.
@@ -3116,12 +3298,16 @@ measurements](../tape-path.md#what-the-path-says-4403)).
   shift whose operand is a `+` or a `-`, and no other rule of that reduction holds, it sets `Tape.bail_reportable`
   (`tape_cc_precedence_check`, cold), which the entry hands the driver in `CTapeRequest.out_bail_reportable`.
 - **The driver** then compiles the unit again by the reporting variant (`c_tape_try_compile_r`), where the command
-  is a `-c`, a `-S` or a link of one C file without `-g` whose diagnostics have the default layout
+  is a `-c`, a `-S` or a link of one C file whose diagnostics have the default layout
   (`check_driver_tape_reports`: carets and the gutter's line numbers, the count after, no `-ferror-limit`,
   `-Wfatal-errors` or `-W` option). The variant says through `CTapeRequest.say`, once, before it writes the object;
   the driver keeps the text and prints it when the unit is the path's for good (after a link's unit linked), so a
-  unit that leaves after all prints the full pipeline's text alone. A `-c` of several files, `-g` and
-  `--tape-stream` don't ask for it yet.
+  unit that leaves after all prints the full pipeline's text alone. Each unit of a `-c` of several files asks
+  likewise (`check_units_tape`). **With `-g` (#4613)** the same retry runs the reporting variant with debug
+  information (`c_tape_rg.c`, `c_tape_try_compile_rg`) in place of `c_tape_r.c`: a plain `-c -g`, an `-S -g` of one
+  file and each unit of a `-c -g` of several files, whose object is the `-g` unit's under `-w`. A `-Wall` command
+  with `-g` never reaches the path, and a link with `-g` stays the full pipeline's, so neither asks for it;
+  `--tape-stream` doesn't either.
 - **The reporting variant** (`c_tape_r.c`, `BUSTER_TAPE_REPORT`) is the plain unit with three additions. Its front
   keeps two words a token of the window: its first byte's place in the text (`Tape.places`, none for a token an
   expansion or a directive made) and the inclusion it came from (`Tape.origins`, an index into `Tape.inclusions`:

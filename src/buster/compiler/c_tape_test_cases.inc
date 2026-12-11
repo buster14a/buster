@@ -7455,7 +7455,7 @@
     {
         .name = "const objects' reads whose conversions keep their values stay on the path with warnings (#4584)",
         .argument = 17,
-        .expected = 247,
+        .expected = 447,
         .loud = true,
         .source_path = "tests/tape/valid-units/const-reads.c",
     },
@@ -7512,6 +7512,13 @@
         .argument = 5,
         .expected = 382978146,
         .source_path = "tests/tape/int128/shift-count.c",
+    },
+    {
+        .name = "a switch on __int128 and on unsigned __int128: wider-than-64-bit cases, fallthrough, default, break and continue in a loop (#4246)",
+        .argument = 5,
+        .expected = 229499111,
+        .source_path = "tests/tape/int128/switch.c",
+        .loud = true,
     },
     {
         .name = "attributes where clang takes them silently stay on the path (#4344)",
@@ -7819,10 +7826,38 @@
         .loud = true,
     },
     {
+        .name = "typeof of an expression in a parameter's type: definitions and declarations, pointers, qualifiers, several in one list, a nested function pointer's, a typedef's function type, chains and an unnamed parameter (#4622)",
+        .argument = 5,
+        .expected = 113931,
+        .source_path = "tests/tape/typeof/parameters.c",
+        .loud = true,
+    },
+    {
+        .name = "typeof of an expression and of a chain of type names in _Generic associations' types, pointers among them (#4622)",
+        .argument = 5,
+        .expected = 237951,
+        .source_path = "tests/tape/typeof/generic.c",
+        .loud = true,
+    },
+    {
+        .name = "nullability qualifiers after __auto_type, bare and after its pointer, in all three spellings, with const pointers and a function-pointer declarator (#4622)",
+        .argument = 5,
+        .expected = 1255,
+        .source_path = "tests/tape/typeof/nullability.c",
+        .loud = true,
+    },
+    {
         .name = "declarations' array sizes the folder leaves to the expression's engine: _Generic, declarators, strings, functions (#4244)",
         .argument = 5,
         .expected = 1009483,
         .source_path = "tests/tape/type-constants/engine.c",
+        .loud = true,
+    },
+    {
+        .name = "constants inside specifiers the folder folds: enumerators, bit-fields, attributes, members' arrays (#4244)",
+        .argument = 5,
+        .expected = 42552560070,
+        .source_path = "tests/tape/type-constants/specifiers.c",
         .loud = true,
     },
     {
@@ -7841,6 +7876,13 @@
         .argument = 5,
         .expected = 1880224820,
         .source_path = "tests/tape/variable-length-arrays/scopes.c",
+        .loud = true,
+    },
+    {
+        .name = "type names' variable length arrays and pointers to them: evaluation, runtime stride, sizeof of a dereference (#4244)",
+        .argument = 5,
+        .expected = 609,
+        .source_path = "tests/tape/variable-length-arrays/type-names.c",
         .loud = true,
     },
     {
