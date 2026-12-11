@@ -477,7 +477,10 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   templates that #4247 replaced each failed it). Another is inline assembly
   in general (#4247): fixed and chosen registers, named operands, a
   constant, memory through a pointer, a flag output, a matching input
-  zero-extended, XMM and x87 operands, a local label and an asm goto; and
+  zero-extended, XMM and x87 operands (a 16-byte vector's too, moved by
+  `movups`, #4252: `main_unit_backend.c`'s MXCSR probes, whose run
+  `tests/tape/selfhost/asm-vectors.c` checks; a wider one leaves), a local
+  label and an asm goto; and
   `tests/tape/inline-assembly/general.c`, which the correctness row runs
   against clang's object, has the rest of what the path places. One is
   `typeof` of names (a variable's, an array's, which does not decay, a

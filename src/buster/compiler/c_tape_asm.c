@@ -772,8 +772,9 @@ static void tape_asm_memory(TapeCC* cc, TapeAsmOperand* operand)
 
 // The register class a value of class `cls` and `size` bytes takes in a place the constraint allows, a register's first:
 // TAPE_ASM_GENERAL, XMM, MMX or X87, or TAPE_ASM_MEMORY where only memory takes it (the operand then needs an object),
-// or TAPE_ASM_BARRIER where none does.
-static uint32_t tape_asm_kind(const TapeAsmConstraint* constraint, uint32_t cls, uint32_t size)
+// or TAPE_ASM_BARRIER where none does. A 16-byte vector (`vector`, #4252: main_unit_backend.c's MXCSR probes'
+// `"+x"(x)` of an __m128i) takes an XMM register as a float does; a wider one none.
+static uint32_t tape_asm_kind(const TapeAsmConstraint* constraint, uint32_t cls, uint32_t size, bool vector)
 {
     const bool integer = tape_class_in(cls, BUSTER_TAPE_CLASSES_GP);
     const bool floating = cls == TAPE_CLASS_F32 || cls == TAPE_CLASS_F64;
@@ -786,7 +787,7 @@ static uint32_t tape_asm_kind(const TapeAsmConstraint* constraint, uint32_t cls,
     {
         kind = TAPE_ASM_GENERAL;
     }
-    else if ((constraint->allows & BUSTER_TAPE_ASM_ALLOWS_XMM) != 0 && floating)
+    else if ((constraint->allows & BUSTER_TAPE_ASM_ALLOWS_XMM) != 0 && (floating || vector))
     {
         kind = TAPE_ASM_XMM;
     }
@@ -887,7 +888,7 @@ static bool tape_cc_asm_operand(TapeCC* cc, TapeAsm* statement, bool output)
             }
             else if (ok)
             {
-                operand->kind = (uint8_t)tape_asm_kind(&constraint, cls, size);
+                operand->kind = (uint8_t)tape_asm_kind(&constraint, cls, size, size == 16u && tape_cc_is_vector(cc, operand->type));
                 if (statement->blank && constraint.read && operand->kind != TAPE_ASM_X87)
                 {
                     // A blank template's `+` output is as it was: no register moves it.
@@ -982,7 +983,8 @@ static bool tape_cc_asm_operand(TapeCC* cc, TapeAsm* statement, bool output)
                 {
                     tape_cc_flags_to_reg(cc, v);
                 }
-                const uint32_t size = tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR) || cls == TAPE_CLASS_F80 ? tape_cc_size(cc, v->type) : 0u;
+                const bool vector = tape_cc_is_vector(cc, v->type) && tape_cc_size(cc, v->type) == 16u;
+                const uint32_t size = tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR) || cls == TAPE_CLASS_F80 || vector ? tape_cc_size(cc, v->type) : 0u;
                 const bool integer = tape_class_in(cls, BUSTER_TAPE_CLASSES_GP);
                 // Its value as clang prints it and checks a letter's range by it: its type's bits sign-extended (Z
                 // checks them zero-extended).
@@ -992,7 +994,7 @@ static bool tape_cc_asm_operand(TapeCC* cc, TapeAsm* statement, bool output)
                 const uint64_t zero_extended = size >= 8u ? (uint64_t)imm : (uint64_t)imm & ((UINT64_C(1) << (8u * size)) - 1u);
                 const bool fits = (constraint.allows & BUSTER_TAPE_ASM_ALLOWS_CONSTANT) != 0 && v->kind == TAPE_VALUE_IMM && integer &&
                                   ((constraint.unsigned32 && zero_extended <= UINT32_MAX) || (!constraint.unsigned32 && value >= constraint.low && value <= constraint.high));
-                const uint32_t kind = tape_asm_kind(&constraint, cls, size);
+                const uint32_t kind = tape_asm_kind(&constraint, cls, size, vector);
                 if (fits)
                 {
                     // A constant, where a letter takes it (before a register, as clang's code places one: "rI"(31) is $31).
@@ -1478,7 +1480,8 @@ static void tape_asm_before(TapeCC* cc, TapeAsm* statement)
         }
         else if (operand->kind == TAPE_ASM_XMM && input)
         {
-            tape_x_rb(cc, 0x10u | BUSTER_TAPE_X_0F | (operand->size == 8u ? BUSTER_TAPE_X_F2 : BUSTER_TAPE_X_F3), operand->reg, TAPE_RBP, operand->slot);
+            // (movss, movsd, or a vector's movups.)
+            tape_x_rb(cc, 0x10u | BUSTER_TAPE_X_0F | (operand->size == 8u ? BUSTER_TAPE_X_F2 : operand->size == 4u ? BUSTER_TAPE_X_F3 : 0u), operand->reg, TAPE_RBP, operand->slot);
         }
         else if (operand->kind == TAPE_ASM_MMX && input)
         {
@@ -1508,7 +1511,7 @@ static void tape_asm_finish(TapeCC* cc, const TapeAsm* statement)
         }
         else if (operand->kind == TAPE_ASM_XMM)
         {
-            tape_x_rb(cc, 0x11u | BUSTER_TAPE_X_0F | (operand->size == 8u ? BUSTER_TAPE_X_F2 : BUSTER_TAPE_X_F3), operand->reg, TAPE_RBP, operand->store);
+            tape_x_rb(cc, 0x11u | BUSTER_TAPE_X_0F | (operand->size == 8u ? BUSTER_TAPE_X_F2 : operand->size == 4u ? BUSTER_TAPE_X_F3 : 0u), operand->reg, TAPE_RBP, operand->store);
         }
         else if (operand->kind == TAPE_ASM_MMX)
         {

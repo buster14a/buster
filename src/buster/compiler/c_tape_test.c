@@ -2665,6 +2665,11 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "defines a label twice",
     },
     {
+        .name = "a 32-byte vector in an XMM register's constraint (#4252)",
+        .source = "typedef long long V __attribute__((vector_size(32)));\nlong run(long x)\n{\n    V v = { x, x, x, x };\n    __asm__(\"vpaddq %0, %0, %0\" : \"+x\"(v));\n    return v[3];\n}\n",
+        .reason = "an operand of inline assembly the path doesn't take",
+    },
+    {
         .name = "inline assembly with a register variable of a register the path doesn't place (#4247)",
         .source = "long run(long x)\n{\n    register char r __asm__(\"ah\") = (char)x;\n    __asm__(\"incb %0\" : \"+q\"(r));\n    return r;\n}\n",
         .reason = "an operand of inline assembly the path doesn't take",
@@ -13018,6 +13023,9 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
         { "local arrays and compound literals without a size, sized by their literal and enumerator array designators",
           "tests/tape/selfhost/designated-arrays.c", 1, INT64_C(19660123098155907) },
         { "the same of another seed", "tests/tape/selfhost/designated-arrays.c", -7, INT64_C(17901495510241605) },
+        { "inline assembly's 16-byte vector operands in XMM registers, the MXCSR probes'", "tests/tape/selfhost/asm-vectors.c", 1,
+          INT64_C(6576211956644663911) },
+        { "the same of another seed", "tests/tape/selfhost/asm-vectors.c", -7, INT64_C(6576211956701426149) },
         { "the intrinsic headers' narrowing conversions, a conversion to fewer than 16 bytes widened by a shuffle with its zero",
           "tests/tape/selfhost/narrowing.c", 1, INT64_C(-336049520587696292) },
         { "the same of another seed", "tests/tape/selfhost/narrowing.c", -7, INT64_C(5008844954086590894) },
