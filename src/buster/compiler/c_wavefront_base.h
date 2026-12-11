@@ -64,7 +64,7 @@
 #define BUSTER_WF_T0_MASK (BUSTER_WF_T0_SIZE - 1u)
 
 #ifndef BUSTER_WF_T1_SHIFT
-#define BUSTER_WF_T1_SHIFT 12u
+#define BUSTER_WF_T1_SHIFT 13u
 #endif
 #define BUSTER_WF_T1_SIZE (1u << BUSTER_WF_T1_SHIFT)
 #define BUSTER_WF_T1_MASK (BUSTER_WF_T1_SIZE - 1u)
@@ -745,7 +745,8 @@ struct WfT1Entry
     uint64_t k2;
     uint32_t data;
     uint8_t kind;
-    uint8_t pad[3];
+    uint8_t pad;
+    uint16_t gen;
 } __attribute__((aligned(32)));
 _Static_assert(sizeof(WfT1Entry) == 32u, "WfT1Entry must be 32 bytes");
 
@@ -1074,14 +1075,14 @@ struct WfTile
 #define BUSTER_WF_T1_BATCH 128u
 #endif
     __m256i intern_m_key[BUSTER_WF_T1_BATCH] __attribute__((aligned(64)));
-    uint64_t intern_m_h64[256] __attribute__((aligned(64)));
-    uint32_t intern_m_s1[256] __attribute__((aligned(64)));
+    uint64_t intern_m_h64[272] __attribute__((aligned(64)));
+    uint32_t intern_m_s1[272] __attribute__((aligned(64)));
     uint32_t intern_batch_off[BUSTER_WF_T1_BATCH] __attribute__((aligned(64)));
-    uint32_t intern_l2_off[256] __attribute__((aligned(64)));
-    uint32_t intern_l2_hash[256] __attribute__((aligned(64)));
-    uint16_t intern_l2_idx[256] __attribute__((aligned(64)));
-    uint16_t intern_t0_idx[256] __attribute__((aligned(64)));
-    uint8_t intern_l2_j[BUSTER_WF_T1_BATCH + 1u] __attribute__((aligned(64)));
+    uint32_t intern_l2_off[272] __attribute__((aligned(64)));
+    uint32_t intern_l2_hash[272] __attribute__((aligned(64)));
+    uint16_t intern_l2_idx[272] __attribute__((aligned(64)));
+    uint16_t intern_t0_idx[272] __attribute__((aligned(64)));
+    uint8_t intern_l2_j[BUSTER_WF_T1_BATCH + 4u] __attribute__((aligned(64)));
     bool has_amp;
     uint32_t dyn_line_count;
     uint32_t dyn_line_idx[512];
@@ -1319,6 +1320,7 @@ struct WfEngine
     uint64_t src_mapped_len;
     uint64_t lex_pos;
     WfT1Entry* t1;
+    uint16_t t1_gen;
     WfL2Set* l2_idents;
     WfMemberSet* members;
     uint32_t* ident_str_off;

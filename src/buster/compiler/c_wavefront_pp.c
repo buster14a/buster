@@ -162,8 +162,9 @@ static uint64_t wf_pp_intern_baked(WfEngine* eng, const uint8_t* name, uint32_t 
         const uint32_t s1 = (uint32_t)(h64 >> (64u - BUSTER_WF_T1_SHIFT));
         WfT1Entry* const e1 = eng->t1 + s1;
         const __m256i ev = _mm256_load_si256((const __m256i*)e1);
-        const __m256i vm = _mm256_setr_epi64x(-1LL, -1LL, -1LL, 0LL);
-        if (__builtin_expect(_mm256_testz_si256(_mm256_xor_si256(vk, ev), vm) != 0, 1))
+        const __m256i vk_g = _mm256_insert_epi64(vk, (long long)((uint64_t)eng->t1_gen << 48), 3);
+        const __m256i vm = _mm256_setr_epi64x(-1LL, -1LL, -1LL, (long long)UINT64_C(0xffff000000000000));
+        if (__builtin_expect(_mm256_testz_si256(_mm256_xor_si256(vk_g, ev), vm) != 0, 1))
         {
             return (uint64_t)e1->data | ((uint64_t)e1->kind << 32);
         }
@@ -175,7 +176,8 @@ static uint64_t wf_pp_intern_baked(WfEngine* eng, const uint8_t* name, uint32_t 
         const uint8_t kind = (uint8_t)(res >> 32);
         if (id != 0u && !(eng->line_ident_id != 0u && id == eng->line_ident_id && kind == WF_TOK_MACRO_IDENT))
         {
-            _mm256_store_si256((__m256i*)e1, _mm256_insert_epi64(vk, (long long)res, 3));
+            const uint64_t dk_g = res | ((uint64_t)eng->t1_gen << 48);
+            _mm256_store_si256((__m256i*)e1, _mm256_insert_epi64(vk, (long long)dk_g, 3));
         }
         return res;
     }
@@ -4191,7 +4193,10 @@ static void wf_pp_classify_func_d2_cold(WfEngine* eng, WfMacro* mac, uint32_t ma
     mac->cached_pad = (uint8_t)(param_uses < 255u ? param_uses : 255u);
 }
 
-BUSTER_WF_PRESERVE_WARM_FE
+BUSTER_WF_WARM_FE
+static uint32_t wf_pp_expand_tile_phase2_cold(WfEngine* eng, uint32_t start_count, uint32_t split_w, uint32_t r_in, bool is_eof);
+
+BUSTER_WF_HOT_FE
 static uint32_t wf_pp_expand_tile_slow_cold(WfEngine* eng, uint32_t start_count, uint32_t first_mac, bool is_eof)
 {
     WfTile* const tile = eng->tile;
@@ -4596,6 +4601,18 @@ static uint32_t wf_pp_expand_tile_slow_cold(WfEngine* eng, uint32_t start_count,
         eng->pp_deferred_pos = split_w;
         return split_w;
     }
+    return wf_pp_expand_tile_phase2_cold(eng, start_count, split_w, r_in, is_eof);
+}
+
+BUSTER_WF_WARM_FE
+static uint32_t wf_pp_expand_tile_phase2_cold(WfEngine* eng, uint32_t start_count, uint32_t split_w, uint32_t r_in, bool is_eof)
+{
+    WfTile* const tile = eng->tile;
+    const uint32_t count = tile->count;
+    uint8_t* const kinds = tile->kind;
+    uint8_t* const lens = tile->tok_len;
+    uint32_t* const datas = tile->data;
+    const uint32_t mac_gen = eng->pp_macro_gen;
 
     // Phase 2: Disjoint compact output SoA with L1D cache-set skew (+704B) to eliminate 4KB set aliasing with tile arrays!
     const uint32_t half = eng->pp_work_cap / 2u;

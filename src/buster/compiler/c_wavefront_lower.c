@@ -10995,11 +10995,44 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
             {
                 const uint32_t b = 63u - (uint32_t)__builtin_clzll(bits);
                 const uint32_t idx = ((uint32_t)w << 6) + b;
-                if (kinds[idx] == WF_TOK_SEMI || idx + 1u < count)
+                if (kinds[idx] == WF_TOK_SEMI)
                 {
                     safe_limit = idx + 1u;
                     w = -1;
                     break;
+                }
+                if (idx + 1u < count && tile->paren_depth[idx] == 0u)
+                {
+                    uint32_t mb = idx;
+                    while (mb > 0u)
+                    {
+                        mb -= 1u;
+                        if (kinds[mb] == WF_TOK_LBRACE && tile->brace_depth[mb] == 1u) break;
+                    }
+                    if (kinds[mb] == WF_TOK_LBRACE && tile->brace_depth[mb] == 1u && mb > 0u)
+                    {
+                        const uint8_t pk = kinds[mb - 1u];
+                        bool is_fn_body = (pk == WF_TOK_SEMI);
+                        if (pk == WF_TOK_RPAREN)
+                        {
+                            uint32_t mp = mb - 1u;
+                            uint32_t pd = 1u;
+                            while (mp > 0u && pd > 0u)
+                            {
+                                mp -= 1u;
+                                if (kinds[mp] == WF_TOK_RPAREN) pd += 1u;
+                                else if (kinds[mp] == WF_TOK_LPAREN) pd -= 1u;
+                            }
+                            is_fn_body = (pd == 0u && mp > 0u &&
+                                          (kinds[mp - 1u] == WF_TOK_IDENT || kinds[mp - 1u] == WF_TOK_RPAREN));
+                        }
+                        if (is_fn_body)
+                        {
+                            safe_limit = idx + 1u;
+                            w = -1;
+                            break;
+                        }
+                    }
                 }
                 bits &= ~(UINT64_C(1) << b);
             }

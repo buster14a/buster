@@ -122,7 +122,7 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
              eng->elf_out != NULL && eng->src_arena != NULL;
         if (ok)
         {
-            memset(eng->t1, 0xff, (size_t)BUSTER_WF_T1_SIZE * sizeof(WfT1Entry));
+            eng->t1_gen = 1u;
             eng->str_pool[0] = 0;
             eng->str_pool_used = 1u;
             eng->sym_count = 1u;
@@ -188,7 +188,12 @@ BUSTER_WF_COLD
 static void wf_engine_reset_warm(WfEngine* eng)
 {
     memset(eng->t0, 0, (size_t)BUSTER_WF_T0_SIZE * sizeof(uint64_t));
-    memset(eng->t1, 0xff, (size_t)BUSTER_WF_T1_SIZE * sizeof(WfT1Entry));
+    eng->t1_gen += 1u;
+    if (__builtin_expect(eng->t1_gen == 0u, 0))
+    {
+        memset(eng->t1, 0, (size_t)BUSTER_WF_T1_SIZE * sizeof(WfT1Entry));
+        eng->t1_gen = 1u;
+    }
     if (eng->l2_dirty_count <= 4096u)
     {
         WfL2Set* const l2 = eng->l2_idents;
@@ -635,6 +640,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
 
     while (!eng->failed)
     {
+        if (fill == 0u) eng->tile->saw_float = false;
         // Phase A: Fill tile up to cur_target expanded tokens (draining pp_spill first and stepping cleanly across directives/#include!).
         while (!eng->failed)
         {
