@@ -109,6 +109,7 @@ static bool tape_test_linked(const TapeTestPaths* paths)
         { "preserve_most", "tests/tape/linked/preserve-most-caller.c", "tests/tape/linked/preserve-most-callee.c" },
         { "complex floating ABI", "tests/tape/linked/complex-caller.c", "tests/tape/linked/complex-callee.c" },
         { "records of 16-bit floating types and _BitInts", "tests/tape/linked/small-types-caller.c", "tests/tape/linked/small-types-callee.c" },
+        { "_BitInt parameters and results", "tests/tape/linked/bitints-caller.c", "tests/tape/linked/bitints-callee.c" },
     };
     for (uint32_t program = 0; program < sizeof(programs) / sizeof(programs[0]) && ok; program += 1)
     {

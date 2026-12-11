@@ -12516,6 +12516,10 @@ static void tape_cc_return_value(TapeCC* cc)
         {
             tape_cc_wide_return(cc, v, from, result_type);
         }
+        else if (__builtin_expect(result_class == TAPE_CLASS_BITINT, 0))
+        {
+            tape_cc_bitint_return(cc, v, from, result_type);
+        }
         else if (!tape_class_in(result_class, BUSTER_TAPE_CLASSES_SCALAR) || !tape_class_in(from, BUSTER_TAPE_CLASSES_SCALAR))
         {
             tape_cc_bail(cc, "a return of a type the path doesn't return");
@@ -13041,6 +13045,29 @@ static __attribute__((noinline)) void tape_cc_parameters(TapeCC* cc, const TapeT
             else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_COMPLEX))
             {
                 tape_cc_complex_param(cc, cls, &xmm, &stack, &binding.disp);
+            }
+            else if (cls == TAPE_CLASS_BITINT && tape_bitint_width(cc, type) > 64u && gp + 2u <= 6u)
+            {
+                // A _BitInt past 64 bits (#4252): an __int128's two registers; its reads make its value again.
+                tape_cc_wide_parameter(cc, &binding, &gp, &stack);
+            }
+            else if (cls == TAPE_CLASS_BITINT && tape_bitint_width(cc, type) > 64u)
+            {
+                // (On the stack aligned to its own 8 bytes, where an __int128's is aligned to 16.)
+                binding.disp = (int32_t)stack;
+                stack += 16;
+            }
+            else if (cls == TAPE_CLASS_BITINT && gp < 6u)
+            {
+                // One to 64 bits: the register's 8 bytes, whose low N bits its reads make the value from.
+                cc->locals = (int32_t)(((uint32_t)cc->locals + 8u + 7u) & ~7u);
+                binding.disp = -cc->locals;
+                tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, tape_arg_gp_regs[gp++], TAPE_RBP, binding.disp);
+            }
+            else if (cls == TAPE_CLASS_BITINT)
+            {
+                binding.disp = (int32_t)stack;
+                stack += 8;
             }
             else
             {

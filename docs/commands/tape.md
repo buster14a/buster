@@ -2786,13 +2786,16 @@ is one test where the code is hot, without a branch inside, and a cold function 
   (`tape_cc_overflow_bitint_store`), its exact 128 bits checked against N, an unsigned `_BitInt(128)` of signed operands
   by the operation's sign (`tape_cc_overflow_wide_code`'s `unsigned_result`). `==` and `!=` of one `_BitInt` type, or
   of one and an integer constant its type holds exactly, compare their values as 128-bit integers that hold them
-  (`tape_cc_bitint_equality`: `c_check_builtin_bits_test.c`'s `x != 0`). Other operators, conditions, conditionals,
-  bit-fields, a parameter, an argument, a return and a static initializer leave, as does an operation of unsigned
-  `__int128` operands into a signed one. Implicit conversions are checked as an integer's
+  (`tape_cc_bitint_equality`: `c_check_builtin_bits_test.c`'s `x != 0`). Parameters, arguments, call results and
+  returns pass a `_BitInt` as clang does: to 64 bits in a general register, past them in two (an `__int128`'s), or on
+  the stack aligned to its own 8 bytes where they ran out (an `__int128` is aligned to 16 there), the bits past N
+  unspecified, so each side makes the value again (`tape_cc_bitint_argument`, `_wide_place`, `_result`, `_return`;
+  `tests/tape/linked/bitints-*.c` against clang -O0 and -O2 both ways). Other operators, conditions, conditionals,
+  bit-fields and a static initializer leave, as does an operation of unsigned `__int128` operands into a signed one. Implicit conversions are checked as an integer's
   (`tape_cc_bitint_conversion_reason`: a constant against N, a const object's read and a conditional's constant arms
   leave as -Wconstant-conversion, a pointer's as -Wint-conversion), and a value of another type stored to a `_BitInt` of
   fewer than 8 bits leaves, but under -w, since a conditional's small arms carry no summary.
-  `tests/tape/selfhost/bitint.c` runs by the driver.
+  `tests/tape/selfhost/bitint.c` and `bitint-calls.c` run by the driver.
 - **The generic bit builtins** (#4252: `c_check_builtin_bits_test.c`'s host oracle in `main_unit_check_builtins.c`;
   `c_tape_stdbit.c`): `__builtin_popcountg`, `clzg` and `ctzg` (with and without their result for zero), `bitreverseg`,
   `bswapg`, `clzs`, `ctzs` and C23's 16 `__builtin_stdc_` ones, of the types clang takes: an unsigned integer, `_Bool`

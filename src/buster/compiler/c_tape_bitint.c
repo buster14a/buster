@@ -236,6 +236,88 @@ static __attribute__((noinline, cold)) void tape_cc_convert_bitint(TapeCC* cc, T
 
 // A store to a _BitInt object (tape_cc_store_classes' rare branch): the value converted to the object's type, then its
 // bytes: the container's low ones from a register or a constant, 16 bytes from a wide one's copy.
+// A call's argument of or for a _BitInt (#4252: c_check_builtin_bits_test.c's rotations of each width): for a
+// _BitInt's parameter (or a variadic one), the value converted to its type and passed as its container's value
+// (tape_bitint_out: a long's or an unsigned long's register to 64 bits, an __int128's two registers past them, as
+// clang passes it), `from`, `to` and `to_type` made the container's; a _BitInt for another type's parameter converted to
+// that type. Any other leaves at the argument's refusal.
+static __attribute__((noinline, cold)) void tape_cc_bitint_argument(TapeCC* cc, TapeValue* v, uint32_t* from, uint32_t* to, uint32_t* to_type)
+{
+    const uint32_t integers = BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BITINT);
+    if (*to == TAPE_CLASS_BITINT && tape_class_in(*from, integers))
+    {
+        if (BUSTER_TAPE_TYPES_DIFFER(v->type, *to_type))
+        {
+            tape_cc_convert(cc, v, *from, *to_type);
+        }
+        tape_bitint_out(cc, v);
+        *to_type = v->type;
+        *to = tape_cc_class(cc, v->type);
+        *from = *to;
+    }
+    else if (*to != TAPE_CLASS_BITINT && tape_class_in(*to, BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_WIDE128))
+    {
+        tape_cc_convert(cc, v, *from, *to_type);
+        *from = *to;
+    }
+}
+
+static void tape_cc_wide_result(TapeCC* cc, TapeValue* callee, uint32_t result_type);
+
+// A call's _BitInt result (#4252): to 64 bits rax's low N bits made the value again (the psABI leaves the rest
+// unspecified), past them rax and rdx to a temporary of the frame, which its reads make again.
+static __attribute__((noinline, cold)) void tape_cc_bitint_result(TapeCC* cc, TapeValue* callee, uint32_t result_type)
+{
+    const uint32_t width = tape_bitint_width(cc, result_type);
+    if (width <= 64u)
+    {
+        tape_bitint_normalize(cc, TAPE_RAX, width, tape_bitint_signed(cc, result_type));
+        *callee = (TapeValue){ .type = result_type, .kind = TAPE_VALUE_REG, .reg = TAPE_RAX };
+        cc->gp_free &= ~(1u << TAPE_RAX);
+    }
+    else
+    {
+        tape_cc_wide_result(cc, callee, result_type);
+    }
+}
+
+// A return's value `v` (class `from`) as the function's _BitInt result (#4252): converted to it, then its container's
+// value in rax, or in rax and rdx past 64 bits (the high half through r11 first, as tape_cc_wide_return's).
+static __attribute__((noinline, cold)) void tape_cc_bitint_return(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t result_type)
+{
+    if (!tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BITINT)))
+    {
+        tape_cc_bail(cc, "a return of a type the path doesn't return");
+    }
+    else
+    {
+        if (v->kind == TAPE_VALUE_FLAGS)
+        {
+            tape_cc_flags_to_reg(cc, v);
+        }
+        if (BUSTER_TAPE_TYPES_DIFFER(v->type, result_type))
+        {
+            tape_cc_convert(cc, v, from, result_type);
+        }
+        tape_bitint_out(cc, v);
+        const uint32_t container = tape_cc_class(cc, v->type);
+        if (tape_class_in(container, BUSTER_TAPE_CLASSES_WIDE128))
+        {
+            tape_cc_wide_to_memory(cc, v);
+            tape_cc_ready(cc, v);
+            tape_cc_wide_half_load(cc, TAPE_R11, v, true);
+            tape_cc_wide_half_load(cc, TAPE_RAX, v, false);
+            tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RDX, TAPE_R11);
+            tape_cc_release(cc, v);
+        }
+        else
+        {
+            tape_cc_load_into(cc, v, container, container, TAPE_RAX);
+        }
+        v->kind = TAPE_VALUE_VOID;
+    }
+}
+
 // == and != with a _BitInt (#4252: c_check_builtin_bits_test.c's `x != 0` of its unsigned _BitInts): of two of one type,
 // or of one and an integer constant its type holds exactly, whose comparison is of their values, so both are made
 // 128-bit integers that hold every such value (an unsigned __int128 for an unsigned _BitInt(128), an __int128 for any

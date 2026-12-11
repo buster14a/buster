@@ -2891,7 +2891,21 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
         }
         memset(place, 0, sizeof(*place));
         place->reg2 = 0xff;
-        if (to == TAPE_CLASS_RECORD)
+        bool bitint_wide = false;
+        if (__builtin_expect((uint32_t)(to == TAPE_CLASS_BITINT) | (uint32_t)(from == TAPE_CLASS_BITINT), 0))
+        {
+            // (A _BitInt's: its container's value, c_tape_bitint.c, #4252; past 64 bits placed as tape_cc_bitint_wide_place
+            // places it.)
+            const bool wide_parameter = to == TAPE_CLASS_BITINT && tape_bitint_width(cc, to_type) > 64u;
+            tape_cc_bitint_argument(cc, v, &from, &to, &to_type);
+            bitint_wide = wide_parameter && tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE128);
+        }
+        if (__builtin_expect(bitint_wide, 0))
+        {
+            tape_cc_bitint_wide_place(cc, v, place, &gp_used, &stack_used);
+            from = to;
+        }
+        else if (to == TAPE_CLASS_RECORD)
         {
             const TapeType* const record = cc->types + (to_type >> BUSTER_TAPE_TYPE_SHIFT);
             if (from != TAPE_CLASS_RECORD || !tape_cc_record_copy_compatible(cc, v->type, to_type) || (record->flags & BUSTER_TAPE_TYPE_COMPLETE) == 0)
@@ -3490,6 +3504,10 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
     else if (tape_class_in(result_class, BUSTER_TAPE_CLASSES_WIDE128))
     {
         tape_cc_wide_result(cc, callee, result_type);
+    }
+    else if (__builtin_expect(result_class == TAPE_CLASS_BITINT, 0))
+    {
+        tape_cc_bitint_result(cc, callee, result_type);
     }
     else if (result_class == TAPE_CLASS_F128)
     {
