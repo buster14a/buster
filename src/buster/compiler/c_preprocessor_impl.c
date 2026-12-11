@@ -214,11 +214,11 @@ typedef enum PPWarning
     PP_WARNING_PLAIN_EXTENSION,
     // A mode without line comments' first `//` (#4791): clang's ext_line_comment, in -Wmost's -Wcomment group.
     PP_WARNING_COMMENT,
-    // A macro expansion producing 'defined' in a #if: clang's -Wexpansion-to-defined.
+    // A macro expansion producing `defined` in a #if or #elif line (#4744): clang's -Wexpansion-to-defined.
     PP_WARNING_EXPANSION_TO_DEFINED,
-    // 'true' undefined in a #if before C23: clang's -Wundef-true.
+    // An undefined `true` in a #if or #elif line before C23 (#4744): clang's -Wundef-true.
     PP_WARNING_UNDEF_TRUE,
-    // An empty character constant: clang's -Winvalid-pp-token (an extension, as clang maps it).
+    // An empty character constant in a preprocessing token (#4744): clang's -Winvalid-pp-token.
     PP_WARNING_INVALID_PP_TOKEN,
     BUSTER_PP_WARNINGS,
 } PPWarning;
@@ -254,7 +254,7 @@ static const PPWarningKind pp_warnings[BUSTER_PP_WARNINGS] =
     { "c99-extensions", NULL, NULL, true, true, false, false },
     { "macro-redefined", NULL, NULL, true, true, false, false },
     { "builtin-macro-redefined", NULL, NULL, true, true, false, false },
-    { "variadic-macros", NULL, NULL, true, true, false, false },
+    { "variadic-macros", NULL, NULL, true, true, true, false },
     { "unknown-pragmas", NULL, "pragmas most all", true, true, false, false },
     { "unknown-warning-option", NULL, NULL, true, true, false, false },
     { "pragma-once-outside-header", NULL, NULL, false, true, false, false },
@@ -273,9 +273,9 @@ static const PPWarningKind pp_warnings[BUSTER_PP_WARNINGS] =
     { NULL, NULL, NULL, false, true, false, false },
     { NULL, NULL, NULL, true, true, false, false },
     { "comment", NULL, "most all", true, false, false, false },
-    { "expansion-to-defined", NULL, NULL, false, true, false, false },
-    { "undef-true", NULL, NULL, false, true, false, false },
-    { "invalid-pp-token", NULL, NULL, true, true, false, false },
+    { "expansion-to-defined", NULL, NULL, false, true, true, false },
+    { "undef-true", NULL, NULL, false, true, true, false },
+    { "invalid-pp-token", NULL, NULL, true, true, true, false },
 };
 
 _Static_assert(BUSTER_PP_WARNINGS <= sizeof(((Preprocessor*)0)->warning_mappings), "a mapping for each warning");
@@ -348,6 +348,17 @@ BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) uint32_t pp_tape_pedantic_warn
     const PPSeverity comment = pp_warning_command_of(options, PP_WARNING_COMMENT);
     return (empty != BUSTER_PP_IGNORED ? BUSTER_PP_TAPE_EMPTY_UNIT : 0u) | (empty == PP_SEVERITY_ERROR ? BUSTER_PP_TAPE_EMPTY_UNIT_ERROR : 0u) |
            (embedded != BUSTER_PP_IGNORED ? BUSTER_PP_TAPE_EMBEDDED : 0u) | (comment != BUSTER_PP_IGNORED ? BUSTER_PP_TAPE_LINE_COMMENT : 0u);
+}
+
+// The four default warnings of #4744 the tape front leaves for where the command can print them
+// (pp_tape_quiet_warnings' BUSTER_PP_TAPE_QUIET_* bits): each set where the command line gives it no warning, as
+// pp_warning_command_of reads the options (-w itself the request's quiet, which the front checks first).
+BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) uint32_t pp_tape_quiet_warnings(const PPOptions* options)
+{
+    return (pp_warning_command_of(options, PP_WARNING_EXPANSION_TO_DEFINED) == BUSTER_PP_IGNORED ? BUSTER_PP_TAPE_QUIET_EXPANSION_TO_DEFINED : 0u) |
+           (pp_warning_command_of(options, PP_WARNING_UNDEF_TRUE) == BUSTER_PP_IGNORED ? BUSTER_PP_TAPE_QUIET_UNDEF_TRUE : 0u) |
+           (pp_warning_command_of(options, PP_WARNING_INVALID_PP_TOKEN) == BUSTER_PP_IGNORED ? BUSTER_PP_TAPE_QUIET_INVALID_PP_TOKEN : 0u) |
+           (pp_warning_command_of(options, PP_WARNING_VARIADIC_MACROS) == BUSTER_PP_IGNORED ? BUSTER_PP_TAPE_QUIET_VARIADIC_MACROS : 0u);
 }
 
 _Static_assert(BUSTER_PP_WARNINGS <= sizeof(((Preprocessor*)0)->warning_commands), "a command line's severity for each warning");
@@ -2064,6 +2075,17 @@ BUSTER_INLINE void pp_reserved_macro_name(Preprocessor* pp, const PPFileData* da
     }
 }
 
+// -Wvariadic-macros at a #define's or #undef's name (#4744): __VA_OPT__ can only appear in the expansion of a
+// variadic macro, as its name it never does (clang's CheckMacroName, at the name before the line's other
+// diagnostics). The body's __VA_OPT__ PP_WARNING_VARIADIC_MACROS warnings are pp_define_marked's.
+BUSTER_INLINE void pp_va_opt_macro_name(Preprocessor* pp, IdentId name, uint32_t location)
+{
+    if (name == C_NAME_VA_OPT)
+    {
+        pp_diagnose_group(pp, PP_WARNING_VARIADIC_MACROS, location, "__VA_OPT__ can only appear in the expansion of a variadic macro");
+    }
+}
+
 // -Wunused-macros (#2222), as clang has it (Preprocessor::HandleDefineDirective, markMacroAsUsed, HandleUndefDirective,
 // HandlePragmaPopMacro, HandleEndOfFile): a #define in the main file itself (not in an inclusion, nor after a line
 // marker that enters a file) where the warning isn't ignored is tracked, its place put in clang's WarnUnusedMacroLocs.
@@ -2493,10 +2515,6 @@ static void pp_define(Preprocessor* pp, uint32_t data_index, uint32_t base, uint
     {
         const IdentId name = data->values[begin];
         pp_reserved_macro_name(pp, data, name, location, true);
-        if (name == C_NAME_VA_OPT)
-        {
-            pp_diagnose_group(pp, PP_WARNING_VARIADIC_MACROS, location, "__VA_OPT__ can only appear in the expansion of a variadic macro");
-        }
         PPMacro macro = {
             .name = name,
             .data = data_index,
@@ -8990,20 +9008,29 @@ static void pp_eval_method_use(Preprocessor* pp, PPToken name)
     }
 }
 
-// Whether the `defined` token `name` read in a #if line came from a macro expansion rescan, not from a paste
-// (whose first pasted token's spelling is not "defined") and not from the line as written: by its origin where
-// history is recorded, and, where it is deferred (origins read 0), by the expansions buffer being rescanned
-// for a macro at a location whose identifier is "defined".
-static bool pp_defined_from_macro(const Preprocessor* pp, const PPToken* name)
+// Whether `location` is a `defined` body token of `macro` (#4744): clang does not warn where a function-like
+// macro's own replacement list puts the `defined` its expansion is evaluated with, but does where any other
+// expansion produced it (an object-like macro's body, a nested expansion, a substituted argument). The body's
+// token starts are searched, so the answer is the same with no history recorded (a deferred unit's first run).
+static __attribute__((noinline, cold)) bool pp_defined_body_token(const Preprocessor* pp, const PPMacro* macro, uint32_t location)
 {
-    const PPContext* context = &pp->contexts[pp->context_count - 1];
-    const uint32_t range = pp_find_range(pp, name->location);
-    const PPRange* source = range != BUSTER_PP_NONE ? &pp->ranges[range] : 0;
-    const uint32_t offset = source != 0 ? name->location - source->base : 0;
-    const bool spelled = source != 0 && source->file != BUSTER_PP_NONE && pp_identifier_end(pp, source->bytes, source->length, offset) - offset == 7 &&
-                         memcmp(source->bytes + offset, "defined", 7) == 0;
-    const bool buffered = context->kind == BUSTER_PP_CONTEXT_BUFFER && context->tokens == &pp->expansions && context->macro != 0 && spelled;
-    return (name->origin != 0 && (name->origin & ~BUSTER_PP_ORIGIN_INDEX) != BUSTER_PP_ORIGIN_GENERATED) || buffered;
+    bool result = false;
+    if (macro->data < pp->data_count && location >= macro->base)
+    {
+        const PPFileData* data = &pp->datas[macro->data];
+        const uint32_t offset = location - macro->base;
+        uint32_t low = macro->body_begin;
+        uint32_t high = macro->body_end;
+        while (low < high)
+        {
+            const uint32_t middle = low + (high - low) / 2;
+            const bool before = data->starts[middle] < offset;
+            low = before ? middle + 1 : low;
+            high = before ? high : middle;
+        }
+        result = low < macro->body_end && data->starts[low] == offset && (data->kinds[low] & 0x7F) == C_TOKEN_RAW_IDENTIFIER && data->values[low] == C_NAME_DEFINED;
+    }
+    return result;
 }
 
 static void pp_expand_builtin(Preprocessor* pp, PPMacroId id, PPToken name, uint32_t expansion_end)
@@ -9128,9 +9155,11 @@ static void pp_expand_builtin(Preprocessor* pp, PPMacroId id, PPToken name, uint
             }
             else
             {
-                // Read before the operand pops the expansion context that says where this `defined` came from.
-                const bool from_macro = pp_defined_from_macro(pp, &name);
-                // `defined X` or `defined ( X )`: X unexpanded; a valid one a macro expansion produced warns below.
+                // The context this `defined` was read from, before its operand is read across contexts (#4744):
+                // 0 where the #if line itself wrote it, else the macro whose expansion buffer holds it.
+                const PPContext* producer_context = &pp->contexts[pp->context_count - 1];
+                const PPMacroId producer_macro = producer_context->kind == BUSTER_PP_CONTEXT_BUFFER ? producer_context->macro : 0;
+                // `defined X` or `defined ( X )`: X unexpanded.
                 PPToken token;
                 uint32_t end;
                 bool valid = pp_read_token(pp, &token, &end);
@@ -9152,13 +9181,24 @@ static void pp_expand_builtin(Preprocessor* pp, PPMacroId id, PPToken name, uint
                 {
                     valid = pp_read_token(pp, &close, &end) && close.kind == C_TOKEN_R_PAREN;
                 }
+                if (valid && producer_macro != 0)
+                {
+                    // A macro expansion producing `defined` (#4744): clang's -Wexpansion-to-defined, unless the
+                    // producing buffer is the function-like macro whose own body token this `defined` is, or a
+                    // paste formed this `defined` (its spelling is in the scratch space, as clang's is).
+                    const PPMacro* producer = &pp->macros[producer_macro];
+                    const bool body_token = (producer->flags & (BUSTER_PP_MACRO_FUNCTION | BUSTER_PP_MACRO_BUILTIN)) == BUSTER_PP_MACRO_FUNCTION &&
+                                            pp_defined_body_token(pp, producer, name.location);
+                    const uint32_t range = pp_find_range(pp, name.location);
+                    const bool pasted = range != BUSTER_PP_NONE && pp->ranges[range].file == BUSTER_PP_NONE;
+                    if (!body_token && !pasted)
+                    {
+                        pp_diagnose_group(pp, PP_WARNING_EXPANSION_TO_DEFINED, name.location, "macro expansion producing 'defined' has undefined behavior");
+                    }
+                }
                 if (!valid)
                 {
                     pp_diagnose(pp, PP_SEVERITY_ERROR, name.location, "macro name missing or malformed after 'defined'");
-                }
-                if (valid && from_macro)
-                {
-                    pp_diagnose_group(pp, PP_WARNING_EXPANSION_TO_DEFINED, name.location, "macro expansion producing 'defined' has undefined behavior");
                 }
                 pp_emit(pp, pp_number_token(pp, defined, flags));
             }
@@ -12330,6 +12370,11 @@ static void pp_prepared_directive(Preprocessor* pp, PPContext* context)
     {
         pp_read_directive_comment(pp, context, d);
         const bool text = kind == PP_DIRECTIVE_ERROR || kind == PP_DIRECTIVE_WARNING;
+        // __VA_OPT__ as an #undef's name (#4744), before the line's raw errors, as on a #define line.
+        if (kind == PP_DIRECTIVE_UNDEF && hash + 2 < end && (data->kinds[hash + 2] & 0x7F) == C_TOKEN_RAW_IDENTIFIER)
+        {
+            pp_va_opt_macro_name(pp, data->values[hash + 2], pp_define_location(pp, data, base, hash + 2, end));
+        }
         if (!text)
         {
             pp_read_raw_errors(pp, context, hash, end);
@@ -12366,10 +12411,6 @@ static void pp_prepared_directive(Preprocessor* pp, PPContext* context)
                 else
                 {
                     pp_reserved_macro_name(pp, data, name, name_location, false);
-                    if (name == C_NAME_VA_OPT)
-                    {
-                        pp_diagnose_group(pp, PP_WARNING_VARIADIC_MACROS, name_location, "__VA_OPT__ can only appear in the expansion of a variadic macro");
-                    }
                     if (hash + 3 < end)
                     {
                         pp_diagnose_extra_tokens(pp, pp_define_location(pp, data, base, hash + 3, end), "undef");
@@ -12479,6 +12520,12 @@ static void pp_directive(Preprocessor* pp, PPContext* context, bool file_run)
         {
             const uint32_t hash = data->directive_hash[d];
             const uint32_t end = data->directive_end[d];
+            // __VA_OPT__ as the name (#4744) is diagnosed as clang diagnoses it when it reads the name, before
+            // the line's raw errors (an empty character constant in the body follows it).
+            if (hash + 2 < end && (data->kinds[hash + 2] & 0x7F) == C_TOKEN_RAW_IDENTIFIER)
+            {
+                pp_va_opt_macro_name(pp, data->values[hash + 2], pp_define_location(pp, data, base, hash + 2, end));
+            }
             if (inspect)
             {
                 pp_read_directive_comment(pp, context, d);
@@ -13360,6 +13407,12 @@ static bool pp_evaluate_value(Preprocessor* pp, const PPTokens* tokens, uint32_t
             }
             else if (kind == C_TOKEN_RAW_IDENTIFIER)
             {
+                // An undefined `true` before C23 evaluates to 0 where the evaluation reads it live: clang's
+                // -Wundef-true (#4744), even where a '(' makes the line an error below.
+                if (tokens->values[i] == C_NAME_TRUE && pp->options.language.standard < 2023 && live)
+                {
+                    pp_diagnose_group(pp, PP_WARNING_UNDEF_TRUE, token_location, "'true' is not defined, evaluates to 0");
+                }
                 // A remaining name followed by '(' is an undefined function-like invocation, even if expansion
                 // painted a recursive macro name. Diagnose the name before the ordinary identifier-to-zero rule.
                 if (i + 1 < end && tokens->kinds[i + 1] == C_TOKEN_L_PAREN)
@@ -13374,10 +13427,6 @@ static bool pp_evaluate_value(Preprocessor* pp, const PPTokens* tokens, uint32_t
                     // An identifier left after expansion is 0; in C23, true is 1 (and false 0). Before C23 an
                     // undefined true read live warns, as clang's -Wundef-true; false warns never.
                     const bool is_true = tokens->values[i] == C_NAME_TRUE && pp->options.language.standard >= 2023;
-                    if (live && tokens->values[i] == C_NAME_TRUE && !is_true)
-                    {
-                        pp_diagnose_group(pp, PP_WARNING_UNDEF_TRUE, token_location, "'true' is not defined, evaluates to 0");
-                    }
                     values[value_count] = (PPValue){ .bits = is_true };
                     value_count += 1;
                     expect_operand = false;

@@ -10,3 +10,4 @@ buster-fixtures v1 preprocessor-directives
 0008	-	-	whitespace after the name
 0009	c89	-	whitespace after the name in C89
 0010	-	-	redefinitions
+0011	-	expected	__VA_OPT__ as a #define and #undef name

@@ -991,6 +991,7 @@ eval-method/case 3	233a70b0aea0a847
 eval-method/case 4	91c8edf2a849cbf4
 final-copy/source 0	bdd415564fb81872
 final-copy/source 1	54488a280de27466
+# Expression overflow warnings (#4307): both modes still match Clang on all 1500 cases; two TMPDIR lengths.
 fuzz/c17	3043cd2340c3a8e0
 fuzz/c23	5a0a48d14d6107e0
 guards/!defined G || 0	cbbd5abae754f2f8
@@ -1965,6 +1966,8 @@ compile/true in C99 #f680294a2bf47f3e	483ca5cf35bb64d7
 case/true in C99 #f680294a2bf47f3e	483ca5cf35bb64d7
 print/true in C99 #f680294a2bf47f3e	215b3819258f45d0
 compile/defined from macros in #if #66f399ba3126ad5b	c8c7a2aee107512c
+case/defined from macros in #if #66f399ba3126ad5b	c8c7a2aee107512c
+print/defined from macros in #if #66f399ba3126ad5b	080b1e7a52c71304
 compile/a prefix pasted onto an empty character constant before C23 #f9e3c7668866369f	c7c5eed22708a433
 case/a prefix pasted onto an empty character constant before C23 #f9e3c7668866369f	3c8c20cb590c27f3
 compile/a prefix pasted onto an empty character constant in C23 #d8fe8b33c006e4b3	1d8308ac176870e8
@@ -1999,3 +2002,33 @@ case/defined from macros in #if #66f399ba3126ad5b	c8c7a2aee107512c
 print/defined from macros in #if #66f399ba3126ad5b	080b1e7a52c71304
 case/#if a macro expanding to defined warns, written defined does not (#4744) #c25e0127aee43ccf	ad8b80dac20b861b
 print/#if a macro expanding to defined warns, written defined does not (#4744) #c25e0127aee43ccf	aad70e56d5d24ef3
+compile/expansion to defined with a bare operand #f0ca3250f8e7c0f9	2250bd36322c1112
+case/expansion to defined with a bare operand #f0ca3250f8e7c0f9	2250bd36322c1112
+print/expansion to defined with a bare operand #f0ca3250f8e7c0f9	215b3819258f45d0
+compile/expansion to defined through another macro #270123b7395ef3b6	b9f9b7ad8a5563c0
+case/expansion to defined through another macro #270123b7395ef3b6	b9f9b7ad8a5563c0
+print/expansion to defined through another macro #270123b7395ef3b6	215b3819258f45d0
+compile/defined in a function-like macro's own body is no expansion to defined #6239444641e1cd6d	7d59bbb5757341ac
+case/defined in a function-like macro's own body is no expansion to defined #6239444641e1cd6d	7d59bbb5757341ac
+print/defined in a function-like macro's own body is no expansion to defined #6239444641e1cd6d	0adebbe72565a50f
+compile/true from a macro in C17 #40fe952a126d34e4	799409582aea2d89
+case/true from a macro in C17 #40fe952a126d34e4	799409582aea2d89
+print/true from a macro in C17 #40fe952a126d34e4	215b3819258f45d0
+compile/true in a dead #if operand is no undef-true warning #996ec0467cd450fb	723bb10e2754f61f
+case/true in a dead #if operand is no undef-true warning #996ec0467cd450fb	723bb10e2754f61f
+print/true in a dead #if operand is no undef-true warning #996ec0467cd450fb	916f2826c296700e
+compile/empty character constants in unused macro bodies #1259581ad1e0c715	4e9f8ca12b9e0c37
+case/empty character constants in unused macro bodies #1259581ad1e0c715	4e9f8ca12b9e0c37
+print/empty character constants in unused macro bodies #1259581ad1e0c715	3e18138e9763dba7
+compile/__VA_OPT__ as a macro name #3c4a729b00b815bf	f4121c008c6156a1
+case/__VA_OPT__ as a macro name #3c4a729b00b815bf	f4121c008c6156a1
+print/__VA_OPT__ as a macro name #3c4a729b00b815bf	3e18138e9763dba7
+compile/__VA_OPT__ undefined #15a2c6e48dcb9107	09f7df1b4c09cc77
+case/__VA_OPT__ undefined #15a2c6e48dcb9107	09f7df1b4c09cc77
+print/__VA_OPT__ undefined #15a2c6e48dcb9107	3e18138e9763dba7
+compile/expansion to defined can be disabled #78da7107d6f6658c	5b912a98618a148c
+case/expansion to defined can be disabled #78da7107d6f6658c	5b912a98618a148c
+print/expansion to defined can be disabled #78da7107d6f6658c	215b3819258f45d0
+compile/undef-true becomes an error under -Werror #c557053ff6a07617	889faa51cc0bd5e7
+case/undef-true becomes an error under -Werror #c557053ff6a07617	889faa51cc0bd5e7
+print/undef-true becomes an error under -Werror #c557053ff6a07617	3e18138e9763dba7

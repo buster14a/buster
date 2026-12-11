@@ -656,10 +656,20 @@ buster-fixtures v1 preprocessor-cases
 0436	c17	warnings=6	-pedantic-errors -Wno-error=pedantic	#if comma operator errors can be demoted
 0437	c17	-	-pedantic-errors -w	#if comma operator diagnostics stay suppressed by -w
 0438	c17	-	-	GNU comma paste with a non-empty argument takes the argument's white space (#4352)
-0439	c17	warnings=2	-	#if a macro expanding to defined warns, written defined does not (#4744)
-0440	c17	warnings=1	-	#if undefined true warns live before C23, dead operands and false silent (#4744)
-0441	c17	warnings=1	-	an empty character constant in an unused macro body warns, in a skipped group silent (#4744)
-0442	c17	warnings=4	-	#define, #undef and #ifdef of __VA_OPT__ warn (#4744)
-0443	c17	-	-Wno-expansion-to-defined -Wno-undef-true	#if expansion-to-defined and undef-true can be disabled (#4744)
-0444	c23	-	-	#if true is 1 in C23, with no diagnostic (#4744)
-0445	c17	-	-w	__VA_OPT__ naming and empty character constant stay suppressed by -w (#4744)
+0439	c17	warnings=1	-	expansion to defined with a bare operand
+0440	c17	warnings=1	-	expansion to defined through another macro
+0441	c17	-	-	defined in a function-like macro's own body is no expansion to defined
+0442	c17	warnings=1	-	true from a macro in C17
+0443	c17	-	-	true in a dead #if operand is no undef-true warning
+0444	c23	warnings=4	-	empty character constants in unused macro bodies
+0445	c17	warnings=1	-	__VA_OPT__ as a macro name
+0446	c17	warnings=1	-	__VA_OPT__ undefined
+0447	c17	-	-Wno-expansion-to-defined	expansion to defined can be disabled
+0448	c17	fails,errors=1	-Werror	undef-true becomes an error under -Werror
+0449	c17	warnings=2	-	#if a macro expanding to defined warns, written defined does not (#4744)
+0450	c17	warnings=1	-	#if undefined true warns live before C23, dead operands and false silent (#4744)
+0451	c17	warnings=1	-	an empty character constant in an unused macro body warns, in a skipped group silent (#4744)
+0452	c17	warnings=4	-	#define, #undef and #ifdef of __VA_OPT__ warn (#4744)
+0453	c17	-	-Wno-expansion-to-defined -Wno-undef-true	#if expansion-to-defined and undef-true can be disabled (#4744)
+0454	c23	-	-	#if true is 1 in C23, with no diagnostic (#4744)
+0455	c17	-	-w	__VA_OPT__ naming and empty character constant stay suppressed by -w (#4744)

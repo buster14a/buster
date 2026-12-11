@@ -1,5 +1,10 @@
-#define X ''
-#if 0
-#define Y ''
+#define D(x) defined(x)
+#if D(NOPE)
+yes
+#else
+no
 #endif
-int case_0;
+#define ID(x) x
+#if D(ID)
+also
+#endif

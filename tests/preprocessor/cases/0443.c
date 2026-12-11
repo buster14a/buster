@@ -1,8 +1,7 @@
-#define D defined(X)
-#if D
-case_0
+#if 0 && true
+yes
 #endif
-#if true
-case_1
+#if 1 || true
+also
 #endif
-case_2
+int kept;

@@ -665,8 +665,9 @@ typedef struct PPFileData PPFileData;
 // clang's -Wcomment extension warning, at the comment, carried by a record at the token after it (past the last
 // token when none follows), read only where that token, or a range spanning the comment, is read actively.
 #define BUSTER_PP_LINE_COMMENT 0x88
-// An empty character constant (`''`, or with a prefix), which the lexer reads as C_TOKEN_UNKNOWN: clang's
-// -Winvalid-pp-token warning at the token, read where a definition or active text reads the token.
+// An empty character constant ('' or L'', u'', U'' or u8''), which the lexer turns into an UNKNOWN token: clang's
+// -Winvalid-pp-token warning, "empty character constant", at the token, read where the token is read actively
+// (a definition once, never each expansion; a skipped group suppresses it) (#4744).
 #define BUSTER_PP_EMPTY_CHARACTER 0x89
 // The bytes of a bad name pp_diagnose_named_ucn's error prints, at most.
 #define BUSTER_PP_NAMED_UCN_NAME_BYTES 1024
@@ -2303,6 +2304,13 @@ BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) void pp_diagnose_eval_method_u
 #define BUSTER_PP_TAPE_EMBEDDED 4u         // -Wembedded-directive is given
 #define BUSTER_PP_TAPE_LINE_COMMENT 8u     // -Wcomment's // in a mode without line comments is given (#4791)
 BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) uint32_t pp_tape_pedantic_warnings(const PPOptions* options);
+// What a command's options make of the preprocessor's four default warnings the tape front leaves for (#4744):
+// BUSTER_PP_TAPE_QUIET_* bits, set where the command gives no warning of the family (its severity ignored).
+#define BUSTER_PP_TAPE_QUIET_EXPANSION_TO_DEFINED 1u // -Wexpansion-to-defined is not given
+#define BUSTER_PP_TAPE_QUIET_UNDEF_TRUE 2u           // -Wundef-true is not given
+#define BUSTER_PP_TAPE_QUIET_INVALID_PP_TOKEN 4u     // -Winvalid-pp-token is not given
+#define BUSTER_PP_TAPE_QUIET_VARIADIC_MACROS 8u      // -Wvariadic-macros is not given
+BUSTER_PREPROCESSOR_ENTRY __attribute__((unused)) uint32_t pp_tape_quiet_warnings(const PPOptions* options);
 
 #include "c_preprocessor_history.c"
 
@@ -3418,11 +3426,11 @@ typedef enum PPPrepareStatus
     PP_PREPARE_NO_MEMORY,
 } PPPrepareStatus;
 
-// The UNKNOWN tokens among `count` kinds, where a raw string literal's error can be (raw strings on, or C++) or an
-// empty character constant can, 64 kinds at a time.
-static uint32_t pp_count_raw_candidates(const PPPrepare* prepare, const uint8_t* kinds, uint64_t count)
+// The UNKNOWN tokens among `count` kinds, 64 kinds at a time: the candidates for a raw string literal's error
+// (in raw-string modes) and for an empty character constant's record (in every mode, #4744). The pass runs in
+// every mode: an ordinary file has no UNKNOWN and pays one vector pass over its kinds, cache-hot from the lex.
+static uint32_t pp_count_raw_candidates(const uint8_t* kinds, uint64_t count)
 {
-    (void)prepare;
     uint32_t unknowns = 0;
     for (uint64_t t = 0; t < count; t += 64)
     {
@@ -3434,29 +3442,6 @@ static uint32_t pp_count_raw_candidates(const PPPrepare* prepare, const uint8_t*
     return unknowns;
 }
 
-// Whether the UNKNOWN token at `bytes` (to its file's end) is an empty character constant: an optional L, u, U or
-// u8 prefix and two quotes, line splices between them apart.
-static bool pp_empty_character_constant(const uint8_t* bytes, uint32_t length)
-{
-    uint8_t significant[4];
-    uint32_t count = 0;
-    for (uint32_t at = 0; count < 4 && at < length; at += 1)
-    {
-        if (bytes[at] == '\\' && at + 1 < length && (bytes[at + 1] == '\n' || bytes[at + 1] == '\r'))
-        {
-            at += bytes[at + 1] == '\r' && at + 2 < length && bytes[at + 2] == '\n' ? 2 : 1;
-        }
-        else
-        {
-            significant[count] = bytes[at];
-            count += 1;
-        }
-    }
-    const bool plain = count >= 2 && significant[0] == '\'' && significant[1] == '\'';
-    const bool prefixed = count >= 3 && (significant[0] == 'L' || significant[0] == 'u' || significant[0] == 'U') && significant[1] == '\'' && significant[2] == '\'';
-    const bool utf8 = count >= 4 && significant[0] == 'u' && significant[1] == '8' && significant[2] == '\'' && significant[3] == '\'';
-    return plain || prefixed || utf8;
-}
 
 // Keep only exceptional raw errors, never a per-token diagnostic column. Ordinary files allocate nothing. A scalar
 // delimiter check reads the UNKNOWN candidates, of which the file has `unknowns` (pp_count_raw_candidates).
@@ -3486,20 +3471,18 @@ static bool pp_record_raw_errors(const PPPrepare* prepare, Arena* arena, PPFileD
         }
         if (unknowns != 0 && (data->kinds[t] & 0x7F) == C_TOKEN_UNKNOWN)
         {
-            if (pp_empty_character_constant(data->bytes + data->starts[t], data->length - data->starts[t]))
+            uint64_t offset;
+            const CRawStringError error = c_raw_string_error(data->bytes + data->starts[t], data->length - data->starts[t], prepare->refine_flags, &offset);
+            if (error != C_RAW_STRING_OK)
             {
-                data->raw_errors[data->raw_error_count] = (PPRawError){ .token = t, .offset = data->starts[t], .kind = BUSTER_PP_EMPTY_CHARACTER };
+                data->raw_errors[data->raw_error_count] = (PPRawError){ .token = t, .offset = data->starts[t] + (uint32_t)offset, .kind = error };
                 data->raw_error_count += 1;
             }
-            else
+            else if (c_empty_character_constant(data->bytes + data->starts[t], data->length - data->starts[t], prepare->refine_flags))
             {
-                uint64_t offset;
-                const CRawStringError error = c_raw_string_error(data->bytes + data->starts[t], data->length - data->starts[t], prepare->refine_flags, &offset);
-                if (error != C_RAW_STRING_OK)
-                {
-                    data->raw_errors[data->raw_error_count] = (PPRawError){ .token = t, .offset = data->starts[t] + (uint32_t)offset, .kind = error };
-                    data->raw_error_count += 1;
-                }
+                // An empty character constant (#4744): at the token, read actively like the other records.
+                data->raw_errors[data->raw_error_count] = (PPRawError){ .token = t, .offset = data->starts[t], .kind = BUSTER_PP_EMPTY_CHARACTER };
+                data->raw_error_count += 1;
             }
         }
     }
@@ -3904,7 +3887,7 @@ static PPPrepareStatus pp_prepare_whole(const PPPrepare* prepare, InternTable* t
         arena_pop_to(&columns[1], (uint64_t)((uint8_t*)data->starts - columns[1].base) + kept * sizeof(uint32_t));
         arena_pop_to(&columns[2], (uint64_t)((uint8_t*)data->values - columns[2].base) + kept * sizeof(uint32_t));
         data->space = arena_push_array(&columns[0], (uint64_t)count / 64 + 2, sizeof(uint64_t), 64);
-        bool refined = data->space != 0 && pp_record_raw_errors(prepare, arena, data, pp_count_raw_candidates(prepare, data->kinds, data->token_count));
+        bool refined = data->space != 0 && pp_record_raw_errors(prepare, arena, data, pp_count_raw_candidates(data->kinds, data->token_count));
         // The named UCNs' candidates: from the chunks with a backslash that refinement marks (pp_scan_named_ucn_chunks),
         // while the bytes just lexed are in the caches.
         const bool trigraphs = (prepare->refine_flags & C_TOKENIZER_TRIGRAPHS) != 0;
@@ -4173,7 +4156,7 @@ static PPPrepareStatus pp_prepare_windows(const PPPrepare* prepare, InternTable*
             tick = now;
         }
         // The raw string errors' candidates (pp_record_raw_errors), counted while the window's kinds are in the caches.
-        unknowns += result == PP_PREPARE_DONE ? pp_count_raw_candidates(prepare, data->kinds + counted, count - counted) : 0;
+        unknowns += result == PP_PREPARE_DONE ? pp_count_raw_candidates(data->kinds + counted, count - counted) : 0;
         counted = count;
         const uint64_t complete = last ? count : count - count % BUSTER_REFINE_BLOCK_TOKENS;
         const uint64_t begin = refined;

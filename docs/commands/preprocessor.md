@@ -24,6 +24,52 @@ text. They cover malformed digits, suffixes, exponents and separators, floating
 and overflow controls, splices, selected and skipped conditionals, and syntax
 errors in short-circuited expressions.
 
+## Four default warnings (#4744)
+
+Clang warns by default, and buster now does too, on these shapes found by the
+tape hunt: a macro expansion producing `defined` in an evaluated `#if` or
+`#elif` line (`-Wexpansion-to-defined`), an undefined `true` evaluated there
+before C23 (`-Wundef-true`), an empty character constant (`''`, `L''`, `u''`,
+`U''`, `u8''`) anywhere its token is read actively (`-Winvalid-pp-token`), and
+`__VA_OPT__` as a `#define`'s or `#undef`'s name (`-Wvariadic-macros`, whose
+body cases predate this). All four are on by default, shown in system headers,
+and follow the ordinary warning policy (`-w`, `-Wno-<name>`, `-Werror`,
+`#pragma clang diagnostic`); `-pedantic-errors` promotes only the latter two,
+which are Clang extensions. Neither `-Wall` nor `-Wextra` gates any of them.
+
+Expansion-to-defined warns where the `defined` its evaluation reads came from
+a macro expansion other than the body token of the function-like macro being
+rescanned: an object-like macro's body, a nested expansion, a definition
+produced through an argument, or an argument's own `defined` after
+substitution all warn, with Clang's expansion notes; a function-like macro's
+own body token and a paste-formed `defined` do not. The decision reads the
+producing buffer context and its body's token starts, so a deferred-history
+unit's first run and its replay decide alike. Undef-true warns only where the
+evaluation reads `true` live (a short-circuited or untaken arm is quiet).
+An empty character constant is a raw-error record (`BUSTER_PP_EMPTY_CHARACTER`)
+read once where its token is read actively: a definition diagnoses it once,
+never per expansion, and skipped groups, opaque spans and `#error` text
+suppress it.
+
+The tape front (`c_tape_front.c`) has its own preprocessor: it leaves each of
+these shapes to the full pipeline where the command can print its family
+(`front_bail_quiet`'s `BUSTER_C_TAPE_QUIET_*` for the four, from
+`pp_tape_quiet_warnings`' reading of the options), and keeps the unit silent
+where the command turns the family off. Its sites are the ones that consume
+the shape: an empty character constant in `front_lex_literal` (a directive's
+line read once, as the full path reads a definition; skipped groups never
+lex it), `__VA_OPT__` as a name in `front_define_from` and the `#undef`
+handler (the lazy define paths refuse a `__VA_` line's bytes and so reach
+`front_define_from` too), an undefined `true` in `front_evaluate` where it
+is read live and, wider, where the simple and token condition paths resolve
+a name to it (a dead operand's token is built there, so the unit leaves and
+the full pipeline decides), and a macro expansion producing `defined` in the
+token condition path's object-like body copy and in `front_substitute`'s
+in-line scans of a non-function-like macro's body and of a substituted
+argument's tokens (a paste's operand is paste-formed, as clang's).
+Cases 0439-0448, the definitions/raw-errors/structure fixtures and the
+carets cases check the shapes, their suppressions and their exact text.
+
 Run commands and resolve source paths from the repository root. Follow the
 [shared agent rules](../../AGENTS.md), including the 9700X lock and `cores`
 requirements. [Command index](README.md).
