@@ -11,6 +11,8 @@
 typedef unsigned __int128 u128;
 typedef __int128 i128;
 
+void* memcpy(void*, const void*, unsigned long);
+
 static unsigned long mix(u128 v)
 {
     return (unsigned long)v * 3u + (unsigned long)(v >> 64) * 7u + (unsigned long)(v >> 32) * 5u;
@@ -175,10 +177,10 @@ long run(long x)
     for (unsigned long k = 0; k < sizeof raw; k += 1)
         raw[k] = (unsigned char)(x + (long)k * 37);
     struct B rb;
-    __builtin_memcpy(&rb, raw, sizeof rb);
+    memcpy(&rb, raw, sizeof rb);
     total += mix(rb.a) * 3u + mix(rb.b) * 7u;
     struct H rh;
-    __builtin_memcpy(&rh, raw, sizeof rh);
+    memcpy(&rh, raw, sizeof rh);
     total += mix(rh.b) + (unsigned long)rh.a * 3u;
     // Through a pointer, and by value.
     struct A* pa = &a;
