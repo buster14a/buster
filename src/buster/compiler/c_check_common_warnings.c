@@ -5442,6 +5442,24 @@ static void check_common_conversion_own(CheckCommonEmission* emission, uint32_t 
             }
         }
     }
+    else if (op == CHECK_OP_BUILTIN_UNARY && stream->conversions != NULL)
+    {
+        // A unary builtin's operand conversion to its parameter type (#4744): popcount's unsigned int, as a call's.
+        const uint32_t source = graph->operand0[node];
+        const CheckConversion edge = stream->conversions[node].operands[0];
+        const bool arms = check_common_conversion_arms(graph, source);
+        if (source < graph->count && (edge.flags & BUSTER_CHECK_CONVERT_ASSIGNMENT) != 0 &&
+            (edge.flags & (BUSTER_CHECK_CONVERT_CAST | BUSTER_CHECK_CONVERT_ATOMIC)) == 0 &&
+            check_common_conversion_source(check_stream_constant_kind(stream, source), arms) &&
+            (evaluated || ((emission->emitted[node] & BUSTER_CHECK_EMITTED_LITERAL_CONTEXT) != 0 &&
+                           (check_stream_constant_kind(stream, source) == CHECK_CONSTANT_FLOATING || arms ||
+                            check_common_width_source(emission, source, edge.type)))))
+        {
+            const CheckValue value = check_stream_value(stream, source);
+            check_common_conversion_warning(emission->parser, emission->pp, emission->input, stream, emission->types, emission->spell,
+                                            source, &value, edge.type, evaluated, emission->parents, emission->at_once, emission->scratch);
+        }
+    }
     else if ((evaluated || (emission->emitted[node] & BUSTER_CHECK_EMITTED_LITERAL_CONTEXT) != 0) &&
              !((op == CHECK_OP_LOGICAL_AND || op == CHECK_OP_LOGICAL_OR || op == CHECK_OP_NOT) &&
                check_common_bound(emission->parser, emission->pp, emission->input, graph->tokens[node], emission->scratch)))
@@ -6660,6 +6678,29 @@ static void check_common_stmt_marker(CheckCommonEmission* emission, uint32_t nod
     {
         check_common_selected_marker(emission, node);
     }
+    else if (op == CHECK_OP_VALUE && role == PARSE_ROLE_CLOSE_COMPOUND && token < count &&
+             parser->tokens.kinds[token] == PARSE_KIND_R_BRACE && !check_common_volatile_read(emission->stream, emission->types, node) &&
+             !check_common_unused_quiet(emission, node))
+    {
+        // An unused compound literal (#4744): its materialized object reads as an effect to the generic
+        // marker, and its `}` parent chain hides the statement's terminator from discarded_place. The
+        // marker itself only runs for discarded roots, so only an explicit void cast ancestor (clang
+        // quiet there) can still silence it.
+        bool explicit_void = false;
+        for (uint32_t up = emission->parents != NULL ? emission->parents[node] : BUSTER_CHECK_NONE;
+             !explicit_void && up < graph->count && (graph->ops[up] == CHECK_OP_CAST || graph->ops[up] == CHECK_OP_CONVERT); up = emission->parents[up])
+        {
+            const uint32_t up_token = graph->tokens[up];
+            explicit_void = graph->ops[up] == CHECK_OP_CAST && up_token < count && parser->tree.roles[up_token] == PARSE_ROLE_CLOSE_CAST &&
+                            check_common_void_cast(parser, emission->pp, emission->input, emission->stream, emission->types, up_token);
+        }
+        if (!explicit_void)
+        {
+            const uint32_t report = check_common_subtree_start(parser, token);
+            check_common_report_unused(parser, emission->pp, emission->input, report < count ? report : token, emission->parents, node,
+                                       CHECK_WARNING_ID_UNUSED_VALUE, "expression result unused", NULL, 0, emission->scratch);
+        }
+    }
     else if (discarded && op != CHECK_OP_INITIALIZE && op != CHECK_OP_CONVERT && op != CHECK_OP_CONDITION &&
              check_common_effect_role(role) && role != PARSE_ROLE_ASSIGN && role != PARSE_ROLE_EQUALITY &&
              role != PARSE_ROLE_RELATIONAL &&
@@ -6907,6 +6948,14 @@ static void check_common_emit_run(CheckCommonEmission* emission)
                                 check_common_float_argument_narrows(graph, emission->stream, emission->types, index))
                             {
                                 check_common_emit_push(emission, index, BUSTER_CHECK_EMIT_BUILTIN_FLOAT_ARGUMENT);
+                            }
+                            // A builtin's prototyped argument conversions warn as an ordinary call's do (#4744):
+                            // popcount's unsigned int, expect's and an atomic order's int.
+                            else if (emission->stream->argument_conversions != NULL &&
+                                     (emission->stream->argument_conversions[index].flags & BUSTER_CHECK_CONVERT_ASSIGNMENT) != 0 &&
+                                     (emission->stream->argument_conversions[index].flags & (BUSTER_CHECK_CONVERT_CAST | BUSTER_CHECK_CONVERT_ATOMIC)) == 0)
+                            {
+                                check_common_emit_push(emission, index, BUSTER_CHECK_EMIT_ARGUMENT);
                             }
                         }
                     }
@@ -8208,8 +8257,13 @@ static void check_common_parentheses(const Parser* parser, Preprocessor* pp, con
             }
         }
         else if ((role == PARSE_ROLE_EQUALITY || role == PARSE_ROLE_RELATIONAL) &&
-                 parent < parser->tokens.count && parser->tree.roles[parent] == PARSE_ROLE_TERMINATOR &&
-                 check_common_statement_terminator(parser, parent))
+                 parent < parser->tokens.count &&
+                 ((parser->tree.roles[parent] == PARSE_ROLE_TERMINATOR &&
+                   (check_common_statement_terminator(parser, parent) ||
+                    (check_common_parent(parser, parent) < parser->tokens.count &&
+                     parser->tree.roles[check_common_parent(parser, parent)] == PARSE_ROLE_CLOSE_FOR &&
+                     !check_common_for_condition(parser, token, parent)))) ||
+                  (parser->tree.roles[parent] == PARSE_ROLE_CLOSE_FOR && !check_common_for_condition(parser, token, parent))))
         {
             const bool equality = role == PARSE_ROLE_EQUALITY;
             const char* message = equality ? (parser->tokens.kinds[token] == PARSE_KIND_EQUALEQUAL ? "equality comparison result unused" : "inequality comparison result unused") :
@@ -8338,8 +8392,11 @@ static void check_common_sizeof_division(const Parser* parser, Preprocessor* pp,
                                 graph->operand0[query] : query;
         const uint32_t name = object < graph->count && graph->ops[object] == CHECK_OP_VALUE ? graph->tokens[object] : BUSTER_CHECK_NONE;
         const uint32_t declaration = name < input->token_count && input->declarations != NULL ? input->declarations[name] : BUSTER_CHECK_NONE;
+        // A member's own type (#4744): `sizeof(p->p)` names no object token.
+        const bool member = object < graph->count && (graph->ops[object] == CHECK_OP_MEMBER || graph->ops[object] == CHECK_OP_ARROW);
         const TypeId type = declaration < input->token_count && input->declaration_kinds[declaration] == C_BINDING_OBJECT ?
-                            type_unqualified(type_strip_aligned(types, check_stream_type(stream, object))) : 0;
+                            type_unqualified(type_strip_aligned(types, check_stream_type(stream, object))) :
+                            member ? type_unqualified(type_strip_aligned(types, check_stream_type(stream, object))) : 0;
         const uint32_t kind = type != 0 ? type_kind(types, type) : BUSTER_TYPE_KIND_VOID;
         const bool array = arrays && type_kind_is_array(kind);
         const bool pointer = pointers && kind == BUSTER_TYPE_KIND_POINTER;
@@ -8358,9 +8415,36 @@ static void check_common_sizeof_division(const Parser* parser, Preprocessor* pp,
             {
                 const uint64_t mark = scratch->length;
                 const uint32_t id = mismatch ? CHECK_WARNING_ID_SIZEOF_ARRAY_DIV : CHECK_WARNING_ID_SIZEOF_POINTER_DIV;
-                const uint32_t identifier = parser->tokens.names[name];
-                const char* text = (const char*)intern_bytes(pp->table, identifier);
-                const int length = (int)intern_length(pp->table, identifier);
+                const uint32_t member_name = member && graph->tokens[object] + 1 < parser->tokens.count ?
+                                             parser->tokens.names[graph->tokens[object] + 1] : 0;
+                const uint32_t identifier = name < parser->tokens.count ? parser->tokens.names[name] : member_name;
+                // A member operand's written text (`p->p`), as clang prints it without spaces (#4744).
+                String8 operand_text = { 0 };
+                if (name == BUSTER_CHECK_NONE && object < graph->count)
+                {
+                    const uint32_t begin = check_common_subtree_start(parser, graph->tokens[object]);
+                    const uint32_t end = check_common_operand_end(parser, graph->tokens[object]);
+                    char* buffer = CHECK_COMMON_PUSH_ARRAY(scratch, char, 256);
+                    uint32_t used = 0;
+                    bool fits = buffer != NULL;
+                    for (uint32_t t = begin; fits && t < end && t < parser->tokens.count; t += 1)
+                    {
+                        const String8 spelling = check_semantic_token(parser, pp, t, scratch);
+                        fits = used + spelling.length < 256;
+                        if (fits)
+                        {
+                            memcpy(buffer + used, spelling.pointer, spelling.length);
+                            used += (uint32_t)spelling.length;
+                        }
+                    }
+                    if (fits && used != 0)
+                    {
+                        buffer[used] = 0;
+                        operand_text = (String8){ buffer, used };
+                    }
+                }
+                const char* text = operand_text.length != 0 ? operand_text.pointer : (const char*)intern_bytes(pp->table, identifier);
+                const int length = operand_text.length != 0 ? (int)operand_text.length : (int)intern_length(pp->table, identifier);
                 const uint32_t end = check_common_operand_end(parser, token);
                 CheckCommonNote notes[2] = {
                     { .token = declaration, .message = check_warning_text(scratch, "%s '%.*s' declared here", mismatch ? "array" : "pointer", length, text) },
@@ -8402,7 +8486,12 @@ static void check_common_sizeof_division(const Parser* parser, Preprocessor* pp,
                     message = check_warning_text(scratch, grouped ? "'sizeof (%.*s)' will return the size of the pointer, not the array itself" :
                                                  "'sizeof %.*s' will return the size of the pointer, not the array itself", length, text);
                 }
-                check_common_report_at(parser, pp, input, token, end, id, false, message, notes, mismatch ? 2 : 1, scratch);
+                if (member && mismatch)
+                {
+                    // A member array has no declared-here note in clang's, only the parentheses one.
+                    notes[0] = notes[1];
+                }
+                check_common_report_at(parser, pp, input, token, end, id, false, message, notes, mismatch ? (member ? 1 : 2) : member ? 0 : 1, scratch);
                 arena_pop_to(scratch, mark);
             }
         }
@@ -8448,7 +8537,8 @@ static void check_common_xor_power(const Parser* parser, Preprocessor* pp, const
 }
 
 // A bare null character literal in an equality comparison is diagnosed before pointer conversion.
-// Parentheses around the literal are an explicit suppression.
+// Parentheses around the literal are an explicit suppression. A null integer literal cast to plain
+// char alone is the same diagnosis (#4744); signed and unsigned char casts are not.
 static void check_common_pointer_character(const Parser* parser, Preprocessor* pp, const CheckInput* input, const CheckStream* stream,
                                            const TypeTable* types, uint32_t node, Arena* scratch)
 {
@@ -8458,19 +8548,26 @@ static void check_common_pointer_character(const Parser* parser, Preprocessor* p
     {
         const uint32_t literal = operands[i];
         const uint32_t other = operands[1 - i];
-        const uint32_t token = literal < graph->count ? graph->tokens[literal] : BUSTER_CHECK_NONE;
+        const bool cast = literal < graph->count && graph->ops[literal] == CHECK_OP_CAST;
+        const uint32_t inner = cast ? graph->operand0[literal] : literal;
+        const uint32_t token = inner < graph->count ? graph->tokens[inner] : BUSTER_CHECK_NONE;
         const TypeId type = other < graph->count ? type_strip_aligned(types, check_stream_type(stream, other)) : 0;
         const uint32_t kind = type != 0 ? type_kind(types, type) : BUSTER_TYPE_KIND_VOID;
-        if (token < parser->tokens.count && graph->ops[literal] == CHECK_OP_VALUE && parser->tokens.kinds[token] == PARSE_KIND_CHARACTER &&
+        const bool plain_char = cast && literal < graph->count &&
+                                type_unqualified(type_strip_aligned(types, check_stream_type(stream, literal))) == BUSTER_TYPE_CHAR;
+        if (token < parser->tokens.count && inner < graph->count && graph->ops[inner] == CHECK_OP_VALUE &&
+            (parser->tokens.kinds[token] == PARSE_KIND_CHARACTER || (cast && parser->tokens.kinds[token] == PARSE_KIND_NUMBER)) &&
+            (!cast || plain_char) &&
             (kind == BUSTER_TYPE_KIND_POINTER || type_kind_is_array(kind) || kind == BUSTER_TYPE_KIND_FUNCTION))
         {
-            const CheckValue value = check_stream_value(stream, literal);
+            const CheckValue value = check_stream_value(stream, inner);
             if (value.constant_kind == CHECK_CONSTANT_INTEGER && value.integer == 0)
             {
                 const uint32_t op = graph->tokens[node];
-                if (check_common_parent(parser, token) == op)
+                const uint32_t shown = cast ? check_common_cast_opener(parser, graph->tokens[literal]) : token;
+                if (shown < parser->tokens.count && check_common_parent(parser, cast ? graph->tokens[literal] : token) == op)
                 {
-                    check_common_report_at(parser, pp, input, token, check_common_operand_end(parser, op), CHECK_WARNING_ID_POINTER_COMPARE, false,
+                    check_common_report_at(parser, pp, input, shown, check_common_operand_end(parser, op), CHECK_WARNING_ID_POINTER_COMPARE, false,
                                            check_warning_descriptions[CHECK_WARNING_ID_POINTER_COMPARE].message, NULL, 0, scratch);
                 }
             }
@@ -9258,9 +9355,14 @@ static void check_common_return_stack(const Parser* parser, Preprocessor* pp, co
         const bool second_array = op == CHECK_OP_ADD && (stream->conversions[node].operands[1].flags & BUSTER_CHECK_CONVERT_ARRAY) != 0;
         const bool stepped = step && (first_array != second_array) && type_kind(types, type_strip_aligned(types, check_stream_type(stream, node))) == BUSTER_TYPE_KIND_POINTER;
         const uint32_t operand = op == CHECK_OP_ADDRESS || op == CHECK_OP_CONVERT || (stepped && first_array) ? graph->operand0[node] :
-                                 stepped ? graph->operand1[node] : BUSTER_CHECK_NONE;
+                                 stepped ? graph->operand1[node] :
+                                 op == CHECK_OP_VALUE ? node : BUSTER_CHECK_NONE;
         const bool arrays = (op == CHECK_OP_CONVERT && first_array) || stepped;
-        if ((op == CHECK_OP_ADDRESS || arrays) && operand < graph->count)
+        const CheckValue operand_value = operand < graph->count ? check_stream_value(stream, operand) : (CheckValue){ 0 };
+        const bool label_operand = operand < graph->count && graph->ops[operand] == CHECK_OP_VALUE &&
+                                   operand_value.constant_kind == CHECK_CONSTANT_ADDRESS && operand_value.category == CHECK_RVALUE &&
+                                   check_common_sparse_get(input->label_targets, graph->tokens[operand]) != BUSTER_CHECK_NONE;
+        if ((op == CHECK_OP_ADDRESS || arrays || label_operand) && operand < graph->count)
         {
             const uint32_t root = op == CHECK_OP_ADDRESS ? check_common_address_root(graph, stream, types, operand, true) :
                                   check_common_address_root(graph, stream, types, operand, false);
@@ -9271,8 +9373,10 @@ static void check_common_return_stack(const Parser* parser, Preprocessor* pp, co
                                check_common_sparse_get(input->declaration_bodies, declaration) < parser->tokens.count &&
                                !check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_STATIC) &&
                                !check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_THREAD_LOCAL);
+            // A label's address (#4744): its rvalue constant is no lvalue root, so the operand itself is its place.
+            const bool label = label_operand;
             // From the address itself (its `&`, or the array that decays), so that what is done to it counts.
-            const bool returned = local && check_common_in_return(graph, stream, types, parser, graph->tokens[node]);
+            const bool returned = (local || label) && check_common_in_return(graph, stream, types, parser, graph->tokens[node]);
             if (returned && unselected == NULL)
             {
                 unselected = check_common_unselected(graph, parser, scratch);
@@ -9283,12 +9387,14 @@ static void check_common_return_stack(const Parser* parser, Preprocessor* pp, co
             }
             if (returned && unselected != NULL && unselected[node] == 0)
             {
-                const uint32_t name = parser->tokens.names[declaration];
+                const uint32_t name = declaration < parser->tokens.count ? parser->tokens.names[declaration] : 0;
                 const char* subject = check_common_parameter_token(input, parser, declaration) ? "parameter" : "local variable";
-                const char* message = check_warning_text(scratch, "address of stack memory associated with %s '%.*s' returned", subject,
-                                                          (int)intern_length(pp->table, name), intern_bytes(pp->table, name));
-                check_semantic_range(parser, pp, graph->tokens[root], true);
-                check_common_report(parser, pp, input, graph->tokens[root], CHECK_WARNING_ID_RETURN_STACK_ADDRESS, false, message, NULL, 0, scratch);
+                const char* message = label ? "returning address of label, which is local" :
+                                      check_warning_text(scratch, "address of stack memory associated with %s '%.*s' returned", subject,
+                                                         (int)intern_length(pp->table, name), intern_bytes(pp->table, name));
+                const uint32_t place = graph->tokens[label ? operand : root];
+                check_semantic_range(parser, pp, place, true);
+                check_common_report(parser, pp, input, place, CHECK_WARNING_ID_RETURN_STACK_ADDRESS, false, message, NULL, 0, scratch);
                 pp_diagnostic_ranges_clear(pp);
             }
         }
@@ -10891,13 +10997,14 @@ static uint8_t check_common_candidate_bits(const Parser* parser, const CheckGrap
         own = self_assign && op == CHECK_OP_ASSIGN && left < graph->count && right < graph->count &&
               graph->ops[left] == CHECK_OP_VALUE && graph->ops[right] == CHECK_OP_VALUE;
     }
-    else if (op == CHECK_OP_CALL && graph->argument_offsets != NULL && graph->argument_counts != NULL && stream->argument_conversions != NULL)
+    else if ((op == CHECK_OP_CALL || check_graph_has_arguments(op)) && graph->argument_offsets != NULL && graph->argument_counts != NULL &&
+             stream->argument_conversions != NULL)
     {
         // The parameter's type an integer argument converts to: a prototype's, or an unprototyped call's promoted one; the
-        // callee's type is read at the first such argument.
+        // callee's type is read at the first such argument. A builtin's parameters are its prototype's (#4744).
         const uint32_t offset = graph->argument_offsets[node];
-        bool typed = false;
-        bool prototype = false;
+        bool typed = op != CHECK_OP_CALL;
+        bool prototype = typed;
         for (uint32_t i = 0; !conversion && i < graph->argument_counts[node]; i += 1)
         {
             const uint32_t source = graph->argument_nodes[offset + i];
@@ -10945,6 +11052,16 @@ static uint8_t check_common_candidate_bits(const Parser* parser, const CheckGrap
                 }
             }
         }
+    }
+    else if (op == CHECK_OP_BUILTIN_UNARY && stream->conversions != NULL)
+    {
+        // A unary builtin's operand conversion to its parameter type (#4744): popcount's unsigned int.
+        const uint32_t source = graph->operand0[node];
+        const CheckConversion edge = stream->conversions[node].operands[0];
+        conversion = source < graph->count && source < stream->count && (edge.flags & BUSTER_CHECK_CONVERT_ASSIGNMENT) != 0 &&
+                     (edge.flags & (BUSTER_CHECK_CONVERT_CAST | BUSTER_CHECK_CONVERT_ATOMIC)) == 0 &&
+                     check_common_conversion_source(check_stream_constant_kind(stream, source), check_common_conversion_arms(graph, source)) &&
+                     check_common_constant_changes(types, stream, source, edge.type);
     }
     else if (float_precision && check_graph_has_arguments(op))
     {
@@ -12961,6 +13078,30 @@ static void check_common_format(const Parser* parser, Preprocessor* pp, const Ch
                                                   input->intrinsic_calls + id - 1 : NULL;
             callee_token = call != NULL && call->closing == closing ? call->keyword : BUSTER_CHECK_NONE;
         }
+        uint32_t member_definition = BUSTER_CHECK_NONE;
+        if (callee_token >= parser->tokens.count || parser->tokens.kinds[callee_token] != PARSE_KIND_IDENTIFIER)
+        {
+            // A callee through an address or a member (#4744): `(&g)` names g; `s->p` names the member.
+            uint32_t source = callee;
+            while (source < graph->count && (graph->ops[source] == CHECK_OP_CONVERT || graph->ops[source] == CHECK_OP_CAST ||
+                                             graph->ops[source] == CHECK_OP_ADDRESS))
+            {
+                source = graph->operand0[source];
+            }
+            if (source < graph->count && graph->ops[source] == CHECK_OP_VALUE)
+            {
+                callee_token = graph->tokens[source];
+            }
+            else if (source < graph->count && (graph->ops[source] == CHECK_OP_MEMBER || graph->ops[source] == CHECK_OP_ARROW))
+            {
+                const uint32_t member = graph->tokens[source] + 1;
+                callee_token = member < parser->tokens.count && parser->tokens.kinds[member] == PARSE_KIND_IDENTIFIER ? member : BUSTER_CHECK_NONE;
+                const uint32_t selected = check_semantic_member_of(parser, input, stream, types, source);
+                member_definition = selected != 0 ? check_semantic_member_token(parser, input, types, selected) : BUSTER_CHECK_NONE;
+                member_definition = member_definition != BUSTER_CHECK_NONE ?
+                                    check_common_member_attributes_token(parser, input, member_definition) : member_definition;
+            }
+        }
         if (callee_token >= parser->tokens.count || parser->tokens.kinds[callee_token] != PARSE_KIND_IDENTIFIER)
         {
             continue;
@@ -12971,15 +13112,16 @@ static void check_common_format(const Parser* parser, Preprocessor* pp, const Ch
         // A source use reads its visible declaration snapshot, not a later declaration of the same object.
         const uint32_t visible = input->declarations != NULL && callee_token < input->token_count ?
                                  input->declarations[callee_token] : BUSTER_CHECK_NONE;
-        const uint32_t definition = visible < input->token_count ? visible :
+        const uint32_t definition = member_definition != BUSTER_CHECK_NONE ? member_definition :
+                                    visible < input->token_count ? visible :
                                     program != NULL && callee_object != 0 && callee_object <= program->object_count ?
                                     program->object_declarations[callee_object] : BUSTER_CHECK_NONE;
         // A spelled printf-family name only applies where the callee resolves to a function declaration
         // or stays undeclared: a local object — a function pointer named `printf` — can shadow the
         // library name without its semantics.
-        const bool function_callee = callee_object == 0 ||
+        const bool function_callee = member_definition == BUSTER_CHECK_NONE && (callee_object == 0 ||
                                      (definition < input->token_count && input->declaration_kinds != NULL &&
-                                      input->declaration_kinds[definition] == C_BINDING_FUNCTION);
+                                      input->declaration_kinds[definition] == C_BINDING_FUNCTION));
         uint32_t format_index = UINT32_MAX;
         uint32_t first_argument = UINT32_MAX;
         const CheckInputAttribute* matches = NULL;
@@ -13094,11 +13236,133 @@ static void check_common_format(const Parser* parser, Preprocessor* pp, const Ch
                     }
                     continue;
                 }
+                if (leaf_op == CHECK_OP_ADDRESS && graph->operand0[leaf] < leaf)
+                {
+                    // `&base[0]` (#4744): the base, a literal or a const object, is the format.
+                    const uint32_t subscript = graph->operand0[leaf];
+                    if (subscript < graph->count && graph->ops[subscript] == CHECK_OP_SUBSCRIPT)
+                    {
+                        const uint32_t arms[2] = { graph->operand0[subscript], graph->operand1[subscript] };
+                        bool pushed = false;
+                        for (uint32_t arm = 0; arm < 2 && !pushed; arm += 1)
+                        {
+                            const CheckValue index_value = arms[arm] < graph->count ? check_stream_value(stream, arms[arm]) : (CheckValue){ 0 };
+                            if (arms[arm] < subscript && arms[1 - arm] < subscript && index_value.constant_kind == CHECK_CONSTANT_INTEGER &&
+                                index_value.integer == 0)
+                            {
+                                check_common_format_leaf_push(pp, graph, scratch, &leaf_nodes, &leaf_capacity, &leaf_count, arms[1 - arm]);
+                                pushed = true;
+                            }
+                        }
+                        if (pushed)
+                        {
+                            continue;
+                        }
+                    }
+                }
+                if (leaf_op == CHECK_OP_CALL && graph->argument_offsets != NULL && graph->argument_counts != NULL)
+                {
+                    // A format_arg call (#4744): its named argument is the format.
+                    uint32_t source = graph->operand0[leaf];
+                    while (source < graph->count && (graph->ops[source] == CHECK_OP_CONVERT || graph->ops[source] == CHECK_OP_CAST ||
+                                                     graph->ops[source] == CHECK_OP_ADDRESS))
+                    {
+                        source = graph->operand0[source];
+                    }
+                    bool pushed = false;
+                    if (source < graph->count && graph->ops[source] == CHECK_OP_VALUE)
+                    {
+                        const uint32_t token = graph->tokens[source];
+                        const uint32_t visible = token < input->token_count && input->declarations != NULL ? input->declarations[token] : BUSTER_CHECK_NONE;
+                        const CheckInputAttributes* attributes = visible < input->token_count ? check_input_attributes_at(input, visible) : NULL;
+                        for (uint32_t a = 0; !pushed && attributes != NULL && a < attributes->count; a += 1)
+                        {
+                            const CheckInputAttribute* attribute = attributes->records + a;
+                            if (attribute->kind == CHECK_ATTRIBUTE_FORMAT_ARG && !attribute->ignored && !attribute->subject_ignored &&
+                                attribute->argument_values != NULL && attribute->argument_count >= 1 && attribute->argument_values[0] >= 1 &&
+                                (uint32_t)attribute->argument_values[0] <= graph->argument_counts[leaf])
+                            {
+                                check_common_format_leaf_push(pp, graph, scratch, &leaf_nodes, &leaf_capacity, &leaf_count,
+                                                              graph->argument_nodes[graph->argument_offsets[leaf] + (uint32_t)attribute->argument_values[0] - 1]);
+                                pushed = true;
+                            }
+                        }
+                    }
+                    if (pushed)
+                    {
+                        continue;
+                    }
+                }
                 uint32_t format_token = graph->tokens[leaf];
-                const uint32_t string = format_token < input->token_count ? check_common_sparse_get(input->string_ids, format_token) : BUSTER_CHECK_NONE;
-                const bool literal = string != BUSTER_CHECK_NONE && string < input->string_count && input->strings != NULL;
+                uint32_t string = format_token < input->token_count ? check_common_sparse_get(input->string_ids, format_token) : BUSTER_CHECK_NONE;
+                bool literal = string != BUSTER_CHECK_NONE && string < input->string_count && input->strings != NULL;
                 const CheckFormatMatch* parameter_match = !literal && contracts.count != 0 ?
                                                           check_common_format_matches_parameter(parser, input, graph, leaf, &contracts) : NULL;
+                uint32_t object_token = BUSTER_CHECK_NONE;
+                if (!literal && parameter_match == NULL && leaf_op == CHECK_OP_VALUE)
+                {
+                    // A const char array or const char *const object initialized with a literal (#4744).
+                    const CheckValue object_value = check_stream_value(stream, leaf);
+                    const uint32_t object_declaration = object_value.object != 0 && object_value.object - 1 < parser->tokens.count ?
+                                                        object_value.object - 1 : BUSTER_CHECK_NONE;
+                    const TypeId declared = type_strip_aligned(types, check_stream_type(stream, leaf));
+                    const uint32_t declared_kind = declared != 0 ? type_kind(types, declared) : BUSTER_TYPE_KIND_VOID;
+                    const bool array = type_kind_is_array(declared_kind);
+                    const TypeId element = declared != 0 && (array || declared_kind == BUSTER_TYPE_KIND_POINTER) ? type_element(types, declared) : 0;
+                    const TypeId bare = element != 0 ? type_unqualified(type_strip_aligned(types, element)) : 0;
+                    const bool character = bare == BUSTER_TYPE_CHAR || bare == BUSTER_TYPE_SCHAR || bare == BUSTER_TYPE_UCHAR;
+                    const bool constant_object = declared != 0 && (array ? (type_qualifiers(element) & BUSTER_TYPE_CONST) != 0 :
+                                                                     (type_qualifiers(declared) & BUSTER_TYPE_CONST) != 0);
+                    if (character && constant_object && object_declaration < parser->tokens.count && input->declaration_kinds != NULL &&
+                        object_declaration < input->token_count && input->declaration_kinds[object_declaration] == C_BINDING_OBJECT)
+                    {
+                        uint32_t depth = 0;
+                        uint32_t at = object_declaration;
+                        bool equals = false;
+                        while (!equals && at < parser->tokens.count)
+                        {
+                            const uint8_t kind = parser->tokens.kinds[at];
+                            if (depth == 0 && (kind == PARSE_KIND_COMMA || kind == PARSE_KIND_SEMI))
+                            {
+                                break;
+                            }
+                            equals = depth == 0 && kind == PARSE_KIND_EQUAL;
+                            depth += kind == PARSE_KIND_L_PAREN || kind == PARSE_KIND_L_BRACE || kind == PARSE_KIND_L_SQUARE ? 1u : 0u;
+                            depth -= depth != 0 && (kind == PARSE_KIND_R_PAREN || kind == PARSE_KIND_R_BRACE || kind == PARSE_KIND_R_SQUARE) ? 1u : 0u;
+                            at += 1;
+                        }
+                        if (equals)
+                        {
+                            uint32_t open = 0;
+                            while (at < parser->tokens.count && parser->tokens.kinds[at] == PARSE_KIND_L_PAREN)
+                            {
+                                open += 1;
+                                at += 1;
+                            }
+                            if (at < parser->tokens.count && parser->tokens.kinds[at] == PARSE_KIND_STRING)
+                            {
+                                object_token = at;
+                                string = check_common_sparse_get(input->string_ids, at);
+                                while (at < parser->tokens.count && parser->tokens.kinds[at] == PARSE_KIND_STRING)
+                                {
+                                    at += 1;
+                                }
+                                while (open != 0 && at < parser->tokens.count && parser->tokens.kinds[at] == PARSE_KIND_R_PAREN)
+                                {
+                                    open -= 1;
+                                    at += 1;
+                                }
+                                if (open != 0 || (at < parser->tokens.count && parser->tokens.kinds[at] != PARSE_KIND_COMMA &&
+                                                  parser->tokens.kinds[at] != PARSE_KIND_SEMI))
+                                {
+                                    string = BUSTER_CHECK_NONE;
+                                    object_token = BUSTER_CHECK_NONE;
+                                }
+                                literal = string != BUSTER_CHECK_NONE && string < input->string_count && input->strings != NULL;
+                            }
+                        }
+                    }
+                }
                 if (!literal && parameter_match == NULL)
                 {
                     nonliteral_leaf = true;
@@ -13110,8 +13374,8 @@ static void check_common_format(const Parser* parser, Preprocessor* pp, const Ch
                 }
                 const uint8_t* bytes = literal ? input->strings[string].bytes : (const uint8_t*)parameter_match->text.pointer;
                 uint64_t length = literal ? input->strings[string].byte_count : parameter_match->text.length + 1;
-                const uint32_t format_use = parameter_match != NULL ? format_token : BUSTER_CHECK_NONE;
-                format_token = literal ? format_token : parameter_match->token;
+                const uint32_t format_use = parameter_match != NULL || object_token != BUSTER_CHECK_NONE ? format_token : BUSTER_CHECK_NONE;
+                format_token = parameter_match != NULL ? parameter_match->token : object_token != BUSTER_CHECK_NONE ? object_token : format_token;
                 if (expected_match != NULL)
                 {
                     if (expected_match->malformed)
@@ -13183,9 +13447,21 @@ static void check_common_format(const Parser* parser, Preprocessor* pp, const Ch
                     // reports them as the invalid specifier.
                     uint32_t value_position = 0;
                     const bool value_positioned = check_common_format_position(bytes, length, &at, &value_position);
+                    // Each flag's first offset, indexed as in `flag_order` below (#4744).
+                    static const char flag_order[] = "#0+ -'";
+                    uint64_t flag_offsets[6] = { 0 };
+                    bool flag_seen[6] = { false };
                     while (at < length && (bytes[at] == '-' || bytes[at] == '+' || bytes[at] == ' ' || bytes[at] == '#' ||
                                            bytes[at] == '0' || bytes[at] == '\''))
                     {
+                        for (uint32_t f = 0; f < 6; f += 1)
+                        {
+                            if (bytes[at] == (uint8_t)flag_order[f] && !flag_seen[f])
+                            {
+                                flag_seen[f] = true;
+                                flag_offsets[f] = at;
+                            }
+                        }
                         at += 1;
                     }
                     bool width_argument = false;
@@ -13374,6 +13650,59 @@ static void check_common_format(const Parser* parser, Preprocessor* pp, const Ch
                             break;
                         }
                         continue;
+                    }
+                    // Clang's flag, width and precision validity (#4744), in its check order: width, precision,
+                    // then `'`, `0`, `+`, ` `, `#`, `-`, and the two ignored-flag notes. `%` and `%m` are exempt.
+                    if (conversion != '%' && conversion != 'm')
+                    {
+                        const bool width_used = conversion == 'n' &&
+                                                (width_argument || (width_offset < length && bytes[width_offset] >= '0' && bytes[width_offset] <= '9'));
+                        const bool precision_used = (conversion == 'c' || conversion == 'C' || conversion == 'p' || conversion == 'n') &&
+                                                    precision_offset < length && bytes[precision_offset] == '.' && precision_offset + 1 < length &&
+                                                    (bytes[precision_offset + 1] == '*' || (bytes[precision_offset + 1] >= '0' && bytes[precision_offset + 1] <= '9'));
+                        if (width_used)
+                        {
+                            check_common_format_report_reference(parser, pp, input, format_token, format_use, width_offset, &order, CHECK_WARNING_ID_FORMAT,
+                                                                 "field width used with 'n' conversion specifier, resulting in undefined behavior", scratch);
+                        }
+                        if (precision_used)
+                        {
+                            const char* message = check_warning_text(scratch, "precision used with '%c' conversion specifier, resulting in undefined behavior", conversion);
+                            check_common_format_report_reference(parser, pp, input, format_token, format_use, precision_offset, &order, CHECK_WARNING_ID_FORMAT, message, scratch);
+                        }
+                        const bool bad_flags[6] = {
+                            flag_seen[0] && !(conversion == 'o' || conversion == 'x' || conversion == 'X' || conversion == 'b' || conversion == 'B' ||
+                                              conversion_float),
+                            flag_seen[1] && (conversion == 'c' || conversion == 'C' || conversion == 's' || conversion == 'S' || conversion == 'p' ||
+                                             conversion == 'n'),
+                            flag_seen[2] && !(conversion == 'd' || conversion == 'i' || conversion_float),
+                            flag_seen[3] && !(conversion == 'd' || conversion == 'i' || conversion_float),
+                            flag_seen[4] && conversion == 'n',
+                            flag_seen[5] && !(conversion == 'd' || conversion == 'i' || conversion == 'u' || conversion == 'f' || conversion == 'F' ||
+                                              conversion == 'g' || conversion == 'G'),
+                        };
+                        const uint32_t bad_order[6] = { 5, 1, 2, 3, 0, 4 };
+                        for (uint32_t f = 0; f < 6; f += 1)
+                        {
+                            const uint32_t flag = bad_order[f];
+                            if (bad_flags[flag])
+                            {
+                                const char* message = check_warning_text(scratch, "flag '%c' results in undefined behavior with '%c' conversion specifier",
+                                                                         flag_order[flag], conversion);
+                                check_common_format_report_reference(parser, pp, input, format_token, format_use, flag_offsets[flag], &order,
+                                                                     CHECK_WARNING_ID_FORMAT, message, scratch);
+                            }
+                        }
+                        if (flag_seen[3] && flag_seen[2])
+                        {
+                            check_common_format_report_reference(parser, pp, input, format_token, format_use, flag_offsets[3], &order, CHECK_WARNING_ID_FORMAT,
+                                                                 "flag ' ' is ignored when flag '+' is present", scratch);
+                        }
+                        if (flag_seen[1] && flag_seen[4])
+                        {
+                            check_common_format_report_reference(parser, pp, input, format_token, format_use, flag_offsets[1], &order, CHECK_WARNING_ID_FORMAT,
+                                                                 "flag '0' is ignored when flag '-' is present", scratch);
+                        }
                     }
                     positional_seen |= value_positioned || width_positioned || precision_positioned;
                     plain_seen |= (width_argument && !width_positioned) || (precision_argument && !precision_positioned);
@@ -13677,7 +14006,7 @@ static void check_common_format(const Parser* parser, Preprocessor* pp, const Ch
                         if (!accepted)
                         {
                             check_common_format_report_type(parser, pp, input, stream, types, spell, graph, offset, value_index, format_token,
-                                                            parameter_match != NULL ? (uint32_t)percent + 1 : 0, expected, false, &order, scratch);
+                                                            (parameter_match != NULL || object_token != BUSTER_CHECK_NONE) ? (uint32_t)percent + 1 : 0, expected, false, &order, scratch);
                         }
                         else if (conversion == 'c' && type_unqualified(type_strip_aligned(types, type)) == BUSTER_TYPE_BOOL)
                         {
@@ -13706,7 +14035,7 @@ static void check_common_format(const Parser* parser, Preprocessor* pp, const Ch
                         {
                             const uint32_t last_node = count > first_argument ? graph->argument_nodes[offset + count - 1] : BUSTER_CHECK_NONE;
                             const uint32_t order_token = last_node < graph->count ? graph->tokens[last_node] : format_token;
-                            if (parameter_match != NULL)
+                            if (parameter_match != NULL || object_token != BUSTER_CHECK_NONE)
                             {
                                 const uint32_t use_token = graph->tokens[leaf];
                                 check_common_format_matches_emit(parser, pp, input, use_token, 0, CHECK_WARNING_ID_FORMAT_INSUFFICIENT_ARGS,
