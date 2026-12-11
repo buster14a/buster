@@ -551,6 +551,10 @@ struct CTapeRequest
     // The plain unit's (#4733): the default warnings the command can't print, the full pipeline's own verdict for each
     // (BUSTER_C_TAPE_QUIET_*); a leave for those alone is no leave.
     uint32_t quiet_families;
+    // SOURCE_DATE_EPOCH (#4251): set (nonzero), its seconds, which __DATE__ and __TIME__ spell in UTC as clang's do; the
+    // driver checked it as the preprocessor does (check_driver_tape_epoch). Unset, they spell the time of day, local.
+    uint8_t source_date_epoch_set;
+    int64_t source_date_epoch;
     // Already-preprocessed input (#4251, a `.i` by suffix, never `-x c`'s): no predefines, command-line macros or
     // forced includes reach the front, no builtin macro is registered and no directive but a line marker, `#line`
     // and `#pragma` is taken, as the full pipeline keeps a preprocessed unit's macro names as identifiers. The

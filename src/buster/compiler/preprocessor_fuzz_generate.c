@@ -255,28 +255,28 @@ static void preprocessor_fuzz_generator_boundaries(PreprocessorFuzzGenerator* ge
 {
     static const String8 gaps[] =
     {
-        BUSTER_PPF_GENERATOR_TEXT(" "),
-        BUSTER_PPF_GENERATOR_TEXT("/**/"),
-        BUSTER_PPF_GENERATOR_TEXT(" \\\n"),
-        BUSTER_PPF_GENERATOR_TEXT("\\\n/**/"),
-        BUSTER_PPF_GENERATOR_TEXT("/**/\\\n"),
-        BUSTER_PPF_GENERATOR_TEXT("\t/*\n*/"),
+        BUSTER_S8_INIT(" "),
+        BUSTER_S8_INIT("/**/"),
+        BUSTER_S8_INIT(" \\\n"),
+        BUSTER_S8_INIT("\\\n/**/"),
+        BUSTER_S8_INIT("/**/\\\n"),
+        BUSTER_S8_INIT("\t/*\n*/"),
     };
     static const String8 tokens[] =
     {
-        BUSTER_PPF_GENERATOR_TEXT("#"),
-        BUSTER_PPF_GENERATOR_TEXT("define"),
-        BUSTER_PPF_GENERATOR_TEXT("@f"),
-        BUSTER_PPF_GENERATOR_TEXT("("),
-        BUSTER_PPF_GENERATOR_TEXT("@a"),
-        BUSTER_PPF_GENERATOR_TEXT(","),
-        BUSTER_PPF_GENERATOR_TEXT("@b"),
-        BUSTER_PPF_GENERATOR_TEXT(")"),
-        BUSTER_PPF_GENERATOR_TEXT("@a"),
-        BUSTER_PPF_GENERATOR_TEXT("+"),
-        BUSTER_PPF_GENERATOR_TEXT("("),
-        BUSTER_PPF_GENERATOR_TEXT("@b"),
-        BUSTER_PPF_GENERATOR_TEXT(")"),
+        BUSTER_S8_INIT("#"),
+        BUSTER_S8_INIT("define"),
+        BUSTER_S8_INIT("@f"),
+        BUSTER_S8_INIT("("),
+        BUSTER_S8_INIT("@a"),
+        BUSTER_S8_INIT(","),
+        BUSTER_S8_INIT("@b"),
+        BUSTER_S8_INIT(")"),
+        BUSTER_S8_INIT("@a"),
+        BUSTER_S8_INIT("+"),
+        BUSTER_S8_INIT("("),
+        BUSTER_S8_INIT("@b"),
+        BUSTER_S8_INIT(")"),
     };
     const uint32_t token_count = sizeof(tokens) / sizeof(tokens[0]);
     const uint32_t gap_count = sizeof(gaps) / sizeof(gaps[0]);
@@ -317,19 +317,19 @@ static void preprocessor_fuzz_generator_arithmetic(PreprocessorFuzzGenerator* ge
     // Each expression controls both a true and a false predicate, with different output tokens in either arm.
     static const String8 expressions[BUSTER_PPF_ARITHMETIC_COUNT] =
     {
-        BUSTER_PPF_GENERATOR_TEXT("+$0"),
-        BUSTER_PPF_GENERATOR_TEXT("-$0"),
-        BUSTER_PPF_GENERATOR_TEXT("~$0"),
-        BUSTER_PPF_GENERATOR_TEXT("$0 * $1"),
-        BUSTER_PPF_GENERATOR_TEXT("(32 + $0) / $1"),
-        BUSTER_PPF_GENERATOR_TEXT("($0 * 32 + $1) % 32"),
-        BUSTER_PPF_GENERATOR_TEXT("$0 + $1"),
-        BUSTER_PPF_GENERATOR_TEXT("$0 - 32"),
-        BUSTER_PPF_GENERATOR_TEXT("$0 << 1"),
-        BUSTER_PPF_GENERATOR_TEXT("($0 << 2) >> 1"),
-        BUSTER_PPF_GENERATOR_TEXT("(32 | $0) & 31"),
-        BUSTER_PPF_GENERATOR_TEXT("$0 ^ 32"),
-        BUSTER_PPF_GENERATOR_TEXT("$0 | 32"),
+        BUSTER_S8_INIT("+$0"),
+        BUSTER_S8_INIT("-$0"),
+        BUSTER_S8_INIT("~$0"),
+        BUSTER_S8_INIT("$0 * $1"),
+        BUSTER_S8_INIT("(32 + $0) / $1"),
+        BUSTER_S8_INIT("($0 * 32 + $1) % 32"),
+        BUSTER_S8_INIT("$0 + $1"),
+        BUSTER_S8_INIT("$0 - 32"),
+        BUSTER_S8_INIT("$0 << 1"),
+        BUSTER_S8_INIT("($0 << 2) >> 1"),
+        BUSTER_S8_INIT("(32 | $0) & 31"),
+        BUSTER_S8_INIT("$0 ^ 32"),
+        BUSTER_S8_INIT("$0 | 32"),
     };
     const int64_t a = generator->numbers[0];
     const int64_t b = generator->numbers[1];

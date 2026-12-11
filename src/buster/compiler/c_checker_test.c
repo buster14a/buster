@@ -4596,6 +4596,12 @@ static int run_checker_tests(int argc, char** argv)
     // SOURCE_DATE_EPOCH fixed where it isn't set, so that the compilers' runs it compares with can be kept
     // (oracle_epoch_begin, oracle_cache.c).
     const bool epoch = oracle_epoch_begin();
+    // The suite's -c runs are held to the full pipeline's routes byte for byte (the shared preparation's object, the
+    // attested and syntax-off twins): the tape path, a plain -c's first (#3820), is held off while it runs, as the
+    // lanes, units and driver suites hold it. The epoch above held it off until the path took SOURCE_DATE_EPOCH (#4251).
+    const char* const outer_no_tape = getenv("BUSTER_NO_TAPE");
+    char* const restored_no_tape = outer_no_tape != NULL ? strdup(outer_no_tape) : NULL;
+    setenv("BUSTER_NO_TAPE", "1", 1);
     CheckTest test = {
         .random = 133
     };
@@ -5393,6 +5399,15 @@ static int run_checker_tests(int argc, char** argv)
     printf("test-checker: %" PRIu64 " checks, %" PRIu64 " failures\n", test.checks, test.failures);
     const int returned = test.failures != 0;
     check_test_part.test = 0;
+    if (restored_no_tape != NULL)
+    {
+        setenv("BUSTER_NO_TAPE", restored_no_tape, 1);
+    }
+    else
+    {
+        unsetenv("BUSTER_NO_TAPE");
+    }
+    free(restored_no_tape);
     oracle_epoch_end(epoch);
     return returned;
 }
