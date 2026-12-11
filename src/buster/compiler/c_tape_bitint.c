@@ -239,27 +239,27 @@ static __attribute__((noinline, cold)) void tape_cc_convert_bitint(TapeCC* cc, T
 // A call's argument of or for a _BitInt (#4252: c_check_builtin_bits_test.c's rotations of each width): for a
 // _BitInt's parameter (or a variadic one), the value converted to its type and passed as its container's value
 // (tape_bitint_out: a long's or an unsigned long's register to 64 bits, an __int128's two registers past them, as
-// clang passes it), `from`, `to` and `to_type` made the container's; a _BitInt for another type's parameter converted to
-// that type. Any other leaves at the argument's refusal.
-static __attribute__((noinline, cold)) void tape_cc_bitint_argument(TapeCC* cc, TapeValue* v, uint32_t* from, uint32_t* to, uint32_t* to_type)
+// clang passes it), whose type is the parameter's type returned; a _BitInt for another type's parameter converted to
+// that type. Any other leaves at the argument's refusal. (The caller makes its classes again from the types: the
+// call's loop keeps its own in registers, none of their addresses taken.)
+static __attribute__((noinline, cold)) uint32_t tape_cc_bitint_argument(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to, uint32_t to_type)
 {
     const uint32_t integers = BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BITINT);
-    if (*to == TAPE_CLASS_BITINT && tape_class_in(*from, integers))
+    uint32_t type = to_type;
+    if (to == TAPE_CLASS_BITINT && tape_class_in(from, integers))
     {
-        if (BUSTER_TAPE_TYPES_DIFFER(v->type, *to_type))
+        if (BUSTER_TAPE_TYPES_DIFFER(v->type, to_type))
         {
-            tape_cc_convert(cc, v, *from, *to_type);
+            tape_cc_convert(cc, v, from, to_type);
         }
         tape_bitint_out(cc, v);
-        *to_type = v->type;
-        *to = tape_cc_class(cc, v->type);
-        *from = *to;
+        type = v->type;
     }
-    else if (*to != TAPE_CLASS_BITINT && tape_class_in(*to, BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_WIDE128))
+    else if (to != TAPE_CLASS_BITINT && tape_class_in(to, BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_WIDE128))
     {
-        tape_cc_convert(cc, v, *from, *to_type);
-        *from = *to;
+        tape_cc_convert(cc, v, from, to_type);
     }
+    return type;
 }
 
 static void tape_cc_wide_result(TapeCC* cc, TapeValue* callee, uint32_t result_type);

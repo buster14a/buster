@@ -2897,7 +2897,9 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
             // (A _BitInt's: its container's value, c_tape_bitint.c, #4252; past 64 bits placed as tape_cc_bitint_wide_place
             // places it.)
             const bool wide_parameter = to == TAPE_CLASS_BITINT && tape_bitint_width(cc, to_type) > 64u;
-            tape_cc_bitint_argument(cc, v, &from, &to, &to_type);
+            to_type = tape_cc_bitint_argument(cc, v, from, to, to_type);
+            to = tape_cc_class(cc, to_type);
+            from = tape_cc_class(cc, v->type);
             bitint_wide = wide_parameter && tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE128);
         }
         if (__builtin_expect(bitint_wide, 0))
