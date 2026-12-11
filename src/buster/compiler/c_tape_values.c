@@ -451,6 +451,27 @@ static inline int64_t tape_double_imm(double value)
     return bits;
 }
 
+// A floating constant of class `cls` as a float (#4252): its double narrowed, but a float's NaN (`cls` F32) by its bits
+// as they are, so that a signaling one (__builtin_nansf's, kept as the double that widens it) stays signaling, as
+// clang's float is. A double's NaN a conversion narrows is quieted, as clang's APFloat converts one.
+static inline float tape_imm_float(uint32_t cls, int64_t bits)
+{
+    const double value = tape_imm_double(bits);
+    const uint64_t raw = (uint64_t)bits;
+    const uint32_t significand = (uint32_t)(raw >> 29) & UINT32_C(0x7fffff);
+    const uint32_t kept = ((uint32_t)(raw >> 32) & UINT32_C(0x80000000)) | UINT32_C(0x7f800000) | (significand != 0 ? significand : UINT32_C(0x400000));
+    float nan = 0;
+    memcpy(&nan, &kept, sizeof(nan));
+    return cls == TAPE_CLASS_F32 && value != value ? nan : (float)value;
+}
+
+// A float's constant converted to a double (#4252): a NaN quieted, as clang's APFloat converts a signaling one.
+static inline int64_t tape_imm_quiet(int64_t bits)
+{
+    const double value = tape_imm_double(bits);
+    return value != value ? (int64_t)((uint64_t)bits | (UINT64_C(1) << 51)) : bits;
+}
+
 // Whether a floating constant truncates to an integer of the class without the host's conversion being undefined (#4297):
 // a NaN, an infinity or a value past the target's range is left to the full pipeline. The bounds are exact in a double:
 // 2^63 and 2^64 are representable, and no double lies between -2^63 - 1 and -2^63, so the signed low bound is -2^63
@@ -1912,7 +1933,7 @@ static void tape_cc_to_xmm(TapeCC* cc, TapeValue* v, uint32_t cls)
             const uint32_t reg = tape_cc_xmm_alloc(cc);
             if (cls == TAPE_CLASS_F32)
             {
-                const float narrow = (float)tape_imm_double(v->imm);
+                const float narrow = tape_imm_float(cls, v->imm);
                 uint32_t bits;
                 memcpy(&bits, &narrow, 4);
                 if (bits == 0)
@@ -2646,7 +2667,8 @@ static __attribute__((noinline)) void tape_cc_convert_float(TapeCC* cc, TapeValu
     {
         if (from_float && to_float)
         {
-            v->imm = to == TAPE_CLASS_F32 ? tape_double_imm((double)(float)tape_imm_double(v->imm)) : v->imm;
+            // (A conversion to its own class keeps the constant: a float's signaling NaN too, #4252.)
+            v->imm = from == to ? v->imm : (to == TAPE_CLASS_F32 ? tape_double_imm((double)(float)tape_imm_double(v->imm)) : tape_imm_quiet(v->imm));
         }
         else if (to_float)
         {
@@ -3135,7 +3157,7 @@ static void tape_cc_store_classes(TapeCC* cc, TapeValue* target, TapeValue* valu
             {
                 if (to == TAPE_CLASS_F32)
                 {
-                    const float narrow = (float)tape_imm_double(value->imm);
+                    const float narrow = tape_imm_float(tape_cc_class(cc, value->type), value->imm);
                     int32_t bits;
                     memcpy(&bits, &narrow, 4);
                     tape_x_mov_mi(cc, target, bits, 4);

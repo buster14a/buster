@@ -5004,7 +5004,7 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
             // Folded where clang folds it: its argument a string literal whose bytes are a payload (#4209). Another
             // pointer is a call of nan, nanf or nanl at run time, which the paths behind this one make. A signaling
             // one's (#4252: c_check_fp_actions_test.c's) has the quiet bit clear, and a zero payload is the bit below
-            // it, as clang's (APFloat's getSNaN); a float's is no double's the path keeps (its narrowing quiets it).
+            // it, as clang's (APFloat's getSNaN); a float's is kept as the double that widens its bits (tape_imm_float).
             const bool signaling = builtin == TAPE_BUILTIN_NANS || builtin == TAPE_BUILTIN_NANSL || builtin == TAPE_BUILTIN_NANSF;
             const bool literal = argc == 1u && tape_cc_string_literal(cc, args);
             const uint8_t* const text = literal ? cc->compiled->sections[TAPE_SECTION_STRINGS].bytes + args[0].disp : NULL;
@@ -5025,10 +5025,6 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
             {
                 tape_cc_bail(cc, "a NaN builtin whose payload string clang doesn't read: a call at run time");
             }
-            else if (builtin == TAPE_BUILTIN_NANSF)
-            {
-                tape_cc_bail(cc, "a float's signaling NaN, which the path's constants don't keep");
-            }
             if (builtin == TAPE_BUILTIN_NANL || builtin == TAPE_BUILTIN_NANSL)
             {
                 // The x87 significand: its integer bit, the quiet bit below it, the payload below that.
@@ -5043,13 +5039,14 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
                 memcpy(&value, bytes, sizeof(value));
                 result = (TapeValue){ .type = BUSTER_TAPE_T_LDOUBLE, .kind = TAPE_VALUE_IMM, .imm = tape_cc_f80_constant(cc, value) };
             }
-            else if (builtin == TAPE_BUILTIN_NANF)
+            else if (builtin == TAPE_BUILTIN_NANF || builtin == TAPE_BUILTIN_NANSF)
             {
-                // (A float's NaN widened to a double keeps its payload, and narrowed again gives these bits back.)
-                const uint32_t bits = UINT32_C(0x7fc00000) | (uint32_t)(payload & ((UINT64_C(1) << 22) - 1u));
-                float value = 0;
-                memcpy(&value, &bits, sizeof(value));
-                result = (TapeValue){ .type = BUSTER_TAPE_T_FLOAT, .kind = TAPE_VALUE_IMM, .imm = tape_double_imm((double)value) };
+                // A float's NaN, kept as the double that widens its bits as they are (a signaling one too, whose
+                // hardware widening would quiet it), which tape_imm_float narrows back to these bits.
+                const uint64_t low = payload & ((UINT64_C(1) << 22) - 1u);
+                const uint64_t significand = signaling ? (low != 0 ? low : UINT64_C(1) << 21) : (UINT64_C(1) << 22) | low;
+                const int64_t bits = (int64_t)(UINT64_C(0x7ff0000000000000) | (significand << 29));
+                result = (TapeValue){ .type = BUSTER_TAPE_T_FLOAT, .kind = TAPE_VALUE_IMM, .imm = bits };
             }
             else
             {

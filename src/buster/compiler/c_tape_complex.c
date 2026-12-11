@@ -174,7 +174,7 @@ static void tape_cc_complex_store_part(TapeCC* cc, int32_t slot, TapeValue* part
             const TapeValue dst = { .type = to_type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
             if (to_real == TAPE_CLASS_F32)
             {
-                const float narrow = (float)tape_imm_double(part->imm);
+                const float narrow = tape_imm_float(tape_cc_class(cc, part->type), part->imm);
                 int32_t bits;
                 memcpy(&bits, &narrow, 4);
                 tape_x_mov_mi(cc, &dst, bits, 4);

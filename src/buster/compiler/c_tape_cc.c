@@ -922,7 +922,7 @@ static __attribute__((noinline, cold)) void tape_cc_f128_static(TapeCC* cc, Tape
         }
         else if (to == TAPE_CLASS_F32)
         {
-            const float narrow = (float)tape_imm_double(v->imm);
+            const float narrow = tape_imm_float(tape_cc_class(cc, v->type), v->imm);
             memcpy(bytes + offset, &narrow, 4);
         }
         else
@@ -1136,7 +1136,7 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
             }
             else if (real_cls == TAPE_CLASS_F32)
             {
-                const float narrow = (float)tape_imm_double(v.imm);
+                const float narrow = tape_imm_float(tape_cc_class(cc, v.type), v.imm);
                 memcpy(bytes + offset, &narrow, 4);
             }
             else
@@ -1164,7 +1164,7 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
             }
             else if (to == TAPE_CLASS_F32)
             {
-                const float narrow = (float)tape_imm_double(v.imm);
+                const float narrow = tape_imm_float(tape_cc_class(cc, v.type), v.imm);
                 memcpy(bytes + offset, &narrow, 4);
             }
             else

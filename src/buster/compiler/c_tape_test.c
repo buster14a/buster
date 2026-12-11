@@ -12383,8 +12383,7 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
           "__attribute__((naked)) void f(void) { __asm__(\"\" : : \"r\"(5)); __asm__(\"ret\"); }\n", "a naked function's asm operand that isn't an integer constant" },
         // A naked function's operands of symbols (#4252, c_tape_debug_test.c's probe): the path takes those clang addresses
         // PC-relative, by the template's PC-relative fields alone; the others leave.
-        { "a float's signaling NaN, which narrowing a double's constant would quiet", "-march=x86-64-v4", true, "float f(void) { return __builtin_nansf(\"\"); }\n",
-          "a float's signaling NaN, which the path's constants don't keep" },
+        { "a float's signaling NaN, kept as the double that widens its bits", "-march=x86-64-v4", true, "float f(void) { return __builtin_nansf(\"\"); }\n", NULL },
         { "an object in a section of zeros with a nonzero initializer (clang's error)", "-march=x86-64-v4", true,
           "static __attribute__((section(\".bss.ones\"))) int one = 1;\nint *f(void) { return &one; }\n", "an initialized object in a section of zeros" },
         { "an object in a section of zeros with a zero's initializer that isn't a zero's token", "-march=x86-64-v4", true,
@@ -13056,6 +13055,8 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
         { "inline assembly's 32- and 64-byte vector operands in YMM and ZMM registers", "tests/tape/selfhost/asm-wide-vectors.c", 1,
           INT64_C(-9215842128122540116) },
         { "the same of another seed", "tests/tape/selfhost/asm-wide-vectors.c", -7, INT64_C(-8440165354922650547) },
+        { "a float's signaling NaNs kept signaling, and quieted by a conversion as clang's", "tests/tape/selfhost/float-snan.c", 1, INT64_C(7087669206729637738) },
+        { "the same of another seed", "tests/tape/selfhost/float-snan.c", -7, INT64_C(-1980119196842242206) },
         { "the intrinsic headers' narrowing conversions, a conversion to fewer than 16 bytes widened by a shuffle with its zero",
           "tests/tape/selfhost/narrowing.c", 1, INT64_C(-336049520587696292) },
         { "the same of another seed", "tests/tape/selfhost/narrowing.c", -7, INT64_C(5008844954086590894) },
