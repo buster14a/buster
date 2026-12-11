@@ -1759,7 +1759,17 @@ static bool check_program_select_shared(CheckProgramSelection* result, const Che
         symbol_pragmas = input->symbol_pragmas->records[i].after_use;
     }
     // A unit with a vector wider than 128 bits too, whose direct calls take the AVX calling-convention check (#2367).
-    const bool eager_needed = full->attribute_keys != 0 || (full->stream != 0 && full->stream->x86_count != 0) || late || symbol_pragmas ||
+    // And a unit with a feature turned off by -mno-sse2, -mno-sse or -mno-80387 (#4744), whose SSE register and
+    // long double errors read each function's emission the same way.
+    const Preprocessor* fp_pp = full->parser != NULL ? full->parser->preprocessor : NULL;
+    bool plain_fp = false;
+    for (uint32_t f = 0; fp_pp != NULL && f < fp_pp->options.predefines.feature_count; f += 1)
+    {
+        const uint32_t feature = fp_pp->options.predefines.features[f] >> 1;
+        plain_fp = plain_fp || ((fp_pp->options.predefines.features[f] & 1) == 0 &&
+                                (feature == PREDEFINES_FEATURE_SSE || feature == PREDEFINES_FEATURE_SSE2 || feature == PREDEFINES_FEATURE_X87));
+    }
+    const bool eager_needed = full->attribute_keys != 0 || (full->stream != 0 && full->stream->x86_count != 0) || late || symbol_pragmas || plain_fp ||
                               full->weak_late_count != 0 || (input != NULL && input->private_visibility != NULL) || check_program_abi_late(full, data) ||
                               (full->types != 0 && check_target_feature_abi_unit(full->types));
     const uint32_t reference_capacity = valid ? (uint32_t)references64 : 0;

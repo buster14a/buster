@@ -3,6 +3,105 @@
 //
 // Independent CLI fixtures for #1125's default-deny boundary, not generated from the admission tables. Included by
 // c_check_hardening_driver_test.c after its command helper; its source and output sentinels belong to that caller.
+//
+// #4744's -mno-sse2 / -mno-80387 rows (check_test_driver_no_sse2_80387 below) sit here because they are the
+// driver's option contracts: clang refuses a double register result where SSE2 is disabled and long double uses
+// where x87 is, on the tape route and the full pipeline alike, and neither on an integer-only unit.
+
+// One -mno-sse2 / -mno-80387 row (#4744): `error` null where clang accepts (status 0, an object written), else
+// status 1, that diagnostic, and the sentinel output preserved. `action` is the admission helper's (0 a plain -c,
+// whose tape route `scalar` false takes and scalar true leaves; 2 a link; 3 -fsyntax-only).
+static void check_test_driver_no_sse2_case(CheckTest* test, const char* executable, const char* output, const char* saved, const char* sentinel, const char* file,
+                                           const char* const* options, uint32_t option_count, const char* error, bool scalar, uint32_t action)
+{
+    unlink(output);
+    const bool prepared = parse_test_write(output, sentinel, strlen(sentinel));
+    char* text = NULL;
+    const int status = check_test_driver_hardening_command(executable, file, output, action, scalar, false, options, option_count, &text);
+    const bool preserved = error == NULL ? access(output, F_OK) == 0 : check_test_driver_same_files(saved, output);
+    char label[384];
+    snprintf(label, sizeof(label), "%s %s scalar=%u action=%u", file, error != NULL ? error : "accepted", scalar, action);
+    check_test_expect(test,
+                      prepared && status == (error != NULL ? 1 : 0) && preserved && (error == NULL || (text != NULL && strstr(text, error) != NULL)), label);
+    free(text);
+}
+
+// -mno-sse2 and -mno-80387 (#4744), against clang 23's matrix: a double result (and a float result, a double
+// local, an integer unit) under -mno-sse2 at -c and at a link, silent at -fsyntax-only; a long double result and
+// use under -mno-80387; the last -m flag of a pair wins, and no -march overrides a disabling one in either order.
+static void check_test_driver_no_sse2_80387(CheckTest* test, const char* executable, const char* directory, const char* integer, const char* output, const char* saved,
+                                            const char* sentinel)
+{
+    static const char dblret_text[] = "double f(void) { return 1.0; }\n";
+    static const char dblmain_text[] = "double f(void) { return 1.0; }\nint main(void) { return f() != 1.0; }\n";
+    static const char fltret_text[] = "float f(void) { return 1.0f; }\n";
+    static const char dbllocal_text[] = "int f(void) { double x = 1.0; return x != 0; }\n";
+    static const char lduse_text[] = "long double g;\nlong double f(void) { return g; }\n";
+    static const char ldmain_text[] = "long double g;\nint main(void) { return g != 0; }\n";
+    const char* const no_sse2[] = { "-mno-sse2" };
+    const char* const no_80387[] = { "-mno-80387" };
+    const char* const sse2_on_then_off[] = { "-msse2", "-mno-sse2" };
+    const char* const sse2_off_then_on[] = { "-mno-sse2", "-msse2" };
+    const char* const sse2_march[] = { "-mno-sse2", "-march=x86-64" };
+    const char* const march_sse2[] = { "-march=x86-64", "-mno-sse2" };
+    const char* const x87_on_then_off[] = { "-m80387", "-mno-80387" };
+    const char* const x87_off_then_on[] = { "-mno-80387", "-m80387" };
+    const char* const x87_march[] = { "-mno-80387", "-march=x86-64" };
+    const char* const both_off[] = { "-mno-sse2", "-mno-80387" };
+    char dblret[256];
+    char dblmain[256];
+    char fltret[256];
+    char dbllocal[256];
+    char lduse[256];
+    char ldmain[256];
+    snprintf(dblret, sizeof(dblret), "%s/mno-sse2-dblret.c", directory);
+    snprintf(dblmain, sizeof(dblmain), "%s/mno-sse2-dblmain.c", directory);
+    snprintf(fltret, sizeof(fltret), "%s/mno-sse2-fltret.c", directory);
+    snprintf(dbllocal, sizeof(dbllocal), "%s/mno-sse2-dbllocal.c", directory);
+    snprintf(lduse, sizeof(lduse), "%s/mno-80387-lduse.c", directory);
+    snprintf(ldmain, sizeof(ldmain), "%s/mno-80387-ldmain.c", directory);
+    const bool written = parse_test_write(dblret, dblret_text, sizeof(dblret_text) - 1) && parse_test_write(dblmain, dblmain_text, sizeof(dblmain_text) - 1) &&
+                         parse_test_write(fltret, fltret_text, sizeof(fltret_text) - 1) && parse_test_write(dbllocal, dbllocal_text, sizeof(dbllocal_text) - 1) &&
+                         parse_test_write(lduse, lduse_text, sizeof(lduse_text) - 1) && parse_test_write(ldmain, ldmain_text, sizeof(ldmain_text) - 1);
+    check_test_expect(test, written, "-mno-sse2/-mno-80387 fixture sources are written");
+    if (written)
+    {
+        const char* const sse2_error = "SSE2 register return with SSE2 disabled";
+        const char* const ld_error = "'g' requires  'long double' type support";
+        // A double result: refused on the tape route (action 0, not scalar) and the full pipeline, at a link too;
+        // silent at -fsyntax-only, as at clang's code generation check.
+        check_test_driver_no_sse2_case(test, executable, output, saved, sentinel, dblret, no_sse2, 1, sse2_error, false, 0);
+        check_test_driver_no_sse2_case(test, executable, output, saved, sentinel, dblret, no_sse2, 1, sse2_error, true, 0);
+        check_test_driver_no_sse2_case(test, executable, output, saved, sentinel, dblret, no_sse2, 1, NULL, true, 3);
+        check_test_driver_no_sse2_case(test, executable, output, saved, sentinel, dblmain, no_sse2, 1, sse2_error, true, 2);
+        check_test_driver_no_sse2_case(test, executable, output, saved, sentinel, dblmain, no_sse2, 1, sse2_error, false, 2);
+        // Ordering: the last of the pair wins, and no -march re-enables what a disabling flag took, in either order.
+        check_test_driver_no_sse2_case(test, executable, output, saved, sentinel, dblret, sse2_on_then_off, 2, sse2_error, true, 0);
+        check_test_driver_no_sse2_case(test, executable, output, saved, sentinel, dblret, sse2_off_then_on, 2, NULL, true, 0);
+        check_test_driver_no_sse2_case(test, executable, output, saved, sentinel, dblret, sse2_march, 2, sse2_error, true, 0);
+        check_test_driver_no_sse2_case(test, executable, output, saved, sentinel, dblret, march_sse2, 2, sse2_error, true, 0);
+        // Controls clang accepts: an integer unit under either flag, a float result and a double local under
+        // -mno-sse2, and a double result with both SSE2 and x87 off.
+        check_test_driver_no_sse2_case(test, executable, output, saved, sentinel, integer, no_sse2, 1, NULL, false, 0);
+        check_test_driver_no_sse2_case(test, executable, output, saved, sentinel, integer, no_80387, 1, NULL, false, 0);
+        check_test_driver_no_sse2_case(test, executable, output, saved, sentinel, fltret, no_sse2, 1, NULL, true, 0);
+        check_test_driver_no_sse2_case(test, executable, output, saved, sentinel, dbllocal, no_sse2, 1, NULL, true, 0);
+        check_test_driver_no_sse2_case(test, executable, output, saved, sentinel, dblret, both_off, 2, NULL, true, 0);
+        // A long double use and result: refused on both routes and at a link, with the pair's last flag winning.
+        check_test_driver_no_sse2_case(test, executable, output, saved, sentinel, lduse, no_80387, 1, ld_error, false, 0);
+        check_test_driver_no_sse2_case(test, executable, output, saved, sentinel, lduse, no_80387, 1, ld_error, true, 0);
+        check_test_driver_no_sse2_case(test, executable, output, saved, sentinel, ldmain, no_80387, 1, ld_error, true, 2);
+        check_test_driver_no_sse2_case(test, executable, output, saved, sentinel, lduse, x87_on_then_off, 2, ld_error, true, 0);
+        check_test_driver_no_sse2_case(test, executable, output, saved, sentinel, lduse, x87_off_then_on, 2, NULL, true, 0);
+        check_test_driver_no_sse2_case(test, executable, output, saved, sentinel, lduse, x87_march, 2, ld_error, true, 0);
+    }
+    unlink(dblret);
+    unlink(dblmain);
+    unlink(fltret);
+    unlink(dbllocal);
+    unlink(lduse);
+    unlink(ldmain);
+}
 
 static void check_test_driver_option_admission(CheckTest* test, const char* executable, const char* directory, const char* source, const char* output, const char* saved, const char* reference, const char* sentinel)
 {
@@ -129,4 +228,5 @@ static void check_test_driver_option_admission(CheckTest* test, const char* exec
     const int preprocessing = check_test_driver_hardening_command(executable, source, output, 7, false, false, preprocessed, BUSTER_ARRAY_LENGTH(preprocessed), &text);
     check_test_expect(test, preprocessing == 0 && access(output, F_OK) == 0, "pure preprocessing retains its own option contract");
     free(text);
+    check_test_driver_no_sse2_80387(test, executable, directory, source, output, saved, sentinel);
 }

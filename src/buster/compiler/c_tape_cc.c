@@ -13648,6 +13648,22 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         tape_cc_bail(cc, "a function whose result's type the path doesn't return");
         return;
     }
+    // #4744's: a function whose signature the full pipeline refuses where the unit's features lack x87 (a long
+    // double) or lack SSE2 with x87 kept (a double in a register): the path leaves it, and the pipeline errors.
+    {
+        const uint32_t unit_features = tape_cc_target_unit(cc);
+        if ((unit_features & BUSTER_C_TAPE_FEATURE_X87) == 0 && tape_cc_signature_fp_register(cc, function, true))
+        {
+            tape_cc_bail(cc, "a function whose signature uses long double where x87 is disabled (-mno-80387)");
+            return;
+        }
+        if ((unit_features & BUSTER_C_TAPE_FEATURE_X87) != 0 && (unit_features & BUSTER_C_TAPE_FEATURE_SSE2) == 0 &&
+            tape_cc_signature_fp_register(cc, function, false))
+        {
+            tape_cc_bail(cc, "a function registering a double result or parameter where SSE2 is disabled (-mno-sse2)");
+            return;
+        }
+    }
     // Its place: aligned to 16, the gap filled with int3: one store of 16 bytes and a step over the gap, not a store and a
     // test of cc->cp a byte (the prologue's own writes already reach past cp + 16); -fpatchable-function-entry's nops
     // before its symbol after them (#4251). One aligned past 16 (#4252) fills its larger gap first.
