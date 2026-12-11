@@ -403,3 +403,8 @@ main-signature-everything	main-signature-errors.c	-	-std=c17 -fsyntax-only -DEVE
 main-signature-everything-gnu	main-signature-errors.c	-	-std=gnu17 -fsyntax-only -DEVERYTHING	the same in GNU's modes, whose return type note ranges the three tokens (#4752)
 main-signature-variadic	main-signature-errors.c	-	-std=c17 -fsyntax-only -DVARIADIC	the variadic warning precedes the first parameter's error (#4752)
 main-signature-pointer	main-signature-errors.c	-	-std=c17 -fsyntax-only	a pointer return type's range takes its * and the third parameter's error follows (#4752)
+va-arg-promotable	va-arg-promotable.c	-	-std=gnu23 -fsyntax-only	va_arg of a promotable type warns at the type, naming the promoted type (#4858)
+va-arg-promotable-suppressed	va-arg-promotable.c	-	-std=gnu23 -fsyntax-only -Wno-varargs	-Wno-varargs silences the promotable va_arg warnings
+va-arg-promotable-error	va-arg-promotable.c	-	-std=gnu23 -fsyntax-only -Werror=varargs	-Werror=varargs makes the promotable va_arg warnings errors
+va-arg-array	va-arg-array.c	-	-std=gnu23 -fsyntax-only	va_arg of an array type warns at the type (#4858)
+va-arg-array-suppressed	va-arg-array.c	-	-std=gnu23 -fsyntax-only -Wno-varargs	-Wno-varargs silences the array va_arg warnings

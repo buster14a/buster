@@ -305,6 +305,7 @@ struct CTapePiece
 #define BUSTER_C_TAPE_QUIET_INT_IN_BOOL_CONTEXT 0x8000u
 #define BUSTER_C_TAPE_QUIET_TAUTOLOGICAL_CONSTANT_COMPARE 0x10000u
 #define BUSTER_C_TAPE_QUIET_DEPRECATED_DECLARATIONS 0x20000u
+#define BUSTER_C_TAPE_QUIET_VARARGS 0x40000u
 
 // An asm statement's template assembled (#4247, CTapeRequest.assemble): its code's bytes, written to `bytes` (room for
 // `capacity`), and its references to the statement's asm goto labels, a 32-bit PC-relative field each at `offset` in

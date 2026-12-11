@@ -3606,9 +3606,19 @@ static void tape_cc_va_arg(TapeCC* cc, TapeValue* ap, uint32_t type)
     const bool in_xmm = cls == TAPE_CLASS_F64 || cls == TAPE_CLASS_F32;
     // What is passed in memory comes from the overflow area alone: a record of memory's class, a long double.
     const bool in_memory = cls == TAPE_CLASS_F80 || (cls == TAPE_CLASS_RECORD && cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].abi == BUSTER_TAPE_ABI_MEMORY);
+    const bool list = ap_class == TAPE_CLASS_PTR && (tape_cc_unqualified(ap->type) & ~BUSTER_TAPE_TYPE_BASE_QUALIFIERS) == BUSTER_TAPE_TYPE(TAPE_BASIC_VA_TAG) + 1u;
+    // Clang's -Wvarargs (#4858): a float, a _Bool, a small integer or an enumeration of one (their classes), or an
+    // array type. The path prints none: the unit leaves where the command turns it on, and stays where it turns it
+    // off (BUSTER_C_TAPE_QUIET_VARARGS).
+    const bool varargs = cls == TAPE_CLASS_F32 || cls == TAPE_CLASS_BOOL || cls == TAPE_CLASS_I8 || cls == TAPE_CLASS_U8 || cls == TAPE_CLASS_I16 ||
+                         cls == TAPE_CLASS_U16 || cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].kind == TAPE_TYPE_ARRAY;
+    if (list && varargs && tape_cc_type_complete(cc, type))
+    {
+        tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_VARARGS, "va_arg of a promotable or array type (-Wvarargs)");
+    }
     // (A pointer of another type is clang's error, #3820: a va_list, or a parameter of its type, decays to a pointer to
     // its one record.)
-    if (ap_class != TAPE_CLASS_PTR || (tape_cc_unqualified(ap->type) & ~BUSTER_TAPE_TYPE_BASE_QUALIFIERS) != BUSTER_TAPE_TYPE(TAPE_BASIC_VA_TAG) + 1u)
+    if (!list)
     {
         tape_cc_bail(cc, "va_arg of something that isn't a va_list");
     }

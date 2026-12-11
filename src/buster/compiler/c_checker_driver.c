@@ -18487,6 +18487,7 @@ static uint32_t check_driver_tape_quiet(const PPOptions* options)
         { BUSTER_C_TAPE_QUIET_TAUTOLOGICAL_CONSTANT_COMPARE, CHECK_WARNING_ID_TAUTOLOGICAL_CONSTANT_COMPARE },
         { BUSTER_C_TAPE_QUIET_DEPRECATED_DECLARATIONS, CHECK_WARNING_ID_DEPRECATED_DECLARATIONS },
         { BUSTER_C_TAPE_QUIET_C23_EXTENSIONS, CHECK_WARNING_ID_C23_ATTRIBUTES },
+        { BUSTER_C_TAPE_QUIET_VARARGS, CHECK_WARNING_ID_VARARGS },
     };
     uint32_t bits = 0;
     if (options->semantic_warning_option_count != 0 || options->suppress_warnings)

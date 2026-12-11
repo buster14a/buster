@@ -416,6 +416,8 @@ static const uint8_t node_census_warning_classes[CHECK_WARNING_ID_COUNT] = {
     [CHECK_WARNING_ID_BITWISE_CONDITIONAL_PARENTHESES] = NODE_CENSUS_WARNING_TESTED,
     [CHECK_WARNING_ID_KNR_PROMOTED_PARAMETER] = NODE_CENSUS_WARNING_OUTSIDE,
     [CHECK_WARNING_ID_BRACED_SCALAR_INIT] = NODE_CENSUS_WARNING_OUTSIDE,
+    // (Only at a va_arg node, which NODE_CENSUS_OPERATOR refuses, #4858.)
+    [CHECK_WARNING_ID_VARARGS] = NODE_CENSUS_WARNING_OUTSIDE,
 };
 
 // Which of the warnings the silence tests stand for the unit enables anywhere (check_common_enabled): the actions' warning

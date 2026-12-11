@@ -340,6 +340,9 @@ enum
     CHECK_WARNING_ID_KNR_PROMOTED_PARAMETER,
     // A scalar member or element of an aggregate initialized by one value in braces of its own (#4531).
     CHECK_WARNING_ID_BRACED_SCALAR_INIT,
+    // A va_arg whose type an argument is promoted from, or that is an array type (#4858):
+    // -Wvarargs, on by default. (Its ID past the ones other pull requests take.)
+    CHECK_WARNING_ID_VARARGS,
     CHECK_WARNING_ID_COUNT,
 };
 
@@ -752,6 +755,11 @@ typedef enum CheckWarningEventKind
     // A scalar sub-object's one value in braces of its own (#4531, clang's warn_braces_around_init), at its `{`, the
     // braces its range.
     CHECK_WARNING_EVENT_BRACED_SCALAR_INIT,
+    // A va_arg of a promotable type or of array type (#4858, check_warning_graph_varargs), at its type name's first
+    // token that isn't a qualifier, the type name its range: payload.first_type the requested type as written
+    // (qualifiers kept), payload.second_type a promotable one's promoted type, payload.name its typedef's spelling
+    // (or 0) and payload.data BUSTER_CHECK_VARARGS_EVENT_*.
+    CHECK_WARNING_EVENT_VARARGS,
     CHECK_WARNING_EVENT_KIND_COUNT,
 } CheckWarningEventKind;
 
@@ -792,6 +800,11 @@ typedef enum CheckWarningEventKind
 #define BUSTER_CHECK_UNUSED_EQUALITY 2u
 #define BUSTER_CHECK_UNUSED_INEQUALITY 3u
 #define BUSTER_CHECK_UNUSED_RELATIONAL 4u
+
+// CHECK_WARNING_EVENT_VARARGS's form (payload.data, #4858): a type arguments are promoted from (float to double,
+#define BUSTER_CHECK_VARARGS_EVENT_PROMOTABLE 0u
+// _Bool and the small integers and their enumerations to int), or an array type.
+#define BUSTER_CHECK_VARARGS_EVENT_ARRAY 1u
 
 // CHECK_WARNING_EVENT_BOOL_CONVERSION's retained fact (payload.data). Floating facts preserve the written literal
 // and its one unary sign; only the cold diagnostic consumer reads that literal again for its displayed value.

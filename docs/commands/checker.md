@@ -731,6 +731,18 @@ unused-warning fixtures also check exact scope-completion tokens.
   sugar for through an expression (a conditional's `VP`, a function's `U32 (*)(VP)`) prints its canonical type.
   `c_check_pointer_cast_driver_test.c` compares it with complete pinned-Clang output at each policy, both paths and
   one or three lanes.
+  A va_arg of a type arguments are promoted from (`float` to `double`; `_Bool`, `char` and the small integers and
+  their enumerations to `int`) or of array type is clang's `-Wvarargs` (#4858, `check_warning_graph_varargs`):
+  "second argument to 'va_arg' is of promotable type T; this va_arg has undefined behavior because arguments will be
+  promoted to P" and "... is of array type T; ... will never be compatible with array type", on by default, at the
+  type name's first token that isn't a qualifier with the type name its range, and none in an unevaluated operand
+  (a sizeof's, an alignof's, a typeof's, a _Generic's controlling expression). Differences left: a va_arg in code
+  clang's CFG leaves unreachable (a constant condition's arm, after a return) warns here, where clang is quiet,
+  and a va_arg only a constant reader builds (an array bound's) gives none. The tape path's plain unit leaves such a
+  unit where the command prints the warning (the tape quiet families, `BUSTER_C_TAPE_QUIET_VARARGS`);
+  a command under `-Wvarargs` or `-Werror=varargs` goes to the full pipeline before it, as the gate has them.
+  `tests/carets/va-arg-promotable.c` and `va-arg-array.c` compare both forms and their controls with complete
+  pinned-Clang output, suppressed under `-Wno-varargs` and as errors under `-Werror=varargs`.
   `c_check_unused_result_driver_test.c` (#1447) compares a discarded call's result warnings (`-Wunused-result`'s
   warn_unused_result and nodiscard, a return type's, pure's and const's, the builtin table's) with Clang's whole
   output at each warning policy, both paths and one or three lanes: their spellings and messages, macros, types,
