@@ -16801,6 +16801,233 @@ static void check_input_kr_definition_drop(CheckInputReader* reader, uint32_t to
     input->kr_diagnostic_count -= found < input->kr_diagnostic_count ? 1u : 0u;
 }
 
+// One written array parameter's bound (#4899), from its declarator segment [first, end): its bracket, if any,
+// with the bound unsized (empty) or a constant value; evaluable is false for a bound buster cannot read as one here.
+typedef struct CheckArrayParameterBound CheckArrayParameterBound;
+struct CheckArrayParameterBound
+{
+    bool bracket;
+    bool unsized;
+    bool is_static;
+    bool evaluable;
+    int64_t value;
+    uint32_t caret;
+    uint32_t name;
+    uint32_t typedef_token;
+    TypeId element;
+};
+
+static CheckArrayParameterBound check_input_array_parameter_segment(CheckInputReader* reader, uint32_t first, uint32_t end, TypeId adjusted)
+{
+    const Parser* parser = reader->parser;
+    CheckArrayParameterBound result = { .caret = first };
+    // The parameter's name: its declarator's identifier, an object of its own (an unnamed parameter has none).
+    for (uint32_t t = first; t < end; t += 1)
+    {
+        if (parser->tokens.kinds[t] == PARSE_KIND_IDENTIFIER && reader->declaration_kinds[t] == C_BINDING_OBJECT && reader->objects[t] == t + 1)
+        {
+            result.caret = t;
+            result.name = parser->tokens.names[t];
+            break;
+        }
+    }
+    result.element = adjusted != 0 ? type_element(reader->types, adjusted) : 0;
+    if (result.element == 0)
+    {
+        result.element = adjusted;
+    }
+    // The element type as written, if a typedef names it (for clang's '(aka ...)' form, #4899).
+    for (uint32_t t = first; t < end; t += 1)
+    {
+        if (reader->declaration_kinds[t] == C_BINDING_TYPEDEF)
+        {
+            result.typedef_token = t;
+            break;
+        }
+    }
+    // The segment's first bracket outside any group: a parenthesized declarator's (a pointer to an array, a
+    // function pointer's parameters) is no array parameter's bound.
+    uint32_t bracket = BUSTER_CHECK_NONE;
+    bool grouped = false;
+    uint32_t depth = 0;
+    for (uint32_t t = first; bracket == BUSTER_CHECK_NONE && t < end; t += 1)
+    {
+        const uint8_t kind = parser->tokens.kinds[t];
+        if (kind == PARSE_KIND_L_SQUARE && t + 1 < end && parser->tokens.kinds[t + 1] == PARSE_KIND_L_SQUARE)
+        {
+            t = parser->tree.parents[t];
+        }
+        else if (kind == PARSE_KIND_L_PAREN || kind == PARSE_KIND_L_BRACE)
+        {
+            grouped = grouped || depth == 0;
+            depth += 1;
+        }
+        else if ((kind == PARSE_KIND_R_PAREN || kind == PARSE_KIND_R_BRACE) && depth != 0)
+        {
+            depth -= 1;
+        }
+        else if (kind == PARSE_KIND_L_SQUARE && depth == 0 && !grouped)
+        {
+            bracket = t;
+        }
+    }
+    if (bracket == BUSTER_CHECK_NONE)
+    {
+        return result;
+    }
+    result.bracket = true;
+    if (result.name == 0)
+    {
+        result.caret = bracket;
+    }
+    const uint32_t close = parser->tree.parents[bracket];
+    uint32_t at = bracket + 1;
+    while (at < close && close < end)
+    {
+        const uint32_t qualifier = parser->tokens.names[at];
+        if (qualifier != C_NAME_STATIC && qualifier != C_NAME_CONST && qualifier != C_NAME_VOLATILE && qualifier != C_NAME_RESTRICT)
+        {
+            break;
+        }
+        result.is_static |= qualifier == C_NAME_STATIC;
+        at += 1;
+    }
+    if (at >= close)
+    {
+        result.unsized = true;
+        result.evaluable = true;
+    }
+    else
+    {
+        int64_t value = 0;
+        result.evaluable = close < end && check_input_constant(reader, at, close, &value) && value >= 0 && value < (INT64_C(1) << 30);
+        result.value = value;
+    }
+    return result;
+}
+
+// The parameter list of the declarator whose name is `declaration`: its '(' token, or BUSTER_CHECK_NONE where
+// the declaration has no parenthesized list there (a K&R definition's identifier list among them).
+static uint32_t check_input_array_parameter_open(CheckInputReader* reader, uint32_t declaration)
+{
+    const Parser* parser = reader->parser;
+    uint32_t result = BUSTER_CHECK_NONE;
+    if (declaration >= parser->tokens.count)
+    {
+        return result;
+    }
+    for (uint32_t t = declaration; result == BUSTER_CHECK_NONE && t < parser->tokens.count; t += 1)
+    {
+        const uint8_t kind = parser->tokens.kinds[t];
+        if (parser->tree.roles[t] == PARSE_ROLE_OPEN_FUNCTION)
+        {
+            result = t;
+        }
+        else if (kind == PARSE_KIND_SEMI || (kind == PARSE_KIND_L_BRACE && parser->tree.roles[t] == PARSE_ROLE_OPEN_BODY))
+        {
+            break;
+        }
+    }
+    return result;
+}
+
+// A compatible function redeclaration whose array parameters' written bounds differ from the earlier
+// declaration's (#4899, clang's -Warray-parameter): one warning per differing parameter.
+static void check_input_array_parameter_bounds(CheckInputReader* reader, uint32_t token, uint32_t previous)
+{
+    const Parser* parser = reader->parser;
+    if (token >= parser->tokens.count || previous >= parser->tokens.count || reader->declared_types[token] == 0 ||
+        reader->declared_types[previous] == 0 || parser->tokens.kinds == NULL || parser->tree.roles == NULL || parser->tree.parents == NULL)
+    {
+        return;
+    }
+    uint32_t current_open = check_input_array_parameter_open(reader, token);
+    uint32_t earlier_open = check_input_array_parameter_open(reader, previous);
+    if (current_open == BUSTER_CHECK_NONE || earlier_open == BUSTER_CHECK_NONE)
+    {
+        return;
+    }
+    uint32_t current_first = current_open + 1;
+    uint32_t earlier_first = earlier_open + 1;
+    const uint32_t current_close = parser->tree.parents[current_open];
+    const uint32_t earlier_close = parser->tree.parents[earlier_open];
+    // (void) and an empty list have no parameters to compare.
+    const bool current_void = current_first < current_close && parser->tokens.kinds[current_first] == PARSE_KIND_TYPE &&
+                              parser->tokens.names[current_first] == C_NAME_VOID;
+    const bool earlier_void = earlier_first < earlier_close && parser->tokens.kinds[earlier_first] == PARSE_KIND_TYPE &&
+                              parser->tokens.names[earlier_first] == C_NAME_VOID;
+    if (current_void || earlier_void)
+    {
+        return;
+    }
+    uint32_t current_count = 0;
+    uint32_t earlier_count = 0;
+    const TypeId* const current_parameters = type_parameters(reader->types, reader->declared_types[token], &current_count);
+    const TypeId* const earlier_parameters = type_parameters(reader->types, reader->declared_types[previous], &earlier_count);
+    uint32_t index = 0;
+    while (current_first < current_close && earlier_first < earlier_close)
+    {
+        // Each segment ends at its top-level comma (or the list's close).
+        uint32_t current_end = current_first;
+        uint32_t earlier_end = earlier_first;
+        uint32_t depth = 0;
+        for (; current_end < current_close; current_end += 1)
+        {
+            const uint8_t kind = parser->tokens.kinds[current_end];
+            depth += kind == PARSE_KIND_L_PAREN || kind == PARSE_KIND_L_SQUARE || kind == PARSE_KIND_L_BRACE;
+            depth -= kind == PARSE_KIND_R_PAREN || kind == PARSE_KIND_R_SQUARE || kind == PARSE_KIND_R_BRACE;
+            if (kind == PARSE_KIND_COMMA && depth == 0)
+            {
+                break;
+            }
+        }
+        depth = 0;
+        for (; earlier_end < earlier_close; earlier_end += 1)
+        {
+            const uint8_t kind = parser->tokens.kinds[earlier_end];
+            depth += kind == PARSE_KIND_L_PAREN || kind == PARSE_KIND_L_SQUARE || kind == PARSE_KIND_L_BRACE;
+            depth -= kind == PARSE_KIND_R_PAREN || kind == PARSE_KIND_R_SQUARE || kind == PARSE_KIND_R_BRACE;
+            if (kind == PARSE_KIND_COMMA && depth == 0)
+            {
+                break;
+            }
+        }
+        const CheckArrayParameterBound now = check_input_array_parameter_segment(reader, current_first, current_end,
+                                                                                 index < current_count ? current_parameters[index] : 0);
+        const CheckArrayParameterBound before = check_input_array_parameter_segment(reader, earlier_first, earlier_end,
+                                                                                    index < earlier_count ? earlier_parameters[index] : 0);
+        const bool differ = now.bracket && before.bracket && now.evaluable && before.evaluable &&
+                            (now.unsized != before.unsized || (!now.unsized && now.value != before.value));
+        if (differ)
+        {
+            const uint64_t now_code = now.unsized ? 0 : (uint64_t)now.value + 1;
+            const uint64_t before_code = before.unsized ? 0 : (uint64_t)before.value + 1;
+            const CheckWarningNote note = {
+                .kind = CHECK_WARNING_NOTE_ARRAY_PARAMETER,
+                .token = before.caret,
+                .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+                .payload = { .first_type = before.element, .token = before.typedef_token,
+                             .data = (uint32_t)before_code | (before.is_static ? UINT32_C(1) << 31 : 0) },
+            };
+            const CheckWarningEvent event = {
+                .id = CHECK_WARNING_ID_ARRAY_PARAMETER,
+                .kind = CHECK_WARNING_EVENT_ARRAY_PARAMETER,
+                .token = now.caret,
+                .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+                .flags = BUSTER_CHECK_WARNING_DEFAULT_IGNORED,
+                .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+                .completion = token,
+                .payload = { .first_type = now.element, .second_type = before.element, .name = now.name, .token = now.typedef_token,
+                             .data = (uint32_t)now_code | (now.is_static ? UINT32_C(1) << 31 : 0) },
+            };
+            check_input_warning_event(reader, &event, &note, 1);
+        }
+        current_first = current_end + 1;
+        earlier_first = earlier_end + 1;
+        index += 1;
+    }
+}
+
 // A declaration's binding at its point, after its checks against the visible declaration `old` (a handle, or 0) and its
 // entity's linked one.
 static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, uint32_t point, uint32_t old)
@@ -16983,6 +17210,11 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
             const uint32_t before = reader->output->report_count;
             check_input_redeclaration_report(reader, token, previous, judged, repeatable, parameter_conflict, true, CHECK_INPUT_REDECLARATION);
             (void)(reader->output->report_count == before + 1 && check_input_recover_reports(reader, before));
+        }
+        // A compatible redeclaration whose array parameters' bounds differ (#4899).
+        if (kind == C_BINDING_FUNCTION && reader->bindings.kind[old - 1] == kind && judged == TYPE_ANSWER_YES && !mismatch && !library_redeclaration)
+        {
+            check_input_array_parameter_bounds(reader, token, previous);
         }
         if (mismatch || (thread_local && !thread_local_alone))
         {

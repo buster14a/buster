@@ -271,6 +271,7 @@ static const CheckWarningDescription check_warning_descriptions[] =
     [CHECK_WARNING_ID_LOGICAL_OP_PARENTHESES] = { "-Wlogical-op-parentheses", "-Wparentheses", "'&&' within '||'" },
     [CHECK_WARNING_ID_DEPRECATED_TYPE] = { "-Wdeprecated-type", "-Wdeprecated", "'_ExtInt' is deprecated; use '_BitInt' instead" },
     [CHECK_WARNING_ID_IGNORED_QUALIFIERS] = { "-Wignored-qualifiers", NULL, "qualifier on function type has no effect and is a Clang extension" },
+    [CHECK_WARNING_ID_ARRAY_PARAMETER] = { "-Warray-parameter", NULL, "array parameter has mismatched bound" },
 };
 
 _Static_assert(BUSTER_ARRAY_LENGTH(check_warning_descriptions) == CHECK_WARNING_ID_COUNT, "every sparse policy ID has a description");

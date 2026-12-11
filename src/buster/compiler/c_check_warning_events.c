@@ -352,6 +352,9 @@ enum
     CHECK_WARNING_ID_IGNORED_QUALIFIERS,
     // A hosted main declared _Noreturn (#4744): -Wmain, on by default.
     CHECK_WARNING_ID_MAIN_NORETURN,
+    // A function redeclaration whose array parameter's bound differs from the earlier declaration's (#4899,
+    // clang's -Warray-parameter, in -Wall).
+    CHECK_WARNING_ID_ARRAY_PARAMETER,
     CHECK_WARNING_ID_COUNT,
 };
 
@@ -796,6 +799,11 @@ typedef enum CheckWarningEventKind
     // Either spelling on a function-pointer variable, parameter or field (#4903): "'nodiscard' attribute only
     // applies to functions, classes, or enumerations", at the attribute.
     CHECK_WARNING_EVENT_NODISCARD_SUBJECT_FUNCTION,
+    // An array parameter bound differing from the earlier declaration's (#4899, check_input_bind_checked): at
+    // this declaration's parameter, CHECK_WARNING_NOTE_ARRAY_PARAMETER at the earlier one's. payload.first_type
+    // and second_type its element types, payload.name the parameter's name (0 unnamed), payload.data this
+    // declaration's bound (bound+1 in bits 0..30, 0 unsized; static at bit 31).
+    CHECK_WARNING_EVENT_ARRAY_PARAMETER,
     // A const or volatile qualifier on a function type (#4744, -Wignored-qualifiers): at the qualifier, completing at
     // its specifiers' end, with payload as CHECK_WARNING_ID_IGNORED_QUALIFIERS's.
     CHECK_WARNING_EVENT_IGNORED_FUNCTION_QUALIFIER,
@@ -921,6 +929,9 @@ typedef enum CheckWarningNoteKind
     // A written prototype's parameter that a K&R definition's promoted parameter doesn't match (#4614): "previous
     // declaration is here".
     CHECK_WARNING_NOTE_PREVIOUS_DECLARATION,
+    // An array parameter's earlier declaration (#4899): "previously declared as 'int[3]' here", payload.first_type
+    // its element type, payload.data its bound (bound+1 in bits 0..30, 0 unsized; static at bit 31).
+    CHECK_WARNING_NOTE_ARRAY_PARAMETER,
     CHECK_WARNING_NOTE_KIND_COUNT,
 } CheckWarningNoteKind;
 
