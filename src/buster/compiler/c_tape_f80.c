@@ -383,14 +383,56 @@ static __attribute__((noinline)) void tape_cc_convert_f80(TapeCC* cc, TapeValue*
         {
             v->imm = value != 0;
         }
-        else if (!(to == TAPE_CLASS_U64 || to == TAPE_CLASS_PTR ? value > -1.0L && value < 18446744073709551616.0L : value > -9223372036854775809.0L && value < 9223372036854775808.0L))
-        {
-            // (Past the target's range either way, and a NaN: nothing the host's own conversion below is defined for (#4297).)
-            tape_cc_bail(cc, "a floating constant out of an integer's range");
-        }
         else
         {
-            v->imm = tape_imm_normalize(to, to == TAPE_CLASS_U64 || to == TAPE_CLASS_PTR ? (int64_t)(uint64_t)value : (int64_t)value);
+            // Past the target's range (and a NaN): nothing the host's own conversion below is defined for
+            // (#4297), and a narrower type's runtime store takes its indefinite value there (#4920), which
+            // truncating the host conversion would not reproduce. In range the host conversion is exact.
+            long double lo = -9223372036854775809.0L;
+            long double hi = 9223372036854775808.0L;
+            if (to == TAPE_CLASS_U64 || to == TAPE_CLASS_PTR)
+            {
+                lo = -1.0L;
+                hi = 18446744073709551616.0L;
+            }
+            else if (to == TAPE_CLASS_U32)
+            {
+                lo = -1.0L;
+                hi = 4294967296.0L;
+            }
+            else if (to == TAPE_CLASS_U16)
+            {
+                lo = -1.0L;
+                hi = 65536.0L;
+            }
+            else if (to == TAPE_CLASS_U8)
+            {
+                lo = -1.0L;
+                hi = 256.0L;
+            }
+            else if (to == TAPE_CLASS_I32)
+            {
+                lo = -2147483649.0L;
+                hi = 2147483648.0L;
+            }
+            else if (to == TAPE_CLASS_I16)
+            {
+                lo = -32769.0L;
+                hi = 32768.0L;
+            }
+            else if (to == TAPE_CLASS_I8)
+            {
+                lo = -129.0L;
+                hi = 128.0L;
+            }
+            if (!(value > lo && value < hi))
+            {
+                tape_cc_bail(cc, "a floating constant out of an integer's range");
+            }
+            else
+            {
+                v->imm = tape_imm_normalize(to, to == TAPE_CLASS_U64 || to == TAPE_CLASS_PTR ? (int64_t)(uint64_t)value : (int64_t)value);
+            }
         }
     }
     else if (tape_class_in(to, BUSTER_TAPE_CLASSES_FLOAT))
