@@ -9878,6 +9878,7 @@ static void check_test_driver_float_classify(CheckTest* test, const char* clang,
 #include "c_check_deep_driver_test.c"
 #include "c_check_fp_contract_driver_test.c"
 #include "c_check_imaginary_bit_int_driver_test.c"
+#include "c_check_extint_driver_test.c"
 #include "c_check_run_modes_driver_test.c"
 #include "c_check_oracle_status_driver_test.c"
 
@@ -10024,6 +10025,8 @@ static int run_checker_driver_tests(int argc, char** argv)
     bool fp_contract_only = false;
     // --imaginary-bit-int-only: imaginary bit-precise constants' diagnostics and program against Clang alone (#2219).
     bool imaginary_bit_int_only = false;
+    // --extint-only: the deprecated _ExtInt type specifier's warning against Clang alone (#4882).
+    bool extint_only = false;
     // --run-modes-only: persistent-oracle failure and differential-comparison controls (#2421).
     bool run_modes_only = false;
     // --correctness-edges-only: a missing --predefines file and a wide unsigned complement (#2828, #2811).
@@ -10191,6 +10194,10 @@ static int run_checker_driver_tests(int argc, char** argv)
         {
             imaginary_bit_int_only = true;
         }
+        else if (strcmp(argv[i], "--extint-only") == 0)
+        {
+            extint_only = true;
+        }
         else if (strcmp(argv[i], "--run-modes-only") == 0)
         {
             run_modes_only = true;
@@ -10238,7 +10245,7 @@ static int run_checker_driver_tests(int argc, char** argv)
                              (uint32_t)type_sugar_only + (uint32_t)asm_definitions_only + (uint32_t)tier1_asm_only + (uint32_t)call_counts_only + (uint32_t)fp_contract_only +
                              (uint32_t)operand_diagnostics_only + (uint32_t)label_attributes_only + (uint32_t)attribute_recovery_only + (uint32_t)assert_bool_only +
                              (uint32_t)malformed_calls_only + (uint32_t)record_extensions_only + (uint32_t)auto_qualifiers_only + (uint32_t)query_bool_only +
-                             (uint32_t)run_modes_only + (uint32_t)correctness_edges_only + (uint32_t)imaginary_bit_int_only + (uint32_t)unused_comparison_only + (uint32_t)assert_diagnostics_only +
+                             (uint32_t)run_modes_only + (uint32_t)correctness_edges_only + (uint32_t)imaginary_bit_int_only + (uint32_t)extint_only + (uint32_t)unused_comparison_only + (uint32_t)assert_diagnostics_only +
                              (uint32_t)float_precision_only + (uint32_t)reach_filter_only + (uint32_t)branch_truth_only +
                              (uint32_t)constant_logical_only + (uint32_t)quiet_roots_only + (uint32_t)pic_only + (uint32_t)string_plus_only + (uint32_t)initializer_diagnostics_only +
                              (uint32_t)stack_protector_only + (uint32_t)cf_protection_only + (uint32_t)visibility_only +
@@ -10915,6 +10922,10 @@ static int run_checker_driver_tests(int argc, char** argv)
     {
         check_test_driver_imaginary_bit_int(&test, clang, executable, directory);
     }
+    if (temporary && extint_only)
+    {
+        check_test_driver_extint(&test, clang, executable, directory);
+    }
     const char* clang_arguments[] = { "-std=gnu17", "-w" };
     if (temporary && !focused && !lazy && check_test_driver_takes())
     {
@@ -11029,6 +11040,10 @@ static int run_checker_driver_tests(int argc, char** argv)
         if (!lazy && check_test_driver_takes_weighing(280))
         {
             check_test_driver_imaginary_bit_int(&test, clang, executable, directory);
+        }
+        if (!lazy && check_test_driver_takes_weighing(280))
+        {
+            check_test_driver_extint(&test, clang, executable, directory);
         }
         if (!lazy && check_test_driver_takes())
         {

@@ -3373,6 +3373,23 @@ static __attribute__((noinline, cold)) void check_input_duplicate_specifier(Chec
     check_input_warning_once(reader, &event);
 }
 
+// The deprecated `_ExtInt` type specifier (#4882): clang's -Wdeprecated-type warning at its keyword, once whichever
+// reading reaches the keyword (check_input_specifiers' or the constant reader's), as a repeated read is keyed out.
+static __attribute__((noinline, cold)) void check_input_extint_deprecated(CheckInputReader* reader, uint32_t token)
+{
+    const CheckWarningEvent event =
+    {
+        .id = CHECK_WARNING_ID_DEPRECATED_TYPE,
+        .kind = CHECK_WARNING_EVENT_EXTINT_DEPRECATED,
+        .token = token,
+        .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+        .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+        .completion = token,
+        .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+    };
+    check_input_warning_once(reader, &event);
+}
+
 #include "c_check_warning_queries.c"
 
 // A declaration's typedef-name specifier's own declaration, for a warning's type spelling (#992): scan the
@@ -7299,6 +7316,10 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
         else if ((kind == PARSE_KIND_TYPEOF || kind == PARSE_KIND_ATOMIC || name == C_NAME_BITINT || name == C_NAME_EXTINT) &&
                  i + 1 < end && parser->tokens.kinds[i + 1] == PARSE_KIND_L_PAREN)
         {
+            if (name == C_NAME_EXTINT)
+            {
+                check_input_extint_deprecated(reader, i);
+            }
             const uint32_t close = parser->tree.parents[i + 1];
             bool region = false;
             for (uint32_t token = i + 2; kind == PARSE_KIND_TYPEOF && reader->specifier_owner == first &&

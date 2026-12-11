@@ -1,0 +1,7 @@
+buster-fixtures v2 checker-warnings
+declarations-gnu17	declarations.c	15	0	0	-	-	deprecated _ExtInt declarations, -std=gnu17
+declarations-c23	declarations.c	15	0	0	c23	-	deprecated _ExtInt declarations, -std=c23
+declarations-suppressed	declarations.c	0	0	0	-	-Wno-deprecated-type	deprecated _ExtInt declarations suppressed, -Wno-deprecated-type
+declarations-group	declarations.c	15	0	0	-	-Wdeprecated-type	deprecated _ExtInt declarations, -Wdeprecated-type
+enum-base-gnu17	enum-base.c	1	1	0	-	-	deprecated _ExtInt in an enumeration underlying type's typedef, -std=gnu17
+enum-base-c23	enum-base.c	1	1	0	c23	-	deprecated _ExtInt in an enumeration underlying type's typedef, -std=c23

@@ -14884,7 +14884,8 @@ static bool tape_test_stack_clash(TapeTestPaths* paths, const char* tape_log)
 // (TAPE_KW_BIT_CAST), as an object's name under -std=c23, where every one of them is a keyword, leaves the path; so do
 // C23's in the other places a name goes, a type keyword taken for a parameter's name, `__extension__` after a specifier
 // and a thread-local declaration that declares nothing. C23's names are identifiers before C23, `__complex` is
-// `_Complex` and __builtin_bit_cast's call runs, each written by the path with clang's result.
+// `_Complex` and __builtin_bit_cast's call runs, each written by the path with clang's result. A `_BitInt` or
+// `_ExtInt` declaration leaves too (#4882): the full pipeline then gives an `_ExtInt` keyword its deprecation warning.
 static bool tape_test_keywords(TapeTestPaths* paths, const char* tape_log)
 {
     static const struct
@@ -14917,6 +14918,10 @@ static bool tape_test_keywords(TapeTestPaths* paths, const char* tape_log)
         { "-std=gnu17", "int __thread;\n", -1 },
         { "-std=gnu17", "struct S { int __builtin_bit_cast; };\n", -1 },
         { "-std=gnu17", "void g(void) { __real__: ; }\n", -1 },
+        { "-std=gnu17", "_ExtInt(32) x;\n", -1 },
+        { "-std=gnu17", "unsigned _ExtInt(32) x;\n", -1 },
+        { "-std=gnu17", "typedef _ExtInt(8) T;\n", -1 },
+        { "-std=gnu17", "_BitInt(32) x;\n", -1 },
         { "-std=gnu17", "static long true = 2;\nlong run(long nullptr) { return nullptr + true; }\n", 7 },
         { "-std=gnu17", "long run(long x) { return x + (long)sizeof(__complex double); }\n", 21 },
         { "-std=gnu17", "long run(long x) { double d = (double)x; return __builtin_bit_cast(long, d) == 0x4014000000000000 ? x + 1 : 0; }\n", 6 },

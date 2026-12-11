@@ -344,6 +344,8 @@ enum
     // payload.first_type the function type, payload.name the qualifier's canonical name and payload.data the typedef
     // declaration that spells it.
     CHECK_WARNING_ID_IGNORED_QUALIFIERS,
+    // The deprecated `_ExtInt` type specifier keyword (#4882): -Wdeprecated-type's, on by default, under -Wdeprecated.
+    CHECK_WARNING_ID_DEPRECATED_TYPE,
     CHECK_WARNING_ID_COUNT,
 };
 
@@ -767,6 +769,9 @@ typedef enum CheckWarningEventKind
     // A const or volatile qualifier on a function type (#4744, -Wignored-qualifiers): at the qualifier, completing at
     // its specifiers' end, with payload as CHECK_WARNING_ID_IGNORED_QUALIFIERS's.
     CHECK_WARNING_EVENT_IGNORED_FUNCTION_QUALIFIER,
+    // An `_ExtInt` type specifier keyword (#4882, check_input_extint_deprecated): -Wdeprecated-type's "'_ExtInt' is
+    // deprecated; use '_BitInt' instead", at the keyword, with its fix-it.
+    CHECK_WARNING_EVENT_EXTINT_DEPRECATED,
     CHECK_WARNING_EVENT_KIND_COUNT,
 } CheckWarningEventKind;
 

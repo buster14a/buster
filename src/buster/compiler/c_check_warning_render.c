@@ -52,6 +52,11 @@ static void check_warning_event_ranges(const Parser* parser, Preprocessor* pp, c
             pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, first), parse_source_index(&parser->tokens, last));
         }
     }
+    if (event->kind == CHECK_WARNING_EVENT_EXTINT_DEPRECATED && event->token < count)
+    {
+        const uint32_t source = parse_source_index(&parser->tokens, event->token);
+        pp_diagnostic_range_tokens(pp, source, source);
+    }
     const bool shift = event->id == CHECK_WARNING_ID_SHIFT_COUNT_OVERFLOW || event->id == CHECK_WARNING_ID_SHIFT_COUNT_NEGATIVE;
     const CheckGraph* graph = &input->graph;
     const uint32_t node = shift && input->token_nodes != NULL && event->token < input->token_count ? input->token_nodes[event->token] : BUSTER_CHECK_NONE;
@@ -300,6 +305,10 @@ static void check_warning_event_fixits(const Parser* parser, Preprocessor* pp, c
         {
             pp_diagnostic_fixit_tokens(pp, source, source, "");
         }
+    }
+    else if (event->kind == CHECK_WARNING_EVENT_EXTINT_DEPRECATED)
+    {
+        pp_diagnostic_fixit_tokens(pp, source, source, "_BitInt");
     }
     else if (event->kind == CHECK_WARNING_EVENT_GNU_DESIGNATOR && event->payload.data == BUSTER_CHECK_GNU_DESIGNATOR_MISSING_EQUAL)
     {
@@ -2982,6 +2991,9 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
                                                                  NULL;
             break;
         }
+        case CHECK_WARNING_EVENT_EXTINT_DEPRECATED:
+            result = "'_ExtInt' is deprecated; use '_BitInt' instead";
+            break;
         case CHECK_WARNING_EVENT_ASM_LABEL_ON_AUTO:
         {
             // The label's decoded string, as clang's warn_asm_label_on_auto_decl prints it (#2370).
@@ -3711,10 +3723,12 @@ static bool check_driver_warning_events_from(const Parser* parser, Preprocessor*
                     check_warning_event_ranges(parser, pp, input, event);
                     check_warning_event_fixits(parser, pp, event, scratch);
                     if (event->kind == CHECK_WARNING_EVENT_CLANG_MACRO_SCOPE || event->kind == CHECK_WARNING_EVENT_BIT_INT_SUFFIX ||
-                        event->kind == CHECK_WARNING_EVENT_STATIC_ASSERT_NO_MESSAGE)
+                        event->kind == CHECK_WARNING_EVENT_STATIC_ASSERT_NO_MESSAGE ||
+                        event->kind == CHECK_WARNING_EVENT_EXTINT_DEPRECATED)
                     {
                         // A literal suffix is diagnosed before its enclosing semantic action at the same boundary; a
-                        // message-less static assertion's warning likewise precedes its failure (#4744).
+                        // message-less static assertion's warning likewise precedes its failure (#4744), and an
+                        // _ExtInt keyword's likewise precedes its enclosing action (#4882), as clang's parser gives it.
                         pp_diagnose_output_notes_phase(pp, disposition, source, boundary, PP_DIAGNOSTIC_LEXICAL, notes, note_total, "%s%s", message, suffix);
                     }
                     else if (event->kind == CHECK_WARNING_EVENT_PRAGMA)

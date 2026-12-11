@@ -88,7 +88,7 @@ unused-warning fixtures also check exact scope-completion tokens.
   `test-checker-driver --executable ./build/compiler [--part K/N]
   [--lazy-system-headers | --cpu-dispatch-only | --pic-only | --stack-protector-only | --cf-protection-only | --visibility-only |
   --target-versions-only | --type-sugar-only |
-  --asm-definitions-only | --tier1-asm-only | --call-counts-only | --fp-contract-only | --imaginary-bit-int-only | --operand-diagnostics-only | --label-attributes-only |
+  --asm-definitions-only | --tier1-asm-only | --call-counts-only | --fp-contract-only | --imaginary-bit-int-only | --extint-only | --operand-diagnostics-only | --label-attributes-only |
   --attribute-recovery-only | --initializer-diagnostics-only | --malformed-calls-only | --string-plus-only | --assert-bool-only | --assert-diagnostics-only | --query-bool-only | --constant-logical-only | --quiet-roots-only | --unused-comparison-only |
   --float-precision-only | --reach-filter-only | --branch-truth-only |
   --record-extensions-only | --auto-qualifiers-only | --invalid-records-only | --format-matches-only | --hex-escape-recovery-only |
@@ -447,7 +447,11 @@ unused-warning fixtures also check exact scope-completion tokens.
   (arithmetic, comparisons, parts, casts, static and automatic initializers,
   calls, returns and `va_arg` of complex `_BitInt`s of 3 to 256 bits and
   `_Complex __int128`), whose output at Tier 0 and strict Tier 1, by both
-  readers, as an object and directly, must be Clang -O0's build's. The Tier 1
+  readers, as an object and directly, must be Clang -O0's build's. `--extint-only` runs
+  `c_check_extint_driver_test.c` (#4882): `tests/driver/extint/diagnostics/`'s sources (plain, unsigned and signed
+  objects, typedefs, a member and bit-field, parameters, casts and `sizeof` type names, an array bound's cast, and
+  an enumeration's underlying type through a typedef) in GNU17 and C23, by the shared default-warning harness,
+  with a `-Wno-deprecated-type` suppressed variant; `_BitInt` declarations in them stay quiet. The Tier 1
   asm-body suite initializes
   and checks its object decoder before inspecting instructions (#2737,
   `check_test_driver_tier1_asm`). An initialization failure is reported directly

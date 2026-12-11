@@ -72,6 +72,14 @@ static void check_test_warning_policy(CheckTest* test)
         { CHECK_WARNING_ID_STRING_PLUS_CHAR, "-Wno-error=string-plus-int", "-Werror=string-plus-char", CHECK_WARNING_ERROR },
         { CHECK_WARNING_ID_STRING_PLUS_INT, "-Werror=string-plus-char", "-Wno-error=string-plus-int", CHECK_WARNING_WARNING },
         { CHECK_WARNING_ID_STRING_PLUS_INT, "-Wno-error=string-plus-int", "-Werror=string-plus-char", CHECK_WARNING_WARNING },
+        // _ExtInt's deprecation (#4882): on by default, in -Wdeprecated, suppressible and promotable by its own name.
+        { CHECK_WARNING_ID_DEPRECATED_TYPE, "-Wno-deprecated-type", NULL, CHECK_WARNING_IGNORE },
+        { CHECK_WARNING_ID_DEPRECATED_TYPE, "-Wno-deprecated", NULL, CHECK_WARNING_IGNORE },
+        { CHECK_WARNING_ID_DEPRECATED_TYPE, "-Wdeprecated-type", "-Wno-deprecated-type", CHECK_WARNING_IGNORE },
+        { CHECK_WARNING_ID_DEPRECATED_TYPE, "-Wno-deprecated-type", "-Wdeprecated-type", CHECK_WARNING_WARNING },
+        { CHECK_WARNING_ID_DEPRECATED_TYPE, "-Werror=deprecated-type", NULL, CHECK_WARNING_ERROR },
+        { CHECK_WARNING_ID_DEPRECATED_TYPE, "-Werror", NULL, CHECK_WARNING_ERROR },
+        { CHECK_WARNING_ID_DEPRECATED_TYPE, "-Wno-error=deprecated-type", "-Werror", CHECK_WARNING_WARNING },
     };
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(cases); i += 1)
     {
