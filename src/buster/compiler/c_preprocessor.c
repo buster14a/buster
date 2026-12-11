@@ -8809,6 +8809,7 @@ static __attribute__((unused)) int run_preprocessor_command_mode(int count, char
     }
     if (release)
     {
+        scratch_release();
         arena_release(&arena);
     }
     return result;
