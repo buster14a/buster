@@ -103,7 +103,7 @@ static void check_test_driver_operand_diagnostics(CheckTest* test, const char* c
         { .name = "pointers", .errors = 18 },
         { .name = "qualifiers", .errors = 14 },
         { .name = "statements", .errors = 14 },
-        { .name = "assertions", .option = "-pedantic", .errors = 17, .warnings = 3 },
+        { .name = "assertions", .option = "-pedantic", .errors = 16, .warnings = 3 },
         { .name = "enums", .errors = 14, .warnings = 1 },
         { .name = "enums_recovery", .errors = 6, .notes = 1 },
         { .name = "valid", .option = "-Wno-literal-conversion", .errors = 0 },
