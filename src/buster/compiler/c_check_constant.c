@@ -1203,6 +1203,10 @@ static TypeId check_constant_specifiers(CheckConstantInput* input, uint32_t* cur
                 base = selected;
                 named_type = true;
                 bit_int_specifier = name == C_NAME_BITINT || name == C_NAME_EXTINT;
+                if (name == C_NAME_EXTINT)
+                {
+                    check_input_extint_deprecated(reader, i);
+                }
                 frame->abi_origin = selected != 0 ? input->abi_origins[close - input->first] : 0;
                 frame->noderef = selected != 0 ? check_input_noderef_at(reader->output, close) : NULL;
                 i = close > i + 1 && close < end ? close : i;
@@ -4467,6 +4471,10 @@ static bool check_constant_evaluate(CheckConstantInput* input)
                                              count == 1 && valid ? check_input_noderef_at(reader->output, first) : NULL;
             if (name == C_NAME_BITINT || name == C_NAME_EXTINT)
             {
+                if (name == C_NAME_EXTINT)
+                {
+                    check_input_extint_deprecated(reader, keyword);
+                }
                 int64_t width = 0;
                 valid = count == 1 && check_input_integer_constant(reader, &action.operands[0]) &&
                         check_action_i64(reader->types, &action.operands[0], &width) && width > 0 && width <= UINT32_MAX;
@@ -5811,6 +5819,10 @@ static bool check_constant_raw_prepare(CheckConstantInput* input)
                 }
                 else if (name == C_NAME_BITINT || name == C_NAME_EXTINT)
                 {
+                    if (name == C_NAME_EXTINT)
+                    {
+                        check_input_extint_deprecated(reader, token - 1);
+                    }
                     const CheckValue* value = &input->values[token + 1 - input->first];
                     int64_t width = 0;
                     valid = first == BUSTER_CHECK_NONE && check_input_integer_constant(reader, value) &&
