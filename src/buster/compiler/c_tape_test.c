@@ -486,15 +486,15 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
-        .name = "a const record's member in a slot an earlier block's const scalar had (#4252: the newest local's note)",
+        .name = "a const record's member in a slot an earlier block's const scalar had (#4252: the newest local's note, whose 1000 changes)",
         .source = "char f(int x)\n{\n    {\n        const int a = 3;\n        const int* p = &a;\n        x += *p;\n    }\n    struct S { int a; };\n    const struct S s = { 1000 };\n    char c = s.a;\n    return (char)(c + x);\n}\n",
-        .reason = "a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)",
+        .reason = "a const object's value an implicit conversion changes (-Wconstant-conversion)",
         .loud = true,
     },
     {
         .name = "a const local record's member a conversion narrows: clang folds its initializer (#4584)",
         .source_path = "tests/tape/warnings/const-read-member.c",
-        .reason = "a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)",
+        .reason = "a const object's value an implicit conversion changes (-Wconstant-conversion)",
         .loud = true,
     },
     {
@@ -518,25 +518,25 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a const object folded in an addition a conversion narrows: clang folds its initializer (#4584)",
         .source_path = "tests/tape/warnings/const-fold-add.c",
-        .reason = "a value made from a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)",
+        .reason = "a value made from a const object's read an implicit conversion changes (-Wconstant-conversion)",
         .loud = true,
     },
     {
         .name = "a const object folded in a multiplication a conversion narrows: clang folds its initializer (#4584)",
         .source_path = "tests/tape/warnings/const-fold-mul.c",
-        .reason = "a value made from a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)",
+        .reason = "a value made from a const object's read an implicit conversion changes (-Wconstant-conversion)",
         .loud = true,
     },
     {
         .name = "a const object negated a conversion narrows: clang folds its initializer (#4584)",
         .source_path = "tests/tape/warnings/const-fold-neg.c",
-        .reason = "a value made from a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)",
+        .reason = "a value made from a const object's read an implicit conversion changes (-Wconstant-conversion)",
         .loud = true,
     },
     {
         .name = "a const object added to a cast 0 a conversion narrows: clang folds its initializer (#4584)",
         .source_path = "tests/tape/warnings/const-fold-cast-add.c",
-        .reason = "a value made from a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)",
+        .reason = "a value made from a const object's read an implicit conversion changes (-Wconstant-conversion)",
         .loud = true,
     },
     {
@@ -896,12 +896,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source_path = "tests/tape/atomic-typing/fetch-and-pointer.c",
         .reason = "a bitwise one on a pointer",
         .loud_too = true,
-    },
-    {
-        // (#4252: clang's min and max compare in the object's width, whose register the path doesn't extend.)
-        .name = "an atomic fetch_min of a short object (#4252)",
-        .source = "static short s = 5;\nlong run(long x)\n{\n    return __atomic_fetch_min(&s, (short)x, 0);\n}\n",
-        .reason = "an atomic min or max of an object narrower than int",
     },
     {
         .name = "an atomic max_fetch of a pointer object (#4252)",
@@ -2661,14 +2655,14 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "an asm constraint the path doesn't place",
     },
     {
-        .name = "inline assembly that calls a symbol (#4247)",
-        .source = "long elsewhere(long);\nlong run(long x)\n{\n    long r;\n    __asm__ volatile(\"call elsewhere\" : \"=a\"(r) : \"D\"(x) : \"rcx\", \"rdx\", \"rsi\", \"r8\", \"r9\", \"r10\", \"r11\", \"memory\");\n    return r;\n}\n",
-        .reason = "names a symbol the path doesn't place",
+        .name = "inline assembly that calls a symbol the unit doesn't declare (#4247, #4252)",
+        .source = "long run(long x)\n{\n    long r;\n    __asm__ volatile(\"call elsewhere\" : \"=a\"(r) : \"D\"(x) : \"rcx\", \"rdx\", \"rsi\", \"r8\", \"r9\", \"r10\", \"r11\", \"memory\");\n    return r;\n}\n",
+        .reason = "names a symbol the unit doesn't declare",
     },
     {
-        .name = "inline assembly that defines a label the object would name (#4247)",
-        .source = "long run(long x)\n{\n    __asm__ volatile(\"named_here:\");\n    return x;\n}\n",
-        .reason = "names a symbol the path doesn't place",
+        .name = "inline assembly that defines a label the object names twice (#4247, #4252: clang's error)",
+        .source = "long run(long x)\n{\n    __asm__ volatile(\"named_here:\");\n    __asm__ volatile(\"named_here:\");\n    return x;\n}\n",
+        .reason = "defines a label twice",
     },
     {
         .name = "inline assembly with a register variable of a register the path doesn't place (#4247)",
@@ -2835,13 +2829,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "where it isn't read ahead",
     },
     {
-        // (One qualifier is read ahead since #4622, tests/tape/typeof/qualified-casts.c; the frame's offset holds one in
-        // sizeof.)
-        .name = "typeof of an expression after two qualifiers in sizeof's type name",
-        .source = "long run(long x)\n{\n    long y = (long)sizeof(const volatile __typeof__(x + 1));\n    return y;\n}\n",
-        .reason = "where it isn't read ahead",
-    },
-    {
         // (A parameter's typeof naming an earlier parameter: the read ahead resolves the outer binding, where
         // clang's has the parameter's, so it leaves (#4622).)
         .name = "typeof of an earlier parameter in a parameter's type",
@@ -2859,11 +2846,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "__auto_type with two declarators that deduce other types (clang's error)",
         .source = "long run(long x)\n{\n    __auto_type a = x, b = 1;\n    return a + b;\n}\n",
         .reason = "__auto_type's declarators deducing other types",
-    },
-    {
-        .name = "__auto_type's second declarator naming the first's object (clang takes it; the path hasn't declared it yet)",
-        .source = "long run(long x)\n{\n    __auto_type a = x, b = a + 1;\n    return a + b;\n}\n",
-        .reason = "an __auto_type initializer naming an earlier declarator's object",
     },
     {
         .name = "__auto_type with a pointer declarator whose initializer isn't a pointer (clang's error)",
@@ -3022,18 +3004,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    long double v = 1e-5000L;\n    return x + (v > 0);\n}\n",
     },
     {
-        .name = "a function that returns a record of one long double",
-        .source = "struct wrapped { long double v; };\nstatic struct wrapped make(long x) { struct wrapped w = { x }; return w; }\nlong run(long x)\n{\n    return (long)make(x).v;\n}\n",
-    },
-    {
-        .name = "a call whose result is a union of long doubles",
-        .source = "union both { long double f; long double g[1]; };\nextern union both elsewhere(long);\nlong run(long x)\n{\n    return (long)elsewhere(x).g[0];\n}\n",
-    },
-    {
-        .name = "a function that returns a record of one long double, uncalled",
-        .source = "struct wrapped { long double v; };\nstruct wrapped make(long x) { struct wrapped w = { x }; return w; }\nlong run(long x)\n{\n    return x;\n}\n",
-    },
-    {
         .name = "an argument that is a union of a long double and a float",
         .source = "union mixed { long double f; float g; };\nextern long take(union mixed u);\nlong run(long x)\n{\n    union mixed u;\n    u.g = x;\n    return take(u);\n}\n",
     },
@@ -3062,24 +3032,82 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "union mixed { long double f; float g; };\nstatic long take(int n, ...)\n{\n    __builtin_va_list ap;\n    __builtin_va_start(ap, n);\n    union mixed u = __builtin_va_arg(ap, union mixed);\n    __builtin_va_end(ap);\n    return (long)u.g + n;\n}\nlong run(long x)\n{\n    return take((int)x);\n}\n",
     },
     {
-        .name = "a transparent_union attribute on a union's definition, before its body",
-        .source = "typedef union __attribute__((transparent_union)) { struct { float x, y; } p; struct { int a, b; } q; } Pair;\nextern long take(Pair p);\nlong run(long x)\n{\n    Pair p = { .q = { (int)x, 2 } };\n    return take(p);\n}\n",
+        // Transparent unions (c_tape_transparent.c, #4243): the attribute said after a function's type took the union,
+        // which the path doesn't follow back.
+        .name = "a transparent_union attribute on a union a function's type took before it",
+        .source = "union u { int i; unsigned v; };\nextern long take(union u x);\ntypedef union u T __attribute__((transparent_union));\nlong run(long x)\n{\n    return take((int)x);\n}\n",
+        .reason = "a function's type took before it",
     },
     {
-        .name = "a transparent_union attribute on a union's definition, after its body",
-        .source = "typedef union { struct { float x, y; } p; struct { int a, b; } q; } __attribute__((transparent_union)) Pair;\nextern long take(Pair p);\nlong run(long x)\n{\n    Pair p = { .q = { (int)x, 2 } };\n    return take(p);\n}\n",
+        .name = "a transparent union aligned past its first member, which clang passes as itself on the stack",
+        .source = "typedef union __attribute__((transparent_union, aligned(16))) { long* p; long* q; } A;\nextern long take(A a);\nlong run(long x)\n{\n    return take(&x);\n}\n",
+        .reason = "aligned past its first member",
     },
     {
-        .name = "a transparent union's typedef with a member that isn't a pointer",
-        .source = "typedef union { long l; double* d; } Either __attribute__((transparent_union));\nextern long take(Either e);\nlong run(long x)\n{\n    double d = x;\n    return take(&d);\n}\n",
+        .name = "a transparent union whose first member is floating, which clang ignores",
+        .source = "typedef union __attribute__((transparent_union)) { double d; long l; } U;\nextern long take(U u);\nlong run(long x)\n{\n    U u = { .l = x };\n    return take(u);\n}\n",
+        .reason = "-Wignored-attributes",
+        .loud = true,
     },
     {
-        .name = "a transparent union's typedef whose second member isn't a pointer",
-        .source = "typedef union { void* p; double d; } Either __attribute__((transparent_union));\nextern long take(Either e);\nlong run(long x)\n{\n    return take((double)x);\n}\n",
+        .name = "a transparent union whose members are of other sizes, which clang ignores",
+        .source = "typedef union __attribute__((transparent_union)) { long* p; int i; } U;\nextern long take(U u);\nlong run(long x)\n{\n    U u = { .p = &x };\n    return take(u);\n}\n",
+        .reason = "-Wignored-attributes",
+        .loud = true,
     },
     {
-        .name = "a transparent union's typedef of a union with a tag, whose first member is a struct of floats",
-        .source = "union pair { struct { float x, y; } p; struct { int a, b; } q; };\ntypedef union pair Pair __attribute__((transparent_union));\nextern long take(union pair p);\nlong run(long x)\n{\n    union pair p = { .q = { (int)x, 2 } };\n    return take(p);\n}\n",
+        .name = "a transparent_union attribute on a union's declaration without its body",
+        .source = "union u { long* p; long* q; };\nunion __attribute__((transparent_union)) u* pointer;\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "declaration without its body",
+    },
+    {
+        .name = "a break out of a statement expression to the function's loop",
+        .source = "long run(long x)\n{\n    long s = 0;\n    for (long i = 0; i < x; i++)\n    {\n        s += ({ if (i == 3) break; i; });\n    }\n    return s;\n}\n",
+        .reason = "a break or continue out of a statement expression",
+    },
+    {
+        .name = "a continue out of a statement expression past its own loop",
+        .source = "long run(long x)\n{\n    long s = 0;\n    while (x-- > 0)\n    {\n        s += ({ long t = 0; for (int k = 0; k < 2; k++) t += k; if (t) continue; t; });\n    }\n    return s;\n}\n",
+        .reason = "a break or continue out of a statement expression",
+    },
+    {
+        .name = "an unsequenced modification in a statement expression's for condition (-Wunsequenced)",
+        .source = "long run(long x)\n{\n    return ({ long t = 0; for (long i = 0; i + i++ < x;) t++; t; });\n}\n",
+        .reason = "-Wunsequenced",
+        .loud = true,
+    },
+    {
+        .name = "an unsequenced modification in a statement expression's for step (-Wunsequenced)",
+        .source = "long run(long x)\n{\n    return ({ long t = 0; for (long i = 0; i < x; i = i++ + 1) t++; t; });\n}\n",
+        .reason = "-Wunsequenced",
+        .loud = true,
+    },
+    {
+        .name = "an unsequenced modification in a statement expression's for first clause (-Wunsequenced)",
+        .source = "long run(long x)\n{\n    return ({ long t = 0; for (long i = i++ + i; i < x; i++) t++; t; });\n}\n",
+        .reason = "-Wunsequenced",
+        .loud = true,
+    },
+    {
+        .name = "an unsequenced modification in a statement expression's while condition (-Wunsequenced)",
+        .source = "long run(long x)\n{\n    return ({ long t = 0; while (t + t++ < x) t++; t; });\n}\n",
+        .reason = "-Wunsequenced",
+        .loud = true,
+    },
+    {
+        .name = "a loop in a statement expression whose condition is the constant false",
+        .source = "long run(long x)\n{\n    return ({ long t = x; while (0) t++; t; });\n}\n",
+        .reason = "condition is the constant false",
+    },
+    {
+        .name = "a goto inside a statement expression",
+        .source = "long run(long x)\n{\n    return ({ long t = x; if (t) goto done; t++; done: t; });\n}\n",
+        .reason = "(switch, return, goto, a label, asm)",
+    },
+    {
+        .name = "a transparent_union attribute on a struct",
+        .source = "struct __attribute__((transparent_union)) s { long* p; };\nlong run(long x)\n{\n    struct s v = { &x };\n    return *v.p;\n}\n",
+        .reason = "a transparent_union attribute",
     },
     {
         .name = "an argument that is a record aligned past 16 bytes",
@@ -3230,10 +3258,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "#if 0\n                                                              R\"x(INTEGER\"\n#else\n#endif\nlong run(long x)\n{\n    return x;\n}\n",
     },
     {
-        .name = "a complex type",
-        .source = "long run(long x)\n{\n    double _Complex z = x;\n    return (long)__real__ z;\n}\n",
-    },
-    {
         .name = "a typedef array of complex integers whose layout is unknown",
         .source = "typedef _Complex short C;\nstruct S { char c; C value[2]; char d; };\nlong run(long x) { return x + sizeof(struct S); }\n",
         .reason = "an array of a type that has no objects",
@@ -3246,16 +3270,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "an atomic pointer member through a typedef",
         .source = "typedef _Atomic(char *) P;\nstruct S { char c; P value; char d; };\nlong run(long x) { return x + sizeof(struct S); }\n",
-        .reason = "a member of a type that has no objects",
-    },
-    {
-        .name = "a _Float16 member of unknown layout",
-        .source = "union U { char c; _Float16 value; };\nlong run(long x) { return x + sizeof(union U); }\n",
-        .reason = "a member of a type that has no objects",
-    },
-    {
-        .name = "a packed __bf16 member of unknown layout",
-        .source = "struct __attribute__((packed)) S { char c; __bf16 value; char d; };\nlong run(long x) { return x + sizeof(struct S); }\n",
         .reason = "a member of a type that has no objects",
     },
     {
@@ -3281,8 +3295,8 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "static int* p = (int[]){ 1, 2 };\nlong run(long x)\n{\n    return x + p[0];\n}\n",
     },
     {
-        .name = "a for statement inside a statement expression",
-        .source = "long run(long x)\n{\n    return ({ long s = 0; for (long i = 0; i < x; i++) s += i; s; });\n}\n",
+        .name = "a switch statement inside a statement expression (its loops are the path's: tests/tape/stmt-expr-loops/)",
+        .source = "long run(long x)\n{\n    return ({ long s = 0; switch (x) { case 1: s = 2; break; default: s = 3; } s; });\n}\n",
     },
     {
         .name = "an assignment in sizeof's operand (-Wunevaluated-expression)",
@@ -5219,6 +5233,21 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "expected object is qualified",
     },
     {
+        .name = "a pointer object's compare-exchange of a pointer of another type (#4252: the full pipeline's conversion)",
+        .source = "long run(long x)\n{\n    char c[2];\n    char* p = c;\n    char* e = c;\n    int ok = __atomic_compare_exchange_n(&p, &e, (void*)c, 0, 5, 5);\n    return x + ok;\n}\n",
+        .reason = "pointer object whose expected or new value isn't of its type",
+    },
+    {
+        .name = "a pointer object's compare-exchange of a null constant (#4252)",
+        .source = "long run(long x)\n{\n    char c[2];\n    char* p = c;\n    char* e = c;\n    int ok = __atomic_compare_exchange_n(&p, &e, 0, 0, 5, 5);\n    return x + ok;\n}\n",
+        .reason = "pointer object whose expected or new value isn't of its type",
+    },
+    {
+        .name = "a pointer object's compare-exchange whose expected object points to const (#4252: clang's discarded qualifiers)",
+        .source = "long run(long x)\n{\n    char c[2];\n    char* p = c;\n    const char* e = c;\n    int ok = __atomic_compare_exchange_n(&p, &e, c + 1, 0, 5, 5);\n    return x + ok;\n}\n",
+        .reason = "pointer object whose expected or new value isn't of its type",
+    },
+    {
         .name = "__builtin_offsetof without a member designator (clang's error, #4215)",
         .source = "struct S { int a; };\nlong run(long x)\n{\n    return x + __builtin_offsetof(struct S,);\n}\n",
         .reason = "without a member designator",
@@ -5962,6 +5991,21 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "an array designator out of its array",
     },
     {
+        .name = "a sizeless local array's designator of a computed index (#4252)",
+        .source = "long run(long x)\n{\n    int a[] = { [1 + 1] = 3 };\n    return (long)sizeof a + x;\n}\n",
+        .reason = "an array designator in the initializer of a local array without a size",
+    },
+    {
+        .name = "a sizeless local array's range designator (#4252)",
+        .source = "long run(long x)\n{\n    int a[] = { [2 ... 4] = 3 };\n    return (long)sizeof a + x;\n}\n",
+        .reason = "an array designator in the initializer of a local array without a size",
+    },
+    {
+        .name = "a sizeless local array's nested designator (#4252)",
+        .source = "long run(long x)\n{\n    struct { int x[2]; } a[] = { [1].x[0] = 3 };\n    return (long)sizeof a + x;\n}\n",
+        .reason = "an array designator in the initializer of a local array without a size",
+    },
+    {
         .name = "a range designator in a compound literal (#4252)",
         .source = "long run(long x)\n{\n    return ((const long[4]){ [0 ... 3] = 1 })[x & 3];\n}\n",
         .reason = "expected ] after a designator",
@@ -6517,6 +6561,17 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a conditional of 128-bit arms with a constant a narrowing looks at (-Wconstant-conversion, #4252)",
         .source = "char f(int c, __int128 a)\n{\n    return c ? a : (__int128)1000;\n}\nlong run(long x)\n{\n    return x;\n}\n",
         .reason = "a conditional of 128-bit arms with a constant a conversion looks at",
+        .loud = true,
+    },
+    {
+        .name = "a narrower integer shifted by a constant 128-bit count (#4246)",
+        .source = "long run(long x)\n{\n    int v = (int)x;\n    return v << (unsigned __int128)3;\n}\n",
+        .reason = "a shift of a narrower integer by a constant 128-bit count",
+    },
+    {
+        .name = "a narrower integer shifted by a 128-bit constant past 64 bits (#4246)",
+        .source = "long run(long x)\n{\n    int v = (int)x;\n    return v << (((unsigned __int128)1 << 64) | 1);\n}\n",
+        .reason = "a shift of a narrower integer by a constant 128-bit count",
     },
     {
         .name = "__builtin_clrsb of a constant (#4252)",
@@ -7475,29 +7530,9 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "an overflow builtin whose result isn't a plain integer's pointer of its type",
     },
     {
-        .name = "an overflow builtin into a bool, which the path leaves",
-        .source = "long run(long x)\n{\n    _Bool r;\n    return __builtin_mul_overflow(x, 2, &r) + r;\n}\n",
-        .reason = "an overflow builtin whose result isn't a plain integer's pointer of its type",
-    },
-    {
         .name = "a typed overflow builtin into another type's object (clang's -Wincompatible-pointer-types error)",
         .source = "long run(long x)\n{\n    long r;\n    return __builtin_sadd_overflow((int)x, 1, &r) + r;\n}\n",
         .reason = "an overflow builtin whose result isn't a plain integer's pointer of its type",
-    },
-    {
-        .name = "an overflow builtin of signed operands into an unsigned __int128, whose exact result needs 129 bits",
-        .source = "long run(long x)\n{\n    unsigned __int128 r;\n    return __builtin_add_overflow(x, 1, &r) + (long)r;\n}\n",
-        .reason = "an overflow builtin of a 128-bit integer beside a narrower result or an operand of the other signedness",
-    },
-    {
-        .name = "an overflow builtin of an __int128 into a long",
-        .source = "long run(long x)\n{\n    long r;\n    return __builtin_mul_overflow((__int128)x, 3, &r) + r;\n}\n",
-        .reason = "an overflow builtin of a 128-bit integer beside a narrower result or an operand of the other signedness",
-    },
-    {
-        .name = "an overflow builtin of an unsigned __int128 into an __int128",
-        .source = "long run(long x)\n{\n    __int128 r;\n    return __builtin_sub_overflow((unsigned __int128)x, 1, &r) + (long)r;\n}\n",
-        .reason = "an overflow builtin of a 128-bit integer beside a narrower result or an operand of the other signedness",
     },
     {
         .name = "a typed overflow builtin of an __int128, which its prototype converts",
@@ -11229,14 +11264,34 @@ static bool tape_test_command_line_macros(TapeTestPaths* paths, const char* tape
 // and its preprocessed record in the next unit: the symbols of libgcc's helpers (128-bit division, __float128's
 // operators) or a placed object's section that one unit leaves behind must reach no later unit, a header's record must
 // not be replayed where a name it stringified, pasted, undefined or tested is another macro (#4686), and the front's
-// made text must not run on into what an earlier unit left in its scratch (#4687).
+// made text must not run on into what an earlier unit left in its scratch (#4687). A transparent union's mark
+// (#4243) set in a shared header must reach the units the header is replayed into, and one a unit's typedef sets
+// after the header must not: the fourth of the late units replays the snapshot its third left (the cache's same_cc),
+// whose types come back only where the mark noted them mutated.
 static bool tape_test_lanes(const TapeTestPaths* paths, const char* tape_log)
 {
-    static const char* const units[] = { "wide-a", "wide-b", "placed-1", "placed-2", "placed-3", "config-a", "config-b", "made-a", "made-b" };
+    static const char* const units[] = {
+        "wide-a",
+        "wide-b",
+        "placed-1",
+        "placed-2",
+        "placed-3",
+        "config-a",
+        "config-b",
+        "made-a",
+        "made-b",
+        "transparent-a",
+        "transparent-b",
+        "transparent-c",
+        "transparent-late-1",
+        "transparent-late-2",
+        "transparent-late-3",
+        "transparent-late-4",
+    };
     static const struct
     {
         const char* name;
-        uint32_t order[3];
+        uint32_t order[4];
         uint32_t count;
     } lanes[] = {
         { "wide-a.c then wide-b.c", { 0, 1, 0 }, 2 },
@@ -11246,6 +11301,9 @@ static bool tape_test_lanes(const TapeTestPaths* paths, const char* tape_log)
         { "config-b.c then config-a.c", { 6, 5, 0 }, 2 },
         { "made-a.c then made-b.c", { 7, 8, 0 }, 2 },
         { "made-b.c then made-a.c", { 8, 7, 0 }, 2 },
+        { "transparent-a.c, transparent-b.c and transparent-c.c", { 9, 10, 11 }, 3 },
+        { "transparent-c.c, transparent-b.c and transparent-a.c", { 11, 10, 9 }, 3 },
+        { "transparent-late-1.c, -3.c, -2.c and -4.c", { 12, 14, 13, 15 }, 4 },
     };
     enum
     {
@@ -12093,6 +12151,44 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
         // machine's), so the path writes it where XSAVE is on.
         { "xgetbv of a constant, which clang doesn't evaluate", "-march=znver5", true, "#include <immintrin.h>\nunsigned long long f(void) { return _xgetbv(0); }\n", NULL },
         { "the same without XSAVE", "-march=x86-64", true, "#include <immintrin.h>\nunsigned long long f(void) { return __builtin_ia32_xgetbv(0); }\n", "target features don't allow" },
+        // #4252: monitorx and mwaitx, lane.c's wait where the target has MWAITX (the 9700X's -march=native), and its
+        // feature past a function entry's 16 bits, which a target attribute's builtin asks of the driver again.
+        { "monitorx and mwaitx where the target has MWAITX", "-march=znver5", true,
+          "#include <x86intrin.h>\nvoid f(void* p, unsigned t) { _mm_monitorx(p, 0, 0); _mm_mwaitx(2, 0, t); }\n", NULL },
+        { "mwaitx without MWAITX", "-march=x86-64-v4", true, "void f(unsigned t) { __builtin_ia32_mwaitx(2, 0, t); }\n", "target features don't allow" },
+        { "mwaitx in a function whose target attribute has MWAITX", "-march=x86-64-v4", true,
+          "__attribute__((target(\"mwaitx\"))) void f(unsigned t) { __builtin_ia32_mwaitx(2, 0, t); }\n", NULL },
+        { "monitorx of a pointer to volatile", "-march=znver5", false, "void f(volatile int* p) { __builtin_ia32_monitorx(p, 0, 0); }\n", "drops its pointee's qualifiers" },
+        // Values clang folds from const objects' reads (#4584), held to what it folds (#4252, the compiler's own units):
+        // nothing with a run-time operand, a read through a const pointer only where its initializer may be a constant,
+        // and a value the path folds checked at that value, an arm's at its type's bits at most.
+        { "a const local OR'd with a run-time const, which clang can't fold", "-march=x86-64", false,
+          "#include <stdint.h>\nvoid take(uint8_t);\nvoid f(_Bool s) { const uint32_t g = 0x101u; const uint8_t h = s ? 2 : 0; take(g | h); }\n", NULL },
+        { "a const local OR'd with a constant, folded to a value that fits", "-march=x86-64", false,
+          "#include <stdint.h>\nvoid take(uint8_t);\nvoid f(void) { const uint8_t g = 0x11; take(g | 0x40); }\n", NULL },
+        { "the same folded past the parameter's width", "-march=x86-64", false,
+          "#include <stdint.h>\nvoid take(uint8_t);\nvoid f(void) { const uint32_t g = 0x100; take(g | 1); }\n",
+          "a value made from a const object's read an implicit conversion changes (-Wconstant-conversion)" },
+        { "a read through a const pointer a call gave", "-march=x86-64", false,
+          "typedef struct { unsigned char kind; } T;\nconst T* intern(void);\nvoid g(unsigned char* k, int c, unsigned char o) { const T* const s = intern(); *k = c ? o : s->kind; }\n", NULL },
+        { "an asm statement after a case label", "-march=x86-64", false,
+          "int f(int op, int x) { switch (op) { case 3: __asm__ volatile(\"\" : \"+r\"(x)); break; } return x; }\n", NULL },
+        { "a conditional's arm of a cast to its result's type", "-march=x86-64", false,
+          "#include <stdint.h>\nuint16_t f(_Bool e, _Bool w) { const uint16_t g = 0x7c7; const uint16_t o = w ? 64 : 0; return e ? (uint16_t)(g | 1u << 11) : o; }\n", NULL },
+        { "a conditional's arm of a const local whose value fits", "-march=x86-64", false,
+          "#include <stdint.h>\nuint8_t f(_Bool c) { const uint8_t local_object = 0x12; return c ? local_object : 0; }\n", NULL },
+        { "a const local negated to a value that fits", "-march=x86-64", false, "char f(void) { const int n = 5; char c = -n; return c; }\n", NULL },
+        { "the same past the target's width", "-march=x86-64", false, "char f(void) { const int n = 1000; char c = -n; return c; }\n",
+          "a value made from a const object's read an implicit conversion changes (-Wconstant-conversion)" },
+        // A function entry keeps a target's first 16 bits, below its always_inline and flatten marks (#4252): F16C's bit,
+        // which avx512f's target and x86-64-v3's have, read as always_inline, and two declarations of one target past the
+        // 16 bits compared unequal.
+        { "a callee whose target is past its caller's, not always_inline", "-march=x86-64", true,
+          "__attribute__((target(\"avx512f\"))) int one(void) { return 1; }\nint call(void) { return one(); }\n", NULL },
+        { "two declarations of one target past 16 bits", "-march=x86-64-v4", true,
+          "__attribute__((target(\"mwaitx\"))) void f(unsigned t);\n__attribute__((target(\"mwaitx\"))) void f(unsigned t) { __builtin_ia32_mwaitx(2, 0, t); }\n", NULL },
+        { "two declarations whose targets differ past 16 bits", "-march=x86-64-v4", true,
+          "__attribute__((target(\"mwaitx\"))) void f(unsigned t);\n__attribute__((target(\"clzero\"))) void f(unsigned t) { (void)t; }\n", "differ" },
         // An x86 builtin's constant operand must be an integer constant expression, which a comma expression of a constant
         // isn't, though its value is known (#4252).
         { "an x86 builtin's immediate that isn't an integer constant expression", "-march=znver5", true,
@@ -12342,6 +12438,30 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
           "on something without static storage" },
         { "a pointer to a function of preserve_most's convention", "-march=x86-64-v4", true, "void (__attribute__((preserve_most)) *p)(void);\n",
           "on something that isn't a function" },
+        // A record's members designated backward in a braced list, the record's padding after them (#4252,
+        // main_unit_types.c's tables): no override, as clang says none; one after the padding, which overrides, leaves.
+        { "a braced list's members designated backward, padding after them", "-march=x86-64-v4", false,
+          "struct H { char a; char b; };\nstruct E { struct H h; long s; };\nstatic const struct E table[] = { { .h = { .b = 2, .a = 1 } }, { .h = { .b = 4 }, .s = 9 } };\n"
+          "long run(long x)\n{\n    struct E e[2] = { { .h = { .b = 5, .a = 6 } }, { .s = x } };\n"
+          "    return table[0].h.a * 1000 + table[0].h.b * 100 + table[1].h.b * 10 + table[1].s + e[0].h.a * 100000 + e[0].h.b * 10000 + e[1].s * 1000000;\n}\n",
+          NULL, 7651249 },
+        { "the same with a member designated again after the list (-Winitializer-overrides)", "-march=x86-64-v4", false,
+          "struct H { char a; char b; };\nstruct E { struct H h; long s; };\nstatic const struct E table[] = { { .h = { .b = 2, .a = 1 }, .h.b = 3 } };\nlong run(long x) { return x + table[0].h.b; }\n",
+          "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)" },
+        // A 128-bit conditional's constant arms (#4252, the checker's quad and wide arithmetic): taken where the value
+        // stays 128 bits wide, held to a leave where a conversion may change an arm (clang's -Wconstant-conversion).
+        { "a 128-bit conditional's constant arms, its value kept 128 bits wide", "-march=x86-64-v4", false,
+          "typedef unsigned __int128 u128;\nstatic u128 mix(int c, u128 a)\n{\n    u128 r = c ? a : (u128)1 << 100;\n    r ^= c > 1 ? (u128)1 << 127 : 0;\n"
+          "    const u128 s = c ? 0 : a;\n    return r + s;\n}\nlong run(long x)\n{\n    const u128 v = mix((int)(x & 3), (u128)x << 70);\n"
+          "    return (long)(v >> 64) ^ (long)(v >> 3);\n}\n",
+          NULL, INT64_C(-9223372036854775360) },
+        { "the same returned as an unsigned long (-Wconstant-conversion)", "-march=x86-64-v4", false,
+          "unsigned long g(int c) { return c ? (unsigned __int128)1 << 100 : 0; }\n", "a conditional of 128-bit arms with a constant a conversion looks at" },
+        { "the same narrowed where no path reaches, quiet as clang is", "-march=x86-64-v4", false,
+          "long run(long x)\n{\n    if (0)\n    {\n        unsigned long u = x ? (unsigned __int128)1 << 100 : 0;\n        return (long)u;\n    }\n    return x;\n}\n", NULL, 7 },
+        { "the same stored to a bit-field (-Wconstant-conversion, at its declared type)", "-march=x86-64-v4", false,
+          "struct S { unsigned b : 16; };\nvoid f(struct S* s, int c) { s->b = c ? (unsigned __int128)1 << 100 : 0; }\n",
+          "a conditional of 128-bit arms with a constant a conversion looks at" },
         // naked (#4252): a function's, given at its first declaration, whose body is asm statements alone, each operand an
         // integer constant, and whose code is their templates' alone; anything else and the attribute elsewhere leave
         // (tape_test_naked has the frame options').
@@ -12373,6 +12493,274 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
           "a naked function's asm operand that isn't an integer constant" },
         { "a naked function's blank template with a register operand, which clang loads", "-march=x86-64-v4", true,
           "__attribute__((naked)) void f(void) { __asm__(\"\" : : \"r\"(5)); __asm__(\"ret\"); }\n", "a naked function's asm operand that isn't an integer constant" },
+        // A naked function's operands of symbols (#4252, c_tape_debug_test.c's probe): the path takes those clang addresses
+        // PC-relative, by the template's PC-relative fields alone; the others leave.
+        { "a float's signaling NaN, kept as the double that widens its bits", "-march=x86-64-v4", true, "float f(void) { return __builtin_nansf(\"\"); }\n", NULL },
+        { "an object in a section of zeros with a nonzero initializer (clang's error)", "-march=x86-64-v4", true,
+          "static __attribute__((section(\".bss.ones\"))) int one = 1;\nint *f(void) { return &one; }\n", "an initialized object in a section of zeros" },
+        { "an object in a section of zeros with a zero's initializer that isn't a zero's token", "-march=x86-64-v4", true,
+          "static __attribute__((section(\".bss.ones\"))) int one = 1 - 1;\nint *f(void) { return &one; }\n", "an initialized object in a section of zeros" },
+        { "an intrinsic header's function after a file-scope floating-point pragma", "-march=x86-64-v4", true,
+          "#include <immintrin.h>\n#pragma STDC FENV_ACCESS ON\nfloat f(void) { return _mm_cvtss_f32(_mm_add_ps(_mm_set1_ps(1.0f), _mm_set1_ps(2.0f))); }\n",
+          "an intrinsic header's function used in a unit with a file-scope floating-point pragma" },
+        { "a static element's compound literal of another type", "-march=x86-64-v4", true,
+          "typedef struct A { int a; } A;\ntypedef struct B { int b; } B;\nstatic const A t[1] = { ((B){ 1 }) };\nint f(void) { return t[0].a; }\n", "a compound literal in a constant" },
+        { "a static element's compound literal of a struct tag's type", "-march=x86-64-v4", true,
+          "struct A { int a; };\nstatic const struct A t[1] = { (struct A){ 1 } };\nint f(void) { return t[0].a; }\n", "a compound literal in a constant" },
+        { "a static element's member of a compound literal", "-march=x86-64-v4", true,
+          "typedef struct A { int a; } A;\nstatic const A t[1] = { { ((A){ 1 }).a } };\nint f(void) { return t[0].a; }\n", "a compound literal in a constant" },
+        { "a static record element's cast under brace elision", "-march=x86-64-v4", true,
+          "typedef struct A { int a; long b; } A;\nstatic const A t[2] = { (int)1, 2, (int)3, 4 };\nlong f(void) { return t[1].b; }\n", NULL },
+        { "__real__ of a double (clang's is the value)", "-march=x86-64-v4", true, "double f(double d) { return __real__ d; }\n",
+          "__real__ or __imag__ of a value that isn't a complex object" },
+        { "__imag__ of a const complex object", "-march=x86-64-v4", true, "double f(const double _Complex* z) { return __imag__ *z; }\n", NULL },
+        { "a store to __real__ of a const complex object (clang's error)", "-march=x86-64-v4", true, "void f(const double _Complex* z) { __real__ *z = 1.0; }\n",
+          "an assignment, ++ or -- of a const object" },
+        { "an imaginary constant in a file-scope initializer", "-march=x86-64-v4", true, "double _Complex z = 2.0i;\n",
+          "an imaginary constant outside a function's code, or in a constant expression" },
+        { "an imaginary constant in a static local's initializer", "-march=x86-64-v4", true,
+          "double f(void) { static double _Complex s = 1.0i; return __imag__ s; }\n", "an imaginary constant outside a function's code, or in a constant expression" },
+        { "an imaginary constant in a constant expression", "-march=x86-64-v4", true,
+          "int f(void) { _Static_assert(sizeof(2.0i) == 16, \"\"); return 0; }\n", "an imaginary constant outside a function's code, or in a constant expression" },
+        { "an imaginary constant in sizeof, a conversion and _Generic in a function", "-march=x86-64-v4", true,
+          "int f(double d) { return sizeof(d + 1.0Li) + (int)(double)(d * 2.0i) + _Generic(1.0i, double _Complex: 1, default: 2); }\n", NULL },
+        { "an imaginary integer constant (a GNU _Complex int)", "-march=x86-64-v4", true, "long f(void) { return __imag__ 2i; }\n",
+          "a number or literal the front doesn't take" },
+        { "an imaginary _Float16 constant", "-march=x86-64-v4", true, "_Float16 _Complex f(void) { return 1.0f16i; }\n",
+          "a number or literal the front doesn't take" },
+        { "a template's name the unit doesn't declare", "-march=x86-64-v4", true, "__attribute__((naked)) void f(void) { __asm__(\"jmp nowhere_at_all\"); }\n",
+          "inline assembly that names a symbol the unit doesn't declare (or a later template's label)" },
+        { "a template's name of a later template's label", "-march=x86-64-v4", true,
+          "long f(void) { long a; __asm__(\"leaq later_label(%%rip), %0\" : \"=r\"(a)); return a; }\n"
+          "__attribute__((naked)) void g(void) { __asm__(\"later_label:\\n ret\"); }\n",
+          "inline assembly that names a symbol the unit doesn't declare (or a later template's label)" },
+        { "a label two templates define (clang's error)", "-march=x86-64-v4", true,
+          "__attribute__((naked)) void f(void) { __asm__(\"twice_label:\\n ret\"); }\n__attribute__((naked)) void g(void) { __asm__(\"twice_label:\\n ret\"); }\n",
+          "inline assembly that defines a label twice, or of a declaration's name" },
+        { "a template's label of a declaration's name (clang's error)", "-march=x86-64-v4", true,
+          "int taken;\n__attribute__((naked)) void g(void) { __asm__(\"taken:\\n ret\"); }\n", "inline assembly that defines a label twice, or of a declaration's name" },
+        { "a template's global label", "-march=x86-64-v4", true, "__attribute__((naked)) void g(void) { __asm__(\".globl exported_label\\nexported_label:\\n ret\"); }\n",
+          "inline assembly that names a symbol the path doesn't place" },
+        { "a template's call of a declared function by its name, and a label in a function with a frame", "-march=x86-64-v4", true,
+          "long elsewhere(long);\nlong run(long x) { long r; __asm__ volatile(\"call elsewhere\\nnamed_here:\" : \"=a\"(r) : \"D\"(x) : \"rcx\", \"rdx\", \"rsi\", "
+          "\"r8\", \"r9\", \"r10\", \"r11\", \"memory\"); return r; }\n", NULL },
+        { "a template's call of a static function by its name", "-march=x86-64-v4", true,
+          "static __attribute__((used)) int helper(void) { return 3; }\n__attribute__((naked)) int f(void) { __asm__(\"jmp helper\"); }\n", NULL },
+        { "__builtin_dump_struct of a record through a declared printer, a local's address the rest", "-march=x86-64-v4", true,
+          "int printer(void* h, const char* format, ...);\nstruct S { int a; unsigned long b; const char* c; };\nvoid f(struct S* s) { long h = 0; __builtin_dump_struct(s, printer, &h); }\n", NULL },
+        { "__builtin_dump_struct whose other argument is a call, which its calls evaluate again", "-march=x86-64-v4", true,
+          "int printer(void* h, const char* format, ...);\nstruct S { int a; };\nvoid* next(void);\nvoid f(struct S* s) { __builtin_dump_struct(s, printer, next()); }\n",
+          "a __builtin_dump_struct whose printer or other arguments its calls would evaluate again" },
+        { "__builtin_dump_struct whose other argument is a local's value after a local's address was taken", "-march=x86-64-v4", true,
+          "int printer(void* h, const char* format, ...);\nstruct S { int a; };\nvoid g(int*);\nvoid f(struct S* s) { int k = 1; g(&k); __builtin_dump_struct(s, printer, k); }\n",
+          "a __builtin_dump_struct whose printer or other arguments its calls would evaluate again" },
+        { "__builtin_dump_struct of a record with a double member", "-march=x86-64-v4", true,
+          "int printer(void* h, const char* format, ...);\nstruct S { double d; };\nvoid f(struct S* s) { __builtin_dump_struct(s, printer, 0); }\n",
+          "a __builtin_dump_struct of a floating or a vector member, whose value goes in an XMM register" },
+        { "__builtin_dump_struct of an unnamed record", "-march=x86-64-v4", true,
+          "int printer(void* h, const char* format, ...);\nstruct { int a; } u;\nvoid f(void) { __builtin_dump_struct(&u, printer, 0); }\n",
+          "a __builtin_dump_struct of an unnamed record, whose name the path doesn't spell" },
+        { "__builtin_dump_struct of a member spelled by its enum's tag", "-march=x86-64-v4", true,
+          "int printer(void* h, const char* format, ...);\nenum E { A };\nstruct S { enum E e; };\nvoid f(struct S* s) { __builtin_dump_struct(s, printer, 0); }\n",
+          "a __builtin_dump_struct of a member whose type's name the path doesn't spell" },
+        { "__builtin_dump_struct of a function pointer member", "-march=x86-64-v4", true,
+          "int printer(void* h, const char* format, ...);\nstruct S { int (*f)(int); };\nvoid f(struct S* s) { __builtin_dump_struct(s, printer, 0); }\n",
+          "a __builtin_dump_struct of a member whose type's name the path doesn't spell" },
+        { "__builtin_dump_struct under -g, whose variant keeps no member's spelling", "-g", true,
+          "int printer(void* h, const char* format, ...);\nstruct S { int a; };\nvoid f(struct S* s) { __builtin_dump_struct(s, printer, 0); }\n",
+          "__builtin_dump_struct in the -g or the stream's variant, which keeps no member's spelling" },
+        { "a static table's compound literal after a literal's designators went back", "-march=x86-64-v4", true,
+          "typedef struct Pair { int key; long value; } Pair;\nstatic const Pair t[2] = { ((Pair){ .value = 20, .key = 2 }), (Pair){ 4 } };\nlong f(int e) { return t[e].key; }\n",
+          "a compound literal in a constant" },
+        { "a static table's compound literal after a literal's designators in order", "-march=x86-64-v4", true,
+          "typedef struct Pair { int key; long value; } Pair;\nstatic const Pair t[3] = { ((Pair){ .key = 2, .value = 20 }), { 3 }, (Pair){ 4 } };\nlong f(int e) { return t[e].key; }\n",
+          NULL },
+        { "a static table's compound literal of an array type (clang's error)", "-march=x86-64-v4", true,
+          "typedef int Row[2];\nstatic const Row t[2] = { (Row){ 1, 2 }, { 3 } };\nlong f(int e) { return t[e][0]; }\n", "a compound literal in a constant" },
+        // Memory orders (#4252): a constant one clang warns of (-Watomic-memory-ordering) leaves but under -w.
+        { "a load's release order (clang's -Watomic-memory-ordering)", "-march=x86-64-v4", false,
+          "int f(volatile int* p) { return __atomic_load_n(p, 3); }\n", "an atomic builtin's memory order clang warns of (-Watomic-memory-ordering)" },
+        { "a store's acquire order (clang's -Watomic-memory-ordering)", "-march=x86-64-v4", false,
+          "void f(volatile int* p) { __atomic_store_n(p, 1, 2); }\n", "an atomic builtin's memory order clang warns of (-Watomic-memory-ordering)" },
+        { "a compare-exchange's release failure order (clang's -Watomic-memory-ordering)", "-march=x86-64-v4", false,
+          "int f(volatile int* p, int* e) { return __atomic_compare_exchange_n(p, e, 1, 0, 5, 3); }\n",
+          "an atomic builtin's memory order clang warns of (-Watomic-memory-ordering)" },
+        { "a read-modify-write's order past seq_cst (clang's -Watomic-memory-ordering)", "-march=x86-64-v4", false,
+          "int f(volatile int* p) { return __atomic_fetch_add(p, 1, 9); }\n", "an atomic builtin's memory order clang warns of (-Watomic-memory-ordering)" },
+        { "a clear's acquire order (clang's -Watomic-memory-ordering)", "-march=x86-64-v4", false,
+          "void f(volatile char* p) { __atomic_clear(p, 2); }\n", "an atomic builtin's memory order clang warns of (-Watomic-memory-ordering)" },
+        { "the same under -w", "-march=x86-64-v4", true, "void f(volatile char* p) { __atomic_clear(p, 2); }\n", NULL },
+        { "orders clang takes, constant and known only at run time", "-march=x86-64-v4", false,
+          "int f(volatile int* p, int* e, int o) { __atomic_store_n(p, 1, 3); __atomic_clear((volatile char*)p, 5); return __atomic_load_n(p, 1) + "
+          "__atomic_compare_exchange_n(p, e, 1, o, o, o) + __atomic_fetch_add(p, 1, o) + __atomic_load_n(p, o); }\n", NULL },
+        { "an atomic order that isn't an integer", "-march=x86-64-v4", true, "int f(volatile int* p, double o) { return __atomic_load_n(p, o); }\n",
+          "an atomic builtin the path doesn't make" },
+        { "a __sync builtin on a pointer object", "-march=x86-64-v4", true, "long* f(long* volatile* p, long* v) { return __sync_lock_test_and_set(p, v); }\n",
+          "an atomic builtin on an object the path doesn't make" },
+        { "a __sync builtin's nand, which clang warns of and the full pipeline doesn't", "-march=x86-64-v4", false,
+          "int f(int* p) { return __sync_fetch_and_nand(p, 1) + __sync_nand_and_fetch(p, 2); }\n", NULL },
+        { "a test-and-set of a const object (clang's error)", "-march=x86-64-v4", true, "int f(const char* p) { return __atomic_test_and_set(p, 5); }\n",
+          "an atomic flag's builtin of something that isn't a pointer to a non-const object" },
+        // ext_vector_type (#4252): a vector_size's of as many bytes, a type of its own; what only it does leaves.
+        { "an ext_vector_type of a count that isn't a power of two", "-march=x86-64-v4", true,
+          "typedef int V __attribute__((ext_vector_type(3)));\nV f(V v) { return v; }\n", "a vector size the path doesn't make" },
+        { "a scalar cast to an ext_vector_type (a splat, not vector_size's bitcast)", "-march=x86-64-v4", true,
+          "typedef int V __attribute__((ext_vector_type(4)));\nV f(int x) { return (V)x; }\n", "a cast to a type that isn't scalar" },
+        { "an ext_vector_type's swizzle", "-march=x86-64-v4", true, "typedef int V __attribute__((ext_vector_type(4)));\nint f(V v) { return v.x; }\n",
+          "a member the value's type doesn't have" },
+        { "an ext_vector_type's logical operator", "-march=x86-64-v4", true,
+          "typedef int V __attribute__((ext_vector_type(4)));\nV f(V v, V w) { return v && w; }\n", "a logical operator on a value that isn't scalar" },
+        { "a vector_size vector assigned to an ext_vector_type", "-march=x86-64-v4", true,
+          "typedef int V __attribute__((ext_vector_type(4)));\ntypedef int G __attribute__((vector_size(16)));\nV f(G g) { V v = g; return v; }\n",
+          "an assignment between different record types" },
+        { "an ext_vector_type's scalar operand splatted", "-march=x86-64-v4", false, "typedef int V __attribute__((ext_vector_type(4)));\nV f(V v) { return v + 1; }\n",
+          NULL },
+        { "a case range overlapping a case (clang's error)", "-march=x86-64-v4", true,
+          "int f(int x) { switch (x) { case 1 ... 3: return 1; case 3: return 2; default: return 0; } }\n", "duplicate case value" },
+        { "two overlapping case ranges (clang's error)", "-march=x86-64-v4", true,
+          "int f(long x) { switch (x) { case -5 ... 0: return 1; case -1 ... 4: return 2; default: return 0; } }\n", "duplicate case value" },
+        { "an empty case range (clang's warning)", "-march=x86-64-v4", true, "int f(int x) { switch (x) { case 3 ... 1: return 1; default: return 0; } }\n",
+          "an empty case range" },
+        { "a case range empty in an unsigned switch, whose -1 is its type's largest", "-march=x86-64-v4", true,
+          "int f(unsigned x) { switch (x) { case -1 ... 1: return 1; default: return 0; } }\n", "an empty case range" },
+        { "a case range of 65 values", "-march=x86-64-v4", true, "int f(int x) { switch (x) { case 0 ... 64: return 1; default: return 0; } }\n",
+          "a case range of more than 64 values" },
+        { "a case range of 64 values", "-march=x86-64-v4", true, "int f(int x) { switch (x) { case 0 ... 63: return 1; default: return 0; } }\n", NULL },
+        { "a 32-byte vector in an XMM register's constraint without AVX (clang's error; its vector leaves first)", "-march=x86-64-v2", true,
+          "typedef long long V __attribute__((vector_size(32)));\nlong f(V v) { __asm__(\"vpaddq %0, %0, %0\" : \"+x\"(v)); return v[3]; }\n",
+          "code the function's target features don't allow (a vector's instructions or convention, an x86 builtin)" },
+        { "a 64-byte vector in a \"v\" constraint without AVX-512F (clang's error; its vector leaves first)", "-march=x86-64-v3", true,
+          "typedef long long V __attribute__((vector_size(64)));\nlong f(V v) { __asm__(\"vpaddq %0, %0, %0\" : \"+v\"(v)); return v[7]; }\n",
+          "code the function's target features don't allow (a vector's instructions or convention, an x86 builtin)" },
+        { "a const local of a const table's element at an index clang can't fold, narrowed", "-march=x86-64-v4", false,
+          "static long g(unsigned char c) { return c; }\nlong f(unsigned t)\n{\n    static const unsigned ops[] = { 300, 2, 3 };\n    const unsigned k = t % 3;\n"
+          "    const unsigned op = ops[k];\n    return g(op);\n}\n",
+          NULL },
+        { "the same at a constant index, which clang folds (-Wconstant-conversion)", "-march=x86-64-v4", false,
+          "static long g(unsigned char c) { return c; }\nlong f(void)\n{\n    static const unsigned ops[] = { 300, 2, 3 };\n    const unsigned k = 0;\n"
+          "    const unsigned op = ops[k];\n    return g(op);\n}\n",
+          "a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)" },
+        { "a const structure's constant members read narrowed, each value fitting (clang folds them quietly)", "-march=x86-64-v4", false,
+          "typedef struct { unsigned long long a; long long b; unsigned long long c, d; } S;\nlong f(void)\n{\n    const S s = { .a = 6, .b = 1, .d = 2 };\n    const S t = { 7, 1 };\n    unsigned o = s.a;\n    unsigned char p = t.b;\n"
+          "    unsigned char q = s.c;\n    return o + p + q;\n}\n",
+          NULL },
+        { "a const structure's constant member read narrowed, whose value changes (-Wconstant-conversion)", "-march=x86-64-v4", false,
+          "typedef struct { unsigned long long a; long long b; unsigned long long c, d; } S;\nlong f(void)\n{\n    const S s = { 7, 300 };\n    unsigned char p = s.b;\n    return p;\n}\n",
+          "a const object's value an implicit conversion changes (-Wconstant-conversion)" },
+        { "a const array's constant elements read narrowed, a designated one's value changing (-Wconstant-conversion)", "-march=x86-64-v4", false,
+          "long f(void)\n{\n    const unsigned long long t[] = { 2, 4, [3] = 999 };\n    unsigned char p = t[1];\n    unsigned char q = t[3];\n    return p + q;\n}\n",
+          "a const object's value an implicit conversion changes (-Wconstant-conversion)" },
+        { "a const union's member read narrowed (its value unknown to the path)", "-march=x86-64-v4", false,
+          "typedef union { unsigned long long a; int b; } U;\nlong f(void)\n{\n    const U u = { 5 };\n    unsigned char p = u.a;\n    return p;\n}\n",
+          "a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)" },
+        { "a const structure's member of an operator's value read narrowed (its value unknown to the path)", "-march=x86-64-v4", false,
+          "typedef struct { unsigned long long a; long long b; unsigned long long c, d; } S;\nlong f(void)\n{\n    const S s = { .a = 1 + 2 };\n    unsigned char p = s.a;\n    return p;\n}\n",
+          "a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)" },
+        { "a const structure's member beside one of an operator's value and a braced sub-record's, read narrowed and fitting", "-march=x86-64-v4", false,
+          "typedef struct { unsigned long long a; long long b; unsigned long long c, d; } S;\ntypedef struct { struct { long a, b; } in; long c; } N;\nlong f(void)\n{\n    const unsigned p[3] = { 1, 2, 3 };\n    const S s = { .a = sizeof(p) / sizeof(p[0]), .b = 6 };\n    const N n = { { 1, 2 }, 30 };\n"
+          "    unsigned char o = s.b;\n    unsigned char q = n.c;\n    return o + q;\n}\n",
+          NULL },
+        { "a const structure's member after a sub-record's elided braces, read narrowed (its place unknown to the path)", "-march=x86-64-v4", false,
+          "typedef struct { struct { long a, b; } in; long c; } N;\nlong f(void)\n{\n    const N n = { 1, 2, 300 };\n    unsigned char o = n.c;\n    return o;\n}\n",
+          "a const object's read an implicit conversion narrows, whose value clang may fold (-Wconstant-conversion)" },
+        { "a const local of a call's result with an address argument, read narrowed (clang can't fold a call)", "-march=x86-64-v4", false,
+          "typedef struct { unsigned long long low, high; } S;\ntypedef struct { int status; unsigned long long low; } R;\nR run_it(const S* s);\n"
+          "long f(void)\n{\n    S source = { 1, 2 };\n    const R r = run_it(&source);\n    unsigned char o = r.low;\n    return o;\n}\n",
+          NULL },
+        { "bswapg of a _BitInt of 37 bits (clang's error)", "-march=x86-64-v4", true, "unsigned long f(long a) { unsigned _BitInt(37) x = (unsigned _BitInt(37))a; return (unsigned long)__builtin_bswapg(x); }\n", "a generic bit builtin of an operand clang refuses, or another count of arguments" },
+        { "a stdc bit builtin of a _Bool (clang's error)", "-march=x86-64-v4", true, "unsigned f(_Bool x) { return __builtin_stdc_count_ones(x); }\n", "a generic bit builtin of an operand clang refuses, or another count of arguments" },
+        { "a stdc bit builtin of a signed int (clang's error)", "-march=x86-64-v4", true, "unsigned f(int x) { return __builtin_stdc_leading_zeros(x); }\n", "a generic bit builtin of an operand clang refuses, or another count of arguments" },
+        { "popcountg of a signed char (clang's error)", "-march=x86-64-v4", true, "int f(signed char x) { return __builtin_popcountg(x); }\n", "a generic bit builtin of an operand clang refuses, or another count of arguments" },
+        { "clzg's result for zero of an unsigned int (clang's error: it must promote to int)", "-march=x86-64-v4", true,
+          "int f(unsigned x, unsigned y) { return __builtin_clzg(x, y); }\n", "a generic bit builtin of an operand clang refuses, or another count of arguments" },
+        { "a stdc bit builtin of an enumeration (clang's error)", "-march=x86-64-v4", true, "enum E { A = 1 };\nunsigned f(enum E x) { return __builtin_stdc_count_ones(x); }\n", "a generic bit builtin of an operand clang refuses, or another count of arguments" },
+        { "clzg of a constant zero without its result for zero (undefined)", "-march=x86-64-v4", true, "int f(void) { return __builtin_clzg(0u); }\n",
+          "a count of a zero clang leaves undefined (clzg or ctzg without their second argument, clzs, ctzs)" },
+        { "a generic bit builtin of a constant past 64 bits", "-march=x86-64-v4", true,
+          "unsigned __int128 f(void) { return __builtin_bitreverseg((unsigned __int128)1); }\n", "a generic bit builtin of constants past 64 bits, which clang folds and the path doesn't" },
+        { "a _BitInt's comparison with < (the path makes == and != alone)", "-march=x86-64-v4", true, "int f(long a) { unsigned _BitInt(37) x = (unsigned _BitInt(37))a; return x < 5; }\n", "an operation on a _BitInt the path doesn't make: one but == or != of one type or of a constant it holds" },
+        { "a _BitInt's comparison with a constant it doesn't hold", "-march=x86-64-v4", true, "int f(long a) { unsigned _BitInt(37) x = (unsigned _BitInt(37))a; return x != -1; }\n", "an operation on a _BitInt the path doesn't make: one but == or != of one type or of a constant it holds" },
+        { "a _BitInt's comparison with == and != of one type and of a constant it holds", "-march=x86-64-v4", false,
+          "int f(long a, long b) { unsigned _BitInt(37) x = (unsigned _BitInt(37))a; unsigned _BitInt(37) y = (unsigned _BitInt(37))b; _BitInt(100) z = (_BitInt(100))b;\n"
+          "    return (x != 0) + (x == y) * 2 + (z == -5) * 4; }\n", NULL },
+        { "a const _BitInt object's value converted to a type that holds its every value (quiet: no value clang folds changes)", "-march=x86-64-v4", false,
+          "static unsigned long g(unsigned _BitInt(37) v) { return (unsigned long)v; }\nlong f(long a)\n{\n    const unsigned _BitInt(37) x = (unsigned _BitInt(37))a;\n"
+          "    const int y = (int)a;\n    _BitInt(48) z = y;\n    long w = x;\n    return (long)g(x) + (long)z + w;\n}\n",
+          NULL },
+        { "a const _BitInt object's value converted to a narrower type", "-march=x86-64-v4", false,
+          "long f(long a)\n{\n    const unsigned _BitInt(37) x = 300;\n    unsigned char c = x;\n    return c + a;\n}\n", "a _BitInt's conversion of a const object's value or of a conditional's constant arms, which clang may fold (-Wconstant-conversion)" },
+        { "the same with AVX-512F, a ZMM register", "-march=x86-64-v4", false,
+          "typedef long long V __attribute__((vector_size(64)));\nlong f(V v) { __asm__(\"vpaddq %0, %0, %0\" : \"+v\"(v)); return v[7]; }\n", NULL },
+        { "a case range whose high bound isn't a constant", "-march=x86-64-v4", true,
+          "int f(int x, int y) { switch (x) { case 0 ... y: return 1; default: return 0; } }\n", "an expression that isn't a constant where one is needed" },
+        { "__builtin_bitreverse32 of a double (clang converts it)", "-march=x86-64-v4", true,
+          "unsigned f(double d) { return __builtin_bitreverse32(d); }\n", "a bit builtin of a value that isn't an integer" },
+        // _BitInt (#4252): objects, conversions, stores and overflow builtins; arithmetic, parameters and returns leave.
+        { "a _BitInt of 129 bits", "-march=x86-64-v4", true, "long f(long x) { _BitInt(129) y = x; return (long)y; }\n",
+          "a _BitInt of more than 128 bits, or whose width isn't an integer's constant" },
+        { "a _BitInt whose width is an expression", "-march=x86-64-v4", true, "long f(long x) { _BitInt(4 + 4) y = x; return (long)y; }\n",
+          "a _BitInt of more than 128 bits, or whose width isn't an integer's constant" },
+        { "a signed _BitInt of 1 bit (clang's error)", "-march=x86-64-v4", true, "long f(long x) { _BitInt(1) y = 0; return (long)y; }\n",
+          "a _BitInt of a width clang refuses (a signed one of 1 bit)" },
+        { "a _BitInt's arithmetic", "-march=x86-64-v4", true, "long f(long x) { _BitInt(37) y = (_BitInt(37))x; return (long)(y + 1); }\n",
+          "an operation on a _BitInt the path doesn't make: one but == or != of one type or of a constant it holds" },
+        { "a _BitInt's parameter", "-march=x86-64-v4", true, "long f(_BitInt(37) y) { return (long)y; }\n", NULL },
+        { "a _BitInt's argument", "-march=x86-64-v4", true, "long g(_BitInt(37) y);\nlong f(long x) { return g((_BitInt(37))x); }\n",
+          NULL },
+        { "a _BitInt's return", "-march=x86-64-v4", true, "_BitInt(37) f(long x) { return (_BitInt(37))x; }\n", NULL },
+        { "an overflow builtin of unsigned __int128 operands into a signed _BitInt", "-march=x86-64-v4", true,
+          "int f(unsigned __int128 a, unsigned long b) { _BitInt(100) d; return __builtin_add_overflow(a, b, &d); }\n", NULL },
+        { "an overflow builtin of a signed operand into an unsigned _BitInt of 128 bits", "-march=x86-64-v4", true,
+          "int f(long a, unsigned long b) { unsigned _BitInt(128) d; return __builtin_add_overflow(a, b, &d); }\n", NULL },
+        { "an overflow builtin of a signed operand and an unsigned __int128 into an unsigned _BitInt of 128 bits", "-march=x86-64-v4", true,
+          "int f(long a, unsigned __int128 b) { unsigned _BitInt(128) d; return __builtin_add_overflow(a, b, &d); }\n", NULL },
+        { "an overflow builtin of a _Bool operand beside a _BitInt", "-march=x86-64-v4", true,
+          "int f(_Bool a, long x) { _BitInt(100) b = (_BitInt(100))x; long d; return __builtin_add_overflow(a, b, &d); }\n",
+          "an overflow builtin's _Bool operand beside a 128-bit or _BitInt one, or one that isn't an integer" },
+        { "a prototype of a _BitInt's parameter, never called", "-march=x86-64-v4", true, "long g(_BitInt(37) y);\nlong f(long x) { return x; }\n", NULL },
+        { "an unsigned _BitInt of 1 bit and a typedef of a _BitInt", "-march=x86-64-v4", true,
+          "typedef _BitInt(37) B;\nlong f(long x) { unsigned _BitInt(1) b = 1; B y = (B)x; return (long)y + (long)b; }\n", NULL },
+        { "a constant a _BitInt of 5 bits doesn't hold (clang's -Wconstant-conversion)", "-march=x86-64-v4", false,
+          "long f(void) { _BitInt(5) t = 21; return (long)t; }\n", "an integer constant an implicit conversion to or from a _BitInt changes (-Wconstant-conversion)" },
+        { "a _BitInt's constant a char doesn't hold (clang's -Wconstant-conversion)", "-march=x86-64-v4", false,
+          "long f(void) { char c = (_BitInt(37))300; return c; }\n", "an integer constant an implicit conversion to or from a _BitInt changes (-Wconstant-conversion)" },
+        { "a positive constant as wide as a signed _BitInt (clang's -Wconstant-conversion)", "-march=x86-64-v4", false,
+          "long f(void) { _BitInt(5) t = 16; return (long)t; }\n", "an integer constant an implicit conversion to or from a _BitInt changes (-Wconstant-conversion)" },
+        { "a conditional of small arms stored to a _BitInt of 5 bits (clang's -Wconstant-conversion of one arm)", "-march=x86-64-v4", false,
+          "long f(long x) { _BitInt(5) t = x ? 3 : 40; return (long)t; }\n",
+          "a value of another type stored to a _BitInt of fewer than 8 bits, which a conditional's small arms may not fit (-Wconstant-conversion)" },
+        { "a conditional of arms past 8 bits stored to a _BitInt of 9 bits (clang's -Wconstant-conversion of one arm)", "-march=x86-64-v4", false,
+          "long f(long x) { _BitInt(9) t = x ? 3 : 400; return (long)t; }\n",
+          "a _BitInt's conversion of a const object's value or of a conditional's constant arms, which clang may fold (-Wconstant-conversion)" },
+        { "a const object's value a _BitInt doesn't hold (clang's -Wconstant-conversion)", "-march=x86-64-v4", false,
+          "long f(void) { const int k = 100; _BitInt(5) t = k; return (long)t; }\n",
+          "a _BitInt's conversion of a const object's value or of a conditional's constant arms, which clang may fold (-Wconstant-conversion)" },
+        { "the same of small arms, quiet", "-march=x86-64-v4", true, "long f(long x) { _BitInt(5) t = x ? 3 : 40; return (long)t; }\n", NULL },
+        { "constants a _BitInt holds, at their widths' edges", "-march=x86-64-v4", false,
+          "long f(long x) { _BitInt(5) a = 15; _BitInt(5) b = -16; unsigned _BitInt(5) c = 31; unsigned _BitInt(37) d = -5; _BitInt(9) e = x ? 3 : 4; char g = (_BitInt(37))100;\n"
+          "  return (long)a + (long)b + (long)c + (long)d + (long)e + g; }\n",
+          NULL },
+        { "a naked function's operand of an external object (the path reaches one through the GOT)", "-march=x86-64-v4", true,
+          "long values[4];\n__attribute__((naked)) long* f(void) { __asm__(\"leaq %c0(%%rip), %%rax\\n ret\" : : \"i\"(&values[3])); }\n",
+          "an operand of inline assembly the path doesn't take" },
+        { "a naked function's operand of a function the unit doesn't define (clang's error)", "-march=x86-64-v4", true,
+          "void g(void);\n__attribute__((naked)) void f(void) { __asm__(\"call %P0\\n ret\" : : \"i\"(g)); }\n", "an operand of inline assembly the path doesn't take" },
+        { "a naked function's operand of a weak function", "-march=x86-64-v4", true,
+          "__attribute__((weak)) long g(long x) { return x; }\n__attribute__((naked)) long f(long x) { __asm__(\"jmp %c0\" : : \"i\"(g)); }\n",
+          "an operand of inline assembly the path doesn't take" },
+        { "a naked function's operand of an external function in a library's code (-fPIC: clang's error)", "-fPIC", true,
+          "long g(long x) { return x; }\n__attribute__((naked)) long f(long x) { __asm__(\"jmp %c0\" : : \"i\"(g)); }\n", "an operand of inline assembly the path doesn't take" },
+        { "a naked function's n operand of a function (clang's error)", "-march=x86-64-v4", true,
+          "long g(long x) { return x; }\n__attribute__((naked)) long f(long x) { __asm__(\"jmp %c0\" : : \"n\"(g)); }\n", "an operand of inline assembly the path doesn't take" },
+        { "a naked function's symbol as an immediate (an absolute relocation)", "-march=x86-64-v4", true,
+          "long g(long x) { return x; }\n__attribute__((naked)) long f(void) { __asm__(\"movq %0, %%rax\\n ret\" : : \"i\"(g)); }\n",
+          "inline assembly with a relocation the path doesn't place" },
+        { "a naked function's reference past an internal function's start", "-march=x86-64-v4", true,
+          "static long g(long x) { return x; }\n__attribute__((naked)) long f(void) { __asm__(\"leaq %c0+8(%%rip), %%rax\\n ret\" : : \"i\"(g)); }\nlong h(long x) { return g(x); }\n",
+          "a function past its start" },
+        { "a symbol's operand outside a naked function (the full pipeline's error)", "-march=x86-64-v4", true,
+          "long g(long x) { return x; }\nlong f(void) { long r; __asm__(\"leaq %c1(%%rip), %0\" : \"=r\"(r) : \"i\"(g)); return r; }\n",
+          "an operand of inline assembly the path doesn't take" },
         { "a naked function with no asm statement", "-march=x86-64-v4", true, "__attribute__((naked)) void f(void) {}\n", "a naked function's code that isn't its templates'" },
         { "a naked function returning long double (the path's fldz at its end)", "-march=x86-64-v4", true,
           "__attribute__((naked)) long double f(void) { __asm__(\"fld1\\n ret\"); }\n", "a naked function's code that isn't its templates'" },
@@ -12540,6 +12928,8 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
 #define BUSTER_TAPE_TEST_ZERO "struct zero { int n; int items[0]; };\nint count(struct zero* z) { return z->n; }\n"
 #define BUSTER_TAPE_TEST_ADDRESS "int value; int check(void) { return &value == 0; }\n"
 #define BUSTER_TAPE_TEST_RANGE "int items[3] = { [0 ... 2] = 1 };\n"
+#define BUSTER_TAPE_TEST_CASE_RANGE "int tens(int x) { switch (x) { case 10 ... 19: return 1; default: return 0; } }\n"
+#define BUSTER_TAPE_TEST_IMAGINARY "double _Complex turned(double x) { return x * 1.0i; }\n"
 #define BUSTER_TAPE_TEST_BIGFRAME "int frame(void) { char buffer[64]; buffer[0] = 1; return buffer[0]; }\n"
 #define BUSTER_TAPE_TEST_EMPTY "struct empty { };\n"
 #define BUSTER_TAPE_TEST_TYPEDEF "int twice(int x) { typedef int number; return x + x; }\n"
@@ -12613,6 +13003,12 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
         { { "-Wgnu" }, BUSTER_TAPE_TEST_RANGE, 1 },
         { { "-Wgnu-designator" }, BUSTER_TAPE_TEST_RANGE, 1 },
         { { "-Wpedantic" }, BUSTER_TAPE_TEST_RANGE, 0 },
+        // A case range and an imaginary constant (#4252): -Wpedantic speaks of each (clang's -Wc2y-extensions and
+        // -Wgnu-imaginary-constant), so its -Wall variant leaves them; -Wall's takes them.
+        { { "-Wall" }, BUSTER_TAPE_TEST_CASE_RANGE, 0 },
+        { { "-Wpedantic" }, BUSTER_TAPE_TEST_CASE_RANGE, 1 },
+        { { "-Wall" }, BUSTER_TAPE_TEST_IMAGINARY, 0 },
+        { { "-Wpedantic" }, BUSTER_TAPE_TEST_IMAGINARY, 1 },
         // The driver options with a value (#4648): the full pipeline prints nothing for them, a big frame included.
         { { "-Wframe-larger-than=16" }, BUSTER_TAPE_TEST_CLEAN, 0 },
         { { "-Wframe-larger-than=16" }, BUSTER_TAPE_TEST_BIGFRAME, 0 },
@@ -12636,6 +13032,8 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
 #undef BUSTER_TAPE_TEST_ZERO
 #undef BUSTER_TAPE_TEST_ADDRESS
 #undef BUSTER_TAPE_TEST_RANGE
+#undef BUSTER_TAPE_TEST_CASE_RANGE
+#undef BUSTER_TAPE_TEST_IMAGINARY
 #undef BUSTER_TAPE_TEST_BIGFRAME
 #undef BUSTER_TAPE_TEST_EMPTY
 #undef BUSTER_TAPE_TEST_TYPEDEF
@@ -12698,7 +13096,8 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
 
 // Programs whose code is the driver's rows (CTapeRequest.x86_vector, x86_row), which the cases above compile without a
 // driver and can't run (#4252): each unit compiled by the driver for x86-64-v4 (AVX-512F, BW, DQ and VL, which every
-// host of the compiler has), loud, is the path's, its reasons' log empty, and its run gives clang -O0's value.
+// host of the compiler has; or the case's own -march, #4252), loud, is the path's, its reasons' log empty, and its run
+// gives clang -O0's value.
 static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log)
 {
     static const struct
@@ -12707,6 +13106,7 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
         const char* source_path;
         int64_t argument;
         int64_t expected;
+        const char* march;
     } cases[] = {
         { "__builtin_elementwise_max and _min of integer vectors", "tests/tape/selfhost/elementwise-extremes.c", 1, INT64_C(1400772135520433967) },
         { "the same of another seed", "tests/tape/selfhost/elementwise-extremes.c", -7, INT64_C(2897409527222632104) },
@@ -12731,11 +13131,118 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
         { "the same of another seed", "tests/tape/selfhost/float-classes.c", -7, INT64_C(-7071516685582481072) },
         { "naked functions: asm statements alone, called directly and through a pointer", "tests/tape/selfhost/naked.c", 1, INT64_C(42301040) },
         { "the same of another seed", "tests/tape/selfhost/naked.c", -7, INT64_C(-296099024) },
+        { "naked functions' operands of symbols: calls and a jump of functions, an internal object's addresses and a load, a hidden one's",
+          "tests/tape/selfhost/asm-symbols.c", 1, INT64_C(31079893) },
+        { "the same of another seed", "tests/tape/selfhost/asm-symbols.c", -7, INT64_C(30703509) },
+        { "__builtin_bitreverse8, 16, 32 and 64 of values and constants, at their types", "tests/tape/selfhost/bitreverse.c", 1, INT64_C(-1862844544761553086) },
+        { "the same of another seed", "tests/tape/selfhost/bitreverse.c", -7, INT64_C(-8709660377730413912) },
+        { "__real__ and __imag__ of complex locals, temporaries, a global, a pointer's object and a member, stored and read", "tests/tape/selfhost/complex-parts.c", 1,
+          INT64_C(448166315) },
+        { "the same of another seed", "tests/tape/selfhost/complex-parts.c", -7, INT64_C(-959506125) },
+        { "static tables of compound literals of their elements' types, in parentheses or not, beside braced elements", "tests/tape/selfhost/static-compound.c", 1,
+          INT64_C(293126161350) },
+        { "the same of another seed", "tests/tape/selfhost/static-compound.c", -7, INT64_C(293126161342) },
+        { "records of long doubles alone returned on the x87 stack: from values, parameters, calls and a global, directly and through a pointer",
+          "tests/tape/selfhost/x87-records.c", 1, INT64_C(88348) },
+        { "the same of another seed", "tests/tape/selfhost/x87-records.c", -7, INT64_C(-354901) },
+        { "an intrinsic header's functions in a unit whose FENV_ACCESS pragmas are at blocks' starts, one of them used in a strict block",
+          "tests/tape/selfhost/block-fenv-intrinsics.c", 1, INT64_C(81003) },
+        { "the same of another seed", "tests/tape/selfhost/block-fenv-intrinsics.c", -7, INT64_C(80996) },
+        { "overflow builtins of 128-bit operands into every narrower width and a _Bool, and of narrower ones into a _Bool", "tests/tape/selfhost/overflow-narrow.c", 1,
+          INT64_C(4902305363965105668) },
+        { "the same of another seed", "tests/tape/selfhost/overflow-narrow.c", -7, INT64_C(4108552794776614170) },
+        { "objects in a section of zeros with an initializer of a zero alone, and one without", "tests/tape/selfhost/zero-sections.c", 1, INT64_C(109) },
+        { "the same of another seed", "tests/tape/selfhost/zero-sections.c", -7, INT64_C(-63) },
+        { "__builtin_nans and __builtin_nansl in locals and a static object, their bits clang's", "tests/tape/selfhost/signaling-nans.c", 1, INT64_C(2703432116442408682) },
+        { "the same of another seed", "tests/tape/selfhost/signaling-nans.c", -7, INT64_C(2703432116442408674) },
+        { "GNU's imaginary constants of each real type and suffix order: sums, products by reals, conversions, conditions, parts",
+          "tests/tape/selfhost/imaginary.c", 1, INT64_C(-6013765238659478868) },
+        { "the same of another seed", "tests/tape/selfhost/imaginary.c", -7, INT64_C(4195568272471370894) },
+        { "GNU case ranges in switches of every width and signedness, dense and sparse, nested, with fallthrough", "tests/tape/selfhost/case-ranges.c", 1,
+          INT64_C(1197981762086109516) },
+        { "the same of another seed", "tests/tape/selfhost/case-ranges.c", -7, INT64_C(-958979654036886229) },
+        { "_BitInt objects of widths around each container's, stored, converted and read, and overflow builtins into them", "tests/tape/selfhost/bitint.c", 1,
+          INT64_C(730369726948961409) },
+        { "the same of another seed", "tests/tape/selfhost/bitint.c", -7, INT64_C(-3570657889479363556) },
+        { "generic overflow builtins of every pair of 64-bit, 128-bit and _BitInt operands into every result", "tests/tape/selfhost/overflow-matrix.c", 1,
+          INT64_C(-6846737860226343780) },
+        { "the same of another seed", "tests/tape/selfhost/overflow-matrix.c", -7, INT64_C(-5500773471733231980) },
+        { "va_arg of records whose first eightbyte has no class, of an INTEGER and an SSE second one, in registers and past them",
+          "tests/tape/selfhost/va-high.c", 1, INT64_C(1969631445316122112) },
+        { "the same of another seed", "tests/tape/selfhost/va-high.c", -7, INT64_C(1969473474430069360) },
+        { "16-byte vectors and records of one passed to a variadic function and fetched by va_arg, in registers and past them",
+          "tests/tape/selfhost/va-vector.c", 1, INT64_C(-2381433552513199197) },
+        { "the same of another seed", "tests/tape/selfhost/va-vector.c", -7, INT64_C(-2740995719325927501) },
+        { "atomic builtins of runtime orders, nand, uinc, udec, narrow min and max, the __sync family, test-and-set and clear",
+          "tests/tape/selfhost/atomics.c", 1, INT64_C(4932171761667432016) },
+        { "the same of another seed", "tests/tape/selfhost/atomics.c", -7, INT64_C(2186023546799983064) },
+        { "floating objects' atomic IEEE maximum and minimum and exchanges, at every pair of the oracle's values",
+          "tests/tape/selfhost/float-atomics.c", 1, INT64_C(5062543981043731803) },
+        { "the same of another seed", "tests/tape/selfhost/float-atomics.c", -7, INT64_C(-854035053218107181) },
+        { "__bf16 objects' atomic IEEE maximum and minimum, checked against clang's hash where the processor has AVX512-BF16",
+          "tests/tape/selfhost/bf16-atomics.c", 1, 1, "-march=cooperlake" },
+        { "the same of another seed", "tests/tape/selfhost/bf16-atomics.c", -7, 1, "-march=cooperlake" },
+        { "_Float16 and __bf16 objects' bits moved and laid out, and the NaNs and infinities of _Float16 and __float128",
+          "tests/tape/selfhost/halves.c", 1, INT64_C(-6613181902645033634) },
+        { "the same of another seed", "tests/tape/selfhost/halves.c", -7, INT64_C(960632528599693662) },
+        { "__builtin_flt_rounds under each rounding mode", "tests/tape/selfhost/flt-rounds.c", 1, INT64_C(1080) },
+        { "ext_vector_type vectors initialized, written by subscript and combined", "tests/tape/selfhost/ext-vectors.c", 1, INT64_C(-8162332974805556565) },
+        { "the same of another seed", "tests/tape/selfhost/ext-vectors.c", -7, INT64_C(-572432114575654221) },
+        { "contraction pragmas held to their block, products after an FP_CONTRACT OFF block fused again",
+          "tests/tape/selfhost/contraction-pragmas.c", 1, INT64_C(2032319700595113984) },
+        { "the same of another seed", "tests/tape/selfhost/contraction-pragmas.c", -7, INT64_C(-5435880059696119808) },
+        { "local arrays and compound literals without a size, sized by their literal and enumerator array designators",
+          "tests/tape/selfhost/designated-arrays.c", 1, INT64_C(19660123098155907) },
+        { "the same of another seed", "tests/tape/selfhost/designated-arrays.c", -7, INT64_C(17901495510241605) },
+        { "inline assembly's 16-byte vector operands in XMM registers, the MXCSR probes'", "tests/tape/selfhost/asm-vectors.c", 1,
+          INT64_C(6576211956644663911) },
+        { "the same of another seed", "tests/tape/selfhost/asm-vectors.c", -7, INT64_C(6576211956701426149) },
+        { "inline assembly's 32- and 64-byte vector operands in YMM and ZMM registers", "tests/tape/selfhost/asm-wide-vectors.c", 1,
+          INT64_C(-9215842128122540116) },
+        { "the same of another seed", "tests/tape/selfhost/asm-wide-vectors.c", -7, INT64_C(-8440165354922650547) },
+        { "a float's signaling NaNs kept signaling, and quieted by a conversion as clang's", "tests/tape/selfhost/float-snan.c", 1, INT64_C(7087669206729637738) },
+        { "the same of another seed", "tests/tape/selfhost/float-snan.c", -7, INT64_C(-1980119196842242206) },
+        { "the generic bit builtins of every unsigned type, _Bool and _BitInts to 128 bits, rotations by every count type",
+          "tests/tape/selfhost/stdbit.c", 1, INT64_C(6789306948593248370) },
+        { "the same of another seed", "tests/tape/selfhost/stdbit.c", -7, INT64_C(4629481098949744107) },
+        { "the generic bit builtins of constants, folded", "tests/tape/selfhost/stdbit-folds.c", 1, INT64_C(-7771468620438922499) },
+        { "the same of another seed", "tests/tape/selfhost/stdbit-folds.c", -7, INT64_C(6139149261899466485) },
+        { "_BitInt parameters, arguments and results in registers and on the stack", "tests/tape/selfhost/bitint-calls.c", 1, INT64_C(-5390094955413759013) },
+        { "the same of another seed", "tests/tape/selfhost/bitint-calls.c", -7, INT64_C(-291720592438200845) },
+        { "monitorx and mwaitx in a function whose target has MWAITX, run where the machine has it", "tests/tape/selfhost/mwaitx.c", 1, INT64_C(1386) },
+        { "the same of another seed", "tests/tape/selfhost/mwaitx.c", -7, INT64_C(42) },
+        { "vector compound literals of zeros or of one name filled whole: a zeroed register's store, a broadcast's (#3817)",
+          "tests/tape/selfhost/vector-fills.c", 1, INT64_C(9054455920498528593) },
+        { "the same of another seed", "tests/tape/selfhost/vector-fills.c", -7, INT64_C(-5035564680279750126) },
+        { "the same where AVX2 is the widest: VEX's broadcasts, a home's by vmovd first", "tests/tape/selfhost/vector-fills.c", 1,
+          INT64_C(-2271027177097245031), "-march=x86-64-v3" },
+        { "the same without AVX: every element stored", "tests/tape/selfhost/vector-fills.c", 1, INT64_C(-2271027177097245031), "-march=x86-64-v2" },
+        { "__builtin_shufflevector by unpacks and by runs of elements, and the headers' unpacks, casts and broadcasts (#3817)",
+          "tests/tape/selfhost/shuffles.c", 1, INT64_C(-612170588429557859) },
+        { "the same of another seed", "tests/tape/selfhost/shuffles.c", -7, INT64_C(1845608917215453939) },
+        { "the same where AVX2 is the widest: VEX's unpacks at 32 bytes, runs at 64", "tests/tape/selfhost/shuffles.c", 1, INT64_C(-5667802452027036109),
+          "-march=x86-64-v3" },
+        { "the same without AVX: SSE2's unpacks, runs past 16 bytes", "tests/tape/selfhost/shuffles.c", 1, INT64_C(-5667802452027036109), "-march=x86-64-v2" },
+        { "transparent unions' arguments, parameters and va_arg in their first members' conventions, against the plain ones (#4243)",
+          "tests/tape/selfhost/transparent-unions.c", 1, INT64_C(7329788265203433328) },
+        { "the same of another seed", "tests/tape/selfhost/transparent-unions.c", -7, INT64_C(-8690259240993072863) },
+        { "the same without AVX", "tests/tape/selfhost/transparent-unions.c", 1, INT64_C(7329788265203433328), "-march=x86-64-v2" },
+        { "the intrinsic headers' narrowing conversions, a conversion to fewer than 16 bytes widened by a shuffle with its zero",
+          "tests/tape/selfhost/narrowing.c", 1, INT64_C(-336049520587696292) },
+        { "the same of another seed", "tests/tape/selfhost/narrowing.c", -7, INT64_C(5008844954086590894) },
+        { "names in templates: static objects read and written, a static function called, and a label whose address a later template takes",
+          "tests/tape/selfhost/asm-names.c", 1, INT64_C(15078001) },
+        { "the same of another seed", "tests/tape/selfhost/asm-names.c", -7, INT64_C(9896069993) },
+        { "__builtin_dump_struct of a record of every member shape the path spells, through a hashing printer", "tests/tape/selfhost/dump-struct.c", 1,
+          INT64_C(-4129478818336753019) },
+        { "the same of another seed", "tests/tape/selfhost/dump-struct.c", -7, INT64_C(1351042012461406342) },
+        { "a pointer object's compare-exchange: a static record's member and a local's", "tests/tape/atomic-compare-exchange/pointer-object.c", 1, INT64_C(101116) },
+        { "the same of another seed", "tests/tape/atomic-compare-exchange/pointer-object.c", 2, INT64_C(102216) },
     };
     bool ok = true;
     for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
     {
-        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-march=x86-64-v4", (char*)cases[i].source_path, (char*)"-o", paths->object, NULL };
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)(cases[i].march != NULL ? cases[i].march : "-march=x86-64-v4"), (char*)cases[i].source_path, (char*)"-o", paths->object, NULL };
         (void)unlink(paths->object);
         const int status = tape_test_driver(arguments, 6, tape_log);
         uint64_t size = 0;
@@ -13764,9 +14271,9 @@ static bool tape_test_unreached(TapeTestPaths* paths, const char* tape_log)
 }
 
 // Contraction (#4451): on a target with FMA and contraction on, clang fuses a floating product and its sum. The path
-// fuses fused.c's shapes; leaves.c's it leaves (to the full pipeline, which fuses as clang does), as it does a unit
-// with a contraction pragma there; without FMA or contraction it writes each unfused, and converted.c's products clang
-// doesn't fuse. Each written run's result is clang 23.1's for the same options at -O0 (and under UBSan; at -O2 -fwrapv
+// fuses fused.c's and compound.c's shapes, pragma.c's in its pragma's scope, qualified.c's of a qualified or a typedef's
+// operand and unmade.c's computed left products that other code followed (#4252); leaves.c's it leaves (to the full pipeline, which fuses as clang does); without FMA or contraction
+// it writes each unfused, and converted.c's products clang doesn't fuse. Each written run's result is clang 23.1's for the same options at -O0 (and under UBSan; at -O2 -fwrapv
 // too with -ffp-contract=off). (The loader runs the FMA instructions: a host of the compiler has them.)
 static bool tape_test_contraction(TapeTestPaths* paths, const char* tape_log)
 {
@@ -13781,10 +14288,18 @@ static bool tape_test_contraction(TapeTestPaths* paths, const char* tape_log)
         { "tests/tape/contraction/fused.c", { "-march=znver5", NULL }, false, INT64_C(-6917529027641080701) },
         { "tests/tape/contraction/fused.c", { "-march=znver5", "-ffp-contract=off" }, false, INT64_C(-6917529027641081846) },
         { "tests/tape/contraction/fused.c", { "-march=znver5", "-ffp-contract=fast" }, false, INT64_C(-6917529027641081846) },
+        { "tests/tape/contraction/compound.c", { "-O0", NULL }, false, INT64_C(-4179340454199820145) },
+        { "tests/tape/contraction/compound.c", { "-march=znver5", NULL }, false, INT64_C(-4179340454199483580) },
+        { "tests/tape/contraction/compound.c", { "-march=znver5", "-ffp-contract=off" }, false, INT64_C(-4179340454199820145) },
         { "tests/tape/contraction/leaves.c", { "-O0", NULL }, false, 5 },
         { "tests/tape/contraction/leaves.c", { "-march=znver5", NULL }, true, 0 },
-        { "tests/tape/contraction/pragma.c", { "-O0", NULL }, false, 26 },
-        { "tests/tape/contraction/pragma.c", { "-march=znver5", "-ffp-contract=off" }, true, 0 },
+        { "tests/tape/contraction/pragma.c", { "-O0", NULL }, false, INT64_C(4481081629233643520) },
+        { "tests/tape/contraction/pragma.c", { "-march=znver5", "-ffp-contract=off" }, false, INT64_C(4481081629223157760) },
+        { "tests/tape/contraction/qualified.c", { "-O0", NULL }, false, INT64_C(-8358680908399640576) },
+        { "tests/tape/contraction/qualified.c", { "-march=znver5", NULL }, false, INT64_C(-8358681231193276416) },
+        { "tests/tape/contraction/unmade.c", { "-O0", NULL }, false, INT64_C(-3211206467436876408) },
+        { "tests/tape/contraction/unmade.c", { "-march=znver5", NULL }, false, INT64_C(-3211020350672540280) },
+        { "tests/tape/contraction/unmade.c", { "-march=znver5", "-ffp-contract=off" }, false, INT64_C(-3211206467436876408) },
         { "tests/tape/contraction/converted.c", { "-march=znver5", NULL }, false, 571 },
     };
     bool ok = true;
@@ -15556,6 +16071,10 @@ static bool tape_test_keywords(TapeTestPaths* paths, const char* tape_log)
         { "-std=gnu17", "int __thread;\n", -1 },
         { "-std=gnu17", "struct S { int __builtin_bit_cast; };\n", -1 },
         { "-std=gnu17", "void g(void) { __real__: ; }\n", -1 },
+        // _ExtInt as a type specifier or a cast's type (#4882): the path doesn't take it (TAPE_KW_RESERVED, as
+        // _BitInt), so the unit leaves to the full pipeline, whose checker gives -Wdeprecated-type there.
+        { "-std=gnu17", "_ExtInt(32) extint_4882;\n", -1 },
+        { "-std=gnu17", "long run(long x) { return (_ExtInt(32))x; }\n", -1 },
         { "-std=gnu17", "static long true = 2;\nlong run(long nullptr) { return nullptr + true; }\n", 7 },
         { "-std=gnu17", "long run(long x) { return x + (long)sizeof(__complex double); }\n", 21 },
         { "-std=gnu17", "long run(long x) { double d = (double)x; return __builtin_bit_cast(long, d) == 0x4014000000000000 ? x + 1 : 0; }\n", 6 },

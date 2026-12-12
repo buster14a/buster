@@ -27,7 +27,8 @@
 // An __auto_type's declarator is scanned as the declarator reader reads it (tape_cc_auto_type_declarator): pointers with
 // their qualifiers, parentheses nested around the name, a function's parameters or an array's size after any closing
 // parenthesis; the deduced type peels its layers off the initializer's (tape_cc_auto_type_deduce). Its name is marked
-// while its initializer is read (tape_cc_auto_type_mark, #4623).
+// while its initializer is read (tape_cc_auto_type_mark, #4623), and dead-bound once deduced, so a later
+// declarator's initializer may name it (#4622).
 //
 // In an expression the typeof may follow const, volatile and restrict (`(const typeof(e))x`, tape_cc_typeof_qualified),
 // as many as the frame's offset holds. A typeof in a parameter's type is read ahead at its token and the declarator
@@ -208,8 +209,9 @@ static __attribute__((noinline, cold)) bool tape_cc_typeof_qualified(TapeCC* cc,
     {
         at += 1;
     }
-    // (The frame keeps the typeof's place after the construct's first token in BUSTER_TAPE_TYPEOF_OFFSET's two bits:
-    // two qualifiers in a cast or a compound literal, one in sizeof or _Alignof; a longer run leaves as before.)
+    // (The frame keeps the typeof's place after the construct's first token in BUSTER_TAPE_TYPEOF_OFFSET's four bits,
+    // 0 to 15: a cast's or a compound literal's place is 1 plus its qualifiers, sizeof's and _Alignof's 2 plus theirs,
+    // so two qualifiers in sizeof or _Alignof read ahead since #4622; a longer run leaves as before.)
     return cc->kinds[at] == TAPE_KW_TYPEOF && at - restart <= BUSTER_TAPE_TYPEOF_OFFSET && tape_cc_typeof_open(cc, restart, at, 0);
 }
 
@@ -535,10 +537,12 @@ static uint32_t tape_cc_auto_type_deduce(TapeCC* cc, uint32_t type, const TapeAu
     return deduced;
 }
 
-// The name an __auto_type declarator declares, marked while initializers are read ahead: a use the engine resolves to
-// it leaves (tape_cc_auto_type_named), clang's error where it is the declarator's own initializer. That is the name's
-// binding, not its spelling: a statement expression in the initializer that declares its own object of the name, and
-// a member of the name, aren't the object (#4623).
+// The name an __auto_type declarator declares, marked while its initializer is read ahead: a use the engine resolves
+// to it leaves (tape_cc_auto_type_named), clang's error where it is the declarator's own initializer. Once the
+// declarator is deduced, the read ahead replaces the mark with a dead local of its type, so a later declarator's
+// initializer may name it (tape_cc_typeof_ahead). That is the name's binding, not its spelling: a statement
+// expression in the initializer that declares its own object of the name, and a member of the name, aren't the
+// object (#4623).
 static void tape_cc_auto_type_mark(TapeCC* cc, uint32_t name)
 {
     const uint32_t place = cc->auto_type_marked;
@@ -630,7 +634,8 @@ static __attribute__((noinline, cold)) void tape_cc_typeof_ahead(TapeCC* cc)
             tape_cc_dead_enter(cc);
             tape_cc_expr(cc, BUSTER_TAPE_EXPR_NO_COMMA);
             TapeValue* const v = cc->vtop;
-            const uint32_t deduced = tape_cc_auto_type_deduce(cc, tape_cc_auto_type_value(cc, v), &shape);
+            const uint32_t given = tape_cc_auto_type_value(cc, v);
+            const uint32_t deduced = tape_cc_auto_type_deduce(cc, given, &shape);
             tape_cc_discard(cc, v);
             cc->vtop -= 1;
             tape_cc_dead_leave(cc);
@@ -640,6 +645,14 @@ static __attribute__((noinline, cold)) void tape_cc_typeof_ahead(TapeCC* cc)
             }
             type = first ? deduced : type;
             first = false;
+            if (cc->bail == NULL)
+            {
+                // (This declarator's object, for a later declarator's initializer, which clang reads with it declared:
+                // a dead local of the type it declares, its initializer's converted type, the declarator's shape
+                // applied to the deduced type. The mark above still covers its own initializer, and the binding it
+                // hid is put back by tape_cc_auto_type_unmark either way. Dead code only: no object is made.)
+                cc->bindings[name] = (TapeValue){ .type = given, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP };
+            }
             name = 0;
             if (tape_cc_peek(cc, 0) == TAPE_COMMA)
             {
