@@ -3416,7 +3416,8 @@ typedef enum ImportTestLibrarySection
 // The digest of seed 1's reads over the mixed stream (import_test_library_start), 8,077 of them libraries and the rest
 // refusals with their places: this reader's digest, frozen when seed 1 left the old shared stream (#4401). Over that
 // stream the digest was 0x1a14d22f44eada7d over 8,131 reads, what the exact reader, an entry at a time, had given (#3453).
-#define BUSTER_IMPORT_TEST_LIBRARY_MUTATIONS_DIGEST 0x0e552df63fe9c206ull
+// It moved when exports' flags gained the visibility bits (#4905: the protected copy refusal reads them there).
+#define BUSTER_IMPORT_TEST_LIBRARY_MUTATIONS_DIGEST 0x88abf7ed733b3900ull
 #define BUSTER_IMPORT_TEST_VERDEF_BYTES (sizeof(Elf64_Verdef) + sizeof(Elf64_Verdaux))
 #define BUSTER_IMPORT_TEST_HIDDEN_VERSION 0x8000
 
@@ -3495,7 +3496,8 @@ static bool import_test_library(ImportTestLibrary* test, Arena* arena)
     import_test_add_dynamic(test, "weak_function", ELF64_ST_INFO(STB_WEAK, STT_FUNC), 0, text_section, 40, 8, VER_NDX_GLOBAL,
                             BUSTER_LINK_SYMBOL_WEAK | BUSTER_LINK_SYMBOL_FUNCTION, 0);
     import_test_add_dynamic(test, "hidden_function", ELF64_ST_INFO(STB_GLOBAL, STT_FUNC), STV_HIDDEN, text_section, 48, 8, 2, none, 0);
-    import_test_add_dynamic(test, "protected_variable", ELF64_ST_INFO(STB_GLOBAL, STT_OBJECT), STV_PROTECTED, data_section, 8, 8, 3, global | BUSTER_LINK_SYMBOL_OBJECT, 0);
+    import_test_add_dynamic(test, "protected_variable", ELF64_ST_INFO(STB_GLOBAL, STT_OBJECT), STV_PROTECTED, data_section, 8, 8, 3,
+                            global | BUSTER_LINK_SYMBOL_OBJECT | BUSTER_LINK_SYMBOL_PROTECTED, 0);
     import_test_add_dynamic(test, "unique", ELF64_ST_INFO(STB_GNU_UNIQUE, STT_OBJECT), 0, data_section, 16, 8, 2, global | BUSTER_LINK_SYMBOL_OBJECT, 0);
     import_test_add_dynamic(test, "reference", ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE), 0, SHN_UNDEF, 0, 0, VER_NDX_GLOBAL, none, 1);
     import_test_add_dynamic(test, "weak_reference", ELF64_ST_INFO(STB_WEAK, STT_NOTYPE), 0, SHN_UNDEF, 0, 0, 0, none, 2);
@@ -3600,7 +3602,8 @@ static void import_test_library_check(ImportTestTally* tally, const ImportTestLi
         const bool defined = entry->st_shndx != SHN_UNDEF && binding != STB_LOCAL && ELF64_ST_VISIBILITY(entry->st_other) != STV_HIDDEN;
         const bool exported = versioned ? s->flags[i] != BUSTER_IMPORT_TEST_NONE : defined;
         const uint32_t exported_type = type == STT_GNU_IFUNC ? STT_FUNC : type == STT_COMMON ? STT_OBJECT : type;
-        const uint8_t unversioned_flags = (uint8_t)(exported_type | ((binding == STB_WEAK ? STB_WEAK : STB_GLOBAL) << 4));
+        const uint8_t unversioned_flags = (uint8_t)(exported_type | ((binding == STB_WEAK ? STB_WEAK : STB_GLOBAL) << 4) |
+                                                    (ELF64_ST_VISIBILITY(entry->st_other) << BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT));
         if (exported)
         {
             const ImportExports* e = &library.exports;

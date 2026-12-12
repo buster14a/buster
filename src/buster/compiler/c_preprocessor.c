@@ -677,6 +677,11 @@ typedef struct PPFileData PPFileData;
 // -Winvalid-pp-token warning, "empty character constant", at the token, read where the token is read actively
 // (a definition once, never each expansion; a skipped group suppresses it) (#4744).
 #define BUSTER_PP_EMPTY_CHARACTER 0x89
+// An unterminated string or character literal, which the lexer turns into an UNKNOWN token: clang's
+// -Winvalid-pp-token "missing terminating '"' character" resp. '\'', at the opening quote, read where the
+// token is read actively (#4895).
+#define BUSTER_PP_UNTERMINATED_STRING 0x8a
+#define BUSTER_PP_UNTERMINATED_CHARACTER 0x8b
 // The bytes of a bad name pp_diagnose_named_ucn's error prints, at most.
 #define BUSTER_PP_NAMED_UCN_NAME_BYTES 1024
 
@@ -3491,6 +3496,21 @@ static bool pp_record_raw_errors(const PPPrepare* prepare, Arena* arena, PPFileD
                 // An empty character constant (#4744): at the token, read actively like the other records.
                 data->raw_errors[data->raw_error_count] = (PPRawError){ .token = t, .offset = data->starts[t], .kind = BUSTER_PP_EMPTY_CHARACTER };
                 data->raw_error_count += 1;
+            }
+            else
+            {
+                // An unterminated literal (#4895): at its opening quote, read actively like the other records.
+                uint64_t quote_offset = 0;
+                const int32_t quote = c_unterminated_literal(data->bytes + data->starts[t], data->length - data->starts[t], prepare->refine_flags, &quote_offset);
+                if (quote != 0)
+                {
+                    data->raw_errors[data->raw_error_count] = (PPRawError){
+                        .token = t,
+                        .offset = data->starts[t] + (uint32_t)quote_offset,
+                        .kind = (uint8_t)(quote == '"' ? BUSTER_PP_UNTERMINATED_STRING : BUSTER_PP_UNTERMINATED_CHARACTER),
+                    };
+                    data->raw_error_count += 1;
+                }
             }
         }
     }

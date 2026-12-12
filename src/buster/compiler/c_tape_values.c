@@ -4161,6 +4161,8 @@ static __attribute__((noinline)) void tape_cc_binary_float(TapeCC* cc, uint32_t 
             cc->fma_a_source = a_source;
             cc->fma_b_source = b_source;
             cc->fma_effects = cc->seq_mods + cc->calls;
+            // The mark itself (#4919): after `a` took the product's type above, so a volatile left operand's
+            // mark holds the product's type and can match at the sum (main's inline fields alone left it absent).
             tape_cc_fma_product(cc, cc->fma_slot);
         }
         tape_cc_release(cc, b);

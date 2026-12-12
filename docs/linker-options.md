@@ -35,7 +35,8 @@ linker's joined `-RPATH` meaning, with the literal path `pass=inline`.
 | `-e NAME`, `--entry NAME`, `--entry=NAME` | Select a defined, non-local code symbol as the entry point. The last selection wins. An undefined entry is an error, not a fallback to `_start`. |
 | `--as-needed`, `--no-as-needed` | Select whether subsequent named libraries need a reference to be retained. The default preserves the driver's existing as-needed behavior. A repeated library explicitly retained by any no-as-needed occurrence is kept once. |
 | `-l LIB`, `-lLIB`, `-L DIR`, `-LDIR` | The same library and search-directory requests as native driver options. |
-| `-z now`, `-z relro`, `-z noexecstack`, `-z text` (also joined, for example `-znow`) | Request existing writer policies: eager GOT binding, RELRO, a non-executable stack, and no relocations into read-only memory. |
+| `-z now` (also joined, for example `-znow`) | Emit `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW`, as GNU ld does. The writer binds eagerly in any case (no lazy PLT). |
+| `-z relro`, `-z noexecstack`, `-z text` (also joined) | Request existing writer policies: RELRO, a non-executable stack, and no relocations into read-only memory. |
 | `--build-id`, `--eh-frame-hdr`, `--hash-style=gnu` | Request metadata already emitted by the writer. Other build-ID or hash-style modes are not implied. |
 
 GNU ld gives `-R FILE` the `--just-symbols` meaning and only treats a directory

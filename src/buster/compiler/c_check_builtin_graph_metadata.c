@@ -19,6 +19,7 @@ static __attribute__((unused)) bool check_builtin_call_equal(const CheckBuiltinC
     bool equal = a->node == b->node && a->nan_payload_length == b->nan_payload_length && a->nan_payload_known == b->nan_payload_known &&
                  a->string_literal_start == b->string_literal_start && a->absolute_address_constant == b->absolute_address_constant &&
                  a->complex_constant == b->complex_constant && a->constant_p_side_effects == b->constant_p_side_effects &&
+                 a->constant_p_const_object == b->constant_p_const_object &&
                  a->minimum_alignment == b->minimum_alignment && a->alignment_known == b->alignment_known &&
                  a->shuffle_index_ice_count == b->shuffle_index_ice_count && (a->shuffle_index_ice == NULL) == (b->shuffle_index_ice == NULL);
     equal = equal && a->bit_cast_proof == b->bit_cast_proof && a->bit_cast_byte_count == b->bit_cast_byte_count &&

@@ -2434,6 +2434,37 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
         case CHECK_WARNING_EVENT_GNU_ARRAY_FOLD:
             result = "variable length array folded to constant array as an extension";
             break;
+        case CHECK_WARNING_EVENT_ARRAY_PARAMETER:
+        {
+            // The element type, then this declaration's bound in brackets (#4899): payload.data packs it
+            // (bound+1 in bits 0..29, 0 unsized; static at bit 62).
+            const String8 element = check_driver_warning_type(parser, pp, input, types, spell, scratch, payload->first_type, 0);
+            const uint64_t code = payload->data & 0x7fffffffu;
+            char bound[40];
+            bound[0] = 0;
+            if (code != 0 && (payload->data >> 31 & 1) != 0)
+            {
+                snprintf(bound, sizeof(bound), "static %llu", (unsigned long long)(code - 1));
+            }
+            else if (code != 0)
+            {
+                snprintf(bound, sizeof(bound), "%llu", (unsigned long long)(code - 1));
+            }
+            const String8 inner = element.length >= 2 && element.pointer[0] == '\'' && element.pointer[element.length - 1] == '\'' ?
+                                      (String8){ element.pointer + 1, element.length - 2 } :
+                                      element;
+            // The element as written, where a typedef names it: clang's "'I[4]' (aka 'int[4]')" (#4899).
+            const uint32_t written_token = payload->token;
+            const uint32_t written_name = written_token < parser->tokens.count ? parser->tokens.names[written_token] : 0;
+            const String8 written = written_name != 0 ? check_driver_warning_name(pp, written_name) : (String8){ 0 };
+            const bool aka = written.length != 0 && !(written.length == inner.length && memcmp(written.pointer, inner.pointer, inner.length) == 0);
+            result = aka ? check_warning_text(scratch, "argument '%.*s' of type '%.*s[%s]' (aka '%.*s[%s]') with mismatched bound",
+                                              (int)name.length, name.pointer, (int)written.length, written.pointer, bound, (int)inner.length,
+                                              inner.pointer, bound) :
+                           check_warning_text(scratch, "argument '%.*s' of type '%.*s[%s]' with mismatched bound", (int)name.length, name.pointer,
+                                              (int)inner.length, inner.pointer, bound);
+            break;
+        }
         case CHECK_WARNING_EVENT_GNU_ICE_FOLD:
             result = "expression is not an integer constant expression; folding it to a constant is a GNU extension";
             break;
@@ -3102,6 +3133,8 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
         case CHECK_WARNING_EVENT_RETURN_POINTERS:
         case CHECK_WARNING_EVENT_SENTINEL_VARIADIC:
         case CHECK_WARNING_EVENT_UNUSED_RESULT_NO_RETURN:
+        case CHECK_WARNING_EVENT_NODISCARD_TYPEDEF:
+        case CHECK_WARNING_EVENT_NODISCARD_SUBJECT_FUNCTION:
         case CHECK_WARNING_EVENT_ATTRIBUTE_SIGNATURE_IGNORED:
         case CHECK_WARNING_EVENT_RETURN_POINTERS_REFERENCES:
         case CHECK_WARNING_EVENT_ARGUMENT_UNSUPPORTED:
@@ -3286,6 +3319,11 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
                                             "'%.*s%s%.*s' attribute only supported for variadic functions" :
                                         event->kind == CHECK_WARNING_EVENT_UNUSED_RESULT_NO_RETURN ?
                                             "attribute '%.*s%s%.*s' cannot be applied to functions without return value" :
+                                        event->kind == CHECK_WARNING_EVENT_NODISCARD_TYPEDEF ?
+                                            "'[[%.*s%s%.*s]]' attribute ignored when applied to a typedef; consider using '__attribute__((warn_unused_result))' or "
+                                            "'[[clang::warn_unused_result]]' instead" :
+                                        event->kind == CHECK_WARNING_EVENT_NODISCARD_SUBJECT_FUNCTION ?
+                                            "'%.*s%s%.*s' attribute only applies to functions, classes, or enumerations" :
                                         "'%.*s%s%.*s' attribute ignored",
                                         (int)scope.length, scope.pointer, scope.length != 0 ? "::" : "", (int)attribute.length, attribute.pointer);
             break;
@@ -3549,6 +3587,34 @@ static const char* check_driver_warning_note(const Parser* parser, Preprocessor*
         case CHECK_WARNING_NOTE_CONFLICTING_PROTOTYPE: result = "conflicting prototype is here"; break;
         case CHECK_WARNING_NOTE_PREVIOUS_DEFINITION: result = "previous definition is here"; break;
         case CHECK_WARNING_NOTE_PREVIOUS_DECLARATION: result = "previous declaration is here"; break;
+        case CHECK_WARNING_NOTE_ARRAY_PARAMETER:
+        {
+            // The earlier declaration's element type and bound (#4899): payload.data its bound (bound+1 in
+            // bits 0..29, 0 unsized; static at bit 32).
+            const String8 element = check_driver_warning_type(parser, pp, input, types, spell, scratch, note->payload.first_type, 0);
+            const uint64_t code = note->payload.data & 0x7fffffffu;
+            char bound[40];
+            bound[0] = 0;
+            if (code != 0 && (note->payload.data >> 31 & 1) != 0)
+            {
+                snprintf(bound, sizeof(bound), "static %llu", (unsigned long long)(code - 1));
+            }
+            else if (code != 0)
+            {
+                snprintf(bound, sizeof(bound), "%llu", (unsigned long long)(code - 1));
+            }
+            const String8 inner = element.length >= 2 && element.pointer[0] == '\'' && element.pointer[element.length - 1] == '\'' ?
+                                      (String8){ element.pointer + 1, element.length - 2 } :
+                                      element;
+            const uint32_t written_token = note->payload.token;
+            const uint32_t written_name = written_token < parser->tokens.count ? parser->tokens.names[written_token] : 0;
+            const String8 written = written_name != 0 ? check_driver_warning_name(pp, written_name) : (String8){ 0 };
+            const bool aka = written.length != 0 && !(written.length == inner.length && memcmp(written.pointer, inner.pointer, inner.length) == 0);
+            result = aka ? check_warning_text(scratch, "previously declared as '%.*s[%s]' (aka '%.*s[%s]') here", (int)written.length, written.pointer,
+                                              bound, (int)inner.length, inner.pointer, bound) :
+                           check_warning_text(scratch, "previously declared as '%.*s[%s]' here", (int)inner.length, inner.pointer, bound);
+            break;
+        }
         case CHECK_WARNING_NOTE_CONFLICTING_ATTRIBUTE: result = "conflicting attribute is here"; break;
         case CHECK_WARNING_NOTE_PREVIOUS_ATTRIBUTE: result = "previous attribute is here"; break;
         case CHECK_WARNING_NOTE_IMPLICIT_VERSION:

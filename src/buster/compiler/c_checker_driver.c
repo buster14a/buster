@@ -169,6 +169,12 @@ static const char* check_driver_input_message(CheckInputMessage message)
         case CHECK_INPUT_SSE2_RETURN: result = "SSE2 register return with SSE2 disabled"; break;
         case CHECK_INPUT_INCOMPLETE_MEMBER: result = "record member has incomplete type"; break;
         case CHECK_INPUT_BIT_FIELD: result = "invalid bit-field"; break;
+        case CHECK_INPUT_FLEXIBLE_MEMBER: result = "flexible array member is not at the end of struct"; break;
+        case CHECK_INPUT_TAG_KIND_MISMATCH: result = "use of tag with mismatching type"; break;
+        case CHECK_INPUT_GENERIC_ASSOC_FUNCTION: result = "type in generic association not an object type"; break;
+        case CHECK_INPUT_GENERIC_EXPECTED_COMMA: result = "expected ','"; break;
+        case CHECK_INPUT_CHOOSE_EXPR_CONSTANT: result = "'__builtin_choose_expr' requires a constant expression"; break;
+        case CHECK_INPUT_TYPEOF_BIT_FIELD: result = "invalid application of 'typeof' to bit-field"; break;
         case CHECK_INPUT_FUNCTION_MEMBER: result = "field declared as a function"; break;
         case CHECK_INPUT_INCOMPLETE_OBJECT: result = "object has incomplete type"; break;
         case CHECK_INPUT_INCOMPLETE_RESULT: result = "function definition has an incomplete result type"; break;
@@ -628,6 +634,15 @@ static void check_driver_attribute_argument(const Parser* parser, const Preproce
             const bool gnu = keyword == C_NAME_GNU_ALIGNOF || keyword == C_NAME_GNU_ALIGNOF2;
             snprintf(text, capacity, "invalid application of '%s' to an incomplete type %.*s", aligned ? "alignof" : gnu ? "__alignof" : "sizeof", (int)literal.length,
                      literal.pointer);
+            break;
+        }
+        case CHECK_ARGUMENT_EXPRESSION_SIZEOF_BIT_FIELD:
+        {
+            // The keyword as written (the value its name: check_constant_failure_error), as SIZEOF's above (#4913).
+            const uint32_t keyword = (uint32_t)value;
+            const bool aligned = keyword == C_NAME_ALIGNOF_C11 || keyword == C_NAME_ALIGNOF;
+            const bool gnu = keyword == C_NAME_GNU_ALIGNOF || keyword == C_NAME_GNU_ALIGNOF2;
+            snprintf(text, capacity, "invalid application of '%s' to bit-field", aligned ? "alignof" : gnu ? "__alignof" : "sizeof");
             break;
         }
         case CHECK_ARGUMENT_EXPRESSION_CALL_COUNT:
@@ -7124,6 +7139,103 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                                   text != NULL ? text : "initializer checking capacity exhausted");
                             arena_pop_to(scratch, type_mark);
                         }
+                        else if (phase == 0 && kind == CHECK_INPUT_TAG_KIND_MISMATCH && token < count)
+                        {
+                            // A tag used with another kind than its declaration's (#4901): clang's error at the
+                            // keyword, its fix-it naming the earlier kind, noted at the earlier use.
+                            const CheckInputReport* report = input->reports + index;
+                            const char* word = report->detail == BUSTER_TYPE_KIND_UNION ? "union" : report->detail == BUSTER_TYPE_KIND_ENUM ? "enum" : "struct";
+                            uint32_t name_token = token + 1;
+                            while (name_token < count && parser->tokens.kinds[name_token] != PARSE_KIND_IDENTIFIER)
+                            {
+                                name_token += 1;
+                            }
+                            const uint32_t name = name_token < count ? parser->tokens.names[name_token] : 0;
+                            const PPOutputDiagnosticNote note = {
+                                .token = report->note_token < count ? parse_source_index(&parser->tokens, report->note_token) : 0,
+                                .message = "previous use is here",
+                            };
+                            const uint32_t notes = report->note_token < count && report->note_kind == CHECK_INPUT_NOTE_PREVIOUS_USE ? 1u : 0u;
+                            // An enum on either side: no fix-it, and clang's caret is the keyword's first character.
+                            const bool enum_kind = parser->tokens.kinds[token] == PARSE_KIND_ENUM || report->detail == BUSTER_TYPE_KIND_ENUM;
+                            if (!enum_kind)
+                            {
+                                pp_diagnostic_fixit_tokens(pp, source, source, word);
+                                pp_diagnose_output_notes_at(pp, PP_SEVERITY_ERROR, source, publication, &note, notes,
+                                                            "use of '%.*s' with tag type that does not match previous declaration",
+                                                            name != 0 ? (int)intern_length(pp->table, name) : 0,
+                                                            name != 0 ? (const char*)intern_bytes(pp->table, name) : "");
+                            }
+                            else
+                            {
+                                pp_diagnose_placed_notes_phase(pp, PP_SEVERITY_ERROR, pp->output.locations[source], pp_history_at(pp, source), publication,
+                                                               PP_DIAGNOSTIC_SEMANTIC, &note, notes,
+                                                               "use of '%.*s' with tag type that does not match previous declaration",
+                                                               name != 0 ? (int)intern_length(pp->table, name) : 0,
+                                                               name != 0 ? (const char*)intern_bytes(pp->table, name) : "");
+                            }
+                        }
+                        else if (phase == 0 && kind == CHECK_INPUT_GENERIC_ASSOC_FUNCTION && token < count)
+                        {
+                            // A function type in a generic association (#4913), ranged over the type name.
+                            const CheckInputReport* report = input->reports + index;
+                            const uint64_t type_mark = scratch->length;
+                            CheckWarningSpelling spell = { .count = pp->table->count };
+                            spell.bytes = BUSTER_ARENA_PUSH_ARRAY(scratch, const uint8_t*, spell.count);
+                            spell.lengths = spell.bytes != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, spell.count) : NULL;
+                            for (uint32_t s = 0; spell.lengths != NULL && s < spell.count; s += 1)
+                            {
+                                spell.bytes[s] = intern_bytes(pp->table, s);
+                                spell.lengths[s] = intern_length(pp->table, s);
+                            }
+                            const bool spelled = spell.lengths != NULL && check_driver_spelling_build(parser, pp, input, types, &spell, scratch);
+                            const String8 type = spelled ? check_driver_warning_type(parser, pp, input, types, &spell, scratch, report->type, report->type_spelling) :
+                                                           (String8){ 0 };
+                            if (report->value > token && report->value < count)
+                            {
+                                pp_diagnostic_range_tokens(pp, source, parse_source_index(&parser->tokens, (uint32_t)report->value));
+                            }
+                            pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication, "type %.*s in generic association not an object type",
+                                                  (int)type.length, type.pointer);
+                            pp_diagnostic_ranges_clear(pp);
+                            arena_pop_to(scratch, type_mark);
+                        }
+                        else if (phase == 0 && kind == CHECK_INPUT_GENERIC_EXPECTED_COMMA && token < count)
+                        {
+                            // A _Generic with no comma after its controlling expression (#4913): clang's expected
+                            // ',' at the `)`, its fix-it inserting the comma.
+                            pp_diagnostic_fixit_insert(pp, source, false, ",");
+                            pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication, "expected ','");
+                        }
+                        else if (phase == 0 && kind == CHECK_INPUT_FLEXIBLE_MEMBER && token < count)
+                        {
+                            // A flexible array member that is not at the struct's end (#4900), noted at the next field.
+                            const CheckInputReport* report = input->reports + index;
+                            const uint32_t name = parser->tokens.names[token];
+                            const int name_length = name != 0 ? (int)intern_length(pp->table, name) : 0;
+                            const char* name_bytes = name != 0 ? (const char*)intern_bytes(pp->table, name) : "";
+                            const PPOutputDiagnosticNote note = {
+                                .token = report->note_token < count ? parse_source_index(&parser->tokens, report->note_token) : 0,
+                                .message = "next field declaration is here",
+                            };
+                            const uint32_t notes = report->note_token < count && report->note_kind == CHECK_INPUT_NOTE_NEXT_FIELD ? 1u : 0u;
+                            const uint64_t type_mark = scratch->length;
+                            CheckWarningSpelling spell = { .count = pp->table->count };
+                            spell.bytes = BUSTER_ARENA_PUSH_ARRAY(scratch, const uint8_t*, spell.count);
+                            spell.lengths = spell.bytes != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, spell.count) : NULL;
+                            for (uint32_t s = 0; spell.lengths != NULL && s < spell.count; s += 1)
+                            {
+                                spell.bytes[s] = intern_bytes(pp->table, s);
+                                spell.lengths[s] = intern_length(pp->table, s);
+                            }
+                            const bool spelled = spell.lengths != NULL && check_driver_spelling_build(parser, pp, input, types, &spell, scratch);
+                            const String8 type = spelled ? check_driver_warning_type(parser, pp, input, types, &spell, scratch, report->type, report->type_spelling) :
+                                                           (String8){ 0 };
+                            pp_diagnose_output_notes_at(pp, PP_SEVERITY_ERROR, source, publication, &note, notes,
+                                                        "flexible array member '%.*s' with type %.*s is not at the end of struct", name_length, name_bytes,
+                                                        (int)type.length, type.pointer);
+                            arena_pop_to(scratch, type_mark);
+                        }
                         else if (phase == 0 && kind >= CHECK_INPUT_COUNTED_UNION && kind <= CHECK_INPUT_COUNTED_PAREN)
                         {
                             // The counted_by family's errors (#148), worded as clang's, by the attribute's kind; the count's
@@ -7477,7 +7589,17 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                                      kind == CHECK_INPUT_INCOMPLETE_MEMBER ? "field has incomplete type %.*s" :
                                                      kind == CHECK_INPUT_INCOMPLETE_TENTATIVE ? "tentative definition has type %.*s that is never completed" :
                                                                                                 "variable has incomplete type %.*s";
+                                // A void compound literal's (#4913): the range is the whole literal (`value` its `}`).
+                                const bool ranged = kind == CHECK_INPUT_INCOMPLETE_OBJECT && report->value > token && report->value < count;
+                                if (ranged)
+                                {
+                                    pp_diagnostic_range_tokens(pp, source, parse_source_index(&parser->tokens, (uint32_t)report->value));
+                                }
                                 pp_diagnose_output_notes_at(pp, PP_SEVERITY_ERROR, source, publication, &note, forward ? 1u : 0u, format, (int)type.length, type.pointer);
+                                if (ranged)
+                                {
+                                    pp_diagnostic_ranges_clear(pp);
+                                }
                             }
                             arena_pop_to(scratch, type_mark);
                         }
@@ -8081,7 +8203,10 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                                                                                                      (CBuiltinLibraryNamed){ 0 };
                             check_driver_attribute_argument(parser, pp, report->attribute, report->detail, report->value, literal, &library_named, text, sizeof(text));
                             const bool ranged = located < report->subject && report->subject <= count;
-                            const bool query = ranged && argument_error == CHECK_ARGUMENT_EXPRESSION_SIZEOF;
+                            const bool query = ranged && (argument_error == CHECK_ARGUMENT_EXPRESSION_SIZEOF ||
+                                                          (argument_error == CHECK_ARGUMENT_EXPRESSION_SIZEOF_BIT_FIELD &&
+                                                           ((uint32_t)report->value == C_NAME_ALIGNOF_C11 || (uint32_t)report->value == C_NAME_ALIGNOF ||
+                                                            (uint32_t)report->value == C_NAME_GNU_ALIGNOF || (uint32_t)report->value == C_NAME_GNU_ALIGNOF2)));
                             const bool type_query = query && located + 1 < report->subject &&
                                                     (report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT || parser->tokens.kinds[located] == PARSE_KIND_SIZEOF);
                             const bool array_bound = ranged &&
@@ -14827,6 +14952,7 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
         }
         dynamic.runpath = libraries->linker.runpath;
         dynamic.old_dtags = libraries->linker.old_dtags;
+        dynamic.bind_now = libraries->linker.bind_now;
         SymbolId entry = valid ? dynamic_global(&runtime, &bind, "_start") : 0;
         if (valid && libraries->linker.entry.pointer != NULL)
         {
@@ -20887,6 +21013,20 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     {
         fprintf(stderr, "error: standard input may appear once and requires -x c, assembler or assembler-with-cpp when compiling\n");
         parsed = false;
+    }
+    // A -g spelling whose debug information buster does not write (#4909): refused where code is generated,
+    // for a level or format spelling only where debug ends on (clang accepts them for -E, -dM and
+    // -fsyntax-only, and where -g0 leaves debug off), for a modifier spelling (split DWARF, pubnames) always.
+    if (parsed && options.predefines.debug_unsupported != NULL && (emit_object || link))
+    {
+        const char* unsupported = options.predefines.debug_unsupported;
+        const bool modifier = strncmp(unsupported, "-gsplit-dwarf", 13) == 0 || strncmp(unsupported, "-gpubnames", 10) == 0 ||
+                              strncmp(unsupported, "-ggnu-pubnames", 14) == 0;
+        if (options.predefines.debug || modifier)
+        {
+            fprintf(stderr, "error: unsupported option '%s'\n", unsupported);
+            parsed = false;
+        }
     }
     if (invalid_language != NULL)
     {

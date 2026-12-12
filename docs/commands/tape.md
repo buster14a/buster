@@ -903,16 +903,18 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   `-c` gives this path's log of reasons a line and the object is the full
   pipeline's; `--no-tape` gives the log nothing; `-MD` gives it the line and the
   full pipeline writes the rule's file; `-g`, `--tape -g` and
-  `-gline-tables-only` give it the line (#4262), and `--no-tape -g` nothing.
+  `-ggdb` give it the line (#4262), and `--no-tape -g` nothing.
 - **`-g` by default** (#4262, `tape_test_debug_options`). A unit the path
-  writes, by the driver with each option that asks for source lines (`-g`,
-  `-g1`, `-g3`, `-ggdb`, `-gline-tables-only`, `-gmlt`,
-  `-gline-directives-only`, `-gdwarf-4`, `-gdwarf-5`, `-gdwarf64`,
-  `-gmodules`, and `-g` with `-gsplit-dwarf`, `-gz`, `-gz=zstd`,
-  `-gno-column-info`, `-gembed-source` or `-gstrict-dwarf`): each object is the
-  path's, plain `-g`'s byte for byte (the full pipeline also writes plain
-  `-g`'s object for each), has `.debug_info` and runs; `-g -g0` is the plain
-  object. `-S -g` prints the path's text with its debug sections, and `-c -g`
+  writes, by the driver with each option that asks for source lines in the
+  DWARF buster writes (`-g`, `-ggdb`, `-gdwarf-5`, `-gmodules`, and `-g` with
+  `-gz`, `-gz=zstd`, `-gno-column-info`, `-gembed-source` or `-gstrict-dwarf`):
+  each object is the path's, plain `-g`'s byte for byte (the full pipeline
+  also writes plain `-g`'s object for each), has `.debug_info` and runs;
+  `-g -g0` is the plain object. The levels, versions, split DWARF and pubnames
+  spellings buster does not write (`-g1`, `-g3`, `-ggdb1`, `-ggdb3`,
+  `-gline-tables-only`, `-gmlt`, `-gline-directives-only`, `-gdwarf-2`/`-3`/`-4`/`-6`,
+  `-gdwarf32`/`-gdwarf64`, `-gcodeview`, `-gsplit-dwarf`, `-gpubnames`,
+  `-ggnu-pubnames`, #4909) are refused as unsupported options. `-S -g` prints the path's text with its debug sections, and `-c -g`
   of two files writes each unit's object by the path with its own. The path's
   log has no line for any of them.
 - **A lane's units** (`tape_test_lanes`, `tests/tape/lanes/`). One

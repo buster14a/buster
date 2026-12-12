@@ -620,6 +620,8 @@ struct TapeRareAttributes
     uint32_t naked;            // 1 where the naked attribute is (#4252)
     uint32_t diagnose;         // 1 where the error or warning attribute is (#4744): its calls leave
     uint32_t sentinel;         // 1 where a sentinel attribute is (#4744: its variadic subject is asked later)
+    uint32_t tls_model;        // 0, or a tls_model attribute's model (#4907): 1 global-dynamic, 2 local-dynamic,
+                               // 3 initial-exec, 4 local-exec (as c_check_program_lower.c's BUSTER_CHECK_LOWER_TLS_*)
 };
 typedef struct TapeRareAttributes TapeRareAttributes;
 

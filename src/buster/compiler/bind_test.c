@@ -779,7 +779,11 @@ static SymbolId bind_test_weak_absolute(BindTestLink* test, const char* name)
 static bool bind_test_same_place(const Link* link, SymbolId symbol, const char* name)
 {
     const SymbolId other = bind_test_global(link, name);
-    return other != 0 && link->symbols.atom[symbol] != 0 && link->symbols.atom[symbol] == link->symbols.atom[other] && link->symbols.value[symbol] == link->symbols.value[other];
+    // Two linker-defined symbols with no atom are at the same place (the section's start, #4906), as two in one atom are.
+    const bool linker_pair = link->symbols.atom[symbol] == 0 && link->symbols.source[symbol] == BUSTER_LINK_SOURCE_LINKER &&
+                             link->symbols.source[other] == BUSTER_LINK_SOURCE_LINKER;
+    return other != 0 && (linker_pair || link->symbols.atom[symbol] != 0) && link->symbols.atom[symbol] == link->symbols.atom[other] &&
+           link->symbols.value[symbol] == link->symbols.value[other];
 }
 #endif
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC
@@ -1223,16 +1227,17 @@ static bool bind_test_rule_holds(const BindTestRuleLink* rule, const Runtime* ru
     }
     else if (which == BIND_TEST_RULE_WEAK_DATA_START)
     {
-        // Scrt1.o's weak definition comes first in link order, and takes the program's symbol.
-        result = rule->ended && bind_test_global(link, "data_start") == first && unit == 1 + RUNTIME_OBJECT_START && symbols->source[first] == BUSTER_LINK_SOURCE_RUNTIME_ARCHIVE &&
-                 weak;
+        // Scrt1.o's weak definition comes first in link order and takes the program's symbol, keeping its atom
+        // and storage there: the program defines the name itself, so binding leaves it (#4906, as GNU ld's
+        // PROVIDE does; a load through it reads Scrt1.o's byte, not the section start's address).
+        result = rule->ended && bind_test_global(link, "data_start") == first && atom != 0 && symbols->source[first] == BUSTER_LINK_SOURCE_RUNTIME_ARCHIVE && weak;
     }
     else if (which == BIND_TEST_RULE_WEAK_ABSOLUTE_DATA_START)
     {
         // So does it over a weak absolute one, which keeps no value of its own: data_start is __data_start, as with GNU ld
-        // and lld.
-        result = rule->ended && bind_test_global(link, "data_start") == first && unit == 1 + RUNTIME_OBJECT_START && symbols->source[first] == BUSTER_LINK_SOURCE_RUNTIME_ARCHIVE &&
-                 weak && bind_test_same_place(link, first, "__data_start");
+        // and lld, both the linker's now (#4906).
+        result = rule->ended && bind_test_global(link, "data_start") == first && atom == 0 && symbols->source[first] == BUSTER_LINK_SOURCE_LINKER && weak &&
+                 bind_test_same_place(link, first, "__data_start");
     }
     else if (which == BIND_TEST_RULE_ABSOLUTE)
     {
@@ -4929,9 +4934,11 @@ static bool bind_test_static_rules(const Runtime* runtime, Arena* arena)
         }
         else if (rule == BIND_TEST_STATIC_WEAK_ABSOLUTE)
         {
+            // crt1.o's weak definition takes the program's weak absolute one's place, then binding gives it to
+            // the linker (#4906): no atom, at the .data section's start like __data_start.
             const AtomId atom = columns->atom[symbol];
-            holds = vector.bind.error == BIND_ERROR_NONE && members && atom != 0 && link->atoms.unit[atom] == 1 + RUNTIME_OBJECT_START &&
-                    columns->source[symbol] == BUSTER_LINK_SOURCE_RUNTIME_ARCHIVE && (columns->flags[symbol] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_WEAK &&
+            holds = vector.bind.error == BIND_ERROR_NONE && members && atom == 0 &&
+                    columns->source[symbol] == BUSTER_LINK_SOURCE_LINKER && (columns->flags[symbol] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_WEAK &&
                     bind_test_same_place(link, symbol, "__data_start") && link_check(&vector.link) == LINK_ERROR_NONE;
         }
         else

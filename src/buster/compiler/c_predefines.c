@@ -1062,6 +1062,9 @@ struct PredefinesOptions
     // whatever that last option is.
     bool debug;
     bool debug_modules;
+    // The first #4909 -g spelling whose debug information buster does not write, refused by the driver where
+    // it generates code with debug on (clang accepts them in every mode, -dM included).
+    const char* debug_unsupported;
     // -fgnuc-version: whether given, and the version (0.0.0 turns the GNU macros off).
     bool gnuc_given;
     uint8_t gnuc_major;
@@ -2098,7 +2101,7 @@ static __attribute__((unused)) PredefinesParse predefines_option_match(Predefine
         const bool disables = match.exact == C_OPTION_G0 || match.exact == C_OPTION_GGDB0;
         options->debug = enables || (options->debug && !disables);
         options->debug_modules = match.exact == C_OPTION_GMODULES || (options->debug_modules && match.exact != C_OPTION_GNO_MODULES);
-        // The refused ones are prefixes (-gstabs+ is one too), and -gtoggle.
+        // The refused ones are prefixes (-gstabs+ is one too), and -gtoggle, which clang refuses here too.
         bool unsupported = match.exact == C_OPTION_GTOGGLE;
         for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(refused); i += 1)
         {
@@ -2108,6 +2111,21 @@ static __attribute__((unused)) PredefinesParse predefines_option_match(Predefine
         {
             fprintf(stderr, "error: unsupported option '%s'\n", argument);
             result = PREDEFINES_PARSE_ERROR;
+        }
+        // Also refused (#4909), but only where code is generated with debug on: the debug levels, DWARF
+        // versions and formats, split DWARF and pubnames buster does not write (it writes plain DWARF 5 at
+        // level 2 only), rather than silently writing that instead. Recorded here; the driver refuses them
+        // (clang accepts them for -E and -dM, and where -g0 leaves debug off).
+        const bool unwritten = match.exact == C_OPTION_G1 || match.exact == C_OPTION_G3 || match.exact == C_OPTION_GGDB1 ||
+                               match.exact == C_OPTION_GGDB3 || match.exact == C_OPTION_GLINE_TABLES_ONLY || match.exact == C_OPTION_GMLT ||
+                               match.exact == C_OPTION_GLINE_DIRECTIVES_ONLY || match.exact == C_OPTION_GCODEVIEW ||
+                               match.exact == C_OPTION_GDWARF_2 || match.exact == C_OPTION_GDWARF_3 || match.exact == C_OPTION_GDWARF_4 ||
+                               match.exact == C_OPTION_GDWARF_6 || match.exact == C_OPTION_GDWARF32 || match.exact == C_OPTION_GDWARF64 ||
+                               c_option_starts(argument, "-gsplit-dwarf") || c_option_starts(argument, "-gpubnames") ||
+                               c_option_starts(argument, "-ggnu-pubnames");
+        if (unwritten && options->debug_unsupported == NULL)
+        {
+            options->debug_unsupported = argument;
         }
     }
     else if (match.joined == C_OPTION_FGNUC_VERSION_EQ)
