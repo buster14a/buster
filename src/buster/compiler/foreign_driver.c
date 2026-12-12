@@ -71,6 +71,8 @@ struct ForeignDriver
     String8* dynamic_list;
     uint32_t dynamic_list_count;
     uint32_t dynamic_list_capacity;
+    // --script's parsed linker script, or null for the fixed class layout.
+    const LinkerScript* script;
     // A link whose failure prints nothing (#3817): the C driver's of the tape path's objects, which it then makes
     // again from the full pipeline's, whose link reports its own.
     bool quiet;
@@ -102,7 +104,7 @@ static void foreign_driver_usage(void)
                     "                    [--no-dynamic-linker] [--gc-sections|--no-gc-sections] [--merge-strings|--no-merge-strings]\n"
                     "                    [--merge-debug-strings|--no-merge-debug-strings]\n"
                     "                    [--dedup-unwind|--no-dedup-unwind] [--startup-applies-irelative] [--incremental]\n"
-                    "                    [-rpath PATH] [--rpath-link PATH] [--enable-new-dtags|--disable-new-dtags] [--no-undefined|--allow-shlib-undefined] [--dynamic-list FILE]\n"
+                    "                    [-rpath PATH] [--rpath-link PATH] [--enable-new-dtags|--disable-new-dtags] [--no-undefined|--allow-shlib-undefined] [--dynamic-list FILE] [--script FILE]\n"
                     "                    [-s|--strip-all] [-S|--strip-debug] [--scalar] [--lanes N] [--time] INPUT... [-L DIR] [-l LIB] [-u NAME]\n"
                     "Defaults: static executable, a.out, entry _start, the lanes its objects' bytes pay for (--lanes N runs N, at most\n"
                     "one per CPU); GC, string merging and unwind deduplication off.\n"
@@ -312,6 +314,56 @@ static bool foreign_driver_dynamic_list(ForeignDriver* driver, const char* path,
     return result;
 }
 
+// One --script file parsed (#4963): its bytes and tree in the arena. An unreadable file is refused by path, a
+// syntax error by file and line, as GNU ld's are.
+static bool foreign_driver_script(ForeignDriver* driver, const char* path, Arena* arena)
+{
+    bool result = false;
+    bool read = false;
+    FILE* file = fopen(path, "rb");
+    char* content = 0;
+    uint64_t length = 0;
+    if (file != 0)
+    {
+        const long size = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
+        if (size >= 0 && fseek(file, 0, SEEK_SET) == 0)
+        {
+            content = BUSTER_ARENA_PUSH_ARRAY(arena, char, (uint64_t)size + 1);
+            length = content != 0 && fread(content, 1, (size_t)size, file) == (size_t)size ? (uint64_t)size : 0;
+            read = content != 0 && length == (uint64_t)size;
+            if (content != 0)
+            {
+                content[length] = 0;
+            }
+        }
+        fclose(file);
+    }
+    if (!read)
+    {
+        fprintf(stderr, "link-foreign: cannot read linker script '%s'\n", path);
+    }
+    else
+    {
+        uint64_t error_offset = 0;
+        const LinkerScript* script = linker_script_parse((String8){ .pointer = content, .length = length }, arena, &error_offset);
+        if (script == NULL)
+        {
+            uint64_t line = 1;
+            for (uint64_t i = 0; i < error_offset && i < length; i += 1)
+            {
+                line += content[i] == '\n';
+            }
+            fprintf(stderr, "link-foreign: %s:%llu: syntax error in linker script\n", path, (unsigned long long)line);
+        }
+        else
+        {
+            driver->script = script;
+            result = true;
+        }
+    }
+    return result;
+}
+
 static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** argv, Arena* arena)
 {
     *driver = (ForeignDriver){
@@ -440,6 +492,34 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             if (valid)
             {
                 valid = foreign_driver_dynamic_list(driver, value, arena);
+            }
+            else
+            {
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+            }
+        }
+        else if (strcmp(argument, "--script") == 0 || strcmp(argument, "-T") == 0 || foreign_starts_with(argument, "--script=") ||
+                 (argument[0] == '-' && argument[1] == 'T' && argument[2] != 0 && strncmp(argument + 2, "text", 4) != 0 &&
+                  strncmp(argument + 2, "data", 4) != 0 && strncmp(argument + 2, "bss", 3) != 0))
+        {
+            const char* value = NULL;
+            const char* equals = strchr(argument, '=');
+            if (equals != 0)
+            {
+                value = equals + 1;
+            }
+            else if (argument[1] == 'T' && argument[2] != 0)
+            {
+                value = argument + 2;
+            }
+            else if (i + 1 < argc)
+            {
+                value = argv[++i];
+            }
+            valid = value != 0 && value[0] != 0;
+            if (valid)
+            {
+                valid = foreign_driver_script(driver, value, arena);
             }
             else
             {
@@ -576,6 +656,20 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
     {
         fprintf(stderr, "link-foreign: runtime search paths require dynamic output\n");
         valid = false;
+    }
+    if (valid && driver->script != NULL && driver->kind != RUNTIME_KIND_STATIC)
+    {
+        fprintf(stderr, "link-foreign: a linker script is taken only for a static executable\n");
+        valid = false;
+    }
+    if (valid && driver->script != NULL && driver->gc)
+    {
+        fprintf(stderr, "link-foreign: a linker script is not taken with --gc-sections\n");
+        valid = false;
+    }
+    if (valid && driver->script != NULL && !driver->entry_given && driver->script->entry.length != 0)
+    {
+        driver->entry = driver->script->entry;
     }
     // GNU ld takes -shared with -static as a library that links no shared library; lld and this command refuse it, and
     // --no-dynamic-linker without -static, a dynamic executable without an interpreter.
@@ -1264,6 +1358,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
     {
         const ForeignLinkOptions options = {
             .entry = driver.entry,
+            .script = driver.script,
             .dynamic_list = driver.dynamic_list,
             .dynamic_list_count = driver.dynamic_list_count,
             .applies_irelative = driver.startup_irelative,
@@ -1400,6 +1495,9 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .dynamic = driver.kind != RUNTIME_KIND_STATIC ? &converted.dynamic : 0,
                 .runtime = runtime_kind_is_static(driver.kind) ? &converted.runtime : 0,
                 .debug_sections = debug ? &converted.debug : 0,
+                .script = driver.script,
+                .max_page_size = driver.linker.max_page_size,
+                .orphan_handling = driver.linker.orphan_handling,
                 // The atoms' bytes are the inputs' private mappings: staged, a chunk is patched in a lane's buffer
                 // rather than in pages that each write would copy.
                 .stage = true,

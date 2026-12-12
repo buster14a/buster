@@ -88,6 +88,17 @@ static const CallGraphAllowed call_graph_allowed[] = {
     // function whose compatible redeclaration's bounds are checked again, each nesting one bound evaluation,
     // capped at 16 in check_input_array_parameter_segment (past it the bound is unevaluable).
     { .functions = BUSTER_S8_INIT("check_constant_attribute_evaluate check_constant_attribute_prepare check_constant_bind check_constant_call check_constant_evaluate check_constant_intrinsic_type check_constant_raw_bind check_constant_raw_expression check_constant_raw_prepare check_constant_raw_reduce check_constant_speculative_call check_constant_tag_finish check_constant_tag_prepare check_input_annotation_evidence check_input_array_parameter_bounds check_input_array_parameter_segment check_input_attribute_array_errors check_input_attribute_cast_operand check_input_attribute_count_names check_input_attribute_read_item check_input_attribute_undeclared check_input_attribute_validate check_input_attributes check_input_attributes_in_place check_input_bind check_input_bind_checked check_input_builtin_evidence check_input_constant check_input_constant_array_type_operand check_input_constant_attribute_type check_input_constant_read check_input_constant_read_nodes check_input_constant_value check_input_enum_underlying check_input_evaluate check_input_generic_undeclared check_input_implicit_function check_input_implicit_function_known check_input_recovered_enum_suffix check_input_tag_attributes check_input_tag_identity check_input_tag_names") },
+    // A linker script expression's descent (linker_script.c, #4963): parentheses, calls, ternaries and unary
+    // operators nest one level each, counted at the two recursing entries and capped at
+    // BUSTER_LINKER_SCRIPT_MAX_EXPR_DEPTH (256), past which the parse fails; the binary operator descent stops at
+    // the precedence table's own bound.
+    { .functions = BUSTER_S8_INIT("linker_script_parse_binary linker_script_parse_call linker_script_parse_expr linker_script_parse_primary linker_script_parse_unary") },
+    // Evaluating a script expression and the call inside it (executable_impl.c): one level per tree level, counted
+    // in the depth argument and capped at BUSTER_EXECUTABLE_SCRIPT_MAX_DEPTH (1024), past which the layout fails.
+    { .functions = BUSTER_S8_INIT("executable_script_eval executable_script_eval_call") },
+    // Testing a script expression for readiness (executable_impl.c): one level per tree level, counted in the depth
+    // argument and capped at BUSTER_EXECUTABLE_SCRIPT_MAX_DEPTH (1024), past which the expression is not ready.
+    { .functions = BUSTER_S8_INIT("executable_script_expr_ready") },
 };
 
 typedef struct CallGraphInput CallGraphInput;

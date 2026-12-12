@@ -7,6 +7,8 @@
 #ifndef BUSTER_LINKER_OPTIONS_INCLUDED
 #define BUSTER_LINKER_OPTIONS_INCLUDED
 
+#include <stdlib.h>
+
 typedef struct LinkerOptions LinkerOptions;
 struct LinkerOptions
 {
@@ -18,6 +20,10 @@ struct LinkerOptions
     uint32_t path_capacity;
     String8* link_paths;
     uint32_t link_path_count;
+    // -z max-page-size=SIZE's value (0 for none): a scripted layout's PT_LOAD alignment.
+    uint64_t max_page_size;
+    // --orphan-handling's: 0 unset, 1 warn/place, 2 error. Only a scripted layout places orphans.
+    uint32_t orphan_handling;
     bool old_dtags;
     bool bind_now;
     const char* error;
@@ -113,6 +119,28 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
                 .length = strlen(value),
             };
         }
+        else if (strncmp(value, "max-page-size=", 14) == 0)
+        {
+            // -z max-page-size=SIZE: a plain or 0x number, K/M/G scaling it by 1024 at each step.
+            const char* const text = value + 14;
+            char* end = NULL;
+            uint64_t size = strtoull(text, &end, 0);
+            uint64_t scale = 1;
+            if (end != NULL && (*end == 'K' || *end == 'M' || *end == 'G'))
+            {
+                scale = *end == 'K' ? 1024ull : *end == 'M' ? 1024ull * 1024 : 1024ull * 1024 * 1024;
+                end += 1;
+            }
+            if (end == text || end == NULL || *end != 0 || size > UINT64_MAX / scale)
+            {
+                options->error = argument;
+                options->error_value = joined ? NULL : value;
+            }
+            else
+            {
+                options->max_page_size = size * scale;
+            }
+        }
         else if (strcmp(value, "now") == 0)
         {
             // Emitted as DT_BIND_NOW with DF_BIND_NOW and (in a PIE) DF_1_NOW (#4908); the writer binds eagerly in
@@ -129,7 +157,32 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
     {
         options->old_dtags = strcmp(argument, "--disable-new-dtags") == 0;
     }
-    else if (strcmp(argument, "--build-id") == 0 || strcmp(argument, "--eh-frame-hdr") == 0 || strcmp(argument, "--hash-style=gnu") == 0)
+    else if (strncmp(argument, "--build-id=", 11) == 0)
+    {
+        // --build-id=sha1 (and md5/uuid/0x...): a build-id note is always emitted. =none promises none: refused.
+        if (strcmp(argument + 11, "none") == 0)
+        {
+            options->error = argument;
+        }
+    }
+    else if (strncmp(argument, "--orphan-handling=", 18) == 0)
+    {
+        const char* const value = argument + 18;
+        if (strcmp(value, "warn") == 0 || strcmp(value, "place") == 0)
+        {
+            options->orphan_handling = 1;
+        }
+        else if (strcmp(value, "error") == 0)
+        {
+            options->orphan_handling = 2;
+        }
+        else
+        {
+            options->error = argument;
+        }
+    }
+    else if (strcmp(argument, "--build-id") == 0 || strcmp(argument, "--eh-frame-hdr") == 0 || strcmp(argument, "--hash-style=gnu") == 0 ||
+             strcmp(argument, "--fatal-warnings") == 0 || strcmp(argument, "--no-warn-rwx-segments") == 0 || strcmp(argument, "--discard-none") == 0)
     {
         // The writer always emits these. Its GOT is RELRO, its stack non-executable, and relocations into read-only
         // memory are refused: the -z keywords above (now recorded, for DT_BIND_NOW).

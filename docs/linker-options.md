@@ -38,6 +38,10 @@ linker's joined `-RPATH` meaning, with the literal path `pass=inline`.
 | `-l LIB`, `-lLIB`, `-L DIR`, `-LDIR` | The same library and search-directory requests as native driver options. |
 | `-z now` (also joined, for example `-znow`) | Emit `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW`, as GNU ld does. The writer binds eagerly in any case (no lazy PLT). |
 | `-z relro`, `-z noexecstack`, `-z text` (also joined) | Request existing writer policies: RELRO, a non-executable stack, and no relocations into read-only memory. |
+| `-z max-page-size=SIZE` | Set the maximum page size (plain, `0x` or K/M/G-scaled). A scripted layout uses it as its PT_LOAD alignment; the fixed layout's own alignment stands. |
+| `--build-id=sha1`, `--build-id=md5`, `--build-id=uuid`, `--build-id=0xHEX` | A build-id note is emitted either way, as for `--build-id` above. `--build-id=none` is refused rather than silently emitting one. |
+| `--fatal-warnings`, `--no-warn-rwx-segments`, `--discard-none` | Taken with no effect: the writer prints none of the warnings they govern and discards no section `--discard-none` would keep. |
+| `--orphan-handling=warn`, `--orphan-handling=place`, `--orphan-handling=error` | Recorded for a scripted layout's orphan sections: placed (at `warn`/`place`, without the warning), or refused at `error`. The fixed layout places every section by class. |
 | `--build-id`, `--eh-frame-hdr`, `--hash-style=gnu` | Request metadata already emitted by the writer. Other build-ID or hash-style modes are not implied. |
 
 GNU ld gives `-R FILE` the `--just-symbols` meaning and only treats a directory

@@ -682,6 +682,8 @@ struct ExecutableRuntime
     SymbolId tls_get_addr;
 };
 
+#include "buster/compiler/linker_script.c"
+
 typedef struct ExecutableOptions ExecutableOptions;
 struct ExecutableOptions
 {
@@ -699,6 +701,12 @@ struct ExecutableOptions
     const ExecutableDebug* debug;
     const ExecutableDebugSections* debug_sections;
     const ExecutableSymbols* symbols;
+    // A linker script's layout (linker_script.c), or null for the fixed class layout: a static executable's alone.
+    const LinkerScript* script;
+    // -z max-page-size's value (0 to keep the layout's own alignment): a scripted layout's PT_LOAD alignment.
+    uint64_t max_page_size;
+    // --orphan-handling's: 0 unset, 1 warn/place, 2 error. Only a scripted layout places orphans.
+    uint32_t orphan_handling;
     // For a link whose atoms' bytes are borrowed from files mapped privately (link-foreign's): each chunk is copied into
     // a lane's buffer, patched there, hashed and written from it, so that the atoms' bytes are only read. Patched in
     // place, each page of a mapped file would be copied on its first write. An output written in order (a FIFO) is

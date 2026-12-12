@@ -132,7 +132,7 @@ static __attribute__((unused)) bool snapshot_discard(const char* directory, Runt
 // The file
 
 #define BUSTER_SNAPSHOT_MAGIC 0x504e535254535542ull
-#define BUSTER_SNAPSHOT_VERSION 10
+#define BUSTER_SNAPSHOT_VERSION 11
 // Each kind's file: a dynamic PIE's runtime's, a static executable's, a static PIE's, a shared library's and a
 // position-dependent dynamic executable's (-no-pie).
 #define BUSTER_SNAPSHOT_NAME "runtime.snapshot"
@@ -217,10 +217,13 @@ typedef enum SnapshotRegion
     SNAPSHOT_REGION_GROUP_ATOMS,
     // Each piece's binding columns, names and atom bytes, in piece order, one contiguous packet per piece.
     SNAPSHOT_REGION_DATA,
-    // The columns nothing reads of a loaded runtime, whole: the atoms' addresses and the symbols' GOT slots, dynamic
-    // indices, versions and references, the linker's, which the runtime leaves 0, and the bindings, which only the
-    // import uses.
+    // The columns nothing reads of a loaded runtime, whole: the atoms' addresses and input-section type, entry size
+    // and flags (the last three read by a scripted layout), and the symbols' GOT slots, dynamic indices, versions and
+    // references, the linker's, which the runtime leaves 0, and the bindings, which only the import uses.
     SNAPSHOT_REGION_ATOM_ADDRESS,
+    SNAPSHOT_REGION_ATOM_TYPE,
+    SNAPSHOT_REGION_ATOM_ENTSIZE,
+    SNAPSHOT_REGION_ATOM_FLAGS,
     SNAPSHOT_REGION_SYMBOL_GOT_SLOT,
     SNAPSHOT_REGION_SYMBOL_DYNAMIC_INDEX,
     SNAPSHOT_REGION_SYMBOL_VERSION,
@@ -420,6 +423,9 @@ static void snapshot_columns(Runtime* runtime, const SnapshotCounts* counts, Sna
     columns[SNAPSHOT_REGION_GROUP_ATOMS] = (SnapshotColumn){ (void**)&runtime->group_atoms, sizeof(*runtime->group_atoms), 0, counts->group_atoms };
     columns[SNAPSHOT_REGION_DATA] = (SnapshotColumn){ 0, 1, 0, 0 };
     columns[SNAPSHOT_REGION_ATOM_ADDRESS] = (SnapshotColumn){ (void**)&link->atoms.address, sizeof(*link->atoms.address), 0, counts->atoms };
+    columns[SNAPSHOT_REGION_ATOM_TYPE] = (SnapshotColumn){ (void**)&link->atoms.type, sizeof(*link->atoms.type), 0, counts->atoms };
+    columns[SNAPSHOT_REGION_ATOM_ENTSIZE] = (SnapshotColumn){ (void**)&link->atoms.entsize, sizeof(*link->atoms.entsize), 0, counts->atoms };
+    columns[SNAPSHOT_REGION_ATOM_FLAGS] = (SnapshotColumn){ (void**)&link->atoms.flags, sizeof(*link->atoms.flags), 0, counts->atoms };
     columns[SNAPSHOT_REGION_SYMBOL_GOT_SLOT] = (SnapshotColumn){ (void**)&link->symbols.got_slot, sizeof(*link->symbols.got_slot), 0, counts->symbols };
     columns[SNAPSHOT_REGION_SYMBOL_DYNAMIC_INDEX] = (SnapshotColumn){ (void**)&link->symbols.dynamic_index, sizeof(*link->symbols.dynamic_index), 0, counts->symbols };
     columns[SNAPSHOT_REGION_SYMBOL_VERSION] = (SnapshotColumn){ (void**)&link->symbols.version, sizeof(*link->symbols.version), 0, counts->symbols };

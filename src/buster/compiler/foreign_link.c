@@ -82,6 +82,9 @@ struct ForeignLink
     ExecutableDynamic dynamic;
     // A static executable's and a static PIE's (foreign_link_static_finish).
     ExecutableRuntime runtime;
+    // The caller's linker script (ForeignLinkOptions.script), or null: its defined names are absolute here,
+    // valued by the writer's scripted layout.
+    const LinkerScript* script;
     // The selected objects' debug sections, as parts of the inputs' bytes with their relocations (foreign_debug.c).
     ExecutableDebugSections debug;
     // Original library version index -> output version index, one table per ForeignLibrary; null for dropped DSOs.
@@ -120,6 +123,8 @@ typedef struct ForeignLinkOptions ForeignLinkOptions;
 struct ForeignLinkOptions
 {
     String8 entry;
+    // The caller's linker script, or null: a static executable's alone (the driver refuses it for other kinds).
+    const LinkerScript* script;
     // --dynamic-list's names: exported where the link defines them visibly (a dynamic executable's and a static
     // PIE's .dynsym; a shared library exports every global definition already).
     String8* dynamic_list;
@@ -156,7 +161,8 @@ static bool foreign_link_add_capacity(LinkCapacity* total, LinkCapacity added)
 
 // The resolver has already validated these tables. Count only local symbol records here: globals are represented
 // once per resolved name, so sizing by every input's full symbol table would reserve that handoff a second time.
-static bool foreign_link_capacity(const Foreign* foreign, uint64_t bound_groups, LinkCapacity* capacity, bool* has_shared_names)
+static bool foreign_link_capacity(const Foreign* foreign, uint64_t bound_groups, uint64_t extra_atoms, uint64_t extra_names, LinkCapacity* capacity,
+                                  bool* has_shared_names)
 {
     *capacity = (LinkCapacity){ 0 };
     capacity->names = foreign->names.count;
@@ -190,6 +196,9 @@ static bool foreign_link_capacity(const Foreign* foreign, uint64_t bound_groups,
     capacity->atoms = capacity->atoms + shared + bound_groups < UINT32_MAX ? capacity->atoms + (uint32_t)(shared + bound_groups) : UINT32_MAX;
     capacity->names = capacity->names + aliases < UINT32_MAX ? capacity->names + (uint32_t)aliases : UINT32_MAX;
     capacity->symbols = capacity->symbols + aliases < UINT32_MAX ? capacity->symbols + (uint32_t)aliases : UINT32_MAX;
+    // A scripted link's script-only names (the naming pass in foreign_link_build_mode adds their symbols).
+    capacity->names = capacity->names + extra_names < UINT32_MAX ? capacity->names + (uint32_t)extra_names : UINT32_MAX;
+    capacity->symbols = capacity->symbols + extra_names < UINT32_MAX ? capacity->symbols + (uint32_t)extra_names : UINT32_MAX;
     bool result = capacity->names < UINT32_MAX && capacity->symbols < UINT32_MAX && capacity->atoms < UINT32_MAX;
     for (uint32_t id = 1; result && id < foreign->object_count; id += 1)
     {
@@ -221,6 +230,12 @@ static bool foreign_link_capacity(const Foreign* foreign, uint64_t bound_groups,
     {
         // Reserve one sentinel priority slot per lane room so link_add_priority can read at.priorities - 1 safely.
         result = foreign_link_add_capacity(capacity, (LinkCapacity){ .priorities = BUSTER_LANE_MAX_COUNT });
+    }
+    if (result && extra_atoms != 0)
+    {
+        // A scripted link's recovered note and .comment atoms (foreign_link_build_mode's naming pass).
+        capacity->atoms = capacity->atoms + extra_atoms < UINT32_MAX ? capacity->atoms + (uint32_t)extra_atoms : UINT32_MAX;
+        result = capacity->atoms < UINT32_MAX;
     }
     return result;
 }
@@ -588,9 +603,27 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     bool linker = false;
     bool bounded = false;
     bool relaxed = false;
+    const LinkerScript* script = output->script;
+    const String8 name_text = { .pointer = (char*)names->bytes[name], .length = names->length[name] };
+    const bool script_plain = script != NULL && resolution != FOREIGN_RESOLUTION_SHARED && linker_script_defines(script, name_text);
+    const bool script_provide = script != NULL && !script_plain && !defined && linker_script_provides(script, name_text);
     if (names->definitions[name] > 1)
     {
         result.error = FOREIGN_LINK_ERROR_DUPLICATE;
+    }
+    else if (script_plain || script_provide)
+    {
+        // A script assignment (or a PROVIDE of an undefined name): absolute, its value the scripted layout
+        // assigns; a name an object defines keeps its type and size.
+        source = BUSTER_LINK_SOURCE_ABSOLUTE;
+        if (defined)
+        {
+            const ForeignWinnerMeta winner = names->winner[name];
+            const uint8_t type = ELF64_ST_TYPE(winner.info);
+            flags = (uint8_t)(BUSTER_LINK_SYMBOL_GLOBAL | (type == STT_COMMON ? BUSTER_LINK_SYMBOL_OBJECT : type));
+            size = winner.size;
+            object_id = winner.object;
+        }
     }
     else if (defined && foreign_link_linker_name(kind, names->bytes[name], names->length[name]) && foreign_link_crt_object(foreign, names, name))
     {
@@ -1772,6 +1805,19 @@ static ForeignLinkResult foreign_link_bounds_merge_prepare(ForeignLink* output, 
 {
     Link* link = &output->link;
     ForeignLinkResult result = { 0 };
+    if (output->script != NULL)
+    {
+        // A linker script defines its bounds itself (or the scripted layout synthesizes orphans'): no merge.
+        if (out_merged != NULL)
+        {
+            *out_merged = 0;
+        }
+        if (out_bases != NULL)
+        {
+            *out_bases = 0;
+        }
+        return result;
+    }
     AtomId min_old = UINT32_MAX;
     AtomId max_old = 0;
     for (uint32_t group = 0; group < plan->group_count; group += 1)
@@ -2002,6 +2048,10 @@ static ForeignLinkResult foreign_link_bounds_merge_names(ForeignLink* output, co
 
 static ForeignLinkResult foreign_link_bounds_merge(ForeignLink* output, const ForeignLinkBounds* plan, Arena* arena)
 {
+    if (output->script != NULL)
+    {
+        return (ForeignLinkResult){ 0 };
+    }
     Scratch scratch = scratch_begin(arena);
     AtomId* merged = 0;
     uint64_t* bases = 0;
@@ -2518,6 +2568,7 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     Arena* arena = build->arena;
     const RuntimeKind kind = build->kind;
     *output = (ForeignLink){ 0 };
+    output->script = build->options.script;
     ForeignLinkResult result = { 0 };
     LinkCapacity capacity = { 0 };
     const bool executable = runtime_kind_is_dynamic_executable(kind);
@@ -2543,7 +2594,18 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     {
         result.error = order != 0 ? foreign_link_bounds_plan(foreign, order, &build->bounds, build->scratch.arena) : FOREIGN_LINK_ERROR_MEMORY;
     }
-    if (result.error == FOREIGN_LINK_ERROR_NONE && !foreign_link_capacity(foreign, build->bounds.group_count, &capacity, &build->has_shared_names))
+    uint64_t extra_atoms = 0;
+    uint64_t extra_names = 0;
+    if (result.error == FOREIGN_LINK_ERROR_NONE && build->options.script != NULL)
+    {
+        for (uint32_t id = 1; id < foreign->object_count; id += 1)
+        {
+            extra_atoms += foreign->objects[id].elf.section_count;
+        }
+        extra_names = build->options.script->defined_count + build->options.script->provided_count;
+    }
+    if (result.error == FOREIGN_LINK_ERROR_NONE &&
+        !foreign_link_capacity(foreign, build->bounds.group_count, extra_atoms, extra_names, &capacity, &build->has_shared_names))
     {
         result.error = FOREIGN_LINK_ERROR_CAPACITY;
     }
@@ -2816,8 +2878,9 @@ static void foreign_link_build_middle(ForeignLinkBuild* build)
     {
         result = foreign_link_finish_unwind(output, foreign, build->arena);
     }
-    if (result.error == FOREIGN_LINK_ERROR_NONE && build->bounds.group_count != 0)
+    if (result.error == FOREIGN_LINK_ERROR_NONE && build->bounds.group_count != 0 && output->script == NULL)
     {
+        // With a linker script the script defines its bounds (or the layout synthesizes orphans'): no merge.
         result = foreign_link_bounds_merge(output, &build->bounds, build->arena);
     }
     build->result = result;
@@ -2917,7 +2980,7 @@ static void foreign_link_build_end_before_copies(ForeignLinkBuild* build)
     ForeignLink* output = build->output;
     const Foreign* foreign = build->foreign;
     ForeignLinkResult result = build->result;
-    if (result.error == FOREIGN_LINK_ERROR_NONE && build->bounds.group_count != 0)
+    if (result.error == FOREIGN_LINK_ERROR_NONE && build->bounds.group_count != 0 && output->script == NULL)
     {
         result.import = foreign_link_bounds_relocations(output, foreign, &build->bounds, build->arena);
         result.error = result.import.error != IMPORT_ERROR_NONE ? FOREIGN_LINK_ERROR_IMPORT : FOREIGN_LINK_ERROR_NONE;
@@ -3276,6 +3339,72 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
         build.ends[FOREIGN_LINK_PHASE_EXPORTS] = foreign_now();
         foreign_link_build_debug(&build);
         build.ends[FOREIGN_LINK_PHASE_DEBUG] = foreign_now();
+    }
+    if (build.result.error == FOREIGN_LINK_ERROR_NONE && output->script != NULL)
+    {
+        // A scripted layout places atoms by their input section names, which the fixed layout never names.
+        for (uint32_t id = 1; id < foreign->object_count; id += 1)
+        {
+            const ForeignObject* input = &foreign->objects[id];
+            const ImportObject* object = &output->objects[id];
+            for (uint32_t s = 1; s < input->elf.section_count; s += 1)
+            {
+                const AtomId atom = object->section_atoms[s];
+                const Elf64_Shdr header = import_section_header(&input->elf, s);
+                String8 name = { 0 };
+                if (atom != 0)
+                {
+                    if (import_section_name(&input->elf, &header, &name))
+                    {
+                        (void)link_set_atom_section(&output->link, atom, name);
+                    }
+                }
+                else if (import_section_name(&input->elf, &header, &name) && linker_script_matches_name(output->script, name) &&
+                         header.sh_type == SHT_NOTE && (header.sh_flags & SHF_ALLOC) != 0)
+                {
+                    // Import drops notes and .comment (no class for them in the fixed layout); a script that
+                    // names them gets their atoms here, with no fixups (notes and comments carry none).
+                    uint8_t alignment = 0;
+                    while (alignment < 32 && (1ull << alignment) < header.sh_addralign)
+                    {
+                        alignment += 1;
+                    }
+                    uint8_t* bytes = header.sh_type == SHT_NOBITS ? NULL : (uint8_t*)input->elf.bytes.pointer + header.sh_offset;
+                    const AtomId created = link_add_atom(&output->link, header.sh_type == SHT_NOTE ? BUSTER_LINK_CLASS_RODATA : BUSTER_LINK_CLASS_NONE,
+                                                         alignment, header.sh_size, bytes, id);
+                    if (created != 0)
+                    {
+                        output->objects[id].section_atoms[s] = created;
+                        output->link.atoms.type[created] = header.sh_type;
+                        output->link.atoms.entsize[created] = header.sh_entsize;
+                        output->link.atoms.flags[created] = header.sh_flags;
+                        (void)link_set_atom_section(&output->link, created, name);
+                    }
+                }
+            }
+        }
+        // Script-only assignment names (in no input): absolute placeholders the layout values, as GNU ld emits
+        // every script-defined name in the output symbol table. PROVIDED names unreferenced stay absent, as
+        // GNU ld leaves an unreferenced PROVIDE undefined and unevaluated.
+        const uint32_t script_names = output->script->defined_count;
+        for (uint32_t i = 0; i < script_names; i += 1)
+        {
+            const String8 name = output->script->defined[i];
+            if (foreign_link_name_id(foreign, name) == 0)
+            {
+                const NameId named = link_add_name_hashed(&output->link, (const uint8_t*)name.pointer, (uint32_t)name.length,
+                                                          link_hash((const uint8_t*)name.pointer, name.length));
+                bool exists = false;
+                for (SymbolId s = 1; !exists && s < output->link.symbols.count; s += 1)
+                {
+                    exists = output->link.symbols.name[s] == named;
+                }
+                if (named != 0 && !exists)
+                {
+                    (void)link_add_symbol(&output->link, named, 0, 0, 0, BUSTER_LINK_SYMBOL_GLOBAL, BUSTER_LINK_SOURCE_ABSOLUTE);
+                }
+            }
+        }
     }
     uint64_t previous = build.start;
     for (uint32_t phase = 0; phase < FOREIGN_LINK_PHASES; phase += 1)
