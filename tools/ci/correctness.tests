@@ -366,6 +366,7 @@ grep -q "^test-tape: DIFF .*/fault/object\.c: --tape-pipe isn't the default comp
 grep -q "^test-tape: DIFF .*/fault/warning\.c: --tape-pipe isn't the default compile: its output, its bail log, its object (" "$directory/fault.txt"
 grep -q "^test-tape: with --tape-pipe: 2 files not the default compile; the same object for 1 of the tape path's 3, 1 of those piped (FAILED)$" "$directory/fault.txt"
 for set in "950 tests" "198 build/c-testsuite/tests/single-exec"; do
+for set in "947 tests" "198 build/c-testsuite/tests/single-exec"; do
     "$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor "${set%% *}" "${set#* }" -- "${corpus[@]}" \
         > "$directory/run.txt" 2>&1 || { cat "$directory/run.txt"; exit 1; }
     cat "$directory/run.txt"
@@ -466,6 +467,7 @@ test -f build/c-testsuite/tests/single-exec/00001.c
 corpus=(--predefines "$BUSTER_CORPUS/provenance/gnu17-pinned-predefines.txt" --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
     -isystem "$BUSTER_CORPUS/headers/usr/lib/clang/23/include" -isystem "$BUSTER_CORPUS/headers/usr/local/include" -isystem "$BUSTER_CORPUS/headers/usr/include")
 "$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 1109 --leave-ceiling 3 tests -- "${corpus[@]}"
+"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 944 --leave-ceiling 3 tests -- "${corpus[@]}"
 "$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 198 build/c-testsuite/tests/single-exec -- "${corpus[@]}"
 "$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 198 build/c-testsuite/tests/single-exec -- -g --tape "${corpus[@]}"
 musl="$BUSTER_CORPUS/libc/musl"
@@ -1587,6 +1589,12 @@ for fixture in thread_exit multi cancel; do
     "$cleanup_objects/$fixture-clang" > "$cleanup_objects/$fixture-clang.out"
     cmp "$cleanup_objects/$fixture.out" "$cleanup_objects/$fixture-clang.out"
     grep -q 'cleanup' "$cleanup_objects/$fixture.out"
+    # #4891: buster's own link of the same source (the full pipeline's executable, not clang's) runs the
+    # cleanup too: its augmented CIE, LSDA and personality slot survive the executable writer.
+    "$BUSTER_COMPILER" -fexceptions -pthread "tests/driver/cleanup_exceptions_$fixture.c" -o "$cleanup_objects/$fixture-buster"
+    "$cleanup_objects/$fixture-buster" > "$cleanup_objects/$fixture-buster.out"
+    cmp "$cleanup_objects/$fixture-buster.out" "$cleanup_objects/$fixture-clang.out"
+    grep -q 'cleanup' "$cleanup_objects/$fixture-buster.out"
 done
 readelf -SW "$cleanup_objects/thread_exit.o" | grep -q '\.gcc_except_table'
 "$BUSTER_COMPILER" -c -fexceptions tests/driver/cleanup_exceptions_frame.c -o "$cleanup_objects/frame.o"
@@ -1598,6 +1606,13 @@ clang++ tests/driver/cleanup_exceptions_thrower.cpp "$cleanup_objects/frame-clan
 cmp "$cleanup_objects/throw.out" "$cleanup_objects/throw-clang.out"
 grep -q 'cleanup 7' "$cleanup_objects/throw.out"
 grep -q 'caught 42' "$cleanup_objects/throw.out"
+# #4891: buster's own (mixed) link of the C frame and the C++ thrower runs the cleanup too.
+clang++ -fexceptions -c tests/driver/cleanup_exceptions_thrower.cpp -o "$cleanup_objects/thrower.o"
+"$BUSTER_COMPILER" "$cleanup_objects/frame.o" "$cleanup_objects/thrower.o" -lstdc++ -o "$cleanup_objects/throw-buster"
+"$cleanup_objects/throw-buster" > "$cleanup_objects/throw-buster.out"
+cmp "$cleanup_objects/throw-buster.out" "$cleanup_objects/throw-clang.out"
+grep -q 'cleanup 7' "$cleanup_objects/throw-buster.out"
+grep -q 'caught 42' "$cleanup_objects/throw-buster.out"
 readelf -SW "$cleanup_objects/frame.o" | grep -q '\.gcc_except_table'
 rm -r "$cleanup_objects"
 trap - EXIT

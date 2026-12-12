@@ -717,10 +717,13 @@ struct TapeControl
     uint32_t undo_mark;        // the scope's first undo record
     uint32_t locals_mark;      // the frame's depth at the scope's start
     uint32_t enumerated;       // a switch's: its value's enum's type (0: none), for -Wswitch (#3820)
+    uint32_t serial;           // its push's number in the unit: an enclosing control an asm goto's label shares (#4247)
 #if BUSTER_TAPE_DWARF
     uint64_t place;            // -g's: a switch's keyword's place, the row of the dispatch made at its end
 #endif
 };
+
+typedef struct TapeAsmCleanupEdge TapeAsmCleanupEdge;
 
 typedef struct TapeLabel TapeLabel;
 struct TapeLabel
@@ -728,7 +731,11 @@ struct TapeLabel
     uint32_t ident;
     uint32_t offset;           // its place in .text, or 0 while it isn't defined
     uint32_t fixups;           // the jumps to it made before its definition
-    uint32_t pad;
+    uint32_t pad;              // the -Wall variant's: a goto or its address named it (c_tape_wall.c)
+    uint32_t depth;            // controls open at its definition (#4247)
+    uint32_t serial;           // its innermost control's serial there
+    uint32_t jumps;            // direct gotos to it made before its definition
+    TapeAsmCleanupEdge* cleanup_edges; // asm gotos under a cleanup that target it (c_tape_cleanup.c)
 };
 
 // A label's address written into a static object (`&&name` in its initializer): the relocation that gets the label's
@@ -739,6 +746,7 @@ struct TapeLabelRef
     uint32_t section;
     uint32_t reloc;            // its index among the section's relocations
     uint32_t label;
+    int32_t addend;            // its reloc's addend before the label's offset is added (#4247)
 };
 
 // A local declared with a register's name (asm("r10")), for an asm statement's "r" operand that names it.
@@ -1050,6 +1058,7 @@ struct TapeCC
 
     TapeControl* controls;     // BUSTER_TAPE_CONTROL_STACK of them
     uint32_t control_count;
+    uint32_t control_serial;   // controls pushed so far in the unit (TapeControl.serial)
     // A conditional in the return expression being read had a local's address as an arm (-Wreturn-stack-address, #4331):
     // the join keeps no kind for the arm, so the return of a pointer refuses (tape_cc_return_value resets it).
     bool stack_arm;
