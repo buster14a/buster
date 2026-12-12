@@ -892,9 +892,24 @@ static bool check_common_for_condition(const Parser* parser, uint32_t token, uin
     {
         const uint32_t opener = check_common_opener(parser, close);
         uint32_t semicolons = 0;
+        uint32_t depth = 0;
         for (uint32_t at = opener != BUSTER_CHECK_NONE ? opener + 1 : 0; at < token; at += 1)
         {
-            semicolons += parser->tokens.kinds[at] == PARSE_KIND_SEMI;
+            const uint8_t kind = parser->tokens.kinds[at];
+            // Only the for's own separators count: a struct's member semicolons inside a compound
+            // literal (or any nested group) are at depth past the opener's.
+            if (kind == PARSE_KIND_L_BRACE || kind == PARSE_KIND_L_PAREN || kind == PARSE_KIND_L_SQUARE)
+            {
+                depth += 1;
+            }
+            else if ((kind == PARSE_KIND_R_BRACE || kind == PARSE_KIND_R_PAREN || kind == PARSE_KIND_R_SQUARE) && depth != 0)
+            {
+                depth -= 1;
+            }
+            else if (kind == PARSE_KIND_SEMI && depth == 0)
+            {
+                semicolons += 1;
+            }
         }
         result = semicolons == 1;
     }
