@@ -2148,8 +2148,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
   (with its children), `-Wtautological-constant-out-of-range-compare`, `-Wnonnull`, `-Wsizeof-pointer-memaccess`,
   `-Wsizeof-array-argument`, `-Wconstant-logical-operand`, `-Wincompatible-pointer-types-discards-qualifiers` (a
   qualifier dropped; a nested one's still leaves), `-Wdivision-by-zero`, `-Wdeprecated-declarations` (not an unavailable
-  function's), and a truth clang knows (`-Wpointer-bool-conversion`, `-Wtautological-constant-compare` and
-  `-Wint-in-bool-context` all off). An error by default (`-Wint-conversion`, `-Wincompatible-pointer-types`) and a leave
+  function's), `-Wvarargs` (a va_arg of a float, a _Bool, a small integer or its enumeration, or an array type,
+  #4858; a _BitInt narrower than int leaves wider, at its class), and a truth clang knows
+  (`-Wpointer-bool-conversion`, `-Wtautological-constant-compare` and `-Wint-in-bool-context` all off). An error by
+  default (`-Wint-conversion`, `-Wincompatible-pointer-types`) and a leave
   for what the path doesn't read still leave; a `#pragma clang diagnostic warning` that turns one back on is the front's
   leave. The lane cache's options hash holds the mask. `test-tape`'s `tape_test_warning_errors` has the cases; the
   differential holds `-w` and the families' `-Wno-` options at 0 differ, and the correctness row pins `-w` over

@@ -503,6 +503,11 @@ decl-labels-c23	decl-warnings-4744.c	-	-std=gnu23 -fsyntax-only -DSECTION_LABELS
 decl-labels-object	decl-warnings-4744.c	-	-std=gnu17 -c -o /dev/null -DSECTION_LABELS	the same through the object path, the tape's leaving (#4744)
 decl-labels-wno	decl-warnings-4744.c	-	-std=gnu17 -fsyntax-only -Wno-c23-extensions -DSECTION_LABELS	-Wno-c23-extensions takes the label warnings away (#4744)
 decl-label-error	decl-warnings-4744.c	-	-std=gnu17 -fsyntax-only -DSECTION_LABEL_ERROR	an initializer's error precedes the label warning at its declaration (#4744)
+va-arg-promotable	va-arg-promotable.c	-	-std=gnu23 -fsyntax-only	va_arg of a promotable type warns at the type, naming the promoted type (#4858)
+va-arg-promotable-suppressed	va-arg-promotable.c	-	-std=gnu23 -fsyntax-only -Wno-varargs	-Wno-varargs silences the promotable va_arg warnings
+va-arg-promotable-error	va-arg-promotable.c	-	-std=gnu23 -fsyntax-only -Werror=varargs	-Werror=varargs makes the promotable va_arg warnings errors
+va-arg-array	va-arg-array.c	-	-std=gnu23 -fsyntax-only	va_arg of an array type warns at the type (#4858)
+va-arg-array-suppressed	va-arg-array.c	-	-std=gnu23 -fsyntax-only -Wno-varargs	-Wno-varargs silences the array va_arg warnings
 switch-nocase	switch-nocase.c	-	-fsyntax-only	no case matching a constant switch condition: literal, folded, parenthesized, cast, negative, character, const, enumerator, macro, sizeof and wide ranges (#4744)
 switch-nocase-object	switch-nocase.c	-	-c -o /dev/null	the same no-case ranges in object mode, through the tape path leaving (#4744)
 extint-deprecated	extint-deprecated.c	-	-fsyntax-only	_ExtInt warns once at each keyword in declarations, casts and type names, with _BitInt's fix-it (#4882)

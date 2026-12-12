@@ -324,6 +324,7 @@ struct CTapePiece
 // A switch on a constant condition no case matches, without a default (#4744): on by default, in no group, so
 // only -w, -Wno-everything or a pragma of -Weverything turns it off in the full pipeline's verdict.
 #define BUSTER_C_TAPE_QUIET_NO_CASE_MATCHING_SWITCH 0x1000000u
+#define BUSTER_C_TAPE_QUIET_VARARGS 0x2000000u
 
 // An asm template assembled (#4247, CTapeRequest.assemble): its code's bytes, written to `bytes` (room for
 // `capacity`), its other sections' bytes in `sections`, and the fixups between them. A fixup's field is at
