@@ -940,9 +940,9 @@ static void check_units_test_tape_links(CheckUnitsTestTally* tally, const char* 
         { "first.c", "#include \"tape.h\"\nint first(int value)\n{\n    return value * TAPE_SCALE + 1;\n}\n" },
         { "second.c", "#include \"tape.h\"\nstatic int twice(int value)\n{\n    return value + value;\n}\nint second(int value)\n{\n"
                       "    return twice(value) + first(2);\n}\n" },
-        // The two the path leaves: for a warning, and for a case range.
+        // The two the path leaves: for a warning, and for a case range of more than 64 values.
         { "warned.c", "#include \"tape.h\"\nint warned(int value)\n{\n    return value > 100 ? value << 40 : value;\n}\n" },
-        { "ranged.c", "#include \"tape.h\"\nint ranged(int value)\n{\n    switch (value)\n    {\n        case 1 ... 3:\n            value += 10;\n"
+        { "ranged.c", "#include \"tape.h\"\nint ranged(int value)\n{\n    switch (value)\n    {\n        case 1 ... 99:\n            value += 10;\n"
                       "            break;\n        default:\n            break;\n    }\n    return value;\n}\n" },
         { "assembled.s", "    .text\n    .globl assembled\nassembled:\n    movl $5, %eax\n    ret\n" },
         // first(4) is 13 and second(5) 17: 30.
@@ -1246,7 +1246,7 @@ static void check_units_test_tape(CheckUnitsTestTally* tally, const char* execut
                                  "int assembled(void);\n";
     static const char first[] = "#include \"tape.h\"\nint first(int value)\n{\n    return value * TAPE_SCALE + 1;\n}\n";
     static const char warned[] = "#include \"tape.h\"\nint warned(int value)\n{\n    return value << 40;\n}\n";
-    static const char ranged[] = "#include \"tape.h\"\nint ranged(int value)\n{\n    switch (value)\n    {\n        case 1 ... 3:\n            value += 10;\n"
+    static const char ranged[] = "#include \"tape.h\"\nint ranged(int value)\n{\n    switch (value)\n    {\n        case 1 ... 99:\n            value += 10;\n"
                                  "            break;\n        default:\n            break;\n    }\n    return value;\n}\n";
     static const char assembled[] = "    .text\n    .globl assembled\nassembled:\n    movl $5, %eax\n    ret\n";
     static const char second[] = "#include \"tape.h\"\nstatic int twice(int value)\n{\n    return value + value;\n}\nint second(int value)\n{\n"
