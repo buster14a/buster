@@ -8273,8 +8273,10 @@ static bool pp_pragma_string(Preprocessor* pp, PPToken string, uint32_t name_loc
 }
 
 // Dependency observations are semantic reads: an active include (even guard/once-skipped), or a successful
-// __has_include probe. Speculative cache opens do not reach this helper. The index lives in the unit's data copy,
-// deduplicating aliases by the cache's device/inode identity; the first spelling and first-observation order survive.
+// __has_include probe. Speculative cache opens do not reach this helper. Records deduplicate by prerequisite
+// spelling (#4744: dependency_prerequisite's, leading "./" dropped), as clang lists each spelling a file is
+// reached by (inc/b.h and sub/../inc/b.h are two records; the same spelling again merges its system flag).
+// First-observation order survives; the data copy keeps its first record's index for the main file's exclusion.
 static void pp_dependency_observe(Preprocessor* pp, uint32_t file, uint32_t parent)
 {
     if (pp->dependencies != NULL && file != BUSTER_PP_NONE && pp->files[file].data != BUSTER_PP_NONE)
@@ -8285,16 +8287,29 @@ static void pp_dependency_observe(Preprocessor* pp, uint32_t file, uint32_t pare
             const uint32_t note = parent != BUSTER_PP_NONE ? pp->ranges[parent].last_line_directive : BUSTER_PP_NONE;
             const uint8_t inherited = parent == BUSTER_PP_NONE ? BUSTER_PP_USER_FILE : note != BUSTER_PP_NONE ? pp->line_directives[note].system : pp->ranges[parent].system;
             const bool system = pp->files[file].system != BUSTER_PP_USER_FILE || inherited != BUSTER_PP_USER_FILE;
-            if (data->dependency == 0)
+            const String8 path = dependency_prerequisite(pp->files[file].path);
+            uint32_t found = 0;
+            for (uint32_t i = 0; i < pp->dependency_count; i += 1)
             {
-                // At most one observation per data record, whose capacity admission already bounded.
+                const String8 kept = pp->dependencies[i].path;
+                if (kept.length == path.length && memcmp(kept.pointer, path.pointer, (size_t)path.length) == 0)
+                {
+                    found = i + 1;
+                    break;
+                }
+            }
+            if (found == 0)
+            {
                 const uint32_t index = pp->dependency_count++;
-                data->dependency = index + 1;
-                pp->dependencies[index] = (DependencyFile){ .path = dependency_prerequisite(pp->files[file].path), .used = true, .system = system };
+                if (data->dependency == 0)
+                {
+                    data->dependency = index + 1;
+                }
+                pp->dependencies[index] = (DependencyFile){ .path = path, .used = true, .system = system };
             }
             else
             {
-                pp->dependencies[data->dependency - 1].system &= system;
+                pp->dependencies[found - 1].system &= system;
             }
         }
     }

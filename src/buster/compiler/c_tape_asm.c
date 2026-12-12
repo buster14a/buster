@@ -42,15 +42,18 @@
 //
 // What leaves the unit, each with a reason: a constraint with alternatives (`,`) or a letter not above (f, k, Y...); an
 // operand whose type its place doesn't hold (a general register's 1, 2, 4 or 8 bytes; an XMM register's float or double;
-// an MMX register's 4 or 8 bytes; the x87's float, double or long double); a constant out of its letter's range or
-// another symbol's address as one; a symbol's printed as an immediate (an absolute relocation) or referred to otherwise
+// an MMX register's 4 or 8 bytes; the x87's float, double or long double); a constant out of its letter's range or a
+// symbol's address as one; a symbol printed as an immediate (an absolute relocation) or referred to otherwise
 // than by a PC-relative field; two operands of one fixed register; a clobber of rsp or rbp; a register variable of a
-// register the path doesn't name; an asm goto under a cleanup; and every template the assembler refuses
-// or whose code isn't the function's own bytes (c_tape_assemble's reasons: sections, data relocations, global labels,
-// other symbols). A template's names (#4252) are the unit's: a name its code reads is an earlier template's label or the
-// unit's file-scope object or function of that name (tape_asm_name_symbol), and a local label it defines a symbol the
-// object names (tape_asm_labels); a name the unit doesn't declare, a later template's label and a label defined twice
-// leave.
+// register the path doesn't name; an asm goto whose label leaves or enters a cleanup's scope (c_tape_cleanup.c
+// validates the edge at the label, #4247); a file-scope asm with operands, a goto or a clobber (clang's error); and
+// every template the assembler refuses
+// or whose bytes aren't the path's to place (c_tape_assemble's reasons: sections of a kind it doesn't place,
+// data relocations to symbols, named labels, other symbols). A template's other sections go to those sections
+// of the object and its code to .text, at file scope as in a function (#4247). A template's names (#4252) are the
+// unit's: a name its code reads is an earlier template's label or the unit's file-scope object or function of that
+// name (tape_asm_name_symbol), and a local label it defines a symbol the object names (tape_asm_labels); a name the
+// unit doesn't declare, a later template's label and a label defined twice leave.
 
 #ifndef BUSTER_C_TAPE_ASM_C
 #define BUSTER_C_TAPE_ASM_C
@@ -476,7 +479,7 @@ static __attribute__((noinline, cold)) void tape_asm_symbols(TapeCC* cc, const T
     for (uint32_t f = 0; f < code->fixup_count && reason == NULL; f += 1)
     {
         const CTapeAsmFixup* const fixup = code->fixups + f;
-        if (fixup->kind != BUSTER_C_TAPE_ASM_FIXUP_LABEL)
+        if (fixup->kind != BUSTER_C_TAPE_ASM_FIXUP_LABEL && fixup->kind != BUSTER_C_TAPE_ASM_FIXUP_SECTION)
         {
             const bool named = fixup->kind == BUSTER_C_TAPE_ASM_FIXUP_NAME || fixup->kind == BUSTER_C_TAPE_ASM_FIXUP_NAME_CALL;
             const TapeAsmOperand* const operand = !named && fixup->label < statement->count ? statement->operands + fixup->label : NULL;
@@ -1627,6 +1630,153 @@ static bool tape_asm_blank(TapeCC* cc, const TapeAsm* statement)
     return blank;
 }
 
+// One section a template moved to, placed where the statement stands (#4247): the fixed section of its name
+// (.rodata, .data, .bss, .data.rel.ro), or the named section of its name, type and flags made or found, its
+// bytes appended at its alignment and its fixups as relocations against their sections' symbols (a goto
+// label's completed by the label places at the function's end). Its tape section goes to `section_out`.
+static bool tape_asm_place_section(TapeCC* cc, const TapeAsm* statement, const CTapeAsmSection* extra, uint64_t text_base,
+                                   const uint64_t* bases, const uint32_t* sections, uint64_t* at_out, uint32_t* section_out)
+{
+    TapeCompiled* const compiled = cc->compiled;
+    const bool fixed = (extra->name_length == 7u && memcmp(extra->name, ".rodata", 7u) == 0 && extra->type == SHT_PROGBITS) ||
+                       (extra->name_length == 5u && memcmp(extra->name, ".data", 5u) == 0 && extra->type == SHT_PROGBITS) ||
+                       (extra->name_length == 4u && memcmp(extra->name, ".bss", 4u) == 0 && extra->type == SHT_NOBITS) ||
+                       (extra->name_length == 12u && memcmp(extra->name, ".data.rel.ro", 12u) == 0 && extra->type == SHT_PROGBITS);
+    uint32_t section = 0;
+    if (fixed)
+    {
+        section = extra->name_length == 7u  ? (uint32_t)TAPE_SECTION_RODATA :
+                  extra->name_length == 4u  ? (uint32_t)TAPE_SECTION_BSS :
+                  extra->name_length == 12u ? (uint32_t)TAPE_SECTION_RELRO :
+                                              (uint32_t)TAPE_SECTION_DATA;
+    }
+    else
+    {
+        for (uint32_t i = 0; i < compiled->extra_count && section == 0; i += 1)
+        {
+            const char* const other = (const char*)compiled->names + compiled->extras[i].name;
+            if (strlen(other) == extra->name_length && memcmp(other, extra->name, extra->name_length) == 0 &&
+                compiled->extras[i].type == extra->type && compiled->extras[i].flags == extra->flags)
+            {
+                section = TAPE_SECTION_COUNT + i;
+            }
+        }
+        if (section == 0)
+        {
+            section = tape_object_extra_section(compiled, extra->name, extra->name_length, extra->type, extra->flags, 0);
+        }
+    }
+    bool ok = section != 0 && compiled->bail == NULL;
+    uint64_t at = 0;
+    if (!ok)
+    {
+        tape_cc_bail(cc, compiled->bail != NULL ? compiled->bail : "a named section the object has no room for");
+    }
+    else
+    {
+        const uint64_t old_used = compiled->sections[section].used;
+        at = tape_object_reserve(compiled, section, extra->size, extra->alignment);
+        ok = at != UINT64_MAX && compiled->bail == NULL;
+        if (!ok)
+        {
+            tape_cc_bail(cc, compiled->bail != NULL ? compiled->bail : "a section is full");
+        }
+        else
+        {
+            uint8_t* const bytes = compiled->sections[section].bytes;
+            if (bytes != NULL)
+            {
+                memset(bytes + old_used, 0, (size_t)(at + extra->size - old_used));
+                memcpy(bytes + at, extra->bytes, extra->size);
+            }
+            if (extra->fixup_count != 0 && compiled->relocs[section] == NULL)
+            {
+                tape_cc_bail(cc, "inline assembly with a relocation the path doesn't place");
+                ok = false;
+            }
+            for (uint32_t f = 0; ok && f < extra->fixup_count; f += 1)
+            {
+                const CTapeAsmFixup* const fixup = extra->fixups + f;
+                if (fixup->kind == BUSTER_C_TAPE_ASM_FIXUP_SECTION)
+                {
+                    const uint32_t target_section = fixup->label == BUSTER_C_TAPE_ASM_TEXT_SECTION ? (uint32_t)TAPE_SECTION_TEXT : sections[fixup->label];
+                    const uint64_t target_base = fixup->label == BUSTER_C_TAPE_ASM_TEXT_SECTION ? text_base : bases[fixup->label];
+                    tape_object_reloc(compiled, section, at + fixup->offset, compiled->section_syms[target_section],
+                                      (int64_t)fixup->addend + (int64_t)target_base, fixup->type);
+                }
+                else if (statement == NULL || fixup->label >= statement->label_count)
+                {
+                    tape_cc_bail(cc, "inline assembly with a relocation the path doesn't place");
+                    ok = false;
+                }
+                else
+                {
+                    TapeLabel* const label = tape_cc_label(cc, statement->labels[fixup->label]);
+                    tape_object_reloc(compiled, section, at + fixup->offset, compiled->section_syms[TAPE_SECTION_TEXT], fixup->addend, fixup->type);
+                    const uint32_t count = compiled->reloc_counts[section];
+                    if (ok && compiled->bail == NULL && count != 0)
+                    {
+                        if (cc->label_ref_count >= cc->label_ref_capacity)
+                        {
+                            tape_cc_bail(cc, "a function with too many labels' addresses for the path");
+                            ok = false;
+                        }
+                        else
+                        {
+                            cc->label_refs[cc->label_ref_count] =
+                                (TapeLabelRef){ .section = section, .reloc = count - 1u, .label = (uint32_t)(label - cc->labels), .addend = fixup->addend };
+                            cc->label_ref_count += 1u;
+                        }
+                    }
+                }
+                ok = ok && compiled->bail == NULL;
+                if (!ok && cc->bail == NULL)
+                {
+                    tape_cc_bail(cc, compiled->bail != NULL ? compiled->bail : "inline assembly with a relocation the path doesn't place");
+                }
+            }
+        }
+    }
+    *at_out = at;
+    *section_out = section;
+    return ok && cc->bail == NULL;
+}
+
+// A template's other sections and the code's references to them, placed (#4247). `text_base` is the code's
+// offset in .text (where its bytes go); a code fixup to a section becomes a relocation in .text against that
+// section's symbol, its addend completed with the section's place.
+static bool tape_asm_place_all(TapeCC* cc, const CTapeAsmCode* code, const TapeAsm* statement, uint64_t text_base)
+{
+    TapeCompiled* const compiled = cc->compiled;
+    uint64_t bases[BUSTER_C_TAPE_ASM_SECTIONS] = { 0 };
+    uint32_t sections[BUSTER_C_TAPE_ASM_SECTIONS] = { 0 };
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < code->section_count; i += 1)
+    {
+        ok = tape_asm_place_section(cc, statement, code->sections + i, text_base, bases, sections, bases + i, sections + i);
+    }
+    for (uint32_t f = 0; ok && f < code->fixup_count; f += 1)
+    {
+        const CTapeAsmFixup* const fixup = code->fixups + f;
+        if (fixup->kind == BUSTER_C_TAPE_ASM_FIXUP_SECTION)
+        {
+            const uint32_t target_section = fixup->label == BUSTER_C_TAPE_ASM_TEXT_SECTION ? (uint32_t)TAPE_SECTION_TEXT : sections[fixup->label];
+            const uint64_t target_base = fixup->label == BUSTER_C_TAPE_ASM_TEXT_SECTION ? text_base : bases[fixup->label];
+            tape_object_reloc(compiled, TAPE_SECTION_TEXT, text_base + fixup->offset, compiled->section_syms[target_section],
+                              (int64_t)fixup->addend + (int64_t)target_base, fixup->type);
+            ok = compiled->bail == NULL;
+            if (!ok && cc->bail == NULL)
+            {
+                tape_cc_bail(cc, compiled->bail);
+            }
+        }
+    }
+    return ok && cc->bail == NULL;
+}
+
+// An asm goto's edge under a cleanup (c_tape_cleanup.c, included after this file).
+static void tape_cc_asm_cleanup_edge(TapeCC* cc, TapeLabel* label);
+
 // A naked function's first asm statement (#4252, tape_cc_naked_begin), at its `asm`: the prologue's code and the
 // parameters' stores taken back, and the body's identifiers to its closing brace (asm statements alone, which hold no
 // brace) read, now that the parameters are bound: one bound to a local is a parameter's, clang's error wherever it is
@@ -1760,12 +1910,8 @@ static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
         }
         leading = leading && (operand->in_place || !stored) && operand->kind != TAPE_ASM_FLAG;
     }
-    if (ok && is_goto && cc->cleanups != NULL)
-    {
-        // A way out would leave a cleanup's scope.
-        tape_cc_bail(cc, "an asm goto under a cleanup");
-        ok = false;
-    }
+    // An asm goto under a cleanup records each label's edge in the stub loop below, validated at the label
+    // (c_tape_cleanup.c, #4247): within the scope it stays, out of it or into it the unit leaves there.
     if (ok)
     {
         ok = tape_asm_place(cc, &statement);
@@ -1778,6 +1924,7 @@ static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
         uint8_t names[BUSTER_TAPE_ASM_NAMES];
         CTapeAsmLabel labels[BUSTER_TAPE_ASM_CODE_LABELS];
         CTapeAsmCode code = { .alignment = 1, .bytes = bytes, .capacity = sizeof(bytes), .fixups = fixups, .fixup_capacity = sizeof(fixups) / sizeof(fixups[0]),
+                              .section_count = 0, .file_scope = false,
                               .names = names, .names_capacity = sizeof(names), .labels = labels, .label_capacity = BUSTER_TAPE_ASM_CODE_LABELS };
         bool blank = true;
         for (uint32_t at = 0; at < length; at += 1)
@@ -1804,8 +1951,8 @@ static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
             else
             {
                 ok = cc->request->assemble != NULL && cc->request->assemble((const uint8_t*)text, length, &code, &reason);
-                // (A template with labels defines them where it is: no other place's copy.)
-                if (ok && code.alignment == 1u && code.fixup_count == 0 && code.label_count == 0)
+                // (A template with labels or sections defines them where it is: no other place's copy.)
+                if (ok && code.alignment == 1u && code.fixup_count == 0 && code.section_count == 0 && code.label_count == 0)
                 {
                     tape_asm_cache(cc, text, length, text_hash, &code);
                 }
@@ -1817,6 +1964,11 @@ static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
             else if (code.alignment > cc->compiled->section_align[TAPE_SECTION_TEXT])
             {
                 cc->compiled->section_align[TAPE_SECTION_TEXT] = code.alignment;
+            }
+            if (ok)
+            {
+                // The sections the template moved to, and the code's references to them (#4247).
+                ok = tape_asm_place_all(cc, &code, &statement, code.offset);
             }
         }
         if (ok)
@@ -1858,7 +2010,12 @@ static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
                         }
                     }
                     TapeLabel* const label = tape_cc_label(cc, statement.labels[l]);
-                    if (label->offset != 0)
+                    tape_cc_asm_cleanup_edge(cc, label);
+                    if (cc->bail != NULL)
+                    {
+                        break;
+                    }
+                    else if (label->offset != 0)
                     {
                         tape_cc_jump_back(cc, label->offset);
                     }
@@ -1879,10 +2036,95 @@ static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
             }
             else if (label_fixups != 0)
             {
-                tape_cc_bail(cc, "an asm goto's reference to a label it doesn't name");
+                // A goto fixup with no labels to reach (a section fixup's place is already made).
+                for (uint32_t f = 0; f < code.fixup_count; f += 1)
+                {
+                    ok = ok && code.fixups[f].kind != BUSTER_C_TAPE_ASM_FIXUP_GOTO;
+                }
+                if (!ok)
+                {
+                    tape_cc_bail(cc, "an asm goto's reference to a label it doesn't name");
+                }
             }
         }
     }
+}
+
+// A file-scope asm (`asm("...");` at the unit's top level, #4247): its template verbatim (clang substitutes
+// nothing there), assembled whole, its code into .text where the statement stands and its other sections as a
+// statement template's. Operands, a goto or clobbers there are clang's error and leave the unit. The typed
+// stream has no hook for it, so the stream variant refuses it and places nothing.
+
+static void tape_cc_file_asm(TapeCC* cc)
+{
+    BUSTER_TAPE_STREAM_REFUSE(cc, "assembly at file scope");
+    cc->pos += 1;
+    while (cc->bail == NULL && (tape_cc_peek(cc, 0) == TAPE_KW_VOLATILE || tape_cc_peek(cc, 0) == TAPE_KW_INLINE || tape_cc_peek(cc, 0) == TAPE_KW_GOTO))
+    {
+        if (tape_cc_peek(cc, 0) == TAPE_KW_GOTO)
+        {
+            tape_cc_bail(cc, "assembly at file scope");
+        }
+        cc->pos += 1;
+    }
+    tape_cc_expect(cc, TAPE_LPAREN, "expected ( after asm");
+    char text[BUSTER_TAPE_ASM_TEXT];
+    uint32_t used = 0;
+    uint32_t strings = 0;
+    while (cc->bail == NULL && tape_cc_peek(cc, 0) == TAPE_STRING)
+    {
+        const TapeString* const string = cc->tape->strings + cc->data[cc->pos];
+        if (string->prefix != 0 || used + string->length > BUSTER_TAPE_ASM_TEXT)
+        {
+            tape_cc_bail(cc, "assembly at file scope");
+        }
+        else
+        {
+            memcpy(text + used, cc->tape->string_bytes + string->offset, string->length);
+            used += string->length;
+            strings += 1u;
+        }
+        cc->pos += 1;
+    }
+    if (cc->bail == NULL && (strings == 0 || tape_cc_peek(cc, 0) != TAPE_RPAREN))
+    {
+        tape_cc_bail(cc, "assembly at file scope");
+    }
+    cc->pos += cc->bail == NULL;
+#if !BUSTER_TAPE_STREAM
+    if (cc->bail == NULL)
+    {
+        uint8_t bytes[BUSTER_TAPE_ASM_TEXT];
+        CTapeAsmFixup fixups[BUSTER_TAPE_ASM_LABELS * 4u];
+        CTapeAsmCode code = { .alignment = 1, .bytes = bytes, .capacity = sizeof(bytes), .fixups = fixups, .fixup_capacity = sizeof(fixups) / sizeof(fixups[0]), .section_count = 0, .file_scope = true };
+        const char* reason = "inline assembly without the assembler";
+        bool ok = cc->request->assemble != NULL && cc->request->assemble((const uint8_t*)text, used, &code, &reason);
+        if (!ok)
+        {
+            tape_cc_bail(cc, reason);
+        }
+        else
+        {
+            TapeCompiled* const compiled = cc->compiled;
+            // .text's used is the code's end (cc->cp), synced at the unit's end: place the template's code there.
+            compiled->sections[TAPE_SECTION_TEXT].used = (uint64_t)(cc->cp - cc->text);
+            const uint64_t old_used = compiled->sections[TAPE_SECTION_TEXT].used;
+            const uint64_t at = tape_object_reserve(compiled, TAPE_SECTION_TEXT, code.size, code.alignment);
+            if (at == UINT64_MAX || compiled->bail != NULL)
+            {
+                tape_cc_bail(cc, compiled->bail != NULL ? compiled->bail : "a section is full");
+            }
+            else
+            {
+                uint8_t* const text_bytes = compiled->sections[TAPE_SECTION_TEXT].bytes;
+                memset(text_bytes + old_used, 0, (size_t)(at + code.size - old_used));
+                memcpy(text_bytes + at, bytes, code.size);
+                cc->cp = text_bytes + compiled->sections[TAPE_SECTION_TEXT].used;
+                (void)tape_asm_place_all(cc, &code, NULL, at);
+            }
+        }
+    }
+#endif
 }
 
 #endif

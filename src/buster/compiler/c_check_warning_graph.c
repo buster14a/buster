@@ -1061,6 +1061,89 @@ static void check_warning_graph_void_dereferences(CheckInputReader* reader, cons
     }
 }
 
+// The type an argument of `type` is promoted to in a variadic call, as clang's DefaultArgumentPromotion does it
+// (type_default_argument_promote): float to double, and _Bool, the small integers and an enumeration of one of
+// those underlying types to int. check_varargs_promoted (c_check_varargs.c) says whether that promotion makes a
+// va_arg undefined; this is the type its warning names. Here, with its only caller, so units that include
+// c_check_varargs.c without this file do not carry it unused.
+static TypeId check_varargs_promoted_type(const TypeTable* table, TypeId type)
+{
+    const TypeId plain = type_unqualified(type_strip_aligned(table, type));
+    const TypeId result = plain != 0 ? type_default_argument_promote(table, plain) : 0;
+    return result;
+}
+
+// The va_arg warnings of `count` candidate nodes (op CHECK_OP_VARARGS, member CBUILTIN_VA_ARG, whose checked effect
+// carries BUSTER_CHECK_VARARGS_WARN_ARGUMENT_PROMOTION or _ARRAY_RESULT, #4858): -Wvarargs, on by default, at the
+// type name's first token that isn't a qualifier (its TypeLoc's begin, as clang places it), the type name its
+// range, once the call is read, and none in an unevaluated operand (a sizeof's, an alignof's, a typeof's, a
+// _Generic's controlling expression: check_warning_graph_void_context's). Differences left: a va_arg in code
+// clang's CFG leaves unreachable (a constant condition's arm, after a return) warns here, where clang is quiet;
+// and a va_arg only a constant reader builds (an array bound's) gives none, as the warning graph has no node for it.
+static void check_warning_graph_varargs(CheckInputReader* reader, const CheckStream* stream, const uint32_t* candidates, uint32_t count)
+{
+    const CheckGraph* graph = &reader->output->graph;
+    const Parser* parser = reader->parser;
+    TypeTable* types = reader->types;
+    const uint32_t tokens = parser->tokens.count;
+    uint8_t* known = BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint8_t, tokens);
+    uint32_t* path = BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint32_t, tokens);
+    const bool valid = known != NULL && path != NULL;
+    reader->output->resource |= !valid;
+    if (valid)
+    {
+        memset(known, 0, tokens);
+    }
+    for (uint32_t i = 0; valid && i < count; i += 1)
+    {
+        const uint32_t node = candidates[i];
+        const uint32_t effect = node < graph->count ? graph->argument_offsets[node] : UINT32_MAX;
+        const CheckVarargsEffect* checked = effect < stream->varargs_count && stream->varargs[effect].node == node ? stream->varargs + effect : NULL;
+        const uint32_t warnings = checked != NULL ? checked->warnings & (BUSTER_CHECK_VARARGS_WARN_ARGUMENT_PROMOTION | BUSTER_CHECK_VARARGS_WARN_ARRAY_RESULT) : 0u;
+        const uint32_t close = node < graph->count ? graph->tokens[node] : BUSTER_CHECK_NONE;
+        const uint32_t open = warnings != 0 && close < tokens ? check_warning_graph_void_opener(parser, close) : BUSTER_CHECK_NONE;
+        const uint32_t first = open != BUSTER_CHECK_NONE && open + 1 < close ? open + 1 : close;
+        const uint32_t separator = first < close ? check_constant_punctuation(parser, first, close, PARSE_KIND_COMMA) : close;
+        uint32_t at = separator + 1 < close ? separator + 1 : close;
+        while (at + 1 < close && parser->tokens.kinds[at] == PARSE_KIND_QUALIFIER)
+        {
+            at += 1;
+        }
+        const uint8_t context = at < close ? check_warning_graph_void_context(reader->output, parser, known, path, at) : CHECK_VOID_CONTEXT_UNEVALUATED;
+        const bool unevaluated = (context & CHECK_VOID_CONTEXT_UNEVALUATED) != 0 && (context & CHECK_VOID_CONTEXT_TRANSFORMED) == 0;
+        const TypeId requested = checked != NULL ? checked->requested_type : 0;
+        if (!unevaluated && type_is_valid(types, requested))
+        {
+            const uint32_t completion = graph->source_positions[node];
+            const uint32_t forms[2] = { BUSTER_CHECK_VARARGS_EVENT_PROMOTABLE, BUSTER_CHECK_VARARGS_EVENT_ARRAY };
+            const uint32_t bits[2] = { BUSTER_CHECK_VARARGS_WARN_ARGUMENT_PROMOTION, BUSTER_CHECK_VARARGS_WARN_ARRAY_RESULT };
+            for (uint32_t form = 0; form < 2; form += 1)
+            {
+                if ((warnings & bits[form]) != 0)
+                {
+                    const CheckWarningEvent event =
+                    {
+                        .id = CHECK_WARNING_ID_VARARGS,
+                        .kind = CHECK_WARNING_EVENT_VARARGS,
+                        .token = at,
+                        .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+                        .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+                        .completion = completion > at && completion <= tokens ? completion : close + 1,
+                        .range_begin = at,
+                        .range_end = close,
+                        .payload = { .first_type = requested,
+                                     .second_type = form == BUSTER_CHECK_VARARGS_EVENT_PROMOTABLE ? check_varargs_promoted_type(types, requested) : 0,
+                                     .token = BUSTER_CHECK_WARNING_NO_SOURCE,
+                                     .name = check_input_typedef_spelling(reader->output, parser, close),
+                                     .data = forms[form] },
+                    };
+                    check_input_warning_once(reader, &event);
+                }
+            }
+        }
+    }
+}
+
 // An absolute value function's kind of value for `type` (clang's getAbsoluteValueKind): 0 an integer's (an enumeration's
 // and a _BitInt's too), 1 a real floating type's, 2 a complex type's, 3 any other type's.
 static uint32_t check_warning_absolute_kind(const TypeTable* types, TypeId type)
@@ -1877,6 +1960,9 @@ static bool check_input_warning_graph(CheckInput* input, const Parser* parser, T
     uint32_t* void_candidates = NULL;
     uint32_t void_count = 0;
     uint32_t void_capacity = 0;
+    uint32_t* vararg_candidates = NULL;
+    uint32_t vararg_count = 0;
+    uint32_t vararg_capacity = 0;
     CheckLogicalConstants logical_constants = { 0 };
     for (uint32_t first = 0; valid && first < graph->count; first += 16)
     {
@@ -1897,6 +1983,7 @@ static bool check_input_warning_graph(CheckInput* input, const Parser* parser, T
                     _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_LOGICAL_OR)) |
                     _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_CAST)) |
                     _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_BUILTIN_X86)) |
+                    _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_VARARGS)) |
                     _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_BUILTIN_FLOAT));
         for (; valid && selected != 0; selected &= selected - 1)
         {
@@ -2020,6 +2107,26 @@ static bool check_input_warning_graph(CheckInput* input, const Parser* parser, T
                 {
                     check_warning_graph_absolute(&reader, stream, node);
                 }
+                else if (op == CHECK_OP_VARARGS && graph->members != NULL && graph->members[node] == CBUILTIN_VA_ARG)
+                {
+                    // (Rare: a list that doubles, warned after the scan, in evaluated contexts only.)
+                    if (vararg_count == vararg_capacity)
+                    {
+                        const uint32_t capacity = vararg_capacity == 0 ? 16 : vararg_capacity * 2;
+                        uint32_t* grown = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, capacity);
+                        if (grown != NULL && vararg_count != 0)
+                        {
+                            memcpy(grown, vararg_candidates, (uint64_t)vararg_count * sizeof(uint32_t));
+                        }
+                        staged.resource |= grown == NULL;
+                        vararg_candidates = grown;
+                        vararg_capacity = grown != NULL ? capacity : 0;
+                    }
+                    if (vararg_candidates != NULL)
+                    {
+                        vararg_candidates[vararg_count++] = node;
+                    }
+                }
                 else if (op == CHECK_OP_CALL)
                 {
                     check_warning_graph_absolute(&reader, stream, node);
@@ -2045,6 +2152,11 @@ static bool check_input_warning_graph(CheckInput* input, const Parser* parser, T
     if (valid && void_count != 0)
     {
         check_warning_graph_void_dereferences(&reader, stream, void_candidates, void_count);
+        valid = !staged.resource;
+    }
+    if (valid && vararg_count != 0)
+    {
+        check_warning_graph_varargs(&reader, stream, vararg_candidates, vararg_count);
         valid = !staged.resource;
     }
     if (valid)

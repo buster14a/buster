@@ -54,11 +54,11 @@ With one source file the driver runs as before, byte for byte. With several:
 Every unit is compiled whatever the others do, as clang compiles them: a unit
 with errors writes no object, and the others write theirs; any unit's error
 makes the exit status 1 and leaves no executable. The diagnostics come in the
-command line's order, each unit's exactly as it alone would print them, through
-the first unit with a fatal diagnostic. Every unit finishes before publication,
-so a fatal on a fast lane cannot cancel an earlier unit's diagnostics. The
-fatal unit's notes and summary remain attached; later units' buffers are freed
-without printing them.
+command line's order, each unit's exactly as it alone would print them, every
+unit's included. Every unit finishes before publication, so a fatal on a fast
+lane cannot cancel an earlier unit's diagnostics; and a fatal ends its own
+unit only, so it suppresses no later unit's diagnostics either (#4744). The
+fatal unit's notes and summary remain attached to its own diagnostics.
 
 `src/buster/compiler/c_checker_units.c` is the implementation, and
 `c_checker_driver.c`'s `check_driver_unit` the pipeline each unit runs, the one
@@ -1213,12 +1213,13 @@ driver as a process, in a directory of its own:
   standard error is each unit's alone, in the command line's order; `-c`
   writes the objects of the units without errors only, and the link writes
   nothing.
-- **Fatal prefix (#153):** a slow earlier warning, two fatal units and a later
-  warning, whose source sizes put the later fatal ahead of the earlier one in
-  work order. With a missing nested include and with `-Wfatal-errors`, both
-  paths at 1/2/3/8 lanes, changed IDs and poisoned arenas must reproduce only
-  the first two units' standalone diagnostic groups, notes and summary, for
-  syntax checking, objects and linking. Multi-input `-E` is sequential; its
+- **Fatal units (#153, #4744):** a slow earlier warning, two fatal units and a
+  later warning, whose source sizes put the later fatal ahead of the earlier
+  one in work order. With a missing nested include and with `-Wfatal-errors`,
+  both paths at 1/2/3/8 lanes, changed IDs and poisoned arenas must reproduce
+  every unit's standalone diagnostic groups, notes and summaries in input
+  order — a fatal suppresses no later unit — for syntax checking, objects and
+  linking. Multi-input `-E` is sequential; its
   text and diagnostics, with and without markers and through both kernels,
   must equal the valid units' standalone bytes concatenated in input order,
   with no macro state leaking between them.

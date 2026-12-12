@@ -345,6 +345,14 @@ struct PPOptions
     PredefinesOptions predefines;
     // The compile driver includes its scalar option in the prepared request's identity.
     bool scalar;
+    // The target lacks the 80387 or SSE2 (-mno-80387, -mno-sse2, as the predefines resolve them): the reader
+    // refuses the long double and SSE2 register-return shapes clang refuses (#4744). Zero (every in-process
+    // test's options) supports both. Set by the compile driver after pp_parse_options.
+    bool no_x87;
+    bool no_sse2;
+    // The command generates code (-c, -S or a link), not -fsyntax-only: the reader's SSE2 register-return
+    // refusal applies only then, as clang's code generation does (#4744). Set with no_x87/no_sse2 above.
+    bool emit_code;
     bool no_standard_includes;
     // In-memory consumers can refuse every external include/embed lookup,
     // including absolute paths and __has_include/__has_embed queries.

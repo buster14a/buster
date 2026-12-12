@@ -298,6 +298,33 @@ static void cc_compat_long_depfiles(CCCompatibilityTest* test)
     }
 }
 
+// #4744: each spelling a header is reached by is its own prerequisite, as clang lists them (inc/b.h and
+// sub/../inc/b.h are two; the same spelling again, leading "./" dropped, is one), by -M/-MM and in -MMD's depfile.
+static void cc_compat_dependency_spellings(CCCompatibilityTest* test)
+{
+    char path[PATH_MAX];
+    bool prepared = snprintf(path, sizeof(path), "%s/inc", test->directory) > 0 && (mkdir(path, 0755) == 0 || errno == EEXIST);
+    prepared = prepared && snprintf(path, sizeof(path), "%s/sub", test->directory) > 0 && (mkdir(path, 0755) == 0 || errno == EEXIST);
+    prepared = prepared && cc_compat_write(test, "inc/b.h", "#define BSPELL 1\n");
+    prepared = prepared && cc_compat_write(test, "spell.c",
+                                           "#include \"inc/b.h\"\n#include \"sub/../inc/b.h\"\n#include \"./inc/b.h\"\nint spell_value = BSPELL;\n");
+    prepared = prepared && cc_compat_write(test, "spell2.c", "#include \"inc/b.h\"\n#include \"inc/b.h\"\nint spell2_value = BSPELL;\n");
+    cc_compat_expect(test, prepared, "dependency spelling fixtures written");
+    if (prepared)
+    {
+        static const char* const modes[] = { "-M", "-MM" };
+        for (uint32_t m = 0; m < 2; m += 1)
+        {
+            const char* const spell[] = { modes[m], "spell.c", NULL };
+            cc_compat_oracle(test, "dependency spellings match Clang", NULL, spell, NULL);
+            const char* const again[] = { modes[m], "spell2.c", NULL };
+            cc_compat_oracle(test, "repeated dependency spelling matches Clang", NULL, again, NULL);
+        }
+        const char* const depfile[] = { "-c", "-MMD", "spell.c", "-o", "spell.o", NULL };
+        cc_compat_oracle(test, "dependency spellings in a depfile match Clang", NULL, depfile, "spell.d");
+    }
+}
+
 #if !defined(BUSTER_DRIVER_COMPAT_STANDALONE) && !defined(BUSTER_DRIVER_MIXED_STANDALONE)
 // Force the exact random suffix ABCDEF in the name comparison: neither destination may equal its chosen temporary,
 // regardless of what mkstemp draws. Then force a real close/write failure after creation with RLIMIT_FSIZE.
@@ -1144,6 +1171,7 @@ static int driver_compatibility_tests(const char* compiler, const char* clang)
         free(phony_rule);
         cc_compat_release(&phony_depfile);
         cc_compat_long_depfiles(&test);
+        cc_compat_dependency_spellings(&test);
 #if !defined(BUSTER_DRIVER_COMPAT_STANDALONE) && !defined(BUSTER_DRIVER_MIXED_STANDALONE)
         cc_compat_publication_failure(&test);
 #endif

@@ -1566,7 +1566,8 @@ numbers. A template that moves to another section, defines a label the object wo
 any other symbol (a call, a global's address) leaves the unit, as do a constraint with alternatives or a letter not
 above (`f`, `k`, `Y`...), an operand of a type its place doesn't hold (`__int128` in `A`, a vector in `x` outside a
 blank template, a narrow integer in MMX), a register variable of a register the path doesn't place (`ah`, `mm2`,
-`xmm9`, `rsp`), and an asm goto under a cleanup. An operand of a blank template that no register holds (a `"+v"`
+`xmm9`, `rsp`), and an asm goto whose label leaves or enters a cleanup variable's scope (one within the scope
+stays, and the cleanup runs where the scope is left, #4247). An operand of a blank template that no register holds (a `"+v"`
 vector, the benchmarks' barriers) is evaluated and left where it is, and its other operands need no move but a
 matching input's and the x87's, which change values as clang's code does.
 

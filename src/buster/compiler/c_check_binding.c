@@ -654,6 +654,21 @@ static uint32_t check_input_binding_correct(CheckInputReader* reader, uint32_t t
     return result;
 }
 
+// Whether `token` stands in a sizeof's or _Alignof's operand (both PARSE_KIND_SIZEOF at a prefix role,
+// #4744): clang leaves those uses, and the binding answers have no graph yet to tell a VLA sizeof's evaluated
+// operand from these.
+static bool check_input_binding_unevaluated(const CheckInputReader* reader, uint32_t token)
+{
+    const Parser* parser = reader->parser;
+    bool unevaluated = false;
+    for (uint32_t ancestor = token, steps = 0; !unevaluated && ancestor < parser->tokens.count && steps < parser->tokens.count; steps += 1)
+    {
+        unevaluated = parser->tree.roles[ancestor] == PARSE_ROLE_PREFIX && parser->tokens.kinds[ancestor] == PARSE_KIND_SIZEOF;
+        ancestor = parser->tree.parents[ancestor];
+    }
+    return unevaluated;
+}
+
 static void check_input_binding_answer(CheckInputReader* reader, const uint32_t* resolved, uint32_t event)
 {
     CheckInput* output = reader->output;
@@ -680,6 +695,42 @@ static void check_input_binding_answer(CheckInputReader* reader, const uint32_t*
                 (typedef_use && parser->tree.roles[token] == PARSE_ROLE_OPERAND && !reader->ignored[token])))
             {
                 check_input_report(reader, token, CHECK_INPUT_DECLARATION);
+            }
+            // A use of a long double object without the 80387 (#4744): clang's "'x' requires  'long double' type
+            // support..." at the use, noted at its declaration, once per statement for the same object (a ';'
+            // since its last refusal separates the next). Unevaluated uses (sizeof's operand, a skipped
+            // declaration's) are ignored, as clang leaves them.
+            if (output->no_x87 && declaration < count && !typedef_use && parser->tree.roles[token] == PARSE_ROLE_OPERAND &&
+                (reader->ignored == NULL || !reader->ignored[token]) && !check_input_binding_unevaluated(reader, token))
+            {
+                const TypeId declared = reader->declared_types[declaration];
+                if (declared != 0 && type_unqualified(type_strip_aligned(reader->types, declared)) == BUSTER_TYPE_LONG_DOUBLE)
+                {
+                    bool separated = reader->ld_separated;
+                    for (uint32_t at = reader->ld_scanned; at < token; at += 1)
+                    {
+                        separated |= parser->tokens.kinds[at] == PARSE_KIND_SEMI;
+                    }
+                    reader->ld_scanned = token;
+                    if (declaration != reader->ld_declaration || separated)
+                    {
+                        const uint32_t before = output->report_count;
+                        check_input_report(reader, token, CHECK_INPUT_LONG_DOUBLE_TARGET);
+                        if (output->report_count == before + 1 && !output->resource)
+                        {
+                            CheckInputReport* const report = output->reports + before;
+                            report->type = declared;
+                            report->value = token;
+                            report->note_token = declaration;
+                        }
+                        reader->ld_declaration = declaration;
+                        reader->ld_separated = false;
+                    }
+                    else
+                    {
+                        reader->ld_separated = separated;
+                    }
+                }
             }
         }
         if (declaration == BUSTER_CHECK_NONE)
