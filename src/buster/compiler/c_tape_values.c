@@ -304,6 +304,9 @@ static void tape_cc_wide_constant(TapeCC* cc, TapeValue* v, uint64_t low, uint64
 // (tape_cc_condition): clang's code keeps the branch the reachability above calls reached by no path (a branch on the
 // constant still goes there; #4590, TapeCC.unreached_kept).
 #define BUSTER_TAPE_REACH_KEPT 0x20u
+// A switch whose condition the path folded to a constant (TapeControl.constant): at its end, no case matching
+// it and no default is clang's no-case warning (#4744), which leaves the unit where the command prints it.
+#define BUSTER_TAPE_CONTROL_SWITCH_CONSTANT 0x40u
 
 // The constant a condition's value is, as tape_cc_to_flags left it (BUSTER_TAPE_CONDITION_*).
 #define BUSTER_TAPE_CONDITION_CONSTANT(v) ((uint32_t)((v)->reg == BUSTER_TAPE_CC_TRUE) | ((uint32_t)((v)->reg == BUSTER_TAPE_CC_FALSE) << 1))
@@ -1870,11 +1873,13 @@ static __attribute__((noinline)) uint32_t tape_cc_decay_slow(TapeCC* cc, TapeVal
 }
 
 // Whether a value is an array's or a function's designator, whose address clang knows isn't null: not a string
-// literal, not a weak symbol (#3820).
+// literal, not a weak symbol (#3820). A designator loaded for its address is an IND that keeps its symbol
+// (index 0, tape_cc_operand_ident_slow's GLOBAL_GOT case), so it counts as a global here too.
 static bool tape_cc_designator_known(const TapeCC* cc, const TapeValue* v)
 {
     const uint32_t cls = tape_cc_class(cc, v->type);
-    const bool global = v->kind == TAPE_VALUE_GLOBAL || v->kind == TAPE_VALUE_GLOBAL_GOT;
+    const bool global = v->kind == TAPE_VALUE_GLOBAL || v->kind == TAPE_VALUE_GLOBAL_GOT ||
+                        (v->kind == TAPE_VALUE_IND && v->index == 0 && v->sym < cc->compiled->sym_count);
     const bool string = v->kind == TAPE_VALUE_GLOBAL && v->sym == cc->compiled->section_syms[TAPE_SECTION_STRINGS];
     const bool weak = global && (cc->compiled->syms[v->sym].flags & BUSTER_TAPE_SYM_WEAK) != 0;
     return (cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_FUNCTION) && !string && !weak;
@@ -2501,6 +2506,7 @@ static inline __attribute__((always_inline)) void tape_cc_discard(TapeCC* cc, co
 // Bit-fields.
 
 static inline void tape_cc_convert(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to_type);
+static void tape_cc_wide_to_memory(TapeCC* cc, TapeValue* v);
 
 // A storage run of 3 or 5 to 7 bytes (#4279): disjoint 1-, 2- and 4-byte loads touch every byte once, including a
 // volatile run. The high part is read first because `reg` may be the address's own register.
@@ -2528,6 +2534,378 @@ static void tape_cc_bitfield_span_load(TapeCC* cc, const TapeValue* m, uint32_t 
     tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 4, high);
     tape_x_imm8(cc, (int32_t)(8u * step));
     tape_x_rr(cc, 0x09 | BUSTER_TAPE_X_W, high, reg);
+}
+
+// Whether a field's declared type is __int128 or unsigned __int128 itself (no enum's, whose handle is a copy at
+// another index, and no aligned view's): its access is the 128-bit pair's below (#4246).
+static inline bool tape_cc_bitfield_wide128(const TapeType* type)
+{
+    const uint32_t basic = type->inner >> BUSTER_TAPE_TYPE_SHIFT;
+    return (type->inner & BUSTER_TAPE_TYPE_DEPTH) == 0 && (basic == TAPE_BASIC_INT128 || basic == TAPE_BASIC_UINT128);
+}
+
+// A 128-bit pair in two registers (`low`, `high`) shifted left or right by a count known at compile time, as the
+// wide shifts shift a value's halves (tape_cc_binary's): shld and shrd within the pair, a count of 64 or more
+// taking the other half and, for a right shift, the sign's copies (or 0) in `high`.
+static void tape_cc_bitfield_pair_shl(TapeCC* cc, uint32_t low, uint32_t high, uint32_t count)
+{
+    if (count >= 64u)
+    {
+        tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, high, low);
+        if (count > 64u)
+        {
+            tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 4, high);
+            tape_x_imm8(cc, (int32_t)(count - 64u));
+        }
+        tape_x_rr(cc, 0x31, low, low);
+    }
+    else if (count != 0)
+    {
+        tape_x_rr(cc, 0xa4 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_W, low, high);
+        tape_x_imm8(cc, (int32_t)count);
+        tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 4, low);
+        tape_x_imm8(cc, (int32_t)count);
+    }
+}
+
+static void tape_cc_bitfield_pair_shr(TapeCC* cc, uint32_t low, uint32_t high, uint32_t count, bool arithmetic)
+{
+    if (count >= 64u)
+    {
+        tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, low, high);
+        if (count > 64u)
+        {
+            tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, arithmetic ? 7u : 5u, low);
+            tape_x_imm8(cc, (int32_t)(count - 64u));
+        }
+        if (arithmetic)
+        {
+            tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 7, high);
+            tape_x_imm8(cc, 63);
+        }
+        else
+        {
+            tape_x_rr(cc, 0x31, high, high);
+        }
+    }
+    else if (count != 0)
+    {
+        tape_x_rr(cc, 0xac | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_W, high, low);
+        tape_x_imm8(cc, (int32_t)count);
+        tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, arithmetic ? 7u : 5u, high);
+        tape_x_imm8(cc, (int32_t)count);
+    }
+}
+
+// `bytes` (1 to 8) bytes at `m` into `reg`, zero-extended: one load where the bytes are a whole piece, the span
+// load's disjoint pieces otherwise (tape_cc_bitfield_span_load's).
+static void tape_cc_bitfield_load_bytes(TapeCC* cc, const TapeValue* m, uint32_t bytes, uint32_t reg, uint32_t scratch)
+{
+    if (bytes >= 8u)
+    {
+        tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, reg, m, 0);
+    }
+    else if (bytes == 4u)
+    {
+        tape_x_rm(cc, 0x8b, reg, m, 0);
+    }
+    else if (bytes == 2u)
+    {
+        tape_x_rm(cc, 0xb7 | BUSTER_TAPE_X_0F, reg, m, 0);
+    }
+    else if (bytes == 1u)
+    {
+        tape_x_rm(cc, 0xb6 | BUSTER_TAPE_X_0F, reg, m, 0);
+    }
+    else
+    {
+        tape_cc_bitfield_span_load(cc, m, bytes, reg, scratch);
+    }
+}
+
+// The low `bytes` (1 to 8) of `reg` stored at `m` in pieces, the register shifted down between them.
+static void tape_cc_bitfield_store_bytes(TapeCC* cc, const TapeValue* m, uint32_t bytes, uint32_t reg)
+{
+    uint32_t done = 0;
+    while (done < bytes)
+    {
+        TapeValue at = *m;
+        at.disp += (int32_t)done;
+        const uint32_t left = bytes - done;
+        if (left >= 4u)
+        {
+            tape_x_rm(cc, 0x89, reg, &at, 0);
+            done += 4u;
+            if (done < bytes)
+            {
+                tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 5, reg);
+                tape_x_imm8(cc, 32);
+            }
+        }
+        else if (left >= 2u)
+        {
+            tape_x_rm(cc, 0x89 | BUSTER_TAPE_X_66, reg, &at, 0);
+            done += 2u;
+            if (done < bytes)
+            {
+                tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 5, reg);
+                tape_x_imm8(cc, 16);
+            }
+        }
+        else
+        {
+            tape_x_rm(cc, 0x88 | BUSTER_TAPE_X_BYTE, reg, &at, 0);
+            done += 1u;
+        }
+    }
+}
+
+// A bit-field of __int128 or unsigned __int128 (#4246): its unit's at most seventeen bytes loaded as a pair (the
+// seventeenth byte of a packed field's contributes above the pair), the field shifted down and sign- or
+// zero-extended from its width, as tape_cc_bitfield_load64 does in one register. Its value promotes as a narrower
+// field's does (to int below 32 bits, to its declared type above), and above them is a frame object, as every
+// 128-bit value the path holds is.
+static __attribute__((noinline)) void tape_cc_bitfield_load128(TapeCC* cc, TapeValue* v)
+{
+    const TapeType* const type = cc->types + (v->type >> BUSTER_TAPE_TYPE_SHIFT);
+    const uint32_t offset = type->bit_offset;
+    const uint32_t width = type->bit_width;
+    const uint32_t span = type->count != 0 ? type->count : type->size;
+    const bool is_signed = (type->flags & BUSTER_TAPE_TYPE_SIGNED) != 0;
+    tape_cc_ready(cc, v);
+    const uint32_t low = tape_cc_gp_alloc(cc);
+    const uint32_t scratch = tape_cc_gp_alloc(cc);
+    const bool extra = span > 16u;
+    if (extra)
+    {
+        TapeValue seventeenth = *v;
+        seventeenth.disp += 16;
+        tape_x_rm(cc, 0xb6 | BUSTER_TAPE_X_0F, scratch, &seventeenth, 0);
+    }
+    if (span > 8u)
+    {
+        TapeValue upper = *v;
+        upper.disp += 8;
+        tape_cc_bitfield_load_bytes(cc, &upper, span - 8u, TAPE_R11, scratch);
+    }
+    else
+    {
+        tape_x_rr(cc, 0x31, TAPE_R11, TAPE_R11);
+    }
+    if (span >= 8u)
+    {
+        tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, low, v, 0);
+    }
+    else
+    {
+        tape_cc_bitfield_load_bytes(cc, v, span, low, scratch);
+    }
+    tape_cc_free_index(cc, v, low);
+    tape_cc_bitfield_pair_shr(cc, low, TAPE_R11, offset, false);
+    if (extra && offset != 0 && offset + width > 128u)
+    {
+        // The seventeenth byte's bits land at pair bits 128 - offset and up, past the shift: in `high` alone
+        // where that is past 64, else straddling both halves (the byte kept in a copy for the high part before
+        // it is shifted).
+        const uint32_t at = 128u - offset;
+        if (at >= 64u)
+        {
+            if (at > 64u)
+            {
+                tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 4, scratch);
+                tape_x_imm8(cc, (int32_t)(at - 64u));
+            }
+            tape_x_rr(cc, 0x09 | BUSTER_TAPE_X_W, scratch, TAPE_R11);
+        }
+        else
+        {
+            const uint32_t copy = tape_cc_gp_alloc(cc);
+            tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, copy, scratch);
+            tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 5, copy);
+            tape_x_imm8(cc, (int32_t)(64u - at));
+            tape_x_rr(cc, 0x09 | BUSTER_TAPE_X_W, copy, TAPE_R11);
+            cc->gp_free |= 1u << copy;
+            tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 4, scratch);
+            tape_x_imm8(cc, (int32_t)at);
+            tape_x_rr(cc, 0x09 | BUSTER_TAPE_X_W, scratch, low);
+        }
+    }
+    if (width < 128u)
+    {
+        // The field's bits to the top and back: sign-extended for a signed field, masked for an unsigned one's
+        // (its neighbours' bits in the unit are not its).
+        tape_cc_bitfield_pair_shl(cc, low, TAPE_R11, 128u - width);
+        tape_cc_bitfield_pair_shr(cc, low, TAPE_R11, 128u - width, is_signed);
+    }
+    v->kind = TAPE_VALUE_REG;
+    v->reg = (uint8_t)low;
+    v->index = 0;
+    v->flags = 0;
+    if (width < 32u || (width == 32u && is_signed))
+    {
+        v->type = BUSTER_TAPE_T_INT;
+        cc->gp_free |= 1u << scratch;
+    }
+    else if (width == 32u)
+    {
+        v->type = BUSTER_TAPE_T_UINT;
+        cc->gp_free |= 1u << scratch;
+    }
+    else
+    {
+        const int32_t slot = tape_cc_temp_slot(cc, 16, 16);
+        tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, low, TAPE_RBP, slot);
+        tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, slot + 8);
+        cc->gp_free |= (1u << low) | (1u << scratch);
+        v->type = type->inner;
+        v->kind = TAPE_VALUE_LOCAL;
+        v->reg = TAPE_RBP;
+        v->disp = slot;
+    }
+}
+
+// The __int128 bit-field at `target` takes `value` (#4246): the value converted to the field's declared type and
+// made an object, the unit loaded as a pair, the field's bits cleared and the value's shifted into them, the unit
+// stored back over its own bytes only (a seventeenth byte of a packed field's keeps its other bits). The value's
+// registers are released, as tape_cc_bitfield_store64 releases them.
+static __attribute__((noinline)) void tape_cc_bitfield_store128(TapeCC* cc, TapeValue* target, TapeValue* value, uint32_t value_class)
+{
+    typedef unsigned __int128 TapeU128;
+    const TapeType* const type = cc->types + (target->type >> BUSTER_TAPE_TYPE_SHIFT);
+    const uint32_t offset = type->bit_offset;
+    const uint32_t width = type->bit_width;
+    const uint32_t span = type->count != 0 ? type->count : type->size;
+    const uint32_t inner = type->inner;
+    const uint32_t inner_class = tape_cc_class(cc, inner);
+    if (value_class != inner_class)
+    {
+        tape_cc_convert(cc, value, value_class, inner);
+    }
+    tape_cc_wide_to_memory(cc, value);
+    if (offset >= 128u)
+    {
+        tape_cc_bail(cc, "a 128-bit bit-field past its pair");
+        return;
+    }
+    const TapeU128 mask = ((width >= 128u ? ~(TapeU128)0 : (((TapeU128)1 << width) - 1u)) << offset);
+    const uint64_t mask_low = (uint64_t)mask;
+    const uint64_t mask_high = (uint64_t)(mask >> 64);
+    const bool extra = span > 16u && offset != 0 && offset + width > 128u;
+    const uint64_t extra_mask = extra ? (uint64_t)(mask >> (128u - offset)) : 0u;
+    tape_cc_ready(cc, target);
+    tape_cc_ready(cc, value);
+    const uint32_t unit_low = tape_cc_gp_alloc(cc);
+    const uint32_t value_low = tape_cc_gp_alloc(cc);
+    const uint32_t value_high = tape_cc_gp_alloc(cc);
+    const uint32_t scratch = tape_cc_gp_alloc(cc);
+    const uint32_t carry = extra ? tape_cc_gp_alloc(cc) : 0u;
+    if (span > 8u)
+    {
+        TapeValue upper = *target;
+        upper.disp += 8;
+        tape_cc_bitfield_load_bytes(cc, &upper, span - 8u, TAPE_R11, scratch);
+    }
+    else
+    {
+        tape_x_rr(cc, 0x31, TAPE_R11, TAPE_R11);
+    }
+    if (span >= 8u)
+    {
+        tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, unit_low, target, 0);
+    }
+    else
+    {
+        tape_cc_bitfield_load_bytes(cc, target, span, unit_low, scratch);
+    }
+    {
+        TapeValue value_upper = *value;
+        value_upper.disp += 8;
+        tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, value_low, value, 0);
+        tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, value_high, &value_upper, 0);
+    }
+    if (extra)
+    {
+        // The value's bits past the pair, for the seventeenth byte: its pair shifted down past 128 - offset.
+        const uint32_t at = 128u - offset;
+        if (at >= 64u)
+        {
+            tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, carry, value_high);
+            if (at > 64u)
+            {
+                tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 5, carry);
+                tape_x_imm8(cc, (int32_t)(at - 64u));
+            }
+        }
+        else
+        {
+            tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, carry, value_low);
+            tape_x_rr(cc, 0xac | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_W, value_high, carry);
+            tape_x_imm8(cc, (int32_t)at);
+        }
+        tape_x_alu_ri(cc, TAPE_ALU_AND, carry, (int32_t)extra_mask, false);
+    }
+    if (mask_low != UINT64_MAX)
+    {
+        tape_x_mov_ri(cc, scratch, (int64_t)~mask_low, true);
+        tape_x_rr(cc, 0x21 | BUSTER_TAPE_X_W, scratch, unit_low);
+    }
+    if (mask_high != UINT64_MAX)
+    {
+        tape_x_mov_ri(cc, scratch, (int64_t)~mask_high, true);
+        tape_x_rr(cc, 0x21 | BUSTER_TAPE_X_W, scratch, TAPE_R11);
+    }
+    tape_cc_bitfield_pair_shl(cc, value_low, value_high, offset);
+    // The shifted value's bits past the field's top are the neighbours' bits in the unit, not the field's: mask
+    // them off before the merge, as the width mask above cleared the field's own bits for their arrival. A half
+    // the field covers whole was not cleared above, so its value replaces the unit's half there, never ORs into it.
+    if (mask_low != UINT64_MAX)
+    {
+        tape_x_mov_ri(cc, scratch, (int64_t)mask_low, true);
+        tape_x_rr(cc, 0x21 | BUSTER_TAPE_X_W, scratch, value_low);
+        tape_x_rr(cc, 0x09 | BUSTER_TAPE_X_W, value_low, unit_low);
+    }
+    else
+    {
+        tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, unit_low, value_low);
+    }
+    if (mask_high != UINT64_MAX)
+    {
+        tape_x_mov_ri(cc, scratch, (int64_t)mask_high, true);
+        tape_x_rr(cc, 0x21 | BUSTER_TAPE_X_W, scratch, value_high);
+        tape_x_rr(cc, 0x09 | BUSTER_TAPE_X_W, value_high, TAPE_R11);
+    }
+    else
+    {
+        tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, value_high);
+    }
+    if (span >= 8u)
+    {
+        tape_cc_bitfield_store_bytes(cc, target, 8, unit_low);
+    }
+    else
+    {
+        tape_cc_bitfield_store_bytes(cc, target, span, unit_low);
+    }
+    if (span > 8u)
+    {
+        TapeValue upper = *target;
+        upper.disp += 8;
+        tape_cc_bitfield_store_bytes(cc, &upper, span - 8u, TAPE_R11);
+    }
+    if (extra)
+    {
+        TapeValue seventeenth = *target;
+        seventeenth.disp += 16;
+        tape_x_rm(cc, 0xb6 | BUSTER_TAPE_X_0F, TAPE_R11, &seventeenth, 0);
+        tape_x_alu_ri(cc, TAPE_ALU_AND, TAPE_R11, (int32_t)~extra_mask & 0xff, false);
+        tape_x_rr(cc, 0x09, carry, TAPE_R11);
+        tape_x_rm(cc, 0x88 | BUSTER_TAPE_X_BYTE, TAPE_R11, &seventeenth, 0);
+    }
+    cc->gp_free |= (1u << unit_low) | (1u << value_low) | (1u << value_high) | (1u << scratch);
+    if (extra)
+    {
+        cc->gp_free |= 1u << carry;
+    }
 }
 
 // A bit-field in an 8-byte unit (a long's or a long long's, #3820): the unit's 64 bits loaded, the field shifted to the
@@ -2586,7 +2964,11 @@ static void tape_cc_bitfield_load(TapeCC* cc, TapeValue* v)
     const uint32_t offset = type->bit_offset;
     const uint32_t width = type->bit_width;
     const bool is_signed = (type->flags & BUSTER_TAPE_TYPE_SIGNED) != 0;
-    if (unit == 8u)
+    if (tape_cc_bitfield_wide128(type))
+    {
+        tape_cc_bitfield_load128(cc, v);
+    }
+    else if (unit == 8u)
     {
         tape_cc_bitfield_load64(cc, v);
     }
@@ -2735,7 +3117,11 @@ static void tape_cc_bitfield_store(TapeCC* cc, TapeValue* target, TapeValue* val
     {
         tape_cc_enum_conversion(cc, value->type, type->inner);
     }
-    if (unit == 8u)
+    if (tape_cc_bitfield_wide128(type))
+    {
+        tape_cc_bitfield_store128(cc, target, value, value_class);
+    }
+    else if (unit == 8u)
     {
         tape_cc_bitfield_store64(cc, target, value, value_class);
     }

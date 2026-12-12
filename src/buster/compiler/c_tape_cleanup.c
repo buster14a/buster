@@ -11,7 +11,10 @@
 //   - `return` places its value, keeps it in the frame across the calls of every cleanup in scope, and returns,
 //   - `break` and `continue` call those of the variables inside the loop or switch they leave,
 //   - a label, a case inside the variable's scope and a goto leave the path (clang refuses a jump into a cleanup's
-//     scope; one out of it is the full pipeline's to make).
+//     scope; one out of it is the full pipeline's to make), but an asm goto whose labels stay inside the scope is
+//     the path's: its edge records the cleanups in scope (tape_cc_asm_cleanup_edge), and the label's definition
+//     takes the unit only where every recorded cleanup is still in scope there and none begun since is jumped
+//     into (tape_cc_cleanup_edges; clang refuses an asm goto out of or into a cleanup's scope, #4247).
 // The function a cleanup calls is bound where the attribute is read, as clang looks its name up there, and the call is
 // an ordinary call of it (tape_cc_call), its result dropped.
 //
@@ -37,7 +40,7 @@ struct TapeCleanup
     uint32_t control;          // the block's control the variable is declared in
     uint32_t name;             // the variable's identifier
     uint32_t parameter;        // the function's parameter's type, which the address is passed as
-    uint32_t pad;
+    uint32_t seq;              // its declaration's number in the unit (an asm goto edge's snapshot, #4247)
 };
 
 typedef struct TapeCleanups TapeCleanups;
@@ -48,7 +51,7 @@ struct TapeCleanups
     uint32_t unplaced;         // attributes read that no automatic variable took
     uint32_t pending;          // variables of the declaration being read, after the ones in scope
     uint32_t count;            // variables in scope, innermost last
-    uint32_t pad;
+    uint32_t seq;              // cleanups declared so far in the unit
     TapeCleanup entries[BUSTER_TAPE_CLEANUPS_MAX];
 };
 
@@ -196,12 +199,104 @@ static void tape_cc_cleanups_declared(TapeCC* cc, TapeCleanups* state)
             tape_cc_bail(cc, "a cleanup function whose parameter doesn't take the variable's address (clang's error)");
         }
         entry->variable = variable;
+        entry->seq = ++state->seq;
     }
     // The typed stream's sink (#4191) has no hook for the calls made where the scope is left: the function is the
     // lowering's.
     BUSTER_TAPE_STREAM_REFUSE(cc, "a cleanup attribute");
     state->count += state->pending;
     state->pending = 0;
+}
+
+// An asm goto's edge into a label, recorded where the statement stands (#4247): the cleanups in scope there and
+// the controls', by their serials. At the label's definition (tape_cc_cleanup_edges) the edge is within the scope
+// only where every recorded cleanup is still in scope there (its control below the label's depth) under the same
+// enclosing controls, and every cleanup in scope at the label was recorded (none begun between the statement and
+// the label is jumped into). Clang refuses both exits and entries this way; the path leaves them.
+struct TapeAsmCleanupEdge
+{
+    TapeAsmCleanupEdge* next;
+    TapeCleanup* entries;      // the recorded cleanups, in scope order
+    uint32_t* serials;         // the controls open at the statement, by serial
+    uint32_t count;            // recorded cleanups
+    uint32_t depth;            // controls open at the statement
+};
+
+// The asm goto in tape_cc_asm that targets `label`, while cleanups are in scope: record the edge, or leave where
+// the label is already defined (a backward asm goto under a cleanup exits or bypasses one: defined inside the
+// scope it left the path at its definition, and clang refuses the rest).
+static void tape_cc_asm_cleanup_edge(TapeCC* cc, TapeLabel* label)
+{
+    TapeCleanups* const state = cc->cleanups;
+    if (state == NULL || state->count == 0)
+    {
+        // (No cleanup in scope: the edge is the plain asm goto's.)
+    }
+    else if (label->offset != 0)
+    {
+        tape_cc_bail(cc, "an asm goto under a cleanup");
+    }
+    else
+    {
+        TapeAsmCleanupEdge* const edge = (TapeAsmCleanupEdge*)tape_arena_span(cc->arena, sizeof(TapeAsmCleanupEdge));
+        TapeCleanup* const entries = edge != NULL ? (TapeCleanup*)tape_arena_span(cc->arena, (uint64_t)state->count * sizeof(TapeCleanup)) : NULL;
+        uint32_t* const serials = entries != NULL ? (uint32_t*)tape_arena_span(cc->arena, (uint64_t)cc->control_count * sizeof(uint32_t)) : NULL;
+        if (serials == NULL)
+        {
+            tape_cc_bail(cc, "an asm goto under a cleanup");
+        }
+        else
+        {
+            memcpy(entries, state->entries, (size_t)state->count * sizeof(TapeCleanup));
+            for (uint32_t i = 0; i < cc->control_count; i += 1)
+            {
+                serials[i] = cc->controls[i].serial;
+            }
+            *edge = (TapeAsmCleanupEdge){ .next = label->cleanup_edges, .entries = entries, .serials = serials, .count = state->count, .depth = cc->control_count };
+            label->cleanup_edges = edge;
+        }
+    }
+}
+
+// The label being defined, with asm goto edges recorded under cleanups: within their scope, or the unit leaves.
+static void tape_cc_cleanup_edges(TapeCC* cc, TapeLabel* label)
+{
+    TapeCleanups* const state = cc->cleanups;
+    const uint32_t depth = cc->control_count;
+    const uint32_t count = state != NULL ? state->count : 0u;
+    for (TapeAsmCleanupEdge* edge = label->cleanup_edges; edge != NULL && cc->bail == NULL; edge = edge->next)
+    {
+        const uint32_t shared = edge->depth < depth ? edge->depth : depth;
+        for (uint32_t i = 0; cc->bail == NULL && i < edge->count; i += 1)
+        {
+            if (edge->entries[i].control >= depth)
+            {
+                tape_cc_bail(cc, "an asm goto under a cleanup");
+            }
+        }
+        for (uint32_t i = 0; cc->bail == NULL && i < shared; i += 1)
+        {
+            if (cc->controls[i].serial != edge->serials[i])
+            {
+                tape_cc_bail(cc, "an asm goto under a cleanup");
+            }
+        }
+        for (uint32_t i = 0; cc->bail == NULL && i < count; i += 1)
+        {
+            const TapeCleanup* const current = state->entries + i;
+            bool recorded = false;
+            for (uint32_t j = 0; j < edge->count; j += 1)
+            {
+                const TapeCleanup* const seen = edge->entries + j;
+                recorded |= seen->name == current->name && seen->seq == current->seq && seen->control == current->control &&
+                            seen->variable.disp == current->variable.disp;
+            }
+            if (!recorded)
+            {
+                tape_cc_bail(cc, "an asm goto under a cleanup");
+            }
+        }
+    }
 }
 
 // f(&variable), its result dropped. The address is the parameter's type, which it was checked against (a register
@@ -342,7 +437,18 @@ static void tape_cc_cleanup_statement(TapeCC* cc, TapeCleanups* state)
     }
     else if (kind == TAPE_KW_GOTO || (kind == TAPE_IDENT && tape_cc_peek(cc, 1) == TAPE_COLON))
     {
-        tape_cc_bail(cc, "a goto or a label in a cleanup variable's scope");
+        // A label an asm goto under a cleanup targets stays: the edge is validated at its definition
+        // (tape_cc_cleanup_edges), where a direct goto's jump to it (jumps) also leaves.
+        bool exempt = false;
+        if (kind == TAPE_IDENT)
+        {
+            const uint32_t index = tape_cc_label_find(cc, cc->data[cc->pos]);
+            exempt = index < cc->label_count && cc->labels[index].cleanup_edges != NULL && cc->labels[index].jumps == 0;
+        }
+        if (!exempt)
+        {
+            tape_cc_bail(cc, "a goto or a label in a cleanup variable's scope");
+        }
     }
 }
 

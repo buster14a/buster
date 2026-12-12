@@ -260,6 +260,7 @@ static const CheckWarningDescription check_warning_descriptions[] =
     [CHECK_WARNING_ID_KNR_PROMOTED_PARAMETER] = { "-Wknr-promoted-parameter", NULL, "promoted type of K&R function parameter is not compatible with the parameter type declared in a previous prototype" },
     [CHECK_WARNING_ID_BRACED_SCALAR_INIT] = { "-Wbraced-scalar-init", NULL, "braces around scalar initializer" },
     [CHECK_WARNING_ID_VARARGS] = { "-Wvarargs", NULL, "second argument to 'va_arg' is of promotable type" },
+    [CHECK_WARNING_ID_NO_CASE_MATCHING_SWITCH] = { NULL, NULL, "no case matching constant switch condition" },
     [CHECK_WARNING_ID_MAIN_NORETURN] = { "-Wmain", NULL, "'main' is not allowed to be declared _Noreturn" },
     [CHECK_WARNING_ID_SWITCH_BOOL] = { "-Wswitch-bool", NULL, "switch condition has boolean value" },
     [CHECK_WARNING_ID_CHAR_SUBSCRIPTS] = { "-Wchar-subscripts", NULL, "array subscript is of type 'char'" },
