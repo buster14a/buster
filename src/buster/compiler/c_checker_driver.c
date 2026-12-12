@@ -11759,10 +11759,39 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
     valid &= !edited || dropped != NULL;
     // Where a reader's error stopped the first reading's walk (`stop`), the second's reports and warnings from there on,
     // which are its warnings alone: it has no error. (Not a repaired view's, whose reports' whitelist is the view's own
-    // tokens': check_repair_input_report.) The new bodyless operand pass skips a suffix already published by the original reading.
-    if (valid && unread_literals >= count && stop < view_count && unit_view.complete == NULL)
+    // tokens': check_repair_input_report.) The bodyless operand pass's suffix from `unread_literals` on holds the unread
+    // literals' diagnostics the original reading already published (check_driver_unread_literals): drop its reports there
+    // and publish the rest, so a folded shift past the stop is not lost with them (#4740).
+    CheckInput published = input;
+    CheckInputReport* kept = NULL;
+    if (valid && unread_literals < count && input.report_count != 0 && stop < view_count && unit_view.complete == NULL)
     {
-        check_driver_reports_from(parser, original, pp, publication_end, &input, &stream, &types, NULL, NULL, NULL, 0, NULL, 0, false, NULL, false, stop, scratch);
+        kept = BUSTER_ARENA_PUSH_ARRAY(arena, CheckInputReport, input.report_count);
+        published.report_count = 0;
+        for (uint32_t i = 0; kept != NULL && i < input.report_count; i += 1)
+        {
+            const uint32_t token = input.reports[i].token;
+            const uint32_t at = edited && token < view_count ? view.to_original[token] : token;
+            const CheckInputMessage message = input.reports[i].message;
+            const bool duplicate = at >= unread_literals && (message == CHECK_INPUT_LITERAL || message == CHECK_INPUT_WIDE_LITERAL ||
+                                                             message == CHECK_INPUT_UNEVALUATED_ESCAPE || message == CHECK_INPUT_UNEVALUATED_KEPT);
+            if (!duplicate)
+            {
+                kept[published.report_count++] = input.reports[i];
+            }
+        }
+        if (kept != NULL)
+        {
+            published.reports = kept;
+        }
+        else
+        {
+            published.report_count = 0;
+        }
+    }
+    if (valid && stop < view_count && unit_view.complete == NULL && (unread_literals >= count || kept != NULL || input.report_count == 0))
+    {
+        check_driver_reports_from(parser, original, pp, publication_end, &published, &stream, &types, NULL, NULL, NULL, 0, NULL, 0, false, NULL, false, stop, scratch);
     }
     if (valid)
     {
