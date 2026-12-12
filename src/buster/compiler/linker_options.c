@@ -12,9 +12,12 @@ struct LinkerOptions
 {
     String8 entry;
     String8 runpath;
+    String8 rpath_link;
     String8* paths;
     uint32_t path_count;
     uint32_t path_capacity;
+    String8* link_paths;
+    uint32_t link_path_count;
     bool old_dtags;
     const char* error;
     const char* error_value;
@@ -30,10 +33,12 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
     const bool legacy_rpath = argument[0] == '-' && argument[1] == 'R';
     const bool path = strcmp(argument, "-rpath") == 0 || strcmp(argument, "--rpath") == 0 ||
                       strncmp(argument, "-rpath=", 7) == 0 || strncmp(argument, "--rpath=", 8) == 0 || legacy_rpath;
+    const bool linkpath = strcmp(argument, "-rpath-link") == 0 || strcmp(argument, "--rpath-link") == 0 ||
+                          strncmp(argument, "-rpath-link=", 12) == 0 || strncmp(argument, "--rpath-link=", 13) == 0;
     const bool entry = strcmp(argument, "-e") == 0 || strcmp(argument, "--entry") == 0 || strncmp(argument, "--entry=", 8) == 0;
     const bool keyword = strncmp(argument, "-z", 2) == 0;
     bool handled = true;
-    if (path || entry || keyword)
+    if (path || linkpath || entry || keyword)
     {
         // -R/path and -znow are the joined short forms. An equals sign inside their value is literal.
         const bool joined = (argument[1] == 'R' || keyword) && argument[2] != 0;
@@ -44,7 +49,7 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             *index += 1;
             value = arguments[*index];
         }
-        if (value == NULL || (!path && value[0] == 0))
+        if (value == NULL || (!path && !linkpath && value[0] == 0))
         {
             options->error = argument;
             options->missing = true;
@@ -82,6 +87,24 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
                 }
             }
         }
+        else if (linkpath)
+        {
+            if (options->link_paths == NULL && options->path_capacity != 0)
+            {
+                options->link_paths = BUSTER_ARENA_PUSH_ARRAY(arena, String8, options->path_capacity);
+            }
+            if (options->link_paths != NULL && options->link_path_count < options->path_capacity)
+            {
+                options->link_paths[options->link_path_count++] = (String8){
+                    .pointer = (char*)value,
+                    .length = strlen(value),
+                };
+            }
+            else
+            {
+                options->resource = true;
+            }
+        }
         else if (entry)
         {
             options->entry = (String8){
@@ -111,12 +134,11 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
     return handled;
 }
 
-static bool linker_options_finish(LinkerOptions* options, Arena* arena)
+// Joins retained paths with ':' into `joined` (empty for none): the runpath's and the rpath-link's one joining.
+static bool linker_options_join(const String8* paths, uint32_t count, Arena* arena, String8* joined)
 {
-    const uint32_t count = options->path_count;
-    const String8* const paths = options->paths;
     uint64_t length = count != 0 ? count - 1 : 0;
-    bool valid = options->error == NULL && !options->resource;
+    bool valid = true;
     for (uint32_t i = 0; valid && i < count; i += 1)
     {
         valid = paths[i].length <= UINT32_MAX && length < UINT32_MAX - paths[i].length;
@@ -124,27 +146,35 @@ static bool linker_options_finish(LinkerOptions* options, Arena* arena)
     }
     if (valid && count != 0)
     {
-        char* joined = arena_push(arena, length + 1, 1);
-        valid = joined != NULL;
+        char* text = arena_push(arena, length + 1, 1);
+        valid = text != NULL;
         uint64_t offset = 0;
         for (uint32_t i = 0; valid && i < count; i += 1)
         {
             if (i != 0)
             {
-                joined[offset++] = ':';
+                text[offset++] = ':';
             }
-            memcpy(joined + offset, paths[i].pointer, paths[i].length);
+            memcpy(text + offset, paths[i].pointer, paths[i].length);
             offset += paths[i].length;
         }
         if (valid)
         {
-            joined[length] = 0;
-            options->runpath = (String8){
-                .pointer = joined,
+            text[length] = 0;
+            *joined = (String8){
+                .pointer = text,
                 .length = length,
             };
         }
     }
+    return valid;
+}
+
+static bool linker_options_finish(LinkerOptions* options, Arena* arena)
+{
+    bool valid = options->error == NULL && !options->resource;
+    valid = valid && linker_options_join(options->paths, options->path_count, arena, &options->runpath);
+    valid = valid && linker_options_join(options->link_paths, options->link_path_count, arena, &options->rpath_link);
     options->resource |= !valid && options->error == NULL;
     return valid;
 }
