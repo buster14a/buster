@@ -692,6 +692,15 @@ static __attribute__((noinline, cold)) bool tape_cc_typeof_open(TapeCC* cc, uint
     uint32_t start;
     uint32_t outer;
     BUSTER_TAPE_HOLD_BEGIN(cc, start, outer);
+    // (Re-entering through a statement expression's typeof or __auto_type nests as ahead's reading does:
+    // the same cap, where the unit leaves.)
+    if (cc->typeof_ahead_depth >= 24)
+    {
+        tape_cc_bail(cc, "typeof read ahead nested too deep for the path");
+        BUSTER_TAPE_HOLD_END(cc, start, outer);
+        return false;
+    }
+    cc->typeof_ahead_depth += 1;
     cc->pos += offset;
     if ((flags & BUSTER_TAPE_TYPEOF_AUTO) != 0)
     {
@@ -817,6 +826,7 @@ static __attribute__((noinline, cold)) bool tape_cc_typeof_open(TapeCC* cc, uint
         BUSTER_TAPE_HOLD_END(cc, start, outer);
         cc->pos += entry;
     }
+    cc->typeof_ahead_depth -= 1;
     return opened || typed;
 }
 
