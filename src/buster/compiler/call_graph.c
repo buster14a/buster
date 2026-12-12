@@ -83,6 +83,11 @@ static const CallGraphAllowed call_graph_allowed[] = {
     // (tape_cc_typeof_generic_type): one level per such nesting in the source, capped at 24 in
     // tape_cc_typeof_ahead, where the unit leaves.
     { .functions = BUSTER_S8_INIT("tape_cc_expr tape_cc_generic_select tape_cc_special tape_cc_typeof_ahead tape_cc_typeof_generic_type") },
+    // Whether a type holds a double in a register (#4744, check_target_feature_double_register in
+    // c_check_target_feature.c and tape_cc_type_fp_register in c_tape_types.c): each nesting through an
+    // array, vector or record member is one recursion, bounded at 32 by the callers, past which they stop.
+    { .functions = BUSTER_S8_INIT("check_target_feature_double_register") },
+    { .functions = BUSTER_S8_INIT("tape_cc_type_fp_register") },
 };
 
 typedef struct CallGraphInput CallGraphInput;
