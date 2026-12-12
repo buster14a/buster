@@ -21012,6 +21012,20 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         fprintf(stderr, "error: standard input may appear once and requires -x c, assembler or assembler-with-cpp when compiling\n");
         parsed = false;
     }
+    // A -g spelling whose debug information buster does not write (#4909): refused where code is generated,
+    // for a level or format spelling only where debug ends on (clang accepts them for -E, -dM and
+    // -fsyntax-only, and where -g0 leaves debug off), for a modifier spelling (split DWARF, pubnames) always.
+    if (parsed && options.predefines.debug_unsupported != NULL && (emit_object || link))
+    {
+        const char* unsupported = options.predefines.debug_unsupported;
+        const bool modifier = strncmp(unsupported, "-gsplit-dwarf", 13) == 0 || strncmp(unsupported, "-gpubnames", 10) == 0 ||
+                              strncmp(unsupported, "-ggnu-pubnames", 14) == 0;
+        if (options.predefines.debug || modifier)
+        {
+            fprintf(stderr, "error: unsupported option '%s'\n", unsupported);
+            parsed = false;
+        }
+    }
     if (invalid_language != NULL)
     {
         fprintf(stderr, "error: unsupported or missing input language '%s'\n", invalid_language);
