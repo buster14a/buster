@@ -1082,17 +1082,10 @@ struct WfTile
     uint32_t count;
     bool saw_char;
     bool saw_float;
-    uint8_t kind[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
-    uint8_t tok_len[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
-    uint8_t brace_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
-    uint8_t paren_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
-    uint32_t data[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
-    uint64_t semi_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
-    uint64_t rbrace_b0_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
-    uint64_t top_end_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
-    uint64_t amp_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
-    uint64_t comma_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
-    uint64_t rparen_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+    bool has_amp;
+    uint32_t dyn_line_count;
+    uint32_t dyn_line_idx[BUSTER_WF_MAX_DYN_LINE];
+    uint32_t dyn_line_off[BUSTER_WF_MAX_DYN_LINE];
 #ifndef BUSTER_WF_INTERN_BLK
 #define BUSTER_WF_INTERN_BLK 2048u
 #endif
@@ -1116,10 +1109,17 @@ struct WfTile
     uint16_t intern_l2_idx[272] __attribute__((aligned(64)));
     uint16_t intern_t0_idx[272] __attribute__((aligned(64)));
     uint8_t intern_l2_j[BUSTER_WF_T1_BATCH + 4u] __attribute__((aligned(64)));
-    bool has_amp;
-    uint32_t dyn_line_count;
-    uint32_t dyn_line_idx[BUSTER_WF_MAX_DYN_LINE];
-    uint32_t dyn_line_off[BUSTER_WF_MAX_DYN_LINE];
+    uint64_t semi_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+    uint64_t rbrace_b0_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+    uint64_t top_end_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+    uint64_t amp_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+    uint64_t comma_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+    uint64_t rparen_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+    uint8_t kind[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    uint8_t tok_len[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    uint8_t brace_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    uint8_t paren_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    uint32_t data[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
 };
 
 typedef struct WfTimings WfTimings;
@@ -1221,7 +1221,7 @@ struct WfArrayInfo
 };
 
 #define BUSTER_WF_MAX_FN_SIGS 16384u
-#define BUSTER_WF_SIG_INLINE_PARAMS 32u
+#define BUSTER_WF_SIG_INLINE_PARAMS 8u
 typedef struct WfFnSig WfFnSig;
 struct WfFnSig
 {
@@ -1506,6 +1506,7 @@ struct WfEngine
     const char* inc_dirs[BUSTER_WF_MAX_INC_DIRS];
     int inc_dir_fds[BUSTER_WF_MAX_INC_DIRS];
     uint64_t inc_dir_bloom[BUSTER_WF_MAX_INC_DIRS][16];
+    uint16_t inc_dir_misses[BUSTER_WF_MAX_INC_DIRS];
     bool inc_dir_has_bloom[BUSTER_WF_MAX_INC_DIRS];
     bool inc_dir_empty[BUSTER_WF_MAX_INC_DIRS];
     uint32_t inc_dir_count;
@@ -1565,11 +1566,25 @@ struct WfEngine
     uint32_t* fn_sig_ext_types;
     uint32_t fn_sig_ext_used;
     uint32_t fn_sig_ext_cap;
+    WfSlab work_slab;
+    uint8_t* src_arena_raw;
+    uint64_t src_arena_map_sz;
     bool hdr_rec_active;
     bool batch_mode;
     bool hdr_cache_enabled;
     bool pp_has_line_macros;
+    bool l2_lazy_baked;
+    bool pp_baked_lazy;
+    bool small_unit;
 };
+
+#define BUSTER_WF_INIT_ALREADY_ZERO 1u
+#define BUSTER_WF_INIT_SMALL_UNIT 2u
+#define BUSTER_WF_INIT_MEDIUM_UNIT 4u
+#define BUSTER_WF_INIT_LARGE_SINGLE 8u
+
+BUSTER_WF_COLD static void wf_materialize_baked_pp_cold(WfEngine* eng);
+BUSTER_WF_COLD static void wf_materialize_baked_l2_cold(WfEngine* eng);
 
 #define BUSTER_WF_PSNAP_MAX_IDENTS 1024u
 #define BUSTER_WF_PSNAP_MAX_MACROS 512u

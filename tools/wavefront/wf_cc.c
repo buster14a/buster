@@ -5,18 +5,46 @@
 #include "buster/compiler/c_wavefront.c"
 
 static WfEngine eng;
+static uint8_t wf_cc_prebuf[65536u + BUSTER_WF_SRC_PAD];
+
+static bool wf_cc_has_include_hint(const uint8_t* text, uint64_t size)
+{
+    const __m512i vi = _mm512_set1_epi8('i');
+    const __m512i vn = _mm512_set1_epi8('n');
+    const __m512i vc = _mm512_set1_epi8('c');
+    const __m512i vl = _mm512_set1_epi8('l');
+    for (uint64_t at = 0u; at < size; at += 64u)
+    {
+        const __m512i b0 = _mm512_loadu_si512((const void*)(text + at));
+        const __m512i b1 = _mm512_loadu_si512((const void*)(text + at + 1u));
+        const __m512i b2 = _mm512_loadu_si512((const void*)(text + at + 2u));
+        const __m512i b3 = _mm512_loadu_si512((const void*)(text + at + 3u));
+        const uint64_t m = (uint64_t)(_mm512_cmpeq_epi8_mask(b0, vi) & _mm512_cmpeq_epi8_mask(b1, vn) &
+                                      _mm512_cmpeq_epi8_mask(b2, vc) & _mm512_cmpeq_epi8_mask(b3, vl));
+        if (m != 0u) return true;
+    }
+    return false;
+}
 
 int main(int argc, char** argv)
 {
-    if (!wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES))
-    {
-        fprintf(stderr, "fatal error: wavefront engine init failed\n");
-        return 1;
-    }
-
     const char* in_files[2048];
+    const char* inc_dirs[BUSTER_WF_MAX_INC_DIRS];
+    const char* cli_defines[BUSTER_WF_MAX_CLI_DEFS];
+    const char* cli_undefs[64];
+    const char* cli_includes[16];
     uint32_t in_count = 0u;
+    uint32_t inc_dir_count = 0u;
+    uint32_t cli_define_count = 0u;
+    uint32_t cli_undef_count = 0u;
+    uint32_t cli_include_count = 0u;
     const char* out_path = NULL;
+    const char* hdr_cache_dir = NULL;
+    bool pp_nostdinc = false;
+    bool pp_strict_ansi = false;
+    bool hdr_cache_enabled = false;
+    uint32_t tile_target = 0u;
+
     for (int i = 1; i < argc; i += 1)
     {
         const char* const a = argv[i];
@@ -27,7 +55,7 @@ int main(int argc, char** argv)
         }
         else if (strcmp(a, "-nostdinc") == 0)
         {
-            eng.pp_nostdinc = true;
+            pp_nostdinc = true;
         }
         else if (strcmp(a, "-o") == 0 && i + 1 < argc)
         {
@@ -35,17 +63,17 @@ int main(int argc, char** argv)
         }
         else if (strcmp(a, "--hdr-cache") == 0 && i + 1 < argc)
         {
-            eng.hdr_cache_dir = argv[++i];
-            eng.hdr_cache_enabled = (eng.hdr_cache_dir != NULL && eng.hdr_cache_dir[0] != '\0');
+            hdr_cache_dir = argv[++i];
+            hdr_cache_enabled = (hdr_cache_dir != NULL && hdr_cache_dir[0] != '\0');
         }
         else if (strcmp(a, "--no-hdr-cache") == 0)
         {
-            eng.hdr_cache_dir = NULL;
-            eng.hdr_cache_enabled = false;
+            hdr_cache_dir = NULL;
+            hdr_cache_enabled = false;
         }
         else if (strcmp(a, "--tile-target") == 0 && i + 1 < argc)
         {
-            eng.tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
+            tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
         }
         else if ((strcmp(a, "-MF") == 0 || strcmp(a, "-MT") == 0 || strcmp(a, "-MQ") == 0 ||
                   strcmp(a, "-x") == 0 || strcmp(a, "--lanes") == 0 || strcmp(a, "--lane-cpus") == 0) &&
@@ -56,29 +84,29 @@ int main(int argc, char** argv)
         else if (strncmp(a, "-I", 2u) == 0)
         {
             const char* dir = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-            if (dir != NULL && eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng.inc_dirs[eng.inc_dir_count++] = dir;
+            if (dir != NULL && inc_dir_count < BUSTER_WF_MAX_INC_DIRS) inc_dirs[inc_dir_count++] = dir;
         }
         else if ((strcmp(a, "-isystem") == 0 || strcmp(a, "-iquote") == 0) && i + 1 < argc)
         {
-            if (eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng.inc_dirs[eng.inc_dir_count++] = argv[++i];
+            if (inc_dir_count < BUSTER_WF_MAX_INC_DIRS) inc_dirs[inc_dir_count++] = argv[++i];
         }
         else if (strncmp(a, "-D", 2u) == 0)
         {
             const char* def = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-            if (def != NULL && eng.cli_define_count < BUSTER_WF_MAX_CLI_DEFS) eng.cli_defines[eng.cli_define_count++] = def;
+            if (def != NULL && cli_define_count < BUSTER_WF_MAX_CLI_DEFS) cli_defines[cli_define_count++] = def;
         }
         else if (strncmp(a, "-U", 2u) == 0)
         {
             const char* ud = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-            if (ud != NULL && eng.cli_undef_count < 64u) eng.cli_undefs[eng.cli_undef_count++] = ud;
+            if (ud != NULL && cli_undef_count < 64u) cli_undefs[cli_undef_count++] = ud;
         }
         else if (strcmp(a, "-include") == 0 && i + 1 < argc)
         {
-            if (eng.cli_include_count < 16u) eng.cli_includes[eng.cli_include_count++] = argv[++i];
+            if (cli_include_count < 16u) cli_includes[cli_include_count++] = argv[++i];
         }
         else if (strncmp(a, "-std=c", 6u) == 0)
         {
-            eng.pp_strict_ansi = true;
+            pp_strict_ansi = true;
         }
         else if (a[0] == '-')
         {
@@ -94,7 +122,81 @@ int main(int argc, char** argv)
         fprintf(stderr, "usage: buster-wf-cc [-nostdinc] [-I dir] [-D NAME[=VAL]] [-U NAME] -c input.c [-o output.o]\n");
         return 1;
     }
+
+    int single_fd = -1;
+    uint64_t single_sz = 0u;
+    bool have_prebuf = false;
+    uint32_t init_flags = BUSTER_WF_INIT_ALREADY_ZERO;
+    if (in_count == 1u)
+    {
+        single_fd = open(in_files[0], O_RDONLY);
+        if (single_fd < 0)
+        {
+            fprintf(stderr, "fatal error: wavefront compile failed (%s): cannot open source file\n", in_files[0]);
+            return 1;
+        }
+        struct stat st;
+        if (fstat(single_fd, &st) != 0 || st.st_size < 0)
+        {
+            (void)close(single_fd);
+            fprintf(stderr, "fatal error: wavefront compile failed (%s): cannot stat source file\n", in_files[0]);
+            return 1;
+        }
+        single_sz = (uint64_t)st.st_size;
+        if (single_sz < 65536u)
+        {
+            uint64_t got = 0u;
+            while (got < single_sz)
+            {
+                const ssize_t r = read(single_fd, wf_cc_prebuf + got, (size_t)(single_sz - got));
+                if (r <= 0) break;
+                got += (uint64_t)r;
+            }
+            (void)close(single_fd);
+            single_fd = -1;
+            if (got != single_sz)
+            {
+                fprintf(stderr, "fatal error: wavefront compile failed (%s): short read\n", in_files[0]);
+                return 1;
+            }
+            memset(wf_cc_prebuf + single_sz, 0, BUSTER_WF_SRC_PAD);
+            have_prebuf = true;
+            if (cli_include_count == 0u && !wf_cc_has_include_hint(wf_cc_prebuf, single_sz))
+            {
+                init_flags |= BUSTER_WF_INIT_SMALL_UNIT;
+            }
+            else
+            {
+                init_flags |= BUSTER_WF_INIT_MEDIUM_UNIT;
+            }
+        }
+        else
+        {
+            init_flags |= BUSTER_WF_INIT_LARGE_SINGLE;
+        }
+    }
+
+    if (!wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, init_flags))
+    {
+        if (single_fd >= 0) (void)close(single_fd);
+        fprintf(stderr, "fatal error: wavefront engine init failed\n");
+        return 1;
+    }
+
+    eng.pp_nostdinc = pp_nostdinc;
+    eng.pp_strict_ansi = pp_strict_ansi;
+    eng.hdr_cache_dir = hdr_cache_dir;
+    eng.hdr_cache_enabled = hdr_cache_enabled;
+    eng.tile_target = tile_target;
     eng.batch_mode = in_count > 1u;
+    for (uint32_t i = 0u; i < inc_dir_count; i += 1u) eng.inc_dirs[i] = inc_dirs[i];
+    eng.inc_dir_count = inc_dir_count;
+    for (uint32_t i = 0u; i < cli_define_count; i += 1u) eng.cli_defines[i] = cli_defines[i];
+    eng.cli_define_count = cli_define_count;
+    for (uint32_t i = 0u; i < cli_undef_count; i += 1u) eng.cli_undefs[i] = cli_undefs[i];
+    eng.cli_undef_count = cli_undef_count;
+    for (uint32_t i = 0u; i < cli_include_count; i += 1u) eng.cli_includes[i] = cli_includes[i];
+    eng.cli_include_count = cli_include_count;
 
     char obuf[1024];
     for (uint32_t fi = 0u; fi < in_count; fi += 1u)
@@ -110,7 +212,21 @@ int main(int argc, char** argv)
             snprintf(obuf, sizeof(obuf), "%.*s.o", (int)blen, base);
             dst_o = obuf;
         }
-        if (!wf_read_source_into_slab(&eng, in_files[fi]) ||
+        bool read_ok = false;
+        if (fi == 0u && have_prebuf)
+        {
+            read_ok = wf_load_source_buf_into_slab(&eng, in_files[fi], wf_cc_prebuf, single_sz);
+        }
+        else if (fi == 0u && single_fd >= 0)
+        {
+            read_ok = wf_read_source_fd_into_slab(&eng, in_files[fi], single_fd, single_sz);
+            single_fd = -1;
+        }
+        else
+        {
+            read_ok = wf_read_source_into_slab(&eng, in_files[fi]);
+        }
+        if (!read_ok ||
             !wf_compile_memory(&eng, false) ||
             !wf_write_elf_file(&eng, dst_o))
         {

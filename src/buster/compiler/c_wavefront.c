@@ -6,14 +6,14 @@
 
 #include <time.h>
 #include "buster/compiler/c_wavefront_base.h"
+#ifndef BUSTER_WF_NO_BAKED_PREDEFS
+#include "buster/compiler/c_wavefront_predefs_baked.h"
+#endif
 #include "buster/compiler/c_wavefront_lex.c"
 #include "buster/compiler/c_wavefront_intern.c"
 #include "buster/compiler/c_wavefront_pp.c"
 #include "buster/compiler/c_wavefront_encode.c"
 #include "buster/compiler/c_wavefront_lower.c"
-#ifndef BUSTER_WF_NO_BAKED_PREDEFS
-#include "buster/compiler/c_wavefront_predefs_baked.h"
-#endif
 
 static inline uint64_t wf_now_ns(void)
 {
@@ -24,59 +24,8 @@ static inline uint64_t wf_now_ns(void)
 
 #ifndef BUSTER_WF_NO_BAKED_PREDEFS
 BUSTER_WF_COLD
-static void wf_restore_baked_base_cold(WfEngine* eng)
+static void wf_restore_baked_scalars(WfEngine* eng)
 {
-    uint64_t* const t0 = eng->t0;
-    uint32_t* const t0_val = (uint32_t*)(t0 + BUSTER_WF_T0_SIZE);
-    for (uint32_t i = 0u; i < BUSTER_WF_BAKED_T0_COUNT; i += 1u)
-    {
-        const uint32_t s = wf_baked_t0_slot[i];
-        t0[s] = wf_baked_t0_key[i];
-        t0_val[s] = wf_baked_t0_val[i];
-    }
-    WfL2Set* const l2 = eng->l2_idents;
-    for (uint32_t i = 0u; i < BUSTER_WF_BAKED_L2_COUNT; i += 1u)
-    {
-        const uint16_t si = wf_baked_l2_idx[i];
-        memcpy(l2 + si, wf_baked_l2_raw + (size_t)i * 8u, sizeof(WfL2Set));
-        eng->l2_dirty_sets[i] = si;
-    }
-    eng->l2_dirty_count = BUSTER_WF_BAKED_L2_COUNT;
-    for (uint32_t i = 0u; i < BUSTER_WF_BAKED_BLOOM_COUNT; i += 1u)
-    {
-        eng->defined_bloom[wf_baked_bloom_idx[i]] = wf_baked_bloom_val[i];
-    }
-    memcpy(eng->str_pool, wf_baked_str_pool, BUSTER_WF_BAKED_STR_USED);
-    memcpy(eng->ident_str_off, wf_baked_ident_str_off, (size_t)(BUSTER_WF_BAKED_IDENT_COUNT + 1u) * sizeof(uint32_t));
-    memcpy(eng->ident_str_len, wf_baked_ident_str_len, (size_t)(BUSTER_WF_BAKED_IDENT_COUNT + 1u) * sizeof(uint16_t));
-    memcpy(eng->binds, wf_baked_binds, (size_t)(BUSTER_WF_BAKED_IDENT_COUNT + 1u) * sizeof(WfBind));
-    memcpy(eng->macros, wf_baked_macros_raw, (size_t)(BUSTER_WF_BAKED_MACRO_COUNT + 1u) * sizeof(WfMacro));
-    memcpy(eng->macro_def_hash, wf_baked_macro_def_hash, (size_t)(BUSTER_WF_BAKED_MACRO_COUNT + 1u) * sizeof(uint64_t));
-    memcpy(eng->macro_of_ident, wf_baked_macro_of_ident, (size_t)(BUSTER_WF_BAKED_IDENT_COUNT + 1u) * sizeof(uint32_t));
-    memcpy(eng->is_macro_bits, wf_baked_is_macro_bits, sizeof(wf_baked_is_macro_bits));
-    memcpy(eng->is_defined_bits, wf_baked_is_defined_bits, sizeof(wf_baked_is_defined_bits));
-    if (BUSTER_WF_BAKED_PP_TOK_USED > 0u)
-    {
-        memcpy(eng->pp_tok_kind, wf_baked_pp_tok_kind, BUSTER_WF_BAKED_PP_TOK_USED);
-        memcpy(eng->pp_tok_len, wf_baked_pp_tok_len, BUSTER_WF_BAKED_PP_TOK_USED);
-        memcpy(eng->pp_tok_flags, wf_baked_pp_tok_flags, BUSTER_WF_BAKED_PP_TOK_USED);
-        memcpy(eng->pp_tok_data, wf_baked_pp_tok_data, (size_t)BUSTER_WF_BAKED_PP_TOK_USED * sizeof(uint32_t));
-    }
-    if (BUSTER_WF_BAKED_PP_PARAM_USED > 0u)
-    {
-        memcpy(eng->pp_param_ids, wf_baked_pp_param_ids, (size_t)BUSTER_WF_BAKED_PP_PARAM_USED * sizeof(uint32_t));
-    }
-    if (BUSTER_WF_BAKED_I64_COUNT > 0u)
-    {
-        memcpy(eng->i64_pool, wf_baked_i64_pool, (size_t)BUSTER_WF_BAKED_I64_COUNT * sizeof(uint64_t));
-        memcpy(eng->i64_type, wf_baked_i64_type, (size_t)BUSTER_WF_BAKED_I64_COUNT * sizeof(uint32_t));
-        memcpy(eng->i64_is_ll, wf_baked_i64_is_ll, BUSTER_WF_BAKED_I64_COUNT);
-    }
-    if (BUSTER_WF_BAKED_F64_COUNT > 0u)
-    {
-        memcpy(eng->f64_pool, wf_baked_f64_pool, (size_t)BUSTER_WF_BAKED_F64_COUNT * sizeof(uint64_t));
-        memcpy(eng->f64_is_f32, wf_baked_f64_is_f32, BUSTER_WF_BAKED_F64_COUNT);
-    }
     eng->ident_count = BUSTER_WF_BAKED_IDENT_COUNT;
     eng->str_pool_used = BUSTER_WF_BAKED_STR_USED;
     eng->macro_count = BUSTER_WF_BAKED_MACRO_COUNT;
@@ -104,26 +53,161 @@ static void wf_restore_baked_base_cold(WfEngine* eng)
     eng->has_defines = true;
     eng->struct_count = 1u;
     eng->arr_count = 1u;
-    memcpy(&eng->structs[1], wf_baked_struct1_raw, sizeof(WfStructInfo));
-    memcpy(&eng->arr_info[1], wf_baked_arr1_raw, sizeof(WfArrayInfo));
     eng->pp_base_seeded = true;
     eng->pp_predefs_seeded = false;
 }
+
+BUSTER_WF_COLD
+static void wf_materialize_baked_pp_cold(WfEngine* eng)
+{
+    if (!eng->pp_baked_lazy) return;
+    eng->pp_baked_lazy = false;
+    for (uint32_t i = 0u; i < BUSTER_WF_BAKED_BLOOM_COUNT; i += 1u)
+    {
+        eng->defined_bloom[wf_baked_bloom_idx[i]] = wf_baked_bloom_val[i];
+    }
+    memcpy(eng->macros, wf_baked_macros_raw, (size_t)(BUSTER_WF_BAKED_MACRO_COUNT + 1u) * sizeof(WfMacro));
+    memcpy(eng->macro_def_hash, wf_baked_macro_def_hash, (size_t)(BUSTER_WF_BAKED_MACRO_COUNT + 1u) * sizeof(uint64_t));
+    memcpy(eng->macro_of_ident, wf_baked_macro_of_ident, (size_t)(BUSTER_WF_BAKED_IDENT_COUNT + 1u) * sizeof(uint32_t));
+    memcpy(eng->is_defined_bits, wf_baked_is_defined_bits, sizeof(wf_baked_is_defined_bits));
+    if (BUSTER_WF_BAKED_PP_TOK_USED > 0u)
+    {
+        memcpy(eng->pp_tok_kind, wf_baked_pp_tok_kind, BUSTER_WF_BAKED_PP_TOK_USED);
+        memcpy(eng->pp_tok_len, wf_baked_pp_tok_len, BUSTER_WF_BAKED_PP_TOK_USED);
+        memcpy(eng->pp_tok_flags, wf_baked_pp_tok_flags, BUSTER_WF_BAKED_PP_TOK_USED);
+        memcpy(eng->pp_tok_data, wf_baked_pp_tok_data, (size_t)BUSTER_WF_BAKED_PP_TOK_USED * sizeof(uint32_t));
+    }
+    if (BUSTER_WF_BAKED_PP_PARAM_USED > 0u)
+    {
+        memcpy(eng->pp_param_ids, wf_baked_pp_param_ids, (size_t)BUSTER_WF_BAKED_PP_PARAM_USED * sizeof(uint32_t));
+    }
+    if (BUSTER_WF_BAKED_I64_COUNT > 0u)
+    {
+        memcpy(eng->i64_pool, wf_baked_i64_pool, (size_t)BUSTER_WF_BAKED_I64_COUNT * sizeof(uint64_t));
+        memcpy(eng->i64_type, wf_baked_i64_type, (size_t)BUSTER_WF_BAKED_I64_COUNT * sizeof(uint32_t));
+        memcpy(eng->i64_is_ll, wf_baked_i64_is_ll, BUSTER_WF_BAKED_I64_COUNT);
+    }
+    if (BUSTER_WF_BAKED_F64_COUNT > 0u)
+    {
+        memcpy(eng->f64_pool, wf_baked_f64_pool, (size_t)BUSTER_WF_BAKED_F64_COUNT * sizeof(uint64_t));
+        memcpy(eng->f64_is_f32, wf_baked_f64_is_f32, BUSTER_WF_BAKED_F64_COUNT);
+    }
+}
+
+BUSTER_WF_COLD
+static void wf_materialize_baked_l2_cold(WfEngine* eng)
+{
+    if (!eng->l2_lazy_baked) return;
+    eng->l2_lazy_baked = false;
+    WfL2Set* const l2 = eng->l2_idents;
+    for (uint32_t i = 0u; i < BUSTER_WF_BAKED_L2_COUNT; i += 1u)
+    {
+        const uint16_t si = wf_baked_l2_idx[i];
+        if (l2[si].hash[0] == 0u)
+        {
+            memcpy(l2 + si, wf_baked_l2_raw + (size_t)i * 8u, sizeof(WfL2Set));
+            if (eng->l2_dirty_count < 4096u) eng->l2_dirty_sets[eng->l2_dirty_count++] = si;
+            else eng->l2_dirty_count = 4097u;
+        }
+    }
+}
+
+BUSTER_WF_COLD
+static void wf_restore_baked_small_cold(WfEngine* eng)
+{
+    // Small-unit zero-scatter restore: touches only ~7 4 KB pages; L2 sets & PP tables materialize lazily on demand!
+    memcpy(eng->str_pool, wf_baked_str_pool, BUSTER_WF_BAKED_STR_USED);
+    memcpy(eng->ident_str_off, wf_baked_ident_str_off, (size_t)(BUSTER_WF_BAKED_IDENT_COUNT + 1u) * sizeof(uint32_t));
+    memcpy(eng->ident_str_len, wf_baked_ident_str_len, (size_t)(BUSTER_WF_BAKED_IDENT_COUNT + 1u) * sizeof(uint16_t));
+    memcpy(eng->binds, wf_baked_binds, (size_t)(BUSTER_WF_BAKED_IDENT_COUNT + 1u) * sizeof(WfBind));
+    memcpy(eng->is_macro_bits, wf_baked_is_macro_bits, sizeof(wf_baked_is_macro_bits));
+    memcpy(&eng->structs[1], wf_baked_struct1_raw, sizeof(WfStructInfo));
+    memcpy(&eng->arr_info[1], wf_baked_arr1_raw, sizeof(WfArrayInfo));
+    wf_restore_baked_scalars(eng);
+    eng->l2_lazy_baked = true;
+    eng->pp_baked_lazy = true;
+}
+
+BUSTER_WF_COLD
+static void wf_restore_baked_base_cold(WfEngine* eng)
+{
+    uint64_t* const t0 = eng->t0;
+    uint32_t* const t0_val = (uint32_t*)(t0 + BUSTER_WF_T0_SIZE);
+    for (uint32_t i = 0u; i < BUSTER_WF_BAKED_T0_COUNT; i += 1u)
+    {
+        const uint32_t s = wf_baked_t0_slot[i];
+        t0[s] = wf_baked_t0_key[i];
+        t0_val[s] = wf_baked_t0_val[i];
+    }
+    WfL2Set* const l2 = eng->l2_idents;
+    for (uint32_t i = 0u; i < BUSTER_WF_BAKED_L2_COUNT; i += 1u)
+    {
+        const uint16_t si = wf_baked_l2_idx[i];
+        memcpy(l2 + si, wf_baked_l2_raw + (size_t)i * 8u, sizeof(WfL2Set));
+        eng->l2_dirty_sets[i] = si;
+    }
+    eng->l2_dirty_count = BUSTER_WF_BAKED_L2_COUNT;
+    memcpy(eng->str_pool, wf_baked_str_pool, BUSTER_WF_BAKED_STR_USED);
+    memcpy(eng->ident_str_off, wf_baked_ident_str_off, (size_t)(BUSTER_WF_BAKED_IDENT_COUNT + 1u) * sizeof(uint32_t));
+    memcpy(eng->ident_str_len, wf_baked_ident_str_len, (size_t)(BUSTER_WF_BAKED_IDENT_COUNT + 1u) * sizeof(uint16_t));
+    memcpy(eng->binds, wf_baked_binds, (size_t)(BUSTER_WF_BAKED_IDENT_COUNT + 1u) * sizeof(WfBind));
+    memcpy(eng->is_macro_bits, wf_baked_is_macro_bits, sizeof(wf_baked_is_macro_bits));
+    memcpy(&eng->structs[1], wf_baked_struct1_raw, sizeof(WfStructInfo));
+    memcpy(&eng->arr_info[1], wf_baked_arr1_raw, sizeof(WfArrayInfo));
+    wf_restore_baked_scalars(eng);
+    eng->l2_lazy_baked = false;
+    eng->pp_baked_lazy = true;
+    wf_materialize_baked_pp_cold(eng);
+}
+#else
+BUSTER_WF_COLD
+static void wf_materialize_baked_pp_cold(WfEngine* eng)
+{
+    eng->pp_baked_lazy = false;
+}
+
+BUSTER_WF_COLD
+static void wf_materialize_baked_l2_cold(WfEngine* eng)
+{
+    eng->l2_lazy_baked = false;
+}
+#endif
+
+#ifndef BUSTER_WF_MADV_POPULATE_WRITE
+#define BUSTER_WF_MADV_POPULATE_WRITE 23
+#endif
+#ifndef BUSTER_WF_M21_MODE
+#define BUSTER_WF_M21_MODE 2
 #endif
 
 BUSTER_WF_COLD
-static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
+static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_flags)
 {
-    memset(eng, 0, sizeof(*eng));
-    // Zone 0 (hot_slab): 1 x 2 MB MADV_HUGEPAGE for ALL compact hot tables + label_off (~2.01 MB -> 1 fault!).
-    // Zone 1 (2 MB-aligned MADV_HUGEPAGE regions in slab): dense sequential stream buffers (elf_out/text, rodata, tile).
-    // Zone 2 (4 KB MADV_NOHUGEPAGE in slab): sparse ID/overflow arrays (zero clear_page_erms on untouched tails!).
-    bool ok = wf_slab_init_ex(&eng->hot_slab, BUSTER_WF_HUGE_PAGE, true) &&
-              wf_slab_init_ex(&eng->slab, slab_bytes, false);
+    if ((init_flags & BUSTER_WF_INIT_ALREADY_ZERO) == 0u)
+    {
+        memset(eng, 0, sizeof(*eng));
+    }
+    const bool is_small = (init_flags & BUSTER_WF_INIT_SMALL_UNIT) != 0u;
+    const bool is_medium = (init_flags & BUSTER_WF_INIT_MEDIUM_UNIT) != 0u;
+    const bool is_large_single = (init_flags & BUSTER_WF_INIT_LARGE_SINGLE) != 0u;
+    eng->small_unit = is_small;
+    // Zone 0 (hot_slab): 4 KB on headerless small units (front_small_unit); 2 MB THP on units with headers / large / batch.
+    // Zone 1 (work_slab): 4 MB on large/batch with ONLY the first 2 MB as THP (t1_long + hdr_cache + switch_cases + WfTile up to ~139K tokens),
+    //                     while the >2 MB tail stays 4 KB MADV_NOHUGEPAGE (zero wasted THP, full 262,144-token capacity!).
+    // Zone 2 (slab): 4 KB MADV_NOHUGEPAGE (zero clear_page_erms waste on sparse headroom tails).
+    const bool use_work_huge = (!is_small && !is_medium);
+    bool ok = wf_slab_init_ex(&eng->hot_slab, BUSTER_WF_HUGE_PAGE, !is_small) &&
+              wf_slab_init_ex(&eng->slab, slab_bytes, false) &&
+              (!use_work_huge || wf_slab_init_ex(&eng->work_slab, BUSTER_WF_HUGE_PAGE * 2u, false));
     if (ok)
     {
+        if (use_work_huge)
+        {
+            (void)madvise(eng->work_slab.base, BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
+        }
         WfSlab* const hs = &eng->hot_slab;
         WfSlab* const s = &eng->slab;
+        WfSlab* const ws = use_work_huge ? &eng->work_slab : s;
         eng->t0 = (uint64_t*)wf_slab_alloc(hs, (uint64_t)BUSTER_WF_T0_SIZE * (sizeof(uint64_t) + sizeof(uint32_t)), 64u);
         eng->t1 = (WfT1Entry*)wf_slab_alloc(hs, (uint64_t)BUSTER_WF_T1_SIZE * sizeof(WfT1Entry), 64u);
         eng->member_l1 = (WfMemberCache*)wf_slab_alloc(hs, (uint64_t)BUSTER_WF_MEMB_L1_SIZE * sizeof(WfMemberCache), 64u);
@@ -133,31 +217,35 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
         eng->label_off = (uint32_t*)wf_slab_alloc(hs, (uint64_t)(BUSTER_WF_MAX_LABELS + 1u) * sizeof(uint32_t), 64u);
         eng->hot_slab.persistent_end = eng->hot_slab.used;
 
-        eng->patches = (WfBranchPatch*)wf_slab_alloc(s, (uint64_t)(BUSTER_WF_MAX_PATCHES + 16u) * sizeof(WfBranchPatch), 64u);
-        eng->t1_long = (WfT1LongEntry*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_T1L_SIZE * sizeof(WfT1LongEntry), 64u);
-        eng->switch_cases = (WfSwitchCase*)wf_slab_alloc(s, 2048u * sizeof(WfSwitchCase), 64u);
-        eng->hdr_cache = (WfHdrCacheEntry*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_HDR_CACHE * sizeof(WfHdrCacheEntry), 64u);
+        eng->t1_long = (WfT1LongEntry*)wf_slab_alloc(ws, (uint64_t)BUSTER_WF_T1L_SIZE * sizeof(WfT1LongEntry), 64u);
+        eng->hdr_cache = (WfHdrCacheEntry*)wf_slab_alloc(ws, (uint64_t)BUSTER_WF_MAX_HDR_CACHE * sizeof(WfHdrCacheEntry), 64u);
+        eng->switch_cases = (WfSwitchCase*)wf_slab_alloc(ws, 2048u * sizeof(WfSwitchCase), 64u);
+        eng->tile = (WfTile*)wf_slab_alloc(ws, sizeof(WfTile), 64u);
+        if (use_work_huge) eng->work_slab.persistent_end = eng->work_slab.used;
+        eng->fn_sigs = (WfFnSig*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_FN_SIGS * sizeof(WfFnSig), 64u);
 
-        eng->binds = (WfBind*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(WfBind), 64u);
-        eng->ident_str_off = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
-        eng->ident_str_len = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint16_t), 64u);
-        eng->ident_sym_idx = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
-        eng->ident_asm_off = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
-        eng->tag_struct_id = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
         eng->structs = (WfStructInfo*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_STRUCTS * sizeof(WfStructInfo), 64u);
+        eng->arr_info = (WfArrayInfo*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_ARRAYS * sizeof(WfArrayInfo), 64u);
+        eng->f64_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint64_t), 64u);
+        eng->f64_is_f32 = (uint8_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint8_t), 64u);
+        eng->macro_def_hash = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_MACROS * sizeof(uint64_t), 64u);
+        eng->ident_ty_extra = (uint8_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint8_t), 64u);
+        eng->ident_str_len = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint16_t), 64u);
+        eng->ident_str_off = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
+        eng->ident_sym_idx = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
+        eng->tag_struct_id = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
+        eng->macro_of_ident = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
+        eng->binds = (WfBind*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(WfBind), 64u);
+        eng->patches = (WfBranchPatch*)wf_slab_alloc(s, (uint64_t)(BUSTER_WF_MAX_PATCHES + 16u) * sizeof(WfBranchPatch), 64u);
+        eng->syms = (WfObjSym*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_SYMS * sizeof(WfObjSym), 64u);
+        eng->sym_remap = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_SYMS * sizeof(uint32_t), 64u);
         eng->struct_field_cap = 65536u;
         eng->struct_fields = (WfStructField*)wf_slab_alloc(s, (uint64_t)eng->struct_field_cap * sizeof(WfStructField), 64u);
-        eng->arr_info = (WfArrayInfo*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_ARRAYS * sizeof(WfArrayInfo), 64u);
-        eng->fn_sigs = (WfFnSig*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_FN_SIGS * sizeof(WfFnSig), 64u);
+        eng->macros = (WfMacro*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_MACROS * sizeof(WfMacro), 64u);
         eng->i64_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_I64_POOL * sizeof(uint64_t), 64u);
         eng->i64_type = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_I64_POOL * sizeof(uint32_t), 64u);
         eng->i64_is_ll = (uint8_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_I64_POOL * sizeof(uint8_t), 64u);
-        eng->f64_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint64_t), 64u);
-        eng->f64_is_f32 = (uint8_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint8_t), 64u);
-        eng->ident_ty_extra = (uint8_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint8_t), 64u);
-        eng->macros = (WfMacro*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_MACROS * sizeof(WfMacro), 64u);
-        eng->macro_def_hash = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_MACROS * sizeof(uint64_t), 64u);
-        eng->macro_of_ident = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
+        eng->ident_asm_off = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
         eng->str_pool_cap = 8u << 20;
         eng->str_pool = (uint8_t*)wf_slab_alloc(s, eng->str_pool_cap, 64u);
 
@@ -183,28 +271,48 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
         eng->data_sec = (uint8_t*)wf_slab_alloc(s, eng->data_cap, 64u);
         eng->tdata_cap = 256u << 10;
         eng->tdata = (uint8_t*)wf_slab_alloc(s, eng->tdata_cap, 64u);
-        eng->syms = (WfObjSym*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_SYMS * sizeof(WfObjSym), 64u);
-        eng->sym_remap = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_SYMS * sizeof(uint32_t), 64u);
         eng->relocs = (WfObjReloc*)wf_slab_alloc(s, (uint64_t)(BUSTER_WF_MAX_RELOCS + 16u) * sizeof(WfObjReloc), 64u);
         eng->data_relocs = (WfObjReloc*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_DATA_RELOCS * sizeof(WfObjReloc), 64u);
         eng->vfs_entries = (WfVfsEntry*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_VFS_HDRS * sizeof(WfVfsEntry), 64u);
         eng->predef_snap = (WfPredefSnap*)wf_slab_alloc(s, sizeof(WfPredefSnap), 64u);
-
-        eng->tile = (WfTile*)wf_slab_alloc(s, sizeof(WfTile), 64u);
         eng->rodata_cap = 8u << 20;
         eng->rodata = (uint8_t*)wf_slab_alloc(s, eng->rodata_cap, 64u);
-        // Zone 1 (2 MB-aligned MADV_HUGEPAGE stream buffer): elf_out (.text emitted in-place at elf_out + 64!).
+        const bool elf_huge = !is_small && !is_medium;
         eng->elf_out_cap = 64u << 20;
-        eng->elf_out = (uint8_t*)wf_slab_alloc(s, eng->elf_out_cap, BUSTER_WF_HUGE_PAGE);
-        if (eng->elf_out != NULL) (void)madvise(eng->elf_out, eng->elf_out_cap, MADV_HUGEPAGE);
+        eng->elf_out = (uint8_t*)wf_slab_alloc(s, eng->elf_out_cap, elf_huge ? BUSTER_WF_HUGE_PAGE : 4096u);
+        if (eng->elf_out != NULL && elf_huge)
+        {
+            (void)madvise(eng->elf_out, is_large_single ? BUSTER_WF_HUGE_PAGE : eng->elf_out_cap, MADV_HUGEPAGE);
+        }
         eng->text = eng->elf_out != NULL ? (eng->elf_out + 64u) : NULL;
         eng->text_cap = 24u << 20;
+        eng->inl_def_cap = 65536u;
+        eng->inl_defs = wf_slab_alloc(s, (uint64_t)eng->inl_def_cap * sizeof(WfDeferredInline), 64u);
+        eng->inl_param_cap = 262144u;
+        eng->inl_param_ids = (uint32_t*)wf_slab_alloc(s, (uint64_t)eng->inl_param_cap * 2u * sizeof(uint32_t), 64u);
+        eng->inl_param_types = eng->inl_param_ids != NULL ? (eng->inl_param_ids + eng->inl_param_cap) : NULL;
+        eng->inl_tok_cap = 4194304u;
+        eng->inl_data = (uint32_t*)wf_slab_alloc(s, (uint64_t)eng->inl_tok_cap * 6u, 64u);
+        eng->inl_kind = eng->inl_data != NULL ? ((uint8_t*)eng->inl_data + (size_t)eng->inl_tok_cap * 4u) : NULL;
+        eng->inl_len = eng->inl_kind != NULL ? (eng->inl_kind + eng->inl_tok_cap) : NULL;
         eng->slab.persistent_end = eng->slab.used;
 
-        // 192 MB contiguous virtual source arena (0..96MB per-TU + 96..192MB persistent zero-copy VFS header pool!).
+        // 192 MB contiguous virtual source arena (2 MB-aligned for large-folio file mapping).
         eng->src_arena_cap = BUSTER_WF_SRC_ARENA_BYTES;
-        void* const sa = mmap(NULL, eng->src_arena_cap, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        eng->src_arena = (sa != MAP_FAILED) ? (uint8_t*)sa : NULL;
+        eng->src_arena_map_sz = eng->src_arena_cap + BUSTER_WF_HUGE_PAGE;
+        void* const sa = mmap(NULL, eng->src_arena_map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (sa != MAP_FAILED)
+        {
+            const uintptr_t aligned = ((uintptr_t)sa + BUSTER_WF_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u);
+            eng->src_arena_raw = (uint8_t*)sa;
+            eng->src_arena = (uint8_t*)aligned;
+            (void)madvise(eng->src_arena, eng->src_arena_cap, MADV_NOHUGEPAGE);
+        }
+        else
+        {
+            eng->src_arena_raw = NULL;
+            eng->src_arena = NULL;
+        }
         eng->src = eng->src_arena;
 
         ok = eng->t0 != NULL && eng->t1 != NULL && eng->t1_long != NULL && eng->l2_idents != NULL &&
@@ -221,28 +329,61 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
              eng->text != NULL && eng->rodata != NULL && eng->data_sec != NULL && eng->tdata != NULL &&
              eng->syms != NULL && eng->sym_remap != NULL && eng->relocs != NULL && eng->data_relocs != NULL &&
              eng->vfs_entries != NULL && eng->vfs_ht != NULL && eng->predef_snap != NULL &&
+             eng->inl_defs != NULL && eng->inl_param_ids != NULL && eng->inl_data != NULL &&
              eng->elf_out != NULL && eng->src_arena != NULL;
         if (ok)
         {
+#if BUSTER_WF_M21_MODE == 2 || BUSTER_WF_M21_MODE == 3
+            if (is_large_single)
+            {
+                // Batch-populate the dense active 4 KB slices and give the header VFS arena a 2 MB THP.
+                const uintptr_t pgm = ~(uintptr_t)4095u;
+                (void)madvise((void*)((uintptr_t)eng->fn_sigs & pgm), 147456u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->binds & pgm), 131072u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->ident_str_off & pgm), 65536u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->ident_str_len & pgm), 32768u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->ident_sym_idx & pgm), 65536u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->tag_struct_id & pgm), 65536u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->macro_of_ident & pgm), 65536u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->macros & pgm), 262144u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->str_pool & pgm), 229376u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->relocs & pgm), 262144u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->syms & pgm), 65536u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->struct_fields & pgm), 65536u, BUSTER_WF_MADV_POPULATE_WRITE);
+#ifndef BUSTER_WF_M21_VFS_4K
+                (void)madvise(eng->src_arena + BUSTER_WF_VFS_ARENA_BASE, BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
+#else
+                (void)madvise((void*)((uintptr_t)(eng->src_arena + BUSTER_WF_VFS_ARENA_BASE) & pgm), 786432u, BUSTER_WF_MADV_POPULATE_WRITE);
+#endif
+            }
+#endif
             eng->t1_gen = 1u;
             eng->str_pool[0] = 0;
             eng->str_pool_used = 1u;
             eng->sym_count = 1u;
             eng->pp_macro_gen = 1u;
 #ifndef BUSTER_WF_NO_BAKED_PREDEFS
-            wf_restore_baked_base_cold(eng);
+            if (is_small) wf_restore_baked_small_cold(eng);
+            else wf_restore_baked_base_cold(eng);
 #else
             wf_seed_keywords(eng);
 #endif
         }
-        else if (eng->src_arena != NULL)
+        else if (eng->src_arena_raw != NULL)
         {
-            (void)munmap(eng->src_arena, eng->src_arena_cap);
+            (void)munmap(eng->src_arena_raw, eng->src_arena_map_sz);
+            eng->src_arena_raw = NULL;
             eng->src_arena = NULL;
             eng->src = NULL;
         }
     }
     return ok;
+}
+
+BUSTER_WF_COLD __attribute__((unused))
+static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
+{
+    return wf_engine_init_ex(eng, slab_bytes, 0u);
 }
 
 BUSTER_WF_COLD __attribute__((unused))
@@ -260,31 +401,20 @@ static void wf_engine_destroy(WfEngine* eng)
         }
         eng->pp_sys_dirs_inited = false;
     }
-    if (eng->src_arena != NULL)
+    if (eng->src_arena_raw != NULL)
     {
-        (void)munmap(eng->src_arena, eng->src_arena_cap);
+        (void)munmap(eng->src_arena_raw, eng->src_arena_map_sz);
+        eng->src_arena_raw = NULL;
         eng->src_arena = NULL;
         eng->src = NULL;
         eng->src_mapped_len = 0u;
     }
-    if (eng->inl_defs != NULL)
-    {
-        (void)munmap(eng->inl_defs, (size_t)eng->inl_def_cap * sizeof(WfDeferredInline));
-        eng->inl_defs = NULL;
-    }
-    if (eng->inl_param_ids != NULL)
-    {
-        (void)munmap(eng->inl_param_ids, (size_t)eng->inl_param_cap * 2u * sizeof(uint32_t));
-        eng->inl_param_ids = NULL;
-        eng->inl_param_types = NULL;
-    }
-    if (eng->inl_data != NULL)
-    {
-        (void)munmap(eng->inl_data, (size_t)eng->inl_tok_cap * 6u);
-        eng->inl_kind = NULL;
-        eng->inl_len = NULL;
-        eng->inl_data = NULL;
-    }
+    eng->inl_defs = NULL;
+    eng->inl_param_ids = NULL;
+    eng->inl_param_types = NULL;
+    eng->inl_data = NULL;
+    eng->inl_kind = NULL;
+    eng->inl_len = NULL;
     if (eng->hdr_pool != NULL)
     {
         (void)munmap(eng->hdr_pool, sizeof(WfHdrReplayPool));
@@ -297,6 +427,7 @@ static void wf_engine_destroy(WfEngine* eng)
         eng->fn_sig_ext_used = 0u;
         eng->fn_sig_ext_cap = 0u;
     }
+    wf_slab_destroy(&eng->work_slab);
     wf_slab_destroy(&eng->slab);
     wf_slab_destroy(&eng->hot_slab);
 }
@@ -339,6 +470,8 @@ static void wf_predef_snap_capture_cold(WfEngine* eng, uint64_t cfg_hash)
 {
     WfPredefSnap* const snap = eng->predef_snap;
     if (snap == NULL) return;
+    if (eng->l2_lazy_baked) wf_materialize_baked_l2_cold(eng);
+    if (eng->pp_baked_lazy) wf_materialize_baked_pp_cold(eng);
     if (eng->ident_count + 1u >= BUSTER_WF_PSNAP_MAX_IDENTS ||
         eng->macro_count + 1u >= BUSTER_WF_PSNAP_MAX_MACROS ||
         eng->l2_dirty_count > BUSTER_WF_PSNAP_MAX_L2 ||
@@ -440,6 +573,8 @@ BUSTER_WF_COLD
 static void wf_engine_reset_warm(WfEngine* eng)
 {
     eng->warm_reset_count += 1u;
+    eng->l2_lazy_baked = false;
+    eng->pp_baked_lazy = false;
     eng->hdr_rec_active = false;
     eng->hdr_rec = NULL;
     eng->hdr_replay_var = NULL;
@@ -722,101 +857,96 @@ static void wf_unmap_source(WfEngine* eng)
 #endif
 
 BUSTER_WF_COLD
-static bool wf_read_source_into_slab(WfEngine* eng, const char* path)
+static bool wf_read_source_fd_into_slab(WfEngine* eng, const char* path, int fd, uint64_t sz)
 {
     const uint32_t prev_stg = wf_perf_push(eng, WF_STG_READ);
     bool ok = false;
     if (eng->src_arena == NULL)
     {
+        if (fd >= 0) (void)close(fd);
         wf_perf_pop(eng, prev_stg);
         return false;
     }
     wf_unmap_source(eng);
-    const int fd = open(path, O_RDONLY);
     if (fd >= 0)
     {
-        struct stat st;
-        if (fstat(fd, &st) == 0 && st.st_size >= 0)
+        const uint64_t map_len = (sz + 4095u) & ~UINT64_C(4095);
+        if (map_len + 8192u <= (uint64_t)BUSTER_WF_VFS_ARENA_BASE)
         {
-            const uint64_t sz = (uint64_t)st.st_size;
-            const uint64_t map_len = (sz + 4095u) & ~UINT64_C(4095);
-            if (map_len + 8192u <= (uint64_t)BUSTER_WF_VFS_ARENA_BASE)
-            {
 #if BUSTER_WF_USE_MMAP != 0
-                if (sz >= 65536u)
-                {
-                    const int mflags = MAP_PRIVATE | MAP_FIXED
+            if (sz >= 65536u)
+            {
+                const int mflags = MAP_PRIVATE | MAP_FIXED
 #if BUSTER_WF_USE_MMAP == 2
-                                       | MAP_POPULATE
+                                   | MAP_POPULATE
 #endif
-                        ;
-                    void* const m = mmap(eng->src_arena, sz, PROT_READ, mflags, fd, 0);
-                    if (m != MAP_FAILED)
-                    {
-                        // Ensure 256 zero pad bytes past sz (kernel zeroes [sz, map_len); zero start of next page too!).
-                        memset(eng->src_arena + map_len, 0, BUSTER_WF_SRC_PAD);
-                        eng->src = eng->src_arena;
-                        eng->src_len = sz;
-                        eng->src_mapped_len = map_len;
-                        eng->src_arena_used = (uint32_t)(map_len + 4096u);
-                        ok = true;
-                    }
-                }
-                else if (sz == 0u)
+                    ;
+                void* const m = mmap(eng->src_arena, sz, PROT_READ, mflags, fd, 0);
+                if (m != MAP_FAILED)
                 {
-                    memset(eng->src_arena, 0, BUSTER_WF_SRC_PAD);
+                    // Ensure 256 zero pad bytes past sz (kernel zeroes [sz, map_len); zero start of next page too!).
+                    memset(eng->src_arena + map_len, 0, BUSTER_WF_SRC_PAD);
                     eng->src = eng->src_arena;
-                    eng->src_len = 0u;
-                    eng->src_mapped_len = 0u;
-                    eng->src_arena_used = 4096u;
+                    eng->src_len = sz;
+                    eng->src_mapped_len = map_len;
+                    eng->src_arena_used = (uint32_t)(map_len + 4096u);
                     ok = true;
                 }
+            }
+            else if (sz == 0u)
+            {
+                memset(eng->src_arena, 0, BUSTER_WF_SRC_PAD);
+                eng->src = eng->src_arena;
+                eng->src_len = 0u;
+                eng->src_mapped_len = 0u;
+                eng->src_arena_used = 4096u;
+                ok = true;
+            }
 #endif
-                if (!ok)
+            if (!ok)
+            {
+                uint64_t got = 0u;
+                ok = true;
+                while (got < sz)
                 {
-                    uint64_t got = 0u;
-                    ok = true;
-                    while (got < sz)
+                    const ssize_t r = read(fd, eng->src_arena + got, (size_t)(sz - got));
+                    if (r <= 0)
                     {
-                        const ssize_t r = read(fd, eng->src_arena + got, (size_t)(sz - got));
-                        if (r <= 0)
-                        {
-                            ok = false;
-                            break;
-                        }
-                        got += (uint64_t)r;
+                        ok = false;
+                        break;
                     }
-                    if (ok)
-                    {
-                        memset(eng->src_arena + sz, 0, BUSTER_WF_SRC_PAD);
-                        eng->src = eng->src_arena;
-                        eng->src_len = sz;
-                        eng->src_mapped_len = 0u;
-                        eng->src_arena_used = (uint32_t)(map_len + 4096u);
-                    }
+                    got += (uint64_t)r;
                 }
                 if (ok)
                 {
-                    eng->cur_src_start = 0u;
-                    eng->cur_src_end = (uint32_t)sz;
-                    eng->inc_depth = 0u;
-                    const uint32_t plen = (uint32_t)strlen(path);
-                    const uint32_t poff = wf_src_arena_copy_str_cold(eng, (const uint8_t*)path, plen);
-                    WfIncFrame* const f0 = &eng->inc_stack[0];
-                    memset(f0, 0, sizeof(*f0));
-                    f0->src_start = 0u;
-                    f0->src_end = (uint32_t)sz;
-                    f0->saved_pos = 0u;
-                    f0->line_off = 0u;
-                    f0->line_num = 1;
-                    f0->dir_idx = UINT32_MAX;
-                    f0->file_path_off = poff;
-                    f0->file_path_len = plen;
-                    f0->virt_file_off = poff;
-                    f0->virt_file_len = plen;
-                    f0->if_depth_base = 0u;
-                    f0->hdr_idx = -1;
+                    memset(eng->src_arena + sz, 0, BUSTER_WF_SRC_PAD);
+                    eng->src = eng->src_arena;
+                    eng->src_len = sz;
+                    eng->src_mapped_len = 0u;
+                    eng->src_arena_used = (uint32_t)(map_len + 4096u);
                 }
+            }
+            if (ok)
+            {
+                eng->cur_src_start = 0u;
+                eng->cur_src_end = (uint32_t)sz;
+                eng->inc_depth = 0u;
+                const uint32_t plen = (uint32_t)strlen(path);
+                const uint32_t poff = wf_src_arena_copy_str_cold(eng, (const uint8_t*)path, plen);
+                WfIncFrame* const f0 = &eng->inc_stack[0];
+                memset(f0, 0, sizeof(*f0));
+                f0->src_start = 0u;
+                f0->src_end = (uint32_t)sz;
+                f0->saved_pos = 0u;
+                f0->line_off = 0u;
+                f0->line_num = 1;
+                f0->dir_idx = UINT32_MAX;
+                f0->file_path_off = poff;
+                f0->file_path_len = plen;
+                f0->virt_file_off = poff;
+                f0->virt_file_len = plen;
+                f0->if_depth_base = 0u;
+                f0->hdr_idx = -1;
             }
         }
         (void)close(fd);
@@ -827,6 +957,66 @@ static bool wf_read_source_into_slab(WfEngine* eng, const char* path)
     }
     wf_perf_pop(eng, prev_stg);
     return ok;
+}
+
+BUSTER_WF_COLD __attribute__((unused))
+static bool wf_load_source_buf_into_slab(WfEngine* eng, const char* path, const uint8_t* buf, uint64_t sz)
+{
+    const uint32_t prev_stg = wf_perf_push(eng, WF_STG_READ);
+    bool ok = false;
+    if (eng->src_arena != NULL)
+    {
+        wf_unmap_source(eng);
+        const uint64_t map_len = (sz + 4095u) & ~UINT64_C(4095);
+        if (map_len + 8192u <= (uint64_t)BUSTER_WF_VFS_ARENA_BASE)
+        {
+            if (sz > 0u) memcpy(eng->src_arena, buf, (size_t)sz);
+            memset(eng->src_arena + sz, 0, BUSTER_WF_SRC_PAD);
+            eng->src = eng->src_arena;
+            eng->src_len = sz;
+            eng->src_mapped_len = 0u;
+            eng->src_arena_used = (uint32_t)(map_len + 4096u);
+            eng->cur_src_start = 0u;
+            eng->cur_src_end = (uint32_t)sz;
+            eng->inc_depth = 0u;
+            const uint32_t plen = (uint32_t)strlen(path);
+            const uint32_t poff = wf_src_arena_copy_str_cold(eng, (const uint8_t*)path, plen);
+            WfIncFrame* const f0 = &eng->inc_stack[0];
+            memset(f0, 0, sizeof(*f0));
+            f0->src_start = 0u;
+            f0->src_end = (uint32_t)sz;
+            f0->saved_pos = 0u;
+            f0->line_off = 0u;
+            f0->line_num = 1;
+            f0->dir_idx = UINT32_MAX;
+            f0->file_path_off = poff;
+            f0->file_path_len = plen;
+            f0->virt_file_off = poff;
+            f0->virt_file_len = plen;
+            f0->if_depth_base = 0u;
+            f0->hdr_idx = -1;
+            ok = true;
+        }
+    }
+    wf_perf_pop(eng, prev_stg);
+    return ok;
+}
+
+BUSTER_WF_COLD
+static bool wf_read_source_into_slab(WfEngine* eng, const char* path)
+{
+    const int fd = open(path, O_RDONLY);
+    if (fd >= 0)
+    {
+        struct stat st;
+        if (fstat(fd, &st) == 0 && st.st_size >= 0)
+        {
+            return wf_read_source_fd_into_slab(eng, path, fd, (uint64_t)st.st_size);
+        }
+        (void)close(fd);
+    }
+    if (eng->fail_reason == NULL) eng->fail_reason = "cannot open or read source file";
+    return false;
 }
 
 BUSTER_WF_COLD
@@ -881,9 +1071,12 @@ static void wf_prepare_unit_cold(WfEngine* eng)
         }
         if (vh != eng->vfs_inc_hash)
         {
-            eng->vfs_count = 0u;
-            eng->vfs_used = 0u;
-            memset(eng->vfs_ht, 0, (size_t)BUSTER_WF_VFS_HT_SIZE * sizeof(uint16_t));
+            if (eng->vfs_count != 0u)
+            {
+                eng->vfs_count = 0u;
+                eng->vfs_used = 0u;
+                memset(eng->vfs_ht, 0, (size_t)BUSTER_WF_VFS_HT_SIZE * sizeof(uint16_t));
+            }
             eng->vfs_inc_hash = vh;
             wf_hdr_pool_reset_cold(eng);
             if (eng->predef_snap != NULL && eng->predef_snap->valid)
@@ -931,6 +1124,10 @@ static void wf_prepare_unit_cold(WfEngine* eng)
         eng->rec->cur_f64_base = eng->rec->f64_count;
     }
 #endif
+    if (eng->cli_include_count != 0u && eng->pp_baked_lazy)
+    {
+        wf_materialize_baked_pp_cold(eng);
+    }
     for (int32_t ci = (int32_t)eng->cli_include_count - 1; ci >= 0; ci -= 1)
     {
         char resolved[1024];

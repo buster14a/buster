@@ -982,9 +982,42 @@ static int wf_dump_baked_predefs_cold(const char* out_path)
     fprintf(fp, "\n};\n");
 
     fprintf(fp, "static const uint16_t wf_baked_l2_idx[%u] = {", eng.l2_dirty_count);
+    uint64_t l2_bmp[BUSTER_WF_L2_SETS / 64u];
+    uint16_t l2_ht_key[1024];
+    uint16_t l2_ht_val[1024];
+    memset(l2_bmp, 0, sizeof(l2_bmp));
+    for (uint32_t k = 0u; k < 1024u; k += 1u)
+    {
+        l2_ht_key[k] = 0xffffu;
+        l2_ht_val[k] = 0u;
+    }
     for (uint32_t i = 0u; i < eng.l2_dirty_count; i += 1u)
     {
-        fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", eng.l2_dirty_sets[i]);
+        const uint16_t si = eng.l2_dirty_sets[i];
+        fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", si);
+        l2_bmp[si >> 6] |= UINT64_C(1) << (si & 63u);
+        uint32_t slot = ((uint32_t)si * UINT32_C(2654435761)) >> 22;
+        while (l2_ht_key[slot] != 0xffffu) slot = (slot + 1u) & 1023u;
+        l2_ht_key[slot] = si;
+        l2_ht_val[slot] = (uint16_t)i;
+    }
+    fprintf(fp, "\n};\n");
+    fprintf(fp, "static const uint64_t wf_baked_l2_bmp[%u] = {", BUSTER_WF_L2_SETS / 64u);
+    for (uint32_t i = 0u; i < BUSTER_WF_L2_SETS / 64u; i += 1u)
+    {
+        fprintf(fp, "%sUINT64_C(0x%016llx),", (i & 3u) == 0u ? "\n    " : " ", (unsigned long long)l2_bmp[i]);
+    }
+    fprintf(fp, "\n};\n");
+    fprintf(fp, "static const uint16_t wf_baked_l2_ht_key[1024] = {");
+    for (uint32_t i = 0u; i < 1024u; i += 1u)
+    {
+        fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", l2_ht_key[i]);
+    }
+    fprintf(fp, "\n};\n");
+    fprintf(fp, "static const uint16_t wf_baked_l2_ht_val[1024] = {");
+    for (uint32_t i = 0u; i < 1024u; i += 1u)
+    {
+        fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", l2_ht_val[i]);
     }
     fprintf(fp, "\n};\n");
     fprintf(fp, "static const uint64_t wf_baked_l2_raw[%u] __attribute__((aligned(64))) = {", eng.l2_dirty_count * 8u);

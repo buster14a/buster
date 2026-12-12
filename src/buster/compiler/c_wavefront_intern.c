@@ -420,6 +420,36 @@ static void wf_caches_install_baked(WfEngine* eng, const uint8_t* p, uint32_t le
     }
 }
 
+#ifndef BUSTER_WF_NO_BAKED_PREDEFS
+BUSTER_WF_COLD
+static const WfL2Set* wf_l2_lookup_baked_set_cold(uint32_t set_idx)
+{
+    uint32_t slot = (set_idx * UINT32_C(2654435761)) >> 22;
+    for (;;)
+    {
+        const uint16_t k = wf_baked_l2_ht_key[slot];
+        if (k == (uint16_t)set_idx)
+        {
+            return (const WfL2Set*)(const void*)(wf_baked_l2_raw + (size_t)wf_baked_l2_ht_val[slot] * 8u);
+        }
+        if (k == 0xffffu) return NULL;
+        slot = (slot + 1u) & 1023u;
+    }
+}
+
+BUSTER_WF_COLD
+static void wf_l2_load_baked_set_cold(WfEngine* eng, uint32_t set_idx)
+{
+    const WfL2Set* const bset = wf_l2_lookup_baked_set_cold(set_idx);
+    if (bset != NULL)
+    {
+        memcpy(eng->l2_idents + set_idx, bset, sizeof(WfL2Set));
+        if (eng->l2_dirty_count < 4096u) eng->l2_dirty_sets[eng->l2_dirty_count++] = (uint16_t)set_idx;
+        else eng->l2_dirty_count = 4097u;
+    }
+}
+#endif
+
 // Lean 8-way AVX2 L2 probe & insert (preserve_most cold long-ident helpers -> zero hot spills!); mode: 0=raw id, 1=baked.
 BUSTER_WF_WARM_FE
 static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, uint32_t len, uint32_t hash, uint32_t mode)
@@ -435,6 +465,13 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
     for (uint32_t probe = 0u; probe < BUSTER_WF_L2_SETS && found_id == 0u; probe += 1u)
     {
         WfL2Set* const set = l2_base + set_idx;
+#ifndef BUSTER_WF_NO_BAKED_PREDEFS
+        if (__builtin_expect(eng->l2_lazy_baked && set->hash[0] == 0u &&
+                             (((wf_baked_l2_bmp[set_idx >> 6] >> (set_idx & 63u)) & 1u) != 0u), 0))
+        {
+            wf_l2_load_baked_set_cold(eng, set_idx);
+        }
+#endif
         const __m256i h8 = _mm256_load_si256((const __m256i*)set->hash);
         uint32_t eq = (uint32_t)_mm256_cmpeq_epi32_mask(h8, vhash);
         while (eq != 0u)
@@ -548,7 +585,15 @@ static uint32_t wf_lookup_ident_ro_hash(const WfEngine* restrict eng, const uint
     uint32_t found_id = 0u;
     for (uint32_t probe = 0u; probe < BUSTER_WF_L2_SETS && found_id == 0u; probe += 1u)
     {
-        const WfL2Set* const set = l2_base + set_idx;
+        const WfL2Set* set = l2_base + set_idx;
+#ifndef BUSTER_WF_NO_BAKED_PREDEFS
+        if (__builtin_expect(eng->l2_lazy_baked && set->hash[0] == 0u &&
+                             (((wf_baked_l2_bmp[set_idx >> 6] >> (set_idx & 63u)) & 1u) != 0u), 0))
+        {
+            const WfL2Set* const bset = wf_l2_lookup_baked_set_cold(set_idx);
+            if (bset != NULL) set = bset;
+        }
+#endif
         const __m256i h8 = _mm256_load_si256((const __m256i*)set->hash);
         uint32_t eq = (uint32_t)_mm256_cmpeq_epi32_mask(h8, vhash);
         while (eq != 0u)
@@ -592,6 +637,7 @@ static inline uint64_t wf_hash_bytes64(const uint8_t* p, uint32_t len)
 BUSTER_WF_WARM_FE
 static bool wf_is_macro_defined(WfEngine* eng, const uint8_t* name, uint32_t name_len)
 {
+    if (__builtin_expect(eng->pp_baked_lazy, 0)) wf_materialize_baked_pp_cold(eng);
     bool res = false;
     uint32_t hash = 0u;
     if (name_len > 0u)
@@ -618,6 +664,7 @@ static bool wf_is_macro_defined(WfEngine* eng, const uint8_t* name, uint32_t nam
 BUSTER_WF_WARM_FE
 static bool wf_try_get_macro_int_exact(WfEngine* eng, const uint8_t* name, uint32_t name_len, int64_t* out_val)
 {
+    if (__builtin_expect(eng->pp_baked_lazy, 0)) wf_materialize_baked_pp_cold(eng);
     if (name_len == 0u) return false;
     if (!eng->has_defines)
     {

@@ -1285,6 +1285,7 @@ static void wf_census_dir_line_cold(WfEngine* eng, const uint8_t* src, uint64_t 
 BUSTER_WF_PRESERVE_WARM_FE
 static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
 {
+    if (__builtin_expect(eng->pp_baked_lazy, 0)) wf_materialize_baked_pp_cold(eng);
     const uint8_t* const src = eng->src;
     for (;;)
     {

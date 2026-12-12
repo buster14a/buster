@@ -11263,6 +11263,9 @@ static bool wf_defer_static_inline_cold(
             if (tm != MAP_FAILED) (void)munmap(tm, (size_t)tcap * 6u);
             return false;
         }
+        (void)madvise(dm, (size_t)dcap * sizeof(WfDeferredInline), MADV_NOHUGEPAGE);
+        (void)madvise(pm, (size_t)pcap * 2u * sizeof(uint32_t), MADV_NOHUGEPAGE);
+        (void)madvise(tm, (size_t)tcap * 6u, MADV_NOHUGEPAGE);
         eng->inl_defs = dm;
         eng->inl_def_cap = dcap;
         eng->inl_param_ids = (uint32_t*)pm;
