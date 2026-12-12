@@ -354,6 +354,7 @@ static bool tape_cc_init_tables(TapeCC* cc, Tape* tape, TapeArena* arena, const 
         cc->text_limit = cc->text + compiled->sections[TAPE_SECTION_TEXT].capacity - BUSTER_TAPE_TEXT_MARGIN;
         cc->statement_limit = (uintptr_t)cc->text_limit;
         cc->vtop = cc->values;
+        cc->target_unit = 0;
         cc->argument_limit = cc->values + BUSTER_TAPE_VALUE_STACK - 8u;
         cc->otop = cc->ops;
         cc->ops[0] = (TapeOp){ .kind = TAPE_OP_BASE, .prec = 0 };
