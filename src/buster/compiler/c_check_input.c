@@ -14790,7 +14790,7 @@ static void check_input_target_gate(CheckInputReader* reader, uint32_t name, Typ
                 }
             }
         }
-        if (reader->output->emit_code && reader->output->no_sse2 && result != 0)
+        if (reader->output->emit_code && reader->output->no_sse2 && !reader->output->no_x87 && result != 0)
         {
             const TypeId bare = type_unqualified(type_strip_aligned(types, result));
             const TypeId element = type_kind(types, bare) == BUSTER_TYPE_KIND_VECTOR || type_kind(types, bare) == BUSTER_TYPE_KIND_EXT_VECTOR ?
