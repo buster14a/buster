@@ -7936,6 +7936,14 @@
         .loud = true,
     },
     {
+
+        .name = "__auto_type and typeof of an expression in a statement expression after an attribute, _Alignas, qualifiers, storage and __extension__, several declarators deducing one type (#4622)",
+        .argument = 5,
+        .expected = 312600,
+        .source_path = "tests/tape/typeof/statement-leads.c",
+        .loud = true,
+    },
+    {
         .name = "declarations' array sizes the folder leaves to the expression's engine: _Generic, declarators, strings, functions (#4244)",
         .argument = 5,
         .expected = 1009483,
@@ -7972,6 +7980,20 @@
         .argument = 5,
         .expected = 609,
         .source_path = "tests/tape/variable-length-arrays/type-names.c",
+        .loud = true,
+    },
+    {
+        .name = "__builtin_alloca: odd sizes 16-aligned, a loop's pile up, a block's usable past it, a goto past and out, stack arguments never overwriting one, sizeof unevaluated (#4253)",
+        .argument = 5,
+        .expected = INT64_C(5753322474448845927),
+        .source_path = "tests/tape/library-builtins/alloca.c",
+        .loud = true,
+    },
+    {
+        .name = "__builtin_alloca_with_align and the uninitialized allocas: addresses rounded up to the alignment in bits past 16 bytes, as clang and the full pipeline round them (#4253)",
+        .argument = 5,
+        .expected = INT64_C(2981928978354690235),
+        .source_path = "tests/tape/library-builtins/alloca-align.c",
         .loud = true,
     },
     {

@@ -16,6 +16,10 @@
 //     through a slot holding its address (TAPE_VALUE_IND_SLOT), as an over-aligned local's is;
 //   - the stack pointer before a block's first one is kept in a slot of the block, and given back where control leaves
 //     the block: its `}`, and a break or continue out of it. A return's `leave` gives everything back.
+// __builtin_alloca's room is made here too (tape_cc_builtin_alloca, #4253), and its addresses patched with
+// the variable arrays' at the function's end; unlike a variable array's it is not given back at a block's
+// end, only at the function's, and one made in a variable array's scope leaves (that scope's restore would
+// give it back early).
 // Once a function has one, every statement to its end comes here first, as for a cleanup (TapeCC.statement_limit): a
 // goto must have the same arrays in scope as its label, and a case label in one's scope, labels as values and computed
 // gotos leave the path (clang refuses a jump into one's scope; one out of it would give the stack back). A size in a
@@ -32,6 +36,7 @@
 #define BUSTER_TAPE_VLA_SCOPES 64u
 #define BUSTER_TAPE_VLA_FIXUPS 1024u
 #define BUSTER_TAPE_VLA_JUMPS 256u
+#define BUSTER_TAPE_ALLOCA_FIXUPS 256u
 
 typedef struct TapeVlaScope TapeVlaScope;
 struct TapeVlaScope
@@ -61,9 +66,11 @@ struct TapeVlas
     uint32_t labels_before;    // the function's labels when its first came (TapeCC.label_count)
     uint32_t label_count;      // the labels since
     uint32_t goto_count;       // the gotos since that came before their labels
-    uint32_t pad;
+    uint32_t alloca_fixup_count;   // __builtin_allocas whose address displacement waits for the outgoing arguments
     TapeVlaScope scopes[BUSTER_TAPE_VLA_SCOPES];
     uint32_t fixups[BUSTER_TAPE_VLA_FIXUPS];
+    uint32_t alloca_fixups[BUSTER_TAPE_ALLOCA_FIXUPS];
+    uint32_t alloca_addends[BUSTER_TAPE_ALLOCA_FIXUPS];
     TapeVlaJump labels[BUSTER_TAPE_VLA_JUMPS];
     TapeVlaJump gotos[BUSTER_TAPE_VLA_JUMPS];
 };
@@ -285,6 +292,101 @@ static __attribute__((noinline, cold)) void tape_cc_vla_local(TapeCC* cc, uint32
         tape_dwarf_local(cc, name, type == declarator->type || (declarator->dtype & BUSTER_TAPE_DTYPE_SUGAR) != 0 ? declarator->dtype : type, declarator->place, &cc->bindings[name]);
 #endif
     }
+}
+
+// __builtin_alloca and its kin (#4253): room below the stack pointer, the size evaluated once and rounded
+// up to 16, freed at the function's exit (its `leave`): allocations in a loop pile up, and one in a block
+// is usable past it, as clang -O0's dynamic alloca (measured: every odd size's address 16-aligned, each
+// next 10-byte one 16 below the last). The room is made as a variable length array's is (tape_cc_vla_local),
+// the address past the outgoing arguments' room (patched at the function's end, tape_cc_vla_patch, whose
+// table this shares): `size += 15 + (alignment - 1 past 16); size &= -16; rsp -= size`, then the address
+// rounded up to an alignment past 16 as the full pipeline rounds it. Where clang errors the unit leaves: an
+// alignment that isn't an integer constant expression's power of two in [8, 524288] bits (64 KiB in bytes
+// bounds the lea's displacement), a size that isn't an
+// integer, a constant expression's. So does an alloca in a scope a variable length array's restore frees
+// (its block's end would give the room back; one made before that scope's first array keeps it, the scope's
+// mark being below it), under -fstack-clash-protection (which probes a variable array's room a page at a
+// time; this room isn't probed), and in a musttail call's arguments (the tail epilogue's `leave` would free
+// it before the callee runs). In code that isn't kept (cc->dead: sizeof's operand, a hint's) no room is
+// made and no fixup kept, as no other code there is kept.
+static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_alloca(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc, uint32_t ice)
+{
+    TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
+    const bool aligned = id == CBUILTIN_ALLOCA_WITH_ALIGN || id == CBUILTIN_ALLOCA_WITH_ALIGN_UNINITIALIZED;
+    const uint32_t cls = argc != 0u ? tape_cc_decay(cc, args) : TAPE_CLASS_VOID;
+    uint32_t align = 16u;
+    bool constant_align = false;
+    if (aligned && argc == 2u && (ice & 2u) != 0 && args[1].kind == TAPE_VALUE_IMM)
+    {
+        // (The alignment is in bits, as clang's and the full pipeline's are: 64 bits is 8 bytes, and their
+        // addresses past 16 bytes are rounded up to it, measured at 512, 1024 and 4096 bits alike.)
+        const int64_t value = args[1].imm;
+        constant_align = value >= 8 && value <= 524288 && (value & (value - 1)) == 0;
+        align = constant_align ? (uint32_t)(value / 8) : align;
+    }
+    if (argc != (aligned ? 2u : 1u) || (aligned && !constant_align) || !tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER))
+    {
+        tape_cc_bail(cc, "an __builtin_alloca whose size or alignment the path doesn't take (clang's diagnostics)");
+    }
+    else if (cc->constant != 0)
+    {
+        tape_cc_bail(cc, "an __builtin_alloca in a constant expression (clang's error)");
+    }
+    else if (cc->musttail != 0)
+    {
+        tape_cc_bail(cc, "an __builtin_alloca in a musttail call's arguments");
+    }
+    else if (cc->stack_clash)
+    {
+        tape_cc_bail(cc, "an __builtin_alloca under -fstack-clash-protection");
+    }
+    else if (cc->vlas != NULL && cc->vlas->count != 0)
+    {
+        tape_cc_bail(cc, "an __builtin_alloca in a variable length array's scope");
+    }
+    if (cc->bail == NULL)
+    {
+        if (args->kind == TAPE_VALUE_FLAGS)
+        {
+            tape_cc_flags_to_reg(cc, args);
+        }
+        tape_cc_convert(cc, args, cls, BUSTER_TAPE_T_ULONG);
+        tape_cc_arith_reg(cc, args, TAPE_CLASS_U64, TAPE_CLASS_U64);
+        const uint32_t reg = args->reg;
+        args[0].kind = TAPE_VALUE_VOID;
+        if (cc->dead == 0)
+        {
+            TapeVlas* const state = tape_cc_vlas(cc);
+            if (state != NULL && state->alloca_fixup_count >= BUSTER_TAPE_ALLOCA_FIXUPS)
+            {
+                tape_cc_bail(cc, "more __builtin_allocas in a function than the path keeps");
+            }
+            else if (state != NULL)
+            {
+                // (A stack protector guards a function with room of a size known only when it runs, as a variable
+                // length array's does.)
+                cc->guard = cc->guard | (cc->stack_protector != 0);
+                tape_x_alu_ri(cc, TAPE_ALU_ADD, reg, (int32_t)(15u + (align > 16u ? align - 1u : 0u)), true);
+                tape_x_alu_ri(cc, TAPE_ALU_AND, reg, -16, true);
+                tape_x_rr(cc, 0x29 | BUSTER_TAPE_X_W, reg, TAPE_RSP);
+                // lea reg, [rsp + disp32] (patched with the outgoing arguments' room at the function's end)
+                tape_x_byte(cc, (uint8_t)(0x48u | ((reg >> 3) << 2)));
+                tape_x_byte(cc, 0x8d);
+                tape_x_byte(cc, (uint8_t)(0x80u | ((reg & 7u) << 3) | 4u));
+                tape_x_byte(cc, 0x24);
+                state->alloca_fixups[state->alloca_fixup_count] = tape_cc_here(cc);
+                state->alloca_addends[state->alloca_fixup_count] = align > 16u ? align - 1u : 0u;
+                state->alloca_fixup_count += 1;
+                tape_x_imm32(cc, 0);
+                if (align > 16u)
+                {
+                    tape_x_alu_ri(cc, TAPE_ALU_AND, reg, -(int32_t)align, true);
+                }
+            }
+        }
+        result = (TapeValue){ .type = tape_cc_pointer_to(cc, BUSTER_TAPE_T_VOID), .kind = TAPE_VALUE_REG, .reg = (uint8_t)reg };
+    }
+    return result;
 }
 
 // A parameter's outermost array suffix whose size is no constant (TapeCC.array_suffix 2), from tape_cc_const_defer: the
@@ -790,6 +892,14 @@ static __attribute__((noinline, cold)) void tape_cc_vla_patch(TapeCC* cc)
     {
         memcpy(cc->text + state->fixups[i], &cc->out_args_max, 4);
     }
+    // An __builtin_alloca's address is the stack pointer after its room plus the outgoing arguments' room, plus
+    // its alignment's less one where the address is rounded up to it (c_tape_builtins.c).
+    for (uint32_t i = 0; i < state->alloca_fixup_count; i += 1)
+    {
+        const uint32_t displacement = cc->out_args_max + state->alloca_addends[i];
+        memcpy(cc->text + state->alloca_fixups[i], &displacement, 4);
+    }
+    state->alloca_fixup_count = 0;
     // A label's address may be jumped to from anywhere: not with variable arrays.
     if (state->active && (cc->label_addresses || cc->computed_gotos))
     {

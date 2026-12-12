@@ -50,8 +50,15 @@ static bool foreign_versions_test_build(const char* directory, ForeignTestTally*
         { "int helper(void);\nint foo(void) { return helper(); }\nint bar(void) { return 61; }\n", "", "libHelper.so", "", "libfv_helper.so" },
         // libP.so by its soname's file, off the line, where GNU ld's DT_NEEDED search finds it through -rpath (#4325).
         { "int foo(void) { return 19; }\n", "", "libP.so", "", "fv_search/libP.so" },
+        // A searched library's on-line as-needed provider, and the same library found by the search (#4952).
+        { "int bar(void) { return 29; }\n", "", "libP2.so", "", "libfv_p2.so" },
+        { "int bar(void) { return 29; }\n", "", "libP2.so", "", "fv_search/libP2.so" },
+        { "int bar(void);\nint midfoo(void) { return bar(); }\n", "", "libMid.so", "libfv_p2.so", "fv_search/libMid.so" },
+        { "int midfoo(void);\nint a_func(void) { return midfoo(); }\n", "", "libTop.so", "fv_search/libMid.so", "libfv_top.so" },
+        // A libP.so without foo, for the -rpath-link-before--rpath cases (#4958).
+        { "int fv_other(void) { return 1; }\n", "", "libP.so", "", "fv_search_bad/libP.so" },
     };
-    static const char* const directories[] = { "fv_old", "fv_v1only", "fv_v2only", "fv_c", "fv_search" };
+    static const char* const directories[] = { "fv_old", "fv_v1only", "fv_v2only", "fv_c", "fv_search", "fv_search_bad" };
     ForeignTestPath path;
     ForeignTestPath output;
     ForeignTestPath errors;
@@ -237,6 +244,8 @@ static void foreign_versions_test_unversioned(const char* directory, Arena* aren
         bool unchecked;
         // -rpath's directory under the test's, or 0 for none (ForeignCommand.runpath).
         const char* runpath;
+        // -rpath-link's directory under the test's, or 0 for none (ForeignCommand.rpath_link).
+        const char* rpath_link;
         ForeignError error;
         uint32_t library;
         const char* reference;
@@ -319,11 +328,50 @@ static void foreign_versions_test_unversioned(const char* directory, Arena* aren
             .needed = "1",
         },
         {
+            .name = "a DT_NEEDED dependency the search finds through -rpath-link provides the reference (#4958)",
+            .libraries = { "libfv_needed.so" },
+            .rpath_link = "fv_search",
+            .needed = "1",
+        },
+        {
+            .name = "-rpath-link's foo-less copy taken first leaves the reference an error (#4958)",
+            .libraries = { "libfv_needed.so" },
+            .runpath = "fv_search",
+            .rpath_link = "fv_search_bad",
+            .error = FOREIGN_ERROR_LIBRARY_UNDEFINED,
+            .reference = "foo",
+        },
+        {
+            .name = "-rpath-link's provider found before -rpath's foo-less copy: linked (#4958)",
+            .libraries = { "libfv_needed.so" },
+            .runpath = "fv_search_bad",
+            .rpath_link = "fv_search",
+            .needed = "1",
+        },
+        {
             .name = "a dependency the search finds leaves a name it lacks an error",
             .libraries = { "libfv_needed_two.so" },
             .runpath = "fv_search",
             .error = FOREIGN_ERROR_LIBRARY_UNDEFINED,
             .reference = "bar",
+        },
+        {
+            .name = "a searched library's reference to the on-line as-needed library it names: linked (#4952)",
+            .libraries = { "libfv_p2.so", "libfv_top.so" },
+            .runpath = "fv_search",
+            .needed = "01",
+        },
+        {
+            .name = "the same reference to a library the search finds by the same name: linked",
+            .libraries = { "libfv_top.so" },
+            .runpath = "fv_search",
+            .needed = "1",
+        },
+        {
+            .name = "a searched library no search finds leaves its referrer's reference an error",
+            .libraries = { "libfv_top.so" },
+            .error = FOREIGN_ERROR_LIBRARY_UNDEFINED,
+            .reference = "midfoo",
         },
         {
             .name = "a present DT_NEEDED dependency leaves an unrelated missing reference an error",
@@ -512,6 +560,8 @@ static void foreign_versions_test_unversioned(const char* directory, Arena* aren
         command.partition_records = BUSTER_FOREIGN_TEST_PARTITION_RECORDS;
         char* runpath = cases[k].runpath != 0 ? foreign_test_path(directory, cases[k].runpath, arena) : 0;
         command.runpath = runpath != 0 ? (String8){ .pointer = runpath, .length = strlen(runpath) } : (String8){ 0 };
+        char* rpath_link = cases[k].rpath_link != 0 ? foreign_test_path(directory, cases[k].rpath_link, arena) : 0;
+        command.rpath_link = rpath_link != 0 ? (String8){ .pointer = rpath_link, .length = strlen(rpath_link) } : (String8){ 0 };
         for (uint32_t path = 0; ready && path < 2; path += 1)
         {
             for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)

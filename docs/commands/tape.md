@@ -510,6 +510,8 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   `TAPE_KW_RESERVED`, is a hundred reserved words'), with const pointers and a function-pointer declarator (#4622; the
   read-ahead scan takes one before the name only, the declarator loops skip it only after `__auto_type` itself, and
   a non-pointer deduced type leaves).
+  `tests/tape/typeof/statement-leads.c` has a statement expression's `__auto_type` and `typeof` of an expression
+  after an attribute, `_Alignas`, qualifiers, storage and `__extension__`, several declarators among them (#4622).
   Six are `long double` (`c_tape_f80.c`): arithmetic with constants in
   every form (a zero, a one and a negative zero, which load differently, a
   subnormal, the largest, hexadecimal, folded ones and folded NaNs);
@@ -1428,7 +1430,7 @@ catalog number. A plain compile without one runs none of it:
   `-Wabsolute-value`, a memset's zero size and a const function's unused value: the library builtin's branch gives them
   X's name, so that a declared function's call runs the checks as it did (the compile's count of `sqlite3.c` didn't
   move). A later declaration of X leaves (two symbols would spell it: `tape_cc_library_builtin_declared`, by the
-  declarations' hook). These leave as undeclared names: `alloca` (the frame's room), the returns-twice functions and
+  declarations' hook). These leave as undeclared names: the returns-twice functions and
   `longjmp` (other builtins: `__builtin_setjmp`'s buffer is five words), and the comparisons (`strcmp`, `strncmp`,
   `memcmp`, `bcmp`, `wcscmp`, `wcsncmp`, `wmemcmp`), which clang folds where it reads both operands, a literal's or a
   const array's, to -1, 0 or 1, where the library's result is any value of its sign. So does a `__builtin_X` clang has
@@ -1439,6 +1441,17 @@ catalog number. A plain compile without one runs none of it:
   `__builtin_` spelling first): clang's "conflicting types", "definition of builtin function" or "cannot redeclare
   builtin function" (wider: a prototype clang finds the builtin's). `test-tape`'s
   `tape_test_library_builtins` runs `tests/tape/library-builtins/` by the driver, whose request has the prototypes.
+
+- **Alloca** (#4253): `__builtin_alloca` and its uninitialized and with_align forms make their room below the
+  stack pointer (`tape_cc_builtin_alloca`), the size evaluated once and rounded up to 16, the address past the
+  outgoing arguments' room (patched at the function's end in the variable arrays' table, `tape_cc_vla_patch`),
+  rounded up to an alignment past 16 bytes as clang and the full pipeline round it (the with_align alignment
+  is in bits: 512 bits is 64 bytes); freed at the function's exit, so a loop's pile up and a block's stays
+  usable past it, as clang -O0's dynamic alloca does. It leaves in a variable length array's scope (whose
+  restore would give the room back at the block's end), under `-fstack-clash-protection`, in a musttail call's
+  arguments and of an alignment that isn't a power of two constant in [8, 524288] bits; in code that isn't
+  kept no room is made. `tests/tape/library-builtins/alloca.c` runs the shapes and `alloca-align.c` the
+  alignments.
 
 - **Quiet comparisons** (#4253): `__builtin_isgreater`, `isgreaterequal`, `isless`, `islessequal`,
   `islessgreater` and `isunordered` of two floats or doubles (a float beside a double made a double): `ucomiss` or

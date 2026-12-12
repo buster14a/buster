@@ -256,6 +256,9 @@ struct ForeignCommand
     // With library_versions: -rpath's directories, joined by ':', where GNU ld's DT_NEEDED search looks
     // (foreign_search_offline, #4325); empty for none.
     String8 runpath;
+    // With library_versions: -rpath-link's directories, joined by ':', searched first for a DT_NEEDED name as
+    // GNU ld searches them (#4958); empty for none, an empty element the working directory.
+    String8 rpath_link;
 };
 
 // A file by its identity (st_dev and st_ino), or 0 and 0 for none.
@@ -6561,7 +6564,8 @@ __attribute__((cold, noinline)) static uint32_t foreign_library_searched(const F
 // of a library the program loads that no file on the line has (foreign_library_searched), loads the first file it
 // finds, adds its exports to the link and its DT_NEEDED names to the search, and refuses a reference of a loaded library,
 // one it found so included, that nothing then defines; a name it finds no file for is only warned about. It looks, in
-// order, in -rpath's directories (ForeignCommand.runpath); without them in LD_RUN_PATH's; in LD_LIBRARY_PATH's; in the
+// order, in -rpath-link's directories (ForeignCommand.rpath_link, #4958); in -rpath's (ForeignCommand.runpath);
+// without them in LD_RUN_PATH's; in LD_LIBRARY_PATH's; in the
 // DT_RUNPATH, or without one the DT_RPATH, of the library that names it; in /etc/ld.so.conf's; and in its linker
 // script's own SEARCH_DIRs (below), never -L's. $ORIGIN in any of them is the naming library's directory, and $LIB is
 // lib64. A file whose soname, or whose file, is an input's is that input, which adds nothing, as GNU ld's
@@ -6960,7 +6964,8 @@ __attribute__((cold, noinline)) static void foreign_search_offline(Foreign* fore
                     break;
                 }
             }
-            uint32_t found = foreign_search_list(foreign, search, foreign->command->runpath, origin, name, lane);
+            uint32_t found = foreign_search_list(foreign, search, foreign->command->rpath_link, origin, name, lane);
+            found = found == UINT32_MAX ? foreign_search_list(foreign, search, foreign->command->runpath, origin, name, lane) : found;
             found = found == UINT32_MAX && run_path != 0 ? foreign_search_list(foreign, search, foreign_string(run_path), origin, name, lane) : found;
             found = found == UINT32_MAX && library_path != 0 ? foreign_search_list(foreign, search, foreign_string(library_path), origin, name, lane) : found;
             found = found == UINT32_MAX ? foreign_search_list(foreign, search, by_versions->search_path, origin, name, lane) : found;
@@ -7055,6 +7060,39 @@ static void foreign_check_versions(Foreign* foreign, ForeignLane* lane)
     if (loaded != 0 && reached != 0 && checked)
     {
         foreign_search_offline(foreign, reached, lane);
+        // A library the search loaded names files too: an on-line library only it names is loaded beside the
+        // program, as GNU ld's search takes the file on the line for its DT_NEEDED entry, so its exports answer
+        // the searched libraries' references; the loaded closure then runs on through what it loads.
+        for (uint32_t s = 0; s < foreign->searched_count; s += 1)
+        {
+            const RuntimeLibraryVersions* versions = &foreign->searched[s].versions;
+            for (uint32_t d = 0; d < versions->dependency_count; d += 1)
+            {
+                const uint32_t m = foreign_library_searched(foreign, versions->dependencies[d]);
+                if (m != UINT32_MAX)
+                {
+                    loaded[m] = 1;
+                }
+            }
+        }
+        bool more_loaded = true;
+        while (more_loaded)
+        {
+            more_loaded = false;
+            for (uint32_t l = 0; l < foreign->library_count; l += 1)
+            {
+                const RuntimeLibraryVersions* versions = &foreign->libraries[l].versions;
+                for (uint32_t d = 0; loaded[l] != 0 && d < versions->dependency_count; d += 1)
+                {
+                    const uint32_t m = foreign_library_loaded(foreign, versions->dependencies[d]);
+                    more_loaded = more_loaded || (m != UINT32_MAX && loaded[m] == 0);
+                    if (m != UINT32_MAX)
+                    {
+                        loaded[m] = 1;
+                    }
+                }
+            }
+        }
     }
     for (uint32_t l = 0; loaded != 0 && failure.error == FOREIGN_ERROR_NONE && l < foreign->library_count; l += 1)
     {

@@ -1059,7 +1059,28 @@ static int object_test_run_environment(char* const* arguments, const char* outpu
         pid_t child = 0;
         const bool ready = posix_spawn_file_actions_addopen(&actions, 1, output_path, O_WRONLY | O_CREAT | O_TRUNC, 0644) == 0 &&
                            posix_spawn_file_actions_addopen(&actions, 2, error_path, O_WRONLY | O_CREAT | O_TRUNC, 0644) == 0;
-        if (ready && posix_spawnp(&child, arguments[0], &actions, 0, arguments, environment) == 0)
+        // A spawn starved of processes or memory by the commands running beside this one (a merge queue
+        // candidate failed way 5's identical-bytes run this way) is retried briefly; a started child's own
+        // exit, signal or timeout is never retried.
+        bool spawned = false;
+        for (uint32_t attempt = 0; ready && !spawned && attempt < 50; attempt += 1)
+        {
+            const int error = posix_spawnp(&child, arguments[0], &actions, 0, arguments, environment);
+            spawned = error == 0;
+            if (!spawned && (error == EAGAIN || error == ENOMEM || error == EINTR) && attempt + 1 < 50)
+            {
+                const struct timespec pause = {
+                    .tv_sec = 0,
+                    .tv_nsec = 10000000,
+                };
+                nanosleep(&pause, 0);
+            }
+            else if (!spawned)
+            {
+                attempt = 50;
+            }
+        }
+        if (spawned)
         {
             int status = 0;
             pid_t waited = 0;
@@ -1070,6 +1091,10 @@ static int object_test_run_environment(char* const* arguments, const char* outpu
             for (uint64_t milliseconds = 0; waited == 0 && milliseconds < 1000ull * BUSTER_OBJECT_TEST_RUN_SECONDS; milliseconds += 1)
             {
                 waited = waitpid(child, &status, WNOHANG);
+                if (waited < 0 && errno == EINTR)
+                {
+                    waited = 0;
+                }
                 if (waited == 0)
                 {
                     nanosleep(&pause, 0);

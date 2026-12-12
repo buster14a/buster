@@ -180,7 +180,13 @@ and every COMDAT group's fate.
   `foo@V1` refused where no library exports it; libA's need of `V1` refused
   against a libB without it; the same linked without the flag, as
   `link-foreign` links it; and libA's references unchecked without a libB on
-  the line. The driver's own cases are `test-checker-driver`'s
+  the line. The unversioned cases add a searched library's reference to the
+  on-line as-needed library only it names (QEMU's libmvec shape, #4952),
+  the same through a searched provider, and that referrer refused where no
+  search finds the library it names; and a DT_NEEDED dependency found only
+  through `-rpath-link`, which is searched before `-rpath`'s directories
+  as GNU ld searches it (#4958).
+  The driver's own cases are `test-checker-driver`'s
   `check_test_driver_versions`, by the direct route and a mixed one.
 - unversioned library references (the same file, #2910): needed libraries'
   missing strong references are refused after the executable winners are

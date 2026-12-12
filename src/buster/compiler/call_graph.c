@@ -78,11 +78,12 @@ static const CallGraphAllowed call_graph_allowed[] = {
     // sizes the folder folds again (tape_cc_const_fold, #4244): each nesting is one fold recursion, bounded at 24
     // by the folder's own depth, past which it leaves.
     { .functions = BUSTER_S8_INIT("tape_cc_const_choose tape_cc_const_fold tape_cc_const_generic tape_cc_offsetof tape_cc_simple_arrays tape_cc_simple_object_cast tape_cc_simple_object_type tape_cc_simple_type_name") },
-    // Reading a typeof or __auto_type declaration ahead (tape_cc_typeof_ahead) types its operand or initializer
-    // through the expression reader, whose typeof and _Generic association types read ahead again
-    // (tape_cc_typeof_generic_type): one level per such nesting in the source, capped at 24 in
-    // tape_cc_typeof_ahead, where the unit leaves.
-    { .functions = BUSTER_S8_INIT("tape_cc_expr tape_cc_generic_select tape_cc_special tape_cc_typeof_ahead tape_cc_typeof_generic_type") },
+    // Reading a typeof or __auto_type declaration ahead (tape_cc_typeof_ahead, and a statement expression's
+    // through tape_cc_typeof_open) types its operand or initializer through the expression reader, whose
+    // typeof and _Generic association types read ahead again (tape_cc_typeof_generic_type), and whose
+    // statement expressions read their statements again: one level per such nesting in the source, capped
+    // at 24 in both openers (cc->typeof_ahead_depth), where the unit leaves.
+    { .functions = BUSTER_S8_INIT("tape_cc_expr tape_cc_generic_select tape_cc_open_paren tape_cc_operand_slow tape_cc_special tape_cc_stmt_expr_close tape_cc_stmt_expr_next tape_cc_stmt_expr_open tape_cc_stmt_expr_statements tape_cc_typeof_ahead tape_cc_typeof_close tape_cc_typeof_generic_type tape_cc_typeof_open tape_cc_typeof_qualified") },
     // An array parameter bound's constant evaluation (#4899): evaluating one bound can declare an implicit
     // function whose compatible redeclaration's bounds are checked again, each nesting one bound evaluation,
     // capped at 16 in check_input_array_parameter_segment (past it the bound is unevaluable).

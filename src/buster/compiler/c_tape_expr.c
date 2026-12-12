@@ -4258,8 +4258,8 @@ static __attribute__((noinline, cold)) void tape_cc_builtin_open_scan(TapeCC* cc
     else
     {
         // (A row's integer constant expressions, for its immediate operands: tape_cc_builtin_row; __builtin_frame_address's
-        // and __builtin_return_address's level, tape_cc_builtin_machine; and fpclassify's selectors and isfpclass's mask,
-        // tape_cc_builtin_classify.)
+        // and __builtin_return_address's level, tape_cc_builtin_machine; fpclassify's selectors and isfpclass's mask,
+        // tape_cc_builtin_classify; and __builtin_alloca_with_align's alignment, tape_cc_builtin_alloca.)
         callee->sym = tape_cc_ice_scan(cc, open);
     }
 }
@@ -8377,6 +8377,7 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_sizeof_vla_close(Ta
 }
 
 // typeof's operands and __auto_type's initializers read ahead of their specifiers: frames too (c_tape_typeof.c).
+static uint32_t tape_cc_typeof_lead(TapeCC* cc);
 static __attribute__((noinline, cold)) bool tape_cc_typeof_open(TapeCC* cc, uint32_t restart, uint32_t at, uint32_t flags);
 static __attribute__((noinline, cold)) bool tape_cc_typeof_qualified(TapeCC* cc, uint32_t restart, uint32_t first);
 static __attribute__((noinline, cold)) uint32_t tape_cc_typeof_generic_type(TapeCC* cc, uint32_t from, uint32_t start);
@@ -9557,6 +9558,8 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                                                                          cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_CPU_SUPPORTS ||
                                                                          cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_FPCLASSIFY ||
                                                                          cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_ISFPCLASS ||
+                                                                         cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_ALLOCA_WITH_ALIGN ||
+                                                                         cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_ALLOCA_WITH_ALIGN_UNINITIALIZED ||
                                                                          cc->vtop->imm == TAPE_BUILTIN_LATE + CBUILTIN_DUMP_STRUCT), 0))
                     {
                         // (__builtin_bit_cast is a keyword, TAPE_KW_BIT_CAST, whose call opens in tape_cc_operand_slow.)

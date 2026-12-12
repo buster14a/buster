@@ -2204,6 +2204,8 @@ struct ImportTestArchive
     uint32_t width;
     // A thin archive: every member's name in the long names' table, and only its header in the archive.
     bool thin;
+    // GNU ar's trailing '/' at a long-name reference field's last byte, as meson writes it (#4953).
+    bool slash_references;
 };
 
 // A member header as GNU ar writes one: the name field, a date, owner, group and mode, the size, and "`\n".
@@ -2295,7 +2297,8 @@ static bool import_test_archive(ImportTestFile* file, const ImportTestArchive* a
         {
             char name[32];
             const uint64_t length = strlen(archive->names[i]);
-            if (length >= 16 || archive->thin)
+            const bool reference = length >= 16 || archive->thin;
+            if (reference)
             {
                 snprintf(name, sizeof(name), "/%llu", (unsigned long long)long_name_offsets[i]);
             }
@@ -2304,6 +2307,10 @@ static bool import_test_archive(ImportTestFile* file, const ImportTestArchive* a
                 snprintf(name, sizeof(name), "%s/", archive->names[i]);
             }
             import_test_archive_header(file->bytes + file->headers[i], name, archive->sizes[i]);
+            if (archive->slash_references && reference)
+            {
+                file->bytes[file->headers[i] + 15] = '/';
+            }
             if (archive->sizes[i] != 0 && !archive->thin)
             {
                 memcpy(file->bytes + file->contents[i], archive->bytes[i], archive->sizes[i]);
@@ -2948,7 +2955,8 @@ static void import_test_archive_orders(ImportTestTally* tally, Arena* arena)
 // The copies of archives drawn and changed at random.
 #define BUSTER_IMPORT_TEST_ARCHIVE_MUTATIONS 20000
 // The digest of seed 1's reads: what the exact reader, a header at a time, gave for each before it went (#3453).
-#define BUSTER_IMPORT_TEST_ARCHIVE_MUTATIONS_DIGEST 0xb364f583ccda5298ull
+// The trailing '/' on a long-name reference field reads since #4953, which changes some mutated archives' reads.
+#define BUSTER_IMPORT_TEST_ARCHIVE_MUTATIONS_DIGEST 0xe9e81a51c20f3205ull
 
 #define BUSTER_IMPORT_TEST_DRAWN_NAMES "a_long_member_name_0.o/\nlong_member_name_1.o/\nthe_third_long_member.o/\n"
 
@@ -3302,6 +3310,19 @@ static bool import_test_archives(uint64_t seed, Arena* arena)
             import_test_archive_check(&tally, &archive, &file, "a thin archive", arena);
         }
     }
+    // The same thin archive with GNU ar's trailing '/' on its long-name reference fields (#4953).
+    archive.slash_references = true;
+    for (uint32_t width = 4; width <= 8; width += 4)
+    {
+        archive.width = width;
+        built = import_test_archive(&file, &archive, arena);
+        import_test_expect(&tally, built, "the thin archive made by hand", width);
+        if (built)
+        {
+            import_test_archive_check(&tally, &archive, &file, "a thin archive with trailing-slash name references", arena);
+        }
+    }
+    archive.slash_references = false;
     archive.thin = false;
     // A member without a symbol, which the index doesn't list.
     archive.symbol_members[2] = 1;
@@ -3315,6 +3336,16 @@ static bool import_test_archives(uint64_t seed, Arena* arena)
             import_test_archive_check(&tally, &archive, &file, "a member without a symbol", arena);
         }
     }
+    // A regular archive's long-name references with the trailing '/' too (#4953).
+    archive.slash_references = true;
+    archive.width = 4;
+    built = import_test_archive(&file, &archive, arena);
+    import_test_expect(&tally, built, "the archive made by hand", 0);
+    if (built)
+    {
+        import_test_archive_check(&tally, &archive, &file, "an archive with trailing-slash name references", arena);
+    }
+    archive.slash_references = false;
     // An index of several batches, with a member's run of symbols across them, a batch of one member's, and a member
     // without a symbol: 9, 1, 0, 16 and 11 symbols.
     static char many_names[BUSTER_IMPORT_TEST_ARCHIVE_SYMBOLS][8];
