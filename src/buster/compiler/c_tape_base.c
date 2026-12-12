@@ -218,6 +218,8 @@ typedef enum TapeKind
     TAPE_CACHE_DECL_BEGIN, // Layer 6 per-lane cache: begin recording file-scope declaration delta (data: replay slot)
     TAPE_CACHE_DECL_END,   // Layer 6 per-lane cache: commit file-scope declaration delta (data: replay slot)
     TAPE_CACHE_DECL_REPLAY,// Layer 6 per-lane cache: replay cached file-scope declaration delta (data: replay slot)
+    TAPE_PRAGMA_SECTION,   // #pragma clang section's text: data the section's name's string (Tape.strings) from 1, or 0 for
+                           // none: the code of the functions defined from here on (front_pragma_section, #4252)
 
     TAPE_KIND_COUNT,
     // Kinds from here to 255 are the front's own (a macro's name, `#`, `##`, a placemarker); the generator never sees one.
@@ -252,7 +254,7 @@ _Static_assert(TAPE_STAR_ASSIGN - TAPE_STAR == TAPE_PIPE_ASSIGN - TAPE_PIPE, "th
 // strictness (clang fp exceptions, float_control except) each with a bit that says it is set and one with its value;
 // the evaluation method (clang fp eval_method: double or extended, neither for source) with a bit that says it is set;
 // float_control's push and pop. A pragma of none of these (the complex range) is a token for its place alone;
-// contraction's and precise's set BUSTER_TAPE_FP_CONTRACT alone. The generator's state (tape_cc_fp_runtime, tape_cc_fp_eval) keeps the values' bits, in a byte.
+// contraction's and precise's set BUSTER_TAPE_FP_CONTRACT with its value (below). The generator's state (tape_cc_fp_runtime, tape_cc_fp_eval) keeps the values' bits, in a byte.
 // A TAPE_PRAGMA_VISIBILITY token's data (#4248): the visibility pushed (internal is hidden's in the object, as clang
 // writes it), 0 for a pop.
 #define BUSTER_TAPE_VISIBILITY_DEFAULT 1u
@@ -269,9 +271,18 @@ _Static_assert(TAPE_STAR_ASSIGN - TAPE_STAR == TAPE_PIPE_ASSIGN - TAPE_PIPE, "th
 #define BUSTER_TAPE_FP_EVAL_EXTENDED 0x80u
 #define BUSTER_TAPE_FP_EVAL (BUSTER_TAPE_FP_EVAL_DOUBLE | BUSTER_TAPE_FP_EVAL_EXTENDED)
 #define BUSTER_TAPE_FP_SET_EVAL 0x100u
-// A pragma that may set contraction (#4451): STDC FP_CONTRACT, clang fp contract, float_control precise. The generator
-// takes contraction as possible from it on (tape_cc_fma_contracts), wider than the pragma's scope.
+// A pragma that sets contraction (#4451): STDC FP_CONTRACT, clang fp contract, float_control precise; its value (#4252)
+// on, fast, or the unit's default (STDC's DEFAULT), and neither off. The generator's state keeps it in a block's scope
+// (BUSTER_TAPE_FP_STATE_CONTRACT: 0 the unit's), as the others' values: at -O0 clang fuses where it is on alone
+// (tape_cc_fma_contracts).
 #define BUSTER_TAPE_FP_CONTRACT 0x200u
+#define BUSTER_TAPE_FP_CONTRACT_ON 0x400u
+#define BUSTER_TAPE_FP_CONTRACT_FAST 0x800u
+#define BUSTER_TAPE_FP_CONTRACT_DEFAULT 0x1000u
+#define BUSTER_TAPE_FP_STATE_CONTRACT 0x30u
+#define BUSTER_TAPE_FP_STATE_OFF 0x10u
+#define BUSTER_TAPE_FP_STATE_ON 0x20u
+#define BUSTER_TAPE_FP_STATE_FAST 0x30u
 
 // A kind's spelling, for dumps and tests (a keyword's first spelling; a class's name in angle brackets).
 static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
@@ -395,6 +406,7 @@ static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
     [TAPE_PRAGMA_FP] = "#pragma STDC FENV_ACCESS",
     [TAPE_PRAGMA_NONNULL] = "#pragma clang assume_nonnull",
     [TAPE_PRAGMA_VISIBILITY] = "#pragma GCC visibility",
+    [TAPE_PRAGMA_SECTION] = "#pragma clang section",
     [TAPE_RAW_BYTES] = "<raw-bytes>",
     [TAPE_RAW_FUNC] = "<raw-func>",
     [TAPE_INT_PATTERN] = "<int>",
@@ -516,7 +528,7 @@ static const TapeKeyword tape_keywords[] = {
     BUSTER_TAPE_KW("__builtin_bit_cast", TAPE_KW_BIT_CAST, 0),
     // The rest of clang's keywords in C (its TokenKinds.def, LLVM 23.1: KEYALL's, and C23's), which the path doesn't
     // take: a unit that spells one, as a name or as the keyword, leaves (#4716).
-    BUSTER_TAPE_KW("_BitInt", TAPE_KW_RESERVED, 0),
+    BUSTER_TAPE_KW("_BitInt", TAPE_KW_INT128, 0),
     BUSTER_TAPE_KW("_Countof", TAPE_KW_RESERVED, 0),
     BUSTER_TAPE_KW("_Decimal128", TAPE_KW_RESERVED, 0),
     BUSTER_TAPE_KW("_Decimal32", TAPE_KW_RESERVED, 0),
@@ -1586,8 +1598,16 @@ typedef enum TapeNumberType
     TAPE_NUMBER_LDOUBLE,   // bits: the value as a double's (an infinity or a zero where a double doesn't hold it);
                            // text: its spelling without the suffix, a string of the tape's, for the consumer that
                            // compiles it to convert (the front doesn't: front_number_floating says why)
-    TAPE_NUMBER_FLOAT16    // a _Float16 constant (f16): bits the value as a double's, which holds every _Float16 value
+    TAPE_NUMBER_FLOAT16,   // a _Float16 constant (f16): bits the value as a double's, which holds every _Float16 value
+    TAPE_NUMBER_FLOAT128,  // a __float128 constant (GNU's q or Q, #4801): bits and text as a long double's
+    TAPE_NUMBER_IFLOAT,    // GNU's imaginary constants (an i or j suffix, #4252): a float _Complex whose real part is a
+    TAPE_NUMBER_IDOUBLE,   // zero and whose imaginary part the constant is, bits and text as TAPE_NUMBER_FLOAT's; a
+    TAPE_NUMBER_ILDOUBLE   // double _Complex's as TAPE_NUMBER_DOUBLE's; a long double _Complex's as TAPE_NUMBER_LDOUBLE's
 } TapeNumberType;
+
+// A number whose consumer reads its spelling (TapeNumber.text a string of the tape's): a long double's, a __float128's and
+// an imaginary long double's.
+#define BUSTER_TAPE_NUMBER_SPELLED(type) ((type) == TAPE_NUMBER_LDOUBLE || (type) == TAPE_NUMBER_FLOAT128 || (type) == TAPE_NUMBER_ILDOUBLE)
 
 // An integer zero from a character literal keeps its spelling kind for pointer comparisons.
 #define BUSTER_TAPE_NUMBER_NULL_CHAR UINT32_MAX

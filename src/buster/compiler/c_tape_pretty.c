@@ -337,8 +337,9 @@ static void tape_pretty_specifiers(TapePretty* p, TapePrettyType* t, uint32_t en
         else if (k == TAPE_KW_VOID || k == TAPE_KW_CHAR || k == TAPE_KW_INT || k == TAPE_KW_BOOL || k == TAPE_KW_FLOAT || k == TAPE_KW_DOUBLE ||
                  k == TAPE_KW_INT128)
         {
-            // (Each of these keywords has the one spelling clang prints: _Float32 and __int128_t are typedef names.)
-            if (keyword != 0 || t->keyword != NULL || t->name != 0)
+            // (Each of these keywords has the one spelling clang prints: _Float32 and __int128_t are typedef names. A
+            // _BitInt shares __int128's kind and leaves.)
+            if (keyword != 0 || t->keyword != NULL || t->name != 0 || (k == TAPE_KW_INT128 && p->data[p->pos] == p->cc->id_bitint))
             {
                 tape_pretty_fail(p, BUSTER_TAPE_PRETTY_LEAVE_SPECIFIER);
             }

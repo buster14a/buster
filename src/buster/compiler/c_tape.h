@@ -72,8 +72,18 @@ typedef enum CTapeQuery
 // clang's `on` (-ffp-contract, the floating point model), which a pragma may change in a scope: where both hold, clang
 // fuses a product and a sum.
 #define BUSTER_C_TAPE_FEATURE_FMA 0x8000u
-#define BUSTER_C_TAPE_FEATURES (0x0fffu | BUSTER_C_TAPE_FEATURE_FMA)
 #define BUSTER_C_TAPE_FEATURE_CONTRACT 0x10000u
+// The 16-bit floating formats' (#4252, c_tape_atomic.c): F16C's conversions of a _Float16 without AVX512-FP16's own
+// arithmetic, and AVX512-BF16's (or AVX-NE-CONVERT's) conversion to a __bf16, each of which picks clang's code for them.
+#define BUSTER_C_TAPE_FEATURE_F16C 0x20000u
+#define BUSTER_C_TAPE_FEATURE_AVX512BF16 0x40000u
+#define BUSTER_C_TAPE_FEATURE_AVX512FP16 0x80000u
+#define BUSTER_C_TAPE_FEATURE_AVXNECONVERT 0x100000u
+// MWAITX (#4252): __builtin_ia32_monitorx's and __builtin_ia32_mwaitx's, which lane.c's wait calls where the target has
+// it (__MWAITX__, AMD's). A function with a target attribute keeps only the first 16 bits (BUSTER_TAPE_TARGET_FEATURES):
+// its builtin asks the driver again by the attribute's string (tape_cc_function_has).
+#define BUSTER_C_TAPE_FEATURE_MWAITX 0x200000u
+#define BUSTER_C_TAPE_FEATURES (0x0fffu | BUSTER_C_TAPE_FEATURE_FMA | BUSTER_C_TAPE_FEATURE_F16C | BUSTER_C_TAPE_FEATURE_AVX512BF16 | BUSTER_C_TAPE_FEATURE_MWAITX)
 
 // The counts CTapeRequest.out_pipe_windows receives (c_tape_pipe.c's ways).
 #define BUSTER_C_TAPE_PIPE_COUNTS 5u
@@ -313,18 +323,44 @@ struct CTapePiece
 #define BUSTER_C_TAPE_QUIET_INVALID_PP_TOKEN 0x800000u
 
 // An asm statement's template assembled (#4247, CTapeRequest.assemble): its code's bytes, written to `bytes` (room for
-// `capacity`), and its references to the statement's asm goto labels, a 32-bit PC-relative field each at `offset` in
-// the bytes, to label `label` plus `addend` (the field's value is the label's address plus the addend less the field's).
+// `capacity`), and its references, a 32-bit PC-relative field each at `offset` in the bytes, to `label` plus `addend`
+// (the field's value is the target's address plus the addend less the field's): by `kind`, the statement's asm goto
+// label of that number, or the symbol its operand of that number names (#4252), by a PC-relative reference or a call's
+// (the relocation an object gives it: R_X86_64_PC32 or R_X86_64_PLT32); or a name the template spells and doesn't
+// define (#4252: x86_semantics_test.c's `[rip + x86_semantics_test_state]`), `name_length` bytes at `label` in
+// CTapeAsmCode.names.
 typedef struct CTapeAsmFixup CTapeAsmFixup;
 struct CTapeAsmFixup
 {
     uint32_t offset;
     uint32_t label;
     int32_t addend;
+    uint32_t kind;
+    uint32_t name_length;
+};
+
+#define BUSTER_C_TAPE_ASM_FIXUP_LABEL 0u
+#define BUSTER_C_TAPE_ASM_FIXUP_SYMBOL 1u
+#define BUSTER_C_TAPE_ASM_FIXUP_SYMBOL_CALL 2u
+#define BUSTER_C_TAPE_ASM_FIXUP_NAME 3u
+#define BUSTER_C_TAPE_ASM_FIXUP_NAME_CALL 4u
+
+// A label a template defines that the object names (#4252: x86_semantics_test.c's `x86_semantics_test_return:`, which
+// another statement's template reads), local: at `offset` in the code's bytes, its name `name_length` bytes at `name` in
+// CTapeAsmCode.names.
+typedef struct CTapeAsmLabel CTapeAsmLabel;
+struct CTapeAsmLabel
+{
+    uint32_t offset;
+    uint32_t name;
+    uint32_t name_length;
 };
 
 // The name a template's operand substitution gives a reference to its asm goto label N: the prefix, then N.
 #define BUSTER_C_TAPE_ASM_GOTO_PREFIX "buster_tape_goto_"
+// The name it gives the symbol its operand N names (an "i" operand's address of a function or an object, #4252): the
+// prefix, then N.
+#define BUSTER_C_TAPE_ASM_SYMBOL_PREFIX "buster_tape_symbol_"
 
 // `offset` is where the code goes in .text, which a template's alignment directives are laid out against; `alignment`
 // receives the alignment the code then needs of .text (1 where it has no such directive).
@@ -339,6 +375,14 @@ struct CTapeAsmCode
     CTapeAsmFixup* fixups;
     uint32_t fixup_capacity;
     uint32_t fixup_count;
+    // The names of its fixups' names and of its labels (room for `names_capacity` bytes), and its labels; NULL where
+    // the caller takes neither (the template's names then refuse).
+    uint8_t* names;
+    uint32_t names_capacity;
+    uint32_t names_used;
+    CTapeAsmLabel* labels;
+    uint32_t label_capacity;
+    uint32_t label_count;
 };
 
 // A per-lane reusable cache across multi-file compiles (--lanes): persistent arena spans, predefines index, header
@@ -515,6 +559,10 @@ struct CTapeRequest
     // The plain unit's (#4733): the default warnings the command can't print, the full pipeline's own verdict for each
     // (BUSTER_C_TAPE_QUIET_*); a leave for those alone is no leave.
     uint32_t quiet_families;
+    // SOURCE_DATE_EPOCH (#4251): set (nonzero), its seconds, which __DATE__ and __TIME__ spell in UTC as clang's do; the
+    // driver checked it as the preprocessor does (check_driver_tape_epoch). Unset, they spell the time of day, local.
+    uint8_t source_date_epoch_set;
+    int64_t source_date_epoch;
     // Already-preprocessed input (#4251, a `.i` by suffix, never `-x c`'s): no predefines, command-line macros or
     // forced includes reach the front, no builtin macro is registered and no directive but a line marker, `#line`
     // and `#pragma` is taken, as the full pipeline keeps a preprocessed unit's macro names as identifiers. The

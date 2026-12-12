@@ -182,11 +182,12 @@ that occurs after the initial global symbols have been created.
   one-lane or standalone bytes; debug sections and unwind tables are included.
   The poisoned repeats and debug-object compile also use `--id-order 153`.
   A slow earlier warning, two fatal units and a trailing warning test the
-  canonical diagnostic prefix for syntax checking, objects and linking, by
+  canonical diagnostic order for syntax checking, objects and linking, by
   both paths at 1/2/3/8 lanes with changed IDs and poisoned arenas. Missing
-  nested includes and `-Wfatal-errors` must retain the earlier unit and the
-  first fatal's complete notes and summary, even when source-size scheduling
-  runs the later fatal first. An injected type-table reservation failure also
+  nested includes and `-Wfatal-errors` must retain every unit's complete
+  notes and summary in input order, even when source-size scheduling runs the
+  later fatal first: a fatal suppresses no later unit (#4744). An injected
+  type-table reservation failure also
   checks driver-level fatals, which do not set the preprocessor's fatal flag;
   that case runs the reusable driver in a child with its failure target fixed
   before any workers start. Multi-input `-E` is currently sequential; both
@@ -310,12 +311,13 @@ source drivers are now implemented, with these integration checks:
 - #152's multi-file driver: done in `test-check-units` and the mixed-tier
   driver matrix above. Each unit renders its source-ordered groups into its
   own stream; after every job finishes, the driver concatenates those streams
-  in command-line input order through the first fatal unit. This preserves
+  in command-line input order, every unit's included. This preserves
   the lexicographic unit/source/job order without sorting already ordered
-  unit streams again. The fatal state is retained explicitly before the
+  unit streams again. A unit's fatal state is retained explicitly before the
   preprocessor is released and includes direct driver capacity/setup failures
   and failure to retain a unit's link; diagnostic text is never parsed to
-  discover it.
+  discover it. It ends that unit only: it neither cancels an earlier unit nor
+  suppresses a later one (#4744), as clang's per-file invocations do.
   Final objects, executables, debug information, preprocessed text and
   diagnostics have their actual driver checks, including changed IDs.
 

@@ -9166,6 +9166,10 @@ static void pp_expand_builtin(Preprocessor* pp, PPMacroId id, PPToken name, uint
                 const bool parenthesized = valid && token.kind == C_TOKEN_L_PAREN;
                 valid = parenthesized ? pp_read_token(pp, &token, &end) : valid;
                 valid = valid && token.kind == C_TOKEN_RAW_IDENTIFIER;
+                if (valid && token.value == C_NAME_VA_OPT)
+                {
+                    pp_diagnose_group(pp, PP_WARNING_VARIADIC_MACROS, token.location, "__VA_OPT__ can only appear in the expansion of a variadic macro");
+                }
                 const bool defined = valid && pp_is_defined(pp, token.value);
                 if (defined)
                 {
@@ -10227,7 +10231,12 @@ static bool pp_condition_direct(Preprocessor* pp, PPContext* context, uint32_t d
                 // pp_expand_builtin's `defined`: its record, and its answer with its record as origin.
                 const uint32_t record = pp_history_expansion(pp, id, name_location, 0);
                 const bool parenthesized = (data->kinds[t + 1] & 0x7F) == C_TOKEN_L_PAREN;
-                const IdentId operand = data->values[t + (parenthesized ? 2 : 1)];
+                const uint32_t operand_at = t + (parenthesized ? 2 : 1);
+                const IdentId operand = data->values[operand_at];
+                if (operand == C_NAME_VA_OPT)
+                {
+                    pp_diagnose_group(pp, PP_WARNING_VARIADIC_MACROS, base + data->starts[operand_at], "__VA_OPT__ can only appear in the expansion of a variadic macro");
+                }
                 const uint32_t saved_history = pp->history_current;
                 pp->history_current = record;
                 const PPToken answer = pp_number_token(pp, pp_is_defined(pp, operand), name_flags);
@@ -10461,9 +10470,16 @@ static void pp_conditional(Preprocessor* pp, PPContext* context, uint32_t d, uin
             {
                 pp_report_macro_name(pp, data, base, hash, end);
             }
-            else if (hash + 3 < end)
+            else
             {
-                pp_diagnose_extra_tokens(pp, pp_token_location(pp, context, data, hash + 3), kind == PP_DIRECTIVE_IFDEF ? "ifdef" : "ifndef");
+                if (data->values[hash + 2] == C_NAME_VA_OPT)
+                {
+                    pp_diagnose_group(pp, PP_WARNING_VARIADIC_MACROS, pp_token_location(pp, context, data, hash + 2), "__VA_OPT__ can only appear in the expansion of a variadic macro");
+                }
+                if (hash + 3 < end)
+                {
+                    pp_diagnose_extra_tokens(pp, pp_token_location(pp, context, data, hash + 3), kind == PP_DIRECTIVE_IFDEF ? "ifdef" : "ifndef");
+                }
             }
             const bool defined = named && pp_is_defined(pp, data->values[hash + 2]);
             if (defined)
@@ -10505,9 +10521,16 @@ static void pp_conditional(Preprocessor* pp, PPContext* context, uint32_t d, uin
                 {
                     pp_report_macro_name(pp, data, base, hash, end);
                 }
-                else if (hash + 3 < end)
+                else
                 {
-                    pp_diagnose_extra_tokens(pp, pp_token_location(pp, context, data, hash + 3), pp_conditional_name(kind));
+                    if (data->values[hash + 2] == C_NAME_VA_OPT)
+                    {
+                        pp_diagnose_group(pp, PP_WARNING_VARIADIC_MACROS, pp_token_location(pp, context, data, hash + 2), "__VA_OPT__ can only appear in the expansion of a variadic macro");
+                    }
+                    if (hash + 3 < end)
+                    {
+                        pp_diagnose_extra_tokens(pp, pp_token_location(pp, context, data, hash + 3), pp_conditional_name(kind));
+                    }
                 }
                 const bool defined = named && pp_is_defined(pp, data->values[hash + 2]);
                 pp_apply_condition(pp, context, d, kind, named && (kind == PP_DIRECTIVE_ELIFDEF ? defined : !defined));
@@ -13401,7 +13424,8 @@ static bool pp_evaluate_value(Preprocessor* pp, const PPTokens* tokens, uint32_t
                 }
                 else
                 {
-                    // An identifier left after expansion is 0; in C23, true is 1 (and false 0).
+                    // An identifier left after expansion is 0; in C23, true is 1 (and false 0). Before C23 an
+                    // undefined true read live warns, as clang's -Wundef-true; false warns never.
                     const bool is_true = tokens->values[i] == C_NAME_TRUE && pp->options.language.standard >= 2023;
                     values[value_count] = (PPValue){ .bits = is_true };
                     value_count += 1;

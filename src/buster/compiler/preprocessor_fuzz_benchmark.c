@@ -99,7 +99,9 @@ static int run_preprocessor_fuzz_benchmark(int argc, char** argv)
                 valid = valid && accepted == BUSTER_PPF_BENCHMARK_CASES && bytes == expected_bytes;
                 if (valid && pass != 0)
                 {
-                    times[variant][pass - 1] = (double)(after.tv_sec - before.tv_sec) * 1e9 + (double)(after.tv_nsec - before.tv_nsec);
+                    // (Two statements, which neither compiler fuses, #4451: #4252's bootstrap.)
+                    const double whole_nanoseconds = (double)(after.tv_sec - before.tv_sec) * 1e9;
+                    times[variant][pass - 1] = whole_nanoseconds + (double)(after.tv_nsec - before.tv_nsec);
                 }
             }
         }

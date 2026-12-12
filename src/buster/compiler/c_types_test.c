@@ -1333,7 +1333,7 @@ static const TypeTestLayoutFixture type_test_layout_fixtures[] = {
       { BUSTER_TYPE_TEST_BITS(0, BUSTER_TYPE_UINT128, 0), BUSTER_TYPE_TEST_PLAIN(1, BUSTER_TYPE_CHAR) }, { 0, 0 }, 1, 1 },
     { "{ char c; unsigned __int128 : 0; char d; }", BUSTER_TYPE_KIND_STRUCT, { 0 }, 3,
       { BUSTER_TYPE_TEST_PLAIN(1, BUSTER_TYPE_CHAR), BUSTER_TYPE_TEST_BITS(0, BUSTER_TYPE_UINT128, 0), BUSTER_TYPE_TEST_PLAIN(2, BUSTER_TYPE_CHAR) },
-      { 0, 8, 128 }, 17, 1 },
+      { 0, 128, 128 }, 17, 1 },
     { "packed { char c; unsigned __int128 a : 100; unsigned __int128 b : 28; }", BUSTER_TYPE_KIND_STRUCT, { .packed = true }, 3,
       { BUSTER_TYPE_TEST_PLAIN(1, BUSTER_TYPE_CHAR), BUSTER_TYPE_TEST_BITS(2, BUSTER_TYPE_UINT128, 100), BUSTER_TYPE_TEST_BITS(3, BUSTER_TYPE_UINT128, 28) },
       { 0, 8, 108 }, 17, 1 },

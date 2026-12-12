@@ -5,6 +5,9 @@
 # Each line is a key (the comparison's site, '/', the case), a tab and the digest; lines without a tab are comments.
 # A digest of '-' matches any: the case's output holds its temporary directory's name, or follows the host's CPU (native).
 # The print/ keys are the digest of the text -E prints without line markers (pp_test_printed), recorded where both printers gave it.
+# Expression overflow warnings (#4307): both modes still match Clang on all 1500 cases; two TMPDIR lengths.
+
+# Evaluated expression overflow and pedantic commas (#4307, #4308); two TMPDIR lengths, Clang 23.1.4.
 assembly/0 assembly immediates and dollar symbols	b44bc27f8a588a28
 assembly/1 assembly macro arguments separated by whitespace	76d86d1c88a1812e
 assembly/10 assembly dollars at token boundaries	60a280b9ada15085
@@ -1908,8 +1911,6 @@ print/optional macro body of 65537 items in gnu17 #8e9ce998a6f9a726	d1ae01ceefcd
 compile/optional macro body of 65537 items in c23 #d8c2573580d3ba38	0c4b5c46ea3ead13
 case/optional macro body of 65537 items in c23 #d8c2573580d3ba38	72b4aa6c194b3e53
 print/optional macro body of 65537 items in c23 #d8c2573580d3ba38	d1ae01ceefcd6046
-
-# Evaluated expression overflow and pedantic commas (#4307, #4308); two TMPDIR lengths, Clang 23.1.4.
 case/#if and #elif expression warning macro contexts #f3674500c3872c25	1bc456494a15d281
 case/#if arithmetic #c4e5bef4ec6c8d9d	7ee6e35d56d09e33
 case/#if comma operator diagnostics stay suppressed by -w #87df8577093d0b9d	817c6610043476f1
@@ -1978,6 +1979,29 @@ print/unknown tokens that a prefix C99 doesn't have starts #c7f81242fa8579ae	676
 compile/unknown tokens that u8 starts before C23 #9c4e654404bd4688	59b9e6c1f8c3714d
 case/unknown tokens that u8 starts before C23 #9c4e654404bd4688	8af61aa49ce59d0d
 print/unknown tokens that u8 starts before C23 #9c4e654404bd4688	689262897a1f8be0
+compile/#if a macro expanding to defined warns, written defined does not (#4744) #c25e0127aee43ccf	ad8b80dac20b861b
+compile/#if undefined true warns live before C23, dead operands and false silent (#4744) #16a53e72150af218	f2c6d345f5f4de1c
+case/#if undefined true warns live before C23, dead operands and false silent (#4744) #16a53e72150af218	f2c6d345f5f4de1c
+print/#if undefined true warns live before C23, dead operands and false silent (#4744) #16a53e72150af218	aad70e56d5d24ef3
+compile/an empty character constant in an unused macro body warns, in a skipped group silent (#4744) #bf388d6b35fe5a2c	2db35d1017bf2500
+case/an empty character constant in an unused macro body warns, in a skipped group silent (#4744) #bf388d6b35fe5a2c	2db35d1017bf2500
+print/an empty character constant in an unused macro body warns, in a skipped group silent (#4744) #bf388d6b35fe5a2c	662337e58f4f9f1c
+compile/#define, #undef and #ifdef of __VA_OPT__ warn (#4744) #91bc069101c27fb5	7c62ba7611d74f6e
+case/#define, #undef and #ifdef of __VA_OPT__ warn (#4744) #91bc069101c27fb5	7c62ba7611d74f6e
+print/#define, #undef and #ifdef of __VA_OPT__ warn (#4744) #91bc069101c27fb5	277a668ba7d133b1
+compile/#if expansion-to-defined and undef-true can be disabled (#4744) #cfd0b4527744f00c	6152e8a1c0bc668e
+case/#if expansion-to-defined and undef-true can be disabled (#4744) #cfd0b4527744f00c	6152e8a1c0bc668e
+print/#if expansion-to-defined and undef-true can be disabled (#4744) #cfd0b4527744f00c	2770248ba7c86f06
+compile/#if true is 1 in C23, with no diagnostic (#4744) #fbfe11b8401832bf	335f44c29492fc21
+case/#if true is 1 in C23, with no diagnostic (#4744) #fbfe11b8401832bf	335f44c29492fc21
+print/#if true is 1 in C23, with no diagnostic (#4744) #fbfe11b8401832bf	2776ec8ba7ce2e8c
+compile/__VA_OPT__ naming and empty character constant stay suppressed by -w (#4744) #2381b9310b3b83d1	5752e2b010fb4c59
+case/__VA_OPT__ naming and empty character constant stay suppressed by -w (#4744) #2381b9310b3b83d1	5752e2b010fb4c59
+print/__VA_OPT__ naming and empty character constant stay suppressed by -w (#4744) #2381b9310b3b83d1	2776ec8ba7ce2e8c
+case/defined from macros in #if #66f399ba3126ad5b	c8c7a2aee107512c
+print/defined from macros in #if #66f399ba3126ad5b	080b1e7a52c71304
+case/#if a macro expanding to defined warns, written defined does not (#4744) #c25e0127aee43ccf	ad8b80dac20b861b
+print/#if a macro expanding to defined warns, written defined does not (#4744) #c25e0127aee43ccf	aad70e56d5d24ef3
 compile/expansion to defined with a bare operand #f0ca3250f8e7c0f9	2250bd36322c1112
 case/expansion to defined with a bare operand #f0ca3250f8e7c0f9	2250bd36322c1112
 print/expansion to defined with a bare operand #f0ca3250f8e7c0f9	215b3819258f45d0
