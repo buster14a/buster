@@ -1917,7 +1917,8 @@ static bool tape_object_finish(TapeCompiled* compiled)
                         strtab_used = (uint32_t)end;
                         if (defined)
                         {
-                            type = (sym->flags & BUSTER_TAPE_SYM_FUNCTION) != 0 ? STT_FUNC : STT_OBJECT;
+                            // (An object's in .text is a label an asm template defines, c_tape_asm.c's, of no type as clang's.)
+                            type = (sym->flags & BUSTER_TAPE_SYM_FUNCTION) != 0 ? STT_FUNC : sym->section == TAPE_SECTION_TEXT ? STT_NOTYPE : STT_OBJECT;
                         }
                     }
                     const uint8_t bind = local ? STB_LOCAL : ((sym->flags & BUSTER_TAPE_SYM_WEAK) != 0 ? STB_WEAK : STB_GLOBAL);

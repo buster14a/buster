@@ -82,7 +82,8 @@ through `testfixture` (below).
   `shell.c`, nor a link of the path's objects that failed (a unit that path
   leaves is the full pipeline's, which Tier 0's build already is; `shell.c`
   was left until the path kept clang's quiet same-width bit patterns,
-  `zCtrlPik[0] = 0xe2`). Each unit is then compiled alone
+  `zCtrlPik[0] = 0xe2`, and again, for `-Wconstant-conversion`, until #4252
+  held const reads' folds to clang's). Each unit is then compiled alone
   by `-c --tape` and by `-c --tape-pipe` (#3743, the front on a thread of its
   own), which must write the same bytes; its line says so and whether it
   piped (`--tape-pipe's sqlite3.c: --tape's object, piped (49 windows)`), and
@@ -122,7 +123,7 @@ through `testfixture` (below).
   no Tcl (`tests/sqlite/testfixture-stand-in`, whose `configure` writes a
   Makefile that compiles and links as SQLite's does): the tape path's `CC`
   must split the command and count both units as that path's, and with a
-  `sqlite3.c` the path leaves (a case range) the command must fail at that
+  `sqlite3.c` the path leaves (a case range of more than 64 values) the command must fail at that
   build, before any run; so must a third tree's, whose `sqlite3.c` gains a
   variable in the piped compiles alone (`BUSTER_TEST_PIPE_FAULT`).
   `--tree` is `fetch-sqlite.sh`'s tree and `--tcl` the directory of Tcl 8.6's
@@ -276,7 +277,7 @@ offline bundle alike. CI puts it in `build/raddebugger`.
   host without them skips the heading. The 9700X: Arch's `libx11 libxext
   libxfixes libxrandr libglvnd freetype2`, which the owner installs.
 - Every correctness row first runs the tape build on a stand-in tree whose
-  `lnk.c` the tape path leaves (a case range, which clang and the path's
+  `lnk.c` the tape path leaves (a case range of more than 64 values, which clang and the path's
   fallback compile): it must fail at the tape path's build, on that unit's own
   line, with clang's build built and no run started. A second stand-in's
   `lnk.c` gains a variable in the piped compiles alone

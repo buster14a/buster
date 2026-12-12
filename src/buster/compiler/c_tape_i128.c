@@ -77,6 +77,29 @@ static __attribute__((noinline)) bool tape_cc_wide_argument(TapeCC* cc, TapeValu
     return integer;
 }
 
+// An argument for a _BitInt's parameter past 64 bits (#4252), its value an __int128's (tape_cc_bitint_argument): in the
+// next two registers where they are left, as an __int128's, else on the stack aligned to the _BitInt's own 8 bytes
+// (an __int128 is aligned to 16 there), as clang places it.
+static __attribute__((noinline, cold)) void tape_cc_bitint_wide_place(TapeCC* cc, TapeValue* v, TapeArg* place, uint32_t* gp_used, uint32_t* stack_used)
+{
+    tape_cc_wide_to_memory(cc, v);
+    if (*gp_used + 2u <= 6u)
+    {
+        place->where = TAPE_ARG_RECORD_REGS;
+        place->reg_classes = 0;
+        place->reg = tape_arg_gp_regs[*gp_used];
+        place->reg2 = tape_arg_gp_regs[*gp_used + 1u];
+        *gp_used += 2u;
+    }
+    else
+    {
+        place->where = TAPE_ARG_RECORD_STACK;
+        *stack_used = (*stack_used + 7u) & ~7u;
+        place->stack = *stack_used;
+        *stack_used += 16u;
+    }
+}
+
 // A call's result of 128 bits: rax and rdx to a temporary of the frame, which is the value.
 static __attribute__((noinline)) void tape_cc_wide_result(TapeCC* cc, TapeValue* callee, uint32_t result_type)
 {
