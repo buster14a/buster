@@ -1433,7 +1433,6 @@ static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name
     uint32_t id = 0u;
     uint64_t k8 = 0u;
     WfT1Entry* t1e = NULL;
-    const uint32_t prev_id_cnt = eng->ident_count;
     if (__builtin_expect(name_len >= 1u && name_len <= 8u, 1))
     {
         k8 = wf_load_key8_safe(name, name_len);
@@ -1465,7 +1464,7 @@ static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name
             }
             mid = eng->macro_count + 1u;
             eng->macro_count = mid;
-            eng->macro_of_ident[id] = mid;
+            eng->macro_of_ident[id] = (uint16_t)mid;
         }
         const bool always_plain = (val_kind != WF_TOK_IDENT && !(val_kind >= WF_TOK_KW_FIRST && val_kind <= WF_TOK_KW_LAST) &&
                                    val_kind != WF_TOK_MACRO_IDENT && val_kind != WF_TOK_OTHER &&
@@ -1480,6 +1479,8 @@ static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name
             .single_len = 4u,
             .const_int_val = val_kind == WF_TOK_INT ? (int64_t)(int32_t)val_data : 0,
         };
+        wf_pp_sync_mac_fast(eng, mid, &eng->macros[mid]);
+        eng->macro_pdep[mid] = 0u;
         if (__builtin_expect(eng->batch_mode || eng->hdr_cache_enabled, 0))
         {
             const uint64_t dh = (UINT64_C(0x2222000000000000) | ((uint64_t)val_kind << 32) | (uint64_t)val_data) * UINT64_C(0x9e3779b97f4a7c15);
@@ -1489,7 +1490,7 @@ static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name
                 wf_hdr_rec_mac_eff_cold(eng, id, name, name_len, 2u, (uint32_t)val_kind, val_data, dh);
             }
         }
-        if (id <= prev_id_cnt) eng->pp_macro_gen += 1u;
+        wf_pp_bump_macro_ver(eng, id);
         eng->is_macro_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
         eng->is_defined_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
         eng->defined_bloom[wf_bloom_word(hash)] |= wf_bloom_mask(hash);
@@ -1520,7 +1521,6 @@ static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_
     uint32_t id = 0u;
     uint64_t k8 = 0u;
     WfT1Entry* t1e = NULL;
-    const uint32_t prev_id_cnt = eng->ident_count;
     if (__builtin_expect(name_len >= 1u && name_len <= 8u, 1))
     {
         k8 = wf_load_key8_safe(name, name_len);
@@ -1552,13 +1552,15 @@ static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_
             }
             mid = eng->macro_count + 1u;
             eng->macro_count = mid;
-            eng->macro_of_ident[id] = mid;
+            eng->macro_of_ident[id] = (uint16_t)mid;
         }
         eng->macros[mid] = (WfMacro){
             .ident_id = id,
             .mac_kind = WF_MAC_EMPTY,
             .flags = BUSTER_WF_MAC_ALWAYS_PLAIN,
         };
+        wf_pp_sync_mac_fast(eng, mid, &eng->macros[mid]);
+        eng->macro_pdep[mid] = 0u;
         if (__builtin_expect(eng->batch_mode || eng->hdr_cache_enabled, 0))
         {
             const uint64_t dh = UINT64_C(0x1111111111111111);
@@ -1568,7 +1570,7 @@ static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_
                 wf_hdr_rec_mac_eff_cold(eng, id, name, name_len, 1u, 0u, 0u, dh);
             }
         }
-        if (id <= prev_id_cnt) eng->pp_macro_gen += 1u;
+        wf_pp_bump_macro_ver(eng, id);
         eng->is_macro_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
         eng->is_defined_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
         eng->defined_bloom[wf_bloom_word(hash)] |= wf_bloom_mask(hash);
@@ -1610,9 +1612,11 @@ static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t na
         eng->is_defined_bits[id >> 6] &= ~(UINT64_C(1) << (id & 63u));
         if (eng->has_macros && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u))
         {
+            const uint32_t old_mid = eng->macro_of_ident[id];
+            if (old_mid != 0u && old_mid < BUSTER_WF_MAX_MACROS) eng->mac_fast[old_mid].fast_tag = 0u;
             eng->is_macro_bits[id >> 6] &= ~(UINT64_C(1) << (id & 63u));
             eng->macro_of_ident[id] = 0u;
-            eng->pp_macro_gen += 1u;
+            wf_pp_bump_macro_ver(eng, id);
             const uint8_t base_k = id <= BUSTER_WF_KW_COUNT ? wf_kw_tok_kind[id] : WF_TOK_IDENT;
             wf_caches_install_baked(eng, name, name_len, id, base_k);
         }

@@ -1111,11 +1111,20 @@ struct WfTile
     uint64_t amp_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
     uint64_t comma_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
     uint64_t rparen_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
-    uint8_t kind[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
-    uint8_t tok_len[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    uint8_t* kind;
+    uint8_t* tok_len;
+    uint32_t* data;
+    uint8_t* alt_kind;
+    uint8_t* alt_tok_len;
+    uint32_t* alt_data;
+    uint8_t* buf1_kind;
+    uint8_t* buf1_tok_len;
+    uint32_t* buf1_data;
     uint8_t brace_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
     uint8_t paren_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
-    uint32_t data[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    uint8_t kind_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    uint8_t tok_len_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    uint32_t data_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
 };
 
 typedef struct WfTimings WfTimings;
@@ -1391,7 +1400,8 @@ struct WfEngine
     uint8_t* ident_ty_extra;
     uint8_t last_ty_extra;
     WfMacro* macros;
-    uint32_t* macro_of_ident;
+    struct WfMacFast* mac_fast;
+    uint16_t* macro_of_ident;
     uint8_t* str_pool;
     uint32_t str_pool_used;
     uint32_t str_pool_cap;
@@ -1580,6 +1590,12 @@ struct WfEngine
     WfSlab work_slab;
     uint8_t* src_arena_raw;
     uint64_t src_arena_map_sz;
+    uint32_t* ident_mac_ver;
+    uint64_t* pp_plan_dep_bits;
+    struct WfPlanDep* pp_plan_deps;
+    uint32_t* macro_pdep;
+    uint32_t pp_plan_dep_cap;
+    uint32_t pp_plan_dep_used;
     bool hdr_rec_active;
     bool batch_mode;
     bool hdr_cache_enabled;
@@ -1587,6 +1603,57 @@ struct WfEngine
     bool pp_baked_lazy;
     bool small_unit;
 };
+
+typedef struct WfPlanDep WfPlanDep;
+struct WfPlanDep
+{
+    uint32_t id;
+    uint32_t ver;
+};
+
+typedef struct WfMacFast WfMacFast;
+struct WfMacFast
+{
+    uint8_t fast_tag;  // 0=slow, 1=EMPTY, 2=SINGLE_PLAIN, 3=SINGLE_ID, 4=FUNC_EMPTY, 5=FUNC_D1B_PLAIN, 6=OBJ_PLAIN_OR_FLAT
+    uint8_t tok_kind;  // tag 2/3: single_kind; tag 5/6: (tok_count & 0x7fu) | (has_flt ? 0x80u : 0u)
+    uint16_t aux;      // tag 2/3: single_len; tag 5/6: (uint16_t)cached_gen (valid iff mac_gen < 65535u && aux == (uint16_t)mac_gen)
+    uint32_t tok_data; // tag 2/3: single_data; tag 5/6: tok_start (or param_start for flat)
+};
+_Static_assert(sizeof(WfMacFast) == 8u, "WfMacFast must be 8 bytes");
+
+static inline __attribute__((always_inline)) void wf_pp_sync_mac_fast(WfEngine* eng, uint32_t mid, const WfMacro* m)
+{
+    if (__builtin_expect(mid == 0u || mid >= BUSTER_WF_MAX_MACROS, 0)) return;
+    if (m->mac_kind == WF_MAC_EMPTY)
+    {
+        eng->mac_fast[mid] = (WfMacFast){ .fast_tag = 1u, .tok_kind = 0u, .aux = 0u, .tok_data = 0u };
+    }
+    else if (m->mac_kind == WF_MAC_SINGLE)
+    {
+        const uint8_t tag = (m->flags & BUSTER_WF_MAC_ALWAYS_PLAIN) != 0u ? 2u : 3u;
+        eng->mac_fast[mid] = (WfMacFast){ .fast_tag = tag, .tok_kind = m->single_kind, .aux = (uint16_t)m->single_len, .tok_data = m->single_data };
+    }
+    else if (m->mac_kind == WF_MAC_FUNC && m->tok_count == 0u)
+    {
+        eng->mac_fast[mid] = (WfMacFast){ .fast_tag = 4u, .tok_kind = 0u, .aux = 0u, .tok_data = 0u };
+    }
+    else
+    {
+        eng->mac_fast[mid] = (WfMacFast){ .fast_tag = 0u, .tok_kind = 0u, .aux = 0u, .tok_data = 0u };
+    }
+}
+
+static inline __attribute__((always_inline)) void wf_pp_bump_macro_ver(WfEngine* eng, uint32_t id)
+{
+    if (__builtin_expect(id < BUSTER_WF_MAX_IDENTS, 1))
+    {
+        eng->ident_mac_ver[id] += 1u;
+        if (__builtin_expect(((eng->pp_plan_dep_bits[id >> 6] >> (id & 63u)) & 1u) != 0u, 0))
+        {
+            eng->pp_macro_gen += 1u;
+        }
+    }
+}
 
 #define BUSTER_WF_INIT_ALREADY_ZERO 1u
 #define BUSTER_WF_INIT_SMALL_UNIT 2u
@@ -1639,8 +1706,9 @@ struct WfPredefSnap
     uint16_t ident_str_len[BUSTER_WF_PSNAP_MAX_IDENTS];
     WfBind binds[BUSTER_WF_PSNAP_MAX_IDENTS];
     WfMacro macros[BUSTER_WF_PSNAP_MAX_MACROS];
+    WfMacFast mac_fast[BUSTER_WF_PSNAP_MAX_MACROS];
     uint64_t macro_def_hash[BUSTER_WF_PSNAP_MAX_MACROS];
-    uint32_t macro_of_ident[BUSTER_WF_PSNAP_MAX_IDENTS];
+    uint16_t macro_of_ident[BUSTER_WF_PSNAP_MAX_IDENTS];
     uint64_t is_macro_bits[BUSTER_WF_PSNAP_MAX_IDENTS / 64u];
     uint64_t is_defined_bits[BUSTER_WF_PSNAP_MAX_IDENTS / 64u];
     uint64_t defined_bloom[512];
