@@ -129,7 +129,8 @@ and a key at each function's end. Everything else is the merge.
 | the same with no merge | 512 | 11 differ, 1 stops |
 
 A compile that the instrument cannot keep identical stops with a reason; none wrote a different object. (The check
-compares both sides' `.comment`: with `SOURCE_DATE_EPOCH` set the tape path is not taken at all, and an earlier
+compares both sides' `.comment`: with `SOURCE_DATE_EPOCH` set the tape path was not taken at all then (#4251 takes it
+since), and an earlier
 42 of 42 compared the full pipeline with itself.)
 
 What the six units needed, by count:

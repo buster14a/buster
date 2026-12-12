@@ -38,6 +38,54 @@ static TapeF128 tape_cc_f128_value(const TapeCC* cc, const TapeValue* v)
 }
 
 // `v` made the __float128 constant `value`, a pool entry.
+static void tape_cc_f128_constant(TapeCC* cc, TapeValue* v, TapeF128 value);
+
+// glibc's binary128 reader (2.26 on), as the full pipeline reads q (c_check_literal_quad.c): correctly rounded, ties to
+// even, as clang's APFloat reads the spelling. Without it a q constant leaves.
+#if defined(__GLIBC__)
+#if __GLIBC_PREREQ(2, 26)
+#define BUSTER_TAPE_HAVE_QUAD_READER 1
+#endif
+#endif
+#ifndef BUSTER_TAPE_HAVE_QUAD_READER
+#define BUSTER_TAPE_HAVE_QUAD_READER 0
+#endif
+#if BUSTER_TAPE_HAVE_QUAD_READER
+extern __float128 tape_strtof128(const char* spelling, char** end) __asm__("strtof128");
+#endif
+
+// A q constant's value (#4801), from its spelling: a magnitude that rounds to zero or to infinity is clang's
+// -Wliteral-range, which leaves (a subnormal value is quiet).
+static __attribute__((noinline, cold)) void tape_cc_f128_literal(TapeCC* cc, const TapeNumber* number, TapeValue* v)
+{
+    const Tape* const tape = cc->tape;
+    TapeF128 value = 0;
+    bool ok = false;
+#if BUSTER_TAPE_HAVE_QUAD_READER
+    if (number->text < tape->string_count)
+    {
+        errno = 0;
+        value = tape_strtof128((const char*)(tape->string_bytes + tape->strings[number->text].offset), NULL);
+        // (By its bits: the compiler's own full pipeline, which builds it in the bootstrap's first stage, has no
+        // __float128 classification.)
+        uint64_t halves[2];
+        memcpy(halves, &value, sizeof(halves));
+        const uint64_t magnitude_high = halves[1] & UINT64_C(0x7fffffffffffffff);
+        const bool infinite = magnitude_high == UINT64_C(0x7fff000000000000) && halves[0] == 0;
+        const bool zero = (magnitude_high | halves[0]) == 0;
+        ok = !(errno != 0 && zero) && !infinite;
+    }
+#else
+    (void)tape;
+    (void)number;
+#endif
+    if (!ok)
+    {
+        tape_cc_bail(cc, "a __float128 constant out of the type's range, or one the host doesn't read");
+    }
+    tape_cc_f128_constant(cc, v, value);
+}
+
 static void tape_cc_f128_constant(TapeCC* cc, TapeValue* v, TapeF128 value)
 {
     v->kind = TAPE_VALUE_IMM;

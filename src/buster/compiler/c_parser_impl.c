@@ -416,6 +416,77 @@ static bool parse_scalar_body_expected(const ParseScalar* parser, uint32_t i, co
     return parse_scalar_body_due(parser, i, frame, frame->mode);
 }
 
+// The opener matched with the closer at `close`, back over every bracket kind, or BUSTER_PARSE_NONE.
+static uint32_t parse_scalar_open_before(const ParseScalar* parser, uint32_t close)
+{
+    uint32_t result = BUSTER_PARSE_NONE;
+    uint32_t depth = 0;
+    int64_t before = close;
+    while (result == BUSTER_PARSE_NONE && before >= 0)
+    {
+        const uint8_t kind = parser->kinds[before];
+        depth += kind == PARSE_KIND_R_PAREN || kind == PARSE_KIND_R_SQUARE || kind == PARSE_KIND_R_BRACE;
+        depth -= kind == PARSE_KIND_L_PAREN || kind == PARSE_KIND_L_SQUARE || kind == PARSE_KIND_L_BRACE;
+        result = depth == 0 && before != (int64_t)close ? (uint32_t)before : result;
+        before -= 1;
+    }
+    return result;
+}
+
+// Which suffix groups end right before token `i`: bit 0 an asm label's, bit 1 a GNU attribute's, each closer's
+// group then its keyword, as parse_scalar_body_due walks them (#4744).
+static uint32_t parse_scalar_suffixes(const ParseScalar* parser, uint32_t i)
+{
+    uint32_t result = 0;
+    int64_t before = (int64_t)i - 1;
+    while (before > 0 && parser->roles[before] == PARSE_ROLE_CLOSE_ATTRIBUTE && parser->kinds[before] == PARSE_KIND_R_PAREN)
+    {
+        const uint32_t open = parse_scalar_open_before(parser, (uint32_t)before);
+        before = open > 0 ? (int64_t)open - 1 : 0;
+        result |= parser->kinds[before] == PARSE_KIND_ASM ? 1u : parser->kinds[before] == PARSE_KIND_ATTRIBUTE ? 2u : 0u;
+        before -= 1;
+    }
+    return result;
+}
+
+// Whether the declarator ending before token `i` is a function whose name sat in its own parentheses with no
+// pointer (`int (f)(void) ...`), which the derivation leaves pending and clang's isFunctionDeclarator sees
+// through (#4744).
+static bool parse_scalar_paren_function(const ParseScalar* parser, uint32_t i)
+{
+    bool result = false;
+    int64_t before = (int64_t)i - 1;
+    while (before > 0 && parser->roles[before] == PARSE_ROLE_CLOSE_ATTRIBUTE && parser->kinds[before] == PARSE_KIND_R_PAREN)
+    {
+        const uint32_t open = parse_scalar_open_before(parser, (uint32_t)before);
+        before = open > 1 ? (int64_t)open - 2 : 0;
+    }
+    if (before > 0 && parser->kinds[before] == PARSE_KIND_R_PAREN && parser->roles[before] == PARSE_ROLE_CLOSE_FUNCTION)
+    {
+        const uint32_t open = parse_scalar_open_before(parser, (uint32_t)before);
+        const int64_t previous = open > 0 ? (int64_t)open - 1 : 0;
+        if (parser->kinds[previous] == PARSE_KIND_IDENTIFIER)
+        {
+            result = true;
+        }
+        else if (parser->kinds[previous] == PARSE_KIND_R_PAREN)
+        {
+            const uint32_t name_open = parse_scalar_open_before(parser, (uint32_t)previous);
+            uint32_t depth = 0;
+            for (int64_t token = (int64_t)name_open + 1; token < previous; token += 1)
+            {
+                const uint8_t kind = parser->kinds[token];
+                depth += kind == PARSE_KIND_L_PAREN || kind == PARSE_KIND_L_SQUARE || kind == PARSE_KIND_L_BRACE;
+                depth -= depth != 0 && (kind == PARSE_KIND_R_PAREN || kind == PARSE_KIND_R_SQUARE || kind == PARSE_KIND_R_BRACE);
+                result = depth == 0 && kind == PARSE_KIND_STAR ? false : result;
+                result = depth == 0 && kind == PARSE_KIND_IDENTIFIER ? true : result;
+            }
+            result = result && name_open != BUSTER_PARSE_NONE;
+        }
+    }
+    return result;
+}
+
 // How many arguments of a keyword's group clang expects a `,` after (its ExpectAndConsume, after the token before):
 // _Static_assert's and _Generic's first, and those of the builtins it reads apart (#1127).
 static uint16_t parse_scalar_keyword_commas(const ParseScalar* parser, const ParseFrame* frame)
@@ -3246,10 +3317,29 @@ static void parse_scalar_after_declarator(ParseScalar* parser, uint32_t i, Parse
         // (#147). A parameter's does.
         parse_scalar_close_expected(parser, i, PARSE_KIND_L_PAREN, true);
     }
-    else if (kind == PARSE_KIND_ATTRIBUTE || (kind == PARSE_KIND_ASM && (definition_scope || group == PARSE_ROLE_OPEN_FOR) && !kr))
+    else if (kind == PARSE_KIND_ASM && definition_scope && !kr)
     {
-        // An attribute after the declarator, or an asm label, which renames the declared symbol: a block's or a for
-        // statement's declaration's too (#2419).
+        // An asm label after the declarator, which renames the declared symbol (#2419), unless one came before
+        // it or a GNU attribute did on anything but the first declarator of a function: clang asks for the `;`
+        // there (#4744).
+        const uint32_t suffixes = parse_scalar_suffixes(parser, i);
+        const bool function = (frame->flags & BUSTER_PARSE_FRAME_LATER_DECLARATOR) == 0 &&
+                              (declaration->derivation == PARSE_DERIVATION_FUNCTION || parse_scalar_paren_function(parser, i));
+        if ((suffixes & 1u) != 0 || ((suffixes & 2u) != 0 && !function))
+        {
+            parse_scalar_unexpected(parser, i, frame);
+        }
+        else
+        {
+            step->role = PARSE_ROLE_LEAF_RIGHT;
+            frame->mode = PARSE_MODE_ATTRIBUTE_PAREN;
+            frame->attribute_closer_role = PARSE_ROLE_CLOSE_ATTRIBUTE;
+            frame->attribute_continuation = PARSE_MODE_AFTER_DECLARATOR;
+        }
+    }
+    else if (kind == PARSE_KIND_ATTRIBUTE || (kind == PARSE_KIND_ASM && group == PARSE_ROLE_OPEN_FOR && !kr))
+    {
+        // An attribute after the declarator, or a for statement's asm label (#2419).
         step->role = PARSE_ROLE_LEAF_RIGHT;
         frame->mode = PARSE_MODE_ATTRIBUTE_PAREN;
         frame->attribute_closer_role = PARSE_ROLE_CLOSE_ATTRIBUTE;
@@ -3405,7 +3495,12 @@ static void parse_scalar_after_declarator(ParseScalar* parser, uint32_t i, Parse
     else if (kind == PARSE_KIND_L_BRACE && definition_scope && (frame->derivation == PARSE_DERIVATION_FUNCTION || (frame->flags & BUSTER_PARSE_FRAME_KR)) &&
              (frame->flags & BUSTER_PARSE_FRAME_LATER_DECLARATOR) == 0)
     {
-        if (group != PARSE_ROLE_NONE)
+        if ((parse_scalar_suffixes(parser, i) & 1u) != 0)
+        {
+            // An asm label came: clang takes no body after one and asks for the `;` (#4744).
+            parse_scalar_unexpected(parser, i, frame);
+        }
+        else if (group != PARSE_ROLE_NONE)
         {
             parse_scalar_error(parser, i, PARSE_MESSAGE_FUNCTION_DEFINITION_NOT_ALLOWED, BUSTER_PARSE_AT_TOKEN);
         }
@@ -7640,13 +7735,15 @@ static void parse_check_tables_init(void)
 
 #undef BUSTER_PARSE_REMOVE
 
-// A token's class, from its role, its kind, its name (a keyword's IdentId) and the typed state after it.
+// A token's class, from its role, its kind, its name (a keyword's IdentId) and the typed state after it. (A class that is
+// the role itself is `role`, not its PARSE_ROLE_ enumerator, as a PARSE_CLASS_ arm beside it would make a conditional
+// of two enums' values, which the tape path leaves for: #4252.)
 static uint8_t parse_check_class(uint8_t role, uint8_t vkind, uint32_t name, bool typed)
 {
     uint8_t result = role;
     if (role == PARSE_ROLE_OPERAND)
     {
-        result = vkind == PARSE_KIND_IDENTIFIER || vkind == PARSE_VKIND_TYPE_NAME ? PARSE_ROLE_OPERAND :
+        result = vkind == PARSE_KIND_IDENTIFIER || vkind == PARSE_VKIND_TYPE_NAME ? role :
                  vkind == PARSE_KIND_NUMBER || vkind == PARSE_KIND_CHARACTER ? PARSE_CLASS_CONSTANT :
                  vkind == PARSE_KIND_STRING ? PARSE_CLASS_STRING : vkind == PARSE_KIND_ELLIPSIS ? PARSE_CLASS_ELLIPSIS : PARSE_CLASS_WORD;
     }
@@ -7655,16 +7752,15 @@ static uint8_t parse_check_class(uint8_t role, uint8_t vkind, uint32_t name, boo
         const bool storage = vkind == PARSE_KIND_STORAGE || vkind == PARSE_KIND_TYPEDEF;
         result = vkind == PARSE_KIND_LABEL ? PARSE_CLASS_LOCAL_LABEL :
                  vkind == PARSE_KIND_TYPE || vkind == PARSE_VKIND_TYPE_NAME ? PARSE_CLASS_TYPE : vkind == PARSE_KIND_EXTENSION ? PARSE_CLASS_EXTENSION :
-                 storage ? (typed ? PARSE_CLASS_TYPED_STORAGE : PARSE_CLASS_STORAGE) : typed ? PARSE_CLASS_TYPED : PARSE_ROLE_SPECIFIER;
+                 storage ? (typed ? PARSE_CLASS_TYPED_STORAGE : PARSE_CLASS_STORAGE) : typed ? PARSE_CLASS_TYPED : role;
     }
     else if (role == PARSE_ROLE_CLOSE_ATTRIBUTE_SPECIFIER)
     {
-        result = typed ? PARSE_CLASS_TYPED_ATTRIBUTE : PARSE_ROLE_CLOSE_ATTRIBUTE_SPECIFIER;
+        result = typed ? PARSE_CLASS_TYPED_ATTRIBUTE : role;
     }
     else if (role == PARSE_ROLE_PREFIX)
     {
-        result = vkind == PARSE_KIND_STAR ? PARSE_CLASS_STAR : vkind == PARSE_KIND_SIZEOF ? PARSE_CLASS_SIZEOF : vkind == PARSE_KIND_AMPAMP ? PARSE_CLASS_LABEL_ADDRESS :
-                 PARSE_ROLE_PREFIX;
+        result = vkind == PARSE_KIND_STAR ? PARSE_CLASS_STAR : vkind == PARSE_KIND_SIZEOF ? PARSE_CLASS_SIZEOF : vkind == PARSE_KIND_AMPAMP ? PARSE_CLASS_LABEL_ADDRESS : role;
     }
     else if (role == PARSE_ROLE_LEAF_RIGHT || role == PARSE_ROLE_QUALIFIER_LEFT)
     {
@@ -7706,16 +7802,16 @@ static uint8_t parse_check_class(uint8_t role, uint8_t vkind, uint32_t name, boo
         result = vkind == PARSE_KIND_GOTO                                    ? PARSE_CLASS_GOTO
                  : vkind == PARSE_KIND_BREAK || vkind == PARSE_KIND_CONTINUE ? PARSE_CLASS_JUMP
                  : vkind == PARSE_KIND_STAR                                  ? PARSE_CLASS_STAR
-                                                                             : PARSE_ROLE_RETURN;
+                                                                             : role;
     }
     else if (role == PARSE_ROLE_OPEN_CASE)
     {
-        result = vkind == PARSE_KIND_DEFAULT ? PARSE_CLASS_DEFAULT : PARSE_ROLE_OPEN_CASE;
+        result = vkind == PARSE_KIND_DEFAULT ? PARSE_CLASS_DEFAULT : role;
     }
     else if (role == PARSE_ROLE_MEMBER_OPERATOR)
     {
         // `->` is an expression's only: designators (an initializer's and __builtin_offsetof's) take `.`.
-        result = vkind == PARSE_KIND_ARROW ? PARSE_CLASS_ARROW : PARSE_ROLE_MEMBER_OPERATOR;
+        result = vkind == PARSE_KIND_ARROW ? PARSE_CLASS_ARROW : role;
     }
     return result;
 }
@@ -12109,6 +12205,50 @@ static void parse_flag_custom_attributes(ParseKernels* kernels, const ParseInput
     }
 }
 
+// An asm label an attribute or another asm label precedes, or that a function's body follows, leaves the
+// declaration to the scalar parser, whose errors are clang's (#4744): the tokens after its group, past any
+// attributes', decide. A function declaration's allowed order flags too, and the scalar parser takes it.
+static void parse_flag_asm_labels(ParseKernels* kernels, const ParseInput* input)
+{
+    const uint8_t* kinds = input->kinds;
+    const uint32_t count = input->count;
+    const uint32_t* enclosing = kernels->enclosing;
+    for (uint32_t t = 1; t + 1 < count; t += 1)
+    {
+        if (kinds[t] != PARSE_KIND_ASM || kinds[t + 1] != PARSE_KIND_L_PAREN)
+        {
+            continue;
+        }
+        if (kinds[t - 1] == PARSE_KIND_R_PAREN)
+        {
+            const uint32_t open = enclosing[t - 1];
+            kernels->flags[t] |= open > 0 && open < t && (kinds[open - 1] == PARSE_KIND_ATTRIBUTE || kinds[open - 1] == PARSE_KIND_ASM) ? 1u : 0u;
+        }
+        uint32_t after = t + 1;
+        uint32_t depth = 0;
+        do
+        {
+            const uint8_t kind = kinds[after];
+            depth += kind == PARSE_KIND_L_PAREN || kind == PARSE_KIND_L_SQUARE || kind == PARSE_KIND_L_BRACE;
+            depth -= depth != 0 && parse_kind_is_closer(kind);
+            after += 1;
+        } while (after < count && depth != 0);
+        while (after + 1 < count && kinds[after] == PARSE_KIND_ATTRIBUTE && kinds[after + 1] == PARSE_KIND_L_PAREN)
+        {
+            depth = 0;
+            after += 1;
+            do
+            {
+                const uint8_t kind = kinds[after];
+                depth += kind == PARSE_KIND_L_PAREN || kind == PARSE_KIND_L_SQUARE || kind == PARSE_KIND_L_BRACE;
+                depth -= depth != 0 && parse_kind_is_closer(kind);
+                after += 1;
+            } while (after < count && depth != 0);
+        }
+        kernels->flags[after] |= after < count && (kinds[after] == PARSE_KIND_L_BRACE || kinds[after] == PARSE_KIND_ASM) ? 1u : 0u;
+    }
+}
+
 // Flag invalid continuations of GNU identifier and string arguments. Test the shapes in vectors, then
 // consult the attribute's row only where the bracket owners prove the argument is in a GNU list.
 static void parse_flag_attribute_argument_tails(ParseKernels* kernels, const ParseInput* input, uint32_t block)
@@ -12205,6 +12345,7 @@ static ParseKernelResult parse_vector_run(ParseKernels* kernels, const ParseInpu
     {
         parse_check_avx512(kernels, names, input->flags, count, buffers->typed, &buffers->check_twins);
         parse_flag_custom_attributes(kernels, input);
+        parse_flag_asm_labels(kernels, input);
         for (uint32_t block = 0; block < count; block += 64)
         {
             if (attributes)

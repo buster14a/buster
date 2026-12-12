@@ -129,6 +129,8 @@ static const char* check_driver_input_message(CheckInputMessage message)
         case CHECK_INPUT_UNSUPPORTED: result = "construct is not yet supported by the type checker"; break;
         case CHECK_INPUT_DECLARATION: result = "invalid or unsupported declaration"; break;
         case CHECK_INPUT_PARAMETER_STORAGE: result = "invalid storage class specifier in function declarator"; break;
+        case CHECK_INPUT_PARAMETER_CONSTEXPR: result = "function parameter cannot be constexpr"; break;
+        case CHECK_INPUT_ERROR_ATTRIBUTE_CALL: result = "call to function declared with 'error' attribute"; break;
         case CHECK_INPUT_IDENTIFIER_LIST_DECLARATION: result = "a parameter list without types is only allowed in a function definition"; break;
         case CHECK_INPUT_INITIALIZER_MEMBER: result = "field designator does not refer to any field in the record type"; break;
         case CHECK_INPUT_ARRAY_LITERAL_MISMATCH: result = "cannot initialize array with array of another type"; break;
@@ -6495,12 +6497,13 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             const PPDiagnosticRecord* previous = pp->diagnostic_last;
                             const bool count_shift = (warning_flag & (CHECK_WARNING_SHIFT_COUNT_NEGATIVE | CHECK_WARNING_SHIFT_COUNT_OVERFLOW)) != 0;
                             // A shift with no graph node has no operand to read: its count's root comes from the parse tree (#4740).
+                            // Immediate where no walk presets the range (a deferred one's stash is the walk's to report): a
+                            // rejected unit's second reading reports past its first reading's stop here, node or none (#4740).
                             const uint32_t count_root = node < input->graph.count && input->graph.operand1[node] < input->graph.count ?
                                                         input->graph.tokens[input->graph.operand1[node]] :
                                                         token + 1 < parser->tokens.count ? check_common_operand_root_of(parser, token, token + 1) :
                                                         BUSTER_CHECK_NONE;
-                            const bool highlight_count = count_shift && count_root != BUSTER_CHECK_NONE &&
-                                                         (phase == PP_DIAGNOSTIC_RUNTIME || !(node < input->graph.count));
+                            const bool highlight_count = count_shift && count_root != BUSTER_CHECK_NONE && pp->diagnostic_range_count == 0;
                             if (highlight_count)
                             {
                                 check_semantic_range(parser, pp, count_root, true);
@@ -11745,6 +11748,15 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
         }
     }
     arena_pop_to(scratch, events_mark);
+    // The unit tokens this reading's view drops whole (check_driver_view_edit's DROP, not kept back as an
+    // operand the view scans): the common walk's token scans still warn at them in the unit (#4740).
+    uint8_t* dropped = valid && edited ? BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, count) : NULL;
+    for (uint32_t token = 0; dropped != NULL && token < count; token += 1)
+    {
+        dropped[token] = check_driver_view_edit(edits, casts, token, count) == CHECK_DRIVER_EDIT_DROP &&
+                         (casts == NULL || (casts[token] & CHECK_DRIVER_CAST_OPERAND) == 0);
+    }
+    valid &= !edited || dropped != NULL;
     // Where a reader's error stopped the first reading's walk (`stop`), the second's reports and warnings from there on,
     // which are its warnings alone: it has no error. (Not a repaired view's, whose reports' whitelist is the view's own
     // tokens': check_repair_input_report.) The new bodyless operand pass skips a suffix already published by the original reading.
@@ -11771,6 +11783,9 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
             errored[token] = flushed[token] != 0 && held ? 2 : flushed[token];
         }
         check_driver_default_error_warnings(parser, pp, &input, &stream, &types, &program, scratch);
+        check_common_view.dropped_parser = dropped != NULL ? unit : NULL;
+        check_common_view.dropped_input = dropped != NULL ? first_input : NULL;
+        check_common_view.dropped = dropped;
         check_driver_common_warnings(parser, pp, &input, &stream, &types, &program, errored != NULL ? errored : flushed, shifts, scratch);
         arena_pop_to(scratch, flushed_mark);
         round = CHECK_DRIVER_ROUND_DONE;
@@ -18487,6 +18502,9 @@ static uint32_t check_driver_tape_quiet(const PPOptions* options)
         { BUSTER_C_TAPE_QUIET_TAUTOLOGICAL_CONSTANT_COMPARE, CHECK_WARNING_ID_TAUTOLOGICAL_CONSTANT_COMPARE },
         { BUSTER_C_TAPE_QUIET_DEPRECATED_DECLARATIONS, CHECK_WARNING_ID_DEPRECATED_DECLARATIONS },
         { BUSTER_C_TAPE_QUIET_C23_EXTENSIONS, CHECK_WARNING_ID_C23_ATTRIBUTES },
+        { BUSTER_C_TAPE_QUIET_C23_EXTENSIONS, CHECK_WARNING_ID_C23_PARAMETER },
+        { BUSTER_C_TAPE_QUIET_IGNORED_QUALIFIERS, CHECK_WARNING_ID_IGNORED_QUALIFIERS },
+        { BUSTER_C_TAPE_QUIET_IGNORED_ATTRIBUTES, CHECK_WARNING_ID_IGNORED_ATTRIBUTES },
     };
     uint32_t bits = 0;
     if (options->semantic_warning_option_count != 0 || options->suppress_warnings)
@@ -18495,6 +18513,12 @@ static uint32_t check_driver_tape_quiet(const PPOptions* options)
         {
             bits |= check_diagnostic_may_report(options, NULL, families[i].id, false, false) ? 0u : families[i].bit;
         }
+        // The preprocessor's four default warnings (#4744), by the same command-line reading (pp_tape_quiet_warnings).
+        const uint32_t pp_quiet = pp_tape_quiet_warnings(options);
+        bits |= (pp_quiet & BUSTER_PP_TAPE_QUIET_EXPANSION_TO_DEFINED) != 0 ? BUSTER_C_TAPE_QUIET_EXPANSION_TO_DEFINED : 0u;
+        bits |= (pp_quiet & BUSTER_PP_TAPE_QUIET_UNDEF_TRUE) != 0 ? BUSTER_C_TAPE_QUIET_UNDEF_TRUE : 0u;
+        bits |= (pp_quiet & BUSTER_PP_TAPE_QUIET_INVALID_PP_TOKEN) != 0 ? BUSTER_C_TAPE_QUIET_INVALID_PP_TOKEN : 0u;
+        bits |= (pp_quiet & BUSTER_PP_TAPE_QUIET_VARIADIC_MACROS) != 0 ? BUSTER_C_TAPE_QUIET_VARIADIC_MACROS : 0u;
     }
     return bits;
 }
@@ -18526,8 +18550,11 @@ static PredefinesFeatures check_driver_tape_target_map(const PPOptions* options,
 // by asm_assemble with the index every form is in (check_asm_matches, as the full pipeline's templates), on an arena of
 // the calling thread's pool, after `.skip` of the code's offset in .text modulo 4096, so that an alignment directive
 // pads as it would in place (the padding's bytes are then dropped, and .text must be aligned as far as the atom is).
-// What the path can place is one atom of code in .text, aligned to at most 4096 bytes, whose only fixups are 32-bit PC-relative references to the statement's asm goto labels and whose only symbols are
-// `.L` labels (which the object doesn't name) and those labels' names, undefined. Anything else refuses, with a reason.
+// What the path can place is one atom of code in .text, aligned to at most 4096 bytes, whose only fixups are 32-bit
+// PC-relative references to the statement's asm goto labels or to the symbols its operands name (#4252), or, where the
+// caller takes names (CTapeAsmCode.names), to names the template doesn't define; and whose only symbols are `.L` labels
+// (which the object doesn't name), those names, undefined, and where the caller takes them, local labels the code
+// defines (CTapeAsmCode.labels). Anything else refuses, with a reason.
 bool c_tape_assemble(const uint8_t* text, uint64_t length, CTapeAsmCode* code, const char** reason)
 {
     const X86MatchIndex* const index = check_asm_matches();
@@ -18554,20 +18581,25 @@ bool c_tape_assemble(const uint8_t* text, uint64_t length, CTapeAsmCode* code, c
     const uint32_t skip = (uint32_t)(code->offset & 4095u);
     const Link* const link = &result.link;
     const size_t prefix_length = sizeof(BUSTER_C_TAPE_ASM_GOTO_PREFIX) - 1u;
+    const size_t symbol_length = sizeof(BUSTER_C_TAPE_ASM_SYMBOL_PREFIX) - 1u;
     if (refused == NULL && (result.cfi_procedures != 0 || result.common_count != 0 || result.absolute_count != 0))
     {
         refused = "inline assembly with directives the path doesn't place";
     }
-    // Its symbols: `.L` labels and goto labels' references alone.
+    // Its symbols: `.L` labels, and goto labels' and operands' symbols' references alone.
     for (uint32_t s = 1; refused == NULL && s < link->symbols.count; s += 1)
     {
         const NameId name = link->symbols.name[s];
         const uint8_t* const bytes = name != 0 ? link->names.bytes[name] : NULL;
         const uint32_t name_length = name != 0 ? link->names.length[name] : 0;
         const bool local = name_length >= 2u && bytes[0] == '.' && bytes[1] == 'L';
-        const bool label = name_length > prefix_length && memcmp(bytes, BUSTER_C_TAPE_ASM_GOTO_PREFIX, prefix_length) == 0;
+        const bool label = (name_length > prefix_length && memcmp(bytes, BUSTER_C_TAPE_ASM_GOTO_PREFIX, prefix_length) == 0) ||
+                           (name_length > symbol_length && memcmp(bytes, BUSTER_C_TAPE_ASM_SYMBOL_PREFIX, symbol_length) == 0);
         const bool defined = link->symbols.atom[s] != 0;
-        if (name != 0 && !(defined ? local : label))
+        // (A local label the code defines, and a name it reads and doesn't define, are the caller's where it takes them.)
+        const bool named = code->names != NULL && name_length != 0 && !local && !label;
+        const bool placed = defined ? (link->symbols.flags[s] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL && code->labels != NULL : true;
+        if (name != 0 && !(defined ? local : label) && !(named && placed))
         {
             refused = "inline assembly that names a symbol the path doesn't place";
         }
@@ -18592,6 +18624,8 @@ bool c_tape_assemble(const uint8_t* text, uint64_t length, CTapeAsmCode* code, c
     }
     code->size = 0;
     code->fixup_count = 0;
+    code->names_used = 0;
+    code->label_count = 0;
     if (refused == NULL && atom != 0)
     {
         memcpy(code->bytes, link->atoms.bytes[atom] + skip, (size_t)size);
@@ -18604,22 +18638,68 @@ bool c_tape_assemble(const uint8_t* text, uint64_t length, CTapeAsmCode* code, c
             const uint8_t kind = link->fixups.kind[fixup];
             const SymbolId target = link->fixups.target[fixup];
             const NameId name = link->symbols.name[target];
+            const uint32_t name_length = name != 0 ? link->names.length[name] : 0u;
+            // A goto label's name or an operand's symbol's, by its prefix, then its number; any other name the
+            // template doesn't define, by its bytes.
+            const bool symbol = name_length > symbol_length && memcmp(link->names.bytes[name], BUSTER_C_TAPE_ASM_SYMBOL_PREFIX, symbol_length) == 0;
+            const bool goto_label = name_length > prefix_length && memcmp(link->names.bytes[name], BUSTER_C_TAPE_ASM_GOTO_PREFIX, prefix_length) == 0;
+            const uint32_t digits = (uint32_t)(symbol ? symbol_length : prefix_length);
             uint32_t label = 0;
-            bool numbered = name != 0 && link->symbols.atom[target] == 0 && link->names.length[name] > prefix_length;
-            for (uint32_t at = (uint32_t)prefix_length; numbered && at < link->names.length[name]; at += 1)
+            bool numbered = (symbol || goto_label) && link->symbols.atom[target] == 0;
+            for (uint32_t at = digits; numbered && at < name_length; at += 1)
             {
                 const uint8_t digit = link->names.bytes[name][at];
                 numbered = digit >= '0' && digit <= '9' && label < 1000000u;
                 label = label * 10u + (uint32_t)(digit - '0');
             }
-            if (!numbered || (kind != BUSTER_LINK_FIXUP_PC32 && kind != BUSTER_LINK_FIXUP_CALL) || link->fixups.offset[fixup] < skip)
+            const bool named = !symbol && !goto_label && code->names != NULL && name_length != 0 && link->symbols.atom[target] == 0 &&
+                               code->names_used + name_length <= code->names_capacity;
+            if (!(numbered || named) || (kind != BUSTER_LINK_FIXUP_PC32 && kind != BUSTER_LINK_FIXUP_CALL) || link->fixups.offset[fixup] < skip)
             {
                 refused = "inline assembly with a relocation the path doesn't place";
             }
             else
             {
-                code->fixups[f] = (CTapeAsmFixup){ .offset = link->fixups.offset[fixup] - skip, .label = label, .addend = link->fixups.addend[fixup] };
+                const bool call = kind == BUSTER_LINK_FIXUP_CALL;
+                const uint32_t reference = named ? (call ? BUSTER_C_TAPE_ASM_FIXUP_NAME_CALL : BUSTER_C_TAPE_ASM_FIXUP_NAME) :
+                                           !symbol ? BUSTER_C_TAPE_ASM_FIXUP_LABEL : call ? BUSTER_C_TAPE_ASM_FIXUP_SYMBOL_CALL : BUSTER_C_TAPE_ASM_FIXUP_SYMBOL;
+                if (named)
+                {
+                    memcpy(code->names + code->names_used, link->names.bytes[name], name_length);
+                    label = code->names_used;
+                    code->names_used += name_length;
+                }
+                code->fixups[f] = (CTapeAsmFixup){
+                    .offset = link->fixups.offset[fixup] - skip,
+                    .label = label,
+                    .addend = link->fixups.addend[fixup],
+                    .kind = reference,
+                    .name_length = named ? name_length : 0u,
+                };
                 code->fixup_count = f + 1u;
+            }
+        }
+        // The local labels it defines that the object names, each in the code (not its padding).
+        for (uint32_t s = 1; refused == NULL && s < link->symbols.count; s += 1)
+        {
+            const NameId name = link->symbols.name[s];
+            const uint32_t name_length = name != 0 ? link->names.length[name] : 0u;
+            const bool local = name_length >= 2u && link->names.bytes[name][0] == '.' && link->names.bytes[name][1] == 'L';
+            if (name_length != 0 && !local && link->symbols.atom[s] != 0)
+            {
+                const uint64_t value = link->symbols.value[s];
+                if (link->symbols.atom[s] != atom || value < skip || value > link->atoms.size[atom] || code->label_count >= code->label_capacity ||
+                    code->names_used + name_length > code->names_capacity)
+                {
+                    refused = "inline assembly with a label the path doesn't place";
+                }
+                else
+                {
+                    memcpy(code->names + code->names_used, link->names.bytes[name], name_length);
+                    code->labels[code->label_count] = (CTapeAsmLabel){ .offset = (uint32_t)(value - skip), .name = code->names_used, .name_length = name_length };
+                    code->names_used += name_length;
+                    code->label_count += 1u;
+                }
             }
         }
     }
@@ -19210,8 +19290,15 @@ static uint32_t check_driver_tape_feature(void* context, uint32_t query, const u
             { PREDEFINES_FEATURE_SHA, 10 },
             { PREDEFINES_FEATURE_XSAVE, 11 },
             { PREDEFINES_FEATURE_FMA, 15 },
+            { PREDEFINES_FEATURE_F16C, 17 },
+            { PREDEFINES_FEATURE_AVX512BF16, 18 },
+            { PREDEFINES_FEATURE_AVX512FP16, 19 },
+            { PREDEFINES_FEATURE_AVXNECONVERT, 20 },
+            { PREDEFINES_FEATURE_MWAITX, 21 },
         };
-        _Static_assert(BUSTER_C_TAPE_FEATURE_XSAVE == 1u << 11 && BUSTER_C_TAPE_FEATURE_FMA == 1u << 15, "a feature's bit is its row's");
+        _Static_assert(BUSTER_C_TAPE_FEATURE_XSAVE == 1u << 11 && BUSTER_C_TAPE_FEATURE_FMA == 1u << 15 && BUSTER_C_TAPE_FEATURE_F16C == 1u << 17 &&
+                           BUSTER_C_TAPE_FEATURE_AVXNECONVERT == 1u << 20 && BUSTER_C_TAPE_FEATURE_MWAITX == 1u << 21,
+                       "a feature's bit is its row's");
         bool unit_read = false;
         bool read = false;
         const PredefinesFeatures unit = check_driver_tape_target_map(options, NULL, 0, &unit_read);
@@ -19503,9 +19590,34 @@ static uint8_t check_driver_tape_stack_protector(const PredefinesOptions* predef
     return guard == BUSTER_PREDEFINES_SSP_ON ? 1u : guard == BUSTER_PREDEFINES_SSP_STRONG ? 2u : guard == BUSTER_PREDEFINES_SSP_ALL ? 3u : 0u;
 }
 
+// SOURCE_DATE_EPOCH for the tape path (#4251): 0 where it isn't set; 1, with its seconds, where it is one the
+// preprocessor takes (pp_initialize_time's and pp_calendar's checks, and clang's: a complete nonnegative decimal integer
+// whose calendar in UTC is within the years 0000 to 9999, so at most 253402300799); -1 where it isn't one, which the full
+// pipeline reports as its fatal error.
+static int check_driver_tape_epoch(int64_t* seconds)
+{
+    const char* const epoch = getenv("SOURCE_DATE_EPOCH");
+    int result = 0;
+    *seconds = 0;
+    if (epoch != NULL)
+    {
+        char* end = NULL;
+        errno = 0;
+        const long long parsed = strtoll(epoch, &end, 10);
+        const time_t value = (time_t)parsed;
+        struct tm calendar;
+        const bool number = errno == 0 && epoch[0] >= '0' && epoch[0] <= '9' && end != epoch && *end == 0 && parsed >= 0 && (long long)value == parsed;
+        result = number && gmtime_r(&value, &calendar) != NULL && calendar.tm_year <= 8099 ? 1 : -1;
+        *seconds = result == 1 ? (int64_t)parsed : 0;
+    }
+    return result;
+}
+
 static CTapeRequest check_driver_tape_request(const PPOptions* options, const PPSearchDirectories* search, const char* predefines, uint32_t predefines_length,
                                               uint32_t flt_eval_method, bool unwind_tables, bool quiet)
 {
+    int64_t epoch_seconds = 0;
+    const int epoch = check_driver_tape_epoch(&epoch_seconds);
     const uint32_t raw_strings = pp_raw_strings(options);
     // -fpatchable-function-entry (#4251): the predefines read it and refused what isn't one.
     uint32_t patchable_count = 0;
@@ -19539,6 +19651,9 @@ static CTapeRequest check_driver_tape_request(const PPOptions* options, const PP
         .cf_protection = (uint8_t)predefines_cf_protection(&options->predefines),
         .stack_protector = check_driver_tape_stack_protector(&options->predefines),
         .stack_clash = predefines_stack_clash(&options->predefines),
+        .short_enums = options->predefines.short_enums,
+        .short_wchar = options->predefines.short_wchar,
+        .pack_struct = predefines_pack_struct(&options->predefines),
         .c23 = options->language.standard >= 2023,
         .c89 = options->language.standard < 1999,
         .before_c11 = options->language.standard < 2011,
@@ -19562,6 +19677,8 @@ static CTapeRequest check_driver_tape_request(const PPOptions* options, const PP
         .x86_code = check_driver_tape_x86_code,
         .x86_vector = check_driver_tape_x86_vector,
         .assemble = c_tape_assemble,
+        .source_date_epoch_set = (uint8_t)(epoch == 1),
+        .source_date_epoch = epoch_seconds,
     };
     return request;
 }
@@ -19766,7 +19883,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     CheckProgramLanes* const lanes = &check_driver_lanes;
     if (check_driver_lanes_taken)
     {
-        memset(lanes, 0, sizeof(*lanes));
+        // (The object by its name, whose size the tape path's -Wfortify-source check reads, #4252.)
+        memset(&check_driver_lanes, 0, sizeof(check_driver_lanes));
     }
     check_driver_lanes_taken = true;
     lanes->lanes = check_driver_address_lanes(check_driver_cpus());
@@ -20452,6 +20570,11 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // another link may take; a link's into its executable alone, which takes -fPIC and -fpic (#2101).
     const CheckRequestCode request_code = link ? CHECK_REQUEST_CODE_EXECUTABLE : emit_object ? CHECK_REQUEST_CODE_OBJECT : CHECK_REQUEST_CODE_NONE;
     const CheckRequestRefusal codegen = check_request_refusal(&request, NULL, request_code);
+    // -ffunction-sections/-fdata-sections (#4251) alone among the object options: the tape path takes them (each
+    // function's and each named object's own section), so a request they alone refuse is read and tried there
+    // below, and refused as before wherever the path leaves the unit or the command is not its single-file -c.
+    const bool sections_codegen = request_code != CHECK_REQUEST_CODE_NONE && request.codegen == NULL &&
+                                  (request.function_sections != NULL || request.data_sections != NULL);
     // Zero until pp_parse_options fills them, which a failed allocation or an option without its value skips.
     PPOptions options = { 0 };
     const char* path = 0;
@@ -20459,7 +20582,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     bool markers = false;
     const bool arguments_ready = filtered != NULL && inputs != NULL && libraries.names != NULL && libraries.directories != NULL && linker_ready;
     invalid_lanes |= pinned_cpus_seen && (!lanes->every_lane || pinned_cpu_count != lanes->lanes);
-    bool parsed = reserved && arguments_ready && linker_valid && !runtime_path_refused && !pie_conflict && codegen.error == CHECK_REQUEST_ACCEPTED && !missing_value &&
+    bool parsed = reserved && arguments_ready && linker_valid && !runtime_path_refused && !pie_conflict && (codegen.error == CHECK_REQUEST_ACCEPTED || sections_codegen) && !missing_value &&
                   !invalid_lanes && !invalid_id_order && !invalid_units_memory && !invalid_attested && !invalid_root_image && !invalid_helper_forms && !invalid_tier1_schedule && !invalid_tier1_passes && pp_parse_options((int)filtered_count, filtered, &options, &arena, &path, &output, &markers);
     // The language placed for the exemption decides nothing else: the command's options stay a C compile's, as without
     // it, and each unit's own (check_driver_assembly) are assembly's.
@@ -20500,6 +20623,12 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // Resolve the remaining request refusals before the archive probe or any source stream is opened: PIC/PIE,
     // instrumentation, ABI layouts and the language/target. The Tier 1 combination check has no source dependency.
     const CheckRequestRefusal refusal = parsed ? check_request_refusal(&request, &options, request_code) : codegen;
+    // The deferred object refusal (#4251): nothing else refuses the request, and it is a single C file's -c
+    // (not a link's, not -S's, not several units'), so the tape path is tried with the options below and the
+    // refusal is said where the path leaves the unit.
+    const bool sections_deferred = parsed && sections_codegen && !link && !emit_assembly && input_count == 1 && !mixed_inputs &&
+                                   input_kinds[0].kind == CHECK_DRIVER_INPUT_C && !input_kinds[0].preprocessed &&
+                                   check_request_refusal_without_sections(&request, &options, request_code).error == CHECK_REQUEST_ACCEPTED;
     const bool invalid_tier1 = !lanes->tier1 && (lanes->tier1_strict || tier1_report || lanes->tier1_refusals != NULL || lanes->tier1_no_rematerialize ||
                                                tier1_gvn || lanes->tier1_no_lifetimes || lanes->tier1_no_inline || lanes->tier1_no_hold || tier1_schedule_seen || tier1_passes_seen || tier1_sweeps_seen);
     const bool libraries_ready = !parsed || refusal.error != CHECK_REQUEST_ACCEPTED || !link || mixed_inputs || libraries.count == 0 ||
@@ -20507,7 +20636,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // The sources are read, standard input's to its end, only for a request accepted so far (#4223): a refusal known
     // already (the request's, Tier 1's options without --tier1, -S's mixed inputs, a missing input) is said below without
     // waiting for input that a caller may keep open.
-    const bool sources_wanted = parsed && libraries_ready && !inputs_missing && refusal.error == CHECK_REQUEST_ACCEPTED && !invalid_tier1 &&
+    const bool sources_wanted = parsed && libraries_ready && !inputs_missing && (refusal.error == CHECK_REQUEST_ACCEPTED || sections_deferred) && !invalid_tier1 &&
                                 !(emit_assembly && mixed_inputs);
     Arena stream_arena = { 0 };
     if (lean_arenas && reserved && sources_wanted)
@@ -20570,6 +20699,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         fprintf(stderr, "warning: --attested-memo keeps no memo: the compiler's build can't be identified\n");
     }
     options.diagnose_fortify = emit_object || link;
+    options.diagnose_error_attributes = emit_object || link;
     options.recover_identifier_ucns = !options.assembly;
     options.published_unused_only = (emit_object || link) && !dump && !dump_static && attested_memo == NULL && attested != CHECK_ATTESTED_MODE_VERIFY;
     options.statement_controls = (emit_object || link) && !scalar && !dump && !dump_static &&
@@ -20717,7 +20847,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     {
         fprintf(stderr, "error: cannot specify '-no-pie' along with '-static-pie'\n");
     }
-    else if (codegen.error != CHECK_REQUEST_ACCEPTED)
+    else if (codegen.error != CHECK_REQUEST_ACCEPTED && !sections_deferred)
     {
         fprintf(stderr, "error: ");
         check_request_describe(stderr, &codegen);
@@ -20737,7 +20867,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // opened: the instrumentation's, decided from the resolved predefines rather than from an enabling option, which a
     // later -fno-sanitize= or -fno-openmp may have cancelled, then position-independent code (but in a link's
     // executable, #2101), the layouts and the language and target.
-    else if (refusal.error != CHECK_REQUEST_ACCEPTED)
+    else if (refusal.error != CHECK_REQUEST_ACCEPTED && !sections_deferred)
     {
         fprintf(stderr, "error: ");
         check_request_describe(stderr, &refusal);
@@ -20785,9 +20915,11 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         CheckDriverTapeDependencies tape_dependencies = { 0 };
         // The command's own part of it: what its options ask, whatever its inputs. (-Wall's variant has no -g of its own.)
         const CheckDriverTapeWarnings tape_warnings = check_driver_tape_warnings(&options);
+        // (SOURCE_DATE_EPOCH, #4251: the path spells __DATE__ and __TIME__ of a valid one, check_driver_tape_epoch.)
+        int64_t tape_epoch = 0;
         const bool tape_command =
             (emit_object || link) && !(emit_assembly && assembly_intel) && !no_tape &&
-            getenv("BUSTER_NO_TAPE") == NULL && getenv("SOURCE_DATE_EPOCH") == NULL &&
+            getenv("BUSTER_NO_TAPE") == NULL && check_driver_tape_epoch(&tape_epoch) >= 0 &&
             (!link || output == NULL || strcmp(output, "-") != 0) &&
             !scalar && !verify && !check_transitions && !dump && !dump_static &&
             !lanes->tier1 && !lazy_system_headers && !deferred_bodies && !node_bodies &&
@@ -20807,10 +20939,15 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         // (#4251: -M and -MM alone never reach this: they are -E's action (main_preprocessing), as clang's -M implies
         // -E, and options.dependencies.only is never set here.)
         // (#4251: a command reaches this only once check_request_refusal has accepted it, which refuses, wherever code is
-        // emitted, the sanitizers, coverage, OpenMP, -fblocks, -ffunction-sections, -fdata-sections, -fshort-enums,
-        // -fpack-struct and -fshort-wchar: none of them is a term here. -fno-omit-frame-pointer isn't either: the path's
+        // emitted, the sanitizers, coverage, OpenMP, -fblocks and an invalid -fpack-struct= value: none of them is
+        // a term here, and -fshort-enums, -fpack-struct and -fshort-wchar are the path's and the full pipeline's
+        // alike. -ffunction-sections/-fdata-sections reach it only deferred (sections_deferred above): the path's
+        // own sections on a single-file -c, the refusal where it leaves the unit. -fno-omit-frame-pointer isn't
+        // either: the path's
         // every function keeps rbp as its frame's pointer (tape_cc_function's prologue), whatever the option says. Nor
-        // is an assembly unit: a single input goes to the path only as C, and each of several by its own kind.)
+        // is an assembly unit: a single input goes to the path only as C, and each of several by its own kind. An
+        // assembly (.S) input is the driver-assembler's, never this C front's, so options.assembly needed no term
+        // here; a preprocessed (.i) one is C the front reads with no macro table (#4251, below).)
         // (-v's lines are the full pipeline's preprocessing's, pp_driver_verbose: a command with it is the full
         // pipeline's, #4738.)
         // (-shared without -fPIC or -fpic is the full pipeline's, whose link refuses the objects' absolute and PC-relative
@@ -20819,7 +20956,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         // (--lanes N asks for one unit's compile on N lanes, the full pipeline's; of several units it is how many compile
         // at once, by either path.)
         const bool tape_single = tape_command && input_count == 1 && !mixed_inputs && input_kinds[0].kind == CHECK_DRIVER_INPUT_C &&
-                                 !input_kinds[0].preprocessed && (!lanes->every_lane || lanes->lanes <= 1);
+                                 (!lanes->every_lane || lanes->lanes <= 1);
         // A link (#3817) takes the path's objects by the foreign objects' link (check_driver_mixed_link), which has the
         // objects' own debug information: with -g it stays the full pipeline's.
         const bool tape_link = tape_command && link && !source_rows && libraries.arguments != NULL;
@@ -20885,6 +21022,22 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 // otherwise, runs through it too: the checks that ask are checks of the pipe's thread.
                 const char* const tape_piped = tape_pipe ? getenv("BUSTER_TEST_TAPE_PIPED") : NULL;
                 CTapeRequest tape_request = check_driver_tape_request(&options, &tape_search, predef_buf, predef_len, flt_eval_method, unwind_tables, quiet);
+                // Already-preprocessed input (#4251): its text was expanded where it was made, so the front gets no
+                // predefines (and no --predefines file), no command-line macros and no forced includes, and
+                // registers no builtin macro; its line markers are the front's #line handling without flags' system
+                // region lost. A directive but those leaves the unit to the full pipeline there.
+                if (input_kinds[0].preprocessed)
+                {
+                    tape_request.preprocessed = true;
+                    tape_request.predefines_text = NULL;
+                    tape_request.predefines_length = 0;
+                    tape_request.predefines_path = NULL;
+                    tape_request.flt_eval_method = 0;
+                    tape_request.macros = NULL;
+                    tape_request.macro_count = 0;
+                    tape_request.includes = NULL;
+                    tape_request.include_count = 0;
+                }
                 if (defer_search)
                 {
                     tape_request.prepare_search = check_driver_tape_prepare_search;
@@ -20916,6 +21069,9 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 tape_request.object_sink_context = &tape_assembly;
                 tape_request.object_memory = link ? check_driver_tape_object : NULL;
                 tape_request.linked = link;
+                // -ffunction-sections/-fdata-sections (#4251): the deferred refusal's options, the path's alone.
+                tape_request.function_sections = sections_deferred && request.function_sections != NULL;
+                tape_request.data_sections = sections_deferred && request.data_sections != NULL;
                 tape_request.object_context = &tape_object;
                 // Before the link, its tables go back: the link's memory is its own.
                 tape_request.release = release || link;
@@ -20926,18 +21082,22 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 tape_status = __builtin_expect(check_driver_tape_streams != NULL, 0) ? c_tape_stream_compile(&tape_request, check_driver_tape_stream_reader, check_driver_tape_streams) :
                               source_rows ? c_tape_try_compile_g(&tape_request) :
                               tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL ? c_tape_try_compile_w(&tape_request) : c_tape_try_compile(&tape_request);
-                if (tape_status == 1 && tape_reportable && !source_rows && check_driver_tape_streams == NULL &&
+                if (tape_status == 1 && tape_reportable && check_driver_tape_streams == NULL &&
                     (tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL ? check_driver_tape_wall_reports(&options) : check_driver_tape_reports(&options)))
                 {
                     // The unit again by the reporting variant (c_tape_r.c), which says the warning and writes the
                     // object; what it can't say exactly it leaves, with its own reason, for the full pipeline. It
                     // runs on this thread alone: a piped compile's windows (BUSTER_TEST_TAPE_PIPED, below) are those
-                    // of the plain unit's read, which is the read the pipe carried.
+                    // of the plain unit's read, which is the read the pipe carried. With -g, the reporting variant
+                    // with debug information (c_tape_rg.c, #4613) writes the -g unit's object; a -Wall command
+                    // with -g never reaches here (tape_command above leaves it to the full pipeline whole). A link
+                    // with -g stays the full pipeline's likewise (tape_link above).
                     tape_request.out_bail_reportable = NULL;
                     tape_request.say = check_driver_tape_say;
                     tape_request.say_context = &tape_said;
                     // (Under -Wall, the -Wall variant that reports, c_tape_wr.c, #4647.)
-                    tape_status = tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL ? c_tape_try_compile_wr(&tape_request) : c_tape_try_compile_r(&tape_request);
+                    tape_status = source_rows ? c_tape_try_compile_rg(&tape_request) :
+                                  tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL ? c_tape_try_compile_wr(&tape_request) : c_tape_try_compile_r(&tape_request);
                 }
                 if (tape_status != 0)
                 {
@@ -20995,7 +21155,16 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 }
             }
         }
-        if (tape_status == 1)
+        if (tape_status == 1 && sections_deferred)
+        {
+            // The path left the unit (#4251): the full pipeline refuses these options where code is emitted, so
+            // its refusal is the command's, as before the path took them at all.
+            fprintf(stderr, "error: ");
+            check_request_describe(stderr, &refusal);
+            fprintf(stderr, "\n");
+            result = 1;
+        }
+        else if (tape_status == 1)
         {
             Arena full_arena = { 0 };
             Arena full_scratch = { 0 };

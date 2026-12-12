@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // #4252: functions of clang's preserve_most convention, as c_tape.c's and c_tape_front.c's are (tape_test_preserve_most
 // runs each under a probe that sets every general register and reads them back; run's value is clang's). Each saves
 // the registers the convention keeps past System V's callee-saved ones, rax but where it returns there, and loads

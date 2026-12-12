@@ -7455,7 +7455,7 @@
     {
         .name = "const objects' reads whose conversions keep their values stay on the path with warnings (#4584)",
         .argument = 17,
-        .expected = 247,
+        .expected = 447,
         .loud = true,
         .source_path = "tests/tape/valid-units/const-reads.c",
     },
@@ -7508,6 +7508,19 @@
         .loud = true,
     },
     {
+        .name = "a narrower integer shifted by a 128-bit count known at run time, << and >> arithmetic and logical of every width and sign (#4246)",
+        .argument = 5,
+        .expected = 382978146,
+        .source_path = "tests/tape/int128/shift-count.c",
+    },
+    {
+        .name = "a switch on __int128 and on unsigned __int128: wider-than-64-bit cases, fallthrough, default, break and continue in a loop (#4246)",
+        .argument = 5,
+        .expected = 229499111,
+        .source_path = "tests/tape/int128/switch.c",
+        .loud = true,
+    },
+    {
         .name = "attributes where clang takes them silently stay on the path (#4344)",
         .argument = 5,
         .expected = 10,
@@ -7520,6 +7533,13 @@
         .expected = INT64_C(1203397079216252146),
         .loud = true,
         .source_path = "tests/tape/machine-builtins/compare.c",
+    },
+    {
+        .name = "quiet comparison builtins of long doubles, and of a long double beside a double and a float, over zeros, infinities, a denormal and NaNs (#4252)",
+        .argument = 7,
+        .expected = INT64_C(5493105825423265946),
+        .loud = true,
+        .source_path = "tests/tape/machine-builtins/compare-long.c",
     },
     {
         .name = "__builtin_frame_address(0) and its caller's chain read from it, __builtin_return_address(0) and __builtin_thread_pointer (#4253)",
@@ -7778,9 +7798,9 @@
         .source_path = "tests/tape/typeof/long-operands.c",
     },
     {
-        .name = "__auto_type's pointer (a const one among them), function and array declarators, parentheses around the name and its pointers nested, several suffixes, several declarators, attributes and _Alignas before it, names of its spelling that aren't its object (#4622, #4623)",
+        .name = "__auto_type's pointer (a const one among them), function and array declarators, parentheses around the name and its pointers nested, several suffixes, several declarators (a later declarator naming an earlier one's object among them), attributes and _Alignas before it, names of its spelling that aren't its object (#4622, #4623)",
         .argument = 5,
-        .expected = 3644827508,
+        .expected = 3644838008,
         .source_path = "tests/tape/typeof/declarators.c",
         .loud = true,
     },
@@ -7806,10 +7826,31 @@
         .loud = true,
     },
     {
-        .name = "typeof of an expression after qualifiers in a cast, a compound literal, sizeof and _Alignof (#4622)",
+        .name = "typeof of an expression after qualifiers in a cast, a compound literal, sizeof and _Alignof, two qualifiers in sizeof and _Alignof among them (#4622)",
         .argument = 5,
-        .expected = 402,
+        .expected = 860,
         .source_path = "tests/tape/typeof/qualified-casts.c",
+        .loud = true,
+    },
+    {
+        .name = "typeof of an expression in a parameter's type: definitions and declarations, pointers, qualifiers, several in one list, a nested function pointer's, a typedef's function type, chains and an unnamed parameter (#4622)",
+        .argument = 5,
+        .expected = 113931,
+        .source_path = "tests/tape/typeof/parameters.c",
+        .loud = true,
+    },
+    {
+        .name = "typeof of an expression and of a chain of type names in _Generic associations' types, pointers among them (#4622)",
+        .argument = 5,
+        .expected = 237951,
+        .source_path = "tests/tape/typeof/generic.c",
+        .loud = true,
+    },
+    {
+        .name = "nullability qualifiers after __auto_type, bare and after its pointer, in all three spellings, with const pointers and a function-pointer declarator (#4622)",
+        .argument = 5,
+        .expected = 1255,
+        .source_path = "tests/tape/typeof/nullability.c",
         .loud = true,
     },
     {
@@ -7817,6 +7858,13 @@
         .argument = 5,
         .expected = 1009483,
         .source_path = "tests/tape/type-constants/engine.c",
+        .loud = true,
+    },
+    {
+        .name = "constants inside specifiers the folder folds: enumerators, bit-fields, attributes, members' arrays (#4244)",
+        .argument = 5,
+        .expected = 42552560070,
+        .source_path = "tests/tape/type-constants/specifiers.c",
         .loud = true,
     },
     {
@@ -7835,6 +7883,13 @@
         .argument = 5,
         .expected = 1880224820,
         .source_path = "tests/tape/variable-length-arrays/scopes.c",
+        .loud = true,
+    },
+    {
+        .name = "type names' variable length arrays and pointers to them: evaluation, runtime stride, sizeof of a dereference (#4244)",
+        .argument = 5,
+        .expected = 609,
+        .source_path = "tests/tape/variable-length-arrays/type-names.c",
         .loud = true,
     },
     {
@@ -8000,4 +8055,16 @@
         .argument = 5,
         .expected = 45,
         .source_path = "tests/tape/nested-macros/deep-id.c",
+    },
+    {
+        .name = "vector literals' lists of 64 zeros or names read ahead across the windows' edges, filled or stored by element (#3817)",
+        .argument = 5,
+        .expected = INT64_C(1735568019735171120),
+        .source_path = "tests/tape/vector-fills/windows.c",
+    },
+    {
+        .name = "while, do and for inside statement expressions, with break and continue, beside the values around them (#4243)",
+        .argument = 5,
+        .expected = INT64_C(1939188954329581090),
+        .source_path = "tests/tape/stmt-expr-loops/loops.c",
     },

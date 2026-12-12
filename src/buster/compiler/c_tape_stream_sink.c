@@ -107,7 +107,7 @@
 // A local's number in its binding: TapeValue.sym's bits past the generator's own (BUSTER_TAPE_LOCAL_*), plus one, so
 // that a temporary's slot (sym 0, tape_cc_spill_value) is no local.
 #define BUSTER_TAPE_STREAM_LOCAL_SHIFT 8u
-_Static_assert((BUSTER_TAPE_LOCAL_REGISTER | BUSTER_TAPE_LOCAL_ARRAY_PARAM | BUSTER_TAPE_LOCAL_CONST_ZERO | BUSTER_TAPE_LOCAL_CONST_KNOWN | BUSTER_TAPE_LOCAL_PARAM | BUSTER_TAPE_LOCAL_CONST_FOLDED) < (1u << BUSTER_TAPE_STREAM_LOCAL_SHIFT), "a local's number is past the binding's own bits");
+_Static_assert((BUSTER_TAPE_LOCAL_REGISTER | BUSTER_TAPE_LOCAL_ARRAY_PARAM | BUSTER_TAPE_LOCAL_CONST_ZERO | BUSTER_TAPE_LOCAL_CONST_KNOWN | BUSTER_TAPE_LOCAL_PARAM | BUSTER_TAPE_LOCAL_CONST_FOLDED | BUSTER_TAPE_LOCAL_CONST_POINTER) < (1u << BUSTER_TAPE_STREAM_LOCAL_SHIFT), "a local's number is past the binding's own bits");
 #define BUSTER_TAPE_STREAM_FUNCTION_LOCALS ((UINT32_C(1) << (32u - BUSTER_TAPE_STREAM_LOCAL_SHIFT)) - 2u)
 
 // A function's `&&`, `||` and `?:` between their arrival and their reduction, and the operators of one truth.
@@ -354,6 +354,8 @@ static const uint8_t tape_stream_classes[TAPE_CLASS_COUNT] = {
     [TAPE_CLASS_CF32] = BUSTER_TAPE_STREAM_NO_CLASS,
     [TAPE_CLASS_CF64] = BUSTER_TAPE_STREAM_NO_CLASS,
     [TAPE_CLASS_CF80] = BUSTER_TAPE_STREAM_NO_CLASS,
+    [TAPE_CLASS_BITINT] = BUSTER_TAPE_STREAM_NO_CLASS,
+    [TAPE_CLASS_HALF] = BUSTER_TAPE_STREAM_NO_CLASS,
 };
 // The integer classes' numbers are the generator's own, so its promotions and usual conversions give the stream's.
 _Static_assert(TAPE_CLASS_I8 == BUSTER_C_TAPE_TYPED_CLASS_I8 && TAPE_CLASS_U64 == BUSTER_C_TAPE_TYPED_CLASS_U64 && TAPE_CLASS_I32 == BUSTER_C_TAPE_TYPED_CLASS_I32, "the integer classes share their numbers");
@@ -1617,6 +1619,11 @@ static void tape_stream_switch(TapeCC* cc, TapeStream* s, TapeStreamControl* row
     if (top != 1u || !tape_stream_class_scalar(own) || tc == TAPE_CLASS_PTR || tc == TAPE_CLASS_ARRAY)
     {
         tape_stream_refuse(cc, "a switch on something that isn't its statement's one integer");
+    }
+    else if (tape_class_in(tc, BUSTER_TAPE_CLASSES_WIDE128))
+    {
+        // The lowering's compare chain holds one CONST per case, which a 128-bit value doesn't fit.
+        tape_stream_refuse(cc, "a switch on a 128-bit integer");
     }
     else if (slot->state == TAPE_STREAM_LAZY && cc->vtop->kind == TAPE_VALUE_IMM)
     {

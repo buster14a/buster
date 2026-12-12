@@ -1905,6 +1905,12 @@ static int run_assembly_output_tests(int count, char** arguments)
         .scratch = arena_reserve(1ull << 30),
     };
     bool valid = oracle_epoch_begin();
+    // Each program's -S is held to its -c object, both the full pipeline's: the tape path, a plain -c's first (#3820),
+    // is held off while the suite runs, as the lanes, units and driver suites hold it. The epoch above held it off until
+    // the path took SOURCE_DATE_EPOCH (#4251).
+    const char* const outer_no_tape = getenv("BUSTER_NO_TAPE");
+    char* const restored_no_tape = outer_no_tape != NULL ? strdup(outer_no_tape) : NULL;
+    setenv("BUSTER_NO_TAPE", "1", 1);
     const char* c_testsuite = 0;
     const char* subset = 0;
     const char* compared[64];
@@ -2031,5 +2037,14 @@ static int run_assembly_output_tests(int count, char** arguments)
     arena_release(&test.arena);
     arena_release(&test.output);
     arena_release(&test.scratch);
+    if (restored_no_tape != NULL)
+    {
+        setenv("BUSTER_NO_TAPE", restored_no_tape, 1);
+    }
+    else
+    {
+        unsetenv("BUSTER_NO_TAPE");
+    }
+    free(restored_no_tape);
     return valid && test.failures == 0 ? 0 : 1;
 }

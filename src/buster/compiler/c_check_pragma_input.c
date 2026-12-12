@@ -328,7 +328,7 @@ static bool check_input_diagnostic_string(CheckInputReader* reader, uint32_t sou
     {
         CheckStringPart part = { 0 };
         part.length = pp_spelling(reader->pp, C_TOKEN_STRING_LITERAL, value, location, buffer, &part.bytes);
-        const CheckStringLiteral decoded = check_literal_strings(&part, 1, reader->pp->options.language.standard >= 2023, reader->arena);
+        const CheckStringLiteral decoded = check_literal_strings(&part, 1, reader->pp->options.language.standard >= 2023, reader->pp->options.predefines.short_wchar, reader->arena);
         reader->output->resource |= decoded.resource;
         valid = decoded.valid && decoded.byte_count > 3 && decoded.bytes[0] == '-' &&
                 (decoded.bytes[1] == 'W' || decoded.bytes[1] == 'R');

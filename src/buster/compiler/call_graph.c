@@ -74,6 +74,15 @@ static const CallGraphAllowed call_graph_allowed[] = {
     // make a macro's plan or kept expansion for an invocation in its top list (front_engine_fast, front_engine_plan),
     // a trial whose own engine takes no such step (front_engine_fast's caller tests for a trial): two levels.
     { .functions = BUSTER_S8_INIT("front_engine front_engine_fast front_engine_plan front_macro_isolate front_macro_isolated front_macro_plan front_macro_planned") },
+    // A type name inside a folded constant (sizeof's, a cast's, offsetof's, a _Generic association's), whose array
+    // sizes the folder folds again (tape_cc_const_fold, #4244): each nesting is one fold recursion, bounded at 24
+    // by the folder's own depth, past which it leaves.
+    { .functions = BUSTER_S8_INIT("tape_cc_const_choose tape_cc_const_fold tape_cc_const_generic tape_cc_offsetof tape_cc_simple_arrays tape_cc_simple_object_cast tape_cc_simple_object_type tape_cc_simple_type_name") },
+    // Reading a typeof or __auto_type declaration ahead (tape_cc_typeof_ahead) types its operand or initializer
+    // through the expression reader, whose typeof and _Generic association types read ahead again
+    // (tape_cc_typeof_generic_type): one level per such nesting in the source, capped at 24 in
+    // tape_cc_typeof_ahead, where the unit leaves.
+    { .functions = BUSTER_S8_INIT("tape_cc_expr tape_cc_generic_select tape_cc_special tape_cc_typeof_ahead tape_cc_typeof_generic_type") },
 };
 
 typedef struct CallGraphInput CallGraphInput;

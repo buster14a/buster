@@ -1,0 +1,3 @@
+%d/structure.c:1:5: warning: 'true' is not defined, evaluates to 0 [-Wundef-true]
+%d/structure.c:4:5: warning: 'true' is not defined, evaluates to 0 [-Wundef-true]
+%d/structure.c:3:11: note: expanded from macro 'T'
