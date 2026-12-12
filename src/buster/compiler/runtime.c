@@ -1323,6 +1323,11 @@ static const RuntimeLinkerName runtime_linker_names[] = {
     { "__bss_start", BUSTER_RUNTIME_EXECUTABLE_KINDS },
     { "_end", BUSTER_RUNTIME_EXECUTABLE_KINDS },
     { "end", BUSTER_RUNTIME_EXECUTABLE_KINDS },
+    // The .data section's start (#4906): Scrt1.o defines both in its own .data contribution, which the linker
+    // places wherever that contribution lands; as GNU ld's script defines them at the section's start, binding
+    // gives a runtime's definition of either to the linker (bind_data_start_linker).
+    { "__data_start", BUSTER_RUNTIME_EXECUTABLE_KINDS },
+    { "data_start", BUSTER_RUNTIME_EXECUTABLE_KINDS },
 };
 
 // Whether the name is one of the names the linker of a runtime of `kind` defines.

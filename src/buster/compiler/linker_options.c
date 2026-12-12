@@ -19,6 +19,7 @@ struct LinkerOptions
     String8* link_paths;
     uint32_t link_path_count;
     bool old_dtags;
+    bool bind_now;
     const char* error;
     const char* error_value;
     bool missing;
@@ -112,7 +113,13 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
                 .length = strlen(value),
             };
         }
-        else if (strcmp(value, "now") != 0 && strcmp(value, "relro") != 0 && strcmp(value, "noexecstack") != 0 && strcmp(value, "text") != 0)
+        else if (strcmp(value, "now") == 0)
+        {
+            // Emitted as DT_BIND_NOW with DF_BIND_NOW and (in a PIE) DF_1_NOW (#4908); the writer binds eagerly in
+            // any case, so this names the policy to the loader.
+            options->bind_now = true;
+        }
+        else if (strcmp(value, "relro") != 0 && strcmp(value, "noexecstack") != 0 && strcmp(value, "text") != 0)
         {
             options->error = argument;
             options->error_value = joined ? NULL : value;
@@ -124,8 +131,8 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
     }
     else if (strcmp(argument, "--build-id") == 0 || strcmp(argument, "--eh-frame-hdr") == 0 || strcmp(argument, "--hash-style=gnu") == 0)
     {
-        // The writer always emits these. Its imports are eagerly resolved through the GOT (no lazy PLT), its GOT is
-        // RELRO, its stack non-executable, and relocations into read-only memory are refused: the -z keywords above.
+        // The writer always emits these. Its GOT is RELRO, its stack non-executable, and relocations into read-only
+        // memory are refused: the -z keywords above (now recorded, for DT_BIND_NOW).
     }
     else
     {

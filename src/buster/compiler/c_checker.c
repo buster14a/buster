@@ -74,6 +74,9 @@ struct CheckBuiltinCall
     bool absolute_address_constant;
     bool complex_constant;
     bool constant_p_side_effects;
+    // The first argument is a reference to a const object with a constant initializer (#4917): clang certifies
+    // it in __builtin_constant_p's source proof (its runtime lanes still read the variable).
+    bool constant_p_const_object;
     const uint8_t* shuffle_index_ice;
     uint32_t shuffle_index_ice_count;
     CheckBuiltinBitCastProof bit_cast_proof;
@@ -3139,6 +3142,11 @@ static void check_graph_special_action(TypeTable* types, const CheckGraph* graph
         if (witness != NULL)
         {
             memcpy(input.object_size_known, witness->object_size_known, sizeof(input.object_size_known));
+            // A const object's reference (#4917): the source proof certifies it before the operand's value is read,
+            // and its answer is the runtime one too (clang folds it in the AST).
+            input.constant_p_source_proof = witness->constant_p_const_object ? CHECK_BUILTIN_QUERY_PROOF_ONE : input.constant_p_source_proof;
+            input.constant_p_runtime_result = witness->constant_p_const_object ? 1 : input.constant_p_runtime_result;
+            input.constant_p_runtime_plan = witness->constant_p_const_object ? CHECK_BUILTIN_QUERY_RUNTIME_SKIP : input.constant_p_runtime_plan;
             memcpy(input.object_size_source_constant, witness->object_size_source_constant, sizeof(input.object_size_source_constant));
             memcpy(input.object_sizes, witness->object_sizes, sizeof(input.object_sizes));
         }

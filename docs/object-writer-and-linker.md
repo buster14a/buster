@@ -1549,7 +1549,9 @@ and binds every name before any layout:
   order stays (`Scrt1.o`'s, `crti.o`'s and `crtbeginS.o`'s come before the
   program's), and two strong ones are an error. So `crti.o`'s `_init` takes a
   weak `_init` of the program's over, and `Scrt1.o`'s weak `data_start` a weak
-  one of the program's. The program defines its symbols as its atoms join,
+  one of the program's; binding then gives a runtime's `__data_start`/
+  `data_start` to the linker (#4906), valued at the `.data` section's start
+  wherever Scrt1.o's contribution landed. The program defines its symbols as its atoms join,
   after `bind_begin`, so a definition of the runtime's that takes the
   program's place waits until `bind_end`. Whichever stays takes the most
   constraining visibility of every reference to the name and definition of

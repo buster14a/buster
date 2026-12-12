@@ -84,8 +84,9 @@ its imports, exports and members by the test's own rules:
 - rules: links made by hand, each exercising one rule, with what binding
   reports: a strong definition of `_start` (a duplicate); one of `data_start`,
   which Scrt1.o defines weakly (the program's wins), and a weak one and a weak
-  absolute one (Scrt1.o's wins, first in link order, at `__data_start`'s place
-  over the absolute one); a strong absolute definition of a name nothing
+  absolute one (Scrt1.o's wins, first in link order; binding then gives either
+  name to the linker (#4906), at the `.data` section's start like
+  `__data_start`); a strong absolute definition of a name nothing
   else defines (it keeps its source and value); weak definitions of `_init`,
   with their atoms
   before and after `bind_begin` (crti.o's strong one takes the symbol, with
@@ -228,8 +229,9 @@ Then the same against the static runtime (`runtime_import_static`):
   member only if the closure loads it for another reason); a weak definition
   of `__libc_start_main` (crt1.o's reference takes it, and its member doesn't
   join); a weak absolute definition of `data_start` (crt1.o's weak one, first
-  in link order, takes its place, at `__data_start`'s, as GNU ld and lld
-  bind it); a reference to a name a member defines absolutely; and weak
+  in link order, takes its place, then the linker's at the `.data` section's
+  start, as GNU ld and lld bind it (#4906)); a reference to a name a member
+  defines absolutely; and weak
   definitions of 4, 16, 17, 24, 64 and 256 names the members refer to (none
   thread-local), and of 16 of them with 480 names of members the link doesn't
   load, which the closure tests each batch of references against: a filter

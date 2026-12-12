@@ -4369,6 +4369,44 @@ static const char* check_semantic_expression(const Parser* parser, Preprocessor*
                 *note = check_semantic_forward_note(parser, pp, input, types, spell, type_unqualified(type_strip_aligned(types, named)), scratch);
             }
         }
+        else if (report->diagnostic == CHECK_DIAG_BIT_FIELD && (op == CHECK_OP_SIZEOF || op == CHECK_OP_ALIGNOF) && token < parser->tokens.count &&
+                 graph->tokens[node] == token && operand < count)
+        {
+            // clang's err_sizeof_bit_field / err_alignof_bit_field, at the operand (not the keyword, which the
+            // generic bit-field message takes).
+            const uint32_t keyword = parser->tokens.names[token];
+            const char* word = op == CHECK_OP_SIZEOF ? "sizeof" : keyword == C_NAME_ALIGNOF_C11 || keyword == C_NAME_ALIGNOF ? "alignof" : "__alignof";
+            result = check_warning_text(scratch, "invalid application of '%s' to bit-field", word);
+            if (result != NULL)
+            {
+                // At the keyword's '(' (#4915), as clang's caret is; without one, at the member's name.
+                if (token + 1 < parser->tokens.count && parser->tokens.kinds[token + 1] == PARSE_KIND_L_PAREN)
+                {
+                    *location = token + 1;
+                }
+                else if (operand < count && graph->tokens[operand] + 1 < parser->tokens.count &&
+                         parser->tokens.kinds[graph->tokens[operand] + 1] == PARSE_KIND_IDENTIFIER)
+                {
+                    *location = graph->tokens[operand] + 1;
+                }
+                else
+                {
+                    *location = check_semantic_first_token(parser, graph->tokens[operand]);
+                }
+                if (op == CHECK_OP_ALIGNOF)
+                {
+                    // Clang ranges _Alignof's operand (its parens included) where sizeof's is a point (#4915).
+                    const PPDiagnosticRange range = check_semantic_token_range(parser, graph->tokens[operand], true);
+                    if (range.pending == PP_RANGE_TOKENS)
+                    {
+                        const bool paren = token + 1 < parser->tokens.count && parser->tokens.kinds[token + 1] == PARSE_KIND_L_PAREN;
+                        const uint32_t begin = paren ? parse_source_index(&parser->tokens, token + 1) : range.begin;
+                        const uint32_t end = paren ? parse_source_index(&parser->tokens, parser->tree.parents[token + 1]) : range.end;
+                        pp_diagnostic_range_tokens(pp, begin, end);
+                    }
+                }
+            }
+        }
         else if (report->diagnostic == CHECK_DIAG_CALL && op == CHECK_OP_CALL && operand_type != 0 && graph->tokens[node] == token)
         {
             // clang's err_typecheck_call_not_function at the call's `(`, the callee's type as written once loaded: without

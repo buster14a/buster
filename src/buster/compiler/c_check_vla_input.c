@@ -451,6 +451,14 @@ static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint3
             *kind = BUSTER_TYPE_KIND_INCOMPLETE_ARRAY;
             *extent = (uint64_t)first + 1;
         }
+        // A bound that faults constant evaluation (1/0, #4912) is no ICE, so it is a variable bound walked
+        // at run time as clang reads it: the place and storage checks below (check_input_vla_place,
+        // check_input_vla_declaration) then give file scope, static and member their own errors, and a
+        // parameter's adjusts to a pointer.
+        if (valid && constructing && !walked && value.fault != CHECK_FAULT_NONE)
+        {
+            walked = true;
+        }
         valid = valid && (!constructing || walked || check_input_const_rvalue(reader, end, &value));
         // A bound of another type than an integer's (#2170): clang's error naming it, which drops the declaration.
         const bool non_integer = valid && constructing && !walked && value.type != 0 && !check_action_is_integer(reader->types, value.type);
@@ -465,7 +473,7 @@ static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint3
                                       (reader->declarator_storage == C_NAME_STATIC || initialized_object) &&
                                       check_input_vla_context(reader, open, &context_token) != PARSE_ROLE_CLOSE_STRUCT;
         int64_t number = 0;
-        const bool fixed = valid && constructing && (folded || (value.flags & BUSTER_CHECK_ICE) != 0);
+        const bool fixed = valid && constructing && !walked && (folded || (value.flags & BUSTER_CHECK_ICE) != 0);
         const bool converted = fixed && check_action_i64(reader->types, &value, &number);
         if (fixed && (!static_candidate || (converted && number >= 0)))
         {

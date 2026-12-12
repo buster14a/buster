@@ -287,14 +287,17 @@ full pipeline before the path reads it, as do the options the driver lists besid
 (`c_checker_driver.c`). `--no-tape` (and `BUSTER_NO_TAPE`) sends the unit to the
 full pipeline alone, the control the tape path is compared with. `-g` goes to
 the tape path as a plain `-c` does (#4262), whose second unit, `c_tape_g.c`,
-writes [its debug information](../tape-path.md#debug-information-3743). Every
-option that asks for source lines (`-g1`..`-g3`, `-ggdb`, `-gline-tables-only`,
-`-gdwarf-N`, `-gsplit-dwarf`, `-gz`, ...) gives both paths plain `-g`'s object:
-neither honours a level, a version, split DWARF or compression, and the options
-that would change the DWARF's paths (`-fdebug-prefix-map`, `-ffile-prefix-map`,
-`-fdebug-compilation-dir`, `-fno-dwarf-directory-asm`) are refused before
-either path, so none keeps a unit on the full pipeline. A link with `-g` stays
-the full pipeline's. A name the unit defines but no atom defines externally
+writes [its debug information](../tape-path.md#debug-information-3743). The
+options that ask for source lines at the level and in the DWARF buster writes
+(`-g`, `-ggdb`, `-gdwarf-5`, `-gz`, ...) give both paths plain `-g`'s object;
+the levels, versions, split DWARF and pubnames spellings it does not write
+(`-g1`, `-g3`, `-ggdb1`, `-ggdb3`, `-gline-tables-only`, `-gmlt`,
+`-gline-directives-only`, `-gdwarf-2`/`-3`/`-4`/`-6`, `-gdwarf32`/`-gdwarf64`,
+`-gcodeview`, `-gsplit-dwarf`, `-gpubnames`, `-ggnu-pubnames`, #4909) are
+refused as unsupported options, as are the options that would change the
+DWARF's paths (`-fdebug-prefix-map`, `-ffile-prefix-map`,
+`-fdebug-compilation-dir`, `-fno-dwarf-directory-asm`), so none keeps a unit
+on the full pipeline. A link with `-g` stays the full pipeline's. A name the unit defines but no atom defines externally
 and no fixup refers to (a call of an `always_inline` C99 inline definition
 Tier 0 spliced, #4700), is dropped from the unit's link, unnamed and weak, when
 its sections are placed (`check_program_sections`), as `-c`'s object omits it

@@ -110,6 +110,228 @@ static uint32_t check_input_evidence_object(const CheckInputReader* reader, uint
     return result;
 }
 
+// An integer literal token's value (bases 2/8/10/16, suffixes skipped), or false for any other spelling.
+static bool check_input_evidence_number(CheckInputReader* reader, uint32_t token, uint64_t* value)
+{
+    const Parser* parser = reader->parser;
+    // A number token's spelling is in the preprocessor's output (its name column is 0): the bytes at its location.
+    const uint32_t source = parse_source_index(&parser->tokens, token);
+    if (source >= reader->pp->output.count)
+    {
+        return false;
+    }
+    const uint32_t location = reader->pp->output.locations[source];
+    const uint32_t end = reader->pp->output.values[source];
+    const uint8_t* const bytes = end >= location ? pp_location_bytes(reader->pp, location) : NULL;
+    if (bytes == NULL)
+    {
+        return false;
+    }
+    const uint32_t length = end - location;
+    uint32_t base = 10;
+    uint32_t at = 0;
+    if (length > 1 && bytes[0] == '0' && (bytes[1] == 'x' || bytes[1] == 'X'))
+    {
+        base = 16;
+        at = 2;
+    }
+    else if (length > 1 && bytes[0] == '0' && (bytes[1] == 'b' || bytes[1] == 'B'))
+    {
+        base = 2;
+        at = 2;
+    }
+    else if (length > 1 && bytes[0] == '0')
+    {
+        base = 8;
+    }
+    uint64_t result = 0;
+    bool any = false;
+    for (; at < length; at += 1)
+    {
+        const uint8_t c = bytes[at];
+        if (c == '\'')
+        {
+            continue;
+        }
+        uint32_t digit = 0;
+        if (c >= '0' && c <= '9')
+        {
+            digit = c - '0';
+        }
+        else if (c >= 'a' && c <= 'f')
+        {
+            digit = c - 'a' + 10;
+        }
+        else if (c >= 'A' && c <= 'F')
+        {
+            digit = c - 'A' + 10;
+        }
+        else
+        {
+            break;
+        }
+        if (digit >= base || result > (UINT64_MAX - digit) / base)
+        {
+            return false;
+        }
+        result = result * base + digit;
+        any = true;
+    }
+    for (; at < length; at += 1)
+    {
+        const uint8_t c = bytes[at];
+        if (c != 'u' && c != 'U' && c != 'l' && c != 'L')
+        {
+            return false;
+        }
+    }
+    *value = result;
+    return any;
+}
+
+// A constant subscript or offset: a literal with optional sign and parentheses, or false for anything else.
+static bool check_input_evidence_integer(CheckInputReader* reader, uint32_t first, uint32_t end, int64_t* value)
+{
+    const Parser* parser = reader->parser;
+    bool negate = false;
+    while (first < end)
+    {
+        const uint8_t kind = parser->tokens.kinds[first];
+        if (kind == PARSE_KIND_L_PAREN && parser->tree.parents[first] == end - 1 && parser->tree.roles[first] == PARSE_ROLE_OPEN_GROUP)
+        {
+            first += 1;
+            end -= 1;
+        }
+        else if (kind == PARSE_KIND_MINUS && parser->tree.roles[first] == PARSE_ROLE_PREFIX)
+        {
+            negate = !negate;
+            first += 1;
+        }
+        else if (kind == PARSE_KIND_PLUS && parser->tree.roles[first] == PARSE_ROLE_PREFIX)
+        {
+            first += 1;
+        }
+        else
+        {
+            break;
+        }
+    }
+    if (first + 1 != end || parser->tokens.kinds[first] != PARSE_KIND_NUMBER)
+    {
+        return false;
+    }
+    uint64_t magnitude = 0;
+    if (!check_input_evidence_number(reader, first, &magnitude))
+    {
+        return false;
+    }
+    if (negate)
+    {
+        if (magnitude > (uint64_t)INT64_MAX + 1)
+        {
+            return false;
+        }
+        *value = magnitude == (uint64_t)INT64_MAX + 1 ? INT64_MIN : -(int64_t)magnitude;
+    }
+    else
+    {
+        if (magnitude > (uint64_t)INT64_MAX)
+        {
+            return false;
+        }
+        *value = (int64_t)magnitude;
+    }
+    return true;
+}
+
+// The bound a postfix path from an object's start proves (#4918): tokens [at, end) are subscripts, member accesses and a
+// trailing pointer arithmetic over constant indices, starting from a complete object of `type` and `whole` bytes. On
+// success sizes[0]/sizes[2] are the whole-object remaining size and sizes[1]/sizes[3] the nearest subobject's (the last
+// member reached, or the object itself), each clamped to zero past its end as clang computes them; *decays says the path
+// denotes a pointer into the object without an &. Anything else (a variable index, an arrow through a pointer, a
+// bit-field) stays unknown.
+static bool check_input_evidence_path(CheckInputReader* reader, uint32_t at, uint32_t end, TypeId type, uint64_t whole, uint64_t sizes[4],
+                                      bool* decays)
+{
+    const Parser* parser = reader->parser;
+    const TypeTable* const types = reader->types;
+    TypeId current = type_strip_aligned(types, type);
+    __int128 offset = 0;
+    __int128 sub_begin = 0;
+    uint64_t sub_size = whole;
+    *decays = type_kind_is_array(type_kind(types, current));
+    while (at < end)
+    {
+        const uint8_t kind = parser->tokens.kinds[at];
+        if (kind == PARSE_KIND_L_SQUARE)
+        {
+            const uint32_t close = parser->tree.parents[at];
+            const bool array = type_kind_is_array(type_kind(types, current));
+            const TypeId element = array ? type_element(types, current) : 0;
+            int64_t index = 0;
+            const uint64_t element_size = element != 0 ? type_size(types, element) : 0;
+            if (close >= end || close <= at + 1 || !array || element_size == 0 ||
+                !check_input_evidence_integer(reader, at + 1, close, &index))
+            {
+                return false;
+            }
+            // An index past the object still proves a bound: clang's remaining size is 0 there, computed without overflow.
+            if (element_size != 0 && (index < 0 ? (uint64_t)(-(index + 1)) + 1 : (uint64_t)index) > (UINT64_MAX / element_size) / 2)
+            {
+                return false;
+            }
+            offset += (__int128)index * element_size;
+            current = type_strip_aligned(types, element);
+            *decays = true;
+            at = close + 1;
+        }
+        else if (kind == PARSE_KIND_PERIOD && at + 1 < end && parser->tokens.kinds[at + 1] == PARSE_KIND_IDENTIFIER)
+        {
+            const uint8_t record_kind = type_kind(types, current);
+            uint64_t bits = 0;
+            uint32_t qualifiers = 0;
+            const uint32_t member = (record_kind == BUSTER_TYPE_KIND_STRUCT || record_kind == BUSTER_TYPE_KIND_UNION) ?
+                                        type_lookup_member(types, current, parser->tokens.names[at + 1], &bits, &qualifiers) :
+                                        0;
+            const TypeId member_type = member != 0 ? types->members.type[member] : 0;
+            const uint64_t member_size = member_type != 0 ? type_size(types, member_type) : 0;
+            if (member == 0 || (types->members.flags[member] & BUSTER_TYPE_MEMBER_BIT_FIELD) != 0 || bits % 8 != 0 || member_size == 0)
+            {
+                return false;
+            }
+            offset += bits / 8;
+            sub_begin = offset;
+            sub_size = member_size;
+            current = type_strip_aligned(types, member_type);
+            *decays = *decays || type_kind_is_array(type_kind(types, current));
+            at += 2;
+        }
+        else if ((kind == PARSE_KIND_PLUS || kind == PARSE_KIND_MINUS) && at + 1 < end)
+        {
+            const TypeId element = type_kind_is_array(type_kind(types, current)) ? type_element(types, current) : current;
+            const uint64_t element_size = type_size(types, element);
+            int64_t delta = 0;
+            if (element_size == 0 || !check_input_evidence_integer(reader, at + 1, end, &delta) ||
+                (delta < 0 ? (uint64_t)(-(delta + 1)) + 1 : (uint64_t)delta) > (UINT64_MAX / element_size) / 2)
+            {
+                return false;
+            }
+            offset += (kind == PARSE_KIND_PLUS ? (__int128)delta : -(__int128)delta) * element_size;
+            *decays = *decays || type_kind_is_array(type_kind(types, current));
+            at = end;
+        }
+        else
+        {
+            return false;
+        }
+    }
+    const __int128 whole_physical = whole;
+    const __int128 within = offset - sub_begin;
+    sizes[0] = sizes[2] = offset < 0 || offset > whole_physical ? 0 : whole - (uint64_t)offset;
+    sizes[1] = sizes[3] = within < 0 || within > sub_size ? 0 : sub_size - (uint64_t)within;
+    return true;
+}
+
 static void check_input_builtin_evidence(CheckInputReader* reader, uint32_t first, uint32_t end, CheckBuiltinCall* evidence)
 {
     const Parser* parser = reader->parser;
@@ -188,6 +410,8 @@ static void check_input_builtin_evidence(CheckInputReader* reader, uint32_t firs
         }
     }
     uint64_t size = UINT64_MAX;
+    uint64_t path_sizes[4] = { 0 };
+    bool path_known = false;
     bool literal = false;
     if (first < end && (parser->tokens.kinds[first] == PARSE_KIND_STRING || check_input_function_name_token(parser, first)))
     {
@@ -196,38 +420,94 @@ static void check_input_builtin_evidence(CheckInputReader* reader, uint32_t firs
         {
             after += 1;
         }
-        const CheckInitString* string = after == end ? check_input_string(reader, first) : 0;
+        const CheckInitString* string = check_input_string(reader, first);
         if (string != 0)
         {
             literal = parser->tokens.kinds[first] == PARSE_KIND_STRING;
             const TypeId element = type_element(reader->types, string->type);
-            evidence->string_literal_start = literal && !address;
-            evidence->nan_payload_known = literal && !address && element == BUSTER_TYPE_CHAR && string->byte_count != 0 && string->byte_count - 1 <= UINT32_MAX;
-            evidence->nan_payload = evidence->nan_payload_known ? string->bytes : 0;
-            evidence->nan_payload_length = evidence->nan_payload_known ? (uint32_t)string->byte_count - 1 : 0;
-            evidence->nan_payload_cast = evidence->nan_payload_known && cast;
-            evidence->nan_payload_utf8 = evidence->nan_payload_known && string->utf8;
-            evidence->nan_payload_token = first;
             evidence->minimum_alignment = UINT64_C(1) << type_alignment_log2(reader->types, element);
             evidence->alignment_known = true;
-            size = string->byte_count;
+            if (after == end)
+            {
+                evidence->string_literal_start = literal && !address;
+                evidence->nan_payload_known = literal && !address && element == BUSTER_TYPE_CHAR && string->byte_count != 0 && string->byte_count - 1 <= UINT32_MAX;
+                evidence->nan_payload = evidence->nan_payload_known ? string->bytes : 0;
+                evidence->nan_payload_length = evidence->nan_payload_known ? (uint32_t)string->byte_count - 1 : 0;
+                evidence->nan_payload_cast = evidence->nan_payload_known && cast;
+                evidence->nan_payload_utf8 = evidence->nan_payload_known && string->utf8;
+                evidence->nan_payload_token = first;
+                size = string->byte_count;
+            }
+            else if (literal)
+            {
+                bool decays = false;
+                path_known = check_input_evidence_path(reader, after, end, string->type, string->byte_count, path_sizes, &decays);
+            }
         }
     }
-    else if (first + 1 == end && parser->tokens.kinds[first] == PARSE_KIND_IDENTIFIER)
+    else if (first < end && parser->tokens.kinds[first] == PARSE_KIND_IDENTIFIER)
     {
         const uint32_t declaration = check_input_evidence_object(reader, first);
         const TypeId type = reader->declared_types[first];
-        if (declaration != BUSTER_CHECK_NONE && (address || type_kind_is_array(type_kind(reader->types, type_strip_aligned(reader->types, type)))))
+        const uint64_t whole = type_size(reader->types, type);
+        if (declaration != BUSTER_CHECK_NONE && whole != 0)
         {
-            evidence->minimum_alignment = UINT64_C(1) << check_input_declaration_alignment(reader, declaration, type);
-            evidence->alignment_known = true;
-            size = type_size(reader->types, type);
+            // A const object with a constant initializer (#4917): clang certifies a plain reference to it in
+            // __builtin_constant_p (not volatile's, not an array's decay, not a variable initializer's).
+            if (first + 1 == end)
+            {
+                const TypeId plain = type_strip_aligned(reader->types, type);
+                const uint32_t qualifiers = type_qualifiers(plain);
+                const uint8_t plain_kind = type_kind(reader->types, plain);
+                if ((qualifiers & BUSTER_TYPE_CONST) != 0 && (qualifiers & BUSTER_TYPE_VOLATILE) == 0 && !type_kind_is_array(plain_kind) &&
+                    plain_kind != BUSTER_TYPE_KIND_INCOMPLETE_ARRAY)
+                {
+                    const uint32_t begin = check_sparse_get(reader->output->initializer_begins, declaration);
+                    const uint32_t init_end = check_sparse_get(reader->output->initializer_ends, declaration);
+                    CheckValue init = { 0 };
+                    if (begin != BUSTER_CHECK_NONE && init_end != BUSTER_CHECK_NONE && begin < init_end && init_end <= parser->tokens.count &&
+                        check_input_evaluate(reader, begin, init_end, &init) && init.constant_kind != CHECK_CONSTANT_NONE &&
+                        init.fault == CHECK_FAULT_NONE && (init.flags & BUSTER_CHECK_SIDE_EFFECT) == 0)
+                    {
+                        evidence->constant_p_const_object = true;
+                    }
+                }
+            }
+            if (first + 1 == end)
+            {
+                if (address || type_kind_is_array(type_kind(reader->types, type_strip_aligned(reader->types, type))))
+                {
+                    evidence->minimum_alignment = UINT64_C(1) << check_input_declaration_alignment(reader, declaration, type);
+                    evidence->alignment_known = true;
+                    size = whole;
+                }
+            }
+            else
+            {
+                bool decays = false;
+                if (check_input_evidence_path(reader, first + 1, end, type, whole, path_sizes, &decays) && (address || decays))
+                {
+                    evidence->minimum_alignment = UINT64_C(1) << check_input_declaration_alignment(reader, declaration, type);
+                    evidence->alignment_known = true;
+                    path_known = true;
+                }
+            }
         }
     }
-    if (size != UINT64_MAX)
+    if (path_known)
+    {
+        // An interior or subobject path (#4918): whole-object and nearest-subobject bounds differ.
+        for (uint32_t mode = 0; mode < 4; mode += 1)
+        {
+            evidence->object_size_known[mode] = true;
+            evidence->object_size_source_constant[mode] = !literal || (mode & 1) != 0;
+            evidence->object_sizes[mode] = path_sizes[mode];
+        }
+    }
+    else if (size != UINT64_MAX)
     {
         // These paths point at a complete object itself: whole-object and nearest-subobject bounds coincide.
-        // Member and conditional paths need their own distinct four-mode proof and remain unknown here.
+        // Conditional paths remain unknown here.
         for (uint32_t mode = 0; mode < 4; mode += 1)
         {
             evidence->object_size_known[mode] = true;

@@ -342,9 +342,12 @@ struct CheckLowerTable
 #define BUSTER_CHECK_LOWER_TYPE_KIND 0x80u
 
 // A thread-local's access model in position-independent code (#2101, CheckLowerShared.tls_models): general-dynamic for
-// one another module may preempt, local-dynamic for the unit's own.
+// one another module may preempt, local-dynamic for the unit's own. A tls_model attribute (#4907) overrides both,
+// and initial-exec/local-exec apply outside position-independent code too.
 #define BUSTER_CHECK_LOWER_TLS_GENERAL 1u
 #define BUSTER_CHECK_LOWER_TLS_LOCAL 2u
+#define BUSTER_CHECK_LOWER_TLS_INITIAL 3u
+#define BUSTER_CHECK_LOWER_TLS_LOCAL_EXEC 4u
 // KIND marks check_lower_kind_facts' entries alone, and no type's facts hold it (check_lower_classify_types drops it): a
 // _BitInt's facts, which the rules alone give (check_lower_type_facts), take its bit.
 #define BUSTER_CHECK_LOWER_TYPE_BIT_INT BUSTER_CHECK_LOWER_TYPE_KIND
@@ -3083,9 +3086,15 @@ static uint8_t check_lower_type_facts(const TypeTable* types, TypeId type)
     const bool aggregate = kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION || complex || base == BUSTER_TYPE_FLOAT128 ||
                            check_lower_limb_type(types, type).count != 0 || check_lower_transport_type(types, type);
     const bool address = kind == BUSTER_TYPE_KIND_FUNCTION || type_kind_is_array(kind) || aggregate;
+    // An enum on a _Bool underlying type (#4911) is a 1-bit integer in its class, as a _BitInt(1) is: it takes
+    // the BIT_INT fact, so its conversions extend from one bit (check_lower_bit_int_shift) instead of folding
+    // or converting at the class's byte width.
+    uint32_t underlying_bits = 0;
+    bool underlying_sign = false;
+    const bool one_bit_enum = kind == BUSTER_TYPE_KIND_ENUM && check_action_integer_type(types, base, &underlying_bits, &underlying_sign) && underlying_bits == 1;
     return (aggregate ? BUSTER_CHECK_LOWER_TYPE_AGGREGATE : 0) | (complex ? BUSTER_CHECK_LOWER_TYPE_COMPLEX : 0) | (address ? BUSTER_CHECK_LOWER_TYPE_ADDRESS : 0) |
            (kind == BUSTER_TYPE_KIND_POINTER ? BUSTER_CHECK_LOWER_TYPE_POINTER : 0) | (base == BUSTER_TYPE_BOOL ? BUSTER_CHECK_LOWER_TYPE_BOOL : 0) |
-           (atomic ? BUSTER_CHECK_LOWER_TYPE_ATOMIC : 0) | (kind == BUSTER_TYPE_KIND_BIT_INT ? BUSTER_CHECK_LOWER_TYPE_BIT_INT : 0);
+           (atomic ? BUSTER_CHECK_LOWER_TYPE_ATOMIC : 0) | ((kind == BUSTER_TYPE_KIND_BIT_INT || one_bit_enum) ? BUSTER_CHECK_LOWER_TYPE_BIT_INT : 0);
 }
 
 // The kinds whose types, but the builtins, take their class and facts from the kind alone, as the rules give them: each
@@ -3342,10 +3351,14 @@ static bool check_lower_wide(const CheckLowerWriter* writer, TypeId type)
 static uint32_t check_lower_bit_int_shift(const TypeTable* types, TypeId type)
 {
     const TypeId base = type_unqualified(type_strip_aligned(types, type));
+    const uint32_t kind = type_kind(types, base);
     uint32_t bits = 0;
     bool sign = false;
     uint32_t shift = 0;
-    if (type_kind(types, base) == BUSTER_TYPE_KIND_BIT_INT && check_action_integer_type(types, base, &bits, &sign))
+    // An enum on a _Bool underlying type (#4911) is a 1-bit integer in its class too: its conversions truncate
+    // to that bit (clang's), where the class alone would keep the low byte.
+    if ((kind == BUSTER_TYPE_KIND_BIT_INT || kind == BUSTER_TYPE_KIND_ENUM) && check_action_integer_type(types, base, &bits, &sign) &&
+        (kind == BUSTER_TYPE_KIND_BIT_INT || bits == 1))
     {
         const uint32_t width = bits <= 8 ? 8 : bits <= 16 ? 16 : bits <= 32 ? 32 : bits <= 64 ? 64 : 128;
         shift = width - bits;
@@ -23096,14 +23109,46 @@ static void check_program_defined_objects(const CheckProgram* program, uint8_t* 
 // thread-local, and `*count` the thread-locals. Visibility can depend on whether the unit defines the symbol under
 // -fvisibility= (#3576) or with __private_extern__ declarations (#1447).
 // Returns false for a failed allocation.
+// A declaration's tls_model attribute's model (#4907), or 0 for none: the last one's, as clang's handlers take it.
+static uint8_t check_lower_tls_model_attribute(const CheckInput* input, uint32_t declaration)
+{
+    const CheckInputAttributes* attributes = declaration != BUSTER_CHECK_NONE ? check_input_attributes_at(input, declaration) : NULL;
+    uint8_t result = 0;
+    if (attributes != NULL)
+    {
+        for (uint32_t i = 0; i < attributes->count; i += 1)
+        {
+            const CheckInputAttribute* attribute = attributes->records + i;
+            if (attribute->kind != CHECK_ATTRIBUTE_TLS_MODEL || attribute->ignored)
+            {
+                continue;
+            }
+            const String8 text = attribute->text;
+            const bool named = (text.length == 14 && memcmp(text.pointer, "global-dynamic", 14) == 0) ||
+                               (text.length == 13 && memcmp(text.pointer, "local-dynamic", 13) == 0) ||
+                               (text.length == 12 && memcmp(text.pointer, "initial-exec", 12) == 0) ||
+                               (text.length == 10 && memcmp(text.pointer, "local-exec", 10) == 0);
+            if (named)
+            {
+                result = text.length == 14 ? BUSTER_CHECK_LOWER_TLS_GENERAL :
+                         text.length == 13 ? BUSTER_CHECK_LOWER_TLS_LOCAL :
+                         text.length == 12 ? BUSTER_CHECK_LOWER_TLS_INITIAL :
+                                             BUSTER_CHECK_LOWER_TLS_LOCAL_EXEC;
+            }
+        }
+    }
+    return result;
+}
+
 static bool check_lower_tls_models(const CheckProgram* program, Arena* scratch, uint8_t** models, uint32_t* count)
 {
     const CheckInput* input = program->input;
     uint32_t found = 0;
-    for (uint32_t s = 0; program->pic && s < program->symbol_count; s += 1)
+    for (uint32_t s = 0; s < program->symbol_count; s += 1)
     {
         const uint32_t declaration = program->object_declarations[program->symbol_objects[s]];
-        found += declaration != BUSTER_CHECK_NONE && check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_THREAD_LOCAL);
+        const bool thread_local = declaration != BUSTER_CHECK_NONE && check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_THREAD_LOCAL);
+        found += thread_local && (program->pic || check_lower_tls_model_attribute(input, declaration) != 0);
     }
     uint8_t* made = found != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)program->symbol_count + 1) : NULL;
     const bool visibility = made != NULL && (program->visibility != BUSTER_LINK_SYMBOL_DEFAULT || input->private_visibility != NULL);
@@ -23119,7 +23164,10 @@ static bool check_lower_tls_models(const CheckProgram* program, Arena* scratch, 
         const uint32_t declaration = s != 0 ? program->object_declarations[object] : BUSTER_CHECK_NONE;
         const bool thread_local = declaration != BUSTER_CHECK_NONE && check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_THREAD_LOCAL);
         const bool own = thread_local && defined != NULL && defined[object] != 0;
-        made[s] = !thread_local ? 0 : check_program_preemptible(program, object, own) ? BUSTER_CHECK_LOWER_TLS_GENERAL : BUSTER_CHECK_LOWER_TLS_LOCAL;
+        const uint8_t attribute_model = thread_local ? check_lower_tls_model_attribute(input, declaration) : 0;
+        made[s] = attribute_model != 0 ? attribute_model :
+                  !thread_local || !program->pic ? 0 :
+                                                   check_program_preemptible(program, object, own) ? BUSTER_CHECK_LOWER_TLS_GENERAL : BUSTER_CHECK_LOWER_TLS_LOCAL;
     }
     *models = made;
     *count = made != NULL ? found : 0;
@@ -23245,6 +23293,17 @@ static bool check_lower_prepare(CheckLowerShared* shared, CheckProgramLowered* l
         check_lower_classify_types(types, shared->type_count, shared->type_classes, shared->type_facts);
         valid = check_lower_copy_type_facts(types, shared->type_count, shared->type_facts, scratch);
         shared->bit_ints = memchr(types->types.kind, BUSTER_TYPE_KIND_BIT_INT, types->types.count) != NULL;
+        if (!shared->bit_ints)
+        {
+            // A _Bool-underlying enum (#4911) takes the same narrowing (check_lower_bit_int_shift).
+            for (uint32_t i = 0; i < types->types.count && !shared->bit_ints; i += 1)
+            {
+                uint32_t bits = 0;
+                bool sign = false;
+                shared->bit_ints = types->types.kind[i] == BUSTER_TYPE_KIND_ENUM &&
+                                   check_action_integer_type(types, types->types.base[i], &bits, &sign) && bits == 1;
+            }
+        }
         shared->segments = memchr(types->types.kind, BUSTER_TYPE_KIND_QUALIFIED, types->types.count) != NULL && check_lower_segment_types(types);
         shared->twice = check_lower_twice_names(program, shared->twice_names, &shared->twice_tag);
         shared->overloads = input == 0 || program->stream == NULL || input->overload_heads != NULL || program->stream->overload_address_count != 0 ||

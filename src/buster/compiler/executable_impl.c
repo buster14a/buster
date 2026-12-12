@@ -1487,7 +1487,7 @@ struct ExecutableSectionGroups
 };
 
 // The names the linker defines (executable_linker_names).
-#define BUSTER_EXECUTABLE_LINKER_NAMES 20
+#define BUSTER_EXECUTABLE_LINKER_NAMES 22
 
 typedef struct ExecutableLayout ExecutableLayout;
 struct ExecutableLayout
@@ -2781,6 +2781,7 @@ struct ExecutableDynamicTotals
     uint64_t soname_name;
     uint64_t runpath_name;
     bool old_dtags;
+    bool bind_now;
     uint64_t got_relative;
     uint64_t got_symbolic;
     uint64_t got_tpoff;
@@ -3095,10 +3096,12 @@ static const char executable_linker_names[][BUSTER_EXECUTABLE_LINKER_NAME_BYTES]
     "__bss_start",
     "_end",
     "end",
+    "__data_start",
+    "data_start",
 };
 _Static_assert(BUSTER_ARRAY_LENGTH(executable_linker_names) == BUSTER_EXECUTABLE_LINKER_NAMES, "the layout's room for the names' values");
 
-// The linker's names' values, in the layout's linker_values: once a link, after its layout, all 20 together.
+// The linker's names' values, in the layout's linker_values: once a link, after its layout, all 22 together.
 static void executable_linker_values(ExecutableLayout* layout)
 {
     const ExecutableSectionLayout* init = &layout->sections[EXECUTABLE_SECTION_INIT_ARRAY];
@@ -3134,6 +3137,9 @@ static void executable_linker_values(ExecutableLayout* layout)
         layout->sections[EXECUTABLE_SECTION_BSS].address,
         layout->image_size,
         layout->image_size,
+        // __data_start/data_start (#4906): the .data section's start.
+        layout->sections[EXECUTABLE_SECTION_DATA].address,
+        layout->sections[EXECUTABLE_SECTION_DATA].address,
     };
     _Static_assert(BUSTER_ARRAY_LENGTH(computed) == BUSTER_ARRAY_LENGTH(executable_linker_names), "a value per name");
     memcpy(layout->linker_values, computed, sizeof(computed));
@@ -5207,11 +5213,12 @@ static void executable_check_relocations(const Link* link, const ExecutableShare
 }
 
 // .dynamic's entries, in lld's order: DT_NEEDED (a dynamic PIE's and a shared library's), DT_SONAME (a shared
-// library's, with one), DT_FLAGS (a shared library's, DF_STATIC_TLS with initial-exec accesses), DT_FLAGS_1 (a PIE's)
-// and DT_DEBUG (an executable's), the relocations' (.rela.dyn's, a static PIE's IRELATIVE ones among them, then .relr.dyn's), the
+// library's, with one), DT_BIND_NOW with DT_FLAGS's DF_BIND_NOW and a PIE's DT_FLAGS_1's DF_1_NOW for `-z now`
+// (#4908; DT_FLAGS also a shared library's DF_STATIC_TLS with initial-exec accesses), DT_FLAGS_1 (a PIE's) and
+// DT_DEBUG (an executable's), the relocations' (.rela.dyn's, a static PIE's IRELATIVE ones among them, then .relr.dyn's), the
 // symbols' and strings', DT_GNU_HASH, the init and fini arrays', DT_INIT and DT_FINI, the versions', and DT_NULL. With
 // `entries` 0, only how many; otherwise their values from the layout, and DT_INIT's and DT_FINI's addresses.
-#define BUSTER_EXECUTABLE_MAX_DYNAMIC_ENTRIES 27
+#define BUSTER_EXECUTABLE_MAX_DYNAMIC_ENTRIES 28
 
 static uint32_t executable_dynamic_entries(const ExecutableLayout* layout, const ExecutableDynamicTotals* totals, uint64_t init, uint64_t fini, Elf64_Dyn* entries)
 {
@@ -5232,8 +5239,10 @@ static uint32_t executable_dynamic_entries(const ExecutableLayout* layout, const
     const Elf64_Dyn all[BUSTER_EXECUTABLE_MAX_DYNAMIC_ENTRIES] = {
         { .d_tag = totals->soname_name != 0 ? DT_SONAME : DT_NULL, .d_un.d_val = totals->soname_name },
         { .d_tag = totals->runpath_name != 0 ? (totals->old_dtags ? DT_RPATH : DT_RUNPATH) : DT_NULL, .d_un.d_val = totals->runpath_name },
-        { .d_tag = totals->static_tls ? DT_FLAGS : DT_NULL, .d_un.d_val = DF_STATIC_TLS },
-        { .d_tag = totals->pie ? DT_FLAGS_1 : DT_NULL, .d_un.d_val = DF_1_PIE },
+        { .d_tag = totals->bind_now ? DT_BIND_NOW : DT_NULL, .d_un.d_val = 0 },
+        { .d_tag = totals->static_tls || totals->bind_now ? DT_FLAGS : DT_NULL,
+          .d_un.d_val = (totals->static_tls ? DF_STATIC_TLS : 0) | (totals->bind_now ? DF_BIND_NOW : 0) },
+        { .d_tag = totals->pie ? DT_FLAGS_1 : DT_NULL, .d_un.d_val = DF_1_PIE | (totals->bind_now ? DF_1_NOW : 0) },
         { .d_tag = totals->shared ? DT_NULL : DT_DEBUG, .d_un.d_val = 0 },
         { .d_tag = relocations != 0 ? DT_RELA : DT_NULL, .d_un.d_ptr = rela },
         { .d_tag = relocations != 0 ? DT_RELASZ : DT_NULL, .d_un.d_val = relocations * sizeof(Elf64_Rela) },
@@ -5457,6 +5466,7 @@ static void executable_dynamic_totals(const Link* link, const ExecutableShared* 
     const uint64_t runpath = soname + (dynamic->soname.length != 0 ? dynamic->soname.length + 1 : 0);
     totals->runpath_name = dynamic->runpath.pointer != NULL ? runpath : 0;
     totals->old_dtags = dynamic->old_dtags;
+    totals->bind_now = dynamic->bind_now;
     totals->version_names = runpath + (dynamic->runpath.pointer != NULL ? dynamic->runpath.length + 1 : 0);
     totals->shared = dynamic->shared;
     totals->pie = shared->pie && !dynamic->shared;

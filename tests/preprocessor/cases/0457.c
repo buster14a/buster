@@ -1,0 +1,3 @@
+#if !defined()
+y
+#endif

@@ -770,6 +770,12 @@ struct EmittedState
     int64_t value[16];
     uint8_t holds[16];
     int64_t slots[BUSTER_EMITTED_TRACKED];
+    // Known constant values of general registers and opmask registers' popcounts, beside their CFA offsets: a
+    // masked tail store's mask (the vectorizer's mov/bzhi/kmovw sequence) bounds the bytes it may write (#4916).
+    uint64_t immediate[16];
+    bool immediate_known[16];
+    uint8_t masks[8];
+    bool masks_known[8];
     bool reached;
     bool unproven;
 };
@@ -852,6 +858,20 @@ static bool emitted_meet(EmittedState* into, const EmittedState* from)
             into->holds[g] = holds ? BUSTER_EMITTED_NONE : into->holds[g];
             changed |= value || holds;
         }
+        for (uint32_t g = 0; g < 16; g += 1)
+        {
+            const bool known = into->immediate_known[g] && from->immediate_known[g] && into->immediate[g] == from->immediate[g];
+            changed |= into->immediate_known[g] != known;
+            into->immediate[g] = known ? into->immediate[g] : 0;
+            into->immediate_known[g] = known;
+        }
+        for (uint32_t k = 0; k < 8; k += 1)
+        {
+            const bool known = into->masks_known[k] && from->masks_known[k] && into->masks[k] == from->masks[k];
+            changed |= into->masks_known[k] != known;
+            into->masks[k] = known ? into->masks[k] : 0;
+            into->masks_known[k] = known;
+        }
         for (uint32_t h = 0; h < BUSTER_EMITTED_TRACKED; h += 1)
         {
             const bool slot = into->slots[h] != from->slots[h] && into->slots[h] != BUSTER_EMITTED_UNKNOWN;
@@ -897,6 +917,10 @@ static void emitted_forget(EmittedState* state, uint32_t g)
 {
     state->value[g] = BUSTER_EMITTED_UNKNOWN;
     state->holds[g] = BUSTER_EMITTED_NONE;
+    if (g < 16)
+    {
+        state->immediate_known[g] = false;
+    }
 }
 
 static bool emitted_direct(const X86Instruction* record)
@@ -982,6 +1006,8 @@ static void emitted_transfer(const X86Instruction* record, EmittedState* state, 
         const uint32_t source = form == X86_FORM_MOV_RM64_R64 ? record->reg : record->rm;
         state->value[target] = state->value[source];
         state->holds[target] = state->holds[source];
+        state->immediate[target] = state->immediate[source];
+        state->immediate_known[target] = state->immediate_known[source];
         emitted_release_slots(state);
     }
     else if (form == X86_FORM_MOV_R64_RM64 && record->mode == BUSTER_X86_MEMORY_BASE && record->rm == rsp && (record->reg == X86_REGISTER_RAX || record->reg == X86_REGISTER_R10) &&
@@ -1022,6 +1048,78 @@ static void emitted_transfer(const X86Instruction* record, EmittedState* state, 
                 emitted_forget(state, g);
             }
         }
+        for (uint32_t k = 0; k < 8; k += 1)
+        {
+            state->masks_known[k] = false;
+        }
+    }
+    else if ((form == X86_FORM_MOV_RM64_IMM32 || form == X86_FORM_MOV_R32_IMM32 || form == X86_FORM_MOV_R64_IMM64) && direct && record->rm < 16)
+    {
+        // A known constant, for a masked tail store's mask computation below (#4916).
+        emitted_forget(state, record->rm);
+        state->immediate[record->rm] = form == X86_FORM_MOV_R64_IMM64 ? (uint64_t)record->immediate :
+                                       form == X86_FORM_MOV_R32_IMM32 ? (uint32_t)record->immediate :
+                                                                        (uint64_t)(int64_t)record->immediate;
+        state->immediate_known[record->rm] = true;
+        emitted_release_slots(state);
+    }
+    else if ((form == X86_FORM_MOVZX_R64_RM16 || form == X86_FORM_MOVZX_R32_RM16 || form == X86_FORM_MOVZX_R64_RM8 ||
+              form == X86_FORM_MOVZX_R32_RM8 || form == X86_FORM_MOVZX_R16_RM8) &&
+             direct && record->reg < 16 && record->rm < 16)
+    {
+        const bool known = state->immediate_known[record->rm];
+        const uint64_t value = state->immediate[record->rm] & (form == X86_FORM_MOVZX_R64_RM8 || form == X86_FORM_MOVZX_R32_RM8 ||
+                                                                      form == X86_FORM_MOVZX_R16_RM8 ?
+                                                                  0xff :
+                                                                  0xffff);
+        emitted_forget(state, record->reg);
+        if (known)
+        {
+            state->immediate[record->reg] = value;
+            state->immediate_known[record->reg] = true;
+        }
+        emitted_release_slots(state);
+    }
+    else if ((form == X86_FORM_BZHI_R64_RM64_R64 || form == X86_FORM_BZHI_R64_RM64_R64_EVEX || form == X86_FORM_BZHI_R32_RM32_R32 ||
+              form == X86_FORM_BZHI_R32_RM32_R32_EVEX) &&
+             direct && record->reg < 16 && record->rm < 16 && record->vvvv < 16)
+    {
+        const bool wide = form == X86_FORM_BZHI_R64_RM64_R64 || form == X86_FORM_BZHI_R64_RM64_R64_EVEX;
+        const bool known = state->immediate_known[record->rm] && state->immediate_known[record->vvvv];
+        uint64_t value = 0;
+        if (known)
+        {
+            const uint64_t count = state->immediate[record->vvvv] & 63;
+            const uint64_t bits = wide ? 64 : 32;
+            value = count >= bits ? state->immediate[record->rm] : state->immediate[record->rm] & ((UINT64_C(1) << count) - 1);
+            if (!wide)
+            {
+                value &= 0xffffffffu;
+            }
+        }
+        emitted_forget(state, record->reg);
+        if (known)
+        {
+            state->immediate[record->reg] = value;
+            state->immediate_known[record->reg] = true;
+        }
+        emitted_release_slots(state);
+    }
+    else if ((form == X86_FORM_KMOVW_K_R32 || form == X86_FORM_KMOVW_K_R32_EVEX || form == X86_FORM_KMOVD_K_R32 || form == X86_FORM_KMOVD_K_R32_EVEX ||
+              form == X86_FORM_KMOVB_K_R32 || form == X86_FORM_KMOVB_K_R32_EVEX || form == X86_FORM_KMOVQ_K_R64 || form == X86_FORM_KMOVQ_K_R64_EVEX) &&
+             direct && record->reg < 8 && record->rm < 16)
+    {
+        const uint64_t width_mask = form == X86_FORM_KMOVQ_K_R64 || form == X86_FORM_KMOVQ_K_R64_EVEX ? ~UINT64_C(0) :
+                                    form == X86_FORM_KMOVW_K_R32 || form == X86_FORM_KMOVW_K_R32_EVEX ? 0xffffu :
+                                    form == X86_FORM_KMOVB_K_R32 || form == X86_FORM_KMOVB_K_R32_EVEX ? 0xffu :
+                                                                                                          0xffffffffu;
+        state->masks_known[record->reg] = state->immediate_known[record->rm];
+        state->masks[record->reg] = (uint8_t)__builtin_popcountll(state->immediate[record->rm] & width_mask);
+    }
+    else if ((form == X86_FORM_KMOVW_K_K || form == X86_FORM_KMOVW_K_K_EVEX) && direct && record->reg < 8 && record->rm < 8)
+    {
+        state->masks_known[record->reg] = state->masks_known[record->rm];
+        state->masks[record->reg] = state->masks[record->rm];
     }
     else
     {
@@ -1047,7 +1145,29 @@ static void emitted_transfer(const X86Instruction* record, EmittedState* state, 
         {
             if (frame_store && !(handlers && record->rm != X86_REGISTER_RSP && record->rm != X86_REGISTER_RBP))
             {
-                const uint32_t bytes = effects->width != 0 ? effects->width : 64;
+                uint32_t bytes = effects->width != 0 ? effects->width : 64;
+                // A masked vmovdqu store writes only its mask's enabled elements (#4916): with the mask's
+                // popcount known, its reach is that many elements, not the whole vector.
+                const uint32_t mask_reg = record->decorations & BUSTER_X86_DECORATION_MASK;
+                if (mask_reg != 0 && mask_reg <= 7 && state->masks_known[mask_reg])
+                {
+                    const char* const mnemonic = x86_form_description(record->form)->mnemonic;
+                    uint32_t element = 0;
+                    if (mnemonic != NULL && strncmp(mnemonic, "vmovdqu", 7) == 0)
+                    {
+                        uint32_t bits = 0;
+                        for (const char* digits = mnemonic + 7; *digits >= '0' && *digits <= '9'; digits += 1)
+                        {
+                            bits = bits * 10 + (uint32_t)(*digits - '0');
+                        }
+                        element = bits / 8;
+                    }
+                    if (element != 0)
+                    {
+                        const uint32_t masked = (uint32_t)state->masks[mask_reg] * element;
+                        bytes = masked < bytes ? masked : bytes;
+                    }
+                }
                 emitted_clobber_slots(state, address, bytes);
             }
             else if (effects->operation == X86_OPERATION_NONE)

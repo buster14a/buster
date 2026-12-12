@@ -340,8 +340,10 @@ static __attribute__((unused)) void check_builtin_query_one(TypeTable* table, co
         }
         if (output->action.diagnostic == CHECK_DIAG_NONE && constant)
         {
-            const uint8_t kind = check_action_kind(table, values[0].type);
-            const bool eligible_one = check_action_is_integer(table, values[0].type) || kind == BUSTER_TYPE_KIND_FLOATING ||
+            // A const object's type is qualified (#4917): its plain kind is what eligibility asks.
+            const TypeId plain = type_unqualified(values[0].type);
+            const uint8_t kind = check_action_kind(table, plain);
+            const bool eligible_one = check_action_is_integer(table, plain) || kind == BUSTER_TYPE_KIND_FLOATING ||
                 kind == BUSTER_TYPE_KIND_COMPLEX || kind == BUSTER_TYPE_KIND_POINTER || kind == BUSTER_TYPE_KIND_NULLPTR;
             if (input->constant_p_source_proof == CHECK_BUILTIN_QUERY_PROOF_ONE && !eligible_one)
             {
