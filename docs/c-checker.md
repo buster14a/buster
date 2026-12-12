@@ -6379,7 +6379,10 @@ reading without some of its warnings, the second's are given, without the
 unit-end ones: its warning events the first reading lacks (by kind and token),
 and, where a reader's error ended the first reading's walk
 (`CheckInput.walk_end`), every report and warning of the second from there on
-(`check_driver_reports_from`). Nothing is given where an error lies outside every
+(`check_driver_reports_from`). The unread literals' suffix
+(`check_driver_unread_literals`) is published once, by that scan: the second
+reading's literal and unevaluated-string reports there are dropped, and its
+other reports and warnings from the walk's end on are given (#4740). Nothing is given where an error lies outside every
 body. Only a rejected unit reads twice.
 
 The driver publishes its reports after `check_program`, so that a control
@@ -6396,7 +6399,10 @@ with errors mid-body among warnings before and after them.
 A unit whose parse error the driver reads through a repaired view
 (`check_repair_make`: its original tokens through the last complete statement,
 then synthetic closers) gets the common warnings of the view's complete
-original statements too (#2406, #2431): `check_program` runs on the view
+original statements too (#2406, #2431), and a complete `_Generic`'s no-match
+error where its `)` is before the cut (`check_repair_input_report`, #4740):
+clang gives it before the expected `}` of the body the error left open.
+`check_program` runs on the view
 where it has no other error (without its initializers' and asms' runs, which
 the repair leaves out), and `check_driver_rejected_common`'s readings where it
 has. `CheckCommonView`, which the driver sets around those passes, selects

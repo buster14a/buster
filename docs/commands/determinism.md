@@ -32,8 +32,9 @@ these checks as part of the stage commands.
 
 Multi-file commands also accept `--id-order N`. `test-check-units` compares
 changed-ID objects, executables and debug information with their original
-references, and checks the first fatal unit's diagnostic cutoff at 1/2/3/8
-lanes, including notes and earlier jobs. It also compares the sequential
+references, and checks at 1/2/3/8 lanes that a fatal unit suppresses no later
+unit's diagnostics, including notes and earlier jobs (#4744). It also compares
+the sequential
 multi-input `-E` driver's text and diagnostics with each input's standalone
 bytes, through both kernels and marker modes. `tests/driver/multicore.c`, in
 the same correctness inventory, perturbs IDs for single- and multi-file

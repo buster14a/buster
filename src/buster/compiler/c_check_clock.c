@@ -396,7 +396,10 @@ static void check_clock_report(const CheckClock* stage_clock, const uint64_t* pp
 {
     struct timespec now = { 0 };
     clock_gettime(CLOCK_MONOTONIC, &now);
-    const double nanoseconds = (double)(now.tv_sec - stage_clock->monotonic.tv_sec) * 1e9 + (double)(now.tv_nsec - stage_clock->monotonic.tv_nsec);
+    // (The seconds' product apart from the sum, which clang doesn't fuse across statements: one rounding more than a
+    // fused one, which a span's milliseconds don't see, and a shape the tape path makes, #4252.)
+    const double seconds = (double)(now.tv_sec - stage_clock->monotonic.tv_sec) * 1e9;
+    const double nanoseconds = seconds + (double)(now.tv_nsec - stage_clock->monotonic.tv_nsec);
     const uint64_t span = stage_clock->last - stage_clock->start;
     const double ticks_per_millisecond = nanoseconds > 0 && span != 0 ? (double)span * 1e6 / nanoseconds : 1.0;
     const double total = (double)span / ticks_per_millisecond;
@@ -525,8 +528,11 @@ static void check_clock_report(const CheckClock* stage_clock, const uint64_t* pp
     struct rusage usage = { 0 };
     if (getrusage(RUSAGE_SELF, &usage) == 0)
     {
-        fprintf(stream, "time-process\tuser-ms\t%.3f\n", (double)usage.ru_utime.tv_sec * 1e3 + (double)usage.ru_utime.tv_usec / 1e3);
-        fprintf(stream, "time-process\tsystem-ms\t%.3f\n", (double)usage.ru_stime.tv_sec * 1e3 + (double)usage.ru_stime.tv_usec / 1e3);
+        // (Each seconds' product apart from its sum, as check_clock_report's span: a shape the tape path makes, #4252.)
+        const double user_seconds = (double)usage.ru_utime.tv_sec * 1e3;
+        const double system_seconds = (double)usage.ru_stime.tv_sec * 1e3;
+        fprintf(stream, "time-process\tuser-ms\t%.3f\n", user_seconds + (double)usage.ru_utime.tv_usec / 1e3);
+        fprintf(stream, "time-process\tsystem-ms\t%.3f\n", system_seconds + (double)usage.ru_stime.tv_usec / 1e3);
         fprintf(stream, "time-process\trusage-peak-rss-kb\t%ld\n", usage.ru_maxrss);
         fprintf(stream, "time-process\tminor-faults\t%ld\n", usage.ru_minflt);
         fprintf(stream, "time-process\tmajor-faults\t%ld\n", usage.ru_majflt);

@@ -11759,10 +11759,39 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
     valid &= !edited || dropped != NULL;
     // Where a reader's error stopped the first reading's walk (`stop`), the second's reports and warnings from there on,
     // which are its warnings alone: it has no error. (Not a repaired view's, whose reports' whitelist is the view's own
-    // tokens': check_repair_input_report.) The new bodyless operand pass skips a suffix already published by the original reading.
-    if (valid && unread_literals >= count && stop < view_count && unit_view.complete == NULL)
+    // tokens': check_repair_input_report.) The bodyless operand pass's suffix from `unread_literals` on holds the unread
+    // literals' diagnostics the original reading already published (check_driver_unread_literals): drop its reports there
+    // and publish the rest, so a folded shift past the stop is not lost with them (#4740).
+    CheckInput published = input;
+    CheckInputReport* kept = NULL;
+    if (valid && unread_literals < count && input.report_count != 0 && stop < view_count && unit_view.complete == NULL)
     {
-        check_driver_reports_from(parser, original, pp, publication_end, &input, &stream, &types, NULL, NULL, NULL, 0, NULL, 0, false, NULL, false, stop, scratch);
+        kept = BUSTER_ARENA_PUSH_ARRAY(arena, CheckInputReport, input.report_count);
+        published.report_count = 0;
+        for (uint32_t i = 0; kept != NULL && i < input.report_count; i += 1)
+        {
+            const uint32_t token = input.reports[i].token;
+            const uint32_t at = edited && token < view_count ? view.to_original[token] : token;
+            const CheckInputMessage message = input.reports[i].message;
+            const bool duplicate = at >= unread_literals && (message == CHECK_INPUT_LITERAL || message == CHECK_INPUT_WIDE_LITERAL ||
+                                                             message == CHECK_INPUT_UNEVALUATED_ESCAPE || message == CHECK_INPUT_UNEVALUATED_KEPT);
+            if (!duplicate)
+            {
+                kept[published.report_count++] = input.reports[i];
+            }
+        }
+        if (kept != NULL)
+        {
+            published.reports = kept;
+        }
+        else
+        {
+            published.report_count = 0;
+        }
+    }
+    if (valid && stop < view_count && unit_view.complete == NULL && (unread_literals >= count || kept != NULL || input.report_count == 0))
+    {
+        check_driver_reports_from(parser, original, pp, publication_end, &published, &stream, &types, NULL, NULL, NULL, 0, NULL, 0, false, NULL, false, stop, scratch);
     }
     if (valid)
     {
@@ -18550,8 +18579,11 @@ static PredefinesFeatures check_driver_tape_target_map(const PPOptions* options,
 // by asm_assemble with the index every form is in (check_asm_matches, as the full pipeline's templates), on an arena of
 // the calling thread's pool, after `.skip` of the code's offset in .text modulo 4096, so that an alignment directive
 // pads as it would in place (the padding's bytes are then dropped, and .text must be aligned as far as the atom is).
-// What the path can place is one atom of code in .text, aligned to at most 4096 bytes, whose only fixups are 32-bit PC-relative references to the statement's asm goto labels and whose only symbols are
-// `.L` labels (which the object doesn't name) and those labels' names, undefined. Anything else refuses, with a reason.
+// What the path can place is one atom of code in .text, aligned to at most 4096 bytes, whose only fixups are 32-bit
+// PC-relative references to the statement's asm goto labels or to the symbols its operands name (#4252), or, where the
+// caller takes names (CTapeAsmCode.names), to names the template doesn't define; and whose only symbols are `.L` labels
+// (which the object doesn't name), those names, undefined, and where the caller takes them, local labels the code
+// defines (CTapeAsmCode.labels). Anything else refuses, with a reason.
 bool c_tape_assemble(const uint8_t* text, uint64_t length, CTapeAsmCode* code, const char** reason)
 {
     const X86MatchIndex* const index = check_asm_matches();
@@ -18578,20 +18610,25 @@ bool c_tape_assemble(const uint8_t* text, uint64_t length, CTapeAsmCode* code, c
     const uint32_t skip = (uint32_t)(code->offset & 4095u);
     const Link* const link = &result.link;
     const size_t prefix_length = sizeof(BUSTER_C_TAPE_ASM_GOTO_PREFIX) - 1u;
+    const size_t symbol_length = sizeof(BUSTER_C_TAPE_ASM_SYMBOL_PREFIX) - 1u;
     if (refused == NULL && (result.cfi_procedures != 0 || result.common_count != 0 || result.absolute_count != 0))
     {
         refused = "inline assembly with directives the path doesn't place";
     }
-    // Its symbols: `.L` labels and goto labels' references alone.
+    // Its symbols: `.L` labels, and goto labels' and operands' symbols' references alone.
     for (uint32_t s = 1; refused == NULL && s < link->symbols.count; s += 1)
     {
         const NameId name = link->symbols.name[s];
         const uint8_t* const bytes = name != 0 ? link->names.bytes[name] : NULL;
         const uint32_t name_length = name != 0 ? link->names.length[name] : 0;
         const bool local = name_length >= 2u && bytes[0] == '.' && bytes[1] == 'L';
-        const bool label = name_length > prefix_length && memcmp(bytes, BUSTER_C_TAPE_ASM_GOTO_PREFIX, prefix_length) == 0;
+        const bool label = (name_length > prefix_length && memcmp(bytes, BUSTER_C_TAPE_ASM_GOTO_PREFIX, prefix_length) == 0) ||
+                           (name_length > symbol_length && memcmp(bytes, BUSTER_C_TAPE_ASM_SYMBOL_PREFIX, symbol_length) == 0);
         const bool defined = link->symbols.atom[s] != 0;
-        if (name != 0 && !(defined ? local : label))
+        // (A local label the code defines, and a name it reads and doesn't define, are the caller's where it takes them.)
+        const bool named = code->names != NULL && name_length != 0 && !local && !label;
+        const bool placed = defined ? (link->symbols.flags[s] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL && code->labels != NULL : true;
+        if (name != 0 && !(defined ? local : label) && !(named && placed))
         {
             refused = "inline assembly that names a symbol the path doesn't place";
         }
@@ -18616,6 +18653,8 @@ bool c_tape_assemble(const uint8_t* text, uint64_t length, CTapeAsmCode* code, c
     }
     code->size = 0;
     code->fixup_count = 0;
+    code->names_used = 0;
+    code->label_count = 0;
     if (refused == NULL && atom != 0)
     {
         memcpy(code->bytes, link->atoms.bytes[atom] + skip, (size_t)size);
@@ -18628,22 +18667,68 @@ bool c_tape_assemble(const uint8_t* text, uint64_t length, CTapeAsmCode* code, c
             const uint8_t kind = link->fixups.kind[fixup];
             const SymbolId target = link->fixups.target[fixup];
             const NameId name = link->symbols.name[target];
+            const uint32_t name_length = name != 0 ? link->names.length[name] : 0u;
+            // A goto label's name or an operand's symbol's, by its prefix, then its number; any other name the
+            // template doesn't define, by its bytes.
+            const bool symbol = name_length > symbol_length && memcmp(link->names.bytes[name], BUSTER_C_TAPE_ASM_SYMBOL_PREFIX, symbol_length) == 0;
+            const bool goto_label = name_length > prefix_length && memcmp(link->names.bytes[name], BUSTER_C_TAPE_ASM_GOTO_PREFIX, prefix_length) == 0;
+            const uint32_t digits = (uint32_t)(symbol ? symbol_length : prefix_length);
             uint32_t label = 0;
-            bool numbered = name != 0 && link->symbols.atom[target] == 0 && link->names.length[name] > prefix_length;
-            for (uint32_t at = (uint32_t)prefix_length; numbered && at < link->names.length[name]; at += 1)
+            bool numbered = (symbol || goto_label) && link->symbols.atom[target] == 0;
+            for (uint32_t at = digits; numbered && at < name_length; at += 1)
             {
                 const uint8_t digit = link->names.bytes[name][at];
                 numbered = digit >= '0' && digit <= '9' && label < 1000000u;
                 label = label * 10u + (uint32_t)(digit - '0');
             }
-            if (!numbered || (kind != BUSTER_LINK_FIXUP_PC32 && kind != BUSTER_LINK_FIXUP_CALL) || link->fixups.offset[fixup] < skip)
+            const bool named = !symbol && !goto_label && code->names != NULL && name_length != 0 && link->symbols.atom[target] == 0 &&
+                               code->names_used + name_length <= code->names_capacity;
+            if (!(numbered || named) || (kind != BUSTER_LINK_FIXUP_PC32 && kind != BUSTER_LINK_FIXUP_CALL) || link->fixups.offset[fixup] < skip)
             {
                 refused = "inline assembly with a relocation the path doesn't place";
             }
             else
             {
-                code->fixups[f] = (CTapeAsmFixup){ .offset = link->fixups.offset[fixup] - skip, .label = label, .addend = link->fixups.addend[fixup] };
+                const bool call = kind == BUSTER_LINK_FIXUP_CALL;
+                const uint32_t reference = named ? (call ? BUSTER_C_TAPE_ASM_FIXUP_NAME_CALL : BUSTER_C_TAPE_ASM_FIXUP_NAME) :
+                                           !symbol ? BUSTER_C_TAPE_ASM_FIXUP_LABEL : call ? BUSTER_C_TAPE_ASM_FIXUP_SYMBOL_CALL : BUSTER_C_TAPE_ASM_FIXUP_SYMBOL;
+                if (named)
+                {
+                    memcpy(code->names + code->names_used, link->names.bytes[name], name_length);
+                    label = code->names_used;
+                    code->names_used += name_length;
+                }
+                code->fixups[f] = (CTapeAsmFixup){
+                    .offset = link->fixups.offset[fixup] - skip,
+                    .label = label,
+                    .addend = link->fixups.addend[fixup],
+                    .kind = reference,
+                    .name_length = named ? name_length : 0u,
+                };
                 code->fixup_count = f + 1u;
+            }
+        }
+        // The local labels it defines that the object names, each in the code (not its padding).
+        for (uint32_t s = 1; refused == NULL && s < link->symbols.count; s += 1)
+        {
+            const NameId name = link->symbols.name[s];
+            const uint32_t name_length = name != 0 ? link->names.length[name] : 0u;
+            const bool local = name_length >= 2u && link->names.bytes[name][0] == '.' && link->names.bytes[name][1] == 'L';
+            if (name_length != 0 && !local && link->symbols.atom[s] != 0)
+            {
+                const uint64_t value = link->symbols.value[s];
+                if (link->symbols.atom[s] != atom || value < skip || value > link->atoms.size[atom] || code->label_count >= code->label_capacity ||
+                    code->names_used + name_length > code->names_capacity)
+                {
+                    refused = "inline assembly with a label the path doesn't place";
+                }
+                else
+                {
+                    memcpy(code->names + code->names_used, link->names.bytes[name], name_length);
+                    code->labels[code->label_count] = (CTapeAsmLabel){ .offset = (uint32_t)(value - skip), .name = code->names_used, .name_length = name_length };
+                    code->names_used += name_length;
+                    code->label_count += 1u;
+                }
             }
         }
     }
@@ -19234,8 +19319,15 @@ static uint32_t check_driver_tape_feature(void* context, uint32_t query, const u
             { PREDEFINES_FEATURE_SHA, 10 },
             { PREDEFINES_FEATURE_XSAVE, 11 },
             { PREDEFINES_FEATURE_FMA, 15 },
+            { PREDEFINES_FEATURE_F16C, 17 },
+            { PREDEFINES_FEATURE_AVX512BF16, 18 },
+            { PREDEFINES_FEATURE_AVX512FP16, 19 },
+            { PREDEFINES_FEATURE_AVXNECONVERT, 20 },
+            { PREDEFINES_FEATURE_MWAITX, 21 },
         };
-        _Static_assert(BUSTER_C_TAPE_FEATURE_XSAVE == 1u << 11 && BUSTER_C_TAPE_FEATURE_FMA == 1u << 15, "a feature's bit is its row's");
+        _Static_assert(BUSTER_C_TAPE_FEATURE_XSAVE == 1u << 11 && BUSTER_C_TAPE_FEATURE_FMA == 1u << 15 && BUSTER_C_TAPE_FEATURE_F16C == 1u << 17 &&
+                           BUSTER_C_TAPE_FEATURE_AVXNECONVERT == 1u << 20 && BUSTER_C_TAPE_FEATURE_MWAITX == 1u << 21,
+                       "a feature's bit is its row's");
         bool unit_read = false;
         bool read = false;
         const PredefinesFeatures unit = check_driver_tape_target_map(options, NULL, 0, &unit_read);
@@ -19820,7 +19912,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     CheckProgramLanes* const lanes = &check_driver_lanes;
     if (check_driver_lanes_taken)
     {
-        memset(lanes, 0, sizeof(*lanes));
+        // (The object by its name, whose size the tape path's -Wfortify-source check reads, #4252.)
+        memset(&check_driver_lanes, 0, sizeof(check_driver_lanes));
     }
     check_driver_lanes_taken = true;
     lanes->lanes = check_driver_address_lanes(check_driver_cpus());
