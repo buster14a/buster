@@ -459,7 +459,16 @@ static __attribute__((noinline, cold)) uint32_t tape_object_extra_section(TapeCo
             section = TAPE_SECTION_COUNT + i;
             if (compiled->extras[i].type != type || compiled->extras[i].flags != flags || compiled->extras[i].objects != objects || objects == BUSTER_TAPE_EXTRA_UNKNOWN)
             {
-                compiled->bail = "a named section used for objects of two kinds (zeros and data, const and not)";
+                // A section an asm template made (objects none) takes its first C object's kind, as clang's
+                // section does; the reverse (an asm append to a C object's section) is the caller's lookup (#4247).
+                if (compiled->extras[i].objects == 0 && objects != BUSTER_TAPE_EXTRA_UNKNOWN && compiled->extras[i].type == type && compiled->extras[i].flags == flags)
+                {
+                    compiled->extras[i].objects = objects;
+                }
+                else
+                {
+                    compiled->bail = "a named section used for objects of two kinds (zeros and data, const and not)";
+                }
             }
         }
     }

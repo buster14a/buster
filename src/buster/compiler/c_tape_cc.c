@@ -10596,6 +10596,7 @@ static TapeControl* tape_cc_control_push(TapeCC* cc, uint32_t kind)
     control->undo_mark = cc->undo_count;
     control->locals_mark = (uint32_t)cc->locals;
     control->enumerated = 0;
+    control->serial = ++cc->control_serial;
 #if BUSTER_TAPE_DWARF
     control->place = 0;
 #endif
@@ -14456,166 +14457,12 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_homes_trim(TapeCC* cc)
 }
 
 // The number at `*at` in `text` (decimal, or hexadecimal after 0x), past it; UINT64_MAX where there is none.
-static uint64_t tape_cc_file_asm_number(const char* text, uint32_t length, uint32_t* at)
-{
-    uint32_t i = *at;
-    while (i < length && (text[i] == ' ' || text[i] == '\t'))
-    {
-        i += 1u;
-    }
-    const bool hex = i + 1u < length && text[i] == '0' && (text[i + 1u] == 'x' || text[i + 1u] == 'X');
-    i += hex ? 2u : 0u;
-    uint64_t value = 0;
-    uint32_t digits = 0;
-    bool more = true;
-    while (more && i < length && value < (UINT64_C(1) << 40))
-    {
-        const char c = text[i];
-        const uint32_t digit = c >= '0' && c <= '9' ? (uint32_t)(c - '0') : hex && c >= 'a' && c <= 'f' ? (uint32_t)(c - 'a' + 10) : hex && c >= 'A' && c <= 'F' ? (uint32_t)(c - 'A' + 10) : 16u;
-        more = digit < (hex ? 16u : 10u);
-        value = more ? value * (hex ? 16u : 10u) + digit : value;
-        digits += more ? 1u : 0u;
-        i += more ? 1u : 0u;
-    }
-    *at = i;
-    return digits != 0 ? value : UINT64_MAX;
-}
-
 // Assembly at file scope (#4252: main.c's, which starts the checker's code section on a page): `asm("...")` of string
 // literals, whose directives the path places itself. It takes a code section's `.section NAME,"ax",@progbits`, `.text`,
 // and in a named section `.p2align N[, FILL]`, `.balign N[, FILL]` and `.skip N[, FILL]` (`.zero N`, `.space N`): the
 // section's bytes and alignment, before the code its functions put after (tape_cc_function_move; clang's module
 // assembly comes before the functions too). A padding without its fill is nops (0x90), as an assembler's in code.
 // Anything else (instructions, symbols, data directives, another section's kind, bytes in .text) leaves.
-static __attribute__((noinline, cold)) void tape_cc_file_asm(TapeCC* cc)
-{
-    TapeCompiled* const compiled = cc->compiled;
-    char text[1024];
-    uint32_t length = 0;
-    cc->pos += 1;
-    bool ok = tape_cc_peek(cc, 0) == TAPE_LPAREN && tape_cc_peek(cc, 1) == TAPE_STRING;
-    cc->pos += ok ? 1u : 0u;
-    while (ok && tape_cc_peek(cc, 0) == TAPE_STRING)
-    {
-        const TapeString* const string = cc->tape->strings + cc->data[cc->pos];
-        ok = string->prefix == 0 && length + string->length < sizeof(text);
-        if (ok)
-        {
-            memcpy(text + length, cc->tape->string_bytes + string->offset, string->length);
-            length += string->length;
-        }
-        cc->pos += 1;
-    }
-    ok = ok && tape_cc_peek(cc, 0) == TAPE_RPAREN && tape_cc_peek(cc, 1) == TAPE_SEMI;
-    cc->pos += ok ? 2u : 0u;
-    uint32_t section = TAPE_SECTION_TEXT;
-    uint32_t at = 0;
-    while (ok && at < length)
-    {
-        uint32_t end = at;
-        while (end < length && text[end] != '\n' && text[end] != ';')
-        {
-            end += 1u;
-        }
-        while (at < end && (text[at] == ' ' || text[at] == '\t'))
-        {
-            at += 1u;
-        }
-        uint32_t word = at;
-        while (word < end && text[word] != ' ' && text[word] != '\t' && text[word] != ',')
-        {
-            word += 1u;
-        }
-        const uint32_t word_length = word - at;
-        const char* const directive = text + at;
-        if (word_length == 0)
-        {
-            // (An empty line.)
-        }
-        else if (word_length == 5u && memcmp(directive, ".text", 5) == 0)
-        {
-            section = TAPE_SECTION_TEXT;
-            uint32_t rest = word;
-            while (rest < end && (text[rest] == ' ' || text[rest] == '\t'))
-            {
-                rest += 1u;
-            }
-            ok = rest == end;
-        }
-        else if (word_length == 8u && memcmp(directive, ".section", 8) == 0)
-        {
-            uint32_t name = word;
-            while (name < end && (text[name] == ' ' || text[name] == '\t'))
-            {
-                name += 1u;
-            }
-            uint32_t name_end = name;
-            while (name_end < end && text[name_end] != ',' && text[name_end] != ' ' && text[name_end] != '\t')
-            {
-                name_end += 1u;
-            }
-            // `,"ax",@progbits` (or without its type), spaces allowed around the commas.
-            char rest[32];
-            uint32_t rest_length = 0;
-            for (uint32_t i = name_end; i < end && rest_length < sizeof(rest); i += 1u)
-            {
-                if (text[i] != ' ' && text[i] != '\t')
-                {
-                    rest[rest_length] = text[i];
-                    rest_length += 1u;
-                }
-            }
-            ok = name_end > name && ((rest_length == 15u && memcmp(rest, ",\"ax\",@progbits", 15) == 0) || (rest_length == 5u && memcmp(rest, ",\"ax\"", 5) == 0));
-            section = ok ? tape_object_extra_section(compiled, text + name, name_end - name, SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, BUSTER_TAPE_EXTRA_CODE) : 0u;
-            ok = section != 0;
-        }
-        else if (section != TAPE_SECTION_TEXT &&
-                 ((word_length == 8u && memcmp(directive, ".p2align", 8) == 0) || (word_length == 7u && memcmp(directive, ".balign", 7) == 0) ||
-                  (word_length == 5u && memcmp(directive, ".skip", 5) == 0) || (word_length == 6u && memcmp(directive, ".space", 6) == 0) ||
-                  (word_length == 5u && memcmp(directive, ".zero", 5) == 0)))
-        {
-            uint32_t i = word;
-            const uint64_t count = tape_cc_file_asm_number(text, end, &i);
-            while (i < end && (text[i] == ' ' || text[i] == '\t'))
-            {
-                i += 1u;
-            }
-            const bool filled = i < end && text[i] == ',';
-            i += filled ? 1u : 0u;
-            const uint64_t fill = filled ? tape_cc_file_asm_number(text, end, &i) : (directive[1] == 'p' || directive[1] == 'b' ? 0x90u : 0u);
-            while (i < end && (text[i] == ' ' || text[i] == '\t'))
-            {
-                i += 1u;
-            }
-            TapeSectionBytes* const bytes = compiled->sections + section;
-            const bool aligning = directive[1] == 'p' || directive[1] == 'b';
-            const uint64_t alignment = directive[1] == 'p' ? (count <= 12u ? UINT64_C(1) << count : 0u) : count;
-            ok = i == end && count != UINT64_MAX && fill <= 0xffu && !(directive[1] == 'z' && filled) &&
-                 (!aligning || (alignment != 0 && alignment <= 4096u && (alignment & (alignment - 1u)) == 0));
-            const uint64_t target = !ok ? 0u : aligning ? (bytes->used + alignment - 1u) & ~(alignment - 1u) : bytes->used + count;
-            ok = ok && target <= bytes->capacity;
-            if (ok)
-            {
-                memset(bytes->bytes + bytes->used, (int)fill, (size_t)(target - bytes->used));
-                bytes->used = target;
-                if (aligning && alignment > compiled->section_align[section])
-                {
-                    compiled->section_align[section] = (uint32_t)alignment;
-                }
-            }
-        }
-        else
-        {
-            ok = false;
-        }
-        at = end + 1u;
-    }
-    if (!ok)
-    {
-        tape_cc_bail(cc, "assembly at file scope the path doesn't place (but a code section's start, its alignment and fill)");
-    }
-}
-
 // A function whose section is named (#4252: its section attribute, or #pragma clang section's text at its definition),
 // at its end: its code, made in .text, goes to the section's end (aligned as .text placed it, int3 between), and .text
 // is cut back to the function's start. Its relocations, the last of .text's, go with it; its calls of the unit's static
@@ -15330,6 +15177,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                     }
                     else
                     {
+                        label->jumps += 1;
                         label->fixups = tape_cc_jump(cc, label->fixups);
                     }
                 }
@@ -15356,6 +15204,9 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                     {
                         tape_cc_bail(cc, "a label defined twice");
                     }
+                    label->depth = cc->control_count;
+                    label->serial = cc->control_count != 0 ? cc->controls[cc->control_count - 1u].serial : 0u;
+                    tape_cc_cleanup_edges(cc, label);
                     label->offset = tape_cc_here(cc);
                     tape_cc_patch_chain(cc, label->fixups, label->offset);
                     label->fixups = 0;
@@ -15609,7 +15460,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     for (uint32_t i = 0; i < cc->label_ref_count && cc->bail == NULL; i += 1)
     {
         const TapeLabelRef* const ref = cc->label_refs + i;
-        compiled->relocs[ref->section][ref->reloc].addend = (int32_t)cc->labels[ref->label].offset;
+        compiled->relocs[ref->section][ref->reloc].addend = (int32_t)cc->labels[ref->label].offset + ref->addend;
     }
     cc->label_ref_count = 0;
     cc->scope_depth = 0;
@@ -17570,6 +17421,7 @@ static void tape_cc_run_until_eof(TapeCC* cc)
         else if (kind == TAPE_KW_ASM)
         {
             tape_cc_file_asm(cc);
+            tape_cc_expect(cc, TAPE_SEMI, "expected ; after an asm statement");
         }
         else if (!tape_cc_file_declaration(cc))
         {
