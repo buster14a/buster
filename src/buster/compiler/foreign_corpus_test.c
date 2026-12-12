@@ -1098,6 +1098,7 @@ typedef enum ForeignCorpusReason
     FOREIGN_CORPUS_REASON_IFUNC_POINTER,
     FOREIGN_CORPUS_REASON_LOCAL_BINDING,
     FOREIGN_CORPUS_REASON_TEMP_LABEL,
+    FOREIGN_CORPUS_REASON_DATA_START_BINDING,
     FOREIGN_CORPUS_REASONS,
 } ForeignCorpusReason;
 
@@ -1118,6 +1119,7 @@ static const char* const foreign_corpus_reasons[FOREIGN_CORPUS_REASONS] = {
     [FOREIGN_CORPUS_REASON_UNREFERENCED_BOUNDS] = "the __start_ and __stop_ names of every section named as a C identifier are defined, local, though nothing refers to them",
     [FOREIGN_CORPUS_REASON_LOCAL_BINDING] = "mold localizes non-exported executable symbols in its regular symbol table",
     [FOREIGN_CORPUS_REASON_TEMP_LABEL] = "mold retains temporary local labels omitted by link-foreign",
+    [FOREIGN_CORPUS_REASON_DATA_START_BINDING] = "data_start is written global at the .data section's start, where GNU ld and lld keep Scrt1.o's weak definition bound weak",
     [FOREIGN_CORPUS_REASON_IFUNC_POINTER] = "a pointer to an IFUNC outside the GOT gets an IRELATIVE relocation, the IFUNC's address, where link-foreign and lld relocate it relative to the IFUNC's stub",
 };
 
@@ -1276,6 +1278,11 @@ static ForeignCorpusReason foreign_corpus_reason(const ForeignCorpusContext* con
              !foreign_corpus_has_name(other, other_unmatched, other_count, name))
     {
         result = FOREIGN_CORPUS_REASON_TEMP_LABEL;
+    }
+    else if (category == FOREIGN_CORPUS_SYMBOLS && parsed && strcmp(name, "data_start") == 0 &&
+             foreign_corpus_paired(row, other, other_unmatched, other_count, 1, ours ? "1" : "2", ours ? "2" : "1"))
+    {
+        result = FOREIGN_CORPUS_REASON_DATA_START_BINDING;
     }
     else if (category == FOREIGN_CORPUS_SYMBOLS && context->mold && parsed && strcmp(fields[1], "0") == 0 &&
              foreign_corpus_paired(row, other, other_unmatched, other_count, 3, ours ? "2" : "0", ours ? "0" : "2"))
