@@ -308,7 +308,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_target_unit(TapeCC* cc)
     {
         cc->target_unit = cc->request->feature_query != NULL ?
                               cc->request->feature_query(cc->request->feature_context, C_TAPE_QUERY_TARGET_FEATURES, NULL, 0) :
-                              BUSTER_C_TAPE_FEATURES | BUSTER_C_TAPE_FEATURE_WITHIN_UNIT | BUSTER_C_TAPE_FEATURE_HOLDS_UNIT;
+                              BUSTER_C_TAPE_FEATURES | BUSTER_C_TAPE_FEATURE_X87 | BUSTER_C_TAPE_FEATURE_WITHIN_UNIT | BUSTER_C_TAPE_FEATURE_HOLDS_UNIT;
         cc->target_unit |= BUSTER_C_TAPE_FEATURE_READ;
     }
     return cc->target_unit;
@@ -337,6 +337,48 @@ static inline uint32_t tape_cc_class(const TapeCC* cc, uint32_t type)
     // The base's class loaded whether or not the handle is a pointer's, so that the choice is a select, not a jump.
     const uint32_t base = cc->type_classes[type >> BUSTER_TAPE_TYPE_SHIFT];
     return (type & BUSTER_TAPE_TYPE_DEPTH) != 0 ? (uint32_t)TAPE_CLASS_PTR : base;
+}
+
+// Whether `type` holds a double (`long_double` false) in a register position (#4744: a double, its complex, a
+// vector of them, or a struct of at most 16 bytes holding one), or a long double or its complex where
+// `long_double` holds: the signature shapes the full pipeline refuses where the unit's features lack SSE2 (with
+// x87 kept) or x87, which the path leaves to it. Broader than clang's in the long double case, never narrower.
+static bool tape_cc_type_fp_register(const TapeCC* cc, uint32_t type, bool long_double, uint32_t depth)
+{
+    bool result = false;
+    if (depth != 0)
+    {
+        const uint32_t cls = tape_cc_class(cc, type);
+        const TapeType* const record = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+        result = long_double ? cls == TAPE_CLASS_F80 || cls == TAPE_CLASS_CF80 : cls == TAPE_CLASS_F64 || cls == TAPE_CLASS_CF64;
+        if (!result && record->kind == TAPE_TYPE_VECTOR)
+        {
+            result = tape_cc_type_fp_register(cc, record->inner, long_double, depth - 1);
+        }
+        else if (!result && cls == TAPE_CLASS_ARRAY && (long_double || record->size <= 16))
+        {
+            result = tape_cc_type_fp_register(cc, record->inner, long_double, depth - 1);
+        }
+        else if (!result && record->kind == TAPE_TYPE_STRUCT && (long_double || record->size <= 16))
+        {
+            for (uint32_t m = 0; !result && m < record->count; m += 1)
+            {
+                result = tape_cc_type_fp_register(cc, cc->members[record->first + m].type, long_double, depth - 1);
+            }
+        }
+    }
+    return result;
+}
+
+// Whether function type `function`'s result or a parameter holds the register floating type above (#4744).
+static bool tape_cc_signature_fp_register(const TapeCC* cc, const TapeType* function, bool long_double)
+{
+    bool result = tape_cc_type_fp_register(cc, function->inner, long_double, 32);
+    for (uint32_t p = 0; !result && p < function->count; p += 1)
+    {
+        result = tape_cc_type_fp_register(cc, cc->params[function->first + p], long_double, 32);
+    }
+    return result;
 }
 
 static inline uint32_t tape_cc_size(const TapeCC* cc, uint32_t type)

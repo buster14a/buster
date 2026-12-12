@@ -12459,6 +12459,24 @@ static bool check_driver_target_features(CheckProgram* program, const Parser* pa
             snprintf(message, sizeof(message), "AVX vector %s of type %.*s without '%s' enabled changes the ABI", error->abi_argument != UINT32_MAX ? "argument" : "return",
                      (int)type.length, type.pointer, feature);
         }
+        else if (error->sse2)
+        {
+            // #4744's SSE register result or parameter of a function where SSE/SSE2 is disabled and x87 is not:
+            // clang spells the feature as SSE2 (or SSE), where its table names it in lower case.
+            const char* spelled = error->feature == PREDEFINES_FEATURE_SSE2 ? "SSE2" : "SSE";
+            snprintf(message, sizeof(message), "%s register %s with %s disabled", spelled, error->sse_argument ? "argument" : "return", spelled);
+        }
+        else if (error->long_double)
+        {
+            // #4744's long double where x87 is disabled: clang's Sema words. `feature` carries a member access's
+            // name (its token is the '.'), else the name is its token's.
+            char triple[128];
+            predefines_target_triple(predefines, triple, sizeof(triple));
+            const uint32_t name = error->feature != 0 ? error->feature :
+                                  location < parser->tokens.count ? parser->tokens.names[location] : 0;
+            snprintf(message, sizeof(message), "'%.*s' requires  'long double' type support, but target '%s' does not support it",
+                     (int)intern_length(pp->table, name), intern_bytes(pp->table, name), triple);
+        }
         else if (error->builtin != NULL)
         {
             // An SSE compare's predicate past 7 needs AVX (check_target_feature_predicate), else the builtin's features.
@@ -18574,6 +18592,15 @@ static PredefinesFeatures check_driver_tape_target_map(const PPOptions* options,
     return map;
 }
 
+// Whether the unit's features keep x87 (#4744): a long double unit compiled without it leaves the tape path
+// whole (the path's long double code is x87 code), and the full pipeline reports clang's long double errors
+// where the unit uses them. Asked only where the tape path is otherwise the command's (its gate short-circuits).
+static bool check_driver_tape_x87(const PPOptions* options)
+{
+    bool read = false;
+    return predefines_has(check_driver_tape_target_map(options, NULL, 0, &read), PREDEFINES_FEATURE_X87);
+}
+
 #if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
 // The tape path's inline assembly (#4247, CTapeRequest.assemble): a template, its operands substituted, assembled whole
 // by asm_assemble with the index every form is in (check_asm_matches, as the full pipeline's templates), on an arena of
@@ -19348,6 +19375,9 @@ static uint32_t check_driver_tape_feature(void* context, uint32_t query, const u
         {
             // (#4451: the unit's FMA and contraction, which together make clang fuse a product and a sum.)
             result |= predefines_has(map, PREDEFINES_FEATURE_FMA) ? BUSTER_C_TAPE_FEATURE_FMA : 0u;
+            // x87 (#4744), only here: a function's recorded features keep the low 16 bits, and the path's
+            // long double and SSE2 refusals read x87 from the unit's answer.
+            result |= predefines_has(map, PREDEFINES_FEATURE_X87) ? BUSTER_C_TAPE_FEATURE_X87 : 0u;
             result |= predefines_fp_contract(&options->predefines) == BUSTER_PREDEFINES_CONTRACT_ON ? BUSTER_C_TAPE_FEATURE_CONTRACT : 0u;
         }
     }
@@ -20964,7 +20994,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             !emit_window_seen && !parse_tile_seen && !lanes->deferred_lowering &&
             !lanes->tier0_no_inline && !lanes->tier0_no_hold && !lanes->tier0_inline_shapes &&
             lanes->helper_forms == 0 && getenv("BUSTER_TEST_NODE_BODIES") == NULL &&
-            !selection_census && !branch_truth_census && !provisional_selection && !windowed_loop && !shared_parts && !helper_report;
+            !selection_census && !branch_truth_census && !provisional_selection && !windowed_loop && !shared_parts && !helper_report &&
+            check_driver_tape_x87(&options);
         // (#4251: -M and -MM alone never reach this: they are -E's action (main_preprocessing), as clang's -M implies
         // -E, and options.dependencies.only is never set here.)
         // (#4251: a command reaches this only once check_request_refusal has accepted it, which refuses, wherever code is
@@ -20984,6 +21015,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         // PLT whatever -fPIC says, so their link would pass where the command's fails, #4723.)
         // (--lanes N asks for one unit's compile on N lanes, the full pipeline's; of several units it is how many compile
         // at once, by either path.)
+        // (-mno-80387's unit is the full pipeline's (#4744, check_driver_tape_x87): where its long doubles are used the
+        // pipeline reports clang's errors, where not it compiles them as without the path.)
         const bool tape_single = tape_command && input_count == 1 && !mixed_inputs && input_kinds[0].kind == CHECK_DRIVER_INPUT_C &&
                                  (!lanes->every_lane || lanes->lanes <= 1);
         // A link (#3817) takes the path's objects by the foreign objects' link (check_driver_mixed_link), which has the
