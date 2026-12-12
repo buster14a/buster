@@ -1,6 +1,7 @@
 buster-fixtures v1 checker-sources
 # ID	FILE	FLAGS	NAME
 int128-bit-fields	int128-bit-fields.c	-	int128-bit-fields
+int128-bit-fields-wide	int128-bit-fields-wide.c	-	int128-bit-fields-wide
 # Long double values kept in temporaries, which frame objects of their own now hold (as the 128-bit integers').
 long-double-temporaries	long-double-temporaries.c	-	long-double-temporaries
 # Complex values (#133): double's sums, differences, products and quotients (libgcc's __muldc3 and __divdc3 for two

@@ -2344,11 +2344,11 @@ static __attribute__((noinline, cold)) bool tape_cc_tail_call(TapeCC* cc, TapeVa
     }
     else
     {
-        if (through_pointer && callee->kind == TAPE_VALUE_REG)
+        if (through_pointer && callee->kind == TAPE_VALUE_REG && callee->reg != TAPE_R11)
         {
             tape_x_rr(cc, BUSTER_TAPE_X_W | 0x8b, TAPE_R11, callee->reg);
         }
-        else if (through_pointer)
+        else if (through_pointer && callee->kind != TAPE_VALUE_REG)
         {
             tape_x_rm(cc, BUSTER_TAPE_X_W | 0x8b, TAPE_R11, callee, 0);
         }
@@ -2649,8 +2649,15 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
         uint32_t arg_masks[6];
         const uint32_t callee_mask = tape_cc_value_gp_mask(callee);
         uint32_t held = callee_mask;
+        // A musttail return through an indexed table (#4245): its callee's value is loaded to r11 below, before any
+        // argument is loaded, so its index and base registers need not survive the loads. The index's evaluation
+        // already happened, before the arguments', as the tokens were read. A callee that is no object (a statement
+        // expression's, marked temporary) is not this case: it keeps the general call and the musttail bail.
+        const bool musttail_indexed = cc->musttail == 1 && through_pointer && callee->kind == TAPE_VALUE_IND && callee->index != 0 &&
+                                      (callee->flags & BUSTER_TAPE_VALUE_TEMPORARY) == 0;
         bool simple = (through_pointer ? (callee->kind == TAPE_VALUE_LOCAL || callee->kind == TAPE_VALUE_GLOBAL || callee->kind == TAPE_VALUE_IND || callee->kind == TAPE_VALUE_REG)
-                                       : callee->kind == TAPE_VALUE_GLOBAL) && (callee->kind != TAPE_VALUE_IND || callee->index == 0);
+                                       : callee->kind == TAPE_VALUE_GLOBAL) &&
+                      (callee->kind != TAPE_VALUE_IND || callee->index == 0 || musttail_indexed);
         for (uint32_t i = 0; i < argc && simple; i += 1)
         {
             TapeValue* const v = args + i;
@@ -2685,7 +2692,7 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
                                              (1u << TAPE_RDI) | (1u << TAPE_RSI) | (1u << TAPE_RDX) | (1u << TAPE_RCX) | (1u << TAPE_R8) | (1u << TAPE_R9) };
         const bool counted = variadic || old_style;
         const uint32_t callee_conflict = callee_mask & (targets[argc] | (counted ? (1u << TAPE_RAX) : 0u));
-        const bool callee_move_r11 = callee_conflict != 0 && (callee->kind == TAPE_VALUE_REG || (callee->kind == TAPE_VALUE_IND && callee->index == 0));
+        const bool callee_move_r11 = musttail_indexed || (callee_conflict != 0 && (callee->kind == TAPE_VALUE_REG || (callee->kind == TAPE_VALUE_IND && callee->index == 0)));
         const uint32_t eff_callee_mask = callee_move_r11 ? 0u : callee_mask;
         bool order_fwd = false;
         bool order_rev = false;
@@ -2721,7 +2728,19 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
         }
         if (order_fwd || order_rev)
         {
-            if (__builtin_expect(callee_move_r11, 0))
+            if (__builtin_expect(musttail_indexed, 0))
+            {
+                // The indexed callee's value, before the arguments: no argument load holds r11 (it is no GP
+                // temporary), and the tail jump below takes the callee there.
+                tape_x_rm(cc, BUSTER_TAPE_X_W | 0x8b, TAPE_R11, callee, 0);
+                callee->kind = TAPE_VALUE_REG;
+                callee->reg = TAPE_R11;
+                callee->index = 0;
+                callee->disp = 0;
+                callee->sym = 0;
+                callee->flags = 0;
+            }
+            else if (callee_move_r11)
             {
                 tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, callee->reg);
                 callee->reg = TAPE_R11;
@@ -3703,16 +3722,31 @@ static __attribute__((noinline, cold)) void tape_cc_va_arg_vector(TapeCC* cc, Ta
     *ap = (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
 }
 
-static void tape_cc_va_arg_value(TapeCC* cc, TapeValue* ap, uint32_t type)
+static void tape_cc_va_arg_value(TapeCC* cc, TapeValue* ap, uint32_t type, uint32_t written)
 {
     const uint32_t cls = tape_cc_class(cc, type);
     const uint32_t ap_class = tape_cc_decay(cc, ap);
     const bool in_xmm = cls == TAPE_CLASS_F64 || cls == TAPE_CLASS_F32;
     // What is passed in memory comes from the overflow area alone: a record of memory's class, a long double.
     const bool in_memory = cls == TAPE_CLASS_F80 || (cls == TAPE_CLASS_RECORD && cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].abi == BUSTER_TAPE_ABI_MEMORY);
+    const bool list = ap_class == TAPE_CLASS_PTR && (tape_cc_unqualified(ap->type) & ~BUSTER_TAPE_TYPE_BASE_QUALIFIERS) == BUSTER_TAPE_TYPE(TAPE_BASIC_VA_TAG) + 1u;
+    // Clang's -Wvarargs (#4858): a float, a _Bool, a small integer or an enumeration of one (their classes), or an
+    // array type, of the type as written: a transparent union's first-member class doesn't promote it, as clang
+    // doesn't warn there either. The path prints none: the unit leaves where the command turns it on, and stays
+    // where it turns it off (BUSTER_C_TAPE_QUIET_VARARGS).
+    const uint32_t plain = tape_cc_unqualified(written);
+    const uint32_t written_class = tape_cc_class(cc, written);
+    const bool varargs = tape_cc_transparent_first(cc, plain) == plain &&
+                         (written_class == TAPE_CLASS_F32 || written_class == TAPE_CLASS_BOOL || written_class == TAPE_CLASS_I8 ||
+                          written_class == TAPE_CLASS_U8 || written_class == TAPE_CLASS_I16 || written_class == TAPE_CLASS_U16 ||
+                          cc->types[written >> BUSTER_TAPE_TYPE_SHIFT].kind == TAPE_TYPE_ARRAY);
+    if (list && varargs && tape_cc_type_complete(cc, type))
+    {
+        tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_VARARGS, "va_arg of a promotable or array type (-Wvarargs)");
+    }
     // (A pointer of another type is clang's error, #3820: a va_list, or a parameter of its type, decays to a pointer to
     // its one record.)
-    if (ap_class != TAPE_CLASS_PTR || (tape_cc_unqualified(ap->type) & ~BUSTER_TAPE_TYPE_BASE_QUALIFIERS) != BUSTER_TAPE_TYPE(TAPE_BASIC_VA_TAG) + 1u)
+    if (!list)
     {
         tape_cc_bail(cc, "va_arg of something that isn't a va_list");
     }
@@ -3793,7 +3827,7 @@ static void tape_cc_va_arg_value(TapeCC* cc, TapeValue* ap, uint32_t type)
 static void tape_cc_va_arg(TapeCC* cc, TapeValue* ap, uint32_t type)
 {
     const uint32_t fetched = tape_cc_class(cc, type) == TAPE_CLASS_RECORD ? tape_cc_transparent_first(cc, type) : type;
-    tape_cc_va_arg_value(cc, ap, fetched);
+    tape_cc_va_arg_value(cc, ap, fetched, type);
     if (fetched != type && cc->bail == NULL)
     {
         ap->type = type;
@@ -9201,6 +9235,12 @@ static inline __attribute__((always_inline)) void tape_expr_push_ident(TapeCC* c
     const uint32_t kind = binding->kind;
     _mm_storeu_si128((__m128i*)v, raw);
     cc->vtop = v;
+    // A use of a long double object without the 80387 (#4744) is the full pipeline's error, so the unit leaves.
+    if (__builtin_expect(cc->request->no_x87 && kind != TAPE_VALUE_IMM && kind != TAPE_VALUE_TYPEDEF &&
+                         tape_cc_class(cc, binding->type) == TAPE_CLASS_F80, 0))
+    {
+        tape_cc_bail(cc, "a use of a long double object where the target has no 80387");
+    }
 #if BUSTER_TAPE_DWARF
     // An enumerator named: its enum is one the debug information has, whoever names the type.
     if (kind == TAPE_VALUE_IMM)

@@ -14013,6 +14013,227 @@ static void check_common_case_overflows(const Parser* parser, Preprocessor* pp, 
     }
 }
 
+// The value clang's constant evaluator finds for a switch condition the stream's runtime values hold none of
+// (#4744): the condition subtree's actions replayed in a constant context, which loads const objects from
+// their receipts as a case label's actions do. A condition with a call is never replayed (the gate below);
+// a condition past the bound, or one whose replay the actions refuse, is taken as not constant.
+static bool check_common_switch_eval(Preprocessor* pp, const CheckInput* input, const CheckStream* stream, TypeTable* types, uint32_t root,
+                                     Arena* scratch, CheckValue* result)
+{
+    const CheckGraph* graph = &input->graph;
+    if (root >= graph->count)
+    {
+        return false;
+    }
+    uint32_t nodes[1024];
+    uint32_t stack[1024];
+    uint32_t count = 0;
+    uint32_t depth = 0;
+    stack[depth++] = root;
+    while (depth != 0)
+    {
+        const uint32_t node = stack[--depth];
+        if (node >= graph->count)
+        {
+            continue;
+        }
+        bool seen = false;
+        for (uint32_t i = 0; i < count; i += 1)
+        {
+            seen |= nodes[i] == node;
+        }
+        if (seen)
+        {
+            continue;
+        }
+        if (count >= BUSTER_ARRAY_LENGTH(nodes) || depth >= BUSTER_ARRAY_LENGTH(stack) - 3u)
+        {
+            return false;
+        }
+        nodes[count++] = node;
+        const uint32_t operands[3] = { graph->operand0[node], graph->operand1[node], graph->operand2[node] };
+        for (uint32_t i = 0; i < 3; i += 1)
+        {
+            if (operands[i] < graph->count)
+            {
+                stack[depth++] = operands[i];
+            }
+        }
+        if (check_graph_has_arguments(graph->ops[node]) && graph->argument_offsets != NULL && graph->argument_counts != NULL)
+        {
+            const uint32_t offset = graph->argument_offsets[node];
+            const uint32_t arguments = graph->argument_counts[node];
+            if (offset > graph->argument_count || arguments > graph->argument_count - offset)
+            {
+                return false;
+            }
+            for (uint32_t i = 0; i < arguments; i += 1)
+            {
+                if (graph->argument_nodes[offset + i] < graph->count)
+                {
+                    if (depth >= BUSTER_ARRAY_LENGTH(stack))
+                    {
+                        return false;
+                    }
+                    stack[depth++] = graph->argument_nodes[offset + i];
+                }
+            }
+        }
+    }
+    bool has_const_read = false;
+    bool has_call = false;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        has_call |= graph->ops[nodes[i]] == CHECK_OP_CALL || graph->ops[nodes[i]] == CHECK_OP_VARARGS;
+        if (has_const_read)
+        {
+            continue;
+        }
+        const CheckValue own = check_stream_value(stream, nodes[i]);
+        CheckValue loaded = { 0 };
+        has_const_read = own.category == CHECK_LVALUE && own.fault == CHECK_FAULT_NONE &&
+                         (own.flags & (BUSTER_CHECK_VOLATILE_PART | BUSTER_CHECK_INACTIVE_UNION_READ | BUSTER_CHECK_CONST_READ_RESTRICTED |
+                                       BUSTER_CHECK_MODIFICATION)) == 0 &&
+                         check_const_load(types, &input->const_values, own.object, own.offset, own.object_bit_offset, own.bit_width, own.type,
+                                          graph->source_positions != NULL ? graph->source_positions[nodes[i]] : BUSTER_CHECK_NONE, &loaded);
+    }
+    // A call's replay is the stream's own business, never this one's; every other condition is worth the
+    // replay when the stream's folded values alone did not decide it.
+    if (!has_const_read && has_call)
+    {
+        return false;
+    }
+    for (uint32_t i = 1; i < count; i += 1)
+    {
+        const uint32_t key = nodes[i];
+        uint32_t j = i;
+        while (j != 0 && nodes[j - 1] > key)
+        {
+            nodes[j] = nodes[j - 1];
+            j -= 1;
+        }
+        nodes[j] = key;
+    }
+    const uint64_t mark = scratch->length;
+    CheckValue* values = CHECK_COMMON_PUSH_ARRAY(scratch, CheckValue, count);
+    uint8_t* known = CHECK_COMMON_PUSH_ARRAY(scratch, uint8_t, count);
+    CheckValue* arguments = CHECK_COMMON_PUSH_ARRAY(scratch, CheckValue, 64);
+    if (values == NULL || known == NULL || arguments == NULL)
+    {
+        check_common_exhausted(pp);
+        arena_pop_to(scratch, mark);
+        return false;
+    }
+    memset(known, 0, count);
+    for (uint32_t at = 0; at < count; at += 1)
+    {
+        const uint32_t node = nodes[at];
+        const CheckOp op = graph->ops[node];
+        const bool too_many = check_graph_has_arguments(op) && graph->argument_counts != NULL && graph->argument_counts[node] > 64u;
+        CheckValue value = { 0 };
+        bool ok = false;
+        if (op != CHECK_OP_VARARGS && !too_many)
+        {
+            CheckAction action;
+            CheckActionResult checked;
+            check_graph_action(graph, stream, node, arguments, &action);
+            action.context.constant_evaluated = true;
+            const uint32_t operands[3] = { graph->operand0[node], graph->operand1[node], graph->operand2[node] };
+            for (uint32_t i = 0; i < 3; i += 1)
+            {
+                for (uint32_t k = 0; k < count; k += 1)
+                {
+                    if (nodes[k] == operands[i] && known[k] != 0)
+                    {
+                        action.operands[i] = values[k];
+                    }
+                }
+            }
+            if (check_graph_has_arguments(op) && graph->argument_offsets != NULL && graph->argument_counts != NULL)
+            {
+                const uint32_t offset = graph->argument_offsets[node];
+                for (uint32_t i = 0; i < graph->argument_counts[node]; i += 1)
+                {
+                    const uint32_t argument = graph->argument_nodes[offset + i];
+                    for (uint32_t k = 0; k < count; k += 1)
+                    {
+                        if (nodes[k] == argument && known[k] != 0)
+                        {
+                            arguments[i] = values[k];
+                        }
+                    }
+                }
+            }
+            if (!(op == CHECK_OP_CALL && action.operands[0].overload_head != 0))
+            {
+                check_actions(types, &action, &checked, 1);
+                if (checked.diagnostic == CHECK_DIAG_NONE)
+                {
+                    value = checked.value;
+                    ok = value.constant_kind == CHECK_CONSTANT_INTEGER && value.fault == CHECK_FAULT_NONE;
+                }
+            }
+        }
+        values[at] = value;
+        known[at] = ok ? 1 : 0;
+    }
+    bool result_ok = false;
+    for (uint32_t i = 0; i < count && !result_ok; i += 1)
+    {
+        if (nodes[i] == root && known[i] != 0)
+        {
+            *result = values[i];
+            result_ok = true;
+        }
+    }
+    arena_pop_to(scratch, mark);
+    return result_ok;
+}
+
+// Clang's no-case warning at the finish of a switch whose condition is an integer constant no case matches
+// (`selected`, its value in the promoted type, #4744): at the condition's expression, published at the switch
+// body's end, where clang finishes the switch.
+static void check_common_switch_no_case(const Parser* parser, Preprocessor* pp, const CheckInput* input, TypeTable* types,
+                                        const CheckProgramCase* selected, uint32_t value, uint32_t publication, Arena* scratch)
+{
+    const CheckGraph* graph = &input->graph;
+    if (value >= graph->count || graph->tokens[value] >= parser->tokens.count)
+    {
+        return;
+    }
+    CheckValue printed = { .type = selected->type, .constant_kind = CHECK_CONSTANT_INTEGER, .integer = selected->lower };
+    if (selected->wide_lower != NULL)
+    {
+        check_wide_publish(&printed, selected->wide_lower);
+        printed.type = selected->type;
+    }
+    const char* digits = check_wide_text(types, &printed, scratch);
+    if (digits == NULL)
+    {
+        check_common_exhausted(pp);
+        return;
+    }
+    const uint32_t root = graph->tokens[value];
+    uint32_t climbed = root;
+    uint32_t parent = check_common_parent(parser, climbed);
+    bool grouped = false;
+    while (parent < parser->tokens.count && parent != climbed && parser->tree.roles[parent] == PARSE_ROLE_CLOSE_GROUP)
+    {
+        climbed = parent;
+        grouped = true;
+        parent = check_common_parent(parser, climbed);
+    }
+    // Clang names the outermost expression's own token: a binary operator's (its tree token), but a
+    // parenthesized one's opening parenthesis, as written above the climb.
+    const CheckOp op = graph->ops[value];
+    const bool binary = (op >= CHECK_OP_ADD && op <= CHECK_OP_LOGICAL_OR) || op == CHECK_OP_COMMA;
+    const uint32_t token = !grouped && binary ? root : check_common_subtree_start(parser, climbed);
+    check_semantic_range(parser, pp, root, true);
+    check_common_report_at(parser, pp, input, token, publication, CHECK_WARNING_ID_NO_CASE_MATCHING_SWITCH, false,
+                           check_warning_text(scratch, "no case matching constant switch condition '%s'", digits), NULL, 0, scratch);
+    pp_diagnostic_ranges_clear(pp);
+}
+
 static void check_common_switches(const Parser* parser, Preprocessor* pp, const CheckInput* input, const CheckStream* stream,
                                   TypeTable* types, CheckWarningSpelling* spell, const CheckProgram* program, Arena* scratch)
 {
@@ -14043,7 +14264,71 @@ static void check_common_switches(const Parser* parser, Preprocessor* pp, const 
         // warning stays at the first token, where clang puts it.
         const TypeId selector_type = check_common_switch_selector_type(input, stream, closer);
         const TypeId enum_type = selector_type != 0 ? type_unqualified(type_strip_aligned(types, selector_type)) : 0;
-        if (enum_type == 0 || type_kind(types, enum_type) != BUSTER_TYPE_KIND_ENUM)
+        const bool is_enum = enum_type != 0 && type_kind(types, enum_type) == BUSTER_TYPE_KIND_ENUM;
+        // A constant condition (#4744): its value in the promoted type, as the program converts case values to
+        // it, with no fault and no side effect in the value's own making, as clang's constant evaluation asks.
+        // Effects clang discards -- a comma's left operand, a conditional's unselected arm, a statement
+        // expression's earlier statements -- do not stop it: the walk follows the value to its maker.
+        const TypeId promoted_type = condition < stream->count ? check_stream_type(stream, condition) : 0;
+        CheckProgramCase selected = { .type = promoted_type };
+        bool constant_condition = false;
+        if (program != NULL && promoted_type != 0 && check_program_switch_type(types, promoted_type))
+        {
+            const CheckGraph* graph = &input->graph;
+            uint32_t node = value;
+            for (uint32_t steps = 0; node < graph->count && steps < graph->count; steps += 1)
+            {
+                const CheckValue payload = check_graph_context_value(types, graph, stream, node);
+                const CheckOp op = graph->ops[node];
+                if (payload.constant_kind == CHECK_CONSTANT_INTEGER && payload.fault == CHECK_FAULT_NONE)
+                {
+                    // No side effect in its making, or none on the value's path (a comma's left operand, a
+                    // conditional's other arm: check_graph_evaluable's walk), as clang's evaluator asks.
+                    constant_condition = (payload.flags & BUSTER_CHECK_SIDE_EFFECT) == 0 || check_graph_evaluable(types, graph, stream, condition);
+                    if (constant_condition)
+                    {
+                        constant_condition = check_program_case_value(program, node, promoted_type, &selected.lower, &selected.wide_lower);
+                    }
+                    break;
+                }
+                if (payload.fault != CHECK_FAULT_NONE)
+                {
+                    break;
+                }
+                if (op == CHECK_OP_COMMA)
+                {
+                    node = graph->operand1[node];
+                }
+                else if (op == CHECK_OP_SELECT || op == CHECK_OP_STATEMENT_VALUE || op == CHECK_OP_CONVERT || op == CHECK_OP_POSITIVE)
+                {
+                    node = graph->operand0[node];
+                }
+                else if (op == CHECK_OP_CONDITIONAL)
+                {
+                    bool truth = false;
+                    if (!check_program_branch_truth(program, graph->operand0[node], graph->operand0[node], &truth))
+                    {
+                        break;
+                    }
+                    node = truth ? graph->operand1[node] : graph->operand2[node];
+                }
+                else
+                {
+                    break;
+                }
+            }
+            if (!constant_condition)
+            {
+                // A const object's read the runtime values hold none of: the condition replayed as a
+                // constant (#4744), where a modification on its value's path still fails it.
+                CheckValue evaluated = { 0 };
+                constant_condition = check_common_switch_eval(pp, input, stream, types, condition, scratch, &evaluated) &&
+                                     (evaluated.flags & BUSTER_CHECK_SIDE_EFFECT) == 0 &&
+                                     check_graph_evaluable(types, graph, stream, condition) &&
+                                     check_program_case_integer(program, &evaluated, condition, promoted_type, &selected.lower, &selected.wide_lower);
+            }
+        }
+        if (!is_enum && !constant_condition)
         {
             continue;
         }
@@ -14091,21 +14376,32 @@ static void check_common_switches(const Parser* parser, Preprocessor* pp, const 
             check_common_exhausted(pp);
             unknown_case = true;
         }
-        // A case or default keyword without a resolved entry keeps the report silent, as before.
+        // A case or default keyword without a resolved entry keeps the report silent, as before, as does one
+        // whose colon never closed where a parse error truncated the input before it (its entry was never
+        // built, and its ownership with it), and a body with no label token at all where the parse failed
+        // (the recovery dropped the labels it never emitted).
+        bool any_label = false;
         for (uint32_t at = body; at < body_end && at < count && !unknown_case; at += 1)
         {
-            const bool owned = check_common_sparse_get(input->control_owners, at) == closer;
-            if (owned && (parser->tokens.kinds[at] == PARSE_KIND_CASE || parser->tokens.kinds[at] == PARSE_KIND_DEFAULT))
+            if (parser->tokens.kinds[at] != PARSE_KIND_CASE && parser->tokens.kinds[at] != PARSE_KIND_DEFAULT)
             {
-                uint32_t colon = at + 1 < count ? at + 1 : count;
-                for (uint32_t find = at + 1; find < body_end; find += 1)
+                continue;
+            }
+            any_label = true;
+            uint32_t colon = at + 1 < count ? at + 1 : count;
+            bool found_colon = false;
+            for (uint32_t find = at + 1; find < body_end; find += 1)
+            {
+                if (parser->tokens.kinds[find] == PARSE_KIND_COLON && parser->tree.roles[find] == PARSE_ROLE_CLOSE_CASE)
                 {
-                    if (parser->tokens.kinds[find] == PARSE_KIND_COLON && parser->tree.roles[find] == PARSE_ROLE_CLOSE_CASE)
-                    {
-                        colon = find;
-                        break;
-                    }
+                    colon = find;
+                    found_colon = true;
+                    break;
                 }
+            }
+            const bool owned = check_common_sparse_get(input->control_owners, at) == closer;
+            if (owned || !found_colon)
+            {
                 bool resolved = false;
                 for (uint32_t f = 0; !resolved && f < found_count; f += 1)
                 {
@@ -14113,6 +14409,25 @@ static void check_common_switches(const Parser* parser, Preprocessor* pp, const 
                 }
                 unknown_case = !resolved;
             }
+        }
+        unknown_case = unknown_case || (!any_label && (parser->errors != 0 || parser->prefix_view || check_common_view_synthetic(parser, body_end)));
+        // The switch's own labels: a default, and (for a constant condition) a case whose converted range
+        // holds the condition's value -- an inverted range holds nothing, as clang's.
+        bool matches = false;
+        for (uint32_t f = 0; f < found_count; f += 1)
+        {
+            const CheckProgramCase* item = program->cases + found[f];
+            has_default |= item->fallback;
+            matches |= constant_condition && !item->fallback && check_program_case_compare(program, &selected, false, item, false) >= 0 &&
+                       check_program_case_compare(program, &selected, false, item, true) <= 0;
+        }
+        if (!is_enum)
+        {
+            if (constant_condition && !unknown_case && !has_default && !matches)
+            {
+                check_common_switch_no_case(parser, pp, input, types, &selected, value, body_end, scratch);
+            }
+            continue;
         }
         // The label intervals' ordering space is the selector's promoted type, shared by every label.
         const CheckProgramCase* item_table = program != NULL ? program->cases : NULL;
@@ -14275,7 +14590,7 @@ static void check_common_switches(const Parser* parser, Preprocessor* pp, const 
         // diagnostic name tables; a fully covered switch (and a missing-enumerator list) needs none of them.
         String8 type_name = { 0 };
         bool spelled = false;
-        for (uint32_t i = 0; values_known && enum_count != 0 && i < interval_count; i += 1)
+        for (uint32_t i = 0; !constant_condition && values_known && enum_count != 0 && i < interval_count; i += 1)
         {
             const CheckProgramCase* item = item_table + intervals[i];
             for (uint32_t bound = 0; bound < (item->range ? 2u : 1u); bound += 1)
@@ -14299,7 +14614,9 @@ static void check_common_switches(const Parser* parser, Preprocessor* pp, const 
                 }
             }
         }
-        if (!has_default && !unknown_case && values_known && enum_count != 0)
+        // A constant condition takes clang's no-case check alone (#4744): no enumerator need be handled, and
+        // no case need belong to the enumeration, where the value it selects is known.
+        if (!constant_condition && !has_default && !unknown_case && values_known && enum_count != 0)
         {
             uint32_t* missing = CHECK_COMMON_PUSH_ARRAY(scratch, uint32_t, enum_count);
             unsigned __int128* missing_values = missing != NULL ? CHECK_COMMON_PUSH_ARRAY(scratch, unsigned __int128, enum_count) : NULL;
@@ -14384,6 +14701,10 @@ static void check_common_switches(const Parser* parser, Preprocessor* pp, const 
                                       check_warning_text(scratch, "%u enumeration values not handled in switch: %s...", missing_count, list);
                 check_common_report_at(parser, pp, input, selector, body_end, CHECK_WARNING_ID_SWITCH, false, message, NULL, 0, scratch);
             }
+        }
+        if (constant_condition && !unknown_case && !has_default && !matches)
+        {
+            check_common_switch_no_case(parser, pp, input, types, &selected, value, body_end, scratch);
         }
     }
 }

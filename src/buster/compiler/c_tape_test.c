@@ -2675,6 +2675,21 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "an asm goto under a cleanup",
     },
     {
+        .name = "an asm goto into a cleanup's scope (#4247)",
+        .source = "static void done(long* p) { (void)p; }\nlong run(long x)\n{\n    __asm__ goto(\"jmp %l0\" : : : : in);\n    {\n        long k __attribute__((cleanup(done))) = x;\n    in:\n        return k;\n    }\n}\n",
+        .reason = "a goto or a label in a cleanup variable's scope",
+    },
+    {
+        .name = "an asm goto past a cleanup begun after it (#4247)",
+        .source = "static void done(long* p) { (void)p; }\nlong run(long x)\n{\n    {\n        long k __attribute__((cleanup(done))) = x;\n        __asm__ goto(\"jmp %l0\" : : : : in);\n        long m __attribute__((cleanup(done))) = x;\n    in:\n        return k + m;\n    }\n}\n",
+        .reason = "an asm goto under a cleanup",
+    },
+    {
+        .name = "an asm goto back to a label in a cleanup's scope (#4247)",
+        .source = "static void done(long* p) { (void)p; }\nlong run(long x)\n{\n    {\n        long k __attribute__((cleanup(done))) = x;\n    in:\n        __asm__ goto(\"jmp %l[in]\" : : : : in);\n        return k;\n    }\n}\n",
+        .reason = "a goto or a label in a cleanup variable's scope",
+    },
+    {
         .name = "an alias of a name the unit only declares",
         .source = "extern long elsewhere(long);\nextern __typeof(elsewhere) here __attribute__((alias(\"elsewhere\")));\nlong run(long x)\n{\n    return x;\n}\n",
     },
@@ -2762,11 +2777,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a musttail return with a call in an argument (#4245)",
         .source = "long f(long);\nlong run(long x)\n{\n    __attribute__((musttail)) return f(f(x));\n}\n",
         .reason = "a musttail return whose expression isn't one call the path makes a jump",
-    },
-    {
-        .name = "a musttail return through an indexed table, the general call's (#4245)",
-        .source = "typedef long fn(long);\nextern fn* table[2];\nlong run(long x)\n{\n    __attribute__((musttail)) return table[x & 1](x);\n}\n",
-        .reason = "a musttail return whose call the path doesn't make a jump",
     },
     {
         .name = "a musttail attribute on a statement but a return (clang's error, #4245)",
@@ -3286,9 +3296,24 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "typedef int v4qi __attribute__((mode(QI), vector_size(4)));\nlong run(long x)\n{\n    return x + (long)sizeof(v4qi);\n}\n",
     },
     {
-        .name = "inline assembly that moves to another section (#4247)",
-        .source = "long run(long x)\n{\n    __asm__ __volatile__(\".pushsection .rodata.tape_test\\n\\t.byte 1\\n\\t.popsection\\n\\tnop\");\n    return x;\n}\n",
+        .name = "inline assembly whose section data names a symbol (#4247)",
+        .source = "extern long elsewhere;\nlong run(long x)\n{\n    __asm__ __volatile__(\".pushsection .rodata.tape_test,\\\"a\\\"\\n\\t.quad elsewhere\\n\\t.popsection\\n\\tnop\");\n    return x;\n}\n",
+        .reason = "names a symbol the path doesn't place",
+    },
+    {
+        .name = "inline assembly in a merged-string section (#4247)",
+        .source = "long run(long x)\n{\n    __asm__ __volatile__(\".pushsection .rodata.tape_merge,\\\"aMS\\\",@progbits,1\\n\\t.byte 1\\n\\t.popsection\\n\\tnop\");\n    return x;\n}\n",
         .reason = "inline assembly with directives the path doesn't place",
+    },
+    {
+        .name = "assembly at file scope with operands (#4247)",
+        .source = "__asm__(\"nop\" : : \"r\"(1));\nlong run(long x) { return x; }\n",
+        .reason = "assembly at file scope",
+    },
+    {
+        .name = "assembly at file scope that names a symbol (#4247)",
+        .source = "__asm__(\".globl tape_file_symbol\\ntape_file_symbol:\\n\\t.byte 1\\n\");\nlong run(long x) { return x; }\n",
+        .reason = "names a symbol the path doesn't place",
     },
     {
         .name = "a packed bit-field across more than eight bytes",
@@ -4548,6 +4573,18 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a switch on a comparison (-Wswitch-bool)",
         .source = "long run(long x)\n{\n    switch (x > 2)\n    {\n        case 0:\n            return 1;\n        default:\n            return 2;\n    }\n}\n",
         .reason = "-Wswitch-bool",
+    },
+    {
+        .name = "a switch on a constant no case matches (#4744)",
+        .source = "long run(long x)\n{\n    switch (1)\n    {\n        case 2:\n            return x;\n    }\n    return 0;\n}\n",
+        .reason = "no case matching constant switch condition",
+        .loud = true,
+    },
+    {
+        .name = "a switch on a const local no case matches (#4744)",
+        .source = "long run(long x)\n{\n    const long v = 1;\n    switch (v)\n    {\n        case 2:\n            return x;\n    }\n    return 0;\n}\n",
+        .reason = "const object clang folds",
+        .loud = true,
     },
     {
         .name = "two case labels with the same folded value and destination",
@@ -7288,6 +7325,22 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "static int i = (int)(long*)0;\nlong run(long x)\n{\n    return x + i;\n}\n",
         .reason = "-Wpointer-to-int-cast",
         .loud = true,
+    },
+    {
+        .name = "a va_arg of a float, without -w (-Wvarargs, #4858)",
+        .source = "static long take(int n, ...)\n{\n    __builtin_va_list ap;\n    __builtin_va_start(ap, n);\n    long v = __builtin_va_arg(ap, float);\n    __builtin_va_end(ap);\n    return v + n;\n}\n"
+                  "long run(long x)\n{\n    return take(1, x) + x;\n}\n",
+        .reason = "-Wvarargs",
+        .loud = true,
+    },
+    {
+        .name = "a va_arg of an array type, without -w (-Wvarargs, #4858)",
+        .source = "static long take(int n, ...)\n{\n    __builtin_va_list ap;\n    __builtin_va_start(ap, n);\n    int* p = __builtin_va_arg(ap, int[3]);\n    __builtin_va_end(ap);\n    return p != 0;\n}\n"
+                  "long run(long x)\n{\n    return take(1, x) + x;\n}\n",
+        .reason = "-Wvarargs",
+        .loud = true,
+        // (Under -w the path still leaves: it fetches no array va_arg, #4858.)
+        .quiet_reason = "va_arg of a type the path doesn't fetch",
     },
     {
         .name = "noinline in a cast's type name, without -w (-Wignored-attributes)",
@@ -12911,10 +12964,6 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
           "a #pragma clang section the path doesn't take" },
         { "#pragma clang section inside a function", "-march=x86-64", true, "int f(void) {\n#pragma clang section text = \".t\"\nreturn 1; }\n",
           "a #pragma clang section inside a function" },
-        { "file-scope assembly of an instruction", "-march=x86-64", true, "__asm__(\"nop\");\nint f(void) { return 1; }\n",
-          "assembly at file scope the path doesn't place" },
-        { "file-scope assembly of a data section's bytes", "-march=x86-64", true, "__asm__(\".section .x,\\\"aw\\\",@progbits\\n.skip 4\\n.text\");\nint f(void) { return 1; }\n",
-          "assembly at file scope the path doesn't place" },
         { "a function in a section an object names (clang's section type conflict)", "-march=x86-64", true,
           "__attribute__((section(\".same\"))) int x = 1;\n__attribute__((section(\".same\"))) int f(void) { return x; }\n", "a section the path doesn't place an object in" },
         { "a function in a section of its own with a label's address", "-march=x86-64", true,
@@ -13067,6 +13116,8 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
 #define BUSTER_TAPE_TEST_NARROWED "char narrowed(void) { return 300; }\n"
 #define BUSTER_TAPE_TEST_REARMED "#pragma clang diagnostic warning \"-Wconstant-conversion\"\nchar narrowed(void) { return 300; }\n"
 #define BUSTER_TAPE_TEST_INTEGER "int* made(void) { return 1; }\n"
+#define BUSTER_TAPE_TEST_VA_ARG \
+    "static long take(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); long v = __builtin_va_arg(ap, float); __builtin_va_end(ap); return v + n; }\nlong run(long x) { return take(1, x); }\n"
     static const struct
     {
         const char* options[4];
@@ -13156,6 +13207,17 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
         { { "-Wno-literal-conversion" }, BUSTER_TAPE_TEST_NARROWED, 1 },
         { { "-Wno-constant-conversion" }, BUSTER_TAPE_TEST_REARMED, 1 },
         { { "-w" }, BUSTER_TAPE_TEST_INTEGER, 1 },
+        // -Wvarargs is such a default warning (#4858): the plain unit leaves for a promotable va_arg where the
+        // command prints it, stays under -w, -Wno-everything and -Wno-varargs, and is not read at all under
+        // -Wvarargs or -Werror=varargs, which send the unit to the full pipeline before the path.
+        { { NULL }, BUSTER_TAPE_TEST_VA_ARG, 1 },
+        { { "-w" }, BUSTER_TAPE_TEST_VA_ARG, 0 },
+        { { "-Wno-everything" }, BUSTER_TAPE_TEST_VA_ARG, 0 },
+        { { "-Wno-varargs" }, BUSTER_TAPE_TEST_VA_ARG, 0 },
+        { { "-Werror" }, BUSTER_TAPE_TEST_VA_ARG, 1 },
+        { { "-Wno-constant-conversion" }, BUSTER_TAPE_TEST_VA_ARG, 1 },
+        { { "-Wvarargs" }, BUSTER_TAPE_TEST_VA_ARG, 2 },
+        { { "-Werror=varargs" }, BUSTER_TAPE_TEST_VA_ARG, 2 },
     };
 #undef BUSTER_TAPE_TEST_CLEAN
 #undef BUSTER_TAPE_TEST_UNUSED
@@ -13171,6 +13233,7 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
 #undef BUSTER_TAPE_TEST_NARROWED
 #undef BUSTER_TAPE_TEST_REARMED
 #undef BUSTER_TAPE_TEST_INTEGER
+#undef BUSTER_TAPE_TEST_VA_ARG
     bool ok = true;
     for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
     {
@@ -15944,6 +16007,84 @@ static bool tape_test_asm_labels(TapeTestPaths* paths, const char* tape_log)
         if (passed && cases[i].result >= 0)
         {
             passed = tape_test_call(object, size, cases[i].source, 5, cases[i].result);
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    return ok;
+}
+
+// Section directives and file-scope asm (#4247): a template's other sections go to those sections of the
+// object's, its code to .text, at file scope as in a function. Each unit is the path's, its named sections
+// hold the template's bytes with the assembler's type, flags and alignment, and each program runs.
+static bool tape_test_asm_sections(TapeTestPaths* paths, const char* tape_log)
+{
+    static const char file_and_function[] =
+        "__asm__(\".pushsection .rodata.tape_file,\\\"a\\\"\\n\\t.byte 0x41, 0x42\\n\\t.popsection\\n\");\n"
+        "__asm__(\".section .data\\n\\t.byte 0x43\\n\\t.section .text\\n\");\n"
+        "long run(long x)\n"
+        "{\n"
+        "    const unsigned *value;\n"
+        "    __asm__(\".pushsection .rodata.tape_test,\\\"a\\\"\\n\\t.p2align 2\\n1:\\n\\t.long 0x12345678\\n\\t.popsection\\n\\tleaq 1b(%%rip), %0\" : \"=r\"(value));\n"
+        "    return x + *value;\n"
+        "}\n";
+    static const char zeros[] =
+        "__asm__(\".pushsection .bss.tape_zero,\\\"aw\\\",@nobits\\n\\t.zero 6\\n\\t.popsection\\n\");\n"
+        "__asm__(\".section .bss\\n\\t.zero 3\\n\\t.section .text\\n\");\n"
+        "long run(long x) { return x; }\n";
+    bool ok = true;
+    for (uint32_t u = 0; ok && u < 2u; u += 1)
+    {
+        const char* const source = u == 0 ? file_and_function : zeros;
+        char* arguments[] = { (char*)"buster", (char*)"-c", paths->source, (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        const int status = tape_test_write(paths->source, source, strlen(source)) ? tape_test_driver_quiet(arguments, 5, tape_log) : -1;
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool has_reason = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &has_reason);
+        bool passed = status == 0 && by_tape && lines == 0;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: asm sections %u: status %d, the object %s, %u lines of the tape path's reasons\n", u, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines);
+        }
+        else
+        {
+            uint32_t index = 0;
+            Elf64_Shdr section;
+            if (u == 0)
+            {
+                const bool file = tape_test_named_sections(object, size, ".rodata.tape_file", &index, &section) == 1u && section.sh_type == SHT_PROGBITS &&
+                                  section.sh_flags == SHF_ALLOC && section.sh_size == 2u && section.sh_offset + 2u <= size &&
+                                  object[section.sh_offset] == 0x41u && object[section.sh_offset + 1u] == 0x42u;
+                const bool data = tape_test_named_sections(object, size, ".data", &index, &section) == 1u && section.sh_size == 1u &&
+                                  section.sh_offset + 1u <= size && object[section.sh_offset] == 0x43u;
+                const bool test = tape_test_named_sections(object, size, ".rodata.tape_test", &index, &section) == 1u && section.sh_type == SHT_PROGBITS &&
+                                  section.sh_flags == SHF_ALLOC && section.sh_size == 4u && section.sh_addralign == 4u && section.sh_offset + 4u <= size &&
+                                  object[section.sh_offset] == 0x78u && object[section.sh_offset + 1u] == 0x56u && object[section.sh_offset + 2u] == 0x34u &&
+                                  object[section.sh_offset + 3u] == 0x12u;
+                passed = file && data && test;
+                if (!passed)
+                {
+                    fprintf(stderr, "test-tape: asm sections: .rodata.tape_file %s, .data %s, .rodata.tape_test %s\n", file ? "as placed" : "not as placed",
+                            data ? "as placed" : "not as placed", test ? "as placed" : "not as placed");
+                }
+                passed = passed && tape_test_call(object, size, "asm sections at file scope and in a function", 5, 305419901);
+            }
+            else
+            {
+                const bool zero = tape_test_named_sections(object, size, ".bss.tape_zero", &index, &section) == 1u && section.sh_type == SHT_NOBITS &&
+                                  section.sh_flags == (SHF_ALLOC | SHF_WRITE) && section.sh_size == 6u;
+                const bool bss = tape_test_named_sections(object, size, ".bss", &index, &section) == 1u && section.sh_type == SHT_NOBITS && section.sh_size == 3u;
+                passed = zero && bss;
+                if (!passed)
+                {
+                    fprintf(stderr, "test-tape: asm sections: .bss.tape_zero %s, .bss %s\n", zero ? "as placed" : "not as placed", bss ? "as placed" : "not as placed");
+                }
+                passed = passed && tape_test_call(object, size, "asm sections of zeros at file scope", 5, 5);
+            }
         }
         free(object);
         ok = ok && passed;
@@ -18963,11 +19104,11 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     // goes to the full pipeline, which writes the dependency rule where one is wanted too (the path writes one of a
     // unit it compiles); --no-tape sends it to the full pipeline alone. -g goes to the path as a plain -c does (#4262),
     // --tape or not. The unit is one the path leaves and the full pipeline compiles: an asm statement whose
-    // template moves to another section, which the path doesn't place (#4247).
+    // template names a symbol the unit doesn't declare, which the path doesn't place (#4247, #4252).
     bool driver = false;
     if (ok && main_source_command_pooled != NULL)
     {
-        static const char source[] = "long run(long x)\n{\n    __asm__ volatile(\".pushsection .rodata.tape_test\\n.byte 1\\n.popsection\\n\\tnop; xchg %r11, %r11; nop\");\n    return x + 1;\n}\n";
+        static const char source[] = "long run(long x)\n{\n    __asm__ volatile(\"call tape_test_undeclared\" : : : \"rcx\", \"r11\", \"memory\");\n    return x + 1;\n}\n";
         static const struct
         {
             const char* name;
@@ -19064,6 +19205,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_cf_protection(&paths, tape_log);
         driver = driver && tape_test_patchable(&paths, tape_log);
         driver = driver && tape_test_asm_labels(&paths, tape_log);
+        driver = driver && tape_test_asm_sections(&paths, tape_log);
         driver = driver && tape_test_stack_protector(&paths, tape_log, cross_check);
         driver = driver && tape_test_stack_clash(&paths, tape_log);
         driver = driver && tape_test_old_standards(&paths, tape_log);
