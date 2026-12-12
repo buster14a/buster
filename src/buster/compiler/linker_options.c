@@ -26,6 +26,10 @@ struct LinkerOptions
     uint32_t orphan_handling;
     bool old_dtags;
     bool bind_now;
+    // -z defs / -z undefs, last of them: GNU ld's --no-undefined / --allow-shlib-undefined for needed libraries'
+    // references. Named (not only value) so link-foreign merges it with those spellings in argument order.
+    bool refuse_shlib_undefined;
+    bool shlib_undefined_given;
     const char* error;
     const char* error_value;
     bool missing;
@@ -146,6 +150,13 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             // Emitted as DT_BIND_NOW with DF_BIND_NOW and (in a PIE) DF_1_NOW (#4908); the writer binds eagerly in
             // any case, so this names the policy to the loader.
             options->bind_now = true;
+        }
+        else if (strcmp(value, "defs") == 0 || strcmp(value, "undefs") == 0)
+        {
+            // GNU ld's --no-undefined / --allow-shlib-undefined (#4977): whether needed libraries' references
+            // must resolve. The callers merge it with those spellings in argument order.
+            options->refuse_shlib_undefined = strcmp(value, "defs") == 0;
+            options->shlib_undefined_given = true;
         }
         else if (strcmp(value, "relro") != 0 && strcmp(value, "noexecstack") != 0 && strcmp(value, "text") != 0)
         {
